@@ -1275,7 +1275,9 @@ pub fn open_window(launch: Launch, origin: gpui::SharedString, cx: &mut App) -> 
         app_id: Some("brindle".into()),
         ..Default::default()
     };
-    match cx.open_window(options, |window, cx| cx.new(|cx| Workspace::new(launch, origin, window, cx))) {
+    // Zones start their agents on the terminal server.
+    let starts = zone_view::Starts::Server;
+    match cx.open_window(options, |window, cx| cx.new(|cx| Workspace::new(launch, origin, starts, window, cx))) {
         Ok(handle) => {
             cx.activate(true);
             Some(handle)

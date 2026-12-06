@@ -7,7 +7,6 @@
 #[cfg(windows)]
 mod win;
 mod agent;
-mod agent_options;
 mod agent_plans;
 mod attach;
 mod cards;
@@ -242,21 +241,14 @@ fn unix() -> Vec<Case> {
         display("agent-handoff", agent::handoff).needs_fake_agent(),
         display("agent-prompt-stdin", agent::prompt_stdin).needs_fake_agent(),
         display("agent-seen", agent::seen).needs_fake_agent(),
-        display("agent-palette-commands", agent::palette_commands).needs_fake_agent(),
-        display("agent-close-confirm", agent::close_confirm).needs_fake_agent(),
-        display("agent-close-idle", agent::close_idle).needs_fake_agent(),
         display("agent-permission-style", agent::permission_style).needs_fake_agent(),
         display("agent-ai-elements", agent::ai_elements).needs_fake_agent(),
-        display("agent-working", agent::working).needs_fake_agent(),
         display("agent-tool-diff", agent::tool_diff).needs_fake_agent(),
         display("agent-tool-settings", agent::tool_settings).needs_fake_agent(),
         display("agent-tool-theme", agent::tool_theme).needs_fake_agent(),
-        display("agent-earlier-page", agent::earlier_page).needs_fake_agent(),
         display("agent-earlier-scroll", agent::earlier_scroll).needs_fake_agent(),
         display("agent-markdown-layout", agent::markdown_layout).needs_fake_agent(),
         display("agent-zone-theme", agent::zone_theme).needs_fake_agent(),
-        display("agent-split", agent::split).needs_fake_agent(),
-        display("agent-login-close", agent::login_close).needs_fake_agent(),
         display("agent-login-terminal", agent::login_terminal).needs_fake_agent(),
         display("agent-login-terminal-fails", agent::login_terminal_fails).needs_fake_agent(),
         display("agent-login-terminal-env", agent::login_terminal_env).needs_fake_agent(),
@@ -264,8 +256,6 @@ fn unix() -> Vec<Case> {
         display("agent-sweep", agent::sweep).needs_fake_agent(),
         display("agent-sessions-palette", agent::sessions_palette).needs_fake_agent(),
         display("agent-notify", agent::notify).needs_fake_agent(),
-        display("agent-session-title", agent::session_title).needs_fake_agent(),
-        display("agent-session-rename", agent::session_rename).needs_fake_agent(),
         // The agent profile is only listed: its agent never runs.
         display("agent-settings-profiles", agent::settings_profiles),
         needing(
@@ -280,24 +270,14 @@ fn unix() -> Vec<Case> {
             agent::prompt_before_the_attached_session_runs,
         )
         .needs_fake_agent(),
-        display("agent-continue-palette", agent::continue_palette).needs_fake_agent(),
         display("agent-continue-profile-gone", agent::continue_profile_gone).needs_fake_agent(),
         display("agent-continue-not-restored", agent::continue_not_restored).needs_fake_agent(),
-        display("agent-conversations-list", conversations::list).needs_fake_agent(),
-        display("agent-conversations-open", conversations::open).needs_fake_agent(),
-        display("agent-conversations-stopped", conversations::stopped).needs_fake_agent(),
-        display("agent-option-set", agent_options::option_set).needs_fake_agent(),
-        display("agent-option-refused", agent_options::option_refused).needs_fake_agent(),
-        display("agent-option-set-back", agent_options::option_set_back).needs_fake_agent(),
         display("agent-plan-dismiss", agent_plans::dismiss).needs_fake_agent(),
         display("agent-conversations-cli", conversations::cli).needs_fake_agent(),
-        display("agent-conversations-failures", conversations::failures).needs_fake_agent(),
         display("terminal-to-agent-choose", attach::choose).needs_fake_agent(),
         display("terminal-to-agent-nothing", attach::nothing).needs_fake_agent(),
-        display("agent-attach-file", attach::file).needs_fake_agent(),
         display("agent-attach-bounds", attach::bounds).needs_fake_agent(),
         display("agent-attach-restore", attach::restore).needs_fake_agent(),
-        display("agent-image-bounds", images::bounds).needs_fake_agent(),
         display("agent-image-restore", images::restore).needs_fake_agent(),
         display("agent-text-large", images::text_large).needs_fake_agent(),
     ]

@@ -158,7 +158,7 @@ scripts/run-throwaway.ps1 -Config C:/Temp/agents-check.toml -Log
   - Covered by `a_stop_mid_upload_ends_the_send_and_keeps_the_draft`: a stop mid-piece ends the send and keeps the draft.
   - Covered by `server::client::upload::tests::a_stop_ends_an_upload_at_any_point`.
   - Covered by the helper's upload tests in `server/core/attachments.rs` and `remote-agent/tests/agents.rs`: pieces, ends, abandoned uploads and a core restart.
-  - Covered by `agent-image-bounds`: an image over 5 MiB, and a prompt over 8 MiB, are refused.
+  - Covered by `workspace::window_tests::agents::an_image_past_the_bounds_is_refused_on_the_notice_line_and_a_tiff_is_a_link`: an image over 5 MiB, and a prompt over 8 MiB, are refused.
 - [ ] **A slow send over a real slow link.** Over SSH on a slow link, send about 8 MiB of images.
   - The progress line shows and advances.
   - Escape mid-send stops it, and the text and attachments stay.

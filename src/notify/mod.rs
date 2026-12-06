@@ -276,6 +276,30 @@ impl LogWriter {
     }
 }
 
+/// What a test notifier's log sink was handed
+/// ([`Notifier::init_for_test_logged`]).
+#[cfg(test)]
+pub(crate) struct TestLog(std::sync::mpsc::Receiver<LogCommand>);
+
+#[cfg(test)]
+impl TestLog {
+    /// The lines written since the last take, in order, each as the log
+    /// file would hold it without its line ending (`source<TAB>title<TAB>
+    /// body`).
+    pub(crate) fn take(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        for command in self.0.try_iter() {
+            match command {
+                LogCommand::Line(line) => lines.push(line.trim_end_matches('\n').to_string()),
+                LogCommand::Flush(done) => {
+                    done.send(()).ok();
+                }
+            }
+        }
+        lines
+    }
+}
+
 /// Appends `line` to the file at `path`, creating it.
 fn append(path: &std::path::Path, line: &str) {
     let written = std::fs::OpenOptions::new()
@@ -574,7 +598,15 @@ impl Notifier {
     /// env vars, returning its [`NotifyEvents`] entity for GPUI unit tests.
     #[cfg(test)]
     pub(crate) fn init_for_test(cx: &mut App) -> Entity<NotifyEvents> {
-        let (tx, _rx) = std::sync::mpsc::channel();
+        Self::init_for_test_logged(cx).0
+    }
+
+    /// As [`Notifier::init_for_test`], keeping what its log sink is handed:
+    /// the lines a `BRINDLE_NOTIFY_LOG` file would get, for a test to read
+    /// with [`TestLog::take`].
+    #[cfg(test)]
+    pub(crate) fn init_for_test_logged(cx: &mut App) -> (Entity<NotifyEvents>, TestLog) {
+        let (tx, rx) = std::sync::mpsc::channel();
         let events = cx.new(|_| NotifyEvents);
         cx.set_global(Notifier {
             sink: Sink::Log { writer: LogWriter(tx), next_id: 1 },
@@ -589,7 +621,7 @@ impl Notifier {
             open: kitty::Open::default(),
             events: events.clone(),
         });
-        events
+        (events, TestLog(rx))
     }
 
     fn on_reply(reply: Reply, cx: &mut App) {

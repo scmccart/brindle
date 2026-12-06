@@ -32,10 +32,10 @@ Every group ends when `cargo test --workspace`, `cargo clippy --locked --workspa
 
 ## 4. Group C: an agent zone in a `Workspace` test
 
-- [ ] 4.1 Introduce `Starts` (design D4) for the agent side: `Agent::spawn`, `spawn_choosing`, and `spawn_continuing` are reached through a value the `Workspace` owns, whose production value is today's calls; verify no behaviour changes by running the agent e2e cases still present (`scripts/with-xvfb`, in a `systemd-run --user --scope`) and `cargo test --workspace`.
-- [ ] 4.2 Add the `Workspace` test fixture holding an agent zone wired to `FakeRequests`, and one wired to `RealCore`; verify with a test that opens an agent tab, feeds a conversation title, and asserts the tab's title.
-- [ ] 4.3 Move C/agent.rs (12 cases: palettes, notice lines, titles, notifications, sessions); verify as the head of this file says.
-- [ ] 4.4 Move C/conversations.rs, C/agent_options.rs, C/attach.rs, C/images.rs, C/mixed.rs, and C/win.rs (12 cases); verify as above, the Windows case in the Windows job.
+- [x] 4.1 Introduce `Starts` (design D4) for the agent side: `Agent::spawn`, `spawn_choosing`, and `spawn_continuing` are reached through a value the `Workspace` owns, whose production value is today's calls; verify no behaviour changes by running the agent e2e cases still present (`scripts/with-xvfb`, in a `systemd-run --user --scope`) and `cargo test --workspace`.
+- [x] 4.2 Add the `Workspace` test fixture holding an agent zone wired to `FakeRequests`, and one wired to `RealCore`; verify with a test that opens an agent tab, feeds a conversation title, and asserts the tab's title.
+- [x] 4.3 Move C/agent.rs (12 cases: palettes, notice lines, titles, notifications, sessions); verify as the head of this file says.
+- [x] 4.4 Move C/conversations.rs, C/agent_options.rs, C/attach.rs, C/images.rs, C/mixed.rs, and C/win.rs (12 cases); verify as above, the Windows case in the Windows job.
 
 ## 5. Group D: output fed into a `Terminal`
 

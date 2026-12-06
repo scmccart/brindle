@@ -63,9 +63,7 @@ pub fn all() -> Vec<Case> {
         display("windows-elevation-badge", elevation_badge),
         // OpenSpec change `agents-commands`: the completion list.
         // OpenSpec change `agents-file-mentions`: an `@` word's files.
-        display("windows-agent-close-confirm", super::agent::close_confirm).needs_fake_agent(),
         // An agent split of a PowerShell zone by its key (`zones-mixed-tabs`).
-        display("windows-agent-split", super::mixed::agent_beside_shell).needs_fake_agent(),
         // The agent never starts: no fake agent is run.
         display("windows-agent-prompt-stdin", agent_prompt_stdin).needs_fake_agent(),
         // A drive-letter link and a PowerShell command's output, kept
@@ -75,8 +73,6 @@ pub fn all() -> Vec<Case> {
         // as image content (`agents-prompt-images`).
         // A diff and its permission detail through the holder on Windows.
         // `brindle agent -c` through the holder's pipe session (`agents-session-list`).
-        display("windows-agent-continue-latest", super::conversations::continue_latest).needs_fake_agent(),
-        display("windows-agent-login-withheld", agent_login_withheld).needs_fake_agent(),
         // A login program's exit status through the holder's ConPTY: 0
         // starts the agent again, 1 shows the methods with the status.
         display("windows-agent-login-terminal", super::agent::login_terminal).needs_fake_agent(),
@@ -1221,42 +1217,6 @@ fn agent_attach(ctx: &Ctx) -> Result<Outcome> {
     ensure!(std::fs::read_to_string(kept).ok().as_deref() == Some("w-2"), "kept {kept}");
     let cache = crate::common::server::cache_dir(&ctx.server_dir).display().to_string().replace('\\', "/");
     ensure!(kept.to_lowercase().starts_with(&cache.to_lowercase()), "kept {kept}, not under {cache}");
-    Ok(Outcome::Pass)
-}
-
-/// An agent profile run through `cmd /c`, as Windows runs `npx` agents:
-/// its terminal method is shown withheld, saying why, with no command line
-/// or environment, and isn't a stop (tab from the prompt doesn't reach
-/// it); the prompt input stays disabled, no login zone opens and nothing
-/// is sent to the agent.
-fn agent_login_withheld(ctx: &Ctx) -> Result<Outcome> {
-    use super::agent::{NEEDS_LOGIN, Script, TERMINAL_LOGIN, recorded};
-    let received = ctx.dir.join("received.jsonl");
-    std::fs::remove_file(&received).ok();
-    let script = Script::login_at_start(&received, TERMINAL_LOGIN).write(ctx, "agent")?;
-    let (fake, script) = (ctx.fake_agent.display().to_string(), script.display().to_string());
-    // TOML literal strings take the paths as they are, backslashes included.
-    ensure!(!fake.contains('\'') && !script.contains('\''), "a quote in {fake} or {script}");
-    let profile =
-        format!("\n[[profiles]]\nname = \"Fake\"\ntype = \"agent\"\ncommand = \"cmd\"\nargs = ['/c', '{fake}', '{script}']\n");
-    let choice = "--- login choice method=\"cli-login\" kind=terminal \"Log in from the terminal\" \
-                  withheld=\"the login can't be run through `cmd /c`\"";
-    // Fixed: its checks are of what didn't happen after the tab.
-    let out = Run::new(ctx, "run")
-        .config(&profile)
-        .agent("Fake")
-        .wait_for(NEEDS_LOGIN)
-        .wait_for(choice)
-        .key("tab")
-        .dump_at(8.0)
-        .run()?;
-    super::agent::waited(&out)?;
-    let logins = out.dump.agent_logins();
-    ensure!(logins.len() == 1 && !logins[0].contains(" args="), "the row: {logins:?}");
-    ensure!(out.dump.focus_stop.as_deref() != Some("login:cli-login"), "a withheld method took focus: {:?}", out.dump.focus_stop);
-    super::agent::agent_has(&out, "prompt status=disabled")?;
-    ensure!(out.dump.zones.is_none(), "a login zone opened: {:?}", out.dump.zones);
-    ensure!(!recorded(&received, "authenticate"), "a terminal method was sent to the agent");
     Ok(Outcome::Pass)
 }
 

@@ -21,7 +21,7 @@ use crate::ids::TabId;
 use crate::palette_rows::PaletteGroup;
 use crate::picker::Palette;
 use crate::server::Host;
-use crate::zone_view::{SplitAxis, ZoneSpec, ZoneStart, ZoneTreeView};
+use crate::zone_view::{NewAgent, SplitAxis, ZoneSpec, ZoneStart, ZoneTreeView};
 
 use super::overlays::{OverlayKind, PaletteRole};
 use super::tabs::Pick;
@@ -168,9 +168,9 @@ impl Workspace {
                 (agent, None)
             }
             Lister::Chooser => {
-                let agent = cx.new(|cx| {
-                    Agent::spawn_choosing(&profile, &host, dir.clone(), OpenedBy::Window, None, None, cx)
-                });
+                let (profile, host, cwd) = (profile.clone(), host.clone(), dir.clone());
+                let request = NewAgent::Choosing { profile, host, cwd, opened: OpenedBy::Window, first: None, launch: None };
+                let agent = self.starts.agent(request, cx);
                 (agent.clone(), Some(agent))
             }
         };
@@ -378,7 +378,10 @@ impl Workspace {
                 chooser.update(cx, |agent, cx| agent.choose(Some(id), cx));
                 chooser
             }
-            None => cx.new(|cx| Agent::spawn_continuing(&profile, &host, dir, &id, cx)),
+            None => {
+                let request = NewAgent::Continuing { profile: profile.clone(), host: host.clone(), cwd: dir, conversation: id };
+                self.starts.agent(request, cx)
+            }
         };
         let axis = match place {
             Place::SplitRight => SplitAxis::Horizontal,

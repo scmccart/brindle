@@ -1,0 +1,1757 @@
+//! A `Workspace` in a test window holding agent zones (OpenSpec change
+//! `e2e-move-down`, task 4.2, design D4). The window's `Starts` is a test's
+//! (`zone_view::TestStarts`): it records what each start asked for and
+//! makes the zone, over fake requests ([`FakeAgents`]) or over a real core
+//! ([`RealAgents`]). An agent tab opens as a launch opens it
+//! (`Workspace::launch`), so the profile, directory, and kind a start asks
+//! for are what the window's own code decided.
+
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use brindle_remote_protocol::client::SessionInfo;
+
+use super::Window;
+use crate::agent::Agent;
+use crate::agent::model::ChatModel;
+use crate::agent::sink::Sink;
+use crate::agent::spawn::{self, AgentSpawnRequest, OpenedBy};
+use crate::agent::test_support::{Call, FAKE_PROFILE, Zone, added, agent, ready, settle, user};
+use crate::agent::transcript::{
+    AgentState, Continuation, Conversation, Entry, Event, PermissionKind, PermissionOption, PermissionOutcome, StopReason,
+    ToolKind, ToolStatus, TurnState,
+};
+use crate::agent::model::LaunchChoice;
+use crate::agent::{Connect, Requests};
+use crate::config::{Config, ConfigReport};
+use crate::settings::Settings;
+use crate::server::client::real_core::{HEARD_LIMIT, OFFER, RealCore};
+use crate::server::client::{Connection, Session};
+use crate::server::{AgentLink, AgentStart, Host, Unsupported};
+use crate::test_support::wait::eventually;
+use crate::FirstPrompt;
+use crate::workspace::launch::LaunchWith;
+use crate::workspace::{LaunchRequest, Workspace};
+use crate::zone_view::{NewAgent, TestStarts};
+use gpui::AppContext as _;
+
+impl Window {
+    /// The active tab's title as the dump's `--- tab N "TITLE" (active)`
+    /// line quotes it.
+    fn active_title(&mut self) -> Option<String> {
+        let dump = self.dump();
+        dump.lines().find_map(|line| {
+            let rest = line.strip_prefix("--- tab ")?.strip_suffix(" (active)")?;
+            Some(rest.split_once(' ')?.1.to_string())
+        })
+    }
+
+    /// Opens a tab of the config's profile `name` as a launch of it does
+    /// (`Workspace::launch`, `LaunchWith::Profile`).
+    fn launch_profile(&mut self, name: &str) {
+        self.ws.update_in(self.cx, |ws, window, cx| {
+            let profile = Workspace::settings(cx).profile_index(name).unwrap_or_else(|| panic!("no profile {name:?}"));
+            ws.launch(LaunchRequest::profile(profile), window, cx);
+        });
+        self.settle();
+    }
+
+    /// Lets the agent zones take what reached their sinks, past their
+    /// pacing, and the window what they told it.
+    fn settle_agents(&mut self) {
+        settle(self.cx);
+    }
+
+    /// Opens a tab of the agent profile `name` as `brindle agent NAME -p
+    /// FIRST` does (`LaunchWith::Agent`), with no launch directory.
+    fn launch_agent(&mut self, name: &str, first: &str) {
+        self.ws.update_in(self.cx, |ws, window, cx| {
+            let profile = Workspace::settings(cx).profile_index(name).unwrap_or_else(|| panic!("no profile {name:?}"));
+            let first = Some(FirstPrompt::new(first.to_string()).expect("a first prompt"));
+            let with = LaunchWith::Agent { launched_in: None, first, choose: None };
+            ws.launch(LaunchRequest { profile, with, cwd: None }, window, cx);
+        });
+        self.settle();
+    }
+
+    /// The active zone's `--- agent` line, after its name.
+    fn agent_line(&mut self) -> String {
+        self.line("agent").unwrap_or_default()
+    }
+
+    /// Whether the active zone's `--- agent` line has the field `field`
+    /// (`NAME=VALUE`, a value with no space).
+    fn agent_has(&mut self, field: &str) -> bool {
+        self.agent_line().split(' ').any(|f| f == field)
+    }
+
+    /// The text after `--- PREFIX ` of each dump line that has it, in order.
+    fn lines_of(&mut self, prefix: &str) -> Vec<String> {
+        let prefix = format!("--- {prefix} ");
+        self.dump().lines().filter_map(|line| line.strip_prefix(&prefix)).map(str::to_string).collect()
+    }
+
+    /// The open palette's row labels, without their keys.
+    fn palette_labels(&mut self) -> Vec<String> {
+        let (_, rows) = self.block("palette").expect("the palette is open");
+        rows.iter().map(|row| super::label(row).to_string()).collect()
+    }
+
+    /// Makes the window the focused one, as the user's is, so its active
+    /// tab is in front of the user (GPUI's test window starts inactive).
+    fn activate(&mut self) {
+        self.cx.deactivate_window();
+        self.cx.update(|window, _| window.activate_window());
+        self.settle();
+        assert!(self.cx.update(|window, _| window.is_window_active()), "the window isn't active");
+    }
+
+    /// The notify log's lines written since the last take.
+    fn notices(&mut self) -> Vec<String> {
+        self.notices.take()
+    }
+
+    /// Opens a tab of the agent profile `name` as `brindle agent NAME` with
+    /// `-c` or `-r` (`choose`) does, with no launch directory.
+    fn launch_choosing(&mut self, name: &str, choose: LaunchChoice) {
+        self.ws.update_in(self.cx, |ws, window, cx| {
+            let profile = Workspace::settings(cx).profile_index(name).unwrap_or_else(|| panic!("no profile {name:?}"));
+            let with = LaunchWith::Agent { launched_in: None, first: None, choose: Some(choose) };
+            ws.launch(LaunchRequest { profile, with, cwd: None }, window, cx);
+        });
+        self.settle();
+    }
+
+    /// Makes the app's config `toml`, as a reload of the config file does.
+    fn set_config(&mut self, toml: &str) {
+        let config = Config::parse(toml).expect("the test config").config;
+        self.cx.update(|_, cx| cx.set_global(Settings::new(config, ConfigReport::default(), Vec::new())));
+        self.settle();
+    }
+
+    /// The conversations palette's own line (`--- palette conversations
+    /// …`), after `conversations `.
+    fn conversations_line(&mut self) -> Option<String> {
+        self.lines_of("palette").into_iter().find_map(|line| line.strip_prefix("conversations ").map(str::to_string))
+    }
+
+    /// The open palette's list: its `--- palette list` line, after `list `,
+    /// and its rows as the dump prints them (a row's detail after two
+    /// spaces).
+    fn palette_list(&mut self) -> Option<(String, Vec<String>)> {
+        let dump = self.dump();
+        let mut lines = dump.lines().skip_while(|line| !line.starts_with("--- palette list "));
+        let header = lines.next()?.strip_prefix("--- palette list ")?.to_string();
+        Some((header, lines.take_while(|line| !line.starts_with("--- ")).map(str::to_string).collect()))
+    }
+
+    /// The open palette's rows ([`Window::palette_list`]), none when no
+    /// list shows.
+    fn list_rows(&mut self) -> Vec<String> {
+        self.palette_list().map(|(_, rows)| rows).unwrap_or_default()
+    }
+}
+
+/// A window whose agent zones are each a [`Zone`] over fake requests
+/// (`agent::test_support`), made as its starts ask: of the profile and with
+/// the first prompt the start carried, its session running.
+struct FakeAgents {
+    w: Window,
+    starts: Rc<TestStarts>,
+    /// The zones the starts made, in start order.
+    zones: Rc<RefCell<Vec<Zone>>>,
+}
+
+impl FakeAgents {
+    /// The window under the config `toml`, with one message-terminal tab.
+    fn new(toml: &str) -> Self {
+        let zones: Rc<RefCell<Vec<Zone>>> = Rc::default();
+        let made = zones.clone();
+        let starts = TestStarts::new(move |asked, cx| {
+            let zone = Zone::started(&asked.profile().name, asked.first().cloned(), cx);
+            let agent = zone.agent.clone();
+            made.borrow_mut().push(zone);
+            agent
+        });
+        let w = Window::with_starts(toml, starts.starts());
+        Self { w, starts, zones }
+    }
+
+    /// Folds `events` into the zone of start `n` (from 0), as its session's
+    /// reader does, and lets the zone and the window take them.
+    fn feed(&mut self, n: usize, events: &[Event]) {
+        self.zones.borrow_mut()[n].feed(events);
+        self.w.settle_agents();
+    }
+
+    /// Folds `events` into the zone of start `n` as a replay of its
+    /// conversation (an attach's), started and ended around them.
+    fn replay(&mut self, n: usize, events: &[Event]) {
+        {
+            let mut zones = self.zones.borrow_mut();
+            let zone = &mut zones[n];
+            zone.sink.replay(true);
+            zone.feed(events);
+            zone.sink.replay(false);
+        }
+        self.w.settle_agents();
+    }
+
+    /// The session of start `n`'s zone answers the last request the zone
+    /// sent (a prompt) as sent.
+    fn sent(&mut self, n: usize) {
+        {
+            let mut zones = self.zones.borrow_mut();
+            let zone = &mut zones[n];
+            let request = zone.last_request();
+            zone.sink.reply(request, Ok(()));
+        }
+        self.w.settle_agents();
+    }
+
+    /// What the zone of start `n` sent since the last take.
+    fn calls(&self, n: usize) -> Vec<Call> {
+        self.zones.borrow()[n].take_calls()
+    }
+}
+
+/// A window whose agent zones each run `brindle-fake-acp-agent` on a real
+/// core (`RealCore`, design D3), playing the test's script: each start
+/// opens a session on one connection with Brindle's own client, its
+/// transcript going to the zone's own sink and its requests through the
+/// session (`AgentLink`), as `agent::view::tests::real_core` wires a zone.
+struct RealAgents {
+    w: Window,
+    starts: Rc<TestStarts>,
+    /// Its guard stops the core when the test ends; [`RealAgents::stop`]
+    /// first.
+    core: RealCore,
+    connection: Arc<Connection>,
+    /// The scripts' paths, in the order the test gave them.
+    scripts: Vec<PathBuf>,
+}
+
+impl RealAgents {
+    /// The window under the config `toml`, whose agents play `script`;
+    /// `None` when the test skips for want of the built helpers.
+    fn new(tag: &str, toml: &str, script: &[String]) -> Option<Self> {
+        Self::scripted(tag, toml, |_| vec![script.to_vec()])
+    }
+
+    /// As [`RealAgents::new`], start `n` (from 0) playing the `n`th of the
+    /// scripts `scripts` gives (the last once they run out), given the
+    /// directory for the test's own files ([`RealCore::work`]: records,
+    /// gates).
+    fn scripted(tag: &str, toml: &str, scripts: impl FnOnce(&Path) -> Vec<Vec<String>>) -> Option<Self> {
+        Self::configured(tag, scripts, |_, _| toml.to_string())
+    }
+
+    /// As [`RealAgents::scripted`], the window's config made by `toml`
+    /// from the core and the scripts' paths: what a zone starts itself
+    /// (a continue, New conversation, a listed conversation a stopped zone
+    /// takes) runs the config's profile, which a test points at the fake
+    /// agent and a script of its own ([`fake_on`]).
+    ///
+    /// A start is shaped as its kind shapes it in `Agent`'s own starts
+    /// ([`shaped`]); a zone's own new session starts on the same
+    /// connection ([`connect_on`]).
+    fn configured(
+        tag: &str,
+        scripts: impl FnOnce(&Path) -> Vec<Vec<String>>,
+        toml: impl FnOnce(&RealCore, &[PathBuf]) -> String,
+    ) -> Option<Self> {
+        let core = RealCore::new(tag)?;
+        let paths: Vec<PathBuf> = scripts(core.work()).iter().map(|lines| core.agent_script(lines)).collect();
+        assert!(!paths.is_empty(), "no script");
+        let requests: Vec<AgentSpawnRequest> = paths.iter().map(|path| core.agent_request(path)).collect();
+        let toml = toml(&core, &paths);
+        let scripts = paths;
+        let made = Cell::new(0);
+        let connection = core.connect(&format!("ws-{}", std::process::id()), OFFER);
+        let on = connection.clone();
+        let starts = TestStarts::new(move |asked, cx| {
+            let (sink, feed) = Sink::new();
+            let request = requests[made.get().min(requests.len() - 1)].clone();
+            made.set(made.get() + 1);
+            let (model, request, directory) = shaped(asked, request);
+            let first = on.clone();
+            let session = Session::start_agent_with(move || Ok(first), request, Box::new(sink));
+            let requests = Box::new(AgentLink::of(session)) as Box<dyn Requests>;
+            let connect = connect_on(on.clone());
+            cx.new(|cx| Agent::from_parts(model, feed, Some(requests), "fake-acp".into(), Host::Local, directory, connect, cx))
+        });
+        let w = Window::with_starts(&toml, starts.starts());
+        Some(Self { w, starts, core, connection, scripts })
+    }
+
+    /// Lets the zones take what the client delivered until `done` holds;
+    /// fails, with the dump and the server's logs, when it doesn't within
+    /// the limit.
+    fn until(&mut self, what: &str, mut done: impl FnMut(&mut Window) -> bool) {
+        let w = &mut self.w;
+        let held = eventually(HEARD_LIMIT, || {
+            w.settle_agents();
+            done(w)
+        });
+        if !held {
+            let dump = self.w.dump();
+            panic!("{what} never held; the dump:\n{dump}\n{}", self.core.logs());
+        }
+    }
+
+    /// Waits until the active zone's `--- agent` line has `field` (`NAME=VALUE`).
+    fn until_agent(&mut self, field: &str) {
+        self.until(field, |w| w.agent_has(field));
+    }
+
+    /// Waits until the active zone's agent is ready and its session handed
+    /// over, so the zone sends: the agent can be ready before the session's
+    /// thread hands the session to the zone (decision 2 of
+    /// `agents-client-state-fixes`), and until then the prompt is disabled.
+    fn until_ready(&mut self) {
+        self.until("state=ready with the session running", |w| {
+            w.agent_has("state=ready") && w.line("prompt").is_some_and(|line| line.split(' ').any(|f| f == "status=ready"))
+        });
+    }
+
+    /// The agent sessions the core lists, this client's and detached ones.
+    fn agents_listed(&self) -> Vec<SessionInfo> {
+        let listed = self.connection.list().unwrap_or_else(|error| panic!("listing the sessions: {error:#}"));
+        listed.into_iter().filter(|info| info.agent.is_some()).collect()
+    }
+
+    /// Waits until the agent sessions the core lists satisfy `done`, letting
+    /// the zones take what the client delivered meanwhile.
+    fn until_listed(&mut self, what: &str, mut done: impl FnMut(&[SessionInfo]) -> bool) {
+        let mut listed = Vec::new();
+        let held = eventually(HEARD_LIMIT, || {
+            self.w.settle_agents();
+            listed = self.agents_listed();
+            done(&listed)
+        });
+        if !held {
+            panic!("{what} never held; the core lists {listed:?}\n{}", self.core.logs());
+        }
+    }
+
+    /// Closes the window, which lets the zones and their sessions go, and
+    /// stops the core: the test fails when a process of the server is left.
+    fn stop(self) {
+        let Self { w: Window { ws, cx, .. }, starts, mut core, connection, .. } = self;
+        cx.update(|window, _| window.remove_window());
+        drop(ws);
+        cx.run_until_parked();
+        drop((starts, connection));
+        core.stop();
+    }
+}
+
+/// A real start's zone, as `Agent::spawn`, `Agent::spawn_choosing` and
+/// `Agent::spawn_continuing` make it for what `asked` asked: its model, the
+/// script's `request` shaped as that start shapes its own, and the zone's
+/// directory. The directory is `agent::spawn::directory`'s with no home
+/// directory, so a start that names none (no `-d`, no profile `cwd`) runs
+/// where the core does, as `RealCore::agent_request` has it.
+fn shaped(asked: &NewAgent, request: AgentSpawnRequest) -> (ChatModel, AgentSpawnRequest, Option<PathBuf>) {
+    let (profile, host) = (asked.profile(), Host::Local);
+    let opened = match asked {
+        NewAgent::Spawn { opened, .. } | NewAgent::Choosing { opened, .. } => opened.clone(),
+        NewAgent::Continuing { .. } => OpenedBy::Window,
+    };
+    let directory = spawn::directory(profile, &host, asked.cwd().map(Path::to_path_buf), &opened, None);
+    let cwd = directory.as_ref().map(|dir| dir.to_string_lossy().into_owned()).or(request.cwd);
+    let request = AgentSpawnRequest { cwd, ..request };
+    let name = profile.name.clone();
+    match asked {
+        NewAgent::Spawn { first, .. } => (ChatModel::new(name, first.clone()), request, directory),
+        NewAgent::Choosing { first, launch, .. } => {
+            let shown = Agent::dir_shown(&host, directory.as_deref());
+            (ChatModel::choosing(name, first.clone(), *launch, shown), request.choosing(), directory)
+        }
+        NewAgent::Continuing { conversation, .. } => {
+            let dir = request.cwd.clone().unwrap_or_default();
+            (ChatModel::new(name, None), request.continuing_listed(conversation, &dir), directory)
+        }
+    }
+}
+
+/// A zone's connect that starts each new session of its own (a continue
+/// in a new session, New conversation, a listed conversation a stopped
+/// zone takes) on `connection`, as Brindle's starts it on the process's
+/// connection to the host.
+fn connect_on(connection: Arc<Connection>) -> Connect {
+    Box::new(move |_: Host, start: AgentStart, sink: Sink| -> Result<Box<dyn Requests>, Unsupported> {
+        let AgentStart::Spawn(request) = start else { panic!("the zone attached a session") };
+        let on = connection.clone();
+        let session = Session::start_agent_with(move || Ok(on), request(), Box::new(sink));
+        Ok(Box::new(AgentLink::of(session)))
+    })
+}
+
+/// The config's profiles with the agent profile `Fake` running the fake
+/// agent of `core` on `script`, in `cwd` when given: what a zone's own
+/// start runs.
+fn fake_on(core: &RealCore, script: &Path, cwd: Option<&Path>) -> String {
+    let cwd = cwd.map(|dir| format!("cwd = '{}'\n", dir.display())).unwrap_or_default();
+    format!(
+        "[[profiles]]\nname = \"Shell\"\n\n[[profiles]]\nname = \"Fake\"\ntype = \"agent\"\ncommand = '{}'\nargs = ['{}']\n{cwd}",
+        core.fake_agent().display(),
+        script.display()
+    )
+}
+
+/// The agent gives the conversation the title `title`.
+fn titled(title: &str) -> Event {
+    conversation(Some(title), Continuation::Neither)
+}
+
+/// The agent's conversation, titled `title` (`None`: untitled, or its
+/// title cleared), which a continue can take up as `continuation` says.
+fn conversation(title: Option<&str>, continuation: Continuation) -> Event {
+    let conversation = Conversation {
+        id: "sess-1".into(),
+        cwd: "/home/u/src".into(),
+        continuation,
+        title: title.map(str::to_string),
+        usage: None,
+        retitle: false,
+        details: Default::default(),
+    };
+    Event::Conversation { conversation }
+}
+
+/// The one start an agent tab of the profile `Fake` asked for: a new
+/// conversation opened from the window, in the directory the profile and
+/// the opener give (none asked for), with no first prompt.
+fn assert_one_fake_spawn(asked: &[NewAgent]) {
+    let [start] = asked else { panic!("not one start: {asked:?}") };
+    assert!(matches!(start, NewAgent::Spawn { opened: OpenedBy::Window, first: None, .. }), "{start:?}");
+    assert_eq!(start.profile().name, "Fake", "{start:?}");
+    assert_eq!(start.cwd(), None, "{start:?}");
+}
+
+/// The fixture's own test, over fake requests: an agent tab opened as a
+/// launch opens it is the zone the starts made, titled by the profile's
+/// name until the agent titles its conversation, then by that title.
+#[test]
+fn an_agent_tab_over_fake_requests_takes_its_conversation_s_title() {
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.w.launch_profile("Fake");
+    assert_one_fake_spawn(&f.starts.take_asked());
+    assert_eq!(f.w.tabs(), (2, Some(1)), "the agent tab is the active second tab");
+    assert_eq!(f.w.active_title().as_deref(), Some("\"Fake\""), "the dump:\n{}", f.w.dump());
+
+    f.feed(0, &[ready(), titled("Hello.txt file creation")]);
+    assert_eq!(f.w.active_title().as_deref(), Some("\"Hello.txt file creation\""), "the dump:\n{}", f.w.dump());
+}
+
+/// The fixture's own test, over a real core: the agent, which titles its
+/// conversation once it is ready, retitles the tab through Brindle's client
+/// and the zone's own sink.
+#[test]
+fn an_agent_tab_over_a_real_core_takes_its_conversation_s_title() {
+    let title = r#"{"sessionUpdate":"session_info_update","title":"Hello.txt file creation"}"#;
+    let script = [
+        "expect initialize".to_string(),
+        r#"respond {"protocolVersion":1,"agentInfo":{"name":"Fake Agent","version":"1.0"}}"#.into(),
+        "expect session/new".into(),
+        r#"respond {"sessionId":"s1"}"#.into(),
+        format!(r#"send {{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s1","update":{title}}}}}"#),
+        // Holds the agent until the test stops the core.
+        "expect session/prompt".into(),
+    ];
+    let Some(mut real) = RealAgents::new("ws-title", FAKE_PROFILE, &script) else { return };
+    real.w.launch_profile("Fake");
+    assert_one_fake_spawn(&real.starts.take_asked());
+    assert_eq!(real.w.tabs(), (2, Some(1)), "the agent tab is the active second tab");
+
+    real.until("the tab's title", |w| w.active_title().as_deref() == Some("\"Hello.txt file creation\""));
+    real.stop();
+}
+
+// ---- the agent zone in its window (e2e `C/agent.rs`, task 4.3) ----
+
+/// The turn of a prompt: working.
+fn working() -> Event {
+    Event::Turn { state: TurnState::Working }
+}
+
+/// The turn ended normally.
+fn ended() -> Event {
+    Event::Turn { state: TurnState::Ended { stop: StopReason::EndTurn } }
+}
+
+/// What the dump's `--- agent` line says of a turn that ended normally.
+const ENDED: &str = "turn=ended:end_turn";
+
+/// The agent's commands an agent zone's palette lists and a terminal's
+/// doesn't.
+const AGENT_COMMANDS: [&str; 4] = ["Stop Agent Turn", "Copy Last Agent Message", "Copy Last Code Block", "Scroll Agent to Bottom"];
+
+/// `agent-palette-commands`: the command palette in a ready agent zone
+/// lists the agent's commands, Split Agent Right, Split Terminal Right and
+/// Close Tab, and none that acts on a terminal; in the terminal tab beside
+/// it the palette lists Clear Scrollback and none of the agent's.
+#[test]
+fn an_agent_zones_palette_lists_its_commands_and_a_terminals_none_of_them() {
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.w.launch_profile("Fake");
+    f.feed(0, &[ready()]);
+    assert!(f.w.agent_has("state=ready"), "the dump:\n{}", f.w.dump());
+    f.w.action("open_command_palette");
+    let labels = f.w.palette_labels();
+    let listed = |label: &str| labels.iter().any(|l| l == label);
+    for label in AGENT_COMMANDS.iter().chain(&["Split Agent Right", "Split Terminal Right", "Close Tab"]) {
+        assert!(listed(label), "{label} isn't listed in the agent zone: {labels:?}");
+    }
+    for label in ["Clear Scrollback", "Find", "Scroll to Bottom", "Copy"] {
+        assert!(!listed(label), "{label} is listed in the agent zone: {labels:?}");
+    }
+
+    f.w.keys("escape");
+    f.w.action("activate_tab_1");
+    assert_eq!((f.w.tabs(), f.w.focus().as_str()), ((2, Some(0)), "terminal"), "the terminal tab in front");
+    f.w.action("open_command_palette");
+    let labels = f.w.palette_labels();
+    assert!(labels.iter().any(|l| l == "Clear Scrollback"), "a terminal's palette: {labels:?}");
+    for label in AGENT_COMMANDS {
+        assert!(!labels.iter().any(|l| l == label), "{label} is listed for a terminal: {labels:?}");
+    }
+}
+
+/// A tool call `call_1` reading `main.rs`, as entry 2, with `status`.
+fn reading(status: ToolStatus) -> Event {
+    added(2, Entry::tool("call_1".into(), "Read main.rs".into(), ToolKind::Read, status))
+}
+
+/// `agent-working`: while a tool call runs the zone's last line is the
+/// working row `Read main.rs`, the tab's face spins and the motion clock
+/// runs; split, the new zone is active and the working zone's header spins
+/// too; once the call completes and the turn ends there is no working
+/// row, no spinner, and the clock is stopped. (The `tool_call_update` that
+/// completes the call, through the client from a real core, is
+/// `agent::view::tests::real_core::a_completed_calls_row_closes_and_the_toggle_opens_it`.)
+#[test]
+fn a_working_agent_spins_its_tab_and_header_until_its_turn_ends() {
+    let row = "working \"Read main.rs\"";
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.w.launch_agent("Fake", "hi");
+    f.feed(0, &[ready(), added(1, user("hi")), working(), reading(ToolStatus::InProgress)]);
+    let dump = f.w.dump();
+    let lines: Vec<&str> = dump.lines().collect();
+    let at = lines.iter().position(|line| line.strip_prefix("--- ") == Some(row)).unwrap_or_else(|| panic!("no working row:\n{dump}"));
+    assert!(
+        lines[at - 1].starts_with("--- entry 2 ") && !lines[at..].iter().any(|line| line.starts_with("--- entry ")),
+        "the working row isn't the conversation's last line:\n{dump}"
+    );
+    assert_eq!(f.w.lines_of("spinner"), ["tab=2"], "the dump:\n{dump}");
+    assert_eq!(f.w.line("motion").as_deref(), Some("running"));
+
+    f.w.action("split_agent_right");
+    assert_eq!(f.starts.take_asked().len(), 2, "the split started a second agent");
+    f.feed(1, &[ready()]);
+    assert_eq!(f.w.line("zones").as_deref(), Some("count=2 active=2"), "the dump:\n{}", f.w.dump());
+    assert!(f.w.agent_has("zone=2") && f.w.agent_has("turn=idle"), "the new zone: {}", f.w.agent_line());
+    assert_eq!(f.w.lines_of("spinner"), ["tab=2", "zone=1"], "the dump:\n{}", f.w.dump());
+    assert_eq!(f.w.line("motion").as_deref(), Some("running"));
+
+    f.w.action("focus_zone_left");
+    let completed = Event::ToolChanged {
+        id: crate::agent::transcript::EntryId(2),
+        title: None,
+        kind: None,
+        status: Some(ToolStatus::Completed),
+        locations: None,
+        input: None,
+        result: None,
+        more: None,
+    };
+    f.feed(0, &[completed, added(3, agent("done")), ended()]);
+    assert!(f.w.agent_has("zone=1") && f.w.agent_has(ENDED), "the first zone: {}", f.w.agent_line());
+    assert_eq!(f.w.lines_of("working"), Vec::<String>::new(), "a working row at the end:\n{}", f.w.dump());
+    assert_eq!(f.w.lines_of("spinner"), Vec::<String>::new(), "spinners at the end:\n{}", f.w.dump());
+    assert_eq!(f.w.line("motion").as_deref(), Some("stopped"));
+}
+
+/// The title of the long conversation `agent-earlier-page` attaches.
+const LONG_TITLE: &str = "A long conversation";
+
+/// `agent-earlier-page`'s tab share: a zone whose conversation is replayed,
+/// as an attach replays it, is titled with the conversation's title, which
+/// every page carries. (The newest page with its count is
+/// `remote-agent/tests/agents.rs::a_long_session_attaches_with_its_newest_page_and_fetches_the_rest_back`,
+/// and a relaunch restoring it `agent-earlier-scroll`.)
+#[test]
+fn a_replayed_conversation_titles_its_tab() {
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.w.launch_profile("Fake");
+    assert_eq!(f.w.active_title().as_deref(), Some("\"Fake\""));
+    f.replay(0, &[conversation(Some(LONG_TITLE), Continuation::Neither), ready(), added(1, user("go")), working()]);
+    f.feed(0, &[added(2, agent("message 1")), ended()]);
+    assert_eq!(f.w.active_title(), Some(format!("{LONG_TITLE:?}")), "the dump:\n{}", f.w.dump());
+}
+
+/// The command a permission notice names in `agent-notify`.
+const ASKED: &str = "cargo test";
+
+/// A permission notice's log line: its title, then its body's two lines
+/// joined by a space (the call's kind and title, then the options, reject
+/// first).
+const ASKED_NOTICE: &str = "agent\tFake needs permission\tCommand: cargo test Reject · Allow";
+
+/// A turn's `Done` notice for a tab titled by the profile's name.
+const DONE_NOTICE: &str = "agent\tFake\tDone";
+
+/// The agent starts the tool call `call_1` running [`ASKED`] (entry 2) and
+/// asks permission for it (entry 3), offering `Allow` and `Reject`.
+fn asks() -> [Event; 3] {
+    let option = |id: &str, name: &str, kind| PermissionOption { id: id.into(), name: name.into(), kind };
+    let permission = Entry::Permission {
+        call: Some("call_1".into()),
+        title: ASKED.into(),
+        options: vec![option("allow-once", "Allow", PermissionKind::AllowOnce), option("reject-once", "Reject", PermissionKind::RejectOnce)],
+        outcome: None,
+    };
+    [
+        added(2, Entry::tool("call_1".into(), ASKED.into(), ToolKind::Execute, ToolStatus::Pending)),
+        Event::Turn { state: TurnState::Blocked },
+        added(3, permission),
+    ]
+}
+
+/// Allows the zone's pending permission (entry 3) by keys from its prompt,
+/// as a user does: tab, tab, enter (reject comes first); the zone of start
+/// `n` sends the answer, and the agent's outcome and the turn going on
+/// come back.
+fn allow_by_keys(f: &mut FakeAgents, n: usize) {
+    f.w.keys("tab tab enter");
+    assert_eq!(f.calls(n), [Call::Answer(3, Some("allow-once".into()))], "the answer by keys");
+    let outcome = PermissionOutcome::Selected { option: "allow-once".into() };
+    f.feed(n, &[Event::Answered { id: crate::agent::transcript::EntryId(3), outcome }, working()]);
+}
+
+/// `agent-notify`'s moved runs (its `live` and `replayed` runs stay, for
+/// the relaunch): in a background tab, with the default `when`, a
+/// permission request notifies `Fake needs permission` with the command
+/// and the options, answering it in front raises nothing, and a turn that
+/// ends normally notifies `Done` titled `Fake`; with `when = "always"` the
+/// same turn in the active tab notifies both, and with `agent = false`
+/// nothing.
+#[test]
+fn an_agents_permission_and_done_notify_as_the_settings_say() {
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.w.activate();
+    f.w.launch_agent("Fake", "hi");
+    f.feed(0, &[ready(), added(1, user("hi")), working()]);
+    f.calls(0);
+    f.w.action("activate_tab_1");
+    f.feed(0, &asks());
+    assert_eq!(f.w.notices(), [ASKED_NOTICE], "background: the permission");
+    f.w.action("activate_tab_2");
+    assert!(f.w.agent_has("status=blocked"), "the zone: {}", f.w.agent_line());
+    allow_by_keys(&mut f, 0);
+    assert_eq!(f.w.notices(), Vec::<String>::new(), "answering in front notified");
+    f.w.action("activate_tab_1");
+    f.feed(0, &[added(4, agent("done")), ended()]);
+    assert_eq!(f.w.tabs(), (2, Some(0)), "the terminal tab in front");
+    assert_eq!(f.w.notices(), [DONE_NOTICE], "background: the turn's end");
+
+    for (agent_on, want) in [(true, vec![ASKED_NOTICE, DONE_NOTICE]), (false, Vec::new())] {
+        let mut f = FakeAgents::new(&format!("{FAKE_PROFILE}\n[notifications]\nwhen = \"always\"\nagent = {agent_on}\n"));
+        f.w.activate();
+        f.w.launch_agent("Fake", "hi");
+        f.feed(0, &[ready(), added(1, user("hi")), working()]);
+        f.calls(0);
+        f.feed(0, &asks());
+        allow_by_keys(&mut f, 0);
+        f.feed(0, &[added(4, agent("done")), ended()]);
+        assert!(f.w.agent_has("status=done"), "agent = {agent_on}: {}", f.w.agent_line());
+        assert_eq!(f.w.tabs(), (2, Some(1)), "agent = {agent_on}: the agent tab in front");
+        assert_eq!(f.w.notices(), want, "always, agent = {agent_on}");
+    }
+}
+
+/// The title an agent gives its conversation in `agent-session-title`.
+const NAMED: &str = "Hello.txt file creation";
+
+/// `agent-session-title`: the tab reads the profile's name and the zone's
+/// `--- agent` line the agent's readable name; the agent's title becomes
+/// the tab's title and names the turn's `Done` notice; a cleared title
+/// gives the tab `Fake` back, its notice too; a tab renamed `Build`
+/// through the rename prompt keeps its name after the agent's title, and
+/// the notice adds it after the conversation's title. (The core makes a
+/// two-line title one line,
+/// `remote-agent/src/acp/reduce/text.rs::a_title_names_the_conversation_and_null_or_blank_clears_it`,
+/// and gives the agent's readable title as its name,
+/// `lifecycle.rs::an_answered_session_new_makes_the_agent_ready_with_the_name_initialize_gave`;
+/// the title crossing the client from a real core is
+/// `an_agent_tab_over_a_real_core_takes_its_conversation_s_title`.)
+#[test]
+fn a_conversations_title_names_the_tab_and_its_notices_unless_renamed() {
+    let always = format!("{FAKE_PROFILE}\n[notifications]\nwhen = \"always\"\n");
+    let mut f = FakeAgents::new(&always);
+    f.w.launch_agent("Fake", "hi");
+    f.feed(0, &[ready()]);
+    assert_eq!(f.w.active_title().as_deref(), Some("\"Fake\""), "the profile's name");
+    assert!(f.w.agent_line().contains(" name=\"Fake Agent\" "), "the agent's readable name: {}", f.w.agent_line());
+
+    f.sent(0);
+    f.feed(0, &[added(1, user("hi")), working(), titled(NAMED), added(2, agent("named")), ended()]);
+    assert_eq!(f.w.active_title(), Some(format!("{NAMED:?}")), "the conversation's title");
+    assert_eq!(f.w.notices(), [format!("agent\tFake — {NAMED}\tDone")], "titled");
+
+    f.calls(0);
+    f.w.send("again");
+    f.w.keys("enter");
+    assert_eq!(f.calls(0), [Call::Prompt("again".into())], "the second prompt");
+    f.sent(0);
+    // The turn shows as working first, so its `Done` is a change of status
+    // the typed prompt didn't mark seen.
+    f.feed(0, &[added(3, user("again")), working()]);
+    f.feed(0, &[conversation(None, Continuation::Neither), added(4, agent("cleared")), ended()]);
+    assert_eq!(f.w.active_title().as_deref(), Some("\"Fake\""), "the profile's name again");
+    assert_eq!(f.w.notices(), [DONE_NOTICE], "cleared");
+
+    let mut f = FakeAgents::new(&always);
+    f.w.launch_profile("Fake");
+    f.feed(0, &[ready()]);
+    f.w.action("rename_tab");
+    f.w.send("Build");
+    f.w.action("picker_confirm");
+    f.w.send("hi");
+    f.w.keys("enter");
+    assert!(f.calls(0).contains(&Call::Prompt("hi".into())), "the prompt typed after the rename");
+    f.feed(0, &[added(1, user("hi")), working(), titled(NAMED), added(2, agent("named")), ended()]);
+    assert_eq!(f.w.active_title().as_deref(), Some("\"Build\""), "the manual title wins");
+    assert_eq!(f.w.notices(), [format!("agent\tFake — {NAMED} — Build\tDone")], "renamed");
+}
+
+/// `agent-continue-palette`: in a zone whose agent exited, Continue This
+/// Conversation typed into the command palette and confirmed closes the
+/// palette and asks for the restart the button asks for. (The restart
+/// through the client, `session/resume` and the restart notice, is
+/// `agent::view::tests::real_core::continues::an_exited_agent_is_continued_from_its_button_by_session_resume`.)
+#[test]
+fn continue_this_conversation_from_the_palette_restarts_the_agent() {
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.w.launch_agent("Fake", "hi");
+    let exited = Event::Agent { state: AgentState::Exited { code: Some(1), stderr: "boom".into() } };
+    let turn = [added(1, user("hi")), working(), added(2, agent("Hello!")), ended()];
+    f.feed(0, &[conversation(None, Continuation::Resume), ready()]);
+    f.feed(0, &turn);
+    f.feed(0, &[exited]);
+    assert!(f.w.agent_has("state=exited:1"), "the zone: {}", f.w.agent_line());
+    f.calls(0);
+    f.w.action("open_command_palette");
+    f.w.send("Continue This Conversation");
+    f.w.action("picker_confirm");
+    assert_eq!(f.w.block("palette"), None, "the palette is still open");
+    let calls = f.calls(0);
+    assert!(matches!(calls.as_slice(), [Call::Restart(_)]), "not one restart: {calls:?}");
+}
+
+// ---- the same over a real core: closes, splits, logins, renames ----
+
+/// The fake agent's steps until it is ready, recording every message it
+/// is sent in `record` when given: `initialize` answered offering
+/// `capabilities` (its `agentCapabilities`), then `session/new`.
+fn ready_steps(record: Option<&Path>, capabilities: &str) -> Vec<String> {
+    let mut steps = initialized(record, capabilities);
+    steps.extend(["expect session/new".into(), r#"respond {"sessionId":"s1"}"#.into()]);
+    steps
+}
+
+/// The fake agent's first steps, recording every message it is sent in
+/// `record` when given: `initialize` answered offering `capabilities`.
+fn initialized(record: Option<&Path>, capabilities: &str) -> Vec<String> {
+    let mut steps: Vec<String> = record.map(|path| format!("record-all {}", path.display())).into_iter().collect();
+    steps.extend([
+        "expect initialize".into(),
+        format!(r#"respond {{"protocolVersion":1,"agentInfo":{{"name":"Fake Agent","version":"1.0"}},"agentCapabilities":{capabilities}}}"#),
+    ]);
+    steps
+}
+
+/// A `send` step of a `session/update` whose `update` is `update` (JSON).
+fn update(update: &str) -> String {
+    format!(r#"send {{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s1","update":{update}}}}}"#)
+}
+
+/// The steps of a turn: a prompt, answered with `text`, ended normally.
+fn answers(text: &str) -> [String; 3] {
+    let chunk = format!(r#"{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"{text}"}}}}"#);
+    ["expect session/prompt".into(), update(&chunk), r#"respond {"stopReason":"end_turn"}"#.into()]
+}
+
+/// An agent, ready at once, whose first prompt's turn is held for the
+/// rest of the test.
+fn held() -> Vec<String> {
+    let mut steps = ready_steps(None, "{}");
+    steps.push("expect session/prompt".into());
+    // Holds the turn until the session ends.
+    steps.push("expect session/cancel".into());
+    steps
+}
+
+/// An agent, ready at once, recording what it is sent in `record` when
+/// given, that answers its first prompt with `Hello!`, then idles.
+fn hello(record: Option<&Path>) -> Vec<String> {
+    let mut steps = ready_steps(record, "{}");
+    steps.extend(answers("Hello!"));
+    steps
+}
+
+/// The dump's entry for the answer `Hello!`.
+const ANSWERED: &str = "agent \"Hello!\"";
+
+/// The messages with `method` that the agent recorded in `record`, each as
+/// its `params`.
+fn recorded(record: &Path, method: &str) -> Vec<serde_json::Value> {
+    let text = std::fs::read_to_string(record).unwrap_or_default();
+    let messages = text.lines().filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok());
+    messages.filter(|message| message["method"] == method).map(|message| message["params"].clone()).collect()
+}
+
+/// `agent-close-confirm` (and `windows-agent-close-confirm`, the same
+/// test in the Windows job): Close Zone on a working agent opens the
+/// confirmation naming it, Cancel focused, the turn going on; enter and
+/// escape each cancel it, focus back in the prompt, the zone and its turn
+/// left; on a tab of a working and an idle agent zone Close Tab names only
+/// the working one, and tab, enter closes the tab and ends both agents:
+/// the core lists none.
+#[test]
+fn closing_a_working_agent_asks_first_and_a_closed_tab_ends_its_agents() {
+    let Some(mut real) = RealAgents::scripted("ws-confirm", FAKE_PROFILE, |_| vec![held()]) else { return };
+    real.w.launch_agent("Fake", "hi");
+    real.until_agent("turn=working");
+
+    real.w.action("close_zone");
+    assert_eq!(real.w.line("confirm").as_deref(), Some("close target=zone:1 busy=1:working"), "the dump:\n{}", real.w.dump());
+    assert_eq!(real.w.focus(), "confirm stop=cancel", "Cancel has focus");
+    assert!(real.w.agent_has("turn=working"), "the turn goes on: {}", real.w.agent_line());
+    for key in ["enter", "escape"] {
+        if key == "escape" {
+            real.w.action("close_zone");
+            assert!(real.w.line("confirm").is_some(), "the confirmation again");
+        }
+        real.w.keys(key);
+        assert_eq!(real.w.line("confirm"), None, "{key} left the confirmation open");
+        assert_eq!(real.w.tabs(), (2, Some(1)), "{key}: the tab stays");
+        assert!(real.w.agent_has("turn=working"), "{key}: the turn goes on: {}", real.w.agent_line());
+        assert_eq!(real.w.focus(), "agent stop=prompt", "{key}: focus back in the prompt");
+    }
+
+    real.w.action("split_agent_right");
+    real.until("the split's agent ready", |w| w.agent_has("zone=2") && w.agent_has("state=ready"));
+    real.until_listed("two agent sessions", |listed| listed.len() == 2);
+    real.w.action("close_tab");
+    assert_eq!(real.w.line("confirm").as_deref(), Some("close target=tab:2 busy=1:working"), "the dump:\n{}", real.w.dump());
+    real.w.keys("tab enter");
+    assert_eq!(real.w.line("confirm"), None, "the confirmation closed");
+    assert_eq!(real.w.tabs(), (1, Some(0)), "only the terminal tab is left");
+    real.until_listed("both agents ended", <[SessionInfo]>::is_empty);
+    real.stop();
+}
+
+/// `agent-close-idle`: Close Zone on an agent whose turn ended asks
+/// nothing; the zone and its tab close, and the agent ends: the core no
+/// longer lists it.
+#[test]
+fn closing_an_idle_agent_asks_nothing_and_ends_it() {
+    let Some(mut real) = RealAgents::scripted("ws-idle", FAKE_PROFILE, |_| vec![hello(None)]) else { return };
+    real.w.launch_agent("Fake", "hi");
+    real.until_agent(ENDED);
+    real.until_listed("the agent session", |listed| listed.len() == 1);
+    real.w.action("close_zone");
+    assert_eq!(real.w.line("confirm"), None, "asked");
+    assert_eq!(real.w.tabs(), (1, Some(0)), "the agent tab closed");
+    real.until_listed("the agent ended", <[SessionInfo]>::is_empty);
+    real.stop();
+}
+
+/// `agent-split`: Split Agent Right in an agent tab opens a second agent
+/// zone on the same profile, active, its agent ready and its prompt
+/// focused; the first keeps its turn, and each agent was sent its own
+/// `session/new`.
+#[test]
+fn split_agent_right_starts_a_second_agent_ready_and_focused() {
+    let Some(mut real) = RealAgents::scripted("ws-split", FAKE_PROFILE, |work| {
+        vec![hello(Some(&work.join("first.jsonl"))), hello(Some(&work.join("second.jsonl")))]
+    }) else {
+        return;
+    };
+    real.w.launch_agent("Fake", "hi");
+    real.until("the answer", |w| w.dump().contains(ANSWERED));
+    real.w.action("split_agent_right");
+    real.until("the split's agent ready", |w| w.agent_has("zone=2") && w.agent_has("state=ready"));
+    assert_eq!(real.w.line("zones").as_deref(), Some("count=2 active=2"), "the dump:\n{}", real.w.dump());
+    assert_eq!(real.w.focus(), "agent stop=prompt", "the new zone's prompt has focus");
+    let asked = real.starts.take_asked();
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert!(asked.iter().all(|start| matches!(start, NewAgent::Spawn { .. }) && start.profile().name == "Fake"), "{asked:?}");
+    assert!(asked[1].first().is_none(), "the split's agent has no first prompt: {asked:?}");
+    let work = real.core.work().to_path_buf();
+    for record in ["first.jsonl", "second.jsonl"] {
+        assert_eq!(recorded(&work.join(record), "session/new").len(), 1, "{record}'s session/new");
+    }
+    real.w.action("focus_zone_left");
+    assert!(real.w.agent_has("zone=1") && real.w.agent_has(ENDED), "the first zone: {}", real.w.agent_line());
+    real.stop();
+}
+
+/// `windows-agent-split` (the same test in the Windows job): the split
+/// key, ctrl-shift-alt-e, in a terminal tab opens an agent zone of the only
+/// agent profile beside the terminal, active; a prompt typed there is sent
+/// once, through the client and the core, and answered in that zone.
+#[test]
+fn the_agent_split_key_in_a_terminal_opens_an_agent_beside_it_that_answers() {
+    let Some(mut real) = RealAgents::scripted("ws-beside", FAKE_PROFILE, |work| vec![hello(Some(&work.join("beside.jsonl")))]) else {
+        return;
+    };
+    real.w.keys("ctrl-shift-alt-e");
+    real.until_ready();
+    let asked = real.starts.take_asked();
+    assert!(
+        matches!(asked.as_slice(), [start @ NewAgent::Spawn { .. }] if start.profile().name == "Fake" && start.first().is_none()),
+        "{asked:?}"
+    );
+    assert_eq!(real.w.line("zones").as_deref(), Some("count=2 active=2"), "the dump:\n{}", real.w.dump());
+    assert_eq!(
+        real.w.lines_of("zone"),
+        ["id=1 rect=0,0,0.5,1 kind=terminal profile=\"Shell\"", "id=2 rect=0.5,0,0.5,1 kind=agent profile=\"Fake\" active"]
+    );
+    real.w.send("hi");
+    real.w.keys("enter");
+    real.until("the answer", |w| w.dump().contains(ANSWERED));
+    let entries: Vec<String> = real.w.lines_of("entry").iter().map(|e| e.split_once(' ').map_or(e.clone(), |(_, rest)| rest.to_string())).collect();
+    assert_eq!(entries, ["user \"hi\"", "agent \"Hello!\""], "the dump:\n{}", real.w.dump());
+    let prompts = recorded(&real.core.work().join("beside.jsonl"), "session/prompt");
+    let texts: Vec<&str> = prompts.iter().filter_map(|prompt| prompt["prompt"][0]["text"].as_str()).collect();
+    assert_eq!((prompts.len(), texts.as_slice()), (1, ["hi"].as_slice()), "{prompts:?}");
+    real.stop();
+}
+
+/// Two agent login methods, as `initialize` offers them.
+const TWO_LOGINS: &str =
+    r#"[{"id":"oauth-personal","name":"Log in with Google"},{"id":"api-key","name":"API Key","description":"Use an API key"}]"#;
+
+/// `agent-login-close`: Close Zone on an agent that is logging in asks
+/// nothing (a login is no turn); the tab closes and the agent ends.
+#[test]
+fn closing_an_agent_that_logs_in_asks_nothing_and_ends_it() {
+    let script = vec![
+        "expect initialize".to_string(),
+        format!(r#"respond {{"protocolVersion":1,"agentInfo":{{"name":"Fake Agent","version":"1.0"}},"agentCapabilities":{{}},"authMethods":{TWO_LOGINS}}}"#),
+        "expect session/new".into(),
+        r#"respond-error -32000 "run fake login""#.into(),
+        "expect authenticate".into(),
+        // Holds the login until the session ends.
+        "expect session/new".into(),
+    ];
+    let Some(mut real) = RealAgents::scripted("ws-login", FAKE_PROFILE, |_| vec![script]) else { return };
+    real.w.launch_profile("Fake");
+    real.until("the login's choices", |w| w.lines_of("login").iter().filter(|line| line.starts_with("choice ")).count() == 2);
+    real.w.keys("tab space tab enter");
+    real.until_agent("state=logging-in");
+    real.w.action("close_zone");
+    assert_eq!(real.w.line("confirm"), None, "asked");
+    assert_eq!(real.w.tabs(), (1, Some(0)), "the agent tab closed");
+    real.until_listed("the agent ended", <[SessionInfo]>::is_empty);
+    real.stop();
+}
+
+/// `agent-session-rename`: renaming the tab `Build` through the rename
+/// prompt sends one `session/set_title` with `Build` to an agent offering
+/// titles, and the core then lists the session with that title and the
+/// time the agent last gave; an agent not offering titles is sent nothing
+/// (the record of everything it was sent goes from its first turn to its
+/// next prompt with no rename), and its tab still reads `Build`. (The
+/// sessions palette's words for the listing are
+/// `picker::sessions::tests::an_agent_row_reads_its_conversations_title`.)
+#[test]
+fn renaming_an_agent_tab_retitles_its_conversation_when_the_agent_takes_titles() {
+    let Some(mut real) = RealAgents::scripted("ws-rename", FAKE_PROFILE, |work| {
+        let mut offered = ready_steps(Some(&work.join("offered.jsonl")), r#"{"sessionCapabilities":{"title":{}}}"#);
+        offered.extend(answers("Hello!"));
+        // When the conversation changed, long enough ago to read as its
+        // date whatever the clock.
+        offered.push(update(r#"{"sessionUpdate":"session_info_update","updatedAt":"1970-01-01T00:00:00Z"}"#));
+        offered.extend(["expect session/set_title".into(), "respond {}".into()]);
+        let mut plain = ready_steps(Some(&work.join("plain.jsonl")), "{}");
+        plain.extend(answers("Hello!"));
+        plain.extend(answers("again"));
+        vec![offered, plain]
+    }) else {
+        return;
+    };
+    let work = real.core.work().to_path_buf();
+    let rename = |real: &mut RealAgents| {
+        real.w.launch_agent("Fake", "hi");
+        real.until("the answered turn", |w| w.dump().contains(ANSWERED) && w.agent_has("status=done"));
+        real.w.action("rename_tab");
+        real.w.send("Build");
+        real.w.action("picker_confirm");
+        assert_eq!(real.w.active_title().as_deref(), Some("\"Build\""), "the manual title");
+    };
+
+    rename(&mut real);
+    let offered = work.join("offered.jsonl");
+    real.until("session/set_title", |_| !recorded(&offered, "session/set_title").is_empty());
+    real.until_listed("the listing's title", |listed| {
+        listed.iter().any(|info| {
+            info.agent.as_ref().is_some_and(|agent| {
+                agent.title.as_deref() == Some("Build") && agent.updated_at.as_deref() == Some("1970-01-01T00:00:00Z")
+            })
+        })
+    });
+    assert_eq!(recorded(&offered, "session/set_title"), [serde_json::json!({"sessionId": "s1", "title": "Build"})]);
+
+    rename(&mut real);
+    real.w.send("again");
+    real.w.keys("enter");
+    real.until("the second answer", |w| w.dump().contains("agent \"again\""));
+    let plain = work.join("plain.jsonl");
+    assert_eq!(recorded(&plain, "session/prompt").len(), 2, "both prompts were recorded");
+    assert_eq!(recorded(&plain, "session/set_title"), Vec::<serde_json::Value>::new(), "a rename went to an agent that takes none");
+    // Nor was the core asked: it would have refused, on the notice line.
+    assert_eq!(real.w.line("config"), None, "the dump:\n{}", real.w.dump());
+    assert_eq!(real.w.active_title().as_deref(), Some("\"Build\""), "the manual title");
+    real.stop();
+}
+
+// ---- the conversations palette (e2e `C/conversations.rs`, task 4.4) ----
+
+/// `agentCapabilities` offering `session/list` and `session/resume`.
+const LISTS: &str = r#"{"sessionCapabilities":{"list":{},"resume":{}}}"#;
+
+/// What the conversations palette's line ends with once it has listed.
+const LISTED: &str = "state=listed more=no";
+
+/// A `respond` step answering `session/list` with the conversations `rows`
+/// (an id and a title) of `dir`, and the cursor of the `next` page.
+fn listed(dir: &Path, rows: &[(&str, Option<&str>)], next: Option<&str>) -> String {
+    let sessions: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|(id, title)| {
+            let mut entry = serde_json::json!({ "sessionId": id, "cwd": dir.display().to_string() });
+            if let Some(title) = title {
+                entry["title"] = serde_json::json!(title);
+            }
+            entry
+        })
+        .collect();
+    let mut result = serde_json::json!({ "sessions": sessions });
+    if let Some(next) = next {
+        result["nextCursor"] = serde_json::json!(next);
+    }
+    format!("respond {result}")
+}
+
+/// An agent started to choose, recording in `record`: it lists `rows` of
+/// `dir`, then continues the one chosen by `session/resume`.
+fn chooser(record: &Path, dir: &Path, rows: &[(&str, Option<&str>)]) -> Vec<String> {
+    let mut steps = initialized(Some(record), LISTS);
+    steps.extend(["expect session/list".into(), listed(dir, rows, None), "expect session/resume".into(), "respond {}".into()]);
+    steps
+}
+
+/// An agent recording in `record`, offering `capabilities`, that answers
+/// its first prompt `Hello!`, waits for the gate `exit` in `work`, then
+/// exits with status 1.
+fn turn_then_exit(work: &Path, record: &str, capabilities: &str) -> Vec<String> {
+    let mut steps = ready_steps(Some(&work.join(record)), capabilities);
+    steps.extend(answers("Hello!"));
+    steps.extend([format!("wait-file {}", work.join("exit").display()), "exit 1".into()]);
+    steps
+}
+
+/// The `sessionId`s of the `session/resume`s the agent recorded in `record`.
+fn resumed(record: &Path) -> Vec<serde_json::Value> {
+    recorded(record, "session/resume").into_iter().map(|params| params["sessionId"].clone()).collect()
+}
+
+impl RealAgents {
+    /// Waits until the conversations palette's line satisfies `done`.
+    fn until_listed_line(&mut self, what: &str, done: impl Fn(&str) -> bool) {
+        self.until(what, |w| w.conversations_line().is_some_and(|line| done(&line)));
+    }
+
+    /// Opens the gate `name` in the test's directory, where a script's
+    /// `wait-file` waits.
+    fn open(&self, name: &str) {
+        std::fs::write(self.core.work().join(name), "").expect("the gate");
+    }
+}
+
+/// `agent-conversations-list`: from a ready agent zone, Conversations…
+/// lists through the zone's own agent, the only one started: the palette's
+/// line names the profile and the directory, its rows a titled and an
+/// untitled conversation, and More… appends the next page. From the
+/// terminal tab, with the agent zone closed, Continue a Conversation starts
+/// an agent choosing, whose empty list says so, and that starts no
+/// conversation.
+#[test]
+fn a_zones_agent_lists_its_conversations_and_one_started_from_a_shell_lists_none() {
+    let Some(mut real) = RealAgents::configured(
+        "ws-list",
+        |work| {
+            let mut zone = ready_steps(Some(&work.join("zone.jsonl")), LISTS);
+            let first = [("c1", Some("Fix the flaky upload test")), ("7f3a9c00", None)];
+            zone.extend(["expect session/list".into(), listed(work, &first, Some("p2"))]);
+            zone.extend(["expect session/list".into(), listed(work, &[("c3", Some("Third"))], None)]);
+            let mut empty = initialized(Some(&work.join("empty.jsonl")), LISTS);
+            empty.extend(["expect session/list".into(), listed(work, &[], None)]);
+            vec![zone, empty]
+        },
+        |core, scripts| fake_on(core, &scripts[0], Some(core.work())),
+    ) else {
+        return;
+    };
+    let work = real.core.work().to_path_buf();
+    real.w.launch_profile("Fake");
+    real.until_ready();
+    real.w.action("agent_conversations");
+    real.until_listed_line("the first page", |line| line.ends_with("state=listed more=yes"));
+    real.w.action("list_last");
+    real.w.action("picker_confirm");
+    real.until_listed_line("the next page", |line| line.ends_with(LISTED));
+    let line = real.w.conversations_line().unwrap_or_default();
+    let name = work.file_name().expect("a directory name").to_string_lossy().into_owned();
+    assert!(line.starts_with("profile=\"Fake\" dir=") && line.contains(&name), "the profile and directory: {line}");
+    assert_eq!(real.w.list_rows(), ["Fix the flaky upload test", "Untitled 7f3a9c", "Third"]);
+    assert_eq!(recorded(&work.join("zone.jsonl"), "initialize").len(), 1, "the zone's own agent listed");
+    assert_eq!(real.starts.take_asked().len(), 1, "an agent was started for the list");
+
+    real.w.keys("escape");
+    real.w.action("close_zone");
+    assert_eq!(real.w.tabs(), (1, Some(0)), "the agent tab closed");
+    real.w.action("agent_continue_conversation");
+    real.until_listed_line("the empty list", |line| line.ends_with("state=empty more=no"));
+    assert_eq!(real.w.list_rows(), Vec::<String>::new(), "no rows");
+    let asked = real.starts.take_asked();
+    assert!(matches!(asked.as_slice(), [NewAgent::Choosing { launch: None, .. }]), "{asked:?}");
+    assert_eq!(recorded(&work.join("empty.jsonl"), "session/new"), Vec::<serde_json::Value>::new(), "the chooser started a conversation");
+    real.stop();
+}
+
+/// `agent-conversations-list`'s question: with two agent profiles,
+/// Continue a Conversation asks which, the profiles its rows, and lists
+/// nothing and starts nothing before one is chosen.
+#[test]
+fn continue_a_conversation_asks_which_of_two_agent_profiles_first() {
+    let mut f = FakeAgents::new(&format!("{FAKE_PROFILE}\n[[profiles]]\nname = \"Other\"\ntype = \"agent\"\ncommand = \"other-acp\"\n"));
+    f.w.action("agent_continue_conversation");
+    let rows = f.w.list_rows();
+    let asked: Vec<&str> = rows.iter().map(|row| row.split("  ").next().unwrap_or_default()).collect();
+    assert_eq!(asked, ["Fake", "Other"], "the agent profiles asked");
+    assert_eq!(f.w.conversations_line(), None, "something was listed");
+    assert!(f.starts.take_asked().is_empty(), "an agent was started");
+}
+
+/// `agent-conversations-open`, from a shell: a conversation listed by an
+/// agent started for the list is chosen, and the palette asks where, Split
+/// Right highlighted, with no list line; escape goes back to the list.
+/// Split Right opens the conversation in a split of the terminal through
+/// that agent, ready and active: it alone was started, resumed `c1`, and
+/// started no conversation. With that zone closed, New Tab opens the next
+/// chooser's in a new, active tab the same way.
+#[test]
+fn a_conversation_chosen_from_a_shell_asks_where_and_opens_through_its_lister() {
+    let Some(mut real) = RealAgents::configured(
+        "ws-open",
+        |work| {
+            let first = [("c1", Some("First"))];
+            vec![chooser(&work.join("split.jsonl"), work, &first), chooser(&work.join("tab.jsonl"), work, &first)]
+        },
+        |core, scripts| fake_on(core, &scripts[0], Some(core.work())),
+    ) else {
+        return;
+    };
+    let work = real.core.work().to_path_buf();
+    real.w.action("agent_continue_conversation");
+    real.until_listed_line("the list", |line| line.ends_with(LISTED));
+    real.w.action("picker_confirm");
+    let (header, rows) = real.w.palette_list().expect("the question");
+    assert_eq!(rows, ["Split Right", "Split Down", "New Tab"], "the question");
+    assert!(header.ends_with(" highlighted=0"), "Split Right first: {header}");
+    assert_eq!(real.w.conversations_line(), None, "the question has a list line");
+    real.w.keys("escape");
+    assert!(real.w.conversations_line().is_some_and(|line| line.ends_with(LISTED)), "the list again:\n{}", real.w.dump());
+    assert_eq!(real.w.list_rows(), ["First"], "the list again");
+
+    real.w.action("picker_confirm");
+    real.w.action("picker_confirm");
+    real.until_ready();
+    assert_eq!(real.w.line("zones").as_deref(), Some("count=2 active=2"), "a split, active:\n{}", real.w.dump());
+    assert_eq!(real.w.tabs(), (1, Some(0)), "no tab");
+    let asked = real.starts.take_asked();
+    assert!(matches!(asked.as_slice(), [NewAgent::Choosing { .. }]), "one start: {asked:?}");
+    let split = work.join("split.jsonl");
+    assert_eq!(recorded(&split, "initialize").len(), 1, "one start for the list and the choice");
+    assert_eq!(resumed(&split), [serde_json::json!("c1")]);
+    assert_eq!(recorded(&split, "session/new").len(), 0, "a new conversation");
+
+    real.w.action("close_zone");
+    assert_eq!(real.w.line("zones"), None, "the split closed");
+    real.w.action("agent_continue_conversation");
+    real.until_listed_line("the list", |line| line.ends_with(LISTED));
+    real.w.action("picker_confirm");
+    real.w.action("list_last");
+    real.w.action("picker_confirm");
+    real.until_ready();
+    assert_eq!(real.w.tabs(), (2, Some(1)), "a new tab, active");
+    assert_eq!(real.w.line("zones"), None, "a split");
+    let tab = work.join("tab.jsonl");
+    assert_eq!(recorded(&tab, "initialize").len(), 1, "one start for the list and the choice");
+    assert_eq!(resumed(&tab), [serde_json::json!("c1")]);
+    assert_eq!(recorded(&tab, "session/new").len(), 0, "a new conversation");
+    real.stop();
+}
+
+/// `agent-conversations-open`, with a zone showing a conversation: from
+/// the terminal tab, Continue a Conversation lists through that zone's
+/// agent and marks its conversation `open`; choosing it shows the zone's
+/// tab with its prompt focused, starting nothing. From the zone,
+/// Conversations… and another conversation ask where.
+#[test]
+fn a_conversation_a_zone_shows_is_marked_open_and_choosing_it_shows_the_zone() {
+    let Some(mut real) = RealAgents::configured(
+        "ws-shown",
+        |work| {
+            let mut zone = ready_steps(Some(&work.join("zone.jsonl")), LISTS);
+            zone.extend(["expect session/list".into(), listed(work, &[("s1", Some("Current"))], None)]);
+            zone.extend(["expect session/list".into(), listed(work, &[("c9", Some("Other"))], None)]);
+            vec![zone]
+        },
+        |core, scripts| fake_on(core, &scripts[0], Some(core.work())),
+    ) else {
+        return;
+    };
+    let work = real.core.work().to_path_buf();
+    real.w.launch_profile("Fake");
+    real.until_ready();
+    assert_eq!(real.starts.take_asked().len(), 1);
+    real.w.action("activate_tab_1");
+    real.w.action("agent_continue_conversation");
+    real.until_listed_line("the list", |line| line.ends_with(LISTED));
+    assert_eq!(real.w.list_rows(), ["Current  open"], "the open mark");
+    real.w.action("picker_confirm");
+    assert_eq!(real.w.tabs(), (2, Some(1)), "the zone's tab is active");
+    assert_eq!(real.w.focus(), "agent stop=prompt", "the zone has focus");
+    assert!(real.starts.take_asked().is_empty(), "an agent was started");
+    assert_eq!(recorded(&work.join("zone.jsonl"), "initialize").len(), 1, "the agent was started again");
+
+    real.w.action("agent_conversations");
+    real.until_listed_line("the zone's list", |line| line.ends_with(LISTED));
+    real.w.action("picker_confirm");
+    assert_eq!(real.w.list_rows(), ["Split Right", "Split Down", "New Tab"], "a running agent asks");
+    real.stop();
+}
+
+/// `agent-conversations-stopped`: an agent offering to list and resume
+/// exits after a turn. Its prompt line offers continue, conversations and
+/// new; with its profile gone from the config, none, and back, two tabs
+/// from the prompt reach Conversations…. It starts an agent choosing, and
+/// a choice takes the conversation in place: no split, the zone ready
+/// through that agent, which alone was started for it and resumed `c1`.
+#[test]
+fn a_stopped_zones_conversations_take_a_choice_in_place() {
+    let Some(mut real) = RealAgents::configured(
+        "ws-stopped",
+        |work| vec![turn_then_exit(work, "first.jsonl", LISTS), chooser(&work.join("second.jsonl"), work, &[("c1", Some("First"))])],
+        |core, scripts| fake_on(core, &scripts[0], Some(core.work())),
+    ) else {
+        return;
+    };
+    let work = real.core.work().to_path_buf();
+    let config = fake_on(&real.core, &real.scripts[0], Some(&work));
+    real.w.launch_agent("Fake", "hi");
+    real.until("the answered turn", |w| w.dump().contains(ANSWERED) && w.agent_has(ENDED));
+    real.open("exit");
+    real.until_agent("state=exited:1");
+    let buttons = |w: &mut Window| w.line("prompt").unwrap_or_default().ends_with("actions=continue,conversations,new");
+    assert!(buttons(&mut real.w), "the buttons: {:?}", real.w.line("prompt"));
+    real.w.set_config("[[profiles]]\nname = \"Shell\"\n");
+    assert!(real.w.dump().contains("continue=none:profile-gone"), "the dump:\n{}", real.w.dump());
+    assert!(!real.w.line("prompt").unwrap_or_default().contains("actions="), "buttons: {:?}", real.w.line("prompt"));
+    real.w.set_config(&config);
+    assert!(buttons(&mut real.w), "the buttons again: {:?}", real.w.line("prompt"));
+
+    real.w.keys("tab tab");
+    assert_eq!(real.w.focus(), "agent stop=conversations", "the second stop");
+    real.w.keys("enter");
+    real.until_listed_line("the list", |line| line.ends_with(LISTED));
+    real.w.action("picker_confirm");
+    real.until_ready();
+    assert_eq!((real.w.line("zones"), real.w.tabs()), (None, (2, Some(1))), "in place, no split");
+    let asked = real.starts.take_asked();
+    assert!(matches!(asked.as_slice(), [NewAgent::Spawn { .. }, NewAgent::Choosing { launch: None, .. }]), "{asked:?}");
+    let second = work.join("second.jsonl");
+    assert_eq!(resumed(&second), [serde_json::json!("c1")], "c1 wasn't resumed");
+    assert_eq!(recorded(&second, "initialize").len(), 1, "one start for the list and the choice");
+    real.stop();
+}
+
+/// `agent-conversations-stopped`'s New conversation: three tabs from the
+/// exited agent's prompt reach it, and it starts the profile's agent in a
+/// new session (`session/new`, nothing resumed) in place of the old one,
+/// whose conversation goes from the zone.
+#[test]
+fn a_stopped_zones_new_conversation_starts_a_new_session() {
+    let Some(mut real) = RealAgents::configured(
+        "ws-anew",
+        |work| vec![turn_then_exit(work, "first.jsonl", LISTS), ready_steps(Some(&work.join("second.jsonl")), LISTS)],
+        |core, scripts| fake_on(core, &scripts[1], Some(core.work())),
+    ) else {
+        return;
+    };
+    let work = real.core.work().to_path_buf();
+    real.w.launch_agent("Fake", "hi");
+    real.until("the answered turn", |w| w.dump().contains(ANSWERED) && w.agent_has(ENDED));
+    real.open("exit");
+    real.until_agent("state=exited:1");
+    real.w.keys("tab tab tab");
+    assert_eq!(real.w.focus(), "agent stop=new", "the third stop");
+    real.w.keys("enter");
+    real.until_ready();
+    let second = work.join("second.jsonl");
+    assert_eq!((recorded(&second, "session/new").len(), resumed(&second)), (1, Vec::new()), "a new conversation");
+    assert_eq!(real.w.lines_of("entry"), Vec::<String>::new(), "the old conversation stayed");
+    assert_eq!(real.starts.take_asked().len(), 1, "the window started the new session");
+    real.stop();
+}
+
+/// `agent-conversations-failures`: Conversations… in a zone whose agent
+/// can't list puts the palette in `failed` saying so; one whose
+/// `session/list` fails shows the agent's words; and `brindle agent -c`
+/// whose resume the agent refuses sends the zone back to choosing with the
+/// agent's words and its Conversations… and New conversation.
+#[test]
+fn a_listing_or_a_continue_that_fails_says_why() {
+    let Some(mut real) = RealAgents::configured(
+        "ws-failed",
+        |work| {
+            let unlisted = ready_steps(None, r#"{"sessionCapabilities":{"resume":{}}}"#);
+            let mut error = ready_steps(None, LISTS);
+            error.extend(["expect session/list".into(), r#"respond-error -32603 "the index is locked""#.into()]);
+            let mut refused = initialized(None, LISTS);
+            refused.extend(["expect session/list".into(), listed(work, &[("c1", Some("First"))], None)]);
+            refused.extend(["expect session/resume".into(), r#"respond-error -32603 "c1 is gone""#.into()]);
+            vec![unlisted, error, refused]
+        },
+        |core, scripts| fake_on(core, &scripts[2], Some(core.work())),
+    ) else {
+        return;
+    };
+    for (why, done) in [("the agent can't list", "why=\"the agent can't list conversations\""), ("the agent's words", "the index is locked")] {
+        real.w.launch_profile("Fake");
+        real.until_ready();
+        real.w.action("agent_conversations");
+        real.until_listed_line(why, |line| line.contains("state=failed") && line.contains(done));
+        real.w.keys("escape");
+        real.w.action("close_zone");
+        assert_eq!(real.w.tabs(), (1, Some(0)), "{why}: the agent tab closed");
+    }
+
+    real.w.launch_choosing("Fake", LaunchChoice::Last);
+    real.until("the refusal", |w| w.line("prompt").is_some_and(|line| line.contains("c1 is gone")));
+    assert!(real.w.agent_has("state=choosing"), "back to choosing: {}", real.w.agent_line());
+    let prompt = real.w.line("prompt").unwrap_or_default();
+    assert!(prompt.ends_with("actions=conversations,new"), "{prompt}");
+    real.stop();
+}
+
+/// `windows-agent-continue-latest` (the Windows job runs this test):
+/// `brindle agent Fake -c` starts the agent
+/// choosing, and it continues the first listed conversation, `c1`: ready,
+/// one start, and no new conversation.
+#[test]
+fn an_agent_launched_to_continue_resumes_the_first_listed_conversation() {
+    let Some(mut real) = RealAgents::configured(
+        "ws-latest",
+        |work| vec![chooser(&work.join("latest.jsonl"), work, &[("c1", Some("First")), ("c2", None)])],
+        |core, scripts| fake_on(core, &scripts[0], Some(core.work())),
+    ) else {
+        return;
+    };
+    let record = real.core.work().join("latest.jsonl");
+    real.w.launch_choosing("Fake", LaunchChoice::Last);
+    real.until_ready();
+    let asked = real.starts.take_asked();
+    assert!(matches!(asked.as_slice(), [NewAgent::Choosing { launch: Some(LaunchChoice::Last), .. }]), "{asked:?}");
+    assert_eq!(resumed(&record), [serde_json::json!("c1")], "the first listed wasn't continued");
+    assert_eq!((recorded(&record, "initialize").len(), recorded(&record, "session/new").len()), (1, 0), "one start, no new conversation");
+    real.stop();
+}
+
+// ---- the agent's options (e2e `C/agent_options.rs`, task 4.4) ----
+
+/// What the dump shows once the agent's two commands are in.
+const COMMANDS_IN: &str = "--- commands count=2";
+
+/// `agentCapabilities` offering `session/resume`.
+const RESUMES: &str = r#"{"sessionCapabilities":{"resume":{}}}"#;
+
+/// v1's `modes`, in mode `current`: Default and Plan.
+fn modes_in(current: &str) -> serde_json::Value {
+    serde_json::json!({"currentModeId": current, "availableModes": [
+        {"id": "default", "name": "Default"}, {"id": "plan", "name": "Plan"}]})
+}
+
+/// The config options: a model select at `model` and a `fast` toggle `fast`.
+fn config_options(model: &str, fast: bool) -> serde_json::Value {
+    serde_json::json!([
+        {"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": model,
+         "options": [{"value": "opus", "name": "Opus"}, {"value": "sonnet", "name": "Sonnet"}]},
+        {"id": "fast", "name": "Fast", "category": "speed", "type": "boolean", "currentValue": fast}])
+}
+
+/// A `respond` step answering a set with the options at `model` and `fast`.
+fn options_answer(model: &str, fast: bool) -> String {
+    format!("respond {}", serde_json::json!({"configOptions": config_options(model, fast)}))
+}
+
+/// A `send` step of the agent's commands `compact` and `review`.
+fn commands_step() -> String {
+    let commands = ["compact", "review"].map(|name| serde_json::json!({"name": name, "description": format!("Runs {name}")}));
+    update(&serde_json::json!({"sessionUpdate": "available_commands_update", "availableCommands": commands}).to_string())
+}
+
+/// An agent recording in `record`, offering `capabilities`, that answers
+/// `session/new` with the options in mode `default` (the model at Opus,
+/// Fast off) and sends its two commands; the test adds the rest.
+fn offering(record: &Path, capabilities: &str) -> Vec<String> {
+    let answer = serde_json::json!({"sessionId": "s1", "modes": modes_in("default"), "configOptions": config_options("opus", false)});
+    let mut steps = initialized(Some(record), capabilities);
+    steps.extend(["expect session/new".into(), format!("respond {answer}"), commands_step()]);
+    steps
+}
+
+/// The values of option `option` the agent recorded in `record` it was
+/// asked to set, in order.
+fn config_sets(record: &Path, option: &str) -> Vec<serde_json::Value> {
+    let sets = recorded(record, "session/set_config_option").into_iter().filter(|params| params["configId"] == option);
+    sets.map(|params| params["value"].clone()).collect()
+}
+
+/// The modes the agent recorded in `record` it was asked to set, in order.
+fn mode_sets(record: &Path) -> Vec<serde_json::Value> {
+    recorded(record, "session/set_mode").into_iter().map(|params| params["modeId"].clone()).collect()
+}
+
+/// The methods of the requests and notices the agent recorded in `record`,
+/// in order.
+fn methods(record: &Path) -> Vec<String> {
+    let text = std::fs::read_to_string(record).unwrap_or_default();
+    let messages = text.lines().filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok());
+    messages.filter_map(|message| message["method"].as_str().map(str::to_string)).collect()
+}
+
+impl Window {
+    /// The active zone's `--- option id="ID" …` line for option `id`, after
+    /// its id.
+    fn option_line(&mut self, id: &str) -> Option<String> {
+        let prefix = format!("id={id:?} ");
+        self.lines_of("option").into_iter().find_map(|line| line.strip_prefix(&prefix).map(str::to_string))
+    }
+
+    /// Whether option `id`'s line has `text`.
+    fn option_has(&mut self, id: &str, text: &str) -> bool {
+        self.option_line(id).is_some_and(|line| line.contains(text))
+    }
+
+    /// The active zone's notices in its conversation, each its entry's text
+    /// after `notice `.
+    fn zone_notices(&mut self) -> Vec<String> {
+        let entries = self.lines_of("entry");
+        let texts = entries.iter().map(|entry| entry.split_once(' ').map_or(entry.as_str(), |(_, text)| text));
+        texts.filter_map(|text| text.strip_prefix("notice ")).map(str::to_string).collect()
+    }
+
+    /// Chooses Sonnet in the options palette, by its rows (Mode, Model,
+    /// Fast): down to Model opens its choices, down to Sonnet sets it.
+    fn choose_sonnet(&mut self) {
+        self.action("agent_options");
+        self.keys("down");
+        self.action("picker_confirm");
+        self.keys("down");
+        self.action("picker_confirm");
+    }
+}
+
+/// `agent-option-set`: the zone's three option lines; Agent Options lists
+/// `Mode: Default`, `Model: Opus`, and `Fast: off`, and choosing Sonnet
+/// closes the palette and sends one `set_config_option` through the
+/// client, the model at Opus until the agent answers; once it has, Sonnet,
+/// and the agent's own `config_option_update` turns Fast on.
+#[test]
+fn an_option_chosen_in_the_palette_is_set_once_the_agent_answers() {
+    let Some(mut real) = RealAgents::scripted("ws-option", FAKE_PROFILE, |work| {
+        let mut steps = offering(&work.join("held.jsonl"), "{}");
+        steps.extend([
+            "expect session/set_config_option".into(),
+            format!("wait-file {}", work.join("answer").display()),
+            options_answer("sonnet", false),
+            update(&serde_json::json!({"sessionUpdate": "config_option_update", "configOptions": config_options("sonnet", true)}).to_string()),
+        ]);
+        vec![steps]
+    }) else {
+        return;
+    };
+    let record = real.core.work().join("held.jsonl");
+    real.w.launch_profile("Fake");
+    real.until("the lists", |w| w.agent_has("state=ready") && w.dump().contains(COMMANDS_IN));
+    real.until_ready();
+    assert_eq!(real.w.option_line("mode").as_deref(), Some("category=mode kind=select current=\"default\" name=\"Mode\" choices=2"));
+    assert_eq!(real.w.option_line("model").as_deref(), Some("category=model kind=select current=\"opus\" name=\"Model\" choices=2"));
+    assert_eq!(real.w.option_line("fast").as_deref(), Some("category=other:speed kind=toggle current=off name=\"Fast\""));
+    real.w.action("agent_options");
+    assert_eq!(real.w.list_rows(), ["Mode: Default", "Model: Opus", "Fast: off"], "the palette");
+    real.w.keys("escape");
+
+    real.w.choose_sonnet();
+    assert_eq!(real.w.block("palette"), None, "the palette is still open");
+    real.until("the set", |_| !config_sets(&record, "model").is_empty());
+    assert_eq!(config_sets(&record, "model"), [serde_json::json!("sonnet")]);
+    assert!(real.w.option_has("model", "current=\"opus\""), "before the answer: {:?}", real.w.option_line("model"));
+    real.open("answer");
+    real.until("the agent's answer and its own update", |w| w.option_has("model", "current=\"sonnet\"") && w.option_has("fast", "current=on"));
+    real.stop();
+}
+
+/// `agent-option-refused`: a second set typed while the first is
+/// unanswered is refused by the core, its reason on the window's notice
+/// line, and never reaches the agent; in a second zone, the agent's own
+/// refusal of a set is a `didn't change Model` notice in the conversation
+/// with its words, the model still Opus.
+#[test]
+fn a_set_the_core_or_the_agent_refuses_says_why() {
+    let Some(mut real) = RealAgents::scripted("ws-refused", FAKE_PROFILE, |work| {
+        let mut held = offering(&work.join("held.jsonl"), "{}");
+        held.extend(["expect session/set_config_option".into(), format!("wait-file {}", work.join("never").display())]);
+        let mut refused = offering(&work.join("refused.jsonl"), "{}");
+        refused.extend(["expect session/set_config_option".into(), r#"respond-error -32602 "model unavailable""#.into()]);
+        vec![held, refused]
+    }) else {
+        return;
+    };
+    let work = real.core.work().to_path_buf();
+    real.w.launch_profile("Fake");
+    real.until("the lists", |w| w.agent_has("state=ready") && w.dump().contains(COMMANDS_IN));
+    real.until_ready();
+    for command in ["/model sonnet", "/mode plan"] {
+        real.w.send(command);
+        real.w.keys("enter");
+    }
+    real.until("the refusal", |w| w.line("config").is_some_and(|line| line.contains("Mode wasn't changed")));
+    let line = real.w.line("config").unwrap_or_default();
+    assert!(line.contains("hasn't been answered yet"), "config line {line:?}");
+    assert_eq!(config_sets(&work.join("held.jsonl"), "model"), [serde_json::json!("sonnet")], "the first set");
+    assert_eq!(mode_sets(&work.join("held.jsonl")), Vec::<serde_json::Value>::new(), "the second set reached the agent");
+
+    real.w.launch_profile("Fake");
+    real.until("the second zone's lists", |w| w.agent_has("state=ready") && w.dump().contains(COMMANDS_IN));
+    real.until_ready();
+    real.w.send("/model sonnet");
+    real.w.keys("enter");
+    real.until("the agent's refusal", |w| w.zone_notices().iter().any(|notice| notice.contains("model unavailable")));
+    let notices = real.w.zone_notices();
+    assert!(notices.iter().any(|notice| notice.contains("didn't change Model") && notice.contains("model unavailable")), "{notices:?}");
+    assert!(real.w.option_has("model", "current=\"opus\""), "{:?}", real.w.option_line("model"));
+    real.stop();
+}
+
+/// `agent-option-set-back`: the user sets Sonnet in the options palette
+/// and steps the mode to Plan; the agent exits, and Continue starts one,
+/// through the client, that answers `session/resume` with its defaults:
+/// the core sets the model, then the mode, back before the agent is ready
+/// (its methods in that order), the zone shows Sonnet and Plan, the
+/// conversation says both were set back, and the user's `Mode:` notice is
+/// the only one.
+#[test]
+fn a_continued_agent_has_the_users_model_and_mode_set_back() {
+    let Some(mut real) = RealAgents::configured(
+        "ws-set-back",
+        |work| {
+            let mut first = offering(&work.join("one.jsonl"), RESUMES);
+            first.extend(answers("Hello!"));
+            first.extend(["expect session/set_config_option".into(), options_answer("sonnet", false)]);
+            first.extend(["expect session/set_mode".into(), "respond {}".into()]);
+            first.extend([format!("wait-file {}", work.join("exit").display()), "exit 1".into()]);
+            let answer = serde_json::json!({"modes": modes_in("default"), "configOptions": config_options("opus", false)});
+            let mut next = initialized(Some(&work.join("two.jsonl")), RESUMES);
+            next.extend(["expect session/resume".into(), format!("respond {answer}"), commands_step()]);
+            next.extend(["expect session/set_config_option".into(), options_answer("sonnet", false)]);
+            next.extend(["expect session/set_mode".into(), "respond {}".into()]);
+            vec![first, next]
+        },
+        |core, scripts| fake_on(core, &scripts[1], None),
+    ) else {
+        return;
+    };
+    let work = real.core.work().to_path_buf();
+    real.w.launch_agent("Fake", "hi");
+    real.until("the answered turn", |w| w.dump().contains(ANSWERED) && w.agent_has(ENDED));
+    real.w.choose_sonnet();
+    real.until("the model at Sonnet", |w| w.option_has("model", "current=\"sonnet\""));
+    real.w.action("agent_next_mode");
+    real.until("the mode at Plan", |w| w.option_has("mode", "current=\"plan\""));
+    real.open("exit");
+    real.until_agent("state=exited:1");
+    real.w.action("agent_continue");
+    real.until("the set-backs", |w| {
+        w.agent_has("state=ready") && w.zone_notices().iter().any(|notice| notice.contains("it was set back to Plan"))
+    });
+    let (one, two) = (work.join("one.jsonl"), work.join("two.jsonl"));
+    assert_eq!((config_sets(&one, "model"), mode_sets(&one)), (vec![serde_json::json!("sonnet")], vec![serde_json::json!("plan")]), "the user's sets");
+    assert_eq!(methods(&two), ["initialize", "session/resume", "session/set_config_option", "session/set_mode"]);
+    assert_eq!((config_sets(&two, "model"), mode_sets(&two)), (vec![serde_json::json!("sonnet")], vec![serde_json::json!("plan")]), "the set-backs");
+    assert!(real.w.option_has("model", "current=\"sonnet\"") && real.w.option_has("mode", "current=\"plan\""), "the dump:\n{}", real.w.dump());
+    let notices = real.w.zone_notices();
+    for set_back in ["the agent didn't keep the conversation's Model; it was set back to Sonnet", "the agent didn't keep the conversation's Mode; it was set back to Plan"] {
+        assert!(notices.iter().any(|notice| notice.contains(set_back)), "{set_back}: {notices:?}");
+    }
+    assert_eq!(notices.iter().filter(|notice| notice.contains("Mode: ")).count(), 1, "the user's mode notice alone: {notices:?}");
+    real.stop();
+}
+
+// ---- attachments (e2e `C/attach.rs` and `C/images.rs`, task 4.4) ----
+
+/// `agentCapabilities` taking embedded context, as every captured agent
+/// does.
+const EMBEDS: &str = r#"{"promptCapabilities":{"embeddedContext":true}}"#;
+
+impl Window {
+    /// Attach File… with `path` typed into its prompt and confirmed.
+    fn attach_file(&mut self, path: &str) {
+        self.action("agent_attach_file");
+        self.send(path);
+        self.action("picker_confirm");
+    }
+
+    /// The active zone's `--- draft` lines, after `draft `.
+    fn drafts(&mut self) -> Vec<String> {
+        self.lines_of("draft")
+    }
+}
+
+/// `agent-attach-file`: Attach File… drafts each typed path as a link
+/// (`a.rs`, then `b.rs`); backspace at the start of the empty prompt takes
+/// the last, Clear Attachments every one; `sub/d.rs` is named `d.rs`;
+/// escape from the path's prompt attaches nothing. Sent, the prompt keeps
+/// the link, and the agent gets it, through the client and the core, as a
+/// `resource_link` to the file in its session's directory.
+#[test]
+fn attached_files_are_links_the_agent_gets_in_its_directory() {
+    let Some(mut real) = RealAgents::scripted("ws-attach", FAKE_PROFILE, |work| {
+        let mut steps = ready_steps(Some(&work.join("file.jsonl")), EMBEDS);
+        steps.extend(answers("Hello!"));
+        vec![steps]
+    }) else {
+        return;
+    };
+    let record = real.core.work().join("file.jsonl");
+    real.w.launch_profile("Fake");
+    real.until_ready();
+    real.w.attach_file("a.rs");
+    assert_eq!(real.w.drafts(), [r#"index=0 kind=link path="a.rs" name="a.rs""#]);
+    real.w.attach_file("b.rs");
+    assert_eq!(real.w.drafts().get(1).map(String::as_str), Some(r#"index=1 kind=link path="b.rs" name="b.rs""#));
+    real.w.keys("backspace");
+    real.w.attach_file("c.rs");
+    assert_eq!(real.w.drafts().get(1).map(String::as_str), Some(r#"index=1 kind=link path="c.rs" name="c.rs""#), "backspace took b.rs");
+    real.w.action("agent_clear_attachments");
+    real.w.attach_file("sub/d.rs");
+    let only = r#"index=0 kind=link path="sub/d.rs" name="d.rs""#;
+    assert_eq!(real.w.drafts(), [only], "Clear Attachments took both");
+    real.w.action("agent_attach_file");
+    real.w.send("nope.rs");
+    real.w.keys("escape");
+    assert_eq!(real.w.drafts(), [only], "escape attached");
+
+    real.w.send("read it");
+    real.w.keys("enter");
+    real.until("the answer", |w| w.dump().contains(ANSWERED));
+    assert!(real.w.lines_of("entry").contains(&"1 user attachments=1 \"read it\"".to_string()), "the dump:\n{}", real.w.dump());
+    assert_eq!(real.w.lines_of("attached"), [format!("entry=1 {only}")]);
+    let prompts = recorded(&record, "session/prompt");
+    let [prompt] = prompts.as_slice() else { panic!("not one prompt: {prompts:?}") };
+    let parts = prompt["prompt"].as_array().cloned().unwrap_or_default();
+    let links: Vec<&serde_json::Value> = parts.iter().filter(|part| part["type"] == "resource_link").collect();
+    let [link] = links.as_slice() else { panic!("not one link: {parts:?}") };
+    let cwd = recorded(&record, "session/new")[0]["cwd"].as_str().expect("the session's directory").to_string();
+    // A Windows directory's drive makes the URI's path (`file:///C:/…`).
+    let slashed = cwd.replace('\\', "/");
+    let expected = format!("file://{}{}/sub/d.rs", if slashed.starts_with('/') { "" } else { "/" }, slashed.trim_end_matches('/'));
+    assert_eq!((link["uri"].as_str(), link["name"].as_str()), (Some(expected.as_str()), Some("d.rs")), "{link}");
+    real.stop();
+}
+
+/// `len` bytes that are a PNG by their signature, the rest from `seed` (a
+/// xorshift).
+fn png(len: usize, seed: u64) -> Vec<u8> {
+    let mut state = seed | 1;
+    let mut bytes: Vec<u8> = (0..len)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as u8
+        })
+        .collect();
+    bytes[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+    bytes
+}
+
+/// `agent-image-bounds`: files taken by the active agent zone as a drop
+/// gives them (`Workspace::attach_file_to_active`, what `--attach-file`
+/// calls): a PNG over 5 MiB is refused on the window's notice line with
+/// nothing drafted; of three 3 MiB PNGs, the third, bringing the prompt's
+/// images past 8 MiB, is refused, the two before kept; a TIFF, no image by
+/// its bytes, is a link with its full path.
+#[test]
+fn an_image_past_the_bounds_is_refused_on_the_notice_line_and_a_tiff_is_a_link() {
+    const MIB: usize = 1024 * 1024;
+    let dir = crate::test_support::TempDir::new("ws-image-bounds");
+    let file = |name: &str, bytes: &[u8]| {
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).expect("the test's file");
+        path
+    };
+    // Each run in a window of its own, as each was a launch: the notice
+    // line joins the notices it shows.
+    let zone = || {
+        let mut f = FakeAgents::new(FAKE_PROFILE);
+        f.w.launch_profile("Fake");
+        f.feed(0, &[ready()]);
+        f
+    };
+    let attach = |f: &mut FakeAgents, path: &Path| {
+        f.w.ws.update(f.w.cx, |ws, cx| ws.attach_file_to_active(path, cx));
+        f.w.settle_agents();
+    };
+    let mut f = zone();
+    attach(&mut f, &file("big.png", &png(5 * MIB + 1, 1)));
+    assert_eq!(f.w.drafts(), Vec::<String>::new(), "big: drafted");
+    // The dump quotes the notice line's text.
+    assert_eq!(f.w.line("config"), Some(format!("{:?}", "big.png is 5 MiB, and an attachment takes at most 5 MiB")));
+
+    let mut f = zone();
+    for (name, seed) in [("a.png", 2), ("b.png", 3), ("c.png", 4)] {
+        attach(&mut f, &file(name, &png(3 * MIB, seed)));
+    }
+    let tiff = file("scan.tiff", b"II*\0\x08\0\0\0 a TIFF's header");
+    attach(&mut f, &tiff);
+    let drafts = f.w.drafts();
+    assert_eq!(drafts.len(), 3, "{drafts:?}");
+    assert!(drafts[0].starts_with(r#"index=0 kind=image type=png name="a.png""#), "{drafts:?}");
+    assert!(drafts[1].starts_with(r#"index=1 kind=image type=png name="b.png""#), "{drafts:?}");
+    assert_eq!(drafts[2], format!(r#"index=2 kind=link path={:?} name="scan.tiff""#, tiff.display().to_string()));
+    assert_eq!(
+        f.w.line("config"),
+        Some(format!("{:?}", "c.png would bring the prompt's images to 9 MiB, and a prompt takes at most 8 MiB of images"))
+    );
+    assert!(f.calls(0).is_empty(), "nothing was sent before the prompt");
+}

@@ -1,8 +1,9 @@
 //! A prompt's attachments (OpenSpec change `agents-prompt-context`): a
-//! terminal's last command's output sent to an agent zone, a file attached
-//! by its path, an `@` word's file on Windows, their bounds, and a restore.
-//! The queue, the settings, and the `@` word on Linux are
-//! `src/agent/view/tests/real_core/attach.rs`'s. The agent zones run
+//! terminal's last command's output sent to an agent zone, an `@` word's
+//! file on Windows, their bounds, and a restore. The queue, the settings,
+//! and the `@` word on Linux are `src/agent/view/tests/real_core/attach.rs`'s,
+//! and a file attached by its path `src/workspace/window_tests/agents.rs`'s.
+//! The agent zones run
 //! the fake ACP agent (`Case::needs_fake_agent`), which records the
 //! `session/prompt` parts it was sent; the kept texts are read from the
 //! case's cache directory (`common::server::cache_dir`).
@@ -80,18 +81,6 @@ pub(super) fn prompt_parts(received: &Path) -> Result<Vec<Vec<Value>>> {
         }
     }
     Ok(prompts)
-}
-
-/// The `cwd` of the first `session/new` the agent was sent.
-fn session_cwd(received: &Path) -> Result<String> {
-    let text = std::fs::read_to_string(received).map_err(|e| format!("reading {}: {e}", received.display()))?;
-    for line in text.lines() {
-        let value: Value = serde_json::from_str(line).map_err(|e| format!("{line}: {e}"))?;
-        if value["method"] == "session/new" {
-            return value["params"]["cwd"].as_str().map(str::to_string).ok_or_else(|| format!("no cwd: {line}"));
-        }
-    }
-    Err(format!("no session/new in {}", received.display()))
 }
 
 /// The path a `file://` URI names (the cases' paths need no decoding).
@@ -241,47 +230,6 @@ pub fn nothing(ctx: &Ctx) -> Result<Outcome> {
         out.dump.tabs,
         out.dump.agent
     );
-    Ok(Outcome::Pass)
-}
-
-/// The spec's "Attach a file": Attach File… with a relative path drafts a
-/// link, which the agent receives resolved against its directory; escape
-/// attaches nothing; backspace at the start of the text removes the last
-/// item and Clear Attachments every one.
-pub fn file(ctx: &Ctx) -> Result<Outcome> {
-    let received = ctx.dir.join("file.jsonl");
-    let config = profile(ctx, "Fake", "file", answering(ready(&received, "Fake Agent"), 1))?;
-    let run = Run::new(ctx, "file").config(&config).agent("Fake").wait_for(READY);
-    let run = attach_file(run, "a.rs").wait_for(r#"draft index=0 kind=link path="a.rs" name="a.rs""#);
-    let run = attach_file(run, "b.rs").wait_for(r#"draft index=1 kind=link path="b.rs""#);
-    // Backspace takes b.rs, so c.rs is the second.
-    let run = attach_file(run.key("backspace"), "c.rs").wait_for(r#"draft index=1 kind=link path="c.rs""#);
-    // Clear takes both, so d.rs is the first.
-    let run = attach_file(run.action("agent_clear_attachments"), "sub/d.rs")
-        .wait_for(r#"draft index=0 kind=link path="sub/d.rs" name="d.rs""#);
-    let out = run
-        .action("agent_attach_file")
-        .send("nope.rs")
-        .key("escape")
-        .send("read it")
-        .key("enter")
-        .dump_when(&answered())
-        .dump_at(26.0)
-        .run()?;
-    waited(&out)?;
-    ensure!(out.dump.agent_entry(1) == Some("user attachments=1 \"read it\""), "entries {:?}", out.dump.agent);
-    ensure!(
-        out.dump.agent_attached(1) == [r#"index=0 kind=link path="sub/d.rs" name="d.rs""#],
-        "attached {:?}",
-        out.dump.agent
-    );
-    let prompts = prompt_parts(&received)?;
-    let [parts] = prompts.as_slice() else { return Err(format!("prompts {prompts:?}")) };
-    let links = parts_of(parts, "resource_link");
-    let [link] = links.as_slice() else { return Err(format!("parts {parts:?}")) };
-    let cwd = session_cwd(&received)?;
-    let expected = format!("file://{}/sub/d.rs", cwd.trim_end_matches('/'));
-    ensure!(link["uri"] == expected.as_str() && link["name"] == "d.rs", "link {link}, expected {expected}");
     Ok(Outcome::Pass)
 }
 

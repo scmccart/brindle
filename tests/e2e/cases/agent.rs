@@ -83,11 +83,6 @@ impl Script {
         self
     }
 
-    /// Waits for a prompt, then holds its turn until `gate` exists.
-    fn prompt_held(self, gate: &Path) -> Self {
-        self.step("expect session/prompt").step(format!("wait-file {}", gate.display()))
-    }
-
     /// An agent as [`Script::ready`] whose `initialize` offers
     /// `capabilities` (its `agentCapabilities`, [`RESUME`] or another), so
     /// its conversation `s1` can be continued unless it offers [`NEITHER`].
@@ -128,9 +123,6 @@ impl Script {
 pub(super) fn gate(ctx: &Ctx, name: &str) -> PathBuf {
     ctx.dir.join(name)
 }
-
-/// What the agent zone's `--wait-for` text shows while a turn runs.
-const WORKING: &str = "turn=working";
 
 /// Waits until the case server lists `count` sessions, which shows that
 /// closed agents ended rather than being left detached.
@@ -212,118 +204,6 @@ pub fn seen(ctx: &Ctx) -> Result<Outcome> {
             image.expect("done: the green dot on the agent tab", lead, green, (10.0 * scale * scale) as usize)?;
         }
     }
-    Ok(Outcome::Pass)
-}
-
-/// The command palette in an agent zone lists the agent's commands with the
-/// zone and tab ones, and none that acts on a terminal; a terminal's
-/// palette lists none of the agent's (Copy Last Code Block, from
-/// `agents-markdown`, included).
-pub fn palette_commands(ctx: &Ctx) -> Result<Outcome> {
-    let (profile, _) = hello_agent(ctx)?;
-    let listed = |out: &crate::brindle::Output, label: &str| {
-        out.dump.palette.iter().skip(1).any(|row| row.starts_with(&format!("{label}  ")) || row == label)
-    };
-    let out = Run::new(ctx, "palette").config(&profile).agent("Fake").wait_for(READY).action("open_command_palette").dump_at(4.0).run()?;
-    let agent = ["Stop Agent Turn", "Copy Last Agent Message", "Copy Last Code Block", "Scroll Agent to Bottom"];
-    for label in agent.iter().chain(&["Split Agent Right", "Split Terminal Right", "Close Tab"]) {
-        ensure!(listed(&out, label), "{label} isn't listed: {:?}", out.dump.palette);
-    }
-    for label in ["Clear Scrollback", "Find", "Scroll to Bottom", "Copy"] {
-        ensure!(!listed(&out, label), "{label} is listed: {:?}", out.dump.palette);
-    }
-
-    let out = Run::new(ctx, "terminal").config(&profile).prompt().action("open_command_palette").dump_at(4.0).run()?;
-    ensure!(listed(&out, "Clear Scrollback"), "a terminal's palette: {:?}", out.dump.palette);
-    for label in agent {
-        ensure!(!listed(&out, label), "{label} is listed for a terminal: {:?}", out.dump.palette);
-    }
-    Ok(Outcome::Pass)
-}
-
-/// Closing a working agent asks first (design.md decision 12): Close
-/// Zone opens the confirmation naming the working agent, Cancel focused,
-/// with the turn going on; enter and escape cancel, leaving the zone and
-/// its turn; on a tab with a working and an idle agent zone, Close Tab
-/// names only the working one, and tab then enter closes the tab, ending
-/// both agents (only the other tab's shell is left to detach at quit).
-pub fn close_confirm(ctx: &Ctx) -> Result<Outcome> {
-    let received = ctx.dir.join("received.jsonl");
-    let profile = Script::ready(&received).prompt_held(&gate(ctx, "never")).profile(ctx, "held")?;
-    let started = |label| Run::new(ctx, label).config(&profile).agent("Fake").first_prompt("hi").wait_for(WORKING);
-
-    let out = started("asks").action("close_zone").dump_when("--- confirm close").dump_when("--- focus confirm stop=cancel").dump_at(5.0).run()?;
-    ensure!(out.dump.wait_timeouts.is_empty(), "waits that gave up: {:?}", out.dump.wait_timeouts);
-    ensure!(out.dump.confirm.as_deref() == Some("close target=zone:1 busy=1:working"), "confirm: {:?}", out.dump.confirm);
-    ensure!(
-        out.dump.focus.as_deref() == Some("confirm") && out.dump.focus_stop.as_deref() == Some("cancel"),
-        "Cancel has focus: {:?} {:?}",
-        out.dump.focus,
-        out.dump.focus_stop
-    );
-    ensure!(out.dump.agent_field("turn") == Some("working"), "the turn goes on: {:?}", out.dump.agent);
-
-    for (label, key) in [("enter", "enter"), ("escape", "escape")] {
-        let out = started(label).action("close_zone").key(key).dump_at(6.0).run()?;
-        ensure!(out.dump.confirm.is_none(), "{key} closed the confirmation: {:?}", out.dump.confirm);
-        ensure!(out.dump.tabs.len() == 1, "{key}: the tab stays: {:?}", out.dump.tabs);
-        ensure!(out.dump.agent_field("turn") == Some("working"), "{key}: the turn goes on: {:?}", out.dump.agent);
-        ensure!(
-            out.dump.focus.as_deref() == Some("agent") && out.dump.focus_stop.as_deref() == Some("prompt"),
-            "{key}: focus back in the prompt input: {:?} {:?}",
-            out.dump.focus,
-            out.dump.focus_stop
-        );
-    }
-
-    // A tab of two agent zones, the first working and the second idle, and
-    // a shell tab beside it.
-    let out = started("tab")
-        .action("split_agent_right")
-        .action("new_tab")
-        .action("prev_tab")
-        .action("close_tab")
-        .dump_when("--- confirm close target=tab:1")
-        .dump_at(8.0)
-        .run()?;
-    ensure!(out.dump.confirm.as_deref() == Some("close target=tab:1 busy=1:working"), "confirm: {:?}", out.dump.confirm);
-    let out = started("tab-closed")
-        .keep_detached()
-        .action("split_agent_right")
-        .action("new_tab")
-        .action("prev_tab")
-        .action("close_tab")
-        .key("tab")
-        .key("enter")
-        .dump_at(10.0)
-        .run()?;
-    ensure!(out.dump.confirm.is_none(), "the confirmation closed: {:?}", out.dump.confirm);
-    ensure!(out.dump.tabs.len() == 1 && out.dump.tabs[0].0 != "Fake", "only the shell tab is left: {:?}", out.dump.tabs);
-    sessions_listed(ctx, 1)?;
-    crate::brindle::hang_up_detached(ctx)?;
-    Ok(Outcome::Pass)
-}
-
-/// Closing an agent zone whose turn has ended asks nothing: the zone (and
-/// its tab, the last zone) closes at once, and its agent ends.
-pub fn close_idle(ctx: &Ctx) -> Result<Outcome> {
-    let (profile, _) = hello_agent(ctx)?;
-    let out = Run::new(ctx, "run")
-        .config(&profile)
-        .agent("Fake")
-        .first_prompt("hi")
-        .keep_detached()
-        .wait_for(&answered())
-        .action("new_tab")
-        .action("prev_tab")
-        .action("close_zone")
-        .dump_at(7.0)
-        .run()?;
-    ensure!(out.dump.wait_timeouts.is_empty(), "waits that gave up: {:?}", out.dump.wait_timeouts);
-    ensure!(out.dump.confirm.is_none(), "nothing asked: {:?}", out.dump.confirm);
-    ensure!(out.dump.tabs.len() == 1 && out.dump.tabs[0].0 != "Fake", "the agent tab closed: {:?}", out.dump.tabs);
-    sessions_listed(ctx, 1)?;
-    crate::brindle::hang_up_detached(ctx)?;
     Ok(Outcome::Pass)
 }
 
@@ -516,66 +396,6 @@ const ZONE_CARD: crate::capture::Rgb = crate::capture::Rgb(0x17, 0x1b, 0x1f);
 /// red (`RED`, 4.1:1 on the card, so `destructive` as it is), since the
 /// foreground keeps 8.6:1 and the red 3.7:1 on it (`theme::destructive_tint`).
 const ZONE_DESTRUCTIVE_TINT: crate::capture::Rgb = crate::capture::Rgb(0x2f, 0x1f, 0x23);
-
-/// The working row and the spinners (OpenSpec change
-/// `agents-zone-attention`, decisions 1 to 3): while a tool call is in
-/// progress the zone's last line is `--- working "Read main.rs"`, the tab's
-/// face spins and the motion clock runs; split, the working zone's header
-/// spins too. Once the turn ends (the case opens the gate from a Shell
-/// tab) there is no working line and no spinner, and the clock is stopped.
-pub fn working(ctx: &Ctx) -> Result<Outcome> {
-    let received = ctx.dir.join("received.jsonl");
-    let done = gate(ctx, "done");
-    let tool = |status: &str| {
-        update(&format!(
-            r#"{{"sessionUpdate":"tool_call","toolCallId":"call_1","title":"Read main.rs","kind":"read","status":"{status}"}}"#
-        ))
-    };
-    let profile = Script::ready(&received)
-        .step("expect session/prompt")
-        .step(tool("in_progress"))
-        .step(format!("wait-file {}", done.display()))
-        .step(update(r#"{"sessionUpdate":"tool_call_update","toolCallId":"call_1","status":"completed"}"#))
-        .step(says("done"))
-        .step(stop("end_turn"))
-        .profile(ctx, "working")?;
-    let in_progress = "working \"Read main.rs\"";
-    let started = |label| Run::new(ctx, label).config(&profile).agent("Fake").first_prompt("hi").wait_for(in_progress);
-
-    let out = started("working").dump_when("--- spinner tab=1").dump_when("--- motion running").dump_at(5.0).run()?;
-    waited(&out)?;
-    ensure!(out.dump.agent_working().as_deref() == Some("Read main.rs"), "working row: {:?}", out.dump.agent);
-    ensure!(out.dump.agent.last().is_some_and(|l| l.starts_with("prompt ")), "agent lines {:?}", out.dump.agent);
-    ensure!(out.dump.spinners == ["tab=1"], "spinners {:?}", out.dump.spinners);
-    ensure!(out.dump.motion.as_deref() == Some("running"), "motion {:?}", out.dump.motion);
-
-    // Split: the new zone is active and idle, the working one's header
-    // spins.
-    let out = started("split")
-        .action("split_agent_right")
-        .dump_when("conversation entries=0")
-        .dump_when("--- zones count=2 active=2")
-        .dump_when("--- spinner zone=1")
-        .dump_at(6.0)
-        .run()?;
-    waited(&out)?;
-    ensure!(out.dump.zones.as_deref() == Some("count=2 active=2"), "zones {:?}", out.dump.zones);
-    ensure!(out.dump.spinners == ["tab=1", "zone=1"], "spinners {:?}", out.dump.spinners);
-    ensure!(out.dump.motion.as_deref() == Some("running"), "motion {:?}", out.dump.motion);
-
-    let out = started("ended")
-        .action("new_tab")
-        .send(&format!("touch '{}'\r", done.display()))
-        .action("activate_tab_1")
-        .wait_for("turn=ended:end_turn")
-        .dump_at(8.0)
-        .run()?;
-    waited(&out)?;
-    ensure!(out.dump.agent_working().is_none(), "a working row at the end: {:?}", out.dump.agent);
-    ensure!(out.dump.spinners.is_empty(), "spinners at the end {:?}", out.dump.spinners);
-    ensure!(out.dump.motion.as_deref() == Some("stopped"), "motion {:?}", out.dump.motion);
-    Ok(Outcome::Pass)
-}
 
 /// A pending permission is drawn as a risk (OpenSpec change
 /// `agents-zone-attention`, decision 4), in pixels: its row has the zone
@@ -840,24 +660,6 @@ fn long_turn_detached(ctx: &Ctx, profile: &str) -> Result {
     waited(&out)?;
     ensure!(earlier(&out) == Some("none"), "a live zone holds the whole conversation: {:?}", out.dump.agent.last());
     held_through_the_end(&out, 1)
-}
-
-/// An attach of a long conversation (OpenSpec change `agents-log-paging`,
-/// task 6.2): the restored zone holds the newest page, from an entry past
-/// the first through the last, the conversation line counting the entries
-/// before it, and the tab is titled with the conversation's title, which
-/// every page carries.
-pub fn earlier_page(ctx: &Ctx) -> Result<Outcome> {
-    let profile = long_conversation(ctx, "long", LONG_ENTRIES as usize, LONG_SIZE, Some(LONG_TITLE))?;
-    long_turn_detached(ctx, &profile)?;
-    let out = Run::new(ctx, "attached").config(&profile).restore().dump_when(ENDED).dump_at(6.0).run()?;
-    waited(&out)?;
-    let first = entry_ids(&out).first().copied().ok_or("no entries")?;
-    ensure!(first > 1, "the whole conversation was sent: the first entry is {first}");
-    held_through_the_end(&out, first)?;
-    ensure!(earlier(&out) == Some((first - 1).to_string().as_str()), "earlier={:?} with entry {first} first", earlier(&out));
-    ensure!(out.dump.tabs.first().map(|(title, _)| title.as_str()) == Some(LONG_TITLE), "tabs: {:?}", out.dump.tabs);
-    Ok(Outcome::Pass)
 }
 
 /// Scrolling an attached long conversation to its start (task 6.3):
@@ -1282,30 +1084,6 @@ pub fn self_test_zone_theme() -> Result {
     Ok(())
 }
 
-/// Split Agent Right in an agent tab opens a second agent zone on the same
-/// profile, with a session of its own, focused; the first keeps its turn.
-pub fn split(ctx: &Ctx) -> Result<Outcome> {
-    let (profile, received) = hello_agent(ctx)?;
-    let out = Run::new(ctx, "run")
-        .config(&profile)
-        .agent("Fake")
-        .first_prompt("hi")
-        .wait_for(&answered())
-        .action("split_agent_right")
-        .wait_for("conversation entries=0")
-        .dump_when("agent zone=2 state=ready")
-        .dump_at(7.0)
-        .run()?;
-    waited(&out)?;
-    ensure!(out.dump.zones.as_deref() == Some("count=2 active=2"), "zones: {:?}", out.dump.zones);
-    ensure!(out.dump.agent_field("zone") == Some("2"), "agent: {:?}", out.dump.agent);
-    ensure!(out.dump.agent_field("state") == Some("ready"), "agent: {:?}", out.dump.agent);
-    ensure!(out.dump.focus_stop.as_deref() == Some("prompt"), "focus: {:?}", out.dump.focus_stop);
-    let sent = std::fs::read_to_string(&received).map_err(|e| e.to_string())?;
-    ensure!(sent.lines().filter(|l| l.contains("\"session/new\"")).count() == 2, "two sessions: {sent}");
-    Ok(Outcome::Pass)
-}
-
 /// Quitting with an agent waiting on a permission and a prompt waiting
 /// asks nothing; the next launch restores the tab with both, and the
 /// first prompt isn't sent again.
@@ -1486,87 +1264,15 @@ fn notices(log: &Path) -> Vec<String> {
     std::fs::read_to_string(log).unwrap_or_default().lines().map(str::to_string).collect()
 }
 
-/// A Shell tab's command that waits until `log` holds `text`, then prints
-/// `label`, spelt apart on the command line so `--wait-for label` waits
-/// for the output rather than the typed command.
-fn until_logged(log: &Path, text: &str, label: &str) -> String {
-    let (head, tail) = label.split_at(label.len() / 2);
-    format!("until grep -qF '{text}' '{}'; do sleep 0.1; done; echo {head}\"\"{tail}\r", log.display())
-}
-
-/// An agent's notifications (`BRINDLE_NOTIFY_LOG`, source `agent`):
-/// - in a background tab, with the default `when`, a permission request
-///   notifies titled `Fake needs permission`, its body the command and
-///   the options, and a turn that ends normally notifies `Done` titled
-///   `Fake`, the profile's name; answering the permission in front raises
-///   nothing;
-/// - with `when = "always"` the same turn in the active tab notifies both,
-///   and with `notifications.agent = false` it notifies nothing;
-/// - a replay after a quit and relaunch notifies nothing, though it shows
-///   the pending permission again.
+/// An agent's notifications (`BRINDLE_NOTIFY_LOG`, source `agent`) across
+/// a relaunch: live, a permission request notifies titled `Fake needs
+/// permission`, its body the command and the options; a replay after a
+/// quit and relaunch notifies nothing, though it shows the pending
+/// permission again. (Its single-launch runs, the background tab and the
+/// `when` and `agent` settings, are the `Workspace` test
+/// `an_agents_permission_and_done_notify_as_the_settings_say`.)
 pub fn notify(ctx: &Ctx) -> Result<Outcome> {
     let received = ctx.dir.join("received.jsonl");
-    let (asked, answered) = (gate(ctx, "asked"), gate(ctx, "answered"));
-    let background = asks_to_run(
-        Script::ready(&received).step("expect session/prompt").step(format!("wait-file {}", asked.display())),
-        "p1",
-    )
-    .step(r#"expect-response "p1""#)
-        .step(format!("wait-file {}", answered.display()))
-        .step(says("done"))
-        .step(stop("end_turn"))
-        .profile(ctx, "background")?;
-    let log = ctx.dir.join("background.notify");
-    let out = Run::new(ctx, "background")
-        .config(&background)
-        .env("BRINDLE_NOTIFY_LOG", log.to_str().unwrap())
-        .agent("Fake")
-        .first_prompt("hi")
-        .wait_for(WORKING)
-        .action("new_tab")
-        .send(&format!("touch '{}'; {}", asked.display(), until_logged(&log, ASKED, "notice-1")))
-        .wait_for("notice-1")
-        .action("activate_tab_1")
-        .wait_for("outcome=pending")
-        .key("tab")
-        .key("tab")
-        .key("enter")
-        .wait_for("outcome=selected:allow-once")
-        .action("activate_tab_2")
-        .send(&format!("touch '{}'; {}", answered.display(), until_logged(&log, "Done", "notice-2")))
-        .wait_for("notice-2")
-        .dump_at(14.0)
-        .run()?;
-    waited(&out)?;
-    ensure!(out.dump.tabs.len() == 2 && out.dump.tabs[1].1, "the Shell tab in front: {:?}", out.dump.tabs);
-    let want = [agent_notice(ASKED_TITLE, ASKED_BODY), agent_notice("Fake", "Done")];
-    ensure!(notices(&log) == want, "background: notices {:?}, expected {want:?}", notices(&log));
-
-    let in_front = asks_to_run(Script::ready(&received).step("expect session/prompt"), "p1")
-        .step(r#"expect-response "p1""#)
-        .step(says("done"))
-        .step(stop("end_turn"))
-        .profile(ctx, "front")?;
-    for (label, agent, want) in [("always", true, want.to_vec()), ("off", false, Vec::new())] {
-        let log = ctx.dir.join(format!("{label}.notify"));
-        let out = Run::new(ctx, label)
-            .config(&in_front)
-            .config(&format!("\n[notifications]\nwhen = \"always\"\nagent = {agent}\n"))
-            .env("BRINDLE_NOTIFY_LOG", log.to_str().unwrap())
-            .agent("Fake")
-            .first_prompt("hi")
-            .wait_for("outcome=pending")
-            .key("tab")
-            .key("tab")
-            .key("enter")
-            .wait_for("agent \"done\"")
-            .wait_for("status=done")
-            .dump_at(8.0)
-            .run()?;
-        waited(&out)?;
-        ensure!(notices(&log) == want, "{label}: notices {:?}, expected {want:?}", notices(&log));
-    }
-
     let pending = asks_to_run(Script::ready(&received).step("expect session/prompt"), "p1")
         .step(format!("wait-file {}", gate(ctx, "never").display()))
         .profile(ctx, "replay")?;
@@ -1599,9 +1305,6 @@ pub fn notify(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
-/// The title an agent gives its conversation in `agent-session-title`.
-const NAMED: &str = "Hello.txt file creation";
-
 /// A `send` step of a `session_info_update` for `s1` titling the
 /// conversation `title`, or clearing its title for `None`.
 fn titles(title: Option<&str>) -> String {
@@ -1609,186 +1312,6 @@ fn titles(title: Option<&str>) -> String {
     format!(
         r#"send {{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s1","update":{{"sessionUpdate":"session_info_update","title":{title}}}}}}}"#
     )
-}
-
-/// The agent zone's tab title and its conversation's (OpenSpec change
-/// `agents-session-title`), with an agent whose `initialize` names it
-/// `@fake/acp`, titled `Fake Agent`:
-/// - the tab reads the profile's name, `Fake`, and the zone's dump names
-///   the agent by its readable title;
-/// - after the agent titles its conversation (on the first prompt) the
-///   tab reads the title, and the turn's `Done` notification is titled
-///   with the profile's name and it (`agents-zone-attention` decision 6);
-/// - after the agent clears it (on the second prompt) the tab and the
-///   notification read `Fake` again;
-/// - a tab renamed `Build` through the rename prompt keeps its name after
-///   the agent's title, and the notification adds it after the zone's
-///   title.
-pub fn session_title(ctx: &Ctx) -> Result<Outcome> {
-    let received = ctx.dir.join("received.jsonl");
-    // Holds the second turn until it shows as working, so its `Done` is a
-    // change of status the typed prompt didn't mark seen.
-    let cleared = gate(ctx, "cleared");
-    let profile = Script(vec![
-        format!("record {}", received.display()),
-        "expect initialize".into(),
-        r#"respond {"protocolVersion":1,"agentInfo":{"name":"@fake/acp","title":"Fake Agent","version":"1.0"}}"#.into(),
-        "expect session/new".into(),
-        r#"respond {"sessionId":"s1"}"#.into(),
-    ])
-    .step("expect session/prompt")
-    .step(titles(Some("Hello.txt\nfile  creation")))
-    .step(says("named"))
-    .step(stop("end_turn"))
-    .step("expect session/prompt")
-    .step(format!("wait-file {}", cleared.display()))
-    .step(titles(None))
-    .step(says("cleared"))
-    .step(stop("end_turn"))
-    .profile(ctx, "titled")?;
-    let always = "\n[notifications]\nwhen = \"always\"\n";
-    let tab = |out: &crate::brindle::Output| out.dump.tabs.first().map(|(title, _)| title.clone()).unwrap_or_default();
-
-    let out = Run::new(ctx, "untitled").config(&profile).agent("Fake").dump_when(READY).dump_at(4.0).run()?;
-    waited(&out)?;
-    ensure!(out.dump.tabs == [("Fake".to_string(), true)], "the profile's name: {:?}", out.dump.tabs);
-    ensure!(
-        out.dump.agent.first().is_some_and(|line| line.contains(" name=\"Fake Agent\" ")),
-        "the agent's readable name: {:?}",
-        out.dump.agent
-    );
-
-    let log = ctx.dir.join("titled.notify");
-    let out = Run::new(ctx, "titled")
-        .config(&profile)
-        .config(always)
-        .env("BRINDLE_NOTIFY_LOG", log.to_str().unwrap())
-        .agent("Fake")
-        .first_prompt("hi")
-        .wait_for("agent \"named\"")
-        .wait_for("status=done")
-        .dump_at(5.0)
-        .run()?;
-    waited(&out)?;
-    ensure!(tab(&out) == NAMED, "the conversation's title, on one line: {:?}", out.dump.tabs);
-    ensure!(notices(&log) == [format!("agent\tFake — {NAMED}\tDone")], "titled: notices {:?}", notices(&log));
-
-    let log = ctx.dir.join("cleared.notify");
-    let out = Run::new(ctx, "cleared")
-        .config(&profile)
-        .config(always)
-        .env("BRINDLE_NOTIFY_LOG", log.to_str().unwrap())
-        .agent("Fake")
-        .first_prompt("hi")
-        .wait_for("agent \"named\"")
-        .wait_for("status=done")
-        .send("again")
-        .key("enter")
-        .wait_for(WORKING)
-        .action("new_tab")
-        .send(&format!(
-            "touch '{}'; until [ \"$(grep -c Done '{}')\" -ge 2 ]; do sleep 0.1; done; echo cle\"\"ared-done\r",
-            cleared.display(),
-            log.display()
-        ))
-        .wait_for("cleared-done")
-        .dump_at(10.0)
-        .run()?;
-    waited(&out)?;
-    ensure!(out.dump.tabs.len() == 2 && out.dump.tabs[1].1, "the Shell tab in front: {:?}", out.dump.tabs);
-    ensure!(tab(&out) == "Fake", "the profile's name again: {:?}", out.dump.tabs);
-    let want = [format!("agent\tFake — {NAMED}\tDone"), "agent\tFake\tDone".to_string()];
-    ensure!(notices(&log) == want, "cleared: notices {:?}, expected {want:?}", notices(&log));
-
-    let log = ctx.dir.join("renamed.notify");
-    let out = Run::new(ctx, "renamed")
-        .config(&profile)
-        .config(always)
-        .env("BRINDLE_NOTIFY_LOG", log.to_str().unwrap())
-        .agent("Fake")
-        .wait_for(READY)
-        .action("rename_tab")
-        .send("Build")
-        .action("picker_confirm")
-        .send("hi")
-        .key("enter")
-        .wait_for("agent \"named\"")
-        .wait_for("status=done")
-        .dump_at(10.0)
-        .run()?;
-    waited(&out)?;
-    ensure!(tab(&out) == "Build", "the manual title wins: {:?}", out.dump.tabs);
-    let want = [format!("agent\tFake — {NAMED} — Build\tDone")];
-    ensure!(notices(&log) == want, "renamed: notices {:?}, expected {want:?}", notices(&log));
-    Ok(Outcome::Pass)
-}
-
-/// Renaming an agent's tab renames its conversation (OpenSpec change
-/// `agents-session-info`, decision 8):
-/// - an agent that offers `sessionCapabilities.title` gets
-///   `session/set_title` with `Build` after a rename through the rename
-///   prompt, and once Brindle quits, the sessions palette lists the
-///   detached session as `agent · done · Build`;
-/// - an agent that doesn't offer it is sent nothing, and its tab still
-///   reads `Build`.
-pub fn session_rename(ctx: &Ctx) -> Result<Outcome> {
-    let tab = |out: &crate::brindle::Output| out.dump.tabs.first().map(|(title, _)| title.clone()).unwrap_or_default();
-    let rename = |run: Run<'_>| -> Result<crate::brindle::Output> {
-        run.agent("Fake")
-            .first_prompt("hi")
-            .wait_for(&answered())
-            .wait_for("status=done")
-            .action("rename_tab")
-            .send("Build")
-            .action("picker_confirm")
-            .dump_at(8.0)
-            .run()
-    };
-
-    let received = ctx.dir.join("offered.jsonl");
-    let profile = Script::offering(&received, r#"{"sessionCapabilities":{"title":{}}}"#)
-        .step("expect session/prompt")
-        .step(says(HELLO))
-        .step(stop("end_turn"))
-        // When the conversation changed (decision 14), long enough ago to
-        // read as its date whatever the clock.
-        .step(update(r#"{"sessionUpdate":"session_info_update","updatedAt":"1970-01-01T00:00:00Z"}"#))
-        .step("expect session/set_title")
-        .step("respond {}")
-        .profile(ctx, "offered")?;
-    let out = rename(Run::new(ctx, "offered").config(&profile).keep_detached())?;
-    waited(&out)?;
-    ensure!(tab(&out) == "Build", "the manual title: {:?}", out.dump.tabs);
-    ctx.scale().eventually(10.0, "session/set_title", || recorded(&received, "session/set_title"))?;
-    let text = std::fs::read_to_string(&received).map_err(|e| format!("reading {}: {e}", received.display()))?;
-    let sent: Vec<serde_json::Value> = text
-        .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .filter(|value| value["method"] == "session/set_title")
-        .collect();
-    ensure!(
-        sent.len() == 1 && sent[0]["params"] == serde_json::json!({"sessionId": "s1", "title": "Build"}),
-        "set_title sent: {sent:?}"
-    );
-    let out = Run::new(ctx, "list").config(&profile).keep_detached().action("attach_session").dump_at(4.0).run()?;
-    ensure!(
-        out.dump.palette.iter().skip(1).any(|row| row.starts_with("agent · done · Build · updated 1970-01-01  ")),
-        "no titled agent row: {:?}",
-        out.dump.palette
-    );
-    crate::brindle::hang_up_detached(ctx)?;
-
-    let received = ctx.dir.join("plain.jsonl");
-    let profile = Script::ready(&received)
-        .step("expect session/prompt")
-        .step(says(HELLO))
-        .step(stop("end_turn"))
-        .profile(ctx, "plain")?;
-    let out = rename(Run::new(ctx, "plain").config(&profile))?;
-    waited(&out)?;
-    ensure!(tab(&out) == "Build", "the manual title: {:?}", out.dump.tabs);
-    ensure!(!recorded(&received, "session/set_title"), "a rename sent to an agent that doesn't take one");
-    Ok(Outcome::Pass)
 }
 
 /// An agent profile's table as a user writes it, after the test config's
@@ -1902,16 +1425,6 @@ pub(super) fn turn_then_exit(received: &Path, capabilities: &str, gate: &Path) -
         .step("exit 1")
 }
 
-/// Writes `first` as the profile's `agent.script` and `next` beside it,
-/// closes `gate`, and gives the `Fake` profile and the shell command that
-/// puts `next` in `first`'s place, then runs `then` (opening a gate).
-pub(super) fn continued(ctx: &Ctx, first: Script, next: Script, then: &str) -> Result<(String, String)> {
-    let next = next.write(ctx, "next")?;
-    let profile = first.profile(ctx, "agent")?;
-    let current = ctx.dir.join("agent.script");
-    Ok((profile, format!("cp '{}' '{}' && {then}", next.display(), current.display())))
-}
-
 /// `touch` of `gate`, closed first.
 pub(super) fn touch(gate: &Path) -> String {
     std::fs::remove_file(gate).ok();
@@ -1932,31 +1445,6 @@ pub(super) fn has_notice(out: &crate::brindle::Output, text: &str) -> bool {
 pub(super) fn recorded_count(received: &Path, method: &str) -> usize {
     let text = std::fs::read_to_string(received).unwrap_or_default();
     text.lines().filter(|line| line.contains(&format!("\"method\":\"{method}\""))).count()
-}
-
-/// Continue This Conversation from the command palette continues the
-/// conversation as the button does.
-pub fn continue_palette(ctx: &Ctx) -> Result<Outcome> {
-    let go = gate(ctx, "exit");
-    let (first, second) = records(ctx);
-    let next = Script::initialized(&second, RESUME).step("expect session/resume").step("respond {}");
-    let (profile, swap) = continued(ctx, turn_then_exit(&first, RESUME, &go), next, &touch(&go))?;
-    let run = Run::new(ctx, "run").config(&profile).agent("Fake").first_prompt("hi").wait_for(&answered());
-    let out = from_shell(run, &swap, true)
-        .wait_for(EXITED)
-        .action("open_command_palette")
-        // `agent_continue`'s name since `agents-session-list`.
-        .send("Continue This Conversation")
-        .action("picker_confirm")
-        .dump_when(READY)
-        .dump_at(13.0)
-        .run()?;
-    waited(&out)?;
-    ensure!(out.dump.palette.is_empty(), "the palette closed: {:?}", out.dump.palette);
-    ensure!(messages(&out) == ["user \"hi\"", "agent \"Hello!\""], "messages: {:?}", out.dump.agent);
-    ensure!(has_notice(&out, RESTARTED), "no restart notice: {:?}", out.dump.agent);
-    ensure!(recorded(&second, "session/resume"), "no session/resume was sent");
-    Ok(Outcome::Pass)
 }
 
 /// The zone's agent profile removed from the config after its agent
@@ -2020,10 +1508,6 @@ pub fn continue_not_restored(ctx: &Ctx) -> Result<Outcome> {
 // zone. Methods are the agent's `initialize` `authMethods`; the core sends
 // `authenticate` for an agent method and Brindle runs a terminal one.
 
-/// Two agent methods, in this order.
-pub(super) const TWO_LOGINS: &str =
-    r#"[{"id":"oauth-personal","name":"Log in with Google"},{"id":"api-key","name":"API Key","description":"Use an API key"}]"#;
-
 /// One terminal method: the profile's command with `login`, setting
 /// `LOGIN_MODE` and asking for `PATH`, which Brindle leaves out.
 pub(super) const TERMINAL_LOGIN: &str = r#"[{"id":"cli-login","name":"Log in from the terminal","type":"terminal","args":["login"],"env":{"LOGIN_MODE":"device","PATH":"/nowhere"}}]"#;
@@ -2031,17 +1515,10 @@ pub(super) const TERMINAL_LOGIN: &str = r#"[{"id":"cli-login","name":"Log in fro
 /// What `--wait-for` waits for while the agent needs a login.
 pub(super) const NEEDS_LOGIN: &str = "state=login-required";
 
-/// What `--wait-for` waits for while the agent logs in.
-pub(super) const LOGGING_IN: &str = "state=logging-in";
-
-/// The two agent methods' choices, in order, as `--wait-for` sees them.
-pub(super) const TWO_CHOICES: &str = "--- login choice method=\"oauth-personal\" kind=agent \"Log in with Google\"\n\
-                           --- login choice method=\"api-key\" kind=agent \"API Key\" description=\"Use an API key\"";
-
 impl Script {
     /// An agent that records what it is sent in `received` and answers
     /// `initialize` offering `capabilities` and the login `methods` (a
-    /// JSON array such as [`TWO_LOGINS`]).
+    /// JSON array such as [`TERMINAL_LOGIN`]).
     pub(super) fn offering_logins(received: &Path, capabilities: &str, methods: &str) -> Self {
         Script(vec![
             format!("record {}", received.display()),
@@ -2075,37 +1552,6 @@ impl Script {
             .step(says(HELLO))
             .step(stop("end_turn"))
     }
-}
-
-/// Closing a zone whose agent logs in asks nothing (a login is no turn),
-/// and its agent ends.
-pub fn login_close(ctx: &Ctx) -> Result<Outcome> {
-    let received = ctx.dir.join("received.jsonl");
-    let profile = Script::login_at_start(&received, TWO_LOGINS)
-        .step("expect authenticate")
-        .step(format!("wait-file {}", gate(ctx, "never").display()))
-        .profile(ctx, "close")?;
-    let out = Run::new(ctx, "run")
-        .config(&profile)
-        .agent("Fake")
-        .keep_detached()
-        .wait_for(TWO_CHOICES)
-        .key("tab")
-        .key("space")
-        .key("tab")
-        .key("enter")
-        .wait_for(LOGGING_IN)
-        .action("new_tab")
-        .action("prev_tab")
-        .action("close_zone")
-        .dump_at(11.0)
-        .run()?;
-    waited(&out)?;
-    ensure!(out.dump.confirm.is_none(), "nothing asked: {:?}", out.dump.confirm);
-    ensure!(out.dump.tabs.len() == 1 && out.dump.tabs[0].0 != "Fake", "the agent tab closed: {:?}", out.dump.tabs);
-    sessions_listed(ctx, 1)?;
-    crate::brindle::hang_up_detached(ctx)?;
-    Ok(Outcome::Pass)
 }
 
 /// The fake agent's script for a terminal login: the agent part as

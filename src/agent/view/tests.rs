@@ -33,6 +33,19 @@ impl Fixture {
             set_config(config, &mut app);
         }
         let zone = Zone::new(None, &mut app);
+        Self::over(zone, app)
+    }
+
+    /// A fixture under `config` whose zone is of its profile `name`, made
+    /// as a spawn makes one ([`Zone::of_profile`]).
+    fn of_profile(config: &str, name: &str) -> Self {
+        let mut app = app();
+        set_config(config, &mut app);
+        let zone = Zone::of_profile(name, &mut app);
+        Self::over(zone, app)
+    }
+
+    fn over(zone: Zone, mut app: gpui::TestAppContext) -> Self {
         let agent = zone.agent.clone();
         let (view, cx) = app.add_window_view(|window, cx| AgentView::new(agent, Theme::default(), None, window, cx));
         let cx: &'static mut VisualTestContext = Box::leak(Box::new(cx.clone()));
@@ -1115,6 +1128,58 @@ fn the_login_rows_words() {
     );
     let withheld = MethodOffer::Withheld(Withheld { why: "the login can't be run through `ssh`".into() });
     assert_eq!(words(method_description(&choice(None, withheld))).as_deref(), Some("the login can't be run through `ssh`"));
+}
+
+/// `windows-agent-login-withheld` (on every platform; the e2e case is
+/// Windows's, where `npx` agents run through `cmd /c`): a zone of a profile
+/// run through `cmd /c`, its command set from the profile as a spawn sets
+/// it, shows the agent's terminal login method withheld, saying why, with
+/// nothing of what it would run; tab from the prompt doesn't reach it, the
+/// prompt stays disabled, no login zone is asked for and nothing is sent.
+#[test]
+fn a_login_through_cmd_c_is_withheld_and_never_a_stop() {
+    use crate::agent::transcript::{LoginKind, LoginMethod};
+    let config = "[[profiles]]\nname = \"Fake\"\ntype = \"agent\"\ncommand = \"cmd\"\nargs = [\"/c\", \"fake-acp\", \"--acp\"]\n";
+    let mut f = Fixture::of_profile(config, "Fake");
+    let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counted = asked.clone();
+    let agent = f.zone.agent.clone();
+    let _login_zones = f.cx.update(|_, cx| cx.subscribe(&agent, move |_, _: &crate::agent::LoginZone, _| counted.set(counted.get() + 1)));
+    let method = LoginMethod {
+        id: "cli-login".into(),
+        name: "Log in from the terminal".into(),
+        description: None,
+        kind: LoginKind::Terminal {
+            args: vec!["login".into()],
+            env: [("LOGIN_MODE".to_string(), "device".to_string()), ("PATH".to_string(), "/nowhere".to_string())].into(),
+        },
+    };
+    f.feed(&[Event::Agent { state: AgentState::LoginRequired { message: "run fake login".into(), methods: vec![method] } }]);
+    let dump = f.cx.update(|_, cx| {
+        let agent = agent.read(cx);
+        agent.model().wait_text(&agent.offer(cx), &links::plan_here, wall_now())
+    });
+    let logins: Vec<&str> = dump.lines().filter(|line| line.starts_with("--- login ")).collect();
+    assert_eq!(
+        logins.iter().filter(|line| line.starts_with("--- login choice ")).copied().collect::<Vec<_>>(),
+        ["--- login choice method=\"cli-login\" kind=terminal \"Log in from the terminal\" withheld=\"the login can't be run through `cmd /c`\""],
+        "the dump:\n{dump}"
+    );
+    assert!(!logins.iter().any(|line| line.contains(" args=")), "what it would run is shown: {logins:?}");
+    assert!(dump.lines().any(|line| line.starts_with("--- prompt status=disabled")), "the dump:\n{dump}");
+
+    f.cx.simulate_keystrokes("tab");
+    f.settle();
+    // The e2e case checked the stop isn't `login:cli-login`; a withheld-only
+    // group taking focus is named `login:group`, so no login stop at all.
+    let stop = focused_name(&mut f);
+    assert!(!stop.starts_with("login:"), "a withheld method took focus: {stop}");
+    let prompt = f.prompt_handle();
+    assert_eq!(f.focused(), Some(prompt), "tab left the prompt: {stop}");
+    assert_eq!(f.calls(), [], "a withheld method was sent");
+    assert_eq!(asked.get(), 0, "a login zone was asked for");
+    let reason = f.view.read_with(f.cx, |view, cx| view.agent.read(cx).model().prompt_status());
+    assert!(matches!(reason, crate::agent::model::PromptStatus::Disabled(_)), "the prompt: {reason:?}");
 }
 
 /// An agent view in a zone's card, as `zone_view.rs` draws one: alone, or

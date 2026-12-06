@@ -69,7 +69,7 @@ use crate::terminal::{Request99, Terminal, TerminalEvent};
 use crate::terminal_view::{GridLayout, LinkFailed, PointerStep, SendOutput, TerminalView};
 use crate::theme::Theme;
 use crate::zone_view::{
-    AttachFileAsk, CloseZoneAsk, ConversationsAsk, OptionsAsk, SplitAsk, SplitAxis, SplitRefused, SplitWith, ZONE_GAP, ZoneId, ZoneMenuRequest, ZoneSpec, ZoneStart,
+    AttachFileAsk, CloseZoneAsk, ConversationsAsk, NewAgent, OptionsAsk, SplitAsk, SplitAxis, SplitRefused, SplitWith, Starts, ZONE_GAP, ZoneId, ZoneMenuRequest, ZoneSpec, ZoneStart,
     ZoneTreeView, describe_badge, ui_badge,
 };
 use crate::agent::close::{BusyAgent, ClosePlan, close_plan, close_text, describe_busy};
@@ -672,12 +672,16 @@ pub struct Workspace {
     notice_expiry: Task<()>,
     /// Receives notification click and OSC 99 close-report outcomes.
     _notify_subscription: Option<Subscription>,
+    /// How the window's zones start their agents' sessions, handed to each
+    /// tab's zones for their splits ([`Starts`]).
+    starts: Starts,
 }
 
 impl Workspace {
     /// The window's workspace, opening what `launch` asks for. `origin` is
     /// this Brindle's id in its tabs' layouts ([`crate::layout::origin_id`]).
-    pub fn new(launch: Launch, origin: SharedString, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// Its zones start their agents through `starts`.
+    pub fn new(launch: Launch, origin: SharedString, starts: Starts, window: &mut Window, cx: &mut Context<Self>) -> Self {
         static NEXT_ORDER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let focus_handle = cx.focus_handle();
         let profile_menu = cx.new(|_| DropdownMenu::new(profile_menu_trigger(focus_handle.clone()), Vec::<MenuEntry>::new()));
@@ -738,6 +742,7 @@ impl Workspace {
             notices: Notices::default(),
             notice_expiry: Task::ready(()),
             _notify_subscription: notify_subscription,
+            starts,
         };
         // A close the window manager or Windows asks for (its close button,
         // alt-F4, the taskbar) quits too.
@@ -918,7 +923,10 @@ impl Workspace {
             let (profile, start) = self.restored_zone(&profile, &zone.host, zone.cwd, zone.session.as_ref(), gone, &config, cx);
             started.push((id, ZoneSpec::of(profile, zone.host, &config), start));
         }
-        let view = cx.new(|cx| ZoneTreeView::from_restored(tree, started, active_id, window, cx).with_strip_height(tab_bar_height()));
+        let starts = self.starts.clone();
+        let view = cx.new(|cx| {
+            ZoneTreeView::from_restored(tree, started, active_id, starts, window, cx).with_strip_height(tab_bar_height())
+        });
         for (id, note) in notes {
             view.update(cx, |zones, cx| zones.note_zone(id, &note, cx));
         }
@@ -1103,15 +1111,16 @@ impl Workspace {
             }
             LaunchPlan::Agent { opened, first, choose: None } => {
                 let cwd = agent_cwd(request.cwd, &host);
-                ZoneStart::Agent(cx.new(|cx| Agent::spawn(&profile, &host, cwd, opened, first, cx)))
+                let request = NewAgent::Spawn { profile: profile.clone(), host: host.clone(), cwd, opened, first };
+                ZoneStart::Agent(self.starts.agent(request, cx))
             }
             // `-c`, `-r`: the zone's agent starts choosing (OpenSpec change
             // `agents-session-list` decision 8).
             LaunchPlan::Agent { opened, first, choose: Some(choose) } => {
                 let cwd = agent_cwd(request.cwd, &host);
-                ZoneStart::Agent(
-                    cx.new(|cx| Agent::spawn_choosing(&profile, &host, cwd, opened, first, Some(choose), cx)),
-                )
+                let (profile, host) = (profile.clone(), host.clone());
+                let request = NewAgent::Choosing { profile, host, cwd, opened, first, launch: Some(choose) };
+                ZoneStart::Agent(self.starts.agent(request, cx))
             }
         };
         self.insert_zone_tab(profile, host, start, true, window, cx);
@@ -1131,7 +1140,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> TabId {
         let spec = ZoneSpec::of(profile, host, Self::settings(cx));
-        let view = cx.new(|cx| ZoneTreeView::new(spec, start, window, cx).with_strip_height(tab_bar_height()));
+        let starts = self.starts.clone();
+        let view = cx.new(|cx| ZoneTreeView::new(spec, start, starts, window, cx).with_strip_height(tab_bar_height()));
         let subscriptions = Self::zone_tab_subscriptions(&view, window, cx);
         let tab = Tab::new(view, TabOrigin::Local, subscriptions, cx);
         let id = tab.id;
@@ -1178,7 +1188,10 @@ impl Workspace {
                         (id, ZoneSpec::of(profile, host.clone(), &config), start)
                     })
                     .collect();
-                let view = cx.new(|cx| ZoneTreeView::from_restored(tree, zones, active, window, cx).with_strip_height(tab_bar_height()));
+                let starts = self.starts.clone();
+                let view = cx.new(|cx| {
+                    ZoneTreeView::from_restored(tree, zones, active, starts, window, cx).with_strip_height(tab_bar_height())
+                });
                 let subscriptions = Self::zone_tab_subscriptions(&view, window, cx);
                 let tab = Tab::new(view, TabOrigin::Local, subscriptions, cx);
                 let id = tab.id;
@@ -1315,7 +1328,9 @@ impl Workspace {
         let start = match kind {
             TabKind::Terminal => ZoneStart::Terminal(cx.new(|cx| Terminal::spawn(profile, host, None, Some(cwd), config, cx))),
             TabKind::Agent => {
-                ZoneStart::Agent(cx.new(|cx| Agent::spawn(profile, host, Some(cwd), OpenedBy::Window, None, cx)))
+                let (profile, host) = (profile.clone(), host.clone());
+                let request = NewAgent::Spawn { profile, host, cwd: Some(cwd), opened: OpenedBy::Window, first: None };
+                ZoneStart::Agent(self.starts.agent(request, cx))
             }
         };
         (profile.clone(), start)
@@ -1837,7 +1852,8 @@ impl Workspace {
         let host = Host::of(&profile);
         let start = ZoneStart::Terminal(terminal);
         let spec = ZoneSpec::of(profile, host, &config);
-        let view = cx.new(|cx| ZoneTreeView::new(spec, start, window, cx).with_strip_height(tab_bar_height()));
+        let starts = self.starts.clone();
+        let view = cx.new(|cx| ZoneTreeView::new(spec, start, starts, window, cx).with_strip_height(tab_bar_height()));
         let tab = Tab::new(view, TabOrigin::Message, Vec::new(), cx);
         self.insert_tab(tab, None, window, cx);
     }
@@ -4763,6 +4779,7 @@ mod tests {
             Workspace::new(
                 Launch::Attach { session: 1, target: Box::new(Err("first".into())) },
                 "test".into(),
+                Starts::Server,
                 window,
                 cx,
             )

@@ -58,36 +58,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: d24fa11c73a1
 
-### agent-palette-commands
-- Asserts: the command palette in an agent zone lists the agent's commands, Split Agent Right, Split Terminal Right and Close Tab, and no terminal command; a terminal's palette lists none of the agent's.
-- Verdict: MOVE
-- Why: The agent-zone filter is unit-tested (`src/actions.rs::an_agent_zone_lists_no_terminal_commands`, `src/actions.rs::palette_lists_only_available_actions`), but the terminal half depends on which actions the focused zone makes available, which the workspace composes. A `Workspace` test with an agent zone and a terminal zone opening the palette in each would assert the same lists; no server event matters beyond the agent being ready.
-- Lower tier: view integration in `src/workspace.rs`'s tests: open the palette with focus in an agent zone and in a terminal zone, assert the listed labels.
-- Harness: workspace-agent, workspace-terminal
-- Join held by: n/a
-- Confidence: medium
-- Hash: 267392584ceb
-
-### agent-close-confirm
-- Asserts: Close Zone on a working agent opens the confirmation naming it, Cancel focused, turn going on; enter and escape cancel and return focus to the prompt; Close Tab on a tab of a working and an idle zone names only the working one; tab then enter closes the tab and ends both agents (one session left listed).
-- Verdict: MOVE
-- Why: The decision is pure (`src/agent/close.rs::a_busy_agent_among_the_zones_asks_naming_only_the_busy_ones`, `src/agent/close.rs::the_dialog_names_each_busy_agent`); the confirmation's keys and focus are a workspace dialog; the close reaching the server is `src/agent/tests.rs::life_events_and_leaving_the_session` (the zone sends `Close`) and `remote-agent/tests/agents.rs::closing_ends_an_agent_that_ignores_the_end_of_its_input`. No staying case closes an agent zone through Brindle's client against a real core. A workspace test with agent zones over client-real-core would make every assertion.
-- Lower tier: view integration in `src/workspace.rs`'s tests with two agent zones (one fed `Working`), dispatching `CloseZone`/`CloseTab` and keys to the dialog; the session count from a real core.
-- Harness: workspace-agent, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: f86a9d3dea13
-
-### agent-close-idle
-- Asserts: Close Zone on an agent whose turn ended asks nothing; the zone and its tab close; the server lists one session (the agent ended, not detached).
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. A's reason is that no staying case closes an agent zone through the client to a real core, which is a missing harness, not an e2e need. The client's half (`close` sends `ToCore::Close`) is `src/server/client/session.rs::an_agent_session_starts_and_runs_a_turn`, the core ending the agent on a close is `remote-agent/tests/agents.rs::closing_ends_an_agent_that_ignores_the_end_of_its_input` (the agent gone, the session no longer listed). The zone tree's close is the same action a terminal zone takes.
-- Lower tier: a test of an idle agent zone over client-real-core: Close Zone, no dialog, the zone gone, the session unlisted.
-- Harness: workspace-agent, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: ec6bf7b19942
-
 ### agent-permission-style
 - Asserts: a pending permission's row has the zone set's destructive tint and the allow button's red fill; once allowed (tab, tab, enter) neither the tint nor the card colour remains.
 - Verdict: KEEP
@@ -109,16 +79,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Holds the join for: agent-tool-raw (deleted as covered in parts, e2e-move-down)
 - Confidence: high
 - Hash: 5210cc2fa630
-
-### agent-working
-- Asserts: while a tool call runs the zone's last line is the working row `Read main.rs`, the tab face spins and the motion clock runs; split, the working zone's header spins too; once the turn ends no working row, no spinner, the clock stopped.
-- Verdict: MOVE
-- Why: Dump state, no pixels. The working row and the clock are `src/agent/view/tests.rs::the_working_row_ends_the_conversation_while_the_turn_works`; the spinners are the tab strip's and zone header's reading of the zone's status, a workspace composition no lower test runs with an agent zone; and the turn's end here comes after a `tool_call_update`, an event kind no staying case carries through the client.
-- Lower tier: view integration in `src/workspace.rs`'s tests with an agent zone fed a running tool call (spinner on tab and, after `SplitAgentRight`, on the zone header; `Motion::running`), then the end; the `tool_call_update` path over client-real-core.
-- Harness: workspace-agent, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 93bdcfd70108
 
 ### agent-tool-diff
 - Asserts: a running call's open row (`tool_details = "open"`) dumps its diff item, hunk and summary and draws the added and removed lines in the zone set's diff colours.
@@ -151,16 +111,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: f696db162c17
 
-### agent-earlier-page
-- Asserts: after a 400-entry turn left detached, a relaunch restores the zone with only the newest page (its first entry past 1, through the last), `earlier=` counting the entries before it, and the tab titled with the conversation's title.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B KEEP. Neither. The page's share is parts: the server's newest page with its title and its count is `remote-agent/tests/agents.rs::a_long_session_attaches_with_its_newest_page_and_fetches_the_rest_back`, and the relaunch restoring this same session from its newest page is `agent-earlier-scroll` (KEEP), whose fetch to `earlier=none` needs the `Window` count to arrive. The tab title isn't held: A names `agent-session-title`, which this ledger settles as MOVE, and `agent-earlier-scroll` carries the title in its pages but never asserts the tab, so no staying case checks a conversation title reaching the tab strip. That is the `Workspace` with an agent zone, a missing harness.
-- Lower tier: the title: a `Workspace` test holding an agent zone fed a conversation title in a replay, asserting the tab's title. The page: parts, `remote-agent/tests/agents.rs::a_long_session_attaches_with_its_newest_page_and_fetches_the_rest_back`.
-- Harness: workspace-agent
-- Join held by: the page share: agent-earlier-scroll (a relaunch restoring the paged 400-entry conversation)
-- Confidence: medium
-- Hash: cb1227d992a6
-
 ### agent-earlier-scroll
 - Asserts: on a relaunch's attach, shift-pageup reaches the Earlier row, each page goes in front until the zone holds all 401 entries with their parts, away from the end, the motion clock stopped and no notification.
 - Verdict: KEEP
@@ -168,9 +118,9 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Lower tier: none
 - Harness: n/a
 - Join held by: n/a
-- Holds the join for: agent-tool-page and agent-earlier-reattach (deleted as covered in parts, e2e-move-down)
+- Holds the join for: agent-tool-page and agent-earlier-reattach (deleted as covered in parts, e2e-move-down); agent-earlier-page's page share (a relaunch restoring the newest page of the 400-entry conversation, its `earlier=` count; its tab title moved to `src/workspace/window_tests/agents.rs::a_replayed_conversation_titles_its_tab`, e2e-move-down task 4.3)
 - Confidence: medium
-- Hash: 67eae0dbc50a
+- Hash: 44a5e5d9f74c
 
 ### agent-markdown-layout
 - Asserts: a message's parts fill the row; in the capture the code block's right border is one column on every row, `px_3` inside the card, nothing of the border colour right of it, and its code starts less than a two-line label's header below its top border.
@@ -190,27 +140,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: f389cd13bc18
-
-### agent-split
-- Asserts: Split Agent Right in an agent tab opens a second agent zone on the same profile, active, ready and focused on its prompt; the agent was sent two `session/new`.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. A keeps it because `ZoneTreeView`'s split can't start an agent in a test (no injectable connection) and nothing composes the client with a real core: both missing harnesses. `agent-zone-theme` (KEEP) also splits an agent zone but only waits for the new zone's `conversation entries=0` and checks the zones and a menu's pixels, not a second session started, ready and focused, so it doesn't hold this.
-- Lower tier: a `Workspace` (or `ZoneTreeView`) test with an agent zone whose connection is passed in: dispatch `SplitAgentRight`, assert two zones, the second active with its prompt focused and a second spawn sent; over client-real-core for ready.
-- Harness: workspace-agent, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 4e08956ca98a
-
-### agent-login-close
-- Asserts: Close Zone on an agent that is logging in asks nothing; the tab closes and the agent ends on the server.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. B. A's join holders, `agent-close-idle` and `agent-login-methods`, are both settled MOVE here, so no staying case closes an agent zone or runs a login through the client.
-- Lower tier: a test of an agent zone in `LoggingIn` over client-real-core: Close Zone, no dialog, the tab gone, the session unlisted.
-- Harness: workspace-agent, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 68a808eb3e24
+- Hash: 27b7662b284c
 
 ### agent-login-terminal
 - Asserts: after a prompt's login demand, the terminal method's choice shows its args, env and what it drops; choosing it opens a terminal zone beside the agent running the profile's command with `login`; its exit 0 restarts the agent (the core's notice), which resumes the same conversation; a new prompt is answered, the login zone gone, the earlier turn kept.
@@ -275,34 +205,14 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Hash: ddfb81c76c3d
 
 ### agent-notify
-- Asserts: in a background tab a permission request notifies `Fake needs permission` with the command and options, a normal end notifies `Done`, answering in front raises nothing; with `when = "always"` the active tab notifies both, with `agent = false` nothing; a replay after quit and relaunch notifies nothing though it shows the pending permission.
-- Verdict: SPLIT
-- Why: The `live`/`replayed` runs stay: more than one launch (quit, relaunch, replay notifying nothing). The `background`, `always` and `off` runs are a single launch: the words are `src/agent/model/attention.rs::notification_words` and `src/agent/model/attention.rs::a_permission_notice_gives_the_context` (by name), the zone's done notice `src/agent/tests.rs::events_through_the_sink_reach_the_model_and_the_first_prompt_goes_once`; the `when` and per-source policy and the background-tab routing are the workspace's, which `workspace-terminal` tests compose only for terminals. The permission event's join is held by this case's own staying `live` run, which notifies it.
-- Lower tier: the `background`, `always` and `off` runs: view integration in `src/workspace.rs`'s tests with an agent zone fed a permission and a turn's end, in a background and in the active tab, under each `[notifications]` setting, asserting the notify log.
-- Harness: workspace-agent
+- Asserts: live, a permission request notifies `Fake needs permission` with the command and options; a replay after quit and relaunch notifies nothing though it shows the pending permission.
+- Verdict: KEEP
+- Why: More than one launch: the `live` run quits with the permission pending and the `replayed` run's relaunch restores the session, whose replay must notify nothing. Re-judged after its `SPLIT` was carried out (e2e-move-down task 4.3): the `background`, `always` and `off` runs moved to `src/workspace/window_tests/agents.rs::an_agents_permission_and_done_notify_as_the_settings_say` (an agent zone in a `Workspace` test window made active, fed a permission and a turn's end in a background and in the active tab under each `[notifications]` setting, asserting the notify log's lines). The permission event's join through a real core is this case's own `live` run.
+- Lower tier: none
+- Harness: n/a
 - Join held by: n/a
-- Confidence: medium
-- Hash: 7fdc5c2f441b
-
-### agent-session-title
-- Asserts: the tab reads the profile's name and the dump the agent's readable name; the agent's two-line title becomes the tab title on one line and names the `Done` notice; a cleared title restores `Fake`; a renamed tab keeps `Build` and the notice adds it.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. A keeps it because the `Workspace`'s half needs an agent zone in a `Workspace` test, which no seam allows: that is the `workspace-agent` harness, missing, not an e2e need. No staying case asserts a conversation title on the tab (`agent-earlier-scroll` carries one in its pages but checks no tab), so it isn't parts either.
-- Lower tier: a `Workspace` test holding an agent zone fed a title, a cleared title and a turn's end, with `rename_tab`, asserting the tab titles and the notify log under `when = "always"`; the title's crossing over client-real-core.
-- Harness: workspace-agent, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 61d69b13ef30
-
-### agent-session-rename
-- Asserts: renaming the tab `Build` sends one `session/set_title` with `Build` to an agent offering titles, and a later launch's sessions palette lists `agent · done · Build · updated 1970-01-01`; an agent not offering titles is sent nothing and its tab still reads `Build`.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B SPLIT. Neither. The rename reaching the client (`Workspace::rename_tab` to the agent zone) is a `workspace-agent` test, and `AGENT_SET_TITLE` to a real core a client-real-core one: missing harnesses, so A's KEEP doesn't stand. B keeps the `list` run for its second launch, but every link of that chain is tested: the core titling the conversation and the listing carrying it is `remote-agent/tests/agents.rs::a_rename_reaches_the_agent_and_its_answer_titles_the_conversation` (it asserts the listed agent title), the palette row's words `src/picker/sessions.rs::an_agent_row_reads_its_conversations_title`, and a later launch listing a detached agent session in the palette is `agent-sessions-palette`. Nothing must stay.
-- Lower tier: a `Workspace` test with an agent zone: `rename_tab` to `Build`, a set-title request only when the capability is offered; over client-real-core, the listing's title after it.
-- Harness: workspace-agent, client-real-core
-- Join held by: n/a
-- Confidence: low
-- Hash: 3c708b1e1293
+- Confidence: high
+- Hash: 45d0e40968e7
 
 ### agent-settings-profiles
 - Asserts: the settings dialog's Profiles list shows an agent profile last and marked, refuses Edit and Duplicate with the config-file note writing nothing; saving another profile leaves the agent's table byte for byte; alt-up moves it above `Shell`, whole.
@@ -334,16 +244,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: low
 - Hash: ef74c490f9c6
 
-### agent-continue-palette
-- Asserts: `Continue This Conversation` typed into the command palette and confirmed closes the palette and continues as the button does (`session/resume` sent, restart notice).
-- Verdict: MOVE
-- Why: The palette listing and dispatching the agent action is the workspace's (`src/actions.rs::palette_lists_only_available_actions` lists by availability); the restart join is carried by no staying case.
-- Lower tier: view integration in `src/workspace.rs`'s tests: an exited agent zone, palette query and confirm, assert a restart requested; the restart over client-real-core.
-- Harness: workspace-agent, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 18acbe117296
-
 ### agent-continue-profile-gone
 - Asserts: the zone's profile removed from the config file after its agent exited, and the config reloaded: `continue=none:profile-gone`, no button to Tab to, the conversation kept, `agent_continue` starts nothing.
 - Verdict: MOVE
@@ -364,16 +264,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Holds the join for: agent-continue-none (deleted as covered in parts, e2e-move-down)
 - Confidence: high
 - Hash: 5046923565ff
-
-### windows-agent-close-confirm
-- Asserts: on Windows, as `agent-close-confirm`: the busy agent's close asks, Cancel focused, enter and escape cancel; Close Tab names only the working agent; tab, enter closes the tab and both agents end, only the shell listed.
-- Verdict: MOVE
-- Why: Judges: A SPLIT, B MOVE. B. A keeps the agents ending on the Windows server, but the core ending an agent on a close is `remote-agent/tests/agents.rs::closing_ends_an_agent_that_ignores_the_end_of_its_input`, which runs on Windows too (its spawn and its child check are paired by platform), and the client's `Close` is platform-neutral. What is left is the close through the Windows client to the Windows core, a client-real-core test in the Windows job; `agent-close-confirm` is MOVE in the agreed table.
-- Lower tier: the workspace test of `agent-close-confirm` over client-real-core, run in the Windows job.
-- Harness: workspace-agent, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: f86a9d3dea13
 
 ### windows-agent-login-terminal
 - Asserts: on Windows, as `agent-login-terminal`: a prompt's login demand, the terminal method run in a ConPTY terminal zone beside the agent, its exit 0 restarting the agent, which resumes and answers a prompt.
@@ -459,46 +349,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: ea1bfff3810e
 
-### windows-agent-split
-- Asserts: on Windows, ctrl-shift-alt-e from a PowerShell zone opens an agent zone of the only agent profile, active; a prompt there is answered in that zone and sent once.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The Windows agent path (Brindle's client, the pipe and the Windows core running a turn) is already held by agreed `KEEP`s `windows-agent-prompt-stdin` and `windows-agent-attach`, so this case isn't needed for a composed path. What it alone adds is the split key starting an agent from a ConPTY zone, which is `split_zone` (platform-neutral) and testable by the zone-tree test of `zones-split-kinds` run in the Windows `cargo test` job. Nothing asserted is Windows-inherent.
-- Lower tier: the zone-tree split test described for `zones-split-kinds`, run by the Windows test job; a `client-real-core` test of an agent spawn and turn through the Windows pipe if the agreed Windows agent cases ever go.
-- Harness: zone-tree, workspace-agent, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: b4f2f0094b5d
-
-### agent-conversations-list
-- Asserts: from a ready zone its own agent lists (one `initialize`): titled and untitled rows, More… appending the next page, the line naming profile and directory; from a shell, a chooser started for the list says the directory is empty and starts no conversation; with two agent profiles the palette asks which and lists nothing.
-- Verdict: MOVE
-- Why: Judges: A SPLIT, B MOVE. A keeps `zone` and `empty` because the palette and a real core are "never composed", which is the brief's example of a missing harness. Read the case body (`tests/e2e/cases/conversations.rs::list`): every check is a palette line, its rows or a recorded method count, none pixels, a second launch or another program. No staying case runs a listing.
-- Lower tier: a `Workspace` test with fake-sink agent zones: dispatch `AgentConversations` and `AgentContinueConversation`, assert `Call::List`, the palette's lines and the profile question, and feed pages; plus a `client-real-core` test of a listing with a next page.
-- Harness: workspace-agent, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 5565b6f265e0
-
-### agent-conversations-open
-- Asserts: from a shell a chosen conversation asks Split Right/Split Down/New Tab (Split Right highlighted), escape goes back to the list, a split or new tab opens it ready through the lister (one `initialize`, `session/resume` of `c1`, no `session/new`); a shown conversation is marked `open` and choosing it shows that zone's tab with focus; from a running zone, the question.
-- Verdict: MOVE
-- Why: Judges: A SPLIT, B MOVE. A's staying runs are kept for "`Workspace` composed with real agent zones, which no lower test holds", a missing `workspace-agent` harness. A's `ask` part names its own `split` run as the join, which goes with it. Nothing inherent in the body.
-- Lower tier: a `Workspace` test with fake-sink agent zones: answer a list, confirm a row, assert the question's rows, the split or tab holding the lister's agent, `Call::Choose(Some("c1"))`, and the shown zone's tab activated with focus; the resume through a real core in a `client-real-core` test.
-- Harness: workspace-agent, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 942a6887cad2
-
-### agent-conversations-stopped
-- Asserts: an exited agent's prompt line offers continue, conversations and new (two Tabs reach Conversations…); Conversations… and a choice continue `c1` in place through the lister; New conversation starts a new session and drops the old entries; with the profile removed from the config file, no buttons.
-- Verdict: MOVE
-- Why: Judges: A SPLIT, B MOVE. A's parts (`buttons`, `gone`) name `agent-continue-resume` as their join, which is in neither the agreed table nor this list, so it can't hold a join here; A's staying runs (`here`, `new`) are kept for the missing `workspace-agent`/`client-real-core` harnesses. The config-file rewrite reaching `Settings` is the generic reload held by `reload-theme-attached`.
-- Lower tier: a `Workspace` or zone-tree test with a fake-sink agent zone fed an exit with continuation offers: Tab to the buttons, press each, answer the list, assert the replaced agent (`ZoneTreeView::replace_agent`) and `Call::Choose`/`Call::Restart`; a `client-real-core` test of a restart with a new session.
-- Harness: workspace-agent, view-fixture, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: d10e39d813f6
-
 ### agent-conversations-cli
 - Asserts: `brindle agent Fake -c` continues the first listed conversation with one start; with none listed, the choosing screen with its reason, `actions=conversations,new` and New conversation starting one; `-r` opens the list, a choice taken in the tab, escape leaving the choosing screen's reason; `-c -r` is a usage error; a quit while choosing leaves nothing detached.
 - Verdict: MOVE
@@ -507,57 +357,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: unit, workspace-agent, client-real-core, cli-process
 - Join held by: n/a
 - Confidence: medium
-- Hash: f360dd43181d
-
-### agent-conversations-failures
-- Asserts: an agent without `session/list` puts the palette in `failed` with `the agent can't list conversations`; a `session/list` error shows the agent's words; a `-c` whose resume is refused returns the zone to choosing with the agent's words and its buttons.
-- Verdict: MOVE
-- Why: Judges: A SPLIT, B MOVE. A keeps `unlisted` and `refused` as failure joins "never composed": true, but only for want of `workspace-agent` and `client-real-core`. A failure join no staying case runs is a `MOVE` when a composing lower test can be written, which it can here.
-- Lower tier: a `Workspace` test with a fake-sink agent zone answering `Call::List` with each refusal (assert the palette line) and a `Call::Choose` with an error (assert the choosing screen); a `client-real-core` test of a list error and a refused resume reaching the zone.
-- Harness: workspace-agent, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 4d397550bfd3
-
-### windows-agent-continue-latest
-- Asserts: on Windows, `brindle agent Fake -d DIR -c` continues the first listed conversation (`session/resume` of `c1`), ready, one start, no new conversation.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. As for `agent-conversations-cli`, `main`'s share is the pure `Args::opening`; the list and resume through the pipe and the Windows core are Brindle's client against a real core, which the Windows `cargo test` job could run. No staying Windows case lists, but that makes it a `MOVE`, not a `KEEP`.
-- Lower tier: a `client-real-core` test in the Windows `cargo test` job (a chooser spawn lists, then resumes the first), plus the `workspace-agent` launch test described for `agent-conversations-cli`.
-- Harness: client-real-core, workspace-agent
-- Join held by: n/a
-- Confidence: medium
-- Hash: 922d97716499
-
-### agent-option-set
-- Asserts: the three option dump lines; `agent_options` lists `Mode: Default`, `Model: Opus`, `Fast: off`; choosing Sonnet sends one `set_config_option` and closes the palette, the value Opus until the agent answers; then Sonnet, and the agent's own `config_option_update` turns Fast on.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. A's reason is the composition (`OptionsAsk` with an agent zone in a `Workspace`, a set through the client to a real core), which is the missing `workspace-agent`/`client-real-core` pair. Read `tests/e2e/cases/agent_options.rs::option_set`: dump lines, palette rows and recorded sets only.
-- Lower tier: a `Workspace` test with a fake-sink agent zone fed Options: dispatch `AgentOptions`, assert the rows, confirm down twice, assert `Call::SetOption("model", sonnet)`, the palette closed and the value unchanged until an Options event; a `client-real-core` test of a held set and the agent's own update.
-- Harness: workspace-agent, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: c5863dbe306f
-
-### agent-option-refused
-- Asserts: a second set while one is unanswered is refused by the server, its reason on the config line, never reaching the agent; the agent's own refusal is a `didn't change Model … model unavailable` notice, the model still Opus.
-- Verdict: MOVE
-- Why: Judges: A SPLIT, B MOVE. A's `agent` part names `agent-option-set` as its join, which settles as `MOVE` above, and A's staying `second` run is kept for the missing harness. Both refusals are a reply or an event crossing the client to the zone and, for the first, to the notice line: buildable lower.
-- Lower tier: a `Workspace` test with a fake-sink agent zone whose `SetOption` is answered with an error reply (assert the notice line); a `client-real-core` test of both refusals.
-- Harness: workspace-agent, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 0671f17f03f6
-
-### agent-option-set-back
-- Asserts: the user sets Sonnet in the palette and steps the mode to Plan; the agent exits; Continue starts one answering `session/resume` with its defaults; the server sets the model, then the mode, back before ready (methods in order), the zone shows Sonnet and Plan, both set-back notices and only the user's `Mode:` notice.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. A's `KEEP` is the adjudicated "no staying case dispatches `agent_next_mode`", which is a missing test, so a `MOVE` by the brief's definition; its other joins (`agent-option-set`, `agent-continue-resume`) are not staying. The server's set-back order is real-process tested; the rest is the client and zone against a real core.
-- Lower tier: a `client-real-core` test: a set and a mode step, the exit, a continue, then assert the set-backs and notices reaching the zone; the palette's half is the `workspace-agent` test of `agent-option-set`.
-- Harness: client-real-core, workspace-agent
-- Join held by: n/a
-- Confidence: medium
-- Hash: c3d2b897b8f7
+- Hash: 195978b2f1a6
 
 ### agent-plan-dismiss
 - Asserts: a finished plan stays after the turn and the next prompt; `agent_dismiss_plan` removes it and the agent sending it unchanged doesn't bring it back; it stays dismissed across a quit and relaunch; sent with a status changed after the relaunch, it shows again (`done=2 total=3 open=no`).
@@ -590,16 +390,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: eca68423a754
 
-### agent-attach-file
-- Asserts: Attach File… drafts `a.rs` and `b.rs`; backspace at the start removes the last; Clear Attachments removes all; `sub/d.rs` is named `d.rs`; escape attaches nothing; sent, the agent gets a `resource_link` resolved against its session directory.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. A's reason is that `Workspace::ask_attach_file` needs an agent zone in a `Workspace`, the missing `workspace-agent` harness. A link is not uploaded; it goes in the prompt and the core resolves it (`an_attached_text_is_embedded_…` checks a relative link only by its tail, so B's extra real-process assertion is fair).
-- Lower tier: a `Workspace` test with a fake-sink agent zone: dispatch `AgentAttachFile`, type a path, confirm or escape, dispatch `AgentClearAttachments`, assert the drafts and the `PromptWith` link; a real-process assertion that a relative link resolves to exactly the session's cwd.
-- Harness: workspace-agent, real-process
-- Join held by: n/a
-- Confidence: medium
-- Hash: 4897c4bf0552
-
 ### agent-attach-bounds
 - Asserts: a ninth Attach File… is refused on the notice line with eight kept; a 5.1 MiB output is refused with its size and the 5 MiB limit, the terminal keeping focus; a 120 KB output is sent whole as a link to its kept file of that size.
 - Verdict: MOVE
@@ -620,16 +410,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Holds the join for: terminal-to-agent-output (deleted as covered in parts, e2e-move-down)
 - Confidence: high
 - Hash: f48678513920
-
-### agent-image-bounds
-- Asserts: a PNG over 5 MiB is refused on the notice line with nothing drafted; a third 3 MiB PNG passing 8 MiB is refused, the two before kept; a TIFF by its bytes is a link draft with its full path.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. A's two join holders don't stay: `agent-image-attach` and `agent-attach-bounds` both settle as `MOVE` here. `agent-image-restore` holds `--attach-file` reading a file into the draft, but no staying case runs an attachment refusal reaching the notice line, so the parts have no join.
-- Lower tier: a `Workspace` test with a fake-sink agent zone: attach (as `--attach-file` does) a 5 MiB+ PNG, three 3 MiB PNGs and a TIFF, assert the drafts and the notice line.
-- Harness: workspace-agent
-- Join held by: n/a
-- Confidence: medium
-- Hash: bd5dbfd9281e
 
 ### agent-image-restore
 - Asserts: quit with a sent image in the conversation and a waiting prompt's image; the relaunched zone shows the entry's image line (`name="one.png" bytes=2048 state=closed`) and the waiting prompt, both files are still kept with their hashes, and one prompt was sent.
@@ -2490,7 +2270,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: 54e2d763dfff
+- Hash: 65c41e52c560
 
 ### windows-elevation-badge
 - Asserts: on an elevated runner the tab whose program runs elevated shows `tab=1 kind=privileged label="Administrator" draw=icon`; unelevated, no badge (and the elevated half skips).
@@ -2512,7 +2292,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Holds the join for: windows-agent-markdown (deleted as covered in parts, e2e-move-down)
 - Confidence: high
-- Hash: 8ffea1b4286c
+- Hash: 5e7a47ad2c56
 
 ### windows-agent-attach
 - Holds the composed path: an agent zone, Windows (`testing R19`)
@@ -2525,12 +2305,3 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 0ad2e0633b39
 
-### windows-agent-login-withheld
-- Asserts: for a profile run through `cmd /c`, the agent's terminal login method is shown withheld ("the login can't be run through `cmd /c`") with no args. A tab from the prompt doesn't reach it, the prompt stays disabled, no login zone opens, and no `authenticate` is sent.
-- Verdict: MOVE
-- Why: the withholding is a pure decision on the profile's command: `src/agent/login.rs::each_kind_offers_what_it_is`, and in the model with the dump line and the disabled prompt, `src/agent/model/login.rs::a_withheld_method_is_shown_but_not_offered`. Not tested: the view keeping a withheld-only group out of the tab order, and the profile's `cmd /c` command reaching the zone's `AgentCommand`, which `Agent::spawn` sets. The view fixture can test the first (tab from the prompt, focus stop, no Login call). The second needs an agent zone built from a profile.
-- Lower tier: `src/agent/view/tests.rs`: a fixture whose command is `cmd /c …`, fed LoginRequired with one terminal method; press tab, assert the focus stop isn't `login:cli-login`, no calls, and the prompt disabled. A Workspace agent-zone test that the profile's command sets the zone's command.
-- Harness: view-fixture, workspace-agent
-- Join held by: n/a
-- Confidence: medium
-- Hash: 8db42964e4b0

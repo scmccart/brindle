@@ -1,9 +1,10 @@
 //! A prompt's images and large texts (OpenSpec change `agents-prompt-images`):
 //! a PNG attached as if dropped (`--attach-file`, the debug hooks can't
-//! paste or drop), sent to the agent as image content, on Windows; the
-//! image bounds; a restore; and a 1 MiB output kept whole. An image
-//! waiting with its prompt, and the Linux image send's client share, are
-//! `src/agent/view/tests/real_core/images.rs`'s. The agent zones run the
+//! paste or drop), sent to the agent as image content, on Windows; a
+//! restore; and a 1 MiB output kept whole. An image waiting with its
+//! prompt, and the Linux image send's client share, are
+//! `src/agent/view/tests/real_core/images.rs`'s, and the image bounds
+//! `src/workspace/window_tests/agents.rs`'s. The agent zones run the
 //! fake ACP agent, which sums up each prompt it is sent (`record-prompts`:
 //! an image's MIME type, size and the hash of its decoded bytes), so a case
 //! checks a large prompt without the agent recording all of it.
@@ -13,7 +14,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::agent::{READY, Script, gate, says, stop, waited};
-use super::attach::{EMBEDS, NOTICE_SHOWN, send_output};
+use super::attach::{EMBEDS, send_output};
 use crate::brindle::Run;
 use crate::{Ctx, Outcome, Result, ensure};
 
@@ -125,56 +126,6 @@ fn kept_hashes(ctx: &Ctx) -> Vec<String> {
     let mut hashes: Vec<String> = kept_files(ctx).iter().filter_map(|p| std::fs::read(p).ok()).map(|b| hash(&b)).collect();
     hashes.sort();
     hashes
-}
-
-/// The spec's image bounds for an agent on this machine: an image over 5
-/// MiB, and a third image bringing the prompt's to more than 8 MiB, are
-/// each refused on the notice line with the attachments before them kept;
-/// a file that is no image by its bytes, a TIFF here, is a link, as for
-/// any file a local agent can read (the clipboard's TIFF, refused by
-/// Paste Image, is `paste_plan`'s unit tests'; a remote agent's is
-/// `remote-agent-image`'s).
-pub fn bounds(ctx: &Ctx) -> Result<Outcome> {
-    let big = file(ctx, "big.png", &png(5 * MIB + 1, 1))?;
-    let config = profile(ctx, "big", ready(&ctx.dir.join("big.jsonl"), IMAGES))?;
-    let out = Run::new(ctx, "big").config(&config).agent("Fake").wait_for(READY).attach_file(&big).dump_after_last_step(NOTICE_SHOWN).run()?;
-    waited(&out)?;
-    ensure!(out.dump.agent_draft().is_empty(), "big: draft {:?}", out.dump.agent);
-    ensure!(
-        out.dump.config.as_deref() == Some("big.png is 5 MiB, and an attachment takes at most 5 MiB"),
-        "big: config line {:?}",
-        out.dump.config
-    );
-
-    let (a, b, c) = (file(ctx, "a.png", &png(3 * MIB, 2))?, file(ctx, "b.png", &png(3 * MIB, 3))?, file(ctx, "c.png", &png(3 * MIB, 4))?);
-    let tiff = file(ctx, "scan.tiff", b"II*\0\x08\0\0\0 a TIFF's header")?;
-    let config = profile(ctx, "third", ready(&ctx.dir.join("third.jsonl"), IMAGES))?;
-    let out = Run::new(ctx, "third")
-        .config(&config)
-        .agent("Fake")
-        .wait_for(READY)
-        .attach_file(&a)
-        .wait_for(r#"draft index=0 kind=image type=png name="a.png""#)
-        .attach_file(&b)
-        .wait_for(r#"draft index=1 kind=image type=png name="b.png""#)
-        .attach_file(&c)
-        .attach_file(&tiff)
-        .wait_for(r#"draft index=2 kind=link"#)
-        .dump_after_last_step(NOTICE_SHOWN)
-        .run()?;
-    waited(&out)?;
-    let draft = out.dump.agent_draft();
-    ensure!(
-        draft.len() == 3 && draft[2] == format!(r#"index=2 kind=link path="{}" name="scan.tiff""#, tiff.display()),
-        "third: draft {draft:?}"
-    );
-    ensure!(
-        out.dump.config.as_deref()
-            == Some("c.png would bring the prompt's images to 9 MiB, and a prompt takes at most 8 MiB of images"),
-        "third: config line {:?}",
-        out.dump.config
-    );
-    Ok(Outcome::Pass)
 }
 
 /// The spec's "After a relaunch", as far as the hooks reach (a row is
