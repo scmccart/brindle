@@ -1,7 +1,8 @@
 //! Fonts: `[ui_font]` resolves to its first installed family, and the
 //! settings dialog's Fonts section previews a size at once and writes it on
-//! Apply. Both read the dump's `--- fonts` and grid lines, so they run on
-//! Linux and Windows alike.
+//! Apply. Both read the dump's `--- fonts` and grid lines; the first runs
+//! on Linux and Windows alike, the second on Windows alone (on Linux it is
+//! a `Workspace` test).
 
 use super::step_time;
 use crate::brindle::{self, Output, Run};
@@ -46,23 +47,32 @@ pub fn ui_font_config(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
+// ---- `settings-fonts`: Windows only now (on Linux it is the `Workspace`
+// test `a_font_size_previews_on_the_grid_and_apply_writes_it_alone`,
+// `src/workspace/window_tests/settings.rs`, e2e-move-down task 7.4) ----
+
 /// The test config's line height, 14px at 1.25, rounded.
+#[cfg_attr(not(windows), allow(dead_code))]
 const LINE_HEIGHT: f32 = 18.0;
 /// Size 20 at 1.25.
+#[cfg_attr(not(windows), allow(dead_code))]
 const LINE_HEIGHT_AT_20: f32 = 25.0;
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn expect_line_height(what: &str, out: &Output, want: f32) -> Result {
     let grid = out.dump.grid()?;
     ensure!((grid.line_height - want).abs() < 0.01, "{what}: line height {} (want {want})", grid.line_height);
     Ok(())
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn config_text(ctx: &Ctx) -> Result<String> {
     std::fs::read_to_string(ctx.dir.join("config.toml")).map_err(|e| e.to_string())
 }
 
 /// Opens the dialog, goes to Fonts (the third section, focus on its first
 /// field, Terminal font), tabs to Size and types 20 over it. Six steps.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn type_size(run: Run) -> Run {
     run.action("open_settings")
         .action("settings_section_next")
@@ -74,7 +84,9 @@ fn type_size(run: Run) -> Run {
 
 /// Size previews at once, re-fitting the grid before anything is written;
 /// escape puts the config's size back; Apply writes the size alone and
-/// closes the dialog.
+/// closes the dialog. Windows only now: `win.rs` registers it until the
+/// Windows job runs the `Workspace` test in its place.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn settings_fonts(ctx: &Ctx) -> Result<Outcome> {
     let out = type_size(Run::new(ctx, "preview")).dump_at(step_time(6) + 0.8).run()?;
     let settings = out.dump.settings.as_deref().unwrap_or("");

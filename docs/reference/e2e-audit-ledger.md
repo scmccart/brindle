@@ -313,66 +313,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 
 ## Batch: chrome
 
-### settings-preview
-- Asserts: down in the Theme list selects `e2e-alt` (dump `section=Theme mode=list selected="e2e-alt" active="e2e"`), the tab's bottom-left cells are drawn in ALT_BACKGROUND, and the config is unchanged.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. A keeps it for the captured background. The preview reaches the tab through `Workspace::set_theme_preview` → `apply_tab_themes` → `ZoneTreeView::restyle` → `content.set_profile`, and a config reload reaches it through `Workspace::apply_config` → the same `apply_tab_themes` (src/workspace.rs). reload-theme-attached (KEEP) captures the drawn effect of that restyle with the same non-default theme, `e2e-alt`. What differs is the theme value chosen (`src/workspace/previews.rs::a_previewed_theme_shows_on_tabs_that_follow_the_global_one`) and the dialog's `SettingsEvent::Preview` reaching `set_theme_preview`, which a dialog-in-Workspace test reads as the zone terminal's theme. The drawn half is held; the rest is a value and wiring a test window can reach.
-- Lower tier: view integration, `src/workspace.rs` tests: open settings over a message-terminal tab with the config path passed in, dispatch SettingsSectionNext and SettingsDown, assert the dialog's describe line, the active zone's terminal theme is the alt theme, and the config text unchanged.
-- Harness: settings-dialog, workspace-terminal, config-path
-- Join held by: n/a
-- Confidence: medium
-- Hash: 4a3060f3c4e8
-
-### settings-cancel
-- Asserts: after a preview, settings_cancel closes the dialog, focus is on the terminal, the background is BACKGROUND again (capture), config unchanged; opened over the command palette, which it replaces, cancel leaves no overlay and focus on the terminal.
-- Verdict: MOVE
-- Why: Judges: A SPLIT, B MOVE. A keeps run 1 for the background after cancel. Cancel ends the preview through the DismissEvent subscription in `Workspace::open_settings` → `end_previews` → `set_theme_preview(None)` → `apply_tab_themes`, the restyle line whose drawing reload-theme-attached (KEEP) captures; going back to the config's theme is the value `Previews::theme_for` gives with no preview, tested in `src/workspace/previews.rs::a_previewed_theme_shows_on_tabs_that_follow_the_global_one`. Run 2 is overlay state and focus, as both judges say. A Workspace test reading the zone terminal's theme, the open overlay and the focused handle fails for each regression.
-- Lower tier: view integration, `src/workspace.rs` tests: preview then SettingsCancel; assert no overlay, the terminal focused, the zone terminal theme back to the config's, file unchanged; then open the command palette, open settings, cancel, assert no overlay and the terminal focused.
-- Harness: settings-dialog, workspace-terminal, config-path
-- Join held by: n/a
-- Confidence: medium
-- Hash: d9d4e031ee23
-
-### settings-apply
-- Asserts: settings_confirm on `e2e-alt` closes the dialog with focus on the terminal, the tab's background becomes ALT_BACKGROUND (capture), and the config differs only in its theme line.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The write ends in `SettingsEvent::ConfigWritten` → `crate::request_config_reload` → main.rs's `start_config_reloads` worker → `apply_config` → `Workspace::apply_config` → `apply_tab_themes`. reload-theme-attached (KEEP) runs that worker, `apply_config` and the restyle and captures the drawn result for `e2e-alt`; what it doesn't run is the dialog queueing the reload and the edited text, which a Workspace test with the worker started on a passed-in config path checks (file text, overlay, focus, zone theme). `start_config_reloads` is a plain function on `App`, so a test can start it.
-- Lower tier: view integration, `src/workspace.rs` (or `src/main.rs`) tests: start the reload worker on a temp config, open settings, SettingsDown, SettingsConfirm, run until parked; assert the file text, the dialog closed, the terminal focused, the zone theme alt.
-- Harness: settings-dialog, workspace-terminal, config-path
-- Join held by: n/a
-- Confidence: medium
-- Hash: c312879ee788
-
-### settings-profile-preview
-- Asserts: in the profile editor, tabbing six fields to Theme and picking `e2e-alt` through the select's menu shows `theme="e2e-alt"` and previews ALT_BACKGROUND on the tab with the config unchanged; two cancels close the dialog, restore BACKGROUND, focus the terminal, config unchanged.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The profile preview is `SettingsEvent::ProfilePreview` → `set_profile_preview` → `apply_tab_themes` → `restyle`, the same restyle line reload-theme-attached captures; the choice of theme for the edited profile is `Previews::theme_for`, tested in `src/workspace/previews.rs` (the same module as `a_previewed_theme_shows_on_tabs_that_follow_the_global_one`). The field order, the Select menu and the ending on cancel are dialog and Workspace wiring a test window dispatches.
-- Lower tier: view integration, `src/workspace.rs` tests: open settings, SettingsEdit, six FocusNext, ListDown/ListLast/ListConfirm; assert the describe line and the zone terminal theme; then two cancels and assert the theme restored, the focus and the file.
-- Harness: settings-dialog, workspace-terminal, config-path
-- Join held by: n/a
-- Confidence: medium
-- Hash: 4f7aeda29553
-
-### settings-profile-save
-- Asserts: saving the Shell profile with theme `e2e-alt` returns to the list, the tab shows ALT_BACKGROUND (capture), and the config gains `theme = "e2e-alt"` after the profile's args.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. As settings-apply: the tab follows through ConfigWritten → the reload worker → `apply_config` → `apply_tab_themes`, whose drawing reload-theme-attached captures; the file text and the zone's theme after the reload are what a Workspace test with the worker and a passed-in config path reads.
-- Lower tier: view integration, `src/workspace.rs` tests: as settings-profile-preview, then SettingsConfirm with the reload worker; run until parked; assert the describe line, the exact file text, and the zone theme alt.
-- Harness: settings-dialog, workspace-terminal, config-path
-- Join held by: n/a
-- Confidence: medium
-- Hash: e9595b083a90
-
-### settings-profile-rename
-- Asserts: renaming Shell to `work` and saving, then giving `work` the theme `e2e-alt` and saving, leaves the list on `work`, writes `default_profile = "work"` and the renamed profile, and the open tab shows ALT_BACKGROUND (it followed the rename).
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The rename reaches the tab through `ConfigWritten(renames)` → `merge_renames` in the reload worker → `Workspace::apply_config(renames)` → `follow_profiles` then `apply_tab_themes`. reload-theme-attached runs that line with no renames, so the renames need their own test, and a Workspace test with the worker running reads the tab's profile name and zone theme after both saves. A also keeps it as the staying case that types into a dialog input with `--send`; that is the means, not an assertion, and `Workspace::send_to_active`'s routing to the dialog's focused input is callable in the same test.
-- Lower tier: view integration, `src/workspace.rs`/`src/main.rs` tests: the reload worker on a temp config; rename and save through the dialog (text typed with `send_to_active`), edit the theme and save; assert the file, the tab's profile `work`, its zone theme alt.
-- Harness: settings-dialog, workspace-terminal, config-path
-- Join held by: n/a
-- Confidence: medium
-- Hash: 11927079332c
-
 ### settings-focus-rings
 - Asserts: capture pairs show a focus ring of list size round the profile list on open, after a key following a pointer press, round the theme list after ctrl-pagedown, and round the profile list after ctrl-pageup; the final dump has focus on `list` with keyboard modality.
 - Verdict: KEEP
@@ -394,55 +334,25 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 84a7d9c19f7a
 
-### settings-enter-on-button
-- Asserts: with an unsaved rename, four shift-tabs focus Discard and enter discards (list on Shell, config unchanged); after a preview, four shift-tabs reach Cancel and enter closes the dialog, focus on the terminal, background back to BACKGROUND (capture), config unchanged.
-- Verdict: MOVE
-- Why: Judges: A SPLIT, B MOVE. A keeps the Cancel run for its captured background; ending a preview is `end_previews` → `apply_tab_themes`, the restyle line reload-theme-attached captures, so the capture adds only the value a test reads from the zone terminal. Both judges agree the Discard runs are dialog key routing (enter reaching the focused button) that `simulate_keystrokes` in a hosted dialog reaches.
-- Lower tier: view integration, `src/workspace.rs` tests hosting the dialog: simulate the shift-tabs and enter; assert focus stop, describe line and file, and for Cancel the overlay closed, the terminal focused and the zone theme restored.
-- Harness: settings-dialog, workspace-terminal, config-path
-- Join held by: n/a
-- Confidence: medium
-- Hash: b169e4e52646
-
-### settings-close-button
-- Asserts: from a theme editor with a retyped colour, a profile editor with an unsaved rename, and the delete question, shift-tab reaches the close X and enter closes the whole dialog with focus on the terminal and the config unchanged (BACKGROUND restored after the theme editor, `e2e-alt` kept after the delete question).
-- Verdict: MOVE
-- Why: Judges: A SPLIT, B MOVE. A keeps the theme-editor run for the background after the X; that is again `end_previews` → `apply_tab_themes`, whose drawing reload-theme-attached holds. The rest, which both judges move, is the X as the last stop, enter on it, and focus back on the tab, all dialog and Workspace state.
-- Lower tier: view integration, `src/workspace.rs` tests hosting the dialog: the three views, FocusPrev to the X, simulate enter; assert the focused stop is `close`, then the overlay closed, the terminal focused, the zone theme, and the file.
-- Harness: settings-dialog, workspace-terminal, config-path
-- Join held by: n/a
-- Confidence: medium
-- Hash: c8ed423c4375
-
 ### settings-section-list
-- Asserts: shift-tab from the profile list focuses the section list and captures show its ring; down shows Theme with focus staying; tab goes into the theme list; end, home, up wrap to Clipboard; unsaved profile edits hold the section ("Save or discard"); leaving Theme after a preview restores BACKGROUND with the config unchanged.
-- Verdict: SPLIT
-- Why: The section list's ring is a pixel measurement no other case makes (KEEP). The key moves, the hold and the preview drop are dialog and Workspace wiring over unit-tested model rules (`src/settings_dialog.rs::section_keys_step_wrap_and_reach_the_ends`, `src/settings_dialog.rs::switching_sections`).
-- Lower tier: ring stays e2e; the rest MOVE to `src/workspace.rs` tests hosting the dialog: FocusPrev, simulate down/tab/end/home/up, assert `focused_label` and describe; preview then leave Theme and assert the zone terminal theme restored and the file unchanged.
-- Harness: settings-dialog, workspace-terminal, config-path
+- Asserts: shift-tab from the profile list focuses the section list (`sections` stop, Profiles shown), and a capture pair shows its ring after the key that a pointer press hides.
+- Verdict: KEEP
+- Why: Pixels: the section list's ring is a measurement between two captures that no other case makes. Re-judged after its `SPLIT` was carried out (e2e-move-down task 7.4): the key moves (down to Theme with focus staying, tab into the theme list, end, home, and up wrapping to Clipboard), the unsaved profile editor holding the section ("Save or discard"), and leaving Theme ending its preview with the file unchanged moved to `src/workspace/window_tests/settings.rs::the_section_list_switches_sections_by_key_unless_an_editor_holds_it`, over the model rules `src/settings_dialog.rs::section_keys_step_wrap_and_reach_the_ends` and `switching_sections`. The preview's end there is the terminal view's theme; its drawing is reload-theme-attached's.
+- Lower tier: none for the ring; the moved share is `src/workspace/window_tests/settings.rs::the_section_list_switches_sections_by_key_unless_an_editor_holds_it`.
+- Harness: n/a
 - Join held by: n/a
 - Confidence: medium
-- Hash: ad5ad52a33f5
-
-### settings-themes-not-a-table
-- Asserts: with a whole config of `themes = 3`, the Theme section opens in list mode, says "themes in <config path> is not a table", and lists the built-ins with `brindle-dark` selected.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. The parts are tested: `src/settings_dialog/themes.rs::theme_entries_name_the_path_and_cause` asserts the exact note with the path for `themes = 3` and that the built-ins are listed; `src/settings_dialog.rs::the_theme_section_shows_why_its_themes_couldnt_be_read` that the Theme section's line carries it; `src/settings_dialog.rs::list_order_and_initial_selection` the fall back to `brindle-dark`. A's join holder, settings-preview, I settle MOVE, so it can't hold the join. The other staying settings cases (settings-focus-rings, the ring runs of settings-list-stop) open the dialog over a readable file, where the note is absent and the text read never shows, so they carry the file only at its default. A Workspace `open_settings` test with the config path passed in composes the read, `Model::new` and the section switch.
-- Lower tier: view integration, `src/workspace.rs` tests: a temp config of `themes = 3` passed in, open settings, SettingsSectionNext, assert the describe line holds the note with that path and `selected="brindle-dark"`.
-- Harness: settings-dialog, config-path
-- Join held by: n/a
-- Confidence: medium
-- Hash: 18a7f0904cce
+- Hash: 08cedae78fe7
 
 ### settings-fonts
-- Asserts: in the Fonts section, typing 20 into Size previews at once (`size="20"`, field Size, `can_apply=true`) and the grid's line height becomes 25 with the config unchanged; cancel brings back 18; apply closes the dialog with focus on the terminal, line height 25, and adds `[font]\nsize = 20` alone. Runs on Linux and Windows.
+- Asserts: in the Fonts section, typing 20 into Size previews at once (`size="20"`, field Size, `can_apply=true`) and the grid's line height becomes 25 with the config unchanged; cancel brings back 18; apply closes the dialog with focus on the terminal, line height 25, and adds `[font]\nsize = 20` alone. Registered in `win.rs` alone since e2e-move-down task 7.4.
 - Verdict: MOVE
 - Why: Judges: A KEEP, B MOVE. The line height the dump reports is the terminal element's layout, `cell_metrics` → `(font_size * line_height).round()` (src/terminal_element.rs), which needs no shaping (only the cell width asks the text system, with a fallback), so a test window that lays out the terminal draws the same number; that is the drawn effect, not the setting. The preview is `SettingsEvent::FontPreview` → `Workspace::set_font_preview` → `Settings::set_font_preview` (`src/settings.rs::a_font_preview_overrides_the_config_until_cleared`) → `refresh_windows`; apply is ConfigWritten → the reload worker. A's "the real window" is a window size and a layout a test window has too; nothing here depends on the GPU or a font's glyphs.
-- Lower tier: view integration, `src/workspace.rs` tests on both platforms: open settings, go to Fonts, focus Size, select all, type 20; draw; assert the laid-out line height 25, the describe line and the file; cancel and assert 18; SettingsConfirm with the reload worker and assert 25, focus and the file.
+- Lower tier: not platform-gated, so run in the Windows job's `cargo test`: `src/workspace/window_tests/settings.rs::a_font_size_previews_on_the_grid_and_apply_writes_it_alone` (the dialog in a `Workspace` test window over its own config file: Fonts, Size typed 20, the laid-out line height 25, the dialog line, and the file unchanged; cancel and 18; Apply, the app's reload worker reading the file, 25, focus on the terminal, and `[font]\nsize = 20` alone). The Linux registration moved in e2e-move-down task 7.4; the Windows job runs the test before the `win.rs` registration goes.
 - Harness: settings-dialog, workspace-terminal, config-path
 - Join held by: n/a
 - Confidence: medium
-- Hash: 7a7288c2ba91
+- Hash: eb602c1d51e4
 
 ### settings-clipboard
 - Asserts: the Clipboard section opens with `copy_on_select=false right_click=none`, focus on Copy on select; space, tab, space turns both on without writing; escape closes, focus on the terminal, nothing written; tab, space, enter writes `right_click = "paste"` alone keeping the comment, closes, and a right-click then pastes the OSC 52 clipboard into the shell.
@@ -1272,7 +1182,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Lower tier: none
 - Harness: n/a
 - Join held by: n/a
-- Holds the join for: colors-reload and colors-palette-reload (moved to a fed terminal's `Workspace` test, e2e-move-down: the rewritten config file reaching `Workspace::apply_config` through the reload worker, whose restyle `src/workspace/window_tests/fed.rs::colour_queries_after_a_reload_are_answered_from_the_new_theme` answers queries from)
+- Holds the join for: colors-reload and colors-palette-reload (moved to a fed terminal's `Workspace` test, e2e-move-down: the rewritten config file reaching `Workspace::apply_config` through the reload worker, whose restyle `src/workspace/window_tests/fed.rs::colour_queries_after_a_reload_are_answered_from_the_new_theme` answers queries from); the drawn effect for settings-preview, settings-cancel, settings-apply, settings-profile-preview, settings-profile-save, settings-profile-rename, settings-enter-on-button, settings-close-button, and settings-section-list's preview run (moved, e2e-move-down task 7.4, design D6: each captured the tab's background after a preview, its end, or the reload an apply asks for, all of which reach the tab through `Workspace::apply_tab_themes` and `ZoneTreeView::restyle`; `src/workspace/window_tests/settings.rs` asserts the theme the tab's terminal view draws in, and this case that the restyle repaints the tab)
 - Confidence: high
 - Hash: d5d2b8445d71
 

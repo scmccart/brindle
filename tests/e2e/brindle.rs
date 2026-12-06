@@ -193,8 +193,6 @@ pub struct Run<'a> {
     theme: &'static str,
     /// Appended to the test config (after its tables).
     extra_config: String,
-    /// The whole config file, in place of the test config and `extra_config`.
-    whole_config: Option<String>,
     /// Top-level keys, placed before the test config's tables.
     top: String,
     /// Brindle should quit by itself (its window closed) before the dump.
@@ -340,7 +338,6 @@ impl<'a> Run<'a> {
             profile: "Shell",
             theme: "e2e",
             extra_config: String::new(),
-            whole_config: None,
             top: String::new(),
             expect_exit: false,
             expect_killed: false,
@@ -506,15 +503,6 @@ impl<'a> Run<'a> {
     /// Adds TOML to the test config, e.g. a `[notifications]` table.
     pub fn config(mut self, text: &str) -> Self {
         self.extra_config.push_str(text);
-        self
-    }
-
-    /// Makes `text` the whole config file, in place of the test config, for a
-    /// check that needs a file the test config's tables would make invalid
-    /// (`themes = 3`). It has no `e2e` theme and no profile, so the window
-    /// uses the built-in theme and the implicit `Shell` profile.
-    pub fn whole_config(mut self, text: &str) -> Self {
-        self.whole_config = Some(text.to_string());
         self
     }
 
@@ -730,9 +718,6 @@ impl<'a> Run<'a> {
             text = text.replacen("\npadding = 6\n", &format!("\npadding = {padding}\n"), 1);
         }
         text += &self.extra_config;
-        if let Some(whole) = &self.whole_config {
-            text.clone_from(whole);
-        }
         std::fs::write(&config_path, text).map_err(|e| e.to_string())?;
         let log = std::fs::File::create(ctx.dir.join(format!("{}.log", self.label))).map_err(|e| e.to_string())?;
 

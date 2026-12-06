@@ -77,9 +77,18 @@ impl Window {
             brindle_ui::init(cx);
             Settings::set_ui_theme(&Theme::default(), cx);
             cx.set_global(Settings::new(config, report, Vec::new(), config_path));
-            crate::actions::bind_keys(cx);
+            // `main`'s: the keys, and the config's keybindings it couldn't
+            // bind on the config line.
+            crate::bind_keys(cx);
             let (_, notices) = notify::Notifier::init_for_test_logged(cx);
             cx.set_global(SessionStore::new(None));
+            // The config reload worker and Reload Config, as `main` starts
+            // them: a reload reads the window's config file
+            // ([`Window::rewrite_config`]) and applies it to the window. The
+            // endpoints it keeps connected are the config's, none here.
+            cx.set_global(crate::server::hosts::Hosts::default());
+            crate::start_config_reloads(cx);
+            cx.on_action(|_: &crate::actions::ReloadConfig, cx| crate::request_config_reload(Vec::new(), cx));
             notices
         });
         let mut app = app;
@@ -98,6 +107,16 @@ impl Window {
     /// The text of the window's config file now.
     fn config_text(&self) -> String {
         std::fs::read_to_string(self.config_path()).expect("reading the test config")
+    }
+
+    /// Rewrites the window's config file with `toml` while the window
+    /// runs, then reloads it as Reload Config does (`reload_config`): the
+    /// app's reload worker reads the file and applies it to the window.
+    /// (The file watcher, which asks for the same reload when the file
+    /// changes, is `reload-theme-attached`'s, in e2e.)
+    fn rewrite_config(&mut self, toml: &str) {
+        std::fs::write(self.config_path(), toml).expect("rewriting the test config");
+        self.action("reload_config");
     }
 
     /// The window with `count` message-terminal tabs, the last active and

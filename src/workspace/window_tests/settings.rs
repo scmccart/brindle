@@ -49,7 +49,24 @@ impl Window {
             self.action(name);
         }
     }
+
+    /// The background of the theme the active tab's terminal view draws
+    /// in (`Terminal::theme`, which a preview, its end, and a reload set
+    /// through `Workspace::apply_tab_themes`), as `#rrggbb`.
+    fn background(&mut self) -> String {
+        self.terminal().read_with(self.cx, |t, _| t.theme.background.to_string())
+    }
+
+    /// The laid-out line height of the active terminal's grid, in pixels.
+    fn line_height(&mut self) -> f32 {
+        f32::from(self.grid().expect("the terminal was painted").line_height)
+    }
 }
+
+/// [`CONFIG`]'s `e2e` background, the global theme's.
+const BACKGROUND: &str = "#101418";
+/// [`CONFIG`]'s `e2e-alt` background.
+const ALT_BACKGROUND: &str = "#282020";
 
 /// A window under `toml` with the dialog opened by its action.
 fn opened(toml: &str) -> Window {
@@ -340,4 +357,320 @@ fn the_section_keys_switch_sections_from_every_kind_of_stop() {
         w.keys(key);
         assert_eq!(w.section(), want, "{key} from the {label}: {}", w.shown());
     }
+}
+
+// ---- previews, cancel, and apply over the config file (task 7.4, e2e
+// `settings-*` of group G) ----
+//
+// The tab's drawn colours are the terminal view's theme here; that a
+// restyle repaints the tab is `reload-theme-attached`'s, in e2e (design D6).
+
+/// The dialog closed, with keyboard focus back on the tab's terminal.
+fn assert_closed(w: &mut Window, what: &str) {
+    assert_eq!(w.settings(), None, "{what}: the dialog is still open");
+    assert_eq!(w.focus(), "terminal", "{what}: focus");
+}
+
+/// `settings-preview`: down in the Theme list selects `e2e-alt`, which the
+/// tab's terminal shows at once while the global theme stays `e2e`, and
+/// nothing is written.
+#[test]
+fn a_theme_selected_in_the_list_previews_on_the_tab_and_writes_nothing() {
+    let mut w = on_theme();
+    assert_eq!(w.background(), BACKGROUND, "before the preview");
+    w.action("settings_down");
+    let shown = w.shown();
+    assert!(shown.contains("section=Theme mode=list selected=\"e2e-alt\" active=\"e2e\""), "after down: {shown}");
+    assert_eq!(w.background(), ALT_BACKGROUND, "the previewed theme on the tab");
+    assert_eq!(w.config_text(), CONFIG, "previewing changed the config");
+}
+
+/// `settings-cancel`: cancel after a preview closes the dialog, focus back
+/// on the terminal, and puts the config's theme back on the tab, writing
+/// nothing; the dialog opened over the command palette, which it
+/// replaces, closes to no overlay with focus on the terminal.
+#[test]
+fn cancel_ends_the_preview_and_closes_to_the_terminal() {
+    let mut w = on_theme();
+    w.action("settings_down");
+    assert_eq!(w.background(), ALT_BACKGROUND, "the preview before cancel");
+    w.action("settings_cancel");
+    assert_closed(&mut w, "after cancel");
+    assert_eq!(w.background(), BACKGROUND, "the tab after cancel");
+    assert_eq!(w.config_text(), CONFIG, "cancelling changed the config");
+
+    let mut w = Window::new(CONFIG);
+    w.actions(&["open_command_palette", "open_settings"]);
+    assert_eq!(w.block("palette"), None, "the palette is open under the dialog");
+    w.action("settings_cancel");
+    assert_closed(&mut w, "the dialog that replaced the palette, cancelled");
+    assert_eq!(w.block("palette"), None, "the palette came back");
+}
+
+/// `settings-apply`: confirming `e2e-alt` closes the dialog with focus on
+/// the terminal and writes the theme line alone, and the reload the write
+/// asks for (the app's reload worker reading the file) gives the tab the
+/// new theme.
+#[test]
+fn apply_writes_the_theme_line_alone_and_the_reload_shows_it_on_the_tab() {
+    let mut w = on_theme();
+    w.actions(&["settings_down", "settings_confirm"]);
+    assert_closed(&mut w, "after apply");
+    assert_eq!(w.config_text(), CONFIG.replacen("theme = \"e2e\"", "theme = \"e2e-alt\"", 1), "the config after apply");
+    assert_eq!(w.background(), ALT_BACKGROUND, "the tab after the reload");
+}
+
+/// Picks `e2e-alt` in the profile editor's theme select, which has focus:
+/// down opens its menu on "follow global", end highlights the last theme,
+/// `e2e-alt`, and enter picks it.
+fn choose_alt_theme(w: &mut Window) {
+    w.actions(&["list_down", "list_last", "list_confirm"]);
+}
+
+/// The profile editor on `Shell` with `e2e-alt` picked as its theme.
+fn shell_with_alt_theme() -> Window {
+    let mut w = editing_shell(CONFIG);
+    tab_to_theme(&mut w);
+    choose_alt_theme(&mut w);
+    w
+}
+
+/// `settings-profile-preview`: `e2e-alt` picked as `Shell`'s theme in its
+/// editor shows on the tab of that profile at once, writing nothing; two
+/// cancels (the editor, then the dialog) put the config's theme back with
+/// focus on the terminal.
+#[test]
+fn a_profile_theme_previews_on_its_tab_until_the_dialog_is_cancelled() {
+    let mut w = shell_with_alt_theme();
+    let shown = w.shown();
+    assert!(
+        shown.contains("section=Profiles mode=editor name=\"Shell\" field=\"Theme\" theme=\"e2e-alt\""),
+        "after picking the theme: {shown}"
+    );
+    assert_eq!(w.background(), ALT_BACKGROUND, "the profile's previewed theme on its tab");
+    assert_eq!(w.config_text(), CONFIG, "previewing changed the config");
+
+    w.actions(&["settings_cancel", "settings_cancel"]);
+    assert_closed(&mut w, "after two cancels");
+    assert_eq!(w.background(), BACKGROUND, "the tab after the cancels");
+    assert_eq!(w.config_text(), CONFIG, "cancelling changed the config");
+}
+
+/// `settings-profile-save`: saving `Shell` with the theme `e2e-alt` goes
+/// back to the list, writes `theme = "e2e-alt"` after the profile's last
+/// key, and the reload keeps the theme on its tab.
+#[test]
+fn a_saved_profile_theme_is_written_after_its_last_key_and_stays_on_its_tab() {
+    let mut w = shell_with_alt_theme();
+    w.action("settings_confirm");
+    let shown = w.shown();
+    assert!(shown.contains("section=Profiles mode=list selected=\"Shell\""), "after the save: {shown}");
+    let want = CONFIG.replacen("name = \"Shell\"\n", "name = \"Shell\"\ntheme = \"e2e-alt\"\n", 1);
+    assert_eq!(w.config_text(), want, "the config after the save");
+    assert_eq!(w.background(), ALT_BACKGROUND, "the tab after the reload");
+}
+
+/// `settings-profile-rename`: `Shell` renamed `work` and saved, then
+/// `work` given the theme `e2e-alt` and saved: the list is on `work`, the
+/// file names `work` as the default and the profile, and the open tab
+/// shows the theme, which it can only once it has followed the rename.
+#[test]
+fn a_renamed_profiles_tab_follows_the_rename_and_takes_its_new_theme() {
+    let mut w = editing_shell(CONFIG);
+    w.action("text_input_select_home");
+    w.send("work");
+    w.actions(&["settings_confirm", "settings_edit"]);
+    tab_to_theme(&mut w);
+    choose_alt_theme(&mut w);
+    w.action("settings_confirm");
+    let shown = w.shown();
+    assert!(shown.contains("section=Profiles mode=list selected=\"work\""), "after both saves: {shown}");
+    let config = w.config_text();
+    assert!(
+        config.contains("default_profile = \"work\"") && config.contains("name = \"work\"\ntheme = \"e2e-alt\"\n"),
+        "the config after both saves:\n{config}"
+    );
+    assert_eq!(w.background(), ALT_BACKGROUND, "the renamed profile's theme on its tab");
+}
+
+/// `settings-enter-on-button`: enter, through the keymap, presses the
+/// focused button alone: Discard (four shift-tabs from the edited name:
+/// the section list, the close `X`, Save, Discard) discards the rename
+/// without writing; Cancel (four shift-tabs from the theme list after a
+/// preview: the section list, the `X`, Apply, Cancel) closes the dialog and
+/// ends the preview without writing.
+#[test]
+fn enter_on_a_focused_button_presses_that_button() {
+    let mut w = editing_shell(CONFIG);
+    w.action("text_input_select_home");
+    w.send("work");
+    w.keys("shift-tab shift-tab shift-tab shift-tab");
+    assert_eq!(w.stop().as_deref(), Some("Discard"), "focus before enter");
+    w.keys("enter");
+    let shown = w.shown();
+    assert!(shown.contains("mode=list selected=\"Shell\""), "after enter on Discard: {shown}");
+    assert_eq!(w.config_text(), CONFIG, "enter on Discard changed the config");
+
+    let mut w = on_theme();
+    w.keys("down shift-tab shift-tab shift-tab shift-tab");
+    assert_eq!(w.stop().as_deref(), Some("Cancel"), "focus before enter");
+    assert_eq!(w.background(), ALT_BACKGROUND, "the preview before enter");
+    w.keys("enter");
+    assert_closed(&mut w, "after enter on Cancel");
+    assert_eq!(w.background(), BACKGROUND, "the tab after enter on Cancel");
+    assert_eq!(w.config_text(), CONFIG, "enter on Cancel changed the config");
+}
+
+/// `settings-close-button`: the close `X`, reached by shift-tab, closes the
+/// whole dialog from a theme editor with a retyped background (ending its
+/// preview), from a profile editor with an unsaved rename, and from the
+/// delete question, where escape would only step back; nothing is written
+/// and `e2e-alt` is still there.
+#[test]
+fn the_close_button_closes_the_dialog_from_an_editor_and_the_delete_question() {
+    // The theme editor (New on `e2e`), its background retyped, then back
+    // four stops: Foreground, the name, the section list, the `X`.
+    let mut w = on_theme();
+    w.actions(&["settings_new", "settings_next_field", "settings_next_field", "text_input_select_all"]);
+    w.send("#123456");
+    w.keys("shift-tab shift-tab shift-tab shift-tab");
+    let shown = w.shown();
+    assert!(shown.contains("mode=editor") && shown.contains("field=\"close\""), "the theme editor before enter: {shown}");
+    assert_eq!(w.background(), "#123456", "the edited theme's preview before enter");
+    w.keys("enter");
+    assert_closed(&mut w, "the X in a theme editor");
+    assert_eq!(w.background(), BACKGROUND, "the tab after the X in a theme editor");
+    assert_eq!(w.config_text(), CONFIG, "the X in a theme editor changed the config");
+
+    // The profile editor with `Shell` renamed: the name, back two stops.
+    let mut w = editing_shell(CONFIG);
+    w.action("text_input_select_home");
+    w.send("work");
+    w.keys("shift-tab shift-tab");
+    let shown = w.shown();
+    assert!(shown.contains("mode=editor") && shown.contains("field=\"close\""), "the profile editor before enter: {shown}");
+    w.keys("enter");
+    assert_closed(&mut w, "the X in a profile editor");
+    assert_eq!(w.config_text(), CONFIG, "the X in a profile editor changed the config");
+
+    // The delete question for `e2e-alt`: focus is on the dialog itself, so
+    // one shift-tab wraps to the last stop, the `X`.
+    let mut w = on_theme();
+    w.keys("down d shift-tab");
+    let shown = w.shown();
+    assert!(shown.contains("mode=confirm-delete theme=\"e2e-alt\""), "the delete question before enter: {shown}");
+    assert_eq!(w.stop().as_deref(), Some("close"), "focus before enter");
+    w.keys("enter");
+    assert_closed(&mut w, "the X on the delete question");
+    assert_eq!(w.config_text(), CONFIG, "the X on the delete question changed the config");
+}
+
+/// `settings-section-list`'s moved share (its ring stays in e2e): the
+/// section list is the dialog's first stop, keys through the keymap:
+/// shift-tab from the profile list reaches it; down shows Theme with focus
+/// staying on it, and tab goes into the theme list; end, home, and up wrap
+/// to Clipboard; an editor with unsaved edits holds the section; leaving
+/// Theme ends its preview without writing.
+#[test]
+fn the_section_list_switches_sections_by_key_unless_an_editor_holds_it() {
+    let mut w = opened(CONFIG);
+    w.keys("shift-tab");
+    assert_eq!(w.stop().as_deref(), Some("sections"), "shift-tab from the profile list");
+    assert_eq!(w.section(), "Profiles");
+    w.keys("down");
+    assert_eq!(w.stop().as_deref(), Some("sections"), "down from Profiles");
+    assert!(w.shown().starts_with("section=Theme mode=list"), "after down: {}", w.shown());
+    w.keys("tab");
+    assert!(w.shown().starts_with("section=Theme mode=list selected=\"e2e\""), "after down, tab: {}", w.shown());
+    assert_eq!(w.stop().as_deref(), Some("list"), "tab from the section list");
+
+    let mut w = opened(CONFIG);
+    w.keys("shift-tab end home up");
+    assert_eq!(w.stop().as_deref(), Some("sections"), "end, home, up");
+    assert_eq!(w.section(), "Clipboard", "up from Profiles wraps to Clipboard");
+
+    let mut w = editing_shell(CONFIG);
+    w.action("text_input_select_home");
+    w.send("work");
+    w.keys("shift-tab down");
+    assert_eq!(w.stop().as_deref(), Some("sections"), "down with unsaved edits");
+    let shown = w.shown();
+    assert!(
+        shown.starts_with("section=Profiles mode=editor name=\"work\"") && shown.contains("Save or discard"),
+        "the editor didn't hold the section: {shown}"
+    );
+
+    let mut w = on_theme();
+    w.keys("down");
+    assert_eq!(w.background(), ALT_BACKGROUND, "the preview");
+    w.keys("shift-tab up");
+    assert_eq!(w.stop().as_deref(), Some("sections"), "up from Theme");
+    assert_eq!(w.section(), "Profiles", "after up from Theme");
+    assert_eq!(w.background(), BACKGROUND, "the tab after leaving Theme");
+    assert_eq!(w.config_text(), CONFIG, "leaving Theme changed the config");
+}
+
+/// `settings-themes-not-a-table`: with a config file whose `themes` is not
+/// a table, which loads as the defaults with its error, the Theme section
+/// says so, naming the key and the file, and still lists the built-ins,
+/// `brindle-dark` selected.
+#[test]
+fn a_config_whose_themes_isnt_a_table_says_so_in_the_theme_section() {
+    let mut w = Window::new(CONFIG);
+    w.rewrite_config("themes = 3\n");
+    w.actions(&["open_settings", "settings_section_next"]);
+    let shown = w.shown();
+    assert!(shown.starts_with("section=Theme mode=list"), "the dialog: {shown}");
+    let want = format!("themes in {} is not a table", w.config_path().display());
+    assert!(shown.contains(&want), "the error line doesn't say {want:?}: {shown}");
+    assert!(shown.contains("selected=\"brindle-dark\""), "the built-ins aren't listed: {shown}");
+}
+
+// ---- the Fonts section (e2e `settings-fonts`, task 7.4) ----
+
+/// Opens the dialog on Fonts (the third section, focus on Terminal font),
+/// tabs to Size and types 20 over it.
+fn typed_size() -> Window {
+    let mut w = opened(CONFIG);
+    w.actions(&["settings_section_next", "settings_section_next", "settings_next_field", "text_input_select_all"]);
+    w.send("20");
+    w
+}
+
+/// The default size, 14, at the default line height, 1.25, rounded.
+const LINE_HEIGHT: f32 = 18.0;
+/// Size 20 at 1.25.
+const LINE_HEIGHT_AT_20: f32 = 25.0;
+
+/// `settings-fonts`: a size typed into Fonts previews at once, the tab's
+/// grid laid out again at its line height with nothing written; cancel
+/// puts the config's back; Apply closes the dialog and writes `[font]`
+/// with the size alone, and the reload keeps it.
+#[test]
+fn a_font_size_previews_on_the_grid_and_apply_writes_it_alone() {
+    let mut w = typed_size();
+    let shown = w.shown();
+    assert!(shown.starts_with("section=Fonts mode=form ") && shown.contains(" size=\"20\" "), "the dialog: {shown}");
+    assert!(shown.contains(" field=\"Size\" ") && shown.contains(" invalid=[] can_apply=true "), "the dialog: {shown}");
+    assert_eq!(w.stop().as_deref(), Some("Size"), "focus");
+    assert_eq!(w.line_height(), LINE_HEIGHT_AT_20, "previewing size 20");
+    assert_eq!(w.config_text(), CONFIG, "previewing changed the config");
+
+    let mut w = typed_size();
+    w.action("settings_cancel");
+    assert_closed(&mut w, "after cancel");
+    assert_eq!(w.line_height(), LINE_HEIGHT, "after cancel");
+    assert_eq!(w.config_text(), CONFIG, "cancelling changed the config");
+
+    let mut w = typed_size();
+    w.action("settings_confirm");
+    assert_closed(&mut w, "after apply");
+    assert_eq!(w.line_height(), LINE_HEIGHT_AT_20, "after apply and the reload");
+    // The config has no `[font]`: Apply adds it with the size alone,
+    // leaving the rest byte for byte.
+    let config = w.config_text();
+    assert!(
+        config.starts_with(CONFIG) && config[CONFIG.len()..].trim() == "[font]\nsize = 20",
+        "the config after apply:\n{config}"
+    );
 }
