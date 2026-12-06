@@ -5,7 +5,7 @@ Repeatable checks of what only the launched app shows (pixels, the window manage
 ```sh
 BRINDLE_E2E=1 cargo test --test e2e                  # every case (opens windows: ask first)
 BRINDLE_E2E=1 cargo test --test e2e -- titles palette  # cases whose names contain a filter
-BRINDLE_E2E=1 cargo test --test e2e -- --list        # the selected cases' names (filters and --shard apply); "(no display)" ones open no windows
+BRINDLE_E2E=1 cargo test --test e2e -- --list        # the selected cases' names (filters and --shard apply); "(no display)" marks one that opens no window (none now: tests/cli.rs runs those)
 BRINDLE_E2E=1 cargo test --test e2e -- --self-test   # the harness's own parser tests
 BRINDLE_E2E=1 cargo test --test e2e -- --shard 2/3   # every 3rd selected case, from the 2nd
 ```
@@ -117,6 +117,14 @@ cargo build -p brindle-remote-agent --bins && cargo test -p brindle server::clie
 ```
 
 `cargo test -p brindle` alone doesn't build the helpers: a test that finds one missing, or older than its sources (by its cargo dep-info), skips as `built-helpers`, naming the build command, and fails instead where `BRINDLE_TEST_REQUIRE` lists `built-helpers`, as CI's unit jobs do ([`ci.md`](ci.md)).
+
+## The binary with no display
+
+A run of Brindle that ends before any window opens is `tests/cli.rs`'s (OpenSpec change `e2e-move-down`, design D7), a plain integration test that plain `cargo test` runs on Linux and Windows. It runs the built binary (`CARGO_BIN_EXE_brindle`) with a config, state, server and cache directory of its own in a temporary directory (`src/test_support/dir.rs`'s `TempDir`, included by `#[path]` with `wait.rs`, so its waits are scaled by `BRINDLE_TEST_SLOW`), `BRINDLE_NO_SCOPE=1`, and `DISPLAY` and `WAYLAND_DISPLAY` removed from the child's `Command` (never from the test process, `testing R7`), and asserts the exit status, stdout and stderr: the usage errors (removed options, bad debug-hook values, an unknown profile under a good and a broken config), `--list-fault-switches`. A launch handed to a running Brindle, or one that goes on to open a window, stays an e2e case.
+
+```sh
+env -u DISPLAY -u WAYLAND_DISPLAY cargo test -p brindle --test cli
+```
 
 ## Fault switches
 

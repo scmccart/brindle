@@ -15,7 +15,6 @@ use crate::{Case, Ctx, Outcome, Result, ensure, winproc};
 pub fn all() -> Vec<Case> {
     let display = Case::display;
     vec![
-        Case::headless("cli-list-fault-switches", super::cli::list_fault_switches),
         display("windows-close-mid-output", close_mid_output),
         display("windows-flood-responsive", flood_responsive),
         display("windows-pwsh-integration", pwsh_integration),
