@@ -2899,7 +2899,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: real-process, client-real-core
 - Join held by: n/a
 - Confidence: medium
-- Hash: 15b19a994209
+- Hash: 956f91f25875
 
 ### windows-passthrough
 - Asserts: a pwsh script's OSC 9 becomes a notification in BRINDLE_NOTIFY_LOG, its `?1000h`/`?1006h` set the mouse modes in the dump, and its OSC 11 query gets Brindle's e2e-theme answer, which the script reads back through the console input (`reply=ESC]11;rgb:1010/1414/1818`).
@@ -2910,16 +2910,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: medium
 - Hash: 2c0622609d4f
-
-### windows-glyph-width
-- Asserts: in pwsh under the holder's ConPTY, `[Console]::CursorLeft` after U+2764 U+FE0F and after `e` + U+0301 is 1 each (`widths=1,1` printed by the program).
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The widths are measured by the console host and printed by the program; Brindle only shows the printed line, as every Windows shell case does. A holder test running the same script under the same ConPTY reads the same `widths=` line, so it fails for a different ConPTY build or holder flags exactly as the case does. A's "only a real ConPTY can report them" holds, and real-process tests run a real ConPTY.
-- Lower tier: real-process, `remote-agent/tests/holder.rs` (Windows): spawn pwsh with the `width.ps1` body through a holder and assert its output holds `widths=1,1`.
-- Harness: real-process
-- Join held by: n/a
-- Confidence: high
-- Hash: 8e96ef2c25c0
 
 ### windows-close-mid-output
 - Asserts: with a cmd tab flooding, a new tab opened, the flooding tab activated and closed, the window still dumps by its deadline with one tab left (a frozen window gives no dump).
@@ -3020,7 +3010,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: b663019f23b1
+- Hash: 237cd91b0e84
 
 ### windows-elevation-badge
 - Asserts: on an elevated runner the tab whose program runs elevated shows `tab=1 kind=privileged label="Administrator" draw=icon`; unelevated, no badge (and the elevated half skips).
@@ -3052,7 +3042,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Holds the join for: windows-agent-markdown (deleted as covered in parts, e2e-move-down)
 - Confidence: high
-- Hash: fc6c03ebce2d
+- Hash: 24b09f7773d8
 
 ### windows-agent-attach
 - Holds the composed path: an agent zone, Windows (`testing R19`)

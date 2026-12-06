@@ -1828,6 +1828,29 @@ mod on_windows {
         }
     }
 
+    /// The console host measures U+2764 U+FE0F and `e` + U+0301 one cell
+    /// each, as Brindle's grid does (the pseudoconsole's
+    /// `PSEUDOCONSOLE_GLYPH_WIDTH_WCSWIDTH`): PowerShell's
+    /// `[Console]::CursorLeft` after each is 1 (e2e `windows-glyph-width`).
+    #[test]
+    fn the_console_host_gives_an_emoji_and_a_combining_accent_one_cell_each() {
+        // The flag is the packaged ConPTY's; Windows' own host lacks it.
+        if !Path::new(BIN).with_file_name("conpty.dll").exists() {
+            skip(Capability::PackagedConpty, "no conpty.dll beside the helper");
+            return;
+        }
+        const WIDTHS: &str = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; \
+             [Console]::Write(\"`r$([char]0x2764)$([char]0xFE0F)\"); $heart = [Console]::CursorLeft; \
+             [Console]::Write(\"`re$([char]0x301)\"); $accent = [Console]::CursorLeft; \
+             [Console]::Write(\"`nwidths=$heart,$accent;\")";
+        let (_dir, mut core, _) = holder("glyph-width");
+        core.spawn(powershell(1, WIDTHS));
+        let (output, code) = core.output_and_exit(1);
+        let text = rows(&replayed(&output, 80, 24, 100)).join("\n");
+        assert!(text.contains("widths=1,1;"), "{text}");
+        assert_eq!(code, Some(0), "{text}");
+    }
+
     /// A program named without a directory is looked for in the session's
     /// `PATH` only: a `cmd.exe` beside the holder's own image, where
     /// `CreateProcessW` would look first, isn't the one started.

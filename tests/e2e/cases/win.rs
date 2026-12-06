@@ -19,7 +19,6 @@ pub fn all() -> Vec<Case> {
         Case::headless("cli-list-fault-switches", super::cli::list_fault_switches),
         display("windows-conpty-host", conpty_host),
         display("windows-passthrough", passthrough),
-        display("windows-glyph-width", glyph_width),
         display("windows-close-mid-output", close_mid_output),
         display("windows-flood-responsive", flood_responsive),
         display("windows-title-child", title_child),
@@ -559,21 +558,6 @@ while (-not ($reply.EndsWith($b) -or $reply.EndsWith("$e\")) -and (Get-Date) -lt
     ensure!(ran.dump.mode.contains("MOUSE_REPORT_CLICK") && ran.dump.mode.contains("SGR_MOUSE"), "mode: {}", ran.dump.mode);
     let noted = std::fs::read_to_string(&notes).unwrap_or_default();
     ensure!(noted.contains("e2e-note"), "notifications: {noted:?}");
-    Ok(Outcome::Pass)
-}
-
-fn glyph_width(ctx: &Ctx) -> Result<Outcome> {
-    let send = script(
-        ctx,
-        "width.ps1",
-        "[Console]::OutputEncoding = [Text.Encoding]::UTF8\n\
-         [Console]::Write(\"`r$([char]0x2764)$([char]0xFE0F)\"); $heart = [Console]::CursorLeft\n\
-         [Console]::Write(\"`re$([char]0x301)\"); $accent = [Console]::CursorLeft\n\
-         \"`nwidths=$heart,$accent\"\n",
-    )?;
-    let ran = run(ctx, "width", &["terminal", "pwsh", "--send", &send, "--dump-when", "widths=1,1"], &[], 5.0, None)?;
-    let text = screen(&ran.dump);
-    ensure!(text.contains("widths=1,1"), "screen:\n{text}");
     Ok(Outcome::Pass)
 }
 
