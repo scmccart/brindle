@@ -314,16 +314,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 08cedae78fe7
 
-### settings-fonts
-- Asserts: in the Fonts section, typing 20 into Size previews at once (`size="20"`, field Size, `can_apply=true`) and the grid's line height becomes 25 with the config unchanged; cancel brings back 18; apply closes the dialog with focus on the terminal, line height 25, and adds `[font]\nsize = 20` alone. Registered in `win.rs` alone since e2e-move-down task 7.4.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The line height the dump reports is the terminal element's layout, `cell_metrics` → `(font_size * line_height).round()` (src/terminal_element.rs), which needs no shaping (only the cell width asks the text system, with a fallback), so a test window that lays out the terminal draws the same number; that is the drawn effect, not the setting. The preview is `SettingsEvent::FontPreview` → `Workspace::set_font_preview` → `Settings::set_font_preview` (`src/settings.rs::a_font_preview_overrides_the_config_until_cleared`) → `refresh_windows`; apply is ConfigWritten → the reload worker. A's "the real window" is a window size and a layout a test window has too; nothing here depends on the GPU or a font's glyphs.
-- Lower tier: not platform-gated, so run in the Windows job's `cargo test`: `src/workspace/window_tests/settings.rs::a_font_size_previews_on_the_grid_and_apply_writes_it_alone` (the dialog in a `Workspace` test window over its own config file: Fonts, Size typed 20, the laid-out line height 25, the dialog line, and the file unchanged; cancel and 18; Apply, the app's reload worker reading the file, 25, focus on the terminal, and `[font]\nsize = 20` alone). The Linux registration moved in e2e-move-down task 7.4; the Windows job runs the test before the `win.rs` registration goes.
-- Harness: settings-dialog, workspace-terminal, config-path
-- Join held by: n/a
-- Confidence: medium
-- Hash: eb602c1d51e4
-
 ### ui-font-config
 - Asserts: with no `[ui_font]` and with one naming only a missing family, the dump's UI font is the built-in list's first installed family (Segoe UI on Windows); with a missing then an installed family, the installed one, the terminal font unchanged.
 - Verdict: MOVE
@@ -1381,7 +1371,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: 3949d0abeff5
+- Hash: 0daf59c6524d
 
 ### windows-agent-prompt-stdin
 - Holds the composed path: an agent zone, Windows (`testing R19`)
@@ -1393,7 +1383,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Holds the join for: windows-agent-markdown (deleted as covered in parts, e2e-move-down)
 - Confidence: high
-- Hash: 16bff99c4006
+- Hash: a26072287a88
 
 ### windows-agent-attach
 - Holds the composed path: an agent zone, Windows (`testing R19`)
