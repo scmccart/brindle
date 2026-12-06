@@ -1174,22 +1174,6 @@ pub fn attach_flag(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
-/// A second Brindle with `FOO=2` gives its tabs `FOO=2`, though the first
-/// Brindle (`FOO=1`) started the server. Only Windows runs it now: on Linux
-/// it is `src/server/client/real_core/sessions.rs`'s
-/// `a_session_gets_its_requests_environment_not_the_cores`.
-#[cfg_attr(not(windows), allow(dead_code))]
-pub fn env(ctx: &Ctx) -> Result<Outcome> {
-    let shown = sh("echo foo-$FOO-x\r", "\"foo-$env:FOO-x\"\r");
-    let first = Run::new(ctx, "first").keep_detached().env("FOO", "1").prompt().send(&shown).dump_at(later(8.0));
-    let second = Run::new(ctx, "second").keep_detached().env("FOO", "2").prompt().send(&shown).dump_at(later(4.0));
-    let (first, second) = two_processes(ctx, first, second)?;
-    screen_has(&first, "foo-1-x")?;
-    screen_has(&second, "foo-2-x")?;
-    ensure!(!second.dump.screen.concat().contains("foo-1-x"), "second: {:?}", second.dump.screen);
-    Ok(Outcome::Pass)
-}
-
 /// Kills the core, then waits for another core and for the session
 /// `listed` to be attached again with the same pid.
 fn restart_core(srv: &Server, listed: &Listed) -> Result {
@@ -1369,31 +1353,6 @@ pub fn replay_quiet(ctx: &Ctx) -> Result<Outcome> {
         "the replay didn't restore the status: {:?}",
         out.dump.status
     );
-    Ok(Outcome::Pass)
-}
-
-/// The session's holder killed: the tab stays, with its screen and a
-/// "session lost" line. Only Windows runs it now: on Linux it is
-/// `src/server/client/real_core/sessions.rs`'s
-/// `a_session_whose_holder_is_killed_is_lost_to_its_tab`.
-#[cfg_attr(not(windows), allow(dead_code))]
-pub fn holder_lost(ctx: &Ctx) -> Result<Outcome> {
-    let srv = Server::of(ctx);
-    let out = Run::new(ctx, "run")
-        .keep_detached()
-        .prompt()
-        .send(&format!("{}\r", echo_sum("before", 1, 1)))
-        .wait_for("before-2")
-        .call_at(later(2.0), move |_| {
-            let listed = srv.attached(10.0)?;
-            let holder = parent(listed.pid)?.filter(|&pid| is_holder(pid)).ok_or("no holder")?;
-            kill(holder)
-        })
-        .dump_at(later(6.0))
-        .run()?;
-    ensure!(out.dump.tabs.len() == 1, "tabs: {:?}", out.dump.tabs);
-    screen_has(&out, "before-2")?;
-    screen_has(&out, "Session lost:")?;
     Ok(Outcome::Pass)
 }
 

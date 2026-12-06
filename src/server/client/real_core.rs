@@ -499,7 +499,6 @@ impl RealCore {
     }
 
     /// Kills the process `pid` (one of the server's) at once.
-    #[cfg_attr(not(unix), allow(dead_code))]
     pub fn kill(&self, pid: u32) {
         sys::kill(pid);
     }

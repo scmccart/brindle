@@ -344,6 +344,38 @@ pub fn server_processes(endpoint: &Endpoint) -> io::Result<Vec<(u32, String)>> {
         .collect())
 }
 
+/// The pid that started `pid`, if it is running (and may be another
+/// process's pid by now, where its parent has exited): the tests' check
+/// of which role owns a session's program.
+#[cfg(test)]
+pub fn parent_of(pid: u32) -> io::Result<Option<u32>> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
+
+    let mut parent = None;
+    // SAFETY: a process snapshot, walked with a correctly sized entry and
+    // closed afterwards.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).map_err(os)?;
+        let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let first = Process32FirstW(snapshot, &mut entry);
+        let mut more = first.is_ok();
+        while more {
+            if entry.th32ProcessID == pid {
+                parent = Some(entry.th32ParentProcessID);
+                break;
+            }
+            // The end of the list is also a failure of `Process32NextW`.
+            more = Process32NextW(snapshot, &mut entry).is_ok();
+        }
+        CloseHandle(snapshot).ok();
+        first.map_err(os)?;
+    }
+    Ok(parent)
+}
+
 /// The tests' check for what a process started: the image file names of
 /// the running processes whose parent is `pid`, or why the process list
 /// couldn't be taken.
