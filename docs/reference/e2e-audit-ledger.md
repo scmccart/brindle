@@ -640,21 +640,11 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 4897c4bf0552
 
-### agent-file-mention
-- Asserts: `read @ma` lists the session directory's matches best first; down and enter attach the second as a link and leave `read `; the prompt sends `read now` and a `resource_link` to `…/work/docs/main.md`; `@` alone lists every file shortest first, hidden entries and `.git` left out.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. A's reason, that the client's file search has no test composed with either side, is a missing `client-real-core` test. The core's search and exclusions are real-process tested; the zone's search requests and a choice are entity-tested; the keys over a files list are a view-fixture test.
-- Lower tier: a `client-real-core` test: a `FindFiles` query reaches the core and its answer becomes the zone's list; a `view-fixture` test typing `@ma`, pressing down and enter, asserting the link draft and the text left.
-- Harness: client-real-core, view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: 314b9bf0e9ba
-
 ### windows-agent-file-mention
 - Asserts: on Windows, an `@` word lists the session directory's files through the core, a choice attaches a link, and the agent receives a `resource_link` to the file.
 - Verdict: MOVE
 - Why: Judges: A KEEP, B MOVE. The drive-letter `file:///C:/…` link the agent gets is already asserted on Windows by agreed `KEEP` `windows-agent-attach` (read `tests/e2e/cases/win.rs::agent_attach`: `links[0]["uri"] == "file:///C:/Temp/notes.md"`). The file search through the pipe and a Windows directory walk is held by no staying Windows case, and is a client-against-real-core test the Windows job can run.
-- Lower tier: a `client-real-core` test in the Windows `cargo test` job for `FindFiles` and a prompt with the found link, plus the `view-fixture` test of `agent-file-mention`.
+- Lower tier: the client-real-core test `src/agent/view/tests/real_core/attach.rs::an_at_word_lists_the_sessions_files_and_a_choice_goes_as_a_link` (`agent-file-mention`'s: the core's search of the session's directory through the client, the keys over the list in the zone's view, the link draft, and the prompt's `resource_link`), which isn't platform-gated. Its registration is in `win.rs`, so the move is task 3.8's, which checks the Windows job's output lists that test as run.
 - Harness: client-real-core, view-fixture
 - Join held by: n/a
 - Confidence: medium
@@ -670,16 +660,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: ed57ee45f46e
 
-### agent-attach-queue
-- Asserts: a prompt with an output attached sent during a turn waits with `attachments=1` and reaches the agent embedded at the turn's end; one held by `max_tokens` and resent by `agent_resend` keeps it; one unqueued leaves no kept text.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. A says itself it keeps "on an unverified link". The discard leaving no text is real-process (`a_discarded_prompt_leaves_no_kept_text` unqueues a waiting prompt with a text and asserts the store empty); a resend and an unqueue through Brindle's client to a real core are request kinds no staying case sends, buildable as `client-real-core`.
-- Lower tier: a `client-real-core` test: a waiting prompt with an uploaded text, held by `max_tokens` and resent, and one unqueued; assert what the agent got and the store.
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: ce98fd552c79
-
 ### agent-attach-restore
 - Asserts: quit with a sent prompt's text attachment in the conversation and a waiting prompt's; the relaunched zone shows the entry with `attachments=1` and its attached line (`name="echo a-$((0+1))" bytes=3 state=closed`), the waiting prompt, and both texts still kept; one prompt sent.
 - Verdict: KEEP
@@ -690,16 +670,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Holds the join for: terminal-to-agent-output (deleted as covered in parts, e2e-move-down)
 - Confidence: high
 - Hash: f48678513920
-
-### agent-attach-settings
-- Asserts: `[agent] attachments_dir` is where a local agent's text is kept and the URI's directory; `attachments_keep_days = 0` leaves no store once the tab is closed; `-3` shows a config line naming `agent.attachments_keep_days`.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The core keeping text in a given directory and removing a 0-day store are real processes writing real directories, which is what real-process tests already do; the config's values travelling through `Agent::spawn` and the client to the core are a `client-real-core` test. Not inherent.
-- Lower tier: a `client-real-core` test: a client configured with an attachments directory and 0 keep days uploads a text, then assert the store's place and its removal on close.
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 40c7a0b45660
 
 ### windows-agent-image-attach
 - Asserts: on Windows, a PNG attached by `--attach-file` reaches the agent as image content of its MIME type and hash, kept, the window idle after the turn.

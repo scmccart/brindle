@@ -48,6 +48,9 @@ mod continues;
 mod options;
 /// Task 3.6's: plans, live, removed, and after an attach.
 mod plans;
+/// Task 3.6's: an `@` word's files, and kept texts queued, held, discarded,
+/// and kept where the config says.
+mod attach;
 
 /// The kinds of the transcript events the client delivered, in order.
 type Kinds = Arc<Mutex<Vec<String>>>;

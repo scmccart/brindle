@@ -356,6 +356,12 @@ impl RealCore {
         &self.endpoint.dir
     }
 
+    /// The roles' cache directory (`BRINDLE_CACHE_DIR`), where a session's
+    /// attachment store is kept unless its spawn names another.
+    pub fn cache(&self) -> PathBuf {
+        self.temp.join("cache")
+    }
+
     /// The built `brindle-remote` (not the link the dial runs).
     pub fn helper(&self) -> &Path {
         &self.helpers.server
