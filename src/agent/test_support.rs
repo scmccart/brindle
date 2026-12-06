@@ -274,6 +274,35 @@ impl Zone {
     }
 
     fn made(profile: &str, first: Option<FirstPrompt>, server: bool, cx: &mut App) -> Self {
+        let model = ChatModel::new(profile, first);
+        Self::assembled(cx, move |feed, requests, connect, cx| {
+            let requests = server.then(|| Box::new(requests) as Box<dyn Requests>);
+            Agent::from_parts(model, feed, requests, "fake-acp".into(), Host::Local, None, connect, cx)
+        })
+    }
+
+    /// A running zone of the config's profile `name` on this machine, made
+    /// as a spawn or an attach makes one (`Agent::linked`), so the zone's
+    /// command, the one a terminal login runs again, is the profile's.
+    pub fn of_profile(name: &str, cx: &mut TestAppContext) -> Self {
+        let mut zone = cx.update(|cx| {
+            let profile = Settings::get(cx).config.profile(name).unwrap_or_else(|| panic!("no profile {name:?}")).clone();
+            Self::assembled(cx, move |feed, requests, connect, cx| {
+                let model = ChatModel::new(profile.name.clone(), None);
+                let requests = Ok(Box::new(requests) as Box<dyn Requests>);
+                Agent::linked(model, feed, requests, &profile, &Host::Local, None, connect, cx)
+            })
+        });
+        zone.sink.running();
+        zone
+    }
+
+    /// The zone's sink, fake requests and fake connect, its agent made of
+    /// them by `agent`.
+    fn assembled(
+        cx: &mut App,
+        agent: impl FnOnce(crate::agent::sink::Feed, FakeRequests, Connect, &mut gpui::Context<Agent>) -> Agent,
+    ) -> Self {
         let (sink, feed) = Sink::with_fault(None);
         let shared = feed.shared.clone();
         let calls = Calls::default();
@@ -282,11 +311,7 @@ impl Zone {
         let requests = FakeRequests { calls: calls.clone(), next: next.clone(), refuse: refuse.clone(), session: 7 };
         let (starts, sinks) = (Starts::default(), Sinks::default());
         let connect = fake_connect(calls.clone(), refuse.clone(), starts.clone(), sinks.clone());
-        let agent = cx.new(|cx| {
-            let model = ChatModel::new(profile, first);
-            let requests = server.then(|| Box::new(requests) as Box<dyn Requests>);
-            Agent::from_parts(model, feed, requests, "fake-acp".into(), Host::Local, None, connect, cx)
-        });
+        let agent = cx.new(|cx| agent(feed, requests, connect, cx));
         Self { sink, agent, calls, refuse, shared, starts, sinks, next }
     }
 

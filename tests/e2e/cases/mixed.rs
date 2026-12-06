@@ -449,7 +449,9 @@ pub fn login_no_split(ctx: &Ctx) -> Result<Outcome> {
 /// beside the shell, running the only agent profile, answers in its own
 /// zone. Only Windows runs it (`windows-agent-split`), through ConPTY: on
 /// Linux, `zones-agent-beside-shell` was covered in parts, its join held by
-/// `zones-mixed-restore`.
+/// `zones-mixed-restore`. Replaced by
+/// `src/workspace/window_tests/agents.rs::the_agent_split_key_in_a_terminal_opens_an_agent_beside_it_that_answers`,
+/// which goes once the Windows job shows it run.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn agent_beside_shell(ctx: &Ctx) -> Result<Outcome> {
     let (profile, received) = fake(ctx, "Fake", "beside", "")?;

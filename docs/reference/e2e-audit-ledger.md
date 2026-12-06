@@ -363,7 +363,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Asserts: on Windows, ctrl-shift-alt-e from a PowerShell zone opens an agent zone of the only agent profile, active; a prompt there is answered in that zone and sent once.
 - Verdict: MOVE
 - Why: Judges: A KEEP, B MOVE. The Windows agent path (Brindle's client, the pipe and the Windows core running a turn) is already held by agreed `KEEP`s `windows-agent-prompt-stdin` and `windows-agent-attach`, so this case isn't needed for a composed path. What it alone adds is the split key starting an agent from a ConPTY zone, which is `split_zone` (platform-neutral) and testable by the zone-tree test of `zones-split-kinds` run in the Windows `cargo test` job. Nothing asserted is Windows-inherent.
-- Lower tier: the zone-tree split test described for `zones-split-kinds`, run by the Windows test job; a `client-real-core` test of an agent spawn and turn through the Windows pipe if the agreed Windows agent cases ever go.
+- Lower tier: the workspace test over client-real-core, run in the Windows job: `src/workspace/window_tests/agents.rs::the_agent_split_key_in_a_terminal_opens_an_agent_beside_it_that_answers` (ctrl-shift-alt-e in a terminal tab opens the `Fake` agent zone beside it, active, and a prompt there is sent once through the real core and answered; the terminal is the test window's, not a ConPTY shell; written in e2e-move-down task 4.4; this registration goes once the Windows job shows the test run).
 - Harness: zone-tree, workspace-agent, client-real-core
 - Join held by: n/a
 - Confidence: medium
@@ -2339,7 +2339,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Asserts: for a profile run through `cmd /c`, the agent's terminal login method is shown withheld ("the login can't be run through `cmd /c`") with no args. A tab from the prompt doesn't reach it, the prompt stays disabled, no login zone opens, and no `authenticate` is sent.
 - Verdict: MOVE
 - Why: the withholding is a pure decision on the profile's command: `src/agent/login.rs::each_kind_offers_what_it_is`, and in the model with the dump line and the disabled prompt, `src/agent/model/login.rs::a_withheld_method_is_shown_but_not_offered`. Not tested: the view keeping a withheld-only group out of the tab order, and the profile's `cmd /c` command reaching the zone's `AgentCommand`, which `Agent::spawn` sets. The view fixture can test the first (tab from the prompt, focus stop, no Login call). The second needs an agent zone built from a profile.
-- Lower tier: `src/agent/view/tests.rs`: a fixture whose command is `cmd /c …`, fed LoginRequired with one terminal method; press tab, assert the focus stop isn't `login:cli-login`, no calls, and the prompt disabled. A Workspace agent-zone test that the profile's command sets the zone's command.
+- Lower tier: the view test, run in the Windows job too: `src/agent/view/tests.rs::a_login_through_cmd_c_is_withheld_and_never_a_stop` (a zone of a `cmd /c` profile made through `Agent::linked`, as a spawn makes it, so the profile sets the zone's command; fed LoginRequired with one terminal method: the withheld row with no args, tab leaving focus on the prompt, no calls, no login zone asked for, the prompt disabled; written in e2e-move-down task 4.4; this registration goes once the Windows job shows the test run).
 - Harness: view-fixture, workspace-agent
 - Join held by: n/a
 - Confidence: medium

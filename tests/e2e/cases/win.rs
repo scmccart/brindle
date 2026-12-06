@@ -1228,7 +1228,9 @@ fn agent_attach(ctx: &Ctx) -> Result<Outcome> {
 /// its terminal method is shown withheld, saying why, with no command line
 /// or environment, and isn't a stop (tab from the prompt doesn't reach
 /// it); the prompt input stays disabled, no login zone opens and nothing
-/// is sent to the agent.
+/// is sent to the agent. Replaced by
+/// `src/agent/view/tests.rs::a_login_through_cmd_c_is_withheld_and_never_a_stop`,
+/// which goes once the Windows job shows it run.
 fn agent_login_withheld(ctx: &Ctx) -> Result<Outcome> {
     use super::agent::{NEEDS_LOGIN, Script, TERMINAL_LOGIN, recorded};
     let received = ctx.dir.join("received.jsonl");

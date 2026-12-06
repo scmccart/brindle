@@ -891,6 +891,38 @@ fn split_agent_right_starts_a_second_agent_ready_and_focused() {
     real.stop();
 }
 
+/// `windows-agent-split` (the same test in the Windows job): the split
+/// key, ctrl-shift-alt-e, in a terminal tab opens an agent zone of the only
+/// agent profile beside the terminal, active; a prompt typed there is sent
+/// once, through the client and the core, and answered in that zone.
+#[test]
+fn the_agent_split_key_in_a_terminal_opens_an_agent_beside_it_that_answers() {
+    let Some(mut real) = RealAgents::scripted("ws-beside", FAKE_PROFILE, |work| vec![hello(Some(&work.join("beside.jsonl")))]) else {
+        return;
+    };
+    real.w.keys("ctrl-shift-alt-e");
+    real.until_agent("state=ready");
+    let asked = real.starts.take_asked();
+    assert!(
+        matches!(asked.as_slice(), [start @ NewAgent::Spawn { .. }] if start.profile().name == "Fake" && start.first().is_none()),
+        "{asked:?}"
+    );
+    assert_eq!(real.w.line("zones").as_deref(), Some("count=2 active=2"), "the dump:\n{}", real.w.dump());
+    assert_eq!(
+        real.w.lines_of("zone"),
+        ["id=1 rect=0,0,0.5,1 kind=terminal profile=\"Shell\"", "id=2 rect=0.5,0,0.5,1 kind=agent profile=\"Fake\" active"]
+    );
+    real.w.send("hi");
+    real.w.keys("enter");
+    real.until("the answer", |w| w.dump().contains(ANSWERED));
+    let entries: Vec<String> = real.w.lines_of("entry").iter().map(|e| e.split_once(' ').map_or(e.clone(), |(_, rest)| rest.to_string())).collect();
+    assert_eq!(entries, ["user \"hi\"", "agent \"Hello!\""], "the dump:\n{}", real.w.dump());
+    let prompts = recorded(&real.core.work().join("beside.jsonl"), "session/prompt");
+    let texts: Vec<&str> = prompts.iter().filter_map(|prompt| prompt["prompt"][0]["text"].as_str()).collect();
+    assert_eq!((prompts.len(), texts.as_slice()), (1, ["hi"].as_slice()), "{prompts:?}");
+    real.stop();
+}
+
 /// Two agent login methods, as `initialize` offers them.
 const TWO_LOGINS: &str =
     r#"[{"id":"oauth-personal","name":"Log in with Google"},{"id":"api-key","name":"API Key","description":"Use an API key"}]"#;
