@@ -822,7 +822,13 @@ mod tests {
         terminal.session.input(b"hello\r");
         terminal.until_output("got hello");
         assert_eq!(terminal.until_exited(), Some(0), "{:?}", terminal.said);
-        assert!(!sys::server_processes(real.endpoint()).unwrap().is_empty(), "the server runs");
+        assert!(
+            !sys::server_processes(real.endpoint()).unwrap().is_empty(),
+            "the server runs, from the copies in {}
+{}",
+            real.endpoint().copies.display(),
+            real.logs()
+        );
         // Brindle has no console host of its own: they belong to the
         // holder (`windows-conpty-host`'s check of Brindle's children).
         #[cfg(windows)]
