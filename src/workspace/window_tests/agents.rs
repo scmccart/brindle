@@ -1682,7 +1682,9 @@ fn attached_files_are_links_the_agent_gets_in_its_directory() {
     let links: Vec<&serde_json::Value> = parts.iter().filter(|part| part["type"] == "resource_link").collect();
     let [link] = links.as_slice() else { panic!("not one link: {parts:?}") };
     let cwd = recorded(&record, "session/new")[0]["cwd"].as_str().expect("the session's directory").to_string();
-    let expected = format!("file://{}/sub/d.rs", cwd.trim_end_matches('/'));
+    // A Windows directory's drive makes the URI's path (`file:///C:/…`).
+    let slashed = cwd.replace('\\', "/");
+    let expected = format!("file://{}{}/sub/d.rs", if slashed.starts_with('/') { "" } else { "/" }, slashed.trim_end_matches('/'));
     assert_eq!((link["uri"].as_str(), link["name"].as_str()), (Some(expected.as_str()), Some("d.rs")), "{link}");
     real.stop();
 }
@@ -1746,7 +1748,7 @@ fn an_image_past_the_bounds_is_refused_on_the_notice_line_and_a_tiff_is_a_link()
     assert_eq!(drafts.len(), 3, "{drafts:?}");
     assert!(drafts[0].starts_with(r#"index=0 kind=image type=png name="a.png""#), "{drafts:?}");
     assert!(drafts[1].starts_with(r#"index=1 kind=image type=png name="b.png""#), "{drafts:?}");
-    assert_eq!(drafts[2], format!(r#"index=2 kind=link path="{}" name="scan.tiff""#, tiff.display()));
+    assert_eq!(drafts[2], format!(r#"index=2 kind=link path={:?} name="scan.tiff""#, tiff.display().to_string()));
     assert_eq!(
         f.w.line("config"),
         Some(format!("{:?}", "c.png would bring the prompt's images to 9 MiB, and a prompt takes at most 8 MiB of images"))
