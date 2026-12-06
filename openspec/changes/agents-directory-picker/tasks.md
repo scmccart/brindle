@@ -42,6 +42,8 @@ The tasks follow design.md's recommended answers to its four open questions. A d
 - [ ] 6.7 Existing e2e cases that open an agent profile from the window without a `cwd` (search `tests/e2e/cases/` for agent profiles opened by shortcut, menu, picker or `new_tab`) get a `cwd` or step through the palette. Verify: `scripts/with-xvfb env BRINDLE_E2E=1 cargo test --test e2e -- agent zones conversations mixed` passes.
 - [ ] 6.8 CLAUDE.md: the dump paragraph's `--- palette directory …` line, the new cases in the Windows e2e list, and the manual checks (a pointer press on a row; the muted row in brindle-light, brindle-dark and solarized-dark; a real agent over SSH started in a chosen directory); `docs/code-map.md`'s `workspace.rs` and agent entries; README.md's agent section. Verify: each names what was built.
 
+- [ ] 6.9 The directory label (design decision 16): a pure `directory_label` in `src/agent/model/`, with unit tests for `~`, the 40-character cut, a remote host, and a Windows path on Linux. Draw it as a muted `InputGroupText` at the end of the prompt input's bottom row, before the Context trigger, with the full path as its tooltip. Add `cwd="…"` to the dump's `--- agent` line. Add a view test that it shows while the agent starts, and check the `cwd` in an existing agent e2e case's dump.
+
 ## 7. Integration
 
 - [ ] 7.1 The whole workspace: `cargo test --workspace --locked`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, the e2e suite's agent, zones, palette and remote cases under `scripts/with-xvfb` with `BRINDLE_E2E_SLOW=2`, and `openspec validate agents-directory-picker --strict`. Verify: all pass, with any known flake named and rerun once.

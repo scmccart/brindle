@@ -15,6 +15,7 @@ An agent works in one directory, and which one matters more than for a shell: it
 - **Splits ask only when they have nothing to inherit.** An agent split on the split zone's host keeps starting in that zone's directory; one on another host, or of a zone whose directory isn't known, asks.
 - **No palette for a launch that names a directory or can't wait:** `brindle agent` (with or without `-d`), a profile with a `cwd` (`cwd = "~"` keeps today's behaviour), a restore, and the window's first tab.
 - **A chosen directory must exist.** An agent started in a directory chosen in the palette is refused, with the directory named on the zone, if it isn't a directory when the agent starts, rather than started in the home directory.
+- **The zone shows its directory** (user feedback, 2026-12-06): a muted, shortened path (`~/src/api`, with the host named for a remote: `A8:~/src/api`) in the prompt input's bottom row, at its end, before the Context trigger. Its tooltip gives the full path. It shows from the zone's first frame, and the dump gives it.
 - **Client protocol 4 is amended** (unreleased): one client message (`FIND_DIRS`, 67), one reply (`DIRS`, 47), `WELCOME`'s `find_dirs` and `SPAWN_AGENT`'s `cwd_required`.
 
 Not in this change: a palette for terminal profiles (they follow the active tab's directory); creating a directory; remembering directories per profile; a recent-directories list anywhere but this palette; asking from `brindle agent`; changing where the conversations palette lists.

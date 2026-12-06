@@ -156,6 +156,14 @@ The server keeps nothing: a lookup in flight when the core restarts or is upgrad
 - **E2E:** `agent-directory-palette` (a Shell in a case directory, the agent profile's shortcut: the dump's palette with the shell's directory first; enter: the fake agent's `session/new` `cwd`; a second run with `--no-restore` lists it as recent); `agent-directory-typed` (typing a path, its folders, `--key tab`, `list_confirm`, and a missing path disabled); `agent-directory-escape` (no tab, focus back); `agent-directory-recent-gone` (a seeded `recent-dirs.toml` with a removed directory: `not found`, then `picker_kill` forgets it, the file rewritten); `agent-directory-cli` (`brindle agent Fake` and `-d` open no palette); `remote-agent-directory` (the SSH fixture: the remote's folders, the local directory absent, the agent in the chosen one); `windows-agent-directory` (a drive-letter path and its folders). Existing cases that open an agent profile from the window without a `cwd` get one.
 - **Manual:** a pointer press on a row; the muted row's legibility in brindle-light, brindle-dark and solarized-dark; a real agent over SSH started in a chosen directory.
 
+### 16. The zone shows its directory (user feedback, 2026-12-06)
+
+The user wanted the working directory on screen, simple for now, mostly to help with testing. Once a palette chooses it, it matters even more. The zone already resolves the directory at spawn (`spawn::directory`), and a continued or attached session gets it from its session record. A pure `directory_label(path, home, host) -> Label` gives the text. The home directory becomes `~`. A path longer than 40 characters keeps its last two components after `…/`. A remote host is named first (`A8:~/src/api`). The full path goes in the tooltip.
+
+The label is an `InputGroupText` (shadcn Input Group's text addon, muted) at the end of the prompt input's `block-end` addon, before the Context trigger. It shows in every phase, starting included, so it is there when a start fails in the wrong directory. The dump's `--- agent` line gains `cwd="…"`, the full path.
+
+*Rejected:* the zone header. It shows only when the tab has two or more zones. *Rejected:* the tab title. The session title owns it (`agents-session-title`). *Deferred:* a press that opens the directory palette to start over somewhere else. Comes with a "change directory" action, if the user wants one.
+
 ## Risks / Trade-offs
 
 - [One more step before every agent tab without a `cwd`] → enter takes the active zone's directory, and `cwd = "~"` restores the old default.

@@ -132,3 +132,18 @@ An agent started in a directory chosen in the directory palette that is no longe
 #### Scenario: Removed after the choice
 - **WHEN** the user chooses `/srv/app` for `A8 Claude`, and `/srv/app` is removed on `A8` before the agent starts
 - **THEN** the zone says the agent can't start because `/srv/app` isn't a directory on `A8`, and no agent runs
+
+### Requirement: An agent zone shows its directory
+An agent zone SHALL show the directory its agent works in, from its first frame and in every phase. The prompt input's bottom row SHALL show it muted, at the row's end and before the Context trigger. The home directory SHALL be written `~`. A path longer than 40 characters SHALL keep only its last two components after `…/`. A remote host SHALL be named first. The full path SHALL be the label's tooltip.
+
+#### Scenario: A local directory
+- **WHEN** the user opens a Claude zone in `/home/u/src/api`
+- **THEN** the prompt input's bottom row ends with `~/src/api` before the Context trigger, and its tooltip reads `/home/u/src/api`
+
+#### Scenario: A remote, long directory
+- **WHEN** the user opens `A8 Claude` in `/srv/projects/customer-portal/services/billing-api`
+- **THEN** the label reads `A8:…/services/billing-api`
+
+#### Scenario: Shown while starting
+- **WHEN** the agent is still starting
+- **THEN** the label already shows the directory
