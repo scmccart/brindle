@@ -1002,6 +1002,40 @@ fn an_agent_whose_command_is_missing_doesnt_start_and_keeps_the_draft() {
     real.stop();
 }
 
+/// `windows-agent-batch-hint` (deleted, as the Windows job runs this): an
+/// agent profile whose command `my-agent` is a `.cmd` on the profile's
+/// `PATH` isn't started. The core's refusal names the file and `cmd /c
+/// my-agent`, the zone is `not-started` with it, the prompt input is
+/// disabled, and no session is left on the server.
+#[cfg(windows)]
+#[test]
+fn an_agent_whose_command_is_a_batch_file_doesnt_start_and_says_how_to_run_it() {
+    let Some(core) = RealCore::new("batch") else { return };
+    let files = Files { work: core.work().to_path_buf() };
+    let bin = files.work.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("my-agent.cmd"), "@echo off
+exit /b 0
+").unwrap();
+    let mut request = core.agent_request(&files.gate("unused"));
+    (request.command, request.args) = ("my-agent".into(), Vec::new());
+    let path = format!("{};{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    request.env.insert("PATH".into(), path);
+    let mut real = Real::with_request(core, files, request, Some("hi"), None);
+    let dump = real.until(&["state=not-started"]);
+    let line = dump.lines().next().unwrap_or_default();
+    assert!(
+        line.starts_with("--- agent zone=1 state=not-started message=\"the agent my-agent didn't start: ")
+            && line.contains("my-agent is a batch file (")
+            && line.contains("my-agent.cmd); run it as `cmd /c my-agent`\""),
+        "not the batch file's hint: {dump}"
+    );
+    assert!(dump.contains("--- prompt status=disabled"), "{dump}");
+    assert_eq!(real.draft(), "hi");
+    assert_eq!(real.connection.list().unwrap(), [], "sessions left");
+    real.stop();
+}
+
 /// What the dump shows while the agent needs a login.
 const NEEDS_LOGIN: &str = "state=login-required";
 
@@ -1281,6 +1315,44 @@ fn a_first_prompt_waits_through_a_login_and_goes_once_ready() {
     let dump = real.until(&["agent \"Hello!\""]);
     assert_eq!(entries(&dump), ["user \"hi\"", "agent \"Hello!\""], "{dump}");
     assert!(!dump.contains(" first="), "still waiting: {dump}");
+    assert_eq!(real.prompts_sent(), ["hi"]);
+    real.stop();
+}
+
+/// `windows-agent-login` (deleted, as the Windows job runs this and the
+/// cancel test beside it): a launch's first prompt waits read-only through
+/// a login cancelled and then made with the second method, and goes once:
+/// two `authenticate` (`oauth-personal`, `api-key`), the `$/cancel_request`
+/// between them, two `session/new`, the late answer starting nothing.
+#[test]
+fn a_cancelled_login_then_the_other_method_sends_the_first_prompt_once() {
+    let Some(mut real) = Real::new("cancel-other", Some("hi"), None, |files| {
+        let mut steps = login_at_start(files, TWO_LOGINS);
+        steps.extend([
+            "expect authenticate".into(),
+            "expect $/cancel_request".into(),
+            "respond-to 3 {}".into(),
+            "expect authenticate".into(),
+            "respond {}".into(),
+        ]);
+        steps.extend(then_hello());
+        steps
+    }) else {
+        return;
+    };
+    real.until(&[NEEDS_LOGIN, TWO_CHOICES, "--- prompt status=disabled first=\"hi\""]);
+    real.cx.simulate_keystrokes("tab space tab enter");
+    real.until(&[LOGGING_IN, "--- login running method=\"oauth-personal\" \"Log in with Google\""]);
+    real.cx.simulate_keystrokes("tab enter");
+    real.until(&[NEEDS_LOGIN, TWO_CHOICES]);
+    real.cx.simulate_keystrokes("tab down tab enter");
+    let dump = real.until(&["agent \"Hello!\""]);
+    assert_eq!(entries(&dump), ["user \"hi\"", "agent \"Hello!\""], "{dump}");
+    assert!(!dump.contains(" first="), "still waiting: {dump}");
+    assert!(!dump.contains("--- login "), "the row went: {dump}");
+    assert_eq!(real.sent("$/cancel_request"), 1, "the cancel went");
+    assert_eq!(real.logins_sent(), ["oauth-personal", "api-key"]);
+    assert_eq!(real.sent("session/new"), 2, "the late answer started a session");
     assert_eq!(real.prompts_sent(), ["hi"]);
     real.stop();
 }

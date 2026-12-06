@@ -1959,28 +1959,6 @@ pub fn continue_palette(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
-/// The session running the fake agent, from `brindle-remote list --json`:
-/// its pid, `None` while none is listed running. Only `windows-agent-continue`
-/// uses it since `agent-continue-holder-lost` moved to
-/// `src/agent/view/tests/real_core/continues.rs::an_agent_whose_holder_is_killed_is_continued_on_the_same_session`.
-#[cfg_attr(not(windows), allow(dead_code))]
-pub(super) fn agent_pid(helper: &Path, server_dir: &Path) -> Result<Option<u32>> {
-    let out = std::process::Command::new(helper)
-        .args(["list", "--json"])
-        .env("BRINDLE_SERVER_DIR", server_dir)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|e| format!("running {}: {e}", helper.display()))?;
-    ensure!(out.status.success(), "`brindle-remote list --json` failed: {}", String::from_utf8_lossy(&out.stderr));
-    let listed: serde_json::Value =
-        serde_json::from_slice(&out.stdout).map_err(|e| format!("`brindle-remote list --json`: {e}"))?;
-    Ok(listed.as_array().into_iter().flatten().find_map(|session| {
-        let command = session["command"].as_str()?;
-        let pid = session["pid"].as_u64()?;
-        (command.contains("brindle-fake-acp-agent") && pid != 0).then_some(pid as u32)
-    }))
-}
-
 /// The zone's agent profile removed from the config after its agent
 /// exited: no button, the dump says the profile is gone, and
 /// `agent_continue` starts nothing.
@@ -2097,22 +2075,6 @@ impl Script {
             .step(says(HELLO))
             .step(stop("end_turn"))
     }
-}
-
-/// The `authenticate` requests' method ids, in order, from a record. Only
-/// Windows' cases use it now: on Linux, the login cases it served moved to
-/// `src/agent/view/tests/real_core.rs` (`Real::logins_sent`).
-#[cfg_attr(not(windows), allow(dead_code))]
-pub(super) fn logins_sent(received: &Path) -> Result<Vec<String>> {
-    let text = std::fs::read_to_string(received).map_err(|e| format!("reading {}: {e}", received.display()))?;
-    let mut methods = Vec::new();
-    for line in text.lines() {
-        let value: serde_json::Value = serde_json::from_str(line).map_err(|e| format!("{line}: {e}"))?;
-        if value["method"] == "authenticate" {
-            methods.push(value["params"]["methodId"].as_str().unwrap_or_default().to_string());
-        }
-    }
-    Ok(methods)
 }
 
 /// Closing a zone whose agent logs in asks nothing (a login is no turn),

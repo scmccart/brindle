@@ -2478,6 +2478,11 @@ fn an_exit_is_kept_for_its_conversation_and_continued_by_resume() {
         .step(stop("end_turn"));
     client.restart(id, &again.write()).unwrap();
     let log = ready_again(&mut client, &mut dir, id);
+    // The continued agent is a child of one of the server's holders
+    // (`windows-agent-continue`'s check, from the e2e case).
+    let agent = listed(&mut client, id).expect("listed").pid;
+    let holders = server_processes(&dir.path, "hold");
+    assert!(parent(agent).is_some_and(|parent| holders.contains(&parent)), "the agent {agent}'s parent isn't a holder of {holders:?}");
     assert_in_order(&client.events(id), &[
         "state Exited",
         &format!("notice {RESTARTED}"),

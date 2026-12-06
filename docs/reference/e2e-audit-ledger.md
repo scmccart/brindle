@@ -2439,7 +2439,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: real-process, client-real-core
 - Join held by: n/a
 - Confidence: medium
-- Hash: e45b241e6ccf
+- Hash: eba651bb44e6
 
 ### windows-passthrough
 - Asserts: a pwsh script's OSC 9 becomes a notification in BRINDLE_NOTIFY_LOG, its `?1000h`/`?1006h` set the mouse modes in the dump, and its OSC 11 query gets Brindle's e2e-theme answer, which the script reads back through the console input (`reply=ESC]11;rgb:1010/1414/1818`).
@@ -2540,7 +2540,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: 6d6d598586c0
+- Hash: 050b82831ee3
 
 ### windows-elevation-badge
 - Asserts: on an elevated runner the tab whose program runs elevated shows `tab=1 kind=privileged label="Administrator" draw=icon`; unelevated, no badge (and the elevated half skips).
@@ -2552,16 +2552,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 7ff732b1e684
 
-### windows-agent-batch-hint
-- Asserts: an agent profile whose command `my-agent` is a `.cmd` on the profile's PATH isn't started: the zone reads `state=not-started` with the server's cause naming the file and `cmd /c my-agent`, the prompt is disabled, and no session is left listed.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. Both judges agree the parts are tested and the join is run by no other staying Windows case: the holder's refusal `remote-agent/tests/holder.rs::a_bare_name_that_is_a_batch_file_fails_with_how_to_run_it` (Windows, the message names the file and `cmd /c`), and the zone's rendering of a `StartFailure::Refused` in `src/agent/view/tests.rs::the_alert_shows_a_batch_files_form_and_the_banner_the_reconnect`. A's KEEP rests on the join being composed nowhere below, which is the client-real-core harness the brief says to name rather than keep for. The Windows agent path itself stays held by windows-agent-prompt-stdin and windows-agent-attach.
-- Lower tier: a `src/server/client` test against a real `brindle-remote` on Windows: start an agent whose command is a batch file on the request's PATH (built as `agent::spawn` builds it from a profile), assert `StartFailure::Refused` with the hint and an empty listing; then the zone's dump line from that failure in the view fixture.
-- Harness: client-real-core, view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: 207b40b8d9fa
-
 ### windows-agent-prompt-stdin
 - Holds the composed path: an agent zone, Windows (`testing R19`)
 - Asserts: `brindle agent Fake -p -` takes its first prompt from standard input handed to the GUI binary as a file handle and through cmd's `<` (line ending dropped; the turn is answered `Hello!`). With no standard input handle at all it exits 2 at once, saying `brindle: -p - needs a file or pipe on standard input`.
@@ -2572,7 +2562,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Holds the join for: windows-agent-markdown (deleted as covered in parts, e2e-move-down)
 - Confidence: high
-- Hash: e9c88ce34de3
+- Hash: f82985e6d18a
 
 ### windows-agent-attach
 - Holds the composed path: an agent zone, Windows (`testing R19`)
@@ -2584,26 +2574,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: medium
 - Hash: 0ad2e0633b39
-
-### windows-agent-continue
-- Asserts: an agent that offered resume exits after a turn; Tab then enter continues it: the new agent is a holder's child, is sent `session/resume` of `s1` and no `session/new`, the earlier turn shows once with the restart notice, the session is open, and `again` reaches only the new agent.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The server's continue by resume runs on Windows in `remote-agent/tests/agents.rs::an_exit_is_kept_for_its_conversation_and_continued_by_resume` (methods `initialize`, `session/resume` with `s1`, the restart notice, prompts to the new agent only); the zone's restart call and the events back in `src/agent/tests.rs::a_restart_sends_agent_restart_and_the_agent_comes_back_on_the_same_session`; the button one Tab away and enter in `src/agent/view/tests.rs::the_continue_button_and_agent_continue_restart_the_agent`. The join (Brindle's client sending `AGENT_RESTART` to a real Windows core) is client-real-core; the holder-parent check is a process listing a real-process test can add. A's reasons are both of those, neither inherently e2e.
-- Lower tier: client-real-core on Windows: restart an exited agent session from Brindle's client and assert the notice, `conversation s1`, and a prompt answered only by the new agent; extend the agents.rs test to assert the continued agent's parent is a holder.
-- Harness: client-real-core, real-process
-- Join held by: n/a
-- Confidence: medium
-- Hash: bd0e365d75e2
-
-### windows-agent-login
-- Asserts: a login at start offers two methods; the first chosen by keys shows logging in; Cancel login sends `$/cancel_request` and the late answer starts nothing; the second method logs in (`oauth-personal`, `api-key`, two `session/new`); the `-p` prompt is then sent once and answered.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The core and agent side runs on Windows in `remote-agent/tests/agents.rs::a_cancelled_login_sends_cancel_request_and_ignores_the_late_answer` (the cancel, the ignored late answer, the second login, the method order). The keys and buttons are `src/agent/view/tests.rs::the_login_questionnaire_chooses_then_logs_in_and_cancel_login`. The join is login and cancel requests from Brindle's client through a real core, the client-real-core harness; nothing needs a window or another launch. A's "the Windows holder of the login-at-start join" is a variant of the Windows agent path, which stays held by windows-agent-prompt-stdin and windows-agent-attach.
-- Lower tier: client-real-core on Windows with the scripted fake agent: login, cancel, login with the other method, asserting the zone's states and that the held first prompt goes once.
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 22368d5395dd
 
 ### windows-agent-login-withheld
 - Asserts: for a profile run through `cmd /c`, the agent's terminal login method is shown withheld ("the login can't be run through `cmd /c`") with no args. A tab from the prompt doesn't reach it, the prompt stays disabled, no login zone opens, and no `authenticate` is sent.

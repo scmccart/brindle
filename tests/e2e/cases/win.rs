@@ -70,7 +70,6 @@ pub fn all() -> Vec<Case> {
         // An agent split of a PowerShell zone by its key (`zones-mixed-tabs`).
         display("windows-agent-split", super::mixed::agent_beside_shell).needs_fake_agent(),
         // The agent never starts: no fake agent is run.
-        display("windows-agent-batch-hint", agent_batch_hint),
         display("windows-agent-prompt-stdin", agent_prompt_stdin).needs_fake_agent(),
         // A drive-letter link and a PowerShell command's output, kept
         // (`agents-prompt-context`).
@@ -79,10 +78,8 @@ pub fn all() -> Vec<Case> {
         // as image content (`agents-prompt-images`).
         // A diff and its permission detail through the holder on Windows.
         display("windows-agent-tool-diff", super::agent::permission_detail).needs_fake_agent(),
-        display("windows-agent-continue", agent_continue).needs_fake_agent(),
         // `brindle agent -c` through the holder's pipe session (`agents-session-list`).
         display("windows-agent-continue-latest", super::conversations::continue_latest).needs_fake_agent(),
-        display("windows-agent-login", agent_login).needs_fake_agent(),
         display("windows-agent-login-withheld", agent_login_withheld).needs_fake_agent(),
         // A login program's exit status through the holder's ConPTY: 0
         // starts the agent again, 1 shows the methods with the status.
@@ -1172,42 +1169,6 @@ fn unelevated_beside(
     Ok(outcome)
 }
 
-/// An agent profile whose command is a batch file on the `PATH` (`my-agent`,
-/// with `my-agent.cmd` in a directory the profile's `PATH` starts with)
-/// isn't started: the zone says the server's cause, which names the file
-/// and the `cmd /c my-agent` form that runs it, and offers no prompt.
-fn agent_batch_hint(ctx: &Ctx) -> Result<Outcome> {
-    let bin = ctx.dir.join("bin");
-    std::fs::create_dir_all(&bin).map_err(|e| format!("creating {}: {e}", bin.display()))?;
-    let batch = bin.join("my-agent.cmd");
-    std::fs::write(&batch, "@echo off\r\nexit /b 0\r\n").map_err(|e| format!("writing {}: {e}", batch.display()))?;
-    let path = format!("{};{}", bin.display(), std::env::var("PATH").unwrap_or_default());
-    // A TOML literal string takes the path as it is, backslashes included.
-    ensure!(!path.contains('\''), "PATH has a quote in it: {path}");
-    let profile =
-        format!("\n[[profiles]]\nname = \"Batch\"\ntype = \"agent\"\ncommand = \"my-agent\"\nenv = {{ PATH = '{path}' }}\n");
-    // Fixed: no session may be left listed after it.
-    let out = Run::new(ctx, "run")
-        .config(&profile)
-        .agent("Batch")
-        .wait_for("state=not-started")
-        .dump_at(4.0)
-        .run()?;
-    super::agent::waited(&out)?;
-    let line = out.dump.agent.first().map(String::as_str).unwrap_or_default();
-    ensure!(
-        // The server's refusal reads "cannot run my-agent: …" (the holder's
-        // spawn-failure form), after the zone's own prefix.
-        line.starts_with("agent zone=1 state=not-started message=\"the agent my-agent didn't start: ")
-            && line.contains("my-agent is a batch file (")
-            && line.contains("my-agent.cmd); run it as `cmd /c my-agent`\""),
-        "not the batch file's hint: {line}"
-    );
-    super::agent::agent_has(&out, "prompt status=disabled")?;
-    ensure!(crate::brindle::listed_sessions(ctx)?.is_empty(), "sessions left: {:?}", crate::brindle::listed_sessions(ctx)?);
-    Ok(Outcome::Pass)
-}
-
 /// `brindle agent Fake -p -` reads its first prompt from the standard input
 /// a parent gives it, though `brindle.exe` is a GUI program: a file handed
 /// to the child directly, and cmd's `< file`; each sends the file's text,
@@ -1288,136 +1249,6 @@ fn agent_attach(ctx: &Ctx) -> Result<Outcome> {
     ensure!(std::fs::read_to_string(kept).ok().as_deref() == Some("w-2"), "kept {kept}");
     let cache = crate::common::server::cache_dir(&ctx.server_dir).display().to_string().replace('\\', "/");
     ensure!(kept.to_lowercase().starts_with(&cache.to_lowercase()), "kept {kept}, not under {cache}");
-    Ok(Outcome::Pass)
-}
-
-/// An agent that offered `session/resume` exits after a turn: the zone
-/// offers Continue conversation one Tab from the prompt, and enter on it
-/// starts the agent again on the same session, in a holder's pipe session
-/// (the continued agent is the holder's child, in the session's job), by
-/// `session/resume` of the same conversation; the earlier turn stays shown
-/// once, and a new prompt reaches the new agent and only it. The case puts
-/// the continue's script in the profile's place itself, once the first
-/// agent has its prompt (it read its script when it started), rather than
-/// from a Shell tab as the Linux cases do, then opens the gate that lets
-/// the first agent exit.
-fn agent_continue(ctx: &Ctx) -> Result<Outcome> {
-    use super::agent::{EXITED, READY, RESTARTED, RESUME, Script, recorded};
-    let go = super::agent::gate(ctx, "exit");
-    std::fs::remove_file(&go).ok();
-    let (first, second) = super::agent::records(ctx);
-    let next = Script::initialized(&second, RESUME)
-        .step("expect session/resume")
-        .step("respond {}")
-        .step("expect session/prompt")
-        .step(super::agent::says("Again"))
-        .step(super::agent::stop("end_turn"))
-        .write(ctx, "next")?;
-    let profile = super::agent::turn_then_exit(&first, RESUME, &go).profile(ctx, "agent")?;
-    let current = ctx.dir.join("agent.script");
-    let (helper, server_dir, scale) = (ctx.helper.clone(), ctx.server_dir.clone(), ctx.scale());
-    let (first_record, second_record) = (first.clone(), second.clone());
-    let out = Run::new(ctx, "run")
-        .config(&profile)
-        .agent("Fake")
-        .first_prompt("hi")
-        .call_at(1.0, move |_| {
-            scale.eventually(60.0, "the first agent's prompt", || recorded(&first_record, "session/prompt"))?;
-            std::fs::copy(&next, &current)
-                .map_err(|e| format!("copying {} over {}: {e}", next.display(), current.display()))?;
-            std::fs::write(&go, "").map_err(|e| format!("writing {}: {e}", go.display()))?;
-            scale.eventually(60.0, "the continued agent's prompt", || recorded(&second_record, "session/prompt"))?;
-            let agent = super::agent::agent_pid(&helper, &server_dir)?.ok_or("no running agent session listed")?;
-            let parent = local_server::parent(agent)?;
-            ensure!(
-                parent.is_some_and(local_server::is_holder),
-                "the continued agent {agent}'s parent {parent:?} isn't a holder"
-            );
-            Ok(())
-        })
-        .wait_for(&super::agent::answered())
-        .wait_for(EXITED)
-        .wait_for("continue=restart")
-        .key("tab")
-        .key("enter")
-        .wait_for(READY)
-        .send("again")
-        .key("enter")
-        .wait_for("agent \"Again\"")
-        .dump_at(20.0)
-        .run()?;
-    super::agent::waited(&out)?;
-    let want = ["user \"hi\"", "agent \"Hello!\"", "user \"again\"", "agent \"Again\""];
-    ensure!(super::agent::messages(&out) == want, "messages: {:?}", out.dump.agent);
-    ensure!(super::agent::has_notice(&out, RESTARTED), "no restart notice: {:?}", out.dump.agent);
-    ensure!(out.dump.agent_field("session") == Some("open"), "agent: {:?}", out.dump.agent);
-    let sent = (super::agent::prompts_sent(&first)?, super::agent::prompts_sent(&second)?);
-    ensure!(sent.0 == ["hi"] && sent.1 == ["again"], "sent: {:?} then {:?}", sent.0, sent.1);
-    let resumed = std::fs::read_to_string(&second).unwrap_or_default();
-    ensure!(
-        resumed.lines().any(|l| l.contains("\"session/resume\"") && l.contains("\"sessionId\":\"s1\"")),
-        "no session/resume of s1: {resumed}"
-    );
-    ensure!(!recorded(&second, "session/new"), "a new conversation was started: {resumed}");
-    Ok(Outcome::Pass)
-}
-
-/// An agent login on Windows: an agent needing a login at the start offers
-/// its two methods in order; the first, chosen with tab and enter, shows
-/// logging in until Cancel login (tab, enter) sends `$/cancel_request`,
-/// the agent's late answer to the cancelled `authenticate` starts nothing,
-/// and the second (tab, tab, enter) logs in. The `-p` prompt, shown
-/// read-only through both logins, is then sent once and answered. The
-/// agent answers only the second `authenticate`, so the case needs no gate
-/// (the Linux cases open theirs from a Shell tab).
-fn agent_login(ctx: &Ctx) -> Result<Outcome> {
-    use super::agent::{LOGGING_IN, NEEDS_LOGIN, Script, TWO_CHOICES, TWO_LOGINS, logins_sent, recorded, recorded_count};
-    let received = ctx.dir.join("received.jsonl");
-    std::fs::remove_file(&received).ok();
-    let profile = Script::login_at_start(&received, TWO_LOGINS)
-        .step("expect authenticate")
-        .step("expect $/cancel_request")
-        .step("respond-to 3 {}")
-        .step("expect authenticate")
-        .step("respond {}")
-        .then_hello()
-        .profile(ctx, "agent")?;
-    // Fixed, as `agent.rs`'s `login_cancel`: the late answer must start
-    // nothing.
-    let out = Run::new(ctx, "run")
-        .config(&profile)
-        .agent("Fake")
-        .first_prompt("hi")
-        .wait_for(NEEDS_LOGIN)
-        .wait_for("prompt status=disabled first=\"hi\"")
-        .wait_for(TWO_CHOICES)
-        .key("tab")
-        .key("space")
-        .key("tab")
-        .key("enter")
-        .wait_for(LOGGING_IN)
-        .wait_for("--- login running method=\"oauth-personal\" \"Log in with Google\"")
-        .key("tab")
-        .key("enter")
-        .wait_for(NEEDS_LOGIN)
-        .wait_for(TWO_CHOICES)
-        .key("tab")
-        .key("down")
-        .key("tab")
-        .key("enter")
-        .wait_for(&super::agent::answered())
-        .dump_at(19.0)
-        .run()?;
-    super::agent::waited(&out)?;
-    ensure!(out.dump.agent_logins().is_empty(), "the row went: {:?}", out.dump.agent);
-    ensure!(super::agent::messages(&out) == ["user \"hi\"", "agent \"Hello!\""], "messages: {:?}", out.dump.agent);
-    ensure!(!out.dump.agent.iter().any(|l| l.contains(" first=")), "still waiting: {:?}", out.dump.agent);
-    ensure!(recorded(&received, "$/cancel_request"), "no $/cancel_request was sent");
-    let logins = logins_sent(&received)?;
-    ensure!(logins == ["oauth-personal", "api-key"], "logins: {logins:?}");
-    ensure!(recorded_count(&received, "session/new") == 2, "the late answer started a session");
-    let sent = super::agent::prompts_sent(&received)?;
-    ensure!(sent == ["hi"], "sent: {sent:?}");
     Ok(Outcome::Pass)
 }
 
