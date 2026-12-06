@@ -480,6 +480,28 @@ fn default_colour_queries_are_answered_from_the_tabs_theme() {
     assert_eq!(replies(&mut w), "\x1b]11;rgb:1010/1414/1818\x07\x1b]10;rgb:c0c0/c0c0/c0c0\x07");
 }
 
+/// `windows-passthrough`'s Brindle half, on every platform: what its pwsh
+/// script prints through ConPTY (an OSC 9 note between two lines, the
+/// click and SGR mouse modes, and a background query) is a notice, the two
+/// modes, and the e2e theme's background written back. That ConPTY passes
+/// those sequences out and the reply in to `[Console]::ReadKey` is
+/// `remote-agent/tests/holder.rs`'s
+/// `conpty_passes_a_note_mouse_modes_and_a_colour_query_and_its_reply`
+/// (Windows).
+#[test]
+fn a_note_mouse_modes_and_a_background_query_are_a_notice_modes_and_a_reply() {
+    let (mut w, mut sink) = Window::with_fed_tab(&format!("{}\n{ALWAYS}", themed("e2e")));
+    w.activate();
+    w.output(&mut sink, b"building\r\n\x1b]9;e2e-note\x07done\r\n\x1b[?1000h\x1b[?1006h\x1b]11;?\x07");
+    let screen = screen(&mut w);
+    assert!(screen.iter().any(|l| l == "building") && screen.iter().any(|l| l == "done"), "{screen:?}");
+    let notes = w.notices.take();
+    assert!(notes.len() == 1 && notes[0].starts_with("osc9\t") && notes[0].ends_with("\te2e-note"), "{notes:?}");
+    let mode = w.line("screen").unwrap_or_default();
+    assert!(mode.contains("MOUSE_REPORT_CLICK") && mode.contains("SGR_MOUSE"), "{mode}");
+    assert_eq!(replies(&mut w), "\x1b]11;rgb:1010/1414/1818\x07");
+}
+
 /// `colors-palette`: OSC 4 queries for 4, 196, and 1 get one reply each:
 /// the theme's blue, the xterm cube's `ff0000`, and the theme's red. (That
 /// the core answers no colour query, so the program reads only this reply,

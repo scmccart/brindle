@@ -1767,6 +1767,42 @@ mod on_windows {
         core.hung_up(1);
     }
 
+    /// What `windows-passthrough`'s script does through the packaged
+    /// ConPTY: an OSC 9 note between two lines, the click and SGR mouse
+    /// modes, and a background query reach the client as the program wrote
+    /// them, and a reply written as input reaches `[Console]::ReadKey`
+    /// whole. (Brindle's half, the notice, the modes, and the reply from
+    /// the theme, is the app's
+    /// `workspace::window_tests::fed::a_note_mouse_modes_and_a_background_query_are_a_notice_modes_and_a_reply`.)
+    #[test]
+    fn conpty_passes_a_note_mouse_modes_and_a_colour_query_and_its_reply() {
+        const SCRIPT: &str = r#"$e = [char]27; $b = [char]7
+[Console]::Write("building`n")
+[Console]::Write("$e]9;e2e-note$b")
+[Console]::Write("done`n")
+[Console]::Write("$e[?1000h$e[?1006h")
+[Console]::Write("$e]11;?$b")
+$reply = ''
+while (-not ($reply.EndsWith($b) -or $reply.EndsWith("$e\"))) { $reply += [Console]::ReadKey($true).KeyChar }
+[Console]::WriteLine("reply=" + ($reply -replace $e, 'ESC' -replace $b, 'BEL'))
+"#;
+        // Windows' own ConPTY doesn't pass these sequences through.
+        if !Path::new(BIN).with_file_name("conpty.dll").exists() {
+            skip(Capability::PackagedConpty, "no conpty.dll beside the helper");
+            return;
+        }
+        let (_dir, mut core, _) = holder("passthrough");
+        core.spawn(powershell(1, SCRIPT));
+        let output = core.output_until(1, b"\x1b]11;?");
+        let text = String::from_utf8_lossy(&output);
+        for wanted in ["building", "\x1b]9;e2e-note", "done", "\x1b[?1000h", "\x1b[?1006h"] {
+            assert!(text.contains(wanted), "{wanted:?} missing from {text:?}");
+        }
+        core.input(1, b"\x1b]11;rgb:1010/1414/1818\x07");
+        core.output_until(1, b"reply=ESC]11;rgb:1010/1414/1818BEL");
+        assert_eq!(core.exit_code(1), Some(0));
+    }
+
     /// A tab's console host is the packaged `OpenConsole.exe`, started by
     /// the holder that owns the session: the holder's children are
     /// `OpenConsole.exe` and the program, `cmd.exe`, and no `conhost.exe`;
