@@ -387,3 +387,114 @@ fn the_strips_keys_switch_tabs_and_enter_or_escape_leave_it() {
     w.keys("left enter");
     assert_eq!((w.tabs(), w.focus().as_str()), ((3, Some(1)), "terminal"), "after left and enter");
 }
+
+// ---- the strip's profile menu, and the tab menu (e2e `profile-menu-*`,
+// `tab-menu-*`) ----
+
+/// The `Shell` profile, then `Other`, a plain `sh`.
+const TWO_PROFILES: &str = "[[profiles]]\nname = \"Shell\"\n\n[[profiles]]\nname = \"Other\"\ncommand = \"sh\"\n";
+
+/// `TOML` with the config key `keys` bound to the action `action`.
+fn bound(toml: &str, keys: &str, action: &str) -> String {
+    format!("{toml}\n[keybindings]\n\"{keys}\" = \"{action}\"\n")
+}
+
+/// `profile-menu-items`: the menu lists the profiles in config order with
+/// the picker's descriptions and ctrl-alt-N, a separator, and Settings with
+/// its key; down highlights the first, and focus is in the menu. Escape
+/// closes it, and so does `open_profile_menu` again, focus back on the
+/// terminal; a key the config binds to the action opens it.
+#[test]
+fn the_profile_menu_lists_the_profiles_and_settings_and_toggles() {
+    let mut w = Window::new(TWO_PROFILES);
+    w.action("open_profile_menu");
+    w.keys("down");
+    let (header, rows) = w.block("menu").expect("the menu is open");
+    assert_eq!(header, "items=Shell|Other|-|Settings highlighted=0");
+    assert!(rows[0].starts_with("Shell  ") && rows[0].ends_with("  [ctrl-alt-1]"), "Shell item: {rows:?}");
+    assert!(rows[1].starts_with("Other  sh") && rows[1].ends_with("  [ctrl-alt-2]"), "Other item: {rows:?}");
+    assert!(rows[2].starts_with("Settings") && rows[2].ends_with("  [ctrl-shift-,]"), "Settings item: {rows:?}");
+    assert_eq!(w.block("palette"), None, "a palette is open");
+    assert_eq!((w.tabs().0, w.focus().as_str()), (1, "menu"), "after open_profile_menu");
+    w.keys("escape");
+    assert_eq!(w.block("menu"), None, "the menu is open after escape");
+    assert_eq!((w.tabs().0, w.focus().as_str()), (1, "terminal"), "after escape");
+
+    w.action("open_profile_menu");
+    w.action("open_profile_menu");
+    assert_eq!(w.block("menu"), None, "the menu is open after open_profile_menu twice");
+    assert_eq!(w.focus(), "terminal", "after open_profile_menu twice");
+
+    let mut w = Window::new(&bound(TWO_PROFILES, "ctrl-shift-m", "open_profile_menu"));
+    w.keys("ctrl-shift-m");
+    let (header, _) = w.block("menu").expect("the bound key opened the menu");
+    assert!(header.starts_with("items=Shell|Other|-|Settings "), "menu {header:?}");
+    assert_eq!(w.focus(), "menu", "after the bound key");
+}
+
+/// A lone tab's menu: neither move is enabled.
+const LONE_TAB_MENU: &str = "items=Rename Tab|[Move Tab Left]|[Move Tab Right]|-|Close Tab highlighted=none";
+
+/// `tab-menu-items`: the last of three tabs' menu has Move Tab Right
+/// disabled and the default keys, and focus; the first tab's has Move Tab
+/// Left disabled, and a lone tab's both. Escape closes it with focus back
+/// on the terminal, and a key the config binds to `open_tab_menu` opens it.
+#[test]
+fn a_tabs_menu_disables_the_moves_past_its_ends() {
+    let mut w = Window::with_tabs(SHELL, 3);
+    w.action("open_tab_menu");
+    let (header, rows) = w.block("menu").expect("the last tab's menu is open");
+    assert_eq!(header, "items=Rename Tab|Move Tab Left|[Move Tab Right]|-|Close Tab highlighted=none", "the last tab");
+    assert_eq!(
+        rows,
+        ["Rename Tab", "Move Tab Left  [ctrl-shift-pageup]", "Move Tab Right  [ctrl-shift-pagedown]", "Close Tab  [ctrl-shift-w]"],
+        "the last tab's rows"
+    );
+    assert_eq!((w.tabs(), w.focus().as_str()), ((3, Some(2)), "menu"), "after open_tab_menu");
+    w.keys("escape");
+    w.action("activate_tab_1");
+    w.action("open_tab_menu");
+    let (header, _) = w.block("menu").expect("the first tab's menu is open");
+    assert_eq!(header, "items=Rename Tab|[Move Tab Left]|Move Tab Right|-|Close Tab highlighted=none", "the first tab");
+
+    let mut w = Window::new(SHELL);
+    w.action("open_tab_menu");
+    assert_eq!(w.block("menu").map(|(header, _)| header).as_deref(), Some(LONE_TAB_MENU), "a lone tab");
+    w.keys("down escape");
+    assert_eq!(w.block("menu"), None, "the menu is open after escape");
+    assert_eq!(w.block("palette"), None, "a palette is open after escape");
+    assert_eq!(w.focus(), "terminal", "after escape");
+
+    let mut w = Window::new(&bound(SHELL, "ctrl-shift-m", "open_tab_menu"));
+    w.keys("ctrl-shift-m");
+    assert_eq!(w.block("menu").map(|(header, _)| header).as_deref(), Some(LONE_TAB_MENU), "after the bound key");
+    assert_eq!(w.focus(), "menu", "after the bound key");
+}
+
+/// `tab-menu-exclusive`: the tab menu and the profile menu replace each
+/// other either way, with focus in the menu, and escape from a tab menu
+/// opened over the command palette closes everything, focus back on the
+/// terminal.
+#[test]
+fn the_tab_menu_and_the_other_overlays_replace_each_other() {
+    let mut w = Window::new(SHELL);
+    w.action("open_tab_menu");
+    w.action("open_profile_menu");
+    let (header, _) = w.block("menu").expect("the profile menu is open");
+    assert!(header.starts_with("items=Shell|-|Settings "), "tab menu, then the profile menu: {header:?}");
+    assert_eq!(w.focus(), "menu", "tab menu, then the profile menu");
+
+    let mut w = Window::new(SHELL);
+    w.action("open_profile_menu");
+    w.action("open_tab_menu");
+    assert_eq!(w.block("menu").map(|(header, _)| header).as_deref(), Some(LONE_TAB_MENU), "profile menu, then the tab menu");
+    assert_eq!(w.focus(), "menu", "profile menu, then the tab menu");
+
+    let mut w = Window::new(SHELL);
+    w.action("open_command_palette");
+    w.action("open_tab_menu");
+    w.keys("escape");
+    assert_eq!(w.block("menu"), None, "command palette, tab menu, escape: a menu is open");
+    assert_eq!(w.block("palette"), None, "command palette, tab menu, escape: the palette is open");
+    assert_eq!(w.focus(), "terminal", "command palette, tab menu, escape");
+}

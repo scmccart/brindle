@@ -1614,16 +1614,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 4c30ee5e9fa4
 
-### profile-menu-items
-- Asserts: the profile menu lists Shell and Other with descriptions and ctrl-alt-1/2, a separator, Settings with ctrl-shift-, , down highlights the first, focus in the menu; escape and a second open_profile_menu close it with focus on the terminal; a config-bound key opens it.
-- Verdict: MOVE
-- Why: The rows, keys and Settings item are unit-tested (`src/workspace.rs::profile_rows_and_menu_items_match_the_picker`, `src/workspace.rs::the_profile_menu_ends_with_settings`, `src/workspace.rs::menus_dump_their_items_and_highlight`); opening, the toggle, focus and a bound key are Workspace and keymap wiring a Workspace test reaches.
-- Lower tier: view integration, `src/workspace.rs` tests: a two-profile config, OpenProfileMenu, simulate down/escape, open twice, bind ctrl-shift-m; assert the menu's describe and focus.
-- Harness: workspace-terminal
-- Join held by: n/a
-- Confidence: high
-- Hash: d97db5b9f251
-
 ### profile-menu-pick
 - Asserts: down, down, enter in the profile menu opens `Other` in a new active tab whose `sh` runs a command (`picked 42`), the menu closed and focus on its terminal.
 - Verdict: MOVE
@@ -1654,16 +1644,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: d115f9c65530
 
-### tab-menu-items
-- Asserts: the last of three tabs' menu has Move Tab Right disabled and the default keys, focus in the menu; the first tab's has Move Tab Left disabled, a lone tab's both; escape closes with focus on the terminal; a config-bound key opens it.
-- Verdict: MOVE
-- Why: The rows per position and their keys are unit-tested (`src/workspace.rs::tab_menu_items`, `src/workspace.rs::tab_menu_keys_follow_the_tab_contexts`); passing the active tab's index and count, opening, focus and the bound key are Workspace wiring. The titles set by OSC 2 are only the case's way of telling tabs apart.
-- Lower tier: view integration, `src/workspace.rs` tests: three `launch_attach` tabs, activate each, OpenTabMenu; assert describe and focus; escape; bound key.
-- Harness: workspace-terminal
-- Join held by: n/a
-- Confidence: high
-- Hash: fc9edd699482
-
 ### tab-menu-choose
 - Asserts: Move Tab Left on the second of three tabs makes it first, still active, focus on its terminal; Rename Tab opens the prompt holding the tab's title "first" with focus in it; Close Tab on the last of three closes it and activates the one before.
 - Verdict: MOVE
@@ -1673,16 +1653,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: medium
 - Hash: 11ce6b3a8350
-
-### tab-menu-exclusive
-- Asserts: the tab menu and the profile menu replace each other either way with focus in the menu, and escape from a tab menu opened over the command palette closes everything with focus on the terminal.
-- Verdict: MOVE
-- Why: Both menus share the context and profile menu slots under `overlays::toggle`; the replacement and focus are Workspace state reachable in a test window.
-- Lower tier: view integration, `src/workspace.rs` tests: OpenTabMenu/OpenProfileMenu both orders, palette then tab menu then escape; assert describe and focus.
-- Harness: workspace-terminal
-- Join held by: n/a
-- Confidence: high
-- Hash: 8638727a3b01
 
 ### zone-menu-items
 - Asserts: a split tab's active zone menu lists the six splits (agent ones disabled with no agent profile) and Close Zone with their default keys, focus in the menu; escape keeps both zones with focus on the terminal; a config-bound key opens it; a one-zone tab has the menu too.
