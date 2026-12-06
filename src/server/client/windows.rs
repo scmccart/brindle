@@ -298,7 +298,7 @@ pub fn image_of(pid: u32) -> io::Result<PathBuf> {
 /// process whose image is under `endpoint`'s copies directory (`<dir>\bin`,
 /// which every role runs from), with that image; or why the process list
 /// couldn't be taken. The directory is compared in its long form, as images
-/// are named, however the temporary directory is spelled.
+/// are named, however the temporary directory is spelled (the images' too).
 #[cfg(test)]
 pub fn server_processes(endpoint: &Endpoint) -> io::Result<Vec<(u32, String)>> {
     use windows::Win32::Foundation::CloseHandle;
@@ -335,6 +335,9 @@ pub fn server_processes(endpoint: &Endpoint) -> io::Result<Vec<(u32, String)>> {
         .into_iter()
         .filter_map(|pid| {
             let image = image_of(pid).ok()?;
+            // A process started through an 8.3 spelling of the directory
+            // (`RUNNER~1` in a runner's `%TEMP%`) names its image so.
+            let image = std::fs::canonicalize(&image).unwrap_or(image);
             let under = spelled(&image).strip_prefix(&copies).is_some_and(|rest| rest.starts_with('\\'));
             under.then(|| (pid, image.display().to_string()))
         })
