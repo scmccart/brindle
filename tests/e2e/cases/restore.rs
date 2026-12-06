@@ -1,6 +1,7 @@
 //! Session restore: a plain launch reopens the tabs recorded in the state
-//! file, in one window, with fallbacks for what changed meanwhile, and a
-//! config and state file from a version with tmux support still load.
+//! file, in one window, with fallbacks for what changed meanwhile. (A state
+//! file of two windows, and one or a config from a version with tmux
+//! support, are `main.rs`'s and `workspace/window_tests.rs`'s tests.)
 
 use std::path::{Path, PathBuf};
 
@@ -28,16 +29,6 @@ fn local(profile: &str, cwd: &Path) -> String {
     format!("[[windows.tabs]]\nkind = \"local\"\nprofile = \"{profile}\"\ncwd = \"{}\"\n", cwd.display())
 }
 
-/// A local tab with a manual title.
-fn titled(title: &str, cwd: &Path) -> String {
-    format!("{}title = \"{title}\"\n", local("Shell", cwd))
-}
-
-/// A control-mode session's entry, as versions with tmux support wrote it.
-fn tmux(session: &str) -> String {
-    format!("[[windows.tabs]]\nkind = \"tmux\"\nprofile = \"tmux\"\nsession = \"{session}\"\n")
-}
-
 fn state(active: usize, tabs: &[String]) -> String {
     format!("version = 1\n\n[[windows]]\nwidth = 1000.0\nheight = 660.0\nactive = {active}\n\n{}", tabs.join("\n"))
 }
@@ -48,6 +39,7 @@ fn titles(tabs: &[(String, bool)]) -> Vec<String> {
 
 /// Two local tabs in different directories, the first active: quitting
 /// records them, and the next plain launch brings them back.
+// Holds the join for: restore-merge-windows and tmux-legacy-config (docs/reference/e2e-audit-ledger.md).
 pub fn local_tabs(ctx: &Ctx) -> Result<Outcome> {
     let (a, b) = (dir(ctx, "dir a")?, dir(ctx, "dir-b")?);
     let quote = |p: &Path| format!("'{}'", p.display());
@@ -213,80 +205,6 @@ pub fn second_instance(ctx: &Ctx) -> Result<Outcome> {
     // The first process's two tabs are what's recorded.
     let text = state_text(ctx)?;
     ensure!(text.matches("kind = \"local\"").count() == 2, "recorded:\n{text}");
-    Ok(Outcome::Pass)
-}
-
-/// A state file from before Brindle had one window, recording two windows,
-/// comes back as one window: every window's tabs in order, with the first
-/// window's active tab.
-pub fn merge_windows(ctx: &Ctx) -> Result<Outcome> {
-    let window = |active: usize| format!("[[windows]]\nwidth = 1000.0\nheight = 660.0\nactive = {active}\n\n");
-    let text = format!(
-        "version = 1\n\n{}{}{}\n{}{}",
-        window(1),
-        titled("one", &ctx.dir),
-        titled("two", &ctx.dir),
-        window(0),
-        titled("three", &ctx.dir)
-    );
-    write_state(ctx, &text)?;
-    let out = Run::new(ctx, "run").restore().dump_at(4.0).run()?;
-    ensure!(titles(&out.dump.tabs) == ["one", "two*", "three"], "restored tabs {:?}", out.dump.tabs);
-    let recorded = state_text(ctx)?;
-    ctx.save("recorded.toml", &recorded);
-    ensure!(recorded.matches("[[windows]]").count() == 1, "the saved state has more than one window:\n{recorded}");
-    Ok(Outcome::Pass)
-}
-
-/// What a version with tmux support left behind: a config with its default
-/// `tmux` and `tmux (classic)` profiles and `tmux_session_end`, and a state
-/// file with a control-mode session between two local tabs. Brindle starts
-/// as usual (no config error, the window's config line names each removed key), restores only the
-/// local tabs and saves no tmux entry, and the legacy profile opens a
-/// shell, not tmux.
-pub fn tmux_legacy_config(ctx: &Ctx) -> Result<Outcome> {
-    const PROFILES: &str = "\n[[profiles]]\nname = \"tmux\"\ntmux = \"control\"\ntmux_session = \"main\"\n\n\
-                            [[profiles]]\nname = \"tmux (classic)\"\ntmux = \"plain\"\ntmux_session = \"main\"\n";
-    fn legacy(run: Run<'_>) -> Run<'_> {
-        run.top("tmux_session_end = \"ask\"").config(PROFILES)
-    }
-
-    write_state(ctx, &state(0, &[titled("one", &ctx.dir), tmux("work"), titled("two", &ctx.dir)]))?;
-    let out = legacy(Run::new(ctx, "restore")).restore().dump_at(4.0).run()?;
-    ensure!(titles(&out.dump.tabs) == ["one*", "two"], "restored tabs {:?}", out.dump.tabs);
-    let log = std::fs::read_to_string(ctx.dir.join("restore.log")).unwrap_or_default();
-    ensure!(!log.contains("invalid config"), "the config didn't load:\n{log}");
-    ensure!(!log.contains("ignoring session state"), "the state file was rejected:\n{log}");
-    // The removed keys are findings on the window's config line, not log
-    // warnings.
-    let line = out.dump.config.as_deref().ok_or("no --- config line in the dump")?;
-    for want in [
-        "tmux_session_end is ignored",
-        "profile \"tmux\": tmux is ignored",
-        "profile \"tmux\": tmux_session is ignored",
-        "profile \"tmux (classic)\": tmux is ignored",
-        "profile \"tmux (classic)\": tmux_session is ignored",
-    ] {
-        ensure!(line.contains(want), "the config line doesn't name {want:?}: {line:?}");
-    }
-    let recorded = state_text(ctx)?;
-    ctx.save("recorded.toml", &recorded);
-    ensure!(recorded.matches("kind = \"local\"").count() == 2, "recorded tabs:\n{recorded}");
-    ensure!(!recorded.contains("kind = \"tmux\""), "a tmux entry was saved again:\n{recorded}");
-
-    // The classic profile has no command left: its tab runs the default
-    // shell, with no tmux around it.
-    let out = legacy(Run::new(ctx, "classic"))
-        .profile("tmux (classic)")
-        .env("SHELL", "/bin/sh")
-        .env_remove("TMUX")
-        // `--send` turns `\n` into a newline, so printf gets octal.
-        .send("printf 'tmux=[%s] %s\\012' \"$TMUX\" ok\r")
-        .dump_when("tmux=[] ok")
-        .dump_at(5.0)
-        .run()?;
-    ensure!(out.dump.tabs.len() == 1, "tabs {:?}", out.dump.tabs);
-    ensure!(out.dump.screen.iter().any(|l| l == "tmux=[] ok"), "screen {:?}", out.dump.screen);
     Ok(Outcome::Pass)
 }
 

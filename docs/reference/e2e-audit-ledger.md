@@ -98,26 +98,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: ec6bf7b19942
 
-### agent-multiline
-- Asserts: shift-enter adds a line to the prompt and enter sends both lines as one prompt; the user entry and the agent's answer keep their line breaks; the input empties.
-- Verdict: MOVE
-- Why: The only part without a lower test is shift-enter in the agent's prompt area followed by enter sending one prompt with the line break (`ui/src/actions.rs` binds shift-enter to `TextAreaNewline`, but no agent view test types it). A typed prompt and a one-chunk message through the client are carried by staying cases (`agent-quit-restore`, `agent-first-prompt`); their text with a line break is content only. A view-fixture test typing `line one`, shift-enter, `line two`, enter, asserting `Call::Prompt("line one\nline two")` and the emptied input after the reply, covers the rest.
-- Lower tier: view integration in `src/agent/view/tests.rs`: `simulate_input`, `simulate_keystrokes("shift-enter")`, `simulate_input`, `enter`; assert the call and the draft.
-- Harness: view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: 1e23982cb687
-
-### agent-cancel
-- Asserts: escape during a turn sends `session/cancel`, the turn ends `cancelled`, status `idle`, and the prompt input keeps its draft.
-- Verdict: MOVE
-- Why: Escape sending `Cancel` is `src/agent/view/tests.rs::escape_cancels_the_turn`; the cancel through the client to a real core and the `cancelled` end are carried by `agent-queue`'s staying restore runs (escape mid-turn). Nothing below asserts the draft survives escape. A view-fixture test with a draft typed before escape covers it.
-- Lower tier: view integration in `src/agent/view/tests.rs`: type `draft`, escape while `Working`, feed `Ended { Cancelled }`; assert `Call::Cancel`, the draft and status `None` (idle).
-- Harness: view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: 6d7fa5546905
-
 ### agent-permission-style
 - Asserts: a pending permission's row has the zone set's destructive tint and the allow button's red fill; once allowed (tab, tab, enter) neither the tint nor the card colour remains.
 - Verdict: KEEP
@@ -181,16 +161,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: d94485be2f33
 
-### agent-client-terminal-off
-- Asserts: with `terminals = false` on the profile the agent's `initialize` offers no terminal, and its `terminal/create` is answered `-32601`.
-- Verdict: MOVE
-- Why: Refuted (PARTS to MOVE): no client test sends `terminals: false` in the spawn request (every `src/server/client/session.rs` test uses `true`), and the named holder, agent-first-prompt, sends the default, so a client that sent `true` for every profile would pass everything else. Before: The profile's `terminals = false` reaching the spawn request, and the core offering nothing and refusing the method, are each tested; the request travelling through Brindle's client to a real core is the ordinary spawn every staying agent case makes, differing here only in that field's value.
-- Lower tier: `src/agent/spawn.rs::a_restart_takes_a_new_zones_command_arguments_and_environment`, `remote-agent/tests/agents.rs::an_agent_not_offered_terminals_is_refused_them`
-- Harness: unit
-- Join held by: n/a
-- Confidence: medium
-- Hash: 31ee9ef28562
-
 ### agent-tool-review
 - Asserts: Codex's captured Guardian review reads `review=in_progress` while it runs and `approved · risk low` once done; a several-line command title with no content reads `open=no items=0`; a review aborted by escape reads `status=failed summary="aborted" review=aborted`.
 - Verdict: MOVE
@@ -231,16 +201,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: f696db162c17
 
-### agent-permission-detail
-- Asserts: a pending permission about a running call shows its diff (`detail=1`) while the row reads `open=permission`, under either `tool_details`; allowed by tab, tab, enter, the row is `open=yes` or `open=no`; content sent only in the request, for a call never sent, makes a tool entry `open=permission items=1`.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. B. The first two runs' parts are tested (`src/agent/model/blocks.rs::a_pending_permission_shows_its_calls_detail`, both policies, pending and answered, the dump's words) and their joins held (a permission and its keyboard answer by `agent-permission-style`, a diff's `ToolItems` by `agent-tool-diff`). The `request-only` run isn't: `remote-agent/src/acp/reduce/tools.rs::a_permissions_tool_call_brings_its_content_but_never_its_title` gives content for a call already sent (`tool_call("c1")` first), and I found no reducer or real-process test of a request whose content names a call the log doesn't have. So a test must be written first.
-- Lower tier: unit in `remote-agent/src/acp/reduce/tools.rs`: a permission request naming an unsent call with a diff in its `content` adds a tool entry holding that diff before the request. The other runs are parts as cited.
-- Harness: unit
-- Join held by: the first two runs: agent-permission-style (a permission and its keyboard answer), agent-tool-diff (a diff's `ToolItems`)
-- Confidence: medium
-- Hash: 84e736741ce0
-
 ### agent-thoughts
 - Asserts: a thought before the agent's message shows closed (`thought open=false "pondering"`); Toggle Agent Thoughts opens it.
 - Verdict: MOVE
@@ -250,16 +210,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: medium
 - Hash: 9c3490755b4d
-
-### agent-scroll
-- Asserts: a conversation longer than the zone is at its end; shift-pageup leaves it (`at=away`); Scroll Agent to Bottom returns (`at=end`).
-- Verdict: MOVE
-- Why: Scroll state with no pixels. `src/agent/view/tests.rs::the_zones_actions_act_on_the_agent` dispatches `AgentScrollToBottom` only from the end (the default), and no view test presses shift-pageup through the keymap. A view-fixture test pressing shift-pageup on a long conversation, then dispatching `AgentScrollToBottom`, asserting `Follow`, covers it. (The reply's two chunks are an `Appended` join, which `agent-turn`'s move covers.)
-- Lower tier: view integration in `src/agent/view/tests.rs`: `simulate_keystrokes("shift-pageup")` on a long fed conversation, assert away; dispatch `AgentScrollToBottom`, assert `Follow::AtEnd`.
-- Harness: view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: 27cdf13f388d
 
 ### agent-earlier-page
 - Asserts: after a 400-entry turn left detached, a relaunch restores the zone with only the newest page (its first entry past 1, through the last), `earlier=` counting the entries before it, and the tab titled with the conversation's title.
@@ -301,26 +251,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: medium
 - Hash: 5306ad5a0042
-
-### agent-markdown-copy
-- Asserts: Copy Last Code Block pastes `echo two\n`, the last message's last block as written; Copy Last Agent Message pastes the message's Markdown source.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. B. The code-block half is tested (`src/agent/view/tests.rs::code_blocks_copy_from_their_button_and_the_palette`, `src/agent/model/blocks.rs::the_last_code_block`), but Copy Last Agent Message is tested only with `Hello!` (`src/agent/view/tests.rs::the_zones_actions_act_on_the_agent`, `src/agent/model/blocks.rs::the_copy_actions_read_the_zones_copy`), where source and rendered text are the same: a copy of the rendered text would pass them and fail this case. A view test can make the assertion.
-- Lower tier: view integration in `src/agent/view/tests.rs`: feed the case's Markdown answer, dispatch `CopyLastAgentMessage`, assert the clipboard holds the source with its fences.
-- Harness: view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: c48ee228c247
-
-### agent-markdown-links
-- Asserts: the dump's link lines (target, text, action) for an inline, a reference, a bare, a `mailto:`, a `javascript:`, another host's `file:`, a local `file:` and an image's link; a URL in a code span is no link.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. B. The actions for both `file:` targets are `src/agent/markdown.rs::link_actions_follow_the_terminals_plan`, but here both are bare text in a list, and `src/agent/markdown.rs::bare_urls_link_in_plain_text_only` only finds bare `https://` URLs; no test finds a bare `file://` URL as a link (A's citations don't either). A's join holder for the message, `agent-turn`, also moves, though a single-chunk message's `Added` is carried by `agent-first-prompt`.
-- Lower tier: unit in `src/agent/model/dump.rs` (or `markdown.rs`): the case's answer, asserting its eight link lines.
-- Harness: unit
-- Join held by: n/a
-- Confidence: medium
-- Hash: 0ba7099e4b9e
 
 ### agent-markdown-layout
 - Asserts: a message's parts fill the row; in the capture the code block's right border is one column on every row, `px_3` inside the card, nothing of the border colour right of it, and its code starts less than a two-line label's header below its top border.
@@ -749,7 +679,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Asserts: on Windows, `agent-permission-detail`'s runs: a pending permission shows its call's diff under either `tool_details`; allowed by tab, tab, enter, the row's state; content sent only in the request makes a tool entry.
 - Verdict: MOVE
 - Why: Judges: A KEEP, B MOVE. B. A is right that no staying Windows case carries a permission and its answer, but that join is platform-neutral events over the Windows transport, which `windows-agent-attach` holds; a client-real-core test in the Windows job carries the permission. The `request-only` run needs the reducer test named for `agent-permission-detail` first.
-- Lower tier: the unit test named for `agent-permission-detail`, and a client-real-core test playing the case's scripts in the Windows job.
+- Lower tier: `remote-agent/src/acp/reduce/tools.rs::a_permission_for_a_call_never_sent_brings_its_content_in_a_new_entry` (written when `agent-permission-detail` moved), and a client-real-core test playing the case's scripts in the Windows job.
 - Harness: unit, client-real-core
 - Join held by: n/a
 - Confidence: medium
@@ -833,7 +763,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Asserts: in a terminal login's zone (the agent asks for a terminal login, the user chooses it, the login program runs), the four split keys and Split Right With Profile… split nothing and open no palette; two zones remain, the login zone a terminal, focus on it.
 - Verdict: MOVE
 - Why: the rule is `ZoneTreeView::splittable` (a zone with `login_for` set), checked in `split_zone` and `ask_split_profile`. No lower test asserts that a login zone refuses splits: `a_login_zone_goes_beside_and_is_never_recorded` covers only the axis and recording. No staying case presses split keys in a login zone. Nothing is inherent.
-- Lower tier: view integration in `src/zone_view.rs`: a ZoneTreeView over a fake-sink agent zone fed a terminal-login request, which opens the login zone. Press the split keys and dispatch SplitRightWithProfile in it, then assert two zones and no `SplitAsk`. The login zone starts a program, so its start must be injectable.
+- Lower tier: view integration in `src/zone_view.rs`: a ZoneTreeView over a fake-sink agent zone fed a terminal-login request, which opens the login zone. Press the split keys and dispatch SplitRightWithProfile in it, then assert two zones and no `SplitAsk`. The login zone starts a program, so its start must be injectable. The refusal is `src/zone_view.rs::a_terminal_logins_zone_splits_with_nothing`, in a message-terminal zone put beside the agent zone with `login_for` set; the zone a terminal-login request opens waits for that injectable start.
 - Harness: zone-tree, workspace-session
 - Join held by: n/a
 - Confidence: medium
@@ -909,21 +839,11 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 922d97716499
 
-### agent-command-completion
-- Asserts: `/` lists the agent's two commands first, then Brindle's; `/co` and down narrow to the two with the second highlighted; down and enter take `/context `, and enter after `now` sends `/context now` with the list gone. During a turn with a queued prompt, escape closes the list without a `session/cancel`, the turn goes on, and tab then focuses the queue row's remove button.
-- Verdict: MOVE
-- Why: the list's logic is unit-tested in `src/agent/commands.rs` (`a_slash_alone_lists_every_command_the_agents_first`, `each_key_does_its_action`, `accepting_writes_the_name_and_a_space`). Commands reaching a zone through the real core is held by agent-option-restore, and an ordinary prompt by zones-mixed-restore. No lower test drives the list through AgentView's prompt input: suggestion keys mapped to `CompletionKey`, escape closing the list instead of cancelling the turn, tab with no list going to the queue row. The view fixture reaches all of it.
-- Lower tier: view-fixture in `src/agent/view/tests.rs`. Feed a Commands event, `simulate_input("/co")`, press down and enter, type `now`, enter, and assert `Call::Prompt("/context now")`. Then feed Working and a waiting slot, type `/co`, press escape and assert no `Call::Cancel`, then tab and assert focus on the queue row's remove stop.
-- Harness: view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: 2f2b2c4f5f09
-
 ### windows-agent-command-completion
 - Asserts: the same completion steps as agent-command-completion, on Windows, the commands arriving through the holder's pipe and the Windows core.
 - Verdict: MOVE
 - Why: the view half is platform-neutral and moves to the view fixture, which the Windows test job also runs. The Windows half, an `available_commands_update` and a prompt through the named pipe and the Windows core, is held by no staying Windows case in this batch. It is Brindle's client against a real core, run on Windows.
-- Lower tier: the view-fixture test described for agent-command-completion, plus a client-real-core test in the Windows job that a commands update and a prompt cross the pipe.
+- Lower tier: `src/agent/view/tests.rs::the_command_list_takes_the_prompt_inputs_keys` (written when agent-command-completion moved), plus a client-real-core test in the Windows job that a commands update and a prompt cross the pipe.
 - Harness: view-fixture, client-real-core
 - Join held by: n/a
 - Confidence: medium
@@ -1050,16 +970,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: e8aa2438235c
 
-### agent-plan-settings
-- Asserts: with `[agent] plan_details = "open"` the plan shows open at once; `toggle_agent_plan` closes it and it stays closed across the agent's next update; a bad value (`"wide"`) shows a config line naming `agent.plan_details` and `` `open` or `closed` ``.
-- Verdict: MOVE
-- Why: the config value and its error words are unit-tested (`src/config.rs`'s `agent_plan_details_default_closed_and_take_open_and_closed`), and so is the policy (`src/agent/model/plan.rs`: `an_untouched_zone_follows_the_policy`, `plans_start_closed_and_a_toggle_outlives_an_update_and_a_policy_change`). A config error on the config line is generic and held by the settings cases. Plan events reaching a zone are held by agent-plan-restore. Untested: the Agent reading `plan_details` from Settings (`src/agent/mod.rs`, at creation and on reload) into the model. The view fixture's config reaches it.
-- Lower tier: view-fixture: `Fixture::with_config("[agent]\nplan_details = \"open\"")`, feed a plan and assert it open, dispatch ToggleAgentPlan, feed an update, assert it closed.
-- Harness: view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: 9a2e039d0fc8
-
 ### windows-agent-plan
 - Asserts: on Windows, a named Markdown plan shows as one plan line with title and path, opened by `toggle_agent_plan`; after `plan_removed`, no line.
 - Verdict: MOVE
@@ -1161,21 +1071,11 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 40c7a0b45660
 
-### agent-image-attach
-- Asserts: a PNG attached by `--attach-file` is an image draft (`type=png … bytes=166`); sent, the entry has it closed, the draft empties, no working row and `motion=stopped`; the agent receives image content with the file's MIME type and hash; the kept file has that hash.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. A's "no real-process test sends an image" is wrong: `a_5_mib_image_reaches_the_agent_with_the_same_hash_and_reads_back_in_pieces` (in `mod images`, not gated) uploads a PNG, prompts with it and asserts the agent's `image/png` part with its hash and the kept bytes. Agreed `KEEP` `agent-image-restore` attaches PNGs by `--attach-file` and sends one through the client to the core. What only this case asserts is the motion clock released after a send with an image upload, which the view fixture can drive.
-- Lower tier: `view-fixture`: attach an image draft, prompt, drive the upload's progress and reply, feed the turn's end, assert `Motion::running` is false and no working row.
-- Harness: view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: e5dfa8b42201
-
 ### windows-agent-image-attach
 - Asserts: on Windows, a PNG attached by `--attach-file` reaches the agent as image content of its MIME type and hash, kept, the window idle after the turn.
 - Verdict: MOVE
 - Why: Judges: A KEEP, B MOVE. An upload through the Windows pipe and core is already run by agreed `KEEP` `windows-agent-attach` (a text output); the image kind differs in the core's handling, which the real-process image tests cover, and in `--attach-file` reading a path, a platform-neutral read. The motion clock is the view fixture's. No Windows-inherent assertion; with no staying Windows image upload it is a `MOVE`, not `PARTS`, because the motion check has no lower test yet.
-- Lower tier: a `client-real-core` test in the Windows `cargo test` job: upload a PNG, prompt with it, assert the agent's image part and the kept file's hash; the `view-fixture` motion test of `agent-image-attach`.
+- Lower tier: a `client-real-core` test in the Windows `cargo test` job: upload a PNG, prompt with it, assert the agent's image part and the kept file's hash; `src/agent/view/tests.rs::a_send_with_an_image_lets_the_motion_clock_go_at_the_turns_end` (written when `agent-image-attach` moved).
 - Harness: client-real-core, view-fixture
 - Join held by: n/a
 - Confidence: medium
@@ -1444,36 +1344,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 544f30bbe483
 
-### input-palette
-- Asserts: with the command palette open, `--send splt`, text_input_left, `--send i` give the input "split" with the caret at 4, the palette's query is "split" and lists Split Terminal Right, and nothing was typed into the terminal.
-- Verdict: MOVE
-- Why: `--send` is `Workspace::send_to_active`, which a test can call; editing is `EditState` (unit-tested in `ui/src/text_input.rs`) and filtering the Command component's (unit-tested in `ui/src/components/command.rs`). A Workspace test opening the palette, calling `send_to_active`, dispatching TextInputLeft and reading the palette and the message terminal's written bytes makes every assertion.
-- Lower tier: view integration, `src/workspace.rs` tests: OpenCommandPalette, `send_to_active("splt")`, dispatch TextInputLeft, `send_to_active("i")`; assert the focused input's text and caret, the palette rows, and the terminal's written bytes empty.
-- Harness: workspace-terminal
-- Join held by: n/a
-- Confidence: high
-- Hash: e09b44a03e68
-
-### input-palette-run
-- Asserts: typing "incfs" and picker_confirm runs Increase Font Size: the palette closes, no input has focus, and the grid's cell width grows.
-- Verdict: MOVE
-- Why: Fuzzy match, confirm and the zoom are in-process; the cell width after a zoom is `cell_metrics`' advance at the new size, which a Workspace test window that draws can read from the terminal view's grid layout (the drawn grid, not just `Settings::zoom`).
-- Lower tier: view integration, `src/workspace.rs` tests: draw, record the view's layout cell width, open the palette, type, ListConfirm, draw; assert palette closed, no focused input, and a wider cell.
-- Harness: workspace-terminal
-- Join held by: n/a
-- Confidence: medium
-- Hash: a9e92d9d1a69
-
-### input-select-all
-- Asserts: in the palette filter, text_input_select_all then typing "tab" replaces "splt": input "tab", caret 3.
-- Verdict: MOVE
-- Why: Select-all-then-type is unit-tested in `EditState` (`ui/src/text_input.rs::select_all_then_type`); what the case adds is the action reaching the palette's focused input, which a Workspace test dispatching TextInputSelectAll to the open palette asserts.
-- Lower tier: view integration, `src/workspace.rs` tests: palette open, `send_to_active`, dispatch TextInputLeft and TextInputSelectAll, `send_to_active("tab")`; assert the input.
-- Harness: workspace-terminal
-- Join held by: n/a
-- Confidence: high
-- Hash: 86c17803ff68
-
 ### input-settings-tab
 - Asserts: in a new theme's editor, settings_next_field focuses Foreground; typed "zz" lands in that input (text `#...zz`, caret at its end) and the dump marks Foreground invalid.
 - Verdict: MOVE
@@ -1483,46 +1353,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: high
 - Hash: 0a9383ebd531
-
-### input-prompt-preselected
-- Asserts: rename_tab opens the prompt and a typed "x" replaces the preselected title: input "x", caret 1.
-- Verdict: MOVE
-- Why: The prompt opening with its text selected and `send_to_active` replacing it are Workspace and TextInput behaviour in-process; a Workspace test with a message-terminal tab makes the assertion.
-- Lower tier: view integration, `src/workspace.rs` tests: dispatch RenameTab, `send_to_active("x")`; assert the palette is a prompt and its input is "x" with the caret at 1.
-- Harness: workspace-terminal
-- Join held by: n/a
-- Confidence: high
-- Hash: a7048598b1b6
-
-### clipboard-right-click-paste
-- Asserts: with `right_click = "paste"` and the clipboard set by OSC 52, a right-click pastes it (the marker shows twice on screen) and the label reads "pasted" (label not checked on Windows).
-- Verdict: MOVE
-- Why: The decision is unit-tested (`src/terminal/mouse.rs::right_click_pastes_only_when_set_to_paste`); the view reads the clipboard through GPUI and calls `Terminal::paste`, and shows the label. A Workspace (or terminal view) test with a test clipboard, `right_click` set in Settings and a message terminal whose written bytes show the paste makes the same assertion, on Linux and Windows. Nothing reads the system clipboard from another program.
-- Lower tier: view integration, `src/workspace.rs` tests: Settings with `right_click = Paste`, write text to the test clipboard, right press on the terminal view (`debug_pointer` or a simulated MouseDown); assert the written bytes and the feedback dump line.
-- Harness: workspace-terminal
-- Join held by: n/a
-- Confidence: medium
-- Hash: 26ad2e18d5cc
-
-### clipboard-right-click-off
-- Asserts: with the default config a right-click types nothing: a later command runs, the clipboard command's output never shows, and the marker appears once.
-- Verdict: MOVE
-- Why: `right_press(false, RightClick::Nothing)` is unit-tested (`src/terminal/mouse.rs::right_click_pastes_only_when_set_to_paste`); the view's use of the setting is reachable with a message terminal: a right press writes nothing.
-- Lower tier: view integration, `src/workspace.rs` tests: default Settings, text on the test clipboard, right press; assert the terminal's written bytes empty and no feedback.
-- Harness: workspace-terminal
-- Join held by: n/a
-- Confidence: high
-- Hash: 2e095432259a
-
-### clipboard-right-click-selection
-- Asserts: with `right_click = "paste"`, a right-click over a select_all selection clears it and pastes (marker twice), with copy_on_select off and on, and says "pasted".
-- Verdict: MOVE
-- Why: The paste over a selection is `Terminal::paste` after `TerminalView::mouse_down`'s right branch; select_all and the selection state are the Terminal entity's. A Workspace test with a message terminal, select_all and a right press asserts the selection cleared and the bytes written, on both platforms.
-- Lower tier: view integration, `src/workspace.rs` tests: for each copy_on_select, SelectAll, right press with text on the test clipboard; assert no selection, written bytes, feedback.
-- Harness: workspace-terminal
-- Join held by: n/a
-- Confidence: medium
-- Hash: f55c7cf1e828
 
 ### clipboard-right-click-mouse-mode
 - Asserts: while `cat -v` has mouse reporting on (DECSET 1000/1006 printed by a script), a right press is reported as `[<2;6;2M` and pastes nothing; shift-right presses paste (twice, one clearing a selection) with no report; the label says pasted.
@@ -1543,16 +1373,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: medium
 - Hash: 9c215d6272c6
-
-### clipboard-right-click-empty
-- Asserts: with the clipboard emptied (by `xclip -i /dev/null`), a right-click over a selection pastes nothing, keeps the selection and says "nothing-to-paste".
-- Verdict: MOVE
-- Why: `xclip` only empties the clipboard first; the assertion is the view's `filter(|text| !text.is_empty())` branch, which a test clipboard holding an empty string (or nothing) reaches with a message terminal.
-- Lower tier: view integration, `src/workspace.rs` tests: write an empty string to the test clipboard, SelectAll, right press; assert selection kept, nothing written, feedback `nothing-to-paste`.
-- Harness: workspace-terminal
-- Join held by: n/a
-- Confidence: medium
-- Hash: b443956e7722
 
 ### clipboard-select-label
 - Asserts: a drag selection over printed text with copy_on_select on shows the "copied" label; with it off there is a selection and no label.
@@ -1634,16 +1454,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 276b1fc33ad7
 
-### palette-lists-for-tab
-- Asserts: a local tab's palette lists Split Terminal Right/Down with their keys, Split Right With Profile…, Close Zone with its key, Focus Zone Left, Clear Scrollback and Rename Tab, and no tmux or Split Agent commands (no agent profile).
-- Verdict: MOVE
-- Why: Which commands list is `palette_lists` over the focused element's available actions plus the shortcut gathering; the filters are unit-tested in `src/actions.rs` (`palette_lists_only_available_actions`) but the available-actions set from a real focus path isn't. A Workspace test with a message-terminal tab opening the palette reads the same rows.
-- Lower tier: view integration, `src/workspace.rs` tests: default bindings, OpenCommandPalette over a terminal tab; assert the rows and their shortcuts.
-- Harness: workspace-terminal
-- Join held by: n/a
-- Confidence: medium
-- Hash: 7576e20f4c73
-
 ### palette-escape
 - Asserts: ctrl-shift-p opens the palette with focus in it; escape closes it with focus on the terminal; the palette replaces the settings dialog and the dialog the palette (by key both ways), and escape from the replacer returns focus to the terminal.
 - Verdict: MOVE
@@ -1653,46 +1463,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: medium
 - Hash: 61f0151113e2
-
-### palette-tab-stays
-- Asserts: tab and shift-tab in the palette keep focus in its filter with its text "split" (caret 5), and nothing reaches the terminal.
-- Verdict: MOVE
-- Why: tab and shift-tab resolve to FocusNext/FocusPrev in the palette's contexts (`src/actions.rs::palette_keys_and_picker_aliases`) and the palette's focus scope has one stop; a Workspace test simulating the keys asserts focus and input.
-- Lower tier: view integration, `src/workspace.rs` tests: open the palette, `send_to_active("split")`, simulate tab/shift-tab/tab; assert the focused input, its text, and no bytes written to the terminal.
-- Harness: workspace-terminal
-- Join held by: n/a
-- Confidence: high
-- Hash: b6f056632fc3
-
-### palette-wrap
-- Asserts: with "font size" listing Increase/Decrease/Reset, up twice from the first row runs Decrease (cell width shrinks), down three times wraps to Increase (cell width grows), and home/end leave the highlight on Increase.
-- Verdict: MOVE
-- Why: Wrapping is the Command component's navigation (unit `ui/src/components/command.rs::navigation_wraps_over_the_matches_and_names_their_rows`) and home/end bind to the filter's caret (`src/actions.rs::palette_keys_and_picker_aliases`); which command ran shows in the drawn grid's cell width, which a Workspace test window that draws can read from the terminal view's layout.
-- Lower tier: view integration, `src/workspace.rs` tests: palette, type "font size", simulate up/down/home/end and enter; draw and compare the view's layout cell width.
-- Harness: workspace-terminal
-- Join held by: n/a
-- Confidence: medium
-- Hash: 86a3bd7c4080
-
-### palette-home-end
-- Asserts: in the palette filter, home moves the caret to the start ("x" typed gives "xsplit", caret 1) and end back to 5.
-- Verdict: MOVE
-- Why: The binding is unit-tested (home -> TextInputHome in the palette's list contexts, `src/actions.rs::palette_keys_and_picker_aliases`) and the motion in `ui/src/text_input.rs::home_and_end`; a Workspace test simulating the keys in the open palette asserts the composed result.
-- Lower tier: view integration, `src/workspace.rs` tests: palette, `send_to_active("split")`, simulate home, `send_to_active("x")`; assert the input; then end.
-- Harness: workspace-terminal
-- Join held by: n/a
-- Confidence: high
-- Hash: 91acdef44c26
-
-### palette-prompt-focus
-- Asserts: "rename tab" chosen with enter opens the Rename tab prompt with focus in its input; typing "renamed" and enter closes it, focus on the terminal, and the tab's title is "renamed".
-- Verdict: MOVE
-- Why: The prompt, focus and manual title are Workspace state (`parse_manual_title` and `refresh_displayed_title` are unit-tested in `src/workspace.rs::title_refresh_automatic_manual_and_clear`); a Workspace test with a message-terminal tab makes the assertions.
-- Lower tier: view integration, `src/workspace.rs` tests: palette, type, simulate enter, `send_to_active("renamed")`, enter; assert overlay closed, terminal focused, tab title.
-- Harness: workspace-terminal
-- Join held by: n/a
-- Confidence: high
-- Hash: 2ff851d64450
 
 ### palette-fits-window
 - Asserts: in captures at the default size and in a window restored at 560x440, the command palette's panel edges (border-colour rows) lie inside the window, at most 345 px and 85% of its height, and at least 300 px (the capped list).
@@ -1794,16 +1564,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 28fd63677083
 
-### tabs-strip-keys
-- Asserts: focus_tab_strip puts focus on the strip without changing the tab; right from the last tab wraps to the first; home then escape returns focus to the terminal of the first; left then enter activates the previous tab and returns focus.
-- Verdict: MOVE
-- Why: The strip's key mapping and wrap are unit-tested (`ui/src/components/tabs.rs::arrows_move_over_enabled_triggers_and_wrap`, `src/workspace.rs::enter_and_escape_leave_the_strip`); activation and focus are Workspace state, reachable with tabs made by `launch_attach` as in `notify_outcomes_activate_matching_tabs_and_route_reports`.
-- Lower tier: view integration, `src/workspace.rs` tests: three message-terminal tabs, FocusTabStrip, simulate right/home/escape/left/enter; assert the active tab and the focused handle.
-- Harness: workspace-terminal
-- Join held by: n/a
-- Confidence: high
-- Hash: 6235e09ec308
-
 ### tabs-actions-keep-focus
 - Asserts: new_tab and close_tab leave focus in the active tab's terminal, and new_tab from the focused strip takes focus into the new tab's terminal.
 - Verdict: MOVE
@@ -1813,16 +1573,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: high
 - Hash: 4c30ee5e9fa4
-
-### profile-menu-items
-- Asserts: the profile menu lists Shell and Other with descriptions and ctrl-alt-1/2, a separator, Settings with ctrl-shift-, , down highlights the first, focus in the menu; escape and a second open_profile_menu close it with focus on the terminal; a config-bound key opens it.
-- Verdict: MOVE
-- Why: The rows, keys and Settings item are unit-tested (`src/workspace.rs::profile_rows_and_menu_items_match_the_picker`, `src/workspace.rs::the_profile_menu_ends_with_settings`, `src/workspace.rs::menus_dump_their_items_and_highlight`); opening, the toggle, focus and a bound key are Workspace and keymap wiring a Workspace test reaches.
-- Lower tier: view integration, `src/workspace.rs` tests: a two-profile config, OpenProfileMenu, simulate down/escape, open twice, bind ctrl-shift-m; assert the menu's describe and focus.
-- Harness: workspace-terminal
-- Join held by: n/a
-- Confidence: high
-- Hash: d97db5b9f251
 
 ### profile-menu-pick
 - Asserts: down, down, enter in the profile menu opens `Other` in a new active tab whose `sh` runs a command (`picked 42`), the menu closed and focus on its terminal.
@@ -1854,16 +1604,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: d115f9c65530
 
-### tab-menu-items
-- Asserts: the last of three tabs' menu has Move Tab Right disabled and the default keys, focus in the menu; the first tab's has Move Tab Left disabled, a lone tab's both; escape closes with focus on the terminal; a config-bound key opens it.
-- Verdict: MOVE
-- Why: The rows per position and their keys are unit-tested (`src/workspace.rs::tab_menu_items`, `src/workspace.rs::tab_menu_keys_follow_the_tab_contexts`); passing the active tab's index and count, opening, focus and the bound key are Workspace wiring. The titles set by OSC 2 are only the case's way of telling tabs apart.
-- Lower tier: view integration, `src/workspace.rs` tests: three `launch_attach` tabs, activate each, OpenTabMenu; assert describe and focus; escape; bound key.
-- Harness: workspace-terminal
-- Join held by: n/a
-- Confidence: high
-- Hash: fc9edd699482
-
 ### tab-menu-choose
 - Asserts: Move Tab Left on the second of three tabs makes it first, still active, focus on its terminal; Rename Tab opens the prompt holding the tab's title "first" with focus in it; Close Tab on the last of three closes it and activates the one before.
 - Verdict: MOVE
@@ -1873,16 +1613,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: medium
 - Hash: 11ce6b3a8350
-
-### tab-menu-exclusive
-- Asserts: the tab menu and the profile menu replace each other either way with focus in the menu, and escape from a tab menu opened over the command palette closes everything with focus on the terminal.
-- Verdict: MOVE
-- Why: Both menus share the context and profile menu slots under `overlays::toggle`; the replacement and focus are Workspace state reachable in a test window.
-- Lower tier: view integration, `src/workspace.rs` tests: OpenTabMenu/OpenProfileMenu both orders, palette then tab menu then escape; assert describe and focus.
-- Harness: workspace-terminal
-- Join held by: n/a
-- Confidence: high
-- Hash: 8638727a3b01
 
 ### zone-menu-items
 - Asserts: a split tab's active zone menu lists the six splits (agent ones disabled with no agent profile) and Close Zone with their default keys, focus in the menu; escape keeps both zones with focus on the terminal; a config-bound key opens it; a one-zone tab has the menu too.
@@ -1903,16 +1633,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: medium
 - Hash: 34564d0dcf3f
-
-### zone-menu-too-small
-- Asserts: after five splits down and seven right in the default window, the smallest zone's menu has every split disabled and Close Zone enabled.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. `ZoneTreeView::fits` (src/zone_view.rs) gives `can_split_zone` the zone's laid-out size and `cell_metrics`; the rule is tested at its edges in `src/zone_view.rs::minimum_split_size_and_describe_zones` and the menu's disabling in `src/zone_view.rs::zone_menu_items`. A keeps it because this window and font reach the limit after twelve splits; the assertion is that a zone below the minimum gets no splits, which a zone-tree test in a test window of known size, drawing a restored tree deep enough, makes (the zone_view tests already run in a `VisualTestContext`).
-- Lower tier: view integration, `src/zone_view.rs` (zone-tree): `ZoneTreeView::from_restored` with a deep tree in a small test window, draw, open the smallest zone's menu, assert the six splits disabled and Close Zone enabled.
-- Harness: zone-tree
-- Join held by: n/a
-- Confidence: medium
-- Hash: d87103ab965c
 
 
 ## Batch: server
@@ -2092,6 +1812,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Lower tier: none
 - Harness: n/a
 - Join held by: n/a
+- Holds the join for: restore-merge-windows and tmux-legacy-config (moved to unit and Workspace tests, e2e-move-down: the state file read by `recorded_window` and restored into the window)
 - Confidence: high
 - Hash: c752178e5ad3
 
@@ -2114,16 +1835,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: medium
 - Hash: 5cccf9050d6c
-
-### restore-merge-windows
-- Asserts: a written state file with two windows restores as one window with every tab in order (`one`, `two*`, `three`) and the first window's active tab, and the next record has one window.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. The merge is `src/session.rs::merging_windows_keeps_every_tab_and_the_first_windows_layout`, but its call is `recorded_window` in src/main.rs, which passes `state.windows` to it. A's join holder, tmux-legacy-config, restores a one-window file, the default, so a `recorded_window` that dropped the later windows would pass it, and I settle that case MOVE anyway. A unit test of `recorded_window` on a temp state directory with two windows closes the gap; the Workspace restore of the merged window is restore-local-tabs's line.
-- Lower tier: unit in `src/main.rs`: `recorded_window` on a temp state directory holding two windows gives the merged window, tabs in order, the first non-empty window's active index.
-- Harness: unit
-- Join held by: n/a
-- Confidence: medium
-- Hash: 6e407759c236
 
 ### restore-forget-on-exit
 - Asserts: the only tab's shell exiting closes the window and quits, leaving no window recorded; the next launch is normal and logs no complaint about the state.
@@ -2154,16 +1865,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: high
 - Hash: 49f46435c438
-
-### tmux-legacy-config
-- Asserts: a config with the removed tmux keys and a state file with a tmux entry between two local tabs load: the local tabs restore in order (`one*`, `two`), the config line names each ignored key, no tmux entry is saved again; the `tmux (classic)` profile opens a shell with no `TMUX`.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. Single launches from written files. The parts are unit-tested: `src/config.rs::the_removed_tmux_keys_still_load` (one finding per key, profile keys named, the profile runs the default shell), `src/session.rs::old_tmux_entries_are_skipped` (local tabs in order, the active index following, no tmux entry saved). What isn't tested below is those findings on a Workspace's config line and the restore of the parsed window, which a Workspace built from the legacy config's `Settings` (made with `Settings::from_platform(config, report)`, as main.rs and `apply_config` make it) checks. The classic tab with no `TMUX` is Brindle passing its own environment, which it lacks here.
-- Lower tier: view integration in `src/workspace.rs`: a Workspace from the legacy config's Settings, restoring the parsed two-tab window; assert its config line names each finding and its tabs' order and active tab.
-- Harness: workspace-terminal
-- Join held by: n/a
-- Confidence: medium
-- Hash: 98f975a59545
 
 ### local-server-close-zone
 - Asserts: close_zone ends the zone's program and leaves the tab with the other zone (no zones line, `left-zone` shown); quitting leaves that zone's session detached. Linux and Windows.
@@ -2307,14 +2008,14 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 
 ### local-server-reattach-failed-listing
 - Holds the composed path: a local terminal, Linux (`testing R19`)
-- Asserts: a restoring launch whose listing fails restores the recorded tab with a new shell in `/tmp` and leaves the recorded session detached; the next launch opens that session after the restored tab; `--attach 1` with a failed listing says the server couldn't be listed.
-- Verdict: SPLIT
-- Why: Judges: A KEEP, B SPLIT. Runs one to three stay: more than one launch, each reading what the previous left in the real server and state file. The fourth (`attach`) run is a single launch: `startup_launch` turning a failed listing into `Opens::Attach(id, Err(…))` is `src/main.rs::attach_without_a_listing_says_why`, the text `src/reattach.rs::a_failed_listing_names_its_cause_for_attach`. The fault switch reaching `read_launch` is run by this case's second run, which stays. The rest of its line, an `Opens::Attach` with an `Err` becoming the tab's message, is run by local-server-attach-flag's `missing` run (KEEP) with another failure's text: the same event kind, differing only in content.
-- Lower tier: the `attach` run is PARTS: `src/main.rs::attach_without_a_listing_says_why`, `src/reattach.rs::a_failed_listing_names_its_cause_for_attach`
+- Asserts: a restoring launch whose listing fails restores the recorded tab with a new shell in `/tmp` and leaves the recorded session detached; the next launch opens that session after the restored tab.
+- Verdict: KEEP
+- Why: Re-judged after its `SPLIT` was carried out (e2e-move-down): what is left is its staying share, three launches, each reading what the previous left in the real server and state file, and a composed-path holder (`testing R19`). Its fourth (`attach`) run went as covered in parts: `startup_launch` turning a failed listing into `Opens::Attach(id, Err(…))` is `src/main.rs::attach_without_a_listing_says_why`, the text `src/reattach.rs::a_failed_listing_names_its_cause_for_attach`, and an `Opens::Attach` with an `Err` becoming the tab's message is local-server-attach-flag's `missing` run (KEEP). The fault switch reaching `read_launch` is still run here, by the second run.
+- Lower tier: none for the staying runs; the moved `attach` run: `src/main.rs::attach_without_a_listing_says_why`, `src/reattach.rs::a_failed_listing_names_its_cause_for_attach`
 - Harness: n/a
-- Join held by: local-server-attach-flag: its `missing` run's `--attach` failure (`Opens::Attach` with an error) shown as the tab's message
+- Join held by: the moved `attach` run: local-server-attach-flag: its `missing` run's `--attach` failure (`Opens::Attach` with an error) shown as the tab's message
 - Confidence: medium
-- Hash: 3a5704867382
+- Hash: eecaf9433a61
 
 ### local-server-reattach-second
 - Holds the composed path: a local terminal, Linux and Windows (`testing R19`)
@@ -2384,6 +2085,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Lower tier: none
 - Harness: n/a
 - Join held by: n/a
+- Holds the join for: local-server-reattach-failed-listing's `attach` run (deleted as covered in parts, e2e-move-down: an `--attach` failure shown as the tab's message)
 - Confidence: medium
 - Hash: 0462d5595bf9
 
@@ -2528,16 +2230,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: b714ec44b9ba
 
-### local-server-manage
-- Asserts: `brindle-remote list` run in a tab lists that tab's own session, attached, with the shell's pid. Linux and Windows.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. `remote-agent/tests/manage.rs::list_shows_one_line_per_session` tests `list` against a real core on both platforms. A's join holder, local-server-session, I settle PARTS, so it is leaving and can't hold a join. What this case adds is the helper run inside a session finding that session's server through the environment the session got, which a real-process test makes by spawning a shell session that runs `list`, plus Brindle's environment reaching the request (the `spawn_request` unit tests named under local-server-env).
-- Lower tier: real-process in `remote-agent/tests/manage.rs`: spawn a shell session that runs the helper's `list` and check it lists itself attached with its pid; unit as for local-server-env.
-- Harness: real-process, unit
-- Join held by: n/a
-- Confidence: medium
-- Hash: e73bf0b647e4
-
 ### local-server-message-box
 - Asserts: a message box a program in a tab opens, owned by its console window, is owned through that window by Brindle's window, and after a quit and a reattaching relaunch, by the new Brindle's window.
 - Verdict: KEEP
@@ -2547,16 +2239,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: high
 - Hash: 81e21b0bd46e
-
-### local-server-inbox-host
-- Asserts: a profile with `BRINDLE_CONPTY=inbox` in its environment runs its session on the inbox conhost beside a packaged OpenConsole session in one holder; both answer; the holder's log has the packaged line and one inbox line. Windows.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The host choice is the holder's, per session, from the Spawn environment (`remote-agent/src/server/platform/windows/pty.rs::the_sessions_environment_picks_the_host` in-process; `remote-agent/src/conpty/api.rs::api` logs the inbox line once). A real-process test spawning two sessions in one holder, one asking for inbox, lists the holder's children and reads its log as the case does. A profile's `env` reaching the request is `server_env`'s merge (`src/session_env/mod.rs::windows_sessions_get_one_value_per_name_whatever_its_case` for the Windows merge), unit-testable on Windows. A's "the OS" is a real holder's children, which real-process tests list.
-- Lower tier: real-process in `remote-agent/tests/core.rs` (Windows): two sessions in one holder, one with `BRINDLE_CONPTY=inbox`; check one OpenConsole.exe and one conhost.exe under it, both answering, and the log lines. Unit (Windows): a profile's `env` reaches the spawn request.
-- Harness: real-process, unit
-- Join held by: n/a
-- Confidence: medium
-- Hash: a05664f0e3a1
 
 ### local-server-elevated
 - Asserts: an elevated and an unelevated Brindle, with no `BRINDLE_SERVER_DIR`, run separate servers (`run-elevated` and `run`), each listing only its own session.
@@ -2600,16 +2282,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: medium
 - Hash: a51b48a3493d
-
-### profile-shortcut-missing
-- Asserts: ctrl-alt-5 with a one-profile config opens a second tab, a message tab whose screen says `There is no profile 5: the config has 1 profile.`
-- Verdict: MOVE
-- Why: the text is `no_such_profile_text`, unit-tested (`src/workspace.rs::a_missing_index_and_a_missing_restored_profile_are_worded`); the binding `ctrl-alt-{n}` → `NewTabWithProfile(n-1)` is in `default_bindings`. What joins them is `Workspace::launch` opening a message tab when the index is past the last profile. That is all inside one `Workspace`, and message tabs are the message terminals the existing test window already uses, so a `TestAppContext` test can bind the default keys, simulate ctrl-alt-5 and read the new tab's terminal text. No pixel or process is involved.
-- Lower tier: `src/workspace.rs` tests: a window built as in `notify_outcomes_activate_matching_tabs_and_route_reports` with a one-profile config, simulate `ctrl-alt-5`, assert two tabs and the message terminal's text.
-- Harness: workspace-terminal
-- Join held by: n/a
-- Confidence: high
-- Hash: 1b4858dae90c
 
 ### commands-rename-tab
 - Asserts: Rename Tab with `  server  ` sets the tab title `server`, which a later OSC 2 title doesn't override; renaming to whitespace clears it so the OSC 2 title `auto-title` shows again.
@@ -2727,7 +2399,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Asserts: OSC 4 queries for 4, 196 and 1 each get one reply: the theme's blue, the cube's `ff0000`, the theme's red.
 - Verdict: MOVE
 - Why: Judges: A PARTS, B MOVE. A's join holder `colors-local` moves. B's point on the single reply checks out: `term-core/src/emulator.rs::queries_get_no_reply_and_the_title_resets` feeds `ESC]11;?` but asserts only the title, and `a_colour_query_gets_only_the_clients_reply` sits in `remote-agent/tests/core.rs`'s `mod on_windows`, so nothing on Linux asserts the core answers no colour query.
-- Lower tier: `src/terminal/mod.rs` tests: feed the three OSC 4 queries into a message terminal and assert the replies in `written()`; `remote-agent/tests/core.rs`: a unix twin of `a_colour_query_gets_only_the_clients_reply`.
+- Lower tier: `src/terminal/mod.rs` tests: feed the three OSC 4 queries into a message terminal and assert the replies in `written()`; `remote-agent/tests/core.rs`: a unix twin of `a_colour_query_gets_only_the_clients_reply`, now `remote-agent/tests/core.rs::a_colour_query_gets_only_the_clients_reply` (OSC 11) beside the Windows one.
 - Harness: terminal-feed, real-process
 - Join held by: n/a
 - Confidence: medium
@@ -2803,35 +2475,15 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 0110d12b7b41
 
-### links-refused
-- Asserts: on Linux and Windows, ctrl-clicks on an OSC 8 `ms-settings:` link and a `file://elsewhere.invalid` link put both refusals on the config line, never start the (missing) opener, and write nothing into the terminal.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The refusals are decided before any opener runs and are unit-tested on every platform; what only this case joins is a click reaching `open_link` and `LinkFailed` reaching `Workspace::show_notice`. The existing `Workspace` harness can host a message tab holding both links and drive `Workspace::debug_pointer` (the hook's own per-cell mouse path, read in `src/workspace.rs`), and its tests run in the Windows job too.
-- Lower tier: `src/workspace.rs` tests: a message tab with the two links, ctrl-clicks through `debug_pointer`, assert the config line holds both refusals and the terminal text is unchanged.
-- Harness: workspace-terminal
-- Join held by: n/a
-- Confidence: medium
-- Hash: d4f63ca47d0d
-
 ### links-notice-expires
 - Asserts: a refused link's notice is gone from the config line after its 10 s lifetime (the log shows it was refused), and nothing was written to the terminal. Linux and Windows.
 - Verdict: MOVE
 - Why: the lifetime is the pure `Notices` model, unit-tested with `now` passed in (`src/workspace/notices.rs::a_notice_shows_until_its_lifetime_has_passed`, `src/workspace/notices.rs::expire_drops_only_the_notices_due_and_gives_the_next_deadline`). The untested part is `Workspace::show_notice` scheduling `expire_notices` on a timer that reads `Instant::now()`; with the clock passed in (or GPUI's test executor advanced past the deadline), a workspace test makes the same assertion without waiting 10 s.
-- Lower tier: `src/workspace.rs` tests: show a link refusal through a simulated ctrl-click (as for `links-refused`), advance the clock past `NOTICE_LIFETIME`, assert the config line has no `couldn't open`.
+- Lower tier: `src/workspace.rs` tests: show a link refusal through a simulated ctrl-click (as `src/workspace/window_tests.rs::ctrl_clicks_on_refused_links_say_why_on_the_config_line` does, in a `Window::with_zone_tab`: a message tab lacks the subscription that carries the notice), advance the clock past `NOTICE_LIFETIME`, assert the config line has no `couldn't open`.
 - Harness: workspace-terminal, clock
 - Join held by: n/a
 - Confidence: medium
-- Hash: bddaa78ed56a
-
-### links-notice-dismissed
-- Asserts: with an unknown-theme finding and a refused link's notice both on the config line, `dismiss_notices` removes the notice and keeps the finding; without it both stay. Linux and Windows.
-- Verdict: MOVE
-- Why: the pieces are pure and unit-tested: `src/workspace/notices.rs::dismiss_all_drops_every_notice`, and the config line keeping findings while transient notices go (`src/settings.rs::transient_notices_follow_the_window_notices_and_go_alone`). The join is `Workspace::dismiss_notices` handling the action and updating `Settings`; a workspace test window with a findings report in its `Settings`, a refused link clicked and `DismissNotices` dispatched makes the assertion.
-- Lower tier: `src/workspace.rs` tests: `Settings::new` with an unknown-theme finding, a message tab with a refused link, simulate ctrl-click, assert both on the line, dispatch `DismissNotices`, assert only the finding remains.
-- Harness: workspace-terminal
-- Join held by: n/a
-- Confidence: medium
-- Hash: 52f1eca48145
+- Hash: b48d4b9a453a
 
 ### shell-prompt-jump
 - Asserts: with Brindle's bash script, two 60-line outputs, then `jump_to_previous_prompt` twice: the view's top line is the first prompt (`$ seq 1 60`, then `1`).
@@ -3197,14 +2849,14 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Hash: 918b2afd9134
 
 ### search-input-selection
-- Asserts: reopening the find bar selects the restored query, drawn highlighted (capture); end, left and `z` make the input `fozo` with the cursor at 3 and the search follows (`query="fozo"`); a control run shows no highlight.
-- Verdict: SPLIT
-- Why: Judges: A KEEP, B SPLIT. The selection highlight, selected and not, is pixels and stays. Whether the restored query is selected on reopening, the `TextInput` edits and the find bar re-searching on change are in-process state a zone-tree window can read after dispatching the same actions; so they can move, which makes it `SPLIT`.
-- Lower tier: pixel checks: none. Editing and re-search: MOVE to `src/zone_view.rs` tests that open, close and reopen the bar, assert the input's selection, dispatch `text_input_end`/`text_input_left`, type `z`, and read the text, cursor and find query.
-- Harness: zone-tree
+- Asserts: reopening the find bar draws the restored query selected, highlighted in the text color at 28% over the bar (capture); a control run with no selection (its input's selection empty) shows no highlight.
+- Verdict: KEEP
+- Why: Re-judged after e2e-move-down trimmed the split: what stays is the selection highlight drawn and not drawn, which is pixels. The moved share (the reopened bar's query selected, the end, left and `z` edits, and the bar searching for the edited query) is `src/workspace/window_tests.rs::reopening_the_find_bar_selects_its_query_and_an_edit_searches_again`.
+- Lower tier: none for the highlight. The selection, the edits and the re-search: `src/workspace/window_tests.rs::reopening_the_find_bar_selects_its_query_and_an_edit_searches_again`.
+- Harness: n/a
 - Join held by: n/a
-- Confidence: medium
-- Hash: ea9840006d43
+- Confidence: high
+- Hash: 113a33ee0ce9
 
 ### search-invalid-regex
 - Asserts: a regex query `(` frames the field in the destructive red with no accent frame, and the find line says `regex=true invalid=true`; a valid `(a)` shows the accent frame and no red one.
@@ -3247,17 +2899,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: real-process, client-real-core
 - Join held by: n/a
 - Confidence: medium
-- Hash: 842135fd13af
-
-### windows-conpty-fallback
-- Asserts: with `BRINDLE_CONPTY=inbox` in Brindle's environment, both tabs' hosts under the holder are conhost.exe (no OpenConsole), the holder logs the inbox line exactly once and never loads the packaged ConPTY, and there are two tabs.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The host choice is the holder's, from the session's environment (`remote-agent/src/conpty/api.rs::api`: the inbox line is a `Once`, the packaged load is skipped for inbox sessions); a holder test spawning two sessions whose Spawn environment has the variable fails for every regression on that side. Brindle's environment reaching the request is `spawn_request` putting `server_env(std::env::vars_os(), profile)` in it (src/terminal/mod.rs), tested only on Unix by `src/terminal/mod.rs::server_sessions_get_brindles_environment_with_the_profiles_over_it`; the Windows merge is `src/session_env/mod.rs::windows_sessions_get_one_value_per_name_whatever_its_case`. B's citation of local-server-env as a staying holder doesn't stand (I settle it MOVE below), so the Brindle-side link needs its own Windows unit test. Nothing here needs a window.
-- Lower tier: real-process, `remote-agent/tests/holder.rs` (Windows): two cmd sessions with `BRINDLE_CONPTY=inbox` in the Spawn environment; assert two conhost.exe children, no OpenConsole.exe, one `BRINDLE_CONPTY=inbox` line and no `conpty: sessions use ConPTY ` line. Unit, `src/terminal/mod.rs`: the Windows twin of the `server_env` test, and a `spawn_request` test that its env holds this process's own variables (read, not set).
-- Harness: real-process, unit
-- Join held by: n/a
-- Confidence: medium
-- Hash: d39a63a5b315
+- Hash: 03f3d50ac009
 
 ### windows-passthrough
 - Asserts: a pwsh script's OSC 9 becomes a notification in BRINDLE_NOTIFY_LOG, its `?1000h`/`?1006h` set the mouse modes in the dump, and its OSC 11 query gets Brindle's e2e-theme answer, which the script reads back through the console input (`reply=ESC]11;rgb:1010/1414/1818`).
@@ -3268,16 +2910,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: medium
 - Hash: 2c0622609d4f
-
-### windows-glyph-width
-- Asserts: in pwsh under the holder's ConPTY, `[Console]::CursorLeft` after U+2764 U+FE0F and after `e` + U+0301 is 1 each (`widths=1,1` printed by the program).
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The widths are measured by the console host and printed by the program; Brindle only shows the printed line, as every Windows shell case does. A holder test running the same script under the same ConPTY reads the same `widths=` line, so it fails for a different ConPTY build or holder flags exactly as the case does. A's "only a real ConPTY can report them" holds, and real-process tests run a real ConPTY.
-- Lower tier: real-process, `remote-agent/tests/holder.rs` (Windows): spawn pwsh with the `width.ps1` body through a holder and assert its output holds `widths=1,1`.
-- Harness: real-process
-- Join held by: n/a
-- Confidence: high
-- Hash: 8e96ef2c25c0
 
 ### windows-close-mid-output
 - Asserts: with a cmd tab flooding, a new tab opened, the flooding tab activated and closed, the window still dumps by its deadline with one tab left (a frozen window gives no dump).
@@ -3350,16 +2982,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 25c22e348b8a
 
-### windows-tab-menu-background
-- Asserts: with the second of two tabs active, a right-click on the first tab's face opens the first tab's menu (`Rename Tab|[Move Tab Left]|Move Tab Right|-|Close Tab`) and leaves the second tab active.
-- Verdict: MOVE
-- Why: the right-click is a client-area `WM_RBUTTONDOWN`/`UP`, not a caption message, so what it checks is GPUI's hit test reaching the tab face, then TabList's secondary press, then `open_tab_menu_at` for the clicked tab without activating it. A windowless test can make the same press with `simulate_mouse_down(MouseButton::Right)` at the tab's drawn bounds, as `src/zone_view.rs` tests already do for other elements. `ui/src/components/tabs.rs::presses_by_button` covers only the button decision. No other Windows case right-clicks a tab, and on Linux it is a manual check.
-- Lower tier: a `src/workspace.rs` test window with two message-terminal tabs, the second active: right-press at the first tab's face from `debug_bounds`, then assert the active tab is still the second and the open menu's rows are the first tab's (Move Tab Left disabled).
-- Harness: workspace-terminal
-- Join held by: n/a
-- Confidence: medium
-- Hash: 12ebf2594205
-
 ### windows-zones
 - Asserts: split right, split down, focus left gives `count=3 active=1` with the three rects, and session.toml records the split and active leaf; a relaunch restores the same three zones, active 1, the screen reattached, and the palette lists Split Terminal Right and Close Zone with keys; split then close_zone leaves no zones line.
 - Verdict: MOVE
@@ -3378,7 +3000,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: cbec09566895
+- Hash: 50b7a17fc26a
 
 ### windows-elevation-badge
 - Asserts: on an elevated runner the tab whose program runs elevated shows `tab=1 kind=privileged label="Administrator" draw=icon`; unelevated, no badge (and the elevated half skips).
@@ -3410,7 +3032,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Holds the join for: windows-agent-markdown (deleted as covered in parts, e2e-move-down)
 - Confidence: high
-- Hash: 8bde917eb4fd
+- Hash: ab2b2a81bf02
 
 ### windows-agent-attach
 - Holds the composed path: an agent zone, Windows (`testing R19`)

@@ -1,0 +1,779 @@
+//! A `Workspace` in a GPUI test window, its tabs message terminals
+//! (OpenSpec change `e2e-move-down`, task 2.2): what the window shows of
+//! focus, keys, palettes, menus, and the terminal's laid-out grid, read
+//! through the same dump lines `--dump-screen-after` prints.
+//!
+//! GPUI's test platform draws a window whenever it is dirty, with a text
+//! system whose every glyph advances 0.6 em, so a terminal is laid out in
+//! whole cells of a known size and simulated mouse events reach them.
+
+use gpui::{Modifiers, MouseButton, VisualTestContext};
+
+use super::*;
+
+/// A window of one message-terminal tab, under a config of its own.
+struct Window {
+    ws: Entity<Workspace>,
+    cx: &'static mut VisualTestContext,
+}
+
+impl Window {
+    /// The window, its app's config `toml` (bound as the app binds it: the
+    /// default keys, then the config's), its one tab's terminal focused.
+    /// The config's findings are reported as a loaded file's are
+    /// (`Config::load_or_default`): the parse's, then its themes'.
+    fn new(toml: &str) -> Self {
+        let app = gpui::TestAppContext::single();
+        let loaded = Config::parse(toml).expect("the test config");
+        let mut findings = loaded.findings;
+        findings.extend(loaded.config.findings());
+        let (config, report) = (loaded.config, crate::config::ConfigReport { error: None, findings });
+        app.update(|cx| {
+            brindle_ui::init(cx);
+            Settings::set_ui_theme(&Theme::default(), cx);
+            cx.set_global(Settings::new(config, report, Vec::new()));
+            crate::actions::bind_keys(cx);
+            notify::Notifier::init_for_test(cx);
+        });
+        let mut app = app;
+        let (ws, cx) = app.add_window_view(|window, cx| {
+            Workspace::new(Launch::Attach { session: 1, target: Box::new(Err("first".into())) }, "test".into(), window, cx)
+        });
+        let cx: &'static mut VisualTestContext = Box::leak(Box::new(cx.clone()));
+        let mut this = Self { ws, cx };
+        this.focus_terminal();
+        this
+    }
+
+    /// The window with `count` message-terminal tabs, the last active and
+    /// its terminal focused.
+    fn with_tabs(toml: &str, count: u32) -> Self {
+        let mut this = Self::new(toml);
+        for session in 2..=count {
+            this.ws.update_in(this.cx, |ws, window, cx| ws.launch_attach(session, Err(format!("tab {session}")), window, cx));
+        }
+        this.settle();
+        this.focus_terminal();
+        this
+    }
+
+    /// The window with a second tab, active and focused, inserted as a
+    /// launch inserts one (`Workspace::insert_zone_tab`, with every
+    /// subscription a session's tab has, which a message tab lacks), its
+    /// zone a message terminal in place of a session: what a tab's zones
+    /// send the window (a refused link's notice) reaches it from this one.
+    fn with_zone_tab(toml: &str) -> Self {
+        let mut this = Self::new(toml);
+        this.ws.update_in(this.cx, |ws, window, cx| {
+            let config = Workspace::settings(cx).clone();
+            let profile = config.profiles[config.default_profile_index()].clone();
+            let terminal = cx.new(|cx| Terminal::message("", config.profile_theme(&profile), &config, cx));
+            let host = Host::of(&profile);
+            ws.insert_zone_tab(profile, host, ZoneStart::Terminal(terminal), true, window, cx);
+        });
+        this.settle();
+        this.focus_terminal();
+        this
+    }
+
+    fn settle(&mut self) {
+        self.cx.run_until_parked();
+    }
+
+    /// The tabs' count, and which is active (from 0), from the dump's
+    /// `--- tab N "TITLE" (active)` lines.
+    fn tabs(&mut self) -> (usize, Option<usize>) {
+        let dump = self.dump();
+        let tabs: Vec<&str> = dump.lines().filter(|line| line.starts_with("--- tab ")).collect();
+        (tabs.len(), tabs.iter().position(|line| line.ends_with(" (active)")))
+    }
+
+    /// Gives focus to the active tab's terminal, as a launch does.
+    fn focus_terminal(&mut self) {
+        let handle = self.ws.read_with(self.cx, |ws, cx| ws.active_tab().expect("a tab").focus_handle(cx));
+        self.cx.update(|window, _| window.focus(&handle));
+        self.settle();
+    }
+
+    /// What `--dump-screen-after` would print now.
+    fn dump(&mut self) -> String {
+        let ws = self.ws.clone();
+        self.cx.update(|window, cx| ws.read(cx).dump_active_screen(window, cx))
+    }
+
+    /// The dump's `--- NAME` line's text after its name, if there is one.
+    fn line(&mut self, name: &str) -> Option<String> {
+        let prefix = format!("--- {name} ");
+        self.dump().lines().find_map(|line| line.strip_prefix(&prefix).map(str::to_string))
+    }
+
+    /// The dump's `--- NAME` block: its first line's text after the name,
+    /// and the lines under it up to the next `---` line (a palette's or a
+    /// menu's rows).
+    fn block(&mut self, name: &str) -> Option<(String, Vec<String>)> {
+        let prefix = format!("--- {name} ");
+        let dump = self.dump();
+        let mut lines = dump.lines().skip_while(|line| !line.starts_with(&prefix));
+        let header = lines.next()?.strip_prefix(&prefix)?.to_string();
+        let rows = lines.take_while(|line| !line.starts_with("--- ")).map(str::to_string).collect();
+        Some((header, rows))
+    }
+
+    /// Where focus is (the dump's `--- focus` line without its modality):
+    /// `terminal`, `palette`, `menu`, `tabs`, `settings stop=…`, ….
+    fn focus(&mut self) -> String {
+        let line = self.line("focus").expect("a focus line");
+        line.split(" modality=").next().unwrap_or_default().to_string()
+    }
+
+    /// The dump's `--- input` line: the focused text input's text, caret
+    /// and selection.
+    fn input(&mut self) -> Option<String> {
+        self.line("input")
+    }
+
+    /// An `--action NAME` step: the action the config name stands for,
+    /// dispatched to the focused element.
+    fn action(&mut self, name: &str) {
+        let action = crate::actions::action_by_name(name).unwrap_or_else(|| panic!("no action {name:?}"));
+        self.cx.update(|window, cx| window.dispatch_action(action, cx));
+        self.settle();
+    }
+
+    /// A `--send TEXT` step: types into the focused text input, else the
+    /// active tab's terminal.
+    fn send(&mut self, text: &str) {
+        self.ws.update_in(self.cx, |ws, window, cx| ws.send_to_active(text.as_bytes(), window, cx));
+        self.settle();
+    }
+
+    /// `--key` steps: keys pressed through the keymap and focus.
+    fn keys(&mut self, keys: &str) {
+        self.cx.simulate_keystrokes(keys);
+        self.settle();
+    }
+
+    /// The active tab's terminal's laid-out grid, from its last frame.
+    fn grid(&mut self) -> Option<GridLayout> {
+        self.ws.read_with(self.cx, |ws, cx| ws.active_tab()?.active_grid(cx))
+    }
+
+    /// The active tab's terminal.
+    fn terminal(&mut self) -> Entity<Terminal> {
+        self.ws.read_with(self.cx, |ws, cx| ws.active_tab().and_then(|t| t.active_terminal(cx)).expect("a terminal"))
+    }
+
+    /// What the active tab's terminal has had written to its program.
+    fn written(&mut self) -> Vec<u8> {
+        self.terminal().read_with(self.cx, |t, _| t.written())
+    }
+
+    /// Program output into the active tab's terminal.
+    fn feed(&mut self, bytes: &[u8]) {
+        let terminal = self.terminal();
+        self.cx.update(|_, cx| terminal.update(cx, |t, cx| t.feed(bytes, cx)));
+        self.settle();
+    }
+
+    /// A press and release of `button` with `modifiers` at the centre of the
+    /// active terminal's cell at `col`, `row`, through the frame's hitboxes.
+    fn click(&mut self, col: usize, row: usize, button: MouseButton, modifiers: Modifiers) {
+        let at = self.grid().expect("the terminal was painted").cell_center(col, row);
+        self.cx.simulate_mouse_down(at, button, modifiers);
+        self.cx.simulate_mouse_up(at, button, modifiers);
+        self.settle();
+    }
+
+    /// The kind of the label the active terminal's last mouse copy or paste
+    /// showed, read without the clock the label fades by.
+    fn feedback(&mut self) -> Option<crate::terminal::feedback::FeedbackKind> {
+        let view = self.ws.read_with(self.cx, |ws, cx| ws.active_tab().and_then(|t| t.active_view(cx)).expect("a terminal view"));
+        view.read_with(self.cx, |view, _| view.feedback_kind())
+    }
+}
+
+/// The spike task 2.2 asks for: a test window lays out a `TerminalView`
+/// with usable cell metrics (a cell of non-zero size, a grid of rows and
+/// columns the terminal was resized to), and a simulated press at a cell's
+/// position reaches that cell. The program asks for SGR mouse reports, so
+/// the press is reported with the cell's own column and row.
+#[test]
+fn a_test_window_lays_out_the_terminal_and_a_press_reaches_its_cell() {
+    let mut w = Window::new("[[profiles]]\nname = \"Shell\"\n");
+    let grid = w.grid().expect("the terminal was painted");
+    assert!(f32::from(grid.cell_width) > 0.0 && f32::from(grid.line_height) > 0.0, "cell {grid:?}");
+    assert!(grid.cols > 2 && grid.rows > 2, "grid {grid:?}");
+    let size = w.terminal().read_with(w.cx, |t, _| t.size());
+    assert_eq!((size.cols as usize, size.rows as usize), (grid.cols, grid.rows), "the terminal fits its laid-out grid");
+    assert!(w.line("grid").is_some_and(|l| l.starts_with("origin=")), "the dump's grid line: {}", w.dump());
+
+    w.feed(b"\x1b[?1000h\x1b[?1006h");
+    let at = grid.cell_center(5, 2);
+    w.cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    w.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    assert_eq!(String::from_utf8_lossy(&w.written()), "\x1b[<0;6;3M\x1b[<0;6;3m", "the press and release at column 5, row 2");
+}
+
+/// The test config: one bash profile, `Shell`, as the e2e cases' config has.
+const SHELL: &str = "[[profiles]]\nname = \"Shell\"\n";
+
+// ---- text inputs in the palettes (e2e `input-*`) ----
+
+/// `input-palette`: in the open command palette, typed text goes into its
+/// filter, an editing action moves the caret, and the next text goes in at
+/// the caret: the filter reads `split`, the list is filtered by it, and
+/// nothing was typed into the terminal.
+#[test]
+fn typing_in_the_command_palette_edits_its_filter_and_not_the_terminal() {
+    let mut w = Window::new(SHELL);
+    w.action("open_command_palette");
+    w.send("splt");
+    w.action("text_input_left");
+    w.send("i");
+    assert_eq!(w.input().as_deref(), Some("text=\"split\" cursor=4 selection=4..4"));
+    let (header, rows) = w.block("palette").expect("the palette is open");
+    assert!(header.starts_with("list query=\"split\" highlighted="), "palette {header:?}");
+    assert!(rows.iter().any(|row| row.starts_with("Split Terminal Right")), "the filter's rows: {rows:?}");
+    assert_eq!(w.focus(), "palette");
+    assert_eq!(w.written(), b"", "typed into the terminal");
+}
+
+/// `input-palette-run`: `incfs` and confirm run Increase Font Size: the
+/// palette closes, no input has focus, and the terminal is laid out again
+/// in wider cells.
+#[test]
+fn a_command_confirmed_in_the_palette_runs_and_closes_it() {
+    let mut w = Window::new(SHELL);
+    let before = w.grid().expect("drawn").cell_width;
+    w.action("open_command_palette");
+    w.send("incfs");
+    w.action("picker_confirm");
+    assert_eq!(w.block("palette"), None, "the palette is still open");
+    assert_eq!(w.input(), None, "an input still has focus");
+    let after = w.grid().expect("drawn").cell_width;
+    assert!(after > before, "Increase Font Size didn't run: cell width {before:?} before, {after:?} after");
+}
+
+/// `input-select-all`: select-all in the palette's filter, then typing,
+/// replaces the filter.
+#[test]
+fn select_all_in_the_palettes_filter_then_typing_replaces_it() {
+    let mut w = Window::new(SHELL);
+    w.action("open_command_palette");
+    w.send("splt");
+    w.action("text_input_left");
+    w.action("text_input_select_all");
+    w.send("tab");
+    assert_eq!(w.input().as_deref(), Some("text=\"tab\" cursor=3 selection=3..3"));
+    assert_eq!(w.written(), b"", "typed into the terminal");
+}
+
+/// `input-prompt-preselected`: Rename Tab opens its prompt with the title
+/// selected, so typing replaces it.
+#[test]
+fn the_rename_prompt_opens_with_its_title_selected() {
+    let mut w = Window::new(SHELL);
+    w.action("rename_tab");
+    w.send("x");
+    let (header, _) = w.block("palette").expect("a prompt is open");
+    assert!(header.starts_with("prompt \"Rename tab\""), "palette {header:?}");
+    assert_eq!(w.input().as_deref(), Some("text=\"x\" cursor=1 selection=1..1"));
+}
+
+// ---- the command palette (e2e `palette-*`) ----
+
+/// A palette row's label, before its two-space gap and keys.
+fn label(row: &str) -> &str {
+    row.split("  ").next().unwrap_or(row)
+}
+
+/// `palette-lists-for-tab`: a terminal tab's command palette lists the
+/// zone commands with their default keys and the tab's own commands, and
+/// neither tmux commands nor, with no agent profile, the agent splits.
+#[test]
+fn a_terminal_tabs_palette_lists_its_commands_with_their_keys() {
+    let mut w = Window::new(SHELL);
+    w.action("open_command_palette");
+    let (header, rows) = w.block("palette").expect("the palette is open");
+    assert!(header.starts_with("list query=\"\" highlighted="), "palette {header:?}");
+    let has = |row: &str| rows.iter().any(|r| r == row);
+    let labelled = |name: &str| rows.iter().any(|r| label(r) == name);
+    assert!(has("Split Terminal Right  [ctrl-shift-e]"), "rows: {rows:?}");
+    assert!(has("Split Terminal Down  [ctrl-shift-o]"), "rows: {rows:?}");
+    assert!(has("Split Right With Profile…"), "rows: {rows:?}");
+    assert!(has("Close Zone  [ctrl-shift-x]"), "rows: {rows:?}");
+    assert!(labelled("Focus Zone Left") && labelled("Clear Scrollback") && labelled("Rename Tab"), "rows: {rows:?}");
+    let tmux: Vec<&str> = rows.iter().map(|r| label(r)).filter(|l| l.starts_with("tmux: ")).collect();
+    assert_eq!(tmux, Vec::<&str>::new(), "tmux commands in a terminal tab");
+    assert!(!rows.iter().any(|r| label(r).starts_with("Split Agent")), "agent splits with no agent profile: {rows:?}");
+}
+
+/// `palette-tab-stays`: tab and shift-tab in the palette keep focus in its
+/// filter, with its text, and nothing reaches the terminal.
+#[test]
+fn tab_and_shift_tab_stay_in_the_palettes_filter() {
+    let mut w = Window::new(SHELL);
+    w.keys("ctrl-shift-p");
+    w.send("split");
+    w.keys("tab shift-tab tab");
+    assert_eq!(w.focus(), "palette");
+    assert_eq!(w.input().as_deref(), Some("text=\"split\" cursor=5 selection=5..5"));
+    let (header, _) = w.block("palette").expect("the palette is open");
+    assert!(header.starts_with("list query=\"split\" highlighted="), "palette {header:?}");
+    assert_eq!(w.written(), b"", "typed into the terminal");
+}
+
+/// The font-size commands, which the filter `font size` lists in this order.
+const FONT_SIZE: [&str; 3] = ["Increase Font Size", "Decrease Font Size", "Reset Font Size"];
+
+/// A window with the command palette open on `font size`, and its cell
+/// width before any of those commands ran.
+fn font_size_palette() -> (Window, Pixels) {
+    let mut w = Window::new(SHELL);
+    let before = w.grid().expect("drawn").cell_width;
+    w.keys("ctrl-shift-p");
+    w.send("font size");
+    let (_, rows) = w.block("palette").expect("the palette is open");
+    assert_eq!(rows.iter().map(|r| label(r)).collect::<Vec<_>>(), FONT_SIZE, "rows for \"font size\"");
+    (w, before)
+}
+
+/// `palette-wrap`: up from the first row highlights the last and down from
+/// the last the first, shown by what enter then runs: up twice from
+/// Increase is Decrease (without wrapping it would stay on Increase), and
+/// down three times is Increase again (without wrapping it would stop on
+/// Reset, which changes nothing). Home and end move the filter's caret, so
+/// Increase, the first row, still runs after them.
+#[test]
+fn the_palettes_highlight_wraps_and_home_and_end_leave_it() {
+    let (mut w, before) = font_size_palette();
+    w.keys("up up enter");
+    assert_eq!(w.block("palette"), None, "the palette is still open after enter");
+    assert_eq!(w.focus(), "terminal");
+    let after = w.grid().expect("drawn").cell_width;
+    assert!(after < before, "up, up from the first row didn't run Decrease Font Size: {before:?} then {after:?}");
+
+    let (mut w, before) = font_size_palette();
+    w.keys("down down down enter");
+    let after = w.grid().expect("drawn").cell_width;
+    assert!(after > before, "down past the last row didn't run Increase Font Size: {before:?} then {after:?}");
+
+    let (mut w, before) = font_size_palette();
+    w.keys("home end enter");
+    let after = w.grid().expect("drawn").cell_width;
+    assert!(after > before, "home, end moved the highlight off the first row: {before:?} then {after:?}");
+}
+
+/// `palette-home-end`: home and end in the palette move its filter's
+/// caret.
+#[test]
+fn home_and_end_move_the_palettes_caret() {
+    let mut w = Window::new(SHELL);
+    w.keys("ctrl-shift-p");
+    w.send("split");
+    w.keys("home");
+    w.send("x");
+    assert_eq!(w.input().as_deref(), Some("text=\"xsplit\" cursor=1 selection=1..1"), "after home");
+    assert_eq!(w.focus(), "palette");
+    w.keys("end");
+    assert_eq!(w.input().as_deref(), Some("text=\"xsplit\" cursor=6 selection=6..6"), "after end");
+}
+
+/// `palette-prompt-focus`: Rename Tab chosen in the palette opens its
+/// prompt with focus in its input; enter submits it, closing the prompt
+/// with focus back on the terminal and the tab renamed.
+#[test]
+fn a_prompt_chosen_in_the_palette_takes_focus_and_gives_it_back() {
+    let mut w = Window::new(SHELL);
+    w.keys("ctrl-shift-p");
+    w.send("rename tab");
+    w.keys("enter");
+    let (header, _) = w.block("palette").expect("the prompt is open");
+    assert!(header.starts_with("prompt \"Rename tab\""), "palette {header:?}");
+    assert_eq!(w.focus(), "palette");
+    assert!(w.input().is_some(), "the prompt's input has no focus");
+
+    w.send("renamed");
+    w.keys("enter");
+    assert_eq!(w.block("palette"), None, "the prompt is still open");
+    assert_eq!(w.line("settings"), None);
+    assert_eq!(w.focus(), "terminal");
+    assert_eq!(w.line("tab 1").as_deref(), Some("\"renamed\" (active)"));
+}
+
+// ---- the tab strip (e2e `tabs-strip-keys`) ----
+
+/// `tabs-strip-keys`, with three tabs, the third active: `focus_tab_strip`
+/// puts focus on the strip without changing the tab; right from the last
+/// tab wraps to the first with focus staying on the strip; home goes to the
+/// first and escape gives focus back to its terminal; left goes to the
+/// previous and enter gives focus back.
+#[test]
+fn the_strips_keys_switch_tabs_and_enter_or_escape_leave_it() {
+    let mut w = Window::with_tabs(SHELL, 3);
+    assert_eq!((w.tabs(), w.focus().as_str()), ((3, Some(2)), "terminal"), "three tabs, the third active");
+    w.action("focus_tab_strip");
+    assert_eq!((w.tabs(), w.focus().as_str()), ((3, Some(2)), "tabs"), "after focus_tab_strip");
+    w.keys("right");
+    assert_eq!((w.tabs(), w.focus().as_str()), ((3, Some(0)), "tabs"), "after right from the last tab");
+
+    let mut w = Window::with_tabs(SHELL, 3);
+    w.action("focus_tab_strip");
+    w.keys("home escape");
+    assert_eq!((w.tabs(), w.focus().as_str()), ((3, Some(0)), "terminal"), "after home and escape");
+
+    let mut w = Window::with_tabs(SHELL, 3);
+    w.action("focus_tab_strip");
+    w.keys("left enter");
+    assert_eq!((w.tabs(), w.focus().as_str()), ((3, Some(1)), "terminal"), "after left and enter");
+}
+
+// ---- the strip's profile menu, and the tab menu (e2e `profile-menu-*`,
+// `tab-menu-*`) ----
+
+/// The `Shell` profile, then `Other`, a plain `sh`.
+const TWO_PROFILES: &str = "[[profiles]]\nname = \"Shell\"\n\n[[profiles]]\nname = \"Other\"\ncommand = \"sh\"\n";
+
+/// `TOML` with the config key `keys` bound to the action `action`.
+fn bound(toml: &str, keys: &str, action: &str) -> String {
+    format!("{toml}\n[keybindings]\n\"{keys}\" = \"{action}\"\n")
+}
+
+/// `profile-menu-items`: the menu lists the profiles in config order with
+/// the picker's descriptions and ctrl-alt-N, a separator, and Settings with
+/// its key; down highlights the first, and focus is in the menu. Escape
+/// closes it, and so does `open_profile_menu` again, focus back on the
+/// terminal; a key the config binds to the action opens it.
+#[test]
+fn the_profile_menu_lists_the_profiles_and_settings_and_toggles() {
+    let mut w = Window::new(TWO_PROFILES);
+    w.action("open_profile_menu");
+    w.keys("down");
+    let (header, rows) = w.block("menu").expect("the menu is open");
+    assert_eq!(header, "items=Shell|Other|-|Settings highlighted=0");
+    assert!(rows[0].starts_with("Shell  ") && rows[0].ends_with("  [ctrl-alt-1]"), "Shell item: {rows:?}");
+    assert!(rows[1].starts_with("Other  sh") && rows[1].ends_with("  [ctrl-alt-2]"), "Other item: {rows:?}");
+    assert!(rows[2].starts_with("Settings") && rows[2].ends_with("  [ctrl-shift-,]"), "Settings item: {rows:?}");
+    assert_eq!(w.block("palette"), None, "a palette is open");
+    assert_eq!((w.tabs().0, w.focus().as_str()), (1, "menu"), "after open_profile_menu");
+    w.keys("escape");
+    assert_eq!(w.block("menu"), None, "the menu is open after escape");
+    assert_eq!((w.tabs().0, w.focus().as_str()), (1, "terminal"), "after escape");
+
+    w.action("open_profile_menu");
+    w.action("open_profile_menu");
+    assert_eq!(w.block("menu"), None, "the menu is open after open_profile_menu twice");
+    assert_eq!(w.focus(), "terminal", "after open_profile_menu twice");
+
+    let mut w = Window::new(&bound(TWO_PROFILES, "ctrl-shift-m", "open_profile_menu"));
+    w.keys("ctrl-shift-m");
+    let (header, _) = w.block("menu").expect("the bound key opened the menu");
+    assert!(header.starts_with("items=Shell|Other|-|Settings "), "menu {header:?}");
+    assert_eq!(w.focus(), "menu", "after the bound key");
+}
+
+/// A lone tab's menu: neither move is enabled.
+const LONE_TAB_MENU: &str = "items=Rename Tab|[Move Tab Left]|[Move Tab Right]|-|Close Tab highlighted=none";
+
+/// `tab-menu-items`: the last of three tabs' menu has Move Tab Right
+/// disabled and the default keys, and focus; the first tab's has Move Tab
+/// Left disabled, and a lone tab's both. Escape closes it with focus back
+/// on the terminal, and a key the config binds to `open_tab_menu` opens it.
+#[test]
+fn a_tabs_menu_disables_the_moves_past_its_ends() {
+    let mut w = Window::with_tabs(SHELL, 3);
+    w.action("open_tab_menu");
+    let (header, rows) = w.block("menu").expect("the last tab's menu is open");
+    assert_eq!(header, "items=Rename Tab|Move Tab Left|[Move Tab Right]|-|Close Tab highlighted=none", "the last tab");
+    assert_eq!(
+        rows,
+        ["Rename Tab", "Move Tab Left  [ctrl-shift-pageup]", "Move Tab Right  [ctrl-shift-pagedown]", "Close Tab  [ctrl-shift-w]"],
+        "the last tab's rows"
+    );
+    assert_eq!((w.tabs(), w.focus().as_str()), ((3, Some(2)), "menu"), "after open_tab_menu");
+    w.keys("escape");
+    w.action("activate_tab_1");
+    w.action("open_tab_menu");
+    let (header, _) = w.block("menu").expect("the first tab's menu is open");
+    assert_eq!(header, "items=Rename Tab|[Move Tab Left]|Move Tab Right|-|Close Tab highlighted=none", "the first tab");
+
+    let mut w = Window::new(SHELL);
+    w.action("open_tab_menu");
+    assert_eq!(w.block("menu").map(|(header, _)| header).as_deref(), Some(LONE_TAB_MENU), "a lone tab");
+    w.keys("down escape");
+    assert_eq!(w.block("menu"), None, "the menu is open after escape");
+    assert_eq!(w.block("palette"), None, "a palette is open after escape");
+    assert_eq!(w.focus(), "terminal", "after escape");
+
+    let mut w = Window::new(&bound(SHELL, "ctrl-shift-m", "open_tab_menu"));
+    w.keys("ctrl-shift-m");
+    assert_eq!(w.block("menu").map(|(header, _)| header).as_deref(), Some(LONE_TAB_MENU), "after the bound key");
+    assert_eq!(w.focus(), "menu", "after the bound key");
+}
+
+/// `tab-menu-exclusive`: the tab menu and the profile menu replace each
+/// other either way, with focus in the menu, and escape from a tab menu
+/// opened over the command palette closes everything, focus back on the
+/// terminal.
+#[test]
+fn the_tab_menu_and_the_other_overlays_replace_each_other() {
+    let mut w = Window::new(SHELL);
+    w.action("open_tab_menu");
+    w.action("open_profile_menu");
+    let (header, _) = w.block("menu").expect("the profile menu is open");
+    assert!(header.starts_with("items=Shell|-|Settings "), "tab menu, then the profile menu: {header:?}");
+    assert_eq!(w.focus(), "menu", "tab menu, then the profile menu");
+
+    let mut w = Window::new(SHELL);
+    w.action("open_profile_menu");
+    w.action("open_tab_menu");
+    assert_eq!(w.block("menu").map(|(header, _)| header).as_deref(), Some(LONE_TAB_MENU), "profile menu, then the tab menu");
+    assert_eq!(w.focus(), "menu", "profile menu, then the tab menu");
+
+    let mut w = Window::new(SHELL);
+    w.action("open_command_palette");
+    w.action("open_tab_menu");
+    w.keys("escape");
+    assert_eq!(w.block("menu"), None, "command palette, tab menu, escape: a menu is open");
+    assert_eq!(w.block("palette"), None, "command palette, tab menu, escape: the palette is open");
+    assert_eq!(w.focus(), "terminal", "command palette, tab menu, escape");
+}
+
+/// `windows-tab-menu-background`: with the second of two tabs active, a
+/// right press and release on the first tab's face, where the strip drew
+/// it, opens the first tab's menu (Move Tab Left disabled) and leaves the
+/// second tab active.
+#[test]
+fn a_right_click_on_a_background_tab_opens_its_menu_without_activating_it() {
+    let mut w = Window::with_tabs(SHELL, 2);
+    assert_eq!(w.tabs(), (2, Some(1)), "before the right-click");
+    let face = w.ws.read_with(w.cx, |ws, _| ws.tab_bounds.borrow().first().copied()).expect("the strip drew the first tab");
+    w.cx.simulate_mouse_down(face.center(), MouseButton::Right, Modifiers::none());
+    w.cx.simulate_mouse_up(face.center(), MouseButton::Right, Modifiers::none());
+    w.settle();
+    assert_eq!(w.tabs(), (2, Some(1)), "after the right-click");
+    let (header, _) = w.block("menu").expect("no menu open after the right-click");
+    assert_eq!(header, "items=Rename Tab|[Move Tab Left]|Move Tab Right|-|Close Tab highlighted=none", "not the first tab's menu");
+}
+
+// ---- right-click paste (e2e `clipboard-right-click-*`) ----
+
+use crate::terminal::feedback::FeedbackKind;
+
+/// What the clipboard holds: a command the e2e cases' shell would run.
+const CLIP: &str = "echo pasted-$((6*7))";
+
+/// The `Shell` config with `right_click = "paste"` and `top` at its top.
+fn right_click_pastes(top: &str) -> String {
+    format!("right_click = \"paste\"\n{top}{SHELL}")
+}
+
+/// Puts `text` on the window's clipboard, GPUI's test clipboard.
+fn copy(w: &mut Window, text: &str) {
+    w.cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_string()));
+}
+
+/// A right press and release on the terminal's top-left cell.
+fn right_click(w: &mut Window) {
+    w.click(0, 0, MouseButton::Right, Modifiers::none());
+}
+
+/// `clipboard-right-click-paste`: with `right_click = "paste"` and nothing
+/// selected, a right-click pastes the clipboard into the terminal and the
+/// label says "pasted".
+#[test]
+fn a_right_click_set_to_paste_pastes_the_clipboard() {
+    let mut w = Window::new(&right_click_pastes(""));
+    copy(&mut w, CLIP);
+    right_click(&mut w);
+    assert_eq!(String::from_utf8_lossy(&w.written()), CLIP, "what the right-click wrote");
+    assert_eq!(w.feedback(), Some(FeedbackKind::Pasted));
+}
+
+/// `clipboard-right-click-off`: with the default config a right-click
+/// types nothing and shows no label, though the clipboard has text.
+#[test]
+fn a_right_click_types_nothing_by_default() {
+    let mut w = Window::new(SHELL);
+    copy(&mut w, CLIP);
+    right_click(&mut w);
+    assert_eq!(String::from_utf8_lossy(&w.written()), "", "the right-click wrote");
+    assert_eq!(w.feedback(), None);
+}
+
+/// `clipboard-right-click-selection`: with `right_click = "paste"`, a
+/// right-click over a selection (from `select_all`, which copies nothing)
+/// clears it and pastes, with `copy_on_select` off and on, and says
+/// "pasted".
+#[test]
+fn a_right_click_over_a_selection_clears_it_and_pastes() {
+    for top in ["", "copy_on_select = true\n"] {
+        let mut w = Window::new(&right_click_pastes(top));
+        copy(&mut w, CLIP);
+        w.action("select_all");
+        assert!(w.line("selection").is_some(), "{top:?}: select_all selected nothing: {}", w.dump());
+        right_click(&mut w);
+        assert_eq!(w.line("selection"), None, "{top:?}: the selection is left");
+        assert_eq!(String::from_utf8_lossy(&w.written()), CLIP, "{top:?}: what the right-click wrote");
+        assert_eq!(w.feedback(), Some(FeedbackKind::Pasted), "{top:?}");
+    }
+}
+
+/// `clipboard-right-click-empty`: with nothing on the clipboard, or an empty
+/// text, a right-click over a selection pastes nothing, keeps the selection,
+/// and says there was nothing to paste.
+#[test]
+fn a_right_click_with_an_empty_clipboard_keeps_the_selection() {
+    for clipboard in [None, Some("")] {
+        let mut w = Window::new(&right_click_pastes(""));
+        if let Some(text) = clipboard {
+            copy(&mut w, text);
+        }
+        w.action("select_all");
+        let selected = w.line("selection");
+        assert!(selected.is_some(), "{clipboard:?}: select_all selected nothing: {}", w.dump());
+        right_click(&mut w);
+        assert_eq!(w.line("selection"), selected, "{clipboard:?}: the selection changed");
+        assert_eq!(String::from_utf8_lossy(&w.written()), "", "{clipboard:?}: the right-click wrote");
+        assert_eq!(w.feedback(), Some(FeedbackKind::NothingToPaste), "{clipboard:?}");
+    }
+}
+
+// ---- a profile shortcut past the last profile (e2e
+// `profile-shortcut-missing`) ----
+
+/// `profile-shortcut-missing`: ctrl-alt-5 with a one-profile config opens a
+/// second tab, active, a message tab saying there is no profile 5, and the
+/// first tab is still there.
+#[test]
+fn a_profile_shortcut_past_the_last_profile_opens_a_tab_saying_so() {
+    let mut w = Window::new(SHELL);
+    w.keys("ctrl-alt-5");
+    assert_eq!(w.tabs(), (2, Some(1)), "the tabs after ctrl-alt-5");
+    let screen = w.terminal().read_with(w.cx, |t, _| t.screen_text());
+    assert!(screen.contains("There is no profile 5: the config has 1 profile."), "the new tab says: {screen:?}");
+}
+
+// ---- refused links and their notices (e2e `links-refused`,
+// `links-notice-dismissed`) ----
+
+/// An OSC 8 link to `uri` showing `text`, on a line of its own.
+fn osc8(uri: &str, text: &str) -> String {
+    format!("\x1b]8;;{uri}\x1b\\{text}\x1b]8;;\x1b\\\r\n")
+}
+
+/// A link Brindle refuses on every platform: a `file:` link to another
+/// host. Nothing runs an opener for it, so no program starts.
+const OTHER_HOST: &str = "file://elsewhere.invalid/x.exe";
+
+/// What the config line says of [`OTHER_HOST`].
+const OTHER_HOST_SAYS: &str = "couldn't open file://elsewhere.invalid/x.exe: it names another host (elsewhere.invalid)";
+
+/// Clears the active terminal and shows `links`, one per line from the top.
+fn show_links(w: &mut Window, links: &[(&str, &str)]) {
+    let lines: String = links.iter().map(|(uri, text)| osc8(uri, text)).collect();
+    w.feed(format!("\x1b[2J\x1b[H{lines}").as_bytes());
+}
+
+/// A ctrl-click (press and release) on the active terminal's cell.
+fn ctrl_click(w: &mut Window, col: usize, row: usize) {
+    w.click(col, row, MouseButton::Left, Modifiers::control());
+}
+
+/// `links-refused`: ctrl-clicks on an OSC 8 link whose scheme Brindle
+/// doesn't open and on a `file:` link to another host put both refusals,
+/// naming each link, on the window's config line, and write nothing into
+/// the terminal: neither its program nor its screen gets them.
+#[test]
+fn ctrl_clicks_on_refused_links_say_why_on_the_config_line() {
+    let mut w = Window::with_zone_tab(SHELL);
+    show_links(&mut w, &[("ms-settings:privacy", "[settings]"), (OTHER_HOST, "[tool]")]);
+    let screen = w.terminal().read_with(w.cx, |t, _| t.screen_text());
+    assert_eq!(w.line("config"), None, "a config line before the clicks");
+    ctrl_click(&mut w, 2, 0);
+    ctrl_click(&mut w, 2, 1);
+    let line = w.line("config").expect("no config line after the clicks");
+    for says in ["couldn't open ms-settings:privacy: its scheme (ms-settings) isn't one Brindle opens", OTHER_HOST_SAYS] {
+        assert!(line.contains(says), "the config line doesn't say {says:?}: {line}");
+    }
+    assert_eq!(String::from_utf8_lossy(&w.written()), "", "the clicks wrote");
+    // The config line takes rows from the terminal, so compare its text.
+    let after = w.terminal().read_with(w.cx, |t, _| t.screen_text());
+    assert_eq!(after.trim_end(), screen.trim_end(), "the screen's text changed");
+}
+
+/// `links-notice-dismissed`: with an unknown theme's finding and a refused
+/// link's notice both on the config line, `dismiss_notices` drops the
+/// notice and keeps the finding; without it both stay.
+#[test]
+fn dismissing_notices_drops_a_links_notice_and_keeps_a_config_finding() {
+    const FINDING: &str = "unknown theme \\\"no-such-theme\\\"";
+    for dismiss in [false, true] {
+        let mut w = Window::with_zone_tab(&format!("theme = \"no-such-theme\"\n{SHELL}"));
+        show_links(&mut w, &[(OTHER_HOST, OTHER_HOST)]);
+        ctrl_click(&mut w, 2, 0);
+        if dismiss {
+            w.action("dismiss_notices");
+        }
+        let line = w.line("config").expect("no config line");
+        assert!(line.contains(FINDING), "dismissed {dismiss}: the config line lost the finding: {line}");
+        assert_eq!(line.contains(OTHER_HOST_SAYS), !dismiss, "dismissed {dismiss}: the config line {line}");
+    }
+}
+
+// ---- the find bar's input (e2e `search-input-selection`) ----
+
+/// `search-input-selection`'s moved share: reopening the find bar selects
+/// the query it kept, and end, left and `z` then edit the input to `fozo`
+/// with the caret after the `z`, and the bar searches for the edited query:
+/// its focused match moves from `foo`'s row to `fozo`'s. (The find line's
+/// `query` is the input's text, so the match shows the search.)
+#[test]
+fn reopening_the_find_bar_selects_its_query_and_an_edit_searches_again() {
+    let mut w = Window::new(SHELL);
+    w.feed(b"\x1b[2J\x1b[Hfoo here\r\nfozo there\r\n");
+    let focused = |w: &mut Window| {
+        let find = w.line("find").expect("no find line");
+        find.split(' ').find_map(|field| field.strip_prefix("focused=")).map(str::to_string).unwrap_or_default()
+    };
+    w.action("find");
+    w.send("foo");
+    assert_eq!(w.input().as_deref(), Some("text=\"foo\" cursor=3 selection=3..3"), "typed into the bar");
+    assert_eq!(focused(&mut w), "0,0", "foo's match");
+    w.action("find_close");
+    w.action("find");
+    assert_eq!(w.input().as_deref(), Some("text=\"foo\" cursor=3 selection=0..3"), "reopened");
+    w.action("text_input_end");
+    w.action("text_input_left");
+    w.send("z");
+    assert_eq!(w.input().as_deref(), Some("text=\"fozo\" cursor=3 selection=3..3"), "after end, left and z");
+    assert_eq!(focused(&mut w), "1,0", "the search didn't follow the edit to fozo");
+}
+
+// ---- the config line (e2e `tmux-legacy-config`) ----
+
+/// `tmux-legacy-config`: a config a version with tmux support left behind,
+/// with its `tmux` and `tmux (classic)` profiles and `tmux_session_end`,
+/// loads with no error, and the window's config line names each removed
+/// key. (Its state file is `main.rs`'s
+/// `a_state_file_with_a_tmux_entry_restores_its_local_tabs`.)
+#[test]
+fn the_removed_tmux_keys_are_named_on_the_config_line() {
+    let legacy = format!(
+        "tmux_session_end = \"ask\"\n{SHELL}\n[[profiles]]\nname = \"tmux\"\ntmux = \"control\"\ntmux_session = \"main\"\n\n\
+         [[profiles]]\nname = \"tmux (classic)\"\ntmux = \"plain\"\ntmux_session = \"main\"\n"
+    );
+    let mut w = Window::new(&legacy);
+    let line = w.line("config").expect("no config line");
+    assert!(line.starts_with("\"Config: "), "the config didn't load: {line}");
+    for want in [
+        "tmux_session_end is ignored",
+        "profile \\\"tmux\\\": tmux is ignored",
+        "profile \\\"tmux\\\": tmux_session is ignored",
+        "profile \\\"tmux (classic)\\\": tmux is ignored",
+        "profile \\\"tmux (classic)\\\": tmux_session is ignored",
+    ] {
+        assert!(line.contains(want), "the config line doesn't name {want:?}: {line}");
+    }
+    assert_eq!(w.tabs(), (1, Some(0)), "the window's tabs");
+}

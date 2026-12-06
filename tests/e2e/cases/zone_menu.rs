@@ -1,8 +1,9 @@
 //! A zone header's menu, opened with the hidden `open_zone_menu` action
 //! and driven with `--key` (a right-click on a header can't be posted on
 //! Linux, so that, and the zone it focuses first, stay manual checks): its
-//! items, splitting and closing the zone it is for, disabled splits on a
-//! zone too small for them, escape and a bound key.
+//! items, splitting and closing the zone it is for, escape and a bound key.
+//! (Disabled splits on a zone too small for them are a `zone_view` test,
+//! `the_smallest_zone_of_a_deep_split_can_only_be_closed`.)
 
 use crate::brindle::{Output, Run};
 use crate::{Ctx, Outcome, Result, ensure};
@@ -132,25 +133,5 @@ pub fn choose(ctx: &Ctx) -> Result<Outcome> {
     ensure!(out.dump.zones.is_none(), "zones after Close Zone: {:?}", out.dump.zones);
     ensure!(out.dump.screen.iter().any(|l| l.contains("zone-two")), "the zone left isn't zone 2: {:?}", out.dump.screen);
     expect_focus(&out, "terminal", "after Close Zone")?;
-    Ok(Outcome::Pass)
-}
-
-/// The spec's "Too small to split": after splitting down and right until
-/// the zone can't be split again, its menu has both splits disabled and
-/// Close Zone enabled.
-pub fn too_small(ctx: &Ctx) -> Result<Outcome> {
-    let mut run = Run::new(ctx, "small").profile("Shell").default_profile("Shell");
-    let splits = ["split_zone_down"; 5].into_iter().chain(["split_zone_right"; 7]);
-    let steps = splits.clone().count();
-    for action in splits {
-        run = run.action(action);
-    }
-    let out = run.action("open_zone_menu").dump_at(step_time(steps + 1) + 1.0).run()?;
-    expect_items(
-        &out,
-        "[Split Terminal Right]|[Split Terminal Down]|[Split Agent Right]|[Split Agent Down]\
-         |[Split Right With Profile…]|[Split Down With Profile…]|-|Close Zone",
-        "the smallest zone",
-    )?;
     Ok(Outcome::Pass)
 }

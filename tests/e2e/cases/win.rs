@@ -18,9 +18,7 @@ pub fn all() -> Vec<Case> {
     vec![
         Case::headless("cli-list-fault-switches", super::cli::list_fault_switches),
         display("windows-conpty-host", conpty_host),
-        display("windows-conpty-fallback", conpty_fallback),
         display("windows-passthrough", passthrough),
-        display("windows-glyph-width", glyph_width),
         display("windows-close-mid-output", close_mid_output),
         display("windows-flood-responsive", flood_responsive),
         display("windows-title-child", title_child),
@@ -28,19 +26,14 @@ pub fn all() -> Vec<Case> {
         display("windows-pwsh-line", pwsh_line),
         display("windows-dump-when", dump_when),
         display("windows-caption", caption),
-        display("windows-tab-menu-background", tab_menu_background),
         display("windows-zones", zones),
-        display("clipboard-right-click-paste", super::clipboard::right_click_paste),
-        display("clipboard-right-click-selection", super::clipboard::right_click_selection),
         display("clipboard-copy-to-app", super::clipboard::copy_to_app),
         display("clipboard-paste-from-app", super::clipboard::paste_from_app),
         display("clipboard-osc52-to-app", super::clipboard::osc52_to_app),
         display("clipboard-image-pastes-nothing", super::clipboard::image_pastes_nothing),
         display("clipboard-multiline-line-ends", super::clipboard::multiline_line_ends),
-        display("links-refused", super::links::refused),
         display("links-opener-fails", super::links::opener_fails),
         display("links-notice-expires", super::links::notice_expires),
-        display("links-notice-dismissed", super::links::notice_dismissed),
         display("settings-fonts", super::fonts::settings_fonts),
         display("ui-font-config", super::fonts::ui_font_config),
         display("local-server-close-zone", local_server::close_zone),
@@ -67,9 +60,7 @@ pub fn all() -> Vec<Case> {
         needing("local-server-sink-panic", &[TestSwitch::SinkPanic], local_server::sink_panic),
         display("local-server-no-helper", local_server::no_helper),
         display("local-server-upgrade", local_server::upgrade),
-        display("local-server-manage", local_server::manage),
         display("local-server-message-box", local_server::message_box),
-        display("local-server-inbox-host", local_server::inbox_host),
         display("local-server-elevated", local_server::elevated),
         display("windows-elevated-instances", elevated_instances),
         display("windows-elevation-badge", elevation_badge),
@@ -212,58 +203,6 @@ fn brindle_window(pid: u32) -> Option<windows::Win32::Foundation::HWND> {
     // SAFETY: `found` outlives the enumeration.
     unsafe { EnumWindows(Some(each), LPARAM(&mut found as *mut Found as isize)) }.ok();
     found.hwnd
-}
-
-/// Right-clicks client point (`x`, `y`), in logical pixels at `scale`, in
-/// Brindle's window: `WM_MOUSEMOVE`, `WM_RBUTTONDOWN` and `WM_RBUTTONUP` at
-/// the same point, messages to its own window as the caption probe sends.
-fn right_click(pid: u32, scale: f32, x: f32, y: f32) -> String {
-    use windows::Win32::Foundation::{LPARAM, WPARAM};
-    use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP};
-
-    let Some(hwnd) = brindle_window(pid) else { return "no window".into() };
-    let (x, y) = ((x * scale) as i32, (y * scale) as i32);
-    let at = LPARAM(((y as u16 as isize) << 16) | (x as u16 as isize));
-    // SAFETY: messages to Brindle's own window, with plain values.
-    let send = |msg, wparam: u32| unsafe { SendMessageW(hwnd, msg, Some(WPARAM(wparam as usize)), Some(at)) };
-    send(WM_MOUSEMOVE, 0);
-    // MK_RBUTTON: the right button is down.
-    send(WM_RBUTTONDOWN, 0x0002);
-    send(WM_RBUTTONUP, 0);
-    "clicked".into()
-}
-
-/// Right-clicking a background tab opens its menu without activating it:
-/// with the second of two tabs active, a right-click on the first's face
-/// leaves the second active, with the first tab's menu open (Move Tab Left
-/// disabled, since it is the first). The first tab is the one clicked
-/// because its left edge is fixed (6 in) and it is at least 80 wide, while
-/// the second's place depends on the first's title (on an elevated runner
-/// the console host's title makes the first tab wider).
-fn tab_menu_background(ctx: &Ctx) -> Result<Outcome> {
-    let args = ["terminal", "cmd", "--action", "new_tab"];
-    // Fixed, both runs: this one has no step and dumps within one interval;
-    // the next one's right-click comes at a fixed time.
-    let first = run(ctx, "scale", &["terminal", "cmd"], &[], 2.0, None)?;
-    let scale = first.dump.grid.as_ref().map(|g| g.scale).ok_or("no grid in the dump")?;
-    // The first tab's face, 40 in from its left edge; the list's 36px
-    // start 6 down.
-    let (x, y) = (6.0 + 40.0, 6.0 + 18.0);
-    // After the step (from about a second in, one interval after start).
-    let start = Instant::now();
-    let after = Duration::from_secs_f64(ctx.secs(4.0));
-    let probe = move |pid| if start.elapsed() < after { "waiting".into() } else { right_click(pid, scale, x, y) };
-    let clicked = |seen: &str| seen == "clicked";
-    let ran = run(ctx, "tab-menu", &args, &[], 7.0, Some(Probe { run: &probe, done: &clicked }))?;
-    ensure!(ran.during == "clicked", "never right-clicked: {}", ran.during);
-    let active: Vec<bool> = ran.dump.tabs.iter().map(|(_, active)| *active).collect();
-    ensure!(active == [false, true], "tabs after the right-click: {:?}", ran.dump.tabs);
-    let header = ran.dump.menu.first().ok_or("no menu open")?;
-    ensure!(
-        header.starts_with("items=Rename Tab|[Move Tab Left]|Move Tab Right|-|Close Tab "),
-        "not the first tab's menu: {header}"
-    );
-    Ok(Outcome::Pass)
 }
 
 /// The tab strip acts as a native caption: the empty strip is the caption
@@ -531,33 +470,6 @@ fn brindle_hosts(pid: u32) -> String {
     hosts.filter(|name| name == "OpenConsole.exe" || name == "conhost.exe").collect::<Vec<_>>().join(",")
 }
 
-/// `BRINDLE_CONPTY=inbox` in Brindle's environment reaches the holder in
-/// each session's environment: both tabs get the `conhost.exe` built into
-/// Windows, and the holder says so once.
-fn conpty_fallback(ctx: &Ctx) -> Result<Outcome> {
-    let hosts = |_: u32| holder_children(ctx);
-    // Fixed: nothing in the dump shows the second tab's console host, which
-    // the probe counts.
-    let ran = run(
-        ctx,
-        "fallback",
-        &["terminal", "cmd", "--send", "echo hello-inbox\r", "--action", "new_tab"],
-        &[("BRINDLE_CONPTY", "inbox")],
-        6.5,
-        // One host per tab: done once the second tab's is there.
-        Some(Probe { run: &hosts, done: &|seen| count(seen, "conhost.exe") >= 2 }),
-    )?;
-    let logs = holder_logs(ctx);
-    let conhosts = count(&ran.during, "conhost.exe");
-    ensure!(conhosts == 2, "{conhosts} conhosts under the holder for two tabs: {}", ran.during);
-    ensure!(count(&ran.during, "OpenConsole.exe") == 0, "OpenConsole under the holder: {}", ran.during);
-    let lines = logs.matches("BRINDLE_CONPTY=inbox").count();
-    ensure!(lines == 1, "{lines} inbox lines for two tabs; see holders.log");
-    ensure!(!logs.contains("conpty: sessions use ConPTY "), "the packaged ConPTY was loaded; see holders.log");
-    ensure!(ran.dump.tabs.len() == 2, "tabs: {:?}", ran.dump.tabs);
-    Ok(Outcome::Pass)
-}
-
 fn passthrough(ctx: &Ctx) -> Result<Outcome> {
     let notes = ctx.dir.join("notify.log");
     // The reply is read until its terminator (BEL, or ST), for at most 5 s
@@ -593,21 +505,6 @@ while (-not ($reply.EndsWith($b) -or $reply.EndsWith("$e\")) -and (Get-Date) -lt
     ensure!(ran.dump.mode.contains("MOUSE_REPORT_CLICK") && ran.dump.mode.contains("SGR_MOUSE"), "mode: {}", ran.dump.mode);
     let noted = std::fs::read_to_string(&notes).unwrap_or_default();
     ensure!(noted.contains("e2e-note"), "notifications: {noted:?}");
-    Ok(Outcome::Pass)
-}
-
-fn glyph_width(ctx: &Ctx) -> Result<Outcome> {
-    let send = script(
-        ctx,
-        "width.ps1",
-        "[Console]::OutputEncoding = [Text.Encoding]::UTF8\n\
-         [Console]::Write(\"`r$([char]0x2764)$([char]0xFE0F)\"); $heart = [Console]::CursorLeft\n\
-         [Console]::Write(\"`re$([char]0x301)\"); $accent = [Console]::CursorLeft\n\
-         \"`nwidths=$heart,$accent\"\n",
-    )?;
-    let ran = run(ctx, "width", &["terminal", "pwsh", "--send", &send, "--dump-when", "widths=1,1"], &[], 5.0, None)?;
-    let text = screen(&ran.dump);
-    ensure!(text.contains("widths=1,1"), "screen:\n{text}");
     Ok(Outcome::Pass)
 }
 

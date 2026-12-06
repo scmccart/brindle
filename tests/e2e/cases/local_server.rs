@@ -797,10 +797,12 @@ fn left_by_no_restore(ctx: &Ctx) -> Result {
 /// A launch whose listing of the server fails
 /// (`BRINDLE_TEST_LAUNCH_LISTING=fail`) restores the recorded tab with a
 /// new shell in its recorded directory and leaves the recorded session
-/// detached; the next launch that lists opens that session as a tab after
-/// the restored one; and `--attach` says the server couldn't be listed,
-/// not that the session doesn't exist. It declares the switch, as
-/// `local-server-reattach-slow-listing` does.
+/// detached; and the next launch that lists opens that session as a tab
+/// after the restored one. It declares the switch, as
+/// `local-server-reattach-slow-listing` does. (`--attach` with a failed
+/// listing saying the server couldn't be listed is `main.rs`'s
+/// `attach_without_a_listing_says_why`, its tab shown as
+/// `local-server-attach-flag` shows one.)
 pub fn reattach_failed_listing(ctx: &Ctx) -> Result<Outcome> {
     let srv = Server::of(ctx);
     Run::new(ctx, "first")
@@ -843,15 +845,6 @@ pub fn reattach_failed_listing(ctx: &Ctx) -> Result<Outcome> {
         .run()?;
     ensure!(third.dump.tabs.len() == 2 && third.dump.tabs[1].1, "tabs: {:?}", third.dump.tabs);
     screen_has(&third, &format!("first={first}"))?;
-
-    let attach = Run::new(ctx, "attach")
-        .env("BRINDLE_TEST_LAUNCH_LISTING", "fail")
-        .arg("--attach")
-        .arg("1")
-        .dump_when("could not list the terminal server's sessions")
-        .dump_at(later(4.0))
-        .run()?;
-    screen_has(&attach, "could not list the terminal server's sessions")?;
     Ok(Outcome::Pass)
 }
 
@@ -1143,6 +1136,7 @@ pub fn palette_unlisted(ctx: &Ctx) -> Result<Outcome> {
 
 /// `brindle --attach ID` opens that session as the active tab; an id the
 /// server doesn't have gives a tab saying so.
+// Holds the join for: local-server-reattach-failed-listing's attach run (docs/reference/e2e-audit-ledger.md).
 pub fn attach_flag(ctx: &Ctx) -> Result<Outcome> {
     Run::new(ctx, "first")
         .keep_detached()
@@ -1836,38 +1830,6 @@ pub fn upgrade(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
-/// `brindle-remote list` in a tab lists that tab's own session.
-pub fn manage(ctx: &Ctx) -> Result<Outcome> {
-    let out = Run::new(ctx, "run")
-        .keep_detached()
-        .prompt()
-        .send(&sh(
-            &format!("echo pid=$$; \"{}\" list\r", ctx.helper.display()),
-            &format!("\"pid=$PID\"; & '{}' list\r", slashed(&ctx.helper)),
-        ))
-        // The list's line for an attached session, after the `pid=` line.
-        // The dump keeps the tab after each field, but the cells a tab
-        // skips are spaces, so what comes before the state depends on the
-        // pid's width: match the state and the tab after it, which
-        // `detached\t` can't.
-        .dump_when("attached\t")
-        .dump_at(later(4.0))
-        .run()?;
-    let pid = out
-        .dump
-        .screen
-        .iter()
-        .find_map(|l| l.strip_prefix("pid="))
-        .ok_or_else(|| format!("no pid= line: {:?}", out.dump.screen))?
-        .to_string();
-    let listed = out.dump.screen.iter().any(|l| {
-        let fields: Vec<&str> = l.split_whitespace().collect();
-        fields.len() >= 3 && fields[1] == pid && fields[2] == "attached"
-    });
-    ensure!(listed, "no attached session with pid {pid}: {:?}", out.dump.screen);
-    Ok(Outcome::Pass)
-}
-
 /// A message box a program in a tab opens, owned by its console window, is
 /// owned (through that window) by Brindle's window; and after a quit and a
 /// relaunch that reattaches the session, by the new Brindle's window. The
@@ -1939,55 +1901,6 @@ fn check_box_owner(brindle: u32, title: &str, saved: &Path, scale: Scale) -> Res
     });
     post_close(found)?;
     checked
-}
-
-/// One holder runs a session on the inbox console host (`BRINDLE_CONPTY=inbox`
-/// in its profile's environment) beside one on the packaged host, and both
-/// answer.
-#[cfg(windows)]
-pub fn inbox_host(ctx: &Ctx) -> Result<Outcome> {
-    let srv = Server::of(ctx);
-    let hosts = ctx.dir.join("hosts.txt");
-    let saved = hosts.clone();
-    let inbox = "\n[[profiles]]\nname = \"Inbox\"\ncommand = \"pwsh.exe\"\n\
-                 args = [\"-NoLogo\", \"-NoProfile\", \"-NoExit\", \"-Command\", \"function prompt { 'PS> ' }\"]\n\
-                 env = { BRINDLE_CONPTY = \"inbox\" }\n";
-    let out = Run::new(ctx, "run")
-        .config(inbox)
-        .prompt()
-        .send(&format!("{}\r", echo("packaged-host")))
-        // The test config's profiles are Shell, then this one.
-        .action("new_tab_with_profile_2")
-        .prompt()
-        .send(&format!("{}\r", echo("inbox-host")))
-        .call_at(later(4.0), move |_| {
-            srv.wait(15.0, "one holder with an OpenConsole and a conhost", || {
-                let holders: Vec<u32> =
-                    crate::server_processes(&srv.dir).into_iter().filter(|(_, role)| role == "hold").map(|(pid, _)| pid).collect();
-                let all = crate::winproc::all().map_err(|e| format!("listing processes: {e}"))?;
-                let under: Vec<String> =
-                    all.iter().filter(|p| holders.contains(&p.parent)).map(|p| p.name.clone()).collect();
-                std::fs::write(&saved, format!("holders {holders:?}\n{}\n", under.join("\n"))).ok();
-                let count = |name: &str| under.iter().filter(|n| n.eq_ignore_ascii_case(name)).count();
-                ensure!(holders.len() == 1, "holders: {holders:?}");
-                Ok((count("OpenConsole.exe") == 1 && count("conhost.exe") == 1).then_some(()))
-            })
-        })
-        .dump_at(later(8.0))
-        .run()?;
-    ensure!(out.dump.tabs.len() == 2, "tabs: {:?}", out.dump.tabs);
-    screen_has(&out, "inbox-host")?;
-    let mut logs = String::new();
-    for entry in std::fs::read_dir(&ctx.server_dir).into_iter().flatten().flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with("holder-") && name.ends_with(".log") {
-            logs.push_str(&std::fs::read_to_string(entry.path()).unwrap_or_default());
-        }
-    }
-    ctx.save("holders.log", &logs);
-    ensure!(logs.contains("conpty: sessions use ConPTY "), "no packaged-ConPTY line; see holders.log");
-    ensure!(logs.matches("BRINDLE_CONPTY=inbox").count() == 1, "not one inbox line; see holders.log");
-    Ok(Outcome::Pass)
 }
 
 /// An elevated Brindle and an unelevated one, with no `BRINDLE_SERVER_DIR`,

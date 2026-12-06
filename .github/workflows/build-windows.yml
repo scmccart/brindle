@@ -66,8 +66,9 @@ jobs:
       - run: cargo test --locked --workspace
         env:
           # Debug test binaries list their fault switches, and --workspace
-          # builds the helper and the fake agent beside the test executables.
-          BRINDLE_TEST_REQUIRE: fault-switches,built-helpers
+          # builds the helper and the fake agent beside the test executables;
+          # remote-agent/build.rs copies the ConPTY fetched above beside them.
+          BRINDLE_TEST_REQUIRE: fault-switches,built-helpers,packaged-conpty
       - name: Tests skipped for want of a capability
         if: always()
         shell: pwsh

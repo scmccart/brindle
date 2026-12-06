@@ -193,10 +193,12 @@ pub fn long_query(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
-/// The selection: reopening the bar selects the restored query, which is
-/// highlighted (the text color at 28% over the bar), and the cursor keys and
-/// typing then edit the input, which searches again. A control run without a
-/// selection shows no highlight.
+/// The selection drawn: reopening the bar selects the restored query, which
+/// is highlighted (the text color at 28% over the bar). A control run
+/// without a selection shows no highlight. (That the reopened bar's query is
+/// selected, and that editing it searches again, is
+/// `workspace/window_tests.rs`'s
+/// `reopening_the_find_bar_selects_its_query_and_an_edit_searches_again`.)
 pub fn input_selection(ctx: &Ctx) -> Result<Outcome> {
     // The selection: the text color at 28% over the bar.
     let selection = mix(panel(), theme::FOREGROUND, 0.28);
@@ -209,18 +211,12 @@ pub fn input_selection(ctx: &Ctx) -> Result<Outcome> {
         .action("find_close")
         .action("find")
         .capture_at(4.2)
-        .action("text_input_end")
-        .action("text_input_left")
-        .send("z")
-        .dump_at(7.5)
+        .dump_at(4.7)
         .run()?;
     let capture = image(&out)?;
     let span = selected_span(&out, find_field(&out)?)?;
     let area = ((span.x1 - span.x0) * (span.y1 - span.y0)) as usize;
     capture.expect("selection highlight behind the restored query", span, selection, area * 2 / 5)?;
-    let input = out.dump.input.as_ref().ok_or("no focused input in the dump")?;
-    ensure!(input.text == "fozo" && input.cursor == 3 && input.selection == (3, 3), "after end, left and typing z: {input:?}");
-    ensure!(out.dump.find.as_deref().is_some_and(|f| f.contains("query=\"fozo\"")), "the search didn't follow the edit: {:?}", out.dump.find);
 
     let control = Run::new(ctx, "unselected").profile("Shell").find("foo").capture_at(2.5).dump_at(3.0).run()?;
     let input = control.dump.input.as_ref().ok_or("no focused input in the control dump")?;

@@ -2262,6 +2262,27 @@ mod tests {
         assert_eq!(with_checked_dir(bare, false).cwd, None);
     }
 
+    /// A local session's request carries Brindle's own environment, read
+    /// from this process (never set here), with the profile's over it: a
+    /// program in a tab finds its terminal server through it, as
+    /// `brindle-remote list` does (e2e `local-server-manage`, now
+    /// `remote-agent/tests/manage.rs`'s
+    /// `the_helper_run_in_a_session_lists_that_session_attached`).
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn a_local_request_carries_this_processs_environment() {
+        let profile = Profile { env: [("FROM_THE_PROFILE".into(), "1".into())].into(), ..Profile::default_shell() };
+        let (request, _) = spawn_request(&profile, &Host::Local, None, None, &Config::default(), None);
+        assert_eq!(request.env, server_env(std::env::vars_os(), &profile));
+        // `PATH` by any case, as Windows names it `Path`.
+        let path = |mut vars: Box<dyn Iterator<Item = (String, String)> + '_>| {
+            vars.find(|(name, _)| name.eq_ignore_ascii_case("PATH")).map(|(_, value)| value)
+        };
+        let own = path(Box::new(std::env::vars())).expect("this process has a PATH");
+        assert_eq!(path(Box::new(request.env.clone().into_iter())), Some(own), "the request's PATH");
+        assert_eq!(request.env.get("FROM_THE_PROFILE").map(String::as_str), Some("1"));
+    }
+
     /// What reaches the event task through a listener: its waiting merged
     /// events once each, the latest title in the gate's slot.
     #[test]
@@ -2504,6 +2525,29 @@ mod tests {
         // Without profile entries, Brindle's own value is what the program sees.
         let env = server_env([(OsString::from("FOO"), OsString::from("2"))], &Profile::default_shell());
         assert_eq!(env.get("FOO").map(String::as_str), Some("2"));
+    }
+
+    /// The Windows twin of the test above: Brindle's own variables reach
+    /// the session, `BRINDLE_CONPTY=inbox` among them (so every tab asks the
+    /// holder for the inbox host, e2e `windows-conpty-fallback`), and a
+    /// profile's variable replaces Brindle's of the same name in any case.
+    #[cfg(windows)]
+    #[test]
+    fn windows_server_sessions_get_brindles_environment_with_the_profiles_over_it() {
+        use std::ffi::OsString;
+        let profile = Profile {
+            env: [("foo".into(), "profile".into()), ("EXTRA".into(), "1".into())].into(),
+            ..Profile::default_shell()
+        };
+        let own = [("Path", r"C:\Windows"), ("FOO", "brindle"), ("BRINDLE_CONPTY", "inbox")]
+            .map(|(k, v)| (OsString::from(k), OsString::from(v)));
+        let env = server_env(own, &profile);
+        assert_eq!(env.get("BRINDLE_CONPTY").map(String::as_str), Some("inbox"));
+        assert_eq!(env.get("Path").map(String::as_str), Some(r"C:\Windows"));
+        assert_eq!(env.get("foo").map(String::as_str), Some("profile"));
+        assert!(!env.contains_key("FOO"), "Brindle's FOO beside the profile's foo: {env:?}");
+        assert_eq!(env.get("EXTRA").map(String::as_str), Some("1"));
+        assert_eq!(env.get("TERM_PROGRAM").map(String::as_str), Some("Brindle"));
     }
 
     #[test]

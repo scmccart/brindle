@@ -109,6 +109,10 @@ fn mode_sets(received: &Path) -> Result<Vec<String>> {
 /// one (its name and a space written in, the list gone), and enter then
 /// sends `/name …` as a prompt. During a turn, escape closes the list and
 /// the turn goes on, and tab, with no list, moves focus to the queue row.
+/// Only Windows runs it (`windows-agent-command-completion`): on Linux,
+/// `agent-command-completion` moved to `src/agent/view/tests.rs`'s
+/// `the_command_list_takes_the_prompt_inputs_keys`.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn command_completion(ctx: &Ctx) -> Result<Outcome> {
     let received = ctx.dir.join("received.jsonl");
     let profile = offering(&received, "{}", &["compact", "context"])

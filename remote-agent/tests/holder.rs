@@ -1767,6 +1767,90 @@ mod on_windows {
         core.hung_up(1);
     }
 
+    /// One holder runs a session on the console host built into Windows,
+    /// which `BRINDLE_CONPTY=inbox` in the session's environment asks for,
+    /// beside one on the packaged host: both answer, the holder's children
+    /// are one `OpenConsole.exe` and one `conhost.exe`, and its log has the
+    /// packaged ConPTY's line and one inbox line (e2e
+    /// `local-server-inbox-host`).
+    #[test]
+    fn a_session_asking_for_the_inbox_host_runs_beside_a_packaged_one() {
+        // A build without the packaged ConPTY puts every session on Windows'
+        // own.
+        if !Path::new(BIN).with_file_name("conpty.dll").exists() {
+            skip(Capability::PackagedConpty, "no conpty.dll beside the helper");
+            return;
+        }
+        let (dir, mut core, holder_pid) = holder("inbox-host");
+        // Each stays until it is hung up, so its console host is still
+        // there to look at.
+        core.spawn(shell(1, "echo packaged-up & pause >nul"));
+        core.output_until(1, b"packaged-up");
+        let mut inbox = shell(2, "echo inbox-up & pause >nul");
+        inbox.env.insert("BRINDLE_CONPTY".into(), "inbox".into());
+        core.spawn(inbox);
+        core.output_until(2, b"inbox-up");
+
+        let hosts = (children_named(holder_pid, "OpenConsole.exe"), children_named(holder_pid, "conhost.exe"));
+        assert_eq!((hosts.0.len(), hosts.1.len()), (1, 1), "the holder's console hosts: {hosts:?}");
+        let logs = dir.logs();
+        assert!(logs.contains("conpty: sessions use ConPTY "), "no packaged ConPTY line: {logs}");
+        assert_eq!(logs.matches("BRINDLE_CONPTY=inbox").count(), 1, "not one inbox line: {logs}");
+        for session in [1, 2] {
+            core.hang_up(session);
+            core.hung_up(session);
+        }
+    }
+
+    /// Two sessions whose environment has `BRINDLE_CONPTY=inbox`, as every
+    /// tab's has when Brindle's own environment does: both answer on the
+    /// console host built into Windows (two `conhost.exe` children, no
+    /// `OpenConsole.exe`), the holder logs the inbox line once, and it
+    /// never loads the packaged ConPTY (e2e `windows-conpty-fallback`).
+    #[test]
+    fn sessions_asking_for_the_inbox_host_never_load_the_packaged_one() {
+        let (dir, mut core, holder_pid) = holder("inbox-only");
+        for session in [1, 2] {
+            let mut request = shell(session, &format!("echo inbox-{session}-up & pause >nul"));
+            request.env.insert("BRINDLE_CONPTY".into(), "inbox".into());
+            core.spawn(request);
+            core.output_until(session, format!("inbox-{session}-up").as_bytes());
+        }
+
+        let hosts = (children_named(holder_pid, "OpenConsole.exe"), children_named(holder_pid, "conhost.exe"));
+        assert_eq!((hosts.0.len(), hosts.1.len()), (0, 2), "the holder's console hosts: {hosts:?}");
+        let logs = dir.logs();
+        assert_eq!(logs.matches("BRINDLE_CONPTY=inbox").count(), 1, "not one inbox line: {logs}");
+        assert!(!logs.contains("conpty: sessions use ConPTY "), "the packaged ConPTY was loaded: {logs}");
+        for session in [1, 2] {
+            core.hang_up(session);
+            core.hung_up(session);
+        }
+    }
+
+    /// The console host measures U+2764 U+FE0F and `e` + U+0301 one cell
+    /// each, as Brindle's grid does (the pseudoconsole's
+    /// `PSEUDOCONSOLE_GLYPH_WIDTH_WCSWIDTH`): PowerShell's
+    /// `[Console]::CursorLeft` after each is 1 (e2e `windows-glyph-width`).
+    #[test]
+    fn the_console_host_gives_an_emoji_and_a_combining_accent_one_cell_each() {
+        // The flag is the packaged ConPTY's; Windows' own host lacks it.
+        if !Path::new(BIN).with_file_name("conpty.dll").exists() {
+            skip(Capability::PackagedConpty, "no conpty.dll beside the helper");
+            return;
+        }
+        const WIDTHS: &str = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; \
+             [Console]::Write(\"`r$([char]0x2764)$([char]0xFE0F)\"); $heart = [Console]::CursorLeft; \
+             [Console]::Write(\"`re$([char]0x301)\"); $accent = [Console]::CursorLeft; \
+             [Console]::Write(\"`nwidths=$heart,$accent;\")";
+        let (_dir, mut core, _) = holder("glyph-width");
+        core.spawn(powershell(1, WIDTHS));
+        let (output, code) = core.output_and_exit(1);
+        let text = rows(&replayed(&output, 80, 24, 100)).join("\n");
+        assert!(text.contains("widths=1,1;"), "{text}");
+        assert_eq!(code, Some(0), "{text}");
+    }
+
     /// A program named without a directory is looked for in the session's
     /// `PATH` only: a `cmd.exe` beside the holder's own image, where
     /// `CreateProcessW` would look first, isn't the one started.

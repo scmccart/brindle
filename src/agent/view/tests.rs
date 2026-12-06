@@ -1982,3 +1982,212 @@ fn the_plan_line_names_the_current_step_and_the_count() {
     assert_eq!(line, ("Plan: Run the tests".to_string(), Some("3 of 7 done".to_string())));
     assert!(f.cx.debug_bounds("agent-plans").is_some(), "drawn above the prompt input");
 }
+
+// Moved from the e2e suite (OpenSpec change `e2e-move-down`, task 2.1):
+// what those cases drove through the launched app, driven here through the
+// prompt input's keys and the zone's actions.
+
+/// Was `agent-multiline`: shift-enter adds a line to the prompt, enter
+/// sends both lines as one prompt, and its answer empties the input.
+#[test]
+fn shift_enter_adds_a_line_and_enter_sends_both_as_one_prompt() {
+    let mut f = Fixture::new();
+    f.feed(&[ready()]);
+    f.cx.simulate_input("line one");
+    f.cx.simulate_keystrokes("shift-enter");
+    f.cx.simulate_input("line two");
+    assert!(f.calls().is_empty(), "shift-enter sends nothing");
+    assert_eq!(f.draft(), "line one\nline two");
+    f.cx.simulate_keystrokes("enter");
+    assert_eq!(f.calls(), [Call::Prompt("line one\nline two".into())]);
+    f.zone.sink.reply(1, Ok(()));
+    f.feed(&[
+        added(1, user("line one\nline two")),
+        working(),
+        added(2, crate::agent::test_support::agent("first\nsecond")),
+        ended(StopReason::EndTurn),
+    ]);
+    assert_eq!(f.draft(), "", "the answered prompt left the input");
+    let said = f.zone.agent.read_with(f.cx, |agent, _| agent.model().last_agent_message().map(str::to_string));
+    assert_eq!(said.as_deref(), Some("first\nsecond"));
+}
+
+/// Was `agent-cancel`: escape during a turn with a draft typed sends the
+/// cancel, and the draft stays in the input through the turn's end, the
+/// zone idle again.
+#[test]
+fn escape_during_a_turn_cancels_it_and_keeps_the_draft() {
+    let mut f = Fixture::new();
+    f.feed(&[ready(), added(1, user("hi")), working()]);
+    f.cx.simulate_input("draft");
+    f.cx.simulate_keystrokes("escape");
+    assert_eq!(f.calls(), [Call::Cancel]);
+    assert_eq!(f.draft(), "draft", "escape stops the turn, not the draft");
+    f.feed(&[Event::Turn { state: TurnState::Cancelling }, ended(StopReason::Cancelled)]);
+    assert_eq!(f.draft(), "draft");
+    let status = f.zone.agent.read_with(f.cx, |agent, _| agent.status());
+    assert_eq!(status, Some(brindle_term_core::status::State::Idle), "idle");
+}
+
+/// Was `agent-scroll`: a conversation longer than the zone is at its end;
+/// shift-pageup, through the zone's keymap, leaves it; Scroll Agent to
+/// Bottom returns to it.
+#[test]
+fn shift_pageup_leaves_the_end_and_scroll_to_bottom_returns() {
+    let mut f = Fixture::new();
+    long_turn(&mut f);
+    f.feed(&[ended(StopReason::EndTurn)]);
+    let follow = |f: &mut Fixture| f.view.read_with(f.cx, |view, cx| view.scroller.read(cx).follow());
+    assert_eq!(follow(&mut f), brindle_ui::Follow::AtEnd);
+    f.cx.simulate_keystrokes("shift-pageup");
+    f.settle();
+    assert_eq!(follow(&mut f), brindle_ui::Follow::Away, "shift-pageup left the end");
+    f.cx.dispatch_action(AgentScrollToBottom);
+    f.settle();
+    assert_eq!(follow(&mut f), brindle_ui::Follow::AtEnd, "back at the end");
+}
+
+/// Was `agent-markdown-copy`: Copy Last Code Block copies the last
+/// message's last block as written, and Copy Last Agent Message the
+/// message's Markdown source, fences and all, not its rendered text; a
+/// paste into the prompt input shows each.
+#[test]
+fn the_copy_actions_copy_the_last_block_and_the_messages_source() {
+    let answer = "First:\n\n```sh\necho one\n```\n\nThen:\n\n```\necho two\n```\n";
+    let mut f = Fixture::new();
+    f.feed(&[ready(), added(1, user("hi")), added(2, crate::agent::test_support::agent(answer)), ended(StopReason::EndTurn)]);
+    let clipboard = |f: &mut Fixture| f.cx.read_from_clipboard().and_then(|item| item.text());
+    f.cx.dispatch_action(CopyLastCodeBlock);
+    assert_eq!(clipboard(&mut f).as_deref(), Some("echo two\n"));
+    f.cx.dispatch_action(brindle_ui::TextInputPaste);
+    f.settle();
+    assert_eq!(f.draft(), "echo two\n");
+    f.view.update(f.cx, |view, cx| view.prompt.update(cx, |prompt, cx| prompt.set_text("", cx)));
+    f.cx.dispatch_action(CopyLastAgentMessage);
+    assert_eq!(clipboard(&mut f).as_deref(), Some(answer), "the source");
+    f.cx.dispatch_action(brindle_ui::TextInputPaste);
+    f.settle();
+    assert_eq!(f.draft(), answer);
+}
+
+/// The agent's two slash commands, `compact` and `context`.
+fn two_commands() -> Event {
+    let command = |name: &str| crate::agent::transcript::SlashCommand {
+        name: name.into(),
+        description: format!("Runs {name}"),
+        hint: None,
+    };
+    Event::Commands { commands: vec![command("compact"), command("context")] }
+}
+
+/// The completion list's rows and highlighted row, if it shows.
+fn completion_rows(f: &mut Fixture) -> Option<(Vec<String>, usize)> {
+    f.zone.agent.read_with(f.cx, |agent, _| {
+        let list = agent.model().completion()?;
+        Some((list.items.iter().map(|item| item.label.clone()).collect(), list.highlighted))
+    })
+}
+
+/// Was `agent-command-completion`: through the prompt input's keys, `/`
+/// lists the agent's commands first, then Brindle's; `/co` and down narrow
+/// to the two with the second highlighted; enter takes `/context `, and
+/// enter after `now` sends `/context now` with the list gone. During a
+/// turn with a queued prompt, escape closes the list without a cancel, and
+/// tab then reaches the queue row's remove button.
+#[test]
+fn the_command_list_takes_the_prompt_inputs_keys() {
+    let mut f = Fixture::new();
+    f.feed(&[ready(), two_commands(), model_options()]);
+    f.cx.simulate_input("/");
+    f.settle();
+    let (rows, highlighted) = completion_rows(&mut f).expect("a list on /");
+    assert_eq!((&rows[..2], highlighted), (&["/compact".to_string(), "/context".to_string()][..], 0));
+    assert!(rows.iter().any(|row| row == "/model"), "and Brindle's: {rows:?}");
+    f.cx.simulate_keystrokes("down");
+    f.settle();
+    assert_eq!(completion_rows(&mut f).map(|(_, highlighted)| highlighted), Some(1), "down moves down");
+    f.cx.simulate_input("co");
+    f.cx.simulate_keystrokes("down");
+    f.settle();
+    assert_eq!(completion_rows(&mut f), Some((vec!["/compact".into(), "/context".into()], 1)));
+    f.cx.simulate_keystrokes("enter");
+    f.settle();
+    assert_eq!(f.draft(), "/context ");
+    assert!(f.calls().is_empty(), "taking a command sends nothing");
+    f.cx.simulate_input("now");
+    f.cx.simulate_keystrokes("enter");
+    f.settle();
+    assert_eq!(f.calls(), [Call::Prompt("/context now".into())]);
+    assert_eq!(completion_rows(&mut f), None, "no list once sent");
+
+    let mut f = Fixture::new();
+    f.feed(&[ready(), two_commands(), added(1, user("hi")), working(), slot(waiting())]);
+    f.cx.simulate_input("/co");
+    f.settle();
+    assert!(completion_rows(&mut f).is_some(), "the list shows");
+    f.cx.simulate_keystrokes("escape");
+    f.settle();
+    assert_eq!(completion_rows(&mut f), None, "escape closed the list");
+    assert!(f.calls().is_empty(), "and sent no cancel");
+    f.cx.simulate_keystrokes("tab");
+    let view = f.view.clone();
+    let stop = f.cx.update(|window, cx| view.read(cx).focused_stop(window, cx));
+    assert_eq!(stop.as_deref(), Some("queued:remove"), "with the list closed, tab is the zone's");
+}
+
+/// Was `agent-plan-settings`: `[agent] plan_details = "open"`, read from
+/// the settings as the zone starts, shows a plan open at once; the action
+/// closes it, and it stays closed across the agent's next update.
+#[test]
+fn plan_details_open_shows_the_plan_open_until_it_is_closed() {
+    use crate::agent::transcript::ItemStatus::{Completed, InProgress, Pending};
+    let mut f = Fixture::with_config(Some("[agent]\nplan_details = \"open\"\n"));
+    f.feed(&[ready(), checklist_plan("", &[("Read the test", InProgress), ("Fix it", Pending), ("Run it", Pending)])]);
+    let open = |f: &mut Fixture| f.view.read_with(f.cx, |view, cx| view.agent.read(cx).model().plans().open());
+    assert!(open(&mut f), "open at once");
+    assert!(f.cx.debug_bounds("plan-content").is_some(), "its items drawn");
+    f.cx.dispatch_action(crate::actions::ToggleAgentPlan);
+    f.settle();
+    assert!(!open(&mut f), "the action closed it");
+    f.feed(&[checklist_plan("", &[("Read the test", Completed), ("Fix it", InProgress), ("Run it", Pending)])]);
+    assert!(!open(&mut f), "still closed after the update");
+}
+
+/// Was `agent-image-attach`: an image draft is sent as an upload, then the
+/// prompt naming it; once the turn ends the draft is empty, no working
+/// row shows, and the view has let the motion clock go.
+#[test]
+fn a_send_with_an_image_lets_the_motion_clock_go_at_the_turns_end() {
+    use crate::agent::model::Draft;
+    use crate::agent::transcript::{Attachment, AttachmentId, ImageType};
+    use brindle_remote_protocol::client::{PromptAttachment, UploadKind};
+    let mut f = Fixture::new();
+    f.feed(&[ready()]);
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.resize(166, 1);
+    let shot = Draft::image("shot.png", png.clone()).expect("a PNG");
+    f.zone.agent.update(f.cx, |agent, cx| assert!(agent.attach_draft(shot, "shot.png", cx)));
+    f.settle();
+    let detail = f.view.read_with(f.cx, |view, cx| view.prompt.read(cx).attachments()[0].detail.clone());
+    assert_eq!(detail.as_ref().map(SharedString::as_ref), Some("PNG · 166 bytes"), "an image draft");
+    let running = |f: &mut Fixture| f.cx.update(|_, cx| Motion::running(cx));
+    f.cx.simulate_input("what is it?");
+    f.cx.simulate_keystrokes("enter");
+    assert_eq!(f.calls(), [Call::Upload(UploadKind::Png, "shot.png".into(), png.clone())]);
+    f.zone.sink.upload_progress(1, png.len() as u64);
+    f.settle();
+    f.zone.sink.reply(1, Ok(()));
+    f.settle();
+    assert_eq!(f.calls(), [Call::PromptWith("what is it?".into(), vec![PromptAttachment::Upload { upload: 1 }])]);
+    f.zone.sink.reply(2, Ok(()));
+    let image = Attachment::Image { id: AttachmentId(1), name: "shot.png".into(), kind: ImageType::Png, bytes: 166 };
+    f.feed(&[added(1, Entry::User { text: "what is it?".into(), attachments: vec![image] }), working()]);
+    assert!(running(&mut f), "the turn's working row wants the clock");
+    f.feed(&[added(2, crate::agent::test_support::agent("A picture.")), ended(StopReason::EndTurn)]);
+    assert_eq!(f.draft(), "");
+    assert!(f.zone.agent.read_with(f.cx, |agent, _| agent.model().attachments().is_empty()), "the draft emptied");
+    assert_eq!(f.zone.agent.read_with(f.cx, |agent, _| agent.model().working_row()), None, "no working row");
+    f.cx.run_until_parked();
+    assert!(f.cx.debug_bounds("agent-working").is_none(), "none drawn");
+    assert!(!running(&mut f), "the clock is let go");
+}

@@ -2418,6 +2418,104 @@ mod tests {
         assert_eq!(tab.zones(), 1, "no zone was started");
     }
 
+    /// The audit's `zones-login-no-split` (OpenSpec change `e2e-move-down`,
+    /// task 2.6): in a terminal login's zone beside its agent zone, the
+    /// four split keys and both Split … With Profile… split nothing, ask
+    /// nothing and refuse nothing on the notice line, and its menu and
+    /// buttons offer no split; two zones remain, focus on the login zone.
+    /// The same key in the agent zone asks, so the keys reach the splits.
+    /// The login zone is a message terminal put beside the agent zone as
+    /// `open_login_zone` puts its own, `login_for` naming the agent zone:
+    /// that one starts its program, which a test can't yet inject.
+    #[test]
+    fn a_terminal_logins_zone_splits_with_nothing() {
+        use crate::agent::test_support::{Zone, app, settle};
+        let mut app = app();
+        // Terminal splits ask (two terminal profiles, the default an agent
+        // profile), so nothing here would start a program if a split ran.
+        use_config(
+            &mut app,
+            "default_profile = \"Fake\"\n\n[[profiles]]\nname = \"Shell\"\n\n[[profiles]]\nname = \"Work\"\n\n\
+             [[profiles]]\nname = \"Fake\"\ntype = \"agent\"\ncommand = \"fake\"\n",
+        );
+        let fake = app.update(|cx| {
+            let config = &Settings::get(cx).config;
+            config.profiles[config.profile_index("Fake").expect("the agent profile")].clone()
+        });
+        let zone = Zone::new(None, &mut app);
+        let agent = zone.agent.clone();
+        let mut tab = Tab::new(&mut app, fake.clone(), |_| ZoneStart::Agent(agent));
+        settle(tab.cx);
+        let agent_zone = tab.view.read_with(tab.cx, |view, _| view.active_id());
+        let terminal = tab.cx.update(|_, cx| {
+            let config = Settings::get(cx).config.clone();
+            cx.new(|cx| Terminal::message("login", Theme::default(), &config, cx))
+        });
+        let spec = ZoneSpec { profile: fake, host: Host::Local, theme: Theme::default(), font_size: None };
+        let login = tab.view.update_in(tab.cx, |view, window, cx| {
+            let axis = super::login::login_axis(true);
+            assert!(view.split_zone_with(agent_zone, axis, spec, ZoneStart::Terminal(terminal), window, cx));
+            let login = view.active_id();
+            view.zones.get_mut(&login).expect("the login zone").login_for = Some(agent_zone);
+            login
+        });
+        settle(tab.cx);
+        let tree = tab.view.read_with(tab.cx, |view, _| view.tree.clone());
+        assert_eq!(tree.leaves(), [agent_zone, login]);
+
+        let asked = Rc::<RefCell<Vec<ZoneId>>>::default();
+        let refused = Rc::<RefCell<Vec<SplitRefusal>>>::default();
+        let _events = tab.cx.update(|_, cx| {
+            let (asked, refused) = (asked.clone(), refused.clone());
+            vec![
+                cx.subscribe(&tab.view, move |_, ask: &SplitAsk, _| asked.borrow_mut().push(ask.zone)),
+                cx.subscribe(&tab.view, move |_, SplitRefused(why): &SplitRefused, _| refused.borrow_mut().push(*why)),
+            ]
+        });
+        let focused = |tab: &mut Tab, id: ZoneId| {
+            let view = tab.view.clone();
+            tab.cx.update(|window, cx| view.read(cx).zones[&id].content.contains_focused(window, cx))
+        };
+        assert!(focused(&mut tab, login), "the login zone took focus");
+
+        // The two that only ask first, then the terminal keys (which ask
+        // here), then the agent keys (which would start the agent's own).
+        type Step = (&'static str, fn(&mut Tab));
+        let steps: [Step; 6] = [
+            ("Split Right With Profile…", |tab| tab.cx.dispatch_action(SplitRightWithProfile)),
+            ("Split Down With Profile…", |tab| tab.cx.dispatch_action(SplitDownWithProfile)),
+            ("ctrl-shift-e", |tab| tab.cx.simulate_keystrokes("ctrl-shift-e")),
+            ("ctrl-shift-o", |tab| tab.cx.simulate_keystrokes("ctrl-shift-o")),
+            ("ctrl-shift-alt-e", |tab| tab.cx.simulate_keystrokes("ctrl-shift-alt-e")),
+            ("ctrl-shift-alt-o", |tab| tab.cx.simulate_keystrokes("ctrl-shift-alt-o")),
+        ];
+        for (what, step) in steps {
+            step(&mut tab);
+            settle(tab.cx);
+            assert!(asked.borrow().is_empty(), "{what} asked which profile for {:?}", asked.borrow());
+            assert!(refused.borrow().is_empty(), "{what} said why on the notice line: {:?}", refused.borrow());
+            let (now, active) = tab.view.read_with(tab.cx, |view, _| (view.tree.clone(), view.active_id()));
+            assert_eq!((now, active), (tree.clone(), login), "{what} split the login zone");
+            assert!(focused(&mut tab, login), "{what} took focus from the login zone");
+        }
+        assert_eq!(tab.zones(), 2);
+        assert_eq!(tab.splits(), vec![false; 6], "its menu offers no split");
+        assert!(!tab.button(ProfileKind::Terminal) && !tab.button(ProfileKind::Agent), "nor its buttons");
+        let can_split = |tab: &mut Tab, id: ZoneId| {
+            tab.view.update_in(tab.cx, |view, window, cx| {
+                [SplitAxis::Horizontal, SplitAxis::Vertical].map(|axis| view.can_split(id, axis, window, cx))
+            })
+        };
+        assert_eq!(can_split(&mut tab, login), [false, false]);
+        assert_eq!(can_split(&mut tab, agent_zone), [true, true], "the agent zone can still be split");
+
+        tab.view.update_in(tab.cx, |view, window, cx| view.focus_zone(agent_zone, window, cx));
+        settle(tab.cx);
+        tab.cx.simulate_keystrokes("ctrl-shift-e");
+        settle(tab.cx);
+        assert_eq!(*asked.borrow(), [agent_zone], "the agent zone's split asks");
+    }
+
     /// The spec's "A profile theme unlike the window's" and "The ring and
     /// the status dot", at the view: an agent zone in a tab whose profile
     /// sets brindle-light is drawn in that theme's zone tokens, keeps the
@@ -2981,5 +3079,61 @@ mod tests {
         let view = tree_view.read_with(cx, |view, _| view.zones[&z2].content.agent_view().cloned()).expect("an agent zone");
         assert_eq!(tree_view.read_with(cx, |view, _| view.active), z2, "the press made it the active zone");
         assert_eq!(cx.update(|window, cx| view.read(cx).focused_stop(window, cx)).as_deref(), Some("prompt"));
+    }
+
+    /// The spec's "Too small to split" (e2e `zone-menu-too-small`, task 2.2
+    /// of `e2e-move-down`): a tab of terminal zones split down five times and
+    /// then right seven times, as the case split it, laid out in a test
+    /// window. The smallest zone's menu has all six splits disabled and
+    /// Close Zone enabled, while the top zone, half the window, can split
+    /// either way. The config has an agent profile, so the agent splits are
+    /// disabled by the size alone.
+    #[test]
+    fn the_smallest_zone_of_a_deep_split_can_only_be_closed() {
+        let mut app = crate::agent::test_support::app();
+        use_config(&mut app, "[[profiles]]\nname = \"Shell\"\n\n[[profiles]]\nname = \"Fake\"\ntype = \"agent\"\ncommand = \"fake\"\n");
+        let ids: Vec<ZoneId> = (1..=13).map(ZoneId).collect();
+        let mut tree = ZoneTree::new(ids[0]);
+        for (ix, id) in ids.iter().enumerate().skip(1) {
+            let axis = if ix <= 5 { SplitAxis::Vertical } else { SplitAxis::Horizontal };
+            assert!(tree.split(ids[ix - 1], axis, *id), "split zone {}", ix);
+        }
+        let zones = ids
+            .iter()
+            .map(|id| {
+                let terminal = app.update(|cx| {
+                    let config = Settings::get(cx).config.clone();
+                    cx.new(|cx| Terminal::message("", Theme::default(), &config, cx))
+                });
+                let spec = ZoneSpec { profile: Profile::default_shell(), host: Host::Local, theme: Theme::default(), font_size: None };
+                (*id, spec, ZoneStart::Terminal(terminal))
+            })
+            .collect();
+        let (smallest, top) = (ids[12], ids[0]);
+        let (view, cx) = app.add_window_view(|window, cx| ZoneTreeView::from_restored(tree, zones, smallest, window, cx));
+        let requests = Rc::<RefCell<Vec<Vec<ActionRow>>>>::default();
+        let _menus = cx.update(|_, cx| {
+            let requests = requests.clone();
+            cx.subscribe(&view, move |_, request: &ZoneMenuRequest, _| requests.borrow_mut().push(request.rows.clone()))
+        });
+        crate::agent::test_support::settle(cx);
+        assert!(view.read_with(cx, |view, cx| view.zones[&smallest].content.grid(cx)).is_some(), "the zone was laid out");
+
+        let mut menu = |id: ZoneId| {
+            view.update_in(cx, |view, window, cx| view.open_menu(id, Point::default(), None, window, cx));
+            requests.borrow_mut().pop().expect("the zone asked for its menu")
+        };
+        let close_zone = |rows: &[ActionRow]| {
+            rows.iter().find_map(|row| match row {
+                ActionRow::Item { action, enabled } if action.name() == CloseZone.name() => Some(*enabled),
+                ActionRow::Item { .. } | ActionRow::Separator => None,
+            })
+        };
+        let rows = menu(smallest);
+        assert_eq!(split_items(&rows), vec![false; 6], "the smallest zone's splits");
+        assert_eq!(close_zone(&rows), Some(true), "the smallest zone's Close Zone");
+        let rows = menu(top);
+        assert_eq!(split_items(&rows), vec![true; 6], "the top zone's splits");
+        assert_eq!(close_zone(&rows), Some(true), "the top zone's Close Zone");
     }
 }

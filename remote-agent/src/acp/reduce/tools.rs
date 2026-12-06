@@ -885,6 +885,39 @@ mod tests {
         );
     }
 
+    /// Was the e2e case `agent-permission-detail`'s request-only run
+    /// (OpenSpec change `e2e-move-down`): a request whose call the agent
+    /// never sent, with a diff in its content, adds a tool entry holding
+    /// that diff before the permission, which names it.
+    #[test]
+    fn a_permission_for_a_call_never_sent_brings_its_content_in_a_new_entry() {
+        let mut agent = Agent::ready();
+        agent.turn("edit");
+        let request = json!({"jsonrpc": "2.0", "id": "p1", "method": "session/request_permission",
+            "params": {"sessionId": "s1", "options": [{"optionId": "a", "name": "Allow", "kind": "allow_once"}],
+                "toolCall": {"toolCallId": "c2", "title": "Write a file",
+                    "content": [diff_item("notes.txt", "apple\n", "banana\n")]}}});
+        let out = agent.feed(&request.to_string());
+        assert_eq!(
+            shape(&out.events)[..],
+            ["added tool", "tool items", "added permission", "turn blocked"][..]
+        );
+        let tool = *agent.s.process.book.tools.get("c2").expect("a tool entry");
+        let (permission, asked) = agent.last_permission();
+        assert!(tool < permission, "the entry comes before the request");
+        assert!(matches!(asked, Entry::Permission { call: Some(call), .. } if call == "c2"));
+        let entry = tool_entry(&agent, "c2");
+        assert!(matches!(
+            &entry,
+            Entry::Tool { title, status: ToolStatus::Pending, .. } if title == "Write a file"
+        ));
+        assert!(
+            matches!(content_of(&entry).as_slice(), [ToolItem::Diff(_)]),
+            "{:?}",
+            content_of(&entry)
+        );
+    }
+
 
     #[test]
     fn codexs_meta_output_ends_as_one_output_with_its_exit() {
