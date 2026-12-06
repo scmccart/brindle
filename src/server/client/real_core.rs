@@ -824,6 +824,26 @@ mod tests {
         assert!(real.helper().is_file(), "the build itself is kept");
     }
 
+    /// A connection nothing uses any more stops once its core is stopped:
+    /// its reader thread ends at once, starting no core and polling for none
+    /// through the client's `RECONNECT_LIMIT`, and the connection has ended.
+    #[test]
+    fn a_connection_nothing_uses_stops_when_its_core_is_stopped() {
+        let Some(mut real) = RealCore::new("unused") else { return };
+        let connection = real.connect("real-unused", OFFER);
+        assert!(connection.list().unwrap().is_empty());
+        assert!(!connection.reader_finished(), "the reader reads");
+
+        real.stop();
+        let stopped = std::time::Instant::now();
+        // Well before the core it would start `START_AFTER` later.
+        until("the reader's end", super::super::connection::START_AFTER, || connection.reader_finished().then_some(()));
+        assert!(stopped.elapsed() < RECONNECT_LIMIT, "{:?}", stopped.elapsed());
+        assert!(connection.is_dead());
+        let error = connection.list().unwrap_err().to_string();
+        assert!(error.contains("nothing used the connection"), "{error}");
+    }
+
     /// A sink that says when its agent session runs.
     struct Running(mpsc::Sender<()>);
 
