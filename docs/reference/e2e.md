@@ -35,12 +35,21 @@ f.feed(0, &[ready(), titled("Hello.txt file creation")]);
 assert_eq!(f.w.active_title().as_deref(), Some("\"Hello.txt file creation\""));
 ```
 
+**Fed terminals** (task 5.2, design D5) are in `src/workspace/window_tests/fed.rs`. `Window::with_fed_tab` adds a second tab, active and focused, as `Window::with_zone_tab` does, but its zone's terminal is `Terminal::fed` (`cfg(test)`): a terminal with no program whose output comes from the test through the `server::Sink` a session's connection feeds, returned with the window. `Window::output` writes bytes to that sink (`SessionSink::output`) and settles, so they are scanned, parsed and sent through the event gate as a session's output is: OSC 7501 status records and their notifications, OSC 9;4 progress (a report split across two writes meets the sink's one scanner), OSC 3008 contexts, OSC 133 and 633 prompt marks, OSC 2 titles, and OSC 52 clipboard writes reach the terminal and its tab as they do from a session, and what the terminal answers (the 7501 query's reply, a colour query's) is in `Window::written`. `Window::add_fed_tab` adds another, for a test that needs a fed tab behind a newer one. The tests write the bytes a shell would print (`command` and `prompt` give a command marked as Brindle's bash script marks it), so the real scripts stay with the cases that load them (`shell-failed-mark`, `shell-script-line-*`). A zone tree of fed terminals is tested the same way in `src/zone_view.rs` (`two_fed_zones`), for a tab's progress and badge across its zones. For example:
+
+```rust
+let (mut w, mut sink) = Window::with_fed_tab(SHELL);
+w.output(&mut sink, b"\x1b]9;4;1;3");
+w.output(&mut sink, b"0\x1b\\");
+assert_eq!(w.line("progress tab=2").as_deref(), Some("state=normal percent=30"));
+```
+
 What it was found to show (task 2.2's spike, `a_test_window_lays_out_the_terminal_and_a_press_reaches_its_cell`):
 
 - **The terminal is laid out.** GPUI's test platform draws a window whenever it is dirty, with `NoopTextSystem`, whose every glyph advances 0.6 em and whose font metrics are fixed. A tab's `TerminalView` is painted at once: the grid's origin is 13,55 (as in a headless e2e run) and its cell 8.4x18 at the default font size, in a 225x56 grid on the test display's maximized window at scale 2, and the terminal is resized to that grid. A zoom lays it out again in wider or narrower cells, so a test can tell which font-size command ran.
 - **A simulated press reaches a cell.** `simulate_mouse_down` and `simulate_mouse_up` at `GridLayout::cell_center(col, row)` go through the frame's hitboxes to `TerminalView::mouse_down` and `mouse_up`: with SGR mouse reports on (fed as output), the press at column 5, row 2 writes `\e[<0;6;3M` and its release `\e[<0;6;3m`.
 
-What it can't show, so those cases stay in e2e: pixels (nothing is rasterized and the glyph widths are synthetic, so a real font's metrics, fallback and wide glyphs aren't there), the window manager and real window sizes, the system clipboard and the X primary selection of another program (GPUI's test clipboard is the window's own), IME, more than one launch, a real shell or session (a message terminal has no program, and its `feed` bypasses the scanner's OSC finds), and the debug hooks themselves.
+What it can't show, so those cases stay in e2e: pixels (nothing is rasterized and the glyph widths are synthetic, so a real font's metrics, fallback and wide glyphs aren't there), the window manager and real window sizes, the system clipboard and the X primary selection of another program (GPUI's test clipboard is the window's own), IME, more than one launch, a real shell or session (a message or fed terminal has no program: a fed one runs the session's sink, but the bytes are the test's, not a shell's), and the debug hooks themselves.
 
 ## Variables
 
