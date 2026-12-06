@@ -25,12 +25,14 @@
 //! - **Waits** poll within a limit scaled by `BRINDLE_TEST_SLOW`, through
 //!   `test_support::wait`, the app's copy of the real-process tests'
 //!   `wait.rs` (that file names their `BIN` and can't be included here).
+//!   The dial that starts the core is one: it goes through the client's
+//!   own start path, given the fixture's [`CORE_START_LIMIT`] scaled in
+//!   place of Brindle's 2 s `START_LIMIT`, a limit of the app's that these
+//!   tests don't check and that cores started under a loaded machine's
+//!   parallel test binaries missed.
 //! - **At most [`CORES_AT_ONCE`]** fixtures live at once in one test
-//!   process; the next waits in [`RealCore::new`] for one to go. A dial
-//!   that starts a core waits for its ready signal only the client's own
-//!   2 s (`START_LIMIT`), and a binary starting a core in every test thread
-//!   at once, beside others doing the same as CI's parallel runs do,
-//!   starved the cores past it.
+//!   process; the next waits in [`RealCore::new`] for one to go, so a
+//!   binary doesn't start a core in every test thread at once.
 //!
 //! It names nothing above the client's band (`ports R15`): an agent zone's
 //! sink is the test's to make, and given as a [`SessionSink`].
@@ -43,11 +45,11 @@ use std::time::{Duration, SystemTime};
 
 use brindle_remote_protocol::client::{self, VersionRange};
 
-use super::{Connection, Endpoint, Session, SessionSink, SpawnRequest, connect_offering, sys};
+use super::{Connected, Connection, Endpoint, Session, SessionSink, SpawnRequest, connect_offering_within, sys};
 use crate::server::agent::AgentSpawnRequest;
 use crate::test_support::TempDir;
 use crate::test_support::capability::{Capability, skip};
-use crate::test_support::wait::{eventually, until};
+use crate::test_support::wait::{self, eventually, until};
 
 /// How long a role may take to go after `brindle-remote stop`: a holder
 /// hangs its sessions up first (`SIGHUP`, then `SIGKILL` a second later).
@@ -56,10 +58,16 @@ const STOP_LIMIT: Duration = Duration::from_secs(10);
 /// How long a test waits for what a session says.
 pub const HEARD_LIMIT: Duration = Duration::from_secs(10);
 
+/// How long a dial waits for the ready signal of a core it starts, before
+/// [`wait::limit`]'s scale: the fixture's own limit, as [`HEARD_LIMIT`] is,
+/// not Brindle's `START_LIMIT`, which no test here checks. The client's
+/// start path ends at the ready signal, so a passing start waits no longer.
+const CORE_START_LIMIT: Duration = Duration::from_secs(10);
+
 /// How many fixtures one test process keeps at once: as many real cores as
 /// its tests ran before the agent zone's own (two of the fixture's, two of
-/// the client's), which started within the client's limit in 20 test
-/// binaries run in parallel.
+/// the client's), so a binary starts few cores at once however many test
+/// threads it runs.
 const CORES_AT_ONCE: usize = 4;
 
 /// The fixtures alive in this process, and the signal that one went.
@@ -321,10 +329,16 @@ impl RealCore {
     /// threads. Its token is `token`: a core closes a connection when a
     /// newer one says the same.
     pub fn connect(&self, token: &str, offer: VersionRange) -> Arc<Connection> {
-        let connected = connect_offering(&self.endpoint, token, offer).unwrap_or_else(|error| {
-            panic!("dialling the real core: {error:#}\n{}", self.logs())
-        });
+        let connected = self.dial(token, offer);
         Connection::start(self.endpoint.clone(), token, connected).unwrap()
+    }
+
+    /// Dials the server as [`RealCore::connect`] does, past `WELCOME`,
+    /// starting no threads.
+    pub fn dial(&self, token: &str, offer: VersionRange) -> Connected {
+        let start_limit = wait::limit(CORE_START_LIMIT);
+        connect_offering_within(&self.endpoint, token, offer, start_limit)
+            .unwrap_or_else(|error| panic!("dialling the real core: {error:#}\n{}", self.logs()))
     }
 
     /// Writes `lines` as a script for the fake agent to play (its format is

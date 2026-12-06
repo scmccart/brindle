@@ -580,10 +580,21 @@ pub fn connect(endpoint: &Endpoint, token: &str) -> Result<Connected> {
 /// [`connect`], offering the client protocols `offer`: the tests' way to
 /// reach protocol 4 while Brindle's own offer stops below it.
 pub fn connect_offering(endpoint: &Endpoint, token: &str, offer: client::VersionRange) -> Result<Connected> {
+    connect_offering_within(endpoint, token, offer, START_LIMIT)
+}
+
+/// [`connect_offering`], waiting up to `start_limit` for the ready byte of
+/// a core it starts ([`start_core_within`]): Brindle's is [`START_LIMIT`].
+fn connect_offering_within(
+    endpoint: &Endpoint,
+    token: &str,
+    offer: client::VersionRange,
+    start_limit: Duration,
+) -> Result<Connected> {
     let stream = match try_connect(endpoint)? {
         Some(stream) => stream,
         None => {
-            start_core(endpoint)?;
+            start_core_within(endpoint, start_limit)?;
             connect_started(endpoint)?
         }
     };
@@ -673,8 +684,15 @@ fn start_failure(start: &Start, limit: Duration) -> Option<String> {
 /// outlives it (Linux: `serve --ready-fd 3`, a double fork and `setsid`;
 /// Windows: `launch serve --ready-handle N` from the per-build copy).
 pub fn start_core(endpoint: &Endpoint) -> Result<()> {
-    let start = sys::start(endpoint, START_LIMIT)?;
-    let Some(reason) = start_failure(&start, START_LIMIT) else {
+    start_core_within(endpoint, START_LIMIT)
+}
+
+/// [`start_core`], waiting up to `limit` for the ready byte: Brindle's is
+/// [`START_LIMIT`], and only the real-core fixture's tests
+/// (`client::real_core`) give another.
+fn start_core_within(endpoint: &Endpoint, limit: Duration) -> Result<()> {
+    let start = sys::start(endpoint, limit)?;
+    let Some(reason) = start_failure(&start, limit) else {
         return Ok(());
     };
     bail!(
@@ -1033,7 +1051,8 @@ mod tests {
         };
         assert!(try_connect(&endpoint).unwrap().is_none(), "no core yet");
 
-        let connected = connect(&endpoint, "real-1").unwrap();
+        // Brindle's dial, through the fixture: it starts the core.
+        let connected = real.dial("real-1", BRINDLE_PROTOCOLS);
         assert_eq!(connected.welcome.protocol, BRINDLE_PROTOCOLS.max);
         let core = connected.welcome.pid;
         assert_ne!(core, std::process::id());
