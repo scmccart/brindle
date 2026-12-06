@@ -823,6 +823,17 @@ mod tests {
         terminal.until_output("got hello");
         assert_eq!(terminal.until_exited(), Some(0), "{:?}", terminal.said);
         assert!(!sys::server_processes(real.endpoint()).unwrap().is_empty(), "the server runs");
+        // Brindle has no console host of its own: they belong to the
+        // holder (`windows-conpty-host`'s check of Brindle's children).
+        #[cfg(windows)]
+        {
+            let hosts: Vec<String> = sys::child_images(std::process::id())
+                .unwrap()
+                .into_iter()
+                .filter(|image| image.eq_ignore_ascii_case("OpenConsole.exe") || image.eq_ignore_ascii_case("conhost.exe"))
+                .collect();
+            assert!(hosts.is_empty(), "console hosts under the test process: {hosts:?}");
+        }
 
         real.stop();
         assert!(sys::server_processes(real.endpoint()).unwrap().is_empty());

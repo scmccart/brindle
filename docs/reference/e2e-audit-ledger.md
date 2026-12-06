@@ -2431,16 +2431,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 
 ## Batch: windows
 
-### windows-conpty-host
-- Asserts: a cmd tab's console host under the holder is OpenConsole.exe (no conhost.exe), cmd.exe is the holder's child, Brindle has no console-host child, holders.log has the packaged-ConPTY line, and the screen shows `hello-host`.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. Every check but the screen reads the holder's process tree and log, which the real-process tier already reads on Windows: `remote-agent/tests/launch.rs::an_elevated_holder_s_conpty_host_runs_from_the_protected_extraction` lists a real holder's OpenConsole.exe children with `children_named`, but only when elevated and without the log line or the program's parent. `remote-agent/src/server/platform/windows/pty.rs::the_sessions_environment_picks_the_host` checks the packaged choice in-process only. Brindle runs no pseudoconsole of its own (docs/code-map.md: no in-process fallback), so "no host under Brindle" is a property of the client, checkable from a client-real-core test's own process. The screen text is held by every staying Windows shell case (windows-pwsh-integration, windows-flood-responsive). A's "the OS" is a real ConPTY under a real holder, which real-process tests run.
-- Lower tier: real-process, `remote-agent/tests/holder.rs` (Windows): spawn cmd through a holder, unelevated, and assert the holder's children hold OpenConsole.exe and cmd.exe and no conhost.exe, and its stderr log has `conpty: sessions use ConPTY ` (skipped as the PackagedConpty capability is today). Client side, `src/server/client`: a session started against a real `brindle-remote` leaves the test process with no OpenConsole/conhost child.
-- Harness: real-process, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: eba651bb44e6
-
 ### windows-passthrough
 - Asserts: a pwsh script's OSC 9 becomes a notification in BRINDLE_NOTIFY_LOG, its `?1000h`/`?1006h` set the mouse modes in the dump, and its OSC 11 query gets Brindle's e2e-theme answer, which the script reads back through the console input (`reply=ESC]11;rgb:1010/1414/1818`).
 - Verdict: MOVE
@@ -2540,7 +2530,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: 050b82831ee3
+- Hash: 6df31ec76a5b
 
 ### windows-elevation-badge
 - Asserts: on an elevated runner the tab whose program runs elevated shows `tab=1 kind=privileged label="Administrator" draw=icon`; unelevated, no badge (and the elevated half skips).
@@ -2562,7 +2552,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Holds the join for: windows-agent-markdown (deleted as covered in parts, e2e-move-down)
 - Confidence: high
-- Hash: f82985e6d18a
+- Hash: fe75600ae999
 
 ### windows-agent-attach
 - Holds the composed path: an agent zone, Windows (`testing R19`)
