@@ -1571,3 +1571,140 @@ fn a_continued_agent_has_the_users_model_and_mode_set_back() {
     assert_eq!(notices.iter().filter(|notice| notice.contains("Mode: ")).count(), 1, "the user's mode notice alone: {notices:?}");
     real.stop();
 }
+
+// ---- attachments (e2e `C/attach.rs` and `C/images.rs`, task 4.4) ----
+
+/// `agentCapabilities` taking embedded context, as every captured agent
+/// does.
+const EMBEDS: &str = r#"{"promptCapabilities":{"embeddedContext":true}}"#;
+
+impl Window {
+    /// Attach File… with `path` typed into its prompt and confirmed.
+    fn attach_file(&mut self, path: &str) {
+        self.action("agent_attach_file");
+        self.send(path);
+        self.action("picker_confirm");
+    }
+
+    /// The active zone's `--- draft` lines, after `draft `.
+    fn drafts(&mut self) -> Vec<String> {
+        self.lines_of("draft")
+    }
+}
+
+/// `agent-attach-file`: Attach File… drafts each typed path as a link
+/// (`a.rs`, then `b.rs`); backspace at the start of the empty prompt takes
+/// the last, Clear Attachments every one; `sub/d.rs` is named `d.rs`;
+/// escape from the path's prompt attaches nothing. Sent, the prompt keeps
+/// the link, and the agent gets it, through the client and the core, as a
+/// `resource_link` to the file in its session's directory.
+#[test]
+fn attached_files_are_links_the_agent_gets_in_its_directory() {
+    let Some(mut real) = RealAgents::scripted("ws-attach", FAKE_PROFILE, |work| {
+        let mut steps = ready_steps(Some(&work.join("file.jsonl")), EMBEDS);
+        steps.extend(answers("Hello!"));
+        vec![steps]
+    }) else {
+        return;
+    };
+    let record = real.core.work().join("file.jsonl");
+    real.w.launch_profile("Fake");
+    real.until_agent("state=ready");
+    real.w.attach_file("a.rs");
+    assert_eq!(real.w.drafts(), [r#"index=0 kind=link path="a.rs" name="a.rs""#]);
+    real.w.attach_file("b.rs");
+    assert_eq!(real.w.drafts().get(1).map(String::as_str), Some(r#"index=1 kind=link path="b.rs" name="b.rs""#));
+    real.w.keys("backspace");
+    real.w.attach_file("c.rs");
+    assert_eq!(real.w.drafts().get(1).map(String::as_str), Some(r#"index=1 kind=link path="c.rs" name="c.rs""#), "backspace took b.rs");
+    real.w.action("agent_clear_attachments");
+    real.w.attach_file("sub/d.rs");
+    let only = r#"index=0 kind=link path="sub/d.rs" name="d.rs""#;
+    assert_eq!(real.w.drafts(), [only], "Clear Attachments took both");
+    real.w.action("agent_attach_file");
+    real.w.send("nope.rs");
+    real.w.keys("escape");
+    assert_eq!(real.w.drafts(), [only], "escape attached");
+
+    real.w.send("read it");
+    real.w.keys("enter");
+    real.until("the answer", |w| w.dump().contains(ANSWERED));
+    assert!(real.w.lines_of("entry").contains(&"1 user attachments=1 \"read it\"".to_string()), "the dump:\n{}", real.w.dump());
+    assert_eq!(real.w.lines_of("attached"), [format!("entry=1 {only}")]);
+    let prompts = recorded(&record, "session/prompt");
+    let [prompt] = prompts.as_slice() else { panic!("not one prompt: {prompts:?}") };
+    let parts = prompt["prompt"].as_array().cloned().unwrap_or_default();
+    let links: Vec<&serde_json::Value> = parts.iter().filter(|part| part["type"] == "resource_link").collect();
+    let [link] = links.as_slice() else { panic!("not one link: {parts:?}") };
+    let cwd = recorded(&record, "session/new")[0]["cwd"].as_str().expect("the session's directory").to_string();
+    let expected = format!("file://{}/sub/d.rs", cwd.trim_end_matches('/'));
+    assert_eq!((link["uri"].as_str(), link["name"].as_str()), (Some(expected.as_str()), Some("d.rs")), "{link}");
+    real.stop();
+}
+
+/// `len` bytes that are a PNG by their signature, the rest from `seed` (a
+/// xorshift).
+fn png(len: usize, seed: u64) -> Vec<u8> {
+    let mut state = seed | 1;
+    let mut bytes: Vec<u8> = (0..len)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as u8
+        })
+        .collect();
+    bytes[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+    bytes
+}
+
+/// `agent-image-bounds`: files taken by the active agent zone as a drop
+/// gives them (`Workspace::attach_file_to_active`, what `--attach-file`
+/// calls): a PNG over 5 MiB is refused on the window's notice line with
+/// nothing drafted; of three 3 MiB PNGs, the third, bringing the prompt's
+/// images past 8 MiB, is refused, the two before kept; a TIFF, no image by
+/// its bytes, is a link with its full path.
+#[test]
+fn an_image_past_the_bounds_is_refused_on_the_notice_line_and_a_tiff_is_a_link() {
+    const MIB: usize = 1024 * 1024;
+    let dir = crate::test_support::TempDir::new("ws-image-bounds");
+    let file = |name: &str, bytes: &[u8]| {
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).expect("the test's file");
+        path
+    };
+    // Each run in a window of its own, as each was a launch: the notice
+    // line joins the notices it shows.
+    let zone = || {
+        let mut f = FakeAgents::new(FAKE_PROFILE);
+        f.w.launch_profile("Fake");
+        f.feed(0, &[ready()]);
+        f
+    };
+    let attach = |f: &mut FakeAgents, path: &Path| {
+        f.w.ws.update(f.w.cx, |ws, cx| ws.attach_file_to_active(path, cx));
+        f.w.settle_agents();
+    };
+    let mut f = zone();
+    attach(&mut f, &file("big.png", &png(5 * MIB + 1, 1)));
+    assert_eq!(f.w.drafts(), Vec::<String>::new(), "big: drafted");
+    // The dump quotes the notice line's text.
+    assert_eq!(f.w.line("config"), Some(format!("{:?}", "big.png is 5 MiB, and an attachment takes at most 5 MiB")));
+
+    let mut f = zone();
+    for (name, seed) in [("a.png", 2), ("b.png", 3), ("c.png", 4)] {
+        attach(&mut f, &file(name, &png(3 * MIB, seed)));
+    }
+    let tiff = file("scan.tiff", b"II*\0\x08\0\0\0 a TIFF's header");
+    attach(&mut f, &tiff);
+    let drafts = f.w.drafts();
+    assert_eq!(drafts.len(), 3, "{drafts:?}");
+    assert!(drafts[0].starts_with(r#"index=0 kind=image type=png name="a.png""#), "{drafts:?}");
+    assert!(drafts[1].starts_with(r#"index=1 kind=image type=png name="b.png""#), "{drafts:?}");
+    assert_eq!(drafts[2], format!(r#"index=2 kind=link path="{}" name="scan.tiff""#, tiff.display()));
+    assert_eq!(
+        f.w.line("config"),
+        Some(format!("{:?}", "c.png would bring the prompt's images to 9 MiB, and a prompt takes at most 8 MiB of images"))
+    );
+    assert!(f.calls(0).is_empty(), "nothing was sent before the prompt");
+}

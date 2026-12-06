@@ -420,16 +420,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: eca68423a754
 
-### agent-attach-file
-- Asserts: Attach File… drafts `a.rs` and `b.rs`; backspace at the start removes the last; Clear Attachments removes all; `sub/d.rs` is named `d.rs`; escape attaches nothing; sent, the agent gets a `resource_link` resolved against its session directory.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. A's reason is that `Workspace::ask_attach_file` needs an agent zone in a `Workspace`, the missing `workspace-agent` harness. A link is not uploaded; it goes in the prompt and the core resolves it (`an_attached_text_is_embedded_…` checks a relative link only by its tail, so B's extra real-process assertion is fair).
-- Lower tier: a `Workspace` test with a fake-sink agent zone: dispatch `AgentAttachFile`, type a path, confirm or escape, dispatch `AgentClearAttachments`, assert the drafts and the `PromptWith` link; a real-process assertion that a relative link resolves to exactly the session's cwd.
-- Harness: workspace-agent, real-process
-- Join held by: n/a
-- Confidence: medium
-- Hash: 4897c4bf0552
-
 ### agent-attach-bounds
 - Asserts: a ninth Attach File… is refused on the notice line with eight kept; a 5.1 MiB output is refused with its size and the 5 MiB limit, the terminal keeping focus; a 120 KB output is sent whole as a link to its kept file of that size.
 - Verdict: MOVE
@@ -450,16 +440,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Holds the join for: terminal-to-agent-output (deleted as covered in parts, e2e-move-down)
 - Confidence: high
 - Hash: f48678513920
-
-### agent-image-bounds
-- Asserts: a PNG over 5 MiB is refused on the notice line with nothing drafted; a third 3 MiB PNG passing 8 MiB is refused, the two before kept; a TIFF by its bytes is a link draft with its full path.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. A's two join holders don't stay: `agent-image-attach` and `agent-attach-bounds` both settle as `MOVE` here. `agent-image-restore` holds `--attach-file` reading a file into the draft, but no staying case runs an attachment refusal reaching the notice line, so the parts have no join.
-- Lower tier: a `Workspace` test with a fake-sink agent zone: attach (as `--attach-file` does) a 5 MiB+ PNG, three 3 MiB PNGs and a TIFF, assert the drafts and the notice line.
-- Harness: workspace-agent
-- Join held by: n/a
-- Confidence: medium
-- Hash: bd5dbfd9281e
 
 ### agent-image-restore
 - Asserts: quit with a sent image in the conversation and a waiting prompt's image; the relaunched zone shows the entry's image line (`name="one.png" bytes=2048 state=closed`) and the waiting prompt, both files are still kept with their hashes, and one prompt was sent.
