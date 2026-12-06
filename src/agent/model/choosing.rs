@@ -317,13 +317,18 @@ impl ChatModel {
 
     /// Where an agent the conversations palette lists through is: starting,
     /// able to list, or unable to, and why (decision 3: a login needed, or
-    /// the failure's text). `command` and `endpoint` are what the alert
-    /// names.
+    /// the failure's text). An agent choosing or ready is still starting
+    /// until its session is handed to the zone (`agents-client-state-fixes`
+    /// decision 2), since no list can go before. `command` and `endpoint`
+    /// are what the alert names.
     pub fn lister_state(&self, command: &str, endpoint: &str) -> ListerState {
         match &self.phase {
             AgentPhase::Connecting | AgentPhase::Live(AgentState::Starting) => ListerState::Starting,
             AgentPhase::Live(AgentState::Choosing { .. } | AgentState::Ready { .. }) if self.life == SessionLife::Open => {
-                ListerState::Lists
+                match self.handle {
+                    SessionHandle::Starting => ListerState::Starting,
+                    SessionHandle::Running => ListerState::Lists,
+                }
             }
             AgentPhase::Live(AgentState::LoginRequired { .. } | AgentState::LoggingIn { .. }) => {
                 ListerState::Failed(format!("{} needs a login: open the profile to log in", self.profile))
@@ -469,6 +474,25 @@ mod tests {
         exited.feed(&[agent_state(AgentState::Exited { code: Some(2), stderr: String::new() })]);
         assert_eq!(exited.model.zone_run(), ZoneRun::Stopped);
         assert_eq!(exited.model.lister_state("f", "A8"), ListerState::Failed("Fake exited with status 2".into()));
+    }
+
+    /// An agent choosing, or ready, before its session is handed to the
+    /// zone is still starting to a palette, which asks for its list only
+    /// once the session runs: a list asked before would be held back, and
+    /// the palette told the agent is still starting.
+    #[test]
+    fn a_lister_starts_until_its_session_runs() {
+        let mut zone = Zone { shared: AgentShared::new(), model: ChatModel::choosing("Fake", None, None, "~/src/app") };
+        zone.feed(&[choosing(None)]);
+        assert_eq!(zone.model.lister_state("f", "A8"), ListerState::Starting, "choosing, the session not handed over");
+        zone.model.session_running();
+        assert_eq!(zone.model.lister_state("f", "A8"), ListerState::Lists);
+
+        let mut idle = Zone::starting(None);
+        idle.feed(&[ready()]);
+        assert_eq!(idle.model.lister_state("f", "A8"), ListerState::Starting, "ready, the session not handed over");
+        idle.model.session_running();
+        assert_eq!(idle.model.lister_state("f", "A8"), ListerState::Lists);
     }
 
     /// A list's refusal loses the core's `session N: `, and the agent that
