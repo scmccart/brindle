@@ -20,13 +20,18 @@ struct Window {
 impl Window {
     /// The window, its app's config `toml` (bound as the app binds it: the
     /// default keys, then the config's), its one tab's terminal focused.
+    /// The config's findings are reported as a loaded file's are
+    /// (`Config::load_or_default`): the parse's, then its themes'.
     fn new(toml: &str) -> Self {
         let app = gpui::TestAppContext::single();
-        let config = Config::parse(toml).expect("the test config").config;
+        let loaded = Config::parse(toml).expect("the test config");
+        let mut findings = loaded.findings;
+        findings.extend(loaded.config.findings());
+        let (config, report) = (loaded.config, crate::config::ConfigReport { error: None, findings });
         app.update(|cx| {
             brindle_ui::init(cx);
             Settings::set_ui_theme(&Theme::default(), cx);
-            cx.set_global(Settings::new(config, crate::config::ConfigReport::default(), Vec::new()));
+            cx.set_global(Settings::new(config, report, Vec::new()));
             crate::actions::bind_keys(cx);
             notify::Notifier::init_for_test(cx);
         });
@@ -596,4 +601,32 @@ fn a_right_click_with_an_empty_clipboard_keeps_the_selection() {
         assert_eq!(String::from_utf8_lossy(&w.written()), "", "{clipboard:?}: the right-click wrote");
         assert_eq!(w.feedback(), Some(FeedbackKind::NothingToPaste), "{clipboard:?}");
     }
+}
+
+// ---- the config line (e2e `tmux-legacy-config`) ----
+
+/// `tmux-legacy-config`: a config a version with tmux support left behind,
+/// with its `tmux` and `tmux (classic)` profiles and `tmux_session_end`,
+/// loads with no error, and the window's config line names each removed
+/// key. (Its state file is `main.rs`'s
+/// `a_state_file_with_a_tmux_entry_restores_its_local_tabs`.)
+#[test]
+fn the_removed_tmux_keys_are_named_on_the_config_line() {
+    let legacy = format!(
+        "tmux_session_end = \"ask\"\n{SHELL}\n[[profiles]]\nname = \"tmux\"\ntmux = \"control\"\ntmux_session = \"main\"\n\n\
+         [[profiles]]\nname = \"tmux (classic)\"\ntmux = \"plain\"\ntmux_session = \"main\"\n"
+    );
+    let mut w = Window::new(&legacy);
+    let line = w.line("config").expect("no config line");
+    assert!(line.starts_with("\"Config: "), "the config didn't load: {line}");
+    for want in [
+        "tmux_session_end is ignored",
+        "profile \\\"tmux\\\": tmux is ignored",
+        "profile \\\"tmux\\\": tmux_session is ignored",
+        "profile \\\"tmux (classic)\\\": tmux is ignored",
+        "profile \\\"tmux (classic)\\\": tmux_session is ignored",
+    ] {
+        assert!(line.contains(want), "the config line doesn't name {want:?}: {line}");
+    }
+    assert_eq!(w.tabs(), (1, Some(0)), "the window's tabs");
 }

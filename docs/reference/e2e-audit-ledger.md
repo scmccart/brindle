@@ -1812,6 +1812,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Lower tier: none
 - Harness: n/a
 - Join held by: n/a
+- Holds the join for: restore-merge-windows and tmux-legacy-config (moved to unit and Workspace tests, e2e-move-down: the state file read by `recorded_window` and restored into the window)
 - Confidence: high
 - Hash: c752178e5ad3
 
@@ -1834,16 +1835,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: medium
 - Hash: 5cccf9050d6c
-
-### restore-merge-windows
-- Asserts: a written state file with two windows restores as one window with every tab in order (`one`, `two*`, `three`) and the first window's active tab, and the next record has one window.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. The merge is `src/session.rs::merging_windows_keeps_every_tab_and_the_first_windows_layout`, but its call is `recorded_window` in src/main.rs, which passes `state.windows` to it. A's join holder, tmux-legacy-config, restores a one-window file, the default, so a `recorded_window` that dropped the later windows would pass it, and I settle that case MOVE anyway. A unit test of `recorded_window` on a temp state directory with two windows closes the gap; the Workspace restore of the merged window is restore-local-tabs's line.
-- Lower tier: unit in `src/main.rs`: `recorded_window` on a temp state directory holding two windows gives the merged window, tabs in order, the first non-empty window's active index.
-- Harness: unit
-- Join held by: n/a
-- Confidence: medium
-- Hash: 6e407759c236
 
 ### restore-forget-on-exit
 - Asserts: the only tab's shell exiting closes the window and quits, leaving no window recorded; the next launch is normal and logs no complaint about the state.
@@ -1874,16 +1865,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: high
 - Hash: 49f46435c438
-
-### tmux-legacy-config
-- Asserts: a config with the removed tmux keys and a state file with a tmux entry between two local tabs load: the local tabs restore in order (`one*`, `two`), the config line names each ignored key, no tmux entry is saved again; the `tmux (classic)` profile opens a shell with no `TMUX`.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. Single launches from written files. The parts are unit-tested: `src/config.rs::the_removed_tmux_keys_still_load` (one finding per key, profile keys named, the profile runs the default shell), `src/session.rs::old_tmux_entries_are_skipped` (local tabs in order, the active index following, no tmux entry saved). What isn't tested below is those findings on a Workspace's config line and the restore of the parsed window, which a Workspace built from the legacy config's `Settings` (made with `Settings::from_platform(config, report)`, as main.rs and `apply_config` make it) checks. The classic tab with no `TMUX` is Brindle passing its own environment, which it lacks here.
-- Lower tier: view integration in `src/workspace.rs`: a Workspace from the legacy config's Settings, restoring the parsed two-tab window; assert its config line names each finding and its tabs' order and active tab.
-- Harness: workspace-terminal
-- Join held by: n/a
-- Confidence: medium
-- Hash: 98f975a59545
 
 ### local-server-close-zone
 - Asserts: close_zone ends the zone's program and leaves the tab with the other zone (no zones line, `left-zone` shown); quitting leaves that zone's session detached. Linux and Windows.

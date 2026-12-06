@@ -3538,6 +3538,57 @@ mod tests {
         assert_eq!((detached.is_empty(), first, then), (true, Opens::Restore(recorded), Some(Opens::Attach(7, Err(why.into())))));
     }
 
+    /// A state directory whose `session.toml` is `text`.
+    fn state_dir(name: &str, text: &str) -> crate::test_support::TempDir {
+        let dir = crate::test_support::TempDir::new(name);
+        std::fs::write(session::state_path(&dir), text).unwrap();
+        dir
+    }
+
+    /// A recorded local tab of the `Shell` profile titled `title`.
+    fn titled(title: &str) -> String {
+        format!("[[windows.tabs]]\nkind = \"local\"\nprofile = \"Shell\"\ntitle = \"{title}\"\n")
+    }
+
+    /// The titles of `window`'s tabs, and its active tab's index.
+    fn titles(window: &WindowState) -> (Vec<&str>, usize) {
+        let titles = window
+            .tabs
+            .iter()
+            .map(|tab| match tab {
+                session::TabState::Local { title, .. } => title.as_deref().unwrap_or("-"),
+                session::TabState::Skipped => "skipped",
+            })
+            .collect();
+        (titles, window.active)
+    }
+
+    /// `restore-merge-windows`: a state file from before Brindle had one
+    /// window, recording two, is read as the one window a launch restores:
+    /// every window's tabs in order, with the first window's active tab and
+    /// size.
+    #[test]
+    fn a_state_file_of_two_windows_restores_as_one() {
+        let window = |active: usize| format!("[[windows]]\nwidth = 1000.0\nheight = 660.0\nactive = {active}\n\n");
+        let text = format!("version = 1\n\n{}{}{}\n{}{}", window(1), titled("one"), titled("two"), window(0), titled("three"));
+        let dir = state_dir("merge-windows", &text);
+        let restored = recorded_window(&dir).expect("a window to restore");
+        assert_eq!(titles(&restored), (vec!["one", "two", "three"], 1));
+        assert_eq!((restored.width, restored.height), (Some(1000.0), Some(660.0)));
+    }
+
+    /// `tmux-legacy-config`'s state file: a control-mode session's entry,
+    /// as a version with tmux support wrote it, between two local tabs, the
+    /// first active. The two local tabs restore in order, the first active.
+    #[test]
+    fn a_state_file_with_a_tmux_entry_restores_its_local_tabs() {
+        let tmux = "[[windows.tabs]]\nkind = \"tmux\"\nprofile = \"tmux\"\nsession = \"work\"\n";
+        let text = format!("version = 1\n\n[[windows]]\nactive = 0\n\n{}\n{tmux}\n{}", titled("one"), titled("two"));
+        let dir = state_dir("tmux-legacy", &text);
+        let restored = recorded_window(&dir).expect("a window to restore");
+        assert_eq!(titles(&restored), (vec!["one", "two"], 0));
+    }
+
     #[test]
     fn fault_switches_are_listed_only_in_debug_builds() {
         let listed = fault_switches();
