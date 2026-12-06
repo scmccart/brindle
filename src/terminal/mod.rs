@@ -22,6 +22,9 @@ pub mod process;
 pub mod search;
 #[cfg(any(target_os = "linux", windows))]
 mod server;
+/// The sink a fed terminal's output goes through ([`Terminal::fed`]).
+#[cfg(all(test, any(target_os = "linux", windows)))]
+pub(crate) use self::server::Sink;
 pub use crate::grid_size::GridSize;
 // Moved to `brindle-term-core`, which the server core shares.
 pub use brindle_term_core::emulator::MIN_COLS;
@@ -320,8 +323,8 @@ pub struct Terminal {
     pub last_activity: Instant,
     /// Pending flush of a synchronized update (mode 2026).
     sync_flush: Option<Task<()>>,
-    /// What [`Terminal::write`] gave a message terminal, which has no
-    /// program to take it: the stand-in a unit test reads in place of a
+    /// What [`Terminal::write`] gave a message or fed terminal, which has
+    /// no program to take it: the stand-in a unit test reads in place of a
     /// session's input ([`Terminal::written`]).
     #[cfg(test)]
     written: Mutex<Vec<u8>>,
@@ -643,6 +646,29 @@ impl Terminal {
         let mut this = Self::new(term, listener, rx, Backend::Remote, parser, marks, size, theme, config, cx);
         this.feed(text.as_bytes(), cx);
         this
+    }
+
+    /// A terminal whose output comes from a test (OpenSpec change
+    /// `e2e-move-down`, design D5), through the returned [`server::Sink`]:
+    /// the sink a session's connection feeds, so what the test writes to
+    /// it (`SessionSink::output`) is scanned, parsed and sent on as a
+    /// session's output is, and its finds, marks, status records and
+    /// replies are the production ones. It has no program and no
+    /// connection: what it would send its program (query replies, typed
+    /// input) is read from [`Terminal::written`]. The sink's terminal
+    /// counts as laid out, as one in a test window is.
+    #[cfg(all(test, any(target_os = "linux", windows)))]
+    pub(crate) fn fed(theme: Theme, config: &Config, cx: &mut gpui::App) -> (gpui::Entity<Self>, server::Sink) {
+        let (listener, rx) = Listener::channel();
+        let size = GridSize::default();
+        let term = Arc::new(FairMutex::new(Term::new(term_config(config), &size, listener.clone())));
+        let parser = Arc::new(Mutex::new(parser_for(&Host::Local)));
+        let marks = Arc::new(Mutex::new(Marks::default()));
+        let laid_out = Arc::new(AtomicBool::new(true));
+        let sink =
+            server::Sink::new(term.clone(), parser.clone(), marks.clone(), listener.clone(), "feed a test".into(), laid_out);
+        let terminal = gpui::AppContext::new(cx, |cx| Self::new(term, listener, rx, Backend::Remote, parser, marks, size, theme, config, cx));
+        (terminal, sink)
     }
 
     /// Feeds a message terminal its text. A server session's output is
@@ -1043,7 +1069,8 @@ impl Terminal {
         }
     }
 
-    /// The bytes [`Terminal::write`] has given this message terminal.
+    /// The bytes [`Terminal::write`] has given this message or fed
+    /// terminal ([`Terminal::fed`]).
     #[cfg(test)]
     pub fn written(&self) -> Vec<u8> {
         self.written.lock().clone()
@@ -2793,5 +2820,72 @@ mod tests {
         notable.set_elevation(Elevation::Elevated);
         assert!(notable.hang_up());
         assert_eq!(badge_of(&notable), None);
+    }
+
+    // ---- a fed terminal (OpenSpec change `e2e-move-down`, task 5.1) ----
+
+    /// A [`Terminal::fed`] in a test app, its sink, and the app, whose
+    /// executor runs the terminal's event task when the test settles it.
+    #[cfg(any(target_os = "linux", windows))]
+    fn fed() -> (gpui::TestAppContext, gpui::Entity<Terminal>, Sink) {
+        let cx = gpui::TestAppContext::single();
+        let (terminal, sink) = cx.update(|cx| Terminal::fed(Theme::default(), &Config::default(), cx));
+        (cx, terminal, sink)
+    }
+
+    /// Output into a fed terminal through its sink, then the terminal's
+    /// event task until it has taken it.
+    #[cfg(any(target_os = "linux", windows))]
+    fn output(cx: &mut gpui::TestAppContext, sink: &mut Sink, bytes: &[u8]) {
+        use crate::server::SessionSink as _;
+        sink.output(bytes);
+        cx.run_until_parked();
+    }
+
+    /// An OSC 133 `A` reaches a fed terminal both ways a session's does: as
+    /// a mark, which the parser puts on its line, and as a find, which ends
+    /// the program's running status records.
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn a_prompt_mark_fed_through_the_sink_reaches_the_terminal() {
+        let (mut cx, terminal, mut sink) = fed();
+        output(&mut cx, &mut sink, b"\x1b]7501;state=working:id=a:app=cargo\x1b\\");
+        let records = terminal.read_with(&cx, |t, _| t.status().describe());
+        assert_eq!(records, "--- status state=working id=\"a\" app=\"cargo\"\n");
+        output(&mut cx, &mut sink, b"\x1b]133;A\x07$ ");
+        terminal.read_with(&cx, |t, _| {
+            assert!(t.has_prompt_marks(), "no prompt mark");
+            assert_eq!(t.status().describe(), "", "the prompt didn't end the working record");
+            assert!(t.screen_text().starts_with("$\n"), "{}", t.screen_text());
+        });
+    }
+
+    /// An OSC 9;4 report written in two pieces, as two reads of a
+    /// connection bring it, is one report: the sink's scanner keeps its
+    /// state between writes.
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn a_progress_report_split_across_two_writes_reaches_the_terminal() {
+        let (mut cx, terminal, mut sink) = fed();
+        output(&mut cx, &mut sink, b"\x1b]9;4;1;3");
+        assert_eq!(terminal.read_with(&cx, |t, _| t.progress()), None, "a report before its end");
+        output(&mut cx, &mut sink, b"0\x1b\\");
+        let progress = terminal.read_with(&cx, |t, _| t.progress().map(|p| p.describe()));
+        assert_eq!(progress.as_deref(), Some("state=normal percent=30"));
+        assert!(terminal.read_with(&cx, |t, _| t.screen_text()).trim().is_empty(), "the report printed");
+    }
+
+    /// An OSC 11 query reaches the emulator, and its reply, the theme's
+    /// background, is what the terminal writes back to its program.
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn a_background_query_fed_through_the_sink_is_answered_in_written() {
+        let (mut cx, terminal, mut sink) = fed();
+        output(&mut cx, &mut sink, b"\x1b]11;?\x07");
+        let (written, background) =
+            terminal.read_with(&cx, |t, _| (t.written(), t.default_color(NamedColor::Background as usize)));
+        let Rgb { r, g, b } = background;
+        let want = format!("\x1b]11;rgb:{r:02x}{r:02x}/{g:02x}{g:02x}/{b:02x}{b:02x}\x07");
+        assert_eq!(String::from_utf8_lossy(&written), want);
     }
 }
