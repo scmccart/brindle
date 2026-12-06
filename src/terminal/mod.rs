@@ -525,17 +525,12 @@ impl Terminal {
         config: &Config,
         cx: &mut Context<Self>,
     ) -> Self {
-        let theme = config.profile_theme(profile);
         #[cfg(any(target_os = "linux", windows))]
         {
-            // A command given instead of the profile's program (`brindle
-            // terminal -e`) is never restored or reattached, so it ends with its tab and with
-            // Brindle. Everything else keeps running when Brindle goes away
-            // without closing it.
-            let closing = Closing::new(command_override.is_some());
-            let (request, doing) =
-                spawn_request(profile, host, command_override, cwd_override, config, dirs::home_dir());
-            Self::start_session(host, request, doing, closing, theme, config, cx)
+            let local = crate::server::client::LocalServer::get(cx).clone();
+            let to = host.clone();
+            let connect = move || crate::server::client::shared(&to, &local);
+            Self::spawn_with(profile, host, command_override, cwd_override, config, connect, cx)
         }
         #[cfg(not(any(target_os = "linux", windows)))]
         {
@@ -543,30 +538,36 @@ impl Terminal {
             log::error!("failed to start a terminal: terminals run in the terminal server, which needs Linux or Windows");
             let text = "\x1b[31mBrindle could not start a terminal:\x1b[0m\r\n\
                         terminals run in the terminal server, which needs Linux or Windows\r\n";
-            Self::message(text, theme, config, cx)
+            Self::message(text, config.profile_theme(profile), config, cx)
         }
     }
 
-    /// A terminal whose session `request` starts on `host`, in the
-    /// background ([`crate::server::client::Session::start`]). The directory
-    /// of a request for this machine is checked there, on the thread that
-    /// starts the session and not on this one, which a path that takes long
-    /// to answer would hold up ([`with_checked_dir`]). A remote host's is a
-    /// path on that host, which the host resolves.
+    /// [`Terminal::spawn`], its session started in the connection `connect`
+    /// gives, in the background ([`crate::server::client::Session::start`],
+    /// which calls `connect` there): `spawn` passes the process's
+    /// connection to `host`'s server, and a test one of its own (the
+    /// `RealCore` fixture's, OpenSpec change `e2e-move-down`). The directory
+    /// of a request for this machine is checked there too, on the thread
+    /// that starts the session and not on this one, which a path that takes
+    /// long to answer would hold up ([`with_checked_dir`]). A remote host's
+    /// is a path on that host, which the host resolves.
     #[cfg(any(target_os = "linux", windows))]
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "private, called by `spawn` with what it already holds; a parameter struct would be a one-use type"
-    )]
-    fn start_session(
+    pub(crate) fn spawn_with(
+        profile: &Profile,
         host: &Host,
-        request: crate::server::client::SpawnRequest,
-        doing: String,
-        closing: Closing,
-        theme: Theme,
+        command_override: Option<(String, Vec<String>)>,
+        cwd_override: Option<std::path::PathBuf>,
         config: &Config,
+        connect: impl FnOnce() -> anyhow::Result<Arc<crate::server::client::Connection>> + Send + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
+        let theme = config.profile_theme(profile);
+        // A command given instead of the profile's program (`brindle
+        // terminal -e`) is never restored or reattached, so it ends with its tab and with
+        // Brindle. Everything else keeps running when Brindle goes away
+        // without closing it.
+        let closing = Closing::new(command_override.is_some());
+        let (request, doing) = spawn_request(profile, host, command_override, cwd_override, config, dirs::home_dir());
         let (listener, rx) = Listener::channel();
         let size = GridSize::default();
         let term = Arc::new(FairMutex::new(Term::new(term_config(config), &size, listener.clone())));
@@ -574,18 +575,16 @@ impl Terminal {
         let marks = Arc::new(Mutex::new(Marks::default()));
         let laid_out = Arc::new(AtomicBool::new(false));
         let sink = server::Sink::new(term.clone(), parser.clone(), marks.clone(), listener.clone(), doing, laid_out.clone());
-        let local = crate::server::client::LocalServer::get(cx).clone();
         let session = match host {
             Host::Local => crate::server::client::Session::start(
-                host.clone(),
-                local,
+                connect,
                 move || {
                     let is_dir = request.cwd.as_deref().is_some_and(|dir| std::path::Path::new(dir).is_dir());
                     with_checked_dir(request, is_dir)
                 },
                 Box::new(sink),
             ),
-            Host::Remote(_) => crate::server::client::Session::start(host.clone(), local, move || request, Box::new(sink)),
+            Host::Remote(_) => crate::server::client::Session::start(connect, move || request, Box::new(sink)),
         };
         let backend = Backend::Server { session, closing, host: host.clone(), laid_out };
         Self::new(term, listener, rx, backend, parser, marks, size, theme, config, cx)
@@ -672,48 +671,6 @@ impl Terminal {
             server::Sink::new(term.clone(), parser.clone(), marks.clone(), listener.clone(), "feed a test".into(), laid_out);
         let terminal = gpui::AppContext::new(cx, |cx| Self::new(term, listener, rx, Backend::Remote, parser, marks, size, theme, config, cx));
         (terminal, sink)
-    }
-
-    /// [`Terminal::spawn`], its session started in the connection `connect`
-    /// gives in place of the process's own connection to `host`'s server
-    /// (OpenSpec change `e2e-move-down`, task 6.2): a test's terminal on
-    /// the `RealCore` fixture, with the request, the sink, and the backend
-    /// a spawn makes, so its typed input reaches a real program and its
-    /// directory is the program's ([`Terminal::working_directory`]). The
-    /// body is [`Terminal::start_session`]'s, `Session::start_with` in
-    /// place of `Session::start`.
-    #[cfg(all(test, any(target_os = "linux", windows)))]
-    #[allow(clippy::too_many_arguments, reason = "`Terminal::spawn`'s arguments and the connection")]
-    pub(crate) fn spawn_on(
-        profile: &Profile,
-        host: &Host,
-        command_override: Option<(String, Vec<String>)>,
-        cwd_override: Option<std::path::PathBuf>,
-        config: &Config,
-        connect: impl FnOnce() -> anyhow::Result<Arc<crate::server::client::Connection>> + Send + 'static,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let theme = config.profile_theme(profile);
-        let closing = Closing::new(command_override.is_some());
-        let (request, doing) =
-            spawn_request(profile, host, command_override, cwd_override, config, dirs::home_dir());
-        let request = match host {
-            Host::Local => {
-                let is_dir = request.cwd.as_deref().is_some_and(|dir| std::path::Path::new(dir).is_dir());
-                with_checked_dir(request, is_dir)
-            }
-            Host::Remote(_) => request,
-        };
-        let (listener, rx) = Listener::channel();
-        let size = GridSize::default();
-        let term = Arc::new(FairMutex::new(Term::new(term_config(config), &size, listener.clone())));
-        let parser = Arc::new(Mutex::new(parser_for(host)));
-        let marks = Arc::new(Mutex::new(Marks::default()));
-        let laid_out = Arc::new(AtomicBool::new(false));
-        let sink = server::Sink::new(term.clone(), parser.clone(), marks.clone(), listener.clone(), doing, laid_out.clone());
-        let session = crate::server::client::Session::start_with(connect, request, Box::new(sink));
-        let backend = Backend::Server { session, closing, host: host.clone(), laid_out };
-        Self::new(term, listener, rx, backend, parser, marks, size, theme, config, cx)
     }
 
     /// Feeds a message terminal its text. A server session's output is
