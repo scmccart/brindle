@@ -537,11 +537,14 @@ impl RealCore {
         // A connection that loses its core starts another from its
         // endpoint's helper. With the link and the test's own builds gone,
         // none can.
-        for dir in [self.temp.join("bin"), self.work.clone()] {
-            if let Err(error) = std::fs::remove_dir_all(&dir) {
-                problem.get_or_insert(format!("can't remove {}: {error}", dir.display()));
-            }
+        let bin = self.temp.join("bin");
+        if let Err(error) = std::fs::remove_dir_all(&bin) {
+            problem.get_or_insert(format!("can't remove {}: {error}", bin.display()));
         }
+        // On Windows a running agent keeps its working directory, which a
+        // test may have put under `work`, from being deleted: that one is
+        // tried again once the processes are gone.
+        let work_left = std::fs::remove_dir_all(&self.work).err();
         let stopped = crate::server::hide_window(&mut std::process::Command::new(&self.helpers.server))
             .arg("stop")
             .env("BRINDLE_SERVER_DIR", self.dir())
@@ -577,6 +580,12 @@ impl RealCore {
             }
             Err(error) => {
                 problem.get_or_insert(format!("can't tell whether the server's processes are gone: {error}"));
+            }
+        }
+        if let Some(first) = work_left {
+            let work = self.work.clone();
+            if !eventually(STOP_LIMIT, || !work.exists() || std::fs::remove_dir_all(&work).is_ok()) {
+                problem.get_or_insert(format!("can't remove {}: {first}", work.display()));
             }
         }
         // Windows keeps a role's image (its copy under the directory's
