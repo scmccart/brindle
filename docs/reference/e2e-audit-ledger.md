@@ -58,26 +58,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: d24fa11c73a1
 
-### agent-close-confirm
-- Asserts: Close Zone on a working agent opens the confirmation naming it, Cancel focused, turn going on; enter and escape cancel and return focus to the prompt; Close Tab on a tab of a working and an idle zone names only the working one; tab then enter closes the tab and ends both agents (one session left listed).
-- Verdict: MOVE
-- Why: The decision is pure (`src/agent/close.rs::a_busy_agent_among_the_zones_asks_naming_only_the_busy_ones`, `src/agent/close.rs::the_dialog_names_each_busy_agent`); the confirmation's keys and focus are a workspace dialog; the close reaching the server is `src/agent/tests.rs::life_events_and_leaving_the_session` (the zone sends `Close`) and `remote-agent/tests/agents.rs::closing_ends_an_agent_that_ignores_the_end_of_its_input`. No staying case closes an agent zone through Brindle's client against a real core. A workspace test with agent zones over client-real-core would make every assertion.
-- Lower tier: view integration in `src/workspace.rs`'s tests with two agent zones (one fed `Working`), dispatching `CloseZone`/`CloseTab` and keys to the dialog; the session count from a real core.
-- Harness: workspace-agent, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: f86a9d3dea13
-
-### agent-close-idle
-- Asserts: Close Zone on an agent whose turn ended asks nothing; the zone and its tab close; the server lists one session (the agent ended, not detached).
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. A's reason is that no staying case closes an agent zone through the client to a real core, which is a missing harness, not an e2e need. The client's half (`close` sends `ToCore::Close`) is `src/server/client/session.rs::an_agent_session_starts_and_runs_a_turn`, the core ending the agent on a close is `remote-agent/tests/agents.rs::closing_ends_an_agent_that_ignores_the_end_of_its_input` (the agent gone, the session no longer listed). The zone tree's close is the same action a terminal zone takes.
-- Lower tier: a test of an idle agent zone over client-real-core: Close Zone, no dialog, the zone gone, the session unlisted.
-- Harness: workspace-agent, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: ec6bf7b19942
-
 ### agent-permission-style
 - Asserts: a pending permission's row has the zone set's destructive tint and the allow button's red fill; once allowed (tab, tab, enter) neither the tint nor the card colour remains.
 - Verdict: KEEP
@@ -140,7 +120,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Holds the join for: agent-tool-page and agent-earlier-reattach (deleted as covered in parts, e2e-move-down); agent-earlier-page's page share (a relaunch restoring the newest page of the 400-entry conversation, its `earlier=` count; its tab title moved to `src/workspace/window_tests/agents.rs::a_replayed_conversation_titles_its_tab`, e2e-move-down task 4.3)
 - Confidence: medium
-- Hash: 67eae0dbc50a
+- Hash: 44a5e5d9f74c
 
 ### agent-markdown-layout
 - Asserts: a message's parts fill the row; in the capture the code block's right border is one column on every row, `px_3` inside the card, nothing of the border colour right of it, and its code starts less than a two-line label's header below its top border.
@@ -160,27 +140,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: f389cd13bc18
-
-### agent-split
-- Asserts: Split Agent Right in an agent tab opens a second agent zone on the same profile, active, ready and focused on its prompt; the agent was sent two `session/new`.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. A keeps it because `ZoneTreeView`'s split can't start an agent in a test (no injectable connection) and nothing composes the client with a real core: both missing harnesses. `agent-zone-theme` (KEEP) also splits an agent zone but only waits for the new zone's `conversation entries=0` and checks the zones and a menu's pixels, not a second session started, ready and focused, so it doesn't hold this.
-- Lower tier: a `Workspace` (or `ZoneTreeView`) test with an agent zone whose connection is passed in: dispatch `SplitAgentRight`, assert two zones, the second active with its prompt focused and a second spawn sent; over client-real-core for ready.
-- Harness: workspace-agent, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 4e08956ca98a
-
-### agent-login-close
-- Asserts: Close Zone on an agent that is logging in asks nothing; the tab closes and the agent ends on the server.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. B. A's join holders, `agent-close-idle` and `agent-login-methods`, are both settled MOVE here, so no staying case closes an agent zone or runs a login through the client.
-- Lower tier: a test of an agent zone in `LoggingIn` over client-real-core: Close Zone, no dialog, the tab gone, the session unlisted.
-- Harness: workspace-agent, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 68a808eb3e24
+- Hash: 27b7662b284c
 
 ### agent-login-terminal
 - Asserts: after a prompt's login demand, the terminal method's choice shows its args, env and what it drops; choosing it opens a terminal zone beside the agent running the profile's command with `login`; its exit 0 restarts the agent (the core's notice), which resumes the same conversation; a new prompt is answered, the login zone gone, the earlier turn kept.
@@ -254,16 +214,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 45d0e40968e7
 
-### agent-session-rename
-- Asserts: renaming the tab `Build` sends one `session/set_title` with `Build` to an agent offering titles, and a later launch's sessions palette lists `agent · done · Build · updated 1970-01-01`; an agent not offering titles is sent nothing and its tab still reads `Build`.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B SPLIT. Neither. The rename reaching the client (`Workspace::rename_tab` to the agent zone) is a `workspace-agent` test, and `AGENT_SET_TITLE` to a real core a client-real-core one: missing harnesses, so A's KEEP doesn't stand. B keeps the `list` run for its second launch, but every link of that chain is tested: the core titling the conversation and the listing carrying it is `remote-agent/tests/agents.rs::a_rename_reaches_the_agent_and_its_answer_titles_the_conversation` (it asserts the listed agent title), the palette row's words `src/picker/sessions.rs::an_agent_row_reads_its_conversations_title`, and a later launch listing a detached agent session in the palette is `agent-sessions-palette`. Nothing must stay.
-- Lower tier: a `Workspace` test with an agent zone: `rename_tab` to `Build`, a set-title request only when the capability is offered; over client-real-core, the listing's title after it.
-- Harness: workspace-agent, client-real-core
-- Join held by: n/a
-- Confidence: low
-- Hash: 3c708b1e1293
-
 ### agent-settings-profiles
 - Asserts: the settings dialog's Profiles list shows an agent profile last and marked, refuses Edit and Duplicate with the config-file note writing nothing; saving another profile leaves the agent's table byte for byte; alt-up moves it above `Shell`, whole.
 - Verdict: MOVE
@@ -319,7 +269,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Asserts: on Windows, as `agent-close-confirm`: the busy agent's close asks, Cancel focused, enter and escape cancel; Close Tab names only the working agent; tab, enter closes the tab and both agents end, only the shell listed.
 - Verdict: MOVE
 - Why: Judges: A SPLIT, B MOVE. B. A keeps the agents ending on the Windows server, but the core ending an agent on a close is `remote-agent/tests/agents.rs::closing_ends_an_agent_that_ignores_the_end_of_its_input`, which runs on Windows too (its spawn and its child check are paired by platform), and the client's `Close` is platform-neutral. What is left is the close through the Windows client to the Windows core, a client-real-core test in the Windows job; `agent-close-confirm` is MOVE in the agreed table.
-- Lower tier: the workspace test of `agent-close-confirm` over client-real-core, run in the Windows job.
+- Lower tier: the workspace test of `agent-close-confirm` over client-real-core, run in the Windows job: `src/workspace/window_tests/agents.rs::closing_a_working_agent_asks_first_and_a_closed_tab_ends_its_agents` (written in e2e-move-down task 4.3, which deleted `agent-close-confirm`; this registration goes once the Windows job shows the test run).
 - Harness: workspace-agent, client-real-core
 - Join held by: n/a
 - Confidence: medium

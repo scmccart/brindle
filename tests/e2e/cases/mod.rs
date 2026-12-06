@@ -242,8 +242,6 @@ fn unix() -> Vec<Case> {
         display("agent-handoff", agent::handoff).needs_fake_agent(),
         display("agent-prompt-stdin", agent::prompt_stdin).needs_fake_agent(),
         display("agent-seen", agent::seen).needs_fake_agent(),
-        display("agent-close-confirm", agent::close_confirm).needs_fake_agent(),
-        display("agent-close-idle", agent::close_idle).needs_fake_agent(),
         display("agent-permission-style", agent::permission_style).needs_fake_agent(),
         display("agent-ai-elements", agent::ai_elements).needs_fake_agent(),
         display("agent-tool-diff", agent::tool_diff).needs_fake_agent(),
@@ -252,8 +250,6 @@ fn unix() -> Vec<Case> {
         display("agent-earlier-scroll", agent::earlier_scroll).needs_fake_agent(),
         display("agent-markdown-layout", agent::markdown_layout).needs_fake_agent(),
         display("agent-zone-theme", agent::zone_theme).needs_fake_agent(),
-        display("agent-split", agent::split).needs_fake_agent(),
-        display("agent-login-close", agent::login_close).needs_fake_agent(),
         display("agent-login-terminal", agent::login_terminal).needs_fake_agent(),
         display("agent-login-terminal-fails", agent::login_terminal_fails).needs_fake_agent(),
         display("agent-login-terminal-env", agent::login_terminal_env).needs_fake_agent(),
@@ -261,7 +257,6 @@ fn unix() -> Vec<Case> {
         display("agent-sweep", agent::sweep).needs_fake_agent(),
         display("agent-sessions-palette", agent::sessions_palette).needs_fake_agent(),
         display("agent-notify", agent::notify).needs_fake_agent(),
-        display("agent-session-rename", agent::session_rename).needs_fake_agent(),
         // The agent profile is only listed: its agent never runs.
         display("agent-settings-profiles", agent::settings_profiles),
         needing(

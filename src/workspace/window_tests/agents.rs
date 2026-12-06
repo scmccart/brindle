@@ -11,6 +11,8 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use brindle_remote_protocol::client::SessionInfo;
+
 use super::Window;
 use crate::agent::Agent;
 use crate::agent::model::ChatModel;
@@ -230,6 +232,31 @@ impl RealAgents {
         if !held {
             let dump = self.w.dump();
             panic!("{what} never held; the dump:\n{dump}\n{}", self.core.logs());
+        }
+    }
+
+    /// Waits until the active zone's `--- agent` line has `field` (`NAME=VALUE`).
+    fn until_agent(&mut self, field: &str) {
+        self.until(field, |w| w.agent_has(field));
+    }
+
+    /// The agent sessions the core lists, this client's and detached ones.
+    fn agents_listed(&self) -> Vec<SessionInfo> {
+        let listed = self.connection.list().unwrap_or_else(|error| panic!("listing the sessions: {error:#}"));
+        listed.into_iter().filter(|info| info.agent.is_some()).collect()
+    }
+
+    /// Waits until the agent sessions the core lists satisfy `done`, letting
+    /// the zones take what the client delivered meanwhile.
+    fn until_listed(&mut self, what: &str, mut done: impl FnMut(&[SessionInfo]) -> bool) {
+        let mut listed = Vec::new();
+        let held = eventually(HEARD_LIMIT, || {
+            self.w.settle_agents();
+            listed = self.agents_listed();
+            done(&listed)
+        });
+        if !held {
+            panic!("{what} never held; the core lists {listed:?}\n{}", self.core.logs());
         }
     }
 
@@ -600,4 +627,235 @@ fn continue_this_conversation_from_the_palette_restarts_the_agent() {
     assert_eq!(f.w.block("palette"), None, "the palette is still open");
     let calls = f.calls(0);
     assert!(matches!(calls.as_slice(), [Call::Restart(_)]), "not one restart: {calls:?}");
+}
+
+// ---- the same over a real core: closes, splits, logins, renames ----
+
+/// The fake agent's steps until it is ready, recording every message it
+/// is sent in `record` when given: `initialize` answered offering
+/// `capabilities` (its `agentCapabilities`), then `session/new`.
+fn ready_steps(record: Option<&Path>, capabilities: &str) -> Vec<String> {
+    let mut steps: Vec<String> = record.map(|path| format!("record-all {}", path.display())).into_iter().collect();
+    steps.extend([
+        "expect initialize".into(),
+        format!(r#"respond {{"protocolVersion":1,"agentInfo":{{"name":"Fake Agent","version":"1.0"}},"agentCapabilities":{capabilities}}}"#),
+        "expect session/new".into(),
+        r#"respond {"sessionId":"s1"}"#.into(),
+    ]);
+    steps
+}
+
+/// A `send` step of a `session/update` whose `update` is `update` (JSON).
+fn update(update: &str) -> String {
+    format!(r#"send {{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s1","update":{update}}}}}"#)
+}
+
+/// The steps of a turn: a prompt, answered with `text`, ended normally.
+fn answers(text: &str) -> [String; 3] {
+    let chunk = format!(r#"{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"{text}"}}}}"#);
+    ["expect session/prompt".into(), update(&chunk), r#"respond {"stopReason":"end_turn"}"#.into()]
+}
+
+/// An agent, ready at once, whose first prompt's turn is held for the
+/// rest of the test.
+fn held() -> Vec<String> {
+    let mut steps = ready_steps(None, "{}");
+    steps.push("expect session/prompt".into());
+    // Holds the turn until the session ends.
+    steps.push("expect session/cancel".into());
+    steps
+}
+
+/// An agent, ready at once, recording what it is sent in `record` when
+/// given, that answers its first prompt with `Hello!`, then idles.
+fn hello(record: Option<&Path>) -> Vec<String> {
+    let mut steps = ready_steps(record, "{}");
+    steps.extend(answers("Hello!"));
+    steps
+}
+
+/// The dump's entry for the answer `Hello!`.
+const ANSWERED: &str = "agent \"Hello!\"";
+
+/// The messages with `method` that the agent recorded in `record`, each as
+/// its `params`.
+fn recorded(record: &Path, method: &str) -> Vec<serde_json::Value> {
+    let text = std::fs::read_to_string(record).unwrap_or_default();
+    let messages = text.lines().filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok());
+    messages.filter(|message| message["method"] == method).map(|message| message["params"].clone()).collect()
+}
+
+/// `agent-close-confirm` (and `windows-agent-close-confirm`, the same
+/// test in the Windows job): Close Zone on a working agent opens the
+/// confirmation naming it, Cancel focused, the turn going on; enter and
+/// escape each cancel it, focus back in the prompt, the zone and its turn
+/// left; on a tab of a working and an idle agent zone Close Tab names only
+/// the working one, and tab, enter closes the tab and ends both agents:
+/// the core lists none.
+#[test]
+fn closing_a_working_agent_asks_first_and_a_closed_tab_ends_its_agents() {
+    let Some(mut real) = RealAgents::scripted("ws-confirm", FAKE_PROFILE, |_| vec![held()]) else { return };
+    real.w.launch_agent("Fake", "hi");
+    real.until_agent("turn=working");
+
+    real.w.action("close_zone");
+    assert_eq!(real.w.line("confirm").as_deref(), Some("close target=zone:1 busy=1:working"), "the dump:\n{}", real.w.dump());
+    assert_eq!(real.w.focus(), "confirm stop=cancel", "Cancel has focus");
+    assert!(real.w.agent_has("turn=working"), "the turn goes on: {}", real.w.agent_line());
+    for key in ["enter", "escape"] {
+        if key == "escape" {
+            real.w.action("close_zone");
+            assert!(real.w.line("confirm").is_some(), "the confirmation again");
+        }
+        real.w.keys(key);
+        assert_eq!(real.w.line("confirm"), None, "{key} left the confirmation open");
+        assert_eq!(real.w.tabs(), (2, Some(1)), "{key}: the tab stays");
+        assert!(real.w.agent_has("turn=working"), "{key}: the turn goes on: {}", real.w.agent_line());
+        assert_eq!(real.w.focus(), "agent stop=prompt", "{key}: focus back in the prompt");
+    }
+
+    real.w.action("split_agent_right");
+    real.until("the split's agent ready", |w| w.agent_has("zone=2") && w.agent_has("state=ready"));
+    real.until_listed("two agent sessions", |listed| listed.len() == 2);
+    real.w.action("close_tab");
+    assert_eq!(real.w.line("confirm").as_deref(), Some("close target=tab:2 busy=1:working"), "the dump:\n{}", real.w.dump());
+    real.w.keys("tab enter");
+    assert_eq!(real.w.line("confirm"), None, "the confirmation closed");
+    assert_eq!(real.w.tabs(), (1, Some(0)), "only the terminal tab is left");
+    real.until_listed("both agents ended", <[SessionInfo]>::is_empty);
+    real.stop();
+}
+
+/// `agent-close-idle`: Close Zone on an agent whose turn ended asks
+/// nothing; the zone and its tab close, and the agent ends: the core no
+/// longer lists it.
+#[test]
+fn closing_an_idle_agent_asks_nothing_and_ends_it() {
+    let Some(mut real) = RealAgents::scripted("ws-idle", FAKE_PROFILE, |_| vec![hello(None)]) else { return };
+    real.w.launch_agent("Fake", "hi");
+    real.until_agent(ENDED);
+    real.until_listed("the agent session", |listed| listed.len() == 1);
+    real.w.action("close_zone");
+    assert_eq!(real.w.line("confirm"), None, "asked");
+    assert_eq!(real.w.tabs(), (1, Some(0)), "the agent tab closed");
+    real.until_listed("the agent ended", <[SessionInfo]>::is_empty);
+    real.stop();
+}
+
+/// `agent-split`: Split Agent Right in an agent tab opens a second agent
+/// zone on the same profile, active, its agent ready and its prompt
+/// focused; the first keeps its turn, and each agent was sent its own
+/// `session/new`.
+#[test]
+fn split_agent_right_starts_a_second_agent_ready_and_focused() {
+    let Some(mut real) = RealAgents::scripted("ws-split", FAKE_PROFILE, |work| {
+        vec![hello(Some(&work.join("first.jsonl"))), hello(Some(&work.join("second.jsonl")))]
+    }) else {
+        return;
+    };
+    real.w.launch_agent("Fake", "hi");
+    real.until("the answer", |w| w.dump().contains(ANSWERED));
+    real.w.action("split_agent_right");
+    real.until("the split's agent ready", |w| w.agent_has("zone=2") && w.agent_has("state=ready"));
+    assert_eq!(real.w.line("zones").as_deref(), Some("count=2 active=2"), "the dump:\n{}", real.w.dump());
+    assert_eq!(real.w.focus(), "agent stop=prompt", "the new zone's prompt has focus");
+    let asked = real.starts.take_asked();
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert!(asked.iter().all(|start| matches!(start, NewAgent::Spawn { .. }) && start.profile().name == "Fake"), "{asked:?}");
+    assert!(asked[1].first().is_none(), "the split's agent has no first prompt: {asked:?}");
+    let work = real.core.work().to_path_buf();
+    for record in ["first.jsonl", "second.jsonl"] {
+        assert_eq!(recorded(&work.join(record), "session/new").len(), 1, "{record}'s session/new");
+    }
+    real.w.action("focus_zone_left");
+    assert!(real.w.agent_has("zone=1") && real.w.agent_has(ENDED), "the first zone: {}", real.w.agent_line());
+    real.stop();
+}
+
+/// Two agent login methods, as `initialize` offers them.
+const TWO_LOGINS: &str =
+    r#"[{"id":"oauth-personal","name":"Log in with Google"},{"id":"api-key","name":"API Key","description":"Use an API key"}]"#;
+
+/// `agent-login-close`: Close Zone on an agent that is logging in asks
+/// nothing (a login is no turn); the tab closes and the agent ends.
+#[test]
+fn closing_an_agent_that_logs_in_asks_nothing_and_ends_it() {
+    let script = vec![
+        "expect initialize".to_string(),
+        format!(r#"respond {{"protocolVersion":1,"agentInfo":{{"name":"Fake Agent","version":"1.0"}},"agentCapabilities":{{}},"authMethods":{TWO_LOGINS}}}"#),
+        "expect session/new".into(),
+        r#"respond-error -32000 "run fake login""#.into(),
+        "expect authenticate".into(),
+        // Holds the login until the session ends.
+        "expect session/new".into(),
+    ];
+    let Some(mut real) = RealAgents::scripted("ws-login", FAKE_PROFILE, |_| vec![script]) else { return };
+    real.w.launch_profile("Fake");
+    real.until("the login's choices", |w| w.lines_of("login").iter().filter(|line| line.starts_with("choice ")).count() == 2);
+    real.w.keys("tab space tab enter");
+    real.until_agent("state=logging-in");
+    real.w.action("close_zone");
+    assert_eq!(real.w.line("confirm"), None, "asked");
+    assert_eq!(real.w.tabs(), (1, Some(0)), "the agent tab closed");
+    real.until_listed("the agent ended", <[SessionInfo]>::is_empty);
+    real.stop();
+}
+
+/// `agent-session-rename`: renaming the tab `Build` through the rename
+/// prompt sends one `session/set_title` with `Build` to an agent offering
+/// titles, and the core then lists the session with that title and the
+/// time the agent last gave; an agent not offering titles is sent nothing
+/// (the record of everything it was sent goes from its first turn to its
+/// next prompt with no rename), and its tab still reads `Build`. (The
+/// sessions palette's words for the listing are
+/// `picker::sessions::tests::an_agent_row_reads_its_conversations_title`.)
+#[test]
+fn renaming_an_agent_tab_retitles_its_conversation_when_the_agent_takes_titles() {
+    let Some(mut real) = RealAgents::scripted("ws-rename", FAKE_PROFILE, |work| {
+        let mut offered = ready_steps(Some(&work.join("offered.jsonl")), r#"{"sessionCapabilities":{"title":{}}}"#);
+        offered.extend(answers("Hello!"));
+        // When the conversation changed, long enough ago to read as its
+        // date whatever the clock.
+        offered.push(update(r#"{"sessionUpdate":"session_info_update","updatedAt":"1970-01-01T00:00:00Z"}"#));
+        offered.extend(["expect session/set_title".into(), "respond {}".into()]);
+        let mut plain = ready_steps(Some(&work.join("plain.jsonl")), "{}");
+        plain.extend(answers("Hello!"));
+        plain.extend(answers("again"));
+        vec![offered, plain]
+    }) else {
+        return;
+    };
+    let work = real.core.work().to_path_buf();
+    let rename = |real: &mut RealAgents| {
+        real.w.launch_agent("Fake", "hi");
+        real.until("the answered turn", |w| w.dump().contains(ANSWERED) && w.agent_has("status=done"));
+        real.w.action("rename_tab");
+        real.w.send("Build");
+        real.w.action("picker_confirm");
+        assert_eq!(real.w.active_title().as_deref(), Some("\"Build\""), "the manual title");
+    };
+
+    rename(&mut real);
+    let offered = work.join("offered.jsonl");
+    real.until("session/set_title", |_| !recorded(&offered, "session/set_title").is_empty());
+    real.until_listed("the listing's title", |listed| {
+        listed.iter().any(|info| {
+            info.agent.as_ref().is_some_and(|agent| {
+                agent.title.as_deref() == Some("Build") && agent.updated_at.as_deref() == Some("1970-01-01T00:00:00Z")
+            })
+        })
+    });
+    assert_eq!(recorded(&offered, "session/set_title"), [serde_json::json!({"sessionId": "s1", "title": "Build"})]);
+
+    rename(&mut real);
+    real.w.send("again");
+    real.w.keys("enter");
+    real.until("the second answer", |w| w.dump().contains("agent \"again\""));
+    let plain = work.join("plain.jsonl");
+    assert_eq!(recorded(&plain, "session/prompt").len(), 2, "both prompts were recorded");
+    assert_eq!(recorded(&plain, "session/set_title"), Vec::<serde_json::Value>::new(), "a rename went to an agent that takes none");
+    // Nor was the core asked: it would have refused, on the notice line.
+    assert_eq!(real.w.line("config"), None, "the dump:\n{}", real.w.dump());
+    assert_eq!(real.w.active_title().as_deref(), Some("\"Build\""), "the manual title");
+    real.stop();
 }

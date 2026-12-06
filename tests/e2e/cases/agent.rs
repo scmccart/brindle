@@ -221,6 +221,11 @@ pub fn seen(ctx: &Ctx) -> Result<Outcome> {
 /// its turn; on a tab with a working and an idle agent zone, Close Tab
 /// names only the working one, and tab then enter closes the tab, ending
 /// both agents (only the other tab's shell is left to detach at quit).
+/// Only `windows-agent-close-confirm` runs it now: on Linux its
+/// replacement is the `Workspace` test
+/// `closing_a_working_agent_asks_first_and_a_closed_tab_ends_its_agents`,
+/// which the Windows job runs too.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn close_confirm(ctx: &Ctx) -> Result<Outcome> {
     let received = ctx.dir.join("received.jsonl");
     let profile = Script::ready(&received).prompt_held(&gate(ctx, "never")).profile(ctx, "held")?;
@@ -273,29 +278,6 @@ pub fn close_confirm(ctx: &Ctx) -> Result<Outcome> {
         .run()?;
     ensure!(out.dump.confirm.is_none(), "the confirmation closed: {:?}", out.dump.confirm);
     ensure!(out.dump.tabs.len() == 1 && out.dump.tabs[0].0 != "Fake", "only the shell tab is left: {:?}", out.dump.tabs);
-    sessions_listed(ctx, 1)?;
-    crate::brindle::hang_up_detached(ctx)?;
-    Ok(Outcome::Pass)
-}
-
-/// Closing an agent zone whose turn has ended asks nothing: the zone (and
-/// its tab, the last zone) closes at once, and its agent ends.
-pub fn close_idle(ctx: &Ctx) -> Result<Outcome> {
-    let (profile, _) = hello_agent(ctx)?;
-    let out = Run::new(ctx, "run")
-        .config(&profile)
-        .agent("Fake")
-        .first_prompt("hi")
-        .keep_detached()
-        .wait_for(&answered())
-        .action("new_tab")
-        .action("prev_tab")
-        .action("close_zone")
-        .dump_at(7.0)
-        .run()?;
-    ensure!(out.dump.wait_timeouts.is_empty(), "waits that gave up: {:?}", out.dump.wait_timeouts);
-    ensure!(out.dump.confirm.is_none(), "nothing asked: {:?}", out.dump.confirm);
-    ensure!(out.dump.tabs.len() == 1 && out.dump.tabs[0].0 != "Fake", "the agent tab closed: {:?}", out.dump.tabs);
     sessions_listed(ctx, 1)?;
     crate::brindle::hang_up_detached(ctx)?;
     Ok(Outcome::Pass)
@@ -1178,30 +1160,6 @@ pub fn self_test_zone_theme() -> Result {
     Ok(())
 }
 
-/// Split Agent Right in an agent tab opens a second agent zone on the same
-/// profile, with a session of its own, focused; the first keeps its turn.
-pub fn split(ctx: &Ctx) -> Result<Outcome> {
-    let (profile, received) = hello_agent(ctx)?;
-    let out = Run::new(ctx, "run")
-        .config(&profile)
-        .agent("Fake")
-        .first_prompt("hi")
-        .wait_for(&answered())
-        .action("split_agent_right")
-        .wait_for("conversation entries=0")
-        .dump_when("agent zone=2 state=ready")
-        .dump_at(7.0)
-        .run()?;
-    waited(&out)?;
-    ensure!(out.dump.zones.as_deref() == Some("count=2 active=2"), "zones: {:?}", out.dump.zones);
-    ensure!(out.dump.agent_field("zone") == Some("2"), "agent: {:?}", out.dump.agent);
-    ensure!(out.dump.agent_field("state") == Some("ready"), "agent: {:?}", out.dump.agent);
-    ensure!(out.dump.focus_stop.as_deref() == Some("prompt"), "focus: {:?}", out.dump.focus_stop);
-    let sent = std::fs::read_to_string(&received).map_err(|e| e.to_string())?;
-    ensure!(sent.lines().filter(|l| l.contains("\"session/new\"")).count() == 2, "two sessions: {sent}");
-    Ok(Outcome::Pass)
-}
-
 /// Quitting with an agent waiting on a permission and a prompt waiting
 /// asks nothing; the next launch restores the tab with both, and the
 /// first prompt isn't sent again.
@@ -1432,74 +1390,6 @@ fn titles(title: Option<&str>) -> String {
     )
 }
 
-/// Renaming an agent's tab renames its conversation (OpenSpec change
-/// `agents-session-info`, decision 8):
-/// - an agent that offers `sessionCapabilities.title` gets
-///   `session/set_title` with `Build` after a rename through the rename
-///   prompt, and once Brindle quits, the sessions palette lists the
-///   detached session as `agent · done · Build`;
-/// - an agent that doesn't offer it is sent nothing, and its tab still
-///   reads `Build`.
-pub fn session_rename(ctx: &Ctx) -> Result<Outcome> {
-    let tab = |out: &crate::brindle::Output| out.dump.tabs.first().map(|(title, _)| title.clone()).unwrap_or_default();
-    let rename = |run: Run<'_>| -> Result<crate::brindle::Output> {
-        run.agent("Fake")
-            .first_prompt("hi")
-            .wait_for(&answered())
-            .wait_for("status=done")
-            .action("rename_tab")
-            .send("Build")
-            .action("picker_confirm")
-            .dump_at(8.0)
-            .run()
-    };
-
-    let received = ctx.dir.join("offered.jsonl");
-    let profile = Script::offering(&received, r#"{"sessionCapabilities":{"title":{}}}"#)
-        .step("expect session/prompt")
-        .step(says(HELLO))
-        .step(stop("end_turn"))
-        // When the conversation changed (decision 14), long enough ago to
-        // read as its date whatever the clock.
-        .step(update(r#"{"sessionUpdate":"session_info_update","updatedAt":"1970-01-01T00:00:00Z"}"#))
-        .step("expect session/set_title")
-        .step("respond {}")
-        .profile(ctx, "offered")?;
-    let out = rename(Run::new(ctx, "offered").config(&profile).keep_detached())?;
-    waited(&out)?;
-    ensure!(tab(&out) == "Build", "the manual title: {:?}", out.dump.tabs);
-    ctx.scale().eventually(10.0, "session/set_title", || recorded(&received, "session/set_title"))?;
-    let text = std::fs::read_to_string(&received).map_err(|e| format!("reading {}: {e}", received.display()))?;
-    let sent: Vec<serde_json::Value> = text
-        .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .filter(|value| value["method"] == "session/set_title")
-        .collect();
-    ensure!(
-        sent.len() == 1 && sent[0]["params"] == serde_json::json!({"sessionId": "s1", "title": "Build"}),
-        "set_title sent: {sent:?}"
-    );
-    let out = Run::new(ctx, "list").config(&profile).keep_detached().action("attach_session").dump_at(4.0).run()?;
-    ensure!(
-        out.dump.palette.iter().skip(1).any(|row| row.starts_with("agent · done · Build · updated 1970-01-01  ")),
-        "no titled agent row: {:?}",
-        out.dump.palette
-    );
-    crate::brindle::hang_up_detached(ctx)?;
-
-    let received = ctx.dir.join("plain.jsonl");
-    let profile = Script::ready(&received)
-        .step("expect session/prompt")
-        .step(says(HELLO))
-        .step(stop("end_turn"))
-        .profile(ctx, "plain")?;
-    let out = rename(Run::new(ctx, "plain").config(&profile))?;
-    waited(&out)?;
-    ensure!(tab(&out) == "Build", "the manual title: {:?}", out.dump.tabs);
-    ensure!(!recorded(&received, "session/set_title"), "a rename sent to an agent that doesn't take one");
-    Ok(Outcome::Pass)
-}
-
 /// An agent profile's table as a user writes it, after the test config's
 /// profiles; the agent never runs.
 const AGENT_TABLE: &str = r#"# my agent, kept as written
@@ -1704,10 +1594,6 @@ pub fn continue_not_restored(ctx: &Ctx) -> Result<Outcome> {
 // zone. Methods are the agent's `initialize` `authMethods`; the core sends
 // `authenticate` for an agent method and Brindle runs a terminal one.
 
-/// Two agent methods, in this order.
-pub(super) const TWO_LOGINS: &str =
-    r#"[{"id":"oauth-personal","name":"Log in with Google"},{"id":"api-key","name":"API Key","description":"Use an API key"}]"#;
-
 /// One terminal method: the profile's command with `login`, setting
 /// `LOGIN_MODE` and asking for `PATH`, which Brindle leaves out.
 pub(super) const TERMINAL_LOGIN: &str = r#"[{"id":"cli-login","name":"Log in from the terminal","type":"terminal","args":["login"],"env":{"LOGIN_MODE":"device","PATH":"/nowhere"}}]"#;
@@ -1715,17 +1601,10 @@ pub(super) const TERMINAL_LOGIN: &str = r#"[{"id":"cli-login","name":"Log in fro
 /// What `--wait-for` waits for while the agent needs a login.
 pub(super) const NEEDS_LOGIN: &str = "state=login-required";
 
-/// What `--wait-for` waits for while the agent logs in.
-pub(super) const LOGGING_IN: &str = "state=logging-in";
-
-/// The two agent methods' choices, in order, as `--wait-for` sees them.
-pub(super) const TWO_CHOICES: &str = "--- login choice method=\"oauth-personal\" kind=agent \"Log in with Google\"\n\
-                           --- login choice method=\"api-key\" kind=agent \"API Key\" description=\"Use an API key\"";
-
 impl Script {
     /// An agent that records what it is sent in `received` and answers
     /// `initialize` offering `capabilities` and the login `methods` (a
-    /// JSON array such as [`TWO_LOGINS`]).
+    /// JSON array such as [`TERMINAL_LOGIN`]).
     pub(super) fn offering_logins(received: &Path, capabilities: &str, methods: &str) -> Self {
         Script(vec![
             format!("record {}", received.display()),
@@ -1759,37 +1638,6 @@ impl Script {
             .step(says(HELLO))
             .step(stop("end_turn"))
     }
-}
-
-/// Closing a zone whose agent logs in asks nothing (a login is no turn),
-/// and its agent ends.
-pub fn login_close(ctx: &Ctx) -> Result<Outcome> {
-    let received = ctx.dir.join("received.jsonl");
-    let profile = Script::login_at_start(&received, TWO_LOGINS)
-        .step("expect authenticate")
-        .step(format!("wait-file {}", gate(ctx, "never").display()))
-        .profile(ctx, "close")?;
-    let out = Run::new(ctx, "run")
-        .config(&profile)
-        .agent("Fake")
-        .keep_detached()
-        .wait_for(TWO_CHOICES)
-        .key("tab")
-        .key("space")
-        .key("tab")
-        .key("enter")
-        .wait_for(LOGGING_IN)
-        .action("new_tab")
-        .action("prev_tab")
-        .action("close_zone")
-        .dump_at(11.0)
-        .run()?;
-    waited(&out)?;
-    ensure!(out.dump.confirm.is_none(), "nothing asked: {:?}", out.dump.confirm);
-    ensure!(out.dump.tabs.len() == 1 && out.dump.tabs[0].0 != "Fake", "the agent tab closed: {:?}", out.dump.tabs);
-    sessions_listed(ctx, 1)?;
-    crate::brindle::hang_up_detached(ctx)?;
-    Ok(Outcome::Pass)
 }
 
 /// The fake agent's script for a terminal login: the agent part as
