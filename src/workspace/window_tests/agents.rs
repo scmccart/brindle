@@ -306,6 +306,16 @@ impl RealAgents {
         self.until(field, |w| w.agent_has(field));
     }
 
+    /// Waits until the active zone's agent is ready and its session handed
+    /// over, so the zone sends: the agent can be ready before the session's
+    /// thread hands the session to the zone (decision 2 of
+    /// `agents-client-state-fixes`), and until then the prompt is disabled.
+    fn until_ready(&mut self) {
+        self.until("state=ready with the session running", |w| {
+            w.agent_has("state=ready") && w.line("prompt").is_some_and(|line| line.split(' ').any(|f| f == "status=ready"))
+        });
+    }
+
     /// The agent sessions the core lists, this client's and detached ones.
     fn agents_listed(&self) -> Vec<SessionInfo> {
         let listed = self.connection.list().unwrap_or_else(|error| panic!("listing the sessions: {error:#}"));
@@ -901,7 +911,7 @@ fn the_agent_split_key_in_a_terminal_opens_an_agent_beside_it_that_answers() {
         return;
     };
     real.w.keys("ctrl-shift-alt-e");
-    real.until_agent("state=ready");
+    real.until_ready();
     let asked = real.starts.take_asked();
     assert!(
         matches!(asked.as_slice(), [start @ NewAgent::Spawn { .. }] if start.profile().name == "Fake" && start.first().is_none()),
@@ -1101,7 +1111,7 @@ fn a_zones_agent_lists_its_conversations_and_one_started_from_a_shell_lists_none
     };
     let work = real.core.work().to_path_buf();
     real.w.launch_profile("Fake");
-    real.until_agent("state=ready");
+    real.until_ready();
     real.w.action("agent_conversations");
     real.until_listed_line("the first page", |line| line.ends_with("state=listed more=yes"));
     real.w.action("list_last");
@@ -1173,7 +1183,7 @@ fn a_conversation_chosen_from_a_shell_asks_where_and_opens_through_its_lister() 
 
     real.w.action("picker_confirm");
     real.w.action("picker_confirm");
-    real.until_agent("state=ready");
+    real.until_ready();
     assert_eq!(real.w.line("zones").as_deref(), Some("count=2 active=2"), "a split, active:\n{}", real.w.dump());
     assert_eq!(real.w.tabs(), (1, Some(0)), "no tab");
     let asked = real.starts.take_asked();
@@ -1190,7 +1200,7 @@ fn a_conversation_chosen_from_a_shell_asks_where_and_opens_through_its_lister() 
     real.w.action("picker_confirm");
     real.w.action("list_last");
     real.w.action("picker_confirm");
-    real.until_agent("state=ready");
+    real.until_ready();
     assert_eq!(real.w.tabs(), (2, Some(1)), "a new tab, active");
     assert_eq!(real.w.line("zones"), None, "a split");
     let tab = work.join("tab.jsonl");
@@ -1221,7 +1231,7 @@ fn a_conversation_a_zone_shows_is_marked_open_and_choosing_it_shows_the_zone() {
     };
     let work = real.core.work().to_path_buf();
     real.w.launch_profile("Fake");
-    real.until_agent("state=ready");
+    real.until_ready();
     assert_eq!(real.starts.take_asked().len(), 1);
     real.w.action("activate_tab_1");
     real.w.action("agent_continue_conversation");
@@ -1274,7 +1284,7 @@ fn a_stopped_zones_conversations_take_a_choice_in_place() {
     real.w.keys("enter");
     real.until_listed_line("the list", |line| line.ends_with(LISTED));
     real.w.action("picker_confirm");
-    real.until_agent("state=ready");
+    real.until_ready();
     assert_eq!((real.w.line("zones"), real.w.tabs()), (None, (2, Some(1))), "in place, no split");
     let asked = real.starts.take_asked();
     assert!(matches!(asked.as_slice(), [NewAgent::Spawn { .. }, NewAgent::Choosing { launch: None, .. }]), "{asked:?}");
@@ -1305,7 +1315,7 @@ fn a_stopped_zones_new_conversation_starts_a_new_session() {
     real.w.keys("tab tab tab");
     assert_eq!(real.w.focus(), "agent stop=new", "the third stop");
     real.w.keys("enter");
-    real.until_agent("state=ready");
+    real.until_ready();
     let second = work.join("second.jsonl");
     assert_eq!((recorded(&second, "session/new").len(), resumed(&second)), (1, Vec::new()), "a new conversation");
     assert_eq!(real.w.lines_of("entry"), Vec::<String>::new(), "the old conversation stayed");
@@ -1337,7 +1347,7 @@ fn a_listing_or_a_continue_that_fails_says_why() {
     };
     for (why, done) in [("the agent can't list", "why=\"the agent can't list conversations\""), ("the agent's words", "the index is locked")] {
         real.w.launch_profile("Fake");
-        real.until_agent("state=ready");
+        real.until_ready();
         real.w.action("agent_conversations");
         real.until_listed_line(why, |line| line.contains("state=failed") && line.contains(done));
         real.w.keys("escape");
@@ -1368,7 +1378,7 @@ fn an_agent_launched_to_continue_resumes_the_first_listed_conversation() {
     };
     let record = real.core.work().join("latest.jsonl");
     real.w.launch_choosing("Fake", LaunchChoice::Last);
-    real.until_agent("state=ready");
+    real.until_ready();
     let asked = real.starts.take_asked();
     assert!(matches!(asked.as_slice(), [NewAgent::Choosing { launch: Some(LaunchChoice::Last), .. }]), "{asked:?}");
     assert_eq!(resumed(&record), [serde_json::json!("c1")], "the first listed wasn't continued");
@@ -1493,6 +1503,7 @@ fn an_option_chosen_in_the_palette_is_set_once_the_agent_answers() {
     let record = real.core.work().join("held.jsonl");
     real.w.launch_profile("Fake");
     real.until("the lists", |w| w.agent_has("state=ready") && w.dump().contains(COMMANDS_IN));
+    real.until_ready();
     assert_eq!(real.w.option_line("mode").as_deref(), Some("category=mode kind=select current=\"default\" name=\"Mode\" choices=2"));
     assert_eq!(real.w.option_line("model").as_deref(), Some("category=model kind=select current=\"opus\" name=\"Model\" choices=2"));
     assert_eq!(real.w.option_line("fast").as_deref(), Some("category=other:speed kind=toggle current=off name=\"Fast\""));
@@ -1529,6 +1540,7 @@ fn a_set_the_core_or_the_agent_refuses_says_why() {
     let work = real.core.work().to_path_buf();
     real.w.launch_profile("Fake");
     real.until("the lists", |w| w.agent_has("state=ready") && w.dump().contains(COMMANDS_IN));
+    real.until_ready();
     for command in ["/model sonnet", "/mode plan"] {
         real.w.send(command);
         real.w.keys("enter");
@@ -1541,6 +1553,7 @@ fn a_set_the_core_or_the_agent_refuses_says_why() {
 
     real.w.launch_profile("Fake");
     real.until("the second zone's lists", |w| w.agent_has("state=ready") && w.dump().contains(COMMANDS_IN));
+    real.until_ready();
     real.w.send("/model sonnet");
     real.w.keys("enter");
     real.until("the agent's refusal", |w| w.zone_notices().iter().any(|notice| notice.contains("model unavailable")));
@@ -1641,7 +1654,7 @@ fn attached_files_are_links_the_agent_gets_in_its_directory() {
     };
     let record = real.core.work().join("file.jsonl");
     real.w.launch_profile("Fake");
-    real.until_agent("state=ready");
+    real.until_ready();
     real.w.attach_file("a.rs");
     assert_eq!(real.w.drafts(), [r#"index=0 kind=link path="a.rs" name="a.rs""#]);
     real.w.attach_file("b.rs");
