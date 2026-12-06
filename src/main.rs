@@ -1812,10 +1812,12 @@ fn sweep_launch_hosts(window: gpui::WindowHandle<Workspace>, cx: &mut App) {
 /// and writes the state once
 /// more, synchronously, when Brindle quits, after each window still open
 /// has recorded itself and left its terminals' sessions (`Workspace::quit`).
+/// The quit writes even a state the tick already took: the exit ends the
+/// tick's background write if it hasn't landed (issue #204).
 fn record_session(state_dir: Option<PathBuf>, cx: &mut App) {
-    fn pending(file: &session::StateFile, cx: &mut App) -> Option<String> {
+    fn pending(file: &session::StateFile, cx: &mut App, decide: fn(&mut SessionStore) -> PendingWrite) -> Option<String> {
         let outcome = cx.update_global(|store: &mut SessionStore, _| {
-            if store.is_owner() { store.pending_write() } else { PendingWrite::Nothing }
+            if store.is_owner() { decide(store) } else { PendingWrite::Nothing }
         });
         match outcome {
             PendingWrite::Write(text) => Some(text),
@@ -1851,7 +1853,7 @@ fn record_session(state_dir: Option<PathBuf>, cx: &mut App) {
                 break;
             }
             let Some(ticking) = &ticking else { continue };
-            let Ok(text) = cx.update(|cx| pending(ticking, cx)) else { break };
+            let Ok(text) = cx.update(|cx| pending(ticking, cx, SessionStore::pending_write)) else { break };
             if let Some(text) = text {
                 let (file, ticket) = (ticking.clone(), ticking.ticket());
                 cx.background_executor().spawn(async move { write(&file, &text, ticket) }).detach();
@@ -1870,8 +1872,12 @@ fn record_session(state_dir: Option<PathBuf>, cx: &mut App) {
                 window.update(cx, |ws, window, cx| ws.quit(window, cx)).ok();
             }
         }
+        // A tick's write still in flight holds the file's lock through its
+        // rename, so this waits for it, and this ticket is newer than any
+        // the ticks took, so one of theirs that takes the lock after this
+        // one is skipped.
         if let Some(file) = &file
-            && let Some(text) = pending(file, cx)
+            && let Some(text) = pending(file, cx, SessionStore::final_write)
         {
             write(file, &text, file.ticket());
         }
