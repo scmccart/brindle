@@ -2485,35 +2485,15 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 0110d12b7b41
 
-### links-refused
-- Asserts: on Linux and Windows, ctrl-clicks on an OSC 8 `ms-settings:` link and a `file://elsewhere.invalid` link put both refusals on the config line, never start the (missing) opener, and write nothing into the terminal.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The refusals are decided before any opener runs and are unit-tested on every platform; what only this case joins is a click reaching `open_link` and `LinkFailed` reaching `Workspace::show_notice`. The existing `Workspace` harness can host a message tab holding both links and drive `Workspace::debug_pointer` (the hook's own per-cell mouse path, read in `src/workspace.rs`), and its tests run in the Windows job too.
-- Lower tier: `src/workspace.rs` tests: a message tab with the two links, ctrl-clicks through `debug_pointer`, assert the config line holds both refusals and the terminal text is unchanged.
-- Harness: workspace-terminal
-- Join held by: n/a
-- Confidence: medium
-- Hash: d4f63ca47d0d
-
 ### links-notice-expires
 - Asserts: a refused link's notice is gone from the config line after its 10 s lifetime (the log shows it was refused), and nothing was written to the terminal. Linux and Windows.
 - Verdict: MOVE
 - Why: the lifetime is the pure `Notices` model, unit-tested with `now` passed in (`src/workspace/notices.rs::a_notice_shows_until_its_lifetime_has_passed`, `src/workspace/notices.rs::expire_drops_only_the_notices_due_and_gives_the_next_deadline`). The untested part is `Workspace::show_notice` scheduling `expire_notices` on a timer that reads `Instant::now()`; with the clock passed in (or GPUI's test executor advanced past the deadline), a workspace test makes the same assertion without waiting 10 s.
-- Lower tier: `src/workspace.rs` tests: show a link refusal through a simulated ctrl-click (as for `links-refused`), advance the clock past `NOTICE_LIFETIME`, assert the config line has no `couldn't open`.
+- Lower tier: `src/workspace.rs` tests: show a link refusal through a simulated ctrl-click (as `src/workspace/window_tests.rs::ctrl_clicks_on_refused_links_say_why_on_the_config_line` does, in a `Window::with_zone_tab`: a message tab lacks the subscription that carries the notice), advance the clock past `NOTICE_LIFETIME`, assert the config line has no `couldn't open`.
 - Harness: workspace-terminal, clock
 - Join held by: n/a
 - Confidence: medium
-- Hash: bddaa78ed56a
-
-### links-notice-dismissed
-- Asserts: with an unknown-theme finding and a refused link's notice both on the config line, `dismiss_notices` removes the notice and keeps the finding; without it both stay. Linux and Windows.
-- Verdict: MOVE
-- Why: the pieces are pure and unit-tested: `src/workspace/notices.rs::dismiss_all_drops_every_notice`, and the config line keeping findings while transient notices go (`src/settings.rs::transient_notices_follow_the_window_notices_and_go_alone`). The join is `Workspace::dismiss_notices` handling the action and updating `Settings`; a workspace test window with a findings report in its `Settings`, a refused link clicked and `DismissNotices` dispatched makes the assertion.
-- Lower tier: `src/workspace.rs` tests: `Settings::new` with an unknown-theme finding, a message tab with a refused link, simulate ctrl-click, assert both on the line, dispatch `DismissNotices`, assert only the finding remains.
-- Harness: workspace-terminal
-- Join held by: n/a
-- Confidence: medium
-- Hash: 52f1eca48145
+- Hash: b48d4b9a453a
 
 ### shell-prompt-jump
 - Asserts: with Brindle's bash script, two 60-line outputs, then `jump_to_previous_prompt` twice: the view's top line is the first prompt (`$ seq 1 60`, then `1`).
@@ -2929,7 +2909,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: real-process, client-real-core
 - Join held by: n/a
 - Confidence: medium
-- Hash: 26220fa2ab51
+- Hash: 6f5fe7f9e736
 
 ### windows-conpty-fallback
 - Asserts: with `BRINDLE_CONPTY=inbox` in Brindle's environment, both tabs' hosts under the holder are conhost.exe (no OpenConsole), the holder logs the inbox line exactly once and never loads the packaged ConPTY, and there are two tabs.
@@ -2939,7 +2919,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: real-process, unit
 - Join held by: n/a
 - Confidence: medium
-- Hash: b6a9cfbd67d2
+- Hash: 6cacf73a150e
 
 ### windows-passthrough
 - Asserts: a pwsh script's OSC 9 becomes a notification in BRINDLE_NOTIFY_LOG, its `?1000h`/`?1006h` set the mouse modes in the dump, and its OSC 11 query gets Brindle's e2e-theme answer, which the script reads back through the console input (`reply=ESC]11;rgb:1010/1414/1818`).
@@ -3060,7 +3040,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: a5bfe2141c36
+- Hash: ff7a1e1cc438
 
 ### windows-elevation-badge
 - Asserts: on an elevated runner the tab whose program runs elevated shows `tab=1 kind=privileged label="Administrator" draw=icon`; unelevated, no badge (and the elevated half skips).
@@ -3092,7 +3072,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Holds the join for: windows-agent-markdown (deleted as covered in parts, e2e-move-down)
 - Confidence: high
-- Hash: ec3672bb91e3
+- Hash: 22e29972695c
 
 ### windows-agent-attach
 - Holds the composed path: an agent zone, Windows (`testing R19`)

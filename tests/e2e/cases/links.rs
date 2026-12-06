@@ -2,9 +2,11 @@
 //! (through `BRINDLE_LINK_OPENER`, so no browser starts), ctrl-hover
 //! underlines them, and mouse-reporting programs don't get those clicks. A
 //! link that isn't opened is a notice on the window's config line, which
-//! goes after its lifetime or when dismissed. The mouse is driven with
-//! Brindle's `--hover`/`--click` hooks. The `refused`, `opener_fails` and
-//! notice cases run on Windows too.
+//! goes after its lifetime. The mouse is driven with Brindle's
+//! `--hover`/`--click` hooks. The `opener_fails` and `notice_expires` cases
+//! run on Windows too. (Refused links and a dismissed notice are
+//! `workspace/window_tests.rs`'s `ctrl_clicks_on_refused_links_say_why_on_the_config_line`
+//! and `dismissing_notices_drops_a_links_notice_and_keeps_a_config_finding`.)
 
 use std::path::{Path, PathBuf};
 
@@ -179,43 +181,6 @@ fn screen_untouched(out: &crate::brindle::Output) -> Result {
     Ok(())
 }
 
-/// Links Brindle doesn't open: an OSC 8 hyperlink whose scheme isn't one it
-/// detects, and one to a `file:` link on another host. A ctrl-click on each
-/// says why on the window's config line, naming the link, and writes
-/// nothing into the terminal. The opener is never started: it doesn't
-/// exist, and nothing says it couldn't run.
-pub fn refused(ctx: &Ctx) -> Result<Outcome> {
-    let missing = ctx.dir.join("no-such-opener");
-    let print = shows(
-        ctx,
-        "links.txt",
-        &[
-            "\x1b]8;;ms-settings:privacy\x1b\\[settings]\x1b]8;;\x1b\\",
-            "\x1b]8;;file://elsewhere.invalid/x.exe\x1b\\[tool]\x1b]8;;\x1b\\",
-        ],
-    )?;
-    let out = Run::new(ctx, "run")
-        .env("BRINDLE_LINK_OPENER", &missing.display().to_string())
-        .prompt()
-        .send(&print)
-        .wait_for("[tool]")
-        .click("ctrl-2,0")
-        .click("ctrl-2,1")
-        .dump_after_last_step(NOTICE_SHOWN)
-        .run()?;
-    ensure!(out.dump.wait_timeouts.is_empty(), "waits that gave up: {:?}; screen {:?}", out.dump.wait_timeouts, out.dump.screen);
-    let line = config_line(&out)?;
-    for says in [
-        "couldn't open ms-settings:privacy: its scheme (ms-settings) isn't one Brindle opens",
-        OTHER_HOST_SAYS,
-    ] {
-        ensure!(line.contains(says), "the config line doesn't say {says:?}: {line:?}");
-    }
-    ensure!(!line.contains("no-such-opener"), "the opener was started: {line:?}");
-    screen_untouched(&out)?;
-    Ok(Outcome::Pass)
-}
-
 /// An opener that can't run: a ctrl-click on a link says on the config line
 /// that it couldn't be opened, with the link and the cause.
 pub fn opener_fails(ctx: &Ctx) -> Result<Outcome> {
@@ -245,9 +210,8 @@ fn click_other_host<'a>(ctx: &'a Ctx, label: &'static str) -> Result<Run<'a>> {
 }
 
 /// A notice goes by itself once [`NOTICE_LIFETIME`] has passed: the run
-/// clicks a refused link as `links-notice-dismissed`'s first run does, and
-/// dumps after the notice's lifetime. That the click was refused is in the
-/// run's log.
+/// clicks a refused link and dumps after the notice's lifetime. That the
+/// click was refused is in the run's log.
 pub fn notice_expires(ctx: &Ctx) -> Result<Outcome> {
     let out = click_other_host(ctx, "run")?
         // `NOTICE_LIFETIME` after the click, unscaled, with the room a slow
@@ -263,27 +227,5 @@ pub fn notice_expires(ctx: &Ctx) -> Result<Outcome> {
         out.dump.config
     );
     screen_untouched(&out)?;
-    Ok(Outcome::Pass)
-}
-
-/// `dismiss_notices` drops a link's notice and leaves a config finding (an
-/// unknown theme) on the config line. The same run without it keeps both.
-pub fn notice_dismissed(ctx: &Ctx) -> Result<Outcome> {
-    const FINDING: &str = "unknown theme \"no-such-theme\"";
-    let kept = click_other_host(ctx, "kept")?.initial_theme("no-such-theme").dump_after_last_step(NOTICE_SHOWN).run()?;
-    ensure!(kept.dump.wait_timeouts.is_empty(), "kept: waits that gave up: {:?}", kept.dump.wait_timeouts);
-    let line = config_line(&kept)?;
-    ensure!(line.contains(FINDING) && line.contains(OTHER_HOST_SAYS), "kept: the config line {line:?}");
-
-    let dismissed = click_other_host(ctx, "dismissed")?
-        .initial_theme("no-such-theme")
-        .action("dismiss_notices")
-        .dump_after_last_step(NOTICE_SHOWN)
-        .run()?;
-    ensure!(dismissed.dump.wait_timeouts.is_empty(), "dismissed: waits that gave up: {:?}", dismissed.dump.wait_timeouts);
-    let line = config_line(&dismissed)?;
-    ensure!(line.contains(FINDING), "dismissing took the config finding: {line:?}");
-    ensure!(!line.contains("couldn't open"), "the notice is still shown: {line:?}");
-    screen_untouched(&dismissed)?;
     Ok(Outcome::Pass)
 }

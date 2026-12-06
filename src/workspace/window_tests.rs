@@ -57,6 +57,25 @@ impl Window {
         this
     }
 
+    /// The window with a second tab, active and focused, inserted as a
+    /// launch inserts one (`Workspace::insert_zone_tab`, with every
+    /// subscription a session's tab has, which a message tab lacks), its
+    /// zone a message terminal in place of a session: what a tab's zones
+    /// send the window (a refused link's notice) reaches it from this one.
+    fn with_zone_tab(toml: &str) -> Self {
+        let mut this = Self::new(toml);
+        this.ws.update_in(this.cx, |ws, window, cx| {
+            let config = Workspace::settings(cx).clone();
+            let profile = config.profiles[config.default_profile_index()].clone();
+            let terminal = cx.new(|cx| Terminal::message("", config.profile_theme(&profile), &config, cx));
+            let host = Host::of(&profile);
+            ws.insert_zone_tab(profile, host, ZoneStart::Terminal(terminal), true, window, cx);
+        });
+        this.settle();
+        this.focus_terminal();
+        this
+    }
+
     fn settle(&mut self) {
         self.cx.run_until_parked();
     }
@@ -616,6 +635,73 @@ fn a_profile_shortcut_past_the_last_profile_opens_a_tab_saying_so() {
     assert_eq!(w.tabs(), (2, Some(1)), "the tabs after ctrl-alt-5");
     let screen = w.terminal().read_with(w.cx, |t, _| t.screen_text());
     assert!(screen.contains("There is no profile 5: the config has 1 profile."), "the new tab says: {screen:?}");
+}
+
+// ---- refused links and their notices (e2e `links-refused`,
+// `links-notice-dismissed`) ----
+
+/// An OSC 8 link to `uri` showing `text`, on a line of its own.
+fn osc8(uri: &str, text: &str) -> String {
+    format!("\x1b]8;;{uri}\x1b\\{text}\x1b]8;;\x1b\\\r\n")
+}
+
+/// A link Brindle refuses on every platform: a `file:` link to another
+/// host. Nothing runs an opener for it, so no program starts.
+const OTHER_HOST: &str = "file://elsewhere.invalid/x.exe";
+
+/// What the config line says of [`OTHER_HOST`].
+const OTHER_HOST_SAYS: &str = "couldn't open file://elsewhere.invalid/x.exe: it names another host (elsewhere.invalid)";
+
+/// Clears the active terminal and shows `links`, one per line from the top.
+fn show_links(w: &mut Window, links: &[(&str, &str)]) {
+    let lines: String = links.iter().map(|(uri, text)| osc8(uri, text)).collect();
+    w.feed(format!("\x1b[2J\x1b[H{lines}").as_bytes());
+}
+
+/// A ctrl-click (press and release) on the active terminal's cell.
+fn ctrl_click(w: &mut Window, col: usize, row: usize) {
+    w.click(col, row, MouseButton::Left, Modifiers::control());
+}
+
+/// `links-refused`: ctrl-clicks on an OSC 8 link whose scheme Brindle
+/// doesn't open and on a `file:` link to another host put both refusals,
+/// naming each link, on the window's config line, and write nothing into
+/// the terminal: neither its program nor its screen gets them.
+#[test]
+fn ctrl_clicks_on_refused_links_say_why_on_the_config_line() {
+    let mut w = Window::with_zone_tab(SHELL);
+    show_links(&mut w, &[("ms-settings:privacy", "[settings]"), (OTHER_HOST, "[tool]")]);
+    let screen = w.terminal().read_with(w.cx, |t, _| t.screen_text());
+    assert_eq!(w.line("config"), None, "a config line before the clicks");
+    ctrl_click(&mut w, 2, 0);
+    ctrl_click(&mut w, 2, 1);
+    let line = w.line("config").expect("no config line after the clicks");
+    for says in ["couldn't open ms-settings:privacy: its scheme (ms-settings) isn't one Brindle opens", OTHER_HOST_SAYS] {
+        assert!(line.contains(says), "the config line doesn't say {says:?}: {line}");
+    }
+    assert_eq!(String::from_utf8_lossy(&w.written()), "", "the clicks wrote");
+    // The config line takes rows from the terminal, so compare its text.
+    let after = w.terminal().read_with(w.cx, |t, _| t.screen_text());
+    assert_eq!(after.trim_end(), screen.trim_end(), "the screen's text changed");
+}
+
+/// `links-notice-dismissed`: with an unknown theme's finding and a refused
+/// link's notice both on the config line, `dismiss_notices` drops the
+/// notice and keeps the finding; without it both stay.
+#[test]
+fn dismissing_notices_drops_a_links_notice_and_keeps_a_config_finding() {
+    const FINDING: &str = "unknown theme \\\"no-such-theme\\\"";
+    for dismiss in [false, true] {
+        let mut w = Window::with_zone_tab(&format!("theme = \"no-such-theme\"\n{SHELL}"));
+        show_links(&mut w, &[(OTHER_HOST, OTHER_HOST)]);
+        ctrl_click(&mut w, 2, 0);
+        if dismiss {
+            w.action("dismiss_notices");
+        }
+        let line = w.line("config").expect("no config line");
+        assert!(line.contains(FINDING), "dismissed {dismiss}: the config line lost the finding: {line}");
+        assert_eq!(line.contains(OTHER_HOST_SAYS), !dismiss, "dismissed {dismiss}: the config line {line}");
+    }
 }
 
 // ---- the config line (e2e `tmux-legacy-config`) ----
