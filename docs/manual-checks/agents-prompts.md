@@ -151,7 +151,8 @@ scripts/run-throwaway.ps1 -Config C:/Temp/agents-check.toml -Log
   - Covered by `agent-text-large`: a 1 MiB command output is attached whole, and it reaches the agent as a link to its kept file of that size.
   - Covered by `agent::model::attach::tests::a_long_texts_row_shows_its_first_256_kib`: a 3 MiB text's row shows its first 256 KiB, cut at a whole character, and says how long the whole is.
   - Covered by `progress_and_the_long_text_line_read_as_sizes`: the line reads "the first 256 KiB of 3 MiB".
-  - Covered by `agent-attach-bounds`: an output over 256 KiB is refused with its size, and one between 64 and 256 KiB goes whole as a link.
+  - Covered by `workspace::window_tests::agents::a_ninth_attachment_and_an_output_over_5_mib_are_refused_on_the_notice_line`: an output over 5 MiB is refused on the notice line with its size and the limit, the terminal keeping focus.
+  - Covered by `agent::view::tests::real_core::attach::a_long_output_goes_as_a_link_to_its_kept_file`: a 120 KB output, past the 64 KiB embedded, goes whole as a link to its kept file of that size.
 - **A slow send's progress and stop.**
   - Covered by `agent::model::attach::tests::a_send_goes_upload_by_upload_with_its_progress_then_prompts`: the progress counts the bytes taken of the total.
   - Covered by `progress_and_the_long_text_line_read_as_sizes`: the text reads "sending attachments: 1 MiB of 5 MiB".

@@ -249,6 +249,47 @@ fn an_attached_output_waits_with_its_prompt_and_goes_kept_or_is_discarded() {
     real.stop();
 }
 
+/// `agent-attach-bounds`' kept run: a command's 2,000 lines of 60 bytes, a
+/// text past what is embedded (64 KiB) and under the attachment limit,
+/// goes whole as a `resource_link` to its kept file, which holds every
+/// line, and the conversation's attached line gives the file's size. (Its
+/// refusals are `workspace::window_tests::agents`'
+/// `a_ninth_attachment_and_an_output_over_5_mib_are_refused_on_the_notice_line`.)
+#[test]
+fn a_long_output_goes_as_a_link_to_its_kept_file() {
+    let Some(mut real) = Real::spawning(
+        "attach-long",
+        None,
+        |files| {
+            let mut steps = embedding(files);
+            steps.extend(answer());
+            steps
+        },
+        |_, request| request,
+    ) else {
+        return;
+    };
+    let line = format!("{:059}", 0);
+    let text = vec![line.as_str(); 2000].join("\n");
+    real.until(&[READY]);
+    real.attach_output("yes $(printf '%059d' 0) | head -n 2000", &text);
+    real.cx.simulate_input("look");
+    real.cx.simulate_keystrokes("enter");
+    let dump = real.until(&["agent \"Hello!\"", ENDED]);
+    let prompts = prompt_parts(&real.files.received());
+    let [parts] = prompts.as_slice() else { panic!("not one prompt: {prompts:?}") };
+    let kinds: Vec<&Value> = parts.iter().map(|part| &part["type"]).collect();
+    assert!(parts_of(parts, "resource").is_empty(), "embedded, the parts {kinds:?}");
+    let links = parts_of(parts, "resource_link");
+    let [link] = links.as_slice() else { panic!("not one link: the parts {kinds:?}") };
+    let kept = std::fs::read_to_string(uri_path(link["uri"].as_str().unwrap_or_default())).expect("the kept file");
+    assert_eq!(kept.lines().filter(|l| *l == line).count(), 2000, "{} bytes kept", kept.len());
+    let attached = lines_of(&dump, "--- attached entry=1 ");
+    let [attached] = attached.as_slice() else { panic!("attached: {dump}") };
+    assert!(attached.contains(&format!(" bytes={} ", kept.len())), "{attached} for {} bytes", kept.len());
+    real.stop();
+}
+
 /// `agent-attach-settings`' `attachments_dir` run: the directory the
 /// config's `[agent] attachments_dir` names, reaching the core in the
 /// spawn, is where the output is kept and the directory of the URI the

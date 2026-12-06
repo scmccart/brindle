@@ -1,9 +1,10 @@
 //! A prompt's attachments (OpenSpec change `agents-prompt-context`): a
-//! terminal's last command's output sent to an agent zone, an `@` word's
-//! file on Windows, their bounds, and a restore. The queue, the settings,
-//! and the `@` word on Linux are `src/agent/view/tests/real_core/attach.rs`'s,
-//! and a file attached by its path `src/workspace/window_tests/agents.rs`'s.
-//! The agent zones run
+//! terminal's last command's output sent to an agent zone and restored,
+//! and an `@` word's file on Windows. The queue, the settings, a long
+//! output's link, and the `@` word on Linux are
+//! `src/agent/view/tests/real_core/attach.rs`'s; a file attached by its
+//! path, the output's target, the notices when there is none, and the
+//! bounds `src/workspace/window_tests/agents.rs`'s. The agent zones run
 //! the fake ACP agent (`Case::needs_fake_agent`), which records the
 //! `session/prompt` parts it was sent; the kept texts are read from the
 //! case's cache directory (`common::server::cache_dir`).
@@ -12,8 +13,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use super::agent::{READY, Script, answered, gate, says, stop, waited};
-use crate::brindle::{Output, Run};
+use super::agent::{READY, Script, gate, says, stop, waited};
+use crate::brindle::Run;
 use crate::{Ctx, Outcome, Result, ensure};
 
 /// An agent that takes embedded context, as every captured agent does.
@@ -34,7 +35,8 @@ pub(super) fn ready(received: &Path, name: &str) -> Script {
 }
 
 /// `script`'s agent answering each of `turns` prompts with `Hello!`
-/// ([`answered`]).
+/// (`agent::answered`). Only `win.rs`'s cases use it.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(super) fn answering(script: Script, turns: usize) -> Script {
     (0..turns).fold(script, |script, _| script.step("expect session/prompt").step(says("Hello!")).step(stop("end_turn")))
 }
@@ -64,7 +66,9 @@ pub(super) fn send_output<'a>(ctx: &Ctx, run: Run<'a>, first: bool, tab: usize, 
     run.send(&format!("{command}\r")).wait_for(shown).action("send_last_output_to_agent")
 }
 
-/// Attach File… with `path` typed into its prompt.
+/// Attach File… with `path` typed into its prompt. Only `win.rs`'s cases
+/// use it.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(super) fn attach_file<'a>(run: Run<'a>, path: &str) -> Run<'a> {
     run.action("agent_attach_file").send(path).action("picker_confirm")
 }
@@ -81,11 +85,6 @@ pub(super) fn prompt_parts(received: &Path) -> Result<Vec<Vec<Value>>> {
         }
     }
     Ok(prompts)
-}
-
-/// The path a `file://` URI names (the cases' paths need no decoding).
-fn uri_path(uri: &str) -> Result<PathBuf> {
-    uri.strip_prefix("file://").map(PathBuf::from).ok_or_else(|| format!("not a file URI: {uri}"))
 }
 
 /// Every kept text file under `root` (each store's files but its
@@ -113,206 +112,11 @@ fn kept_texts(root: &Path) -> Vec<String> {
     texts
 }
 
-/// A prompt part of `kind` (`text`, `resource`, `resource_link`).
+/// A prompt part of `kind` (`text`, `resource`, `resource_link`). Only
+/// `win.rs`'s cases use it.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(super) fn parts_of<'a>(parts: &'a [Value], kind: &str) -> Vec<&'a Value> {
     parts.iter().filter(|part| part["type"] == kind).collect()
-}
-
-/// The dump's focus is the agent zone's prompt input.
-fn prompt_focused(out: &Output, what: &str) -> Result {
-    ensure!(
-        out.dump.focus.as_deref() == Some("agent") && out.dump.focus_stop.as_deref() == Some("prompt"),
-        "{what}: focus {:?} stop {:?}",
-        out.dump.focus,
-        out.dump.focus_stop
-    );
-    Ok(())
-}
-
-/// The active tab's place, from 1.
-fn active_tab(out: &Output) -> Option<usize> {
-    out.dump.tabs.iter().position(|(_, active)| *active).map(|i| i + 1)
-}
-
-/// The output's draft line for `echo out-$((40+2))`'s output, `out-42`.
-const OUT_42: &str = r#"index=0 kind=text name="echo out-$((40+2))" bytes=6 "out-42""#;
-
-/// The spec's "Several agent zones" and "No agent zone": with two agent
-/// tabs the output asks which, the most recently focused first; the
-/// second row chosen takes it, and its tab is shown. With none, the
-/// notice line says so and the terminal keeps focus.
-pub fn choose(ctx: &Ctx) -> Result<Outcome> {
-    let alpha = profile(ctx, "Alpha", "alpha", ready(&ctx.dir.join("alpha.jsonl"), "Alpha Agent"))?;
-    let beta = profile(ctx, "Beta", "beta", ready(&ctx.dir.join("beta.jsonl"), "Beta Agent"))?;
-    let config = alpha + &beta;
-    // Alpha's tab is 1, Beta's (profile 3) 2 and the shell's 3.
-    let opened = |label| {
-        Run::new(ctx, label)
-            .config(&config)
-            .agent("Alpha")
-            .wait_for(READY)
-            .action("new_tab_with_profile_3")
-            .wait_for("state=ready name=\"Beta Agent\"")
-    };
-    let out = send_output(ctx, opened("list"), true, 3, "echo out-$((40+2))", "out-42").dump_at(12.0).run()?;
-    waited(&out)?;
-    let rows: Vec<&String> = out.dump.palette.iter().skip(1).collect();
-    ensure!(
-        rows.len() == 2 && rows[0].contains("Beta") && rows[1].contains("Alpha"),
-        "list: palette {:?}",
-        out.dump.palette
-    );
-    ensure!(active_tab(&out) == Some(3), "list: tabs {:?}", out.dump.tabs);
-
-    let out = send_output(ctx, opened("choose"), true, 3, "echo out-$((40+2))", "out-42")
-        .key("down")
-        .key("enter")
-        .dump_when("draft index=0")
-        .dump_at(14.0)
-        .run()?;
-    waited(&out)?;
-    ensure!(active_tab(&out) == Some(1), "choose: tabs {:?}", out.dump.tabs);
-    ensure!(out.dump.agent_draft() == [OUT_42], "choose: draft {:?}", out.dump.agent);
-    prompt_focused(&out, "choose")?;
-
-    let run = Run::new(ctx, "none").profile("Shell").send(&integrated(ctx));
-    let out = run.send("echo out-$((40+2))\r").wait_for("out-42").action("send_last_output_to_agent").dump_after_last_step(NOTICE_SHOWN).run()?;
-    waited(&out)?;
-    ensure!(out.dump.config.as_deref() == Some("no agent zone is open"), "none: config line {:?}", out.dump.config);
-    ensure!(out.dump.focus.as_deref() == Some("terminal"), "none: focus {:?}", out.dump.focus);
-    Ok(Outcome::Pass)
-}
-
-/// The notice line when the last command's output isn't in the scrollback
-/// (`terminal::NoOutput::NotInScrollback`).
-const NOT_IN_SCROLLBACK: &str =
-    "no command output to send: the last command's output has left the scrollback, or it printed nothing";
-
-/// The notice line when the shell sends no prompt marks
-/// (`terminal::NoOutput::NoPromptMarks`).
-const NO_PROMPT_MARKS: &str = "no command output to send: the shell sends no prompt marks (no shell integration)";
-
-/// The spec's "Output that has scrolled away" and "A shell without prompt
-/// marks": with no output to send, the notice line says why, the terminal
-/// keeps focus and the agent zone gets nothing. 200 lines in one write
-/// under 50 lines of scrollback leave it at once, as `1..20000` did under
-/// 10,000 in task 1.1's captures, which forgets the command's marks.
-pub fn nothing(ctx: &Ctx) -> Result<Outcome> {
-    let config = profile(ctx, "Fake", "scrolled", ready(&ctx.dir.join("scrolled.jsonl"), "Fake Agent"))?;
-    let run = Run::new(ctx, "scrolled").top("scrollback_lines = 50").config(&config).agent("Fake").wait_for(READY);
-    let out = send_output(ctx, run, true, 2, "printf '%s\\n' $(seq 1 200) seq-$((1+1))", "seq-2").dump_after_last_step(NOTICE_SHOWN).run()?;
-    waited(&out)?;
-    ensure!(out.dump.config.as_deref() == Some(NOT_IN_SCROLLBACK), "scrolled: config line {:?}", out.dump.config);
-    ensure!(
-        active_tab(&out) == Some(2) && out.dump.focus.as_deref() == Some("terminal"),
-        "scrolled: tabs {:?} focus {:?}",
-        out.dump.tabs,
-        out.dump.focus
-    );
-
-    // A shell without integration, the action run as a bound key would run
-    // it; the agent's tab, shown afterwards, has no draft.
-    let config = profile(ctx, "Fake", "unmarked", ready(&ctx.dir.join("unmarked.jsonl"), "Fake Agent"))?;
-    let run = Run::new(ctx, "unmarked").config(&config).agent("Fake").wait_for(READY);
-    let out = run
-        .action("new_tab")
-        .send("echo out-$((40+2))\r")
-        .wait_for("out-42")
-        .action("send_last_output_to_agent")
-        .action("activate_tab_1")
-        .dump_after_last_step(NOTICE_SHOWN)
-        .run()?;
-    waited(&out)?;
-    ensure!(out.dump.config.as_deref() == Some(NO_PROMPT_MARKS), "unmarked: config line {:?}", out.dump.config);
-    ensure!(
-        active_tab(&out) == Some(1) && out.dump.agent_draft().is_empty(),
-        "unmarked: tabs {:?} agent {:?}",
-        out.dump.tabs,
-        out.dump.agent
-    );
-    Ok(Outcome::Pass)
-}
-
-/// A command printing `lines` lines of 59 zeros, each 60 bytes with its
-/// newline, then [`ZEROS_DONE`], which its own line doesn't show.
-fn zeros(lines: usize) -> String {
-    format!("yes $(printf '%059d' 0) | head -n {lines}; printf '%s-%s\\012' gen done")
-}
-
-/// What [`zeros`] prints last.
-const ZEROS_DONE: &str = "gen-done";
-
-/// When a notice is read, unscaled, after the last step: within the
-/// window's notice lifetime (`workspace::notices::NOTICE_LIFETIME`, 10 s),
-/// and late enough that the agent's start holding the steps back (the run's
-/// `--wait-for` of [`READY`]) still leaves the last step before the dump
-/// (`Run::dump_after_last_step`).
-pub const NOTICE_SHOWN: f64 = 6.0;
-
-/// The spec's bounds: a ninth attachment is refused on the notice line;
-/// an output over 5 MiB (256 KiB before OpenSpec change
-/// `agents-prompt-images`) is refused with its size and the limit, the
-/// terminal keeping focus; one over 64 KiB is sent whole as
-/// a link to its kept file; enter with no text sends nothing, attachments
-/// or not.
-pub fn bounds(ctx: &Ctx) -> Result<Outcome> {
-    let config = profile(ctx, "Fake", "ninth", ready(&ctx.dir.join("ninth.jsonl"), "Fake Agent"))?;
-    let run = Run::new(ctx, "ninth").config(&config).agent("Fake").step_interval(0.5).wait_for(READY);
-    let run = (1..=9).fold(run, |run, n| attach_file(run, &format!("f{n}.rs")));
-    // The refusal is a notice, gone `workspace::notices::NOTICE_LIFETIME`
-    // (10 s, Brindle's clock, not stretched by `BRINDLE_E2E_SLOW`) after the
-    // ninth attach: dump a fixed `NOTICE_SHOWN` after it, not at a scaled time.
-    let out = run.dump_after_last_step(NOTICE_SHOWN).run()?;
-    waited(&out)?;
-    ensure!(out.dump.agent_draft().len() == 8, "ninth: draft {:?}", out.dump.agent);
-    ensure!(
-        out.dump.config.as_deref() == Some("a prompt takes at most 8 attachments"),
-        "ninth: config line {:?}",
-        out.dump.config
-    );
-
-    let config = profile(ctx, "Fake", "long", ready(&ctx.dir.join("long.jsonl"), "Fake Agent"))?;
-    // 90,000 lines of 60 bytes, about 5.1 MiB, kept whole by the
-    // scrollback.
-    let run = Run::new(ctx, "long").top("scrollback_lines = 100000").config(&config).agent("Fake").wait_for(READY);
-    let out = send_output(ctx, run, true, 2, &zeros(90_000), ZEROS_DONE).dump_after_last_step(NOTICE_SHOWN).run()?;
-    waited(&out)?;
-    let line = out.dump.config.as_deref().unwrap_or_default();
-    ensure!(
-        line.starts_with("the output is ") && line.ends_with(" MiB, and an attachment takes at most 5 MiB"),
-        "long: config line {:?}",
-        out.dump.config
-    );
-    ensure!(active_tab(&out) == Some(2) && out.dump.focus.as_deref() == Some("terminal"), "long: focus {:?}", out.dump.focus);
-
-    let received = ctx.dir.join("kept.jsonl");
-    let config = profile(ctx, "Fake", "kept", answering(ready(&received, "Fake Agent"), 1))?;
-    let run = Run::new(ctx, "kept").config(&config).agent("Fake").wait_for(READY);
-    let out = send_output(ctx, run, true, 2, &zeros(2000), ZEROS_DONE)
-        .wait_for("draft index=0")
-        .key("enter")
-        .send("look")
-        .key("enter")
-        .dump_when(&answered())
-        .dump_at(16.0)
-        .run()?;
-    waited(&out)?;
-    let prompts = prompt_parts(&received)?;
-    let [parts] = prompts.as_slice() else { return Err(format!("kept: prompts {prompts:?}")) };
-    ensure!(parts_of(parts, "resource").is_empty(), "kept: embedded {parts:?}");
-    let links = parts_of(parts, "resource_link");
-    let [link] = links.as_slice() else { return Err(format!("kept: parts {parts:?}")) };
-    let kept = std::fs::read_to_string(uri_path(link["uri"].as_str().unwrap_or_default())?)
-        .map_err(|e| format!("kept: reading {link}: {e}"))?;
-    let line = format!("{:059}", 0);
-    ensure!(kept.lines().filter(|l| *l == line).count() == 2000, "kept: {} bytes, not 2000 lines", kept.len());
-    let attached = out.dump.agent_attached(1);
-    ensure!(
-        attached.len() == 1 && attached[0].contains(&format!(" bytes={} ", kept.len())),
-        "kept: attached {attached:?} for {} bytes",
-        kept.len()
-    );
-    Ok(Outcome::Pass)
 }
 
 /// The spec's restore: quit with a sent prompt's attachment in the
