@@ -1012,21 +1012,25 @@ mod tests {
         assert!(error.contains("brindle-remote.exe"), "{error}");
     }
 
-    /// Starts a real core in a private server directory from the helper
-    /// `BRINDLE_TEST_SERVER_HELPER` names (a built `brindle-remote`), talks
-    /// to it, and stops it. The endpoint tells the core its directory and to
-    /// use no scopes, so the test leaves this process's environment alone
-    /// and runs beside the others. Ignored only because it needs that
-    /// helper: `cargo test -p brindle a_real_core -- --ignored`.
+    /// Starts a real core in a private server directory from the built
+    /// `brindle-remote` ([`real_core::RealCore`]), talks to it, and stops
+    /// it. The endpoint tells the core its directory and to use no scopes,
+    /// so the test leaves this process's environment alone and runs beside
+    /// the others.
     #[test]
-    #[ignore = "needs BRINDLE_TEST_SERVER_HELPER, a built brindle-remote"]
     fn a_real_core_starts_from_a_copy_and_answers() {
-        let helper = PathBuf::from(std::env::var_os("BRINDLE_TEST_SERVER_HELPER").expect("the helper"));
-        let temp = TempDir::new("real");
-        // Left for the core to make: a Linux core refuses a directory that
-        // isn't private. On Windows the per-build copy makes it first.
-        let dir = temp.0.join("server");
-        let endpoint = Endpoint::at(helper.clone(), dir.clone());
+        let Some(mut real) = real_core::RealCore::new("copy") else { return };
+        let endpoint = real.endpoint().clone();
+        #[cfg(windows)]
+        let helper = endpoint.helper.clone();
+        // Whether `image` is a per-build copy in the server directory's
+        // `bin`, both spelled in full (the temporary directory may be given
+        // in its 8.3 form).
+        #[cfg(windows)]
+        let copied = |image: &std::path::Path| {
+            let copies = std::fs::canonicalize(real.dir().join("bin")).unwrap();
+            std::fs::canonicalize(image).unwrap().starts_with(copies)
+        };
         assert!(try_connect(&endpoint).unwrap().is_none(), "no core yet");
 
         let connected = connect(&endpoint, "real-1").unwrap();
@@ -1037,7 +1041,7 @@ mod tests {
         #[cfg(windows)]
         {
             let image = sys::image_of(core).unwrap();
-            assert!(image.starts_with(dir.join("bin")), "{}", image.display());
+            assert!(copied(&image), "{}", image.display());
             assert_ne!(std::fs::canonicalize(&image).unwrap(), std::fs::canonicalize(&helper).unwrap());
         }
         // The same build is no upgrade: the connection is kept.
@@ -1056,18 +1060,21 @@ mod tests {
         #[cfg(windows)]
         let (endpoint, connected, core) = {
             let old_image = sys::image_of(core).unwrap();
-            let newer = temp.0.join("newer").join("brindle-remote.exe");
+            // In the test's own files, which the guard removes before it
+            // stops the server, so no reconnect starts a core from it.
+            let newer = real.work().join("newer").join("brindle-remote.exe");
             std::fs::create_dir_all(newer.parent().unwrap()).unwrap();
             let mut bytes = std::fs::read(&helper).unwrap();
             bytes.extend_from_slice(b"another build");
             std::fs::write(&newer, bytes).unwrap();
-            let endpoint = Endpoint::at(newer.clone(), dir.clone());
+            let mut endpoint = endpoint.clone();
+            endpoint.helper = newer;
             let offered = upgrade::offer(&endpoint, "real-1", connected).unwrap();
             assert!(matches!(offered, upgrade::Offered::Upgraded(_)), "a newer build upgrades");
             let connected = offered.connected();
             let core = connected.welcome.pid;
             let image = sys::image_of(core).unwrap();
-            assert!(image.starts_with(dir.join("bin")), "{}", image.display());
+            assert!(copied(&image), "{}", image.display());
             assert_ne!(image, old_image);
             (endpoint, connected, core)
         };
@@ -1077,17 +1084,9 @@ mod tests {
         assert!(connection.list().unwrap().is_empty());
         assert!(sys::image_of(core).is_ok(), "the core runs until it is stopped");
 
-        let stop = super::super::hide_window(&mut std::process::Command::new(&helper))
-            .arg("stop")
-            .env("BRINDLE_SERVER_DIR", &dir)
-            .output()
-            .unwrap();
-        assert!(stop.status.success(), "{stop:?}");
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while try_connect(&endpoint).unwrap().is_some() {
-            assert!(Instant::now() < deadline, "the core still listens");
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        // `brindle-remote stop`, and every process of the server gone.
+        real.stop();
+        assert!(try_connect(&endpoint).unwrap().is_none(), "the core no longer listens");
     }
 
     #[test]

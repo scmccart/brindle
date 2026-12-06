@@ -619,6 +619,7 @@ mod tests {
     use crate::agent::transcript::{
         AgentState, Entry, EntryId, Event, HoldReason, PermissionOutcome, Slot, StopReason, Transcript, TurnState,
     };
+    use crate::server::client::real_core::RealCore;
     use crate::server::client::sys::Listener;
     use crate::server::client::{Attaching, Endpoint, Stream, connect};
     use brindle_remote_protocol::Frame;
@@ -2268,18 +2269,11 @@ mod tests {
     /// protocol 4 (the offer passed to the dial; Brindle's own stays at 1–3)
     /// starts `brindle-fake-acp-agent`, runs a turn through it, and a panic
     /// in the sink (the fault switch's marker in the agent's answer) breaks
-    /// the session, which is detached and still listed. Ignored only
-    /// because it needs the built helpers:
-    /// `BRINDLE_TEST_SERVER_HELPER=target/debug/brindle-remote
-    /// BRINDLE_FAKE_ACP_AGENT=target/debug/brindle-fake-acp-agent
-    /// cargo test -p brindle a_real_core_runs -- --ignored`.
+    /// the session, which is detached and still listed. The core and the
+    /// fake agent are the built ones ([`RealCore`]).
     #[test]
-    #[ignore = "needs BRINDLE_TEST_SERVER_HELPER and BRINDLE_FAKE_ACP_AGENT, built helpers"]
     fn a_real_core_runs_an_agent_session_and_a_broken_one_stays_listed() {
-        let helper = std::path::PathBuf::from(std::env::var_os("BRINDLE_TEST_SERVER_HELPER").expect("the helper"));
-        let fake = std::env::var("BRINDLE_FAKE_ACP_AGENT").expect("the fake agent");
-        let temp = temp_dir("agent-real");
-        let script = temp.join("agent.script");
+        let Some(mut real) = RealCore::new("agent-broken") else { return };
         let chunk = |text: &str| {
             let update = serde_json::json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}});
             let message = serde_json::json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update": update}});
@@ -2297,30 +2291,12 @@ mod tests {
             chunk("says BRINDLE-FAULT-REAL"),
             r#"respond {"stopReason":"end_turn"}"#.into(),
         ];
-        std::fs::write(&script, lines.join("\n") + "\n").unwrap();
+        let script = real.agent_script(&lines);
 
-        // Left for the core to make: a Linux core refuses a directory that
-        // isn't private.
-        let dir = temp.join("server");
-        let endpoint = Endpoint::at(helper.clone(), dir.clone());
-        let connected = crate::server::client::connect_offering(&endpoint, "agent-real", client::PROTOCOLS).unwrap();
-        assert_eq!(connected.welcome.protocol, 4);
-        let connection = Connection::start(endpoint, "agent-real", connected).unwrap();
-        let starting = connection.clone();
-        let request = AgentSpawnRequest {
-            command: fake,
-            args: vec![script.display().to_string()],
-            cwd: None,
-            env: BTreeMap::new(),
-            profile: "Fake".into(),
-            conversation: None,
-            start: None,
-            keeping: Default::default(),
-            options: Vec::new(),
-            terminals: true,
-        };
+        // Client protocol 4, which agent sessions need.
+        let connection = real.connect("agent-real", client::PROTOCOLS);
         let (sink, mut feed) = AgentSink::with_fault(Some(b"BRINDLE-FAULT-REAL".to_vec()));
-        let session = Session::start_agent_with(move || Ok(starting), request, Box::new(sink));
+        let session = real.spawn_agent(&connection, &script, Box::new(sink));
         let ready = |log: &Transcript| matches!(log.agent(), AgentState::Ready { .. });
         shows(&mut feed, "the agent ready", ready);
         let (id, _) = until("the session running", Duration::from_secs(10), || session.id_and_key());
@@ -2353,12 +2329,8 @@ mod tests {
         };
         until("the session listed, detached", Duration::from_secs(10), detached);
 
-        let stop = crate::server::hide_window(&mut std::process::Command::new(&helper))
-            .arg("stop")
-            .env("BRINDLE_SERVER_DIR", &dir)
-            .output()
-            .unwrap();
-        assert!(stop.status.success(), "{stop:?}");
+        // `brindle-remote stop`, and every process of the server gone.
+        real.stop();
     }
 
     /// 4.2: a request written when the link drops is answered all the same,
