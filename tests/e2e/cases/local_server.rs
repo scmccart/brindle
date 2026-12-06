@@ -797,10 +797,12 @@ fn left_by_no_restore(ctx: &Ctx) -> Result {
 /// A launch whose listing of the server fails
 /// (`BRINDLE_TEST_LAUNCH_LISTING=fail`) restores the recorded tab with a
 /// new shell in its recorded directory and leaves the recorded session
-/// detached; the next launch that lists opens that session as a tab after
-/// the restored one; and `--attach` says the server couldn't be listed,
-/// not that the session doesn't exist. It declares the switch, as
-/// `local-server-reattach-slow-listing` does.
+/// detached; and the next launch that lists opens that session as a tab
+/// after the restored one. It declares the switch, as
+/// `local-server-reattach-slow-listing` does. (`--attach` with a failed
+/// listing saying the server couldn't be listed is `main.rs`'s
+/// `attach_without_a_listing_says_why`, its tab shown as
+/// `local-server-attach-flag` shows one.)
 pub fn reattach_failed_listing(ctx: &Ctx) -> Result<Outcome> {
     let srv = Server::of(ctx);
     Run::new(ctx, "first")
@@ -843,15 +845,6 @@ pub fn reattach_failed_listing(ctx: &Ctx) -> Result<Outcome> {
         .run()?;
     ensure!(third.dump.tabs.len() == 2 && third.dump.tabs[1].1, "tabs: {:?}", third.dump.tabs);
     screen_has(&third, &format!("first={first}"))?;
-
-    let attach = Run::new(ctx, "attach")
-        .env("BRINDLE_TEST_LAUNCH_LISTING", "fail")
-        .arg("--attach")
-        .arg("1")
-        .dump_when("could not list the terminal server's sessions")
-        .dump_at(later(4.0))
-        .run()?;
-    screen_has(&attach, "could not list the terminal server's sessions")?;
     Ok(Outcome::Pass)
 }
 
@@ -1143,6 +1136,7 @@ pub fn palette_unlisted(ctx: &Ctx) -> Result<Outcome> {
 
 /// `brindle --attach ID` opens that session as the active tab; an id the
 /// server doesn't have gives a tab saying so.
+// Holds the join for: local-server-reattach-failed-listing's attach run (docs/reference/e2e-audit-ledger.md).
 pub fn attach_flag(ctx: &Ctx) -> Result<Outcome> {
     Run::new(ctx, "first")
         .keep_detached()
@@ -1833,38 +1827,6 @@ pub fn upgrade(ctx: &Ctx) -> Result<Outcome> {
         .to_string();
     screen_has(&first, &format!("after-7={pid}"))?;
     ensure!(report.exists(), "no status saved");
-    Ok(Outcome::Pass)
-}
-
-/// `brindle-remote list` in a tab lists that tab's own session.
-pub fn manage(ctx: &Ctx) -> Result<Outcome> {
-    let out = Run::new(ctx, "run")
-        .keep_detached()
-        .prompt()
-        .send(&sh(
-            &format!("echo pid=$$; \"{}\" list\r", ctx.helper.display()),
-            &format!("\"pid=$PID\"; & '{}' list\r", slashed(&ctx.helper)),
-        ))
-        // The list's line for an attached session, after the `pid=` line.
-        // The dump keeps the tab after each field, but the cells a tab
-        // skips are spaces, so what comes before the state depends on the
-        // pid's width: match the state and the tab after it, which
-        // `detached\t` can't.
-        .dump_when("attached\t")
-        .dump_at(later(4.0))
-        .run()?;
-    let pid = out
-        .dump
-        .screen
-        .iter()
-        .find_map(|l| l.strip_prefix("pid="))
-        .ok_or_else(|| format!("no pid= line: {:?}", out.dump.screen))?
-        .to_string();
-    let listed = out.dump.screen.iter().any(|l| {
-        let fields: Vec<&str> = l.split_whitespace().collect();
-        fields.len() >= 3 && fields[1] == pid && fields[2] == "attached"
-    });
-    ensure!(listed, "no attached session with pid {pid}: {:?}", out.dump.screen);
     Ok(Outcome::Pass)
 }
 

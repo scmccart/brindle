@@ -1767,6 +1767,41 @@ mod on_windows {
         core.hung_up(1);
     }
 
+    /// One holder runs a session on the console host built into Windows,
+    /// which `BRINDLE_CONPTY=inbox` in the session's environment asks for,
+    /// beside one on the packaged host: both answer, the holder's children
+    /// are one `OpenConsole.exe` and one `conhost.exe`, and its log has the
+    /// packaged ConPTY's line and one inbox line (e2e
+    /// `local-server-inbox-host`).
+    #[test]
+    fn a_session_asking_for_the_inbox_host_runs_beside_a_packaged_one() {
+        // A build without the packaged ConPTY puts every session on Windows'
+        // own.
+        if !Path::new(BIN).with_file_name("conpty.dll").exists() {
+            skip(Capability::PackagedConpty, "no conpty.dll beside the helper");
+            return;
+        }
+        let (dir, mut core, holder_pid) = holder("inbox-host");
+        // Each stays until it is hung up, so its console host is still
+        // there to look at.
+        core.spawn(shell(1, "echo packaged-up & pause >nul"));
+        core.output_until(1, b"packaged-up");
+        let mut inbox = shell(2, "echo inbox-up & pause >nul");
+        inbox.env.insert("BRINDLE_CONPTY".into(), "inbox".into());
+        core.spawn(inbox);
+        core.output_until(2, b"inbox-up");
+
+        let hosts = (children_named(holder_pid, "OpenConsole.exe"), children_named(holder_pid, "conhost.exe"));
+        assert_eq!((hosts.0.len(), hosts.1.len()), (1, 1), "the holder's console hosts: {hosts:?}");
+        let logs = dir.logs();
+        assert!(logs.contains("conpty: sessions use ConPTY "), "no packaged ConPTY line: {logs}");
+        assert_eq!(logs.matches("BRINDLE_CONPTY=inbox").count(), 1, "not one inbox line: {logs}");
+        for session in [1, 2] {
+            core.hang_up(session);
+            core.hung_up(session);
+        }
+    }
+
     /// A program named without a directory is looked for in the session's
     /// `PATH` only: a `cmd.exe` beside the holder's own image, where
     /// `CreateProcessW` would look first, isn't the one started.

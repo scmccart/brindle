@@ -2008,14 +2008,14 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 
 ### local-server-reattach-failed-listing
 - Holds the composed path: a local terminal, Linux (`testing R19`)
-- Asserts: a restoring launch whose listing fails restores the recorded tab with a new shell in `/tmp` and leaves the recorded session detached; the next launch opens that session after the restored tab; `--attach 1` with a failed listing says the server couldn't be listed.
-- Verdict: SPLIT
-- Why: Judges: A KEEP, B SPLIT. Runs one to three stay: more than one launch, each reading what the previous left in the real server and state file. The fourth (`attach`) run is a single launch: `startup_launch` turning a failed listing into `Opens::Attach(id, Err(…))` is `src/main.rs::attach_without_a_listing_says_why`, the text `src/reattach.rs::a_failed_listing_names_its_cause_for_attach`. The fault switch reaching `read_launch` is run by this case's second run, which stays. The rest of its line, an `Opens::Attach` with an `Err` becoming the tab's message, is run by local-server-attach-flag's `missing` run (KEEP) with another failure's text: the same event kind, differing only in content.
-- Lower tier: the `attach` run is PARTS: `src/main.rs::attach_without_a_listing_says_why`, `src/reattach.rs::a_failed_listing_names_its_cause_for_attach`
+- Asserts: a restoring launch whose listing fails restores the recorded tab with a new shell in `/tmp` and leaves the recorded session detached; the next launch opens that session after the restored tab.
+- Verdict: KEEP
+- Why: Re-judged after its `SPLIT` was carried out (e2e-move-down): what is left is its staying share, three launches, each reading what the previous left in the real server and state file, and a composed-path holder (`testing R19`). Its fourth (`attach`) run went as covered in parts: `startup_launch` turning a failed listing into `Opens::Attach(id, Err(…))` is `src/main.rs::attach_without_a_listing_says_why`, the text `src/reattach.rs::a_failed_listing_names_its_cause_for_attach`, and an `Opens::Attach` with an `Err` becoming the tab's message is local-server-attach-flag's `missing` run (KEEP). The fault switch reaching `read_launch` is still run here, by the second run.
+- Lower tier: none for the staying runs; the moved `attach` run: `src/main.rs::attach_without_a_listing_says_why`, `src/reattach.rs::a_failed_listing_names_its_cause_for_attach`
 - Harness: n/a
-- Join held by: local-server-attach-flag: its `missing` run's `--attach` failure (`Opens::Attach` with an error) shown as the tab's message
+- Join held by: the moved `attach` run: local-server-attach-flag: its `missing` run's `--attach` failure (`Opens::Attach` with an error) shown as the tab's message
 - Confidence: medium
-- Hash: 3a5704867382
+- Hash: eecaf9433a61
 
 ### local-server-reattach-second
 - Holds the composed path: a local terminal, Linux and Windows (`testing R19`)
@@ -2085,6 +2085,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Lower tier: none
 - Harness: n/a
 - Join held by: n/a
+- Holds the join for: local-server-reattach-failed-listing's `attach` run (deleted as covered in parts, e2e-move-down: an `--attach` failure shown as the tab's message)
 - Confidence: medium
 - Hash: 0462d5595bf9
 
@@ -2229,16 +2230,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: b714ec44b9ba
 
-### local-server-manage
-- Asserts: `brindle-remote list` run in a tab lists that tab's own session, attached, with the shell's pid. Linux and Windows.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. `remote-agent/tests/manage.rs::list_shows_one_line_per_session` tests `list` against a real core on both platforms. A's join holder, local-server-session, I settle PARTS, so it is leaving and can't hold a join. What this case adds is the helper run inside a session finding that session's server through the environment the session got, which a real-process test makes by spawning a shell session that runs `list`, plus Brindle's environment reaching the request (the `spawn_request` unit tests named under local-server-env).
-- Lower tier: real-process in `remote-agent/tests/manage.rs`: spawn a shell session that runs the helper's `list` and check it lists itself attached with its pid; unit as for local-server-env.
-- Harness: real-process, unit
-- Join held by: n/a
-- Confidence: medium
-- Hash: e73bf0b647e4
-
 ### local-server-message-box
 - Asserts: a message box a program in a tab opens, owned by its console window, is owned through that window by Brindle's window, and after a quit and a reattaching relaunch, by the new Brindle's window.
 - Verdict: KEEP
@@ -2253,7 +2244,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Asserts: a profile with `BRINDLE_CONPTY=inbox` in its environment runs its session on the inbox conhost beside a packaged OpenConsole session in one holder; both answer; the holder's log has the packaged line and one inbox line. Windows.
 - Verdict: MOVE
 - Why: Judges: A KEEP, B MOVE. The host choice is the holder's, per session, from the Spawn environment (`remote-agent/src/server/platform/windows/pty.rs::the_sessions_environment_picks_the_host` in-process; `remote-agent/src/conpty/api.rs::api` logs the inbox line once). A real-process test spawning two sessions in one holder, one asking for inbox, lists the holder's children and reads its log as the case does. A profile's `env` reaching the request is `server_env`'s merge (`src/session_env/mod.rs::windows_sessions_get_one_value_per_name_whatever_its_case` for the Windows merge), unit-testable on Windows. A's "the OS" is a real holder's children, which real-process tests list.
-- Lower tier: real-process in `remote-agent/tests/core.rs` (Windows): two sessions in one holder, one with `BRINDLE_CONPTY=inbox`; check one OpenConsole.exe and one conhost.exe under it, both answering, and the log lines. Unit (Windows): a profile's `env` reaches the spawn request.
+- Lower tier: real-process in `remote-agent/tests/core.rs` (Windows): two sessions in one holder, one with `BRINDLE_CONPTY=inbox`; check one OpenConsole.exe and one conhost.exe under it, both answering, and the log lines. Unit (Windows): a profile's `env` reaches the spawn request. Written in e2e-move-down, the case staying until they and their break check have run on Windows: `remote-agent/tests/holder.rs::a_session_asking_for_the_inbox_host_runs_beside_a_packaged_one` (Windows) and `src/terminal/mod.rs::a_local_request_carries_this_processs_environment`.
 - Harness: real-process, unit
 - Join held by: n/a
 - Confidence: medium
@@ -2948,7 +2939,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: real-process, client-real-core
 - Join held by: n/a
 - Confidence: medium
-- Hash: 63f519476605
+- Hash: 26220fa2ab51
 
 ### windows-conpty-fallback
 - Asserts: with `BRINDLE_CONPTY=inbox` in Brindle's environment, both tabs' hosts under the holder are conhost.exe (no OpenConsole), the holder logs the inbox line exactly once and never loads the packaged ConPTY, and there are two tabs.
@@ -2958,7 +2949,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: real-process, unit
 - Join held by: n/a
 - Confidence: medium
-- Hash: f8ca0e4086b5
+- Hash: b6a9cfbd67d2
 
 ### windows-passthrough
 - Asserts: a pwsh script's OSC 9 becomes a notification in BRINDLE_NOTIFY_LOG, its `?1000h`/`?1006h` set the mouse modes in the dump, and its OSC 11 query gets Brindle's e2e-theme answer, which the script reads back through the console input (`reply=ESC]11;rgb:1010/1414/1818`).
@@ -3079,7 +3070,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: 403a34479a6d
+- Hash: a5bfe2141c36
 
 ### windows-elevation-badge
 - Asserts: on an elevated runner the tab whose program runs elevated shows `tab=1 kind=privileged label="Administrator" draw=icon`; unelevated, no badge (and the elevated half skips).
@@ -3111,7 +3102,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Holds the join for: windows-agent-markdown (deleted as covered in parts, e2e-move-down)
 - Confidence: high
-- Hash: 8ae160551f74
+- Hash: ec3672bb91e3
 
 ### windows-agent-attach
 - Holds the composed path: an agent zone, Windows (`testing R19`)

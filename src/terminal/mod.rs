@@ -2262,6 +2262,27 @@ mod tests {
         assert_eq!(with_checked_dir(bare, false).cwd, None);
     }
 
+    /// A local session's request carries Brindle's own environment, read
+    /// from this process (never set here), with the profile's over it: a
+    /// program in a tab finds its terminal server through it, as
+    /// `brindle-remote list` does (e2e `local-server-manage`, now
+    /// `remote-agent/tests/manage.rs`'s
+    /// `the_helper_run_in_a_session_lists_that_session_attached`).
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn a_local_request_carries_this_processs_environment() {
+        let profile = Profile { env: [("FROM_THE_PROFILE".into(), "1".into())].into(), ..Profile::default_shell() };
+        let (request, _) = spawn_request(&profile, &Host::Local, None, None, &Config::default(), None);
+        assert_eq!(request.env, server_env(std::env::vars_os(), &profile));
+        // `PATH` by any case, as Windows names it `Path`.
+        let path = |mut vars: Box<dyn Iterator<Item = (String, String)> + '_>| {
+            vars.find(|(name, _)| name.eq_ignore_ascii_case("PATH")).map(|(_, value)| value)
+        };
+        let own = path(Box::new(std::env::vars())).expect("this process has a PATH");
+        assert_eq!(path(Box::new(request.env.clone().into_iter())), Some(own), "the request's PATH");
+        assert_eq!(request.env.get("FROM_THE_PROFILE").map(String::as_str), Some("1"));
+    }
+
     /// What reaches the event task through a listener: its waiting merged
     /// events once each, the latest title in the gate's slot.
     #[test]

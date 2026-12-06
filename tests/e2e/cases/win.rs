@@ -65,7 +65,6 @@ pub fn all() -> Vec<Case> {
         needing("local-server-sink-panic", &[TestSwitch::SinkPanic], local_server::sink_panic),
         display("local-server-no-helper", local_server::no_helper),
         display("local-server-upgrade", local_server::upgrade),
-        display("local-server-manage", local_server::manage),
         display("local-server-message-box", local_server::message_box),
         display("local-server-inbox-host", local_server::inbox_host),
         display("local-server-elevated", local_server::elevated),

@@ -241,6 +241,31 @@ fn list_shows_one_line_per_session() {
     assert_eq!(sessions[1].policy, client::Policy::Detach);
 }
 
+/// The helper run inside a session finds that session's server through
+/// the environment the session got, as Brindle's own environment (its
+/// `BRINDLE_SERVER_DIR`, else the default it resolves) reaches a tab's
+/// session, and lists that session attached with its program's pid: the
+/// session's program is `brindle-remote list` itself (e2e
+/// `local-server-manage`).
+#[test]
+fn the_helper_run_in_a_session_lists_that_session_attached() {
+    let (dir, mut client) = core("cli-in-session");
+    let mut spawn = client_spawn(BIN, &["list"]);
+    spawn.env.insert("BRINDLE_SERVER_DIR".into(), dir.path.display().to_string());
+    // Wide enough that the list's line, with this checkout's path in its
+    // command column, isn't wrapped by the console.
+    spawn.cols = 400;
+    let (session, pid) = client.spawn(spawn);
+    let (output, code) = client.output_and_exit(session);
+    assert_eq!(code, Some(0), "{:?}", String::from_utf8_lossy(&output));
+    let rows = rows(&replayed(&output, 400, 24, 100));
+    let listed = rows.iter().any(|row| {
+        let fields: Vec<&str> = row.split_whitespace().collect();
+        fields.len() >= 3 && fields[0] == session.to_string() && fields[1] == pid.to_string() && fields[2] == "attached"
+    });
+    assert!(listed, "no line for session {session} attached with pid {pid}: {rows:#?}");
+}
+
 #[test]
 fn list_shows_whether_a_detached_sessions_owner_may_come_back() {
     let (dir, mut owner) = core("cli-owned");
