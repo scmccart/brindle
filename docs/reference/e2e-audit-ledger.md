@@ -288,36 +288,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 
 ## Batch: agent-features
 
-### zones-split-kinds
-- Asserts: from a shell zone and from an agent zone, ctrl-shift-e/o and ctrl-shift-alt-e/o split as their kind (default `Shell`, the only agent profile), the zone tree's rects and the new zone active, and two then three `session/new`; `split_zone_right` from an agent zone splits a terminal running `echo` and starts no agent.
-- Verdict: MOVE
-- Why: Judges: A SPLIT, B MOVE. A's staying share rests on "no lower test makes a split that starts a zone", which is the missing `workspace-session`/`workspace-agent` harness, not anything inherent. `ZoneTreeView::split_zone` (src/zone_view.rs, around line 1430) calls `split_target` then `Terminal::spawn` or `Agent::spawn` inline, so a zone-tree test with an injectable session starter can press each key from both zone kinds and assert the tree lines and the starts. With the staying share gone, A's `old-name` part has no join holder either.
-- Lower tier: view integration in `src/zone_view.rs`'s tests: a `ZoneTreeView` with a message terminal zone and a fake-sink agent zone, the split keys bound; press each key from each zone, assert `describe_zone_tree`'s lines and one terminal or agent start per split with the expected profile (and none for `split_zone_right` from an agent zone). `split_zone` must take an injectable session starter first.
-- Harness: zone-tree, workspace-session, workspace-agent
-- Join held by: n/a
-- Confidence: medium
-- Hash: 6b7028cb7327
-
-### zones-split-ask
-- Asserts: with two agent profiles, Split Agent Right asks with a palette of both (config order, focus in the palette, no split yet); list down and confirm splits with `Fake2` and starts it; escape splits nothing and refocuses the terminal; Split Right With Profile… lists every profile default first and `Work` chosen splits a `Work` terminal; with no agent profile the config line says `no agent profile to split with`.
-- Verdict: MOVE
-- Why: Judges: A SPLIT, B MOVE. A keeps `choose` and `with-work` because they start a real agent and a real shell after the palette's choice, which is the same missing session-starting harness, not an e2e-only need. The other runs are `Workspace` wiring both judges agree can move. Nothing asserted is inherent.
-- Lower tier: view integration in `src/workspace.rs`'s tests, on the harness of `notify_outcomes_activate_matching_tabs_and_route_reports` with a config holding `Fake`, `Fake2` and `Work`: dispatch `SplitAgentRight` and `SplitRightWithProfile`, assert the palette rows and focus, confirm (assert the started split's profile through an injected starter) and escape, and the notice line with no agent profile.
-- Harness: workspace-terminal, workspace-session, workspace-agent
-- Join held by: n/a
-- Confidence: medium
-- Hash: e0a68de12480
-
-### zones-split-directory
-- Asserts: an agent split of a shell that ran `cd` starts its session (`session/new`'s `cwd`) in the shell's directory though the profile sets `cwd`; a terminal split of an agent zone starts a shell whose `pwd -P` is the agent session's (the profile's) directory.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The directory choice is `split_target` (pure); the inputs are `ZoneContent::working_directory`, which for a local Linux terminal is `PtyProcess::working_directory` reading `/proc/<pid>/cwd` of the session's pid (`src/terminal/mod.rs` `working_directory`, `LOCAL_DIRECTORY = Process`), and for an agent zone its conversation's cwd. A is right that a message terminal can't stand in for a real shell's `cd`, so B's zone-tree test alone is not the same assertion; but a Brindle client against a real core can run `cd` in a real shell and read `Terminal::working_directory`, which is a buildable `client-real-core` test, not an inherent e2e need. The rest is B's zone-tree test with an injected starter.
-- Lower tier: view integration in `src/zone_view.rs`: a terminal zone with a known directory and a fake-sink agent zone fed a conversation cwd; split each by its key and assert the cwd each injected start got. Plus a `client-real-core` test: a `Terminal` on a real local session runs `cd DIR` and `working_directory()` returns `DIR`.
-- Harness: zone-tree, workspace-session, workspace-agent, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 24f9c6f0a089
-
 ### zones-mixed-restore
 - Asserts: a tab with a shell zone and an agent zone (one turn), quit and relaunched, comes back as one tab of the same two zones, with the shell's screen kept, the conversation shown, no second agent start and nothing sent again; after a `--no-restore` launch replaced the state file, the next launch sweeps the detached sessions back as one tab.
 - Verdict: KEEP
