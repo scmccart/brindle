@@ -763,7 +763,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Asserts: in a terminal login's zone (the agent asks for a terminal login, the user chooses it, the login program runs), the four split keys and Split Right With Profile… split nothing and open no palette; two zones remain, the login zone a terminal, focus on it.
 - Verdict: MOVE
 - Why: the rule is `ZoneTreeView::splittable` (a zone with `login_for` set), checked in `split_zone` and `ask_split_profile`. No lower test asserts that a login zone refuses splits: `a_login_zone_goes_beside_and_is_never_recorded` covers only the axis and recording. No staying case presses split keys in a login zone. Nothing is inherent.
-- Lower tier: view integration in `src/zone_view.rs`: a ZoneTreeView over a fake-sink agent zone fed a terminal-login request, which opens the login zone. Press the split keys and dispatch SplitRightWithProfile in it, then assert two zones and no `SplitAsk`. The login zone starts a program, so its start must be injectable.
+- Lower tier: view integration in `src/zone_view.rs`: a ZoneTreeView over a fake-sink agent zone fed a terminal-login request, which opens the login zone. Press the split keys and dispatch SplitRightWithProfile in it, then assert two zones and no `SplitAsk`. The login zone starts a program, so its start must be injectable. The refusal is `src/zone_view.rs::a_terminal_logins_zone_splits_with_nothing`, in a message-terminal zone put beside the agent zone with `login_for` set; the zone a terminal-login request opens waits for that injectable start.
 - Harness: zone-tree, workspace-session
 - Join held by: n/a
 - Confidence: medium
