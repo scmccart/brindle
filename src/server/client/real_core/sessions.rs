@@ -9,8 +9,12 @@ use std::collections::BTreeMap;
 
 use brindle_remote_protocol::client::Policy;
 
-use super::{Heard, OFFER, RealCore};
+#[cfg(unix)]
+use super::Heard;
+use super::{OFFER, RealCore};
 use crate::server::client::SpawnRequest;
+#[cfg(unix)]
+use crate::test_support::wait::until;
 
 /// A request to run `command` with `args` in a session that `kill`s its
 /// program when closed, with exactly the environment `env`.
@@ -95,7 +99,8 @@ fn a_session_whose_holder_is_killed_is_lost_to_its_tab() {
     let script = "echo before-$((1 + 1)); while read line; do :; done";
     let mut terminal = real.spawn_terminal(&connection, request("/bin/sh", &["-c", script], own_env_with("BRINDLE_RC", "1")));
     terminal.until_output("before-2");
-    let pid = terminal.session.pid().expect("running");
+    // Its output can come before the session's start thread has its pid.
+    let pid = until("the session's pid", super::HEARD_LIMIT, || terminal.session.pid());
     let holder = parent(pid).unwrap_or_else(|| panic!("the session {pid} has no parent"));
     assert!(real.role_pids("hold").contains(&holder), "the session {pid}'s parent {holder} isn't a holder");
     let shown = terminal.output.clone();

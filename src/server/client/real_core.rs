@@ -360,7 +360,9 @@ impl RealCore {
 
     /// Skips the test ([`Capability::FaultSwitches`]) and returns true when
     /// the built helper doesn't list the fault switch `switch` (a release
-    /// build lists none); the caller returns.
+    /// build lists none); the caller returns. Only Linux tests use it
+    /// (`real_core::sessions`).
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub fn skip_without_switch(&self, switch: &str) -> bool {
         let listed = crate::server::hide_window(&mut std::process::Command::new(&self.helpers.server))
             .arg("--list-fault-switches")
@@ -679,6 +681,8 @@ impl Terminal {
     }
 
     /// Waits until the tab has heard what `find` picks out, and gives it.
+    /// Only Linux tests use it (`real_core::sessions`).
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub fn until_heard<T>(&mut self, what: &str, mut find: impl FnMut(&Heard) -> Option<T>) -> T {
         until(what, HEARD_LIMIT, || {
             self.take();
@@ -686,7 +690,8 @@ impl Terminal {
         })
     }
 
-    /// Takes what has come, without waiting.
+    /// Takes what has come, without waiting. Only Linux tests use it.
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub fn heard(&mut self) -> &[Heard] {
         self.take();
         &self.said
