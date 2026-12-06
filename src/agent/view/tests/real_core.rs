@@ -296,6 +296,11 @@ impl Real {
             .collect()
     }
 
+    /// How many messages of `method` the agent was sent.
+    fn sent(&self, method: &str) -> usize {
+        self.received().iter().filter(|message| message["method"] == method).count()
+    }
+
     /// Closes the window, which lets the zone and its session go, and
     /// stops the core: the test fails when a process of the server is left.
     fn stop(mut self) {
@@ -312,6 +317,18 @@ fn entries(dump: &str) -> Vec<String> {
         .filter_map(|line| line.strip_prefix("--- entry "))
         .map(|rest| rest.split_once(' ').map_or(rest, |(_, line)| line).to_string())
         .collect()
+}
+
+/// The line of entry `id`, after `entry N `.
+fn entry(dump: &str, id: u64) -> String {
+    let prefix = format!("--- entry {id} ");
+    dump.lines().find_map(|line| line.strip_prefix(prefix.as_str())).unwrap_or_default().to_string()
+}
+
+/// The `--- item` lines of entry `id`, after `item entry=N `.
+fn items(dump: &str, id: u64) -> Vec<String> {
+    let prefix = format!("--- item entry={id} ");
+    dump.lines().filter_map(|line| line.strip_prefix(prefix.as_str())).map(str::to_string).collect()
 }
 
 /// The `--- block` lines of entry `id`, after `block entry=N `.
@@ -534,5 +551,325 @@ fn a_long_streamed_table_and_list_are_one_block_each() {
     ];
     assert_eq!(blocks(&dump, 2), parts);
     assert_eq!(real.delivered("appended"), 1, "{:?}", real.kinds());
+    real.stop();
+}
+
+/// `[agent] tool_details = "open"`: rows open while their call runs.
+const TOOL_ROWS_OPEN: &str = "tool_details = \"open\"";
+
+/// A diff item editing `/w/notes.txt` from apple to banana, as ACP's JSON.
+const NOTES_DIFF: &str = r#"{"type":"diff","path":"/w/notes.txt","oldText":"first\nan apple a day\nlast\n","newText":"first\nan banana a day\nlast\n"}"#;
+
+/// A `tool_call` for `call`, titled `title`, of `kind`, with `status` and
+/// `content` (a JSON array).
+fn tool_call(call: &str, title: &str, kind: &str, status: &str, content: &str) -> String {
+    update(&format!(
+        r#"{{"sessionUpdate":"tool_call","toolCallId":"{call}","title":"{title}","kind":"{kind}","status":"{status}","content":{content}}}"#
+    ))
+}
+
+/// A `tool_call` for Codex's command `c1`, `cargo test` in `/w`, running
+/// in its terminal `t1`, as Codex names it in `_meta`.
+fn codex_command() -> String {
+    update(
+        r#"{"sessionUpdate":"tool_call","toolCallId":"c1","title":"Run tests","kind":"execute","status":"in_progress","content":[{"type":"terminal","terminalId":"t1"}],"_meta":{"terminal_info":{"terminal_id":"t1","cwd":"/w","command":"cargo test"}}}"#,
+    )
+}
+
+/// A `tool_call_update` for `call` carrying Codex's `_meta` (`meta`, an
+/// object's members) and any `more` fields (`,"status":…`).
+fn tool_meta(call: &str, meta: &str, more: &str) -> String {
+    update(&format!(r#"{{"sessionUpdate":"tool_call_update","toolCallId":"{call}"{more},"_meta":{{{meta}}}}}"#))
+}
+
+/// A `tool_call_update` of Codex's terminal `t1` output `data` (JSON text).
+fn output_delta(data: &str) -> String {
+    tool_meta("c1", &format!(r#""terminal_output_delta":{{"terminal_id":"t1","data":"{data}"}}"#), "")
+}
+
+/// `agent-tool-diff`'s moved runs (its `open` run, a capture, stays in
+/// e2e): a running call's diff in its open row (`tool_details = "open"`);
+/// once a `tool_call_update` completes the call the row closes, and Toggle
+/// Tool Details opens it again.
+#[test]
+fn a_completed_calls_row_closes_and_the_toggle_opens_it() {
+    let Some(mut real) = Real::new("diff", Some("hi"), Some(TOOL_ROWS_OPEN), |files| {
+        let mut steps = ready_script(files);
+        steps.extend([
+            "expect session/prompt".into(),
+            tool_call("c1", "Edit notes.txt", "edit", "in_progress", &format!("[{NOTES_DIFF}]")),
+            wait_file(&files.gate("done")),
+            update(r#"{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed"}"#),
+            says("done"),
+            stop("end_turn"),
+        ]);
+        steps
+    }) else {
+        return;
+    };
+    let dump = real.until(&["open=yes items=1"]);
+    assert!(entry(&dump, 2).starts_with("tool call=\"c1\" kind=edit status=in_progress open=yes items=1"), "{dump}");
+    real.open("done");
+    let dump = real.until(&[ENDED]);
+    assert!(entry(&dump, 2).contains("status=completed open=no items=1"), "{dump}");
+    assert!(real.delivered("tool_changed") >= 1, "{:?}", real.kinds());
+    real.cx.dispatch_action(crate::actions::ToggleAgentToolDetails);
+    let dump = real.until(&["status=completed open=yes items=1"]);
+    assert!(entry(&dump, 2).contains("status=completed open=yes items=1"), "{dump}");
+    real.stop();
+}
+
+/// `agent-tool-output`: Codex's `_meta` command output streams into the
+/// open row as one output item, the command, its directory, `exit=none`
+/// and the text so far, the conversation at its end; at the exit the row
+/// holds the whole text, `exit=1`, and reads failed, closed, `exit 1`.
+#[test]
+fn a_commands_streamed_output_is_one_item_and_its_exit_ends_the_row() {
+    let lines: String = (1..=200).map(|n| format!("line {n}\\n")).collect();
+    let Some(mut real) = Real::new("output", Some("hi"), Some(TOOL_ROWS_OPEN), |files| {
+        let mut steps = ready_script(files);
+        steps.extend([
+            "expect session/prompt".into(),
+            codex_command(),
+            output_delta("first\\n"),
+            output_delta(&lines),
+            wait_file(&files.gate("done")),
+            output_delta("last\\n"),
+            tool_meta("c1", r#""terminal_exit":{"terminal_id":"t1","exit_code":1,"signal":null}"#, r#","status":"failed""#),
+            says("done"),
+            stop("end_turn"),
+        ]);
+        steps
+    }) else {
+        return;
+    };
+    let dump = real.until(&["line 200"]);
+    assert!(entry(&dump, 2).contains("kind=execute status=in_progress open=yes items=1"), "{dump}");
+    let running = items(&dump, 2);
+    assert!(
+        running.len() == 1
+            && running[0].starts_with("index=0 kind=output command=\"cargo test\" cwd=\"/w\" exit=none omitted=0 \"first\\nline 1\\n")
+            && running[0].ends_with("line 200\\n\""),
+        "{running:?}"
+    );
+    assert!(dump.lines().any(|line| line.starts_with("--- conversation ") && line.contains(" at=end")), "{dump}");
+    assert!(real.delivered("tool_output") >= 2, "{:?}", real.kinds());
+
+    real.open("done");
+    let dump = real.until(&[ENDED]);
+    assert!(entry(&dump, 2).contains("status=failed open=no items=1 summary=\"exit 1\""), "{dump}");
+    let ended = items(&dump, 2);
+    assert!(ended.len() == 1 && ended[0].contains(" exit=1 omitted=0 ") && ended[0].ends_with("line 200\\nlast\\n\""), "{ended:?}");
+    real.stop();
+}
+
+/// `agent-client-terminal` (a Linux case: the agent's command is `sh`):
+/// the agent is offered terminals, has the terminal server run a command
+/// in a directory, names its terminal in a tool call, waits for it, reads
+/// it back and releases it, each answered; the tool row's output item
+/// shows the command line, the directory, `exit=2` and the text.
+#[cfg(unix)]
+#[test]
+fn an_agents_terminal_runs_and_its_output_shows_in_the_tool_row() {
+    let terminal_request = |id: &str, method: &str, params: &str| {
+        let comma = if params.is_empty() { "" } else { "," };
+        format!(r#"send {{"jsonrpc":"2.0","id":"{id}","method":"{method}","params":{{"sessionId":"s1"{comma}{params}}}}}"#)
+    };
+    let mut cwd = String::new();
+    let Some(mut real) = Real::new("term", Some("count"), None, |files| {
+        cwd = files.work.display().to_string();
+        let create = format!(r#""command":"sh","args":["-c","echo one; echo two; exit 2"],"cwd":{}"#, serde_json::json!(cwd));
+        let terminal = r#""terminalId":"brindle-1""#;
+        let mut steps = ready_script(files);
+        steps.extend([
+            "expect session/prompt".into(),
+            terminal_request("t1", "terminal/create", &create),
+            r#"expect-response "t1""#.into(),
+            tool_call("c1", "Count", "execute", "in_progress", r#"[{"type":"terminal","terminalId":"brindle-1"}]"#),
+            terminal_request("t2", "terminal/wait_for_exit", terminal),
+            r#"expect-response "t2""#.into(),
+            terminal_request("t3", "terminal/output", terminal),
+            r#"expect-response "t3""#.into(),
+            terminal_request("t4", "terminal/release", terminal),
+            r#"expect-response "t4""#.into(),
+            update(r#"{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed"}"#),
+            says("done"),
+            stop("end_turn"),
+        ]);
+        steps
+    }) else {
+        return;
+    };
+    let dump = real.until(&[ENDED]);
+    let received = real.received();
+    assert_eq!(received[0]["method"], "initialize");
+    assert_eq!(received[0]["params"]["clientCapabilities"]["terminal"], true, "the offer");
+    assert!(entry(&dump, 2).contains("kind=execute status=completed"), "{dump}");
+    let shown = items(&dump, 2);
+    assert!(
+        shown.len() == 1
+            && shown[0].starts_with("index=0 kind=output command=\"sh -c ")
+            && shown[0].contains(&format!(" cwd={cwd:?} exit=2 omitted=0 \"one\\ntwo\\n\"")),
+        "{shown:?}"
+    );
+    let answer = |id: &str| {
+        received.iter().find(|message| message["id"] == id && message.get("method").is_none()).cloned().unwrap_or_default()
+    };
+    assert_eq!(answer("t1")["result"]["terminalId"], "brindle-1", "the create's answer");
+    assert_eq!(answer("t2")["result"]["exitCode"], 2, "the wait's answer");
+    let read = answer("t3");
+    assert!(read["result"]["output"] == "one\ntwo\n" && read["result"]["truncated"] == false, "the output's answer {read}");
+    assert_eq!(answer("t4")["result"], serde_json::json!({}), "the release's answer");
+    assert!(real.delivered("tool_output") >= 1, "{:?}", real.kinds());
+    real.stop();
+}
+
+/// Codex's capture of a command and its Guardian review
+/// (`codex-acp-2.12.1-command-tool-call.log`, OpenSpec change
+/// `agents-zone-review-fixes`).
+const CODEX_REVIEW_LOG: &str = include_str!("../../../../remote-agent/tests/fixtures/acp/codex-acp-2.12.1-command-tool-call.log");
+
+/// Codex's capture of a Guardian review a `session/cancel` aborted: the
+/// failing update sends no `rawInput`.
+const CODEX_ABORTED_LOG: &str = include_str!("../../../../remote-agent/tests/fixtures/acp/codex-acp-2.12.1-guardian-aborted.log");
+
+/// The `update` objects of `log`'s `session/update`s about its Guardian
+/// review, in order: its `tool_call` and its update.
+fn codex_review_updates(log: &str) -> [String; 2] {
+    let updates: Vec<String> = log
+        .lines()
+        .filter_map(|line| line.strip_prefix("a>c\t"))
+        .filter(|line| line.contains("guardian_assessment"))
+        .map(|line| serde_json::from_str::<Value>(line).unwrap()["params"]["update"].to_string())
+        .collect();
+    updates.try_into().unwrap()
+}
+
+/// `agent-tool-review`: Codex's Guardian review, replayed from its capture
+/// through the client, reads `review=in_progress` while it runs and its
+/// words, status and risk once a `tool_call_update` completes it; a
+/// command whose title has several lines and no content reads `open=no
+/// items=0`.
+#[test]
+fn a_review_reads_in_progress_then_approved() {
+    let [running, approved] = codex_review_updates(CODEX_REVIEW_LOG);
+    let command = update(
+        r#"{"sessionUpdate":"tool_call","toolCallId":"c9","title":"pwsh -Command \"@'\n# Cycles\n\nA cycle repeats a step.\n'@\"","kind":"execute","status":"in_progress","content":[]}"#,
+    );
+    let Some(mut real) = Real::new("review", Some("hi"), None, |files| {
+        let mut steps = ready_script(files);
+        steps.extend([
+            "expect session/prompt".into(),
+            update(&running),
+            command,
+            wait_file(&files.gate("done")),
+            update(&approved),
+            says("done"),
+            stop("end_turn"),
+        ]);
+        steps
+    }) else {
+        return;
+    };
+    let dump = real.until(&["call=\"c9\""]);
+    let review = entry(&dump, 2);
+    assert!(
+        review.contains("kind=think status=in_progress open=no items=1 summary=\"in review\" review=in_progress \"Guardian Review\""),
+        "{dump}"
+    );
+    assert!(entry(&dump, 3).contains("kind=execute status=in_progress open=no items=0 \"pwsh -Command"), "{dump}");
+    real.open("done");
+    let dump = real.until(&[ENDED]);
+    assert!(
+        entry(&dump, 2).contains(
+            "status=completed open=no items=1 summary=\"approved \u{b7} risk low\" review=approved risk=low \"Guardian Review\""
+        ),
+        "{dump}"
+    );
+    assert!(real.delivered("tool_changed") >= 1, "{:?}", real.kinds());
+    real.stop();
+}
+
+/// `agent-tool-review`'s abort: escape mid-review sends the cancel through
+/// the client and the core to the agent, which (as in Codex's capture)
+/// fails the review's row with its `rawOutput`'s review `aborted` and ends
+/// the turn cancelled: the row reads failed, `aborted`.
+#[test]
+fn a_review_aborted_by_escape_reads_aborted() {
+    let [reviewing, aborted] = codex_review_updates(CODEX_ABORTED_LOG);
+    let Some(mut real) = Real::new("aborted", Some("hi"), None, |files| {
+        let mut steps = ready_script(files);
+        steps.extend([
+            "expect session/prompt".into(),
+            update(&reviewing),
+            "expect session/cancel".into(),
+            update(&aborted),
+            stop("cancelled"),
+        ]);
+        steps
+    }) else {
+        return;
+    };
+    real.until(&["review=in_progress"]);
+    real.cx.simulate_keystrokes("escape");
+    let dump = real.until(&["turn=ended:cancelled"]);
+    assert!(
+        entry(&dump, 2).contains("kind=think status=failed open=no items=1 summary=\"aborted\" review=aborted \"Guardian Review\""),
+        "{dump}"
+    );
+    assert_eq!(real.sent("session/cancel"), 1);
+    real.stop();
+}
+
+/// `agent-tool-bounds`' output: lines of [`BOUNDS_LINE_BYTES`] bytes, some
+/// 200 KiB in all, sent [`BOUNDS_PER_DELTA`] lines a `_meta` delta.
+const BOUNDS_LINES: usize = 18_600;
+const BOUNDS_PER_DELTA: usize = 400;
+/// `out 000000\n`.
+const BOUNDS_LINE_BYTES: usize = 11;
+/// What an output item keeps (`brindle_transcript::ITEM_LIMIT`).
+const BOUNDS_ITEM_LIMIT: usize = 64 * 1024;
+
+/// `agent-tool-bounds`: 200 KiB of output streamed through the client
+/// keeps its newest whole lines within 64 KiB, counting what it dropped,
+/// and reads `exit 0`; a call with 40 items keeps 32 and reads `more=8`.
+#[test]
+fn a_calls_output_and_items_keep_within_their_bounds() {
+    let Some(mut real) = Real::new("bounds", Some("hi"), None, |files| {
+        let mut steps = ready_script(files);
+        steps.extend(["expect session/prompt".into(), codex_command()]);
+        for start in (0..BOUNDS_LINES).step_by(BOUNDS_PER_DELTA) {
+            let data: String = (start..(start + BOUNDS_PER_DELTA).min(BOUNDS_LINES)).map(|n| format!("out {n:06}\\n")).collect();
+            steps.push(output_delta(&data));
+        }
+        let items: Vec<String> =
+            (0..40).map(|n| format!(r#"{{"type":"content","content":{{"type":"text","text":"item {n}"}}}}"#)).collect();
+        steps.extend([
+            tool_meta("c1", r#""terminal_exit":{"terminal_id":"t1","exit_code":0,"signal":null}"#, r#","status":"completed""#),
+            tool_call("c2", "Many items", "edit", "completed", &format!("[{}]", items.join(","))),
+            says("done"),
+            stop("end_turn"),
+        ]);
+        steps
+    }) else {
+        return;
+    };
+    let dump = real.until(&[ENDED]);
+    assert!(entry(&dump, 2).contains("status=completed open=no items=1 summary=\"exit 0\""), "{dump:.2000}");
+    let output = items(&dump, 2);
+    let [item] = output.as_slice() else { panic!("items {output:?}") };
+    let omitted: usize = item.split(' ').find_map(|field| field.strip_prefix("omitted=")).and_then(|n| n.parse().ok()).unwrap();
+    // The kept text is escaped onto the line: one `\n` per line kept.
+    let kept = item.matches("\\n").count() * BOUNDS_LINE_BYTES;
+    assert!(
+        omitted > 0 && kept <= BOUNDS_ITEM_LIMIT && omitted + kept == BOUNDS_LINES * BOUNDS_LINE_BYTES,
+        "omitted={omitted} with {kept} bytes kept, of {}",
+        BOUNDS_LINES * BOUNDS_LINE_BYTES
+    );
+    assert!(item.ends_with(&format!("out {:06}\\n\"", BOUNDS_LINES - 1)), "…{}", &item[item.len().saturating_sub(80)..]);
+    assert!(entry(&dump, 3).contains("status=completed open=no items=32 more=8 \"Many items\""), "{}", entry(&dump, 3));
+    let many = items(&dump, 3);
+    assert!(many.len() == 32 && many[31] == "index=31 kind=text cut=no \"item 31\"", "{} items, {:?}", many.len(), many.last());
+    assert!(real.delivered("tool_output") >= 2, "{:?}", real.kinds());
     real.stop();
 }

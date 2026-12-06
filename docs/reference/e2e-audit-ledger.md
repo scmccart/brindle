@@ -121,45 +121,15 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Hash: 93bdcfd70108
 
 ### agent-tool-diff
-- Asserts: a running call's open row (`tool_details = "open"`) dumps its diff item, hunk and summary and draws the added and removed lines in the zone set's diff colours; completed, the row closes; Toggle Tool Details opens it again.
-- Verdict: SPLIT
-- Why: The `open` run stays: Pixels, the added and removed line colours counted in a capture (its dump lines ride along). The `closed` and `toggled` runs are state: the row closing on completion is `src/agent/model/blocks.rs::a_tool_row_opens_while_its_call_runs_and_closes_when_it_finishes` and the toggle opening a closed finished row is `src/agent/view/tests.rs::the_zones_actions_act_on_the_agent`, but the completion arrives as a `tool_call_update`, which no staying case carries through the client. They move to client-real-core.
-- Lower tier: the `closed` and `toggled` runs: a client-real-core fixture playing the case's script, asserting the row `open=no` after completion and `open=yes` after `ToggleAgentToolDetails`.
-- Harness: client-real-core, view-fixture
+- Asserts: a running call's open row (`tool_details = "open"`) dumps its diff item, hunk and summary and draws the added and removed lines in the zone set's diff colours.
+- Verdict: KEEP
+- Why: Pixels: the added and removed line colours counted in a capture; the dump's item, hunk and summary lines ride along, and are the diff's `ToolItems` reaching the zone through a real core that this entry's joins rest on. Re-judged after the trim (e2e-move-down task 3.4): the `closed` and `toggled` runs moved to `src/agent/view/tests/real_core.rs::a_completed_calls_row_closes_and_the_toggle_opens_it`, which carries the completing `tool_call_update` through Brindle's client and a real core.
+- Lower tier: none
+- Harness: n/a
 - Join held by: n/a
 - Holds the join for: agent-tool-restore and agent-tool-page (deleted as covered in parts, e2e-move-down)
-- Confidence: medium
-- Hash: 02f927dabbc5
-
-### agent-tool-output
-- Asserts: Codex `_meta` command output streams into the open row as one output item (command, cwd, `exit=none`, the text so far) with the conversation at its end; at the exit the whole text, `exit=1`, `status=failed open=no summary="exit 1"`.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. B. A names `agent-tool-diff` as the join, but tool-diff's script sends a `tool_call` with a diff and a status update: `ToolItems` and `ToolChanged`, never `ToolOutput`, the event kind this case's assertions rest on (the server emits it in `remote-agent/src/acp/reduce/tools.rs`). No staying case carries `ToolOutput` through the client, so the join is unheld and a lower test composing it can be written.
-- Lower tier: a client-real-core test playing the case's script, its sink feeding an `Agent`, asserting the output item while it runs and at its exit, and the row's line.
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 91592ab3d328
-
-### agent-client-terminal
-- Asserts: the agent is offered terminals; its `terminal/create` runs `sh -c` in the case's directory and wait, output and release are answered (`exitCode 2`, `one\ntwo\n`); the tool row naming the terminal shows an output item with the command line, cwd, `exit=2` and the text.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. B. The server's half is a real-process test (A's and B's citation agree), but Brindle's part, the output item reaching the zone, is a terminal's output shown in a tool call, which the server streams as `ToolOutput` with its exit (`remote-agent/src/acp/reduce/terminals.rs`), a kind no staying case carries through the client (`agent-tool-diff` sends a diff). The offer of terminals rides every spawn request at its default, which the staying cases send.
-- Lower tier: a client-real-core test playing the case's script, asserting the tool entry's output item in the zone.
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: d94485be2f33
-
-### agent-tool-review
-- Asserts: Codex's captured Guardian review reads `review=in_progress` while it runs and `approved · risk low` once done; a several-line command title with no content reads `open=no items=0`; a review aborted by escape reads `status=failed summary="aborted" review=aborted`.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. B. The reading is pure, but A's joins don't stand: escape's `session/cancel` through a real core rests on `agent-queue`, which this ledger settles as MOVE, and `agent-cancel` is MOVE in the agreed table, so no staying case sends `AGENT_CANCEL`; and the review completes through `tool_call_update`s (`ToolChanged` carrying raw input and result), which only `agent-tool-diff`'s `closed` run carries, and I couldn't tell from the agreed table that this share of that SPLIT stays.
-- Lower tier: a client-real-core test replaying the two captures' updates, asserting the tool lines; escape through the view fixture for the abort.
-- Harness: client-real-core, view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: ad6b9cdc6ea4
+- Confidence: high
+- Hash: 6c4945699fa8
 
 ### agent-tool-settings
 - Asserts: `[agent]` keys: by default running and finished rows closed; `tool_details = "closed"` with `tool_details_when_done = "open"` opens the finished one only; the config rewritten while Brindle runs opens both on `reload_config`; a bad value shows on the config line.
@@ -170,16 +140,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: medium
 - Hash: ce0fbd1683a3
-
-### agent-tool-bounds
-- Asserts: 200 KiB of streamed output keeps its newest whole lines within 64 KiB, counting what it dropped, `summary="exit 0"`; a call with 40 items keeps 32 and reads `more=8`.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. B. The bounds are the server's and the transcript's, tested below, but the output arrives as `ToolOutput` pieces, a kind no staying case carries through the client (`agent-tool-diff` sends one diff), so A's join is unheld.
-- Lower tier: a client-real-core test playing the case's script, asserting the kept item, `omitted=` and `more=8`.
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: d69fd2c8cc39
 
 ### agent-tool-theme
 - Asserts: an agent profile with the dark `e2e` theme in a `brindle-light` window draws a diff's added and removed lines in the `e2e` zone set's colours.

@@ -3300,12 +3300,6 @@ fn tool_completed(call: &str) -> String {
     update(&format!(r#"{{"sessionUpdate":"tool_call_update","toolCallId":"{call}","status":"completed"}}"#))
 }
 
-/// A `tool_call_update` for `call` carrying Codex's `_meta` (`meta`, an
-/// object's members) and any `more` fields.
-fn tool_meta(call: &str, meta: &str, more: &str) -> String {
-    update(&format!(r#"{{"sessionUpdate":"tool_call_update","toolCallId":"{call}"{more},"_meta":{{{meta}}}}}"#))
-}
-
 /// `[agent] tool_details = "open"`, before a profile: rows open while their
 /// call runs (closed by default since OpenSpec change
 /// `agents-zone-review-fixes`), for the cases that check an open row.
@@ -3320,23 +3314,26 @@ fn tool_line(out: &crate::brindle::Output, entry: u64, want: &str) -> Result {
 
 /// A diff in a running call's open row (`tool_details = "open"`): its item
 /// and hunk lines, the row's summary, its added and removed lines in the
-/// zone set's diff colours; once the call completes the row closes, and
-/// Toggle Tool Details opens it again, where it stays.
+/// zone set's diff colours. The row closing once the call completes and
+/// Toggle Tool Details opening it again moved to
+/// `src/agent/view/tests/real_core.rs`'s
+/// `a_completed_calls_row_closes_and_the_toggle_opens_it`.
 // Holds the join for: agent-tool-restore and agent-tool-page (docs/reference/e2e-audit-ledger.md).
 pub fn tool_diff(ctx: &Ctx) -> Result<Outcome> {
-    let done = gate(ctx, "done");
     let profile = Script::ready(&ctx.dir.join("received.jsonl"))
         .step("expect session/prompt")
         .step(tool_call("c1", "Edit notes.txt", "in_progress", &format!("[{NOTES_DIFF}]"), ""))
-        .step(format!("wait-file {}", done.display()))
-        .step(tool_completed("c1"))
-        .step(says("done"))
-        .step(stop("end_turn"))
+        .step(format!("wait-file {}", gate(ctx, "never").display()))
         .profile(ctx, "diff")?;
     let config = format!("{TOOL_ROWS_OPEN}{profile}");
-    let started = |label| Run::new(ctx, label).config(&config).agent("Fake").first_prompt("hi");
-
-    let out = started("open").wait_for("open=yes items=1").capture_at(5.0).dump_at(5.5).run()?;
+    let out = Run::new(ctx, "open")
+        .config(&config)
+        .agent("Fake")
+        .first_prompt("hi")
+        .wait_for("open=yes items=1")
+        .capture_at(5.0)
+        .dump_at(5.5)
+        .run()?;
     waited(&out)?;
     // The row's line carries its summary, lines added and removed.
     tool_line(
@@ -3364,252 +3361,6 @@ pub fn tool_diff(ctx: &Ctx) -> Result<Outcome> {
             image.summary(zone)
         );
     }
-
-    let ended = |label| {
-        touch_from_shell(started(label).wait_for("open=yes"), &done, true).wait_for("turn=ended:end_turn")
-    };
-    let out = ended("closed").dump_at(8.0).run()?;
-    waited(&out)?;
-    tool_line(&out, 2, "status=completed open=no items=1")?;
-    // The gate again, closed, for the next run's turn to wait at.
-    std::fs::remove_file(&done).map_err(|e| format!("removing {}: {e}", done.display()))?;
-    let out = ended("toggled").action("toggle_agent_tool_details").dump_when("open=yes").dump_at(9.0).run()?;
-    waited(&out)?;
-    tool_line(&out, 2, "status=completed open=yes items=1")?;
-    Ok(Outcome::Pass)
-}
-
-/// Codex's capture of a command and its Guardian review
-/// (`codex-acp-2.12.1-command-tool-call.log`, OpenSpec change
-/// `agents-zone-review-fixes`).
-const CODEX_REVIEW_LOG: &str =
-    include_str!("../../../remote-agent/tests/fixtures/acp/codex-acp-2.12.1-command-tool-call.log");
-
-/// Codex's capture of a Guardian review a `session/cancel` aborted
-/// (`codex-acp-2.12.1-guardian-aborted.log`, origin/capture/guardian-review
-/// 80e8d15): the failing update sends no `rawInput`.
-const CODEX_ABORTED_LOG: &str =
-    include_str!("../../../remote-agent/tests/fixtures/acp/codex-acp-2.12.1-guardian-aborted.log");
-
-/// The `update` objects of `log`'s `session/update`s about its Guardian
-/// review, in order, each on one line.
-fn codex_review_updates(log: &str) -> Result<Vec<String>> {
-    let updates: Vec<String> = log
-        .lines()
-        .filter_map(|line| line.strip_prefix("a>c\t"))
-        .filter(|line| line.contains("guardian_assessment"))
-        .map(|line| {
-            let value: serde_json::Value = serde_json::from_str(line).map_err(|e| format!("{line}: {e}"))?;
-            Ok(value["params"]["update"].to_string())
-        })
-        .collect::<Result<_>>()?;
-    ensure!(updates.len() == 2, "the review's tool_call and its update: {updates:?}");
-    Ok(updates)
-}
-
-/// A think call that is a review (Codex's Guardian review, replayed from
-/// its capture) reads `review=in_progress` while it runs and its words,
-/// status and risk once done; a command whose title has several lines
-/// and no content reads `open=no` (its title to open), not `none`. A
-/// review a stop aborts (its second capture) reads `aborted`, failed.
-pub fn tool_review(ctx: &Ctx) -> Result<Outcome> {
-    let done = gate(ctx, "done");
-    let [running, approved] =
-        <[String; 2]>::try_from(codex_review_updates(CODEX_REVIEW_LOG)?).map_err(|_| "two updates")?;
-    let command = update(
-        r#"{"sessionUpdate":"tool_call","toolCallId":"c9","title":"pwsh -Command \"@'\n# Cycles\n\nA cycle repeats a step.\n'@\"","kind":"execute","status":"in_progress","content":[]}"#,
-    );
-    let profile = Script::ready(&ctx.dir.join("received.jsonl"))
-        .step("expect session/prompt")
-        .step(update(&running))
-        .step(command)
-        .step(format!("wait-file {}", done.display()))
-        .step(update(&approved))
-        .step(says("done"))
-        .step(stop("end_turn"))
-        .profile(ctx, "review")?;
-    let started = |label| Run::new(ctx, label).config(&profile).agent("Fake").first_prompt("hi");
-
-    let out = started("running").dump_when("call=\"c9\"").dump_at(5.0).run()?;
-    waited(&out)?;
-    tool_line(
-        &out,
-        2,
-        "kind=think status=in_progress open=no items=1 summary=\"in review\" review=in_progress \"Guardian Review\"",
-    )?;
-    tool_line(&out, 3, "kind=execute status=in_progress open=no items=0 \"pwsh -Command")?;
-
-    let out = touch_from_shell(started("done").wait_for("call=\"c9\""), &done, true)
-        .dump_when("turn=ended:end_turn")
-        .dump_at(8.0)
-        .run()?;
-    waited(&out)?;
-    tool_line(
-        &out,
-        2,
-        "status=completed open=no items=1 summary=\"approved \u{b7} risk low\" review=approved risk=low \"Guardian Review\"",
-    )?;
-
-    // Escape mid-review, as in the aborted capture: Codex fails the review's
-    // row with no `rawInput`, its `rawOutput`'s review `aborted`, then ends
-    // the turn cancelled.
-    let [reviewing, aborted] =
-        <[String; 2]>::try_from(codex_review_updates(CODEX_ABORTED_LOG)?).map_err(|_| "two updates")?;
-    let profile = Script::ready(&ctx.dir.join("aborted.jsonl"))
-        .step("expect session/prompt")
-        .step(update(&reviewing))
-        .step("expect session/cancel")
-        .step(update(&aborted))
-        .step(stop("cancelled"))
-        .profile(ctx, "aborted")?;
-    let out = Run::new(ctx, "aborted")
-        .config(&profile)
-        .agent("Fake")
-        .first_prompt("hi")
-        .wait_for("review=in_progress")
-        .key("escape")
-        .dump_when("turn=ended:cancelled")
-        .dump_at(6.0)
-        .run()?;
-    waited(&out)?;
-    tool_line(&out, 2, "kind=think status=failed open=no items=1 summary=\"aborted\" review=aborted \"Guardian Review\"")?;
-    Ok(Outcome::Pass)
-}
-
-/// Command output streamed in Codex's `_meta` pieces into an open row
-/// (`tool_details = "open"`): the
-/// text so far while it runs, the conversation kept at its end as it
-/// grows; then its whole text and exit once it ends.
-pub fn tool_output(ctx: &Ctx) -> Result<Outcome> {
-    let done = gate(ctx, "done");
-    let lines: String = (1..=200).map(|n| format!("line {n}\\n")).collect();
-    let profile = Script::ready(&ctx.dir.join("received.jsonl"))
-        .step("expect session/prompt")
-        .step(update(
-            r#"{"sessionUpdate":"tool_call","toolCallId":"c1","title":"Run tests","kind":"execute","status":"in_progress","content":[{"type":"terminal","terminalId":"t1"}],"_meta":{"terminal_info":{"terminal_id":"t1","cwd":"/w","command":"cargo test"}}}"#,
-        ))
-        .step(tool_meta("c1", r#""terminal_output_delta":{"terminal_id":"t1","data":"first\n"}"#, ""))
-        .step(tool_meta("c1", &format!(r#""terminal_output_delta":{{"terminal_id":"t1","data":"{lines}"}}"#), ""))
-        .step(format!("wait-file {}", done.display()))
-        .step(tool_meta("c1", r#""terminal_output_delta":{"terminal_id":"t1","data":"last\n"}"#, ""))
-        .step(tool_meta("c1", r#""terminal_exit":{"terminal_id":"t1","exit_code":1,"signal":null}"#, r#","status":"failed""#))
-        .step(says("done"))
-        .step(stop("end_turn"))
-        .profile(ctx, "output")?;
-    let config = format!("{TOOL_ROWS_OPEN}{profile}");
-    let started = |label| Run::new(ctx, label).config(&config).agent("Fake").first_prompt("hi").wait_for("line 200");
-
-    let out = started("running").dump_at(5.0).run()?;
-    waited(&out)?;
-    tool_line(&out, 2, "kind=execute status=in_progress open=yes items=1")?;
-    let items = out.dump.agent_items(2);
-    ensure!(
-        items.len() == 1
-            && items[0].starts_with("index=0 kind=output command=\"cargo test\" cwd=\"/w\" exit=none omitted=0 \"first\\nline 1\\n")
-            && items[0].ends_with("line 200\\n\""),
-        "items {items:?}"
-    );
-    ensure!(
-        out.dump.agent.iter().any(|l| l.starts_with("conversation ") && l.contains(" at=end")),
-        "the conversation left its end: {:?}",
-        out.dump.agent
-    );
-
-    let out = touch_from_shell(started("ended"), &done, true).dump_when("turn=ended:end_turn").dump_at(8.0).run()?;
-    waited(&out)?;
-    tool_line(&out, 2, "status=failed open=no items=1 summary=\"exit 1\"")?;
-    let items = out.dump.agent_items(2);
-    ensure!(
-        items.len() == 1 && items[0].contains(" exit=1 omitted=0 ") && items[0].ends_with("line 200\\nlast\\n\""),
-        "items {items:?}"
-    );
-    Ok(Outcome::Pass)
-}
-
-/// A `send` step of the agent's terminal request `id` (OpenSpec change
-/// `agents-client-terminals`), `params` a JSON object's members after the
-/// session's id.
-fn terminal_request(id: &str, method: &str, params: &str) -> String {
-    let comma = if params.is_empty() { "" } else { "," };
-    format!(r#"send {{"jsonrpc":"2.0","id":"{id}","method":"{method}","params":{{"sessionId":"s1"{comma}{params}}}}}"#)
-}
-
-/// The answer the agent recorded to its request `id`.
-fn answer_to(received: &Path, id: &str) -> Result<serde_json::Value> {
-    let text = std::fs::read_to_string(received).map_err(|e| format!("reading {}: {e}", received.display()))?;
-    for line in text.lines() {
-        let value: serde_json::Value = serde_json::from_str(line).map_err(|e| format!("{line}: {e}"))?;
-        if value["id"] == id && value.get("method").is_none() {
-            return Ok(value);
-        }
-    }
-    Err(format!("no answer to {id} in {}", received.display()))
-}
-
-/// The recorded `initialize`'s `clientCapabilities.terminal`, if any.
-fn offered_terminals(received: &Path) -> Result<Option<serde_json::Value>> {
-    let text = std::fs::read_to_string(received).map_err(|e| format!("reading {}: {e}", received.display()))?;
-    let line = text.lines().next().ok_or("an empty record")?;
-    let value: serde_json::Value = serde_json::from_str(line).map_err(|e| format!("{line}: {e}"))?;
-    ensure!(value["method"] == "initialize", "the record starts with {line}");
-    Ok(value["params"]["clientCapabilities"].get("terminal").cloned())
-}
-
-/// `agents-client-terminals` task 5.1: the agent has the terminal server
-/// run a command, names its terminal in a tool call, waits for it, reads
-/// it back and releases it. The row's output block shows the command line,
-/// its directory, its text and its exit, and the agent read the same text.
-pub fn client_terminal(ctx: &Ctx) -> Result<Outcome> {
-    let received = ctx.dir.join("received.jsonl");
-    let cwd = ctx.dir.display().to_string();
-    let create = format!(
-        r#""command":"sh","args":["-c","echo one; echo two; exit 2"],"cwd":{}"#,
-        serde_json::to_string(&cwd).unwrap_or_default()
-    );
-    let terminal = r#""terminalId":"brindle-1""#;
-    let profile = Script::ready(&received)
-        .step("expect session/prompt")
-        .step(terminal_request("t1", "terminal/create", &create))
-        .step(r#"expect-response "t1""#)
-        .step(update(
-            r#"{"sessionUpdate":"tool_call","toolCallId":"c1","title":"Count","kind":"execute","status":"in_progress","content":[{"type":"terminal","terminalId":"brindle-1"}]}"#,
-        ))
-        .step(terminal_request("t2", "terminal/wait_for_exit", terminal))
-        .step(r#"expect-response "t2""#)
-        .step(terminal_request("t3", "terminal/output", terminal))
-        .step(r#"expect-response "t3""#)
-        .step(terminal_request("t4", "terminal/release", terminal))
-        .step(r#"expect-response "t4""#)
-        .step(update(r#"{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed"}"#))
-        .step(says("done"))
-        .step(stop("end_turn"))
-        .profile(ctx, "terminal")?;
-    let out = Run::new(ctx, "terminal")
-        .config(&profile)
-        .agent("Fake")
-        .first_prompt("count")
-        .dump_when("turn=ended:end_turn")
-        .dump_at(5.0)
-        .run()?;
-    waited(&out)?;
-    let offer = offered_terminals(&received)?;
-    ensure!(offer == Some(serde_json::Value::Bool(true)), "the offer {offer:?}");
-    tool_line(&out, 2, "kind=execute status=completed")?;
-    let items = out.dump.agent_items(2);
-    ensure!(
-        items.len() == 1
-            && items[0].starts_with("index=0 kind=output command=\"sh -c ")
-            && items[0].contains(&format!(" cwd={cwd:?} exit=2 omitted=0 \"one\\ntwo\\n\"")),
-        "items {items:?}"
-    );
-    ensure!(answer_to(&received, "t1")?["result"]["terminalId"] == "brindle-1", "the create's answer");
-    ensure!(answer_to(&received, "t2")?["result"]["exitCode"] == 2, "the wait's answer");
-    let read = answer_to(&received, "t3")?;
-    ensure!(
-        read["result"]["output"] == "one\ntwo\n" && read["result"]["truncated"] == false,
-        "the output's answer {read}"
-    );
-    ensure!(answer_to(&received, "t4")?["result"] == serde_json::json!({}), "the release's answer");
     Ok(Outcome::Pass)
 }
 
@@ -3744,68 +3495,6 @@ pub fn tool_settings(ctx: &Ctx) -> Result<Outcome> {
     let out = Run::new(ctx, "bad").config(&agent("tool_details = \"maybe\"")).dump_at(3.0).run()?;
     let line = out.dump.config.as_deref().unwrap_or_default();
     ensure!(line.contains("agent.tool_details") && line.contains("`open` or `closed`"), "config line {:?}", out.dump.config);
-    Ok(Outcome::Pass)
-}
-
-/// `agent-tool-bounds`' output: lines of [`BOUNDS_LINE_BYTES`] bytes,
-/// some 200 KiB in all, sent [`BOUNDS_PER_DELTA`] lines a `_meta` delta.
-const BOUNDS_LINES: usize = 18_600;
-const BOUNDS_PER_DELTA: usize = 400;
-/// `out 000000\n`.
-const BOUNDS_LINE_BYTES: usize = 11;
-/// What an output item keeps (`brindle_transcript::ITEM_LIMIT`).
-const BOUNDS_ITEM_LIMIT: usize = 64 * 1024;
-
-/// A tool call's bounds (design decision 5): 200 KiB of output keeps its
-/// newest whole lines within 64 KiB and counts the bytes it dropped, and
-/// a call with 40 items keeps 32 and counts the rest.
-pub fn tool_bounds(ctx: &Ctx) -> Result<Outcome> {
-    let mut script = Script::ready(&ctx.dir.join("received.jsonl")).step("expect session/prompt").step(update(
-        r#"{"sessionUpdate":"tool_call","toolCallId":"c1","title":"Run tests","kind":"execute","status":"in_progress","content":[{"type":"terminal","terminalId":"t1"}],"_meta":{"terminal_info":{"terminal_id":"t1","cwd":"/w","command":"cargo test"}}}"#,
-    ));
-    for start in (0..BOUNDS_LINES).step_by(BOUNDS_PER_DELTA) {
-        let data: String = (start..(start + BOUNDS_PER_DELTA).min(BOUNDS_LINES)).map(|n| format!("out {n:06}\\n")).collect();
-        script = script.step(tool_meta("c1", &format!(r#""terminal_output_delta":{{"terminal_id":"t1","data":"{data}"}}"#), ""));
-    }
-    let items: Vec<String> =
-        (0..40).map(|n| format!(r#"{{"type":"content","content":{{"type":"text","text":"item {n}"}}}}"#)).collect();
-    let profile = script
-        .step(tool_meta("c1", r#""terminal_exit":{"terminal_id":"t1","exit_code":0,"signal":null}"#, r#","status":"completed""#))
-        .step(tool_call("c2", "Many items", "completed", &format!("[{}]", items.join(",")), ""))
-        .step(says("done"))
-        .step(stop("end_turn"))
-        .profile(ctx, "bounds")?;
-    let out = Run::new(ctx, "run").config(&profile).agent("Fake").first_prompt("hi").dump_when(ENDED).dump_at(6.0).run()?;
-    waited(&out)?;
-
-    tool_line(&out, 2, "status=completed open=no items=1 summary=\"exit 0\"")?;
-    let items = out.dump.agent_items(2);
-    let item = match items.as_slice() {
-        [item] => *item,
-        _ => return Err(format!("items {items:?}")),
-    };
-    let omitted: usize = item
-        .split(' ')
-        .find_map(|field| field.strip_prefix("omitted="))
-        .and_then(|n| n.parse().ok())
-        .ok_or_else(|| format!("no omitted= in {item:.200}"))?;
-    // The kept text is escaped onto the line: one `\n` per line kept.
-    let kept = item.matches("\\n").count() * BOUNDS_LINE_BYTES;
-    ensure!(
-        omitted > 0 && kept <= BOUNDS_ITEM_LIMIT && omitted + kept == BOUNDS_LINES * BOUNDS_LINE_BYTES,
-        "omitted={omitted} with {kept} bytes kept, of {}",
-        BOUNDS_LINES * BOUNDS_LINE_BYTES
-    );
-    ensure!(item.ends_with(&format!("out {:06}\\n\"", BOUNDS_LINES - 1)), "the output's end: …{}", &item[item.len().saturating_sub(80)..]);
-
-    tool_line(&out, 3, "status=completed open=no items=32 more=8 \"Many items\"")?;
-    let items = out.dump.agent_items(3);
-    ensure!(
-        items.len() == 32 && items[31] == "index=31 kind=text cut=no \"item 31\"",
-        "{} items, the last {:?}",
-        items.len(),
-        items.last()
-    );
     Ok(Outcome::Pass)
 }
 
