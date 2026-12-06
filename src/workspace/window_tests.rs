@@ -11,6 +11,9 @@ use gpui::{Modifiers, MouseButton, VisualTestContext};
 
 use super::*;
 
+/// The window's agent zones, over fake requests or a real core (task 4.2).
+mod agents;
+
 /// A window of one message-terminal tab, under a config of its own.
 struct Window {
     ws: Entity<Workspace>,
@@ -23,6 +26,13 @@ impl Window {
     /// The config's findings are reported as a loaded file's are
     /// (`Config::load_or_default`): the parse's, then its themes'.
     fn new(toml: &str) -> Self {
+        Self::with_starts(toml, Starts::Server)
+    }
+
+    /// As [`Window::new`], its zones starting their agents through
+    /// `starts`. The app has a session store that owns no state file, so
+    /// the title tick a test's clock reaches records nothing.
+    fn with_starts(toml: &str, starts: Starts) -> Self {
         let app = gpui::TestAppContext::single();
         let loaded = Config::parse(toml).expect("the test config");
         let mut findings = loaded.findings;
@@ -34,11 +44,12 @@ impl Window {
             cx.set_global(Settings::new(config, report, Vec::new()));
             crate::actions::bind_keys(cx);
             notify::Notifier::init_for_test(cx);
+            cx.set_global(SessionStore::new(None));
         });
         let mut app = app;
         let (ws, cx) = app.add_window_view(|window, cx| {
             let launch = Launch::Attach { session: 1, target: Box::new(Err("first".into())) };
-            Workspace::new(launch, "test".into(), Starts::Server, window, cx)
+            Workspace::new(launch, "test".into(), starts, window, cx)
         });
         let cx: &'static mut VisualTestContext = Box::leak(Box::new(cx.clone()));
         let mut this = Self { ws, cx };

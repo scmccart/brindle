@@ -49,6 +49,8 @@ mod login;
 mod starts;
 
 pub use starts::{NewAgent, Starts};
+#[cfg(test)]
+pub use starts::TestStarts;
 
 /// Height of a zone card's header bar, shown when a tab has 2+ zones, its
 /// bottom line included (`brindle_ui::CARD_HEADER_HEIGHT`).

@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::{AppContext as _, Entity, TestAppContext};
+use gpui::{App, AppContext as _, Entity, TestAppContext};
 use parking_lot::Mutex;
 
 use crate::FirstPrompt;
@@ -259,7 +259,21 @@ impl Zone {
         Self::build(None, false, cx)
     }
 
+    /// A running zone of the profile `profile` with the launch's first
+    /// prompt `first`, made in the app: what a `Workspace` test's starts
+    /// give a start (`zone_view::TestStarts`).
+    pub fn started(profile: &str, first: Option<FirstPrompt>, cx: &mut App) -> Self {
+        let mut zone = Self::made(profile, first, true, cx);
+        zone.sink.running();
+        zone
+    }
+
     fn build(first: Option<&str>, server: bool, cx: &mut TestAppContext) -> Self {
+        let first = first.map(|text| FirstPrompt::new(text.to_string()).unwrap());
+        cx.update(|cx| Self::made("Fake", first, server, cx))
+    }
+
+    fn made(profile: &str, first: Option<FirstPrompt>, server: bool, cx: &mut App) -> Self {
         let (sink, feed) = Sink::with_fault(None);
         let shared = feed.shared.clone();
         let calls = Calls::default();
@@ -268,9 +282,8 @@ impl Zone {
         let requests = FakeRequests { calls: calls.clone(), next: next.clone(), refuse: refuse.clone(), session: 7 };
         let (starts, sinks) = (Starts::default(), Sinks::default());
         let connect = fake_connect(calls.clone(), refuse.clone(), starts.clone(), sinks.clone());
-        let first = first.map(|text| FirstPrompt::new(text.to_string()).unwrap());
         let agent = cx.new(|cx| {
-            let model = ChatModel::new("Fake", first);
+            let model = ChatModel::new(profile, first);
             let requests = server.then(|| Box::new(requests) as Box<dyn Requests>);
             Agent::from_parts(model, feed, requests, "fake-acp".into(), Host::Local, None, connect, cx)
         });
