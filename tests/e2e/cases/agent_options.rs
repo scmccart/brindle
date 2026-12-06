@@ -1,7 +1,7 @@
 //! An agent's slash commands and its session's options (OpenSpec change
-//! `agents-commands`): the completion list above the prompt input on
-//! Windows, the options palette, the refusals, and the values set back on a
-//! continue, each played by the fake ACP agent. The option commands, Next
+//! `agents-commands`): the options palette, the refusals, and the values
+//! set back on a continue, each played by the fake ACP agent. The
+//! completion list above the prompt input, the option commands, Next
 //! Agent Mode, the lists after an attach and a continue, and the starting
 //! values are `src/agent/view/tests/real_core/options.rs`'s.
 
@@ -15,9 +15,6 @@ use super::agent::{
 };
 use crate::brindle::{Output, Run};
 use crate::{Ctx, Outcome, Result, ensure};
-
-/// What `--wait-for` waits for while a turn runs.
-const WORKING: &str = "turn=working";
 
 /// What `--wait-for` waits for once the agent's lists are in: its two
 /// commands and the model option at Opus.
@@ -69,11 +66,6 @@ fn offering(received: &Path, capabilities: &str, names: &[&str]) -> Script {
 fn option_line<'a>(out: &'a Output, id: &str) -> Option<&'a str> {
     let prefix = format!("option id={id:?} ");
     out.dump.agent.iter().find_map(|line| line.strip_prefix(prefix.as_str()))
-}
-
-/// The `--- completion` line, without its `completion`.
-fn completion(out: &Output) -> Option<&str> {
-    out.dump.agent.iter().find_map(|line| line.strip_prefix("completion"))
 }
 
 /// The `params` of each message with `method` the agent's record holds.

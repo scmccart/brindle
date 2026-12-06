@@ -876,11 +876,16 @@ mod tests {
         terminal.session.input(b"hello\r");
         terminal.until_output("got hello");
         assert_eq!(terminal.until_exited(), Some(0), "{:?}", terminal.said);
+        // What `sys::server_processes` finds the server's processes by: the
+        // server directory in their environment on Unix, and an image under
+        // the per-build copies on Windows.
+        #[cfg(unix)]
+        let found_by = format!("BRINDLE_SERVER_DIR={}", real.endpoint().dir.display());
+        #[cfg(windows)]
+        let found_by = format!("an image under {}", real.endpoint().copies.display());
         assert!(
             !sys::server_processes(real.endpoint()).unwrap().is_empty(),
-            "the server runs, from the copies in {}
-{}",
-            real.endpoint().copies.display(),
+            "the server runs, found by {found_by}\n{}",
             real.logs()
         );
         // Brindle has no console host of its own: they belong to the

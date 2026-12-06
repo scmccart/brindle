@@ -1,7 +1,7 @@
-//! An agent's plans (OpenSpec change `agents-plans`): a Markdown plan and
-//! its removal on Windows, and a dismissal that holds until the agent
-//! changes the plan, across a relaunch, each played by the fake ACP agent.
-//! A plan's progress and its replay to another client are
+//! An agent's plans (OpenSpec change `agents-plans`): a dismissal that
+//! holds until the agent changes the plan, across a relaunch, played by the
+//! fake ACP agent. A Markdown plan and its removal, a plan's progress, and
+//! its replay to another client are
 //! `src/agent/view/tests/real_core/plans.rs`'s.
 
 use serde_json::{Value, json};
@@ -36,11 +36,6 @@ fn steps(statuses: [&str; 3]) -> String {
 /// The `--- plan` lines, without their `plan `.
 fn plan_lines(out: &Output) -> Vec<&str> {
     out.dump.agent.iter().filter_map(|line| line.strip_prefix("plan ")).collect()
-}
-
-/// The `--- plan-item` lines, without their `plan-item `.
-fn plan_items(out: &Output) -> Vec<&str> {
-    out.dump.agent.iter().filter_map(|line| line.strip_prefix("plan-item ")).collect()
 }
 
 /// What `--wait-for` waits for once the agent has said `text`.
