@@ -33,10 +33,10 @@ Constraints that shape the approach: `fcis R1`–`R3` (decisions stay pure; pure
 
 **Non-Goals:**
 
-- Changing any behaviour, key, config, wire message, or state file.
+- Changing any behaviour, key, config, wire message, or state file. Four bugs the moved tests found were fixed in the stack all the same: see "Found on the way".
 - Moving any of the 103 `KEEP` cases, or weakening one: several hold joins for deleted cases.
 - Speeding up the remaining e2e cases, or changing the e2e harness itself.
-- Changing which cases `e2e-archive` selects: its filters stay, and it runs whatever remains.
+- Changing which cases `e2e-archive` selects: its filters stay, and it runs whatever remains, less a filter that no case matches any more (`windows-conpty`, below).
 
 ## Decisions
 
@@ -146,9 +146,18 @@ Each group ends with `scripts/check_ledger.py` passing. A trimmed `SPLIT` case's
 
 Rollback is per pull request: reverting one restores its cases and removes its tests. A seam can stay in place when its moves are reverted.
 
+## Found on the way
+
+The Non-Goals rule out behaviour changes, but the moved tests found four bugs that couldn't wait for a change of their own: each one failed the stack's new tests or CI, and `testing R9` fixes a flake at its cause, never with a retry or a longer wait. Each fix is its own `fix` commit, a pure decision with tests in the same file, and can be reverted alone.
+
+- **A local connection stops reconnecting once nothing uses it** (b125b68b, group 3, `fix(client)`). A local connection whose link went down polled for its core for up to 15 s, and started one 5 s in, even with nothing left to use it. Every real-core test that stopped its core left its reader thread doing this, outliving the test. `State::reconnect_step` now ends the connection at once when `State::in_use` is false, and the next local tab makes a new one. No spec: a fix.
+- **A palette's lister waits until its session runs** (8633823a, group 4, `fix(agent)`). An agent could fold its choosing or ready state before the session's thread handed the session to the zone, and the conversations palette then said for good that the session was still starting. Parallel loops of the moved agent tests hit it. `ChatModel::lister_state` reads the session handle. It conforms to the agent-zones spec.
+- **The login row is offered only once the session runs** (2f2358f3, group 4, `fix(agent)`). The same hand-over race let the login row offer methods that couldn't be sent. `ChatModel::login_row` waits for the running session, as the prompt input does. It conforms to the agent-zones spec and the archived `agents-client-state-fixes` decision 2.
+- **The quit writes the state even with a write in flight** (fc8c98ff, group 9, `fix(session)`, issue #204). A tick's background write could mark the state written just before the quit, which then wrote nothing, and the exit ended the background write before its rename, so a closed window stayed recorded. It failed `restore-forget-on-exit` in the stack's e2e runs, and the user decided the fix goes in the stack. `SessionStore::final_write` gives the quit the state's text whenever this process owns the store and recorded something. It conforms to the session-restore spec's "Quitting keeps the state".
+
 ## Settled with the user (2026-12-05)
 
-- **`e2e-archive` and `windows-e2e-archive` run whatever cases remain.** Their name filters stay as they are, so the jobs shrink as cases are deleted and still check the packaged build with every surviving server, remote, and agent case.
+- **`e2e-archive` and `windows-e2e-archive` run whatever cases remain.** Their name filters stay as they are, so the jobs shrink as cases are deleted and still check the packaged build with every surviving server, remote, and agent case. One filter went (5590d065): after the moves, no case is named `windows-conpty*`, so `windows-e2e-archive` no longer names it. The packaged ConPTY is still checked there, since `windows-pwsh-integration` runs its session on the zip's helper, which carries it.
 - **Shard counts are set from measurements.** The three e2e shards and three archive shards stay while the moves land; task 9.1 sets each job's count from the measured case time, aiming for a shard of about 15 minutes.
 - **The testing rule changes in both parts** (D11): the table row splits, and the composed-path rule is a numbered rule.
 - **The real-core tests run in the required unit job**, under plain `cargo test --workspace`, as the real-process tests in `remote-agent/tests/` do. A regression there blocks the merge.
