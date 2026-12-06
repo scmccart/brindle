@@ -212,7 +212,6 @@ fn unix() -> Vec<Case> {
         display("tab-menu-choose", tab_menu::choose),
         display("zone-menu-items", zone_menu::items),
         display("zone-menu-choose", zone_menu::choose),
-        display("zone-menu-too-small", zone_menu::too_small),
         display("local-server-close-zone", local_server::close_zone),
         display("local-server-close-window", local_server::close_window),
         display("local-server-close-command", local_server::close_command),

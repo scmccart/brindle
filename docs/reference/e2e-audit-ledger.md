@@ -1674,16 +1674,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 34564d0dcf3f
 
-### zone-menu-too-small
-- Asserts: after five splits down and seven right in the default window, the smallest zone's menu has every split disabled and Close Zone enabled.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. `ZoneTreeView::fits` (src/zone_view.rs) gives `can_split_zone` the zone's laid-out size and `cell_metrics`; the rule is tested at its edges in `src/zone_view.rs::minimum_split_size_and_describe_zones` and the menu's disabling in `src/zone_view.rs::zone_menu_items`. A keeps it because this window and font reach the limit after twelve splits; the assertion is that a zone below the minimum gets no splits, which a zone-tree test in a test window of known size, drawing a restored tree deep enough, makes (the zone_view tests already run in a `VisualTestContext`).
-- Lower tier: view integration, `src/zone_view.rs` (zone-tree): `ZoneTreeView::from_restored` with a deep tree in a small test window, draw, open the smallest zone's menu, assert the six splits disabled and Close Zone enabled.
-- Harness: zone-tree
-- Join held by: n/a
-- Confidence: medium
-- Hash: d87103ab965c
-
 
 ## Batch: server
 

@@ -13,7 +13,7 @@ Every group ends when `cargo test --workspace`, `cargo clippy --locked --workspa
 ## 2. Group A: moves on existing harnesses
 
 - [x] 2.1 Move A/agent.rs, A/agent_options.rs, A/agent_plans.rs, and A/images.rs (10 cases) onto `src/agent/view/tests.rs`, the agent model's unit tests, and `remote-agent/tests/agents.rs`; verify each new test fails under its break and the group's commands pass.
-- [ ] 2.2 Move A/input.rs, A/palette.rs, A/tabs.rs, A/profile_menu.rs, A/tab_menu.rs, and A/zone_menu.rs (14 cases) onto the `Workspace` test window and `zone_view` tests; start by proving on one case that a test window lays out a `TerminalView` with usable cell metrics and that `simulate_mouse_down` reaches a terminal cell, and record the result in `docs/reference/e2e.md`.
+- [x] 2.2 Move A/input.rs, A/palette.rs, A/tabs.rs, A/profile_menu.rs, A/tab_menu.rs, and A/zone_menu.rs (14 cases) onto the `Workspace` test window and `zone_view` tests; start by proving on one case that a test window lays out a `TerminalView` with usable cell metrics and that `simulate_mouse_down` reaches a terminal cell, and record the result in `docs/reference/e2e.md`.
 - [ ] 2.3 Move A/clipboard.rs (4 right-click cases) onto a `Workspace` test with GPUI's test clipboard; verify the paste, off, selection, and empty assertions each fail under a break.
 - [ ] 2.4 Move A/restore.rs, A/local_server.rs, A/launch.rs, A/links.rs, and A/search.rs (9 cases) onto unit and real-process tests; verify as above.
 - [ ] 2.5 Move A/win.rs (3 cases, among them the ConPTY checks that need only `remote-agent/tests/holder.rs`'s Windows module, design D9); verify the Windows `cargo test --locked --workspace` job passes with the new tests listed in its output.

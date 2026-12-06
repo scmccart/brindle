@@ -2982,4 +2982,60 @@ mod tests {
         assert_eq!(tree_view.read_with(cx, |view, _| view.active), z2, "the press made it the active zone");
         assert_eq!(cx.update(|window, cx| view.read(cx).focused_stop(window, cx)).as_deref(), Some("prompt"));
     }
+
+    /// The spec's "Too small to split" (e2e `zone-menu-too-small`, task 2.2
+    /// of `e2e-move-down`): a tab of terminal zones split down five times and
+    /// then right seven times, as the case split it, laid out in a test
+    /// window. The smallest zone's menu has all six splits disabled and
+    /// Close Zone enabled, while the top zone, half the window, can split
+    /// either way. The config has an agent profile, so the agent splits are
+    /// disabled by the size alone.
+    #[test]
+    fn the_smallest_zone_of_a_deep_split_can_only_be_closed() {
+        let mut app = crate::agent::test_support::app();
+        use_config(&mut app, "[[profiles]]\nname = \"Shell\"\n\n[[profiles]]\nname = \"Fake\"\ntype = \"agent\"\ncommand = \"fake\"\n");
+        let ids: Vec<ZoneId> = (1..=13).map(ZoneId).collect();
+        let mut tree = ZoneTree::new(ids[0]);
+        for (ix, id) in ids.iter().enumerate().skip(1) {
+            let axis = if ix <= 5 { SplitAxis::Vertical } else { SplitAxis::Horizontal };
+            assert!(tree.split(ids[ix - 1], axis, *id), "split zone {}", ix);
+        }
+        let zones = ids
+            .iter()
+            .map(|id| {
+                let terminal = app.update(|cx| {
+                    let config = Settings::get(cx).config.clone();
+                    cx.new(|cx| Terminal::message("", Theme::default(), &config, cx))
+                });
+                let spec = ZoneSpec { profile: Profile::default_shell(), host: Host::Local, theme: Theme::default(), font_size: None };
+                (*id, spec, ZoneStart::Terminal(terminal))
+            })
+            .collect();
+        let (smallest, top) = (ids[12], ids[0]);
+        let (view, cx) = app.add_window_view(|window, cx| ZoneTreeView::from_restored(tree, zones, smallest, window, cx));
+        let requests = Rc::<RefCell<Vec<Vec<ActionRow>>>>::default();
+        let _menus = cx.update(|_, cx| {
+            let requests = requests.clone();
+            cx.subscribe(&view, move |_, request: &ZoneMenuRequest, _| requests.borrow_mut().push(request.rows.clone()))
+        });
+        crate::agent::test_support::settle(cx);
+        assert!(view.read_with(cx, |view, cx| view.zones[&smallest].content.grid(cx)).is_some(), "the zone was laid out");
+
+        let mut menu = |id: ZoneId| {
+            view.update_in(cx, |view, window, cx| view.open_menu(id, Point::default(), None, window, cx));
+            requests.borrow_mut().pop().expect("the zone asked for its menu")
+        };
+        let close_zone = |rows: &[ActionRow]| {
+            rows.iter().find_map(|row| match row {
+                ActionRow::Item { action, enabled } if action.name() == CloseZone.name() => Some(*enabled),
+                ActionRow::Item { .. } | ActionRow::Separator => None,
+            })
+        };
+        let rows = menu(smallest);
+        assert_eq!(split_items(&rows), vec![false; 6], "the smallest zone's splits");
+        assert_eq!(close_zone(&rows), Some(true), "the smallest zone's Close Zone");
+        let rows = menu(top);
+        assert_eq!(split_items(&rows), vec![true; 6], "the top zone's splits");
+        assert_eq!(close_zone(&rows), Some(true), "the top zone's Close Zone");
+    }
 }
