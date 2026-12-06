@@ -182,7 +182,7 @@ impl Session {
         request: impl FnOnce() -> SpawnRequest + Send + 'static,
         sink: Box<dyn SessionSink>,
     ) -> Self {
-        Self::begin(connect, Start::Spawn(Box::new(request)), sink)
+        Self::begin(connect, Start::Spawn(Box::new(request)), sink, StartDelay::Switch)
     }
 
     /// Starts an agent session on `host`, through the process's connection
@@ -195,7 +195,7 @@ impl Session {
         request: impl FnOnce() -> AgentSpawnRequest + Send + 'static,
         sink: Box<dyn SessionSink>,
     ) -> Self {
-        Self::begin(move || super::shared(&host), Start::SpawnAgent(Box::new(request)), sink)
+        Self::begin(move || super::shared(&host), Start::SpawnAgent(Box::new(request)), sink, StartDelay::Switch)
     }
 
     /// [`Session::start_agent`] in the connection `connect` gives: the
@@ -206,7 +206,7 @@ impl Session {
         request: AgentSpawnRequest,
         sink: Box<dyn SessionSink>,
     ) -> Self {
-        Self::begin(connect, Start::SpawnAgent(Box::new(move || request)), sink)
+        Self::begin(connect, Start::SpawnAgent(Box::new(move || request)), sink, StartDelay::Switch)
     }
 
     /// Attaches a detached session on `host`, through the process's
@@ -222,13 +222,17 @@ impl Session {
         request: AttachRequest,
         sink: Box<dyn SessionSink>,
     ) -> Self {
-        Self::begin(connect, Start::Attach(request), sink)
+        Self::begin(connect, Start::Attach(request), sink, StartDelay::Switch)
     }
 
+    /// Starts the session's thread, which runs `start` in the connection
+    /// `connect` gives, holding the session `delay` once the core has
+    /// answered ([`run`]).
     fn begin(
         connect: impl FnOnce() -> Result<Arc<Connection>> + Send + 'static,
         start: Start,
         sink: Box<dyn SessionSink>,
+        delay: StartDelay,
     ) -> Self {
         let requested = match &start {
             Start::Attach(request) => Some((request.session, request.key.clone())),
@@ -242,7 +246,7 @@ impl Session {
         let failing = sink.clone();
         let spawned = std::thread::Builder::new()
             .name("server-spawn".into())
-            .spawn(move || run(connect, start, sink, &starting, &abandoning, counting));
+            .spawn(move || run(connect, start, sink, &starting, &abandoning, counting, delay));
         if let Err(error) = spawned {
             *phase.lock() = Phase::Gone;
             failing.lock().failed(&anyhow::Error::from(error).context("starting a thread"));
@@ -511,8 +515,31 @@ impl Session {
     }
 }
 
+/// How long a session's thread holds a session the core has answered for
+/// before it runs: the fault injector that widens the set-up window
+/// (`process R20`), passed to [`run`] (OpenSpec change `e2e-move-down`).
+#[derive(Clone, Copy, Debug)]
+pub enum StartDelay {
+    /// `BRINDLE_TEST_SESSION_START_DELAY`'s, read on the session's thread
+    /// as it starts (debug builds only; none in a release build):
+    /// Brindle's.
+    Switch,
+}
+
+impl StartDelay {
+    /// The delay, if any: [`StartDelay::Switch`] reads the variable now.
+    fn read(self) -> Option<std::time::Duration> {
+        match self {
+            #[cfg(debug_assertions)]
+            Self::Switch => start_delay(std::env::var(crate::server::SESSION_START_DELAY).ok().as_deref()),
+            #[cfg(not(debug_assertions))]
+            Self::Switch => None,
+        }
+    }
+}
+
 /// Connects, spawns or attaches, and hands the session what was queued
-/// meanwhile.
+/// meanwhile, holding it `delay` first once the core has answered.
 fn run(
     connect: impl FnOnce() -> Result<Arc<Connection>>,
     start: Start,
@@ -520,9 +547,9 @@ fn run(
     phase: &Mutex<Phase>,
     abandon: &Abandon,
     budget: Budget,
+    delay: StartDelay,
 ) {
-    #[cfg(debug_assertions)]
-    let delay = start_delay(std::env::var(crate::server::SESSION_START_DELAY).ok().as_deref());
+    let delay = delay.read();
     let left = || matches!(&*phase.lock(), Phase::Left(_));
     let started = match connect() {
         // An agent zone tells a server it couldn't reach from one that
@@ -546,8 +573,8 @@ fn run(
     };
     // The fault injector's delay, not a wait for a condition: the core has
     // answered and the reader goes on folding, but the session isn't
-    // running yet (`BRINDLE_TEST_SESSION_START_DELAY`, debug builds only).
-    #[cfg(debug_assertions)]
+    // running yet (`BRINDLE_TEST_SESSION_START_DELAY`, debug builds only:
+    // [`StartDelay`]).
     if let (Ok(_), Some(delay)) = (&started, delay) {
         std::thread::sleep(delay);
     }
