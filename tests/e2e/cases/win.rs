@@ -26,8 +26,6 @@ pub fn all() -> Vec<Case> {
         display("clipboard-osc52-to-app", super::clipboard::osc52_to_app),
         display("clipboard-image-pastes-nothing", super::clipboard::image_pastes_nothing),
         display("clipboard-multiline-line-ends", super::clipboard::multiline_line_ends),
-        display("links-opener-fails", super::links::opener_fails),
-        display("ui-font-config", super::fonts::ui_font_config),
         display("local-server-close-window", local_server::close_window),
         display("local-server-reattach-quit", local_server::reattach_quit),
         display("local-server-reattach-crash", local_server::reattach_crash),

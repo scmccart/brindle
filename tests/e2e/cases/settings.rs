@@ -3,7 +3,7 @@
 //! section list's. (Its sections, stops, keys, previews, cancel, apply,
 //! and the file it writes are `Workspace` tests in
 //! `src/workspace/window_tests/settings.rs`; the Fonts section's
-//! `settings-fonts` stays in `fonts.rs` for its Windows registration.)
+//! `settings-fonts` is one too.)
 //!
 //! The test config's one profile, `Shell`, is the default, so the profile
 //! list opens on it.
