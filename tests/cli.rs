@@ -33,6 +33,9 @@ const EXIT_LIMIT: Duration = Duration::from_secs(10);
 /// A config whose one profile is the terminal profile `Shell`.
 const SHELL: &str = "[[profiles]]\nname = \"Shell\"\n";
 
+/// The agent profile `Fake`, whose agent no run here starts.
+const FAKE: &str = "\n[[profiles]]\nname = \"Fake\"\ntype = \"agent\"\ncommand = \"fake-acp\"\n";
+
 /// What a run printed and how it ended.
 struct Ran {
     code: Option<i32>,
@@ -164,4 +167,52 @@ fn an_unknown_profile_is_refused_listing_the_profiles() {
         said.contains("no profile is named \"Work\" (the config has an error") && said.ends_with("whose profiles are: Shell)"),
         "the refusal says {said:?}"
     );
+}
+
+/// `agent-launch-kinds`, run alone: an unknown profile, an agent launch
+/// naming a terminal profile, a terminal launch naming an agent profile,
+/// and an agent launch under a config with no agent profile each exit 2
+/// with their words. (Handed to a running Brindle, the same refusals are
+/// `src/main.rs`'s `a_forwarded_agent_launchs_refusals_are_usage_answers`,
+/// and the launcher exiting 2 with no tab is `instance-unknown-profile`'s.)
+#[test]
+fn an_agent_launch_of_the_wrong_kind_is_refused() {
+    let config = format!("{SHELL}{FAKE}");
+    let refusals: [(&[&str], &str); 3] = [
+        (&["agent", "wrk"], "no profile is named \"wrk\" (the profiles are: Shell, Fake)"),
+        (&["agent", "Shell"], "\"Shell\" is a terminal profile: open it with brindle terminal Shell"),
+        (&["terminal", "Fake"], "\"Fake\" is an agent profile: open it with brindle agent Fake"),
+    ];
+    for (args, says) in refusals {
+        let ran = run(&config, args);
+        let said = ran.refusal(args);
+        assert!(said.contains(says), "brindle {args:?} said {said:?}, not {says:?}");
+    }
+    let ran = run(SHELL, &["agent"]);
+    let said = ran.refusal(&["agent"]);
+    assert!(said.contains("the config has no agent profile"), "brindle agent said {said:?}");
+}
+
+/// `agent-prompt-stdin`'s refusals: `brindle agent Fake -p -` with a
+/// standard input over 256 KiB, empty, or not UTF-8 (a real file, so the
+/// read takes from a real descriptor) exits 2 with its words before any
+/// window. (The file and the pipe that are sent stay the e2e case's.)
+#[test]
+fn a_prompt_from_standard_input_is_refused_when_long_empty_or_not_utf8() {
+    let config = format!("{SHELL}{FAKE}");
+    let args = ["agent", "Fake", "-p", "-"];
+    let refusals: [(&str, Vec<u8>, &str); 3] = [
+        ("long", vec![b'a'; 256 * 1024 + 1], "the prompt is over the 256 KiB limit"),
+        ("empty", Vec::new(), "the prompt is blank"),
+        ("not-utf8", b"\xff\xfe hi".to_vec(), "the prompt isn't UTF-8"),
+    ];
+    for (label, bytes, says) in refusals {
+        let temp = TempDir::new("cli");
+        let path = temp.join(format!("{label}.txt"));
+        std::fs::write(&path, bytes).unwrap();
+        let stdin = std::fs::File::open(&path).unwrap();
+        let ran = run_in(&temp, &config, &args, stdin.into());
+        let said = ran.refusal(&args);
+        assert!(said.contains(says), "{label}: brindle agent -p - said {said:?}, not {says:?}");
+    }
 }

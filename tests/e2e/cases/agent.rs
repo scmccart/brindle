@@ -4,7 +4,6 @@
 
 use std::path::{Path, PathBuf};
 
-use super::cli::{usage_refusal, usage_refusal_from};
 use super::instance::Launcher;
 use crate::brindle::{Run, Stdin};
 use crate::{Ctx, Outcome, Result, ensure};
@@ -137,8 +136,9 @@ pub(super) const READY: &str = "state=ready";
 
 /// `brindle agent Fake -p -` reads its first prompt from standard input,
 /// a file or a pipe, one trailing line break dropped, and sends it once
-/// the agent is ready. Over 256 KiB, empty and not UTF-8 are usage errors
-/// (status 2) before any window.
+/// the agent is ready. (Over 256 KiB, empty and not UTF-8 are usage errors
+/// before any window: `tests/cli.rs`'s
+/// `a_prompt_from_standard_input_is_refused_when_long_empty_or_not_utf8`.)
 pub fn prompt_stdin(ctx: &Ctx) -> Result<Outcome> {
     let (profile, _) = hello_agent(ctx)?;
     let file = ctx.dir.join("prompt.txt");
@@ -158,21 +158,6 @@ pub fn prompt_stdin(ctx: &Ctx) -> Result<Outcome> {
         ensure!(out.dump.wait_timeouts.is_empty(), "{label}: waits that gave up: {:?}", out.dump.wait_timeouts);
         let user = format!("user {text:?}");
         ensure!(out.dump.agent_entries() == [user.as_str(), "agent \"Hello!\""], "{label}: entries {:?}", out.dump.agent);
-    }
-
-    let config = ctx.dir.join("config.toml");
-    std::fs::write(&config, crate::brindle::config("e2e") + &profile).map_err(|e| format!("writing the config: {e}"))?;
-    let refusals: [(&str, Vec<u8>, &str); 3] = [
-        ("long", vec![b'a'; 256 * 1024 + 1], "the prompt is over the 256 KiB limit"),
-        ("empty", Vec::new(), "the prompt is blank"),
-        ("not-utf8", b"\xff\xfe hi".to_vec(), "the prompt isn't UTF-8"),
-    ];
-    for (label, bytes, says) in refusals {
-        let path = ctx.dir.join(format!("{label}.txt"));
-        std::fs::write(&path, bytes).map_err(|e| format!("writing {}: {e}", path.display()))?;
-        let stdin = std::fs::File::open(&path).map_err(|e| format!("opening {}: {e}", path.display()))?;
-        let said = usage_refusal_from(ctx, label, &config, &["agent", "Fake", "-p", "-"], stdin.into())?;
-        ensure!(said.contains(says), "{label}: brindle agent -p - said {said:?}, not {says:?}");
     }
     Ok(Outcome::Pass)
 }
@@ -237,61 +222,10 @@ pub fn first_prompt(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
-/// A launch naming an unknown profile, an agent launch naming a terminal
-/// profile, a terminal launch naming an agent profile, and an agent launch
-/// with no agent profile in the config are usage errors at status 2: alone,
-/// before any window opens, and handed to a running Brindle, whose window
-/// gains no tab.
-pub fn launch_kinds(ctx: &Ctx) -> Result<Outcome> {
-    let (profile, _) = hello_agent(ctx)?;
-    let refusals: [(&[&str], &str); 3] = [
-        (&["agent", "wrk"], "no profile is named \"wrk\" (the profiles are: Shell, Fake)"),
-        (&["agent", "Shell"], "\"Shell\" is a terminal profile: open it with brindle terminal Shell"),
-        (&["terminal", "Fake"], "\"Fake\" is an agent profile: open it with brindle agent Fake"),
-    ];
-    // Alone: the config the runs below use.
-    let config = ctx.dir.join("config.toml");
-    std::fs::write(&config, crate::brindle::config("e2e") + &profile).map_err(|e| format!("writing the config: {e}"))?;
-    for (ix, (args, says)) in refusals.iter().enumerate() {
-        let said = usage_refusal(ctx, ["alone-0", "alone-1", "alone-2"][ix], &config, args)?;
-        ensure!(said.contains(says), "brindle {args:?} said {said:?}, not {says:?}");
-    }
-    let shells = ctx.dir.join("shells.toml");
-    std::fs::write(&shells, crate::brindle::config("e2e")).map_err(|e| format!("writing the config: {e}"))?;
-    let said = usage_refusal(ctx, "alone-none", &shells, &["agent"])?;
-    ensure!(said.contains("the config has no agent profile"), "brindle agent said {said:?}");
-
-    // Handed off.
-    let (launcher, cwd) = (Launcher::of(ctx), ctx.dir.clone());
-    let out = Run::new(ctx, "handed")
-        .config(&profile)
-        .call_at(2.0, move |_| {
-            for (args, says) in refusals {
-                let said = launcher.refused(&cwd, args)?;
-                ensure!(said.contains(says), "a handed-off brindle {args:?} said {said:?}, not {says:?}");
-            }
-            Ok(())
-        })
-        .dump_at(5.0)
-        .run()?;
-    ensure!(out.dump.tabs.len() == 1, "the window gained a tab: {:?}", out.dump.tabs);
-
-    let (launcher, cwd) = (Launcher::of(ctx), ctx.dir.clone());
-    let out = Run::new(ctx, "handed-none")
-        .call_at(2.0, move |_| {
-            let said = launcher.refused(&cwd, &["agent"])?;
-            ensure!(said.contains("the config has no agent profile"), "a handed-off brindle agent said {said:?}");
-            Ok(())
-        })
-        .dump_at(4.0)
-        .run()?;
-    ensure!(out.dump.tabs.len() == 1, "the window gained a tab: {:?}", out.dump.tabs);
-    Ok(Outcome::Pass)
-}
-
 /// `brindle agent Fake -p hi`, run from another directory beside a running
 /// Brindle, is handed to it: its window gains an active agent tab whose
 /// agent starts in the launching command's directory and is sent `hi`.
+// Holds the join for: agent-launch-kinds's handed runs (docs/reference/e2e-audit-ledger.md).
 pub fn handoff(ctx: &Ctx) -> Result<Outcome> {
     let (profile, received) = hello_agent(ctx)?;
     let elsewhere = ctx.dir.join("elsewhere");

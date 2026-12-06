@@ -18,16 +18,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: d48d65749d64
 
-### agent-launch-kinds
-- Asserts: four refusals (unknown profile, `agent Shell`, `terminal Fake`, `agent` with no agent profile) exit 2 with their words before any window when run alone, and the same handed to a running Brindle, whose window gains no tab.
-- Verdict: MOVE
-- Why: Judges: A SPLIT, B KEEP. Neither. The alone runs happen before any window: `usage_refusal` checks the exit status and stderr of a Brindle refused in `main` before GPUI starts, which is exactly what the `cli-process` harness is for, so they move there rather than stay. The handed runs need a second process, but every link is tested or held: the refusal decisions and their `usage:` answer lines for a forwarded agent launch are `src/main.rs::a_forwarded_agent_launchs_refusals_are_usage_answers` (all three of this case's handed refusals plus the no-agent-profile one), the alone decisions `src/main.rs::a_launch_that_opens_its_own_tab_checks_its_profile`; a launcher forwarding an `agent` request to a running Brindle is `agent-handoff` (KEEP), and a forwarded launch answered `usage` making the launcher exit 2 with no tab opened is `instance-unknown-profile` (KEEP, `instance.rs::unknown_profile`, `terminal wrk` refused, then the window has only the tab it later asked for). Nothing must stay.
-- Lower tier: the alone runs: a `cli-process` test running the built `brindle` with the case's two configs and the four argument lists, asserting status 2 and each refusal's words. The handed runs: parts, `src/main.rs::a_forwarded_agent_launchs_refusals_are_usage_answers`, `src/main.rs::forwarded_agent_requests_open_agent_tabs`.
-- Harness: cli-process
-- Join held by: the handed runs: instance-unknown-profile (a forwarded launch refused with a `usage` answer, the launcher exiting 2, no tab), agent-handoff (a launcher forwarding an `agent` request to a running Brindle)
-- Confidence: medium
-- Hash: 9005d1ca1470
-
 ### agent-handoff
 - Asserts: `brindle agent Fake -p hi` run from another directory beside a running Brindle is handed to it: a second, active agent tab whose `session/new` carries the launching command's directory, answered.
 - Verdict: KEEP
@@ -35,18 +25,19 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Lower tier: none
 - Harness: n/a
 - Join held by: n/a
+- Holds the join for: agent-launch-kinds's handed runs (moved down, e2e-move-down: a launcher forwarding an `agent` request to a running Brindle)
 - Confidence: high
 - Hash: 077b60bb6cfa
 
 ### agent-prompt-stdin
-- Asserts: `brindle agent Fake -p -` sends a prompt read from a file and from a pipe (CRLF), one line ending dropped, and the reply shows; stdin over 256 KiB, empty, or not UTF-8 exits 2 with its words before any window.
-- Verdict: SPLIT
-- Why: Judges: A SPLIT, B KEEP. Neither. Stay: the `file` and `pipe` runs. `read_stdin_prompt` (`src/main.rs`) reads the process's own standard input, then `main` puts the text in place of `-` (`*prompt = PromptArg::Text(text)`) before the window opens: the OS and `main`'s wiring to a window, which only a launch with a window shows. Move: the `long`, `empty` and `not-utf8` refusals, all three before any window, to `cli-process`, which runs the real binary with a real file on stdin, so `take` on a real descriptor (A's reason to keep `long`) is run there too. The decisions and words are `src/main.rs::a_prompt_from_standard_input_is_checked` and `src/main.rs::a_prompt_from_standard_input_is_at_most_256_kib`.
-- Lower tier: a `cli-process` test running `brindle agent Fake -p -` with each refusal's bytes as its standard input, asserting status 2 and the words; the decisions as cited.
-- Harness: cli-process
+- Asserts: `brindle agent Fake -p -` sends a prompt read from a file and from a pipe (CRLF), one line ending dropped, and the reply shows.
+- Verdict: KEEP
+- Why: Trimmed from SPLIT (e2e-move-down task 8.1): the share that stays. `read_stdin_prompt` (`src/main.rs`) reads the process's own standard input, then `main` puts the text in place of `-` (`*prompt = PromptArg::Text(text)`) before the window opens: the OS and `main`'s wiring to a window, which only a launch with a window shows. The `long`, `empty` and `not-utf8` refusals, all before any window, moved to `tests/cli.rs::a_prompt_from_standard_input_is_refused_when_long_empty_or_not_utf8`, which runs the real binary with a real file on standard input; their decisions and words are `src/main.rs::a_prompt_from_standard_input_is_checked` and `src/main.rs::a_prompt_from_standard_input_is_at_most_256_kib`.
+- Lower tier: none
+- Harness: n/a
 - Join held by: n/a
-- Confidence: medium
-- Hash: 49d32256e164
+- Confidence: high
+- Hash: acee29c93d72
 
 ### agent-seen
 - Asserts: after a normal turn the agent tab's face shows the green dot (from a Shell tab in front); with a key typed into the prompt first, no dot.
@@ -907,6 +898,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Lower tier: none
 - Harness: n/a
 - Join held by: n/a
+- Holds the join for: agent-launch-kinds's handed runs (moved down, e2e-move-down: a forwarded launch answered `usage`, the launcher exiting 2 with no tab opened; the alone runs are `tests/cli.rs::an_agent_launch_of_the_wrong_kind_is_refused`)
 - Confidence: medium
 - Hash: 6a1e3d2dd3b3
 
