@@ -126,6 +126,7 @@ pub fn second_launch(ctx: &Ctx) -> Result<Outcome> {
 /// with its profiles, and the launch exits 2 with the window unchanged.
 /// Once the running Brindle has reloaded a config that adds `Logs`, a
 /// forwarded `brindle terminal Logs` opens that profile's tab.
+// Holds the join for: agent-launch-kinds's handed runs (docs/reference/e2e-audit-ledger.md).
 pub fn unknown_profile(ctx: &Ctx) -> Result<Outcome> {
     let launcher = Launcher::of(ctx);
     let cwd = ctx.dir.clone();

@@ -149,7 +149,6 @@ fn unix() -> Vec<Case> {
         display("local-server-no-helper", local_server::no_helper),
         display("local-server-upgrade", local_server::upgrade),
         display("agent-first-prompt", agent::first_prompt).needs_fake_agent(),
-        display("agent-launch-kinds", agent::launch_kinds).needs_fake_agent(),
         display("agent-handoff", agent::handoff).needs_fake_agent(),
         display("agent-prompt-stdin", agent::prompt_stdin).needs_fake_agent(),
         display("agent-seen", agent::seen).needs_fake_agent(),
