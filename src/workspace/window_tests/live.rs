@@ -10,7 +10,9 @@
 //! `client::shared` once the last one ended, the test's starts keep the one
 //! connection, which a test that loses it doesn't need.
 //!
-//! Its tests are Linux's, the shell `/bin/sh`.
+//! Its tests are Linux's, the shell `/bin/sh`, but for two Windows ones
+//! (`cfg(windows)`, PowerShell 7), which run the title tick's look at a
+//! real session's program.
 
 use std::sync::Arc;
 
@@ -71,7 +73,6 @@ impl Live {
     /// within `app_limit` (one of the client's own, unscaled) and then
     /// [`HEARD_LIMIT`], scaled; fails with the dump, while there is a
     /// window, and the server's logs when it doesn't.
-    #[cfg_attr(windows, allow(dead_code, reason = "a Linux test waits past the client's reconnect"))]
     fn until_past(&mut self, what: &str, app_limit: std::time::Duration, mut done: impl FnMut(&mut Self) -> bool) {
         let held = eventually_past(app_limit, HEARD_LIMIT, || {
             self.w.settle();
@@ -94,7 +95,6 @@ impl Live {
     }
 
     /// Waits until `terminal` shows `text`.
-    #[cfg_attr(windows, allow(dead_code, reason = "the Windows tests read the tab's title"))]
     fn until_shown(&mut self, terminal: &Entity<Terminal>, text: &str) {
         let terminal = terminal.clone();
         self.until(&format!("{text:?} shown"), |s| s.screen(&terminal).contains(text));
@@ -136,6 +136,26 @@ impl Live {
     fn close_window(&mut self) {
         self.w.action("close_window");
         self.closed = true;
+    }
+
+    /// One turn of the title tick (`Workspace::new`'s once-a-second look
+    /// at the terminals' programs) on the test's clock, then the window
+    /// until it has taken what the look found.
+    #[cfg(windows)]
+    fn tick(&mut self) {
+        self.w.cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        self.w.settle();
+    }
+
+    /// Runs the title tick until tab 1's line (its title in quotes, and
+    /// `(active)`: the one tab is active) is `"TITLE" (active)`.
+    #[cfg(windows)]
+    fn until_titled(&mut self, title: &str) {
+        let want = format!("\"{title}\" (active)");
+        self.until(&format!("the tab titled {title:?}"), |s| {
+            s.tick();
+            s.w.line("tab 1").as_deref() == Some(want.as_str())
+        });
     }
 
     /// Closes the window, if Close Window hasn't, lets go of its terminals
@@ -317,5 +337,47 @@ fn a_lost_tabs_input_and_close_never_reach_the_session_that_reused_its_id() {
         matches!(listed.as_slice(), [info] if info.session == id && info.pid == pid && info.attached),
         "want only the new tab's session {id} (pid {pid}) attached: {listed:?}"
     );
+    s.stop();
+}
+
+/// `windows-title-child` (Windows): under the console's default title, the
+/// program's path, the title tick names the tab after the newest process
+/// under its program: `PING`, as `PING.EXE` is named on disk, while ping
+/// runs, then `pwsh` once it has exited. Elevated PowerShell (as on CI)
+/// sets a title of its own, so the default is set first. (The case's rename
+/// half, a manual title kept over a later OSC 2 one and cleared back to it,
+/// is `fed.rs`'s `a_renamed_tab_keeps_its_title_until_cleared`.)
+#[cfg(windows)]
+#[test]
+fn a_tab_under_the_consoles_default_title_is_named_after_its_newest_program() {
+    let Some(mut s) = Live::new("title-child") else { return };
+    let tab = s.w.terminal();
+    s.until_shown(&tab, "PS ");
+    s.w.send("[Console]::Title = (Get-Process -Id $PID).Path; ping -n 6 127.0.0.1\r");
+    s.until_titled("PING");
+    s.until_titled("pwsh");
+    s.stop();
+}
+
+/// `windows-elevation-badge` (Windows): once the title tick has looked at
+/// a tab's program (the tab named `pwsh` under the console's default
+/// title), the tab shows the privileged badge, labelled `Administrator`,
+/// when the program runs elevated, and none when it doesn't. This
+/// process's token decides which, since the core, its holders, and so the
+/// program run with it: an elevated runner (CI's) checks the badge, an
+/// unelevated one its absence.
+#[cfg(windows)]
+#[test]
+fn a_tab_whose_program_runs_elevated_shows_the_privileged_badge() {
+    let elevated = brindle_remote_protocol::win::is_elevated().expect("reading this process's token");
+    let Some(mut s) = Live::new("badge") else { return };
+    let tab = s.w.terminal();
+    s.until_shown(&tab, "PS ");
+    s.w.send("[Console]::Title = (Get-Process -Id $PID).Path\r");
+    s.until_titled("pwsh");
+    let dump = s.w.dump();
+    let badges: Vec<&str> = dump.lines().filter_map(|line| line.strip_prefix("--- badge tab=")).collect();
+    let want: &[&str] = if elevated { &["1 kind=privileged label=\"Administrator\" draw=icon"] } else { &[] };
+    assert_eq!(badges, want, "the tabs' badges, elevated {elevated}:\n{dump}");
     s.stop();
 }

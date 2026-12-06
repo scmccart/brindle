@@ -19,7 +19,7 @@ mod agents;
 mod fed;
 /// Tabs whose terminals are real sessions on a real core, started
 /// through the window's `Starts` (task 6.4).
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod live;
 /// Fed tabs whose output a real core's sessions send (task 5.5).
 mod served;

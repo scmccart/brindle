@@ -429,6 +429,11 @@ fn brindle_hosts(pid: u32) -> String {
 /// after the newest process under its program: `PING`, as `PING.EXE` is
 /// named on disk, then `pwsh` once ping exits. Elevated PowerShell (as on
 /// CI) sets a title of its own, so the default is set first.
+///
+/// Its replacing tests (e2e-move-down task 6.4), to run here before it
+/// goes: `live.rs`'s
+/// `a_tab_under_the_consoles_default_title_is_named_after_its_newest_program`
+/// and `fed.rs`'s `a_renamed_tab_keeps_its_title_until_cleared`.
 fn title_child(ctx: &Ctx) -> Result<Outcome> {
     let title = |dump: &Dump| dump.tabs.first().map(|(t, _)| t.clone()).unwrap_or_default();
     let ping = |count: u32| format!("[Console]::Title = (Get-Process -Id $PID).Path; ping -n {count} 127.0.0.1\r");
@@ -966,6 +971,10 @@ fn elevated_instances(ctx: &Ctx) -> Result<Outcome> {
 /// Brindle beside an elevated one has its dump checked for a badge in
 /// [`elevated_instances`]. The badge is read once a second, so the dump is
 /// taken well after the shell is up.
+///
+/// Its replacing test (e2e-move-down task 6.4), to run here before it
+/// goes: `live.rs`'s
+/// `a_tab_whose_program_runs_elevated_shows_the_privileged_badge`.
 fn elevation_badge(ctx: &Ctx) -> Result<Outcome> {
     let elevated = winproc::elevated().map_err(|e| format!("reading this process's token: {e}"))?;
     // Fixed: unelevated, its check is that no badge shows.

@@ -545,6 +545,42 @@ fn a_directory_a_remote_shell_reports_is_where_a_new_tab_there_starts() {
     core.stop();
 }
 
+// ---- a split tab recorded and restored (e2e `windows-zones`) ----
+
+/// `windows-zones`' record and restore: split right, split down and focus
+/// left make the three-zone tree with zone 1 active; the window's snapshot,
+/// as the state file writes it, records the split and the active leaf; and
+/// a window restored from that text opens the same three zones, with their
+/// rects and zone 1 active, a terminal started for each. (The split and
+/// focus are [`split_right_and_down_then_focus_left_and_right_move_input_between_the_zones`],
+/// a split closed again
+/// [`a_closed_or_ended_zone_leaves_its_sibling_and_a_closed_split_tab_leaves_the_other_tab`],
+/// and the palette's zone rows `a_terminal_tabs_palette_lists_its_commands_with_their_keys`.)
+#[test]
+fn a_split_tab_recorded_and_restored_keeps_its_three_zones_and_its_active_one() {
+    let mut s = Started::new(SHELL);
+    s.action("split_zone_right");
+    s.action("split_zone_down");
+    s.action("focus_zone_left");
+    let three = [
+        "id=1 rect=0,0,0.5,1 kind=terminal profile=\"Shell\" active",
+        "id=2 rect=0.5,0,0.5,0.5 kind=terminal profile=\"Shell\"",
+        "id=3 rect=0.5,0.5,0.5,0.5 kind=terminal profile=\"Shell\"",
+    ];
+    assert_eq!((s.zones().as_deref(), s.zone_list()), (Some("count=3 active=1"), three.map(String::from).to_vec()));
+    let ws = s.w.ws.clone();
+    let recorded = s.w.cx.update(|window, cx| ws.read(cx).snapshot(window, cx));
+    let text = session::State::new(vec![recorded]).to_text().expect("the state's text");
+    assert!(text.contains("split = \"horizontal\"") && text.contains("active = true"), "the state file:\n{text}");
+
+    let window = session::State::parse(&text).expect("the state").windows.remove(0);
+    let mut back = Started::launched(SHELL, Launch::Restore(window));
+    assert_eq!(back.zones().as_deref(), Some("count=3 active=1"), "restored from:\n{text}");
+    assert_eq!(back.zone_list(), three, "restored from:\n{text}");
+    let asked = back.starts.take_terminals();
+    assert_eq!(asked.iter().map(|a| a.profile.name.as_str()).collect::<Vec<_>>(), ["Shell"; 3], "{asked:?}");
+}
+
 // ---- session restore's fallbacks (e2e `restore-fallbacks`) ----
 
 /// `restore-fallbacks`' window: a recorded tab of a profile the config no

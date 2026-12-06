@@ -202,7 +202,6 @@ impl TestStarts {
 
     /// Starts that make each terminal with `terminal`, given what was asked
     /// and the config, for a test that starts no agent.
-    #[cfg_attr(windows, allow(dead_code, reason = "its tests run on Linux"))]
     pub fn terminals(terminal: impl Fn(&NewTerminal, &Config, &mut App) -> Entity<Terminal> + 'static) -> Rc<Self> {
         Self::both(|asked, _| panic!("this test starts no agent: {asked:?}"), terminal)
     }
