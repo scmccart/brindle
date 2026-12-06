@@ -306,12 +306,6 @@ fn mark(pid: u32, text: &str) -> Result {
     tty.write_all(text.as_bytes()).map_err(|e| format!("writing to {pid}'s terminal: {e}"))
 }
 
-/// The bytes `pid` has written so far (`/proc/<pid>/io`'s `wchar`).
-fn written(pid: u32) -> Option<u64> {
-    let text = std::fs::read_to_string(format!("/proc/{pid}/io")).ok()?;
-    text.lines().find_map(|line| line.strip_prefix("wchar:"))?.trim().parse().ok()
-}
-
 /// Waits for `pids` to be gone.
 fn gone(server: &Server, secs: f64, pids: &[u32]) -> Result {
     server.wait(secs, &format!("programs {pids:?} gone"), || Ok(pids.iter().all(|&pid| !alive(pid)).then_some(())))
@@ -1174,18 +1168,6 @@ pub fn attach_flag(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
-/// Kills the core, then waits for another core and for the session
-/// `listed` to be attached again with the same pid.
-fn restart_core(srv: &Server, listed: &Listed) -> Result {
-    let old = srv.core().ok_or("no core running")?;
-    kill(old)?;
-    srv.wait(20.0, "a new core", || Ok(srv.core().filter(|&pid| pid != old)))?;
-    srv.wait(20.0, "the session attached again", || {
-        Ok(srv.list()?.into_iter().find(|s| s.attached && s.pid == listed.pid))
-    })?;
-    Ok(())
-}
-
 /// The holder and then the core of a tab's session killed, so the next core
 /// starts its ids again and a new tab's session gets the lost one's id. The
 /// lost tab, typed into and closed, reaches nothing: the new tab's program
@@ -1249,10 +1231,6 @@ pub fn reused_id(ctx: &Ctx) -> Result<Outcome> {
     ensure!(out.dump.wait_timeouts.is_empty(), "waits that gave up: {:?}", out.dump.wait_timeouts);
     Ok(Outcome::Pass)
 }
-
-/// What the case sets `BRINDLE_TEST_SINK_PANIC` to: Brindle's emulator
-/// panics on a read of a session's output that holds it.
-const SINK_PANIC: &str = "brindle-test-sink-panic";
 
 /// The core and the holder of a tab's session killed while the server's
 /// directory can't be read, so no core comes back: the tab's lost line says
