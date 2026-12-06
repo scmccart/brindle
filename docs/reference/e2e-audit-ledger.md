@@ -1624,7 +1624,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Holds the join for: colors-reload and colors-palette-reload (moved to a fed terminal's `Workspace` test, e2e-move-down: the rewritten config file reaching `Workspace::apply_config` through the reload worker, whose restyle `src/workspace/window_tests/fed.rs::colour_queries_after_a_reload_are_answered_from_the_new_theme` answers queries from)
 - Confidence: high
-- Hash: a71af9fa1972
+- Hash: d5d2b8445d71
 
 ### reload-config-findings
 - Asserts: a config with an unknown theme, `font.size = 200` and a binding to `split_zone_rihgt` gives a config line naming all five texts, and the capture's background is `brindle-dark`'s; fixing the file while running removes the line and the capture shows the `e2e` background.
