@@ -2,11 +2,12 @@
 
 One verdict per e2e case, kept by the `e2e-audit` skill (`.agents/skills/e2e-audit/`), which says what each verdict claims and how the ledger is refreshed. A case is fluff only if a lower-tier test would fail for the same regressions it catches. Each entry's hash is of its case's text: `check_ledger.py --stale` lists the cases whose text has changed since.
 
-Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice, the 175 cases the judges differed on were settled by a third reader (`Judges: A …, B …` in `Why`), and every `PARTS` and `SPLIT` then went to a refuting pass (`Refuted` and `Orchestrator` in `Why` mark what changed after it). A `MOVE` case stays until its lower test is written, and its `Harness` says what that test needs. A `PARTS` case can go only while the case in `Join held by` stays. Once it has gone, the staying case's `Holds the join for` names it, so that moving or deleting that case judges those joins again.
+Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice, the 175 cases the judges differed on were settled by a third reader (`Judges: A …, B …` in `Why`), and every `PARTS` and `SPLIT` then went to a refuting pass (`Refuted` and `Orchestrator` in `Why` mark what changed after it). A `MOVE` case stays until its lower test is written, and its `Harness` says what that test needs. A `PARTS` case can go only while the case in `Join held by` stays. A case with `Holds the composed path` is one of the plain journeys `testing R19` keeps, and is not moved or deleted without changing that rule. Once it has gone, the staying case's `Holds the join for` names it, so that moving or deleting that case judges those joins again.
 
 ## Batch: agent
 
 ### agent-first-prompt
+- Holds the composed path: an agent zone, Linux (`testing R19`)
 - Asserts: `brindle agent Fake -p hi` sends `hi` once the agent is ready and shows the answer in a single `Fake` tab; a relaunch restores the tab on the same session (`session=open`) with the turn shown and nothing sent again.
 - Verdict: KEEP
 - Why: More than one launch. The relaunch run restores the tab from the saved state and reattaches its session; the assertion that the restored conversation shows with the first prompt sent once needs the second launch, the state file and the reattach that only the composed app wires.
@@ -1927,6 +1928,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Hash: 6775f4583e0a
 
 ### remote-ssh-container
+- Holds the composed path: a remote endpoint, Linux and Windows (`testing R19`)
 - Asserts: an SSH endpoint without a cached helper gets it uploaded through the generated key; the remote shell's output (with the profile's env) shows; the helper is cached under `/root/.cache/brindle`.
 - Verdict: KEEP
 - Why: SSH and Docker: the upload over a real `ssh`, and the cached helper in the container, are what the assertions check.
@@ -1967,6 +1969,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Hash: d5d49f16343c
 
 ### remote-ssh-quit
+- Holds the composed path: a remote endpoint, Linux (`testing R19`)
 - Asserts: quitting leaves an SSH tab's program detached in the container's server; the next launch restores the tab attached to the same session (id and pid), titled by the foreground program, with its scrollback replayed.
 - Verdict: KEEP
 - Why: More than one launch, plus SSH: the restore across launches reattaches a session in the container's server.
@@ -1977,6 +1980,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Hash: 002ac331dc76
 
 ### remote-ssh-reattach-size
+- Holds the composed path: a remote endpoint, Linux (`testing R19`)
 - Asserts: a restored SSH tab in a launch with a smaller grid resizes the remote PTY to its grid (`stty size` equals the dump's size), not to the size it was detached at.
 - Verdict: KEEP
 - Why: More than one launch, plus SSH and the real window's grid: the remote PTY's size after a reattach in a second launch.
@@ -1987,6 +1991,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Hash: 1a22af27399a
 
 ### remote-ssh-reattach-background
+- Holds the composed path: a remote endpoint, Linux (`testing R19`)
 - Asserts: an SSH tab restored in the background, which nothing has laid out, receives a draw at column 90 at the session's own size, so the drawn `MARK` sits at column 89 once the tab is shown.
 - Verdict: KEEP
 - Why: More than one launch, plus SSH: the restored remote session draws while its tab isn't laid out in the second launch.
@@ -1997,6 +2002,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Hash: cd0644154bbe
 
 ### remote-ssh-split
+- Holds the composed path: a remote endpoint, Linux (`testing R19`)
 - Asserts: an SSH tab split twice has one `ssh` process in Brindle and one relay in the container for three sessions; closing the tab ends the three programs, then the unused `ssh` and the relay.
 - Verdict: KEEP
 - Why: SSH and Docker: the assertions count real `ssh` processes under Brindle and relay processes in the container.
@@ -2017,6 +2023,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Hash: 6d464a2f28a6
 
 ### remote-ssh-network
+- Holds the composed path: a remote endpoint, Linux (`testing R19`)
 - Asserts: with the container cut off its network, Brindle logs the link's end with its cause (ssh exit 255 or nothing read), fails a reconnect while it is down, and once it is back has the same session (id and pid), one relay and one `ssh`; input typed meanwhile runs once.
 - Verdict: KEEP
 - Why: Docker and SSH: `docker network disconnect` makes a real link go silent, and the checks read real `ssh` and relay processes.
@@ -2027,6 +2034,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Hash: 1d0d028e04da
 
 ### remote-ssh-connect-at-launch
+- Holds the composed path: a remote endpoint, Linux (`testing R19`)
 - Asserts: a session left unowned on the SSH host by an earlier quit opens, through a profile that connects at launch, as its own tab after the launch's local tab, which stays active.
 - Verdict: KEEP
 - Why: More than one launch, plus SSH: the second launch's eager connection sweeps a session the first left in the container's server.
@@ -2037,6 +2045,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Hash: a2b979537c45
 
 ### remote-ssh-restored-closed
+- Holds the composed path: a remote endpoint, Linux (`testing R19`)
 - Asserts: a restored SSH tab whose host now refuses, closed while connecting, withdraws the launch's wait for the host; the connection ends, no further `ssh` starts and no attempt fails afterwards; "Attach Session…" no longer lists the endpoint.
 - Verdict: KEEP
 - Why: More than one launch, SSH and Docker: a tab restored from an earlier launch against a stopped container's refusing port, with real `ssh` processes counted.
@@ -2187,6 +2196,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Hash: dbd30d7f96fd
 
 ### local-server-reattach-quit
+- Holds the composed path: a local terminal, Linux and Windows (`testing R19`)
 - Asserts: after a quit, a plain launch restores the tab with the same shell (pid), its scrollback back to `scroll-1`, and no bell or notification from the replay.
 - Verdict: KEEP
 - Why: More than one launch: the session a quit left detached is reattached by the next launch, which must replay without notifying.
@@ -2228,6 +2238,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Hash: b79ee4036c3b
 
 ### local-server-reattach-crash
+- Holds the composed path: a local terminal, Linux and Windows (`testing R19`)
 - Asserts: Brindle killed with a split tab: the next plain launch brings back both zones' sessions (same pids), two zones, and the left one's output.
 - Verdict: KEEP
 - Why: More than one launch: sessions left by a killed process are reattached by the next launch from its state file.
@@ -2239,6 +2250,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Hash: 3c8e144b7706
 
 ### local-server-reattach-killed
+- Holds the composed path: a local terminal, Linux and Windows (`testing R19`)
 - Asserts: a recorded session killed while Brindle was gone isn't restored: in a split the other zone takes the tab; with every session gone the launch opens one fresh tab without the old screen.
 - Verdict: KEEP
 - Why: More than one launch (three), with sessions killed between them.
@@ -2249,6 +2261,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Hash: 973bacb32eec
 
 ### local-server-reattach-inactive
+- Holds the composed path: a local terminal, Linux and Windows (`testing R19`)
 - Asserts: a restored tab that isn't active when its replay arrives shows its prompt right after its output.
 - Verdict: KEEP
 - Why: More than one launch, on both platforms. The sink's sizing is unit-tested (`src/terminal/server.rs::a_replay_into_a_terminal_nothing_laid_out_keeps_the_sessions_size`), but the inactive restored tab is the non-default branch, and the only other case that runs it is `remote-ssh-reattach-background`, which is Linux and SSH only.
@@ -2259,6 +2272,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Hash: a4f1abb55cde
 
 ### local-server-reattach-closed-tab
+- Holds the composed path: a local terminal, Linux and Windows (`testing R19`)
 - Asserts: a tab closed before quitting doesn't come back on the next launch; the other does.
 - Verdict: KEEP
 - Why: More than one launch: what the next launch restores and sweeps after the first closed one tab and quit.
@@ -2270,6 +2284,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Hash: 53e0384c198f
 
 ### local-server-reattach-no-restore
+- Holds the composed path: a local terminal, Linux and Windows (`testing R19`)
 - Asserts: `--no-restore` leaves the detached sessions alone and records only its own tab; the next restoring launch opens the recorded tab and then the unrecorded detached session.
 - Verdict: KEEP
 - Why: More than one launch (three).
@@ -2280,6 +2295,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Hash: dd1251adcf29
 
 ### local-server-reattach-slow-listing
+- Holds the composed path: a local terminal, Linux (`testing R19`)
 - Asserts: a restoring launch whose listing takes 3 s opens the same tabs as one answered at once: the recorded tab active, then the session a `--no-restore` launch left.
 - Verdict: KEEP
 - Why: More than one launch (three); the slow listing changes the startup order in the composed app, which `src/main.rs::the_launch_listing_switch_reads_fail_and_a_delay` only parses.
@@ -2290,6 +2306,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Hash: aeb9633a82b1
 
 ### local-server-reattach-failed-listing
+- Holds the composed path: a local terminal, Linux (`testing R19`)
 - Asserts: a restoring launch whose listing fails restores the recorded tab with a new shell in `/tmp` and leaves the recorded session detached; the next launch opens that session after the restored tab; `--attach 1` with a failed listing says the server couldn't be listed.
 - Verdict: SPLIT
 - Why: Judges: A KEEP, B SPLIT. Runs one to three stay: more than one launch, each reading what the previous left in the real server and state file. The fourth (`attach`) run is a single launch: `startup_launch` turning a failed listing into `Opens::Attach(id, Err(…))` is `src/main.rs::attach_without_a_listing_says_why`, the text `src/reattach.rs::a_failed_listing_names_its_cause_for_attach`. The fault switch reaching `read_launch` is run by this case's second run, which stays. The rest of its line, an `Opens::Attach` with an `Err` becoming the tab's message, is run by local-server-attach-flag's `missing` run (KEEP) with another failure's text: the same event kind, differing only in content.
@@ -2300,6 +2317,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Hash: 3a5704867382
 
 ### local-server-reattach-second
+- Holds the composed path: a local terminal, Linux and Windows (`testing R19`)
 - Asserts: a debug Brindle started beside a running one attaches none of the detached sessions.
 - Verdict: KEEP
 - Why: More than one Brindle process running at once.
@@ -3292,6 +3310,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Hash: ca20acf9695e
 
 ### windows-pwsh-integration
+- Holds the composed path: a local terminal, Windows (`testing R19`)
 - Asserts: Brindle's PowerShell script loaded by the README's line under a user `prompt`, in PowerShell 7 and 5.1. The prompt still draws, select_last_output selects `code=3`, `$LASTEXITCODE` survives the prompt, jump_to_previous_prompt shows `MYPROMPT> 1..60` at the top, a new tab starts in the reported `C:\Windows`, and a second launch restores both tabs with the live shell still there.
 - Verdict: KEEP
 - Why: a real shell's integration script. The selection and jump come from the marks that real pwsh and powershell 5.1 emit through ConPTY under a user-defined prompt. The restore is a second Brindle launch. `remote-agent/src/server/platform/windows/pty.rs::the_powershell_script_marks_commands` checks the marks' bytes only, not Brindle's selection, jump, or new-tab directory from them.
@@ -3382,6 +3401,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Hash: 207b40b8d9fa
 
 ### windows-agent-prompt-stdin
+- Holds the composed path: an agent zone, Windows (`testing R19`)
 - Asserts: `brindle agent Fake -p -` takes its first prompt from standard input handed to the GUI binary as a file handle and through cmd's `<` (line ending dropped; the turn is answered `Hello!`). With no standard input handle at all it exits 2 at once, saying `brindle: -p - needs a file or pipe on standard input`.
 - Verdict: KEEP
 - Why: the OS and `main.rs`'s arguments. The standard input handles a GUI-subsystem `brindle.exe` gets from `CreateProcessW` and from cmd's redirection (and none at all) exist only for the real binary started by another program, and the exit status is the process's.
@@ -3393,6 +3413,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Hash: 8bde917eb4fd
 
 ### windows-agent-attach
+- Holds the composed path: an agent zone, Windows (`testing R19`)
 - Asserts: from a pwsh tab with Brindle's script loaded, send_last_output_to_agent attaches `w-2`, and Attach File… adds `C:/Temp/notes.md`. The agent receives one resource_link `file:///C:/Temp/notes.md` and one embedded resource with text `w-2`, whose `file:///` URI names a kept file under the case's server cache directory holding `w-2`.
 - Verdict: KEEP
 - Why: a real shell's script. The attached text is the "last output" the real PowerShell integration marks. The drive-letter URIs are unit-tested (`remote-agent/src/acp/uri.rs`), but they ride on the same run, which must stay for the script-driven attachment.
