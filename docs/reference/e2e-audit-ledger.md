@@ -558,10 +558,10 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 
 ### remote-palette-slow-host
 - Asserts: with an eager SSH endpoint gone silent (container paused), Attach Session… opens within the open grace with this machine's detached session and the host's `listing sessions…` row.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. Docker and ssh only make a connected endpoint whose listing never answers; the assertion is the Workspace's open grace (a GPUI timer) and the sessions model with one endpoint pending. The pending row is the model's (src/picker/sessions.rs), and a Workspace test with a remote endpoint whose link never answers its listing, on GPUI's test clock, fails for a palette that waits on every endpoint or drops the pending row. As local-server-env's second process, the paused host is a way to make a state a test can make directly.
-- Lower tier: view integration, `src/workspace.rs`: open the sessions palette with this machine listing one session and a remote endpoint whose listing never answers, advance past the grace, check the rows and the highlight.
-- Harness: workspace-terminal, other: a scripted relay link for a remote endpoint that never answers its listing
+- Verdict: KEEP
+- Why: Was MOVE (Judges: A KEEP, B MOVE); kept by e2e-move-down task 8.3 (design D2), as the lower test can't reach the state. `refresh_sessions_palette` runs each endpoint's listing (`listing_of`) on GPUI's background executor, which a GPUI test window runs on the test thread: a listing that never answers blocks that thread until `LIST_LIMIT` (2 s, a real-time wait) and then gives the endpoint as offline, before the test clock can reach `OPEN_GRACE`, so the palette opening with the endpoint pending never shows in a test window. Only the launched app, whose listings run on real threads while its timer fires, shows it. Moving it needs a production change first, such as each listing on a thread of its own that the window's task awaits.
+- Lower tier: none
+- Harness: n/a
 - Join held by: n/a
 - Confidence: medium
 - Hash: 760508736b97
@@ -789,26 +789,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 3767958113e1
 
-### local-server-palette-highlight
-- Asserts: the sessions palette keeps its highlight by identity: down and kill removes `mk3` and leaves the highlight on the row that was third; in a later run, down, kill and enter attach `mk2` only. Linux and Windows.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The model is unit-tested (`src/picker/sessions.rs::a_killed_row_passes_its_highlight_to_the_next_row_else_the_last`). The moved highlight's way through the view's keys to `palette_kill` and the attach is run by no staying case (local-server-palette acts only at the default row, as the earlier adjudication found). The earlier launches only leave detached sessions, which a test makes on a real core directly; A's KEEP rests on the composed path not existing below, the client-real-core harness.
-- Lower tier: view integration in `src/workspace.rs`: open the sessions palette over four detached sessions on a real core, dispatch down, the kill and confirm; check which session was killed, the highlighted row, and which one was attached.
-- Harness: workspace-session, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 755bf54f5629
-
-### local-server-palette-unlisted
-- Asserts: with `BRINDLE_SERVER_HELPER` naming a missing file, the sessions palette's "this machine" row says it could not list sessions and why, and no row says nothing is detached. Linux and Windows.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. A single launch. `src/workspace.rs::this_machines_failure_is_unlisted` turns a local listing error into `Listing::Unlisted`; the rows are the sessions model's; the helper's message is `src/server/mod.rs::the_helper_is_the_variable_or_beside_brindle`'s lookup. The failed listing reaching the palette is run by no staying case (remote-offline is the remote branch). A Workspace test whose local connection fails to start, with the helper path passed in, checks the row.
-- Lower tier: view integration in `src/workspace.rs`: open the sessions palette with this machine's connection failing on a missing helper path; check the row and the absent note.
-- Harness: workspace-terminal, other: the helper path passed in rather than read from `BRINDLE_SERVER_HELPER`
-- Join held by: n/a
-- Confidence: medium
-- Hash: 16326ae77449
-
 ### local-server-attach-flag
 - Asserts: `brindle --attach ID` opens a session an earlier launch left detached, showing its output; `--attach 999` gives a tab saying it could not attach session 999 because there is no session 999.
 - Verdict: KEEP
@@ -851,16 +831,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Holds the join for: agent-launch-kinds's handed runs (moved down, e2e-move-down: a forwarded launch answered `usage`, the launcher exiting 2 with no tab opened; the alone runs are `tests/cli.rs::an_agent_launch_of_the_wrong_kind_is_refused`)
 - Confidence: medium
 - Hash: 6a1e3d2dd3b3
-
-### local-server-no-helper
-- Asserts: Brindle with no helper beside it shows the missing-helper error naming `BRINDLE_SERVER_HELPER`; a tab opened once the helper is installed beside it (on Windows, at the variable's path) runs in the server under a holder. Linux and Windows.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The lookup and its message are `src/server/mod.rs::the_helper_is_the_variable_or_beside_brindle` (variable, then beside the executables, with the files given). What only this case runs is the lookup not being cached, so a tab after the install finds it; that is a Workspace test starting sessions with the executable's directory passed in where the lookup reads `current_exe`, then putting the helper there. A's "the binary's real location" is that one read.
-- Lower tier: view integration in `src/workspace.rs`: a session start with no helper in the given directory shows the error; after the helper is put there, a new tab runs on a real core.
-- Harness: workspace-session, client-real-core, other: the executable's directory passed in where the helper lookup reads `current_exe`
-- Join held by: n/a
-- Confidence: medium
-- Hash: d39413827f5e
 
 ### local-server-upgrade
 - Asserts: a second Brindle with a newer helper upgrades the core: the first Brindle's tab keeps its program (same pid) and answers; `status` shows the new core with the old holder draining.
@@ -1233,7 +1203,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: ce9600b07c06
+- Hash: 534faf2bce97
 
 ### windows-agent-prompt-stdin
 - Holds the composed path: an agent zone, Windows (`testing R19`)
@@ -1245,7 +1215,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Holds the join for: windows-agent-markdown (deleted as covered in parts, e2e-move-down)
 - Confidence: high
-- Hash: eaae60eedcf1
+- Hash: 18820f2a608f
 
 ### windows-agent-attach
 - Holds the composed path: an agent zone, Windows (`testing R19`)

@@ -130,15 +130,12 @@ fn unix() -> Vec<Case> {
         display("local-server-reattach-second", local_server::reattach_second),
         display("local-server-layout", local_server::layout),
         display("local-server-palette", local_server::palette),
-        display("local-server-palette-highlight", local_server::palette_highlight),
-        display("local-server-palette-unlisted", local_server::palette_unlisted),
         display("local-server-attach-flag", local_server::attach_flag),
         display("instance-second-launch", instance::second_launch),
         display("instance-attach", instance::attach),
         display("instance-unknown-profile", instance::unknown_profile),
         // Unix only: the case makes the server directory unreadable with a mode.
         #[cfg(unix)]
-        display("local-server-no-helper", local_server::no_helper),
         display("local-server-upgrade", local_server::upgrade),
         display("agent-first-prompt", agent::first_prompt).needs_fake_agent(),
         display("agent-handoff", agent::handoff).needs_fake_agent(),
