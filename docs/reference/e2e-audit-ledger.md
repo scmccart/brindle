@@ -375,16 +375,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: f86a9d3dea13
 
-### windows-agent-tool-diff
-- Asserts: on Windows, `agent-permission-detail`'s runs: a pending permission shows its call's diff under either `tool_details`; allowed by tab, tab, enter, the row's state; content sent only in the request makes a tool entry.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. A is right that no staying Windows case carries a permission and its answer, but that join is platform-neutral events over the Windows transport, which `windows-agent-attach` holds; a client-real-core test in the Windows job carries the permission. The `request-only` run needs the reducer test named for `agent-permission-detail` first.
-- Lower tier: `remote-agent/src/acp/reduce/tools.rs::a_permission_for_a_call_never_sent_brings_its_content_in_a_new_entry` (written when `agent-permission-detail` moved), and a client-real-core test playing the case's scripts in the Windows job. Its registration is in `win.rs`, so the move is task 3.8's.
-- Harness: unit, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 84e736741ce0
-
 ### windows-agent-login-terminal
 - Asserts: on Windows, as `agent-login-terminal`: a prompt's login demand, the terminal method run in a ConPTY terminal zone beside the agent, its exit 0 restarting the agent, which resumes and answers a prompt.
 - Verdict: MOVE
@@ -2530,7 +2520,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: 6df31ec76a5b
+- Hash: 933a87a0a4a5
 
 ### windows-elevation-badge
 - Asserts: on an elevated runner the tab whose program runs elevated shows `tab=1 kind=privileged label="Administrator" draw=icon`; unelevated, no badge (and the elevated half skips).
@@ -2552,7 +2542,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Holds the join for: windows-agent-markdown (deleted as covered in parts, e2e-move-down)
 - Confidence: high
-- Hash: fe75600ae999
+- Hash: 1c9551897192
 
 ### windows-agent-attach
 - Holds the composed path: an agent zone, Windows (`testing R19`)

@@ -76,7 +76,6 @@ pub fn all() -> Vec<Case> {
         // A PNG attached as if dropped, uploaded through the pipe and sent
         // as image content (`agents-prompt-images`).
         // A diff and its permission detail through the holder on Windows.
-        display("windows-agent-tool-diff", super::agent::permission_detail).needs_fake_agent(),
         // `brindle agent -c` through the holder's pipe session (`agents-session-list`).
         display("windows-agent-continue-latest", super::conversations::continue_latest).needs_fake_agent(),
         display("windows-agent-login-withheld", agent_login_withheld).needs_fake_agent(),

@@ -722,6 +722,90 @@ fn a_completed_calls_row_closes_and_the_toggle_opens_it() {
     real.stop();
 }
 
+/// A permission request for `call` carrying `content` (a JSON array, or
+/// empty for none), with the JSON-RPC id `id`: allow or reject once.
+fn ask(id: &str, call: &str, content: &str) -> String {
+    let content = if content.is_empty() { String::new() } else { format!(r#","content":{content}"#) };
+    format!(
+        r#"send {{"jsonrpc":"2.0","id":"{id}","method":"session/request_permission","params":{{"sessionId":"s1","toolCall":{{"toolCallId":"{call}","title":"Write a file"{content}}},"options":[{{"optionId":"allow-once","name":"Allow","kind":"allow_once"}},{{"optionId":"reject-once","name":"Reject","kind":"reject_once"}}]}}}}"#
+    )
+}
+
+/// A diff item's `--- item` line in the dump, as [`NOTES_DIFF`] makes it.
+const NOTES_ITEM: &str = "index=0 kind=diff op=modify path=\"/w/notes.txt\" added=1 removed=1 omitted=0";
+
+/// `windows-agent-tool-diff` (deleted, as the Windows job runs this; the
+/// request-only run is also `a_permission_for_a_call_never_sent_brings_its_content_in_a_new_entry`
+/// in the core's reducer): a pending permission shows its call's diff,
+/// with `tool_details` `open` or by default, in a row that reads
+/// `open=permission`; allowed with tab, tab, enter, the row goes back to
+/// the setting's state, with the diff still its one item; a permission
+/// for a call the agent never sent, with its content in the request, makes
+/// a tool entry of its own.
+#[test]
+fn a_pending_permission_shows_its_calls_diff_and_allowing_it_returns_the_row_to_its_setting() {
+    for (label, agent, allow, row) in [
+        ("open", Some(TOOL_ROWS_OPEN), false, "open=permission"),
+        ("closed", None, false, "open=permission"),
+        ("allowed", Some(TOOL_ROWS_OPEN), true, "open=yes"),
+        ("allowed-default", None, true, "open=no"),
+    ] {
+        let Some(mut real) = Real::new(label, Some("hi"), agent, |files| {
+            let mut steps = ready_script(files);
+            steps.extend([
+                "expect session/prompt".into(),
+                tool_call("call_1", "Edit notes.txt", "edit", "in_progress", &format!("[{NOTES_DIFF}]")),
+                ask("p1", "call_1", ""),
+                r#"expect-response "p1""#.into(),
+                wait_file(&files.gate("never")),
+            ]);
+            steps
+        }) else {
+            return;
+        };
+        let dump = real.until(&["outcome=pending detail=1"]);
+        if allow {
+            real.cx.simulate_keystrokes("tab tab enter");
+            let dump = real.until(&["outcome=selected:allow-once"]);
+            assert!(entry(&dump, 3).contains("outcome=selected:allow-once \"Write a file\""), "{label}: {dump}");
+            assert!(entry(&dump, 2).contains(&format!("status=in_progress {row} items=1")), "{label}: {dump}");
+        } else {
+            assert!(entry(&dump, 2).contains(&format!("status=in_progress {row} items=1")), "{label}: {dump}");
+            assert!(entry(&dump, 3).contains("outcome=pending detail=1 \"Write a file\""), "{label}: {dump}");
+        }
+        assert_eq!(items(&dump, 2), [NOTES_ITEM], "{label}: {dump}");
+        real.stop();
+    }
+
+    let Some(mut real) = Real::new("request-only", Some("hi"), None, |files| {
+        let mut steps = ready_script(files);
+        steps.extend([
+            "expect session/prompt".into(),
+            ask("p1", "call_2", &format!("[{NOTES_DIFF}]")),
+            r#"expect-response "p1""#.into(),
+            wait_file(&files.gate("never")),
+        ]);
+        steps
+    }) else {
+        return;
+    };
+    let dump = real.until(&["outcome=pending detail=1"]);
+    assert!(
+        entries_of_tools(&dump).iter().any(|line| line.starts_with("tool call=\"call_2\"") && line.contains("open=permission items=1")),
+        "no tool entry from the request: {dump}"
+    );
+    real.stop();
+}
+
+/// The `--- entry` lines of the dump that are tool entries.
+fn entries_of_tools(dump: &str) -> Vec<String> {
+    dump.lines()
+        .filter_map(|line| line.strip_prefix("--- entry "))
+        .filter_map(|rest| rest.split_once(' ').map(|(_, entry)| entry.to_string()))
+        .filter(|entry| entry.starts_with("tool "))
+        .collect()
+}
+
 /// `agent-tool-output`: Codex's `_meta` command output streams into the
 /// open row as one output item, the command, its directory, `exit=none`
 /// and the text so far, the conversation at its end; at the exit the row
