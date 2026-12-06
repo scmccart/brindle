@@ -225,6 +225,18 @@ Whichever change is implemented first adds `Marker` as that change's spec says. 
 
 *Rejected:* a second, startup-only line component. It would be two components for one AI Elements part.
 
+### 15. A disabled input looks disabled, and its reason sits above the text (user feedback, 2026-12-06)
+The user saw "Connecting to the terminal server" on the reason line, which `prompt_input.rs` draws beside the submit button in the bottom row. It pushed the add button to the middle, and the read-only text area looked like it took typing. Decisions 7 and 8 already remove the startup case: the input takes typing, and the steps show in the conversation. This decision covers the states that stay `Disabled` (choosing, login required, logging in, ready while reconnecting).
+
+The reference is shadcn's Input Group (`apps/v4/registry/bases/base/ui/input-group.tsx`) and Textarea. A disabled control there is `data-disabled`, `opacity-50` and `cursor-not-allowed`, and an `InputGroupAddon align="block-start"` holds `InputGroupText` above the control. So:
+- `PromptStatus::Disabled` draws the frame, the text area and the bottom row's controls at half opacity, with no caret and no hover.
+- The reason and its action buttons move from the bottom row into the `block-start` addon, ahead of the attachments. They stay at full opacity, since they are what the user can act on.
+- The bottom row no longer holds a reason line. The add button stays at the start and the options follow it, whatever the status.
+
+*Rejected:*
+- An overlay over the prompt area. No shadcn component overlays an input. It would hide a draft the user wants to see, and a modal layer in GPUI also needs its own focus handling.
+- Keeping the reason in the bottom row, right-aligned. It still competes with the options for width, and a long reason still moves them.
+
 ## Risks / Trade-offs
 
 - [A user types a prompt meant for a conversation they will then choose] → Choosing keeps the input disabled. Only a `-p` prompt can wait through a choice, and that is what `-p` with `-c`/`-r` asks for.
