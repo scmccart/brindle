@@ -235,27 +235,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 5046923565ff
 
-### windows-agent-login-terminal
-- Asserts: on Windows, as `agent-login-terminal`: a prompt's login demand, the terminal method run in a ConPTY terminal zone beside the agent, its exit 0 restarting the agent, which resumes and answers a prompt.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. As `agent-login-terminal`: the login program's output isn't checked, only its exit status, which the Windows terminal server reports for any ConPTY session; the login zone's start and routing and the restart are missing `workspace-session` and client-real-core harnesses, run in the Windows job.
-- Lower tier: the `Workspace` tests that replaced `agent-login-terminal` (deleted, e2e-move-down), not platform-gated, so run in the Windows job's `cargo test`: `src/workspace/window_tests/agents.rs::a_terminal_login_that_succeeds_restarts_the_agent_on_its_conversation` (the login zone's start, its exit 0, the restart over a real core, `session/resume`, a new prompt answered), `a_terminal_login_runs_the_agents_program_beside_it_with_the_methods_variables` (the login zone's request and place) and `a_terminal_logins_exit_closes_its_zone_and_decides_what_follows` (its exit routed to the agent). The ConPTY session reporting its program's exit status is the terminal server's, as for any session.
-- Harness: workspace-session, workspace-agent, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 25d7744a7eab
-
-### windows-agent-login-terminal-fails
-- Asserts: on Windows, as `agent-login-terminal-fails`: the login program exiting 1 closes its zone, the methods show again with the status, no `authenticate` sent.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. B. A's join holder, `windows-agent-login-terminal`, is settled MOVE here.
-- Lower tier: the `Workspace` test that replaced `agent-login-terminal-fails` (deleted, e2e-move-down), not platform-gated, so run in the Windows job's `cargo test`: `src/workspace/window_tests/agents.rs::a_terminal_logins_exit_closes_its_zone_and_decides_what_follows` (exit 1 closes the zone, the methods again with the status, nothing sent, so no `authenticate`).
-- Harness: workspace-session, workspace-agent, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: a01fa082f376
-
-
 ## Batch: agent-features
 
 ### zones-mixed-restore
@@ -1721,7 +1700,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: 47d2b51070d2
+- Hash: 8390171b04f2
 
 ### windows-elevation-badge
 - Asserts: on an elevated runner the tab whose program runs elevated shows `tab=1 kind=privileged label="Administrator" draw=icon`; unelevated, no badge (and the elevated half skips).
@@ -1743,7 +1722,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Holds the join for: windows-agent-markdown (deleted as covered in parts, e2e-move-down)
 - Confidence: high
-- Hash: fa2baba6a8f9
+- Hash: 1be1c47a0dd6
 
 ### windows-agent-attach
 - Holds the composed path: an agent zone, Windows (`testing R19`)
