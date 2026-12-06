@@ -680,6 +680,7 @@ impl Terminal {
     /// body is [`Terminal::start_session`]'s, `Session::start_with` in
     /// place of `Session::start`.
     #[cfg(all(test, any(target_os = "linux", windows)))]
+    #[cfg_attr(windows, allow(dead_code, reason = "its tests read a local session's directory from its process, as Linux does"))]
     #[allow(clippy::too_many_arguments, reason = "`Terminal::spawn`'s arguments and the connection")]
     pub(crate) fn spawn_on(
         profile: &Profile,

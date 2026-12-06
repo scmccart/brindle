@@ -558,7 +558,8 @@ fn a_restored_tab_of_a_gone_profile_and_directory_starts_as_the_default_in_home(
     let gone = there.join(format!("brindle-gone-{}", std::process::id()));
     assert!(!gone.exists(), "{} is there", gone.display());
     let tab = |profile: &str, cwd: &Path| {
-        format!("[[windows.tabs]]\nkind = \"local\"\nprofile = \"{profile}\"\ncwd = \"{}\"\n", cwd.display())
+        // A literal string, for a Windows path's backslashes.
+        format!("[[windows.tabs]]\nkind = \"local\"\nprofile = \"{profile}\"\ncwd = '{}'\n", cwd.display())
     };
     let text = format!("version = 1\n\n[[windows]]\nactive = 0\n\n{}\n{}", tab("Removed", &gone), tab("Shell", &there));
     let window = session::State::parse(&text).expect("the state").windows.remove(0);
