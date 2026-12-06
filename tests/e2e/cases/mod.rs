@@ -130,7 +130,6 @@ fn unix() -> Vec<Case> {
         display("links-notice-expires", links::notice_expires),
         display("links-notice-dismissed", links::notice_dismissed),
         Case::headless("launch-unknown-profile", launch::unknown_profile),
-        display("profile-shortcut-missing", launch::shortcut_missing),
         display("restore-local-tabs", restore::local_tabs),
         display("restore-fallbacks", restore::fallbacks),
         display("restore-no-state-dir", restore::no_state_dir),

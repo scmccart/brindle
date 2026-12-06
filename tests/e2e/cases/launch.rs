@@ -1,8 +1,8 @@
 //! What a launch says when it can't open what was asked for: an unknown
-//! profile under `brindle terminal`, and a profile shortcut past the last
-//! profile.
+//! profile under `brindle terminal`. (A profile shortcut past the last
+//! profile is `workspace/window_tests.rs`'s
+//! `a_profile_shortcut_past_the_last_profile_opens_a_tab_saying_so`.)
 
-use crate::brindle::Run;
 use super::cli::usage_refusal;
 use crate::{Ctx, Outcome, Result, ensure};
 
@@ -23,15 +23,5 @@ pub fn unknown_profile(ctx: &Ctx) -> Result<Outcome> {
         said.contains("no profile is named \"Work\" (the config has an error") && said.ends_with("whose profiles are: Shell)"),
         "the refusal says {said:?}"
     );
-    Ok(Outcome::Pass)
-}
-
-/// ctrl-alt-5 with one profile: a message tab says there is no profile 5,
-/// and the first tab is still there.
-pub fn shortcut_missing(ctx: &Ctx) -> Result<Outcome> {
-    let out = Run::new(ctx, "run").prompt().key("ctrl-alt-5").dump_when("no profile 5").dump_at(4.0).run()?;
-    ensure!(out.dump.tabs.len() == 2, "tabs: {:?}", out.dump.tabs);
-    let text = out.dump.screen.join("\n");
-    ensure!(text.contains("There is no profile 5: the config has 1 profile."), "the message tab says: {text:?}");
     Ok(Outcome::Pass)
 }

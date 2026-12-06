@@ -2293,16 +2293,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: a51b48a3493d
 
-### profile-shortcut-missing
-- Asserts: ctrl-alt-5 with a one-profile config opens a second tab, a message tab whose screen says `There is no profile 5: the config has 1 profile.`
-- Verdict: MOVE
-- Why: the text is `no_such_profile_text`, unit-tested (`src/workspace.rs::a_missing_index_and_a_missing_restored_profile_are_worded`); the binding `ctrl-alt-{n}` → `NewTabWithProfile(n-1)` is in `default_bindings`. What joins them is `Workspace::launch` opening a message tab when the index is past the last profile. That is all inside one `Workspace`, and message tabs are the message terminals the existing test window already uses, so a `TestAppContext` test can bind the default keys, simulate ctrl-alt-5 and read the new tab's terminal text. No pixel or process is involved.
-- Lower tier: `src/workspace.rs` tests: a window built as in `notify_outcomes_activate_matching_tabs_and_route_reports` with a one-profile config, simulate `ctrl-alt-5`, assert two tabs and the message terminal's text.
-- Harness: workspace-terminal
-- Join held by: n/a
-- Confidence: high
-- Hash: 1b4858dae90c
-
 ### commands-rename-tab
 - Asserts: Rename Tab with `  server  ` sets the tab title `server`, which a later OSC 2 title doesn't override; renaming to whitespace clears it so the OSC 2 title `auto-title` shows again.
 - Verdict: MOVE

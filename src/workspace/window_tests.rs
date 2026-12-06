@@ -603,6 +603,21 @@ fn a_right_click_with_an_empty_clipboard_keeps_the_selection() {
     }
 }
 
+// ---- a profile shortcut past the last profile (e2e
+// `profile-shortcut-missing`) ----
+
+/// `profile-shortcut-missing`: ctrl-alt-5 with a one-profile config opens a
+/// second tab, active, a message tab saying there is no profile 5, and the
+/// first tab is still there.
+#[test]
+fn a_profile_shortcut_past_the_last_profile_opens_a_tab_saying_so() {
+    let mut w = Window::new(SHELL);
+    w.keys("ctrl-alt-5");
+    assert_eq!(w.tabs(), (2, Some(1)), "the tabs after ctrl-alt-5");
+    let screen = w.terminal().read_with(w.cx, |t, _| t.screen_text());
+    assert!(screen.contains("There is no profile 5: the config has 1 profile."), "the new tab says: {screen:?}");
+}
+
 // ---- the config line (e2e `tmux-legacy-config`) ----
 
 /// `tmux-legacy-config`: a config a version with tmux support left behind,
