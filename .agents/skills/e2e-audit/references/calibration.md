@@ -16,9 +16,9 @@ Not enough to stand alone, which is why the skill uses two judges, a settler, a 
 
 ## The golden set
 
-24 cases from the ledger of 2026-12-06, refilled when OpenSpec change `e2e-move-down` closed (its task 9.2). That change deleted 20 of the previous set's 30 cases and left only `KEEP` and `MOVE` verdicts in the ledger, so the set holds no `PARTS`, `DUPLICATE`, or `SPLIT`: add one of each kind when an audit gives one again. Every expected verdict was reached by two judges agreeing or by a settler who read both, in the audit of 2026-12-05, except the three marked *trimmed*: a single pass re-judged those when their `SPLIT` was carried out, and the closing check read them again against the case and the tests their shares moved to.
+21 cases from the ledger of 2026-12-06, refilled when OpenSpec change `e2e-move-down` closed (its task 9.2). That change deleted 20 of the previous set's 30 cases and left only `KEEP` verdicts in the ledger, so the set holds no `PARTS`, `DUPLICATE`, `MOVE`, or `SPLIT`: add one of each kind when an audit gives one again. Every expected verdict was reached by two judges agreeing or by a settler who read both, in the audit of 2026-12-05, except four. A single pass re-judged the three marked *trimmed* when their `SPLIT` was carried out, and the closing check read them again against the case and the tests their shares moved to. `remote-palette-slow-host` was settled as `MOVE` and became `KEEP` when task 8.3 found that a test window can't reach its state (its ledger entry).
 
-The **core** 15 are a spread of the reasons a case stays, one or two of each kind the brief lists. The **hard** 9 are traps. The five `KEEP`s have their rule or their logic tested below, so a judge that takes a lower test of the state for a test of what is drawn or wired gives `DUPLICATE` or `PARTS` and loses coverage. The four `MOVE`s each pull toward a join that doesn't hold (a `PARTS` that loses coverage) or toward `KEEP` (a wrong keep), the mistakes the brief's "Where verdicts have gone wrong before" section lists.
+The **core** 15 are a spread of the reasons a case stays, one or two of each kind the brief lists. The **hard** 6 are traps. Five have their rule or their logic tested below, so a judge that takes a lower test of the state for a test of what is drawn or wired gives `DUPLICATE` or `PARTS` and loses coverage. `remote-palette-slow-host` pulls the other way, toward a `MOVE` whose harness can't be built: a `Workspace` test looks able to make its state, but a test window runs each listing on its test thread, so the listing that never answers blocks it until `LIST_LIMIT`, before the test clock reaches `OPEN_GRACE`.
 
 | Case | Verdict | Set | Why it is in the set |
 | --- | --- | --- | --- |
@@ -42,12 +42,9 @@ The **core** 15 are a spread of the reasons a case stays, one or two of each kin
 | `instance-unknown-profile` | KEEP | hard | the refusal text is unit-tested, but the running instance's reload deciding a forwarded launch, and the launcher's exit 2, run only here |
 | `agent-seen` | KEEP | hard | the seen rule is unit-tested; the dot drawn on the tab isn't |
 | `links-local-click` | KEEP | hard | trimmed: the test its clicks moved to checks the hovered link, and only the capture checks the underline |
-| `local-server-palette-highlight` | MOVE | hard | the would-be join holder, `local-server-palette`, acts only at the default row |
-| `local-server-palette-unlisted` | MOVE | hard | the would-be join holder, `remote-offline`, takes the remote branch, not this machine's |
-| `local-server-no-helper` | MOVE | hard | the cited lookup test doesn't show the lookup isn't cached, which only this case asserts |
-| `remote-palette-slow-host` | MOVE | hard | Docker and SSH only make a state (a listing that never answers) that a `Workspace` test can make directly |
+| `remote-palette-slow-host` | KEEP | hard | looks moveable to a `Workspace` test, but a test window runs the listing that never answers on its test thread, so the palette never opens with the host pending; moving it needs a production change first |
 
-Replace a golden case when it is deleted or moved, with one of the same verdict and kind. The four `MOVE` cases wait on `e2e-move-down`'s tasks 6.4 and 8.4 and go when their tests land. The ledger then holds no `MOVE`, so until an audit gives one again, a run on this set can't count wrong keeps: say so in the record rather than score them as zero.
+Replace a golden case when it is deleted or moved, with one of the same verdict and kind. The set holds no `MOVE`, so until an audit gives one again, a run on this set can't count wrong keeps: say so in the record rather than score them as zero.
 
 ## How a run is scored
 
