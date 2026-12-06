@@ -23,6 +23,12 @@
 //! - **Waits** poll within a limit scaled by `BRINDLE_TEST_SLOW`, through
 //!   `test_support::wait`, the app's copy of the real-process tests'
 //!   `wait.rs` (that file names their `BIN` and can't be included here).
+//! - **At most [`CORES_AT_ONCE`]** fixtures live at once in one test
+//!   process; the next waits in [`RealCore::new`] for one to go. A dial
+//!   that starts a core waits for its ready signal only the client's own
+//!   2 s (`START_LIMIT`), and a binary starting a core in every test thread
+//!   at once, beside others doing the same as CI's parallel runs do,
+//!   starved the cores past it.
 //!
 //! It names nothing above the client's band (`ports R15`): an agent zone's
 //! sink is the test's to make, and given as a [`SessionSink`].
@@ -30,7 +36,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 use std::time::{Duration, SystemTime};
 
 use brindle_remote_protocol::client::{self, VersionRange};
@@ -47,6 +53,40 @@ const STOP_LIMIT: Duration = Duration::from_secs(10);
 
 /// How long a test waits for what a session says.
 pub const HEARD_LIMIT: Duration = Duration::from_secs(10);
+
+/// How many fixtures one test process keeps at once: as many real cores as
+/// its tests ran before the agent zone's own (two of the fixture's, two of
+/// the client's), which started within the client's limit in 20 test
+/// binaries run in parallel.
+const CORES_AT_ONCE: usize = 4;
+
+/// The fixtures alive in this process, and the signal that one went.
+static LIVE: Mutex<usize> = Mutex::new(0);
+static WENT: Condvar = Condvar::new();
+
+/// One of the [`CORES_AT_ONCE`] places, given back when dropped.
+struct Place;
+
+impl Place {
+    /// Waits until fewer than [`CORES_AT_ONCE`] fixtures live, and takes a
+    /// place among them.
+    fn take() -> Self {
+        let mut live = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
+        while *live >= CORES_AT_ONCE {
+            live = WENT.wait(live).unwrap_or_else(PoisonError::into_inner);
+        }
+        *live += 1;
+        Place
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut live = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
+        *live -= 1;
+        WENT.notify_one();
+    }
+}
 
 /// The helper binaries, as cargo names them on this platform.
 fn binary(name: &str) -> String {
@@ -170,8 +210,10 @@ pub struct RealCore {
     stopped: bool,
     /// The test's own files: scripts, other helper builds.
     work: PathBuf,
-    /// Last, so the directories go after the server.
+    /// After the server, so the directories go after it.
     temp: TempDir,
+    /// Last, so the next fixture starts once this one's server is gone.
+    _place: Place,
 }
 
 impl RealCore {
@@ -186,6 +228,7 @@ impl RealCore {
                 return None;
             }
         };
+        let place = Place::take();
         let temp = TempDir::new(&format!("rc-{tag}"));
         let work = temp.join("work");
         std::fs::create_dir_all(&work).unwrap();
@@ -198,7 +241,7 @@ impl RealCore {
         // The attachment store's cache (`agents-prompt-context`), the
         // test's own as an e2e case's is.
         endpoint.role_env.push(("BRINDLE_CACHE_DIR", temp.join("cache").into_os_string()));
-        Some(Self { helpers, endpoint, stopped: false, work, temp })
+        Some(Self { helpers, endpoint, stopped: false, work, temp, _place: place })
     }
 
     /// The endpoint Brindle's dial is given: [`Endpoint::at`] the server

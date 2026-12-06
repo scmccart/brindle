@@ -10,10 +10,14 @@
 //!
 //! A [`Tap`] between the client and the sink notes each transcript event's
 //! kind, so a test also says which kinds (`appended`, `tool_changed`,
-//! `tool_output`, …) the client delivered for the effect it checks.
+//! `tool_output`, …) the client delivered for the effect it checks, and
+//! when the client handed the session over (`SessionSink::running`): the
+//! agent may be ready before that, and until then the zone sends nothing,
+//! so [`Real::new`] waits for it before a test types or presses a key.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use parking_lot::Mutex;
 use serde_json::Value;
@@ -34,10 +38,13 @@ use brindle_remote_protocol::RequestId;
 type Kinds = Arc<Mutex<Vec<String>>>;
 
 /// The zone's sink, noting the kind (`event`) of each transcript event
-/// the client hands it before folding it as the zone's own sink does.
+/// the client hands it before folding it as the zone's own sink does, and
+/// whether the session was handed over.
 struct Tap {
     sink: Sink,
     kinds: Kinds,
+    /// Set once the zone's sink was told the session runs.
+    ran: Arc<AtomicBool>,
 }
 
 impl SessionSink for Tap {
@@ -75,6 +82,7 @@ impl SessionSink for Tap {
     }
     fn running(&mut self) {
         self.sink.running();
+        self.ran.store(true, Ordering::SeqCst);
     }
     fn page(&mut self, request: RequestId, events: Vec<Value>, last: Option<bool>) -> Result<(), String> {
         self.sink.page(request, events, last)
@@ -128,6 +136,7 @@ struct Real {
     connection: Arc<Connection>,
     files: Files,
     kinds: Kinds,
+    ran: Arc<AtomicBool>,
     agent: Entity<Agent>,
     view: Entity<AgentView>,
     cx: &'static mut VisualTestContext,
@@ -176,16 +185,36 @@ impl Real {
     /// A zone of the profile `Fake` playing the script `steps` makes from
     /// the test's files, with the launch's first prompt `first`, and the
     /// app's config `[agent]` table `agent` (`None`: the defaults); `None`
-    /// when the test skips for want of the built helpers.
+    /// when the test skips for want of the built helpers. It returns once
+    /// the zone heard the session runs.
     fn new(tag: &str, first: Option<&str>, agent: Option<&str>, steps: impl FnOnce(&Files) -> Vec<String>) -> Option<Self> {
         let core = RealCore::new(tag)?;
         let files = Files { work: core.work().to_path_buf() };
         let script = core.agent_script(&steps(&files));
         let request = core.agent_request(&script);
-        Some(Self::with_request(core, files, request, first, agent))
+        let mut real = Self::with_request(core, files, request, first, agent);
+        real.until_running();
+        Some(real)
     }
 
-    /// As [`Real::new`], the session started from `request`.
+    /// Waits until the client handed the session over and the zone took
+    /// that: a settle after the [`Tap`] was told, which happens after the
+    /// zone's sink was.
+    fn until_running(&mut self) {
+        let ran = self.ran.clone();
+        let handed = eventually(HEARD_LIMIT, || {
+            let told = ran.load(Ordering::SeqCst);
+            settle(self.cx);
+            told
+        });
+        if !handed {
+            let dump = self.dump();
+            panic!("the session was never handed over; the dump:\n{dump}\n{}", self.core.logs());
+        }
+    }
+
+    /// As [`Real::new`], the session started from `request`, not waiting
+    /// for it to run.
     fn with_request(
         core: RealCore,
         files: Files,
@@ -201,8 +230,9 @@ impl Real {
         set_config(&config, &mut app);
         let connection = core.connect(&format!("zone-{}", std::process::id()), OFFER);
         let (sink, feed) = Sink::with_fault(None);
-        let kinds = Kinds::default();
-        let session = core.spawn_agent_with(&connection, request, Box::new(Tap { sink, kinds: kinds.clone() }));
+        let (kinds, ran) = (Kinds::default(), Arc::new(AtomicBool::new(false)));
+        let tap = Tap { sink, kinds: kinds.clone(), ran: ran.clone() };
+        let session = core.spawn_agent_with(&connection, request, Box::new(tap));
         let first = first.map(|text| crate::FirstPrompt::new(text.to_string()).unwrap());
         let agent = app.new(|cx| {
             let requests = Box::new(AgentLink::of(session)) as Box<dyn Requests>;
@@ -215,7 +245,7 @@ impl Real {
         let handle = view.read_with(cx, |view, cx| view.focus_handle(cx));
         cx.update(|window, _| window.focus(&handle));
         cx.run_until_parked();
-        Self { core, connection, files, kinds, agent, view, cx }
+        Self { core, connection, files, kinds, ran, agent, view, cx }
     }
 
     /// The zone's dump lines, as `--dump-screen-after` prints them for zone
@@ -383,7 +413,7 @@ fn a_typed_prompt_goes_once_and_its_streamed_reply_is_one_entry() {
     real.until(&["state=ready"]);
     real.cx.simulate_input("hi");
     let dump = real.until(&["state=ready"]);
-    assert_eq!(real.draft(), "hi");
+    assert_eq!(real.draft(), "hi", "typed with focus on {:?}: {dump}", real.focused());
     assert!(entries(&dump).is_empty(), "nothing sent yet: {dump}");
     assert_eq!(real.focused(), "prompt");
 
@@ -673,7 +703,10 @@ fn a_commands_streamed_output_is_one_item_and_its_exit_ends_the_row() {
 /// the agent is offered terminals, has the terminal server run a command
 /// in a directory, names its terminal in a tool call, waits for it, reads
 /// it back and releases it, each answered; the tool row's output item
-/// shows the command line, the directory, `exit=2` and the text.
+/// shows the command line, the directory, `exit=2` and the text. The
+/// command exits only once its row shows (its gate, `exit` in its
+/// directory), so its exit reaches the row as `tool_output`: a command
+/// done before the call names its terminal comes whole in the call's items.
 #[cfg(unix)]
 #[test]
 fn an_agents_terminal_runs_and_its_output_shows_in_the_tool_row() {
@@ -684,7 +717,8 @@ fn an_agents_terminal_runs_and_its_output_shows_in_the_tool_row() {
     let mut cwd = String::new();
     let Some(mut real) = Real::new("term", Some("count"), None, |files| {
         cwd = files.work.display().to_string();
-        let create = format!(r#""command":"sh","args":["-c","echo one; echo two; exit 2"],"cwd":{}"#, serde_json::json!(cwd));
+        let command = "echo one; echo two; until [ -e exit ]; do sleep 0.01; done; exit 2";
+        let create = format!(r#""command":"sh","args":["-c","{command}"],"cwd":{}"#, serde_json::json!(cwd));
         let terminal = r#""terminalId":"brindle-1""#;
         let mut steps = ready_script(files);
         steps.extend([
@@ -706,6 +740,8 @@ fn an_agents_terminal_runs_and_its_output_shows_in_the_tool_row() {
     }) else {
         return;
     };
+    real.until(&["--- item entry=2 index=0 kind=output command=\"sh -c ", " exit=none omitted=0 \"one\\ntwo\\n\""]);
+    real.open("exit");
     let dump = real.until(&[ENDED]);
     let received = real.received();
     assert_eq!(received[0]["method"], "initialize");
