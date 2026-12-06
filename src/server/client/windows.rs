@@ -341,6 +341,39 @@ pub fn server_processes(endpoint: &Endpoint) -> io::Result<Vec<(u32, String)>> {
         .collect())
 }
 
+/// The tests' check for what a process started: the image file names of
+/// the running processes whose parent is `pid`, or why the process list
+/// couldn't be taken.
+#[cfg(test)]
+pub fn child_images(pid: u32) -> io::Result<Vec<String>> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
+
+    let mut images = Vec::new();
+    // SAFETY: a process snapshot, walked with a correctly sized entry and
+    // closed afterwards.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).map_err(os)?;
+        let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let first = Process32FirstW(snapshot, &mut entry);
+        let mut more = first.is_ok();
+        while more {
+            if entry.th32ParentProcessID == pid {
+                let name = &entry.szExeFile;
+                let len = name.iter().position(|&unit| unit == 0).unwrap_or(name.len());
+                images.push(String::from_utf16_lossy(&name[..len]));
+            }
+            // The end of the list is also a failure of `Process32NextW`.
+            more = Process32NextW(snapshot, &mut entry).is_ok();
+        }
+        CloseHandle(snapshot).ok();
+        first.map_err(os)?;
+    }
+    Ok(images)
+}
+
 /// Ends the process `pid`, a helper command this process started.
 pub fn kill(pid: u32) {
     // SAFETY: opens a process by pid; the handle is owned at once.

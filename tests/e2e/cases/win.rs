@@ -17,7 +17,6 @@ pub fn all() -> Vec<Case> {
     let (display, needing) = (Case::display, Case::needing);
     vec![
         Case::headless("cli-list-fault-switches", super::cli::list_fault_switches),
-        display("windows-conpty-host", conpty_host),
         display("windows-passthrough", passthrough),
         display("windows-close-mid-output", close_mid_output),
         display("windows-flood-responsive", flood_responsive),
@@ -426,30 +425,6 @@ fn script(ctx: &Ctx, name: &str, body: &str) -> Result<String> {
     std::fs::write(&path, body).map_err(|e| e.to_string())?;
     // Forward slashes: `--send` turns `\t`, `\e` and so on into controls.
     Ok(format!("& '{}'\r", path.display().to_string().replace('\\', "/")))
-}
-
-/// A tab's console host is the packaged `OpenConsole.exe`, started by the
-/// holder that owns the session, never by Brindle.
-fn conpty_host(ctx: &Ctx) -> Result<Outcome> {
-    let hosts = |brindle: u32| format!("{};{}", holder_children(ctx), brindle_hosts(brindle));
-    // Done once the holder has started the tab's console host and program.
-    let started = |seen: &str| {
-        let holder = seen.split_once(';').map_or("", |(holder, _)| holder);
-        count(holder, "OpenConsole.exe") > 0 && count(holder, "cmd.exe") > 0
-    };
-    let probe = Probe { run: &hosts, done: &started };
-    // The output's own line: the typed `echo hello-host` holds the text too.
-    let args = ["terminal", "cmd", "--send", "echo hello-host\r", "--dump-when", "\\nhello-host"];
-    let ran = run(ctx, "host", &args, &[], 4.0, Some(probe))?;
-    let logs = holder_logs(ctx);
-    let (holder, brindle) = ran.during.split_once(';').unwrap_or_default();
-    ensure!(count(holder, "OpenConsole.exe") > 0, "under the holder: {holder}");
-    ensure!(count(holder, "conhost.exe") == 0, "a conhost under the holder: {holder}");
-    ensure!(count(holder, "cmd.exe") > 0, "the tab's program isn't the holder's: {holder}");
-    ensure!(brindle.is_empty(), "console hosts under Brindle: {brindle}");
-    ensure!(logs.contains("conpty: sessions use ConPTY "), "no packaged-ConPTY line in holders.log");
-    ensure!(screen(&ran.dump).contains("hello-host"), "screen:\n{}", screen(&ran.dump));
-    Ok(Outcome::Pass)
 }
 
 /// The console hosts among `pid`'s direct children.
