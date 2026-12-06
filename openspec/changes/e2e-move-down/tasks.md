@@ -43,7 +43,7 @@ Every group ends when `cargo test --workspace`, `cargo clippy --locked --workspa
 - [x] 5.2 Move D/shell.rs, D/status.rs, D/progress.rs, D/context.rs, and D/commands.rs (13 cases); verify as the head of this file says.
 - [x] 5.3 Move D/notify.rs (9 cases); first make `Notifier::init_for_test` return its log receiver so a test can read the notification log, and verify the title, body, and occasion each case asserts.
 - [x] 5.4 Move D/colors.rs, D/pointer.rs, D/search.rs, D/clipboard.rs, and D/tab_menu.rs (12 cases); verify the query replies through `written()` and the pointer cases through simulated mouse events on laid-out cells.
-- [ ] 5.5 Move D/attach.rs, D/local_server.rs, D/remote.rs, and D/win.rs (8 cases, with `RealCore` where the ledger names it); verify as above.
+- [x] 5.5 Move D/attach.rs, D/local_server.rs, D/remote.rs, and D/win.rs (8 cases, with `RealCore` where the ledger names it); verify as above.
 
 ## 6. Group E: a session start in a `Workspace` test
 
