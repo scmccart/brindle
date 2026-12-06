@@ -142,6 +142,13 @@ impl FeedbackSlot {
         self.0.is_some()
     }
 
+    /// The label's kind, whatever its phase: what the last mouse copy or
+    /// paste said, for tests that read it without the clock.
+    #[cfg(test)]
+    pub fn kind(&self) -> Option<FeedbackKind> {
+        self.0.map(|feedback| feedback.kind)
+    }
+
     /// The `--dump-screen-after` line, `--- feedback kind=NAME`, while a
     /// label isn't gone at `now`; empty otherwise.
     pub fn describe(&self, now: Instant) -> String {

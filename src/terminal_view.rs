@@ -797,6 +797,13 @@ impl TerminalView {
         self.feedback.describe(now)
     }
 
+    /// The kind of the label the last mouse copy or paste showed, whatever
+    /// its phase now ([`FeedbackSlot::kind`]).
+    #[cfg(test)]
+    pub fn feedback_kind(&self) -> Option<FeedbackKind> {
+        self.feedback.kind()
+    }
+
     /// The label for a mouse copy or paste, while one shows: tooltip-styled,
     /// 12px down and right of the pointer and kept inside the grid. It has
     /// no focus handle and no listeners, so it gets no hitbox: keys and

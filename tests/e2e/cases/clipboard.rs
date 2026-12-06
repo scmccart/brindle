@@ -58,17 +58,8 @@ fn run<'a>(ctx: &'a Ctx, label: &'static str) -> Run<'a> {
 /// unscaled (`testing R5`).
 const LABEL_SOON: f64 = 0.3;
 
-/// Takes the dump while the label of a mouse copy or paste shows, when the
-/// run's last step is the mouse action. On Windows PowerShell's start is
-/// waited for first (`prompt`), which delays every later step by an unknown
-/// time, so the click's time isn't known: the dump is taken at `late` and the
-/// label isn't checked there ([`expect_label`]).
-fn dump_while_label_shows(run: Run<'_>, late: f64) -> Run<'_> {
-    if cfg!(windows) { run.dump_at(late) } else { run.dump_after_last_step(LABEL_SOON) }
-}
-
-/// The label's kind in the dump, where [`dump_while_label_shows`] dumped
-/// while it showed.
+/// The label's kind in a dump taken [`LABEL_SOON`] after the mouse action,
+/// while it showed. Not checked on Windows, where a click's time isn't known.
 fn expect_label(out: &Output, kind: &str) -> Result {
     if !cfg!(windows) {
         ensure!(
@@ -79,67 +70,6 @@ fn expect_label(out: &Output, kind: &str) -> Result {
         );
     }
     Ok(())
-}
-
-/// With `right_click = "paste"` and nothing selected, a right-click pastes
-/// the clipboard, as the paste key does, and says so.
-pub fn right_click_paste(ctx: &Ctx) -> Result<Outcome> {
-    let out = dump_while_label_shows(run(ctx, "run").top(PASTE).right_click("0,0"), 7.0).run()?;
-    ensure!(marks(&out.dump.screen) == 2, "screen {:?}", out.dump.screen);
-    expect_label(&out, "pasted")?;
-    Ok(Outcome::Pass)
-}
-
-/// The default config: a right-click types nothing. A command typed after it
-/// shows that the steps ran.
-pub fn right_click_off(ctx: &Ctx) -> Result<Outcome> {
-    let out = run(ctx, "run")
-        .right_click("0,0")
-        .send("\\r")
-        .send("echo end-$((1+1))\\r")
-        .wait_for("end-2")
-        .dump_at(7.0)
-        .run()?;
-    let text = out.dump.screen.join("\n");
-    ensure!(out.dump.wait_timeouts.is_empty(), "the shell didn't answer: {:?}; screen {text:?}", out.dump.wait_timeouts);
-    ensure!(!text.contains(PRINTED), "the right-click pasted: {text:?}");
-    ensure!(marks(&out.dump.screen) == 1, "screen {:?}", out.dump.screen);
-    Ok(Outcome::Pass)
-}
-
-/// With `right_click = "paste"`, a right-click over a selection clears it
-/// and pastes, whether `copy_on_select` is off or on (the selection comes
-/// from `select_all`, which copies nothing), and says so.
-pub fn right_click_selection(ctx: &Ctx) -> Result<Outcome> {
-    for (label, top) in [("off", PASTE.to_string()), ("on", format!("{PASTE}copy_on_select = true\n"))] {
-        let out = dump_while_label_shows(run(ctx, label).top(&top).action("select_all").right_click("0,0"), 10.0).run()?;
-        ensure!(out.dump.selection.is_none(), "copy_on_select {label}: the selection is left: {:?}", out.dump.selection);
-        ensure!(marks(&out.dump.screen) == 2, "copy_on_select {label}: nothing was pasted over the selection: {:?}", out.dump.screen);
-        expect_label(&out, "pasted")?;
-    }
-    Ok(Outcome::Pass)
-}
-
-/// With nothing on the clipboard, a right-click over a selection pastes
-/// nothing and leaves the selection, and says there was nothing to paste.
-/// The shell empties the clipboard first with `xclip`, so Linux only.
-pub fn right_click_empty(ctx: &Ctx) -> Result<Outcome> {
-    if let Some(skip) = xclip_skip()? {
-        return Ok(skip);
-    }
-    let run = Run::new(ctx, "run")
-        .top(PASTE)
-        .send(&format!("{} -selection clipboard -i /dev/null; echo clr-''ok\\r", xclip(ctx)))
-        .wait_for("clr-ok")
-        .action("select_all")
-        .right_click("0,0");
-    let out = dump_while_label_shows(run, 6.0).run()?;
-    waited(&out)?;
-    ensure!(out.dump.selection.is_some(), "the selection is gone; screen {:?}", out.dump.screen);
-    ensure!(marks(&out.dump.screen) == 0, "something was pasted: {:?}", out.dump.screen);
-    expect_label(&out, "nothing-to-paste")?;
-    kill_xclip(ctx);
-    Ok(Outcome::Pass)
 }
 
 /// A drag selection with `copy_on_select` on copies, and the label says

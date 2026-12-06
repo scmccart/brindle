@@ -30,8 +30,6 @@ pub fn all() -> Vec<Case> {
         display("windows-caption", caption),
         display("windows-tab-menu-background", tab_menu_background),
         display("windows-zones", zones),
-        display("clipboard-right-click-paste", super::clipboard::right_click_paste),
-        display("clipboard-right-click-selection", super::clipboard::right_click_selection),
         display("clipboard-copy-to-app", super::clipboard::copy_to_app),
         display("clipboard-paste-from-app", super::clipboard::paste_from_app),
         display("clipboard-osc52-to-app", super::clipboard::osc52_to_app),

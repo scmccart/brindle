@@ -1354,36 +1354,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 0a9383ebd531
 
-### clipboard-right-click-paste
-- Asserts: with `right_click = "paste"` and the clipboard set by OSC 52, a right-click pastes it (the marker shows twice on screen) and the label reads "pasted" (label not checked on Windows).
-- Verdict: MOVE
-- Why: The decision is unit-tested (`src/terminal/mouse.rs::right_click_pastes_only_when_set_to_paste`); the view reads the clipboard through GPUI and calls `Terminal::paste`, and shows the label. A Workspace (or terminal view) test with a test clipboard, `right_click` set in Settings and a message terminal whose written bytes show the paste makes the same assertion, on Linux and Windows. Nothing reads the system clipboard from another program.
-- Lower tier: view integration, `src/workspace.rs` tests: Settings with `right_click = Paste`, write text to the test clipboard, right press on the terminal view (`debug_pointer` or a simulated MouseDown); assert the written bytes and the feedback dump line.
-- Harness: workspace-terminal
-- Join held by: n/a
-- Confidence: medium
-- Hash: 26ad2e18d5cc
-
-### clipboard-right-click-off
-- Asserts: with the default config a right-click types nothing: a later command runs, the clipboard command's output never shows, and the marker appears once.
-- Verdict: MOVE
-- Why: `right_press(false, RightClick::Nothing)` is unit-tested (`src/terminal/mouse.rs::right_click_pastes_only_when_set_to_paste`); the view's use of the setting is reachable with a message terminal: a right press writes nothing.
-- Lower tier: view integration, `src/workspace.rs` tests: default Settings, text on the test clipboard, right press; assert the terminal's written bytes empty and no feedback.
-- Harness: workspace-terminal
-- Join held by: n/a
-- Confidence: high
-- Hash: 2e095432259a
-
-### clipboard-right-click-selection
-- Asserts: with `right_click = "paste"`, a right-click over a select_all selection clears it and pastes (marker twice), with copy_on_select off and on, and says "pasted".
-- Verdict: MOVE
-- Why: The paste over a selection is `Terminal::paste` after `TerminalView::mouse_down`'s right branch; select_all and the selection state are the Terminal entity's. A Workspace test with a message terminal, select_all and a right press asserts the selection cleared and the bytes written, on both platforms.
-- Lower tier: view integration, `src/workspace.rs` tests: for each copy_on_select, SelectAll, right press with text on the test clipboard; assert no selection, written bytes, feedback.
-- Harness: workspace-terminal
-- Join held by: n/a
-- Confidence: medium
-- Hash: f55c7cf1e828
-
 ### clipboard-right-click-mouse-mode
 - Asserts: while `cat -v` has mouse reporting on (DECSET 1000/1006 printed by a script), a right press is reported as `[<2;6;2M` and pastes nothing; shift-right presses paste (twice, one clearing a selection) with no report; the label says pasted.
 - Verdict: MOVE
@@ -1403,16 +1373,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: medium
 - Hash: 9c215d6272c6
-
-### clipboard-right-click-empty
-- Asserts: with the clipboard emptied (by `xclip -i /dev/null`), a right-click over a selection pastes nothing, keeps the selection and says "nothing-to-paste".
-- Verdict: MOVE
-- Why: `xclip` only empties the clipboard first; the assertion is the view's `filter(|text| !text.is_empty())` branch, which a test clipboard holding an empty string (or nothing) reaches with a message terminal.
-- Lower tier: view integration, `src/workspace.rs` tests: write an empty string to the test clipboard, SelectAll, right press; assert selection kept, nothing written, feedback `nothing-to-paste`.
-- Harness: workspace-terminal
-- Join held by: n/a
-- Confidence: medium
-- Hash: b443956e7722
 
 ### clipboard-select-label
 - Asserts: a drag selection over printed text with copy_on_select on shows the "copied" label; with it off there is a selection and no label.
@@ -3007,7 +2967,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: real-process, client-real-core
 - Join held by: n/a
 - Confidence: medium
-- Hash: 842135fd13af
+- Hash: 63f519476605
 
 ### windows-conpty-fallback
 - Asserts: with `BRINDLE_CONPTY=inbox` in Brindle's environment, both tabs' hosts under the holder are conhost.exe (no OpenConsole), the holder logs the inbox line exactly once and never loads the packaged ConPTY, and there are two tabs.
@@ -3017,7 +2977,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: real-process, unit
 - Join held by: n/a
 - Confidence: medium
-- Hash: d39a63a5b315
+- Hash: f8ca0e4086b5
 
 ### windows-passthrough
 - Asserts: a pwsh script's OSC 9 becomes a notification in BRINDLE_NOTIFY_LOG, its `?1000h`/`?1006h` set the mouse modes in the dump, and its OSC 11 query gets Brindle's e2e-theme answer, which the script reads back through the console input (`reply=ESC]11;rgb:1010/1414/1818`).
@@ -3138,7 +3098,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: cbec09566895
+- Hash: 403a34479a6d
 
 ### windows-elevation-badge
 - Asserts: on an elevated runner the tab whose program runs elevated shows `tab=1 kind=privileged label="Administrator" draw=icon`; unelevated, no badge (and the elevated half skips).
@@ -3170,7 +3130,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Holds the join for: windows-agent-markdown (deleted as covered in parts, e2e-move-down)
 - Confidence: high
-- Hash: 8bde917eb4fd
+- Hash: 8ae160551f74
 
 ### windows-agent-attach
 - Holds the composed path: an agent zone, Windows (`testing R19`)

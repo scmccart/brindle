@@ -150,6 +150,22 @@ impl Window {
         self.cx.update(|_, cx| terminal.update(cx, |t, cx| t.feed(bytes, cx)));
         self.settle();
     }
+
+    /// A press and release of `button` with `modifiers` at the centre of the
+    /// active terminal's cell at `col`, `row`, through the frame's hitboxes.
+    fn click(&mut self, col: usize, row: usize, button: MouseButton, modifiers: Modifiers) {
+        let at = self.grid().expect("the terminal was painted").cell_center(col, row);
+        self.cx.simulate_mouse_down(at, button, modifiers);
+        self.cx.simulate_mouse_up(at, button, modifiers);
+        self.settle();
+    }
+
+    /// The kind of the label the active terminal's last mouse copy or paste
+    /// showed, read without the clock the label fades by.
+    fn feedback(&mut self) -> Option<crate::terminal::feedback::FeedbackKind> {
+        let view = self.ws.read_with(self.cx, |ws, cx| ws.active_tab().and_then(|t| t.active_view(cx)).expect("a terminal view"));
+        view.read_with(self.cx, |view, _| view.feedback_kind())
+    }
 }
 
 /// The spike task 2.2 asks for: a test window lays out a `TerminalView`
@@ -497,4 +513,87 @@ fn the_tab_menu_and_the_other_overlays_replace_each_other() {
     assert_eq!(w.block("menu"), None, "command palette, tab menu, escape: a menu is open");
     assert_eq!(w.block("palette"), None, "command palette, tab menu, escape: the palette is open");
     assert_eq!(w.focus(), "terminal", "command palette, tab menu, escape");
+}
+
+// ---- right-click paste (e2e `clipboard-right-click-*`) ----
+
+use crate::terminal::feedback::FeedbackKind;
+
+/// What the clipboard holds: a command the e2e cases' shell would run.
+const CLIP: &str = "echo pasted-$((6*7))";
+
+/// The `Shell` config with `right_click = "paste"` and `top` at its top.
+fn right_click_pastes(top: &str) -> String {
+    format!("right_click = \"paste\"\n{top}{SHELL}")
+}
+
+/// Puts `text` on the window's clipboard, GPUI's test clipboard.
+fn copy(w: &mut Window, text: &str) {
+    w.cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_string()));
+}
+
+/// A right press and release on the terminal's top-left cell.
+fn right_click(w: &mut Window) {
+    w.click(0, 0, MouseButton::Right, Modifiers::none());
+}
+
+/// `clipboard-right-click-paste`: with `right_click = "paste"` and nothing
+/// selected, a right-click pastes the clipboard into the terminal and the
+/// label says "pasted".
+#[test]
+fn a_right_click_set_to_paste_pastes_the_clipboard() {
+    let mut w = Window::new(&right_click_pastes(""));
+    copy(&mut w, CLIP);
+    right_click(&mut w);
+    assert_eq!(String::from_utf8_lossy(&w.written()), CLIP, "what the right-click wrote");
+    assert_eq!(w.feedback(), Some(FeedbackKind::Pasted));
+}
+
+/// `clipboard-right-click-off`: with the default config a right-click
+/// types nothing and shows no label, though the clipboard has text.
+#[test]
+fn a_right_click_types_nothing_by_default() {
+    let mut w = Window::new(SHELL);
+    copy(&mut w, CLIP);
+    right_click(&mut w);
+    assert_eq!(String::from_utf8_lossy(&w.written()), "", "the right-click wrote");
+    assert_eq!(w.feedback(), None);
+}
+
+/// `clipboard-right-click-selection`: with `right_click = "paste"`, a
+/// right-click over a selection (from `select_all`, which copies nothing)
+/// clears it and pastes, with `copy_on_select` off and on, and says
+/// "pasted".
+#[test]
+fn a_right_click_over_a_selection_clears_it_and_pastes() {
+    for top in ["", "copy_on_select = true\n"] {
+        let mut w = Window::new(&right_click_pastes(top));
+        copy(&mut w, CLIP);
+        w.action("select_all");
+        assert!(w.line("selection").is_some(), "{top:?}: select_all selected nothing: {}", w.dump());
+        right_click(&mut w);
+        assert_eq!(w.line("selection"), None, "{top:?}: the selection is left");
+        assert_eq!(String::from_utf8_lossy(&w.written()), CLIP, "{top:?}: what the right-click wrote");
+        assert_eq!(w.feedback(), Some(FeedbackKind::Pasted), "{top:?}");
+    }
+}
+
+/// `clipboard-right-click-empty`: with nothing on the clipboard, or an empty
+/// text, a right-click over a selection pastes nothing, keeps the selection,
+/// and says there was nothing to paste.
+#[test]
+fn a_right_click_with_an_empty_clipboard_keeps_the_selection() {
+    for clipboard in [None, Some("")] {
+        let mut w = Window::new(&right_click_pastes(""));
+        if let Some(text) = clipboard {
+            copy(&mut w, text);
+        }
+        w.action("select_all");
+        let selected = w.line("selection");
+        assert!(selected.is_some(), "{clipboard:?}: select_all selected nothing: {}", w.dump());
+        right_click(&mut w);
+        assert_eq!(w.line("selection"), selected, "{clipboard:?}: the selection changed");
+        assert_eq!(String::from_utf8_lossy(&w.written()), "", "{clipboard:?}: the right-click wrote");
+        assert_eq!(w.feedback(), Some(FeedbackKind::NothingToPaste), "{clipboard:?}");
+    }
 }
