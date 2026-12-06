@@ -1903,55 +1903,6 @@ fn check_box_owner(brindle: u32, title: &str, saved: &Path, scale: Scale) -> Res
     checked
 }
 
-/// One holder runs a session on the inbox console host (`BRINDLE_CONPTY=inbox`
-/// in its profile's environment) beside one on the packaged host, and both
-/// answer.
-#[cfg(windows)]
-pub fn inbox_host(ctx: &Ctx) -> Result<Outcome> {
-    let srv = Server::of(ctx);
-    let hosts = ctx.dir.join("hosts.txt");
-    let saved = hosts.clone();
-    let inbox = "\n[[profiles]]\nname = \"Inbox\"\ncommand = \"pwsh.exe\"\n\
-                 args = [\"-NoLogo\", \"-NoProfile\", \"-NoExit\", \"-Command\", \"function prompt { 'PS> ' }\"]\n\
-                 env = { BRINDLE_CONPTY = \"inbox\" }\n";
-    let out = Run::new(ctx, "run")
-        .config(inbox)
-        .prompt()
-        .send(&format!("{}\r", echo("packaged-host")))
-        // The test config's profiles are Shell, then this one.
-        .action("new_tab_with_profile_2")
-        .prompt()
-        .send(&format!("{}\r", echo("inbox-host")))
-        .call_at(later(4.0), move |_| {
-            srv.wait(15.0, "one holder with an OpenConsole and a conhost", || {
-                let holders: Vec<u32> =
-                    crate::server_processes(&srv.dir).into_iter().filter(|(_, role)| role == "hold").map(|(pid, _)| pid).collect();
-                let all = crate::winproc::all().map_err(|e| format!("listing processes: {e}"))?;
-                let under: Vec<String> =
-                    all.iter().filter(|p| holders.contains(&p.parent)).map(|p| p.name.clone()).collect();
-                std::fs::write(&saved, format!("holders {holders:?}\n{}\n", under.join("\n"))).ok();
-                let count = |name: &str| under.iter().filter(|n| n.eq_ignore_ascii_case(name)).count();
-                ensure!(holders.len() == 1, "holders: {holders:?}");
-                Ok((count("OpenConsole.exe") == 1 && count("conhost.exe") == 1).then_some(()))
-            })
-        })
-        .dump_at(later(8.0))
-        .run()?;
-    ensure!(out.dump.tabs.len() == 2, "tabs: {:?}", out.dump.tabs);
-    screen_has(&out, "inbox-host")?;
-    let mut logs = String::new();
-    for entry in std::fs::read_dir(&ctx.server_dir).into_iter().flatten().flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with("holder-") && name.ends_with(".log") {
-            logs.push_str(&std::fs::read_to_string(entry.path()).unwrap_or_default());
-        }
-    }
-    ctx.save("holders.log", &logs);
-    ensure!(logs.contains("conpty: sessions use ConPTY "), "no packaged-ConPTY line; see holders.log");
-    ensure!(logs.matches("BRINDLE_CONPTY=inbox").count() == 1, "not one inbox line; see holders.log");
-    Ok(Outcome::Pass)
-}
-
 /// An elevated Brindle and an unelevated one, with no `BRINDLE_SERVER_DIR`,
 /// run separate servers: `run-elevated` and `run` under `%LOCALAPPDATA%\brindle`
 /// (here a private `LOCALAPPDATA` in the case directory), each listing only

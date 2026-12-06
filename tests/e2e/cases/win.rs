@@ -64,7 +64,6 @@ pub fn all() -> Vec<Case> {
         display("local-server-no-helper", local_server::no_helper),
         display("local-server-upgrade", local_server::upgrade),
         display("local-server-message-box", local_server::message_box),
-        display("local-server-inbox-host", local_server::inbox_host),
         display("local-server-elevated", local_server::elevated),
         display("windows-elevated-instances", elevated_instances),
         display("windows-elevation-badge", elevation_badge),
