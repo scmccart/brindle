@@ -42,7 +42,7 @@ Every group ends when `cargo test --workspace`, `cargo clippy --locked --workspa
 - [x] 5.1 Add `Terminal::fed` (design D5), test-only, returning the `server::Sink` that feeds it; verify with tests that an OSC 133 mark, an OSC 9;4 report split across two writes, and an OSC 11 query each reach the terminal, and that the query's reply appears in `written()`.
 - [x] 5.2 Move D/shell.rs, D/status.rs, D/progress.rs, D/context.rs, and D/commands.rs (13 cases); verify as the head of this file says.
 - [x] 5.3 Move D/notify.rs (9 cases); first make `Notifier::init_for_test` return its log receiver so a test can read the notification log, and verify the title, body, and occasion each case asserts.
-- [ ] 5.4 Move D/colors.rs, D/pointer.rs, D/search.rs, D/clipboard.rs, and D/tab_menu.rs (12 cases); verify the query replies through `written()` and the pointer cases through simulated mouse events on laid-out cells.
+- [x] 5.4 Move D/colors.rs, D/pointer.rs, D/search.rs, D/clipboard.rs, and D/tab_menu.rs (12 cases); verify the query replies through `written()` and the pointer cases through simulated mouse events on laid-out cells.
 - [ ] 5.5 Move D/attach.rs, D/local_server.rs, D/remote.rs, and D/win.rs (8 cases, with `RealCore` where the ledger names it); verify as above.
 
 ## 6. Group E: a session start in a `Workspace` test
