@@ -1767,6 +1767,37 @@ mod on_windows {
         core.hung_up(1);
     }
 
+    /// A tab's console host is the packaged `OpenConsole.exe`, started by
+    /// the holder that owns the session: the holder's children are
+    /// `OpenConsole.exe` and the program, `cmd.exe`, and no `conhost.exe`;
+    /// its log has the packaged ConPTY's line, and the program's output
+    /// reaches the client (`windows-conpty-host`; the client's side, no
+    /// console host under Brindle, is in
+    /// `server::client::real_core::tests`).
+    #[test]
+    fn a_session_runs_on_the_packaged_console_host_under_its_holder() {
+        if !Path::new(BIN).with_file_name("conpty.dll").exists() {
+            skip(Capability::PackagedConpty, "no conpty.dll beside the helper");
+            return;
+        }
+        let (dir, mut core, holder_pid) = holder("conpty-host");
+        core.spawn(shell(1, "echo hello-host & pause >nul"));
+        core.output_until(1, b"hello-host");
+
+        let hosts = (
+            children_named(holder_pid, "OpenConsole.exe"),
+            children_named(holder_pid, "conhost.exe"),
+            children_named(holder_pid, "cmd.exe"),
+        );
+        assert!(!hosts.0.is_empty(), "no OpenConsole.exe under the holder: {hosts:?}");
+        assert!(hosts.1.is_empty(), "a conhost.exe under the holder: {hosts:?}");
+        assert!(!hosts.2.is_empty(), "the tab's program isn't the holder's: {hosts:?}");
+        let logs = dir.logs();
+        assert!(logs.contains("conpty: sessions use ConPTY "), "no packaged ConPTY line: {logs}");
+        core.hang_up(1);
+        core.hung_up(1);
+    }
+
     /// One holder runs a session on the console host built into Windows,
     /// which `BRINDLE_CONPTY=inbox` in the session's environment asks for,
     /// beside one on the packaged host: both answer, the holder's children

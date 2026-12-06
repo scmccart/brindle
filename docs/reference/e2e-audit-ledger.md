@@ -38,16 +38,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 077b60bb6cfa
 
-### agent-turn
-- Asserts: launch focus on the new agent tab's prompt; `--send` makes a draft and sends nothing; enter sends it once ready; a reply streamed in three chunks reads as one agent entry; the turn ends `end_turn`, `status=done`, the input empties and keeps focus; one `session/prompt`.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. Not needed for the composed path: `agent-first-prompt` and `agent-plan-dismiss` (both KEEP) run a prompt and its reply through the launched app, the latter typed into an idle agent's input, which also needs the launch focus on the prompt. What only this case carries is the three-chunk reply: the server sends `Hel` as `Added` and `lo`, `!` as `Appended`, and no staying case sends a second chunk of one message. That is a missing `client-real-core` harness, not an e2e need: the sink-to-zone half of `Appended` is `src/agent/tests.rs::an_update_emits_its_statuses_in_order_and_its_splices_once_after_them` (a real sink, `Appended` folded into `Hi there`, the draft cleared on the prompt's reply), the typed prompt clearing its draft is `src/agent/tests.rs::prompts_go_through_the_model_and_their_answers_come_back`, and the client sending a prompt and folding its turn is `src/server/client/session.rs::an_agent_session_starts_and_runs_a_turn` (a scripted core).
-- Lower tier: a client-real-core test beside the ignored `src/server/client/session.rs::a_real_core_runs_an_agent_session_and_a_broken_one_stays_listed`, playing the case's three-chunk script, its sink feeding an `Agent` under the `src/agent/view/tests.rs` `Fixture`: type `hi`, enter, assert one agent entry `Hello!`, `done`, the emptied focused input, one prompt recorded.
-- Harness: client-real-core, view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: 58e0671038f0
-
 ### agent-prompt-stdin
 - Asserts: `brindle agent Fake -p -` sends a prompt read from a file and from a pipe (CRLF), one line ending dropped, and the reply shows; stdin over 256 KiB, empty, or not UTF-8 exits 2 with its words before any window.
 - Verdict: SPLIT
@@ -131,45 +121,15 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Hash: 93bdcfd70108
 
 ### agent-tool-diff
-- Asserts: a running call's open row (`tool_details = "open"`) dumps its diff item, hunk and summary and draws the added and removed lines in the zone set's diff colours; completed, the row closes; Toggle Tool Details opens it again.
-- Verdict: SPLIT
-- Why: The `open` run stays: Pixels, the added and removed line colours counted in a capture (its dump lines ride along). The `closed` and `toggled` runs are state: the row closing on completion is `src/agent/model/blocks.rs::a_tool_row_opens_while_its_call_runs_and_closes_when_it_finishes` and the toggle opening a closed finished row is `src/agent/view/tests.rs::the_zones_actions_act_on_the_agent`, but the completion arrives as a `tool_call_update`, which no staying case carries through the client. They move to client-real-core.
-- Lower tier: the `closed` and `toggled` runs: a client-real-core fixture playing the case's script, asserting the row `open=no` after completion and `open=yes` after `ToggleAgentToolDetails`.
-- Harness: client-real-core, view-fixture
+- Asserts: a running call's open row (`tool_details = "open"`) dumps its diff item, hunk and summary and draws the added and removed lines in the zone set's diff colours.
+- Verdict: KEEP
+- Why: Pixels: the added and removed line colours counted in a capture; the dump's item, hunk and summary lines ride along, and are the diff's `ToolItems` reaching the zone through a real core that this entry's joins rest on. Re-judged after the trim (e2e-move-down task 3.4): the `closed` and `toggled` runs moved to `src/agent/view/tests/real_core.rs::a_completed_calls_row_closes_and_the_toggle_opens_it`, which carries the completing `tool_call_update` through Brindle's client and a real core.
+- Lower tier: none
+- Harness: n/a
 - Join held by: n/a
 - Holds the join for: agent-tool-restore and agent-tool-page (deleted as covered in parts, e2e-move-down)
-- Confidence: medium
-- Hash: 02f927dabbc5
-
-### agent-tool-output
-- Asserts: Codex `_meta` command output streams into the open row as one output item (command, cwd, `exit=none`, the text so far) with the conversation at its end; at the exit the whole text, `exit=1`, `status=failed open=no summary="exit 1"`.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. B. A names `agent-tool-diff` as the join, but tool-diff's script sends a `tool_call` with a diff and a status update: `ToolItems` and `ToolChanged`, never `ToolOutput`, the event kind this case's assertions rest on (the server emits it in `remote-agent/src/acp/reduce/tools.rs`). No staying case carries `ToolOutput` through the client, so the join is unheld and a lower test composing it can be written.
-- Lower tier: a client-real-core test playing the case's script, its sink feeding an `Agent`, asserting the output item while it runs and at its exit, and the row's line.
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 91592ab3d328
-
-### agent-client-terminal
-- Asserts: the agent is offered terminals; its `terminal/create` runs `sh -c` in the case's directory and wait, output and release are answered (`exitCode 2`, `one\ntwo\n`); the tool row naming the terminal shows an output item with the command line, cwd, `exit=2` and the text.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. B. The server's half is a real-process test (A's and B's citation agree), but Brindle's part, the output item reaching the zone, is a terminal's output shown in a tool call, which the server streams as `ToolOutput` with its exit (`remote-agent/src/acp/reduce/terminals.rs`), a kind no staying case carries through the client (`agent-tool-diff` sends a diff). The offer of terminals rides every spawn request at its default, which the staying cases send.
-- Lower tier: a client-real-core test playing the case's script, asserting the tool entry's output item in the zone.
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: d94485be2f33
-
-### agent-tool-review
-- Asserts: Codex's captured Guardian review reads `review=in_progress` while it runs and `approved · risk low` once done; a several-line command title with no content reads `open=no items=0`; a review aborted by escape reads `status=failed summary="aborted" review=aborted`.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. B. The reading is pure, but A's joins don't stand: escape's `session/cancel` through a real core rests on `agent-queue`, which this ledger settles as MOVE, and `agent-cancel` is MOVE in the agreed table, so no staying case sends `AGENT_CANCEL`; and the review completes through `tool_call_update`s (`ToolChanged` carrying raw input and result), which only `agent-tool-diff`'s `closed` run carries, and I couldn't tell from the agreed table that this share of that SPLIT stays.
-- Lower tier: a client-real-core test replaying the two captures' updates, asserting the tool lines; escape through the view fixture for the abort.
-- Harness: client-real-core, view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: ad6b9cdc6ea4
+- Confidence: high
+- Hash: 6c4945699fa8
 
 ### agent-tool-settings
 - Asserts: `[agent]` keys: by default running and finished rows closed; `tool_details = "closed"` with `tool_details_when_done = "open"` opens the finished one only; the config rewritten while Brindle runs opens both on `reload_config`; a bad value shows on the config line.
@@ -181,16 +141,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: ce0fbd1683a3
 
-### agent-tool-bounds
-- Asserts: 200 KiB of streamed output keeps its newest whole lines within 64 KiB, counting what it dropped, `summary="exit 0"`; a call with 40 items keeps 32 and reads `more=8`.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. B. The bounds are the server's and the transcript's, tested below, but the output arrives as `ToolOutput` pieces, a kind no staying case carries through the client (`agent-tool-diff` sends one diff), so A's join is unheld.
-- Lower tier: a client-real-core test playing the case's script, asserting the kept item, `omitted=` and `more=8`.
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: d69fd2c8cc39
-
 ### agent-tool-theme
 - Asserts: an agent profile with the dark `e2e` theme in a `brindle-light` window draws a diff's added and removed lines in the `e2e` zone set's colours.
 - Verdict: KEEP
@@ -200,16 +150,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: high
 - Hash: f696db162c17
-
-### agent-thoughts
-- Asserts: a thought before the agent's message shows closed (`thought open=false "pondering"`); Toggle Agent Thoughts opens it.
-- Verdict: MOVE
-- Why: Orchestrator: PARTS to MOVE, because its named holder, agent-earlier-page, does not stay, and no staying case was shown to carry a thought chunk live through the client. Before: A thought followed by a message starting closed and `ToggleAgentThoughts` opening it are asserted by the view test; the dump's thought line by the dump test. The thought chunk through the client into the zone, live, is carried by `agent-earlier-page`'s live run (thoughts then messages, content differing).
-- Lower tier: `src/agent/view/tests.rs::the_zones_actions_act_on_the_agent`, `src/agent/model/dump.rs::the_dump_shows_each_part_and_link`
-- Harness: client-real-core, view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: 9c3490755b4d
 
 ### agent-earlier-page
 - Asserts: after a 400-entry turn left detached, a relaunch restores the zone with only the newest page (its first entry past 1, through the last), `earlier=` counting the entries before it, and the tab titled with the conversation's title.
@@ -232,26 +172,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 67eae0dbc50a
 
-### agent-markdown-render
-- Asserts: an agent message using every block kind dumps one `--- block` line per part in order with its kind and shown text (styles dropped, HTML as written, an image as its text and link), a closed thought's parts, the entry lines keeping the source, and no parts for a user's `**hi**`.
-- Verdict: MOVE
-- Why: Orchestrator: PARTS to MOVE, because its named holder, agent-earlier-page, does not stay, and no staying case was shown to carry thought and message chunks of this shape live through the client. Before: Every kind's part and shown text is unit-tested in the renderer, and the dump's block and link lines, the thought's parts while closed and the user entry's lack of parts in the dump test; the message and thought chunks through the client are carried by `agent-earlier-page`, differing only in their text.
-- Lower tier: `src/agent/markdown.rs::headings_atx_and_setext`, `src/agent/markdown.rs::emphasis_strong_strikethrough_and_inline_code`, `src/agent/markdown.rs::lists_bulleted_numbered_tasks_and_nested`, `src/agent/markdown.rs::quotes_hold_their_blocks`, `src/agent/markdown.rs::rules`, `src/agent/markdown.rs::tables_with_their_alignments`, `src/agent/markdown.rs::html_is_text_as_written`, `src/agent/markdown.rs::images_are_muted_text_linked_to_their_whole_target`, `src/agent/markdown.rs::code_blocks_keep_their_text_and_take_the_info_strings_first_word`, `src/agent/markdown.rs::the_dumps_shown_text`, `src/agent/model/dump.rs::the_dump_shows_each_part_and_link`
-- Harness: client-real-core, view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: 16a95161dca5
-
-### agent-markdown-stream
-- Asserts: while the agent holds the rest of its reply, an unclosed fence is already a `code:rust` part; the closing fence keeps it one part and the paragraph after it is the next; a reference link shows as written until its definition arrives, then as a link.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. B. The reply's later chunks arrive as `Appended`, and A's join holder, `agent-turn`, is settled MOVE here; no staying case sends a second chunk of one message. The streaming rules themselves are the model's.
-- Lower tier: a client-real-core test playing the case's gated script, asserting the parts at each gate.
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 5306ad5a0042
-
 ### agent-markdown-layout
 - Asserts: a message's parts fill the row; in the capture the code block's right border is one column on every row, `px_3` inside the card, nothing of the border colour right of it, and its code starts less than a two-line label's header below its top border.
 - Verdict: KEEP
@@ -261,16 +181,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: high
 - Hash: ebbc2de74a7c
-
-### agent-markdown-long-table
-- Asserts: a 120-row table, streamed with the agent holding the rest after row 70, and a 120-item list in one reply are one dump block line each, the head once and every row, the list numbered 1 to 120, the paragraph after them `part=3`.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. B. The reply is two chunks of one message across a gate, so its second half arrives as `Appended`, which no staying case carries through the client (A's holder, `agent-turn`, moves).
-- Lower tier: a client-real-core test playing the case's gated script, asserting the four block lines.
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 57aa3fcaf28f
 
 ### agent-zone-theme
 - Asserts: an agent zone whose profile theme isn't the window's draws its card, muted and accent in that theme's zone set and none of the window set's, the strip keeping the window's background; split with the zone menu open, the window set's popover is in neither zone and the zone set's is in the active one.
@@ -292,86 +202,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 4e08956ca98a
 
-### agent-no-command
-- Asserts: an agent profile whose command doesn't exist: `state=not-started` with the message naming it, the prompt disabled, the first prompt as the draft, and no session left on the server.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. A's reason, no staying case runs a spawn refusal through the client, is a missing harness; a client-real-core test spawning a missing command makes the same assertions.
-- Lower tier: a client-real-core test spawning a missing command with a first prompt, its sink feeding an `Agent`: the not-started phase, the draft, and an empty listing.
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 45f9db809d24
-
-### agent-first-prompt-login
-- Asserts: an agent whose `session/new` needs a login and offers no method: `state=login-required`, the first prompt never sent and left as the draft, no login row, no waiting first prompt.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. B. A's join holder, `agent-login-terminal-env`, is settled MOVE here, and no staying local case carries a login state through the client. (`remote-agent-login-terminal` carries one over SSH, a remote endpoint that skips without Docker; I don't count it for the local path.)
-- Lower tier: a client-real-core test with the case's script and a first prompt, asserting the phase, the draft and no prompt recorded.
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 8a6c45de1524
-
-### agent-login
-- Asserts: run 1: a login demanded by `session/new` shows the agent's message, a disabled prompt, no login row. Run 2: a prompt answered `-32000` while another waits: the turn fails, the waiting prompt is held `login-required resend=no`, Remove Queued Prompt discards it, the prompt stays disabled, the first turn kept, only `one` and `two` sent.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. B. A's three join holders (`agent-login-terminal-env`, `agent-login-prompt`, `agent-queue`) are all settled MOVE here, so no staying case carries a login state or an `AGENT_UNQUEUE` through the client.
-- Lower tier: a client-real-core test with the view fixture, playing the case's two scripts.
-- Harness: client-real-core, view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: a09b7efcc9f0
-
-### agent-login-methods
-- Asserts: an agent needing a login at the start offers two methods, nothing chosen; tab, space, tab, enter chooses the first and the zone shows it logging in until `authenticate` is answered; then ready, a typed prompt answered, one `authenticate` for `oauth-personal`.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. A's reason is that no staying case sends `AGENT_LOGIN` through the client to a real core: true, and a missing harness. The client's half is `src/server/client/session.rs::a_login_goes_out_as_agent_login_and_its_answers_come_back` (a scripted core).
-- Lower tier: a client-real-core test with the view fixture, playing the case's script and keys.
-- Harness: client-real-core, view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: 756f0496fb42
-
-### agent-login-fails
-- Asserts: a failed `authenticate` offers the methods again with the agent's words; tab, down, tab, enter chooses the other and logs in; `authenticate` sent for both in order.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. Not inherently e2e: the failure's crossing through the client to the zone is a missing client-real-core harness, as for `agent-login-methods`, which moves too.
-- Lower tier: a client-real-core test with the view fixture, playing the case's script.
-- Harness: client-real-core, view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: ed659aaa4349
-
-### agent-login-cancel
-- Asserts: while logging in, Cancel login is the one stop; enter sends `$/cancel_request`, the methods come back, the late answer starts nothing, and choosing again logs in (two `authenticate`, two `session/new`).
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. The cancel request's crossing to a real core is a missing client-real-core harness, not an e2e need.
-- Lower tier: a client-real-core test with the view fixture, playing the case's script.
-- Harness: client-real-core, view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: 14131030654c
-
-### agent-login-prompt
-- Asserts: a prompt answered `-32000` while another waits: the turn fails and the waiting prompt is held; shift-tab, space, tab, enter logs in; the held prompt turns `resend=yes` and Send Again sends it in the same session; the failed turn kept.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. A login and a resend through the client to a real core are a missing client-real-core harness; nothing here is inherently e2e.
-- Lower tier: a client-real-core test with the view fixture, playing the case's script with shift-tab.
-- Harness: client-real-core, view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: 170315640dbe
-
-### agent-first-prompt-after-login
-- Asserts: `-p hi` to an agent needing a login shows `hi` read-only (`first="hi"`) through the login, and `hi` is sent once when ready.
-- Verdict: MOVE
-- Why: The zone's rule is `src/agent/tests.rs::a_first_prompt_after_a_login_is_sent_if_unchanged`; the login join is carried by no staying case.
-- Lower tier: client-real-core fixture with the view fixture, a first prompt and the case's script.
-- Harness: client-real-core, view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: 0382523e17fd
-
 ### agent-login-close
 - Asserts: Close Zone on an agent that is logging in asks nothing; the tab closes and the agent ends on the server.
 - Verdict: MOVE
@@ -390,7 +220,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: workspace-session, workspace-agent, client-real-core
 - Join held by: n/a
 - Confidence: medium
-- Hash: 572cfc81672e
+- Hash: 25d7744a7eab
 
 ### agent-login-terminal-fails
 - Asserts: a terminal login whose program exits 1: its zone closes, the methods show again with `the login program exited with status 1`, the agent still needs a login, no `authenticate` sent.
@@ -410,37 +240,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: workspace-session, workspace-agent
 - Join held by: n/a
 - Confidence: medium
-- Hash: 3035cb95d906
-
-### agent-acp-version
-- Asserts: an agent refusing ACP 1 and one answering version 2 each end `state=failed session=ended` with the version message and a notice holding the agent's stderr, no exit status; neither is sent `session/new`.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. A failed agent and an ended session from a real core through the client is a missing client-real-core harness; no staying case ends a session (the `EXIT` life event) under an agent zone, but a lower test can.
-- Lower tier: a client-real-core test with each script, asserting the phase, the message and the stderr notice.
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: d746d2599400
-
-### agent-exit
-- Asserts: an agent exiting with status 3 mid-turn with a prompt waiting: `state=exited:3`, the prompt held `agent-stopped resend=no`, Remove Queued Prompt clears the row, `status=error`, only `one` sent.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. The zone's half is `src/agent/view/tests.rs::after_an_exit_send_again_is_unavailable_and_discard_clears_the_row` (send again unavailable after an exit, discard clearing the row and sending nothing). The agent here offers no continue, so its exit ends the session (`EXIT`); `agent-continue-not-restored`'s resume-capable agent keeps its session, so no staying case carries that event, nor a slot held at an exit. A missing client-real-core harness, not an e2e need.
-- Lower tier: a client-real-core test with the view fixture, playing the case's script.
-- Harness: client-real-core, view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: 260f45a87fe3
-
-### agent-queue
-- Asserts: `queue`: a prompt during a turn waits, Remove takes it back, the next waits, a third stays in the input, `end_turn` sends the waiting one. `held`: `max_tokens` holds it `resend=yes`, a new prompt goes beside it, Send Again queues it. `stop`: escape holds it `cancelled`, the row's send again from the keyboard sends it, a failed turn holds the next and discard clears it. `restore`: a held prompt survives quit and relaunch, nothing sent again.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B SPLIT. Neither. The `queue`, `held` and `stop` runs carry `AGENT_UNQUEUE`, `AGENT_RESEND` and `AGENT_CANCEL` through the client to a real core, which no staying case does; the client's halves are `src/server/client/session.rs::a_queued_prompt_is_removed_and_a_third_refused` and `src/server/client/session.rs::a_cancel_holds_the_queued_prompt_which_is_resent_or_discarded` (a scripted core), the view's `src/agent/view/tests.rs::enter_during_a_turn_queues_and_with_the_slot_taken_keeps_the_text`, so a client-real-core test composes them (A's KEEP rests on the missing harness). B keeps `restore` for its second launch, but that link is held: `agent-quit-restore` quits with a prompt in the slot and asserts it restored by the relaunch, sending nothing again; held against waiting is the slot's content, folded by the same sink. Nothing must stay.
-- Lower tier: the `queue`, `held` and `stop` runs: a client-real-core test with the view fixture, playing each script and its keys. The `restore` run: parts, its relaunch held by `agent-quit-restore`.
-- Harness: client-real-core, view-fixture
-- Join held by: the `restore` run: agent-quit-restore (a slot restored by a relaunch, nothing sent again)
-- Confidence: low
-- Hash: 2aece35207d7
+- Hash: c73b01218cf2
 
 ### agent-quit-restore
 - Asserts: quitting with an agent waiting on a permission and a prompt waiting asks nothing; the next launch restores the tab with the tool entry, the pending permission and the waiting prompt, and the first prompt isn't sent again.
@@ -449,7 +249,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Lower tier: none
 - Harness: n/a
 - Join held by: n/a
-- Holds the join for: agent-permission-keys, agent-tool-restore, and agent-tool-page (deleted as covered in parts, e2e-move-down)
+- Holds the join for: agent-permission-keys, agent-tool-restore, and agent-tool-page (deleted as covered in parts, e2e-move-down); agent-queue's `restore` run (a held prompt surviving a relaunch: its client half is `src/agent/view/tests/real_core/sessions.rs::a_held_prompt_is_held_again_after_another_client_attaches`, deleted in task 3.5)
 - Confidence: high
 - Hash: 4052300fe0dc
 
@@ -494,26 +294,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 61d69b13ef30
 
-### agent-usage
-- Asserts: usage of 29,754 of 400,000 at $0.25 reads `7% context` at `level=normal`; a session-info update and a fuller usage with no cost turn it `85%`, `level=high`, keeping the cost, and the `--- session-info` line merges both updates; a relaunch shows the same lines, the agent not started again.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B KEEP. Neither. A's join holders don't carry the value: `agent-turn` moves, and no staying case sends a `usage_update` or a session-info update, so the conversation's usage and details reach the zone through the client only at their defaults. B's second launch is a restore whose wiring `agent-quit-restore` and `agent-first-prompt`'s relaunch hold (a detached agent session attached again, nothing sent again); the usage in the replay is the server's, tested below by A's citations. A client-real-core test sending the updates and attaching again from a second client makes every assertion.
-- Lower tier: a client-real-core test playing the case's gated script, asserting the usage and session-info lines live and after an attach from another client.
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 31b95bed9c91
-
-### agent-limits
-- Asserts: Claude's `_claude/rateLimit` with two windows, resets from the wall clock, dumps `Week 81% · resets 2d` at `level=high` with the overage and a `--- limit` line per window; a second update shows `5h 92% · resets 3h`; the order usage, limits, session-info.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. B. A's join holder, `agent-turn`, moves, and no staying case carries a usage update. The view passing the wall clock to the dump is what a view-fixture test fed resets relative to the clock checks (B's point); the update's crossing needs client-real-core as well, since `agent-usage`, which B named for it, moves here too.
-- Lower tier: view integration in `src/agent/view/tests.rs`: feed the rate-limit update with resets from the wall clock, read the view's dump, assert the lines; then the second; the crossing over client-real-core.
-- Harness: view-fixture, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 4d6cc934099d
-
 ### agent-session-rename
 - Asserts: renaming the tab `Build` sends one `session/set_title` with `Build` to an agent offering titles, and a later launch's sessions palette lists `agent · done · Build · updated 1970-01-01`; an agent not offering titles is sent nothing and its tab still reads `Build`.
 - Verdict: MOVE
@@ -534,22 +314,12 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: ff0a02345412
 
-### agent-broken
-- Asserts: with the sink-panic fault switch, the zone reads `state=broken`, its tab kept, and the session stays running on the server, listed detached.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. `src/server/client/session.rs::a_real_core_runs_an_agent_session_and_a_broken_one_stays_listed` makes the server half's assertions against a real core (the sink's panic breaks the session, which stays listed, detached), but it is `#[ignore]`d, so it covers nothing today; enabling it is the move, not a reason to keep the case.
-- Lower tier: that test, enabled in CI, its sink feeding an `Agent` to assert the broken state.
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 60a357ec26ec
-
 ### agent-first-prompt-before-the-session-runs
 - Asserts: with the session start delayed after the core's answer, a launch's first prompt waits for the session to run, then goes once with no refusal.
 - Verdict: MOVE
 - Why: Judges: A PARTS, B MOVE. B. A's join for the start delay in a real run is `agent-prompt-before-the-attached-session-runs`, settled MOVE here, and `agent-first-prompt` runs the first prompt without the delay, the default the race needs widened. The race is in Brindle's client, which a client-real-core test with the delay passed in reaches.
-- Lower tier: a client-real-core test with the start delay passed in (not a process variable), an `Agent` with a first prompt: one prompt sent, no refusal.
-- Harness: client-real-core
+- Lower tier: a client-real-core test with the start delay passed in (not a process variable), an `Agent` with a first prompt: one prompt sent, no refusal. Not moved in task 3.5: the delay is read from `BRINDLE_TEST_SESSION_START_DELAY` inside the session thread (`client::session::run`), which a test may not set (`testing R7`), and no test-only hook can hold that thread between the core's answer and the running session; it needs the delay as an argument of the session's start, a production seam the `RealCore` fixture doesn't include.
+- Harness: client-real-core, other: the session start delay as an argument
 - Join held by: n/a
 - Confidence: medium
 - Hash: 8bd674c060a5
@@ -558,41 +328,11 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Asserts: a relaunch attaching the detached session with its start delayed: the input isn't ready while the replay shows the agent ready; once the session runs, enter sends `hi` once with no refusal.
 - Verdict: MOVE
 - Why: Judges: A KEEP, B MOVE. B. The relaunch restoring and attaching a detached agent session is held by `agent-first-prompt` and `agent-quit-restore`; what this case adds is the client's set-up window after an attach, widened by the fault switch, which a client-real-core test attaching from a second client reaches.
-- Lower tier: a client-real-core test: start the session from one client, attach from another with the start delay passed in, enter through the view fixture; one `hi` sent, no refusal.
-- Harness: client-real-core, view-fixture
+- Lower tier: a client-real-core test: start the session from one client, attach from another with the start delay passed in, enter through the view fixture; one `hi` sent, no refusal. Not moved in task 3.5, for `agent-first-prompt-before-the-session-runs`'s reason: the attach's start delay can only come from the process variable today.
+- Harness: client-real-core, view-fixture, other: the session start delay as an argument
 - Join held by: n/a
 - Confidence: low
 - Hash: ef74c490f9c6
-
-### agent-continue-resume
-- Asserts: an agent offering `session/resume` exits after a turn: `state=exited:1`, Continue one Tab from the prompt, nothing restarted on its own; enter restarts it with `session/resume` of `s1`, the earlier turn shown once with the restart notice, the session open, and a new prompt reaches the new agent only.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. The restart through the client to a real core is held by no staying case (`agent-continue-not-restored` only exits), but that is a missing harness: the client's half is `src/server/client/session.rs::a_restart_goes_out_as_agent_restart_and_its_answers_come_back` (a scripted core). Nothing here needs a window or a second launch.
-- Lower tier: a client-real-core test with the view fixture: the case's two scripts, tab enter, a second prompt.
-- Harness: client-real-core, view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: 3e445aca8e2f
-
-### agent-continue-load
-- Asserts: an agent offering `session/load` alone is continued by a load whose replay isn't shown: the earlier turn once, then the notice that the replay of 2 updates wasn't shown.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. B. A's join holders, `agent-continue-holder-lost` and `agent-continue-resume`, are both settled MOVE here, so no staying case restarts an agent through the client.
-- Lower tier: a client-real-core test playing the case's scripts, asserting the entries and the notice.
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 8c5a5275d7bb
-
-### agent-continue-held
-- Asserts: the agent exits mid-turn with a prompt waiting: held `agent-stopped resend=no`; continued, it turns `resend=yes` once ready and Send Again sends it to the new agent; the turn in flight is never sent again.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. B. A's three join holders, `agent-exit`, `agent-continue-resume` and `agent-queue`, are all settled MOVE here.
-- Lower tier: a client-real-core test with the view fixture playing the case's scripts.
-- Harness: client-real-core, view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: 7f2eb0eb25ae
 
 ### agent-continue-palette
 - Asserts: `Continue This Conversation` typed into the command palette and confirmed closes the palette and continues as the button does (`session/resume` sent, restart notice).
@@ -604,26 +344,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 18acbe117296
 
-### agent-continue-holder-lost
-- Asserts: the holder running a load-offering agent is killed: `state=holder-lost`, `continue=restart`; `agent_continue` continues on the same session with a muted load and its notice.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. Killing a holder by its pid needs no window: a test with real processes does it (the case finds the holder through `brindle-remote list --json` and the agent's parent), and the zone's state and the restart through the client are a client-real-core test's. A's reason, no other staying case kills a holder under an agent session, is a missing harness.
-- Lower tier: a client-real-core test: start the session, kill its holder, assert the zone's state, `agent_continue`, assert the load and the notice.
-- Harness: client-real-core, real-process
-- Join held by: n/a
-- Confidence: medium
-- Hash: 823651bbbdad
-
-### agent-continue-lost
-- Asserts: the core killed after the agent exited loses the session: `state=lost`, `continue=respawn`; continuing starts a new session whose log is the notice that it continues an earlier conversation, then the agent's replayed turn.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. Brindle's client noticing its core died and the zone respawning the conversation in a new session through a new core is client wiring against real processes, with no window in it; a client-real-core test killing the core makes the assertions.
-- Lower tier: a client-real-core test: kill the core under an exited agent session, assert `lost`, continue, assert the new session's entries.
-- Harness: client-real-core, real-process
-- Join held by: n/a
-- Confidence: low
-- Hash: 30407a4c7c46
-
 ### agent-continue-profile-gone
 - Asserts: the zone's profile removed from the config file after its agent exited, and the config reloaded: `continue=none:profile-gone`, no button to Tab to, the conversation kept, `agent_continue` starts nothing.
 - Verdict: MOVE
@@ -633,16 +353,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: low
 - Hash: 63a24cfba024
-
-### agent-continue-refused
-- Asserts: a continue whose `session/resume` is answered `no such session` leaves `state=failed`, the agent's message, `session=ended`, `continue=none:not-ended`, the earlier turn kept.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. A refused restart and the session's end through the client are a missing client-real-core harness; nothing is inherently e2e.
-- Lower tier: a client-real-core test playing the case's scripts.
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 1d035f1d809b
 
 ### agent-continue-not-restored
 - Asserts: quitting with an exited, continuable agent leaves no session in the server, and the next launch brings back no agent zone or `Fake` tab.
@@ -655,16 +365,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 5046923565ff
 
-### windows-agent-turn
-- Asserts: on Windows, as `agent-turn`: launch focus on the prompt, a draft not sent, enter sending once ready, three chunks as one entry, `done`, the input emptied and focused, one `session/prompt`.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. The Windows composed path (client, named pipe, Windows core and holder, events back to the zone) stays in `windows-agent-attach` (a typed prompt and its reply) and `windows-agent-prompt-stdin` (a first prompt and its reply), both KEEP. What this case alone carries on Windows is `Appended`, a kind whose handling is platform-neutral code; a client-real-core test run in the Windows `cargo test` job covers it.
-- Lower tier: the client-real-core test of `agent-turn`, run in the Windows job too (the helpers built there).
-- Harness: client-real-core, view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: 58e0671038f0
-
 ### windows-agent-close-confirm
 - Asserts: on Windows, as `agent-close-confirm`: the busy agent's close asks, Cancel focused, enter and escape cancel; Close Tab names only the working agent; tab, enter closes the tab and both agents end, only the shell listed.
 - Verdict: MOVE
@@ -675,16 +375,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: f86a9d3dea13
 
-### windows-agent-tool-diff
-- Asserts: on Windows, `agent-permission-detail`'s runs: a pending permission shows its call's diff under either `tool_details`; allowed by tab, tab, enter, the row's state; content sent only in the request makes a tool entry.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. A is right that no staying Windows case carries a permission and its answer, but that join is platform-neutral events over the Windows transport, which `windows-agent-attach` holds; a client-real-core test in the Windows job carries the permission. The `request-only` run needs the reducer test named for `agent-permission-detail` first.
-- Lower tier: `remote-agent/src/acp/reduce/tools.rs::a_permission_for_a_call_never_sent_brings_its_content_in_a_new_entry` (written when `agent-permission-detail` moved), and a client-real-core test playing the case's scripts in the Windows job.
-- Harness: unit, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 84e736741ce0
-
 ### windows-agent-login-terminal
 - Asserts: on Windows, as `agent-login-terminal`: a prompt's login demand, the terminal method run in a ConPTY terminal zone beside the agent, its exit 0 restarting the agent, which resumes and answers a prompt.
 - Verdict: MOVE
@@ -693,7 +383,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: workspace-session, workspace-agent, client-real-core
 - Join held by: n/a
 - Confidence: medium
-- Hash: 572cfc81672e
+- Hash: 25d7744a7eab
 
 ### windows-agent-login-terminal-fails
 - Asserts: on Windows, as `agent-login-terminal-fails`: the login program exiting 1 closes its zone, the methods show again with the status, no `authenticate` sent.
@@ -839,26 +529,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 922d97716499
 
-### windows-agent-command-completion
-- Asserts: the same completion steps as agent-command-completion, on Windows, the commands arriving through the holder's pipe and the Windows core.
-- Verdict: MOVE
-- Why: the view half is platform-neutral and moves to the view fixture, which the Windows test job also runs. The Windows half, an `available_commands_update` and a prompt through the named pipe and the Windows core, is held by no staying Windows case in this batch. It is Brindle's client against a real core, run on Windows.
-- Lower tier: `src/agent/view/tests.rs::the_command_list_takes_the_prompt_inputs_keys` (written when agent-command-completion moved), plus a client-real-core test in the Windows job that a commands update and a prompt cross the pipe.
-- Harness: view-fixture, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 2f2b2c4f5f09
-
-### agent-option-command
-- Asserts: `/mo` lists `/mode` and `/model`; `/mode ` lists the choices with the current one highlighted; `/model gpt` keeps its text with a `has no choice` refusal. `/model so` and ` /mode plan` send one `set_config_option` (sonnet) and one `set_mode` (plan) with no entry and an emptied input, and ` /compact` reaches the agent as a prompt. During a turn `/mode plan` sets at once and queues nothing. An agent command named `model` shadows Brindle's, which is listed and reached as `/brindle:model` and `/brindle:mode`.
-- Verdict: MOVE
-- Why: the command parsing and lists are unit-tested (`src/agent/commands.rs`: `naming_options_commands`, `an_agent_command_shadows_the_short_name_and_the_long_one_shows`, `the_second_stage_lists_the_options_choices`; `src/agent/model/options.rs`: `an_option_command_is_brindles_and_the_rest_go_to_the_agent`). The set round trip is real-process (`a_set_reaches_the_agent_and_its_answer_every_client_that_attaches`), and the client's request is tested against a fake core (`a_set_option_goes_out_and_its_answer_comes_back`). No staying case sends a set through Brindle's client to a real core, so the join isn't held. Typed commands becoming `Call::SetOption` are tested only in the model, not through the Agent entity or the view.
-- Lower tier: view-fixture: feed Options and Commands, type each command and press enter, then assert `Call::SetOption`, `Call::Prompt("/compact")`, the refusal and the input text, and during a turn no queued slot. Add a client-real-core test that a set reaches the agent and its answer comes back as Options.
-- Harness: view-fixture, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: ff4c35c06359
-
 ### agent-option-set
 - Asserts: the three option dump lines; `agent_options` lists `Mode: Default`, `Model: Opus`, `Fast: off`; choosing Sonnet sends one `set_config_option` and closes the palette, the value Opus until the agent answers; then Sonnet, and the agent's own `config_option_update` turns Fast on.
 - Verdict: MOVE
@@ -868,16 +538,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: medium
 - Hash: c5863dbe306f
-
-### agent-option-modes
-- Asserts: an agent offering modes alone shows one option, the mode; `agent_next_mode` twice sends `set_mode` plan then default, wrapping, with a `Mode: Plan` and a `Mode: Default` notice.
-- Verdict: MOVE
-- Why: the wrap is unit-tested (`src/agent/commands.rs::next_mode_wraps_and_needs_two_choices`). The mode notice and set are the server's (real-process option tests), and the dump line is unit-tested. No test dispatches AgentNextMode to the view and checks the request, and no staying case sends `set_mode` through Brindle's client to a real core. Not inherent.
-- Lower tier: view-fixture: feed a modes-only Options event, dispatch AgentNextMode twice, and assert the two `Call::SetOption("mode", …)`. Add a client-real-core test of `set_mode` and its notice.
-- Harness: view-fixture, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 6c725d9fd9db
 
 ### agent-option-refused
 - Asserts: a second set while one is unanswered is refused by the server, its reason on the config line, never reaching the agent; the agent's own refusal is a `didn't change Model … model unavailable` notice, the model still Opus.
@@ -889,26 +549,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 0671f17f03f6
 
-### agent-option-restore
-- Asserts: quit and relaunch: the restored zone shows the same commands and option lines as before, and the agent was initialized once.
-- Verdict: MOVE
-- Why: Orchestrator: PARTS to MOVE, because the join is the option and command lists replayed to a relaunched zone; agent-quit-restore replays entries, a permission, and a queued prompt, never a list, so it does not hold this event kind. A second client attached to a real core, reading the folded lists after the replay, composes it below. Before: Judges: A PARTS, B KEEP. More than one launch, but the brief's exception applies: every link handling the lists is tested below and nothing between them is wired only by the composed app. The server's attach carries both lists (`an_attach_…_gets_both_lists` asserts the later client's `options()`/`commands()` equal the live ones); the client's fold takes them from a replay with `reset && lists_changed` (`the_commands_and_the_options_fold_and_replay`); the zone copies lists whenever `reset || lists_changed` (`ChatModel::take`/`absorb`, src/agent/model/change.rs), the same branch a live update takes, which `a_set_options_answer` drives through the zone. What remains, a quit leaving the session detached and a relaunch reattaching the zone from the core's replay with no second start, is the kind-agnostic transport `agent-quit-restore` (agreed `KEEP`) runs.
-- Lower tier: `remote-agent/tests/agents.rs::an_attach_to_a_conversation_longer_than_a_page_gets_both_lists`, `src/agent/shared.rs::the_commands_and_the_options_fold_and_replay`, `src/agent/model/options.rs::a_set_options_answer`
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 4c3f76a16a3f
-
-### agent-option-continue
-- Asserts: an exited zone shows no options, no commands and no list on `/`; `agent_continue` resumes with an agent starting in Plan, the options come back, the server sets the mode back to Default (one `set_mode`, `session/resume` once) with the set-back notice and no `Mode:` notice.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. A's join holder is `agent-continue-resume`, which is in neither the agreed table nor this list, so the parts have no staying join. A restart through Brindle's client to a real core with the lists emptied and refilled is buildable lower.
-- Lower tier: a `client-real-core` test: exit, `agent_continue`, a resume in another mode, then assert the zone's options and notices; a `view-fixture` test that an exited zone shows no completion on `/`.
-- Harness: client-real-core, view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: 82770d95a3e2
-
 ### agent-option-set-back
 - Asserts: the user sets Sonnet in the palette and steps the mode to Plan; the agent exits; Continue starts one answering `session/resume` with its defaults; the server sets the model, then the mode, back before ready (methods in order), the zone shows Sonnet and Plan, both set-back notices and only the user's `Mode:` notice.
 - Verdict: MOVE
@@ -919,36 +559,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: c3d2b897b8f7
 
-### agent-option-defaults
-- Asserts: with a profile `options` table, the zone says `state=starting` (lists shown) while a starting set is held and `-p`'s prompt isn't sent. With model, fast and mode set, the agent is sent `initialize`, `session/new`, set model, set fast, set mode, then the prompt; the zone shows sonnet, plan and on, a `Mode: Plan` notice, and the turn.
-- Verdict: MOVE
-- Why: Orchestrator: PARTS to MOVE, because its named holders, agent-option-restore and agent-plan-restore, do not stay, and no staying case sends starting values through the client to a real core. Before: each part is tested below. The profile's table becomes the spawn request's starting values in table order. The server sets the model first, then the rest in order, before Ready, refusing prompts meanwhile, with the notices. The client sends the first prompt only on the first live Ready. The option lines are dumped. The composed path (an agent launched from a profile, its spawn request through Brindle's client to the real core, Options and notice entries reaching the zone) is run by agent-option-restore, whose spawn differs only in content (no starting values). `-p`'s first prompt is also run by agent-plan-restore.
-- Lower tier: `src/agent/spawn.rs::a_new_start_carries_the_starting_values_and_a_continue_none`, `remote-agent/tests/agents.rs::starting_values_are_set_in_order_before_the_agent_is_ready_and_then_the_prompt_goes`, `src/agent/tests.rs::events_through_the_sink_reach_the_model_and_the_first_prompt_goes_once`, `src/agent/model/dump.rs::the_dump_shows_the_commands_the_options_and_the_completion`
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: db78cf4f78f7
-
-### agent-option-defaults-refused
-- Asserts: a starting option the agent doesn't offer (`speed`) and a mode it refuses are warning notices (`isn't one the agent offers`; `the agent didn't change Mode to Plan: plan mode is off`) ahead of `-p`'s prompt, which is still sent and answered; the mode stays default.
-- Verdict: MOVE
-- Why: Orchestrator: PARTS to MOVE, because its named holders, agent-option-restore and agent-plan-restore, do not stay, and no staying case sends a refused starting value through the client to a real core. Before: the server's notices for an unoffered option and a refused `set_mode`, the mode unchanged, and readiness after them are unit-tested in the reducer. The same flow through a real core, with the prompt going after the notices, is real-process. The client and dump parts are as for agent-option-defaults. The composed path is the same one agent-option-restore runs, differing in the spawn request's content.
-- Lower tier: `remote-agent/src/acp/reduce/starting.rs::values_that_cant_be_set_are_notices_and_the_agent_becomes_ready`, `remote-agent/tests/agents.rs::starting_values_are_set_in_order_before_the_agent_is_ready_and_then_the_prompt_goes`, `src/agent/spawn.rs::a_new_start_carries_the_starting_values_and_a_continue_none`, `src/agent/tests.rs::events_through_the_sink_reach_the_model_and_the_first_prompt_goes_once`
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: a7a01aceb8fe
-
-### agent-plan-progress
-- Asserts: the unnamed plan's line follows three updates, each behind a gate (`done=0 … current="Read the test"`, `done=1 … "Fix it"`), and after a reply longer than the zone it reads `done=2 total=3 open=no current="Run the tests"`, with three item lines (statuses completed, completed, in-progress; priority high then medium).
-- Verdict: MOVE
-- Why: Orchestrator: PARTS to MOVE, because its named holder, agent-plan-restore, does not stay, and no staying case carries a plan update through the client. Before: each part is tested below: the reducer replaces the plan with each update, real-process carries each update to the client, the zone takes plans from live events, the summary counts and names the current step, and the dump prints the plan and item lines with every status and priority word. The dump is the model's, so the long reply's length changes nothing the case reads. The composed path (v1 `plan` updates through Brindle's client and the real core into the zone's dump) is run by agent-plan-restore, which differs only in the plan's content.
-- Lower tier: `remote-agent/src/acp/reduce/plans.rs::a_plan_is_kept_and_its_next_state_replaces_it`, `remote-agent/tests/agents.rs::a_plan_reaches_the_client_each_update_replacing_it_and_a_later_attach_gets_it`, `src/agent/model/plan.rs::the_zone_takes_the_plans_from_a_live_event_and_a_replay`, `src/agent/model/plan.rs::a_checklists_summary_counts_the_completed_and_names_the_current_step`, `src/agent/model/dump.rs::the_dump_has_a_line_per_plan_and_per_item_after_the_lists`, `src/agent/model/dump.rs::plan_lines_name_every_status_and_priority_and_say_what_was_left_out`
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: high
-- Hash: 44cda17af803
-
 ### agent-plan-dismiss
 - Asserts: a finished plan stays after the turn and the next prompt; `agent_dismiss_plan` removes it and the agent sending it unchanged doesn't bring it back; it stays dismissed across a quit and relaunch; sent with a status changed after the relaunch, it shows again (`done=2 total=3 open=no`).
 - Verdict: KEEP
@@ -958,27 +568,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Holds the join for: agent-plan-markdown (deleted as covered in parts, e2e-move-down)
 - Confidence: high
-- Hash: 9879dc27459a
-
-### agent-plan-restore
-- Asserts: quit mid-plan and mid-turn, relaunch: the restored zone shows the same plan line and items, the turn still working.
-- Verdict: MOVE
-- Why: Orchestrator: PARTS to MOVE, because the join is a plan replayed to a relaunched zone mid-turn; agent-quit-restore carries no plan event, so it does not hold this event kind. A second client attached to a real core mid-plan composes it below. Before: Judges: A PARTS, B KEEP. More than one launch, under the brief's exception: the core replays the plans to a later attach (`a_plan_reaches_the_client_…_a_later_attach_gets_it` asserts the later transcript equals the live one and one plan event), the client folds a replay holding a plan with `reset && plans_changed` (`plans_fold_and_replay`), and the zone takes plans from a replay (`the_zone_takes_the_plans_from_a_live_event_and_a_replay` feeds `zone.replay(&[ready(), Plan])`). The quit mid-turn and relaunch restoring the zone, still working, from the core's replay is what `agent-quit-restore` (agreed `KEEP`) runs; the dump lines are compared before and after, so their format adds nothing.
-- Lower tier: `remote-agent/tests/agents.rs::a_plan_reaches_the_client_each_update_replacing_it_and_a_later_attach_gets_it`, `src/agent/shared.rs::plans_fold_and_replay`, `src/agent/model/plan.rs::the_zone_takes_the_plans_from_a_live_event_and_a_replay`
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: e8aa2438235c
-
-### windows-agent-plan
-- Asserts: on Windows, a named Markdown plan shows as one plan line with title and path, opened by `toggle_agent_plan`; after `plan_removed`, no line.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. A's join holder `windows-agent-turn` is in neither the agreed table nor this list, and no agreed Windows case (`windows-agent-prompt-stdin`, `windows-agent-attach`) sends a plan event, a different event kind from a turn's messages. A Windows join must be held on Windows, so with no holder it is a `MOVE` to a test the Windows job can run.
-- Lower tier: a `client-real-core` test in the Windows `cargo test` job: a plan and its removal reach the client's fold; the platform-neutral parts A cites stay as they are.
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: d71be883eab9
+- Hash: 546f12613e09
 
 ### terminal-to-agent-choose
 - Asserts: with two agent tabs the output asks which (most recently focused first), the shell tab staying active; down and enter put the draft in Alpha's tab, shown with its prompt focused; with no agent zone, the config line says `no agent zone is open` and the terminal keeps focus.
@@ -1010,26 +600,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 4897c4bf0552
 
-### agent-file-mention
-- Asserts: `read @ma` lists the session directory's matches best first; down and enter attach the second as a link and leave `read `; the prompt sends `read now` and a `resource_link` to `…/work/docs/main.md`; `@` alone lists every file shortest first, hidden entries and `.git` left out.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. A's reason, that the client's file search has no test composed with either side, is a missing `client-real-core` test. The core's search and exclusions are real-process tested; the zone's search requests and a choice are entity-tested; the keys over a files list are a view-fixture test.
-- Lower tier: a `client-real-core` test: a `FindFiles` query reaches the core and its answer becomes the zone's list; a `view-fixture` test typing `@ma`, pressing down and enter, asserting the link draft and the text left.
-- Harness: client-real-core, view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: 314b9bf0e9ba
-
-### windows-agent-file-mention
-- Asserts: on Windows, an `@` word lists the session directory's files through the core, a choice attaches a link, and the agent receives a `resource_link` to the file.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The drive-letter `file:///C:/…` link the agent gets is already asserted on Windows by agreed `KEEP` `windows-agent-attach` (read `tests/e2e/cases/win.rs::agent_attach`: `links[0]["uri"] == "file:///C:/Temp/notes.md"`). The file search through the pipe and a Windows directory walk is held by no staying Windows case, and is a client-against-real-core test the Windows job can run.
-- Lower tier: a `client-real-core` test in the Windows `cargo test` job for `FindFiles` and a prompt with the found link, plus the `view-fixture` test of `agent-file-mention`.
-- Harness: client-real-core, view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: 314b9bf0e9ba
-
 ### agent-attach-bounds
 - Asserts: a ninth Attach File… is refused on the notice line with eight kept; a 5.1 MiB output is refused with its size and the 5 MiB limit, the terminal keeping focus; a 120 KB output is sent whole as a link to its kept file of that size.
 - Verdict: MOVE
@@ -1039,16 +609,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: medium
 - Hash: ed57ee45f46e
-
-### agent-attach-queue
-- Asserts: a prompt with an output attached sent during a turn waits with `attachments=1` and reaches the agent embedded at the turn's end; one held by `max_tokens` and resent by `agent_resend` keeps it; one unqueued leaves no kept text.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. A says itself it keeps "on an unverified link". The discard leaving no text is real-process (`a_discarded_prompt_leaves_no_kept_text` unqueues a waiting prompt with a text and asserts the store empty); a resend and an unqueue through Brindle's client to a real core are request kinds no staying case sends, buildable as `client-real-core`.
-- Lower tier: a `client-real-core` test: a waiting prompt with an uploaded text, held by `max_tokens` and resent, and one unqueued; assert what the agent got and the store.
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: ce98fd552c79
 
 ### agent-attach-restore
 - Asserts: quit with a sent prompt's text attachment in the conversation and a waiting prompt's; the relaunched zone shows the entry with `attachments=1` and its attached line (`name="echo a-$((0+1))" bytes=3 state=closed`), the waiting prompt, and both texts still kept; one prompt sent.
@@ -1061,26 +621,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: f48678513920
 
-### agent-attach-settings
-- Asserts: `[agent] attachments_dir` is where a local agent's text is kept and the URI's directory; `attachments_keep_days = 0` leaves no store once the tab is closed; `-3` shows a config line naming `agent.attachments_keep_days`.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The core keeping text in a given directory and removing a 0-day store are real processes writing real directories, which is what real-process tests already do; the config's values travelling through `Agent::spawn` and the client to the core are a `client-real-core` test. Not inherent.
-- Lower tier: a `client-real-core` test: a client configured with an attachments directory and 0 keep days uploads a text, then assert the store's place and its removal on close.
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 40c7a0b45660
-
-### windows-agent-image-attach
-- Asserts: on Windows, a PNG attached by `--attach-file` reaches the agent as image content of its MIME type and hash, kept, the window idle after the turn.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. An upload through the Windows pipe and core is already run by agreed `KEEP` `windows-agent-attach` (a text output); the image kind differs in the core's handling, which the real-process image tests cover, and in `--attach-file` reading a path, a platform-neutral read. The motion clock is the view fixture's. No Windows-inherent assertion; with no staying Windows image upload it is a `MOVE`, not `PARTS`, because the motion check has no lower test yet.
-- Lower tier: a `client-real-core` test in the Windows `cargo test` job: upload a PNG, prompt with it, assert the agent's image part and the kept file's hash; `src/agent/view/tests.rs::a_send_with_an_image_lets_the_motion_clock_go_at_the_turns_end` (written when `agent-image-attach` moved).
-- Harness: client-real-core, view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: e5dfa8b42201
-
 ### agent-image-bounds
 - Asserts: a PNG over 5 MiB is refused on the notice line with nothing drafted; a third 3 MiB PNG passing 8 MiB is refused, the two before kept; a TIFF by its bytes is a link draft with its full path.
 - Verdict: MOVE
@@ -1090,16 +630,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: medium
 - Hash: bd5dbfd9281e
-
-### agent-image-queue
-- Asserts: an image attached and sent during a turn waits with its prompt (`attachments=1`) and reaches the agent as image content with its hash at the turn's end; a discarded one's kept file is removed.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The waiting image is held by `agent-image-restore` and its sending later is real-process (`a_waiting_prompt_keeps_its_image_across_a_core_restart` asserts the second prompt's image hash); the discard is real-process for a text only (`a_discarded_prompt_leaves_no_kept_text`), and an unqueue through the client to a real core is sent by no staying case. Both missing pieces are buildable.
-- Lower tier: a real-process assertion that a discarded prompt's image leaves no file; a `client-real-core` test unqueuing a waiting prompt with an uploaded image.
-- Harness: client-real-core, real-process
-- Join held by: n/a
-- Confidence: medium
-- Hash: 9d5b76faf207
 
 ### agent-image-restore
 - Asserts: quit with a sent image in the conversation and a waiting prompt's image; the relaunched zone shows the entry's image line (`name="one.png" bytes=2048 state=closed`) and the waiting prompt, both files are still kept with their hashes, and one prompt was sent.
@@ -1874,7 +1404,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: workspace-session, client-real-core
 - Join held by: n/a
 - Confidence: medium
-- Hash: 79b144e7d6bf
+- Hash: aea3a512c72b
 
 ### local-server-close-window
 - Asserts: closing the window from the window manager (`WM_DELETE_WINDOW`, on Windows `WM_CLOSE`) quits without asking and leaves the program running detached.
@@ -1884,7 +1414,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: d1fce393ef4a
+- Hash: 76366a434777
 
 ### local-server-close-command
 - Asserts: a `-e` launch's program ends when close_window quits Brindle, and no session is left. Linux and Windows.
@@ -1894,7 +1424,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: workspace-session, client-real-core
 - Join held by: n/a
 - Confidence: medium
-- Hash: dbd30d7f96fd
+- Hash: 11f9e614cead
 
 ### local-server-reattach-quit
 - Holds the composed path: a local terminal, Linux and Windows (`testing R19`)
@@ -1906,7 +1436,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Holds the join for: local-server-session and local-server-quit (deleted as covered in parts, e2e-move-down)
 - Confidence: high
-- Hash: e8747f5ebe2a
+- Hash: ecd3b4800f70
 
 ### local-server-633-attach
 - Asserts: a command line reported with OSC 633 `E` survives a quit; after the plain launch reattaches, Copy Last Command Line copies `make test`.
@@ -1916,7 +1446,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: 81b754354020
+- Hash: d747f69efe73
 
 ### local-server-progress-attach
 - Asserts: a detached session's OSC 9;4 progress (60%) is shown on its tab again after a quit and a reattaching launch.
@@ -1926,7 +1456,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: medium
-- Hash: 7078cd27945b
+- Hash: 96213f840081
 
 ### local-server-context-attach
 - Asserts: a detached session's OSC 3008 context shows its badge after a reattach; ended while no client is attached, the next attach shows no badge and no context.
@@ -1936,7 +1466,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: medium
-- Hash: b79ee4036c3b
+- Hash: a95a3512e0f4
 
 ### local-server-reattach-crash
 - Holds the composed path: a local terminal, Linux and Windows (`testing R19`)
@@ -1948,7 +1478,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Holds the join for: local-server-crash (deleted as covered in parts, e2e-move-down)
 - Confidence: high
-- Hash: 3c8e144b7706
+- Hash: 627378802f80
 
 ### local-server-reattach-killed
 - Holds the composed path: a local terminal, Linux and Windows (`testing R19`)
@@ -1959,7 +1489,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: 973bacb32eec
+- Hash: 9581e5e24ea8
 
 ### local-server-reattach-inactive
 - Holds the composed path: a local terminal, Linux and Windows (`testing R19`)
@@ -1970,7 +1500,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: medium
-- Hash: a4f1abb55cde
+- Hash: 91adc8a47b72
 
 ### local-server-reattach-closed-tab
 - Holds the composed path: a local terminal, Linux and Windows (`testing R19`)
@@ -1982,7 +1512,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Holds the join for: local-server-close (deleted as covered in parts, e2e-move-down)
 - Confidence: high
-- Hash: 53e0384c198f
+- Hash: 89accbac5c41
 
 ### local-server-reattach-no-restore
 - Holds the composed path: a local terminal, Linux and Windows (`testing R19`)
@@ -1993,7 +1523,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: dd1251adcf29
+- Hash: 2e7c4a690d87
 
 ### local-server-reattach-slow-listing
 - Holds the composed path: a local terminal, Linux (`testing R19`)
@@ -2004,7 +1534,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: medium
-- Hash: aeb9633a82b1
+- Hash: 2bd5cce4fc69
 
 ### local-server-reattach-failed-listing
 - Holds the composed path: a local terminal, Linux (`testing R19`)
@@ -2015,7 +1545,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: the moved `attach` run: local-server-attach-flag: its `missing` run's `--attach` failure (`Opens::Attach` with an error) shown as the tab's message
 - Confidence: medium
-- Hash: eecaf9433a61
+- Hash: 367cebf83fb9
 
 ### local-server-reattach-second
 - Holds the composed path: a local terminal, Linux and Windows (`testing R19`)
@@ -2026,7 +1556,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: eded97add810
+- Hash: bf54401de9f4
 
 ### local-server-layout
 - Asserts: a split's sessions are detached with one layout naming the split; after a `--no-restore` run replaced the state file, the next launch sweeps them into one split tab with its active zone focused.
@@ -2036,7 +1566,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: 74cc316c7e4c
+- Hash: 276edd6e082b
 
 ### local-server-layout-live
 - Asserts: with Brindle killed (no DETACH), both of a split's sessions are listed with one layout naming both keys, sent live by SET_LAYOUT. Linux and Windows.
@@ -2046,7 +1576,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: workspace-session, client-real-core
 - Join held by: n/a
 - Confidence: medium
-- Hash: 7e9b1e3a39be
+- Hash: 8c73e08ac2c8
 
 ### local-server-palette
 - Asserts: in a second launch, the sessions palette lists the first launch's detached sessions; ctrl-shift-delete kills the highlighted (newest), enter attaches the next (its output shows), and an empty palette has no rows.
@@ -2056,7 +1586,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: medium
-- Hash: bad91dc4cdd7
+- Hash: 3767958113e1
 
 ### local-server-palette-highlight
 - Asserts: the sessions palette keeps its highlight by identity: down and kill removes `mk3` and leaves the highlight on the row that was third; in a later run, down, kill and enter attach `mk2` only. Linux and Windows.
@@ -2066,7 +1596,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: workspace-session, client-real-core
 - Join held by: n/a
 - Confidence: medium
-- Hash: c68be732f8ba
+- Hash: 755bf54f5629
 
 ### local-server-palette-unlisted
 - Asserts: with `BRINDLE_SERVER_HELPER` naming a missing file, the sessions palette's "this machine" row says it could not list sessions and why, and no row says nothing is detached. Linux and Windows.
@@ -2076,7 +1606,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: workspace-terminal, other: the helper path passed in rather than read from `BRINDLE_SERVER_HELPER`
 - Join held by: n/a
 - Confidence: medium
-- Hash: 90d9e326256f
+- Hash: 16326ae77449
 
 ### local-server-attach-flag
 - Asserts: `brindle --attach ID` opens a session an earlier launch left detached, showing its output; `--attach 999` gives a tab saying it could not attach session 999 because there is no session 999.
@@ -2087,7 +1617,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Holds the join for: local-server-reattach-failed-listing's `attach` run (deleted as covered in parts, e2e-move-down: an `--attach` failure shown as the tab's message)
 - Confidence: medium
-- Hash: 0462d5595bf9
+- Hash: 05ee4aa6dfde
 
 ### instance-second-launch
 - Asserts: a plain launch beside the running Brindle exits and opens nothing; a `brindle terminal -e` launch from another directory exits, and its command runs there in a new active tab of the running Brindle.
@@ -2130,16 +1660,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 6a1e3d2dd3b3
 
-### local-server-env
-- Asserts: a second Brindle started with `FOO=2` gives its tabs `FOO=2`, though the first (`FOO=1`) started the server. Linux and Windows.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The core uses exactly the request's environment, not its own: `remote-agent/tests/core.rs::a_session_gets_exactly_the_requests_environment` starts the core with `FOO=1` and spawns with `FOO=2`, on Linux and (its Windows body) on Windows. Brindle puts its own environment in the request in `spawn_request` (`server_env(std::env::vars_os(), profile)`), tested only on Unix (`src/terminal/mod.rs::server_sessions_get_brindles_environment_with_the_profiles_over_it`). The second process only makes a server started with another environment, which a test does directly, so the multi-process chain falls under the brief's exception once the Brindle link is tested on both platforms.
-- Lower tier: unit, `src/terminal/mod.rs`: a Windows twin of the `server_env` test, and a `spawn_request` test that its env holds this process's own variables (read, never set). Client-real-core in `src/server/client`: a core started with `FOO=1`, a spawn through Brindle's client with a request holding `FOO=2`, the program sees `FOO=2`.
-- Harness: unit, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 6ed80e68077c
-
 ### local-server-core-restart
 - Asserts: with the core killed while a tab runs a full-screen program (`less`; on Windows a pwsh script), the tab gets its screen back, the program keeps its pid and answers a key, on the alternate screen. Linux and Windows.
 - Verdict: MOVE
@@ -2148,7 +1668,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: client-real-core, terminal-feed
 - Join held by: n/a
 - Confidence: medium
-- Hash: 9e324838578c
+- Hash: 5bf35e2e8633
 
 ### local-server-replay-quiet
 - Asserts: a bell, an OSC 9 and an OSC 7501 `blocked` status notify once live and not again when the core restarts and the tab gets its replay; the status record is back. Linux and Windows.
@@ -2158,17 +1678,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: client-real-core, terminal-feed, real-process
 - Join held by: n/a
 - Confidence: medium
-- Hash: d2ced6675cae
-
-### local-server-holder-lost
-- Asserts: with the session's holder killed, the tab stays with its screen and a "Session lost:" line. Linux and Windows.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The sink's line is `src/terminal/server.rs::a_lost_session_says_why_on_screen`. A real core reporting a holder's loss to Brindle's client, which calls the sink's `lost`, is run by no staying case; a client-real-core test kills the holder and checks the sink is told. A's reason is that composition.
-- Lower tier: client-real-core: kill a session's holder and check the session's sink is told it was lost, its text in a `Terminal`.
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 1c7e1b88393d
+- Hash: 6abe3bcff748
 
 ### local-server-reused-id
 - Asserts: after the holder then the core are killed, the next core gives a new tab's session the lost one's id; input to and closing of the lost tab reach nothing, and the new tab's program runs on, attached. Linux and Windows.
@@ -2178,7 +1688,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: workspace-session, client-real-core
 - Join held by: n/a
 - Confidence: medium
-- Hash: f2ebdaa0473b
+- Hash: 95c61fbdba88
 
 ### local-server-sink-panic
 - Asserts: Brindle's emulator panicking on one zone's output leaves that zone open saying it can't show the session and that it can be attached again, the session listed detached with its shell running; the other zone on the same connection keeps working; after the quit the let-go session still runs. Linux and Windows.
@@ -2188,17 +1698,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: client-real-core, terminal-feed
 - Join held by: n/a
 - Confidence: medium
-- Hash: 183a137291d2
-
-### local-server-session-error
-- Asserts: a holder failing on one input shows a notice line in the tab, once, and the session keeps taking input. Linux only.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The holder reports the fault and keeps running: `remote-agent/tests/holder.rs::a_holder_fault_on_input_reports_an_error_and_both_sessions_keep_running` (with the same fault switch). The client notices a session error once in its tab: `src/server/client/connection.rs::a_session_error_is_noticed_once_in_its_tab`, against a fake link. The real core carrying the holder's error to Brindle's client is client-real-core.
-- Lower tier: client-real-core with the holder fault switch: the error reaches the session's sink once, and later input still runs.
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 39ad84712676
+- Hash: eff815f256a6
 
 ### local-server-no-core-back
 - Asserts: with the core and holder killed while the server directory can't be read, the tab's lost line says no server came back within 15 s and names `Permission denied`. Linux only.
@@ -2208,7 +1708,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: client-real-core, clock
 - Join held by: n/a
 - Confidence: medium
-- Hash: 2dd61e4f03f0
+- Hash: a31c333415be
 
 ### local-server-no-helper
 - Asserts: Brindle with no helper beside it shows the missing-helper error naming `BRINDLE_SERVER_HELPER`; a tab opened once the helper is installed beside it (on Windows, at the variable's path) runs in the server under a holder. Linux and Windows.
@@ -2218,7 +1718,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: workspace-session, client-real-core, other: the executable's directory passed in where the helper lookup reads `current_exe`
 - Join held by: n/a
 - Confidence: medium
-- Hash: 0f9ea30ff003
+- Hash: d39413827f5e
 
 ### local-server-upgrade
 - Asserts: a second Brindle with a newer helper upgrades the core: the first Brindle's tab keeps its program (same pid) and answers; `status` shows the new core with the old holder draining.
@@ -2228,7 +1728,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: b714ec44b9ba
+- Hash: 1fe3059c10c4
 
 ### local-server-message-box
 - Asserts: a message box a program in a tab opens, owned by its console window, is owned through that window by Brindle's window, and after a quit and a reattaching relaunch, by the new Brindle's window.
@@ -2238,7 +1738,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: 81e21b0bd46e
+- Hash: 7e3d20a52c68
 
 ### local-server-elevated
 - Asserts: an elevated and an unelevated Brindle, with no `BRINDLE_SERVER_DIR`, run separate servers (`run-elevated` and `run`), each listing only its own session.
@@ -2248,7 +1748,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: 8e89d106cf35
+- Hash: a4361bb7ce7b
 
 
 ## Batch: terminal
@@ -2891,16 +2391,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 
 ## Batch: windows
 
-### windows-conpty-host
-- Asserts: a cmd tab's console host under the holder is OpenConsole.exe (no conhost.exe), cmd.exe is the holder's child, Brindle has no console-host child, holders.log has the packaged-ConPTY line, and the screen shows `hello-host`.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. Every check but the screen reads the holder's process tree and log, which the real-process tier already reads on Windows: `remote-agent/tests/launch.rs::an_elevated_holder_s_conpty_host_runs_from_the_protected_extraction` lists a real holder's OpenConsole.exe children with `children_named`, but only when elevated and without the log line or the program's parent. `remote-agent/src/server/platform/windows/pty.rs::the_sessions_environment_picks_the_host` checks the packaged choice in-process only. Brindle runs no pseudoconsole of its own (docs/code-map.md: no in-process fallback), so "no host under Brindle" is a property of the client, checkable from a client-real-core test's own process. The screen text is held by every staying Windows shell case (windows-pwsh-integration, windows-flood-responsive). A's "the OS" is a real ConPTY under a real holder, which real-process tests run.
-- Lower tier: real-process, `remote-agent/tests/holder.rs` (Windows): spawn cmd through a holder, unelevated, and assert the holder's children hold OpenConsole.exe and cmd.exe and no conhost.exe, and its stderr log has `conpty: sessions use ConPTY ` (skipped as the PackagedConpty capability is today). Client side, `src/server/client`: a session started against a real `brindle-remote` leaves the test process with no OpenConsole/conhost child.
-- Harness: real-process, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 03f3d50ac009
-
 ### windows-passthrough
 - Asserts: a pwsh script's OSC 9 becomes a notification in BRINDLE_NOTIFY_LOG, its `?1000h`/`?1006h` set the mouse modes in the dump, and its OSC 11 query gets Brindle's e2e-theme answer, which the script reads back through the console input (`reply=ESC]11;rgb:1010/1414/1818`).
 - Verdict: MOVE
@@ -3000,7 +2490,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: 50b7a17fc26a
+- Hash: 54e2d763dfff
 
 ### windows-elevation-badge
 - Asserts: on an elevated runner the tab whose program runs elevated shows `tab=1 kind=privileged label="Administrator" draw=icon`; unelevated, no badge (and the elevated half skips).
@@ -3012,16 +2502,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 7ff732b1e684
 
-### windows-agent-batch-hint
-- Asserts: an agent profile whose command `my-agent` is a `.cmd` on the profile's PATH isn't started: the zone reads `state=not-started` with the server's cause naming the file and `cmd /c my-agent`, the prompt is disabled, and no session is left listed.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. Both judges agree the parts are tested and the join is run by no other staying Windows case: the holder's refusal `remote-agent/tests/holder.rs::a_bare_name_that_is_a_batch_file_fails_with_how_to_run_it` (Windows, the message names the file and `cmd /c`), and the zone's rendering of a `StartFailure::Refused` in `src/agent/view/tests.rs::the_alert_shows_a_batch_files_form_and_the_banner_the_reconnect`. A's KEEP rests on the join being composed nowhere below, which is the client-real-core harness the brief says to name rather than keep for. The Windows agent path itself stays held by windows-agent-prompt-stdin and windows-agent-attach.
-- Lower tier: a `src/server/client` test against a real `brindle-remote` on Windows: start an agent whose command is a batch file on the request's PATH (built as `agent::spawn` builds it from a profile), assert `StartFailure::Refused` with the hint and an empty listing; then the zone's dump line from that failure in the view fixture.
-- Harness: client-real-core, view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: 207b40b8d9fa
-
 ### windows-agent-prompt-stdin
 - Holds the composed path: an agent zone, Windows (`testing R19`)
 - Asserts: `brindle agent Fake -p -` takes its first prompt from standard input handed to the GUI binary as a file handle and through cmd's `<` (line ending dropped; the turn is answered `Hello!`). With no standard input handle at all it exits 2 at once, saying `brindle: -p - needs a file or pipe on standard input`.
@@ -3032,7 +2512,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Holds the join for: windows-agent-markdown (deleted as covered in parts, e2e-move-down)
 - Confidence: high
-- Hash: ab2b2a81bf02
+- Hash: 8ffea1b4286c
 
 ### windows-agent-attach
 - Holds the composed path: an agent zone, Windows (`testing R19`)
@@ -3044,26 +2524,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: medium
 - Hash: 0ad2e0633b39
-
-### windows-agent-continue
-- Asserts: an agent that offered resume exits after a turn; Tab then enter continues it: the new agent is a holder's child, is sent `session/resume` of `s1` and no `session/new`, the earlier turn shows once with the restart notice, the session is open, and `again` reaches only the new agent.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The server's continue by resume runs on Windows in `remote-agent/tests/agents.rs::an_exit_is_kept_for_its_conversation_and_continued_by_resume` (methods `initialize`, `session/resume` with `s1`, the restart notice, prompts to the new agent only); the zone's restart call and the events back in `src/agent/tests.rs::a_restart_sends_agent_restart_and_the_agent_comes_back_on_the_same_session`; the button one Tab away and enter in `src/agent/view/tests.rs::the_continue_button_and_agent_continue_restart_the_agent`. The join (Brindle's client sending `AGENT_RESTART` to a real Windows core) is client-real-core; the holder-parent check is a process listing a real-process test can add. A's reasons are both of those, neither inherently e2e.
-- Lower tier: client-real-core on Windows: restart an exited agent session from Brindle's client and assert the notice, `conversation s1`, and a prompt answered only by the new agent; extend the agents.rs test to assert the continued agent's parent is a holder.
-- Harness: client-real-core, real-process
-- Join held by: n/a
-- Confidence: medium
-- Hash: bd0e365d75e2
-
-### windows-agent-login
-- Asserts: a login at start offers two methods; the first chosen by keys shows logging in; Cancel login sends `$/cancel_request` and the late answer starts nothing; the second method logs in (`oauth-personal`, `api-key`, two `session/new`); the `-p` prompt is then sent once and answered.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The core and agent side runs on Windows in `remote-agent/tests/agents.rs::a_cancelled_login_sends_cancel_request_and_ignores_the_late_answer` (the cancel, the ignored late answer, the second login, the method order). The keys and buttons are `src/agent/view/tests.rs::the_login_questionnaire_chooses_then_logs_in_and_cancel_login`. The join is login and cancel requests from Brindle's client through a real core, the client-real-core harness; nothing needs a window or another launch. A's "the Windows holder of the login-at-start join" is a variant of the Windows agent path, which stays held by windows-agent-prompt-stdin and windows-agent-attach.
-- Lower tier: client-real-core on Windows with the scripted fake agent: login, cancel, login with the other method, asserting the zone's states and that the held first prompt goes once.
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 22368d5395dd
 
 ### windows-agent-login-withheld
 - Asserts: for a profile run through `cmd /c`, the agent's terminal login method is shown withheld ("the login can't be run through `cmd /c`") with no args. A tab from the prompt doesn't reach it, the prompt stays disabled, no login zone opens, and no `authenticate` is sent.

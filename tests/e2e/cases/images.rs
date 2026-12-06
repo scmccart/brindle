@@ -1,17 +1,18 @@
 //! A prompt's images and large texts (OpenSpec change `agents-prompt-images`):
 //! a PNG attached as if dropped (`--attach-file`, the debug hooks can't
-//! paste or drop), sent to the agent as image content; the image bounds;
-//! an image waiting with its prompt; a restore; and a 1 MiB output kept
-//! whole. The agent zones run the fake ACP agent, which sums up each
-//! prompt it is sent (`record-prompts`: an image's MIME type, size and the
-//! hash of its decoded bytes), so a case checks a large prompt without the
-//! agent recording all of it.
+//! paste or drop), sent to the agent as image content, on Windows; the
+//! image bounds; a restore; and a 1 MiB output kept whole. An image
+//! waiting with its prompt, and the Linux image send's client share, are
+//! `src/agent/view/tests/real_core/images.rs`'s. The agent zones run the
+//! fake ACP agent, which sums up each prompt it is sent (`record-prompts`:
+//! an image's MIME type, size and the hash of its decoded bytes), so a case
+//! checks a large prompt without the agent recording all of it.
 
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use super::agent::{READY, Script, from_shell, gate, says, stop, waited};
+use super::agent::{READY, Script, gate, says, stop, waited};
 use super::attach::{EMBEDS, NOTICE_SHOWN, send_output};
 use crate::brindle::Run;
 use crate::{Ctx, Outcome, Result, ensure};
@@ -126,57 +127,6 @@ fn kept_hashes(ctx: &Ctx) -> Vec<String> {
     hashes
 }
 
-/// The spec's "An image, for a local agent" and the image's way to the
-/// agent: a PNG attached as if dropped is a draft image, not a link, with
-/// its type and size; sent, the user message shows its image reference,
-/// closed, the draft is empty, and the agent receives image content with
-/// the file's MIME type and hash. The send runs no motion clock: once the
-/// turn has ended the window idles. Only Windows runs it
-/// (`windows-agent-image-attach`): on Linux, `agent-image-attach` moved to
-/// `src/agent/view/tests.rs`'s
-/// `a_send_with_an_image_lets_the_motion_clock_go_at_the_turns_end`.
-#[cfg_attr(not(windows), allow(dead_code))]
-pub fn attach(ctx: &Ctx) -> Result<Outcome> {
-    let prompts = ctx.dir.join("prompts.jsonl");
-    let shot = file(ctx, "shot.png", &SHOT)?;
-    let config = profile(ctx, "attach", answering(ready(&prompts, IMAGES), 1))?;
-    let out = Run::new(ctx, "attach")
-        .config(&config)
-        .agent("Fake")
-        .wait_for(READY)
-        .attach_file(&shot)
-        .wait_for(r#"draft index=0 kind=image type=png name="shot.png" bytes=166"#)
-        .send("what is it?")
-        .key("enter")
-        .dump_when(DONE)
-        .dump_at(12.0)
-        .run()?;
-    waited(&out)?;
-    ensure!(out.dump.agent_entry(1) == Some("user attachments=1 \"what is it?\""), "entries {:?}", out.dump.agent);
-    let attached = out.dump.agent_attached(1);
-    ensure!(
-        attached.len() == 1
-            && attached[0].starts_with("index=0 kind=image id=")
-            && attached[0].ends_with(r#"type=png name="shot.png" bytes=166 state=closed"#),
-        "attached {attached:?}"
-    );
-    ensure!(out.dump.agent_draft().is_empty(), "the draft stayed {:?}", out.dump.agent);
-    ensure!(out.dump.agent.iter().all(|line| !line.starts_with("working")), "a working row: {:?}", out.dump.agent);
-    ensure!(out.dump.motion.as_deref() == Some("stopped"), "motion {:?}", out.dump.motion);
-    let sent = summaries(&prompts)?;
-    let [parts] = sent.as_slice() else { return Err(format!("prompts {sent:?}")) };
-    let images = of(parts, "image");
-    let [image] = images.as_slice() else { return Err(format!("parts {parts:?}")) };
-    ensure!(
-        image["mimeType"] == "image/png" && image["bytes"] == SHOT.len() && image["hash"] == hash(&SHOT).as_str(),
-        "image {image}, expected {}",
-        hash(&SHOT)
-    );
-    ensure!(of(parts, "text").len() == 1, "parts {parts:?}");
-    ensure!(kept_hashes(ctx) == [hash(&SHOT)], "kept {:?}", kept_files(ctx));
-    Ok(Outcome::Pass)
-}
-
 /// The spec's image bounds for an agent on this machine: an image over 5
 /// MiB, and a third image bringing the prompt's to more than 8 MiB, are
 /// each refused on the notice line with the attachments before them kept;
@@ -224,59 +174,6 @@ pub fn bounds(ctx: &Ctx) -> Result<Outcome> {
         "third: config line {:?}",
         out.dump.config
     );
-    Ok(Outcome::Pass)
-}
-
-/// The spec's queue with an image: one attached and sent during a turn is
-/// uploaded, then waits with its prompt, counted, and reaches the agent as
-/// image content when the turn ends; a discarded one leaves no kept file.
-pub fn queue(ctx: &Ctx) -> Result<Outcome> {
-    let prompts = ctx.dir.join("queue.jsonl");
-    let shot = file(ctx, "shot.png", &SHOT)?;
-    let g1 = gate(ctx, "queue-1");
-    let script = ready(&prompts, IMAGES)
-        .step("expect session/prompt")
-        .step(format!("wait-file {}", g1.display()))
-        .step(stop("end_turn"));
-    let config = profile(ctx, "queue", answering(script, 1))?;
-    let run = Run::new(ctx, "queue")
-        .config(&config)
-        .agent("Fake")
-        .first_prompt("one")
-        .wait_for("turn=working")
-        .attach_file(&shot)
-        .wait_for("draft index=0 kind=image")
-        .send("two")
-        .key("enter")
-        .wait_for("queued waiting attachments=1 \"two\"");
-    let out = from_shell(run, &format!("touch '{}'", g1.display()), true).dump_when(DONE).dump_at(16.0).run()?;
-    waited(&out)?;
-    let sent = summaries(&prompts)?;
-    ensure!(sent.len() == 2 && of(&sent[0], "image").is_empty(), "queue: prompts {sent:?}");
-    let images = of(&sent[1], "image");
-    ensure!(images.len() == 1 && images[0]["hash"] == hash(&SHOT).as_str(), "queue: second prompt {:?}", sent[1]);
-
-    let prompts = ctx.dir.join("discard.jsonl");
-    let script = ready(&prompts, IMAGES).step("expect session/prompt").step(format!("wait-file {}", gate(ctx, "never").display()));
-    let config = profile(ctx, "discard", script)?;
-    let lone = file(ctx, "lone.png", &png(4096, 5))?;
-    let out = Run::new(ctx, "discard")
-        .config(&config)
-        .agent("Fake")
-        .first_prompt("one")
-        .wait_for("turn=working")
-        .attach_file(&lone)
-        .wait_for("draft index=0 kind=image")
-        .send("two")
-        .key("enter")
-        .wait_for("queued waiting attachments=1 \"two\"")
-        .action("agent_unqueue")
-        .dump_at(10.0)
-        .run()?;
-    waited(&out)?;
-    ensure!(!out.dump.agent.iter().any(|l| l.starts_with("queued")), "discard: queued {:?}", out.dump.agent);
-    let lone_hash = hash(&png(4096, 5));
-    ctx.scale().eventually(5.0, "the discarded image removed", || !kept_hashes(ctx).contains(&lone_hash))?;
     Ok(Outcome::Pass)
 }
 

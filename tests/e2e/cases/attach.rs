@@ -1,6 +1,8 @@
 //! A prompt's attachments (OpenSpec change `agents-prompt-context`): a
 //! terminal's last command's output sent to an agent zone, a file attached
-//! by its path, their bounds, the queue and a restore. The agent zones run
+//! by its path, an `@` word's file on Windows, their bounds, and a restore.
+//! The queue, the settings, and the `@` word on Linux are
+//! `src/agent/view/tests/real_core/attach.rs`'s. The agent zones run
 //! the fake ACP agent (`Case::needs_fake_agent`), which records the
 //! `session/prompt` parts it was sent; the kept texts are read from the
 //! case's cache directory (`common::server::cache_dir`).
@@ -283,67 +285,6 @@ pub fn file(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
-/// `agents-file-mentions` 5.1: `@ma` in the prompt lists the session
-/// directory's matching files, best first; down and enter take the second,
-/// which is attached as a link and leaves the text; the prompt sends it as a
-/// `resource_link`; and `@` alone lists every file, hidden entries and
-/// `.git` left out.
-pub fn mention(ctx: &Ctx) -> Result<Outcome> {
-    let work = ctx.dir.join("work");
-    for file in ["README.md", "src/main.rs", "docs/main.md", ".git/main.rs", ".env"] {
-        let path = work.join(file);
-        let parent = path.parent().ok_or_else(|| format!("{} has no parent", path.display()))?;
-        std::fs::create_dir_all(parent).map_err(|e| format!("making {}: {e}", parent.display()))?;
-        std::fs::write(&path, "x\n").map_err(|e| format!("writing {}: {e}", path.display()))?;
-    }
-    let received = ctx.dir.join("mention.jsonl");
-    let config = profile(ctx, "Fake", "mention", answering(ready(&received, "Fake Agent"), 1))?;
-    let out = Run::new(ctx, "mention")
-        .config(&config)
-        .agent("Fake")
-        .arg("-d")
-        .arg(&work.display().to_string())
-        .wait_for(READY)
-        .send("read @ma")
-        .wait_for(r#"completion files query="ma" highlighted=0"#)
-        .key("down")
-        .key("enter")
-        .wait_for(r#"draft index=0 kind=link path="docs/main.md" name="main.md""#)
-        .send("now")
-        .key("enter")
-        .wait_for(&answered())
-        .send("@")
-        // The last answer's rows show at once, filtered; the answer for
-        // `@` replaces them, the highlight kept on the same file.
-        .wait_for(r#"completion files query="""#)
-        .dump_at(20.0)
-        .run()?;
-    waited(&out)?;
-    ensure!(out.dump.agent_entry(1) == Some("user attachments=1 \"read now\""), "entries {:?}", out.dump.agent);
-    ensure!(
-        out.dump.agent_attached(1) == [r#"index=0 kind=link path="docs/main.md" name="main.md""#],
-        "attached {:?}",
-        out.dump.agent
-    );
-    ensure!(
-        out.dump.completion_rows == ["README.md", "src/main.rs", "docs/main.md"],
-        "every file, the shortest first: {:?}",
-        out.dump.completion_rows
-    );
-    let prompts = prompt_parts(&received)?;
-    let [parts] = prompts.as_slice() else { return Err(format!("prompts {prompts:?}")) };
-    let texts = parts_of(parts, "text");
-    ensure!(texts.len() == 1 && texts[0]["text"] == "read now", "the text as left: {parts:?}");
-    let links = parts_of(parts, "resource_link");
-    let [link] = links.as_slice() else { return Err(format!("parts {parts:?}")) };
-    let uri = link["uri"].as_str().unwrap_or_default();
-    ensure!(
-        uri.starts_with("file://") && uri.ends_with("/work/docs/main.md") && link["name"] == "main.md",
-        "link {link}"
-    );
-    Ok(Outcome::Pass)
-}
-
 /// A command printing `lines` lines of 59 zeros, each 60 bytes with its
 /// newline, then [`ZEROS_DONE`], which its own line doesn't show.
 fn zeros(lines: usize) -> String {
@@ -426,80 +367,6 @@ pub fn bounds(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
-/// The spec's queue with attachments: a prompt with one sent during a turn
-/// waits with its count, and the agent receives both when the turn ends; a
-/// held one sent again keeps it; a discarded one leaves no kept text.
-pub fn queue(ctx: &Ctx) -> Result<Outcome> {
-    let received = ctx.dir.join("queue.jsonl");
-    let g1 = gate(ctx, "queue-1");
-    let script = ready(&received, "Fake Agent")
-        .step("expect session/prompt")
-        .step(format!("wait-file {}", g1.display()))
-        .step(stop("end_turn"));
-    let config = profile(ctx, "Fake", "queue", answering(script, 1))?;
-    let run = Run::new(ctx, "queue").config(&config).agent("Fake").first_prompt("one").wait_for("turn=working");
-    let out = send_output(ctx, run, true, 2, "echo q-$((1+1))", "q-2")
-        .send("two")
-        .key("enter")
-        .wait_for("queued waiting attachments=1 \"two\"")
-        .action("activate_tab_2")
-        .send(&format!("touch '{}'\r", g1.display()))
-        .action("activate_tab_1")
-        .dump_when(&answered())
-        .dump_at(18.0)
-        .run()?;
-    waited(&out)?;
-    let prompts = prompt_parts(&received)?;
-    ensure!(prompts.len() == 2, "queue: prompts {prompts:?}");
-    let embedded = parts_of(&prompts[1], "resource");
-    ensure!(embedded.len() == 1 && embedded[0]["resource"]["text"] == "q-2", "queue: second prompt {:?}", prompts[1]);
-
-    let received = ctx.dir.join("held.jsonl");
-    let g1 = gate(ctx, "held-1");
-    let script = ready(&received, "Fake Agent")
-        .step("expect session/prompt")
-        .step(format!("wait-file {}", g1.display()))
-        .step(stop("max_tokens"));
-    let config = profile(ctx, "Fake", "held", answering(script, 1))?;
-    let run = Run::new(ctx, "held").config(&config).agent("Fake").first_prompt("one").wait_for("turn=working");
-    let out = send_output(ctx, run, true, 2, "echo h-$((1+1))", "h-2")
-        .send("two")
-        .key("enter")
-        .wait_for("queued waiting attachments=1 \"two\"")
-        .action("activate_tab_2")
-        .send(&format!("touch '{}'\r", g1.display()))
-        .action("activate_tab_1")
-        .wait_for("queued held reason=stopped:max_tokens resend=yes attachments=1 \"two\"")
-        .action("agent_resend")
-        .dump_when(&answered())
-        .dump_at(20.0)
-        .run()?;
-    waited(&out)?;
-    let prompts = prompt_parts(&received)?;
-    ensure!(prompts.len() == 2, "held: prompts {prompts:?}");
-    let embedded = parts_of(&prompts[1], "resource");
-    ensure!(embedded.len() == 1 && embedded[0]["resource"]["text"] == "h-2", "held: sent again {:?}", prompts[1]);
-
-    let received = ctx.dir.join("discard.jsonl");
-    let script = ready(&received, "Fake Agent")
-        .step("expect session/prompt")
-        .step(format!("wait-file {}", gate(ctx, "never").display()));
-    let config = profile(ctx, "Fake", "discard", script)?;
-    let run = Run::new(ctx, "discard").config(&config).agent("Fake").first_prompt("one").wait_for("turn=working");
-    let out = send_output(ctx, run, true, 2, "echo d-$((1+1))", "d-2")
-        .send("two")
-        .key("enter")
-        .wait_for("queued waiting attachments=1 \"two\"")
-        .action("agent_unqueue")
-        .dump_at(14.0)
-        .run()?;
-    waited(&out)?;
-    ensure!(!out.dump.agent.iter().any(|l| l.starts_with("queued")), "discard: queued {:?}", out.dump.agent);
-    let root = attachments_root(ctx);
-    ensure!(!kept_texts(&root).iter().any(|t| t == "d-2"), "discard: kept {:?}", kept_files(&root));
-    Ok(Outcome::Pass)
-}
-
 /// The spec's restore: quit with a sent prompt's attachment in the
 /// conversation and a waiting prompt's; the relaunched zone shows both,
 /// and the session's attachment directory still holds their texts.
@@ -531,61 +398,6 @@ pub fn restore(ctx: &Ctx) -> Result<Outcome> {
     let root = attachments_root(ctx);
     ensure!(kept_texts(&root) == ["a-1", "b-2"], "restored: kept {:?}", kept_files(&root));
     ensure!(prompt_parts(&received)?.len() == 1, "restored: prompts {:?}", prompt_parts(&received)?);
-    Ok(Outcome::Pass)
-}
-
-/// The spec's attachment settings: `[agent] attachments_dir` is where a
-/// local agent's text is kept; `attachments_keep_days = 0` leaves no
-/// directory once the zone is closed; a keep time out of range shows the
-/// config line.
-pub fn settings(ctx: &Ctx) -> Result<Outcome> {
-    let received = ctx.dir.join("dir.jsonl");
-    let dir = ctx.dir.join("kept");
-    let config = format!("\n[agent]\nattachments_dir = '{}'\n", dir.display())
-        + &profile(ctx, "Fake", "dir", answering(ready(&received, "Fake Agent"), 1))?;
-    let run = Run::new(ctx, "dir").config(&config).agent("Fake").wait_for(READY);
-    let out = send_output(ctx, run, true, 2, "echo k-$((1+1))", "k-2")
-        .send("look")
-        .key("enter")
-        .dump_when(&answered())
-        .dump_at(12.0)
-        .run()?;
-    waited(&out)?;
-    ensure!(kept_texts(&dir) == ["k-2"], "dir: kept {:?} in {}", kept_files(&dir), dir.display());
-    let prompts = prompt_parts(&received)?;
-    let uri = prompts.first().and_then(|parts| parts_of(parts, "resource").first().map(|r| r["resource"]["uri"].clone()));
-    let uri = uri.and_then(|uri| uri.as_str().map(str::to_string)).unwrap_or_default();
-    ensure!(uri_path(&uri)?.starts_with(&dir), "dir: the agent was given {uri}");
-
-    let received = ctx.dir.join("zero.jsonl");
-    let config = "\n[agent]\nattachments_keep_days = 0\n".to_string()
-        + &profile(ctx, "Fake", "zero", answering(ready(&received, "Fake Agent"), 1))?;
-    let run = Run::new(ctx, "zero").config(&config).agent("Fake").wait_for(READY);
-    let out = send_output(ctx, run, true, 2, "echo z-$((1+1))", "z-2")
-        .send("look")
-        .key("enter")
-        .wait_for(&answered())
-        .action("close_tab")
-        .wait_for("$ ")
-        .dump_at(14.0)
-        .run()?;
-    waited(&out)?;
-    ensure!(out.dump.tabs.len() == 1, "zero: tabs {:?}", out.dump.tabs);
-    let root = attachments_root(ctx);
-    ctx.scale().eventually(5.0, "the store removed", || kept_files(&root).is_empty() && std::fs::read_dir(&root).map_or(true, |mut d| d.next().is_none()))?;
-
-    let config = "\n[agent]\nattachments_keep_days = -3\n".to_string()
-        + &profile(ctx, "Fake", "range", ready(&ctx.dir.join("range.jsonl"), "Fake Agent"))?;
-    let out = Run::new(ctx, "range")
-        .config(&config)
-        .agent("Fake")
-        .dump_when(READY)
-        .dump_when("agent.attachments_keep_days")
-        .dump_at(4.0)
-        .run()?;
-    waited(&out)?;
-    let line = out.dump.config.as_deref().unwrap_or_default();
-    ensure!(line.contains("agent.attachments_keep_days"), "range: config line {:?}", out.dump.config);
     Ok(Outcome::Pass)
 }
 

@@ -28,7 +28,9 @@
 //!   sent again. The others wait for the next link.
 //!   - **Local:** a core is started if none appears within [`START_AFTER`],
 //!     and every session is lost when none answers within
-//!     [`RECONNECT_LIMIT`]. A request waits up to [`REQUEST_LIMIT`].
+//!     [`RECONNECT_LIMIT`]. A request waits up to [`REQUEST_LIMIT`]. It
+//!     reconnects only while anything uses it (`State::reconnect_step`):
+//!     one that nothing does ends at once, and the next tab makes another.
 //!   - **Relay:** attempts back off ([`relay::backoff`]) with no time limit,
 //!     and requests wait as long as it takes. A session is lost only when
 //!     the reconnected core's `LIST` lacks it. Each loss writes a dim line
@@ -684,6 +686,28 @@ enum Next {
     End,
 }
 
+/// What a local connection whose link is down does next
+/// ([`State::reconnect_step`]).
+#[derive(Debug, PartialEq, Eq)]
+enum Reconnect {
+    /// Try the core again, starting one when it is time.
+    Attempt,
+    /// Nothing uses the connection: it ends without a core, for this
+    /// reason, now its [`State::ended`].
+    Unused(String),
+    /// No core answered within the limit: it ends, its sessions lost.
+    GaveUp,
+}
+
+/// Why a local connection stopped reconnecting ([`Connection::reconnect_local`]).
+enum LocalEnd {
+    /// Nothing used it ([`Reconnect::Unused`]).
+    Unused(String),
+    /// Its core is lost: none answered in time, it refused this Brindle, or
+    /// the new link couldn't be used.
+    Lost(String),
+}
+
 /// What a relay connection's idle thread does after a look
 /// ([`State::idle_step`]).
 #[derive(Debug, PartialEq, Eq)]
@@ -898,6 +922,25 @@ impl State {
         IdleStep { given_up, then: Then::Wait(wait) }
     }
 
+    /// Whether a local connection whose link went down for `why`, `elapsed`
+    /// ago, tries its core again. It does while anything uses it
+    /// ([`State::in_use`]: a session shown, a request waiting, a carried
+    /// attach among them, or a `CLOSE` to write) and `limit` hasn't passed.
+    /// Once nothing does, it ends, whatever the time: no tab is left to
+    /// tell, and the next one makes a new connection. That end is marked
+    /// here, under the state lock, so no request slips in to wait on it.
+    fn reconnect_step(&mut self, elapsed: Duration, limit: Duration, why: &str) -> Reconnect {
+        if !self.in_use() {
+            let reason = format!("{why}, and nothing used the connection");
+            self.ended = Some(reason.clone());
+            return Reconnect::Unused(reason);
+        }
+        match elapsed >= limit {
+            true => Reconnect::GaveUp,
+            false => Reconnect::Attempt,
+        }
+    }
+
     /// The link went down. The requests written on it are taken out and
     /// given back as unanswered, since their answers are gone, except
     /// attaches, which are carried over for the next link's listing to
@@ -1080,6 +1123,10 @@ pub struct Connection {
     /// reports and the registry ([`Connection::id`]).
     id: u64,
     report: Option<Report>,
+    /// A local connection's reader thread, for tests that see it end
+    /// ([`Connection::reader_finished`]).
+    #[cfg(test)]
+    reader: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 /// Lets a starting session's tab let go of its request while it waits:
@@ -1151,6 +1198,8 @@ impl Connection {
             eager: AtomicBool::new(eager),
             id: next_connection_id(),
             report,
+            #[cfg(test)]
+            reader: Mutex::new(None),
         });
         (this, queue)
     }
@@ -1167,10 +1216,23 @@ impl Connection {
             .name("server-writer".into())
             .spawn(move || writing.write_loop(queue))?;
         let reading = this.clone();
-        std::thread::Builder::new()
+        let reader = std::thread::Builder::new()
             .name("server-reader".into())
             .spawn(move || reading.run_local(link.reader))?;
+        #[cfg(test)]
+        {
+            *this.reader.lock() = Some(reader);
+        }
+        #[cfg(not(test))]
+        drop(reader);
         Ok(this)
+    }
+
+    /// Whether a local connection's reader thread has ended: it stops
+    /// reading, and reconnecting, only when the connection ends.
+    #[cfg(test)]
+    pub(super) fn reader_finished(&self) -> bool {
+        self.reader.lock().as_ref().is_some_and(std::thread::JoinHandle::is_finished)
     }
 
     /// A connection to a remote endpoint's core through relays that `dial`
@@ -1644,11 +1706,15 @@ impl Connection {
         let Transport::Local(endpoint) = &self.transport else { unreachable!("a local connection") };
         loop {
             let reason = self.read(&mut BufReader::with_capacity(READ_BUFFER, reader), None).local_text();
-            log::warn!("terminal server connection ended ({reason}); reconnecting");
+            log::warn!("terminal server connection ended ({reason})");
             self.disconnected(&reason);
-            match self.reconnect_local(endpoint) {
+            match self.reconnect_local(endpoint, &reason) {
                 Ok(next) => reader = next,
-                Err(reason) => {
+                Err(LocalEnd::Unused(reason)) => {
+                    log::info!("not reconnecting to the terminal server: nothing uses the connection");
+                    return self.ended(&reason);
+                }
+                Err(LocalEnd::Lost(reason)) => {
                     log::warn!("terminal server lost: {reason}");
                     return self.ended(&reason);
                 }
@@ -2397,22 +2463,30 @@ impl Connection {
     }
 
     /// Connects again with the same token, starting a core if none appears
-    /// within [`START_AFTER`], for at most [`RECONNECT_LIMIT`]. Then asks
-    /// for the session list and hands the writer the new stream.
-    fn reconnect_local(&self, endpoint: &Endpoint) -> std::result::Result<Box<dyn Read + Send>, String> {
+    /// within [`START_AFTER`], for at most [`RECONNECT_LIMIT`], and only
+    /// while anything uses the connection ([`State::reconnect_step`]), the
+    /// link having gone down for `why`. Then asks for the session list and
+    /// hands the writer the new stream.
+    fn reconnect_local(&self, endpoint: &Endpoint, why: &str) -> std::result::Result<Box<dyn Read + Send>, LocalEnd> {
         let started = Instant::now();
         let mut next_start = START_AFTER;
         // The latest error of an attempt, for the line that says it gave up.
         let mut last: Option<String> = None;
         loop {
             let elapsed = started.elapsed();
-            if elapsed >= RECONNECT_LIMIT {
-                return Err(reconnect_gave_up(RECONNECT_LIMIT, last.as_deref()));
+            match self.state.lock().reconnect_step(elapsed, RECONNECT_LIMIT, why) {
+                Reconnect::Attempt => {}
+                Reconnect::Unused(reason) => return Err(LocalEnd::Unused(reason)),
+                Reconnect::GaveUp => return Err(LocalEnd::Lost(reconnect_gave_up(RECONNECT_LIMIT, last.as_deref()))),
             }
             match super::try_connect(endpoint) {
                 Ok(Some(stream)) => match super::hello_offering(stream, &self.token, self.offer) {
-                    Ok(connected) => return self.resume_local(connected).map_err(|error| format!("{error:#}")),
-                    Err(error) if error.downcast_ref::<Refused>().is_some() => return Err(format!("{error:#}")),
+                    Ok(connected) => {
+                        return self.resume_local(connected).map_err(|error| LocalEnd::Lost(format!("{error:#}")));
+                    }
+                    Err(error) if error.downcast_ref::<Refused>().is_some() => {
+                        return Err(LocalEnd::Lost(format!("{error:#}")));
+                    }
                     Err(error) => {
                         log::debug!("reconnecting: {error:#}");
                         last = Some(format!("{error:#}"));
@@ -5759,7 +5833,8 @@ mod tests {
         let (sink, _tab) = fake::sink();
         let running = connection.spawn(spawn_request(&[]), sink, None).unwrap();
         assert!(matches!(far.next(), ToCore::Spawn(_)));
-        assert!(connection.flush(Instant::now()), "nothing is left to write");
+        // The far end may read the SPAWN before the writer counts it written.
+        assert!(connection.flush(Instant::now() + limit(Duration::from_secs(10))), "nothing is left to write");
 
         // Stalled: the DETACH is queued, not written, by the deadline.
         let detach = ToCore::Detach(Detach { session: running.id(), layout: None });
@@ -6630,6 +6705,47 @@ mod tests {
         for (what, state) in [("shown", shown), ("requested", requested), ("hooked", hooked), ("closing", closing)] {
             assert!(state.in_use(), "{what}");
         }
+    }
+
+    /// A local connection whose link went down tries its core again while
+    /// anything uses it, until the limit; once nothing does, it ends at
+    /// once, marked ended under the lock, so no request waits on it.
+    #[test]
+    fn a_local_connection_reconnects_only_while_it_is_in_use_and_within_its_limit() {
+        let (limit, secs) = (Duration::from_secs(15), Duration::from_secs);
+        let why = "the terminal server closed the connection";
+        let (sink, _tab) = fake::sink();
+        let mut shown = State::default();
+        shown.show(1, Shown::new(sink, None));
+        let mut carried = State::default();
+        let (attach, _) = attach_waiting(2, attach_request(7));
+        carried.requests.insert(2, Pending { waiting: attach, sent: Sent::Carried });
+        let mut closing = State::default();
+        closing.closing(3, Instant::now());
+        let mut hooked = State::default();
+        hooked.on_listing.push(hook());
+        for (what, mut state) in [("shown", shown), ("carried", carried), ("closing", closing), ("hooked", hooked)] {
+            assert_eq!(state.reconnect_step(Duration::ZERO, limit, why), Reconnect::Attempt, "{what}");
+            assert_eq!(state.reconnect_step(limit - secs(1), limit, why), Reconnect::Attempt, "{what}");
+            assert_eq!(state.reconnect_step(limit, limit, why), Reconnect::GaveUp, "{what}");
+            // Ended by the reader, with its sessions lost, not here.
+            assert_eq!(state.ended, None, "{what}");
+        }
+
+        let unused = "the terminal server closed the connection, and nothing used the connection";
+        let mut state = State::default();
+        assert_eq!(state.reconnect_step(Duration::ZERO, limit, why), Reconnect::Unused(unused.into()));
+        assert_eq!(state.ended.as_deref(), Some(unused));
+        // Its last session went while it reconnected.
+        let (sink, _tab) = fake::sink();
+        let mut state = State::default();
+        state.show(1, Shown::new(sink, None));
+        assert_eq!(state.reconnect_step(secs(1), limit, why), Reconnect::Attempt);
+        state.sessions.clear();
+        assert_eq!(state.reconnect_step(secs(2), limit, why), Reconnect::Unused(unused.into()));
+        // Unused past the limit too: nothing is left to lose.
+        let mut state = State::default();
+        assert_eq!(state.reconnect_step(limit, limit, why), Reconnect::Unused(unused.into()));
     }
 
     /// 4.4: the `CLOSE`s are due `limit` after the oldest was queued, while

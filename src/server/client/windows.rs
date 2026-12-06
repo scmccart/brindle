@@ -294,6 +294,121 @@ pub fn image_of(pid: u32) -> io::Result<PathBuf> {
     win::image_path_of(pid)
 }
 
+/// The tests' check for what a server left running (`real_core`): every
+/// process whose image is under `endpoint`'s copies directory (`<dir>\bin`,
+/// which every role runs from), with that image; or why the process list
+/// couldn't be taken. The directory is compared in its long form, as images
+/// are named, however the temporary directory is spelled (the images' too).
+#[cfg(test)]
+pub fn server_processes(endpoint: &Endpoint) -> io::Result<Vec<(u32, String)>> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
+
+    let spelled = |path: &Path| {
+        let text = path.to_string_lossy().replace('/', "\\").to_lowercase();
+        text.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(text)
+    };
+    let Ok(copies) = std::fs::canonicalize(&endpoint.copies) else {
+        // No copies, so nothing runs from one.
+        return Ok(Vec::new());
+    };
+    let copies = spelled(&copies);
+    let mut pids = Vec::new();
+    // SAFETY: a process snapshot, walked with a correctly sized entry and
+    // closed afterwards.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).map_err(os)?;
+        let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let first = Process32FirstW(snapshot, &mut entry);
+        let mut more = first.is_ok();
+        while more {
+            pids.push(entry.th32ProcessID);
+            // The end of the list is also a failure of `Process32NextW`.
+            more = Process32NextW(snapshot, &mut entry).is_ok();
+        }
+        CloseHandle(snapshot).ok();
+        first.map_err(os)?;
+    }
+    Ok(pids
+        .into_iter()
+        .filter_map(|pid| {
+            let image = image_of(pid).ok()?;
+            // A process started through an 8.3 spelling of the directory
+            // (`RUNNER~1` in a runner's `%TEMP%`) names its image so.
+            let image = std::fs::canonicalize(&image).unwrap_or(image);
+            let under = spelled(&image).strip_prefix(&copies).is_some_and(|rest| rest.starts_with('\\'));
+            under.then(|| (pid, image.display().to_string()))
+        })
+        .collect())
+}
+
+/// The pid that started `pid`, if it is running (and may be another
+/// process's pid by now, where its parent has exited): the tests' check
+/// of which role owns a session's program.
+#[cfg(test)]
+pub fn parent_of(pid: u32) -> io::Result<Option<u32>> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
+
+    let mut parent = None;
+    // SAFETY: a process snapshot, walked with a correctly sized entry and
+    // closed afterwards.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).map_err(os)?;
+        let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let first = Process32FirstW(snapshot, &mut entry);
+        let mut more = first.is_ok();
+        while more {
+            if entry.th32ProcessID == pid {
+                parent = Some(entry.th32ParentProcessID);
+                break;
+            }
+            // The end of the list is also a failure of `Process32NextW`.
+            more = Process32NextW(snapshot, &mut entry).is_ok();
+        }
+        CloseHandle(snapshot).ok();
+        first.map_err(os)?;
+    }
+    Ok(parent)
+}
+
+/// The tests' check for what a process started: the image file names of
+/// the running processes whose parent is `pid`, or why the process list
+/// couldn't be taken.
+#[cfg(test)]
+pub fn child_images(pid: u32) -> io::Result<Vec<String>> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
+
+    let mut images = Vec::new();
+    // SAFETY: a process snapshot, walked with a correctly sized entry and
+    // closed afterwards.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).map_err(os)?;
+        let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let first = Process32FirstW(snapshot, &mut entry);
+        let mut more = first.is_ok();
+        while more {
+            if entry.th32ParentProcessID == pid {
+                let name = &entry.szExeFile;
+                let len = name.iter().position(|&unit| unit == 0).unwrap_or(name.len());
+                images.push(String::from_utf16_lossy(&name[..len]));
+            }
+            // The end of the list is also a failure of `Process32NextW`.
+            more = Process32NextW(snapshot, &mut entry).is_ok();
+        }
+        CloseHandle(snapshot).ok();
+        first.map_err(os)?;
+    }
+    Ok(images)
+}
+
 /// Ends the process `pid`, a helper command this process started.
 pub fn kill(pid: u32) {
     // SAFETY: opens a process by pid; the handle is owned at once.

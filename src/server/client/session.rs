@@ -619,6 +619,7 @@ mod tests {
     use crate::agent::transcript::{
         AgentState, Entry, EntryId, Event, HoldReason, PermissionOutcome, Slot, StopReason, Transcript, TurnState,
     };
+    use crate::server::client::real_core::RealCore;
     use crate::server::client::sys::Listener;
     use crate::server::client::{Attaching, Endpoint, Stream, connect};
     use brindle_remote_protocol::Frame;
@@ -1740,13 +1741,17 @@ mod tests {
     fn shows(feed: &mut Feed, what: &str, mut done: impl FnMut(&Transcript) -> bool) -> Vec<AgentEvent> {
         let mut life = Vec::new();
         until(what, Duration::from_secs(10), || {
+            // The state first, then the events: the reader sends an answer
+            // to the feed before it folds what the core sent after it, so
+            // every event before the state seen is in the feed by now.
+            let shown = done(feed.shared.lock().transcript());
             while let Ok(Some(event)) = feed.events.try_next() {
                 feed.took([&event]);
                 if event != AgentEvent::Changed {
                     life.push(event);
                 }
             }
-            done(feed.shared.lock().transcript()).then_some(())
+            shown.then_some(())
         });
         life
     }
@@ -2268,18 +2273,11 @@ mod tests {
     /// protocol 4 (the offer passed to the dial; Brindle's own stays at 1–3)
     /// starts `brindle-fake-acp-agent`, runs a turn through it, and a panic
     /// in the sink (the fault switch's marker in the agent's answer) breaks
-    /// the session, which is detached and still listed. Ignored only
-    /// because it needs the built helpers:
-    /// `BRINDLE_TEST_SERVER_HELPER=target/debug/brindle-remote
-    /// BRINDLE_FAKE_ACP_AGENT=target/debug/brindle-fake-acp-agent
-    /// cargo test -p brindle a_real_core_runs -- --ignored`.
+    /// the session, which is detached and still listed. The core and the
+    /// fake agent are the built ones ([`RealCore`]).
     #[test]
-    #[ignore = "needs BRINDLE_TEST_SERVER_HELPER and BRINDLE_FAKE_ACP_AGENT, built helpers"]
     fn a_real_core_runs_an_agent_session_and_a_broken_one_stays_listed() {
-        let helper = std::path::PathBuf::from(std::env::var_os("BRINDLE_TEST_SERVER_HELPER").expect("the helper"));
-        let fake = std::env::var("BRINDLE_FAKE_ACP_AGENT").expect("the fake agent");
-        let temp = temp_dir("agent-real");
-        let script = temp.join("agent.script");
+        let Some(mut real) = RealCore::new("agent-broken") else { return };
         let chunk = |text: &str| {
             let update = serde_json::json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}});
             let message = serde_json::json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update": update}});
@@ -2297,37 +2295,31 @@ mod tests {
             chunk("says BRINDLE-FAULT-REAL"),
             r#"respond {"stopReason":"end_turn"}"#.into(),
         ];
-        std::fs::write(&script, lines.join("\n") + "\n").unwrap();
+        let script = real.agent_script(&lines);
 
-        // Left for the core to make: a Linux core refuses a directory that
-        // isn't private.
-        let dir = temp.join("server");
-        let endpoint = Endpoint::at(helper.clone(), dir.clone());
-        let connected = crate::server::client::connect_offering(&endpoint, "agent-real", client::PROTOCOLS).unwrap();
-        assert_eq!(connected.welcome.protocol, 4);
-        let connection = Connection::start(endpoint, "agent-real", connected).unwrap();
-        let starting = connection.clone();
-        let request = AgentSpawnRequest {
-            command: fake,
-            args: vec![script.display().to_string()],
-            cwd: None,
-            env: BTreeMap::new(),
-            profile: "Fake".into(),
-            conversation: None,
-            start: None,
-            keeping: Default::default(),
-            options: Vec::new(),
-            terminals: true,
-        };
+        // Client protocol 4, which agent sessions need.
+        let connection = real.connect("agent-real", client::PROTOCOLS);
         let (sink, mut feed) = AgentSink::with_fault(Some(b"BRINDLE-FAULT-REAL".to_vec()));
-        let session = Session::start_agent_with(move || Ok(starting), request, Box::new(sink));
+        let session = real.spawn_agent(&connection, &script, Box::new(sink));
         let ready = |log: &Transcript| matches!(log.agent(), AgentState::Ready { .. });
-        shows(&mut feed, "the agent ready", ready);
-        let (id, _) = until("the session running", Duration::from_secs(10), || session.id_and_key());
+        // The agent may be ready before the session is handed over, whose
+        // `SessionRunning` would come amid the turn's events.
+        match shows(&mut feed, "the agent ready", ready).as_slice() {
+            [] => assert_eq!(next_life(&mut feed), AgentEvent::SessionRunning),
+            [AgentEvent::SessionRunning] => {}
+            other => panic!("unexpected life events: {other:?}"),
+        }
+        let (id, _) = session.id_and_key().expect("running");
 
         let req = session.prompt("hi").unwrap();
         let ended = |log: &Transcript| says(log).len() == 2 && *log.turn() == TurnState::Ended { stop: StopReason::EndTurn };
-        assert_eq!(shows(&mut feed, "the turn's end", ended), [reply(req)]);
+        // The fold may show the end before the test took the reply's
+        // event: the reader folds into the shared log and queues events.
+        let mut life = shows(&mut feed, "the turn's end", ended);
+        if life.is_empty() {
+            life.push(next_life(&mut feed));
+        }
+        assert_eq!(life, [reply(req)]);
         assert_eq!(says(feed.shared.lock().transcript()), ["user: hi", "agent: hello back"]);
         let listed = connection.list().unwrap();
         let info = listed.iter().find(|info| info.session == id).expect("listed");
@@ -2353,12 +2345,8 @@ mod tests {
         };
         until("the session listed, detached", Duration::from_secs(10), detached);
 
-        let stop = crate::server::hide_window(&mut std::process::Command::new(&helper))
-            .arg("stop")
-            .env("BRINDLE_SERVER_DIR", &dir)
-            .output()
-            .unwrap();
-        assert!(stop.status.success(), "{stop:?}");
+        // `brindle-remote stop`, and every process of the server gone.
+        real.stop();
     }
 
     /// 4.2: a request written when the link drops is answered all the same,
@@ -2536,7 +2524,12 @@ mod tests {
         let (sink, mut feed) = AgentSink::with_fault(None);
         let request = AttachRequest { session: AGENT, key: SessionKey::from_wire("k7"), when: Attaching::Now { cols: 0, rows: 0 } };
         let session = Session::attach_with(move || Ok(connection), request, Box::new(sink));
-        shows(&mut feed, "the page", |log| log.entries().count() == 2 && log.window().is_some());
+        let mut life = shows(&mut feed, "the page", |log| log.entries().count() == 2 && log.window().is_some());
+        // A fetch goes only once the session is handed over, which may come
+        // after its replay was folded.
+        while !life.contains(&AgentEvent::SessionRunning) {
+            life.push(next_life(&mut feed));
+        }
         assert!(matches!(recv(&core), ToCore::Attach(_)));
         feed.shared.lock().take_changes();
 

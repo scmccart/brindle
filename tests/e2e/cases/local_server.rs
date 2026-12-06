@@ -1174,19 +1174,6 @@ pub fn attach_flag(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
-/// A second Brindle with `FOO=2` gives its tabs `FOO=2`, though the first
-/// Brindle (`FOO=1`) started the server.
-pub fn env(ctx: &Ctx) -> Result<Outcome> {
-    let shown = sh("echo foo-$FOO-x\r", "\"foo-$env:FOO-x\"\r");
-    let first = Run::new(ctx, "first").keep_detached().env("FOO", "1").prompt().send(&shown).dump_at(later(8.0));
-    let second = Run::new(ctx, "second").keep_detached().env("FOO", "2").prompt().send(&shown).dump_at(later(4.0));
-    let (first, second) = two_processes(ctx, first, second)?;
-    screen_has(&first, "foo-1-x")?;
-    screen_has(&second, "foo-2-x")?;
-    ensure!(!second.dump.screen.concat().contains("foo-1-x"), "second: {:?}", second.dump.screen);
-    Ok(Outcome::Pass)
-}
-
 /// Kills the core, then waits for another core and for the session
 /// `listed` to be attached again with the same pid.
 fn restart_core(srv: &Server, listed: &Listed) -> Result {
@@ -1369,28 +1356,6 @@ pub fn replay_quiet(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
-/// The session's holder killed: the tab stays, with its screen and a
-/// "session lost" line.
-pub fn holder_lost(ctx: &Ctx) -> Result<Outcome> {
-    let srv = Server::of(ctx);
-    let out = Run::new(ctx, "run")
-        .keep_detached()
-        .prompt()
-        .send(&format!("{}\r", echo_sum("before", 1, 1)))
-        .wait_for("before-2")
-        .call_at(later(2.0), move |_| {
-            let listed = srv.attached(10.0)?;
-            let holder = parent(listed.pid)?.filter(|&pid| is_holder(pid)).ok_or("no holder")?;
-            kill(holder)
-        })
-        .dump_at(later(6.0))
-        .run()?;
-    ensure!(out.dump.tabs.len() == 1, "tabs: {:?}", out.dump.tabs);
-    screen_has(&out, "before-2")?;
-    screen_has(&out, "Session lost:")?;
-    Ok(Outcome::Pass)
-}
-
 /// The holder and then the core of a tab's session killed, so the next core
 /// starts its ids again and a new tab's session gets the lost one's id. The
 /// lost tab, typed into and closed, reaches nothing: the new tab's program
@@ -1511,36 +1476,6 @@ pub fn sink_panic(ctx: &Ctx) -> Result<Outcome> {
         sessions.iter().any(|s| !s.attached && s.pid == shell)
     })?;
     ensure!(alive(shell), "the let-go session's shell {shell} ended with Brindle");
-    Ok(Outcome::Pass)
-}
-
-/// What the case sets `BRINDLE_TEST_HOLDER_PANIC` to: a holder panics
-/// handling an `INPUT` whose bytes hold it.
-const HOLDER_FAULT: &str = "brindle-test-holder-panic";
-
-/// A failure of the session's holder on one input (the fault switch
-/// `BRINDLE_TEST_HOLDER_PANIC`) is reported in the tab as a notice line,
-/// and the session keeps taking input: a command typed after it runs, and
-/// the line is on the screen once.
-pub fn session_error(ctx: &Ctx) -> Result<Outcome> {
-    let out = Run::new(ctx, "run")
-        .env("BRINDLE_TEST_HOLDER_PANIC", HOLDER_FAULT)
-        .prompt()
-        .send(HOLDER_FAULT)
-        .wait_for("the holder failed handling INPUT")
-        .send(&format!("{}\r", echo_sum("ok", 1, 1)))
-        .wait_for("ok-2")
-        .dump_at(later(8.0))
-        .run()?;
-    ensure!(
-        out.dump.wait_timeouts.is_empty() && out.dump.wait_pending.is_empty(),
-        "waits that gave up: {:?}, still waiting: {:?}",
-        out.dump.wait_timeouts,
-        out.dump.wait_pending
-    );
-    let text = out.dump.screen.join("\n");
-    let notices = text.matches("the terminal server: the holder failed handling INPUT").count();
-    ensure!(notices == 1, "the notice is on the screen {notices} times: {text:?}");
     Ok(Outcome::Pass)
 }
 

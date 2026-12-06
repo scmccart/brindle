@@ -47,8 +47,20 @@ pub fn limit(base: Duration) -> Duration {
 
 /// Polls `condition` until it holds (true) or [`limit`]`(limit)` has passed
 /// (false).
-pub fn eventually(limit: Duration, mut condition: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + self::limit(limit);
+pub fn eventually(limit: Duration, condition: impl FnMut() -> bool) -> bool {
+    polled_until(Instant::now() + self::limit(limit), condition)
+}
+
+/// As [`eventually`], within `app_limit`, one of the app's own limits that
+/// the condition may come only after, unscaled (`testing R5`), and then
+/// [`limit`]`(limit)`. Only Linux tests use it.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub fn eventually_past(app_limit: Duration, limit: Duration, condition: impl FnMut() -> bool) -> bool {
+    polled_until(Instant::now() + app_limit + self::limit(limit), condition)
+}
+
+/// Polls `condition` until it holds (true) or `deadline` has passed (false).
+fn polled_until(deadline: Instant, mut condition: impl FnMut() -> bool) -> bool {
     loop {
         if condition() {
             return true;

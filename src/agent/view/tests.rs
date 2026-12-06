@@ -12,6 +12,9 @@ use crate::agent::transcript::{
     TurnState,
 };
 
+/// The zone over Brindle's client and a real core.
+mod real_core;
+
 struct Fixture {
     zone: Zone,
     view: Entity<AgentView>,
