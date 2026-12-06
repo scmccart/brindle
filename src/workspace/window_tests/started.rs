@@ -172,6 +172,25 @@ fn a_new_tabs_and_a_splits_starts_ask_for_their_profile_directory_command_and_en
     assert_eq!(s.sinks.len(), 5, "a fed terminal for each start");
 }
 
+/// Task 7.1 (design D6): the settings a test builds name the test's own
+/// config file, not the user's, and Open Config starts the editor on that
+/// file, the path it takes from the settings.
+#[test]
+fn the_settings_name_the_tests_config_file_and_open_config_edits_it() {
+    let mut s = Started::new(STARTS);
+    let path = s.w.config_path();
+    let named = s.w.cx.update(|_, cx| Settings::get(cx).config_path().to_path_buf());
+    assert_eq!(named, path, "the settings' config file");
+    assert_eq!(s.w.config_text(), STARTS, "the test's config file holds its config");
+    s.starts.take_terminals();
+    s.action("open_config");
+    let asked = s.starts.take_terminals();
+    let [editor] = asked.as_slice() else { panic!("not one start: {asked:?}") };
+    let (_, args) = editor.command.as_ref().expect("the editor's command");
+    let path = path.to_string_lossy();
+    assert!(args.iter().any(|arg| arg.contains(&*path)), "the editor doesn't open {path}: {editor:?}");
+}
+
 // ---- splitting, focusing, and closing zones (e2e `zones-*`, `zone-menu-*`) ----
 
 /// `zones-split-and-focus`: split right, split down, and focus left give

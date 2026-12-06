@@ -1311,12 +1311,14 @@ pub(crate) fn request_config_reload(renames: Vec<(String, String)>, cx: &mut App
 /// request with whatever else is queued by then, reads the file once on the
 /// background executor, and applies it. One worker keeps reloads in order,
 /// so a slow read never lands after a newer one, and the queue holds at
-/// most what came during one read (`process R9`).
+/// most what came during one read (`process R9`). It reads the file the
+/// settings name ([`Settings::config_path`]), which every reload keeps.
 fn start_config_reloads(cx: &mut App) {
     use futures::StreamExt as _;
 
     let (requests, mut queued) = futures::channel::mpsc::unbounded::<Vec<(String, String)>>();
     cx.set_global(ConfigReloads(requests));
+    let path = Settings::get(cx).config_path().to_path_buf();
     cx.spawn(async move |cx| {
         while let Some(first) = queued.next().await {
             let mut batch = vec![first];
@@ -1324,7 +1326,8 @@ fn start_config_reloads(cx: &mut App) {
                 batch.push(more);
             }
             let renames = merge_renames(batch);
-            let (config, report) = cx.background_executor().spawn(async { Config::load_or_default() }).await;
+            let path = path.clone();
+            let (config, report) = cx.background_executor().spawn(async move { Config::load_or_default(&path) }).await;
             if cx.update(|cx| apply_config(config, report, &renames, cx)).is_err() {
                 break;
             }
@@ -1344,8 +1347,9 @@ fn bind_keys(cx: &mut App) {
 /// profiles renamed in the settings dialog, whose open tabs follow the new
 /// name.
 fn apply_config(config: Config, report: ConfigReport, renames: &[(String, String)], cx: &mut App) {
-    let (zoom, notices) = (Settings::get(cx).zoom, Settings::get(cx).notices().to_vec());
-    let mut settings = Settings::from_platform(config, report, cx).with_notices(notices);
+    let settings = Settings::get(cx);
+    let (zoom, notices, path) = (settings.zoom, settings.notices().to_vec(), settings.config_path().to_path_buf());
+    let mut settings = Settings::from_platform(config, report, path, cx).with_notices(notices);
     settings.zoom = zoom;
     cx.set_global(settings);
     Settings::apply_ui_theme(cx);
@@ -1419,18 +1423,21 @@ fn hosts_changed(cx: &mut App) {
     }
 }
 
-fn config_mtime() -> Option<SystemTime> {
-    std::fs::metadata(Config::path()).and_then(|m| m.modified()).ok()
+fn config_mtime(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
-/// Reloads the config whenever the file changes on disk: stats it once a
-/// second on the background executor.
+/// Reloads the config whenever the file the settings name
+/// ([`Settings::config_path`]) changes on disk: stats it once a second on
+/// the background executor.
 fn watch_config(cx: &mut App) {
+    let path = Settings::get(cx).config_path().to_path_buf();
     cx.spawn(async move |cx| {
-        let mut last = cx.background_executor().spawn(async { config_mtime() }).await;
+        let stat = |path: PathBuf| async move { config_mtime(&path) };
+        let mut last = cx.background_executor().spawn(stat(path.clone())).await;
         loop {
             cx.background_executor().timer(Duration::from_secs(1)).await;
-            let now = cx.background_executor().spawn(async { config_mtime() }).await;
+            let now = cx.background_executor().spawn(stat(path.clone())).await;
             if now != last {
                 last = now;
                 log::info!("config changed, reloading");
@@ -1968,7 +1975,11 @@ fn main() {
     // its own tab, so its profile is checked against the config it opens
     // it with, before any window (a handed-off launch is checked by the
     // running Brindle).
-    let (config, report) = Config::load_or_default();
+    // Where the config file is, read once here: what reads or writes it
+    // later takes it from `Settings` (OpenSpec change `e2e-move-down`,
+    // design D6).
+    let config_path = Config::path();
+    let (config, report) = Config::load_or_default(&config_path);
     let profile = launch_profile(&args.asked, &config, report.error.is_some())
         .unwrap_or_else(|refusal| usage_error(&refusal.to_string()));
     let (forwarded, requests) = futures::channel::mpsc::unbounded::<Forwarded>();
@@ -2013,7 +2024,7 @@ fn main() {
         // when it started.
         let since_epoch = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
         let origin: gpui::SharedString = layout::origin_id(std::process::id(), since_epoch).into();
-        let settings = Settings::from_platform(config, report, cx).with_notices(notices);
+        let settings = Settings::from_platform(config, report, config_path, cx).with_notices(notices);
         cx.set_global(settings);
         Settings::apply_ui_theme(cx);
         notify::Notifier::init(cx);

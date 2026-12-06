@@ -2305,7 +2305,9 @@ mod tests {
     /// Puts `toml`'s config in the test app's settings.
     fn use_config(cx: &mut gpui::TestAppContext, toml: &str) {
         let config = Config::parse(toml).expect("the test config").config;
-        cx.update(|cx| cx.set_global(Settings::new(config, crate::config::ConfigReport::default(), Vec::new())));
+        cx.update(|cx| {
+            cx.set_global(Settings::new(config, crate::config::ConfigReport::default(), Vec::new(), Settings::unused_config_path()))
+        });
     }
 
     /// Whether each split item of a zone menu is enabled.

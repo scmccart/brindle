@@ -1,5 +1,7 @@
 //! App-wide settings shared by every window, stored as a GPUI global.
 
+use std::path::{Path, PathBuf};
+
 use gpui::{App, Font, FontFallbacks, FontFeatures, Global, Pixels, SharedString, px};
 
 use crate::config::{Config, ConfigFinding, ConfigReport, FontConfig, config_line};
@@ -7,6 +9,11 @@ use crate::theme::Theme;
 
 pub struct Settings {
     pub config: Config,
+    /// The config file: `main` reads [`Config::path`] once and every reload
+    /// keeps it, so the settings dialog, the editor command, the file watch
+    /// and the reload worker read and write this one (a test's, in its own
+    /// directory; OpenSpec change `e2e-move-down`, design D6).
+    config_path: PathBuf,
     /// Error from the last config load, which made the defaults apply.
     config_error: Option<String>,
     /// What the config's file says that Brindle didn't use as written.
@@ -107,14 +114,15 @@ pub const BUILTIN_UI_FAMILIES: &[&str] = &[
 pub const SYSTEM_UI_FONT: &str = ".SystemUIFont";
 
 impl Settings {
-    /// The settings for `config`, its fonts resolved against the
-    /// `installed` families.
-    pub fn new(config: Config, report: ConfigReport, installed: Vec<String>) -> Self {
+    /// The settings for `config`, read from the file at `config_path`, its
+    /// fonts resolved against the `installed` families.
+    pub fn new(config: Config, report: ConfigReport, installed: Vec<String>, config_path: PathBuf) -> Self {
         let font = terminal_font(resolve_family(&config.font.family, &installed), &installed);
         let ui_font_family = resolve_ui_family(&config.ui_font.family, &installed);
         let config_line = config_line(report.error.as_deref(), &report.findings, &[]).map(SharedString::from);
         Self {
             config,
+            config_path,
             config_error: report.error,
             config_findings: report.findings,
             notices: Vec::new(),
@@ -144,8 +152,8 @@ impl Settings {
         self.config_error.is_some()
     }
 
-    pub fn from_platform(config: Config, report: ConfigReport, cx: &App) -> Self {
-        let settings = Self::new(config, report, installed_families(cx));
+    pub fn from_platform(config: Config, report: ConfigReport, config_path: PathBuf, cx: &App) -> Self {
+        let settings = Self::new(config, report, installed_families(cx), config_path);
         let (font_family, ui_font_family): (&str, &str) = (&settings.font.family, &settings.ui_font_family);
         log::info!("using font family {font_family:?}");
         log::info!("using UI font family {ui_font_family:?}");
@@ -222,6 +230,20 @@ impl Settings {
 
     pub fn get(cx: &App) -> &Self {
         cx.global::<Self>()
+    }
+
+    /// The config file these settings were read from, which the settings
+    /// dialog writes, the editor command opens, and a reload reads again.
+    pub fn config_path(&self) -> &Path {
+        &self.config_path
+    }
+
+    /// The config path for a test's settings when the test never reads or
+    /// writes the file: the empty path, which names no file, so a dialog
+    /// opened by mistake fails to write rather than writing anywhere.
+    #[cfg(test)]
+    pub fn unused_config_path() -> PathBuf {
+        PathBuf::new()
     }
 
     /// The terminal font (built once; cloning is cheap), or the previewed one.
@@ -491,13 +513,13 @@ mod tests {
     fn the_config_line_has_the_findings_and_the_bindings_added_later() {
         let finding = ConfigFinding::UnknownTheme { name: "x".into(), profile: None };
         let report = ConfigReport { error: None, findings: vec![finding] };
-        let mut settings = Settings::new(Config::default(), report, names(&["DejaVu Sans Mono"]));
+        let mut settings = Settings::new(Config::default(), report, names(&["DejaVu Sans Mono"]), Settings::unused_config_path());
         assert_eq!(settings.config_line.as_ref().map(|line| line.as_ref()), Some("Config: unknown theme \"x\", using brindle-dark"));
         let binding = ConfigFinding::UnknownAction { keys: "ctrl-shift-y".into(), action: "nope".into() };
         settings.add_binding_findings(vec![binding]);
         let line: &str = settings.config_line.as_ref().unwrap();
         assert!(line.contains("unknown theme") && line.contains("ctrl-shift-y"), "{line}");
-        let clean = Settings::new(Config::default(), ConfigReport::default(), names(&["DejaVu Sans Mono"]));
+        let clean = Settings::new(Config::default(), ConfigReport::default(), names(&["DejaVu Sans Mono"]), Settings::unused_config_path());
         assert_eq!(clean.config_line, None);
     }
 
@@ -506,7 +528,7 @@ mod tests {
     #[test]
     fn notices_end_the_config_line() {
         let notice = crate::session::NO_STATE_DIR.to_string();
-        let mut settings = Settings::new(Config::default(), ConfigReport::default(), names(&["DejaVu Sans Mono"]))
+        let mut settings = Settings::new(Config::default(), ConfigReport::default(), names(&["DejaVu Sans Mono"]), Settings::unused_config_path())
             .with_notices(vec![notice.clone()]);
         assert_eq!(settings.config_line.as_ref().map(|line| line.as_ref()), Some(notice.as_str()));
         settings.add_binding_findings(vec![ConfigFinding::UnknownAction { keys: "ctrl-y".into(), action: "nope".into() }]);
@@ -523,7 +545,7 @@ mod tests {
         let report = ConfigReport { error: None, findings: vec![finding] };
         let notice = crate::session::NO_STATE_DIR.to_string();
         let mut settings =
-            Settings::new(Config::default(), report, names(&["DejaVu Sans Mono"])).with_notices(vec![notice.clone()]);
+            Settings::new(Config::default(), report, names(&["DejaVu Sans Mono"]), Settings::unused_config_path()).with_notices(vec![notice.clone()]);
         let before = settings.config_line.clone();
         settings.set_transient_notices(vec!["couldn't open a".into(), "couldn't open b".into()]);
         let line: &str = settings.config_line.as_ref().unwrap();
@@ -533,7 +555,7 @@ mod tests {
         assert_eq!(settings.config_line, before);
         assert_eq!(settings.notices(), [notice]);
 
-        let mut clean = Settings::new(Config::default(), ConfigReport::default(), names(&["DejaVu Sans Mono"]));
+        let mut clean = Settings::new(Config::default(), ConfigReport::default(), names(&["DejaVu Sans Mono"]), Settings::unused_config_path());
         clean.set_transient_notices(vec!["couldn't open a".into()]);
         assert_eq!(clean.config_line.as_ref().map(|line| line.as_ref()), Some("couldn't open a"));
         clean.set_transient_notices(Vec::new());
@@ -611,7 +633,7 @@ mod tests {
         in_headless_app(|cx| {
             let config = Config::default();
             let config_theme = config.theme(None);
-            cx.set_global(Settings::from_platform(config, ConfigReport::default(), cx));
+            cx.set_global(Settings::from_platform(config, ConfigReport::default(), Settings::unused_config_path(), cx));
 
             Settings::apply_ui_theme(cx);
             let before = cx.ui_theme();
@@ -637,7 +659,12 @@ mod tests {
     #[test]
     fn a_font_preview_overrides_the_config_until_cleared() {
         let mut settings =
-            Settings::new(Config::default(), ConfigReport::default(), names(&["Cascadia Mono", "Consolas", "Arial", "Segoe UI"]));
+            Settings::new(
+                Config::default(),
+                ConfigReport::default(),
+                names(&["Cascadia Mono", "Consolas", "Arial", "Segoe UI"]),
+                Settings::unused_config_path(),
+            );
         let (font, ui) = (settings.font(), settings.ui_font_family());
         // The config's lists, resolved against the installed families.
         assert_eq!(font.family.as_ref(), "Cascadia Mono");
@@ -679,7 +706,7 @@ mod tests {
     /// stays within 5 to 96 pixels.
     #[test]
     fn font_sizes_are_clamped_to_5_to_96() {
-        let mut settings = Settings::new(Config::default(), ConfigReport::default(), names(&["DejaVu Sans Mono"]));
+        let mut settings = Settings::new(Config::default(), ConfigReport::default(), names(&["DejaVu Sans Mono"]), Settings::unused_config_path());
         assert_eq!(settings.font_size(Some(1.0)), px(5.0));
         assert_eq!(settings.font_size(Some(200.0)), px(96.0));
         assert_eq!(settings.font_size(Some(12.0)), px(12.0));

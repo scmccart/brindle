@@ -33,6 +33,10 @@ struct Window {
     cx: &'static mut VisualTestContext,
     /// What the window's notifications wrote to the notify log.
     notices: notify::TestLog,
+    /// The directory of the app's config file, `config.toml`, which holds
+    /// the test's config and is the one the app's settings name (design
+    /// D6): the settings dialog reads and writes it, never the user's.
+    config_dir: crate::test_support::TempDir,
 }
 
 impl Window {
@@ -54,9 +58,14 @@ impl Window {
 
     /// As [`Window::with_starts`], the window opening `launch` as `main`
     /// opens its first window's: a launch request's tab, or a recorded
-    /// window, starting its sessions through `starts`.
+    /// window, starting its sessions through `starts`. `toml` is written to
+    /// the window's own config file ([`Window::config_path`]), which the
+    /// app's settings name.
     fn launched(toml: &str, launch: Launch, starts: Starts) -> Self {
         let app = gpui::TestAppContext::single();
+        let config_dir = crate::test_support::TempDir::new("window-config");
+        let config_path = config_dir.join("config.toml");
+        std::fs::write(&config_path, toml).expect("writing the test config");
         let loaded = Config::parse(toml).expect("the test config");
         let mut findings = loaded.findings;
         findings.extend(loaded.config.findings());
@@ -64,7 +73,7 @@ impl Window {
         let notices = app.update(|cx| {
             brindle_ui::init(cx);
             Settings::set_ui_theme(&Theme::default(), cx);
-            cx.set_global(Settings::new(config, report, Vec::new()));
+            cx.set_global(Settings::new(config, report, Vec::new(), config_path));
             crate::actions::bind_keys(cx);
             let (_, notices) = notify::Notifier::init_for_test_logged(cx);
             cx.set_global(SessionStore::new(None));
@@ -73,9 +82,19 @@ impl Window {
         let mut app = app;
         let (ws, cx) = app.add_window_view(|window, cx| Workspace::new(launch, "test".into(), starts, window, cx));
         let cx: &'static mut VisualTestContext = Box::leak(Box::new(cx.clone()));
-        let mut this = Self { ws, cx, notices };
+        let mut this = Self { ws, cx, notices, config_dir };
         this.focus_terminal();
         this
+    }
+
+    /// The window's config file, which holds the test's config.
+    fn config_path(&self) -> PathBuf {
+        self.config_dir.join("config.toml")
+    }
+
+    /// The text of the window's config file now.
+    fn config_text(&self) -> String {
+        std::fs::read_to_string(self.config_path()).expect("reading the test config")
     }
 
     /// The window with `count` message-terminal tabs, the last active and

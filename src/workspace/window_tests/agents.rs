@@ -128,7 +128,10 @@ impl Window {
     /// Makes the app's config `toml`, as a reload of the config file does.
     fn set_config(&mut self, toml: &str) {
         let config = Config::parse(toml).expect("the test config").config;
-        self.cx.update(|_, cx| cx.set_global(Settings::new(config, ConfigReport::default(), Vec::new())));
+        self.cx.update(|_, cx| {
+            let path = Settings::get(cx).config_path().to_path_buf();
+            cx.set_global(Settings::new(config, ConfigReport::default(), Vec::new(), path))
+        });
         self.settle();
     }
 
