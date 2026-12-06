@@ -9,11 +9,9 @@ use std::collections::BTreeMap;
 
 use brindle_remote_protocol::client::Policy;
 
-#[cfg(unix)]
 use super::Heard;
 use super::{OFFER, RealCore};
 use crate::server::client::SpawnRequest;
-#[cfg(unix)]
 use crate::test_support::wait::until;
 
 /// A request to run `command` with `args` in a session that `kill`s its
@@ -51,6 +49,12 @@ fn parent(pid: u32) -> Option<u32> {
     stat[stat.rfind(')')? + 1..].split_whitespace().nth(1)?.parse().ok()
 }
 
+/// The parent of the process `pid`, from a process snapshot.
+#[cfg(windows)]
+fn parent(pid: u32) -> Option<u32> {
+    crate::server::client::sys::parent_of(pid).ok().flatten()
+}
+
 /// The variables of the process `pid`, from `/proc`.
 #[cfg(unix)]
 fn environment_of(pid: u32) -> Vec<String> {
@@ -86,23 +90,35 @@ fn a_session_gets_its_requests_environment_not_the_cores() {
     real.stop();
 }
 
-/// `local-server-holder-lost` (on Linux; the Windows case stays until task
-/// 3.8): the holder of a running session is killed, and the client tells
-/// its tab the session was lost, not that it exited, with what it had
-/// shown kept and nothing written over it. The tab's line is
-/// `terminal::server::tests::a_lost_session_says_why_on_screen`.
-#[cfg(unix)]
+/// `local-server-holder-lost` (Linux and Windows): the holder of a running
+/// session is killed, and the client tells its tab the session was lost,
+/// not that it exited, with what it had shown kept and nothing written over
+/// it. The tab's line is
+/// `terminal::server::tests::a_lost_session_says_why_on_screen`; that the
+/// tab stays is `Terminal::mark_lost` sending no `Exited`.
 #[test]
 fn a_session_whose_holder_is_killed_is_lost_to_its_tab() {
     let Some(mut real) = RealCore::new("hlost") else { return };
     let connection = real.connect("real-hlost", OFFER);
-    let script = "echo before-$((1 + 1)); while read line; do :; done";
-    let mut terminal = real.spawn_terminal(&connection, request("/bin/sh", &["-c", script], own_env_with("BRINDLE_RC", "1")));
+    #[cfg(unix)]
+    let (command, args) = ("/bin/sh", ["-c", "echo before-$((1 + 1)); while read line; do :; done"]);
+    #[cfg(windows)]
+    let (command, args) = ("cmd.exe", ["/d", "/c", "echo before-2 & pause >nul"]);
+    let mut terminal = real.spawn_terminal(&connection, request(command, &args, own_env_with("BRINDLE_RC", "1")));
     terminal.until_output("before-2");
     // Its output can come before the session's start thread has its pid.
     let pid = until("the session's pid", super::HEARD_LIMIT, || terminal.session.pid());
     let holder = parent(pid).unwrap_or_else(|| panic!("the session {pid} has no parent"));
+    #[cfg(unix)]
     assert!(real.role_pids("hold").contains(&holder), "the session {pid}'s parent {holder} isn't a holder");
+    // Where the process list names no role, the parent is one of the
+    // server's (its image is under the copies directory), and no core
+    // starts a session's program: the holder does.
+    #[cfg(windows)]
+    assert!(
+        crate::server::client::sys::server_processes(real.endpoint()).unwrap().iter().any(|(server, _)| *server == holder),
+        "the session {pid}'s parent {holder} isn't one of the server's"
+    );
     let shown = terminal.output.clone();
 
     real.kill(holder);

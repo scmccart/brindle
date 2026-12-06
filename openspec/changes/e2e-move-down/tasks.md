@@ -28,7 +28,7 @@ Every group ends when `cargo test --workspace`, `cargo clippy --locked --workspa
 - [x] 3.5 Move B/agent.rs rows 18–34 (login states, restarts, continues, exits, cancel, unqueue, resend, usage); verify as above.
 - [x] 3.6 Move B/agent_options.rs, B/agent_plans.rs, B/attach.rs, and B/images.rs (16 cases: option sets and starting values, plan updates and replays to a second client, uploads); verify the replay cases attach a second client and assert the folded lists and plans.
 - [x] 3.7 Move B/local_server.rs (3 cases: the client reconnecting to a restarted core and the failure paths); verify each kills or restarts the real core and asserts what the client reports.
-- [ ] 3.8 Move B/win.rs (4 cases) by running the same tests in the Windows job; verify the Windows job's output lists them as run.
+- [x] 3.8 Move B/win.rs (4 cases) by running the same tests in the Windows job; verify the Windows job's output lists them as run.
 
 ## 4. Group C: an agent zone in a `Workspace` test
 

@@ -1404,7 +1404,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: workspace-session, client-real-core
 - Join held by: n/a
 - Confidence: medium
-- Hash: 79b144e7d6bf
+- Hash: aea3a512c72b
 
 ### local-server-close-window
 - Asserts: closing the window from the window manager (`WM_DELETE_WINDOW`, on Windows `WM_CLOSE`) quits without asking and leaves the program running detached.
@@ -1414,7 +1414,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: d1fce393ef4a
+- Hash: 76366a434777
 
 ### local-server-close-command
 - Asserts: a `-e` launch's program ends when close_window quits Brindle, and no session is left. Linux and Windows.
@@ -1424,7 +1424,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: workspace-session, client-real-core
 - Join held by: n/a
 - Confidence: medium
-- Hash: dbd30d7f96fd
+- Hash: 11f9e614cead
 
 ### local-server-reattach-quit
 - Holds the composed path: a local terminal, Linux and Windows (`testing R19`)
@@ -1436,7 +1436,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Holds the join for: local-server-session and local-server-quit (deleted as covered in parts, e2e-move-down)
 - Confidence: high
-- Hash: e8747f5ebe2a
+- Hash: ecd3b4800f70
 
 ### local-server-633-attach
 - Asserts: a command line reported with OSC 633 `E` survives a quit; after the plain launch reattaches, Copy Last Command Line copies `make test`.
@@ -1446,7 +1446,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: 81b754354020
+- Hash: d747f69efe73
 
 ### local-server-progress-attach
 - Asserts: a detached session's OSC 9;4 progress (60%) is shown on its tab again after a quit and a reattaching launch.
@@ -1456,7 +1456,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: medium
-- Hash: 7078cd27945b
+- Hash: 96213f840081
 
 ### local-server-context-attach
 - Asserts: a detached session's OSC 3008 context shows its badge after a reattach; ended while no client is attached, the next attach shows no badge and no context.
@@ -1466,7 +1466,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: medium
-- Hash: b79ee4036c3b
+- Hash: a95a3512e0f4
 
 ### local-server-reattach-crash
 - Holds the composed path: a local terminal, Linux and Windows (`testing R19`)
@@ -1478,7 +1478,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Holds the join for: local-server-crash (deleted as covered in parts, e2e-move-down)
 - Confidence: high
-- Hash: 3c8e144b7706
+- Hash: 627378802f80
 
 ### local-server-reattach-killed
 - Holds the composed path: a local terminal, Linux and Windows (`testing R19`)
@@ -1489,7 +1489,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: 973bacb32eec
+- Hash: 9581e5e24ea8
 
 ### local-server-reattach-inactive
 - Holds the composed path: a local terminal, Linux and Windows (`testing R19`)
@@ -1500,7 +1500,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: medium
-- Hash: a4f1abb55cde
+- Hash: 91adc8a47b72
 
 ### local-server-reattach-closed-tab
 - Holds the composed path: a local terminal, Linux and Windows (`testing R19`)
@@ -1512,7 +1512,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Holds the join for: local-server-close (deleted as covered in parts, e2e-move-down)
 - Confidence: high
-- Hash: 53e0384c198f
+- Hash: 89accbac5c41
 
 ### local-server-reattach-no-restore
 - Holds the composed path: a local terminal, Linux and Windows (`testing R19`)
@@ -1523,7 +1523,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: dd1251adcf29
+- Hash: 2e7c4a690d87
 
 ### local-server-reattach-slow-listing
 - Holds the composed path: a local terminal, Linux (`testing R19`)
@@ -1534,7 +1534,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: medium
-- Hash: aeb9633a82b1
+- Hash: 2bd5cce4fc69
 
 ### local-server-reattach-failed-listing
 - Holds the composed path: a local terminal, Linux (`testing R19`)
@@ -1545,7 +1545,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: the moved `attach` run: local-server-attach-flag: its `missing` run's `--attach` failure (`Opens::Attach` with an error) shown as the tab's message
 - Confidence: medium
-- Hash: eecaf9433a61
+- Hash: 367cebf83fb9
 
 ### local-server-reattach-second
 - Holds the composed path: a local terminal, Linux and Windows (`testing R19`)
@@ -1556,7 +1556,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: eded97add810
+- Hash: bf54401de9f4
 
 ### local-server-layout
 - Asserts: a split's sessions are detached with one layout naming the split; after a `--no-restore` run replaced the state file, the next launch sweeps them into one split tab with its active zone focused.
@@ -1566,7 +1566,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: 74cc316c7e4c
+- Hash: 276edd6e082b
 
 ### local-server-layout-live
 - Asserts: with Brindle killed (no DETACH), both of a split's sessions are listed with one layout naming both keys, sent live by SET_LAYOUT. Linux and Windows.
@@ -1576,7 +1576,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: workspace-session, client-real-core
 - Join held by: n/a
 - Confidence: medium
-- Hash: 7e9b1e3a39be
+- Hash: 8c73e08ac2c8
 
 ### local-server-palette
 - Asserts: in a second launch, the sessions palette lists the first launch's detached sessions; ctrl-shift-delete kills the highlighted (newest), enter attaches the next (its output shows), and an empty palette has no rows.
@@ -1586,7 +1586,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: medium
-- Hash: bad91dc4cdd7
+- Hash: 3767958113e1
 
 ### local-server-palette-highlight
 - Asserts: the sessions palette keeps its highlight by identity: down and kill removes `mk3` and leaves the highlight on the row that was third; in a later run, down, kill and enter attach `mk2` only. Linux and Windows.
@@ -1596,7 +1596,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: workspace-session, client-real-core
 - Join held by: n/a
 - Confidence: medium
-- Hash: c68be732f8ba
+- Hash: 755bf54f5629
 
 ### local-server-palette-unlisted
 - Asserts: with `BRINDLE_SERVER_HELPER` naming a missing file, the sessions palette's "this machine" row says it could not list sessions and why, and no row says nothing is detached. Linux and Windows.
@@ -1606,7 +1606,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: workspace-terminal, other: the helper path passed in rather than read from `BRINDLE_SERVER_HELPER`
 - Join held by: n/a
 - Confidence: medium
-- Hash: 90d9e326256f
+- Hash: 16326ae77449
 
 ### local-server-attach-flag
 - Asserts: `brindle --attach ID` opens a session an earlier launch left detached, showing its output; `--attach 999` gives a tab saying it could not attach session 999 because there is no session 999.
@@ -1617,7 +1617,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Holds the join for: local-server-reattach-failed-listing's `attach` run (deleted as covered in parts, e2e-move-down: an `--attach` failure shown as the tab's message)
 - Confidence: medium
-- Hash: 0462d5595bf9
+- Hash: 05ee4aa6dfde
 
 ### instance-second-launch
 - Asserts: a plain launch beside the running Brindle exits and opens nothing; a `brindle terminal -e` launch from another directory exits, and its command runs there in a new active tab of the running Brindle.
@@ -1660,16 +1660,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 6a1e3d2dd3b3
 
-### local-server-env
-- Asserts: a second Brindle started with `FOO=2` gives its tabs `FOO=2`, though the first (`FOO=1`) started the server. Linux and Windows.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The core uses exactly the request's environment, not its own: `remote-agent/tests/core.rs::a_session_gets_exactly_the_requests_environment` starts the core with `FOO=1` and spawns with `FOO=2`, on Linux and (its Windows body) on Windows. Brindle puts its own environment in the request in `spawn_request` (`server_env(std::env::vars_os(), profile)`), tested only on Unix (`src/terminal/mod.rs::server_sessions_get_brindles_environment_with_the_profiles_over_it`). The second process only makes a server started with another environment, which a test does directly, so the multi-process chain falls under the brief's exception once the Brindle link is tested on both platforms.
-- Lower tier: unit, `src/terminal/mod.rs::a_local_request_carries_this_processs_environment` (Linux and Windows: a local request carries this process's own variables, read, never set) and `src/terminal/mod.rs::windows_server_sessions_get_brindles_environment_with_the_profiles_over_it`; client-real-core, `src/server/client/real_core/sessions.rs::a_session_gets_its_requests_environment_not_the_cores` (a core started with `FOO=1`, a spawn through Brindle's client with a request holding `FOO=2`, the program prints `FOO=2` and never `FOO=1`; on Linux the core's own `FOO=1` is read from `/proc`), which isn't platform-gated. The Linux registration moved in task 3.7; the Windows one is in `win.rs`, so its move is task 3.8's, which checks the Windows job's output lists that test as run.
-- Harness: unit, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 6ed80e68077c
-
 ### local-server-core-restart
 - Asserts: with the core killed while a tab runs a full-screen program (`less`; on Windows a pwsh script), the tab gets its screen back, the program keeps its pid and answers a key, on the alternate screen. Linux and Windows.
 - Verdict: MOVE
@@ -1678,7 +1668,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: client-real-core, terminal-feed
 - Join held by: n/a
 - Confidence: medium
-- Hash: 9e324838578c
+- Hash: 5bf35e2e8633
 
 ### local-server-replay-quiet
 - Asserts: a bell, an OSC 9 and an OSC 7501 `blocked` status notify once live and not again when the core restarts and the tab gets its replay; the status record is back. Linux and Windows.
@@ -1688,17 +1678,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: client-real-core, terminal-feed, real-process
 - Join held by: n/a
 - Confidence: medium
-- Hash: d2ced6675cae
-
-### local-server-holder-lost
-- Asserts: with the session's holder killed, the tab stays with its screen and a "Session lost:" line. Linux and Windows.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The sink's line is `src/terminal/server.rs::a_lost_session_says_why_on_screen`. A real core reporting a holder's loss to Brindle's client, which calls the sink's `lost`, is run by no staying case; a client-real-core test kills the holder and checks the sink is told. A's reason is that composition.
-- Lower tier: client-real-core, `src/server/client/real_core/sessions.rs::a_session_whose_holder_is_killed_is_lost_to_its_tab` (Linux: the holder, the session's parent, killed; the sink told `lost` with the core's reason, never `exited`, no output or replay after the loss, the session no longer listed); the line in the tab is `src/terminal/server.rs::a_lost_session_says_why_on_screen`. The test is `cfg(unix)` (it finds the holder through `/proc`). The Linux registration moved in task 3.7; the Windows one is in `win.rs`, so its move is task 3.8's, which needs a Windows body for the test (the holder found by `RealCore::role_pids`).
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 1c7e1b88393d
+- Hash: 6abe3bcff748
 
 ### local-server-reused-id
 - Asserts: after the holder then the core are killed, the next core gives a new tab's session the lost one's id; input to and closing of the lost tab reach nothing, and the new tab's program runs on, attached. Linux and Windows.
@@ -1708,7 +1688,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: workspace-session, client-real-core
 - Join held by: n/a
 - Confidence: medium
-- Hash: f2ebdaa0473b
+- Hash: 95c61fbdba88
 
 ### local-server-sink-panic
 - Asserts: Brindle's emulator panicking on one zone's output leaves that zone open saying it can't show the session and that it can be attached again, the session listed detached with its shell running; the other zone on the same connection keeps working; after the quit the let-go session still runs. Linux and Windows.
@@ -1718,7 +1698,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: client-real-core, terminal-feed
 - Join held by: n/a
 - Confidence: medium
-- Hash: 183a137291d2
+- Hash: eff815f256a6
 
 ### local-server-no-core-back
 - Asserts: with the core and holder killed while the server directory can't be read, the tab's lost line says no server came back within 15 s and names `Permission denied`. Linux only.
@@ -1728,7 +1708,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: client-real-core, clock
 - Join held by: n/a
 - Confidence: medium
-- Hash: 2dd61e4f03f0
+- Hash: a31c333415be
 
 ### local-server-no-helper
 - Asserts: Brindle with no helper beside it shows the missing-helper error naming `BRINDLE_SERVER_HELPER`; a tab opened once the helper is installed beside it (on Windows, at the variable's path) runs in the server under a holder. Linux and Windows.
@@ -1738,7 +1718,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: workspace-session, client-real-core, other: the executable's directory passed in where the helper lookup reads `current_exe`
 - Join held by: n/a
 - Confidence: medium
-- Hash: 0f9ea30ff003
+- Hash: d39413827f5e
 
 ### local-server-upgrade
 - Asserts: a second Brindle with a newer helper upgrades the core: the first Brindle's tab keeps its program (same pid) and answers; `status` shows the new core with the old holder draining.
@@ -1748,7 +1728,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: b714ec44b9ba
+- Hash: 1fe3059c10c4
 
 ### local-server-message-box
 - Asserts: a message box a program in a tab opens, owned by its console window, is owned through that window by Brindle's window, and after a quit and a reattaching relaunch, by the new Brindle's window.
@@ -1758,7 +1738,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: 81e21b0bd46e
+- Hash: 7e3d20a52c68
 
 ### local-server-elevated
 - Asserts: an elevated and an unelevated Brindle, with no `BRINDLE_SERVER_DIR`, run separate servers (`run-elevated` and `run`), each listing only its own session.
@@ -1768,7 +1748,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: 8e89d106cf35
+- Hash: a4361bb7ce7b
 
 
 ## Batch: terminal
@@ -2510,7 +2490,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: 933a87a0a4a5
+- Hash: 54e2d763dfff
 
 ### windows-elevation-badge
 - Asserts: on an elevated runner the tab whose program runs elevated shows `tab=1 kind=privileged label="Administrator" draw=icon`; unelevated, no badge (and the elevated half skips).
@@ -2532,7 +2512,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Holds the join for: windows-agent-markdown (deleted as covered in parts, e2e-move-down)
 - Confidence: high
-- Hash: 1c9551897192
+- Hash: 8ffea1b4286c
 
 ### windows-agent-attach
 - Holds the composed path: an agent zone, Windows (`testing R19`)
