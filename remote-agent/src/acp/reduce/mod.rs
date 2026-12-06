@@ -58,7 +58,7 @@ use brindle_remote_protocol::client::{OptionValue, StartingOption};
 use brindle_remote_protocol::serde_json::Value;
 use brindle_transcript::{
     AgentState, Attachment, AttachmentId, Conversation, Entry, EntryId, Event, LoginMethod,
-    NoticeLevel, Plan, Slot, Transcript, TurnState, chunks, clean,
+    NoticeLevel, NoticeWeight, Plan, Slot, Transcript, TurnState, chunks, clean,
 };
 use brindle_transcript::{HoldReason, MAX_EVENT};
 
@@ -988,9 +988,10 @@ impl Step<'_> {
         self.s.process.run = Some(Run { kind, entry: id });
     }
 
-    fn notice(&mut self, level: NoticeLevel, text: String) {
+    fn notice(&mut self, level: NoticeLevel, weight: NoticeWeight, text: String) {
         self.add(Entry::Notice {
             level,
+            weight,
             text: bound(text),
         });
     }
@@ -1106,7 +1107,7 @@ impl Step<'_> {
                 Piece::TooLong { len } => {
                     self.flush_bad();
                     self.notice(
-                        NoticeLevel::Warning,
+                        NoticeLevel::Warning, NoticeWeight::Normal,
                         format!(
                             "a line of {len} bytes from the agent was over the {} MiB limit and was dropped",
                             super::lines::MAX_LINE / (1024 * 1024)
@@ -1125,7 +1126,7 @@ impl Step<'_> {
             return;
         }
         self.notice(
-            NoticeLevel::Warning,
+            NoticeLevel::Warning, NoticeWeight::Normal,
             "output from the agent was lost while the terminal server restarted".to_owned(),
         );
         let lost = "output was lost while the terminal server restarted";
@@ -1224,7 +1225,7 @@ impl Step<'_> {
             } else {
                 format!("{} lines from the agent weren't ACP messages", bad.lines)
             };
-            self.notice(NoticeLevel::Warning, text);
+            self.notice(NoticeLevel::Warning, NoticeWeight::Normal, text);
         }
     }
 
@@ -1527,7 +1528,7 @@ impl Step<'_> {
         }
         if !dropped.is_empty() {
             self.notice(
-                NoticeLevel::Warning,
+                NoticeLevel::Warning, NoticeWeight::Normal,
                 format!(
                     "{} waiting permission request(s) left the log and were answered cancelled",
                     dropped.len()

@@ -2032,6 +2032,7 @@ mod tests {
                 ok(stream, restart.req);
                 let notice = Entry::Notice {
                     level: crate::agent::transcript::NoticeLevel::Info,
+                    weight: crate::agent::transcript::NoticeWeight::Normal,
                     text: "the agent was started again to continue the conversation".into(),
                 };
                 let ready = AgentState::Ready { name: Some("fake".into()), version: None };

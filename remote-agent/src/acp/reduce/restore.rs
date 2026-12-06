@@ -11,7 +11,7 @@ use std::fmt;
 
 use brindle_remote_protocol::client::OptionValue;
 use brindle_remote_protocol::serde_json::{self, Value, json};
-use brindle_transcript::{NoticeLevel, OptionCategory, OptionControl, SessionOption};
+use brindle_transcript::{NoticeLevel, NoticeWeight, OptionCategory, OptionControl, SessionOption};
 
 use super::lifecycle::{Applied, Greeting, Phase};
 use super::options::Compare;
@@ -173,7 +173,7 @@ impl Step<'_> {
                 Ok(true) => continue,
                 Ok(false) => {}
                 Err(why) => {
-                    self.notice(NoticeLevel::Warning, why.to_string());
+                    self.notice(NoticeLevel::Warning, NoticeWeight::Normal, why.to_string());
                     continue;
                 }
             }
@@ -183,7 +183,7 @@ impl Step<'_> {
                     name: kept.name,
                     shown: kept.shown,
                 };
-                self.notice(NoticeLevel::Warning, why.to_string());
+                self.notice(NoticeLevel::Warning, NoticeWeight::Normal, why.to_string());
                 continue;
             };
             let line = self.s.rpc.starting(&session, &key, &kept.value);
@@ -221,7 +221,7 @@ impl Step<'_> {
         };
         if let Some(shown) = shown {
             let text = set_back(&option.name, &shown);
-            self.notice(NoticeLevel::Info, text);
+            self.notice(NoticeLevel::Info, NoticeWeight::Normal, text);
         }
     }
 

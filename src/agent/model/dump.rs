@@ -4,7 +4,7 @@ use crate::agent::login::MethodOffer;
 use crate::agent::markdown;
 use crate::agent::tool;
 use crate::agent::transcript::{
-    AgentState, Attachment, Conversation, DiffLine, Entry, EntryId, Exit, FileOp, ItemStatus, NoticeLevel, OptionCategory,
+    AgentState, Attachment, Conversation, DiffLine, Entry, EntryId, Exit, FileOp, ItemStatus, NoticeLevel, NoticeWeight, OptionCategory,
     OptionControl, PermissionOutcome, PlanBody, Priority, SessionDetails, ToolItem, ToolKind, ToolStatus, TurnState,
     status_of,
 };
@@ -468,11 +468,15 @@ impl ChatModel {
         }
         out.push_str(&self.list_lines(now));
         out.push_str(&plan_lines(&self.plans));
-        for (id, entry) in &self.entries {
+        for (id, entry) in self.entries.iter().filter(|(_, entry)| !self.notice_hidden(entry)) {
             out.push_str(&format!("--- entry {id} {}\n", self.entry_line(*id, entry)));
             out.push_str(&self.part_lines(*id, plan));
             out.push_str(&self.attached_lines(*id, entry));
             out.push_str(&tool_lines(*id, entry));
+        }
+        let hidden = self.notices_hidden();
+        if hidden > 0 {
+            out.push_str(&format!("--- notices-hidden count={hidden}\n"));
         }
         if let Some(row) = self.working_row() {
             out.push_str(&format!("--- working {:?}\n", row.text().as_ref()));
@@ -726,13 +730,17 @@ impl ChatModel {
                 };
                 format!("permission{call} options={} outcome={outcome}{shown} {title:?}", options.join("|"))
             }
-            Entry::Notice { level, text } => {
+            Entry::Notice { level, weight, text } => {
                 let level = match level {
                     NoticeLevel::Info => "info",
                     NoticeLevel::Warning => "warn",
                     NoticeLevel::Error => "error",
                 };
-                format!("notice level={level} {text:?}")
+                let weight = match weight {
+                    NoticeWeight::Normal => "",
+                    NoticeWeight::Detail => " weight=detail",
+                };
+                format!("notice level={level}{weight} {text:?}")
             }
         }
     }
@@ -744,6 +752,31 @@ mod tests {
     use super::super::*;
     use super::*;
     use crate::agent::transcript::{ContextUsage, Continuation, Cost, Event};
+
+    /// `agents-transcript-verbosity` 3.3: a zone at `normal` lists the
+    /// notices it draws and counts the hidden; shown with the toggle, a
+    /// detail notice says its weight and the count line goes.
+    #[test]
+    fn the_dump_lists_drawn_notices_and_counts_the_hidden() {
+        let mut zone = Zone::ready();
+        zone.feed(&[
+            added(1, Entry::Notice { level: NoticeLevel::Warning, weight: NoticeWeight::Detail, text: "the agent offered 112 commands; 100 are kept".into() }),
+            added(2, Entry::Notice { level: NoticeLevel::Warning, weight: NoticeWeight::Normal, text: "a line was lost".into() }),
+        ]);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        assert!(dump.contains("--- entry 2 notice level=warn \"a line was lost\"\n"), "{dump}");
+        assert!(!dump.contains("are kept"), "{dump}");
+        assert!(dump.contains("--- notices-hidden count=1\n"), "{dump}");
+
+        zone.model.toggle_detail_notices();
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        assert!(
+            dump.contains("--- entry 1 notice level=warn weight=detail \"the agent offered 112 commands; 100 are kept\"\n"),
+            "{dump}"
+        );
+        assert!(dump.contains("--- entry 2 notice level=warn \"a line was lost\"\n"), "{dump}");
+        assert!(!dump.contains("notices-hidden"), "{dump}");
+    }
 
     /// Decision 15: the dump's lines, and what `--wait-for` matches.
     #[test]
@@ -757,7 +790,7 @@ mod tests {
             added(4, Entry::tool("call_1".into(), "Read main.rs".into(), ToolKind::Read, ToolStatus::Pending)),
             tool_completed(4),
             added(5, permission("Run cargo test?")),
-            added(6, Entry::Notice { level: NoticeLevel::Warning, text: "1 line was not an ACP message".into() }),
+            added(6, Entry::Notice { level: NoticeLevel::Warning, weight: NoticeWeight::Normal, text: "1 line was not an ACP message".into() }),
             queue(waiting()),
         ]);
         let expected = "\

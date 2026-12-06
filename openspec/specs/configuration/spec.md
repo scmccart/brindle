@@ -271,3 +271,14 @@ The config SHALL control, with `plan_details` in the `[agent]` table, whether an
 #### Scenario: A value that isn't one of the two
 - **WHEN** the config sets `plan_details = "auto"` under `[agent]`
 - **THEN** Brindle starts with the defaults and its config line names `agent.plan_details` and the values it takes
+
+### Requirement: Agent transcript setting
+The `[agent]` table SHALL accept `transcript`, one of `quiet`, `normal` or `verbose`, defaulting to `normal`. Any other value SHALL be a config error, reported as every other config error is.
+
+#### Scenario: Default
+- **WHEN** the config has no `transcript` key
+- **THEN** agent zones draw notices as `normal` says
+
+#### Scenario: Unknown value
+- **WHEN** the config has `[agent] transcript = "loud"`
+- **THEN** Brindle reports the config error naming `transcript` and its allowed values

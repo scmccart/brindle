@@ -9,7 +9,7 @@
 pub use brindle_transcript::{
     Activity, AgentState, Attachment, ContextUsage, Conversation, Cost, IMAGE_HEAD, IMAGE_LIMIT, ImageType, MAX_ATTACHMENTS,
     PROMPT_IMAGES, UPLOAD_LIMIT, DiffLine, Entry, EntryId, Event, Exit, FileChange, FileOp, HoldReason, image_type,
-    LoginKind, LoginMethod, NoticeLevel, OptionCategory, OptionChoice, OptionControl, Output, PAGE_BYTES, PermissionKind,
+    LoginKind, LoginMethod, NoticeLevel, NoticeWeight, OptionCategory, OptionChoice, OptionControl, Output, PAGE_BYTES, PermissionKind,
     PermissionOption, PermissionOutcome, SessionOption, Slot, SlashCommand, StopReason, ToolItem, ToolKind, ToolStatus,
     Transcript, TurnState, Window, clean,
 };

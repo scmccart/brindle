@@ -352,6 +352,7 @@ mod tests {
         assert_eq!(zone.model.replied(9, Ok(())), Replied::Nothing);
         let notice = Entry::Notice {
             level: NoticeLevel::Info,
+            weight: crate::agent::transcript::NoticeWeight::Normal,
             text: "the agent was started again to continue the conversation".into(),
         };
         zone.feed(&[added(1, notice), agent_state(AgentState::Starting)]);
@@ -420,6 +421,7 @@ mod tests {
 
         let replay = Entry::Notice {
             level: NoticeLevel::Info,
+            weight: crate::agent::transcript::NoticeWeight::Normal,
             text: "this continues an earlier conversation; what follows is the agent's replay of it".into(),
         };
         let values: Vec<_> = [

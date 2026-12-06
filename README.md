@@ -918,7 +918,7 @@ Copy Last Code Block, Toggle Agent Thoughts, Toggle Tool Details and Scroll
 Agent to Bottom (the actions `agent_submit`, `agent_cancel`, `agent_unqueue`,
 `agent_resend`, `copy_queued_prompt`, `copy_last_agent_message`,
 `copy_last_code_block`, `toggle_agent_thoughts`, `toggle_agent_tool_details`,
-`agent_scroll_to_bottom`),
+`toggle_detail_notices`, `agent_scroll_to_bottom`),
 with the zone and tab commands; the terminal's commands aren't listed there.
 
 An agent that reports a plan of its task shows it above the prompt input,
@@ -1336,6 +1336,23 @@ to the open zones when the config is saved.
 An agent's plan starts closed, one line; `plan_details = "open"` in the
 same table shows its items at once. Opened or closed by hand, it stays so
 in that zone.
+
+How many of Brindle's own notices the conversation draws is `transcript`, in
+the same table:
+
+```toml
+[agent]
+transcript = "normal"   # "quiet", "normal" or "verbose"
+```
+
+`verbose` draws every notice; `normal` leaves out Brindle's own bookkeeping
+(how many commands or options were kept, permission options left out, content
+items it couldn't read); `quiet` also leaves out information, and keeps
+warnings and errors. Messages, tool calls, permissions and plans are drawn at
+every level, and a hidden notice stays in the log. A saved change applies to
+the open zones, and **Toggle Detail Notices** in the command palette (the
+action `toggle_detail_notices`) draws or hides a zone's hidden notices until
+the zone closes.
 
 #### kitty's notification protocol (OSC 99)
 

@@ -240,11 +240,45 @@ fn an_exit_and_a_notice_in_one_chunk_leave_no_empty_item() {
     assert_eq!(counts(&mut f), (2, 2), "the block and the row");
     // Both reach the agent's loop before it runs: one chunk.
     f.zone.sink.exited(Some(0));
-    f.zone.feed(&[added(2, Entry::Notice { level: NoticeLevel::Warning, text: "the agent exited".into() })]);
+    f.zone.feed(&[added(2, Entry::Notice { level: NoticeLevel::Warning, weight: crate::agent::transcript::NoticeWeight::Normal, text: "the agent exited".into() })]);
     f.settle();
     assert_eq!(counts(&mut f), (2, 2), "the block and the notice, no stale row");
     f.cx.run_until_parked();
     assert!(f.cx.debug_bounds("agent-working").is_none(), "the row is gone");
+}
+
+/// `agents-transcript-verbosity` 4.1: at `normal` a zone doesn't draw a
+/// detail notice; Toggle Detail Notices draws it, a second zone is left as
+/// it was, and a saved `transcript` reaches the open zone.
+#[test]
+fn toggle_detail_notices_draws_the_hidden_notices_of_that_zone_alone() {
+    use crate::agent::transcript::NoticeWeight;
+    let detail = Entry::Notice {
+        level: NoticeLevel::Warning,
+        weight: NoticeWeight::Detail,
+        text: "the agent offered 112 commands; 100 are kept".into(),
+    };
+    let mut first = Fixture::new();
+    let mut second = Fixture::new();
+    for f in [&mut first, &mut second] {
+        f.feed(&[ready(), added(1, user("hi")), added(2, detail.clone())]);
+    }
+    let notices = |f: &mut Fixture| {
+        f.zone.agent.read_with(f.cx, |agent, _| {
+            agent.model().blocks().iter().filter(|b| matches!(b.body, BlockBody::Notice { .. })).count()
+        })
+    };
+    assert_eq!((notices(&mut first), notices(&mut second)), (0, 0), "hidden at normal");
+    first.cx.dispatch_action(crate::actions::ToggleDetailNotices);
+    first.settle();
+    assert_eq!((notices(&mut first), notices(&mut second)), (1, 0), "drawn in the first zone only");
+    first.cx.dispatch_action(crate::actions::ToggleDetailNotices);
+    first.settle();
+    assert_eq!(notices(&mut first), 0, "hidden again");
+
+    let mut verbose = Fixture::with_config(Some("[agent]\ntranscript = \"verbose\""));
+    verbose.feed(&[ready(), added(1, user("hi")), added(2, detail)]);
+    assert_eq!(notices(&mut verbose), 1, "verbose draws it from the start");
 }
 
 /// The agent's order put allow first: the row turns it round.

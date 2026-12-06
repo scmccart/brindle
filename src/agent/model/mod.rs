@@ -32,6 +32,7 @@ use crate::agent::transcript::Transcript;
 #[cfg(test)]
 use blocks::render_entry;
 use ledger::Uncertain;
+use notices::Details;
 use paging::Paging;
 use phase::SessionLife;
 use prompt::FirstState;
@@ -47,6 +48,7 @@ mod facts;
 mod ledger;
 mod limits;
 mod login;
+mod notices;
 mod mention;
 mod options;
 mod paging;
@@ -230,6 +232,11 @@ pub struct ChatModel {
     paging: Paging,
     /// How tool call rows open on their own (`[agent]`, decision 10).
     policy: ToolPolicy,
+    /// Which notices are drawn (`[agent] transcript`), and the zone's own
+    /// choice about the ones that setting hides (OpenSpec change
+    /// `agents-transcript-verbosity`).
+    transcript: crate::config::Transcript,
+    details: Details,
     /// Tool call rows the user opened or closed.
     by_hand: BTreeMap<EntryId, Shown>,
     /// The rendered Markdown of tool calls' text items, by entry and item;
@@ -322,6 +329,8 @@ impl ChatModel {
             window: None,
             paging: Paging::None,
             policy: ToolPolicy::default(),
+            transcript: crate::config::Transcript::Normal,
+            details: Details::AsSetting,
             by_hand: BTreeMap::new(),
             texts: BTreeMap::new(),
             facts: Facts::default(),

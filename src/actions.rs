@@ -158,6 +158,10 @@ actions!(
         /// Opens every tool call row with a detail when one is closed, else
         /// closes them all.
         ToggleAgentToolDetails,
+        /// Draws every notice the `[agent] transcript` setting hides in this
+        /// agent zone, or hides them again (OpenSpec change
+        /// `agents-transcript-verbosity`).
+        ToggleDetailNotices,
         /// Opens the agent's plan, or closes it (OpenSpec change
         /// `agents-plans`).
         ToggleAgentPlan,
@@ -263,6 +267,7 @@ const ACTIONS: &[(&str, Option<&str>, ActionBuilder)] = &[
     ("copy_last_code_block", Some("Copy Last Code Block"), || Box::new(CopyLastCodeBlock)),
     ("toggle_agent_thoughts", Some("Toggle Agent Thoughts"), || Box::new(ToggleAgentThoughts)),
     ("toggle_agent_tool_details", Some("Toggle Tool Details"), || Box::new(ToggleAgentToolDetails)),
+    ("toggle_detail_notices", Some("Toggle Detail Notices"), || Box::new(ToggleDetailNotices)),
     ("toggle_agent_plan", Some("Toggle Agent Plan"), || Box::new(ToggleAgentPlan)),
     ("agent_dismiss_plan", Some("Dismiss Agent Plan"), || Box::new(AgentDismissPlan)),
     ("agent_scroll_to_bottom", Some("Scroll Agent to Bottom"), || Box::new(AgentScrollToBottom)),

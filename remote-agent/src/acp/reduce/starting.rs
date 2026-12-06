@@ -11,7 +11,7 @@ use std::fmt;
 use brindle_remote_protocol::client::{OptionValue, StartingOption, StartingValue};
 use brindle_remote_protocol::serde_json::Value;
 use brindle_transcript::{
-    NoticeLevel, OptionCategory, OptionChoice, OptionControl, SessionOption, clean,
+    NoticeLevel, NoticeWeight, OptionCategory, OptionChoice, OptionControl, SessionOption, clean,
 };
 
 use crate::acp::envelope::RpcError;
@@ -181,7 +181,7 @@ impl Step<'_> {
             let (id, value) = match resolve(self.s.transcript.options(), &wanted) {
                 Ok(found) => found,
                 Err(why) => {
-                    self.notice(NoticeLevel::Warning, why.to_string());
+                    self.notice(NoticeLevel::Warning, NoticeWeight::Normal, why.to_string());
                     continue;
                 }
             };
@@ -191,7 +191,7 @@ impl Step<'_> {
             // Every held option has its key (`bounded_options`).
             let Some(key) = self.s.keys.get(&id).cloned() else {
                 let why = Unmatched::NoOption { key: wanted.option };
-                self.notice(NoticeLevel::Warning, why.to_string());
+                self.notice(NoticeLevel::Warning, NoticeWeight::Normal, why.to_string());
                 continue;
             };
             let line = self.s.rpc.starting(&session, &key, &value);

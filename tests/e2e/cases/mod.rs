@@ -155,6 +155,7 @@ fn unix() -> Vec<Case> {
         // The agent profile is only listed: its agent never runs.
         display("agent-continue-not-restored", agent::continue_not_restored).needs_fake_agent(),
         display("agent-plan-dismiss", agent_plans::dismiss).needs_fake_agent(),
+        display("agent-notices-hidden", agent::notices_hidden).needs_fake_agent(),
         display("agent-attach-restore", attach::restore).needs_fake_agent(),
         display("agent-image-restore", images::restore).needs_fake_agent(),
     ]

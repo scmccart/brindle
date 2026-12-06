@@ -391,7 +391,7 @@ fn decode_2(mut rest: &[u8], now: Instant) -> Result<AgentSession, Unreadable> {
 #[cfg(test)]
 mod tests {
     use brindle_remote_protocol::serde_json::{self, Value, json};
-    use brindle_transcript::{Entry, Slot, TEXT_CHUNK};
+    use brindle_transcript::{Entry, NoticeWeight, Slot, TEXT_CHUNK};
 
     use crate::acp::dialect::Dialect;
     use crate::acp::lines::{Lines, Partial};
@@ -782,6 +782,34 @@ mod tests {
         assert_eq!(decoded, agent.s);
         assert_eq!(decoded.store().next, 3);
         assert_eq!(agent.round_trip(), agent.s);
+    }
+
+    /// `agents-transcript-verbosity` 2.1: a checkpoint keeps a notice's
+    /// weight, `detail` and `normal` alike.
+    #[test]
+    fn a_checkpoint_keeps_a_notices_weight() {
+        let mut agent = Agent::ready();
+        let commands: Vec<Value> = (0..brindle_transcript::MAX_COMMANDS + 4)
+            .map(|n| json!({"name": format!("c{n}"), "description": "d"}))
+            .collect();
+        agent.feed(&update(json!({"sessionUpdate": "available_commands_update", "availableCommands": commands})));
+        agent.feed(b"hello world\n");
+        agent.feed(&chunk("hi"));
+        let weights = |session: &AgentSession| -> Vec<NoticeWeight> {
+            entries(session)
+                .into_iter()
+                .filter_map(|entry| match entry {
+                    Entry::Notice { weight, .. } => Some(weight),
+                    Entry::User { .. }
+                    | Entry::Agent { .. }
+                    | Entry::Thought { .. }
+                    | Entry::Tool { .. }
+                    | Entry::Permission { .. } => None,
+                })
+                .collect()
+        };
+        assert_eq!(weights(&agent.s), [NoticeWeight::Detail, NoticeWeight::Normal]);
+        assert_eq!(weights(&agent.round_trip()), [NoticeWeight::Detail, NoticeWeight::Normal]);
     }
 
     #[test]

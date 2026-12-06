@@ -27,7 +27,7 @@ use std::collections::BTreeMap;
 
 use brindle_remote_protocol::serde_json::{self, Value};
 use brindle_transcript::{
-    Event, Exit, ITEM_LIMIT, NoticeLevel, Output as ToolOutputItem, ToolItem, chunks,
+    Event, Exit, ITEM_LIMIT, NoticeLevel, NoticeWeight, Output as ToolOutputItem, ToolItem, chunks,
     clean,
 };
 
@@ -688,7 +688,7 @@ impl Step<'_> {
             format!("{count} commands")
         };
         self.notice(
-            NoticeLevel::Warning,
+            NoticeLevel::Warning, NoticeWeight::Normal,
             format!("the terminal server restarted and ended {commands} it ran for the agent"),
         );
         // The answers reach the agent after the checkpoint that drops them.

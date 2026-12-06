@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use brindle_remote_protocol::client::OptionValue;
 use brindle_remote_protocol::serde_json::{self, Value};
 use brindle_transcript::{
-    Event, MAX_CHOICES, MAX_COMMANDS, MAX_OPTIONS, NoticeLevel, OptionCategory, OptionChoice,
+    Event, MAX_CHOICES, MAX_COMMANDS, MAX_OPTIONS, NoticeLevel, NoticeWeight, OptionCategory, OptionChoice,
     OptionControl, SessionOption, SlashCommand, TEXT_CHUNK, clean,
 };
 
@@ -297,7 +297,7 @@ impl Step<'_> {
         self.emit(Event::Commands { commands });
         if kept < total {
             self.notice(
-                NoticeLevel::Warning,
+                NoticeLevel::Warning, NoticeWeight::Detail,
                 format!("the agent offered {total} commands; {kept} are kept"),
             );
         }
@@ -314,7 +314,7 @@ impl Step<'_> {
         self.replace_options(options, keys, compare);
         if kept < total {
             self.notice(
-                NoticeLevel::Warning,
+                NoticeLevel::Warning, NoticeWeight::Detail,
                 format!("the agent offered {total} options; {kept} are kept"),
             );
         }
@@ -351,7 +351,7 @@ impl Step<'_> {
             };
             if earlier.is_some_and(|earlier| earlier != current) {
                 let name = choice_name(choices, current);
-                self.notice(NoticeLevel::Info, format!("Mode: {name}"));
+                self.notice(NoticeLevel::Info, NoticeWeight::Normal, format!("Mode: {name}"));
             }
         }
         self.s.modes.extend(mode_values(&options));
@@ -468,7 +468,7 @@ impl Step<'_> {
             None => (id.to_owned(), value_text(value).to_owned()),
         };
         self.notice(
-            NoticeLevel::Warning,
+            NoticeLevel::Warning, NoticeWeight::Normal,
             format!("the agent didn't change {name} to {shown}: {why}"),
         );
     }
@@ -637,6 +637,34 @@ mod tests {
         let hint = command.hint.as_deref().unwrap_or_default();
         assert!(hint.starts_with('\u{FFFD}') && hint.len() <= MAX_OPTION_NAME, "{hint}");
         assert_eq!(agent.notices(), ["the agent offered 2 commands; 1 are kept"]);
+    }
+
+    /// `agents-transcript-verbosity` 2.1: the commands bound's notice is
+    /// `detail` and a dropped line's is `normal`.
+    #[test]
+    fn the_commands_bound_is_a_detail_notice_and_a_dropped_line_is_normal() {
+        let weights = |agent: &Agent| -> Vec<NoticeWeight> {
+            agent
+                .entries()
+                .into_iter()
+                .filter_map(|entry| match entry {
+                    Entry::Notice { weight, .. } => Some(weight),
+                    Entry::User { .. }
+                    | Entry::Agent { .. }
+                    | Entry::Thought { .. }
+                    | Entry::Tool { .. }
+                    | Entry::Permission { .. } => None,
+                })
+                .collect()
+        };
+        let mut agent = Agent::ready();
+        let names: Vec<String> = (0..MAX_COMMANDS + 4).map(|n| format!("c{n}")).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        agent.feed(&commands_update(&refs));
+        assert_eq!(weights(&agent), [NoticeWeight::Detail]);
+        agent.feed("hello world");
+        agent.feed(&said("hi"));
+        assert_eq!(weights(&agent), [NoticeWeight::Detail, NoticeWeight::Normal]);
     }
 
     #[test]

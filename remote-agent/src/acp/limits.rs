@@ -435,7 +435,7 @@ mod tests {
         let events = [
             ("agent text", Event::Added { id, entry: Entry::Agent { text: text.clone() } }),
             ("appended", Event::Appended { id, text: text.clone() }),
-            ("notice", Event::Added { id, entry: Entry::Notice { level: NoticeLevel::Warning, text: field.clone() } }),
+            ("notice", Event::Added { id, entry: Entry::Notice { level: NoticeLevel::Warning, weight: brindle_transcript::NoticeWeight::Normal, text: field.clone() } }),
             ("tool", Event::Added { id, entry: tool }),
             ("tool changed", Event::ToolChanged {
                 id,
@@ -647,7 +647,7 @@ mod tests {
             Entry::user(""),
             Entry::Agent { text: String::new() },
             Entry::Thought { text: String::new() },
-            Entry::Notice { level: NoticeLevel::Info, text: String::new() },
+            Entry::Notice { level: NoticeLevel::Info, weight: brindle_transcript::NoticeWeight::Normal, text: String::new() },
             Entry::tool(String::new(), String::new(), ToolKind::Other, ToolStatus::Pending),
             Entry::Tool {
                 call: "c".into(),

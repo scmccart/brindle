@@ -1505,3 +1505,38 @@ pub fn tool_theme(ctx: &Ctx) -> Result<Outcome> {
 // and `an_attached_zone_held_in_its_set_up_takes_no_prompt_until_it_runs`
 // (`src/agent/view/tests/real_core/sessions.rs`), which hold it with a
 // delay passed to the session's thread (OpenSpec change `e2e-move-down`).
+
+/// `agents-transcript-verbosity` 4.3: an agent that offers more slash
+/// commands than the server keeps leaves Brindle's own "N are kept" notice
+/// out of the conversation at the default `transcript`, and the dump counts
+/// it as hidden.
+pub fn notices_hidden(ctx: &Ctx) -> Result<Outcome> {
+    let received = ctx.dir.join("received.jsonl");
+    let commands: Vec<serde_json::Value> =
+        (0..300).map(|n| serde_json::json!({"name": format!("c{n}"), "description": "d"})).collect();
+    let offered = update(&serde_json::json!({"sessionUpdate": "available_commands_update", "availableCommands": commands}).to_string());
+    let profile = Script::initialized(&received, "{}")
+        .step("expect session/new")
+        .step(r#"respond {"sessionId":"s1"}"#)
+        .step(offered)
+        .step("expect session/prompt")
+        .step(says(HELLO))
+        .step(stop("end_turn"))
+        .profile(ctx, "notices")?;
+    let out = Run::new(ctx, "hidden")
+        .config(&profile)
+        .agent("Fake")
+        .first_prompt("hi")
+        .wait_for(&answered())
+        .dump_when(&answered())
+        .dump_at(10.0)
+        .run()?;
+    waited(&out)?;
+    agent_has(&out, "notices-hidden count=1")?;
+    ensure!(
+        !out.dump.agent.iter().any(|line| line.contains("are kept")),
+        "the bookkeeping notice isn't in the conversation: {:?}",
+        out.dump.agent
+    );
+    Ok(Outcome::Pass)
+}

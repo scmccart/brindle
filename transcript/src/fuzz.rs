@@ -135,6 +135,7 @@ fn entry(rng: &mut XorShift) -> Entry {
         },
         _ => Entry::Notice {
             level: NOTICE_LEVELS[rng.below(NOTICE_LEVELS.len())],
+            weight: if rng.chance(2) { NoticeWeight::Detail } else { NoticeWeight::Normal },
             text: text(rng),
         },
     }
