@@ -143,8 +143,9 @@ const HOW_TO_BUILD: &str = "run `cargo test --workspace`, which builds them, \
 /// The workspace root, against which rustc's dep-info names the sources.
 const WORKSPACE: &str = env!("CARGO_MANIFEST_DIR");
 
-/// A built file's size and modification time: the same for an uplifted
-/// binary and the file in `deps` it was hard-linked or copied from.
+/// A built file's size and modification time. An uplifted binary has the
+/// size of the file in `deps` it was hard-linked or copied from, and its
+/// time too unless the copy didn't keep it.
 type Shape = (u64, SystemTime);
 
 /// The shape of the file at `path`, if it can be read.
@@ -167,9 +168,13 @@ fn current(built: &Path) -> Result<(), String> {
         "{}.d",
         built.file_stem().unwrap_or_default().to_string_lossy()
     ));
-    let info = rustc_dep_info(built).unwrap_or(cargos);
-    let text = std::fs::read_to_string(&info)
-        .map_err(|error| format!("can't tell whether {} is current ({}: {error}): {HOW_TO_BUILD}", built.display(), info.display()))?;
+    let (info, searched) = match rustc_dep_info(built) {
+        Ok(info) => (info, String::new()),
+        Err(searched) => (cargos, format!("{searched}; ")),
+    };
+    let text = std::fs::read_to_string(&info).map_err(|error| {
+        format!("can't tell whether {} is current ({searched}{}: {error}): {HOW_TO_BUILD}", built.display(), info.display())
+    })?;
     let sources: Vec<(PathBuf, Option<SystemTime>)> = dep_info_sources(&text)
         .into_iter()
         .map(|source| Path::new(WORKSPACE).join(source))
@@ -189,27 +194,70 @@ fn current(built: &Path) -> Result<(), String> {
 }
 
 /// Rustc's dep-info for the binary cargo uplifted as `built`: of the
-/// `deps/<name>-<hash>.d` beside it (the name's `-` written `_`), the one
-/// whose binary, `deps/<name>-<hash>`, has `built`'s shape.
-fn rustc_dep_info(built: &Path) -> Option<PathBuf> {
-    let deps = built.parent()?.join("deps");
-    let prefix = format!("{}-", built.file_stem()?.to_str()?.replace('-', "_"));
-    let infos = std::fs::read_dir(deps).ok()?.filter_map(|entry| entry.ok().map(|entry| entry.path()));
-    let candidates: Vec<(PathBuf, Option<Shape>)> = infos
-        .filter(|info| info.extension().is_some_and(|ext| ext == "d"))
-        .filter(|info| info.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with(&prefix)))
+/// `deps/<crate>-<hash>.d` beside it ([`dep_info_prefix`],
+/// [`is_dep_info`]), the one whose binary ([`binary_of`]) is the one
+/// `built` was uplifted from ([`uplifted_from`]); else what was searched,
+/// for a skip's reason.
+fn rustc_dep_info(built: &Path) -> Result<PathBuf, String> {
+    let deps = built.parent().map(|dir| dir.join("deps")).ok_or_else(|| format!("{} has no directory", built.display()))?;
+    let stem = built.file_stem().and_then(|stem| stem.to_str()).ok_or_else(|| format!("{} has no name", built.display()))?;
+    let prefix = dep_info_prefix(stem);
+    let entries = std::fs::read_dir(&deps).map_err(|error| format!("reading {}: {error}", deps.display()))?;
+    let candidates: Vec<(PathBuf, Option<Shape>)> = entries
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|info| info.file_name().and_then(|name| name.to_str()).is_some_and(|name| is_dep_info(name, &prefix)))
         .map(|info| {
-            let binary = info.with_extension(std::env::consts::EXE_EXTENSION);
+            let binary = binary_of(&info, std::env::consts::EXE_EXTENSION);
             (info, shape(&binary))
         })
         .collect();
-    uplifted_from(shape(built)?, &candidates).map(Path::to_path_buf)
+    let built_shape = shape(built).ok_or_else(|| format!("{} can't be read", built.display()))?;
+    uplifted_from(built_shape, &candidates).map(Path::to_path_buf).ok_or_else(|| {
+        let binaries = candidates.iter().filter(|(_, binary)| binary.is_some()).count();
+        format!(
+            "none of the {} files {prefix}<hash>.d in {} ({binaries} with their binary) is for a binary of {} bytes, as {} is",
+            candidates.len(),
+            deps.display(),
+            built_shape.0,
+            built.display()
+        )
+    })
+}
+
+/// The start of the name of rustc's files in `deps` for the binary whose
+/// file stem is `stem`: its crate name (the `-` written `_`), then `-`.
+fn dep_info_prefix(stem: &str) -> String {
+    format!("{}-", stem.replace('-', "_"))
+}
+
+/// Whether the file `name` in `deps` is a dep-info of a crate whose files
+/// start `prefix` ([`dep_info_prefix`]): `<prefix><hash>.d`, the hash in
+/// hex digits, so another crate whose name starts the same isn't one.
+fn is_dep_info(name: &str, prefix: &str) -> bool {
+    name.strip_prefix(prefix)
+        .and_then(|rest| rest.strip_suffix(".d"))
+        .is_some_and(|hash| !hash.is_empty() && hash.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// The binary rustc built beside the dep-info `info` on a platform whose
+/// executables end `.<exe_extension>` (`std::env::consts::EXE_EXTENSION`,
+/// empty on Linux): `deps/<crate>-<hash>[.exe]`.
+fn binary_of(info: &Path, exe_extension: &str) -> PathBuf {
+    info.with_extension(exe_extension)
 }
 
 /// Of `candidates` (a dep-info, and its binary's shape if it is there), the
-/// dep-info whose binary has the shape `built`.
+/// dep-info of the binary `built` was uplifted from: one of `built`'s
+/// size, the one of its time too if there is one (a hard link's, or a copy
+/// that kept it), else the newest (a copy that didn't keep the time, as
+/// cargo makes where it can't hard-link). A harness or an older build of
+/// the same crate differs in size, or is older.
 fn uplifted_from(built: Shape, candidates: &[(PathBuf, Option<Shape>)]) -> Option<&Path> {
-    candidates.iter().find(|(_, binary)| *binary == Some(built)).map(|(info, _)| info.as_path())
+    candidates
+        .iter()
+        .filter_map(|(info, binary)| binary.filter(|(size, _)| *size == built.0).map(|binary| (info, binary)))
+        .max_by_key(|(_, binary)| (*binary == built, binary.1))
+        .map(|(info, _)| info.as_path())
 }
 
 /// The files a cargo dep-info file says its binary was built from: its
@@ -638,20 +686,61 @@ mod tests {
     }
 
     #[test]
-    fn the_dep_info_of_an_uplifted_binary_is_the_one_whose_binary_has_its_shape() {
+    fn the_dep_info_of_an_uplifted_binary_is_the_one_whose_binary_has_its_size_and_time() {
         let at = |secs| SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
         let built = (4096, at(100));
         let candidates = [
-            // The same build's test harness, and an older build.
+            // The same build's test harness, and an older build of its size.
             (PathBuf::from("deps/brindle_remote-aa.d"), Some((8192, at(100)))),
             (PathBuf::from("deps/brindle_remote-bb.d"), Some((4096, at(90)))),
             // One whose binary is gone.
             (PathBuf::from("deps/brindle_remote-cc.d"), None),
             (PathBuf::from("deps/brindle_remote-dd.d"), Some((4096, at(100)))),
+            // A newer one of its size, whose time isn't the uplifted one's.
+            (PathBuf::from("deps/brindle_remote-ee.d"), Some((4096, at(110)))),
         ];
         assert_eq!(uplifted_from(built, &candidates), Some(Path::new("deps/brindle_remote-dd.d")));
-        assert_eq!(uplifted_from(built, &candidates[..3]), None);
+        assert_eq!(uplifted_from(built, &candidates[..1]), None, "a harness of another size");
         assert_eq!(uplifted_from(built, &[]), None);
+    }
+
+    /// A copy that didn't keep its time (cargo copies where it can't
+    /// hard-link, as on some Windows file systems): the newest of its size.
+    #[test]
+    fn a_copied_binarys_dep_info_is_the_newest_of_its_size() {
+        let at = |secs| SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
+        let built = (4096, at(500));
+        let candidates = [
+            (PathBuf::from("deps/brindle_remote-aa.d"), Some((8192, at(400)))),
+            (PathBuf::from("deps/brindle_remote-bb.d"), Some((4096, at(90)))),
+            (PathBuf::from("deps/brindle_remote-cc.d"), Some((4096, at(400)))),
+            (PathBuf::from("deps/brindle_remote-dd.d"), None),
+        ];
+        assert_eq!(uplifted_from(built, &candidates), Some(Path::new("deps/brindle_remote-cc.d")));
+    }
+
+    /// The names cargo and rustc give on Linux and on Windows.
+    #[test]
+    fn a_helpers_dep_info_and_binary_are_named_as_rustc_names_them_in_deps() {
+        let prefix = dep_info_prefix("brindle-remote");
+        assert_eq!(prefix, "brindle_remote-");
+        assert_eq!(dep_info_prefix("brindle-fake-acp-agent"), "brindle_fake_acp_agent-");
+        assert!(is_dep_info("brindle_remote-0123abcd4567ef89.d", &prefix));
+        for other in [
+            "brindle_remote-0123abcd4567ef89.exe",
+            "brindle_remote-0123abcd4567ef89.pdb",
+            "brindle_remote-0123abcd4567ef89",
+            "brindle_remote_agent-0123abcd4567ef89.d",
+            "brindle_remote-.d",
+            "brindle_remote-0123abcd.d.tmp",
+            "brindle-remote.d",
+        ] {
+            assert!(!is_dep_info(other, &prefix), "{other}");
+        }
+        let info = Path::new(r"D:\a\brindle\brindle\target\debug\deps").join("brindle_remote-0123abcd.d");
+        assert_eq!(binary_of(&info, "exe").file_name(), Some(std::ffi::OsStr::new("brindle_remote-0123abcd.exe")));
+        let info = Path::new("target/debug/deps/brindle_remote-0123abcd.d");
+        assert_eq!(binary_of(info, ""), Path::new("target/debug/deps/brindle_remote-0123abcd"));
     }
 
     /// A helper cargo built this run is current by its own dep-info, which
@@ -664,7 +753,7 @@ mod tests {
             Err(why) => return skip(Capability::BuiltHelpers, &why),
         };
         for built in [&helpers.server, &helpers.fake_agent] {
-            let info = rustc_dep_info(built).unwrap_or_else(|| panic!("no dep-info in deps for {}", built.display()));
+            let info = rustc_dep_info(built).unwrap_or_else(|searched| panic!("no dep-info in deps for {}: {searched}", built.display()));
             assert!(info.parent().is_some_and(|dir| dir.ends_with("deps")), "{}", info.display());
         }
     }
