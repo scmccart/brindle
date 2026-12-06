@@ -7,8 +7,10 @@
 //! - **The binaries** are found in the profile directory above the test
 //!   executable (`target/<profile>/`) and passed to the dial as arguments.
 //!   No environment variable is read or set (`testing R7`, `ports R10`).
-//!   Missing, or older than the sources cargo built them from (their
-//!   dep-info, `<binary>.d`), they skip the test as `built-helpers`
+//!   Missing, or older than the sources cargo built them from (rustc's
+//!   dep-info in `deps` for the file cargo uplifted, else cargo's
+//!   `<binary>.d`, which `cargo test` doesn't write), they skip the test as
+//!   `built-helpers`
 //!   (`testing R18`), which `BRINDLE_TEST_REQUIRE` turns into a failure.
 //! - **The directories** are the test's own: a [`TempDir`] under the system
 //!   temporary directory (short, so the holders' socket paths fit 108
@@ -130,20 +132,39 @@ fn profile_dir(exe: &Path) -> Option<&Path> {
 const HOW_TO_BUILD: &str = "run `cargo test --workspace`, which builds them, \
      or `cargo build -p brindle-remote-agent --bins` before `cargo test -p brindle`";
 
+/// The workspace root, against which rustc's dep-info names the sources.
+const WORKSPACE: &str = env!("CARGO_MANIFEST_DIR");
+
+/// A built file's size and modification time: the same for an uplifted
+/// binary and the file in `deps` it was hard-linked or copied from.
+type Shape = (u64, SystemTime);
+
+/// The shape of the file at `path`, if it can be read.
+fn shape(path: &Path) -> Option<Shape> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()?))
+}
+
 /// Whether `built` is there and no older than the sources its dep-info
-/// (`<built>.d`, beside it, which cargo writes) names; why not otherwise.
+/// names; why not otherwise. The dep-info is rustc's, in `deps` beside the
+/// file cargo uplifted as `built` ([`rustc_dep_info`]), which every cargo
+/// command that builds it writes; else cargo's `<built>.d`, which only
+/// `cargo build` writes: `cargo test` builds and uplifts the helpers
+/// without it.
 fn current(built: &Path) -> Result<(), String> {
-    let Ok(time) = std::fs::metadata(built).and_then(|meta| meta.modified()) else {
+    let Some((_, time)) = shape(built) else {
         return Err(format!("{} isn't built: {HOW_TO_BUILD}", built.display()));
     };
-    let info = built.with_file_name(format!(
+    let cargos = built.with_file_name(format!(
         "{}.d",
         built.file_stem().unwrap_or_default().to_string_lossy()
     ));
+    let info = rustc_dep_info(built).unwrap_or(cargos);
     let text = std::fs::read_to_string(&info)
         .map_err(|error| format!("can't tell whether {} is current ({}: {error}): {HOW_TO_BUILD}", built.display(), info.display()))?;
     let sources: Vec<(PathBuf, Option<SystemTime>)> = dep_info_sources(&text)
         .into_iter()
+        .map(|source| Path::new(WORKSPACE).join(source))
         .map(|source| {
             let changed = std::fs::metadata(&source).and_then(|meta| meta.modified()).ok();
             (source, changed)
@@ -157,6 +178,30 @@ fn current(built: &Path) -> Result<(), String> {
         )),
         None => Ok(()),
     }
+}
+
+/// Rustc's dep-info for the binary cargo uplifted as `built`: of the
+/// `deps/<name>-<hash>.d` beside it (the name's `-` written `_`), the one
+/// whose binary, `deps/<name>-<hash>`, has `built`'s shape.
+fn rustc_dep_info(built: &Path) -> Option<PathBuf> {
+    let deps = built.parent()?.join("deps");
+    let prefix = format!("{}-", built.file_stem()?.to_str()?.replace('-', "_"));
+    let infos = std::fs::read_dir(deps).ok()?.filter_map(|entry| entry.ok().map(|entry| entry.path()));
+    let candidates: Vec<(PathBuf, Option<Shape>)> = infos
+        .filter(|info| info.extension().is_some_and(|ext| ext == "d"))
+        .filter(|info| info.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with(&prefix)))
+        .map(|info| {
+            let binary = info.with_extension(std::env::consts::EXE_EXTENSION);
+            (info, shape(&binary))
+        })
+        .collect();
+    uplifted_from(shape(built)?, &candidates).map(Path::to_path_buf)
+}
+
+/// Of `candidates` (a dep-info, and its binary's shape if it is there), the
+/// dep-info whose binary has the shape `built`.
+fn uplifted_from(built: Shape, candidates: &[(PathBuf, Option<Shape>)]) -> Option<&Path> {
+    candidates.iter().find(|(_, binary)| *binary == Some(built)).map(|(info, _)| info.as_path())
 }
 
 /// The files a cargo dep-info file says its binary was built from: its
@@ -549,6 +594,44 @@ mod tests {
         let text = "C:\\t\\debug\\brindle-remote.exe: C:\\src\\a.rs C:\\src\\b.rs";
         assert_eq!(dep_info_sources(text), [PathBuf::from("C:\\src\\a.rs"), PathBuf::from("C:\\src\\b.rs")]);
         assert_eq!(dep_info_sources(""), Vec::<PathBuf>::new());
+        // Rustc's, in `deps`: its first rule is for the dep-info itself,
+        // with the same sources, named from the workspace root.
+        let text = "/t/debug/deps/brindle_remote-0a1b.d: remote-agent/src/main.rs remote-agent/src/acp.rs\n\n\
+                    /t/debug/deps/brindle_remote-0a1b: remote-agent/src/main.rs remote-agent/src/acp.rs\n";
+        let sources = ["remote-agent/src/main.rs", "remote-agent/src/acp.rs"].map(PathBuf::from);
+        assert_eq!(dep_info_sources(text), sources);
+    }
+
+    #[test]
+    fn the_dep_info_of_an_uplifted_binary_is_the_one_whose_binary_has_its_shape() {
+        let at = |secs| SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
+        let built = (4096, at(100));
+        let candidates = [
+            // The same build's test harness, and an older build.
+            (PathBuf::from("deps/brindle_remote-aa.d"), Some((8192, at(100)))),
+            (PathBuf::from("deps/brindle_remote-bb.d"), Some((4096, at(90)))),
+            // One whose binary is gone.
+            (PathBuf::from("deps/brindle_remote-cc.d"), None),
+            (PathBuf::from("deps/brindle_remote-dd.d"), Some((4096, at(100)))),
+        ];
+        assert_eq!(uplifted_from(built, &candidates), Some(Path::new("deps/brindle_remote-dd.d")));
+        assert_eq!(uplifted_from(built, &candidates[..3]), None);
+        assert_eq!(uplifted_from(built, &[]), None);
+    }
+
+    /// A helper cargo built this run is current by its own dep-info, which
+    /// a plain `cargo test --workspace` writes: rustc's in `deps`, whatever
+    /// became of cargo's `<binary>.d`.
+    #[test]
+    fn a_built_helpers_dep_info_is_found_in_deps() {
+        let helpers = match Helpers::beside_this_test() {
+            Ok(helpers) => helpers,
+            Err(why) => return skip(Capability::BuiltHelpers, &why),
+        };
+        for built in [&helpers.server, &helpers.fake_agent] {
+            let info = rustc_dep_info(built).unwrap_or_else(|| panic!("no dep-info in deps for {}", built.display()));
+            assert!(info.parent().is_some_and(|dir| dir.ends_with("deps")), "{}", info.display());
+        }
     }
 
     #[test]
