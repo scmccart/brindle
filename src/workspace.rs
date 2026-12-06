@@ -1508,16 +1508,17 @@ impl Workspace {
 
     /// Shows `text` on the config line as a transient notice, until it is
     /// dismissed or its lifetime has passed (`notices::NOTICE_LIFETIME`).
+    /// The time is the executor's clock (the system's in the app, the test
+    /// executor's in a test window), read here and passed in (`fcis R3`).
     fn show_notice(&mut self, text: String, cx: &mut Context<Self>) {
-        let now = std::time::Instant::now();
+        let now = cx.background_executor().now();
         self.notices.push(text, now);
-        let next = self.notices.expire(now);
-        self.apply_notices(next, cx);
+        self.expire_notices(now, cx);
     }
 
-    /// Drops the notices whose time is up.
-    fn expire_notices(&mut self, cx: &mut Context<Self>) {
-        let next = self.notices.expire(std::time::Instant::now());
+    /// Drops the notices whose time is up at `now`.
+    fn expire_notices(&mut self, now: std::time::Instant, cx: &mut Context<Self>) {
+        let next = self.notices.expire(now).map(|deadline| deadline.saturating_duration_since(now));
         self.apply_notices(next, cx);
     }
 
@@ -1528,15 +1529,14 @@ impl Workspace {
         self.apply_notices(None, cx);
     }
 
-    /// Puts the notices' texts on the config line, and waits for `next`,
+    /// Puts the notices' texts on the config line, and waits `next`, until
     /// the next deadline, in place of the deadline waited for before.
-    fn apply_notices(&mut self, next: Option<std::time::Instant>, cx: &mut Context<Self>) {
+    fn apply_notices(&mut self, next: Option<std::time::Duration>, cx: &mut Context<Self>) {
         self.put_notices_on_the_config_line(cx);
         self.notice_expiry = match next {
-            Some(deadline) => cx.spawn(async move |this, cx| {
-                let wait = deadline.saturating_duration_since(std::time::Instant::now());
+            Some(wait) => cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(wait).await;
-                this.update(cx, |this, cx| this.expire_notices(cx)).ok();
+                this.update(cx, |this, cx| this.expire_notices(cx.background_executor().now(), cx)).ok();
             }),
             None => Task::ready(()),
         };

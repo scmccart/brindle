@@ -3,10 +3,11 @@
 //! underlines them, and mouse-reporting programs don't get those clicks. A
 //! link that isn't opened is a notice on the window's config line, which
 //! goes after its lifetime. The mouse is driven with Brindle's
-//! `--hover`/`--click` hooks. The `opener_fails` and `notice_expires` cases
-//! run on Windows too. (Refused links and a dismissed notice are
-//! `workspace/window_tests.rs`'s `ctrl_clicks_on_refused_links_say_why_on_the_config_line`
-//! and `dismissing_notices_drops_a_links_notice_and_keeps_a_config_finding`.)
+//! `--hover`/`--click` hooks. The `opener_fails` case runs on Windows too.
+//! (Refused links, a dismissed notice, and an expired one are
+//! `workspace/window_tests.rs`'s `ctrl_clicks_on_refused_links_say_why_on_the_config_line`,
+//! `dismissing_notices_drops_a_links_notice_and_keeps_a_config_finding`, and
+//! `a_refused_links_notice_goes_once_its_lifetime_has_passed`.)
 
 use std::path::{Path, PathBuf};
 
@@ -135,23 +136,13 @@ fn squeezed(text: &str) -> String {
     text.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
-/// How long a notice shows on the window's config line
-/// (`workspace::notices::NOTICE_LIFETIME`), on Brindle's own clock, which
-/// `BRINDLE_E2E_SLOW` doesn't stretch.
-const NOTICE_LIFETIME: f64 = 10.0;
-
-/// When a notice case dumps, unscaled, after its last step: well within
-/// [`NOTICE_LIFETIME`] of its clicks, and late enough that a slow first
-/// prompt (`Run::prompt`, a `--wait-for` on Windows) holding the steps back
-/// still leaves the last step before the dump (`Run::dump_after_last_step`).
+/// When a notice case dumps, unscaled, after its last step: well within a
+/// notice's 10 s lifetime (`workspace::notices::NOTICE_LIFETIME`, on
+/// Brindle's own clock, which `BRINDLE_E2E_SLOW` doesn't stretch) of its
+/// clicks, and late enough that a slow first prompt (`Run::prompt`, a
+/// `--wait-for` on Windows) holding the steps back still leaves the last
+/// step before the dump (`Run::dump_after_last_step`).
 const NOTICE_SHOWN: f64 = 4.0;
-
-/// A link detected in plain text that Brindle refuses on every platform: a
-/// `file:` link to another host.
-const OTHER_HOST: &str = "file://elsewhere.invalid/x.exe";
-
-/// What the config line says of [`OTHER_HOST`].
-const OTHER_HOST_SAYS: &str = "couldn't open file://elsewhere.invalid/x.exe: it names another host (elsewhere.invalid)";
 
 /// Writes `lines` (escapes and all) to `name` in the case directory, after a
 /// clear screen and a cursor home, and gives the command that prints the
@@ -198,34 +189,6 @@ pub fn opener_fails(ctx: &Ctx) -> Result<Outcome> {
     let line = config_line(&out)?;
     ensure!(line.contains("couldn't open https://example.com/fails"), "the config line doesn't name the link: {line:?}");
     ensure!(line.contains("no-such-opener"), "the config line doesn't name the opener: {line:?}");
-    screen_untouched(&out)?;
-    Ok(Outcome::Pass)
-}
-
-/// A run that prints [`OTHER_HOST`] at the top of the tab and ctrl-clicks
-/// it, as its last step.
-fn click_other_host<'a>(ctx: &'a Ctx, label: &'static str) -> Result<Run<'a>> {
-    let print = shows(ctx, "other-host.txt", &[OTHER_HOST])?;
-    Ok(Run::new(ctx, label).prompt().send(&print).wait_for(OTHER_HOST).click("ctrl-2,0"))
-}
-
-/// A notice goes by itself once [`NOTICE_LIFETIME`] has passed: the run
-/// clicks a refused link and dumps after the notice's lifetime. That the
-/// click was refused is in the run's log.
-pub fn notice_expires(ctx: &Ctx) -> Result<Outcome> {
-    let out = click_other_host(ctx, "run")?
-        // `NOTICE_LIFETIME` after the click, unscaled, with the room a slow
-        // first prompt holds the click back by.
-        .dump_after_last_step(NOTICE_LIFETIME + NOTICE_SHOWN)
-        .run()?;
-    ensure!(out.dump.wait_timeouts.is_empty(), "waits that gave up: {:?}; screen {:?}", out.dump.wait_timeouts, out.dump.screen);
-    let log = std::fs::read_to_string(ctx.dir.join("run.log")).map_err(|e| format!("run.log: {e}"))?;
-    ensure!(log.contains(OTHER_HOST_SAYS), "the click wasn't refused (run.log doesn't say {OTHER_HOST_SAYS:?})");
-    ensure!(
-        out.dump.config.as_deref().is_none_or(|line| !line.contains("couldn't open")),
-        "the notice outlived {NOTICE_LIFETIME} s: {:?}",
-        out.dump.config
-    );
     screen_untouched(&out)?;
     Ok(Outcome::Pass)
 }
