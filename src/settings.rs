@@ -694,8 +694,9 @@ mod tests {
     /// platform's own (its installed families), the chrome's family with
     /// no `[ui_font]` is the built-in list's first installed family (Segoe
     /// UI on Windows), and so it is with a list naming only a missing
-    /// family; a missing family then the terminal's installed one gives
-    /// that one, and the terminal font is unchanged. What the dump's
+    /// family; a missing family then an installed one (the terminal's,
+    /// else another the platform lists) gives that one, and the terminal
+    /// font is unchanged. What the dump's
     /// `--- fonts` line prints is these two families.
     #[test]
     fn the_ui_family_resolves_against_the_platforms_installed_families() {
@@ -717,12 +718,20 @@ mod tests {
             let missing = settings(&format!("[ui_font]\nfamily = [{MISSING:?}]\n"), cx);
             assert_eq!(missing.ui_font_family().to_string(), builtin, "a list of only a missing family");
 
-            if terminal == builtin || !installed.contains(&terminal) {
-                eprintln!("not checked: the terminal font {terminal:?} is the built-in UI font or isn't installed");
-                return;
-            }
-            let listed = settings(&format!("[ui_font]\nfamily = [{MISSING:?}, {terminal:?}]\n"), cx);
-            assert_eq!(listed.ui_font_family().to_string(), terminal, "a missing family, then {terminal:?}");
+            // The terminal's family where it is installed and isn't the
+            // built-in UI one, else any other family the platform lists:
+            // every platform lists more than one, so this always runs.
+            let other = if terminal != builtin && installed.contains(&terminal) {
+                terminal.clone()
+            } else {
+                installed
+                    .iter()
+                    .find(|family| **family != builtin)
+                    .cloned()
+                    .unwrap_or_else(|| panic!("the platform lists no family but the built-in UI one: {installed:?}"))
+            };
+            let listed = settings(&format!("[ui_font]\nfamily = [{MISSING:?}, {other:?}]\n"), cx);
+            assert_eq!(listed.ui_font_family().to_string(), other, "a missing family, then {other:?}");
             assert_eq!(listed.font().family.to_string(), terminal, "the terminal font changed");
         });
     }
