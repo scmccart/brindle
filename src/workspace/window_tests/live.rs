@@ -1,7 +1,7 @@
 //! Tabs whose terminals are real sessions on one `RealCore` (OpenSpec change
 //! `e2e-move-down`, task 6.4): [`Live`] opens a `Workspace` test window whose
 //! every terminal start (a launch's tab, a new tab, a split) is
-//! `Terminal::spawn_on` on one connection of Brindle's own client to the
+//! `Terminal::spawn_with` on one connection of Brindle's own client to the
 //! fixture's core (design D3 and D4), so what the window does to a zone, a
 //! tab or itself (Close Zone, Close Tab, Close Window, typed input, the
 //! layouts the recorder sends) reaches a real session through the
@@ -70,7 +70,7 @@ impl Live {
         let starts = TestStarts::terminals(move |asked, config, cx| {
             let on = on.clone();
             let (profile, host, command, cwd) = (&asked.profile, &asked.host, asked.command.clone(), asked.cwd.clone());
-            cx.new(|cx| Terminal::spawn_on(profile, host, command, cwd, config, move || Ok(on), cx))
+            cx.new(|cx| Terminal::spawn_with(profile, host, command, cwd, config, move || Ok(on), cx))
         });
         // This machine's server, for what the window reaches through the
         // process's connection to it (an attach, the sessions palette).

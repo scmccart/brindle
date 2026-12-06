@@ -42,7 +42,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use brindle_remote_protocol::client::{self, VersionRange};
 
@@ -87,6 +87,11 @@ const CORE_START_LIMIT: Duration = Duration::from_secs(10);
 /// threads it runs.
 const CORES_AT_ONCE: usize = 4;
 
+/// How long a fixture waits for a place, before [`wait::limit`]'s scale:
+/// long enough for the tests holding the places to end, so that only a
+/// fixture that never goes (a hung test) makes a waiting one fail.
+const PLACE_LIMIT: Duration = Duration::from_secs(120);
+
 /// The fixtures alive in this process, and the signal that one went.
 static LIVE: Mutex<usize> = Mutex::new(0);
 static WENT: Condvar = Condvar::new();
@@ -96,11 +101,18 @@ struct Place;
 
 impl Place {
     /// Waits until fewer than [`CORES_AT_ONCE`] fixtures live, and takes a
-    /// place among them.
-    fn take() -> Self {
+    /// place among them; past [`PLACE_LIMIT`] (scaled) it panics, naming
+    /// the fixture `tag` that waited.
+    fn take(tag: &str) -> Self {
+        let limit = wait::limit(PLACE_LIMIT);
+        let deadline = Instant::now() + limit;
         let mut live = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
         while *live >= CORES_AT_ONCE {
-            live = WENT.wait(live).unwrap_or_else(PoisonError::into_inner);
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                panic!("the real-core fixture `{tag}` found all {CORES_AT_ONCE} places still taken after {limit:?}: a fixture that never went");
+            }
+            live = WENT.wait_timeout(live, left).unwrap_or_else(PoisonError::into_inner).0;
         }
         *live += 1;
         Place
@@ -351,7 +363,7 @@ impl RealCore {
                 return None;
             }
         };
-        let place = Place::take();
+        let place = Place::take(tag);
         let temp = TempDir::new(&format!("rc-{tag}"));
         let work = temp.join("work");
         std::fs::create_dir_all(&work).unwrap();

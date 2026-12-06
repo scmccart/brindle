@@ -151,39 +151,30 @@ pub struct Session {
 }
 
 impl Session {
-    /// Starts a session on `host`, through the process's connection to it
-    /// (this machine's being `local`'s). `request` says what to spawn, and
-    /// is called on the session's own thread, once it is connected: what it
-    /// has to look at on this machine never holds up the caller.
+    /// Starts a session in the connection `connect` gives, on a thread of
+    /// its own: a tab's is the process's connection to its host's server
+    /// (`move || client::shared(&host, &local)`, which `Terminal::spawn`
+    /// passes), a test's a connection of its own. Both are called there.
+    /// `request` says what to spawn, and is called on the session's own
+    /// thread, once it is connected: what it has to look at on this machine
+    /// never holds up the caller.
     pub fn start(
-        host: Host,
-        local: LocalServer,
+        connect: impl FnOnce() -> Result<Arc<Connection>> + Send + 'static,
         request: impl FnOnce() -> SpawnRequest + Send + 'static,
         sink: Box<dyn SessionSink>,
     ) -> Self {
-        Self::start_deciding(move || super::shared(&host, &local), request, sink)
+        Self::begin(connect, Start::Spawn(Box::new(request)), sink, StartDelay::Switch)
     }
 
-    /// Starts a session for `request` in the connection `connect` gives,
-    /// on a thread of its own: the tests' way in, with a connection of
-    /// their own and a request that needs nothing looked at.
+    /// [`Session::start`] for a `request` that needs nothing looked at:
+    /// the tests' way in, with a connection of their own.
     #[cfg(test)]
     pub fn start_with(
         connect: impl FnOnce() -> Result<Arc<Connection>> + Send + 'static,
         request: SpawnRequest,
         sink: Box<dyn SessionSink>,
     ) -> Self {
-        Self::start_deciding(connect, move || request, sink)
-    }
-
-    /// Starts a session in the connection `connect` gives, on a thread of
-    /// its own, where `request` says what to spawn ([`Session::start`]).
-    fn start_deciding(
-        connect: impl FnOnce() -> Result<Arc<Connection>> + Send + 'static,
-        request: impl FnOnce() -> SpawnRequest + Send + 'static,
-        sink: Box<dyn SessionSink>,
-    ) -> Self {
-        Self::begin(connect, Start::Spawn(Box::new(request)), sink, StartDelay::Switch)
+        Self::start(connect, move || request, sink)
     }
 
     /// Starts an agent session on `host`, through the process's connection
@@ -1336,7 +1327,7 @@ mod tests {
         let endpoint = Endpoint::at(dir.join("unused"), dir.to_path_buf());
         let (tx, _seen) = mpsc::channel();
         let (said_on, said) = mpsc::channel();
-        let session = Session::start_deciding(
+        let session = Session::start(
             move || {
                 let connected = connect(&endpoint, "tok")?;
                 Connection::start(endpoint, "tok", connected)

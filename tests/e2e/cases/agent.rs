@@ -1461,16 +1461,6 @@ pub fn tool_diff(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
-/// A permission request for `call` carrying `content` (a JSON array, or
-/// empty for none), with the JSON-RPC id `id`.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn ask_with(id: &str, call: &str, content: &str) -> String {
-    let content = if content.is_empty() { String::new() } else { format!(r#","content":{content}"#) };
-    format!(
-        r#"send {{"jsonrpc":"2.0","id":"{id}","method":"session/request_permission","params":{{"sessionId":"s1","toolCall":{{"toolCallId":"{call}","title":"Write a file"{content}}},"options":[{{"optionId":"allow-once","name":"Allow","kind":"allow_once"}},{{"optionId":"reject-once","name":"Reject","kind":"reject_once"}}]}}}}"#
-    )
-}
-
 /// A dark profile theme in a light window (ui-theme-tokens' "A profile
 /// theme unlike the window's"): an agent profile with the `e2e` theme in a
 /// `brindle-light` window draws a diff's added and removed lines in the

@@ -1061,6 +1061,15 @@ impl SessionStore {
         let text = self.state().to_text();
         next_write(&mut self.last_written, &mut self.unserializable, text)
     }
+
+    /// What the state file needs when the app quits: as
+    /// [`pending_write`](Self::pending_write), but the text is written even
+    /// when it was handed out before. That write may still be in flight on
+    /// a thread the exit ends, so it doesn't count as written.
+    pub fn final_write(&mut self) -> PendingWrite {
+        self.last_written = None;
+        self.pending_write()
+    }
 }
 
 #[cfg(test)]
@@ -1924,6 +1933,56 @@ mod tests {
         store.forget(1);
         let PendingWrite::Write(text) = store.pending_write() else { panic!("written") };
         assert!(State::parse(&text).unwrap().windows.is_empty(), "nothing to restore: {text}");
+    }
+
+    /// The last tab exits: its window is forgotten, and the once-a-second
+    /// check takes the emptied state's text before the quit (issue #204).
+    /// That write may never land, so the quit writes the text again.
+    #[test]
+    fn the_quit_writes_a_state_already_handed_out() {
+        let dir = tmp_dir("final");
+        let mut store = SessionStore { lock: Some(Lock::acquire(&dir).unwrap()), ..Default::default() };
+        store.record(1, 1, window(1));
+        assert!(matches!(store.pending_write(), PendingWrite::Write(_)));
+        store.forget(1);
+        let PendingWrite::Write(handed_out) = store.pending_write() else { panic!("the check takes the emptied state") };
+        assert_eq!(store.pending_write(), PendingWrite::Nothing, "the check takes it once");
+        let PendingWrite::Write(text) = store.final_write() else { panic!("the quit writes it again") };
+        assert_eq!(text, handed_out);
+        assert!(State::parse(&text).unwrap().windows.is_empty(), "nothing to restore: {text}");
+    }
+
+    /// The quit writes nothing for a process that doesn't own the file, or
+    /// one that recorded nothing, and nothing a state that can't be
+    /// serialized.
+    #[test]
+    fn the_quit_writes_only_what_this_process_recorded() {
+        assert_eq!(SessionStore::default().final_write(), PendingWrite::Nothing, "no lock");
+        let mut store = SessionStore { touched: true, ..Default::default() };
+        assert_eq!(store.final_write(), PendingWrite::Nothing, "touched, but no lock");
+        let dir = tmp_dir("final-untouched");
+        let mut store = SessionStore { lock: Some(Lock::acquire(&dir).unwrap()), ..Default::default() };
+        assert_eq!(store.final_write(), PendingWrite::Nothing, "nothing recorded");
+        let mut w = window(1);
+        if let TabState::Local { cwd, .. } = &mut w.tabs[0] {
+            *cwd = Some(unserializable_dir());
+        }
+        store.record(1, 1, w);
+        assert!(matches!(store.pending_write(), PendingWrite::Unserializable(_)));
+        assert_eq!(store.final_write(), PendingWrite::StillUnserializable, "reported once, never written");
+    }
+
+    /// The tick's write of the emptied state is still in flight when the
+    /// quit writes it: the quit's ticket is newer, so the tick's write is
+    /// skipped if it takes the lock afterwards, and the file keeps the quit's.
+    #[test]
+    fn a_tick_write_that_lands_after_the_quits_is_dropped() {
+        let dir = tmp_dir("final-order");
+        let file = StateFile::new(dir.to_path_buf());
+        let tick = file.ticket();
+        file.write("version = 1\nwindows = []\n", file.ticket()).unwrap();
+        file.write(&sample().to_text().expect("serializes"), tick).unwrap();
+        assert_eq!(load(&dir), Ok(None), "the quit's empty state stays");
     }
 
     fn failure(message: &str) -> toml::ser::Error {

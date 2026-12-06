@@ -271,7 +271,7 @@ fn a_split_starts_its_shell_where_the_split_zones_shell_is() {
     let starts = TestStarts::terminals(move |asked, config, cx| {
         let on = on.clone();
         let (profile, host, command, cwd) = (&asked.profile, &asked.host, asked.command.clone(), asked.cwd.clone());
-        cx.new(|cx| Terminal::spawn_on(profile, host, command, cwd, config, move || Ok(on), cx))
+        cx.new(|cx| Terminal::spawn_with(profile, host, command, cwd, config, move || Ok(on), cx))
     });
     let sub = core.work().join("work sub");
     std::fs::create_dir_all(&sub).expect("the directory");
@@ -538,7 +538,7 @@ fn a_splits_terminal_answers_colour_queries_from_its_profiles_theme() {
 /// directory with VS Code's `633;P;Cwd=/tmp/a\x3bb` makes a new tab there
 /// ask to start in `/tmp/a;b`. The window reads a remote tab's directory
 /// from what its program reported, so the tab's terminal is a real
-/// session's (`Terminal::spawn_on`, on a `RealCore` on this machine, the
+/// session's (`Terminal::spawn_with`, on a `RealCore` on this machine, the
 /// tab's host still the endpoint); the new tab's is fed.
 #[cfg(target_os = "linux")]
 #[test]
@@ -559,7 +559,7 @@ fn a_directory_a_remote_shell_reports_is_where_a_new_tab_there_starts() {
         }
         let on = on.clone();
         let (profile, host, command, cwd) = (&asked.profile, &asked.host, asked.command.clone(), asked.cwd.clone());
-        cx.new(|cx| Terminal::spawn_on(profile, host, command, cwd, config, move || Ok(on), cx))
+        cx.new(|cx| Terminal::spawn_with(profile, host, command, cwd, config, move || Ok(on), cx))
     });
     let report = r"printf '\033]633;P;Cwd=%s\007' '/tmp/a\x3bb'; printf 'cwd-%s\n' set; exec cat";
     let launch = LaunchRequest {

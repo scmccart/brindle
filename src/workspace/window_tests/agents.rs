@@ -302,7 +302,7 @@ impl RealAgents {
     /// As [`RealAgents::configured`], the window opening a tab of the
     /// config's default profile as a plain launch opens it, and every
     /// terminal (that tab's, a split's) a real session on the same
-    /// connection (`Terminal::spawn_on`), running what its start asks for.
+    /// connection (`Terminal::spawn_with`), running what its start asks for.
     /// Linux reads a local session's directory from its process, which is
     /// what the tests on it look at.
     #[cfg(target_os = "linux")]
@@ -348,7 +348,7 @@ impl RealAgents {
             let starts = TestStarts::both(agent, move |asked, config, cx| {
                 let on = on.clone();
                 let (profile, host, command, cwd) = (&asked.profile, &asked.host, asked.command.clone(), asked.cwd.clone());
-                cx.new(|cx| Terminal::spawn_on(profile, host, command, cwd, config, move || Ok(on), cx))
+                cx.new(|cx| Terminal::spawn_with(profile, host, command, cwd, config, move || Ok(on), cx))
             });
             let default = Config::parse(&toml).expect("the test config").config.default_profile_index();
             let w = Window::launched(&toml, Launch::Request(LaunchRequest::profile(default)), starts.starts());
