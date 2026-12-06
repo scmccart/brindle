@@ -75,7 +75,6 @@ fn unix() -> Vec<Case> {
         display("settings-focus-rings", settings::focus_rings),
         display("settings-editor-select-ring", settings::editor_select_ring),
         display("settings-section-list", settings::section_list),
-        display("ui-font-config", fonts::ui_font_config),
         display("multi-process-local", multi_window::second_process_local),
         display("clipboard-copy-to-app", clipboard::copy_to_app),
         display("clipboard-paste-from-app", clipboard::paste_from_app),

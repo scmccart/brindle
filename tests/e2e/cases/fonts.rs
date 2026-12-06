@@ -1,13 +1,18 @@
 //! Fonts: `[ui_font]` resolves to its first installed family. It reads the
-//! dump's `--- fonts` line. (The settings dialog's Fonts section is a
-//! `Workspace` test.)
+//! dump's `--- fonts` line, and runs on Windows alone now: on Linux it is
+//! `src/settings.rs`'s
+//! `the_ui_family_resolves_against_the_platforms_installed_families` (a
+//! headless app with the platform's fonts, e2e-move-down task 8.4). (The
+//! settings dialog's Fonts section is a `Workspace` test.)
 
 use crate::brindle::Run;
 use crate::{Ctx, Outcome, Result, ensure};
 
 /// A family no machine has.
+#[cfg_attr(not(windows), allow(dead_code))]
 const MISSING: &str = "Nonexistent Brindle Font";
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn ui_font(families: &[&str]) -> String {
     let list: Vec<String> = families.iter().map(|f| format!("{f:?}")).collect();
     format!("\n[ui_font]\nfamily = [{}]\n", list.join(", "))
@@ -18,6 +23,7 @@ fn ui_font(families: &[&str]) -> String {
 /// family then an installed one, it uses the installed one. The installed
 /// family is the one the terminal font resolved to, so the case needs no
 /// list of the runner's fonts.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn ui_font_config(ctx: &Ctx) -> Result<Outcome> {
     let out = Run::new(ctx, "default").run()?;
     let fonts = out.dump.fonts()?;

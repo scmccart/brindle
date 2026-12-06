@@ -276,14 +276,14 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Hash: 08cedae78fe7
 
 ### ui-font-config
-- Asserts: with no `[ui_font]` and with one naming only a missing family, the dump's UI font is the built-in list's first installed family (Segoe UI on Windows); with a missing then an installed family, the installed one, the terminal font unchanged.
+- Asserts: with no `[ui_font]` and with one naming only a missing family, the dump's UI font is the built-in list's first installed family (Segoe UI on Windows); with a missing then an installed family, the installed one, the terminal font unchanged. Registered in `win.rs` alone since e2e-move-down task 8.4.
 - Verdict: MOVE
 - Why: Judges: A KEEP, B MOVE. The dump reads `Settings` state built by `Settings::from_platform` from the config and the platform's installed families; nothing is drawn. `src/settings.rs`'s test helper `in_headless_app` runs `gpui::Application::headless()`, whose text system is the platform's own (GPUI 0.2.2: `CosmicTextSystem` in the Linux headless client, `WindowsPlatform` on Windows), and already builds `Settings::from_platform` in a test. So a unit test there resolves against the machine's real fonts, which is A's reason to keep. The rule is `src/settings.rs::the_ui_family_is_the_first_installed_of_the_config_list` and its neighbours.
-- Lower tier: unit, `src/settings.rs` tests in `in_headless_app`: build `Settings::from_platform` from configs with no `[ui_font]`, `[MISSING]` and `[MISSING, <terminal family>]`; assert the UI and terminal families (`Segoe UI` first on Windows).
+- Lower tier: not platform-gated, so run in the Windows job's `cargo test`: `src/settings.rs::the_ui_family_resolves_against_the_platforms_installed_families` (in `in_headless_app`, `Settings::from_platform` from configs with no `[ui_font]`, `[MISSING]` and `[MISSING, <terminal family>]` against the platform's installed families: the built-in list's first installed family, `Segoe UI` on Windows, the terminal's family for the last, the terminal font unchanged; the last only where the terminal's family is installed and isn't the built-in one, as the case skipped). The Linux registration moved in e2e-move-down task 8.4; the Windows job runs the test before the `win.rs` registration goes.
 - Harness: other: headless GPUI app with the platform's fonts (`in_headless_app`, exists in `src/settings.rs` tests)
 - Join held by: n/a
 - Confidence: medium
-- Hash: 544f30bbe483
+- Hash: 9da5282905fa
 
 ### clipboard-copy-to-app
 - Asserts: a drag selection copied with the copy action is read by another program (`xclip -o -selection clipboard`, or `Get-Clipboard` on Windows) as "copy-me".

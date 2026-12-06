@@ -690,6 +690,43 @@ mod tests {
         });
     }
 
+    /// `ui-font-config`: in a headless app, whose text system is the
+    /// platform's own (its installed families), the chrome's family with
+    /// no `[ui_font]` is the built-in list's first installed family (Segoe
+    /// UI on Windows), and so it is with a list naming only a missing
+    /// family; a missing family then the terminal's installed one gives
+    /// that one, and the terminal font is unchanged. What the dump's
+    /// `--- fonts` line prints is these two families.
+    #[test]
+    fn the_ui_family_resolves_against_the_platforms_installed_families() {
+        const MISSING: &str = "Nonexistent Brindle Font";
+        in_headless_app(|cx| {
+            let settings = |toml: &str, cx: &App| {
+                let config = Config::parse(toml).expect("the test config").config;
+                Settings::from_platform(config, ConfigReport::default(), Settings::unused_config_path(), cx)
+            };
+            let installed = installed_families(cx);
+            let default = settings("", cx);
+            let (builtin, terminal) = (default.ui_font_family().to_string(), default.font().family.to_string());
+            let first_builtin = BUILTIN_UI_FAMILIES.iter().find(|family| installed.iter().any(|have| have == *family));
+            assert_eq!(builtin, first_builtin.map_or(SYSTEM_UI_FONT, |family| *family), "no [ui_font]; installed {installed:?}");
+            if cfg!(windows) {
+                assert!(builtin.starts_with("Segoe UI"), "no [ui_font] on Windows: {builtin:?}");
+            }
+
+            let missing = settings(&format!("[ui_font]\nfamily = [{MISSING:?}]\n"), cx);
+            assert_eq!(missing.ui_font_family().to_string(), builtin, "a list of only a missing family");
+
+            if terminal == builtin || !installed.contains(&terminal) {
+                eprintln!("not checked: the terminal font {terminal:?} is the built-in UI font or isn't installed");
+                return;
+            }
+            let listed = settings(&format!("[ui_font]\nfamily = [{MISSING:?}, {terminal:?}]\n"), cx);
+            assert_eq!(listed.ui_font_family().to_string(), terminal, "a missing family, then {terminal:?}");
+            assert_eq!(listed.font().family.to_string(), terminal, "the terminal font changed");
+        });
+    }
+
     /// A font preview is read before the config, a profile's size still
     /// wins over its size, and clearing it brings back the config's fonts.
     #[test]
