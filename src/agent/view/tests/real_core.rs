@@ -43,6 +43,9 @@ mod usage;
 /// Task 3.5's: a conversation continued, after an exit, a lost holder,
 /// or a lost core.
 mod continues;
+/// Task 3.6's: the commands and options, typed, stepped, attached again,
+/// continued, and set from a profile's starting values.
+mod options;
 
 /// The kinds of the transcript events the client delivered, in order.
 type Kinds = Arc<Mutex<Vec<String>>>;

@@ -13,23 +13,23 @@ use super::sessions::{WORKING, has_notice, line, prompts_in, record};
 use super::*;
 
 /// How many messages of `method` `path`'s agent was sent.
-fn sent_in(path: &Path, method: &str) -> usize {
+pub(super) fn sent_in(path: &Path, method: &str) -> usize {
     record(path).iter().filter(|message| message["method"] == method).count()
 }
 
 /// The conversation's user and agent messages, in order.
-fn messages(dump: &str) -> Vec<String> {
+pub(super) fn messages(dump: &str) -> Vec<String> {
     entries(dump).into_iter().filter(|entry| entry.starts_with("user ") || entry.starts_with("agent ")).collect()
 }
 
 /// `agentCapabilities` offering `session/resume`.
-const RESUME: &str = r#"{"sessionCapabilities":{"resume":{}}}"#;
+pub(super) const RESUME: &str = r#"{"sessionCapabilities":{"resume":{}}}"#;
 
 /// `agentCapabilities` offering `session/load` alone (as Copilot does).
 const LOAD: &str = r#"{"loadSession":true}"#;
 
 /// What the dump shows once the first agent has exited with status 1.
-const EXITED: &str = "state=exited:1";
+pub(super) const EXITED: &str = "state=exited:1";
 
 /// The notice the core adds when it starts the agent again.
 const RESTARTED: &str = "the agent was started again to continue the conversation";
@@ -39,7 +39,7 @@ const MUTED: &str = "replay of 2 updates wasn't shown";
 
 /// An agent that records what it is sent in `record` and answers
 /// `initialize` offering `capabilities`.
-fn initialized(record: &Path, capabilities: &str) -> Vec<String> {
+pub(super) fn initialized(record: &Path, capabilities: &str) -> Vec<String> {
     vec![
         format!("record {}", record.display()),
         "expect initialize".into(),
@@ -92,7 +92,7 @@ fn resumed(files: &Files, reply: &str) -> Vec<String> {
 
 impl Files {
     /// Where the continued agent records what it is sent.
-    fn second(&self) -> PathBuf {
+    pub(super) fn second(&self) -> PathBuf {
         self.work.join("second.jsonl")
     }
 }
@@ -110,7 +110,7 @@ fn fake_profile_on(fake: &Path, script: &Path) -> String {
 /// The setup of a zone whose continue runs the profile's second script:
 /// the launch's first prompt `first`, a continue in a new session started
 /// when `respawns`.
-fn continues(first: &str, respawns: bool) -> Setup<'_> {
+pub(super) fn continues(first: &str, respawns: bool) -> Setup<'_> {
     Setup { first: Some(first), agent: None, profile: String::new(), respawns, fault: None }
 }
 
@@ -119,7 +119,7 @@ impl Real {
     /// its profile `Fake` (what a continue runs) playing the script `next`
     /// makes; `None` when the test skips for want of the built helpers. It
     /// returns once the zone heard the session runs.
-    fn continuing(
+    pub(super) fn continuing(
         tag: &str,
         setup: Setup<'_>,
         steps: impl FnOnce(&Files) -> Vec<String>,

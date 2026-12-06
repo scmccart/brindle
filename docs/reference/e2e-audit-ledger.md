@@ -553,21 +553,11 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Asserts: the same completion steps as agent-command-completion, on Windows, the commands arriving through the holder's pipe and the Windows core.
 - Verdict: MOVE
 - Why: the view half is platform-neutral and moves to the view fixture, which the Windows test job also runs. The Windows half, an `available_commands_update` and a prompt through the named pipe and the Windows core, is held by no staying Windows case in this batch. It is Brindle's client against a real core, run on Windows.
-- Lower tier: `src/agent/view/tests.rs::the_command_list_takes_the_prompt_inputs_keys` (written when agent-command-completion moved), plus a client-real-core test in the Windows job that a commands update and a prompt cross the pipe.
+- Lower tier: `src/agent/view/tests.rs::the_command_list_takes_the_prompt_inputs_keys` (written when agent-command-completion moved), and the client-real-core test `src/agent/view/tests/real_core/options.rs::the_agents_commands_are_listed_and_a_chosen_one_goes_as_a_prompt` (the commands update and a prompt through the client and a real core, the list's keys, escape and tab during a turn), which isn't platform-gated. Its registration is in `win.rs`, so the move is task 3.8's, which checks the Windows job's output lists that test as run.
 - Harness: view-fixture, client-real-core
 - Join held by: n/a
 - Confidence: medium
 - Hash: 2f2b2c4f5f09
-
-### agent-option-command
-- Asserts: `/mo` lists `/mode` and `/model`; `/mode ` lists the choices with the current one highlighted; `/model gpt` keeps its text with a `has no choice` refusal. `/model so` and ` /mode plan` send one `set_config_option` (sonnet) and one `set_mode` (plan) with no entry and an emptied input, and ` /compact` reaches the agent as a prompt. During a turn `/mode plan` sets at once and queues nothing. An agent command named `model` shadows Brindle's, which is listed and reached as `/brindle:model` and `/brindle:mode`.
-- Verdict: MOVE
-- Why: the command parsing and lists are unit-tested (`src/agent/commands.rs`: `naming_options_commands`, `an_agent_command_shadows_the_short_name_and_the_long_one_shows`, `the_second_stage_lists_the_options_choices`; `src/agent/model/options.rs`: `an_option_command_is_brindles_and_the_rest_go_to_the_agent`). The set round trip is real-process (`a_set_reaches_the_agent_and_its_answer_every_client_that_attaches`), and the client's request is tested against a fake core (`a_set_option_goes_out_and_its_answer_comes_back`). No staying case sends a set through Brindle's client to a real core, so the join isn't held. Typed commands becoming `Call::SetOption` are tested only in the model, not through the Agent entity or the view.
-- Lower tier: view-fixture: feed Options and Commands, type each command and press enter, then assert `Call::SetOption`, `Call::Prompt("/compact")`, the refusal and the input text, and during a turn no queued slot. Add a client-real-core test that a set reaches the agent and its answer comes back as Options.
-- Harness: view-fixture, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: ff4c35c06359
 
 ### agent-option-set
 - Asserts: the three option dump lines; `agent_options` lists `Mode: Default`, `Model: Opus`, `Fast: off`; choosing Sonnet sends one `set_config_option` and closes the palette, the value Opus until the agent answers; then Sonnet, and the agent's own `config_option_update` turns Fast on.
@@ -579,16 +569,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: c5863dbe306f
 
-### agent-option-modes
-- Asserts: an agent offering modes alone shows one option, the mode; `agent_next_mode` twice sends `set_mode` plan then default, wrapping, with a `Mode: Plan` and a `Mode: Default` notice.
-- Verdict: MOVE
-- Why: the wrap is unit-tested (`src/agent/commands.rs::next_mode_wraps_and_needs_two_choices`). The mode notice and set are the server's (real-process option tests), and the dump line is unit-tested. No test dispatches AgentNextMode to the view and checks the request, and no staying case sends `set_mode` through Brindle's client to a real core. Not inherent.
-- Lower tier: view-fixture: feed a modes-only Options event, dispatch AgentNextMode twice, and assert the two `Call::SetOption("mode", …)`. Add a client-real-core test of `set_mode` and its notice.
-- Harness: view-fixture, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 6c725d9fd9db
-
 ### agent-option-refused
 - Asserts: a second set while one is unanswered is refused by the server, its reason on the config line, never reaching the agent; the agent's own refusal is a `didn't change Model … model unavailable` notice, the model still Opus.
 - Verdict: MOVE
@@ -599,26 +579,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 0671f17f03f6
 
-### agent-option-restore
-- Asserts: quit and relaunch: the restored zone shows the same commands and option lines as before, and the agent was initialized once.
-- Verdict: MOVE
-- Why: Orchestrator: PARTS to MOVE, because the join is the option and command lists replayed to a relaunched zone; agent-quit-restore replays entries, a permission, and a queued prompt, never a list, so it does not hold this event kind. A second client attached to a real core, reading the folded lists after the replay, composes it below. Before: Judges: A PARTS, B KEEP. More than one launch, but the brief's exception applies: every link handling the lists is tested below and nothing between them is wired only by the composed app. The server's attach carries both lists (`an_attach_…_gets_both_lists` asserts the later client's `options()`/`commands()` equal the live ones); the client's fold takes them from a replay with `reset && lists_changed` (`the_commands_and_the_options_fold_and_replay`); the zone copies lists whenever `reset || lists_changed` (`ChatModel::take`/`absorb`, src/agent/model/change.rs), the same branch a live update takes, which `a_set_options_answer` drives through the zone. What remains, a quit leaving the session detached and a relaunch reattaching the zone from the core's replay with no second start, is the kind-agnostic transport `agent-quit-restore` (agreed `KEEP`) runs.
-- Lower tier: `remote-agent/tests/agents.rs::an_attach_to_a_conversation_longer_than_a_page_gets_both_lists`, `src/agent/shared.rs::the_commands_and_the_options_fold_and_replay`, `src/agent/model/options.rs::a_set_options_answer`
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 4c3f76a16a3f
-
-### agent-option-continue
-- Asserts: an exited zone shows no options, no commands and no list on `/`; `agent_continue` resumes with an agent starting in Plan, the options come back, the server sets the mode back to Default (one `set_mode`, `session/resume` once) with the set-back notice and no `Mode:` notice.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. A's join holder is `agent-continue-resume`, which is in neither the agreed table nor this list, so the parts have no staying join. A restart through Brindle's client to a real core with the lists emptied and refilled is buildable lower.
-- Lower tier: a `client-real-core` test: exit, `agent_continue`, a resume in another mode, then assert the zone's options and notices; a `view-fixture` test that an exited zone shows no completion on `/`.
-- Harness: client-real-core, view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: 82770d95a3e2
-
 ### agent-option-set-back
 - Asserts: the user sets Sonnet in the palette and steps the mode to Plan; the agent exits; Continue starts one answering `session/resume` with its defaults; the server sets the model, then the mode, back before ready (methods in order), the zone shows Sonnet and Plan, both set-back notices and only the user's `Mode:` notice.
 - Verdict: MOVE
@@ -628,26 +588,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: medium
 - Hash: c3d2b897b8f7
-
-### agent-option-defaults
-- Asserts: with a profile `options` table, the zone says `state=starting` (lists shown) while a starting set is held and `-p`'s prompt isn't sent. With model, fast and mode set, the agent is sent `initialize`, `session/new`, set model, set fast, set mode, then the prompt; the zone shows sonnet, plan and on, a `Mode: Plan` notice, and the turn.
-- Verdict: MOVE
-- Why: Orchestrator: PARTS to MOVE, because its named holders, agent-option-restore and agent-plan-restore, do not stay, and no staying case sends starting values through the client to a real core. Before: each part is tested below. The profile's table becomes the spawn request's starting values in table order. The server sets the model first, then the rest in order, before Ready, refusing prompts meanwhile, with the notices. The client sends the first prompt only on the first live Ready. The option lines are dumped. The composed path (an agent launched from a profile, its spawn request through Brindle's client to the real core, Options and notice entries reaching the zone) is run by agent-option-restore, whose spawn differs only in content (no starting values). `-p`'s first prompt is also run by agent-plan-restore.
-- Lower tier: `src/agent/spawn.rs::a_new_start_carries_the_starting_values_and_a_continue_none`, `remote-agent/tests/agents.rs::starting_values_are_set_in_order_before_the_agent_is_ready_and_then_the_prompt_goes`, `src/agent/tests.rs::events_through_the_sink_reach_the_model_and_the_first_prompt_goes_once`, `src/agent/model/dump.rs::the_dump_shows_the_commands_the_options_and_the_completion`
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: db78cf4f78f7
-
-### agent-option-defaults-refused
-- Asserts: a starting option the agent doesn't offer (`speed`) and a mode it refuses are warning notices (`isn't one the agent offers`; `the agent didn't change Mode to Plan: plan mode is off`) ahead of `-p`'s prompt, which is still sent and answered; the mode stays default.
-- Verdict: MOVE
-- Why: Orchestrator: PARTS to MOVE, because its named holders, agent-option-restore and agent-plan-restore, do not stay, and no staying case sends a refused starting value through the client to a real core. Before: the server's notices for an unoffered option and a refused `set_mode`, the mode unchanged, and readiness after them are unit-tested in the reducer. The same flow through a real core, with the prompt going after the notices, is real-process. The client and dump parts are as for agent-option-defaults. The composed path is the same one agent-option-restore runs, differing in the spawn request's content.
-- Lower tier: `remote-agent/src/acp/reduce/starting.rs::values_that_cant_be_set_are_notices_and_the_agent_becomes_ready`, `remote-agent/tests/agents.rs::starting_values_are_set_in_order_before_the_agent_is_ready_and_then_the_prompt_goes`, `src/agent/spawn.rs::a_new_start_carries_the_starting_values_and_a_continue_none`, `src/agent/tests.rs::events_through_the_sink_reach_the_model_and_the_first_prompt_goes_once`
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: a7a01aceb8fe
 
 ### agent-plan-progress
 - Asserts: the unnamed plan's line follows three updates, each behind a gate (`done=0 … current="Read the test"`, `done=1 … "Fix it"`), and after a reply longer than the zone it reads `done=2 total=3 open=no current="Run the tests"`, with three item lines (statuses completed, completed, in-progress; priority high then medium).
