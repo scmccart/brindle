@@ -445,34 +445,3 @@ pub fn login_no_split(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
-/// An agent split of a shell, by its key, then a turn in it: the agent zone
-/// beside the shell, running the only agent profile, answers in its own
-/// zone. Only Windows runs it (`windows-agent-split`), through ConPTY: on
-/// Linux, `zones-agent-beside-shell` was covered in parts, its join held by
-/// `zones-mixed-restore`. Replaced by
-/// `src/workspace/window_tests/agents.rs::the_agent_split_key_in_a_terminal_opens_an_agent_beside_it_that_answers`,
-/// which goes once the Windows job shows it run.
-#[cfg_attr(not(windows), allow(dead_code))]
-pub fn agent_beside_shell(ctx: &Ctx) -> Result<Outcome> {
-    let (profile, received) = fake(ctx, "Fake", "beside", "")?;
-    let out = Run::new(ctx, "run")
-        .config(&profile)
-        .prompt()
-        .key("ctrl-shift-alt-e")
-        .wait_for(READY)
-        .send("hi")
-        .key("enter")
-        .dump_when(&answered())
-        .dump_at(7.0)
-        .run()?;
-    waited(&out)?;
-    expect_zones(
-        &out,
-        "count=2 active=2",
-        &["id=1 rect=0,0,0.5,1 kind=terminal profile=\"Shell\"", "id=2 rect=0.5,0,0.5,1 kind=agent profile=\"Fake\" active"],
-        "an agent beside a shell",
-    )?;
-    ensure!(out.dump.agent_entries() == ["user \"hi\"", "agent \"Hello!\""], "entries: {:?}", out.dump.agent);
-    ensure!(prompts_sent(&received)? == ["hi"], "sent: {:?}", prompts_sent(&received)?);
-    Ok(Outcome::Pass)
-}

@@ -72,9 +72,8 @@ fn continued_with(received: &Path, method: &str, id: &str) -> bool {
 }
 
 /// 7.4 for both platforms: `brindle agent Fake -c` continues the first
-/// listed conversation, with one start of the agent. Its Windows case,
-/// `windows-agent-continue-latest`, goes once the Windows job runs
-/// `src/workspace/window_tests/agents.rs::an_agent_launched_to_continue_resumes_the_first_listed_conversation`.
+/// listed conversation, with one start of the agent. (The Windows job runs
+/// `src/workspace/window_tests/agents.rs::an_agent_launched_to_continue_resumes_the_first_listed_conversation`.)
 pub fn continue_latest(ctx: &Ctx) -> Result<Outcome> {
     let received = ctx.dir.join("latest.jsonl");
     let profile = chooser(

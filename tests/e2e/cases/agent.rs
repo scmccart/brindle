@@ -83,11 +83,6 @@ impl Script {
         self
     }
 
-    /// Waits for a prompt, then holds its turn until `gate` exists.
-    fn prompt_held(self, gate: &Path) -> Self {
-        self.step("expect session/prompt").step(format!("wait-file {}", gate.display()))
-    }
-
     /// An agent as [`Script::ready`] whose `initialize` offers
     /// `capabilities` (its `agentCapabilities`, [`RESUME`] or another), so
     /// its conversation `s1` can be continued unless it offers [`NEITHER`].
@@ -128,9 +123,6 @@ impl Script {
 pub(super) fn gate(ctx: &Ctx, name: &str) -> PathBuf {
     ctx.dir.join(name)
 }
-
-/// What the agent zone's `--wait-for` text shows while a turn runs.
-const WORKING: &str = "turn=working";
 
 /// Waits until the case server lists `count` sessions, which shows that
 /// closed agents ended rather than being left detached.
@@ -212,74 +204,6 @@ pub fn seen(ctx: &Ctx) -> Result<Outcome> {
             image.expect("done: the green dot on the agent tab", lead, green, (10.0 * scale * scale) as usize)?;
         }
     }
-    Ok(Outcome::Pass)
-}
-
-/// Closing a working agent asks first (design.md decision 12): Close
-/// Zone opens the confirmation naming the working agent, Cancel focused,
-/// with the turn going on; enter and escape cancel, leaving the zone and
-/// its turn; on a tab with a working and an idle agent zone, Close Tab
-/// names only the working one, and tab then enter closes the tab, ending
-/// both agents (only the other tab's shell is left to detach at quit).
-/// Only `windows-agent-close-confirm` runs it now: on Linux its
-/// replacement is the `Workspace` test
-/// `closing_a_working_agent_asks_first_and_a_closed_tab_ends_its_agents`,
-/// which the Windows job runs too.
-#[cfg_attr(not(windows), allow(dead_code))]
-pub fn close_confirm(ctx: &Ctx) -> Result<Outcome> {
-    let received = ctx.dir.join("received.jsonl");
-    let profile = Script::ready(&received).prompt_held(&gate(ctx, "never")).profile(ctx, "held")?;
-    let started = |label| Run::new(ctx, label).config(&profile).agent("Fake").first_prompt("hi").wait_for(WORKING);
-
-    let out = started("asks").action("close_zone").dump_when("--- confirm close").dump_when("--- focus confirm stop=cancel").dump_at(5.0).run()?;
-    ensure!(out.dump.wait_timeouts.is_empty(), "waits that gave up: {:?}", out.dump.wait_timeouts);
-    ensure!(out.dump.confirm.as_deref() == Some("close target=zone:1 busy=1:working"), "confirm: {:?}", out.dump.confirm);
-    ensure!(
-        out.dump.focus.as_deref() == Some("confirm") && out.dump.focus_stop.as_deref() == Some("cancel"),
-        "Cancel has focus: {:?} {:?}",
-        out.dump.focus,
-        out.dump.focus_stop
-    );
-    ensure!(out.dump.agent_field("turn") == Some("working"), "the turn goes on: {:?}", out.dump.agent);
-
-    for (label, key) in [("enter", "enter"), ("escape", "escape")] {
-        let out = started(label).action("close_zone").key(key).dump_at(6.0).run()?;
-        ensure!(out.dump.confirm.is_none(), "{key} closed the confirmation: {:?}", out.dump.confirm);
-        ensure!(out.dump.tabs.len() == 1, "{key}: the tab stays: {:?}", out.dump.tabs);
-        ensure!(out.dump.agent_field("turn") == Some("working"), "{key}: the turn goes on: {:?}", out.dump.agent);
-        ensure!(
-            out.dump.focus.as_deref() == Some("agent") && out.dump.focus_stop.as_deref() == Some("prompt"),
-            "{key}: focus back in the prompt input: {:?} {:?}",
-            out.dump.focus,
-            out.dump.focus_stop
-        );
-    }
-
-    // A tab of two agent zones, the first working and the second idle, and
-    // a shell tab beside it.
-    let out = started("tab")
-        .action("split_agent_right")
-        .action("new_tab")
-        .action("prev_tab")
-        .action("close_tab")
-        .dump_when("--- confirm close target=tab:1")
-        .dump_at(8.0)
-        .run()?;
-    ensure!(out.dump.confirm.as_deref() == Some("close target=tab:1 busy=1:working"), "confirm: {:?}", out.dump.confirm);
-    let out = started("tab-closed")
-        .keep_detached()
-        .action("split_agent_right")
-        .action("new_tab")
-        .action("prev_tab")
-        .action("close_tab")
-        .key("tab")
-        .key("enter")
-        .dump_at(10.0)
-        .run()?;
-    ensure!(out.dump.confirm.is_none(), "the confirmation closed: {:?}", out.dump.confirm);
-    ensure!(out.dump.tabs.len() == 1 && out.dump.tabs[0].0 != "Fake", "only the shell tab is left: {:?}", out.dump.tabs);
-    sessions_listed(ctx, 1)?;
-    crate::brindle::hang_up_detached(ctx)?;
     Ok(Outcome::Pass)
 }
 
