@@ -971,6 +971,125 @@ fn dismissing_notices_drops_a_links_notice_and_keeps_a_config_finding() {
     }
 }
 
+// ---- links opened with the settings' opener (e2e `links-local-click`,
+// `links-mouse-mode`, `links-opener-fails`; task 8.3) ----
+
+/// Makes `opener` the one the window's clicked links go to, as `main` puts
+/// the one it read in the app's settings.
+fn use_opener(w: &mut Window, opener: crate::settings::LinkOpener) {
+    w.cx.update(|_, cx| cx.update_global::<Settings, _>(|settings, _| settings.set_link_opener(opener)));
+}
+
+/// An opener that appends each link it is given to a log, `opened.txt` in
+/// `dir`: a real program, which the click runs as Brindle runs one. Gives
+/// the opener and the log.
+#[cfg(unix)]
+fn recording_opener(dir: &std::path::Path) -> (crate::settings::LinkOpener, PathBuf) {
+    let log = dir.join("opened.txt");
+    let opener = dir.join("opener");
+    crate::test_support::write_executable(&opener, &format!("#!/bin/sh\nprintf '%s\\n' \"$1\" >> '{}'\n", log.display()));
+    (crate::settings::LinkOpener::Program(opener.display().to_string()), log)
+}
+
+/// The links the recording opener was given, in order, once it has been
+/// given `count`: openers run on threads of their own, so the window takes
+/// their answers as they come.
+#[cfg(unix)]
+fn until_opened(w: &mut Window, log: &std::path::Path, count: usize) -> Vec<String> {
+    let what = format!("{count} links opened");
+    crate::test_support::wait::until(&what, std::time::Duration::from_secs(10), || {
+        w.settle();
+        let opened: Vec<String> = std::fs::read_to_string(log).unwrap_or_default().lines().map(str::to_string).collect();
+        (opened.len() >= count).then_some(opened)
+    })
+}
+
+/// `links-local-click`'s moved share: ctrl-clicks hand the opener a plain
+/// URL without its full stop, an OSC 8 link, and a URL long enough to wrap
+/// (clicked on its second row), each once and in turn; a click without
+/// ctrl, made first, opens nothing; and ctrl over the OSC 8 link makes it
+/// the hovered one (the dump's `--- link`). (The underline drawn under the
+/// hovered link stays in e2e.)
+#[cfg(unix)]
+#[test]
+fn ctrl_clicks_hand_plain_osc8_and_wrapped_links_to_the_opener() {
+    let dir = crate::test_support::TempDir::new("links-click");
+    let (opener, log) = recording_opener(&dir);
+    let mut w = Window::new(SHELL);
+    use_opener(&mut w, opener);
+    let cols = w.grid().expect("the terminal was painted").cols;
+    let long = format!("https://example.com/{}/end", "a".repeat(cols + 10));
+    let shown = format!(
+        "\x1b[2J\x1b[Hsee https://example.com/plain.\r\n{}{}{long}\r\n",
+        osc8("https://example.com/osc8", "go  here"),
+        osc8("https://example.com/other", "a  b")
+    );
+    w.feed(shown.as_bytes());
+    assert!(w.dump().contains("see https://example.com/plain."), "not shown: {}", w.dump());
+
+    w.click(10, 0, MouseButton::Left, Modifiers::none());
+    ctrl_click(&mut w, 10, 0);
+    assert_eq!(until_opened(&mut w, &log, 1), ["https://example.com/plain"], "the plain URL");
+    ctrl_click(&mut w, 0, 1);
+    assert_eq!(until_opened(&mut w, &log, 2)[1..], ["https://example.com/osc8"], "the OSC 8 link");
+    // The long URL's second row: the rows are joined into one link.
+    ctrl_click(&mut w, 5, 4);
+    let want = ["https://example.com/plain".to_string(), "https://example.com/osc8".to_string(), long];
+    assert_eq!(until_opened(&mut w, &log, 3), want, "the opened links");
+
+    let at = w.grid().expect("drawn").cell_center(0, 1);
+    w.cx.simulate_mouse_move(at, None, Modifiers::control());
+    w.settle();
+    assert_eq!(w.line("link").as_deref(), Some("https://example.com/osc8"), "the hovered link");
+}
+
+/// `links-mouse-mode`: with SGR mouse reporting on, a ctrl-click on a link
+/// opens it and isn't reported, while a plain click and a ctrl-click off
+/// the link are: the terminal writes exactly their two presses and
+/// releases.
+#[cfg(unix)]
+#[test]
+fn a_ctrl_click_on_a_link_opens_it_unreported_while_other_clicks_are_reported() {
+    let dir = crate::test_support::TempDir::new("links-mouse");
+    let (opener, log) = recording_opener(&dir);
+    let mut w = Window::new(SHELL);
+    use_opener(&mut w, opener);
+    w.feed(b"\x1b[2J\x1b[Hhttps://example.com/mouse\r\n\r\n\r\n\x1b[?1000h\x1b[?1006h");
+    assert!(w.line("screen").is_some_and(|line| line.contains("MOUSE_REPORT_CLICK")), "reporting is off: {}", w.dump());
+    ctrl_click(&mut w, 5, 0);
+    w.click(5, 1, MouseButton::Left, Modifiers::none());
+    ctrl_click(&mut w, 5, 2);
+    assert_eq!(until_opened(&mut w, &log, 1), ["https://example.com/mouse"], "the opened links");
+    assert_eq!(
+        String::from_utf8_lossy(&w.written()),
+        "\x1b[<0;6;2M\x1b[<0;6;2m\x1b[<16;6;3M\x1b[<16;6;3m",
+        "the reported clicks"
+    );
+}
+
+/// `links-opener-fails`: with an opener that doesn't exist, a ctrl-click on
+/// a URL puts `couldn't open` with the link and the opener's path on the
+/// window's config line, and nothing in the terminal: neither its program
+/// nor its screen gets it.
+#[test]
+fn an_opener_that_cannot_run_says_so_on_the_config_line() {
+    let dir = crate::test_support::TempDir::new("links-fails");
+    let missing = dir.join("no-such-opener");
+    let mut w = Window::with_zone_tab(SHELL);
+    use_opener(&mut w, crate::settings::LinkOpener::Program(missing.display().to_string()));
+    w.feed(b"\x1b[2J\x1b[Hsee https://example.com/fails\r\n");
+    let screen = w.terminal().read_with(w.cx, |t, _| t.screen_text());
+    ctrl_click(&mut w, 10, 0);
+    let line = crate::test_support::wait::until("the opener's failure on the config line", std::time::Duration::from_secs(10), || {
+        w.settle();
+        w.line("config").filter(|line| line.contains("couldn't open https://example.com/fails"))
+    });
+    assert!(line.contains("no-such-opener"), "the config line doesn't name the opener: {line}");
+    assert_eq!(String::from_utf8_lossy(&w.written()), "", "the click wrote");
+    let after = w.terminal().read_with(w.cx, |t, _| t.screen_text());
+    assert_eq!(after.trim(), screen.trim(), "the screen's text changed");
+}
+
 // ---- the find bar's input (e2e `search-input-selection`) ----
 
 /// `search-input-selection`'s moved share: reopening the find bar selects

@@ -1029,31 +1029,21 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Hash: d11770c40744
 
 ### links-local-click
-- Asserts: ctrl-clicks hand a plain URL (without its full stop), an OSC 8 link and a wrapped URL to the opener; a plain click opens nothing; ctrl-hover reports the OSC 8 link and the capture shows an underline under the hovered link's blank cells and none under another link's.
-- Verdict: SPLIT
-- Why: Judges: A KEEP, B SPLIT. The underline is pixels and stays, with the ctrl-hover that draws it. The opened list and the hovered link are in-process: `Workspace::debug_pointer` already drives the terminal's own mouse handlers per cell, and a zone-tree window over a message terminal can make the same clicks. The opener is read from `BRINDLE_LINK_OPENER` inside `links::open`, so it must be passed in; passed as a program path, the lower test still runs a real opener and keeps A's "real program from a click" covered.
-- Lower tier: underline: none. Opened links and hover: `src/zone_view.rs` tests: a message terminal holding the three links in a window sized so the long URL wraps, simulated ctrl-clicks at the cells, assert the URLs an opener passed in received, none for a plain click, and the hovered link.
-- Harness: zone-tree, other: opener passed in (`links::open` reads `BRINDLE_LINK_OPENER` from the environment)
+- Asserts: in a local shell, ctrl-hover over an OSC 8 link reports it (`--- link`) and the capture shows an underline under the hovered link's blank cells and none under another link's.
+- Verdict: KEEP
+- Why: Trimmed from SPLIT (e2e-move-down task 8.3): the share that stays. The underline is pixels, drawn by the terminal element for the hovered link, which only a capture of the launched app shows; the ctrl-hover that draws it stays with it, and the hovered link is checked so the capture is known to be of the hover. The ctrl-clicks that hand a plain URL (without its full stop), an OSC 8 link and a wrapped URL to the opener, a plain click that opens nothing, and the hovered link moved to `src/workspace/window_tests.rs::ctrl_clicks_hand_plain_osc8_and_wrapped_links_to_the_opener`, which runs a real opener program the settings name (`Settings::link_opener`, read once in `main` from `BRINDLE_LINK_OPENER`).
+- Lower tier: none
+- Harness: n/a
 - Join held by: n/a
-- Confidence: medium
-- Hash: 933f134794bb
-
-### links-mouse-mode
-- Asserts: with SGR mouse reporting on and `cat -v` reading, a ctrl-click on a link opens it and isn't reported, while a plain click and a ctrl-click off the link are reported (`[<0;6;2M`, `[<16;6;3M`).
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The reports reach `cat` through `Terminal::write` -> `session.input`, the input path every terminal case runs; the decision (link first, else `mouse::report`) is `TerminalView::mouse_down`'s, and a message terminal put in mouse mode by its own text records what it writes. `cat -v` echoing the bytes adds nothing Brindle does.
-- Lower tier: `src/zone_view.rs` tests: a message terminal with a URL row and `ESC[?1000h ESC[?1006h`; simulate the three clicks; assert `written()` holds exactly the two SGR reports and the opener passed in got the URL.
-- Harness: zone-tree, terminal-feed, other: opener passed in (`links::open` reads `BRINDLE_LINK_OPENER` from the environment)
-- Join held by: n/a
-- Confidence: medium
-- Hash: b542da826072
+- Confidence: high
+- Hash: d4b4782387e2
 
 ### links-opener-fails
-- Asserts: with `BRINDLE_LINK_OPENER` naming a missing program, a ctrl-click on a URL puts `couldn't open https://example.com/fails` and the opener's path on the window's config line, and nothing in the terminal. Runs on Linux and Windows.
+- Asserts: with `BRINDLE_LINK_OPENER` naming a missing program, a ctrl-click on a URL puts `couldn't open https://example.com/fails` and the opener's path on the window's config line, and nothing in the terminal. Registered in `win.rs` alone since e2e-move-down task 8.3.
 - Verdict: MOVE
 - Why: the failure text is unit-tested (`src/links.rs::a_missing_program_names_it_and_the_error`) and the missing-program error from `run_opener` only on unix (`src/links.rs::a_failing_opener_answers_with_its_status` is `#[cfg(unix)]`). The rest is in-process wiring: view `open_link` → `LinkFailed` → zone tree re-emits → `Workspace::show_notice` → the config line. No lower test subscribes the workspace to a failed link. A workspace test window over a message tab with a link, a simulated ctrl-click and an opener passed in makes it on both platforms.
-- Lower tier: `src/workspace.rs` tests: a message tab showing the URL, simulate ctrl-click with an opener path that doesn't exist passed in, run until parked, assert the config line names the link and the opener and the terminal text is unchanged.
-- Harness: workspace-terminal, other: opener passed in (`links::open` reads `BRINDLE_LINK_OPENER` from the environment)
+- Lower tier: not platform-gated, so run in the Windows job's `cargo test`: `src/workspace/window_tests.rs::an_opener_that_cannot_run_says_so_on_the_config_line` (a `Workspace` test window's zone tab showing the URL, a simulated ctrl-click with the settings' opener a program that doesn't exist, waiting for the opener's thread's answer; the config line names the link and the opener, nothing was written and the screen's text is unchanged). The Linux registration moved in e2e-move-down task 8.3; the Windows job runs the test before the `win.rs` registration goes.
+- Harness: workspace-terminal, other: the opener passed in (`Settings::link_opener`, read once in `main`)
 - Join held by: n/a
 - Confidence: medium
 - Hash: 0110d12b7b41

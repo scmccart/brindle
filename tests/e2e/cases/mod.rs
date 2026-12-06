@@ -84,8 +84,6 @@ fn unix() -> Vec<Case> {
         display("clipboard-image-pastes-nothing", clipboard::image_pastes_nothing),
         display("clipboard-multiline-line-ends", clipboard::multiline_line_ends),
         display("links-local-click", links::local_click),
-        display("links-mouse-mode", links::mouse_mode),
-        display("links-opener-fails", links::opener_fails),
         display("restore-local-tabs", restore::local_tabs),
         display("restore-no-state-dir", restore::no_state_dir),
         display("restore-forget-on-exit", restore::forget_on_exit),
