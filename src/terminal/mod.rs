@@ -574,16 +574,18 @@ impl Terminal {
         let marks = Arc::new(Mutex::new(Marks::default()));
         let laid_out = Arc::new(AtomicBool::new(false));
         let sink = server::Sink::new(term.clone(), parser.clone(), marks.clone(), listener.clone(), doing, laid_out.clone());
+        let local = crate::server::client::LocalServer::get(cx).clone();
         let session = match host {
             Host::Local => crate::server::client::Session::start(
                 host.clone(),
+                local,
                 move || {
                     let is_dir = request.cwd.as_deref().is_some_and(|dir| std::path::Path::new(dir).is_dir());
                     with_checked_dir(request, is_dir)
                 },
                 Box::new(sink),
             ),
-            Host::Remote(_) => crate::server::client::Session::start(host.clone(), move || request, Box::new(sink)),
+            Host::Remote(_) => crate::server::client::Session::start(host.clone(), local, move || request, Box::new(sink)),
         };
         let backend = Backend::Server { session, closing, host: host.clone(), laid_out };
         Self::new(term, listener, rx, backend, parser, marks, size, theme, config, cx)
@@ -627,7 +629,8 @@ impl Terminal {
         if !recorded {
             sink = sink.replayed_at(size);
         }
-        let session = crate::server::client::Session::attach(host.clone(), request, Box::new(sink));
+        let local = crate::server::client::LocalServer::get(cx).clone();
+        let session = crate::server::client::Session::attach(host.clone(), local, request, Box::new(sink));
         let backend = Backend::Server { session, closing: Closing::Keeps, host: host.clone(), laid_out };
         let theme = config.profile_theme(profile);
         let mut this = Self::new(term, listener, rx, backend, parser, marks, size, theme, config, cx);

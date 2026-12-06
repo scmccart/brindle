@@ -1644,7 +1644,6 @@ impl Connection {
     /// client's, and it never reconnects. Its sessions are told they were
     /// lost. A test's way to drop a window's connection.
     #[cfg(test)]
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "only a Linux workspace test kills its client"))]
     pub fn sever(&self) {
         self.ended("the test cut the connection");
     }

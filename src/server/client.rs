@@ -2,8 +2,9 @@
 //!
 //! Local tabs run in sessions of the terminal server, `brindle-remote serve`
 //! (the core) and the holders it drives. This module finds the helper
-//! ([`super::find_server_helper`]), resolves the server directory as the
-//! helper does ([`server_dir::resolve`], [`server_dir::resolve_windows`]),
+//! ([`super::ServerHelper`], from the inputs `main` reads once into a
+//! [`LocalServer`]), resolves the server directory as the helper does
+//! ([`server_dir::resolve`], [`server_dir::resolve_windows`]),
 //! starts the core when none is listening (it detaches itself and writes
 //! one byte once it accepts connections), connects to it and negotiates
 //! protocol 1 with this process's random `client_token`.
@@ -75,6 +76,7 @@ use parking_lot::Mutex;
 use brindle_remote_protocol::client::{self, Hello, ToClient, ToCore, Welcome};
 use brindle_remote_protocol::{Frame, server_dir};
 
+use super::ServerHelper;
 use super::hosts::LinkState;
 use super::transport::{HelperLookup, default_helper};
 pub use sys::Stream;
@@ -141,53 +143,64 @@ static EAGER: Mutex<Vec<Host>> = Mutex::new(Vec::new());
 type Watcher = Box<dyn Fn(&Host, u64, LinkState) + Send + Sync>;
 static WATCHER: OnceLock<Watcher> = OnceLock::new();
 
-/// The process's connection to `host`'s core. A local one is made
-/// (starting a core if needed, and offering it an upgrade) when there is
-/// none or the last one ended; it blocks, so it runs on a session's start
-/// thread ([`Session::start`]), never on the UI thread. A remote one returns
-/// at once and connects in the background, with requests waiting for it;
-/// it is eager from the start when the process keeps `host` connected, and
-/// reports to [`watch_hosts`]' callback.
-pub fn shared(host: &Host) -> Result<Arc<Connection>> {
-    shared_with(host, &default_helper())
+/// The process's connection to `host`'s core, this machine's being
+/// `local`'s. A local one is made (starting a core if needed, and offering
+/// it an upgrade) when there is none or the last one ended; it blocks, so
+/// it runs on a session's start thread ([`Session::start`]), never on the
+/// UI thread. A remote one returns at once and connects in the background,
+/// with requests waiting for it; it is eager from the start when the
+/// process keeps `host` connected, and reports to [`watch_hosts`]'
+/// callback.
+pub fn shared(host: &Host, local: &LocalServer) -> Result<Arc<Connection>> {
+    shared_with(host, local, &default_helper())
 }
 
 /// [`shared`], where a remote endpoint's relay deploys the helper `helper`
 /// finds (production's is [`default_helper`]: `BRINDLE_REMOTE_AGENT`, else
 /// the one beside Brindle). Only a connection made now uses it: one the
 /// process already has for `host` is returned as it is.
-pub(crate) fn shared_with(host: &Host, helper: &HelperLookup) -> Result<Arc<Connection>> {
-    CONNECTIONS.get(host, || match host {
-        Host::Local => {
-            let endpoint = Endpoint::from_env()?;
+pub(crate) fn shared_with(host: &Host, local: &LocalServer, helper: &HelperLookup) -> Result<Arc<Connection>> {
+    match host {
+        Host::Local => CONNECTIONS.get(&Key::Local(local.0.id), || {
+            let endpoint = local.endpoint()?;
             let connected = connect(&endpoint, client_token())?;
             let offered = upgrade::offer(&endpoint, client_token(), connected)?;
             if let upgrade::Offered::Kept { why, .. } = &offered {
                 log::warn!("keeping the running terminal server on {}: {why}", host.name());
             }
             Connection::start(endpoint, client_token(), offered.connected())
-        }
-        Host::Remote(target) => {
-            let dial = relay::dial_with(host.name(), target, helper.clone());
-            let eager = EAGER.lock().contains(host);
-            let report = WATCHER.get().map(|_| {
-                let host = host.clone();
-                Arc::new(move |conn: u64, state: LinkState| {
-                    if let Some(watch) = WATCHER.get() {
-                        watch(&host, conn, state);
-                    }
-                }) as Report
-            });
-            let token = host_token(client_token(), host);
-            Connection::relay_with(dial, &token, BRINDLE_PROTOCOLS, relay::Timings::default(), eager, report)
-        }
+        }),
+        Host::Remote(target) => remote(host, target, helper),
+    }
+}
+
+/// The process's connection to the remote endpoint `host` (whose target is
+/// `target`), as [`shared_with`] makes it.
+fn remote(host: &Host, target: &crate::config::RemoteTarget, helper: &HelperLookup) -> Result<Arc<Connection>> {
+    CONNECTIONS.get(&Key::Remote(host.clone()), || {
+        let dial = relay::dial_with(host.name(), target, helper.clone());
+        let eager = EAGER.lock().contains(host);
+        let report = WATCHER.get().map(|_| {
+            let host = host.clone();
+            Arc::new(move |conn: u64, state: LinkState| {
+                if let Some(watch) = WATCHER.get() {
+                    watch(&host, conn, state);
+                }
+            }) as Report
+        });
+        let token = host_token(client_token(), host);
+        Connection::relay_with(dial, &token, BRINDLE_PROTOCOLS, relay::Timings::default(), eager, report)
     })
 }
 
-/// The process's connection to `host` if it has one that hasn't ended. It
-/// never connects.
+/// The process's connection to the remote endpoint `host` if it has one
+/// that hasn't ended. It never connects. This machine's connection is its
+/// [`LocalServer`]'s, never looked up here: `None`.
 pub fn existing(host: &Host) -> Option<Arc<Connection>> {
-    CONNECTIONS.existing(host)
+    match host {
+        Host::Local => None,
+        Host::Remote(_) => CONNECTIONS.existing(&Key::Remote(host.clone())),
+    }
 }
 
 /// Waits up to `limit` for every connection of the process to write what
@@ -236,7 +249,9 @@ pub fn keep_connected(hosts: Vec<Host>) {
     }
     let spawned = std::thread::Builder::new().name("eager-connect".into()).spawn(move || {
         for host in added {
-            match shared(&host) {
+            // Only remote endpoints are kept connected (filtered above).
+            let Host::Remote(target) = &host else { continue };
+            match remote(&host, target, &default_helper()) {
                 // One made just now is eager already; one a tab made isn't.
                 // Under `EAGER`, so a later call that drops the host wins.
                 Ok(connection) => {
@@ -279,12 +294,12 @@ fn eager_change(old: &[Host], new: &[Host]) -> (Vec<Host>, Vec<Host>) {
 /// connection to it is up: at once if it is, else on its first link
 /// (design.md decision 10). Until then the connection keeps trying, unless
 /// the hook is withdrawn ([`stop_listing`]). For a remote host: a local one
-/// would block here while connecting. Not on the UI thread.
-pub fn when_listed(host: &Host, hook: ListingHook) {
+/// (`local`'s) would block here while connecting. Not on the UI thread.
+pub fn when_listed(host: &Host, local: &LocalServer, hook: ListingHook) {
     let mut hook = hook;
     // A connection that ended just now is replaced by the next `shared`.
     for _ in 0..3 {
-        let connection = match shared(host) {
+        let connection = match shared(host, local) {
             Ok(connection) => connection,
             Err(error) => {
                 report_offline(host, &error);
@@ -337,16 +352,25 @@ fn host_token(base: &str, host: &Host) -> String {
 /// A host's connection, behind a lock of its own.
 type Slot = Arc<Mutex<Option<Arc<Connection>>>>;
 
-/// One connection per host, each made under a lock of its own, so a local
-/// connect that blocks holds up no remote endpoint's. A connection that
-/// ends (a relay no terminal used any more, or one that never connected)
-/// is forgotten.
+/// Which connection a registry slot holds: a [`LocalServer`]'s, by its id
+/// (the process has one, a test one per server of its own), or a remote
+/// endpoint's.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Key {
+    Local(u64),
+    Remote(Host),
+}
+
+/// One connection per [`Key`], each made under a lock of its own, so a
+/// local connect that blocks holds up no remote endpoint's. A connection
+/// that ends (a relay no terminal used any more, or one that never
+/// connected) is forgotten.
 #[derive(Default)]
-struct Registry(Arc<Mutex<HashMap<Host, Slot>>>);
+struct Registry(Arc<Mutex<HashMap<Key, Slot>>>);
 
 impl Registry {
     /// `host`'s connection, made by `make` when there is none or it ended.
-    fn get(&self, host: &Host, make: impl FnOnce() -> Result<Arc<Connection>>) -> Result<Arc<Connection>> {
+    fn get(&self, host: &Key, make: impl FnOnce() -> Result<Arc<Connection>>) -> Result<Arc<Connection>> {
         let slot = self.0.lock().entry(host.clone()).or_default().clone();
         let mut current = slot.lock();
         if let Some(connection) = current.as_ref().filter(|connection| connection.reuse()) {
@@ -364,7 +388,7 @@ impl Registry {
     }
 
     /// `host`'s connection, if one is made and hasn't ended.
-    fn existing(&self, host: &Host) -> Option<Arc<Connection>> {
+    fn existing(&self, host: &Key) -> Option<Arc<Connection>> {
         let slot = self.0.lock().get(host).cloned()?;
         let current = slot.lock();
         current.as_ref().filter(|connection| !connection.is_dead()).cloned()
@@ -391,7 +415,7 @@ impl Registry {
     }
 
     #[cfg(test)]
-    fn has(&self, host: &Host) -> bool {
+    fn has(&self, host: &Key) -> bool {
         self.0.lock().contains_key(host)
     }
 }
@@ -400,7 +424,7 @@ impl Registry {
 /// slot, and the slot out of `map`, unless a newer connection has replaced
 /// it. Locks the map, then the slot, as [`Registry::get`] does (it never
 /// holds both).
-fn forget(map: &Mutex<HashMap<Host, Slot>>, host: &Host, ended: u64) {
+fn forget(map: &Mutex<HashMap<Key, Slot>>, host: &Key, ended: u64) {
     let Some(slot) = map.lock().get(host).cloned() else { return };
     {
         let mut current = slot.lock();
@@ -424,12 +448,12 @@ fn list_token(client: &str, n: u64) -> String {
     format!("{client}-list-{n}")
 }
 
-/// The sessions of this process's environment's core, if it is already
-/// running ([`running_sessions_at`]): none when no core is listening (it
-/// never starts one). It blocks, so its callers run it off the UI thread: the
+/// The sessions of `local`'s core, if it is already running
+/// ([`running_sessions_at`]): none when no core is listening (it never
+/// starts one). It blocks, so its callers run it off the UI thread: the
 /// launch's `launch-list` thread and the instance listener's (`process R13`).
-pub fn running_sessions(limit: Duration) -> Result<Vec<client::SessionInfo>> {
-    running_sessions_at(&Endpoint::from_env()?, limit)
+pub fn running_sessions(local: &LocalServer, limit: Duration) -> Result<Vec<client::SessionInfo>> {
+    running_sessions_at(&local.endpoint()?, limit)
 }
 
 /// The sessions of `endpoint`'s core that is already running, attached or
@@ -490,32 +514,70 @@ pub struct Endpoint {
     role_env: Vec<(&'static str, OsString)>,
 }
 
-impl Endpoint {
-    /// The helper and the server directory for this process's environment.
-    pub fn from_env() -> Result<Self> {
-        let helper = super::find_server_helper()?.context(HELPER_MISSING)?;
+/// This machine's terminal server as the process found it at launch: the
+/// helper lookup's inputs ([`ServerHelper`]) and the server directory, read
+/// once by [`LocalServer::from_env`], which `main` calls before any window
+/// and keeps as a GPUI global ([`LocalServer::get`]). Every start, attach
+/// and listing on this machine gets its connection through it ([`shared`]),
+/// and the process keeps one connection per `LocalServer`, so a test points
+/// its window at a server of its own by giving it another. The helper is
+/// looked for each time a connection is made ([`LocalServer::endpoint`]),
+/// so one installed after a start failed is found by the next start.
+#[derive(Clone)]
+pub struct LocalServer(Arc<Local>);
+
+/// What a [`LocalServer`] holds: an [`Endpoint`]'s parts but its helper,
+/// which is looked for at each connection.
+struct Local {
+    /// Its connection's place in the process's registry ([`Key::Local`]).
+    id: u64,
+    helper: ServerHelper,
+    /// The server directory, or why it couldn't be found.
+    dir: Result<PathBuf, String>,
+    #[cfg(windows)]
+    copies: PathBuf,
+    #[cfg(windows)]
+    protect_copies: bool,
+    #[cfg(not(windows))]
+    scope: bool,
+    role_env: Vec<(&'static str, OsString)>,
+}
+
+impl gpui::Global for LocalServer {}
+
+impl LocalServer {
+    /// The helper lookup's inputs and the server directory for this
+    /// process's environment, as they are now: Brindle reads them once, at
+    /// launch.
+    pub fn from_env() -> Self {
         let named = std::env::var_os("BRINDLE_SERVER_DIR");
         #[cfg(not(windows))]
-        let dir = server_dir::resolve(named, std::env::var_os("XDG_RUNTIME_DIR"), dirs::home_dir());
+        let dir = server_dir::resolve(named, std::env::var_os("XDG_RUNTIME_DIR"), dirs::home_dir())
+            .map_err(anyhow::Error::from);
         #[cfg(windows)]
         let (dir, copies, protect_copies) = {
             use brindle_remote_protocol::win;
 
             let local = std::env::var_os("LOCALAPPDATA").unwrap_or_default();
-            let elevated = win::is_elevated().context("finding the terminal server directory")?;
-            let given = named.as_ref().is_some_and(|dir| !dir.is_empty());
-            let dir = server_dir::resolve_windows(named, Some(local.clone()), elevated);
-            // In a directory that was named, the copies are its own, used as
-            // they are; else `server`, or an elevated Brindle's protected
-            // `server-elevated`.
-            let copies = dir.as_ref().ok().map(|dir| {
-                server_dir::helper_copies(given.then_some(dir.as_path()), std::path::Path::new(&local), elevated)
-            });
-            (dir, copies.unwrap_or_default(), elevated && !given)
+            match win::is_elevated() {
+                Ok(elevated) => {
+                    let given = named.as_ref().is_some_and(|dir| !dir.is_empty());
+                    let dir = server_dir::resolve_windows(named, Some(local.clone()), elevated);
+                    // In a directory that was named, the copies are its own,
+                    // used as they are; else `server`, or an elevated
+                    // Brindle's protected `server-elevated`.
+                    let copies = dir.as_ref().ok().map(|dir| {
+                        server_dir::helper_copies(given.then_some(dir.as_path()), std::path::Path::new(&local), elevated)
+                    });
+                    (dir.map_err(anyhow::Error::from), copies.unwrap_or_default(), elevated && !given)
+                }
+                Err(error) => (Err(anyhow::Error::from(error)), PathBuf::new(), false),
+            }
         };
-        let dir = dir.context("finding the terminal server directory")?;
-        Ok(Self {
-            helper,
+        let dir = dir.map_err(|error| format!("{:#}", error.context("finding the terminal server directory")));
+        Self(Arc::new(Local {
+            id: connection::next_connection_id(),
+            helper: ServerHelper::from_env(),
             dir,
             #[cfg(windows)]
             copies,
@@ -524,9 +586,81 @@ impl Endpoint {
             #[cfg(not(windows))]
             scope: true,
             role_env: Vec::new(),
-        })
+        }))
     }
 
+    /// A test's server: `endpoint`'s directory, its copies and the
+    /// variables its roles get ([`Endpoint::at`]), its helper looked for as
+    /// `helper` says, at each connection.
+    #[cfg(test)]
+    pub fn serving(endpoint: &Endpoint, helper: ServerHelper) -> Self {
+        Self(Arc::new(Local {
+            id: connection::next_connection_id(),
+            helper,
+            dir: Ok(endpoint.dir.clone()),
+            #[cfg(windows)]
+            copies: endpoint.copies.clone(),
+            #[cfg(windows)]
+            protect_copies: endpoint.protect_copies,
+            #[cfg(not(windows))]
+            scope: endpoint.scope,
+            role_env: endpoint.role_env.clone(),
+        }))
+    }
+
+    /// A test's server that no connection reaches: no helper is found for
+    /// it and it has no directory, for a window whose tests start nothing
+    /// on this machine's server.
+    #[cfg(test)]
+    pub fn unused() -> Self {
+        Self(Arc::new(Local {
+            id: connection::next_connection_id(),
+            helper: ServerHelper::nowhere(),
+            dir: Err("a test's window has no terminal server".into()),
+            #[cfg(windows)]
+            copies: PathBuf::new(),
+            #[cfg(windows)]
+            protect_copies: false,
+            #[cfg(not(windows))]
+            scope: false,
+            role_env: Vec::new(),
+        }))
+    }
+
+    /// The process's local server, as `main` (or a test) set it.
+    pub fn get(cx: &gpui::App) -> &Self {
+        cx.global::<Self>()
+    }
+
+    /// The process's connection to this server, if one is made and hasn't
+    /// ended: a test's way to cut it when its server goes.
+    #[cfg(test)]
+    pub fn existing(&self) -> Option<Arc<Connection>> {
+        CONNECTIONS.existing(&Key::Local(self.0.id))
+    }
+
+    /// The endpoint a connection to this server is made from now: the
+    /// helper the lookup finds now, else [`HELPER_MISSING`], and the server
+    /// directory, else why it couldn't be found.
+    pub fn endpoint(&self) -> Result<Endpoint> {
+        let local = &*self.0;
+        let helper = local.helper.find()?.context(HELPER_MISSING)?;
+        let dir = local.dir.clone().map_err(|why| anyhow!("{why}"))?;
+        Ok(Endpoint {
+            helper,
+            dir,
+            #[cfg(windows)]
+            copies: local.copies.clone(),
+            #[cfg(windows)]
+            protect_copies: local.protect_copies,
+            #[cfg(not(windows))]
+            scope: local.scope,
+            role_env: local.role_env.clone(),
+        })
+    }
+}
+
+impl Endpoint {
     /// The server in `dir`, as if `BRINDLE_SERVER_DIR` had named it. A core
     /// it starts never runs in a scope, whatever the environment says, and
     /// is told so: it gets `BRINDLE_SERVER_DIR=<dir>` and
@@ -1011,6 +1145,7 @@ mod tests {
             ssh_args: Vec::new(),
             connect_at_launch: false, attachments_dir: None,
         });
+        let host = Key::Remote(host);
         let registry = Registry::default();
         let (dial, _plan) = fake::dialer("A8");
         let connection = registry.get(&host, || Connection::relay(dial, "tok", fake::quick())).unwrap();
@@ -1154,12 +1289,13 @@ mod tests {
             plans.lock().push(plan);
             Connection::relay(dial, "tok", connection::fake::quick())
         };
-        let shell = registry.get(&Host::of(&profile("A8", target("dev", 22))), make).unwrap();
-        let htop = registry.get(&Host::of(&profile("htop on A8", target("dev", 22))), make).unwrap();
+        let key = |profile: Profile| Key::Remote(Host::of(&profile));
+        let shell = registry.get(&key(profile("A8", target("dev", 22))), make).unwrap();
+        let htop = registry.get(&key(profile("htop on A8", target("dev", 22))), make).unwrap();
         assert!(Arc::ptr_eq(&shell, &htop));
         assert_eq!(made.load(std::sync::atomic::Ordering::Relaxed), 1);
-        let root = registry.get(&Host::of(&profile("root", target("root", 22))), make).unwrap();
-        let port = registry.get(&Host::of(&profile("port", target("dev", 2222))), make).unwrap();
+        let root = registry.get(&key(profile("root", target("root", 22))), make).unwrap();
+        let port = registry.get(&key(profile("port", target("dev", 2222))), make).unwrap();
         assert!(!Arc::ptr_eq(&shell, &root) && !Arc::ptr_eq(&shell, &port) && !Arc::ptr_eq(&root, &port));
         assert_eq!(made.load(std::sync::atomic::Ordering::Relaxed), 3);
 
@@ -1171,7 +1307,7 @@ mod tests {
             assert!(Instant::now() < deadline, "the connection never ended");
             std::thread::sleep(Duration::from_millis(5));
         }
-        let again = registry.get(&Host::Remote(target("dev", 22)), make).unwrap();
+        let again = registry.get(&Key::Remote(Host::Remote(target("dev", 22))), make).unwrap();
         assert!(!Arc::ptr_eq(&shell, &again));
         assert_eq!(made.load(std::sync::atomic::Ordering::Relaxed), 4);
     }
@@ -1193,6 +1329,7 @@ mod tests {
             ssh_args: Vec::new(),
             connect_at_launch: false, attachments_dir: None,
         });
+        let host = Key::Remote(host);
         let idle = Duration::from_secs(1);
         let registry = Registry::default();
         let plans = Mutex::new(Vec::new());
@@ -1264,7 +1401,7 @@ mod tests {
         let (started_making, making_started) = std::sync::mpsc::channel();
         let (release, released) = std::sync::mpsc::channel::<()>();
         let maker = std::thread::spawn(move || {
-            making.get(&Host::Local, || {
+            making.get(&Key::Local(0), || {
                 started_making.send(()).unwrap();
                 released.recv().ok();
                 Err(anyhow!("no core"))
@@ -1295,6 +1432,7 @@ mod tests {
             ssh_args: Vec::new(),
             connect_at_launch: false, attachments_dir: None,
         });
+        let host = Key::Remote(host);
         let registry = Registry::default();
         assert!(registry.existing(&host).is_none());
         assert!(!registry.has(&host), "a lookup makes no slot");

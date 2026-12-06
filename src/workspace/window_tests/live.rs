@@ -41,6 +41,9 @@ struct Live {
     connection: Arc<Connection>,
     /// Kept for the window's starts, which hold the connection.
     starts: Rc<TestStarts>,
+    /// The core as the window's local server ([`RealCore::local_server`]),
+    /// whose connection the process keeps until [`Live::stop`] cuts it.
+    local: LocalServer,
     /// Close Window ran: the window is gone, and only the core is read.
     closed: bool,
 }
@@ -65,8 +68,11 @@ impl Live {
             let (profile, host, command, cwd) = (&asked.profile, &asked.host, asked.command.clone(), asked.cwd.clone());
             cx.new(|cx| Terminal::spawn_on(profile, host, command, cwd, config, move || Ok(on), cx))
         });
-        let w = Window::launched(LIVE, launch, starts.starts());
-        Some(Self { w, core, connection, starts, closed: false })
+        // This machine's server, for what the window reaches through the
+        // process's connection to it (an attach, the sessions palette).
+        let local = core.local_server();
+        let w = Window::launched_on(LIVE, launch, starts.starts(), local.clone());
+        Some(Self { w, core, connection, starts, local, closed: false })
     }
 
     /// Lets the window take what the client delivered until `done` holds,
@@ -173,16 +179,22 @@ impl Live {
     }
 
     /// Closes the window, if Close Window hasn't, lets go of its terminals
-    /// and the connection, and stops the core: the test fails when a
-    /// process of the server is left.
+    /// and the connection, cuts the process's connection to the window's
+    /// local server, if one was made, so it never reconnects, and stops the
+    /// core: the test fails when a process of the server is left.
     fn stop(self) {
-        let Self { w: Window { ws, cx, .. }, mut core, connection, starts, closed } = self;
+        let Self { w: Window { ws, cx, .. }, mut core, connection, starts, local, closed } = self;
         if !closed {
             cx.update(|window, _| window.remove_window());
         }
         drop(ws);
         cx.run_until_parked();
         drop((starts, connection));
+        if let Some(shared) = local.existing() {
+            let limit = crate::test_support::wait::limit(HEARD_LIMIT);
+            shared.flush(std::time::Instant::now() + limit);
+            shared.sever();
+        }
         core.stop();
     }
 }

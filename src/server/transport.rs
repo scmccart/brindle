@@ -1778,8 +1778,12 @@ mod tests {
                 let request = SpawnRequest::remote(profile, command, cwd.map(PathBuf::from), size, 1000, Policy::Kill);
                 let (tx, seen) = mpsc::channel();
                 let (host, lookup) = (Host::of(profile), lookup_of(static_helper()));
-                let session =
-                    Session::start_with(move || client::shared_with(&host, &lookup), request, Box::new(Sink(tx)));
+                let local = client::LocalServer::unused();
+                let session = Session::start_with(
+                    move || client::shared_with(&host, &local, &lookup),
+                    request,
+                    Box::new(Sink(tx)),
+                );
                 Self { session, seen, output: String::new(), received: 0 }
             }
 

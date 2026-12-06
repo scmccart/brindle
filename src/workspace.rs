@@ -55,7 +55,7 @@ use brindle_ui::{
     LEGIBLE_ICON_STROKE, Modality, Overlay as UiOverlay, Spinner, TabActivate, TabContextMenu, TabList, TabMove, TabTrigger,
     TabWidth, TextInput, Tokens, Tooltip, TooltipFor as _, button_style, entry_keyed,
 };
-use crate::server::Host;
+use crate::server::{Host, LocalServer};
 use crate::server::hosts::{HostState, Hosts};
 use brindle_remote_protocol::client::SessionInfo;
 use crate::session::{self, RestoredTab, RestoredZoneNode, SessionStore, SnapshotTab, WindowState};
@@ -552,31 +552,37 @@ struct Listed {
 
 /// Kills session `kill` (if given), then lists `host`'s detached sessions
 /// for the sessions palette, `state` being how the endpoint stands. Blocks:
-/// off the UI thread. This machine's server is listed through the shared
-/// connection, as ever. A remote endpoint is listed only when connected,
-/// on the connection the process has (none is made), within [`LIST_LIMIT`];
-/// [`listing_from`] decides what that gives. A kill on an endpoint that
-/// isn't asked fails, so its session's row comes back.
-fn listing_of(host: &Host, state: &HostState, kill: Option<&SessionRef>) -> (Listing, Option<KillOutcome>) {
+/// off the UI thread. This machine's server (`local`) is listed through the
+/// shared connection, as ever. A remote endpoint is listed only when
+/// connected, on the connection the process has (none is made), within
+/// [`LIST_LIMIT`]; [`listing_from`] decides what that gives. A kill on an
+/// endpoint that isn't asked fails, so its session's row comes back.
+fn listing_of(
+    host: &Host,
+    state: &HostState,
+    local: &LocalServer,
+    kill: Option<&SessionRef>,
+) -> (Listing, Option<KillOutcome>) {
     if !asks(host, state) {
         let kill = kill.map(|target| (target.session, Err(format!("{} is not connected", host.name()))));
         return (listing_from(host, state, Ok(Vec::new())), kill);
     }
-    let listed = list_sessions(host, kill);
+    let listed = list_sessions(host, local, kill);
     (listing_from(host, state, listed.sessions), listed.kill)
 }
 
-/// Kills session `kill` (if given) on `host`'s connection, then lists its
-/// sessions. A connection that can't be had fails both. The kill names the
-/// session by id alone: `KILL` carries no key yet.
-fn list_sessions(host: &Host, kill: Option<&SessionRef>) -> Listed {
+/// Kills session `kill` (if given) on `host`'s connection (this machine's
+/// being `local`'s), then lists its sessions. A connection that can't be
+/// had fails both. The kill names the session by id alone: `KILL` carries
+/// no key yet.
+fn list_sessions(host: &Host, local: &LocalServer, kill: Option<&SessionRef>) -> Listed {
     let kill = kill.map(|target| target.session);
     #[cfg(any(target_os = "linux", windows))]
     {
         use crate::server::client;
 
         let connection = match host {
-            Host::Local => client::shared(host).map_err(|why| format!("{why:#}")),
+            Host::Local => client::shared(host, local).map_err(|why| format!("{why:#}")),
             Host::Remote(_) => client::existing(host).ok_or_else(|| format!("the connection to {} ended", host.name())),
         };
         let connection = match connection {
@@ -589,7 +595,7 @@ fn list_sessions(host: &Host, kill: Option<&SessionRef>) -> Listed {
     }
     #[cfg(not(any(target_os = "linux", windows)))]
     {
-        let _ = host;
+        let _ = (host, local);
         Listed { sessions: Ok(Vec::new()), kill: kill.map(|id| (id, Ok(()))) }
     }
 }
@@ -2453,8 +2459,8 @@ impl Workspace {
         for (host, state) in endpoints {
             let kill = kill.as_ref().filter(|target| target.host == host).cloned();
             let listing = {
-                let host = host.clone();
-                cx.background_executor().spawn(async move { listing_of(&host, &state, kill.as_ref()) })
+                let (host, local) = (host.clone(), LocalServer::get(cx).clone());
+                cx.background_executor().spawn(async move { listing_of(&host, &state, &local, kill.as_ref()) })
             };
             cx.spawn_in(window, async move |this, cx| {
                 let (listed, killed) = listing.await;

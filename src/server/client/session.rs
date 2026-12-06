@@ -18,7 +18,7 @@ use anyhow::Result;
 use parking_lot::Mutex;
 
 use super::connection::{Abandon, Budget, Running, Sink};
-use super::{AttachRequest, Connection, Foreground, Host, SessionSink, SpawnRequest};
+use super::{AttachRequest, Connection, Foreground, Host, LocalServer, SessionSink, SpawnRequest};
 use crate::server::SessionKey;
 use crate::server::agent::{AgentRestartRequest, AgentSpawnRequest, NotSent, StartFailure};
 use crate::server::budget::{Delivery, Offer};
@@ -151,16 +151,17 @@ pub struct Session {
 }
 
 impl Session {
-    /// Starts a session on `host`, through the process's connection to it.
-    /// `request` says what to spawn, and is called on the session's own
-    /// thread, once it is connected: what it has to look at on this
-    /// machine never holds up the caller.
+    /// Starts a session on `host`, through the process's connection to it
+    /// (this machine's being `local`'s). `request` says what to spawn, and
+    /// is called on the session's own thread, once it is connected: what it
+    /// has to look at on this machine never holds up the caller.
     pub fn start(
         host: Host,
+        local: LocalServer,
         request: impl FnOnce() -> SpawnRequest + Send + 'static,
         sink: Box<dyn SessionSink>,
     ) -> Self {
-        Self::start_deciding(move || super::shared(&host), request, sink)
+        Self::start_deciding(move || super::shared(&host, &local), request, sink)
     }
 
     /// Starts a session for `request` in the connection `connect` gives,
@@ -192,10 +193,11 @@ impl Session {
     /// [`StartFailure`] ([`SessionSink::failed`]'s error downcasts to it).
     pub fn start_agent(
         host: Host,
+        local: LocalServer,
         request: impl FnOnce() -> AgentSpawnRequest + Send + 'static,
         sink: Box<dyn SessionSink>,
     ) -> Self {
-        Self::begin(move || super::shared(&host), Start::SpawnAgent(Box::new(request)), sink, StartDelay::Switch)
+        Self::begin(move || super::shared(&host, &local), Start::SpawnAgent(Box::new(request)), sink, StartDelay::Switch)
     }
 
     /// [`Session::start_agent`] in the connection `connect` gives: the
@@ -223,9 +225,10 @@ impl Session {
     }
 
     /// Attaches a detached session on `host`, through the process's
-    /// connection to it; its replay and then its live output go to `sink`.
-    pub fn attach(host: Host, request: AttachRequest, sink: Box<dyn SessionSink>) -> Self {
-        Self::attach_with(move || super::shared(&host), request, sink)
+    /// connection to it (this machine's being `local`'s); its replay and
+    /// then its live output go to `sink`.
+    pub fn attach(host: Host, local: LocalServer, request: AttachRequest, sink: Box<dyn SessionSink>) -> Self {
+        Self::attach_with(move || super::shared(&host, &local), request, sink)
     }
 
     /// Attaches a session in the connection `connect` gives, on a thread of

@@ -65,6 +65,15 @@ impl Window {
     /// the window's own config file ([`Window::config_path`]), which the
     /// app's settings name.
     fn launched(toml: &str, launch: Launch, starts: Starts) -> Self {
+        Self::launched_on(toml, launch, starts, LocalServer::unused())
+    }
+
+    /// As [`Window::launched`], this machine's terminal server being
+    /// `local` (what `main` reads once and keeps as a global, design D8):
+    /// the server the window's own starts, attaches and listings on this
+    /// machine reach. [`Window::launched`]'s is a server no connection
+    /// reaches, so a test window never reaches the user's.
+    fn launched_on(toml: &str, launch: Launch, starts: Starts, local: LocalServer) -> Self {
         let app = gpui::TestAppContext::single();
         let config_dir = crate::test_support::TempDir::new("window-config");
         let config_path = config_dir.join("config.toml");
@@ -77,6 +86,7 @@ impl Window {
             brindle_ui::init(cx);
             Settings::set_ui_theme(&Theme::default(), cx);
             cx.set_global(Settings::new(config, report, Vec::new(), config_path));
+            cx.set_global(local);
             // `main`'s: the keys, and the config's keybindings it couldn't
             // bind on the config line.
             crate::bind_keys(cx);

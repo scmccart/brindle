@@ -155,10 +155,11 @@ pub trait Requests {
 /// in a new session.
 pub(crate) type Connect = Box<dyn Fn(Host, AgentStart, Sink) -> Result<Box<dyn Requests>, Unsupported>>;
 
-/// The terminal server's [`Connect`].
-fn server_connect() -> Connect {
-    Box::new(|host, start, sink| {
-        crate::server::agent_link(host, start, Box::new(sink)).map(|link| Box::new(link) as Box<dyn Requests>)
+/// The terminal server's [`Connect`], this machine's being `local`.
+fn server_connect(local: crate::server::LocalServer) -> Connect {
+    Box::new(move |host, start, sink| {
+        crate::server::agent_link(host, local.clone(), start, Box::new(sink))
+            .map(|link| Box::new(link) as Box<dyn Requests>)
     })
 }
 
@@ -517,7 +518,7 @@ impl Agent {
                 )
             })
         };
-        let connect = server_connect();
+        let connect = server_connect(crate::server::LocalServer::get(cx).clone());
         let link = connect(host.clone(), AgentStart::Spawn(request), sink);
         Self::linked(model, feed, link, profile, host, directory, connect, cx)
     }
@@ -540,7 +541,7 @@ impl Agent {
         cx: &mut Context<Self>,
     ) -> Self {
         let (sink, feed) = Sink::new();
-        let connect = server_connect();
+        let connect = server_connect(crate::server::LocalServer::get(cx).clone());
         let link = connect(host.clone(), AgentStart::Attach { session, key, recorded }, sink);
         let model = ChatModel::new(profile.name.clone(), None);
         let mut agent = Self::linked(model, feed, link, profile, host, directory, connect, cx);
