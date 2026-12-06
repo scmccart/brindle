@@ -365,7 +365,7 @@ fn an_emulator_failing_on_one_tab_lets_its_session_go_and_the_other_runs_on() {
     let left = s.tab(echoing, None);
     let failing = program(
         "echo right-ready; read go; printf '%s-%s\\n' brindle-test sink-panic; read never",
-        "'right-ready'; $null = [Console]::ReadLine(); [Console]::Write('{0}-{1}' -f 'brindle-test','sink-panic'); [Console]::ReadLine()",
+        "'right-ready'; $null = [Console]::ReadLine(); [Console]::Write(('{0}-{1}' -f 'brindle-test','sink-panic')); [Console]::ReadLine()",
     );
     let right = s.tab(failing, Some(SINK_PANIC));
     let (left_terminal, right_terminal) = (left.terminal.clone(), right.terminal.clone());
