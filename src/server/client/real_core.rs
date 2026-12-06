@@ -232,11 +232,16 @@ fn dep_info_prefix(stem: &str) -> String {
 
 /// Whether the file `name` in `deps` is a dep-info of a crate whose files
 /// start `prefix` ([`dep_info_prefix`]): `<prefix><hash>.d`, the hash in
-/// hex digits, so another crate whose name starts the same isn't one.
+/// hex digits, so another crate whose name starts the same isn't one; or
+/// `<crate>.d`, the unhashed pair cargo uplifts a binary from on Windows
+/// (the hashed one there is the harness `cargo test` builds of it).
 fn is_dep_info(name: &str, prefix: &str) -> bool {
-    name.strip_prefix(prefix)
-        .and_then(|rest| rest.strip_suffix(".d"))
-        .is_some_and(|hash| !hash.is_empty() && hash.chars().all(|c| c.is_ascii_hexdigit()))
+    let unhashed = prefix.strip_suffix('-').map(|krate| format!("{krate}.d"));
+    unhashed.as_deref() == Some(name)
+        || name
+            .strip_prefix(prefix)
+            .and_then(|rest| rest.strip_suffix(".d"))
+            .is_some_and(|hash| !hash.is_empty() && hash.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
 /// The binary rustc built beside the dep-info `info` on a platform whose
@@ -726,12 +731,15 @@ mod tests {
         assert_eq!(prefix, "brindle_remote-");
         assert_eq!(dep_info_prefix("brindle-fake-acp-agent"), "brindle_fake_acp_agent-");
         assert!(is_dep_info("brindle_remote-0123abcd4567ef89.d", &prefix));
+        assert!(is_dep_info("brindle_remote.d", &prefix));
         for other in [
             "brindle_remote-0123abcd4567ef89.exe",
             "brindle_remote-0123abcd4567ef89.pdb",
             "brindle_remote-0123abcd4567ef89",
             "brindle_remote_agent-0123abcd4567ef89.d",
             "brindle_remote-.d",
+            "brindle_remote_agent.d",
+            "brindle_remote.d.tmp",
             "brindle_remote-0123abcd.d.tmp",
             "brindle-remote.d",
         ] {
