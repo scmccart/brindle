@@ -365,16 +365,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 5046923565ff
 
-### windows-agent-turn
-- Asserts: on Windows, as `agent-turn`: launch focus on the prompt, a draft not sent, enter sending once ready, three chunks as one entry, `done`, the input emptied and focused, one `session/prompt`.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. The Windows composed path (client, named pipe, Windows core and holder, events back to the zone) stays in `windows-agent-attach` (a typed prompt and its reply) and `windows-agent-prompt-stdin` (a first prompt and its reply), both KEEP. What this case alone carries on Windows is `Appended`, a kind whose handling is platform-neutral code; a client-real-core test run in the Windows `cargo test` job covers it.
-- Lower tier: the client-real-core test of `agent-turn`, run in the Windows job too (the helpers built there): `src/agent/view/tests/real_core.rs::a_typed_prompt_goes_once_and_its_streamed_reply_is_one_entry`, which isn't platform-gated. Its registration is in `win.rs`, so the move is task 3.8's, which checks the Windows job's output lists that test as run.
-- Harness: client-real-core, view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: 58e0671038f0
-
 ### windows-agent-close-confirm
 - Asserts: on Windows, as `agent-close-confirm`: the busy agent's close asks, Cancel focused, enter and escape cancel; Close Tab names only the working agent; tab, enter closes the tab and both agents end, only the shell listed.
 - Verdict: MOVE
@@ -549,16 +539,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 922d97716499
 
-### windows-agent-command-completion
-- Asserts: the same completion steps as agent-command-completion, on Windows, the commands arriving through the holder's pipe and the Windows core.
-- Verdict: MOVE
-- Why: the view half is platform-neutral and moves to the view fixture, which the Windows test job also runs. The Windows half, an `available_commands_update` and a prompt through the named pipe and the Windows core, is held by no staying Windows case in this batch. It is Brindle's client against a real core, run on Windows.
-- Lower tier: `src/agent/view/tests.rs::the_command_list_takes_the_prompt_inputs_keys` (written when agent-command-completion moved), and the client-real-core test `src/agent/view/tests/real_core/options.rs::the_agents_commands_are_listed_and_a_chosen_one_goes_as_a_prompt` (the commands update and a prompt through the client and a real core, the list's keys, escape and tab during a turn), which isn't platform-gated. Its registration is in `win.rs`, so the move is task 3.8's, which checks the Windows job's output lists that test as run.
-- Harness: view-fixture, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 2f2b2c4f5f09
-
 ### agent-option-set
 - Asserts: the three option dump lines; `agent_options` lists `Mode: Default`, `Model: Opus`, `Fast: off`; choosing Sonnet sends one `set_config_option` and closes the palette, the value Opus until the agent answers; then Sonnet, and the agent's own `config_option_update` turns Fast on.
 - Verdict: MOVE
@@ -600,16 +580,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 546f12613e09
 
-### windows-agent-plan
-- Asserts: on Windows, a named Markdown plan shows as one plan line with title and path, opened by `toggle_agent_plan`; after `plan_removed`, no line.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. A's join holder `windows-agent-turn` is in neither the agreed table nor this list, and no agreed Windows case (`windows-agent-prompt-stdin`, `windows-agent-attach`) sends a plan event, a different event kind from a turn's messages. A Windows join must be held on Windows, so with no holder it is a `MOVE` to a test the Windows job can run.
-- Lower tier: the client-real-core test `src/agent/view/tests/real_core/plans.rs::a_markdown_plan_opens_by_its_action_and_goes_when_removed` (the named Markdown plan's line with its title and path, opened by Toggle Agent Plan, gone after `plan_removed`), which isn't platform-gated; the platform-neutral parts A cites stay as they are. Its registration is in `win.rs`, so the move is task 3.8's, which checks the Windows job's output lists that test as run.
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: d71be883eab9
-
 ### terminal-to-agent-choose
 - Asserts: with two agent tabs the output asks which (most recently focused first), the shell tab staying active; down and enter put the draft in Alpha's tab, shown with its prompt focused; with no agent zone, the config line says `no agent zone is open` and the terminal keeps focus.
 - Verdict: MOVE
@@ -640,16 +610,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 4897c4bf0552
 
-### windows-agent-file-mention
-- Asserts: on Windows, an `@` word lists the session directory's files through the core, a choice attaches a link, and the agent receives a `resource_link` to the file.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The drive-letter `file:///C:/…` link the agent gets is already asserted on Windows by agreed `KEEP` `windows-agent-attach` (read `tests/e2e/cases/win.rs::agent_attach`: `links[0]["uri"] == "file:///C:/Temp/notes.md"`). The file search through the pipe and a Windows directory walk is held by no staying Windows case, and is a client-against-real-core test the Windows job can run.
-- Lower tier: the client-real-core test `src/agent/view/tests/real_core/attach.rs::an_at_word_lists_the_sessions_files_and_a_choice_goes_as_a_link` (`agent-file-mention`'s: the core's search of the session's directory through the client, the keys over the list in the zone's view, the link draft, and the prompt's `resource_link`), which isn't platform-gated. Its registration is in `win.rs`, so the move is task 3.8's, which checks the Windows job's output lists that test as run.
-- Harness: client-real-core, view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: 314b9bf0e9ba
-
 ### agent-attach-bounds
 - Asserts: a ninth Attach File… is refused on the notice line with eight kept; a 5.1 MiB output is refused with its size and the 5 MiB limit, the terminal keeping focus; a 120 KB output is sent whole as a link to its kept file of that size.
 - Verdict: MOVE
@@ -670,16 +630,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Holds the join for: terminal-to-agent-output (deleted as covered in parts, e2e-move-down)
 - Confidence: high
 - Hash: f48678513920
-
-### windows-agent-image-attach
-- Asserts: on Windows, a PNG attached by `--attach-file` reaches the agent as image content of its MIME type and hash, kept, the window idle after the turn.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. An upload through the Windows pipe and core is already run by agreed `KEEP` `windows-agent-attach` (a text output); the image kind differs in the core's handling, which the real-process image tests cover, and in `--attach-file` reading a path, a platform-neutral read. The motion clock is the view fixture's. No Windows-inherent assertion; with no staying Windows image upload it is a `MOVE`, not `PARTS`, because the motion check has no lower test yet.
-- Lower tier: the client-real-core test `src/agent/view/tests/real_core/images.rs::a_dropped_png_goes_to_the_agent_as_image_content` (a PNG dropped on the zone as `--attach-file` drops it, uploaded through the client, the agent's image part and the kept file's hash, the motion clock let go), which isn't platform-gated; `src/agent/view/tests.rs::a_send_with_an_image_lets_the_motion_clock_go_at_the_turns_end` (written when `agent-image-attach` moved). Its registration is in `win.rs`, so the move is task 3.8's, which checks the Windows job's output lists that test as run.
-- Harness: client-real-core, view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: e5dfa8b42201
 
 ### agent-image-bounds
 - Asserts: a PNG over 5 MiB is refused on the notice line with nothing drafted; a third 3 MiB PNG passing 8 MiB is refused, the two before kept; a TIFF by its bytes is a link draft with its full path.
@@ -2479,7 +2429,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: real-process, client-real-core
 - Join held by: n/a
 - Confidence: medium
-- Hash: 03f3d50ac009
+- Hash: e45b241e6ccf
 
 ### windows-passthrough
 - Asserts: a pwsh script's OSC 9 becomes a notification in BRINDLE_NOTIFY_LOG, its `?1000h`/`?1006h` set the mouse modes in the dump, and its OSC 11 query gets Brindle's e2e-theme answer, which the script reads back through the console input (`reply=ESC]11;rgb:1010/1414/1818`).
@@ -2580,7 +2530,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: 50b7a17fc26a
+- Hash: 6d6d598586c0
 
 ### windows-elevation-badge
 - Asserts: on an elevated runner the tab whose program runs elevated shows `tab=1 kind=privileged label="Administrator" draw=icon`; unelevated, no badge (and the elevated half skips).
@@ -2612,7 +2562,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Holds the join for: windows-agent-markdown (deleted as covered in parts, e2e-move-down)
 - Confidence: high
-- Hash: ab2b2a81bf02
+- Hash: e9c88ce34de3
 
 ### windows-agent-attach
 - Holds the composed path: an agent zone, Windows (`testing R19`)

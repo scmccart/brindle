@@ -48,47 +48,6 @@ fn said(text: &str) -> String {
     format!("agent {text:?}")
 }
 
-/// 7.2: a named Markdown plan with a path, its title its first heading,
-/// opened by `toggle_agent_plan`; then the agent removes it. Only Windows
-/// runs it (`windows-agent-plan`): on Linux, `agent-plan-markdown` was
-/// covered in parts, its join held by `agent-plan-dismiss`, and the client
-/// share is `src/agent/view/tests/real_core/plans.rs`'s
-/// `a_markdown_plan_opens_by_its_action_and_goes_when_removed`.
-#[cfg_attr(not(windows), allow(dead_code))]
-pub fn markdown(ctx: &Ctx) -> Result<Outcome> {
-    let received = ctx.dir.join("received.jsonl");
-    let content = "# Migration\n\nMove the config, then the state.";
-    let profile = Script::initialized(&received, "{}")
-        .step("expect session/new")
-        .step(r#"respond {"sessionId":"s1"}"#)
-        .step("expect session/prompt")
-        .step(update(json!({"sessionUpdate": "plan_update",
-            "plan": {"type": "markdown", "planId": "design", "content": content, "path": "/p/PLAN.md"}})))
-        .step(says("Drafted."))
-        .step(stop("end_turn"))
-        .step("expect session/prompt")
-        .step(update(json!({"sessionUpdate": "plan_removed", "planId": "design"})))
-        .step(says("Removed."))
-        .step(stop("end_turn"))
-        .profile(ctx, "markdown")?;
-    let started = |label| Run::new(ctx, label).config(&profile).agent("Fake").first_prompt("hi").wait_for(&said("Drafted."));
-
-    let out = started("shown").action("toggle_agent_plan").dump_when("open=yes").dump_at(8.0).run()?;
-    waited(&out)?;
-    ensure!(
-        plan_lines(&out)
-            == [r##"id="design" kind=markdown open=yes title="Migration" path="/p/PLAN.md" "# Migration\n\nMove the config, then the state.""##],
-        "the Markdown plan: {:?}",
-        out.dump.agent
-    );
-    ensure!(plan_items(&out).is_empty(), "no items for a text: {:?}", plan_items(&out));
-
-    let out = started("removed").send("done").key("enter").wait_for(&said("Removed.")).dump_at(10.0).run()?;
-    waited(&out)?;
-    ensure!(plan_lines(&out).is_empty(), "removed, no line: {:?}", out.dump.agent);
-    Ok(Outcome::Pass)
-}
-
 /// 7.3: a finished plan stays after the turn ends and after the next
 /// prompt; `agent_dismiss_plan` removes it, the agent sending it again
 /// unchanged doesn't bring it back, and it stays dismissed across a quit

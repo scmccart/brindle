@@ -10,7 +10,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::agent::{
-    EXITED, READY, RESUME, Script, answered, continued, from_shell, gate, has_notice, prompts_sent, recorded_count,
+    EXITED, READY, RESUME, Script, answered, continued, from_shell, gate, has_notice,
     records, says, stop, touch, waited,
 };
 use crate::brindle::{Output, Run};
@@ -99,81 +99,6 @@ fn config_sets(received: &Path, config: &str) -> Result<Vec<Value>> {
 fn mode_sets(received: &Path) -> Result<Vec<String>> {
     let sets = params_of(received, "session/set_mode")?;
     Ok(sets.iter().map(|p| p["modeId"].as_str().unwrap_or_default().to_string()).collect())
-}
-
-/// 7.1: `/` lists the commands, typing narrows them, down and enter take
-/// one (its name and a space written in, the list gone), and enter then
-/// sends `/name …` as a prompt. During a turn, escape closes the list and
-/// the turn goes on, and tab, with no list, moves focus to the queue row.
-/// Only Windows runs it (`windows-agent-command-completion`): on Linux,
-/// `agent-command-completion` moved to `src/agent/view/tests.rs`'s
-/// `the_command_list_takes_the_prompt_inputs_keys`, and its client share
-/// to `src/agent/view/tests/real_core/options.rs`'s
-/// `the_agents_commands_are_listed_and_a_chosen_one_goes_as_a_prompt`.
-#[cfg_attr(not(windows), allow(dead_code))]
-pub fn command_completion(ctx: &Ctx) -> Result<Outcome> {
-    let received = ctx.dir.join("received.jsonl");
-    let profile = offering(&received, "{}", &["compact", "context"])
-        .step("expect session/prompt")
-        .step(says("Hello!"))
-        .step(stop("end_turn"))
-        .profile(ctx, "completion")?;
-    let started = |label| Run::new(ctx, label).config(&profile).agent("Fake").wait_for(READY).wait_for(LISTED);
-
-    let out = started("slash").send("/").dump_at(6.0).run()?;
-    waited(&out)?;
-    ensure!(completion(&out) == Some(" query=\"\" highlighted=0"), "the list on `/`: {:?}", out.dump.agent);
-    ensure!(
-        out.dump.completion_rows.iter().take(2).eq(["/compact    Runs compact", "/context    Runs context"].iter()),
-        "the agent's commands first: {:?}",
-        out.dump.completion_rows
-    );
-    ensure!(out.dump.completion_rows.iter().any(|row| row.starts_with("/model")), "and Brindle's: {:?}", out.dump.completion_rows);
-
-    let out = started("narrow").send("/co").key("down").dump_at(7.0).run()?;
-    waited(&out)?;
-    ensure!(completion(&out) == Some(" query=\"co\" highlighted=1"), "narrowed, down once: {:?}", out.dump.agent);
-    ensure!(out.dump.completion_rows.len() == 2, "only the two commands: {:?}", out.dump.completion_rows);
-
-    let out = started("send")
-        .send("/co")
-        .key("down")
-        .key("enter")
-        .send("now")
-        .key("enter")
-        .dump_when(&answered())
-        .dump_at(12.0)
-        .run()?;
-    waited(&out)?;
-    ensure!(prompts_sent(&received)? == ["/context now"], "sent: {:?}", prompts_sent(&received)?);
-    ensure!(completion(&out).is_none(), "no list once sent: {:?}", out.dump.agent);
-
-    let held = ctx.dir.join("held.jsonl");
-    let profile = offering(&held, "{}", &["compact", "context"])
-        .step("expect session/prompt")
-        .step(format!("wait-file {}", gate(ctx, "never").display()))
-        .profile(ctx, "held")?;
-    let out = Run::new(ctx, "escape")
-        .config(&profile)
-        .agent("Fake")
-        .first_prompt("hi")
-        .wait_for(WORKING)
-        .wait_for(LISTED)
-        .send("next")
-        .key("enter")
-        .wait_for("queued waiting")
-        .send("/co")
-        .key("escape")
-        .key("tab")
-        .dump_at(10.0)
-        .run()?;
-    waited(&out)?;
-    ensure!(completion(&out).is_none(), "escape closed the list: {:?}", out.dump.agent);
-    // With the list closed, tab is the zone's again: the queue row's button.
-    ensure!(out.dump.focus_stop.as_deref() == Some("queued:remove"), "tab: {:?}", out.dump.focus_stop);
-    ensure!(out.dump.agent_field("turn") == Some("working"), "the turn goes on: {:?}", out.dump.agent);
-    ensure!(recorded_count(&held, "session/cancel") == 0, "a cancel was sent");
-    Ok(Outcome::Pass)
 }
 
 /// The options palette's steps choosing Sonnet: its rows are Mode, Model,

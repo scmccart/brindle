@@ -462,7 +462,8 @@ fn field<'a>(dump: &'a str, name: &str) -> Option<&'a str> {
     line.split(' ').find_map(|word| word.strip_prefix(prefix.as_str()))
 }
 
-/// `agent-turn`: a prompt typed into an idle zone is a draft until enter,
+/// `agent-turn` and `windows-agent-turn` (deleted, as the Windows job runs
+/// this): a prompt typed into an idle zone is a draft until enter,
 /// which sends it once; the reply the agent streams in three chunks comes
 /// through the client as one entry added and appended to twice, reading
 /// `Hello!`; the turn ends `end_turn` and `done`, the input empties and

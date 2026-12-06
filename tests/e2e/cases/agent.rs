@@ -143,50 +143,6 @@ pub(super) fn sessions_listed(ctx: &Ctx, count: usize) -> Result {
 /// What `--wait-for` waits for until the agent is ready.
 pub(super) const READY: &str = "state=ready";
 
-/// A turn typed into the prompt input (`--send`, then enter): the prompt
-/// has focus at launch, `--send` types the draft (shown in `--- input`),
-/// enter sends it once the agent is ready, and the reply streamed in three
-/// chunks reads as one agent message; the turn ends `done`, the input is
-/// empty and keeps focus. Only Windows runs it (`windows-agent-turn`): on
-/// Linux, `agent-turn` moved to `src/agent/view/tests/real_core.rs`'s
-/// `a_typed_prompt_goes_once_and_its_streamed_reply_is_one_entry`.
-#[cfg_attr(not(windows), allow(dead_code))]
-pub fn turn(ctx: &Ctx) -> Result<Outcome> {
-    let received = ctx.dir.join("received.jsonl");
-    let profile = Script::ready(&received)
-        .step("expect session/prompt")
-        .step(says("Hel"))
-        .step(says("lo"))
-        .step(says("!"))
-        .step(r#"respond {"stopReason":"end_turn"}"#)
-        .profile(ctx, "turn")?;
-    let out = Run::new(ctx, "draft").config(&profile).agent("Fake").wait_for(READY).send("hi").dump_at(4.0).run()?;
-    ensure!(out.dump.focus.as_deref() == Some("agent") && out.dump.focus_stop.as_deref() == Some("prompt"), "{:?}", out.dump.focus_stop);
-    ensure!(out.dump.input.as_ref().map(|i| i.text.as_str()) == Some("hi"), "the draft: {:?}", out.dump.input);
-    ensure!(out.dump.agent_entries().is_empty(), "nothing sent yet: {:?}", out.dump.agent);
-
-    let out = Run::new(ctx, "turn")
-        .config(&profile)
-        .agent("Fake")
-        .wait_for(READY)
-        .send("hi")
-        .key("enter")
-        .dump_when(&answered())
-        .dump_when("turn=ended:end_turn")
-        .dump_when("status=done")
-        .dump_at(6.0)
-        .run()?;
-    ensure!(out.dump.wait_timeouts.is_empty(), "waits that gave up: {:?}", out.dump.wait_timeouts);
-    ensure!(out.dump.agent_entries() == ["user \"hi\"", "agent \"Hello!\""], "entries: {:?}", out.dump.agent);
-    ensure!(out.dump.agent_field("turn") == Some("ended:end_turn"), "agent: {:?}", out.dump.agent);
-    ensure!(out.dump.agent_field("status") == Some("done"), "agent: {:?}", out.dump.agent);
-    ensure!(out.dump.input.as_ref().map(|i| i.text.as_str()) == Some(""), "the input emptied: {:?}", out.dump.input);
-    ensure!(out.dump.focus_stop.as_deref() == Some("prompt"), "focus stays in the prompt: {:?}", out.dump.focus_stop);
-    let sent = std::fs::read_to_string(&received).map_err(|e| format!("reading {}: {e}", received.display()))?;
-    ensure!(sent.lines().filter(|l| l.contains("\"session/prompt\"")).count() == 1, "one prompt sent: {sent}");
-    Ok(Outcome::Pass)
-}
-
 /// `brindle agent Fake -p -` reads its first prompt from standard input,
 /// a file or a pipe, one trailing line break dropped, and sends it once
 /// the agent is ready. Over 256 KiB, empty and not UTF-8 are usage errors
