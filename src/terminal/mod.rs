@@ -2527,6 +2527,29 @@ mod tests {
         assert_eq!(env.get("FOO").map(String::as_str), Some("2"));
     }
 
+    /// The Windows twin of the test above: Brindle's own variables reach
+    /// the session, `BRINDLE_CONPTY=inbox` among them (so every tab asks the
+    /// holder for the inbox host, e2e `windows-conpty-fallback`), and a
+    /// profile's variable replaces Brindle's of the same name in any case.
+    #[cfg(windows)]
+    #[test]
+    fn windows_server_sessions_get_brindles_environment_with_the_profiles_over_it() {
+        use std::ffi::OsString;
+        let profile = Profile {
+            env: [("foo".into(), "profile".into()), ("EXTRA".into(), "1".into())].into(),
+            ..Profile::default_shell()
+        };
+        let own = [("Path", r"C:\Windows"), ("FOO", "brindle"), ("BRINDLE_CONPTY", "inbox")]
+            .map(|(k, v)| (OsString::from(k), OsString::from(v)));
+        let env = server_env(own, &profile);
+        assert_eq!(env.get("BRINDLE_CONPTY").map(String::as_str), Some("inbox"));
+        assert_eq!(env.get("Path").map(String::as_str), Some(r"C:\Windows"));
+        assert_eq!(env.get("foo").map(String::as_str), Some("profile"));
+        assert!(!env.contains_key("FOO"), "Brindle's FOO beside the profile's foo: {env:?}");
+        assert_eq!(env.get("EXTRA").map(String::as_str), Some("1"));
+        assert_eq!(env.get("TERM_PROGRAM").map(String::as_str), Some("Brindle"));
+    }
+
     #[test]
     fn copied_text_joins_lines_with_the_platforms_line_end() {
         assert_eq!(copied_text("one\ntwo", LineEnd::CrLf), "one\r\ntwo");

@@ -2899,17 +2899,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: real-process, client-real-core
 - Join held by: n/a
 - Confidence: medium
-- Hash: a260d21f73e3
-
-### windows-conpty-fallback
-- Asserts: with `BRINDLE_CONPTY=inbox` in Brindle's environment, both tabs' hosts under the holder are conhost.exe (no OpenConsole), the holder logs the inbox line exactly once and never loads the packaged ConPTY, and there are two tabs.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The host choice is the holder's, from the session's environment (`remote-agent/src/conpty/api.rs::api`: the inbox line is a `Once`, the packaged load is skipped for inbox sessions); a holder test spawning two sessions whose Spawn environment has the variable fails for every regression on that side. Brindle's environment reaching the request is `spawn_request` putting `server_env(std::env::vars_os(), profile)` in it (src/terminal/mod.rs), tested only on Unix by `src/terminal/mod.rs::server_sessions_get_brindles_environment_with_the_profiles_over_it`; the Windows merge is `src/session_env/mod.rs::windows_sessions_get_one_value_per_name_whatever_its_case`. B's citation of local-server-env as a staying holder doesn't stand (I settle it MOVE below), so the Brindle-side link needs its own Windows unit test. Nothing here needs a window.
-- Lower tier: real-process, `remote-agent/tests/holder.rs` (Windows): two cmd sessions with `BRINDLE_CONPTY=inbox` in the Spawn environment; assert two conhost.exe children, no OpenConsole.exe, one `BRINDLE_CONPTY=inbox` line and no `conpty: sessions use ConPTY ` line. Unit, `src/terminal/mod.rs`: the Windows twin of the `server_env` test, and a `spawn_request` test that its env holds this process's own variables (read, not set).
-- Harness: real-process, unit
-- Join held by: n/a
-- Confidence: medium
-- Hash: a6b9e93054af
+- Hash: 15b19a994209
 
 ### windows-passthrough
 - Asserts: a pwsh script's OSC 9 becomes a notification in BRINDLE_NOTIFY_LOG, its `?1000h`/`?1006h` set the mouse modes in the dump, and its OSC 11 query gets Brindle's e2e-theme answer, which the script reads back through the console input (`reply=ESC]11;rgb:1010/1414/1818`).
@@ -3030,7 +3020,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: ce1e3b1cc776
+- Hash: b663019f23b1
 
 ### windows-elevation-badge
 - Asserts: on an elevated runner the tab whose program runs elevated shows `tab=1 kind=privileged label="Administrator" draw=icon`; unelevated, no badge (and the elevated half skips).
@@ -3062,7 +3052,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Holds the join for: windows-agent-markdown (deleted as covered in parts, e2e-move-down)
 - Confidence: high
-- Hash: 6149bb48b31b
+- Hash: fc6c03ebce2d
 
 ### windows-agent-attach
 - Holds the composed path: an agent zone, Windows (`testing R19`)

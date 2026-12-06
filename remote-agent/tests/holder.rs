@@ -1802,6 +1802,32 @@ mod on_windows {
         }
     }
 
+    /// Two sessions whose environment has `BRINDLE_CONPTY=inbox`, as every
+    /// tab's has when Brindle's own environment does: both answer on the
+    /// console host built into Windows (two `conhost.exe` children, no
+    /// `OpenConsole.exe`), the holder logs the inbox line once, and it
+    /// never loads the packaged ConPTY (e2e `windows-conpty-fallback`).
+    #[test]
+    fn sessions_asking_for_the_inbox_host_never_load_the_packaged_one() {
+        let (dir, mut core, holder_pid) = holder("inbox-only");
+        for session in [1, 2] {
+            let mut request = shell(session, &format!("echo inbox-{session}-up & pause >nul"));
+            request.env.insert("BRINDLE_CONPTY".into(), "inbox".into());
+            core.spawn(request);
+            core.output_until(session, format!("inbox-{session}-up").as_bytes());
+        }
+
+        let hosts = (children_named(holder_pid, "OpenConsole.exe"), children_named(holder_pid, "conhost.exe"));
+        assert_eq!((hosts.0.len(), hosts.1.len()), (0, 2), "the holder's console hosts: {hosts:?}");
+        let logs = dir.logs();
+        assert_eq!(logs.matches("BRINDLE_CONPTY=inbox").count(), 1, "not one inbox line: {logs}");
+        assert!(!logs.contains("conpty: sessions use ConPTY "), "the packaged ConPTY was loaded: {logs}");
+        for session in [1, 2] {
+            core.hang_up(session);
+            core.hung_up(session);
+        }
+    }
+
     /// A program named without a directory is looked for in the session's
     /// `PATH` only: a `cmd.exe` beside the holder's own image, where
     /// `CreateProcessW` would look first, isn't the one started.

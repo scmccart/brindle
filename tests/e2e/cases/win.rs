@@ -18,7 +18,6 @@ pub fn all() -> Vec<Case> {
     vec![
         Case::headless("cli-list-fault-switches", super::cli::list_fault_switches),
         display("windows-conpty-host", conpty_host),
-        display("windows-conpty-fallback", conpty_fallback),
         display("windows-passthrough", passthrough),
         display("windows-glyph-width", glyph_width),
         display("windows-close-mid-output", close_mid_output),
@@ -523,33 +522,6 @@ fn brindle_hosts(pid: u32) -> String {
     };
     let hosts = all.into_iter().filter(|p| p.parent == pid).map(|p| p.name);
     hosts.filter(|name| name == "OpenConsole.exe" || name == "conhost.exe").collect::<Vec<_>>().join(",")
-}
-
-/// `BRINDLE_CONPTY=inbox` in Brindle's environment reaches the holder in
-/// each session's environment: both tabs get the `conhost.exe` built into
-/// Windows, and the holder says so once.
-fn conpty_fallback(ctx: &Ctx) -> Result<Outcome> {
-    let hosts = |_: u32| holder_children(ctx);
-    // Fixed: nothing in the dump shows the second tab's console host, which
-    // the probe counts.
-    let ran = run(
-        ctx,
-        "fallback",
-        &["terminal", "cmd", "--send", "echo hello-inbox\r", "--action", "new_tab"],
-        &[("BRINDLE_CONPTY", "inbox")],
-        6.5,
-        // One host per tab: done once the second tab's is there.
-        Some(Probe { run: &hosts, done: &|seen| count(seen, "conhost.exe") >= 2 }),
-    )?;
-    let logs = holder_logs(ctx);
-    let conhosts = count(&ran.during, "conhost.exe");
-    ensure!(conhosts == 2, "{conhosts} conhosts under the holder for two tabs: {}", ran.during);
-    ensure!(count(&ran.during, "OpenConsole.exe") == 0, "OpenConsole under the holder: {}", ran.during);
-    let lines = logs.matches("BRINDLE_CONPTY=inbox").count();
-    ensure!(lines == 1, "{lines} inbox lines for two tabs; see holders.log");
-    ensure!(!logs.contains("conpty: sessions use ConPTY "), "the packaged ConPTY was loaded; see holders.log");
-    ensure!(ran.dump.tabs.len() == 2, "tabs: {:?}", ran.dump.tabs);
-    Ok(Outcome::Pass)
 }
 
 fn passthrough(ctx: &Ctx) -> Result<Outcome> {
