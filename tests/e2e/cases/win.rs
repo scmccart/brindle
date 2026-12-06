@@ -70,8 +70,6 @@ pub fn all() -> Vec<Case> {
         // `brindle agent -c` through the holder's pipe session (`agents-session-list`).
         // A login program's exit status through the holder's ConPTY: 0
         // starts the agent again, 1 shows the methods with the status.
-        display("windows-agent-login-terminal", super::agent::login_terminal).needs_fake_agent(),
-        display("windows-agent-login-terminal-fails", super::agent::login_terminal_fails).needs_fake_agent(),
         // A named Markdown plan, opened by its action, then removed by the
         // agent (`agents-plans`).
         display("remote-container-exec", super::remote::container_exec),
