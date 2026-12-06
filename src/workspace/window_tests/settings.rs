@@ -674,3 +674,116 @@ fn a_font_size_previews_on_the_grid_and_apply_writes_it_alone() {
         "the config after apply:\n{config}"
     );
 }
+
+// ---- an agent profile, the Clipboard section, and a field's input (task
+// 7.5, e2e `agent-settings-profiles`, `settings-clipboard`,
+// `input-settings-tab`) ----
+
+/// An agent profile's table as a user writes it, comments and all; its
+/// agent never runs.
+const AGENT_TABLE: &str = r#"# my agent, kept as written
+[[profiles]]
+name = "Agent" # the menu's name
+type = "agent"
+command = "agent-acp"
+args = ["--acp"] # its ACP mode
+env = { AGENT_LOG = "debug" }
+"#;
+
+/// `agent-settings-profiles`: the Profiles list shows an agent profile
+/// last and marked, and refuses Edit and Duplicate on it with the
+/// config-file note, writing nothing; saving another profile (`Shell`
+/// renamed `Login`) leaves the agent's table byte for byte; Move Up puts
+/// it above `Shell`, whole, still selected.
+#[test]
+fn an_agent_profile_is_listed_and_moved_but_edited_in_the_file_alone() {
+    let config = format!("{CONFIG}\n{AGENT_TABLE}");
+    let mut w = opened(&config);
+    w.actions(&["settings_last", "settings_edit", "settings_duplicate"]);
+    let shown = w.shown();
+    assert!(shown.starts_with("section=Profiles mode=list selected=\"Agent\""), "the dialog: {shown}");
+    assert!(shown.contains("agent=[\"Agent\"]"), "Agent isn't marked: {shown}");
+    assert!(shown.ends_with("error=Some(\"Agent profiles are edited in the config file\")"), "the refusal: {shown}");
+    assert_eq!(w.config_text(), config, "the refused edits wrote");
+
+    let mut w = editing_shell(&config);
+    w.action("text_input_select_home");
+    w.send("Login");
+    w.action("settings_confirm");
+    let shown = w.shown();
+    assert!(shown.starts_with("section=Profiles mode=list selected=\"Login\""), "after the save: {shown}");
+    let written = w.config_text();
+    assert!(written.contains("name = \"Login\"") && !written.contains("name = \"Shell\""), "Shell wasn't saved:\n{written}");
+    assert_eq!(written.matches(AGENT_TABLE).count(), 1, "the agent's table changed:\n{written}");
+
+    let mut w = opened(&config);
+    w.actions(&["settings_last", "settings_move_up"]);
+    let shown = w.shown();
+    assert!(shown.starts_with("section=Profiles mode=list selected=\"Agent\""), "after the move: {shown}");
+    let written = w.config_text();
+    assert_eq!(written.matches(AGENT_TABLE).count(), 1, "the agent's table changed:\n{written}");
+    let at = |name: &str| written.find(&format!("name = \"{name}\""));
+    assert!(at("Shell").is_some() && at("Agent") < at("Shell"), "Agent isn't above Shell:\n{written}");
+}
+
+/// A comment of the user's in the config, which writes from the dialog
+/// keep.
+const COMMENT: &str = "# my clipboard settings\n";
+
+/// `settings-clipboard`: the Clipboard section shows the config's values,
+/// focus on its first switch; space flips the focused switch and tab goes
+/// on to the next, writing nothing, and escape closes the dialog without
+/// writing; tab, space, and enter turn on Right-click pastes and apply it,
+/// writing `right_click = "paste"` alone and keeping the comment, and after
+/// the reload a right-click on the tab pastes the clipboard.
+#[test]
+fn the_clipboard_section_writes_right_click_paste_and_the_tab_then_pastes() {
+    let original = format!("{COMMENT}{CONFIG}");
+    let open_section = || {
+        let mut w = opened(&original);
+        w.action("settings_section_last");
+        w
+    };
+    let mut w = open_section();
+    let shown = w.shown();
+    assert!(
+        shown.starts_with("section=Clipboard mode=form copy_on_select=false right_click=none field=\"Copy on select\""),
+        "on the Clipboard section: {shown}"
+    );
+    assert_eq!(w.stop().as_deref(), Some("Copy on select"), "focus");
+    w.keys("space tab space");
+    let shown = w.shown();
+    assert!(
+        shown.contains("copy_on_select=true right_click=paste field=\"Right-click pastes\" can_apply=true"),
+        "with both switches on: {shown}"
+    );
+    assert_eq!(w.config_text(), original, "turning the switches on changed the config");
+    w.keys("escape");
+    assert_closed(&mut w, "after escape");
+    assert_eq!(w.config_text(), original, "escape changed the config");
+
+    let mut w = open_section();
+    copy(&mut w, CLIP);
+    w.keys("tab space enter");
+    assert_closed(&mut w, "after apply");
+    let want = original.replacen("theme = \"e2e\"\n", "theme = \"e2e\"\nright_click = \"paste\"\n", 1);
+    assert_eq!(w.config_text(), want, "the config after apply");
+    right_click(&mut w);
+    assert_eq!(String::from_utf8_lossy(&w.written()), CLIP, "what the right-click wrote");
+    assert_eq!(w.feedback(), Some(FeedbackKind::Pasted));
+}
+
+/// `input-settings-tab`: in a new theme's editor, the next field,
+/// Foreground, takes focus, and typed text goes into its input at the end
+/// of the colour it holds, which is then invalid.
+#[test]
+fn text_typed_in_a_theme_editor_goes_into_the_focused_field() {
+    let mut w = on_theme();
+    w.actions(&["settings_new", "settings_next_field"]);
+    w.send("zz");
+    let shown = w.shown();
+    assert!(shown.contains("mode=editor") && shown.contains("field=\"Foreground\""), "the dialog: {shown}");
+    assert!(shown.contains("invalid=[\"Foreground\"]"), "the edited field isn't invalid: {shown}");
+    assert_eq!(w.input().as_deref(), Some("text=\"#c0c0c0zz\" cursor=9 selection=9..9"), "the focused input");
+    assert_eq!(w.written(), b"", "typed into the terminal");
+}

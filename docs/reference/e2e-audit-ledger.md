@@ -91,16 +91,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 6c4945699fa8
 
-### agent-tool-settings
-- Asserts: `[agent]` keys: by default running and finished rows closed; `tool_details = "closed"` with `tool_details_when_done = "open"` opens the finished one only; the config rewritten while Brindle runs opens both on `reload_config`; a bad value shows on the config line.
-- Verdict: MOVE
-- Why: The row rule is `src/agent/tool.rs::a_row_state_follows_the_permission_the_hand_then_the_policy` and the config keys are `src/config.rs`'s `agent_tool_details_*` tests (`a_bad_tool_details_value_names_the_key_and_its_values` for the bad value, by name, not read). What no lower test composes: a reload from the config file reaching an open zone's policy (`reload_config` reads `Config::path()`), and the first call's completion arriving as a `tool_call_update`, which no staying case carries through the client.
-- Lower tier: view integration with the config path passed in: an agent fixture fed a completed and a running call, the file rewritten and `ReloadConfig` dispatched, asserting both rows open; the completion through client-real-core.
-- Harness: config-path, view-fixture, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: ce0fbd1683a3
-
 ### agent-tool-theme
 - Asserts: an agent profile with the dark `e2e` theme in a `brindle-light` window draws a diff's added and removed lines in the `e2e` zone set's colours.
 - Verdict: KEEP
@@ -184,16 +174,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 45d0e40968e7
 
-### agent-settings-profiles
-- Asserts: the settings dialog's Profiles list shows an agent profile last and marked, refuses Edit and Duplicate with the config-file note writing nothing; saving another profile leaves the agent's table byte for byte; alt-up moves it above `Shell`, whole.
-- Verdict: MOVE
-- Why: No agent zone and no server: the settings dialog's state and the config file it writes. A `SettingsDialog` test hosted in a test window with its config path passed in would make every assertion (the dialog line from its model, the file contents after each action).
-- Lower tier: view integration with the settings dialog: open on a config holding the case's agent table, dispatch the same actions, assert the dialog state and the written file.
-- Harness: settings-dialog, config-path
-- Join held by: n/a
-- Confidence: high
-- Hash: ff0a02345412
-
 ### agent-first-prompt-before-the-session-runs
 - Asserts: with the session start delayed after the core's answer, a launch's first prompt waits for the session to run, then goes once with no refusal.
 - Verdict: MOVE
@@ -213,16 +193,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: low
 - Hash: ef74c490f9c6
-
-### agent-continue-profile-gone
-- Asserts: the zone's profile removed from the config file after its agent exited, and the config reloaded: `continue=none:profile-gone`, no button to Tab to, the conversation kept, `agent_continue` starts nothing.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. B. The zone's half is tested: `src/agent/view/tests.rs::no_continue_button_when_it_isnt_offered` (a config without the profile takes the button away, says why, focus back to the prompt) and `src/agent/tests.rs::nothing_is_continued_without_an_offer` (`ProfileGone`, nothing continued), and the exit with its offer through a real core is `agent-continue-not-restored`. But both tests set the config in memory, and no staying case rewrites the config file and dispatches `reload_config`: the cases that do are this one, `agent-tool-settings` (MOVE in the agreed table) and `clipboard-right-click-reload` (not in it). `reload-theme-attached` switches the theme through the harness's timeline, which I didn't follow. So the file-to-zone link is unheld.
-- Lower tier: view integration with the config path passed in: rewrite the file, dispatch `ReloadConfig`, assert the zone's offer and focus.
-- Harness: config-path, view-fixture
-- Join held by: n/a
-- Confidence: low
-- Hash: 63a24cfba024
 
 ### agent-continue-not-restored
 - Asserts: quitting with an exited, continuable agent leaves no session in the server, and the next launch brings back no agent zone or `Fake` tab.
@@ -354,16 +324,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: eb602c1d51e4
 
-### settings-clipboard
-- Asserts: the Clipboard section opens with `copy_on_select=false right_click=none`, focus on Copy on select; space, tab, space turns both on without writing; escape closes, focus on the terminal, nothing written; tab, space, enter writes `right_click = "paste"` alone keeping the comment, closes, and a right-click then pastes the OSC 52 clipboard into the shell.
-- Verdict: MOVE
-- Why: Judges: A SPLIT, B MOVE. A keeps `apply` for the OS clipboard, main.rs's reload and the paste reaching bash. The clipboard is set by OSC 52 inside Brindle and read back by Brindle itself on the press; no other program touches it, and the agreed table moves the plain right-click paste (clipboard-right-click-paste MOVE) on exactly that ground. The reload is the worker that reload-theme-attached runs and that a test can start. What is left is the dialog's switches and write, `Settings::config.right_click` replaced by the reload, and the press reading it, all reachable in a Workspace test with a test clipboard and a message terminal whose written bytes show the paste.
-- Lower tier: view integration, `src/workspace.rs` tests: a temp config with a comment, the dialog on Clipboard, simulate space/tab/space, escape, then tab/space/enter with the reload worker; write a string to the test clipboard; right press on the terminal view; assert the file text and the terminal's written bytes.
-- Harness: settings-dialog, workspace-terminal, config-path
-- Join held by: n/a
-- Confidence: medium
-- Hash: c4d084ba7f58
-
 ### ui-font-config
 - Asserts: with no `[ui_font]` and with one naming only a missing family, the dump's UI font is the built-in list's first installed family (Segoe UI on Windows); with a missing then an installed family, the installed one, the terminal font unchanged.
 - Verdict: MOVE
@@ -374,26 +334,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 544f30bbe483
 
-### input-settings-tab
-- Asserts: in a new theme's editor, settings_next_field focuses Foreground; typed "zz" lands in that input (text `#...zz`, caret at its end) and the dump marks Foreground invalid.
-- Verdict: MOVE
-- Why: Invalid colour marking is unit-tested (`src/settings_dialog.rs::color_edits_preview_and_validate`); the next field taking focus and `send_to_active` finding the dialog's focused input are dialog and Workspace wiring a test hosting the dialog can run.
-- Lower tier: view integration, `src/workspace.rs` tests: open settings, Theme section, SettingsNew, SettingsNextField, `send_to_active("zz")`; assert `focused_label`, the input's text and caret, and the describe line's `invalid`.
-- Harness: settings-dialog, workspace-terminal, config-path
-- Join held by: n/a
-- Confidence: high
-- Hash: 0a9383ebd531
-
-### clipboard-right-click-reload
-- Asserts: a tab opened with the default config pastes on a right-click once the config file says `right_click = "paste"` and reload_config runs.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. `ReloadConfig` → `request_config_reload` → `start_config_reloads` (src/main.rs) → `apply_config` replaces the `Settings` global the press reads. The worker is a function a test can start; reload-theme-attached already holds it in e2e. The clipboard is Brindle's own, set by OSC 52 and read by Brindle, as in the moved clipboard-right-click-paste. A Workspace test with the worker on a passed-in config path and a message terminal asserts the paste after the reload.
-- Lower tier: view integration, `src/workspace.rs`/`src/main.rs` tests: a temp config without the key, rewrite it, dispatch ReloadConfig, run until parked, right press with the test clipboard set; assert the written bytes.
-- Harness: workspace-terminal, config-path
-- Join held by: n/a
-- Confidence: medium
-- Hash: 9c215d6272c6
-
 ### clipboard-copy-to-app
 - Asserts: a drag selection copied with the copy action is read by another program (`xclip -o -selection clipboard`, or `Get-Clipboard` on Windows) as "copy-me".
 - Verdict: KEEP
@@ -402,7 +342,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: 7853e08cbb5c
+- Hash: 6610390612a5
 
 ### clipboard-paste-from-app
 - Asserts: text another program put on the system clipboard (xclip / Set-Clipboard) pastes into the tab with the paste action and runs ("from-42").
@@ -412,7 +352,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: b8ad7f68724e
+- Hash: e0c32713e1ee
 
 ### clipboard-osc52-to-app
 - Asserts: a program's OSC 52 write is read by another program from the system clipboard as the exact command text.
@@ -422,7 +362,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: b3d0c8bde619
+- Hash: cb1a0f838ca8
 
 ### clipboard-primary-both-ways
 - Asserts: a drag selection is the X primary selection xclip reads ("copy-me"), and text xclip made primary pastes with paste_primary ("prim-42").
@@ -432,7 +372,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: a71e3e9044f6
+- Hash: 8089e87356a4
 
 ### clipboard-image-pastes-nothing
 - Asserts: with a PNG (or a bitmap on Windows) put on the system clipboard by another program, paste types nothing: the next command line is exactly the typed command.
@@ -442,7 +382,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: medium
-- Hash: 4f4c5772e518
+- Hash: b960ce3e28f8
 
 ### clipboard-multiline-line-ends
 - Asserts: two copied lines reach another program as `one\ntwo` on Linux and `one\r\ntwo` on Windows, and `a\r\nb` set by another program arrives in a raw-mode program as the bytes `a\rb`.
@@ -452,17 +392,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: c58d24a3e570
-
-### palette-escape
-- Asserts: ctrl-shift-p opens the palette with focus in it; escape closes it with focus on the terminal; the palette replaces the settings dialog and the dialog the palette (by key both ways), and escape from the replacer returns focus to the terminal.
-- Verdict: MOVE
-- Why: The one-overlay rule is `overlays::toggle` (unit-tested in `src/workspace/overlays.rs`), and keys resolve through the keymap; the slot focus restore is Workspace state. A Workspace test simulating the keys through `default_bindings()` asserts the open overlay and focus.
-- Lower tier: view integration, `src/workspace.rs` tests: simulate ctrl-shift-p, escape, ctrl-shift-, combinations; assert overlay and focused handle.
-- Harness: workspace-terminal, config-path
-- Join held by: n/a
-- Confidence: medium
-- Hash: 61f0151113e2
+- Hash: ab12fb15502f
 
 ### palette-fits-window
 - Asserts: in captures at the default size and in a window restored at 560x440, the command palette's panel edges (border-colour rows) lie inside the window, at most 345 px and 85% of its height, and at least 300 px (the capped list).
@@ -543,26 +473,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: high
 - Hash: 28fd63677083
-
-### profile-menu-settings
-- Asserts: end and enter in the profile menu choose Settings, opening the settings dialog over the one tab with focus in it; escape then closes it with focus on the terminal.
-- Verdict: MOVE
-- Why: `ProfileMenuChoice::Settings` is unit-tested (`src/workspace.rs::profile_menu_choice_decodes_profiles_and_settings`); opening the dialog and the focus are Workspace wiring, needing the config path passed in.
-- Lower tier: view integration, `src/workspace.rs` tests: OpenProfileMenu, ListLast, ListConfirm; assert settings open and focused; Dismiss; assert terminal focus.
-- Harness: workspace-terminal, config-path
-- Join held by: n/a
-- Confidence: high
-- Hash: 55744fa117e3
-
-### profile-menu-palette-exclusive
-- Asserts: the profile menu and the palettes replace each other in every order (menu then picker, picker then menu, palette-menu-palette), the settings dialog replaces the menu, and escape from a palette that replaced the menu returns focus to the terminal.
-- Verdict: MOVE
-- Why: The replacement rule is `overlays::toggle` (`src/workspace/overlays.rs::asking_again_for_the_open_overlay_closes_it`); the slots, focus and their dump are Workspace state a test window holds.
-- Lower tier: view integration, `src/workspace.rs` tests: the five action sequences; assert open overlay and focus after each.
-- Harness: workspace-terminal, config-path
-- Join held by: n/a
-- Confidence: high
-- Hash: d115f9c65530
 
 
 ## Batch: server
@@ -1187,24 +1097,14 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Hash: d5d2b8445d71
 
 ### reload-config-findings
-- Asserts: a config with an unknown theme, `font.size = 200` and a binding to `split_zone_rihgt` gives a config line naming all five texts, and the capture's background is `brindle-dark`'s; fixing the file while running removes the line and the capture shows the `e2e` background.
-- Verdict: SPLIT
-- Why: Judges: A KEEP, B SPLIT. The two backgrounds are pixels and stay. The config line's content is not: read `main.rs`: both the startup (around line 2014) and `apply_config` build `Settings::from_platform(config, report, cx)` and then call `bind_keys`, which adds `actions::bind_keys`' findings; a `#[gpui::test]` in `main.rs` can call `apply_config` with a findings config and then a clean one and read the line. So something can move, which makes it `SPLIT`, not `KEEP`.
-- Lower tier: pixel checks: none. Config-line checks: MOVE to a `TestAppContext` test in `src/main.rs` that runs `apply_config` with a config read from a passed-in path (a findings config, then a clean one) and asserts `Settings::config_line`.
-- Harness: config-path, workspace-terminal
-- Join held by: n/a
-- Confidence: low
-- Hash: cc5b3e2e5448
-
-### reload-config-editor-local
-- Asserts: `open_config` with the default profile on an unresolvable SSH host opens a second tab on this machine running `$VISUAL` on this machine's config path (`editing <path>` on screen).
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. Read `Workspace::open_config`: three lines, `editor_command(&Config::path())` (which reads `VISUAL`/`EDITOR` from the environment and calls `unix_editor_command`), `config_editor_launch`, `launch_on`. The plan and the command line are unit-tested; the editor script only echoes its argument, so the real `sh` adds nothing Brindle decides. What's untested is those three lines, a `Workspace` test once the config path and the editor are passed in (ports R10 rules out setting `VISUAL` in a test).
-- Lower tier: `src/workspace.rs` tests: a config whose default profile is remote, a config path and an editor passed in; dispatch `OpenConfig`, assert a second tab whose spawn request is local and runs the editor on that path.
-- Harness: workspace-session, config-path
+- Asserts: with an unknown theme, `font.size = 200` and a binding to `split_zone_rihgt`, the capture's background is `brindle-dark`'s; the file fixed while running (the harness's `theme_at`, through the file watcher), the capture shows the `e2e` background.
+- Verdict: KEEP
+- Why: Pixels: the two backgrounds are captures. Re-judged after its `SPLIT` was carried out (e2e-move-down task 7.5): the config line naming all five texts and going after the fix, and the terminal's theme before and after, moved to `src/workspace/window_tests.rs::a_reload_of_the_fixed_file_takes_the_config_lines_findings_away`, which runs `main`'s `bind_keys` and its reload worker (Reload Config) on the test's own config file.
+- Lower tier: none for the captures; the moved share is `src/workspace/window_tests.rs::a_reload_of_the_fixed_file_takes_the_config_lines_findings_away`.
+- Harness: n/a
 - Join held by: n/a
 - Confidence: medium
-- Hash: e7bf2faa9c7a
+- Hash: d11770c40744
 
 ### links-local-click
 - Asserts: ctrl-clicks hand a plain URL (without its full stop), an OSC 8 link and a wrapped URL to the opener; a plain click opens nothing; ctrl-hover reports the OSC 8 link and the capture shows an underline under the hovered link's blank cells and none under another link's.

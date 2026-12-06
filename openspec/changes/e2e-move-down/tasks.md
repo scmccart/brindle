@@ -58,7 +58,7 @@ Every group ends when `cargo test --workspace`, `cargo clippy --locked --workspa
 - [x] 7.2 Host `SettingsDialog` in the `Workspace` test window, following the existing `brindle-ui` Dialog; verify with a test that opens it by action, moves focus through its stops with `simulate_keystrokes`, and closes it.
 - [x] 7.3 Move F/settings.rs (7 cases); verify as the head of this file says.
 - [ ] 7.4 Move G/settings.rs and G/fonts.rs (11 cases: apply, cancel, preview, profile edits, the file written); for the preview cases assert the terminal view's theme, and add to `reload-theme-attached`'s ledger entry that it holds the drawn effect for them.
-- [ ] 7.5 Move G/agent.rs, G/clipboard.rs, G/input.rs, G/palette.rs, G/profile_menu.rs, and G/reload.rs (11 cases); verify as above.
+- [x] 7.5 Move G/agent.rs, G/clipboard.rs, G/input.rs, G/palette.rs, G/profile_menu.rs, and G/reload.rs (11 cases); verify as above.
 
 ## 8. Groups H, I, and J: the binary, the clock, and single-case seams
 

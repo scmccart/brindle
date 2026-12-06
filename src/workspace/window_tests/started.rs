@@ -191,6 +191,32 @@ fn the_settings_name_the_tests_config_file_and_open_config_edits_it() {
     assert!(args.iter().any(|arg| arg.contains(&*path)), "the editor doesn't open {path}: {editor:?}");
 }
 
+/// `reload-config-editor-local`: with the default profile on an ssh host
+/// that can't be resolved, Open Config still opens a second tab on this
+/// machine, a local profile's, running the editor on this machine's config
+/// file, rather than trying to reach that host. (The plan alone is
+/// `workspace.rs`'s
+/// `the_config_editor_runs_here_under_the_first_local_profile_when_the_default_is_remote`.)
+#[test]
+fn open_config_edits_the_file_on_this_machine_when_the_default_profile_is_remote() {
+    const AWAY: &str = "default_profile = \"Away\"\n\n[[profiles]]\nname = \"Shell\"\ncommand = \"/bin/sh\"\n\n\
+                        [[profiles]]\nname = \"Away\"\nremote = { type = \"ssh\", host = \"brindle-e2e.invalid\" }\n";
+    let mut s = Started::new(AWAY);
+    let asked = s.starts.take_terminals();
+    let [launched] = asked.as_slice() else { panic!("not one start: {asked:?}") };
+    assert!(launched.profile.name == "Away" && launched.host != Host::Local, "the launch's tab: {launched:?}");
+
+    s.action("open_config");
+    assert_eq!(s.w.tabs(), (2, Some(1)), "the editor's tab");
+    let asked = s.starts.take_terminals();
+    let [editor] = asked.as_slice() else { panic!("not one start: {asked:?}") };
+    assert_eq!((editor.profile.name.as_str(), &editor.host), ("Shell", &Host::Local), "the editor's start: {editor:?}");
+    let (_, args) = editor.command.as_ref().expect("the editor's command");
+    let path = s.w.config_path();
+    let path = path.to_string_lossy();
+    assert!(args.iter().any(|arg| arg.contains(&*path)), "the editor doesn't open {path}: {editor:?}");
+}
+
 // ---- splitting, focusing, and closing zones (e2e `zones-*`, `zone-menu-*`) ----
 
 /// `zones-split-and-focus`: split right, split down, and focus left give

@@ -479,13 +479,6 @@ impl<'a> Run<'a> {
         self
     }
 
-    /// Right-clicks a cell of the active terminal, e.g. `shift-3,0`
-    /// (`--right-click`).
-    pub fn right_click(mut self, pos: &str) -> Self {
-        self.steps.extend(["--right-click".to_string(), pos.to_string()]);
-        self
-    }
-
     /// Presses the left button on a cell of the active terminal and holds
     /// it, e.g. `0,0` (`--press`); a [`Run::hover`] then drags.
     pub fn press(mut self, pos: &str) -> Self {

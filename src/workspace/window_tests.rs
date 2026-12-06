@@ -512,6 +512,47 @@ fn a_prompt_chosen_in_the_palette_takes_focus_and_gives_it_back() {
     assert_eq!(w.line("tab 1").as_deref(), Some("\"renamed\" (active)"));
 }
 
+/// No palette, menu, or settings dialog is open, and focus is back on the
+/// tab's terminal.
+fn assert_no_overlay(w: &mut Window, what: &str) {
+    assert_eq!(w.block("palette"), None, "{what}: a palette is open");
+    assert_eq!(w.block("menu"), None, "{what}: a menu is open");
+    assert_eq!(w.line("settings"), None, "{what}: the settings dialog is open");
+    assert_eq!(w.focus(), "terminal", "{what}: focus");
+}
+
+/// `palette-escape`, by keys through the keymap: ctrl-shift-p opens the
+/// command palette with focus in it and escape closes it, focus back on the
+/// terminal; the palette replaces the settings dialog and the dialog
+/// (ctrl-shift-,) the palette, and escape from what replaced the other
+/// gives focus back to the terminal.
+#[test]
+fn escape_closes_the_palette_or_the_dialog_that_replaced_the_other() {
+    let mut w = Window::new(SHELL);
+    w.keys("ctrl-shift-p");
+    let (header, _) = w.block("palette").expect("ctrl-shift-p opened no palette");
+    assert!(header.starts_with("list query=\"\" highlighted="), "palette {header:?}");
+    assert_eq!(w.focus(), "palette", "with the palette open");
+    w.keys("escape");
+    assert_no_overlay(&mut w, "after escape");
+
+    let mut w = Window::new(SHELL);
+    w.action("open_settings");
+    w.keys("ctrl-shift-p");
+    assert_eq!(w.line("settings"), None, "the dialog stayed open under the palette");
+    assert!(w.block("palette").is_some(), "the palette didn't open over the dialog");
+    assert_eq!(w.focus(), "palette", "the palette over the dialog");
+    w.keys("escape");
+    assert_no_overlay(&mut w, "escape from the palette that replaced the dialog");
+
+    let mut w = Window::new(SHELL);
+    w.keys("ctrl-shift-p ctrl-shift-,");
+    assert_eq!(w.block("palette"), None, "the palette stayed open under the dialog");
+    assert!(w.line("settings").is_some(), "ctrl-shift-, opened no dialog over the palette");
+    w.keys("escape");
+    assert_no_overlay(&mut w, "escape from the dialog that replaced the palette");
+}
+
 // ---- the tab strip (e2e `tabs-strip-keys`) ----
 
 /// `tabs-strip-keys`, with three tabs, the third active: `focus_tab_strip`
@@ -581,6 +622,61 @@ fn the_profile_menu_lists_the_profiles_and_settings_and_toggles() {
     let (header, _) = w.block("menu").expect("the bound key opened the menu");
     assert!(header.starts_with("items=Shell|Other|-|Settings "), "menu {header:?}");
     assert_eq!(w.focus(), "menu", "after the bound key");
+}
+
+/// `profile-menu-settings`: end and enter in the profile menu choose
+/// Settings, which opens the settings dialog over the one tab with focus
+/// in it; escape closes it, focus back on the terminal.
+#[test]
+fn settings_chosen_in_the_profile_menu_opens_the_dialog_and_escape_closes_it() {
+    let mut w = Window::new(TWO_PROFILES);
+    w.action("open_profile_menu");
+    w.keys("end enter");
+    assert_eq!(w.block("menu"), None, "the menu is open after choosing Settings");
+    assert!(w.line("settings").is_some(), "no settings dialog");
+    assert_eq!((w.tabs().0, w.focus().as_str()), (1, "settings stop=\"list\""), "after choosing Settings");
+    w.keys("escape");
+    assert_no_overlay(&mut w, "after escape from the dialog");
+    assert_eq!(w.tabs().0, 1, "tabs after escape");
+}
+
+/// `profile-menu-palette-exclusive`: the profile menu and a palette replace
+/// each other in either order, the command palette opened again over the
+/// menu that replaced it replaces it in turn, and the settings dialog
+/// replaces the menu, each with focus in what is open; escape from the
+/// palette that replaced the menu gives focus back to the terminal.
+#[test]
+fn the_profile_menu_and_the_palettes_and_dialog_replace_each_other() {
+    let opened = |actions: &[&str]| {
+        let mut w = Window::new(TWO_PROFILES);
+        for action in actions {
+            w.action(action);
+        }
+        w
+    };
+    let mut w = opened(&["open_profile_menu", "open_profile_picker"]);
+    assert_eq!(w.block("menu"), None, "menu, then the picker: the menu is open");
+    assert!(w.block("palette").is_some(), "menu, then the picker: no palette");
+    assert_eq!(w.focus(), "palette", "menu, then the picker");
+
+    let mut w = opened(&["open_profile_picker", "open_profile_menu"]);
+    assert_eq!(w.block("palette"), None, "picker, then the menu: the palette is open");
+    assert!(w.block("menu").is_some(), "picker, then the menu: no menu");
+    assert_eq!(w.focus(), "menu", "picker, then the menu");
+
+    let mut w = opened(&["open_command_palette", "open_profile_menu", "open_command_palette"]);
+    assert_eq!(w.block("menu"), None, "command palette, menu, command palette: the menu is open");
+    assert!(w.block("palette").is_some(), "command palette, menu, command palette: no palette");
+    assert_eq!(w.focus(), "palette", "command palette, menu, command palette");
+
+    let mut w = opened(&["open_profile_menu", "open_settings"]);
+    assert_eq!(w.block("menu"), None, "menu, then settings: the menu is open");
+    assert!(w.line("settings").is_some(), "menu, then settings: no dialog");
+    assert_eq!(w.focus(), "settings stop=\"list\"", "menu, then settings");
+
+    let mut w = opened(&["open_profile_menu", "open_profile_picker"]);
+    w.keys("escape");
+    assert_no_overlay(&mut w, "escape from the palette that replaced the menu");
 }
 
 /// A lone tab's menu: neither move is enabled.
@@ -750,6 +846,22 @@ fn a_right_click_with_an_empty_clipboard_keeps_the_selection() {
     }
 }
 
+/// `clipboard-right-click-reload`: a tab open under the default config,
+/// where a right-click pastes nothing, pastes the clipboard once the config
+/// file says `right_click = "paste"` and Reload Config has run (the app's
+/// reload worker reading the file).
+#[test]
+fn a_right_click_pastes_once_the_reloaded_config_says_so() {
+    let mut w = Window::new(SHELL);
+    copy(&mut w, CLIP);
+    right_click(&mut w);
+    assert_eq!(String::from_utf8_lossy(&w.written()), "", "the right-click before the reload wrote");
+    w.rewrite_config(&right_click_pastes(""));
+    right_click(&mut w);
+    assert_eq!(String::from_utf8_lossy(&w.written()), CLIP, "what the right-click after the reload wrote");
+    assert_eq!(w.feedback(), Some(FeedbackKind::Pasted));
+}
+
 // ---- a profile shortcut past the last profile (e2e
 // `profile-shortcut-missing`) ----
 
@@ -887,4 +999,36 @@ fn the_removed_tmux_keys_are_named_on_the_config_line() {
         assert!(line.contains(want), "the config line doesn't name {want:?}: {line}");
     }
     assert_eq!(w.tabs(), (1, Some(0)), "the window's tabs");
+}
+
+/// `reload-config-findings`' moved share: a config Brindle doesn't use as
+/// written (an unknown theme, a font size out of range, and a binding to an
+/// action that doesn't exist) names all three on the config line, the
+/// keybinding's from `main`'s `bind_keys`, and the tab's terminal draws in
+/// the built-in `brindle-dark`; the file fixed and reloaded (Reload Config,
+/// the app's reload worker) takes the line away and the tab takes the
+/// file's theme. (The captured backgrounds stay in e2e.)
+#[test]
+fn a_reload_of_the_fixed_file_takes_the_config_lines_findings_away() {
+    let findings = format!(
+        "theme = \"tokyonight\"\n{SHELL}\n[font]\nsize = 200\n\n[keybindings]\n\"ctrl-shift-y\" = \"split_zone_rihgt\"\n"
+    );
+    let mut w = Window::new(&findings);
+    let line = w.line("config").expect("no config line");
+    for (what, text) in [
+        ("the unknown theme", "tokyonight"),
+        ("the theme used instead", "brindle-dark"),
+        ("the clamped size", "font.size 200 is out of range, using 96"),
+        ("the binding's keys", "ctrl-shift-y"),
+        ("the binding's action", "split_zone_rihgt"),
+    ] {
+        assert!(line.contains(text), "the config line doesn't name {what} ({text:?}): {line}");
+    }
+    let background = |w: &mut Window| w.terminal().read_with(w.cx, |t, _| t.theme.background);
+    let dark = crate::theme::builtin_theme("brindle-dark").expect("brindle-dark").background;
+    assert_eq!(background(&mut w), dark, "the tab's theme");
+
+    w.rewrite_config(&format!("theme = \"fixed\"\n{SHELL}\n[themes.fixed]\nbackground = \"#101418\"\n"));
+    assert_eq!(w.line("config"), None, "the config line after the fix");
+    assert_eq!(background(&mut w).to_string(), "#101418", "the tab's theme after the fix");
 }

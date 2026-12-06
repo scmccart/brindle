@@ -1,74 +1,18 @@
-//! The command palette. The `--key` case presses real keys through gpui's
-//! keymap: dismissal and focus return, and the one-overlay rule with the
-//! settings dialog. `palette-fits-window` checks the panel's size in window
-//! captures. (What a tab lists, Tab staying in the palette, wrapping, home
-//! and end in the filter, and a prompt reached from the list are
-//! `Workspace` tests in `src/workspace/window_tests.rs`, and a zone command
-//! run from it one in `window_tests/started.rs`.)
+//! The command palette: `palette-fits-window` checks the panel's size in
+//! window captures. (What a tab lists, Tab staying in the palette, wrapping,
+//! home and end in the filter, a prompt reached from the list, and escape
+//! and the one-overlay rule with the settings dialog by key are `Workspace`
+//! tests in `src/workspace/window_tests.rs`, and a zone command run from it
+//! one in `window_tests/started.rs`.)
 
 use crate::brindle::{Output, Run, state_dir, theme};
 use crate::capture::Image;
 use crate::{Ctx, Outcome, Result, ensure};
 
-// ---- keys through gpui's own dispatch (`--key`) ----
-
 /// When step `step` (counted from 1) runs: Brindle runs its steps one
 /// second apart, the first 1.5 s in.
 fn step_time(step: usize) -> f64 {
     0.5 + step as f64
-}
-
-fn expect_focus(out: &Output, place: &str, what: &str) -> Result {
-    ensure!(out.dump.focus.as_deref() == Some(place), "{what}: focus {:?}, want {place}", out.dump.focus);
-    Ok(())
-}
-
-fn expect_closed(out: &Output, what: &str) -> Result {
-    ensure!(out.dump.palette.is_empty(), "{what}: the palette is still open: {:?}", out.dump.palette);
-    ensure!(out.dump.settings.is_none(), "{what}: the settings dialog is open: {:?}", out.dump.settings);
-    Ok(())
-}
-
-/// ctrl-shift-p opens the command palette with focus in it, and escape
-/// closes it with focus back on the tab's terminal. The one-overlay rule,
-/// by key both ways: the palette replaces the settings dialog and the
-/// dialog the palette, and closing what replaced the other still gives
-/// focus back to the tab.
-pub fn escape(ctx: &Ctx) -> Result<Outcome> {
-    let out = Run::new(ctx, "open").key("ctrl-shift-p").dump_at(step_time(1) + 1.0).run()?;
-    ensure!(out.dump.palette.first().is_some_and(|l| l.starts_with("list query=\"\" highlighted=")), "palette {:?}", out.dump.palette);
-    expect_focus(&out, "palette", "with the palette open")?;
-
-    let out = Run::new(ctx, "escape").key("ctrl-shift-p").key("escape").dump_at(step_time(2) + 1.0).run()?;
-    expect_closed(&out, "escape")?;
-    expect_focus(&out, "terminal", "after escape")?;
-
-    let out = Run::new(ctx, "over-settings")
-        .action("open_settings")
-        .key("ctrl-shift-p")
-        .dump_at(step_time(2) + 1.0)
-        .run()?;
-    ensure!(out.dump.settings.is_none(), "the dialog stayed open under the palette: {:?}", out.dump.settings);
-    ensure!(!out.dump.palette.is_empty(), "the palette didn't open over the dialog");
-    expect_focus(&out, "palette", "the palette over the dialog")?;
-    let out = Run::new(ctx, "over-settings-escape")
-        .action("open_settings")
-        .key("ctrl-shift-p")
-        .key("escape")
-        .dump_at(step_time(3) + 1.0)
-        .run()?;
-    expect_closed(&out, "escape from the palette that replaced the dialog")?;
-    expect_focus(&out, "terminal", "after the palette that replaced the dialog")?;
-
-    let out = Run::new(ctx, "settings-over")
-        .key("ctrl-shift-p")
-        .key("ctrl-shift-,")
-        .key("escape")
-        .dump_at(step_time(3) + 1.0)
-        .run()?;
-    expect_closed(&out, "escape from the dialog that replaced the palette")?;
-    expect_focus(&out, "terminal", "after the dialog that replaced the palette")?;
-    Ok(Outcome::Pass)
 }
 
 // ---- the panel's size, in window captures ----
