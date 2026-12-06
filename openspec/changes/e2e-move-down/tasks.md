@@ -69,9 +69,9 @@ Every group ends when `cargo test --workspace`, `cargo clippy --locked --workspa
 
 ## 9. Closing checks
 
-- [ ] 9.1 Re-measure CI: set the shard counts of `e2e` and `e2e-archive` from the new per-case times, aiming for a shard of about 15 minutes, leave the archive jobs' name filters as they are, drop deleted cases from the Windows e2e case filter in `.github/workflows/ci.yml`, and update `docs/reference/ci.md`; verify a full CI run passes and record in the pull request the e2e case time and the unit jobs' time before and after.
+- [x] 9.1 Re-measure CI: set the shard counts of `e2e` and `e2e-archive` from the new per-case times, aiming for a shard of about 15 minutes, leave the archive jobs' name filters as they are, drop deleted cases from the Windows e2e case filter in `.github/workflows/ci.yml`, and update `docs/reference/ci.md`; verify a full CI run passes and record in the pull request the e2e case time and the unit jobs' time before and after.
 - [x] 9.2 Run the `e2e-audit` skill over whatever `check_ledger.py --stale` lists (the trimmed `SPLIT` cases and any case added meanwhile) and refill `references/calibration.md`'s golden set; verify the checker passes with nothing stale.
-- [ ] 9.3 Run the whole e2e suite once on Linux (`scripts/with-xvfb`, in a `systemd-run --user --scope`) and ask the `brindle-windows` session for a Windows run; verify every remaining case passes and every composed-path holder named in `testing-architecture.md` is among them.
+- [x] 9.3 Run the whole e2e suite once on Linux (`scripts/with-xvfb`, in a `systemd-run --user --scope`) and ask the `brindle-windows` session for a Windows run; verify every remaining case passes and every composed-path holder named in `testing-architecture.md` is among them.
 
 ## Workflow follow-up
 
