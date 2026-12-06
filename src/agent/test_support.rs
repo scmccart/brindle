@@ -33,7 +33,7 @@ pub fn app() -> TestAppContext {
         brindle_ui::init(cx);
         cx.bind_keys(crate::actions::default_bindings());
         brindle_ui::UiTheme::set(brindle_ui::Tokens::neutral_light(), cx);
-        cx.set_global(Settings::new(Config::default(), ConfigReport::default(), Vec::new()));
+        cx.set_global(Settings::new(Config::default(), ConfigReport::default(), Vec::new(), Settings::unused_config_path()));
     });
     cx
 }
@@ -57,7 +57,7 @@ pub fn linked(
 /// Makes the app's config `text`.
 pub fn set_config(text: &str, cx: &mut TestAppContext) {
     let config = Config::parse(text).unwrap().config;
-    cx.update(|cx| cx.set_global(Settings::new(config, ConfigReport::default(), Vec::new())));
+    cx.update(|cx| cx.set_global(Settings::new(config, ConfigReport::default(), Vec::new(), Settings::unused_config_path())));
 }
 
 /// A config whose agent profile `Fake` runs `fake-acp --acp`.

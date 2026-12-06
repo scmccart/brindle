@@ -16,7 +16,6 @@ mod conversations;
 mod dump;
 mod fonts;
 mod images;
-mod input;
 mod instance;
 mod launch;
 mod links;
@@ -26,7 +25,6 @@ mod multi_window;
 mod restore;
 mod notify;
 mod palette;
-mod profile_menu;
 mod progress;
 mod context;
 mod remote;
@@ -79,31 +77,11 @@ fn unix() -> Vec<Case> {
         display("remote-ssh-restored-closed", remote::ssh_restored_closed),
         display("remote-offline", remote::offline),
         display("remote-palette-slow-host", remote::palette_slow_host),
-        display("settings-preview", settings::preview),
-        display("settings-cancel", settings::cancel),
-        display("settings-apply", settings::apply),
-        display("settings-profile-preview", settings::profile_preview),
-        display("settings-profile-save", settings::profile_save),
-        display("settings-profile-rename", settings::profile_rename),
-        display("settings-sections", settings::sections),
-        display("settings-tab-wrap", settings::tab_wrap),
-        display("settings-escape-menu", settings::escape_menu),
         display("settings-focus-rings", settings::focus_rings),
         display("settings-editor-select-ring", settings::editor_select_ring),
-        display("settings-list-stop", settings::list_stop),
-        display("settings-editor-connect-at-launch", settings::editor_connect_at_launch),
-        display("settings-enter-on-button", settings::enter_on_button),
-        display("settings-close-button", settings::close_button),
-        display("settings-builtin-theme", settings::builtin_theme),
-        display("settings-section-shortcuts", settings::section_shortcuts),
         display("settings-section-list", settings::section_list),
-        display("settings-themes-not-a-table", settings::themes_not_a_table),
-        display("settings-fonts", fonts::settings_fonts),
-        display("settings-clipboard", clipboard::settings_section),
         display("ui-font-config", fonts::ui_font_config),
         display("multi-process-local", multi_window::second_process_local),
-        display("input-settings-tab", input::settings_tab),
-        display("clipboard-right-click-reload", clipboard::right_click_reload),
         display("clipboard-copy-to-app", clipboard::copy_to_app),
         display("clipboard-paste-from-app", clipboard::paste_from_app),
         display("clipboard-osc52-to-app", clipboard::osc52_to_app),
@@ -136,11 +114,9 @@ fn unix() -> Vec<Case> {
         display("search-invalid-regex", search::invalid_regex),
         display("search-close-restores", search::close_restores),
         display("search-zones", search::zones),
-        display("palette-escape", palette::escape),
         display("palette-fits-window", palette::fits_window),
         display("reload-theme-attached", reload::theme_attached),
         display("reload-config-findings", reload::config_findings),
-        display("reload-config-editor-local", reload::config_editor_local),
         display("zones-restore", zones::restore),
         display("zones-header-colors", zones::header_colors),
         display("zones-mixed-restore", mixed::mixed_restore).needs_fake_agent(),
@@ -150,8 +126,6 @@ fn unix() -> Vec<Case> {
         display("cards-zone-gap", cards::zone_gap),
         display("cards-zone-ring", cards::zone_ring),
         display("tabs-strip-colors", tabs::strip_colors),
-        display("profile-menu-settings", profile_menu::settings),
-        display("profile-menu-palette-exclusive", profile_menu::palette_exclusive),
         display("local-server-close-window", local_server::close_window),
         display("local-server-reattach-quit", local_server::reattach_quit),
         display("local-server-633-attach", local_server::attach_633),
@@ -187,7 +161,6 @@ fn unix() -> Vec<Case> {
         display("agent-permission-style", agent::permission_style).needs_fake_agent(),
         display("agent-ai-elements", agent::ai_elements).needs_fake_agent(),
         display("agent-tool-diff", agent::tool_diff).needs_fake_agent(),
-        display("agent-tool-settings", agent::tool_settings).needs_fake_agent(),
         display("agent-tool-theme", agent::tool_theme).needs_fake_agent(),
         display("agent-earlier-scroll", agent::earlier_scroll).needs_fake_agent(),
         display("agent-markdown-layout", agent::markdown_layout).needs_fake_agent(),
@@ -197,7 +170,6 @@ fn unix() -> Vec<Case> {
         display("agent-sessions-palette", agent::sessions_palette).needs_fake_agent(),
         display("agent-notify", agent::notify).needs_fake_agent(),
         // The agent profile is only listed: its agent never runs.
-        display("agent-settings-profiles", agent::settings_profiles),
         needing(
             "agent-first-prompt-before-the-session-runs",
             &[TestSwitch::SessionStartDelay],
@@ -210,7 +182,6 @@ fn unix() -> Vec<Case> {
             agent::prompt_before_the_attached_session_runs,
         )
         .needs_fake_agent(),
-        display("agent-continue-profile-gone", agent::continue_profile_gone).needs_fake_agent(),
         display("agent-continue-not-restored", agent::continue_not_restored).needs_fake_agent(),
         display("agent-plan-dismiss", agent_plans::dismiss).needs_fake_agent(),
         display("agent-conversations-cli", conversations::cli).needs_fake_agent(),

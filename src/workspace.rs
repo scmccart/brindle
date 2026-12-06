@@ -2584,7 +2584,7 @@ impl Workspace {
         }
         let settings = Settings::get(cx);
         let config = &settings.config;
-        let path = Config::path();
+        let path = settings.config_path().to_path_buf();
         let text = config_edit::read_text(&path);
         let model = settings_dialog::Model::new(
             path,
@@ -2728,7 +2728,7 @@ impl Workspace {
     }
 
     fn open_config(&mut self, _: &OpenConfig, window: &mut Window, cx: &mut Context<Self>) {
-        let editor = editor_command(&Config::path().to_string_lossy());
+        let editor = editor_command(&Settings::get(cx).config_path().to_string_lossy());
         let (request, host) = config_editor_launch(Self::settings(cx), editor);
         self.launch_on(request, host, window, cx);
     }
@@ -4775,6 +4775,7 @@ mod tests {
                 shell_and_work(),
                 crate::config::ConfigReport::default(),
                 Vec::new(),
+                Settings::unused_config_path(),
             ));
             notify::Notifier::init_for_test(cx)
         });

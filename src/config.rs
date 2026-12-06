@@ -730,6 +730,11 @@ pub fn expand_tilde(path: &str, home: Option<&Path>) -> PathBuf {
 }
 
 impl Config {
+    /// Where the config file is: `BRINDLE_CONFIG` (which `--config` sets),
+    /// else `brindle/config.toml` in the platform's config directory. Read
+    /// once, by `main`, which keeps it in [`crate::settings::Settings`] for
+    /// everything that reads or writes the file (OpenSpec change
+    /// `e2e-move-down`, design D6).
     pub fn path() -> PathBuf {
         if let Ok(path) = std::env::var("BRINDLE_CONFIG") {
             return PathBuf::from(path);
@@ -740,16 +745,12 @@ impl Config {
             .join("config.toml")
     }
 
-    /// Loads the config, writing the default file if none exists. Errors in
-    /// the file are reported and the defaults are used instead, so a typo
-    /// never prevents the terminal from starting. The report is what the
-    /// window's config line says (`configuration`).
-    pub fn load_or_default() -> (Self, ConfigReport) {
-        Self::load_or_default_at(&Self::path())
-    }
-
-    /// [`Config::load_or_default`] for the file at `path`.
-    fn load_or_default_at(path: &Path) -> (Self, ConfigReport) {
+    /// Loads the config at `path` ([`Config::path`]), writing the default
+    /// file if none exists. Errors in the file are reported and the defaults
+    /// are used instead, so a typo never prevents the terminal from
+    /// starting. The report is what the window's config line says
+    /// (`configuration`).
+    pub fn load_or_default(path: &Path) -> (Self, ConfigReport) {
         let mut findings = Vec::new();
         if !path.exists()
             && let Err(err) = write_default(path)
@@ -1693,7 +1694,7 @@ mod tests {
         // (a read-only directory would do, but not for root).
         let path = dir.join("config.toml");
         std::fs::create_dir(dir.join(format!("config.toml.{}.tmp", std::process::id()))).unwrap();
-        let (config, report) = Config::load_or_default_at(&path);
+        let (config, report) = Config::load_or_default(&path);
         assert_eq!(report.error, None);
         assert_eq!(config.theme, "brindle-dark");
         assert!(

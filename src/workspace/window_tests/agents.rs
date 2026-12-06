@@ -21,7 +21,7 @@ use crate::agent::spawn::{self, AgentSpawnRequest, OpenedBy};
 use crate::agent::test_support::{Call, FAKE_PROFILE, Zone, added, agent, linked, ready, settle, user};
 use crate::agent::transcript::{
     AgentState, Continuation, Conversation, Entry, Event, PermissionKind, PermissionOption, PermissionOutcome, StopReason,
-    ToolKind, ToolStatus, TurnState,
+    ToolItem, ToolKind, ToolStatus, TurnState,
 };
 use crate::agent::model::LaunchChoice;
 use crate::agent::{Connect, Requests};
@@ -128,7 +128,10 @@ impl Window {
     /// Makes the app's config `toml`, as a reload of the config file does.
     fn set_config(&mut self, toml: &str) {
         let config = Config::parse(toml).expect("the test config").config;
-        self.cx.update(|_, cx| cx.set_global(Settings::new(config, ConfigReport::default(), Vec::new())));
+        self.cx.update(|_, cx| {
+            let path = Settings::get(cx).config_path().to_path_buf();
+            cx.set_global(Settings::new(config, ConfigReport::default(), Vec::new(), path))
+        });
         self.settle();
     }
 
@@ -821,6 +824,112 @@ fn continue_this_conversation_from_the_palette_restarts_the_agent() {
     assert_eq!(f.w.block("palette"), None, "the palette is still open");
     let calls = f.calls(0);
     assert!(matches!(calls.as_slice(), [Call::Restart(_)]), "not one restart: {calls:?}");
+}
+
+// ---- the config file reloaded under an agent zone (e2e `agent-tool-settings`,
+// `agent-continue-profile-gone`, task 7.5) ----
+
+/// The tool call `call`, entry `n`, with `status` and a line of text as
+/// its detail, so its row can open.
+fn editing(n: u64, call: &str, status: ToolStatus) -> Event {
+    let mut entry = Entry::tool(call.into(), format!("Edit {call}"), ToolKind::Edit, status);
+    if let Entry::Tool { content, .. } = &mut entry {
+        content.push(ToolItem::Text { text: format!("{call} edited"), cut: false });
+    }
+    added(n, entry)
+}
+
+/// An agent zone of `Fake` under `toml` whose turn has a finished call,
+/// `c1` (entry 2, completed by a `ToolChanged`), and a running one, `c2`
+/// (entry 3).
+fn two_calls(toml: &str) -> FakeAgents {
+    let mut f = FakeAgents::new(toml);
+    f.w.launch_agent("Fake", "hi");
+    f.feed(0, &[ready(), added(1, user("hi")), working(), editing(2, "c1", ToolStatus::InProgress)]);
+    let completed = Event::ToolChanged {
+        id: crate::agent::transcript::EntryId(2),
+        title: None,
+        kind: None,
+        status: Some(ToolStatus::Completed),
+        locations: None,
+        input: None,
+        result: None,
+        more: None,
+    };
+    f.feed(0, &[completed, editing(3, "c2", ToolStatus::InProgress)]);
+    f
+}
+
+/// The status and open state of the tool rows of entries 2 and 3, from
+/// their `--- entry N tool` lines.
+fn rows(w: &mut Window) -> [String; 2] {
+    let row = |w: &mut Window, n: u32| {
+        let line = w.line(&format!("entry {n}")).unwrap_or_else(|| panic!("no entry {n}:\n{}", w.dump()));
+        let field = |name: &str| line.split(' ').find(|f| f.starts_with(name)).unwrap_or_default().to_string();
+        format!("{} {}", field("status="), field("open="))
+    };
+    [row(w, 2), row(w, 3)]
+}
+
+/// `[agent]` with the tool row keys `keys`.
+fn agent_keys(keys: &str) -> String {
+    format!("{FAKE_PROFILE}\n[agent]\n{keys}\n")
+}
+
+/// `agent-tool-settings`: with neither `[agent]` key a finished and a
+/// running call's rows are closed; `tool_details = "closed"` with
+/// `tool_details_when_done = "open"` opens the finished one alone; the
+/// config file rewritten to open both and reloaded (Reload Config, the
+/// app's reload worker) opens both rows on screen; a bad value, reloaded,
+/// is named on the config line. (The completion as a `tool_call_update`
+/// through the client from a real core is
+/// `agent::view::tests::real_core::a_completed_calls_row_closes_and_the_toggle_opens_it`.)
+#[test]
+fn a_reloaded_config_opens_the_tool_rows_its_agent_keys_say() {
+    let mut f = two_calls(FAKE_PROFILE);
+    assert_eq!(rows(&mut f.w), ["status=completed open=no", "status=in_progress open=no"], "the defaults");
+
+    let mut f = two_calls(&agent_keys("tool_details = \"closed\"\ntool_details_when_done = \"open\""));
+    assert_eq!(rows(&mut f.w), ["status=completed open=yes", "status=in_progress open=no"], "finished rows open");
+
+    let mut f = two_calls(FAKE_PROFILE);
+    f.w.rewrite_config(&agent_keys("tool_details = \"open\"\ntool_details_when_done = \"open\""));
+    f.w.settle_agents();
+    assert_eq!(rows(&mut f.w), ["status=completed open=yes", "status=in_progress open=yes"], "after the reload");
+
+    f.w.rewrite_config(&agent_keys("tool_details = \"maybe\""));
+    let line = f.w.line("config").unwrap_or_default();
+    assert!(line.contains("agent.tool_details") && line.contains("`open` or `closed`"), "the config line: {line:?}");
+}
+
+/// `agent-continue-profile-gone`: once the zone's agent has exited with a
+/// conversation it could continue, the config file rewritten without its
+/// profile and reloaded takes the continue away (`continue=none:profile-gone`):
+/// tab from the prompt finds no button, the conversation stays, and
+/// `agent_continue` starts nothing. (The zone's share, with the config set
+/// in memory, is `agent::view::tests::no_continue_button_when_it_isnt_offered`.)
+#[test]
+fn a_reload_without_the_zones_profile_takes_its_continue_away() {
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.w.launch_agent("Fake", "hi");
+    let exited = Event::Agent { state: AgentState::Exited { code: Some(1), stderr: "boom".into() } };
+    f.feed(0, &[conversation(None, Continuation::Resume), ready()]);
+    f.feed(0, &[added(1, user("hi")), working(), added(2, agent("Hello!")), ended(), exited]);
+    assert!(f.w.agent_has("state=exited:1"), "the zone: {}", f.w.agent_line());
+    assert!(!f.w.agent_has("continue=none:profile-gone"), "the zone before the reload: {}", f.w.agent_line());
+    f.calls(0);
+
+    f.w.rewrite_config("[[profiles]]\nname = \"Shell\"\n");
+    f.w.settle_agents();
+    assert!(f.w.agent_has("continue=none:profile-gone"), "the zone after the reload: {}", f.w.agent_line());
+    assert_eq!(f.w.focus(), "agent stop=prompt", "the zone's focus");
+    f.w.keys("tab");
+    assert_eq!(f.w.focus(), "agent stop=prompt", "tab from the prompt found a button");
+    let entry = |w: &mut Window, n: u32| w.line(&format!("entry {n}")).unwrap_or_default();
+    assert!(entry(&mut f.w, 1).contains("user \"hi\""), "the conversation:\n{}", f.w.dump());
+    assert!(entry(&mut f.w, 2).contains("agent \"Hello!\""), "the conversation:\n{}", f.w.dump());
+    f.w.action("agent_continue");
+    assert_eq!(f.calls(0), [], "agent_continue started the agent again");
 }
 
 // ---- the same over a real core: closes, splits, logins, renames ----

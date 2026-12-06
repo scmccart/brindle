@@ -350,15 +350,6 @@ pub(super) fn prompts_sent(received: &Path) -> Result<Vec<String>> {
     Ok(prompts)
 }
 
-/// The steps that run `command` from a Shell tab, so it runs after the
-/// steps before: a new tab the first time (`first`), tab 2 after that, its
-/// shell typing `command`; then back to the agent's tab, the first, whose
-/// prompt input takes focus again.
-pub(super) fn from_shell<'a>(run: Run<'a>, command: &str, first: bool) -> Run<'a> {
-    let run = if first { run.action("new_tab") } else { run.action("activate_tab_2") };
-    run.send(&format!("{command}\r")).action("activate_tab_1")
-}
-
 /// The dump's agent lines start with `prefix`, one of them.
 pub(super) fn agent_has(out: &crate::brindle::Output, prefix: &str) -> Result {
     ensure!(out.dump.agent.iter().any(|line| line.starts_with(prefix)), "no `--- {prefix}…` in {:?}", out.dump.agent);
@@ -1308,79 +1299,6 @@ fn titles(title: Option<&str>) -> String {
     )
 }
 
-/// An agent profile's table as a user writes it, after the test config's
-/// profiles; the agent never runs.
-const AGENT_TABLE: &str = r#"# my agent, kept as written
-[[profiles]]
-name = "Agent" # the menu's name
-type = "agent"
-command = "agent-acp"
-args = ["--acp"] # its ACP mode
-env = { AGENT_LOG = "debug" }
-"#;
-
-/// The case's config file as the last run left it.
-fn config_file(ctx: &Ctx) -> Result<String> {
-    std::fs::read_to_string(ctx.dir.join("config.toml")).map_err(|e| format!("reading the config: {e}"))
-}
-
-/// The settings dialog's Profiles section with an agent profile:
-/// - it is listed last, marked (`agent=["Agent"]`), and Edit and Duplicate
-///   are refused with the config-file note, writing nothing;
-/// - saving another profile (`Shell` renamed `Login`) leaves its table byte
-///   for byte;
-/// - alt-up moves it above `Shell`, whole, still selected.
-pub fn settings_profiles(ctx: &Ctx) -> Result<Outcome> {
-    use super::step_time;
-    let extra = format!("\n{AGENT_TABLE}");
-    let written = crate::brindle::config("e2e") + &extra;
-    let settings = |out: &crate::brindle::Output| out.dump.settings.clone().unwrap_or_default();
-
-    let out = Run::new(ctx, "list")
-        .config(&extra)
-        .action("open_settings")
-        .action("settings_last")
-        .action("settings_edit")
-        .action("settings_duplicate")
-        .dump_at(step_time(4) + 0.8)
-        .run()?;
-    let line = settings(&out);
-    ensure!(line.starts_with("section=Profiles mode=list selected=\"Agent\""), "the dialog: {line:?}");
-    ensure!(line.contains("agent=[\"Agent\"]"), "Agent isn't marked: {line:?}");
-    ensure!(line.ends_with("error=Some(\"Agent profiles are edited in the config file\")"), "the refusal: {line:?}");
-    ensure!(config_file(ctx)? == written, "the refused edits wrote:\n{}", config_file(ctx)?);
-
-    let out = Run::new(ctx, "save")
-        .config(&extra)
-        .action("open_settings")
-        .action("settings_edit")
-        .action("text_input_select_home")
-        .send("Login")
-        .action("settings_confirm")
-        .dump_at(step_time(5) + 0.8)
-        .run()?;
-    let line = settings(&out);
-    ensure!(line.starts_with("section=Profiles mode=list selected=\"Login\""), "after the save: {line:?}");
-    let config = config_file(ctx)?;
-    ensure!(config.contains("name = \"Login\"") && !config.contains("name = \"Shell\""), "Shell wasn't saved:\n{config}");
-    ensure!(config.matches(AGENT_TABLE).count() == 1, "the agent's table changed:\n{config}");
-
-    let out = Run::new(ctx, "move")
-        .config(&extra)
-        .action("open_settings")
-        .action("settings_last")
-        .action("settings_move_up")
-        .dump_at(step_time(3) + 0.8)
-        .run()?;
-    let line = settings(&out);
-    ensure!(line.starts_with("section=Profiles mode=list selected=\"Agent\""), "after the move: {line:?}");
-    let config = config_file(ctx)?;
-    ensure!(config.matches(AGENT_TABLE).count() == 1, "the agent's table changed:\n{config}");
-    let at = |name: &str| config.find(&format!("name = \"{name}\""));
-    ensure!(at("Agent") < at("Shell") && at("Shell").is_some(), "Agent isn't above Shell:\n{config}");
-    Ok(Outcome::Pass)
-}
-
 // Continuing a conversation (OpenSpec change `agents-session-recovery`):
 // the zone's profile runs `agent.script`, and the case's Shell tab copies
 // the continue's script over it (`cp`) before it lets the first agent end,
@@ -1419,12 +1337,6 @@ pub(super) fn turn_then_exit(received: &Path, capabilities: &str, gate: &Path) -
         .step("exit 1")
 }
 
-/// `touch` of `gate`, closed first.
-pub(super) fn touch(gate: &Path) -> String {
-    std::fs::remove_file(gate).ok();
-    format!("touch '{}'", gate.display())
-}
-
 /// The conversation's user and agent messages, in order.
 pub(super) fn messages(out: &crate::brindle::Output) -> Vec<&str> {
     out.dump.agent_entries().into_iter().filter(|e| e.starts_with("user ") || e.starts_with("agent ")).collect()
@@ -1439,32 +1351,6 @@ pub(super) fn has_notice(out: &crate::brindle::Output, text: &str) -> bool {
 pub(super) fn recorded_count(received: &Path, method: &str) -> usize {
     let text = std::fs::read_to_string(received).unwrap_or_default();
     text.lines().filter(|line| line.contains(&format!("\"method\":\"{method}\""))).count()
-}
-
-/// The zone's agent profile removed from the config after its agent
-/// exited: no button, the dump says the profile is gone, and
-/// `agent_continue` starts nothing.
-pub fn continue_profile_gone(ctx: &Ctx) -> Result<Outcome> {
-    let go = gate(ctx, "exit");
-    let (first, _) = records(ctx);
-    let without = ctx.dir.join("without-fake.toml");
-    std::fs::write(&without, crate::brindle::config("e2e")).map_err(|e| format!("writing {}: {e}", without.display()))?;
-    let profile = turn_then_exit(&first, RESUME, &go).profile(ctx, "agent")?;
-    let swap = format!("cp '{}' '{}' && {}", without.display(), ctx.dir.join("config.toml").display(), touch(&go));
-    let run = Run::new(ctx, "run").config(&profile).agent("Fake").first_prompt("hi").wait_for(&answered());
-    let out = from_shell(run, &swap, true)
-        .wait_for(EXITED)
-        .action("reload_config")
-        .wait_for("continue=none:profile-gone")
-        .key("tab")
-        .action("agent_continue")
-        .dump_at(13.0)
-        .run()?;
-    waited(&out)?;
-    ensure!(out.dump.focus_stop.as_deref() == Some("prompt"), "no button to Tab to: {:?}", out.dump.focus_stop);
-    ensure!(messages(&out) == ["user \"hi\"", "agent \"Hello!\""], "messages: {:?}", out.dump.agent);
-    ensure!(recorded_count(&first, "initialize") == 1, "the agent was started again");
-    Ok(Outcome::Pass)
 }
 
 /// Quitting with an exited agent that could be continued leaves no session
@@ -1591,11 +1477,6 @@ fn tool_call(call: &str, title: &str, status: &str, content: &str, more: &str) -
     ))
 }
 
-/// A `tool_call_update` setting `call`'s status to `completed`.
-fn tool_completed(call: &str) -> String {
-    update(&format!(r#"{{"sessionUpdate":"tool_call_update","toolCallId":"{call}","status":"completed"}}"#))
-}
-
 /// `[agent] tool_details = "open"`, before a profile: rows open while their
 /// call runs (closed by default since OpenSpec change
 /// `agents-zone-review-fixes`), for the cases that check an open row.
@@ -1668,59 +1549,6 @@ fn ask_with(id: &str, call: &str, content: &str) -> String {
     format!(
         r#"send {{"jsonrpc":"2.0","id":"{id}","method":"session/request_permission","params":{{"sessionId":"s1","toolCall":{{"toolCallId":"{call}","title":"Write a file"{content}}},"options":[{{"optionId":"allow-once","name":"Allow","kind":"allow_once"}},{{"optionId":"reject-once","name":"Reject","kind":"reject_once"}}]}}}}"#
     )
-}
-
-/// `[agent]`'s keys: with neither, a running and a finished call's rows
-/// are closed (`agents-zone-review-fixes` decision 1);
-/// `tool_details = "closed"` keeps a running call's row closed and
-/// `tool_details_when_done = "open"` a finished one open; the config
-/// rewritten while Brindle runs opens both rows on its reload; a bad value
-/// shows on the config line.
-pub fn tool_settings(ctx: &Ctx) -> Result<Outcome> {
-    let never = gate(ctx, "never");
-    let profile = Script::ready(&ctx.dir.join("received.jsonl"))
-        .step("expect session/prompt")
-        .step(tool_call("c1", "Edit notes.txt", "in_progress", &format!("[{NOTES_DIFF}]"), ""))
-        .step(tool_completed("c1"))
-        .step(tool_call("c2", "Edit more.txt", "in_progress", &format!("[{NOTES_DIFF}]"), ""))
-        .step(format!("wait-file {}", never.display()))
-        .profile(ctx, "settings")?;
-    let agent = |keys: &str| format!("\n[agent]\n{keys}\n");
-    let both = agent("tool_details = \"closed\"\ntool_details_when_done = \"open\"");
-    let started = |label, extra: &str| {
-        Run::new(ctx, label).config(&format!("{extra}{profile}")).agent("Fake").first_prompt("hi").wait_for("call=\"c2\"")
-    };
-
-    let out = started("defaults", "").dump_at(4.0).run()?;
-    waited(&out)?;
-    tool_line(&out, 2, "status=completed open=no")?;
-    tool_line(&out, 3, "status=in_progress open=no")?;
-
-    let out = started("flipped", &both).dump_at(4.0).run()?;
-    waited(&out)?;
-    tool_line(&out, 2, "status=completed open=yes")?;
-    tool_line(&out, 3, "status=in_progress open=no")?;
-
-    let rewritten = ctx.dir.join("done-open.toml");
-    let open = agent("tool_details = \"open\"\ntool_details_when_done = \"open\"");
-    let text = format!("{}{open}{profile}", crate::brindle::config("e2e"));
-    std::fs::write(&rewritten, text).map_err(|e| format!("writing {}: {e}", rewritten.display()))?;
-    let copy = format!("cp '{}' '{}'", rewritten.display(), ctx.dir.join("config.toml").display());
-    let out = from_shell(started("reloaded", "").wait_for("status=completed open=no"), &copy, true)
-        .action("reload_config")
-        .wait_for("status=completed open=yes")
-        .dump_at(9.0)
-        .run()?;
-    waited(&out)?;
-    tool_line(&out, 2, "status=completed open=yes")?;
-    tool_line(&out, 3, "status=in_progress open=yes")?;
-
-    // A config that doesn't load is the defaults', so no `Fake` profile: a
-    // terminal tab (the implicit `Shell`) shows the line.
-    let out = Run::new(ctx, "bad").config(&agent("tool_details = \"maybe\"")).dump_at(3.0).run()?;
-    let line = out.dump.config.as_deref().unwrap_or_default();
-    ensure!(line.contains("agent.tool_details") && line.contains("`open` or `closed`"), "config line {:?}", out.dump.config);
-    Ok(Outcome::Pass)
 }
 
 /// A dark profile theme in a light window (ui-theme-tokens' "A profile

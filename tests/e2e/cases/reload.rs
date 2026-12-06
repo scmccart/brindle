@@ -1,8 +1,11 @@
 //! Live reload: a theme change redraws open tabs and their zones without
-//! restarting them, and ctrl-, opens the config in an editor on this
-//! machine. (The colours programs get from OSC 10, 11, and 4 after a
-//! reload are `src/workspace/window_tests/fed.rs`'s
-//! `colour_queries_after_a_reload_are_answered_from_the_new_theme`.)
+//! restarting them, and a fixed config's theme is drawn. (The colours
+//! programs get from OSC 10, 11, and 4 after a reload are
+//! `src/workspace/window_tests/fed.rs`'s
+//! `colour_queries_after_a_reload_are_answered_from_the_new_theme`, and
+//! ctrl-, opening the config in an editor on this machine is
+//! `window_tests/started.rs`'s
+//! `open_config_edits_the_file_on_this_machine_when_the_default_profile_is_remote`.)
 
 use super::cells;
 use crate::brindle::{Run, theme};
@@ -53,46 +56,17 @@ pub fn theme_attached(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
-/// ctrl-, (`open_config`) with a default profile on an SSH host that can't
-/// be resolved: the editor runs in a new tab on this machine, on this
-/// machine's config file, rather than trying to reach that host. Linux
-/// only, since the editor command differs on Windows.
-pub fn config_editor_local(ctx: &Ctx) -> Result<Outcome> {
-    const AWAY: &str = "\n[[profiles]]\nname = \"Away\"\nremote = { type = \"ssh\", host = \"brindle-e2e.invalid\" }\n";
-    let config = ctx.dir.join("config.toml");
-    let out = Run::new(ctx, "run")
-        .config(AWAY)
-        .default_profile("Away")
-        .env("VISUAL", r#"sh -c 'echo editing "$0"; sleep 60'"#)
-        .action("open_config")
-        .dump_when("editing")
-        .dump_at(6.0)
-        .run()?;
-    ensure!(out.dump.tabs.len() == 2, "tabs: {:?}", out.dump.tabs);
-    // A long path can wrap onto the next row, which the dump keeps apart.
-    let want = format!("editing {}", config.display());
-    ensure!(out.dump.screen.concat().contains(&want), "no {want:?} on the screen: {:?}", out.dump.screen);
-    Ok(Outcome::Pass)
-}
-
 /// A valid config that Brindle doesn't use as written: an unknown theme, a
 /// font size out of range and a binding to an action that doesn't exist.
-/// The window's config line names all three (`--- config`), the tab uses
-/// the built-in `brindle-dark` theme, and fixing the file while Brindle runs
-/// takes the line away.
+/// The tab is drawn in the built-in `brindle-dark` theme, and once the file
+/// is fixed while Brindle runs, in the file's own. (The config line naming
+/// all three and going after the fix, with the terminal's theme, are
+/// `src/workspace/window_tests.rs`'s
+/// `a_reload_of_the_fixed_file_takes_the_config_lines_findings_away`; this
+/// is the drawn share, through the file watcher.)
 pub fn config_findings(ctx: &Ctx) -> Result<Outcome> {
     const BAD: &str = "\n[font]\nsize = 200\n\n[keybindings]\n\"ctrl-shift-y\" = \"split_zone_rihgt\"\n";
     let out = Run::new(ctx, "findings").initial_theme("tokyonight").config(BAD).capture_at(5.0).dump_at(6.0).run()?;
-    let line = out.dump.config.as_deref().ok_or("no --- config line in the dump")?;
-    for (what, text) in [
-        ("the unknown theme", "tokyonight"),
-        ("the theme used instead", "brindle-dark"),
-        ("the clamped size", "font.size 200 is out of range, using 96"),
-        ("the binding's keys", "ctrl-shift-y"),
-        ("the binding's action", "split_zone_rihgt"),
-    ] {
-        ensure!(line.contains(text), "the config line doesn't name {what} ({text:?}): {line:?}");
-    }
     // The grid is of 96 px text: sample the last row, left of the prompt's
     // reach, rather than the middle of the window.
     let image = out.image.as_ref().ok_or("no capture")?;
@@ -105,7 +79,7 @@ pub fn config_findings(ctx: &Ctx) -> Result<Outcome> {
     );
 
     // The same file, fixed while Brindle runs (`theme_at` rewrites the test
-    // config): the line goes, and the test config's own theme applies.
+    // config): the test config's own theme applies.
     let out = Run::new(ctx, "fixed")
         .initial_theme("tokyonight")
         .config(BAD)
@@ -113,7 +87,6 @@ pub fn config_findings(ctx: &Ctx) -> Result<Outcome> {
         .capture_at(5.0)
         .dump_at(6.0)
         .run()?;
-    ensure!(out.dump.config.is_none(), "the config line stayed after the fix: {:?}", out.dump.config);
     let image = out.image.as_ref().ok_or("no capture")?;
     let background = image.dominant(cells(&out)?.rect(2, 8, 20, 10));
     ensure!(background == Some(theme::BACKGROUND), "background after the fix {:?}", background.map(|c| c.hex()));
