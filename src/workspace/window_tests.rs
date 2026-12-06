@@ -704,6 +704,35 @@ fn dismissing_notices_drops_a_links_notice_and_keeps_a_config_finding() {
     }
 }
 
+// ---- the find bar's input (e2e `search-input-selection`) ----
+
+/// `search-input-selection`'s moved share: reopening the find bar selects
+/// the query it kept, and end, left and `z` then edit the input to `fozo`
+/// with the caret after the `z`, and the bar searches for the edited query:
+/// its focused match moves from `foo`'s row to `fozo`'s. (The find line's
+/// `query` is the input's text, so the match shows the search.)
+#[test]
+fn reopening_the_find_bar_selects_its_query_and_an_edit_searches_again() {
+    let mut w = Window::new(SHELL);
+    w.feed(b"\x1b[2J\x1b[Hfoo here\r\nfozo there\r\n");
+    let focused = |w: &mut Window| {
+        let find = w.line("find").expect("no find line");
+        find.split(' ').find_map(|field| field.strip_prefix("focused=")).map(str::to_string).unwrap_or_default()
+    };
+    w.action("find");
+    w.send("foo");
+    assert_eq!(w.input().as_deref(), Some("text=\"foo\" cursor=3 selection=3..3"), "typed into the bar");
+    assert_eq!(focused(&mut w), "0,0", "foo's match");
+    w.action("find_close");
+    w.action("find");
+    assert_eq!(w.input().as_deref(), Some("text=\"foo\" cursor=3 selection=0..3"), "reopened");
+    w.action("text_input_end");
+    w.action("text_input_left");
+    w.send("z");
+    assert_eq!(w.input().as_deref(), Some("text=\"fozo\" cursor=3 selection=3..3"), "after end, left and z");
+    assert_eq!(focused(&mut w), "1,0", "the search didn't follow the edit to fozo");
+}
+
 // ---- the config line (e2e `tmux-legacy-config`) ----
 
 /// `tmux-legacy-config`: a config a version with tmux support left behind,

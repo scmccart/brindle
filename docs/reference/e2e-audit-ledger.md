@@ -2859,14 +2859,14 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Hash: 918b2afd9134
 
 ### search-input-selection
-- Asserts: reopening the find bar selects the restored query, drawn highlighted (capture); end, left and `z` make the input `fozo` with the cursor at 3 and the search follows (`query="fozo"`); a control run shows no highlight.
-- Verdict: SPLIT
-- Why: Judges: A KEEP, B SPLIT. The selection highlight, selected and not, is pixels and stays. Whether the restored query is selected on reopening, the `TextInput` edits and the find bar re-searching on change are in-process state a zone-tree window can read after dispatching the same actions; so they can move, which makes it `SPLIT`.
-- Lower tier: pixel checks: none. Editing and re-search: MOVE to `src/zone_view.rs` tests that open, close and reopen the bar, assert the input's selection, dispatch `text_input_end`/`text_input_left`, type `z`, and read the text, cursor and find query.
-- Harness: zone-tree
+- Asserts: reopening the find bar draws the restored query selected, highlighted in the text color at 28% over the bar (capture); a control run with no selection (its input's selection empty) shows no highlight.
+- Verdict: KEEP
+- Why: Re-judged after e2e-move-down trimmed the split: what stays is the selection highlight drawn and not drawn, which is pixels. The moved share (the reopened bar's query selected, the end, left and `z` edits, and the bar searching for the edited query) is `src/workspace/window_tests.rs::reopening_the_find_bar_selects_its_query_and_an_edit_searches_again`.
+- Lower tier: none for the highlight. The selection, the edits and the re-search: `src/workspace/window_tests.rs::reopening_the_find_bar_selects_its_query_and_an_edit_searches_again`.
+- Harness: n/a
 - Join held by: n/a
-- Confidence: medium
-- Hash: ea9840006d43
+- Confidence: high
+- Hash: 113a33ee0ce9
 
 ### search-invalid-regex
 - Asserts: a regex query `(` frames the field in the destructive red with no accent frame, and the find line says `regex=true invalid=true`; a valid `(a)` shows the accent frame and no red one.
