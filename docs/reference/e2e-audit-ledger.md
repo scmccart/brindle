@@ -231,16 +231,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 6c30956bf661
 
-### agent-text-large
-- Asserts: a 1 MiB command output (17,477 lines, scrollback 20,000) is attached whole and reaches the agent as a `resource_link` to a kept file of exactly its size, the attached line's bytes matching.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B PARTS. B's join holder doesn't run this path: `MAX_PIECE` is `MAX_FRAME_PAYLOAD_SIZE` (1 MiB) less a header, so this 1,048,628-byte text takes two pieces, which no agreed staying case's upload does, and the client's `Connection::upload_written` `Written::Piece` arm (send the next piece) runs only then. `agent-attach-restore`'s tiny texts go begin, one piece, end. The piece logic is unit-tested (`an_upload_goes_begin_pieces_one_at_a_time_then_end` with 4-byte pieces) and the client session's fake-core test uploads 3 bytes, so nothing composes a multi-piece upload through the connection. A's `KEEP` is not inherent either: the fake-core harness in `src/server/client/session.rs` exists and could upload past `MAX_PIECE`; the core keeping 3 MiB exactly is real-process. Neither judge.
-- Lower tier: a test in `src/server/client/session.rs`'s fake-core harness uploading more than `MAX_PIECE` bytes and asserting every piece and the end go out in order; a terminal-feed test that a 1 MiB output under a 20,000-line scrollback is read whole; `remote-agent/tests/agents.rs::a_3_mib_text_is_kept_exactly_as_sent_and_linked` already holds the core's side.
-- Harness: terminal-feed, other: a multi-piece upload in `src/server/client/session.rs`'s fake-core tests
-- Join held by: n/a
-- Confidence: medium
-- Hash: 4ad3241eb788
-
 
 ## Batch: chrome
 

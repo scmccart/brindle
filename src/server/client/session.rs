@@ -1981,6 +1981,38 @@ mod tests {
         assert_eq!(next_life(&mut agent.feed), refused);
     }
 
+    /// `agent-text-large`: a text past one piece ([`client::MAX_PIECE`],
+    /// 1 MiB less a header) goes out through the connection as the begin,
+    /// a full piece, the rest, then the end, in that order and whole; the
+    /// zone sees the bytes sent after each piece and the end's `OK` as the
+    /// reply.
+    #[test]
+    fn a_text_past_one_piece_goes_out_as_two_pieces_then_the_end() {
+        let mut agent = agent_session_with("agent-two-pieces", None, move |message, stream| match message {
+            ToCore::AgentUploadBegin(begin) => ok(stream, begin.req),
+            ToCore::AgentUploadChunk(_) => {}
+            ToCore::AgentUploadEnd(end) => ok(stream, end.req),
+            other => MiniAgent::default().answer(other, stream),
+        });
+        let total = client::MAX_PIECE + 5;
+        let text: Vec<u8> = (0..total).map(|at| b'0' + (at % 10) as u8).collect();
+        let upload = agent.session.upload(client::UploadKind::Text, "make", text.clone().into()).unwrap();
+        let ToCore::AgentUploadBegin(begin) = recv(&agent.core) else { panic!("no begin first") };
+        assert_eq!((begin.upload, begin.bytes), (upload, total as u64));
+        let mut sent = Vec::new();
+        for (piece, want) in [client::MAX_PIECE, 5].into_iter().enumerate() {
+            let ToCore::AgentUploadChunk(chunk) = recv(&agent.core) else { panic!("piece {piece} isn't next") };
+            assert_eq!((chunk.upload, chunk.data.len()), (upload, want), "piece {piece}");
+            sent.extend(chunk.data);
+        }
+        assert!(sent == text, "the pieces aren't the text");
+        assert_eq!(recv(&agent.core), ToCore::AgentUploadEnd(client::AgentUploadEnd { req: upload, session: AGENT, upload }));
+        let progress = [next_life(&mut agent.feed), next_life(&mut agent.feed)];
+        let sent = [client::MAX_PIECE as u64, total as u64].map(|sent| AgentEvent::UploadProgress { request: upload, sent });
+        assert_eq!(progress, sent);
+        assert_eq!(next_life(&mut agent.feed), AgentEvent::Reply { request: upload, outcome: Ok(()) });
+    }
+
     /// `agents-session-recovery` 4.2: an ended agent's restart goes out as
     /// `AGENT_RESTART` on its session, with the restart's command,
     /// arguments and environment; its `OK` and a refusal come back under

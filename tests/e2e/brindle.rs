@@ -193,8 +193,6 @@ pub struct Run<'a> {
     theme: &'static str,
     /// Appended to the test config (after its tables).
     extra_config: String,
-    /// Top-level keys, placed before the test config's tables.
-    top: String,
     /// Brindle should quit by itself (its window closed) before the dump.
     expect_exit: bool,
     /// A timeline call kills Brindle, so it prints no dump.
@@ -338,7 +336,6 @@ impl<'a> Run<'a> {
             profile: "Shell",
             theme: "e2e",
             extra_config: String::new(),
-            top: String::new(),
             expect_exit: false,
             expect_killed: false,
             bin: None,
@@ -503,15 +500,6 @@ impl<'a> Run<'a> {
     /// test config's 6.
     pub fn padding(mut self, padding: u32) -> Self {
         self.padding = Some(padding);
-        self
-    }
-
-    /// Adds top-level keys to the test config, e.g. `scrollback = 100`.
-    pub fn top(mut self, text: &str) -> Self {
-        self.top.push_str(text);
-        if !text.ends_with('\n') {
-            self.top.push('\n');
-        }
         self
     }
 
@@ -706,7 +694,7 @@ impl<'a> Run<'a> {
         }
         let dump_secs = self.dump_secs();
         let config_path = ctx.dir.join("config.toml");
-        let mut text = config_with(self.theme, self.default_profile, &self.top);
+        let mut text = config_with(self.theme, self.default_profile, "");
         if let Some(padding) = self.padding {
             text = text.replacen("\npadding = 6\n", &format!("\npadding = {padding}\n"), 1);
         }

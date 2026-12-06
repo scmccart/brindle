@@ -161,7 +161,6 @@ fn unix() -> Vec<Case> {
         display("agent-plan-dismiss", agent_plans::dismiss).needs_fake_agent(),
         display("agent-attach-restore", attach::restore).needs_fake_agent(),
         display("agent-image-restore", images::restore).needs_fake_agent(),
-        display("agent-text-large", images::text_large).needs_fake_agent(),
     ]
 }
 
