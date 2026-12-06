@@ -350,12 +350,6 @@ pub(super) fn prompts_sent(received: &Path) -> Result<Vec<String>> {
     Ok(prompts)
 }
 
-/// Whether the agent's record holds a message with `method`.
-pub(super) fn recorded(received: &Path, method: &str) -> bool {
-    let text = std::fs::read_to_string(received).unwrap_or_default();
-    text.lines().any(|line| line.contains(&format!("\"method\":\"{method}\"")))
-}
-
 /// The steps that run `command` from a Shell tab, so it runs after the
 /// steps before: a new tab the first time (`first`), tab 2 after that, its
 /// shell typing `command`; then back to the agent's tab, the first, whose
