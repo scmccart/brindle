@@ -470,12 +470,6 @@ impl<'a> Run<'a> {
         self
     }
 
-    /// Clicks a cell of the active terminal, e.g. `ctrl-3,0` (`--click`).
-    pub fn click(mut self, pos: &str) -> Self {
-        self.steps.extend(["--click".to_string(), pos.to_string()]);
-        self
-    }
-
     /// Presses the left button on a cell of the active terminal and holds
     /// it, e.g. `0,0` (`--press`); a [`Run::hover`] then drags.
     pub fn press(mut self, pos: &str) -> Self {

@@ -12,7 +12,6 @@ mod attach;
 mod cards;
 mod clipboard;
 mod dump;
-mod fonts;
 mod images;
 mod instance;
 mod links;

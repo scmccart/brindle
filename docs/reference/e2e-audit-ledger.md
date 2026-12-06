@@ -265,16 +265,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 08cedae78fe7
 
-### ui-font-config
-- Asserts: with no `[ui_font]` and with one naming only a missing family, the dump's UI font is the built-in list's first installed family (Segoe UI on Windows); with a missing then an installed family, the installed one, the terminal font unchanged. Registered in `win.rs` alone since e2e-move-down task 8.4.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The dump reads `Settings` state built by `Settings::from_platform` from the config and the platform's installed families; nothing is drawn. `src/settings.rs`'s test helper `in_headless_app` runs `gpui::Application::headless()`, whose text system is the platform's own (GPUI 0.2.2: `CosmicTextSystem` in the Linux headless client, `WindowsPlatform` on Windows), and already builds `Settings::from_platform` in a test. So a unit test there resolves against the machine's real fonts, which is A's reason to keep. The rule is `src/settings.rs::the_ui_family_is_the_first_installed_of_the_config_list` and its neighbours.
-- Lower tier: not platform-gated, so run in the Windows job's `cargo test`: `src/settings.rs::the_ui_family_resolves_against_the_platforms_installed_families` (in `in_headless_app`, `Settings::from_platform` from configs with no `[ui_font]`, `[MISSING]` and `[MISSING, <terminal family>]` against the platform's installed families: the built-in list's first installed family, `Segoe UI` on Windows, the terminal's family for the last, the terminal font unchanged; the last only where the terminal's family is installed and isn't the built-in one, as the case skipped). The Linux registration moved in e2e-move-down task 8.4; the Windows job runs the test before the `win.rs` registration goes.
-- Harness: other: headless GPUI app with the platform's fonts (`in_headless_app`, exists in `src/settings.rs` tests)
-- Join held by: n/a
-- Confidence: medium
-- Hash: 9da5282905fa
-
 ### clipboard-copy-to-app
 - Asserts: a drag selection copied with the copy action is read by another program (`xclip -o -selection clipboard`, or `Get-Clipboard` on Windows) as "copy-me".
 - Verdict: KEEP
@@ -1008,16 +998,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: d4b4782387e2
 
-### links-opener-fails
-- Asserts: with `BRINDLE_LINK_OPENER` naming a missing program, a ctrl-click on a URL puts `couldn't open https://example.com/fails` and the opener's path on the window's config line, and nothing in the terminal. Registered in `win.rs` alone since e2e-move-down task 8.3.
-- Verdict: MOVE
-- Why: the failure text is unit-tested (`src/links.rs::a_missing_program_names_it_and_the_error`) and the missing-program error from `run_opener` only on unix (`src/links.rs::a_failing_opener_answers_with_its_status` is `#[cfg(unix)]`). The rest is in-process wiring: view `open_link` → `LinkFailed` → zone tree re-emits → `Workspace::show_notice` → the config line. No lower test subscribes the workspace to a failed link. A workspace test window over a message tab with a link, a simulated ctrl-click and an opener passed in makes it on both platforms.
-- Lower tier: not platform-gated, so run in the Windows job's `cargo test`: `src/workspace/window_tests.rs::an_opener_that_cannot_run_says_so_on_the_config_line` (a `Workspace` test window's zone tab showing the URL, a simulated ctrl-click with the settings' opener a program that doesn't exist, waiting for the opener's thread's answer; the config line names the link and the opener, nothing was written and the screen's text is unchanged). The Linux registration moved in e2e-move-down task 8.3; the Windows job runs the test before the `win.rs` registration goes.
-- Harness: workspace-terminal, other: the opener passed in (`Settings::link_opener`, read once in `main`)
-- Join held by: n/a
-- Confidence: medium
-- Hash: 0110d12b7b41
-
 ### shell-failed-mark
 - Asserts: with Brindle's bash script, `false` gets a red bar 1 px left of the grid beside its prompt row; `true` gets none; the prompt's first cell has no red.
 - Verdict: KEEP
@@ -1253,7 +1233,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: 1b43d0fe650d
+- Hash: ce9600b07c06
 
 ### windows-agent-prompt-stdin
 - Holds the composed path: an agent zone, Windows (`testing R19`)
@@ -1265,7 +1245,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Holds the join for: windows-agent-markdown (deleted as covered in parts, e2e-move-down)
 - Confidence: high
-- Hash: 4bd4947a983e
+- Hash: eaae60eedcf1
 
 ### windows-agent-attach
 - Holds the composed path: an agent zone, Windows (`testing R19`)
