@@ -1,6 +1,7 @@
-//! Local tab zone splitting, working directory inheritance, directional
-//! focus, closing zones vs closing the tab, and session restore of a split
-//! tab.
+//! A split tab's zone headers in a profile's theme, and session restore of
+//! a split tab. (Splitting, directional focus, a split's inherited
+//! directory, and closing zones and a split tab are `Workspace` tests in
+//! `src/workspace/window_tests/started.rs`.)
 
 use std::path::PathBuf;
 
@@ -13,126 +14,6 @@ fn dir(ctx: &Ctx, name: &str) -> Result<PathBuf> {
     let dir = ctx.dir.join(name);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir)
-}
-
-/// Splitting a local tab right and down produces a binary tree of zones,
-/// inherits the active zone's working directory, and supports directional
-/// focus (`focus_zone_*`).
-pub fn split_and_focus(ctx: &Ctx) -> Result<Outcome> {
-    let sub = dir(ctx, "work-sub")?;
-    let out = Run::new(ctx, "split")
-        .profile("Shell")
-        .send(&format!("cd '{}'\r", sub.display()))
-        .action("split_zone_right")
-        .send("pwd\r")
-        .action("split_zone_down")
-        .send("echo zone3-here\r")
-        .action("focus_zone_left")
-        .send("echo zone1-focused\r")
-        // The output's line, which the typed command's isn't.
-        .dump_when("\nzone1-focused")
-        .dump_at(8.5)
-        .run()?;
-
-    ensure!(out.dump.zones.as_deref() == Some("count=3 active=1"), "zones header: {:?}", out.dump.zones);
-    ensure!(
-        out.dump.zone_list
-            == [
-                "id=1 rect=0,0,0.5,1 kind=terminal profile=\"Shell\" active",
-                "id=2 rect=0.5,0,0.5,0.5 kind=terminal profile=\"Shell\"",
-                "id=3 rect=0.5,0.5,0.5,0.5 kind=terminal profile=\"Shell\"",
-            ],
-        "zone_list: {:?}",
-        out.dump.zone_list
-    );
-    ensure!(
-        out.dump.screen.iter().any(|l| l.contains("zone1-focused")),
-        "left zone didn't receive input after focus_zone_left: {:?}",
-        out.dump.screen
-    );
-
-    // Move right from the tall left zone: tie-breaker picks the top-right zone (id=2),
-    // which ran `pwd` inside `sub`.
-    let out2 = Run::new(ctx, "tie-break")
-        .profile("Shell")
-        .send(&format!("cd '{}'\r", sub.display()))
-        .action("split_zone_right")
-        .send("pwd\r")
-        .action("split_zone_down")
-        .action("focus_zone_left")
-        .action("focus_zone_right")
-        .dump_when("--- zones count=3 active=2")
-        // `pwd`'s output (`…/work-sub`, wrapped anywhere in the half-width
-        // zone), then the next prompt.
-        .dump_when("b\nbash-")
-        .dump_at(8.5)
-        .run()?;
-    ensure!(out2.dump.zones.as_deref() == Some("count=3 active=2"), "zones header: {:?}", out2.dump.zones);
-    ensure!(
-        out2.dump.screen.concat().contains(&sub.display().to_string()),
-        "zone 2 didn't inherit working directory {:?}: {:?}",
-        sub,
-        out2.dump.screen
-    );
-    Ok(Outcome::Pass)
-}
-
-/// Closing a zone (`close_zone` or shell `exit`) promotes its sibling and
-/// hides the zone lines when back to a single zone; `close_tab` closes all
-/// zones and the tab together.
-pub fn close(ctx: &Ctx) -> Result<Outcome> {
-
-    // Split right, type in zone 1 first, then close zone 2 with `close_zone`:
-    // zone 1 remains and is back to a single unsplit zone (no `--- zones` line).
-    let out = Run::new(ctx, "close-zone")
-        .profile("Shell")
-        .send("echo kept-zone1\r")
-        .action("split_zone_right")
-        .action("close_zone")
-        .dump_at(6.0)
-        .run()?;
-    ensure!(out.dump.tabs.len() == 1, "tabs after close_zone: {:?}", out.dump.tabs);
-    ensure!(out.dump.zones.is_none(), "single zone should not emit --- zones: {:?}", out.dump.zones);
-    ensure!(
-        out.dump.screen.iter().any(|l| l.contains("kept-zone1")),
-        "zone 1 screen after zone 2 closed: {:?}",
-        out.dump.screen
-    );
-
-    // Shell `exit` in one of two zones closes only that zone.
-    let out_exit = Run::new(ctx, "exit-zone")
-        .profile("Shell")
-        .send("echo survivor\r")
-        .action("split_zone_down")
-        .send("exit\r")
-        .dump_at(6.0)
-        .run()?;
-    ensure!(out_exit.dump.tabs.len() == 1, "tabs after exit in zone 2: {:?}", out_exit.dump.tabs);
-    ensure!(out_exit.dump.zones.is_none(), "zones after exit in zone 2: {:?}", out_exit.dump.zones);
-    ensure!(
-        out_exit.dump.screen.iter().any(|l| l.contains("survivor")),
-        "survivor screen after zone 2 exited: {:?}",
-        out_exit.dump.screen
-    );
-
-    // `close_tab` on a split tab closes the whole tab (leaving the second tab).
-    let out_tab = Run::new(ctx, "close-tab")
-        .profile("Shell")
-        .action("new_tab")
-        .send("echo second-tab\r")
-        .action("prev_tab")
-        .action("split_zone_right")
-        .action("close_tab")
-        .dump_when("\nsecond-tab")
-        .dump_at(8.0)
-        .run()?;
-    ensure!(out_tab.dump.tabs.len() == 1, "tabs after close_tab on split tab: {:?}", out_tab.dump.tabs);
-    ensure!(
-        out_tab.dump.screen.iter().any(|l| l.contains("second-tab")),
-        "remaining tab screen: {:?}",
-        out_tab.dump.screen
-    );
-    Ok(Outcome::Pass)
 }
 
 /// A bash profile with its own theme, `e2e-zone` (`ALT_FOREGROUND` on

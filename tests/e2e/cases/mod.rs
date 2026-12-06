@@ -12,7 +12,6 @@ mod attach;
 mod cards;
 mod clipboard;
 mod cli;
-mod colors;
 mod conversations;
 mod dump;
 mod fonts;
@@ -37,7 +36,6 @@ mod settings;
 mod shell;
 mod status;
 mod tabs;
-mod zone_menu;
 mod zones;
 
 use std::sync::{Arc, Mutex};
@@ -81,7 +79,6 @@ fn unix() -> Vec<Case> {
         display("remote-ssh-restored-closed", remote::ssh_restored_closed),
         display("remote-offline", remote::offline),
         display("remote-palette-slow-host", remote::palette_slow_host),
-        display("colors-split-zone", colors::split_zone),
         display("settings-preview", settings::preview),
         display("settings-cancel", settings::cancel),
         display("settings-apply", settings::apply),
@@ -119,13 +116,11 @@ fn unix() -> Vec<Case> {
         display("links-notice-expires", links::notice_expires),
         Case::headless("launch-unknown-profile", launch::unknown_profile),
         display("restore-local-tabs", restore::local_tabs),
-        display("restore-fallbacks", restore::fallbacks),
         display("restore-no-state-dir", restore::no_state_dir),
         display("restore-forget-on-exit", restore::forget_on_exit),
         display("restore-close-window", restore::close_window),
         display("restore-second-instance", restore::second_instance),
         display("shell-failed-mark", shell::failed_mark),
-        display("shell-633-cwd", shell::cwd_633),
         display("shell-script-line-bash", shell::script_line_bash),
         display("shell-script-line-zsh", shell::script_line_zsh),
         display("shell-script-line-fish", shell::script_line_fish),
@@ -141,14 +136,11 @@ fn unix() -> Vec<Case> {
         display("search-invalid-regex", search::invalid_regex),
         display("search-close-restores", search::close_restores),
         display("search-zones", search::zones),
-        display("palette-zone-action", palette::zone_action),
         display("palette-escape", palette::escape),
         display("palette-fits-window", palette::fits_window),
         display("reload-theme-attached", reload::theme_attached),
         display("reload-config-findings", reload::config_findings),
         display("reload-config-editor-local", reload::config_editor_local),
-        display("zones-split-and-focus", zones::split_and_focus),
-        display("zones-close", zones::close),
         display("zones-restore", zones::restore),
         display("zones-header-colors", zones::header_colors),
         display("zones-split-kinds", mixed::split_kinds).needs_fake_agent(),
@@ -162,12 +154,8 @@ fn unix() -> Vec<Case> {
         display("cards-zone-gap", cards::zone_gap),
         display("cards-zone-ring", cards::zone_ring),
         display("tabs-strip-colors", tabs::strip_colors),
-        display("tabs-actions-keep-focus", tabs::actions_keep_focus),
-        display("profile-menu-pick", profile_menu::pick),
         display("profile-menu-settings", profile_menu::settings),
         display("profile-menu-palette-exclusive", profile_menu::palette_exclusive),
-        display("zone-menu-items", zone_menu::items),
-        display("zone-menu-choose", zone_menu::choose),
         display("local-server-close-zone", local_server::close_zone),
         display("local-server-close-window", local_server::close_window),
         display("local-server-close-command", local_server::close_command),

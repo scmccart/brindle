@@ -1,34 +1,14 @@
-//! The command palette: a zone command run from it acts like its shortcut.
-//! The `--key` case presses real keys through gpui's keymap: dismissal and
-//! focus return, and the one-overlay rule with the settings dialog.
-//! `palette-fits-window` checks the panel's size in window captures. (What
-//! a tab lists, Tab staying in the palette, wrapping, home and end in the
-//! filter, and a prompt reached from the list are `Workspace` tests in
-//! `src/workspace/window_tests.rs`.)
+//! The command palette. The `--key` case presses real keys through gpui's
+//! keymap: dismissal and focus return, and the one-overlay rule with the
+//! settings dialog. `palette-fits-window` checks the panel's size in window
+//! captures. (What a tab lists, Tab staying in the palette, wrapping, home
+//! and end in the filter, and a prompt reached from the list are
+//! `Workspace` tests in `src/workspace/window_tests.rs`, and a zone command
+//! run from it one in `window_tests/started.rs`.)
 
 use crate::brindle::{Output, Run, state_dir, theme};
 use crate::capture::Image;
 use crate::{Ctx, Outcome, Result, ensure};
-
-/// "Split Terminal Right" from the palette splits the tab as its shortcut
-/// does: two zones side by side, with focus in the new, right one.
-pub fn zone_action(ctx: &Ctx) -> Result<Outcome> {
-    let out = Run::new(ctx, "run")
-        .action("open_command_palette")
-        .send("split terminal right")
-        .action("picker_confirm")
-        .dump_at(5.0)
-        .run()?;
-    ensure!(out.dump.palette.is_empty(), "the palette is still open: {:?}", out.dump.palette);
-    ensure!(out.dump.zones.as_deref() == Some("count=2 active=2"), "zones after the split: {:?}", out.dump.zones);
-    ensure!(
-        out.dump.zone_list.iter().any(|z| z.starts_with("id=2 rect=0.5,0,0.5,1") && z.ends_with(" active")),
-        "the new zone isn't the active right half: {:?}",
-        out.dump.zone_list
-    );
-    ensure!(out.dump.focus.as_deref() == Some("terminal"), "focus after the split: {:?}", out.dump.focus);
-    Ok(Outcome::Pass)
-}
 
 // ---- keys through gpui's own dispatch (`--key`) ----
 

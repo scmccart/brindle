@@ -1,9 +1,10 @@
 //! The strip's `⌄` profile menu, opened with the hidden `open_profile_menu`
 //! action and driven with `--key` (a press on `⌄` can't be posted on Linux,
-//! so that stays a manual check): choosing a profile through the picker's
-//! path, and the one-overlay rule with the palette and the settings dialog.
-//! (Its items, escape, the toggle, and a bound key are a `Workspace` test in
-//! `src/workspace/window_tests.rs`.)
+//! so that stays a manual check): Settings from it, and the one-overlay
+//! rule with the palette and the settings dialog. (Its items, escape, the
+//! toggle, and a bound key are a `Workspace` test in
+//! `src/workspace/window_tests.rs`, and choosing a profile one in
+//! `window_tests/started.rs`.)
 
 use crate::brindle::{Output, Run};
 use crate::{Ctx, Outcome, Result, ensure};
@@ -28,24 +29,6 @@ fn expect_focus(out: &Output, place: &str, what: &str) -> Result {
 fn expect_closed(out: &Output, what: &str) -> Result {
     ensure!(out.dump.menu.is_empty(), "{what}: the menu is open: {:?}", out.dump.menu);
     Ok(())
-}
-
-/// Choosing the second profile (down, down, enter) opens it as ctrl-alt-2
-/// would: the `Other` profile opens in a new, active tab running `sh`.
-pub fn pick(ctx: &Ctx) -> Result<Outcome> {
-    let out = two_profiles(Run::new(ctx, "pick"))
-        .action("open_profile_menu")
-        .key("down")
-        .key("down")
-        .key("enter")
-        .send("echo \"picked $((6*7))\"\r")
-        .dump_at(step_time(5) + 1.5)
-        .run()?;
-    expect_closed(&out, "after enter")?;
-    ensure!(out.dump.tabs.len() == 2 && out.dump.tabs[1].1, "tabs: {:?}", out.dump.tabs);
-    ensure!(out.dump.screen.iter().any(|l| l == "picked 42"), "the new tab's screen: {:?}", out.dump.screen);
-    expect_focus(&out, "terminal", "after choosing Other")?;
-    Ok(Outcome::Pass)
 }
 
 /// Choosing Settings (the last item, reached with end) opens the settings

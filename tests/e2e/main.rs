@@ -26,7 +26,6 @@ mod brindle;
 mod common;
 mod capture;
 mod cases;
-mod query;
 mod switches;
 mod wait;
 
@@ -400,7 +399,6 @@ fn self_test() -> i32 {
         ("dump parsing", brindle::self_test_dump),
         ("ready-paced runs", brindle::self_test_ready),
         ("session listing", brindle::self_test_list),
-        ("query parsing", query::self_test),
         ("cell rectangles", capture::self_test),
         ("pixel scans", capture::self_test_scan),
         ("remote parsing", cases::self_test_remote),

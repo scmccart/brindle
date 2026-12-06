@@ -671,6 +671,48 @@ impl Terminal {
         (terminal, sink)
     }
 
+    /// [`Terminal::spawn`], its session started in the connection `connect`
+    /// gives in place of the process's own connection to `host`'s server
+    /// (OpenSpec change `e2e-move-down`, task 6.2): a test's terminal on
+    /// the `RealCore` fixture, with the request, the sink, and the backend
+    /// a spawn makes, so its typed input reaches a real program and its
+    /// directory is the program's ([`Terminal::working_directory`]). The
+    /// body is [`Terminal::start_session`]'s, `Session::start_with` in
+    /// place of `Session::start`.
+    #[cfg(all(test, any(target_os = "linux", windows)))]
+    #[allow(clippy::too_many_arguments, reason = "`Terminal::spawn`'s arguments and the connection")]
+    pub(crate) fn spawn_on(
+        profile: &Profile,
+        host: &Host,
+        command_override: Option<(String, Vec<String>)>,
+        cwd_override: Option<std::path::PathBuf>,
+        config: &Config,
+        connect: impl FnOnce() -> anyhow::Result<Arc<crate::server::client::Connection>> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let theme = config.profile_theme(profile);
+        let closing = Closing::new(command_override.is_some());
+        let (request, doing) =
+            spawn_request(profile, host, command_override, cwd_override, config, dirs::home_dir());
+        let request = match host {
+            Host::Local => {
+                let is_dir = request.cwd.as_deref().is_some_and(|dir| std::path::Path::new(dir).is_dir());
+                with_checked_dir(request, is_dir)
+            }
+            Host::Remote(_) => request,
+        };
+        let (listener, rx) = Listener::channel();
+        let size = GridSize::default();
+        let term = Arc::new(FairMutex::new(Term::new(term_config(config), &size, listener.clone())));
+        let parser = Arc::new(Mutex::new(parser_for(host)));
+        let marks = Arc::new(Mutex::new(Marks::default()));
+        let laid_out = Arc::new(AtomicBool::new(false));
+        let sink = server::Sink::new(term.clone(), parser.clone(), marks.clone(), listener.clone(), doing, laid_out.clone());
+        let session = crate::server::client::Session::start_with(connect, request, Box::new(sink));
+        let backend = Backend::Server { session, closing, host: host.clone(), laid_out };
+        Self::new(term, listener, rx, backend, parser, marks, size, theme, config, cx)
+    }
+
     /// Feeds a message terminal its text. A server session's output is
     /// parsed on its connection's reader thread instead, so it is ignored
     /// here.

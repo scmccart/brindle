@@ -704,16 +704,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: c58d24a3e570
 
-### palette-zone-action
-- Asserts: "split terminal right" run from the command palette closes it and splits the tab into two zones, the new right half active, focus on the terminal.
-- Verdict: MOVE
-- Why: Filtering and confirm are in-process, and the split's tree and rects are `ZoneTree`'s (unit `src/zone_tree.rs` tests); the split starts a session, which a Workspace test can't do today. With session starts in a Workspace test, the palette confirm and the resulting zone list and focus are assertable.
-- Lower tier: view integration, `src/workspace.rs` tests: open the palette, type, ListConfirm; assert palette closed, two zones, zone 2 active at the right half, the terminal focused.
-- Harness: workspace-session
-- Join held by: n/a
-- Confidence: medium
-- Hash: 276b1fc33ad7
-
 ### palette-escape
 - Asserts: ctrl-shift-p opens the palette with focus in it; escape closes it with focus on the terminal; the palette replaces the settings dialog and the dialog the palette (by key both ways), and escape from the replacer returns focus to the terminal.
 - Verdict: MOVE
@@ -733,26 +723,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: high
 - Hash: 22e90ee6ec45
-
-### zones-split-and-focus
-- Asserts: after cd into a directory, split right, split down and focus left give the three-zone tree with zone 1 active and input reaches the left zone; focus right from the tall left zone picks the top-right zone, whose split-started shell runs in the inherited directory (`pwd`).
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The tree, rects and split rule are unit-tested (`src/zone_tree.rs::tree_split_remove_and_rects`, `src/zone_tree.rs::a_split_runs_where_its_profile_says_and_keeps_a_directory_on_its_host`); focus and input routing are Workspace state. A keeps it for the directory read from the running shell's cwd: that is `/proc` read through a server session's pid and a new session spawned there, real processes that a Workspace test with real local sessions on a real core runs without a window. The local Linux path stays held by many cases.
-- Lower tier: view integration, `src/workspace.rs` tests: split, focus, `send_to_active` and the written bytes for the tree and routing; with real sessions on a real core, cd in the first zone, split, and check the new session's directory.
-- Harness: workspace-session, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: ebf925908ff8
-
-### zones-close
-- Asserts: close_zone on one of two zones leaves one tab and no zones line with zone 1's output; `exit` in a split zone closes only that zone; close_tab on a split tab closes it, leaving the other tab.
-- Verdict: MOVE
-- Why: Judges: A SPLIT, B MOVE. A keeps `exit-zone` for a real program's exit reaching the zone through the client. The exit's travel from a real core to a terminal is the ordinary `TerminalEvent::Exited` path (restore-forget-on-exit, KEEP, ends a tab by `exit`); what this run adds is the zone tree closing that one zone on its terminal's end, `ZoneTreeView`'s handling, which a zone-tree test with two terminals, one ending, reaches. Close-zone and close-tab are zone-tree and Workspace state, as both judges agree.
-- Lower tier: view integration, `src/zone_view.rs` (zone-tree): two message-terminal zones, CloseZone, and one terminal ending; assert the zones and the dump's zone lines. `src/workspace.rs`: two tabs, split, close_tab.
-- Harness: zone-tree, workspace-session
-- Join held by: n/a
-- Confidence: medium
-- Hash: 56b2cf381b62
 
 ### zones-restore
 - Asserts: a run that cds two split zones into two directories and quits records `split = "horizontal"` in session.toml; the next launch restores both zones with zone 2 active, attached to the same shells (pwd shows zone-b).
@@ -824,26 +794,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 28fd63677083
 
-### tabs-actions-keep-focus
-- Asserts: new_tab and close_tab leave focus in the active tab's terminal, and new_tab from the focused strip takes focus into the new tab's terminal.
-- Verdict: MOVE
-- Why: Which tab is active and which handle is focused are Workspace state; new_tab starts a session, which a Workspace test can't yet.
-- Lower tier: view integration, `src/workspace.rs` tests: NewTab, CloseTab, FocusTabStrip then NewTab; assert active tab and focus.
-- Harness: workspace-session
-- Join held by: n/a
-- Confidence: high
-- Hash: 4c30ee5e9fa4
-
-### profile-menu-pick
-- Asserts: down, down, enter in the profile menu opens `Other` in a new active tab whose `sh` runs a command (`picked 42`), the menu closed and focus on its terminal.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. A keeps it for a chosen profile's session starting through the server and its `sh` answering. A tab of a non-default profile with its own command, started through the server, is held by instance-unknown-profile (KEEP: `brindle terminal Logs` opens that profile's `sh` tab, `logs-2` on screen); the composed local path is held by many. What is particular here is the menu's keys choosing the profile and the new tab's focus, Workspace wiring (the agreed table moves the menu's other cases).
-- Lower tier: view integration, `src/workspace.rs` tests: OpenProfileMenu, ListDown twice, ListConfirm; assert a second active tab on profile Other (or its launch request's profile) and the focus.
-- Harness: workspace-session
-- Join held by: n/a
-- Confidence: medium
-- Hash: 03981bae21ed
-
 ### profile-menu-settings
 - Asserts: end and enter in the profile menu choose Settings, opening the settings dialog over the one tab with focus in it; escape then closes it with focus on the terminal.
 - Verdict: MOVE
@@ -863,26 +813,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: high
 - Hash: d115f9c65530
-
-### zone-menu-items
-- Asserts: a split tab's active zone menu lists the six splits (agent ones disabled with no agent profile) and Close Zone with their default keys, focus in the menu; escape keeps both zones with focus on the terminal; a config-bound key opens it; a one-zone tab has the menu too.
-- Verdict: MOVE
-- Why: The rows and enabling are unit-tested (`src/zone_view.rs::zone_menu_items`); the shortcut text from the zone's key contexts, the request reaching the Workspace's menu, focus and the bound key are wiring. A split tab needs two zones in a Workspace test (session starts, or a restored split).
-- Lower tier: view integration, `src/workspace.rs` tests: a two-zone tab, OpenZoneMenu; assert describe lines and focus; escape; bound key; one-zone tab.
-- Harness: workspace-session, zone-tree
-- Join held by: n/a
-- Confidence: medium
-- Hash: eb6d524c01e8
-
-### zone-menu-choose
-- Asserts: with the left zone focused, Split Terminal Down from its menu splits that zone (zone 3 below zone 1, active, rects as expected) with focus on the terminal; Close Zone from the left zone's menu closes it, leaving zone 2's terminal and no zone lines.
-- Verdict: MOVE
-- Why: Splitting and closing the menu's zone are `ZoneTreeView` actions on `ZoneTree` (unit-tested); the menu acting on the zone it was opened for is Workspace and zone-tree wiring; the split starts a session.
-- Lower tier: view integration, `src/workspace.rs` tests: two zones, FocusZoneLeft, OpenZoneMenu, ListDown twice, ListConfirm; assert zone lines and focus; then Close Zone.
-- Harness: workspace-session, zone-tree
-- Join held by: n/a
-- Confidence: medium
-- Hash: 34564d0dcf3f
 
 
 ## Batch: server
@@ -1065,16 +995,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Holds the join for: restore-merge-windows and tmux-legacy-config (moved to unit and Workspace tests, e2e-move-down: the state file read by `recorded_window` and restored into the window)
 - Confidence: high
 - Hash: c752178e5ad3
-
-### restore-fallbacks
-- Asserts: from a written state file, a missing profile and a deleted directory restore as the default profile in `$HOME` with the "profile … is gone from the config; using Shell" line; a corrupt file and an unknown version give one tab and log why; `--no-restore` gives one tab.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. Each run is one launch from a file the case writes. The fallbacks are decided in the Workspace (`session::resolve_tab` is called from src/workspace.rs's restore), tested in `src/session.rs::resolve_fallbacks`; a Workspace restore test from a `WindowState` with a removed profile and a gone directory composes it with the tab's line and spawn directory. main.rs's part is `read_launch` → `recorded_window` → `session::load`, whose errors are logged; restore-local-tabs (KEEP) holds that line into the Workspace, and a unit test of `recorded_window` on a temp directory holding a corrupt and a version-99 file covers the bad files. `--no-restore` is held by local-server-reattach-no-restore.
-- Lower tier: view integration in `src/workspace.rs`, restoring a `WindowState` with a removed profile and a gone directory and checking the tab's line and its spawn request's directory; unit in `src/main.rs` for `recorded_window` on bad files.
-- Harness: workspace-session, unit
-- Join held by: n/a
-- Confidence: medium
-- Hash: e543239c20b6
 
 ### restore-no-state-dir
 - Asserts: with no state directory, a plain launch opens one tab, its config line says Brindle can't save its session, and no `session.toml` or `session.lock` is written anywhere under the case directory.
@@ -1545,16 +1465,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 37b0cd9e5801
 
-### colors-split-zone
-- Asserts: after `split_zone_right` the split is active (`count=2 active=2`) and a query script run there gets the theme's background and foreground.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. A's join holder `colors-local` settles as `MOVE`, so the reply path has no staying holder; the split's terminal is built by `Terminal::spawn` with the profile's theme, which a split test feeding the query into the new zone's terminal checks.
-- Lower tier: a `Workspace` (or zone-tree) test: split the active zone, assert two zones with the new one active, feed the OSC 10/11 queries into its `Terminal` and assert `written()`.
-- Harness: workspace-session, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: 7b9ded75e7aa
-
 ### reload-theme-attached
 - Asserts: rewriting the theme while running repaints both zones of a split tab (background and text in alt colours, no old foreground) and the background of an inactive tab shown after switching to it.
 - Verdict: KEEP
@@ -1635,16 +1545,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: high
 - Hash: 1984e20831a7
-
-### shell-633-cwd
-- Asserts: in a Docker container tab, a `633;P;Cwd=/tmp/a\x3bb` report makes a new tab start its shell in `/tmp/a;b`.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The case's own comment says the container is there only because local Linux tabs take their process's directory; the assertion is that the reported directory reaches the new tab's start. Read `Workspace::active_cwd_for`: same endpoint, then `working_directory`, which for `Host::Remote` is `marks.reported_dir()`; that is a `Workspace` test with a fed terminal on a non-local profile. The remote core starting a session in a requested directory is the same core every restore case asks for a directory, and the transport carries the request whole; nothing here needs Docker itself.
-- Lower tier: `src/workspace.rs` tests: a tab on a remote profile whose terminal is fed `633;P;Cwd=/tmp/a\x3bb`, dispatch `NewTab`, assert the injected start's request has `cwd = /tmp/a;b`.
-- Harness: workspace-session, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: 2efe39581ac2
 
 ### shell-script-line-bash
 - Asserts: with Brindle's bash script, Copy Last Command Line copies `echo "a;b" 'c\d'` (the line the script reports from history), and after `HISTCONTROL=ignoreboth` and a space-prefixed `ls -d /`, the screen's `ls -d /` rather than the earlier `echo make`.
