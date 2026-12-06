@@ -48,7 +48,7 @@ pub use crate::zone_tree::{Direction, SplitAxis, ZoneId, ZoneTree, split_target}
 mod login;
 mod starts;
 
-pub use starts::{NewAgent, Starts};
+pub use starts::{NewAgent, NewTerminal, Starts};
 #[cfg(test)]
 pub use starts::TestStarts;
 
@@ -1443,7 +1443,8 @@ impl ZoneTreeView {
         let (host, cwd) = split_target(&split.profile, &split.host, self.zone_working_directory(target, cx), &profile);
         let start = match profile.kind() {
             ProfileKind::Terminal => {
-                ZoneStart::Terminal(cx.new(|cx| Terminal::spawn(&profile, &host, None, cwd, &config, cx)))
+                let request = NewTerminal { profile: profile.clone(), host: host.clone(), command: None, cwd };
+                ZoneStart::Terminal(self.starts.terminal(request, &config, cx))
             }
             ProfileKind::Agent => {
                 let request = NewAgent::Spawn {

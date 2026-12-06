@@ -439,7 +439,7 @@ fn assert_one_fake_spawn(asked: &[NewAgent]) {
 fn an_agent_tab_over_fake_requests_takes_its_conversation_s_title() {
     let mut f = FakeAgents::new(FAKE_PROFILE);
     f.w.launch_profile("Fake");
-    assert_one_fake_spawn(&f.starts.take_asked());
+    assert_one_fake_spawn(&f.starts.take_agents());
     assert_eq!(f.w.tabs(), (2, Some(1)), "the agent tab is the active second tab");
     assert_eq!(f.w.active_title().as_deref(), Some("\"Fake\""), "the dump:\n{}", f.w.dump());
 
@@ -464,7 +464,7 @@ fn an_agent_tab_over_a_real_core_takes_its_conversation_s_title() {
     ];
     let Some(mut real) = RealAgents::new("ws-title", FAKE_PROFILE, &script) else { return };
     real.w.launch_profile("Fake");
-    assert_one_fake_spawn(&real.starts.take_asked());
+    assert_one_fake_spawn(&real.starts.take_agents());
     assert_eq!(real.w.tabs(), (2, Some(1)), "the agent tab is the active second tab");
 
     real.until("the tab's title", |w| w.active_title().as_deref() == Some("\"Hello.txt file creation\""));
@@ -550,7 +550,7 @@ fn a_working_agent_spins_its_tab_and_header_until_its_turn_ends() {
     assert_eq!(f.w.line("motion").as_deref(), Some("running"));
 
     f.w.action("split_agent_right");
-    assert_eq!(f.starts.take_asked().len(), 2, "the split started a second agent");
+    assert_eq!(f.starts.take_agents().len(), 2, "the split started a second agent");
     f.feed(1, &[ready()]);
     assert_eq!(f.w.line("zones").as_deref(), Some("count=2 active=2"), "the dump:\n{}", f.w.dump());
     assert!(f.w.agent_has("zone=2") && f.w.agent_has("turn=idle"), "the new zone: {}", f.w.agent_line());
@@ -888,7 +888,7 @@ fn split_agent_right_starts_a_second_agent_ready_and_focused() {
     real.until("the split's agent ready", |w| w.agent_has("zone=2") && w.agent_has("state=ready"));
     assert_eq!(real.w.line("zones").as_deref(), Some("count=2 active=2"), "the dump:\n{}", real.w.dump());
     assert_eq!(real.w.focus(), "agent stop=prompt", "the new zone's prompt has focus");
-    let asked = real.starts.take_asked();
+    let asked = real.starts.take_agents();
     assert_eq!(asked.len(), 2, "{asked:?}");
     assert!(asked.iter().all(|start| matches!(start, NewAgent::Spawn { .. }) && start.profile().name == "Fake"), "{asked:?}");
     assert!(asked[1].first().is_none(), "the split's agent has no first prompt: {asked:?}");
@@ -912,7 +912,7 @@ fn the_agent_split_key_in_a_terminal_opens_an_agent_beside_it_that_answers() {
     };
     real.w.keys("ctrl-shift-alt-e");
     real.until_ready();
-    let asked = real.starts.take_asked();
+    let asked = real.starts.take_agents();
     assert!(
         matches!(asked.as_slice(), [start @ NewAgent::Spawn { .. }] if start.profile().name == "Fake" && start.first().is_none()),
         "{asked:?}"
@@ -1122,7 +1122,7 @@ fn a_zones_agent_lists_its_conversations_and_one_started_from_a_shell_lists_none
     assert!(line.starts_with("profile=\"Fake\" dir=") && line.contains(&name), "the profile and directory: {line}");
     assert_eq!(real.w.list_rows(), ["Fix the flaky upload test", "Untitled 7f3a9c", "Third"]);
     assert_eq!(recorded(&work.join("zone.jsonl"), "initialize").len(), 1, "the zone's own agent listed");
-    assert_eq!(real.starts.take_asked().len(), 1, "an agent was started for the list");
+    assert_eq!(real.starts.take_agents().len(), 1, "an agent was started for the list");
 
     real.w.keys("escape");
     real.w.action("close_zone");
@@ -1130,7 +1130,7 @@ fn a_zones_agent_lists_its_conversations_and_one_started_from_a_shell_lists_none
     real.w.action("agent_continue_conversation");
     real.until_listed_line("the empty list", |line| line.ends_with("state=empty more=no"));
     assert_eq!(real.w.list_rows(), Vec::<String>::new(), "no rows");
-    let asked = real.starts.take_asked();
+    let asked = real.starts.take_agents();
     assert!(matches!(asked.as_slice(), [NewAgent::Choosing { launch: None, .. }]), "{asked:?}");
     assert_eq!(recorded(&work.join("empty.jsonl"), "session/new"), Vec::<serde_json::Value>::new(), "the chooser started a conversation");
     real.stop();
@@ -1147,7 +1147,7 @@ fn continue_a_conversation_asks_which_of_two_agent_profiles_first() {
     let asked: Vec<&str> = rows.iter().map(|row| row.split("  ").next().unwrap_or_default()).collect();
     assert_eq!(asked, ["Fake", "Other"], "the agent profiles asked");
     assert_eq!(f.w.conversations_line(), None, "something was listed");
-    assert!(f.starts.take_asked().is_empty(), "an agent was started");
+    assert!(f.starts.take_agents().is_empty(), "an agent was started");
 }
 
 /// `agent-conversations-open`, from a shell: a conversation listed by an
@@ -1186,7 +1186,7 @@ fn a_conversation_chosen_from_a_shell_asks_where_and_opens_through_its_lister() 
     real.until_ready();
     assert_eq!(real.w.line("zones").as_deref(), Some("count=2 active=2"), "a split, active:\n{}", real.w.dump());
     assert_eq!(real.w.tabs(), (1, Some(0)), "no tab");
-    let asked = real.starts.take_asked();
+    let asked = real.starts.take_agents();
     assert!(matches!(asked.as_slice(), [NewAgent::Choosing { .. }]), "one start: {asked:?}");
     let split = work.join("split.jsonl");
     assert_eq!(recorded(&split, "initialize").len(), 1, "one start for the list and the choice");
@@ -1232,7 +1232,7 @@ fn a_conversation_a_zone_shows_is_marked_open_and_choosing_it_shows_the_zone() {
     let work = real.core.work().to_path_buf();
     real.w.launch_profile("Fake");
     real.until_ready();
-    assert_eq!(real.starts.take_asked().len(), 1);
+    assert_eq!(real.starts.take_agents().len(), 1);
     real.w.action("activate_tab_1");
     real.w.action("agent_continue_conversation");
     real.until_listed_line("the list", |line| line.ends_with(LISTED));
@@ -1240,7 +1240,7 @@ fn a_conversation_a_zone_shows_is_marked_open_and_choosing_it_shows_the_zone() {
     real.w.action("picker_confirm");
     assert_eq!(real.w.tabs(), (2, Some(1)), "the zone's tab is active");
     assert_eq!(real.w.focus(), "agent stop=prompt", "the zone has focus");
-    assert!(real.starts.take_asked().is_empty(), "an agent was started");
+    assert!(real.starts.take_agents().is_empty(), "an agent was started");
     assert_eq!(recorded(&work.join("zone.jsonl"), "initialize").len(), 1, "the agent was started again");
 
     real.w.action("agent_conversations");
@@ -1286,7 +1286,7 @@ fn a_stopped_zones_conversations_take_a_choice_in_place() {
     real.w.action("picker_confirm");
     real.until_ready();
     assert_eq!((real.w.line("zones"), real.w.tabs()), (None, (2, Some(1))), "in place, no split");
-    let asked = real.starts.take_asked();
+    let asked = real.starts.take_agents();
     assert!(matches!(asked.as_slice(), [NewAgent::Spawn { .. }, NewAgent::Choosing { launch: None, .. }]), "{asked:?}");
     let second = work.join("second.jsonl");
     assert_eq!(resumed(&second), [serde_json::json!("c1")], "c1 wasn't resumed");
@@ -1319,7 +1319,7 @@ fn a_stopped_zones_new_conversation_starts_a_new_session() {
     let second = work.join("second.jsonl");
     assert_eq!((recorded(&second, "session/new").len(), resumed(&second)), (1, Vec::new()), "a new conversation");
     assert_eq!(real.w.lines_of("entry"), Vec::<String>::new(), "the old conversation stayed");
-    assert_eq!(real.starts.take_asked().len(), 1, "the window started the new session");
+    assert_eq!(real.starts.take_agents().len(), 1, "the window started the new session");
     real.stop();
 }
 
@@ -1379,7 +1379,7 @@ fn an_agent_launched_to_continue_resumes_the_first_listed_conversation() {
     let record = real.core.work().join("latest.jsonl");
     real.w.launch_choosing("Fake", LaunchChoice::Last);
     real.until_ready();
-    let asked = real.starts.take_asked();
+    let asked = real.starts.take_agents();
     assert!(matches!(asked.as_slice(), [NewAgent::Choosing { launch: Some(LaunchChoice::Last), .. }]), "{asked:?}");
     assert_eq!(resumed(&record), [serde_json::json!("c1")], "the first listed wasn't continued");
     assert_eq!((recorded(&record, "initialize").len(), recorded(&record, "session/new").len()), (1, 0), "one start, no new conversation");

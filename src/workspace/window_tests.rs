@@ -19,6 +19,9 @@ mod agents;
 mod fed;
 /// Fed tabs whose output a real core's sessions send (task 5.5).
 mod served;
+/// Tabs and splits started through the window's `Starts`, their
+/// terminals fed (tasks 6.1 and 6.2).
+mod started;
 
 /// A window of one message-terminal tab, under a config of its own.
 struct Window {
@@ -41,6 +44,14 @@ impl Window {
     /// `starts`. The app has a session store that owns no state file, so
     /// the title tick a test's clock reaches records nothing.
     fn with_starts(toml: &str, starts: Starts) -> Self {
+        let launch = Launch::Attach { session: 1, target: Box::new(Err("first".into())) };
+        Self::launched(toml, launch, starts)
+    }
+
+    /// As [`Window::with_starts`], the window opening `launch` as `main`
+    /// opens its first window's: a launch request's tab, or a recorded
+    /// window, starting its sessions through `starts`.
+    fn launched(toml: &str, launch: Launch, starts: Starts) -> Self {
         let app = gpui::TestAppContext::single();
         let loaded = Config::parse(toml).expect("the test config");
         let mut findings = loaded.findings;
@@ -56,10 +67,7 @@ impl Window {
             notices
         });
         let mut app = app;
-        let (ws, cx) = app.add_window_view(|window, cx| {
-            let launch = Launch::Attach { session: 1, target: Box::new(Err("first".into())) };
-            Workspace::new(launch, "test".into(), starts, window, cx)
-        });
+        let (ws, cx) = app.add_window_view(|window, cx| Workspace::new(launch, "test".into(), starts, window, cx));
         let cx: &'static mut VisualTestContext = Box::leak(Box::new(cx.clone()));
         let mut this = Self { ws, cx, notices };
         this.focus_terminal();
