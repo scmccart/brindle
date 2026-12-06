@@ -675,7 +675,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Asserts: on Windows, a PNG attached by `--attach-file` reaches the agent as image content of its MIME type and hash, kept, the window idle after the turn.
 - Verdict: MOVE
 - Why: Judges: A KEEP, B MOVE. An upload through the Windows pipe and core is already run by agreed `KEEP` `windows-agent-attach` (a text output); the image kind differs in the core's handling, which the real-process image tests cover, and in `--attach-file` reading a path, a platform-neutral read. The motion clock is the view fixture's. No Windows-inherent assertion; with no staying Windows image upload it is a `MOVE`, not `PARTS`, because the motion check has no lower test yet.
-- Lower tier: a `client-real-core` test in the Windows `cargo test` job: upload a PNG, prompt with it, assert the agent's image part and the kept file's hash; `src/agent/view/tests.rs::a_send_with_an_image_lets_the_motion_clock_go_at_the_turns_end` (written when `agent-image-attach` moved).
+- Lower tier: the client-real-core test `src/agent/view/tests/real_core/images.rs::a_dropped_png_goes_to_the_agent_as_image_content` (a PNG dropped on the zone as `--attach-file` drops it, uploaded through the client, the agent's image part and the kept file's hash, the motion clock let go), which isn't platform-gated; `src/agent/view/tests.rs::a_send_with_an_image_lets_the_motion_clock_go_at_the_turns_end` (written when `agent-image-attach` moved). Its registration is in `win.rs`, so the move is task 3.8's, which checks the Windows job's output lists that test as run.
 - Harness: client-real-core, view-fixture
 - Join held by: n/a
 - Confidence: medium
@@ -690,16 +690,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: medium
 - Hash: bd5dbfd9281e
-
-### agent-image-queue
-- Asserts: an image attached and sent during a turn waits with its prompt (`attachments=1`) and reaches the agent as image content with its hash at the turn's end; a discarded one's kept file is removed.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The waiting image is held by `agent-image-restore` and its sending later is real-process (`a_waiting_prompt_keeps_its_image_across_a_core_restart` asserts the second prompt's image hash); the discard is real-process for a text only (`a_discarded_prompt_leaves_no_kept_text`), and an unqueue through the client to a real core is sent by no staying case. Both missing pieces are buildable.
-- Lower tier: a real-process assertion that a discarded prompt's image leaves no file; a `client-real-core` test unqueuing a waiting prompt with an uploaded image.
-- Harness: client-real-core, real-process
-- Join held by: n/a
-- Confidence: medium
-- Hash: 9d5b76faf207
 
 ### agent-image-restore
 - Asserts: quit with a sent image in the conversation and a waiting prompt's image; the relaunched zone shows the entry's image line (`name="one.png" bytes=2048 state=closed`) and the waiting prompt, both files are still kept with their hashes, and one prompt was sent.

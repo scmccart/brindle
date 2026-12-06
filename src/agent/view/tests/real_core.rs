@@ -51,6 +51,8 @@ mod plans;
 /// Task 3.6's: an `@` word's files, and kept texts queued, held, discarded,
 /// and kept where the config says.
 mod attach;
+/// Task 3.6's: images sent at once, waiting, and discarded.
+mod images;
 
 /// The kinds of the transcript events the client delivered, in order.
 type Kinds = Arc<Mutex<Vec<String>>>;

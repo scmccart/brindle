@@ -301,7 +301,6 @@ fn unix() -> Vec<Case> {
         display("agent-attach-bounds", attach::bounds).needs_fake_agent(),
         display("agent-attach-restore", attach::restore).needs_fake_agent(),
         display("agent-image-bounds", images::bounds).needs_fake_agent(),
-        display("agent-image-queue", images::queue).needs_fake_agent(),
         display("agent-image-restore", images::restore).needs_fake_agent(),
         display("agent-text-large", images::text_large).needs_fake_agent(),
     ]
