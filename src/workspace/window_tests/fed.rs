@@ -227,6 +227,168 @@ fn a_progress_report_in_two_writes_sets_the_tabs_bar_and_notifies_nothing() {
     assert_eq!(w.notices.take(), Vec::<String>::new(), "a progress report notified");
 }
 
+// ---- notifications (e2e `notify-*`) ----
+
+/// An OSC 2 title for a fed tab, which its notifications name.
+const HOST: &[u8] = b"\x1b]2;host\x07";
+
+/// `ESC ] 99 ; <body> ST` for each body, in order.
+fn osc99(bodies: &[&str]) -> Vec<u8> {
+    bodies.iter().map(|body| format!("\x1b]99;{body}\x1b\\")).collect::<String>().into_bytes()
+}
+
+/// A window active on a desktop, its fed tab titled `host`, with
+/// notifications for every tab and `extra` added to `[notifications]`.
+fn notifying(extra: &str) -> (Window, Sink) {
+    let (mut w, mut sink) = Window::with_fed_tab(&format!("{SHELL}\n{ALWAYS}{extra}"));
+    w.activate();
+    w.output(&mut sink, HOST);
+    assert_eq!(w.line("tab 2").as_deref(), Some("\"host\" (active)"), "the tab's title");
+    (w, sink)
+}
+
+/// `notify-osc-local`: with `when = "always"`, OSC 777 and OSC 9 from the
+/// active tab of an active window notify, each naming the tab's title, and
+/// ConEmu's `9;4` progress and `9;9` directory notify nothing.
+#[test]
+fn osc_777_and_9_notify_with_the_tabs_title_and_conemus_reports_dont() {
+    let (mut w, mut sink) = notifying("");
+    w.output(&mut sink, b"\x1b]777;notify;Build;done; 0 errors\x07\x1b]9;4;1;50\x07\x1b]9;9;/tmp\x07\x1b]9;Ping\x07");
+    assert_eq!(w.notices.take(), ["osc777\tBuild \u{2014} host\tdone; 0 errors", "osc9\thost\tPing"]);
+}
+
+/// `notify-background-tab`: with the default `when = "unfocused"`, twenty
+/// bells and an OSC 777 from a tab behind a newer active one notify one
+/// bell and one OSC 777, both naming the tab. The window is active, so the
+/// same from the active tab notifies nothing: the tab's being behind is
+/// what notifies.
+#[test]
+fn a_bell_storm_and_an_osc_777_from_a_background_tab_notify_once_each() {
+    let (mut w, mut behind) = Window::with_fed_tab(SHELL);
+    w.output(&mut behind, b"\x1b]2;behind\x07");
+    let mut front = w.add_fed_tab();
+    assert_eq!(w.tabs(), (3, Some(2)), "the newer tab active");
+    w.activate();
+    let storm = format!("{}\x1b]777;notify;Build;done\x07", "\x07".repeat(20));
+    w.output(&mut front, storm.as_bytes());
+    assert_eq!(w.notices.take(), Vec::<String>::new(), "the active tab's notified");
+    w.output(&mut behind, storm.as_bytes());
+    let mut got = w.notices.take();
+    got.sort();
+    assert_eq!(got, ["bell\tbehind\tBell", "osc777\tBuild \u{2014} behind\tdone"]);
+}
+
+/// `notify-osc99-chunks`: a notification in three chunks (its title, then
+/// its body in two), one in base64 cut mid-quad, and one with
+/// `o=invisible` from the active tab, which isn't shown.
+#[test]
+fn osc_99_chunks_are_joined_and_an_invisible_one_from_the_active_tab_isnt_shown() {
+    let (mut w, mut sink) = notifying("");
+    let chunks = [
+        "i=b:d=0;Build",
+        "i=b:d=0:p=body;3 failed",
+        "i=b:p=body;, 9 passed",
+        "i=s:d=0:e=1;SGV",
+        "i=s:e=1;sbG8=",
+        "o=invisible;hidden",
+    ];
+    w.output(&mut sink, &osc99(&chunks));
+    assert_eq!(w.notices.take(), ["osc99\tBuild \u{2014} host\t3 failed, 9 passed\ti=b", "osc99\tHello \u{2014} host\t\ti=s"]);
+}
+
+/// `notify-osc99-update`: an update with the same id replaces the open
+/// notification, an unnamed one never does, the program's `p=close` closes
+/// it, and an unknown id's close does nothing.
+#[test]
+fn an_osc_99_update_replaces_by_id_and_a_close_closes_a_known_id() {
+    let (mut w, mut sink) = notifying("");
+    w.output(&mut sink, &osc99(&["i=job;Running", "i=job;Failed", ";Unnamed", "i=job:p=close;", "i=gone:p=close;"]));
+    assert_eq!(w.notices.take(), [
+        "osc99\tRunning \u{2014} host\t\ti=job",
+        "osc99\tFailed \u{2014} host\t\ti=job\treplaces",
+        "osc99\tUnnamed \u{2014} host\t",
+        "close\tosc99\ti=job",
+    ]);
+}
+
+/// `notify-osc99-query`: the capability query is answered on the tab's
+/// terminal, byte for byte (on Linux with urgency, expiry and buttons, as
+/// the D-Bus sink answers before the server has been asked; on Windows
+/// without urgency and expiry), and notifies nothing.
+#[test]
+fn an_osc_99_query_is_answered_with_the_platforms_caps_and_notifies_nothing() {
+    let (mut w, mut sink) = notifying("");
+    w.output(&mut sink, &osc99(&["i=q:p=?;"]));
+    let caps = if cfg!(windows) {
+        "a=focus,report:o=always,unfocused,invisible:p=title,body,?,close,alive,buttons:c=1:s=system,silent"
+    } else {
+        "a=focus,report:o=always,unfocused,invisible:u=0,1,2:p=title,body,?,close,alive,buttons:c=1:w=1:s=system,silent"
+    };
+    assert_eq!(String::from_utf8_lossy(&w.written()), format!("\x1b]99;i=q:p=?;{caps}\x1b\\"), "the reply");
+    assert_eq!(w.notices.take(), Vec::<String>::new(), "a query notified");
+}
+
+/// `notify-osc99-alive`: `p=alive` lists the terminal's open notifications,
+/// oldest first; the program's close of one raised with `c=1` writes its
+/// close report and takes it off the list.
+#[test]
+fn osc_99_alive_lists_the_open_ones_and_a_close_reports_and_drops_one() {
+    let (mut w, mut sink) = notifying("");
+    w.output(&mut sink, &osc99(&["i=a:c=1;First", "i=b;Second"]));
+    let mut replies = Vec::new();
+    for request in ["i=x:p=alive;", "i=a:p=close;", "i=x:p=alive;"] {
+        let before = w.written().len();
+        w.output(&mut sink, &osc99(&[request]));
+        replies.push(String::from_utf8_lossy(&w.written()[before..]).into_owned());
+    }
+    assert_eq!(replies, ["\x1b]99;i=x:p=alive;a,b\x1b\\", "\x1b]99;i=a:p=close;\x1b\\", "\x1b]99;i=x:p=alive;b\x1b\\"]);
+    assert_eq!(w.notices.take(), [
+        "osc99\tFirst \u{2014} host\t\ti=a",
+        "osc99\tSecond \u{2014} host\t\ti=b",
+        "close\tosc99\ti=a",
+    ]);
+}
+
+/// `notify-osc99-off`: with `osc99 = false` a notification shows nothing
+/// and a query gets no reply: the first thing the program reads is the
+/// answer to the device attributes request after it (kitty's way to tell
+/// a terminal without OSC 99).
+#[test]
+fn with_osc_99_off_nothing_notifies_and_the_da1_answer_comes_first() {
+    let (mut w, mut sink) = notifying("osc99 = false\n");
+    let mut output = osc99(&[";hidden", "i=q:p=?;"]);
+    output.extend_from_slice(b"\x1b[c");
+    w.output(&mut sink, &output);
+    let written = String::from_utf8_lossy(&w.written()).into_owned();
+    assert!(written.starts_with("\x1b[?") && !written.contains("\x1b]99"), "the first reply should be DA1's: {written:?}");
+    assert_eq!(w.notices.take(), Vec::<String>::new(), "with osc99 off");
+}
+
+/// `notify-osc99-buttons`: buttons, split on U+2028, are sent with the
+/// notification: at most four, the fifth dropped, an empty label skipped;
+/// an update without `p=buttons` has none.
+#[test]
+fn osc_99_buttons_are_at_most_four_and_an_update_without_them_has_none() {
+    let (mut w, mut sink) = notifying("");
+    let buttons = format!("i=p:a=report:d=0:p=buttons;{}", ["Allow", "Deny", "", "Three", "Four", "Five"].join("\u{2028}"));
+    w.output(&mut sink, &osc99(&[&buttons, "i=p;Run cargo test?", "i=p;Ran"]));
+    assert_eq!(w.notices.take(), [
+        "osc99\tRun cargo test? \u{2014} host\t\ti=p\tbuttons=Allow|Deny|Three|Four",
+        "osc99\tRan \u{2014} host\t\ti=p\treplaces",
+    ]);
+}
+
+/// `notify-osc99-silent`: `s=silent` (base64 `c2lsZW50`) is sent silent, a
+/// named sound isn't, and on Linux `u=2` is sent critical (a toast has no
+/// urgency).
+#[test]
+fn osc_99_silent_is_flagged_and_a_named_sound_isnt() {
+    let (mut w, mut sink) = notifying("");
+    w.output(&mut sink, &osc99(&["s=c2lsZW50:u=2;Synced", "s=d2FybmluZw==;Warned"]));
+    let silent = if cfg!(windows) { "\tsilent" } else { "\tsilent\turgency=critical" };
+    assert_eq!(w.notices.take(), [format!("osc99\tSynced \u{2014} host\t{silent}"), "osc99\tWarned \u{2014} host\t".to_string()]);
+}
+
 // ---- Rename Tab (e2e `commands-rename-tab`) ----
 
 /// `commands-rename-tab`: Rename Tab with `  server  ` titles the tab

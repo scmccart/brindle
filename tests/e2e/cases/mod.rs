@@ -137,16 +137,7 @@ fn unix() -> Vec<Case> {
         display("shell-script-line-bash", shell::script_line_bash),
         display("shell-script-line-zsh", shell::script_line_zsh),
         display("shell-script-line-fish", shell::script_line_fish),
-        display("notify-osc-local", notify::osc_local),
-        display("notify-background-tab", notify::background_tab),
         display("notify-log-at-exit", notify::log_at_exit),
-        display("notify-osc99-chunks", notify::osc99_chunks),
-        display("notify-osc99-update", notify::osc99_update),
-        display("notify-osc99-query", notify::osc99_query),
-        display("notify-osc99-alive", notify::osc99_alive),
-        display("notify-osc99-off", notify::osc99_off),
-        display("notify-osc99-buttons", notify::osc99_buttons),
-        display("notify-osc99-silent", notify::osc99_silent),
         display("status-local", status::local),
         display("progress-zones", progress::zones),
         display("progress-bar-colour", progress::bar_colour),
@@ -310,9 +301,9 @@ fn cells(out: &Output) -> Result<Cells> {
 }
 
 /// A file in the case's directory that a command typed into a bash tab
-/// waits for before it goes on, and that a later step's command creates:
-/// what the first command does next happens only after that step, however
-/// slowly the steps run.
+/// waits for before it goes on, and that the case creates later: what the
+/// command does next happens only after that, however slowly the steps
+/// run.
 struct Gate(std::path::PathBuf);
 
 impl Gate {
@@ -323,11 +314,6 @@ impl Gate {
     /// A bash command that returns once the file exists.
     fn wait(&self) -> String {
         format!("while [ ! -e '{}' ]; do sleep 0.1; done", self.0.display())
-    }
-
-    /// A command line, Enter included, that creates the file.
-    fn open(&self) -> String {
-        format!("touch '{}'\r", self.0.display())
     }
 }
 
