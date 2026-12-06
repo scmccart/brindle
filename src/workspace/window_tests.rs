@@ -37,7 +37,8 @@ impl Window {
         });
         let mut app = app;
         let (ws, cx) = app.add_window_view(|window, cx| {
-            Workspace::new(Launch::Attach { session: 1, target: Box::new(Err("first".into())) }, "test".into(), window, cx)
+            let launch = Launch::Attach { session: 1, target: Box::new(Err("first".into())) };
+            Workspace::new(launch, "test".into(), Starts::Server, window, cx)
         });
         let cx: &'static mut VisualTestContext = Box::leak(Box::new(cx.clone()));
         let mut this = Self { ws, cx };

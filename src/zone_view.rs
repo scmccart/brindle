@@ -46,6 +46,9 @@ use crate::motion::{self, Motion};
 pub use crate::zone_tree::{Direction, SplitAxis, ZoneId, ZoneTree, split_target};
 
 mod login;
+mod starts;
+
+pub use starts::{NewAgent, Starts};
 
 /// Height of a zone card's header bar, shown when a tab has 2+ zones, its
 /// bottom line included (`brindle_ui::CARD_HEADER_HEIGHT`).
@@ -713,6 +716,8 @@ pub struct ZoneTreeView {
     /// frame, in window coordinates, for placing a menu opened from a key.
     /// Recorded while the frame is drawn, so without a notify.
     laid_out: Rc<RefCell<LaidOut>>,
+    /// How a split starts its new zone's session: the window's.
+    starts: Starts,
 }
 
 /// See [`ZoneTreeView::laid_out`].
@@ -743,17 +748,18 @@ impl EventEmitter<LinkFailed> for ZoneTreeView {}
 impl EventEmitter<ConfirmLink> for ZoneTreeView {}
 
 impl ZoneTreeView {
-    /// Creates a `ZoneTreeView` with a single initial zone, of `spec`.
-    pub fn new(spec: ZoneSpec, start: ZoneStart, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// Creates a `ZoneTreeView` with a single initial zone, of `spec`, whose
+    /// splits start their sessions through `starts`.
+    pub fn new(spec: ZoneSpec, start: ZoneStart, starts: Starts, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let id = ZoneId(1);
-        let mut this = Self::empty(ZoneTree::new(id), id, 2, cx);
+        let mut this = Self::empty(ZoneTree::new(id), id, 2, starts, cx);
         Self::unwant_on_release(cx);
         this.insert_zone(id, spec, start, window, cx);
         this
     }
 
     /// A tree of no zones yet, `tree` its shape.
-    fn empty(tree: ZoneTree, active: ZoneId, next_id: u64, cx: &mut Context<Self>) -> Self {
+    fn empty(tree: ZoneTree, active: ZoneId, next_id: u64, starts: Starts, cx: &mut Context<Self>) -> Self {
         Self {
             tree,
             zones: HashMap::new(),
@@ -765,6 +771,7 @@ impl ZoneTreeView {
             notifying: None,
             strip_height: 0.0,
             laid_out: Rc::default(),
+            starts,
         }
     }
 
@@ -781,16 +788,18 @@ impl ZoneTreeView {
     }
 
     /// Creates a `ZoneTreeView` from a restored split tree and the zones
-    /// started for each leaf, each of its own profile on its own host.
+    /// started for each leaf, each of its own profile on its own host; its
+    /// splits start their sessions through `starts`.
     pub fn from_restored(
         tree: ZoneTree,
         zones: Vec<(ZoneId, ZoneSpec, ZoneStart)>,
         active: ZoneId,
+        starts: Starts,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let max_id = zones.iter().map(|(id, ..)| id.0).max().unwrap_or(1);
-        let mut this = Self::empty(tree, active, max_id + 1, cx);
+        let mut this = Self::empty(tree, active, max_id + 1, starts, cx);
         Self::unwant_on_release(cx);
         for (id, spec, start) in zones {
             this.insert_zone(id, spec, start, window, cx);
@@ -1435,7 +1444,14 @@ impl ZoneTreeView {
                 ZoneStart::Terminal(cx.new(|cx| Terminal::spawn(&profile, &host, None, cwd, &config, cx)))
             }
             ProfileKind::Agent => {
-                ZoneStart::Agent(cx.new(|cx| Agent::spawn(&profile, &host, cwd, OpenedBy::Window, None, cx)))
+                let request = NewAgent::Spawn {
+                    profile: profile.clone(),
+                    host: host.clone(),
+                    cwd,
+                    opened: OpenedBy::Window,
+                    first: None,
+                };
+                ZoneStart::Agent(self.starts.agent(request, cx))
             }
         };
         self.insert_split(target, axis, ZoneSpec::of(profile, host, &config), start, window, cx);
@@ -2257,7 +2273,7 @@ mod tests {
         let agent = zone.agent.clone();
         let profile = Profile::default_shell();
         let spec = ZoneSpec { profile, host: Host::Local, theme: Theme::default(), font_size: None };
-        let (view, cx) = app.add_window_view(|window, cx| ZoneTreeView::new(spec, ZoneStart::Agent(agent), window, cx));
+        let (view, cx) = app.add_window_view(|window, cx| ZoneTreeView::new(spec, ZoneStart::Agent(agent), Starts::Server, window, cx));
         let mut zone = zone;
         zone.feed(&[ready()]);
         settle(cx);
@@ -2325,7 +2341,7 @@ mod tests {
         ) -> Self {
             let start = app.update(start);
             let spec = ZoneSpec { profile, host: Host::Local, theme, font_size: None };
-            let (view, cx) = app.add_window_view(|window, cx| ZoneTreeView::new(spec, start, window, cx));
+            let (view, cx) = app.add_window_view(|window, cx| ZoneTreeView::new(spec, start, Starts::Server, window, cx));
             let cx: &'static mut gpui::VisualTestContext = Box::leak(Box::new(cx.clone()));
             let (menus, exited) = (Rc::<RefCell<Vec<Vec<bool>>>>::default(), Rc::new(Cell::new(false)));
             let menu_sets = Rc::<RefCell<Vec<Option<Tokens>>>>::default();
@@ -2794,7 +2810,7 @@ mod tests {
             (z1, ZoneSpec { profile: shell, host: Host::Local, theme: dark.clone(), font_size: None }, ZoneStart::Terminal(terminal)),
             (z2, ZoneSpec { profile: fake, host: remote.clone(), theme: light.clone(), font_size: None }, ZoneStart::Agent(agent)),
         ];
-        let (view, cx) = app.add_window_view(|window, cx| ZoneTreeView::from_restored(tree, zones, z2, window, cx));
+        let (view, cx) = app.add_window_view(|window, cx| ZoneTreeView::from_restored(tree, zones, z2, Starts::Server, window, cx));
         settle(cx);
         view.read_with(cx, |view, _| {
             let (first, first_scope) = view.leaf_look(z1, &window_tokens);
@@ -3070,7 +3086,7 @@ mod tests {
         tree.split(z1, SplitAxis::Horizontal, z2);
         let spec = || ZoneSpec { profile: Profile::default_shell(), host: Host::Local, theme: Theme::default(), font_size: None };
         let zones = vec![(z1, spec(), ZoneStart::Terminal(terminal)), (z2, spec(), ZoneStart::Agent(agent))];
-        let (tree_view, cx) = app.add_window_view(|window, cx| ZoneTreeView::from_restored(tree, zones, z1, window, cx));
+        let (tree_view, cx) = app.add_window_view(|window, cx| ZoneTreeView::from_restored(tree, zones, z1, Starts::Server, window, cx));
         zone.feed(&conversation());
         settle(cx);
         let at = cx.debug_bounds("agent-message-content").expect("drawn").center();
@@ -3110,7 +3126,7 @@ mod tests {
             })
             .collect();
         let (smallest, top) = (ids[12], ids[0]);
-        let (view, cx) = app.add_window_view(|window, cx| ZoneTreeView::from_restored(tree, zones, smallest, window, cx));
+        let (view, cx) = app.add_window_view(|window, cx| ZoneTreeView::from_restored(tree, zones, smallest, Starts::Server, window, cx));
         let requests = Rc::<RefCell<Vec<Vec<ActionRow>>>>::default();
         let _menus = cx.update(|_, cx| {
             let requests = requests.clone();
