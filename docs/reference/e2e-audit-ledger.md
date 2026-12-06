@@ -373,36 +373,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 11927079332c
 
-### settings-sections
-- Asserts: the dialog opens on Profiles with the list focused and no `tmux` in its state; ctrl-tab once, twice, three times and four times show Theme, Fonts (focus on `Terminal font`), Clipboard (focus on `Copy on select`) and back to Profiles.
-- Verdict: MOVE
-- Why: Section order and wrap are unit-tested (`src/settings_dialog.rs::opens_on_profiles_and_sections_wrap`), ctrl-tab's binding in the dialog's contexts is unit-tested (`src/actions.rs::settings_list_keys_are_the_lists`), but the focus placed on each section's first stop is the view's `place_focus`/`default_focus`; a dialog test dispatching ctrl-tab through the keymap would assert the same.
-- Lower tier: view integration, new `src/settings_dialog.rs` gpui tests: host the dialog in a modal overlay, simulate ctrl-tab N times, assert `describe` and `focused_label`.
-- Harness: settings-dialog
-- Join held by: n/a
-- Confidence: high
-- Hash: 440856edebdc
-
-### settings-tab-wrap
-- Asserts: in the profile editor, shift-tab from the name reaches the section list, a second wraps to the close X (field="close", focus in settings), and tab twice from there returns to the name, where down does nothing.
-- Verdict: MOVE
-- Why: Wrapping is the focus scope's (`ui/src/primitives/focus_scope.rs` tests), the stop order is `SettingsDialog::stops`, and down in an editor propagating is `move_up_down`; a dialog test with FocusNext/FocusPrev and SettingsDown would fail for the same regressions.
-- Lower tier: view integration, `src/settings_dialog.rs` gpui tests: open the profile editor, dispatch FocusPrev/FocusNext/SettingsDown, assert `focused_label` and `describe`.
-- Harness: settings-dialog
-- Join held by: n/a
-- Confidence: high
-- Hash: 030b848d711c
-
-### settings-escape-menu
-- Asserts: with an unsaved rename and the profile theme select's menu open, one escape closes only the menu (editor kept, name `work`, theme still "follow global"); two escapes discard the editor back to the list; the config is unchanged.
-- Verdict: MOVE
-- Why: The select menu taking Dismiss first and the dialog's `dismiss` stepping back are view behaviour inside the dialog; model escapes are unit-tested (`src/settings_dialog.rs::escape_outcome_per_mode`). A dialog test with ListDown and Dismiss would make the same assertions.
-- Lower tier: view integration, `src/settings_dialog.rs` gpui tests: editor, type into name, FocusNext to Theme, ListDown twice, Dismiss once/twice; assert describe and file.
-- Harness: settings-dialog
-- Join held by: n/a
-- Confidence: high
-- Hash: 60752f4d9999
-
 ### settings-focus-rings
 - Asserts: capture pairs show a focus ring of list size round the profile list on open, after a key following a pointer press, round the theme list after ctrl-pagedown, and round the profile list after ctrl-pageup; the final dump has focus on `list` with keyboard modality.
 - Verdict: KEEP
@@ -410,6 +380,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Lower tier: none
 - Harness: n/a
 - Join held by: n/a
+- Holds the join for: settings-list-stop's ring share (deleted, e2e-move-down task 7.3: the theme list's frame drawing its ring under keyboard modality; its keys moved to `src/workspace/window_tests/settings.rs::a_lists_keys_move_its_selection_and_tab_leaves_it_for_the_first_button`)
 - Confidence: high
 - Hash: d021a303f519
 
@@ -422,26 +393,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: high
 - Hash: 84a7d9c19f7a
-
-### settings-list-stop
-- Asserts: on the theme list, end, home and down select `brindle-light`, tab goes on to the New button, and captures show the theme list's ring; with a second profile, end on the profile list selects `Other` with focus staying on the list.
-- Verdict: SPLIT
-- Why: The ring round the theme list is the same `list_frame` ring under keyboard modality that settings-focus-rings measures on the theme list; the selection keys, tab to New and the profile list's end are dialog dispatch a lower test can reach (model halves unit-tested in `src/settings_dialog.rs::home_and_end_select_the_lists_edges`).
-- Lower tier: ring share PARTS: `ui/src/primitives/focus_visible.rs::ring_shows_for_keyboard_focus_and_on_any_focused_input`; the rest MOVE to `src/settings_dialog.rs` gpui tests: SettingsLast/SettingsFirst/SettingsDown and FocusNext, assert describe and `focused_label`, and SettingsLast on a two-profile list.
-- Harness: settings-dialog
-- Join held by: settings-focus-rings (the theme list's frame drawing its ring under keyboard modality)
-- Confidence: medium
-- Hash: fd2a4e19c98d
-
-### settings-editor-connect-at-launch
-- Asserts: for an ssh profile, seven tab stops reach the "Connect at launch" switch (dump `remote=ssh connect_at_launch=false`, focus stop), space turns it on without writing the config, and a local profile's dump says `remote=none connect_at_launch=-`; a capture is taken but only its existence is checked.
-- Verdict: MOVE
-- Why: Which stops show per kind and the dump fields are unit-tested in `src/settings_dialog/profiles.rs` (the connect_at_launch tests); the stop order and space toggling the focused switch are the dialog view's, reachable in a dialog test. The capture asserts nothing about pixels.
-- Lower tier: view integration, `src/settings_dialog.rs` gpui tests: ssh profile, SettingsEdit, seven FocusNext, simulate space; assert `focused_label`, describe, file unchanged; and a local profile's describe.
-- Harness: settings-dialog
-- Join held by: n/a
-- Confidence: high
-- Hash: 6915f01a3b8b
 
 ### settings-enter-on-button
 - Asserts: with an unsaved rename, four shift-tabs focus Discard and enter discards (list on Shell, config unchanged); after a preview, four shift-tabs reach Cancel and enter closes the dialog, focus on the terminal, background back to BACKGROUND (capture), config unchanged.
@@ -462,26 +413,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: medium
 - Hash: c8ed423c4375
-
-### settings-builtin-theme
-- Asserts: the first theme is `brindle-dark` with `origin=built-in`; e and d on it refuse with "is built in" / "New makes an editable copy" and "is built in and can't be deleted"; the last theme is `e2e-alt` with `origin=custom`, and e opens its editor.
-- Verdict: MOVE
-- Why: Every text and tag is unit-tested in `src/settings_dialog/themes.rs` (`the_edit_key_on_a_built_in_says_new_copies`, `the_delete_key_on_a_built_in_says_why`, `every_theme_is_tagged_built_in_or_custom`), and `list_keys_per_view` maps e and d; the view's `key_down` -> `list_op` and the SettingsFirst/SettingsLast dispatch are not composed below. A dialog test pressing e and d would fail for the same regressions.
-- Lower tier: view integration, `src/settings_dialog.rs` gpui tests: Theme section, SettingsFirst, simulate `e` and `d`, assert describe; SettingsLast, `e`, assert editor.
-- Harness: settings-dialog
-- Join held by: n/a
-- Confidence: high
-- Hash: 4fcf2e584fd8
-
-### settings-section-shortcuts
-- Asserts: ctrl-tab, ctrl-shift-tab, ctrl-pagedown and ctrl-pageup switch sections (with wrap) from every kind of stop: profile list, select, text field, theme list, button, family combobox, Size field, and two switches.
-- Verdict: MOVE
-- Why: The keymap unit test covers the section list, a list and a button's contexts (`src/actions.rs::settings_list_keys_are_the_lists`), not a select, text input, combobox or switch, whose own contexts could shadow the keys; a dialog test focusing each stop and simulating the key through the real keymap makes the same assertion.
-- Lower tier: view integration, `src/settings_dialog.rs` gpui tests with `default_bindings()` bound: for each of the ten stops, simulate the key and assert the shown section.
-- Harness: settings-dialog
-- Join held by: n/a
-- Confidence: high
-- Hash: 014f69dbcd71
 
 ### settings-section-list
 - Asserts: shift-tab from the profile list focuses the section list and captures show its ring; down shows Theme with focus staying; tab goes into the theme list; end, home, up wrap to Clipboard; unsaved profile edits hold the section ("Save or discard"); leaving Theme after a preview restores BACKGROUND with the config unchanged.
