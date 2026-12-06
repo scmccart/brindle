@@ -61,8 +61,9 @@ rules:
     - >-
       Give each behaviour its test in the layer
       docs/architecture/testing-architecture.md names: a unit test, a
-      transcript, a real-process test or a named e2e case. List what only real
-      keys or a pointer can show as a manual check.
+      transcript, a real-process test, a view or Workspace test in a GPUI test
+      window, or, for what only the launched app shows, a named e2e case. List
+      what only real keys or a pointer can show as a manual check.
     - >-
       A task that adds or changes UI names the brindle-ui component it builds
       or the shadcn/ui component or pattern it follows (design R1).

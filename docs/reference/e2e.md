@@ -1,6 +1,6 @@
 # End-to-end suite and the other opt-in tests
 
-Repeatable GUI checks live in `tests/e2e/` as named cases. It's an opt-in `harness = false` test target, so plain `cargo test` skips it. The cases drive Brindle through its debug hooks ([`debug-hooks.md`](debug-hooks.md)); the rules a test must keep are in `docs/architecture/testing-architecture.md`. The CI jobs that run the suite are in [`ci.md`](ci.md), the Windows cases in [`windows.md`](windows.md), and what no case can reach in [`../manual-checks/README.md`](../manual-checks/README.md).
+Repeatable checks of what only the launched app shows (pixels, the window manager, another program, more than one launch, a real shell, the debug hooks) live in `tests/e2e/` as named cases; GUI behaviour a GPUI test window can show is a view or `Workspace` test in `src/` (`testing R13`). The suite is an opt-in `harness = false` test target, so plain `cargo test` skips it. The cases drive Brindle through its debug hooks ([`debug-hooks.md`](debug-hooks.md)); the rules a test must keep are in `docs/architecture/testing-architecture.md`. The CI jobs that run the suite are in [`ci.md`](ci.md), the Windows cases in [`windows.md`](windows.md), and what no case can reach in [`../manual-checks/README.md`](../manual-checks/README.md).
 
 ```sh
 BRINDLE_E2E=1 cargo test --test e2e                  # every case (opens windows: ask first)
@@ -19,7 +19,7 @@ BRINDLE_E2E=1 cargo test --test e2e -- --shard 2/3   # every 3rd selected case, 
 - Expected colors come from the `e2e` theme in the generated test config (`tests/e2e/brindle.rs`), not from built-in themes.
 - Each case's config, dumps, logs, captures (`.ppm`) and transcripts are kept in `target/tmp/e2e/<case>/`.
 - Every run has its own `BRINDLE_STATE_DIR` (`<case>/state`), so nothing touches the real saved session. Quitting leaves local tabs detached in the server, and every launch attaches detached sessions, so when a run exits the harness hangs up the sessions it left detached; `Run::keep_detached()` (the `local-server-*` cases) keeps them for the case or the next run. The Windows cases' `run_with` hangs them up the same way, and `run_keeping` (the restore checks in `windows-pwsh-integration` and `windows-zones`) keeps them. `Run` passes `terminal PROFILE --no-restore` first (`terminal` alone on a restoring run with a command), and `Run::command` passes `-e`, placed last.
-- When a change adds a GUI check, add it as a case here instead of a one-off script.
+- When a change adds a GUI check that only the launched app can show, add it as a case here instead of a one-off script; one a GPUI test window can show is a view or `Workspace` test (`testing R13`). The composed-path holders `testing R19` names stay. A case function marked `// Holds the join for: …` runs the join of cases deleted as covered in parts; its entry in [`e2e-audit-ledger.md`](e2e-audit-ledger.md) names them, and moving or deleting it means judging those joins again.
 
 ## Variables
 

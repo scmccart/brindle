@@ -16,6 +16,10 @@ mod windows;
 #[cfg(windows)]
 pub use windows::*;
 
+mod capability;
+// Not every test file skips for a capability.
+#[allow(unused_imports)]
+pub use capability::*;
 pub mod fake_agent;
 pub mod programs;
 #[cfg(unix)]

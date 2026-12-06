@@ -371,6 +371,7 @@ pub fn close_idle(ctx: &Ctx) -> Result<Outcome> {
 /// `brindle agent Fake -p hi` opens an agent tab that sends `hi` once the
 /// agent is ready; the answer follows it. A relaunch restores the tab on
 /// the same session, showing the turn, and sends nothing again.
+// Holds the join for: agent-copy (docs/reference/e2e-audit-ledger.md).
 pub fn first_prompt(ctx: &Ctx) -> Result<Outcome> {
     let (profile, _) = hello_agent(ctx)?;
     let out = Run::new(ctx, "first")
@@ -608,43 +609,6 @@ pub fn cancel(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
-/// A permission request blocks the turn (`status=blocked`); tab from the
-/// prompt reaches its buttons, reject first though the agent listed allow
-/// first (`agents-zone-attention` decision 4), and enter on one answers
-/// it: the agent gets the option chosen, and the turn goes on to its end.
-/// The dump's entry line keeps the agent's order. The request names a call
-/// the agent never sent, so the server adds its tool entry first, entry 2
-/// (`agents-tool-content`), and the request is entry 3.
-pub fn permission_keys(ctx: &Ctx) -> Result<Outcome> {
-    let received = ctx.dir.join("received.jsonl");
-    let profile = Script::ready(&received)
-        .step("expect session/prompt")
-        .step(ask("p1"))
-        .step(r#"expect-response "p1""#)
-        .step(says("done"))
-        .step(stop("end_turn"))
-        .profile(ctx, "permission")?;
-    let pending = "outcome=pending";
-    let started = |label| Run::new(ctx, label).config(&profile).agent("Fake").first_prompt("hi").wait_for(pending);
-
-    let out = started("focus").key("tab").dump_when("stop=permission:3:reject-once").dump_at(5.0).run()?;
-    waited(&out)?;
-    ensure!(out.dump.agent_field("status") == Some("blocked"), "agent: {:?}", out.dump.agent);
-    ensure!(out.dump.focus_stop.as_deref() == Some("permission:3:reject-once"), "focus: {:?}", out.dump.focus_stop);
-
-    std::fs::remove_file(&received).ok();
-    let out = started("reject").key("tab").key("enter").dump_when("agent \"done\"").dump_when("turn=ended:end_turn").dump_at(7.0).run()?;
-    waited(&out)?;
-    agent_has(&out, "entry 3 permission call=\"call_1\" options=allow-once:\"Allow\"|reject-once:\"Reject\" outcome=selected:reject-once")?;
-    ensure!(out.dump.agent_field("turn") == Some("ended:end_turn"), "agent: {:?}", out.dump.agent);
-    let sent = std::fs::read_to_string(&received).map_err(|e| e.to_string())?;
-    ensure!(
-        sent.lines().any(|l| l.contains("\"id\":\"p1\"") && l.contains("\"optionId\":\"reject-once\"")),
-        "the agent wasn't answered reject-once: {sent}"
-    );
-    Ok(Outcome::Pass)
-}
-
 /// The zone set's `card` token for the `e2e` theme, an agent zone's agent
 /// bubble and an answered permission: `BACKGROUND` (the theme's own,
 /// `Theme::zone_tokens`) mixed 4% towards the foreground.
@@ -723,6 +687,7 @@ pub fn working(ctx: &Ctx) -> Result<Outcome> {
 /// enter: reject comes first) the row is a trace line with neither the
 /// tint nor the card's colour behind it (OpenSpec change
 /// `agents-ui-ai-elements`).
+// Holds the join for: agent-permission-keys (docs/reference/e2e-audit-ledger.md).
 pub fn permission_style(ctx: &Ctx) -> Result<Outcome> {
     use crate::brindle::theme;
     let profile = Script::ready(&ctx.dir.join("received.jsonl"))
@@ -804,6 +769,7 @@ const CONVERSATION: [f32; 4] = [0.0, 0.0, 1.0, 0.8];
 /// set's `muted`; the agent's reply on no surface (no card in the
 /// conversation); a running tool line with no border round it; a failed
 /// one in the destructive colour.
+// Holds the join for: agent-tool-raw (docs/reference/e2e-audit-ledger.md).
 pub fn ai_elements(ctx: &Ctx) -> Result<Outcome> {
     use crate::brindle::theme;
     let profile = Script::ready(&ctx.dir.join("received.jsonl"))
@@ -1052,6 +1018,7 @@ pub fn earlier_page(ctx: &Ctx) -> Result<Outcome> {
 /// shift-pageup reaches the Earlier row, each page goes in front, and the
 /// zone ends up holding every entry with its parts, away from the end,
 /// the motion clock stopped once nothing loads and nothing notified.
+// Holds the join for: agent-tool-page and agent-earlier-reattach (docs/reference/e2e-audit-ledger.md).
 pub fn earlier_scroll(ctx: &Ctx) -> Result<Outcome> {
     let profile = long_conversation(ctx, "long", LONG_ENTRIES as usize, LONG_SIZE, Some(LONG_TITLE))?;
     long_turn_detached(ctx, &profile)?;
@@ -1072,47 +1039,6 @@ pub fn earlier_scroll(ctx: &Ctx) -> Result<Outcome> {
     agent_has(&out, "conversation entries=401 at=away earlier=none")?;
     ensure!(out.dump.motion.as_deref() == Some("stopped"), "motion {:?}", out.dump.motion);
     ensure!(notices(&log).is_empty(), "fetched pages notified: {:?}", notices(&log));
-    Ok(Outcome::Pass)
-}
-
-/// A long conversation attached again after it was fetched to its start
-/// (task 6.4): each attach starts from the newest page, with as many
-/// entries before it as the first, and scrolling up fetches them again.
-pub fn earlier_reattach(ctx: &Ctx) -> Result<Outcome> {
-    let profile = long_conversation(ctx, "long", LONG_ENTRIES as usize, LONG_SIZE, Some(LONG_TITLE))?;
-    long_turn_detached(ctx, &profile)?;
-    let out = Run::new(ctx, "first").config(&profile).restore().keep_detached().dump_when(ENDED).dump_at(6.0).run()?;
-    waited(&out)?;
-    let count = earlier(&out).ok_or("no conversation line")?.to_string();
-    ensure!(count.parse::<u64>().is_ok_and(|n| n > 0), "the first attach's earlier={count}");
-    let scrolled = |label| {
-        let run = Run::new(ctx, label).config(&profile).restore().keep_detached().step_interval(0.2);
-        let run = run.wait_for(ENDED).wait_for(&format!("earlier={count}"));
-        page_ups(run, PAGE_UPS).wait_for("earlier=none").dump_at(30.0).run()
-    };
-    for label in ["fetched", "again"] {
-        let out = scrolled(label)?;
-        waited(&out)?;
-        held_through_the_end(&out, 1)?;
-    }
-    Ok(Outcome::Pass)
-}
-
-/// Copy Last Agent Message puts the agent's last message on the
-/// clipboard, which a paste into the prompt input shows.
-pub fn copy(ctx: &Ctx) -> Result<Outcome> {
-    let (profile, _) = hello_agent(ctx)?;
-    let out = Run::new(ctx, "run")
-        .config(&profile)
-        .agent("Fake")
-        .first_prompt("hi")
-        .wait_for(&answered())
-        .action("copy_last_agent_message")
-        .action("text_input_paste")
-        .dump_at(6.0)
-        .run()?;
-    waited(&out)?;
-    ensure!(out.dump.input.as_ref().map(|i| i.text.as_str()) == Some(HELLO), "input: {:?}", out.dump.input);
     Ok(Outcome::Pass)
 }
 
@@ -2094,6 +2020,7 @@ pub fn queue(ctx: &Ctx) -> Result<Outcome> {
 /// Quitting with an agent waiting on a permission and a prompt waiting
 /// asks nothing; the next launch restores the tab with both, and the
 /// first prompt isn't sent again.
+// Holds the join for: agent-permission-keys, agent-tool-restore, and agent-tool-page (docs/reference/e2e-audit-ledger.md).
 pub fn quit_restore(ctx: &Ctx) -> Result<Outcome> {
     let received = ctx.dir.join("received.jsonl");
     let profile = Script::ready(&received)
@@ -2170,6 +2097,7 @@ pub fn sweep(ctx: &Ctx) -> Result<Outcome> {
 /// The sessions palette lists a detached agent session as an agent with
 /// its activity (`agent · blocked`) and its command; enter attaches it as
 /// an agent tab showing the pending permission; `picker_kill` ends it.
+// Holds the join for: agent-permission-keys (docs/reference/e2e-audit-ledger.md).
 pub fn sessions_palette(ctx: &Ctx) -> Result<Outcome> {
     let received = ctx.dir.join("received.jsonl");
     let profile = Script::ready(&received)
@@ -3122,38 +3050,6 @@ pub fn continue_lost(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
-/// An agent that offered neither `session/load` nor `session/resume`
-/// exits: no Continue conversation button (Tab from the prompt reaches
-/// Conversations…, the first of the other buttons since
-/// `agents-session-list`), the dump says why, and `agent_continue` starts
-/// nothing.
-pub fn continue_none(ctx: &Ctx) -> Result<Outcome> {
-    let (first, _) = records(ctx);
-    let profile = Script::offering(&first, NEITHER)
-        .step("expect session/prompt")
-        .step(says(HELLO))
-        .step(stop("end_turn"))
-        .step("exit 1")
-        .profile(ctx, "agent")?;
-    let out = Run::new(ctx, "run")
-        .config(&profile)
-        .agent("Fake")
-        .first_prompt("hi")
-        .wait_for(EXITED)
-        .wait_for("continue=none:not-offered")
-        .key("tab")
-        .action("agent_continue")
-        .dump_at(7.0)
-        .run()?;
-    waited(&out)?;
-    ensure!(out.dump.focus_stop.as_deref() == Some("conversations"), "no Continue button to Tab to: {:?}", out.dump.focus_stop);
-    let prompt = out.dump.agent.iter().find_map(|line| line.strip_prefix("prompt ")).unwrap_or("");
-    ensure!(prompt.ends_with("actions=conversations,new"), "the other buttons: {:?}", out.dump.agent);
-    ensure!(out.dump.agent_field("state") == Some("exited:1"), "agent: {:?}", out.dump.agent);
-    ensure!(recorded_count(&first, "initialize") == 1, "the agent was started again");
-    Ok(Outcome::Pass)
-}
-
 /// The zone's agent profile removed from the config after its agent
 /// exited: no button, the dump says the profile is gone, and
 /// `agent_continue` starts nothing.
@@ -3208,6 +3104,7 @@ pub fn continue_refused(ctx: &Ctx) -> Result<Outcome> {
 
 /// Quitting with an exited agent that could be continued leaves no session
 /// on the server, and the next launch doesn't bring the zone back.
+// Holds the join for: agent-continue-none (docs/reference/e2e-audit-ledger.md).
 pub fn continue_not_restored(ctx: &Ctx) -> Result<Outcome> {
     let (first, _) = records(ctx);
     let profile = Script::offering(&first, RESUME)
@@ -3745,6 +3642,7 @@ fn tool_line(out: &crate::brindle::Output, entry: u64, want: &str) -> Result {
 /// and hunk lines, the row's summary, its added and removed lines in the
 /// zone set's diff colours; once the call completes the row closes, and
 /// Toggle Tool Details opens it again, where it stays.
+// Holds the join for: agent-tool-restore and agent-tool-page (docs/reference/e2e-audit-ledger.md).
 pub fn tool_diff(ctx: &Ctx) -> Result<Outcome> {
     let done = gate(ctx, "done");
     let profile = Script::ready(&ctx.dir.join("received.jsonl"))
@@ -4061,31 +3959,6 @@ pub fn client_terminal_off(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
-/// A call with only a raw input shows it; a call with content doesn't.
-pub fn tool_raw(ctx: &Ctx) -> Result<Outcome> {
-    let text = r#"[{"type":"content","content":{"type":"text","text":"**patched**"}}]"#;
-    let profile = Script::ready(&ctx.dir.join("received.jsonl"))
-        .step("expect session/prompt")
-        .step(tool_call("c1", "Apply patch", "completed", "[]", r#","rawInput":"*** Begin Patch""#))
-        .step(tool_call("c2", "Apply another", "completed", text, r#","rawInput":"*** Begin Patch""#))
-        .step(says("done"))
-        .step(stop("end_turn"))
-        .profile(ctx, "raw")?;
-    let out = Run::new(ctx, "run")
-        .config(&profile)
-        .agent("Fake")
-        .first_prompt("hi")
-        .dump_when("turn=ended:end_turn")
-        .dump_at(4.0)
-        .run()?;
-    waited(&out)?;
-    ensure!(out.dump.agent_raws(2) == ["which=input \"*** Begin Patch\""], "raw {:?}", out.dump.agent);
-    tool_line(&out, 2, "open=no items=0")?;
-    ensure!(out.dump.agent_raws(3).is_empty(), "a raw value beside content: {:?}", out.dump.agent);
-    ensure!(out.dump.agent_items(3) == ["index=0 kind=text cut=no \"**patched**\""], "items {:?}", out.dump.agent);
-    Ok(Outcome::Pass)
-}
-
 /// A permission request for `call` carrying `content` (a JSON array, or
 /// empty for none), with the JSON-RPC id `id`.
 fn ask_with(id: &str, call: &str, content: &str) -> String {
@@ -4273,94 +4146,6 @@ pub fn tool_bounds(ctx: &Ctx) -> Result<Outcome> {
         items.len(),
         items.last()
     );
-    Ok(Outcome::Pass)
-}
-
-/// A turn holding a running call with a diff and a pending permission
-/// about it: the agent's script, recording what it was sent, never ends it.
-fn diff_then_permission(ctx: &Ctx, name: &str, between: &[String]) -> Result<String> {
-    between
-        .iter()
-        .cloned()
-        .fold(
-            Script::ready(&ctx.dir.join(format!("{name}.jsonl")))
-                .step("expect session/prompt")
-                .step(tool_call("c1", "Edit notes.txt", "in_progress", &format!("[{NOTES_DIFF}]"), "")),
-            Script::step,
-        )
-        .step(ask_with("p1", "c1", ""))
-        .step(format!("wait-file {}", gate(ctx, "never").display()))
-        .profile(ctx, name)
-}
-
-/// What a pending permission showing its call's diff reads as.
-const DIFF_PENDING: &str = "outcome=pending detail=1";
-
-/// Quitting mid-turn with a diff and a pending permission, the next
-/// launch restores the zone with both: the call's diff, shown with the
-/// permission while it waits.
-pub fn tool_restore(ctx: &Ctx) -> Result<Outcome> {
-    let profile = diff_then_permission(ctx, "restore", &[])?;
-    Run::new(ctx, "quit")
-        .config(&profile)
-        .agent("Fake")
-        .first_prompt("hi")
-        .keep_detached()
-        .wait_for(DIFF_PENDING)
-        .action("quit")
-        .expect_exit()
-        .dump_at(8.0)
-        .run()?;
-    let out = Run::new(ctx, "restored").config(&profile).restore().dump_when(DIFF_PENDING).dump_at(5.0).run()?;
-    waited(&out)?;
-    tool_line(&out, 2, &format!("tool call=\"c1\" kind=edit status=in_progress open=permission {NOTES_COUNTS} \"Edit notes.txt\""))?;
-    let items = out.dump.agent_items(2);
-    ensure!(items == [NOTES_ITEM], "items {items:?}");
-    let hunks = out.dump.agent_hunks(2);
-    ensure!(hunks.len() == 1 && hunks[0].contains("\\n-an apple a day\\n+an banana a day\\n"), "hunks {hunks:?}");
-    tool_line(&out, 3, "permission call=\"c1\" options=")?;
-    tool_line(&out, 3, &format!("{DIFF_PENDING} \"Write a file\""))?;
-    Ok(Outcome::Pass)
-}
-
-/// The entries between `agent-tool-page`'s call and its permission: 80
-/// thoughts of 5 KiB and 80 short messages, some 400 KiB, more than a
-/// page (`PAGE_BYTES`, 256 KiB).
-const PAGE_BETWEEN: usize = 160;
-
-/// A session waiting on a permission whose tool call is more than a page
-/// back (design decision 15): attached again, the zone's first entry is
-/// that call, with the entry before it left to fetch, and the permission
-/// shows its diff.
-pub fn tool_page(ctx: &Ctx) -> Result<Outcome> {
-    let turn = long_turn(PAGE_BETWEEN, LONG_SIZE, None);
-    // `long_turn`'s entries, without its prompt and its end.
-    let profile = diff_then_permission(ctx, "page", &turn[1..turn.len() - 1])?;
-    let out = Run::new(ctx, "live")
-        .config(&profile)
-        .agent("Fake")
-        .first_prompt("go")
-        .keep_detached()
-        .dump_when(DIFF_PENDING)
-        .dump_at(8.0)
-        .run()?;
-    waited(&out)?;
-    ensure!(earlier(&out) == Some("none"), "a live zone holds the whole conversation: {:?}", out.dump.agent.last());
-
-    let out = Run::new(ctx, "attached").config(&profile).restore().dump_when(DIFF_PENDING).dump_at(6.0).run()?;
-    waited(&out)?;
-    let ids = entry_ids(&out);
-    let asked = 2 + PAGE_BETWEEN as u64 + 1;
-    ensure!(
-        ids.first() == Some(&2) && ids.last() == Some(&asked),
-        "entry ids {:?}…{:?}, not 2…{asked}",
-        ids.first(),
-        ids.last()
-    );
-    ensure!(earlier(&out) == Some("1"), "earlier={:?} with the call first", earlier(&out));
-    tool_line(&out, 2, &format!("status=in_progress open=permission {NOTES_COUNTS}"))?;
-    ensure!(out.dump.agent_items(2) == [NOTES_ITEM], "items {:?}", out.dump.agent_items(2));
-    tool_line(&out, asked, &format!("{DIFF_PENDING} \"Write a file\""))?;
     Ok(Outcome::Pass)
 }
 

@@ -17,7 +17,7 @@ brindle-remote-agent ────┼──▶ brindle-remote-protocol (remote-pr
 
 - **`brindle`**, the app: GPUI entities, the server's client, config, the composition root (`main.rs`). It depends on all four shared crates and may add dependencies with care.
 - **`brindle-remote-agent`**, the `brindle-remote` helper: the terminal server's roles, the relay, the management commands, and the ACP client its core runs agents with. It depends on `brindle-term-core`, `brindle-remote-protocol` and `brindle-transcript`, never on `gpui` or `brindle-ui`. It alone names `agent-client-protocol-schema`, in `src/acp/` only, so ACP's types never enter Brindle's build.
-- **The two binaries never reference each other.** What both need goes in a shared crate.
+- **The two binaries never reference each other.** What both need goes in a shared crate. The one thing shared another way is test support: a file under `remote-agent/tests/support/` that names only `std` (`capability.rs`, the skip helper) may be included by `#[path]` from the app's `#[cfg(test)]` code, which adds no crate reference and keeps the file inside the trees the test rules scan.
 - **`brindle-ui`**: components and tokens on `gpui` (and the `log` facade). It knows nothing of terminals, config or the `ACTIONS` table.
 - **`brindle-term-core`**: the pure terminal state both sides share (parser, marks, status records, replay, emulator). No IO, no clock, no threads.
 - **`brindle-remote-protocol`**: frames, messages and versions (pure codecs), plus the small platform helpers both sides must agree on (server directory, endpoint names, access checks, scopes).

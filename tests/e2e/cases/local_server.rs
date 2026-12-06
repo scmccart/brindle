@@ -188,17 +188,6 @@ fn cmdline(pid: u32) -> Vec<String> {
     bytes.split(|&b| b == 0).filter(|a| !a.is_empty()).map(|a| String::from_utf8_lossy(a).into_owned()).collect()
 }
 
-/// `pid`'s command line, for messages.
-#[cfg(unix)]
-fn described(pid: u32) -> String {
-    format!("{:?}", cmdline(pid))
-}
-
-#[cfg(windows)]
-fn described(pid: u32) -> String {
-    format!("{:?}", crate::winproc::command_line(pid))
-}
-
 /// `brindle-remote hold`, as the server starts it.
 #[cfg(unix)]
 pub(super) fn is_holder(pid: u32) -> bool {
@@ -333,119 +322,6 @@ fn screen_has(out: &crate::brindle::Output, text: &str) -> Result {
     Ok(())
 }
 
-/// The shell's parent is a holder, and `list` shows its session attached.
-pub fn session(ctx: &Ctx) -> Result<Outcome> {
-    let srv = Server::of(ctx);
-    let found = ctx.dir.join("session-pid");
-    let save = found.clone();
-    let out = Run::new(ctx, "run")
-        .keep_detached()
-        .prompt()
-        .send(&sh("echo shell=$$\r", "\"shell=$PID\"\r"))
-        .call_at(2.0, move |_| {
-            let listed = srv.attached(10.0)?;
-            let sessions = srv.list()?;
-            ensure!(sessions.len() == 1, "sessions: {sessions:?}");
-            let holder = parent(listed.pid)?.ok_or("the shell has no parent")?;
-            ensure!(is_holder(holder), "the shell's parent {holder} is {}, not a holder", described(holder));
-            std::fs::write(&save, listed.pid.to_string()).map_err(|e| e.to_string())
-        })
-        .dump_at(later(5.0))
-        .run()?;
-    let pid = read_pid(&found).ok_or("the session wasn't checked")?;
-    ensure!(out.dump.screen.iter().any(|l| l == &format!("shell={pid}")), "the tab's shell isn't {pid}: {:?}", out.dump.screen);
-    Ok(Outcome::Pass)
-}
-
-/// Closing a tab running `sleep 1000` ends `sleep` and its session; the
-/// other tab's stays attached.
-pub fn close(ctx: &Ctx) -> Result<Outcome> {
-    let srv = Server::of(ctx);
-    let file = ctx.dir.join("sleep-pid");
-    let watched = file.clone();
-    let out = Run::new(ctx, "run")
-        .keep_detached()
-        .action("new_tab")
-        .prompt()
-        .send(&sleeper(ctx, &file, Some("sleeping"))?)
-        .wait_for("sleeping-42")
-        .action("close_tab")
-        .call_at(1.0, move |brindle| {
-            let pid = srv.wait(15.0, "sleep started", || Ok(read_pid(&watched)))?;
-            gone(&srv, 10.0, &[pid])?;
-            listed_when(&srv, 10.0, "the other tab's session alone", |s| s.len() == 1 && s[0].attached)?;
-            ensure!(alive(brindle), "Brindle quit");
-            Ok(())
-        })
-        .dump_at(later(10.0))
-        .run()?;
-    ensure!(out.dump.tabs.len() == 1, "tabs: {:?}", out.dump.tabs);
-    ensure!(read_pid(&file).is_some(), "sleep never started");
-    Ok(Outcome::Pass)
-}
-
-/// Starts `sleep 1000` in two tabs, recording their pids.
-fn two_sleeps(ctx: &Ctx) -> Result<(Run<'_>, [PathBuf; 2])> {
-    let files = [ctx.dir.join("sleep-1"), ctx.dir.join("sleep-2")];
-    let run = Run::new(ctx, "run")
-        .keep_detached()
-        .prompt()
-        .send(&sleeper(ctx, &files[0], None)?)
-        .action("new_tab")
-        .prompt()
-        .send(&sleeper(ctx, &files[1], None)?);
-    Ok((run, files))
-}
-
-fn wait_pids(srv: &Server, files: &[PathBuf; 2]) -> Result<[u32; 2]> {
-    let first = srv.wait(15.0, "the first sleep", || Ok(read_pid(&files[0])))?;
-    let second = srv.wait(15.0, "the second sleep", || Ok(read_pid(&files[1])))?;
-    Ok([first, second])
-}
-
-/// Quitting Brindle leaves every tab's program running, detached.
-pub fn quit(ctx: &Ctx) -> Result<Outcome> {
-    let srv = Server::of(ctx);
-    let (run, files) = two_sleeps(ctx)?;
-    let checked = srv.clone();
-    let watched = files.clone();
-    run.call_at(1.0, move |_| {
-        let pids = wait_pids(&checked, &watched)?;
-        ensure!(pids.iter().all(|&pid| alive(pid)), "the sleeps {pids:?} aren't running");
-        Ok(())
-    })
-    .dump_at(later(6.0))
-    .run()?;
-    let pids = wait_pids(&srv, &files)?;
-    let detached = detached_pids(&srv, 10.0, 2)?;
-    for pid in pids {
-        ensure!(in_session(pid, &detached)?, "sleep {pid} isn't in a detached session's shell {detached:?}");
-    }
-    Ok(Outcome::Pass)
-}
-
-/// Brindle killed (SIGKILL, on Windows `taskkill /F`): its programs keep
-/// running, detached.
-pub fn crash(ctx: &Ctx) -> Result<Outcome> {
-    let srv = Server::of(ctx);
-    let (run, files) = two_sleeps(ctx)?;
-    let checked = srv.clone();
-    let watched = files.clone();
-    run.call_at(1.0, move |brindle| {
-        wait_pids(&checked, &watched)?;
-        kill(brindle)
-    })
-    .dump_at(20.0)
-    .expect_killed()
-    .run()?;
-    let pids = wait_pids(&srv, &files)?;
-    let detached = detached_pids(&srv, 10.0, 2)?;
-    for pid in pids {
-        ensure!(in_session(pid, &detached)?, "sleep {pid} isn't in a detached session's shell {detached:?}");
-    }
-    Ok(Outcome::Pass)
-}
-
 /// Closing a zone ends its program; the tab keeps the other zone, whose
 /// shell quitting then leaves detached.
 pub fn close_zone(ctx: &Ctx) -> Result<Outcome> {
@@ -535,6 +411,7 @@ fn shown_pid(out: &crate::brindle::Output, prefix: &str) -> Result<u32> {
 
 /// Quit, then a plain launch: the tab is back with its shell (same pid)
 /// and its scrollback, and no bell or notification from the replay.
+// Holds the join for: local-server-session and local-server-quit (docs/reference/e2e-audit-ledger.md).
 pub fn reattach_quit(ctx: &Ctx) -> Result<Outcome> {
     let notify = "\n[notifications]\nwhen = \"always\"\n";
     let (live_log, replay_log) = (ctx.dir.join("notify-first.log"), ctx.dir.join("notify-second.log"));
@@ -678,6 +555,7 @@ pub fn context_attach(ctx: &Ctx) -> Result<Outcome> {
 
 /// Brindle killed (SIGKILL, on Windows `taskkill /F`) with a split tab: a
 /// plain launch brings back both zones' sessions, and the left one's output.
+// Holds the join for: local-server-crash (docs/reference/e2e-audit-ledger.md).
 pub fn reattach_crash(ctx: &Ctx) -> Result<Outcome> {
     let srv = Server::of(ctx);
     let saved = ctx.dir.join("pids");
@@ -828,6 +706,7 @@ pub fn reattach_inactive(ctx: &Ctx) -> Result<Outcome> {
 }
 
 /// A tab closed before quitting doesn't come back: its program ended.
+// Holds the join for: local-server-close (docs/reference/e2e-audit-ledger.md).
 pub fn reattach_closed_tab(ctx: &Ctx) -> Result<Outcome> {
     Run::new(ctx, "first")
         .keep_detached()
