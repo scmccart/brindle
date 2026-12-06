@@ -1175,7 +1175,10 @@ pub fn attach_flag(ctx: &Ctx) -> Result<Outcome> {
 }
 
 /// A second Brindle with `FOO=2` gives its tabs `FOO=2`, though the first
-/// Brindle (`FOO=1`) started the server.
+/// Brindle (`FOO=1`) started the server. Only Windows runs it now: on Linux
+/// it is `src/server/client/real_core/sessions.rs`'s
+/// `a_session_gets_its_requests_environment_not_the_cores`.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn env(ctx: &Ctx) -> Result<Outcome> {
     let shown = sh("echo foo-$FOO-x\r", "\"foo-$env:FOO-x\"\r");
     let first = Run::new(ctx, "first").keep_detached().env("FOO", "1").prompt().send(&shown).dump_at(later(8.0));
@@ -1370,7 +1373,10 @@ pub fn replay_quiet(ctx: &Ctx) -> Result<Outcome> {
 }
 
 /// The session's holder killed: the tab stays, with its screen and a
-/// "session lost" line.
+/// "session lost" line. Only Windows runs it now: on Linux it is
+/// `src/server/client/real_core/sessions.rs`'s
+/// `a_session_whose_holder_is_killed_is_lost_to_its_tab`.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn holder_lost(ctx: &Ctx) -> Result<Outcome> {
     let srv = Server::of(ctx);
     let out = Run::new(ctx, "run")
@@ -1511,36 +1517,6 @@ pub fn sink_panic(ctx: &Ctx) -> Result<Outcome> {
         sessions.iter().any(|s| !s.attached && s.pid == shell)
     })?;
     ensure!(alive(shell), "the let-go session's shell {shell} ended with Brindle");
-    Ok(Outcome::Pass)
-}
-
-/// What the case sets `BRINDLE_TEST_HOLDER_PANIC` to: a holder panics
-/// handling an `INPUT` whose bytes hold it.
-const HOLDER_FAULT: &str = "brindle-test-holder-panic";
-
-/// A failure of the session's holder on one input (the fault switch
-/// `BRINDLE_TEST_HOLDER_PANIC`) is reported in the tab as a notice line,
-/// and the session keeps taking input: a command typed after it runs, and
-/// the line is on the screen once.
-pub fn session_error(ctx: &Ctx) -> Result<Outcome> {
-    let out = Run::new(ctx, "run")
-        .env("BRINDLE_TEST_HOLDER_PANIC", HOLDER_FAULT)
-        .prompt()
-        .send(HOLDER_FAULT)
-        .wait_for("the holder failed handling INPUT")
-        .send(&format!("{}\r", echo_sum("ok", 1, 1)))
-        .wait_for("ok-2")
-        .dump_at(later(8.0))
-        .run()?;
-    ensure!(
-        out.dump.wait_timeouts.is_empty() && out.dump.wait_pending.is_empty(),
-        "waits that gave up: {:?}, still waiting: {:?}",
-        out.dump.wait_timeouts,
-        out.dump.wait_pending
-    );
-    let text = out.dump.screen.join("\n");
-    let notices = text.matches("the terminal server: the holder failed handling INPUT").count();
-    ensure!(notices == 1, "the notice is on the screen {notices} times: {text:?}");
     Ok(Outcome::Pass)
 }
 

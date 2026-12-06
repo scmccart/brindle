@@ -1724,7 +1724,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Asserts: a second Brindle started with `FOO=2` gives its tabs `FOO=2`, though the first (`FOO=1`) started the server. Linux and Windows.
 - Verdict: MOVE
 - Why: Judges: A KEEP, B MOVE. The core uses exactly the request's environment, not its own: `remote-agent/tests/core.rs::a_session_gets_exactly_the_requests_environment` starts the core with `FOO=1` and spawns with `FOO=2`, on Linux and (its Windows body) on Windows. Brindle puts its own environment in the request in `spawn_request` (`server_env(std::env::vars_os(), profile)`), tested only on Unix (`src/terminal/mod.rs::server_sessions_get_brindles_environment_with_the_profiles_over_it`). The second process only makes a server started with another environment, which a test does directly, so the multi-process chain falls under the brief's exception once the Brindle link is tested on both platforms.
-- Lower tier: unit, `src/terminal/mod.rs`: a Windows twin of the `server_env` test, and a `spawn_request` test that its env holds this process's own variables (read, never set). Client-real-core in `src/server/client`: a core started with `FOO=1`, a spawn through Brindle's client with a request holding `FOO=2`, the program sees `FOO=2`.
+- Lower tier: unit, `src/terminal/mod.rs::a_local_request_carries_this_processs_environment` (Linux and Windows: a local request carries this process's own variables, read, never set) and `src/terminal/mod.rs::windows_server_sessions_get_brindles_environment_with_the_profiles_over_it`; client-real-core, `src/server/client/real_core/sessions.rs::a_session_gets_its_requests_environment_not_the_cores` (a core started with `FOO=1`, a spawn through Brindle's client with a request holding `FOO=2`, the program prints `FOO=2` and never `FOO=1`; on Linux the core's own `FOO=1` is read from `/proc`), which isn't platform-gated. The Linux registration moved in task 3.7; the Windows one is in `win.rs`, so its move is task 3.8's, which checks the Windows job's output lists that test as run.
 - Harness: unit, client-real-core
 - Join held by: n/a
 - Confidence: medium
@@ -1754,7 +1754,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Asserts: with the session's holder killed, the tab stays with its screen and a "Session lost:" line. Linux and Windows.
 - Verdict: MOVE
 - Why: Judges: A KEEP, B MOVE. The sink's line is `src/terminal/server.rs::a_lost_session_says_why_on_screen`. A real core reporting a holder's loss to Brindle's client, which calls the sink's `lost`, is run by no staying case; a client-real-core test kills the holder and checks the sink is told. A's reason is that composition.
-- Lower tier: client-real-core: kill a session's holder and check the session's sink is told it was lost, its text in a `Terminal`.
+- Lower tier: client-real-core, `src/server/client/real_core/sessions.rs::a_session_whose_holder_is_killed_is_lost_to_its_tab` (Linux: the holder, the session's parent, killed; the sink told `lost` with the core's reason, never `exited`, no output or replay after the loss, the session no longer listed); the line in the tab is `src/terminal/server.rs::a_lost_session_says_why_on_screen`. The test is `cfg(unix)` (it finds the holder through `/proc`). The Linux registration moved in task 3.7; the Windows one is in `win.rs`, so its move is task 3.8's, which needs a Windows body for the test (the holder found by `RealCore::role_pids`).
 - Harness: client-real-core
 - Join held by: n/a
 - Confidence: medium
@@ -1779,16 +1779,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: medium
 - Hash: 183a137291d2
-
-### local-server-session-error
-- Asserts: a holder failing on one input shows a notice line in the tab, once, and the session keeps taking input. Linux only.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The holder reports the fault and keeps running: `remote-agent/tests/holder.rs::a_holder_fault_on_input_reports_an_error_and_both_sessions_keep_running` (with the same fault switch). The client notices a session error once in its tab: `src/server/client/connection.rs::a_session_error_is_noticed_once_in_its_tab`, against a fake link. The real core carrying the holder's error to Brindle's client is client-real-core.
-- Lower tier: client-real-core with the holder fault switch: the error reaches the session's sink once, and later input still runs.
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 39ad84712676
 
 ### local-server-no-core-back
 - Asserts: with the core and holder killed while the server directory can't be read, the tab's lost line says no server came back within 15 s and names `Permission denied`. Linux only.

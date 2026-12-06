@@ -18,8 +18,9 @@
 //!   helper the dial is given and the test's own files. The roles run in no
 //!   systemd scope.
 //! - **The guard**, [`RealCore`]'s drop or [`RealCore::stop`], takes the
-//!   helper away from the dial (else a connection that loses its core
-//!   starts another, `START_AFTER` later), stops the server with
+//!   helper away from the dial (else a connection that loses its core while
+//!   a session or request uses it starts another, `START_AFTER` later),
+//!   stops the server with
 //!   `brindle-remote stop`, waits for its processes to be gone, and fails
 //!   the test when one is still running, as an e2e case's leak check does.
 //! - **Waits** poll within a limit scaled by `BRINDLE_TEST_SLOW`, through
@@ -350,6 +351,36 @@ impl RealCore {
         Some(Self { helpers, endpoint, stopped: false, work, temp, _place: place })
     }
 
+    /// Sets `name` to `value` on every role a dial starts from now on: in
+    /// the core's own environment, and its holders' (`local-server-env`'s
+    /// first Brindle; a fault switch).
+    pub fn set_role_env(&mut self, name: &'static str, value: &str) {
+        self.endpoint.role_env.push((name, value.into()));
+    }
+
+    /// Skips the test ([`Capability::FaultSwitches`]) and returns true when
+    /// the built helper doesn't list the fault switch `switch` (a release
+    /// build lists none); the caller returns.
+    pub fn skip_without_switch(&self, switch: &str) -> bool {
+        let listed = crate::server::hide_window(&mut std::process::Command::new(&self.helpers.server))
+            .arg("--list-fault-switches")
+            .stdin(std::process::Stdio::null())
+            .output();
+        let why = match listed {
+            Ok(output) if output.status.success() => {
+                let text = String::from_utf8_lossy(&output.stdout);
+                if text.lines().any(|line| line.trim() == switch) {
+                    return false;
+                }
+                format!("{} doesn't list {switch} (a release build has none)", self.helpers.server.display())
+            }
+            Ok(output) => format!("{} --list-fault-switches failed: {output:?}", self.helpers.server.display()),
+            Err(error) => format!("can't run {} --list-fault-switches: {error}", self.helpers.server.display()),
+        };
+        skip(Capability::FaultSwitches, &why);
+        true
+    }
+
     /// The endpoint Brindle's dial is given: [`Endpoint::at`] the server
     /// directory, with the helper link and the test's cache.
     pub fn endpoint(&self) -> &Endpoint {
@@ -647,6 +678,20 @@ impl Terminal {
         });
     }
 
+    /// Waits until the tab has heard what `find` picks out, and gives it.
+    pub fn until_heard<T>(&mut self, what: &str, mut find: impl FnMut(&Heard) -> Option<T>) -> T {
+        until(what, HEARD_LIMIT, || {
+            self.take();
+            self.said.iter().find_map(&mut find)
+        })
+    }
+
+    /// Takes what has come, without waiting.
+    pub fn heard(&mut self) -> &[Heard] {
+        self.take();
+        &self.said
+    }
+
     /// Waits until the program has exited, and gives its code.
     pub fn until_exited(&mut self) -> Option<i32> {
         until("the program's exit", HEARD_LIMIT, || {
@@ -666,6 +711,10 @@ pub const OFFER: VersionRange = client::PROTOCOLS;
 /// it gives up, for a test that waits past it (on Linux only).
 #[cfg_attr(not(unix), allow(unused_imports))]
 pub use super::connection::RECONNECT_LIMIT;
+
+// A terminal session's client against the real core: its environment, its
+// holder lost, its holder's fault (OpenSpec change `e2e-move-down`, 3.7).
+mod sessions;
 
 #[cfg(test)]
 mod tests {
