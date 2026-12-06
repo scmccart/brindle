@@ -873,6 +873,30 @@ fn a_cursor_position_query_gets_only_the_clients_reply() {
     assert_eq!(client.exit_code(session), Some(0));
 }
 
+/// A colour query reaches the client, and the program gets one answer:
+/// the client's, since the core's emulator answers nothing (Brindle's
+/// client answers OSC 10 and 11 per pane). The program reads exactly as
+/// many bytes as the client's answer has and prints them, so a reply of
+/// the core's, which would come first, shows in place of the client's.
+/// The Windows twin is `on_windows::a_colour_query_gets_only_the_clients_reply`.
+#[cfg(unix)]
+#[test]
+fn a_colour_query_gets_only_the_clients_reply() {
+    let (_dir, mut client) = core("colour");
+    let answer = b"\x1b]11;rgb:1010/1414/1818\x07";
+    let (session, _) = client.spawn(client_shell(&format!(
+        "stty raw -echo; printf 'ask\\033]11;?\\007'; \
+         got=$(head -c {} | od -An -c | tr -d ' \\n'); printf 'got=%s.\\r\\n' \"$got\"",
+        answer.len()
+    )));
+    client.output_until(session, b"ask\x1b]11;?\x07");
+    client.input(session, answer);
+    let output = client.output_until(session, b".\r\n");
+    let text = String::from_utf8_lossy(&output);
+    assert!(text.contains("got=033]11;rgb:1010/1414/1818\\a."), "{text:?}");
+    assert_eq!(client.exit_code(session), Some(0));
+}
+
 /// What makes a session's emulator panic in a debug core.
 const PANIC_MARKER: &str = "brindle-test-panic-now";
 

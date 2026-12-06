@@ -2409,7 +2409,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Asserts: OSC 4 queries for 4, 196 and 1 each get one reply: the theme's blue, the cube's `ff0000`, the theme's red.
 - Verdict: MOVE
 - Why: Judges: A PARTS, B MOVE. A's join holder `colors-local` moves. B's point on the single reply checks out: `term-core/src/emulator.rs::queries_get_no_reply_and_the_title_resets` feeds `ESC]11;?` but asserts only the title, and `a_colour_query_gets_only_the_clients_reply` sits in `remote-agent/tests/core.rs`'s `mod on_windows`, so nothing on Linux asserts the core answers no colour query.
-- Lower tier: `src/terminal/mod.rs` tests: feed the three OSC 4 queries into a message terminal and assert the replies in `written()`; `remote-agent/tests/core.rs`: a unix twin of `a_colour_query_gets_only_the_clients_reply`.
+- Lower tier: `src/terminal/mod.rs` tests: feed the three OSC 4 queries into a message terminal and assert the replies in `written()`; `remote-agent/tests/core.rs`: a unix twin of `a_colour_query_gets_only_the_clients_reply`, now `remote-agent/tests/core.rs::a_colour_query_gets_only_the_clients_reply` (OSC 11) beside the Windows one.
 - Harness: terminal-feed, real-process
 - Join held by: n/a
 - Confidence: medium
