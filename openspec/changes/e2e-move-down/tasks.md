@@ -25,7 +25,7 @@ Every group ends when `cargo test --workspace`, `cargo clippy --locked --workspa
 - [x] 3.2 Turn `a_real_core_runs_an_agent_session_and_a_broken_one_stays_listed` and `a_real_core_starts_from_a_copy_and_answers` into ordinary tests on the fixture and remove their `#[ignore]`; verify `cargo test --workspace` runs them (not "ignored") and that they pass 20 times in a row in parallel with the rest.
 - [x] 3.3 Document the fixture in `docs/code-map.md` (the client's entry) and `docs/reference/e2e.md`, and note in `docs/reference/ci.md` that the unit jobs now start real cores; verify the documented single-test command runs as written.
 - [x] 3.4 Move B/agent.rs rows 1–17 (turns, streamed chunks, tool calls and output, permissions); verify each event kind the ledger names (`Appended`, `tool_call_update`, output deltas) is asserted through the client against the fake agent's script.
-- [ ] 3.5 Move B/agent.rs rows 18–34 (login states, restarts, continues, exits, cancel, unqueue, resend, usage); verify as above.
+- [x] 3.5 Move B/agent.rs rows 18–34 (login states, restarts, continues, exits, cancel, unqueue, resend, usage); verify as above.
 - [x] 3.6 Move B/agent_options.rs, B/agent_plans.rs, B/attach.rs, and B/images.rs (16 cases: option sets and starting values, plan updates and replays to a second client, uploads); verify the replay cases attach a second client and assert the folded lists and plans.
 - [ ] 3.7 Move B/local_server.rs (3 cases: the client reconnecting to a restarted core and the failure paths); verify each kills or restarts the real core and asserts what the client reports.
 - [ ] 3.8 Move B/win.rs (4 cases) by running the same tests in the Windows job; verify the Windows job's output lists them as run.
