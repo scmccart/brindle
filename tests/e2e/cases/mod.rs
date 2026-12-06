@@ -27,7 +27,6 @@ mod multi_window;
 mod restore;
 mod notify;
 mod palette;
-mod pointer;
 mod profile_menu;
 mod progress;
 mod context;
@@ -37,7 +36,6 @@ mod search;
 mod settings;
 mod shell;
 mod status;
-mod tab_menu;
 mod tabs;
 mod zone_menu;
 mod zones;
@@ -83,11 +81,7 @@ fn unix() -> Vec<Case> {
         display("remote-ssh-restored-closed", remote::ssh_restored_closed),
         display("remote-offline", remote::offline),
         display("remote-palette-slow-host", remote::palette_slow_host),
-        display("colors-local", colors::local),
         display("colors-split-zone", colors::split_zone),
-        display("colors-reload", colors::reload),
-        display("colors-palette", colors::palette),
-        display("colors-palette-reload", colors::palette_reload),
         display("settings-preview", settings::preview),
         display("settings-cancel", settings::cancel),
         display("settings-apply", settings::apply),
@@ -112,9 +106,7 @@ fn unix() -> Vec<Case> {
         display("ui-font-config", fonts::ui_font_config),
         display("multi-process-local", multi_window::second_process_local),
         display("input-settings-tab", input::settings_tab),
-        display("clipboard-right-click-mouse-mode", clipboard::right_click_mouse_mode),
         display("clipboard-right-click-reload", clipboard::right_click_reload),
-        display("clipboard-select-label", clipboard::select_label),
         display("clipboard-copy-to-app", clipboard::copy_to_app),
         display("clipboard-paste-from-app", clipboard::paste_from_app),
         display("clipboard-osc52-to-app", clipboard::osc52_to_app),
@@ -143,12 +135,7 @@ fn unix() -> Vec<Case> {
         display("progress-bar-colour", progress::bar_colour),
         display("context-badge", context::badge),
         display("context-zones", context::zones),
-        display("pointer-query", pointer::query),
-        display("pointer-current", pointer::current),
-        display("pointer-dump", pointer::dump),
-        display("pointer-drag", pointer::drag),
         display("search-local", search::local),
-        display("search-step", search::step),
         display("search-long-query", search::long_query),
         display("search-input-selection", search::input_selection),
         display("search-invalid-regex", search::invalid_regex),
@@ -179,7 +166,6 @@ fn unix() -> Vec<Case> {
         display("profile-menu-pick", profile_menu::pick),
         display("profile-menu-settings", profile_menu::settings),
         display("profile-menu-palette-exclusive", profile_menu::palette_exclusive),
-        display("tab-menu-choose", tab_menu::choose),
         display("zone-menu-items", zone_menu::items),
         display("zone-menu-choose", zone_menu::choose),
         display("local-server-close-zone", local_server::close_zone),

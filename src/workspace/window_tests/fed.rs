@@ -408,3 +408,300 @@ fn a_renamed_tab_keeps_its_title_until_cleared() {
     rename(&mut w, "   ");
     assert_eq!(w.line("tab 2").as_deref(), Some("\"osc-title\" (active)"), "cleared");
 }
+
+/// What the active terminal has written to its program, as text.
+fn replies(w: &mut Window) -> String {
+    String::from_utf8_lossy(&w.written()).into_owned()
+}
+
+// ---- colour queries (e2e `colors-*`) ----
+
+/// The e2e cases' config: the `Shell` profile and the global theme
+/// `theme`, one of two themes with their own colours: `e2e`, and `e2e-alt`,
+/// which differs in its foreground, background, and blue.
+fn themed(theme: &str) -> String {
+    let ansi = r##"["#000000", "#e04040", "#40c040", "#e0e040", "#4080ff", "#d040d0", "#40d0d0", "#d0d0d0",
+        "#606060", "#ff6060", "#60ff60", "#ffff60", "#60a0ff", "#ff60ff", "#60ffff", "#ffffff"]"##;
+    let alt_ansi = ansi.replace("#4080ff", "#3060c0");
+    format!(
+        "theme = \"{theme}\"\n{SHELL}\n[themes.e2e]\nforeground = \"#c0c0c0\"\nbackground = \"#101418\"\nansi = {ansi}\n\n\
+         [themes.e2e-alt]\nforeground = \"#a0a0a0\"\nbackground = \"#282020\"\nansi = {alt_ansi}\n"
+    )
+}
+
+/// The background (OSC 11), foreground (OSC 10), and blue (OSC 4, index 4)
+/// queries, in that order.
+const COLOUR_QUERIES: &[u8] = b"\x1b]11;?\x07\x1b]10;?\x07\x1b]4;4;?\x07";
+
+/// `colors-local`: OSC 11 and OSC 10 queries from a tab's program are
+/// answered, once each, with its theme's background and foreground.
+#[test]
+fn default_colour_queries_are_answered_from_the_tabs_theme() {
+    let (mut w, mut sink) = Window::with_fed_tab(&themed("e2e"));
+    w.output(&mut sink, b"\x1b]11;?\x07\x1b]10;?\x07");
+    assert_eq!(replies(&mut w), "\x1b]11;rgb:1010/1414/1818\x07\x1b]10;rgb:c0c0/c0c0/c0c0\x07");
+}
+
+/// `colors-palette`: OSC 4 queries for 4, 196, and 1 get one reply each:
+/// the theme's blue, the xterm cube's `ff0000`, and the theme's red. (That
+/// the core answers no colour query, so the program reads only this reply,
+/// is `remote-agent/tests/core.rs`'s
+/// `a_colour_query_gets_only_the_clients_reply`: OSC 4 and OSC 11 are the
+/// same event to the core's emulator, which drops it.)
+#[test]
+fn palette_queries_are_answered_from_the_theme_and_the_cube() {
+    let (mut w, mut sink) = Window::with_fed_tab(&themed("e2e"));
+    w.output(&mut sink, b"\x1b]4;4;?\x07\x1b]4;196;?\x07\x1b]4;1;?\x07");
+    assert_eq!(replies(&mut w), "\x1b]4;4;rgb:4040/8080/ffff\x07\x1b]4;196;rgb:ffff/0000/0000\x07\x1b]4;1;rgb:e0e0/4040/4040\x07");
+}
+
+/// `colors-reload` and `colors-palette-reload`: once a reloaded config
+/// makes `e2e-alt` the theme, the open tab's queries are answered with its
+/// background, foreground, and blue. The reload is the `Workspace`'s share
+/// of one (`main.rs`'s `apply_config` sets the settings, then calls
+/// [`Workspace::apply_config`]); `reload-theme-attached` holds the file
+/// rewrite reaching it, and the drawn effect.
+#[test]
+fn colour_queries_after_a_reload_are_answered_from_the_new_theme() {
+    let (mut w, mut sink) = Window::with_fed_tab(&themed("e2e"));
+    w.output(&mut sink, COLOUR_QUERIES);
+    let before = replies(&mut w);
+    assert_eq!(before, "\x1b]11;rgb:1010/1414/1818\x07\x1b]10;rgb:c0c0/c0c0/c0c0\x07\x1b]4;4;rgb:4040/8080/ffff\x07", "before");
+    let alt = Config::parse(&themed("e2e-alt")).expect("the reloaded config").config;
+    w.ws.update_in(w.cx, |ws, _, cx| {
+        cx.set_global(Settings::new(alt, crate::config::ConfigReport { error: None, findings: Vec::new() }, Vec::new()));
+        ws.apply_config(&[], cx);
+    });
+    w.settle();
+    w.output(&mut sink, COLOUR_QUERIES);
+    assert_eq!(
+        &replies(&mut w)[before.len()..],
+        "\x1b]11;rgb:2828/2020/2020\x07\x1b]10;rgb:a0a0/a0a0/a0a0\x07\x1b]4;4;rgb:3030/6060/c0c0\x07",
+        "after the reload"
+    );
+}
+
+// ---- pointer shapes (e2e `pointer-*`) ----
+
+/// `ESC ] 22 ; <body> ST`.
+fn osc22(body: &str) -> String {
+    format!("\x1b]22;{body}\x1b\\")
+}
+
+/// `pointer-query`: the support query `?pointer,crosshair,no-such-name,wait`
+/// is answered `1,1,0,0` (GPUI has no `wait` pointer), byte for byte, to
+/// the tab's program.
+#[test]
+fn the_pointer_support_query_is_answered_byte_for_byte() {
+    let (mut w, mut sink) = Window::with_fed_tab(SHELL);
+    w.output(&mut sink, osc22("?pointer,crosshair,no-such-name,wait").as_bytes());
+    assert_eq!(replies(&mut w), "\x1b]22;1,1,0,0\x1b\\");
+}
+
+/// `pointer-current`: after a push of `grab`, `?__current__` reads `grab`
+/// and the dump shows it on the primary screen; after a push and a pop, a
+/// mixed query on the empty stack reads `0,1,text,default` and the dump has
+/// no pointer line.
+#[test]
+fn current_reads_the_pushed_shape_and_an_empty_stack_reads_the_default() {
+    let (mut w, mut sink) = Window::with_fed_tab(SHELL);
+    w.output(&mut sink, [osc22(">grab"), osc22("?__current__")].concat().as_bytes());
+    assert_eq!(replies(&mut w), "\x1b]22;grab\x1b\\", "after a push of grab");
+    assert_eq!(w.line("pointer").as_deref(), Some("shape=grab screen=primary"), "after a push of grab");
+
+    let (mut w, mut sink) = Window::with_fed_tab(SHELL);
+    w.output(&mut sink, [osc22(">grab"), osc22("<"), osc22("?__current__,pointer,__default__,__grabbed__")].concat().as_bytes());
+    assert_eq!(replies(&mut w), "\x1b]22;0,1,text,default\x1b\\", "a mixed query on an empty stack");
+    assert_eq!(w.line("pointer"), None, "an empty stack");
+}
+
+/// `pointer-dump`: each screen keeps its own stack, in one write as a
+/// program's output comes: `pointer` pushed on the primary screen and
+/// `crosshair` on the alternate show `crosshair` there; leaving it brings
+/// back `pointer`; and `ESC c` empties both, leaving no pointer line on
+/// either screen.
+#[test]
+fn each_screen_keeps_its_pointer_and_a_reset_empties_both() {
+    let (mut w, mut sink) = Window::with_fed_tab(SHELL);
+    w.output(&mut sink, [osc22(">pointer"), "\x1b[?1049h".into(), osc22(">crosshair"), "in-alt".into()].concat().as_bytes());
+    assert_eq!(w.line("pointer").as_deref(), Some("shape=crosshair screen=alternate"), "on the alternate screen");
+    w.output(&mut sink, b"\x1b[?1049lback-home\r\n");
+    assert_eq!(w.line("pointer").as_deref(), Some("shape=pointer screen=primary"), "back on the primary screen");
+    w.output(&mut sink, [osc22(">crosshair"), "\x1bc".into()].concat().as_bytes());
+    assert_eq!(w.line("pointer"), None, "after a reset");
+    w.output(&mut sink, b"\x1b[?1049h");
+    assert_eq!(w.line("pointer"), None, "on the alternate screen after a reset");
+}
+
+/// `pointer-drag`: over a program's crosshair, the frame drawn for a left
+/// press on a cell chooses the text beam, and the one drawn for the release
+/// after a drag (which moves nothing) chooses the crosshair again, with a
+/// selection made. The dump's `--- grid-pointer` is the last drawn frame's
+/// choice, and the test window draws whenever it is dirty, as a real one
+/// gets a frame.
+#[test]
+fn a_selection_drag_over_a_programs_crosshair_shows_the_text_beam_while_held() {
+    let (mut w, mut sink) = Window::with_fed_tab(SHELL);
+    w.output(&mut sink, format!("{}pointer-set\r\n", osc22(">crosshair")).as_bytes());
+    assert_eq!(w.line("grid-pointer").as_deref(), Some("crosshair"), "before the press");
+    let grid = w.grid().expect("the terminal was painted");
+    let (from, to) = (grid.cell_center(0, 0), grid.cell_center(4, 0));
+    w.cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    w.settle();
+    assert_eq!(w.line("pointer").as_deref(), Some("shape=crosshair screen=primary"), "while held: the program's pointer");
+    assert_eq!(w.line("grid-pointer").as_deref(), Some("text"), "while held");
+    w.cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    w.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    w.settle();
+    assert!(w.line("selection").is_some(), "the drag selected nothing: {}", w.dump());
+    assert_eq!(w.line("grid-pointer").as_deref(), Some("crosshair"), "after the release");
+}
+
+// ---- stepping through matches (e2e `search-step`) ----
+
+/// The find line's `field`.
+fn find_field(w: &mut Window, field: &str) -> String {
+    let find = w.line("find").expect("no find line");
+    let prefix = format!("{field}=");
+    find.split(' ').find_map(|f| f.strip_prefix(&prefix)).map(str::to_string).unwrap_or_default()
+}
+
+/// The current match's number and the screen line it is on.
+fn current_match(w: &mut Window) -> (String, String) {
+    let focused = find_field(w, "focused");
+    let row: usize = focused.split(',').next().and_then(|r| r.parse().ok()).unwrap_or_else(|| panic!("focused={focused}"));
+    (find_field(w, "index"), screen(w).get(row).cloned().unwrap_or_default())
+}
+
+/// `search-step`: with `line-1` … `line-300` printed, the search `line-4`
+/// matches `line-4` and `line-40` … `line-49`, the newest current. Next
+/// and previous, dispatched with focus in the find bar's input, bubble to
+/// the terminal: next moves up to number 2 on `line-48`, previous back
+/// down, and previous again wraps to the oldest, number 11 on `line-4`.
+#[test]
+fn next_and_previous_from_the_find_bar_step_through_the_matches_and_wrap() {
+    let (mut w, mut sink) = Window::with_fed_tab(SHELL);
+    w.output(&mut sink, (1..=300).map(|n| format!("line-{n}\r\n")).collect::<String>().as_bytes());
+    w.action("find");
+    w.send("line-4");
+    // The bar counts once its edit has been still for `COUNT_AFTER_EDIT`.
+    w.cx.executor().advance_clock(std::time::Duration::from_millis(100));
+    w.settle();
+    assert_eq!(find_field(&mut w, "count"), "11", "the find line: {:?}", w.line("find"));
+    assert_eq!(current_match(&mut w), ("1".into(), "line-49".into()), "the newest match");
+    // The focused text input, with no overlay open: the find bar's.
+    assert_eq!(w.input().as_deref(), Some("text=\"line-4\" cursor=6 selection=6..6"), "focus isn't in the find bar");
+    w.action("find_next");
+    assert_eq!(current_match(&mut w), ("2".into(), "line-48".into()), "after find_next");
+    w.action("find_previous");
+    assert_eq!(current_match(&mut w), ("1".into(), "line-49".into()), "after find_next, find_previous");
+    w.action("find_previous");
+    assert_eq!(current_match(&mut w), ("11".into(), "line-4".into()), "after wrapping");
+}
+
+// ---- the mouse and the clipboard (e2e `clipboard-right-click-mouse-mode`,
+// `clipboard-select-label`) ----
+
+/// `clipboard-right-click-mouse-mode`: with `right_click = "paste"` and
+/// the program reporting the mouse (DECSET 1000 and 1006 in its output), a
+/// right press and release are reported and paste nothing; shift-right
+/// pastes the clipboard with no report, with nothing selected and over a
+/// selection alike, clearing it, and the label says "pasted".
+#[test]
+fn a_right_click_is_reported_while_the_program_reports_and_shift_pastes() {
+    let (mut w, mut sink) = Window::with_fed_tab(&right_click_pastes(""));
+    copy(&mut w, CLIP);
+    w.output(&mut sink, b"\x1b[?1000h\x1b[?1006hmouse-on\r\n");
+    let mode = w.line("screen").expect("a screen line");
+    assert!(mode.contains("MOUSE_REPORT_CLICK") && mode.contains("SGR_MOUSE"), "the modes: {mode}");
+    w.click(5, 1, MouseButton::Right, Modifiers::none());
+    assert_eq!(replies(&mut w), "\x1b[<2;6;2M\x1b[<2;6;2m", "the right press and release");
+    assert_eq!(w.feedback(), None, "a label after a reported press");
+    let before = w.written().len();
+    w.click(5, 2, MouseButton::Right, Modifiers::shift());
+    assert_eq!(&replies(&mut w)[before..], CLIP, "what the shifted right-click wrote");
+    w.action("select_all");
+    assert!(w.line("selection").is_some(), "select_all selected nothing: {}", w.dump());
+    let before = w.written().len();
+    w.click(5, 3, MouseButton::Right, Modifiers::shift());
+    assert_eq!(&replies(&mut w)[before..], CLIP, "what the shifted right-click over a selection wrote");
+    assert_eq!(w.line("selection"), None, "the shifted press over the selection left it");
+    assert_eq!(w.feedback(), Some(FeedbackKind::Pasted));
+}
+
+/// `clipboard-select-label`: a left drag over printed text selects it;
+/// with `copy_on_select` on it copies the text and the label says
+/// "copied", and with it off the clipboard keeps what it had and no label
+/// shows.
+#[test]
+fn a_drag_selection_copies_with_a_label_only_with_copy_on_select() {
+    for (top, copied) in [("copy_on_select = true\n", true), ("", false)] {
+        let (mut w, mut sink) = Window::with_fed_tab(&format!("{top}{SHELL}"));
+        copy(&mut w, "before");
+        w.output(&mut sink, b"copy-me\r\n");
+        let grid = w.grid().expect("the terminal was painted");
+        // From the first cell's left half, as a drag over a word starts.
+        let start = grid.cell_center(0, 0) - gpui::point(grid.cell_width / 4.0, gpui::px(0.0));
+        w.cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        w.cx.simulate_mouse_move(grid.cell_center(6, 0), MouseButton::Left, Modifiers::none());
+        w.cx.simulate_mouse_up(grid.cell_center(6, 0), MouseButton::Left, Modifiers::none());
+        w.settle();
+        assert_eq!(w.line("selection").as_deref(), Some("\"copy-me\""), "copy_on_select {copied}: the selection");
+        let clipboard = w.cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(clipboard.as_deref(), Some(if copied { "copy-me" } else { "before" }), "copy_on_select {copied}: the clipboard");
+        assert_eq!(w.feedback(), copied.then_some(FeedbackKind::Copied), "copy_on_select {copied}: the label");
+    }
+}
+
+// ---- the tab menu (e2e `tab-menu-choose`) ----
+
+/// A window of fed tabs titled `titles` by their programs' OSC 2, the last
+/// active, and no other tab.
+fn titled_tabs(titles: &[&str]) -> Window {
+    let (mut w, mut sink) = Window::with_fed_tab(SHELL);
+    w.output(&mut sink, format!("\x1b]2;{}\x07", titles[0]).as_bytes());
+    // The window's first tab, a message tab, goes.
+    w.action("activate_tab_1");
+    w.action("close_tab");
+    for title in &titles[1..] {
+        let mut sink = w.add_fed_tab();
+        w.output(&mut sink, format!("\x1b]2;{title}\x07").as_bytes());
+    }
+    w
+}
+
+/// The tabs' titles, each with whether it is active.
+fn tab_titles(w: &mut Window) -> Vec<String> {
+    w.dump().lines().filter_map(|line| Some(line.strip_prefix("--- tab ")?.split_once(' ')?.1.to_string())).collect()
+}
+
+/// `tab-menu-choose`: in the tab menu, Move Tab Left (down, down, enter) on
+/// the second of three tabs makes it the first, still active, with focus
+/// in its terminal; Rename Tab (down, enter) opens the rename prompt
+/// holding the title the program set, with focus in it; and Close Tab
+/// (end, enter) on the last of three closes it, the one before it active.
+#[test]
+fn the_tab_menus_items_move_rename_and_close_the_tab() {
+    let mut w = titled_tabs(&["first", "second", "third"]);
+    assert_eq!(tab_titles(&mut w), ["\"first\"", "\"second\"", "\"third\" (active)"], "the tabs");
+    w.action("activate_tab_2");
+    w.action("open_tab_menu");
+    w.keys("down down enter");
+    assert_eq!(w.block("menu"), None, "the menu is open after Move Tab Left");
+    assert_eq!(tab_titles(&mut w), ["\"second\" (active)", "\"first\"", "\"third\""], "after Move Tab Left");
+    assert_eq!(w.focus(), "terminal", "after Move Tab Left");
+
+    let mut w = titled_tabs(&["first"]);
+    w.action("open_tab_menu");
+    w.keys("down enter");
+    assert_eq!(w.block("menu"), None, "the menu is open after Rename Tab");
+    let (header, _) = w.block("palette").expect("no prompt after Rename Tab");
+    assert!(header.starts_with("prompt \"Rename tab\" text=\"first\""), "the prompt: {header:?}");
+    assert_eq!(w.focus(), "palette", "after Rename Tab");
+
+    let mut w = titled_tabs(&["first", "second", "third"]);
+    w.action("open_tab_menu");
+    w.keys("end enter");
+    assert_eq!(w.block("menu"), None, "the menu is open after Close Tab");
+    assert_eq!(tab_titles(&mut w), ["\"first\"", "\"second\" (active)"], "after Close Tab");
+}

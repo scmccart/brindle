@@ -12,8 +12,6 @@
 //! platforms, whose shell commands come from the helpers below; the Linux
 //! ones skip without `xclip` ([`xclip_skip`]).
 
-use std::path::PathBuf;
-
 use super::step_time;
 use crate::brindle::{Output, Run, config_with};
 use crate::{Ctx, Outcome, Result, ensure};
@@ -49,74 +47,6 @@ fn marks(screen: &[String]) -> usize {
 
 fn run<'a>(ctx: &'a Ctx, label: &'static str) -> Run<'a> {
     Run::new(ctx, label).prompt().send(&set_clipboard())
-}
-
-/// How long after the last step the dumps that check the mouse label are
-/// taken, in seconds and not stretched: the label shows for about 800 ms
-/// and then fades for 200 ms (`terminal/feedback.rs`), so a dump 0.3 s after
-/// the click is inside its shown phase. Brindle's own limit, so it stays
-/// unscaled (`testing R5`).
-const LABEL_SOON: f64 = 0.3;
-
-/// The label's kind in a dump taken [`LABEL_SOON`] after the mouse action,
-/// while it showed. Not checked on Windows, where a click's time isn't known.
-fn expect_label(out: &Output, kind: &str) -> Result {
-    if !cfg!(windows) {
-        ensure!(
-            out.dump.feedback.as_deref() == Some(kind),
-            "the label is {:?}, want {kind:?}; screen {:?}",
-            out.dump.feedback,
-            out.dump.screen
-        );
-    }
-    Ok(())
-}
-
-/// A drag selection with `copy_on_select` on copies, and the label says
-/// copied; with it off the drag copies nothing and shows no label. Linux
-/// only: the drag is the run's last step, which a Windows run can't time.
-pub fn select_label(ctx: &Ctx) -> Result<Outcome> {
-    for (label, top, want) in [("on", "copy_on_select = true\n", Some("copied")), ("off", "", None)] {
-        let run = Run::new(ctx, label).top(top).send(&show(&[(10, "copy-", "me")])).wait_for("copy-me");
-        let out = select_rows(run, 9, 9).dump_after_last_step(LABEL_SOON).run()?;
-        ensure!(out.dump.wait_timeouts.is_empty() && out.dump.wait_pending.is_empty(), "copy_on_select {label}: a wait gave up: {:?} {:?}", out.dump.wait_timeouts, out.dump.wait_pending);
-        ensure!(out.dump.selection.is_some(), "copy_on_select {label}: nothing is selected; screen {:?}", out.dump.screen);
-        ensure!(out.dump.feedback.as_deref() == want, "copy_on_select {label}: the label is {:?}, want {want:?}", out.dump.feedback);
-    }
-    Ok(Outcome::Pass)
-}
-
-/// A shell script in the case directory.
-fn script(ctx: &Ctx, name: &str, body: &str) -> Result<PathBuf> {
-    let path = ctx.dir.join(name);
-    std::fs::write(&path, format!("#!/bin/sh\n{body}")).map_err(|e| e.to_string())?;
-    Ok(path)
-}
-
-/// While a program reports the mouse, a right press is reported and nothing
-/// is pasted. Shift sends it to Brindle instead, which pastes it, with
-/// nothing selected and over a selection alike (clearing it), with no report.
-pub fn right_click_mouse_mode(ctx: &Ctx) -> Result<Outcome> {
-    // `cat -v` shows the reports the terminal sends as they are echoed.
-    let show = script(ctx, "show", "clear\nprintf '\\033[?1000h\\033[?1006h'\nprintf 'mouse-%s\\n' on\nexec cat -v\n")?;
-    let out = run(ctx, "run")
-        .top(PASTE)
-        .send(&format!("sh {}\\r", show.display()))
-        .wait_for("mouse-on")
-        .right_click("5,1")
-        .right_click("shift-5,2")
-        .action("select_all")
-        .right_click("shift-5,3")
-        .dump_after_last_step(LABEL_SOON)
-        .run()?;
-    let text = out.dump.screen.concat();
-    ensure!(out.dump.mode.contains("MOUSE_REPORT_CLICK"), "mouse reporting is off: {}", out.dump.mode);
-    ensure!(text.contains("[<2;6;2M"), "the right press wasn't reported: {text:?}");
-    ensure!(!text.contains("[<2;6;3") && !text.contains("[<2;6;4"), "a shifted press was reported: {text:?}");
-    ensure!(marks(&out.dump.screen) == 2, "want the clipboard text typed twice, by the shifted presses: {text:?}");
-    ensure!(out.dump.selection.is_none(), "the shifted press over the selection left it: {:?}", out.dump.selection);
-    expect_label(&out, "pasted")?;
-    Ok(Outcome::Pass)
 }
 
 /// A tab open with the default config pastes on a right-click once the

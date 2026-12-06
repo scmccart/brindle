@@ -664,16 +664,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 0a9383ebd531
 
-### clipboard-right-click-mouse-mode
-- Asserts: while `cat -v` has mouse reporting on (DECSET 1000/1006 printed by a script), a right press is reported as `[<2;6;2M` and pastes nothing; shift-right presses paste (twice, one clearing a selection) with no report; the label says pasted.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The program only turns the modes on and echoes what it is sent. The decisions are unit-tested: `src/terminal/mouse.rs::a_right_press_is_reported_while_the_program_reports` and `src/terminal/mouse.rs::shift_right_click_pastes_while_the_program_reports` (reporting with shift held is a paste). The mode set by output is the emulator's parse; the report and paste bytes are written to the session like any input, the path every typed `--send` takes. Feeding `\e[?1000h\e[?1006h` into a terminal and reading the bytes the view writes for each press makes every assertion, including the selection cleared and the label.
-- Lower tier: view integration, `src/workspace.rs` tests: feed the mode-setting output to a terminal, right press, shift-right press, select all, shift-right press; assert the report and paste bytes written, the selection cleared, and the feedback.
-- Harness: workspace-terminal, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: 3ac405af2410
-
 ### clipboard-right-click-reload
 - Asserts: a tab opened with the default config pastes on a right-click once the config file says `right_click = "paste"` and reload_config runs.
 - Verdict: MOVE
@@ -683,16 +673,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: medium
 - Hash: 9c215d6272c6
-
-### clipboard-select-label
-- Asserts: a drag selection over printed text with copy_on_select on shows the "copied" label; with it off there is a selection and no label.
-- Verdict: MOVE
-- Why: The drag is the view's mouse handlers (driven by `debug_pointer`), the label `show_feedback` (unit-tested in `src/terminal/feedback.rs`); the text only has to be in the grid. A test feeding text into a message terminal and driving press/move/release through `TerminalView::debug_pointer` asserts the selection and the label.
-- Lower tier: view integration, `src/workspace.rs` tests: feed a line of text, drag over it with copy_on_select on and off; assert selection and feedback.
-- Harness: workspace-terminal, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: e161016242c2
 
 ### clipboard-copy-to-app
 - Asserts: a drag selection copied with the copy action is read by another program (`xclip -o -selection clipboard`, or `Get-Clipboard` on Windows) as "copy-me".
@@ -913,16 +893,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: high
 - Hash: d115f9c65530
-
-### tab-menu-choose
-- Asserts: Move Tab Left on the second of three tabs makes it first, still active, focus on its terminal; Rename Tab opens the prompt holding the tab's title "first" with focus in it; Close Tab on the last of three closes it and activates the one before.
-- Verdict: MOVE
-- Why: The items' actions and moves are unit-tested (`src/workspace.rs::tab_menu_items_act_on_the_menus_tab`, `src/workspace.rs::a_menu_move_keeps_the_active_tab`); the prompt's preset text is the tab's automatic title from the program's OSC 2, which needs output fed into a Terminal to set.
-- Lower tier: view integration, `src/workspace.rs` tests: three message-terminal tabs with titles fed by OSC 2, menu keys; assert order, active tab, focus, the prompt's text, and the close.
-- Harness: workspace-terminal, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: 11ce6b3a8350
 
 ### zone-menu-items
 - Asserts: a split tab's active zone menu lists the six splits (agent ones disabled with no agent profile) and Close Zone with their default keys, focus in the menu; escape keeps both zones with focus on the terminal; a config-bound key opens it; a one-zone tab has the menu too.
@@ -1635,16 +1605,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 37b0cd9e5801
 
-### colors-local
-- Asserts: a script in a local tab sends OSC 11 and OSC 10 queries and reads back the `e2e` theme's background and foreground.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The reply is `Terminal::handle_event`'s `ColorRequest` arm calling `self.write(format(…default_color…))`. Read `Terminal::write` and `send_to_active`: `--send` reaches the PTY through `Terminal::input` -> the same `write` -> `session.input`, so the reply's way to the program is the input path every terminal case runs, and what is specific to a colour query ends at `write`, which a message terminal records (`Backend::Remote` appends to `written` under `cfg(test)`). A test feeding the queries into a message terminal and reading `written()` fails for the same regressions.
-- Lower tier: `src/terminal/mod.rs` tests (GPUI): a message `Terminal` with the `e2e`-like theme fed `ESC]11;?BEL ESC]10;?BEL`, run until parked, assert `written()` holds the two replies.
-- Harness: terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: 5e6fe7d9c832
-
 ### colors-split-zone
 - Asserts: after `split_zone_right` the split is active (`count=2 active=2`) and a query script run there gets the theme's background and foreground.
 - Verdict: MOVE
@@ -1655,36 +1615,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 7b9ded75e7aa
 
-### colors-reload
-- Asserts: after the config's theme is rewritten to `e2e-alt` while running, a query script gets `e2e-alt`'s background and foreground.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. A's reload half is held by agreed `KEEP` `reload-theme-attached` (a rewrite restyles open terminals' `theme`, checked in pixels), but its other half, the reply read from that field, was to be `colors-local`'s, which moves. Once a terminal-feed test answers a query from a changed `theme`, this is `PARTS` with `reload-theme-attached`.
-- Lower tier: `src/terminal/mod.rs` tests: a message terminal, set `theme` to another built-in, feed the queries, assert `written()` carries the new colours.
-- Harness: terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: b637517a148c
-
-### colors-palette
-- Asserts: OSC 4 queries for 4, 196 and 1 each get one reply: the theme's blue, the cube's `ff0000`, the theme's red.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. A's join holder `colors-local` moves. B's point on the single reply checks out: `term-core/src/emulator.rs::queries_get_no_reply_and_the_title_resets` feeds `ESC]11;?` but asserts only the title, and `a_colour_query_gets_only_the_clients_reply` sits in `remote-agent/tests/core.rs`'s `mod on_windows`, so nothing on Linux asserts the core answers no colour query.
-- Lower tier: `src/terminal/mod.rs` tests: feed the three OSC 4 queries into a message terminal and assert the replies in `written()`; `remote-agent/tests/core.rs`: a unix twin of `a_colour_query_gets_only_the_clients_reply`, now `remote-agent/tests/core.rs::a_colour_query_gets_only_the_clients_reply` (OSC 11) beside the Windows one.
-- Harness: terminal-feed, real-process
-- Join held by: n/a
-- Confidence: medium
-- Hash: 5dcb97e7e6a3
-
-### colors-palette-reload
-- Asserts: after the theme is rewritten to `e2e-alt`, an OSC 4 query for 4 gets the alt theme's blue.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. As `colors-reload`: the reload join is `reload-theme-attached`'s, but the reply from the updated `theme` was to be held by `colors-local`, which moves.
-- Lower tier: `src/terminal/mod.rs` tests: set a message terminal's `theme`, feed `ESC]4;4;?BEL`, assert `written()`; the unix core test of `colors-palette`.
-- Harness: terminal-feed, real-process
-- Join held by: n/a
-- Confidence: medium
-- Hash: f7b753d3959c
-
 ### reload-theme-attached
 - Asserts: rewriting the theme while running repaints both zones of a split tab (background and text in alt colours, no old foreground) and the background of an inactive tab shown after switching to it.
 - Verdict: KEEP
@@ -1692,6 +1622,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Lower tier: none
 - Harness: n/a
 - Join held by: n/a
+- Holds the join for: colors-reload and colors-palette-reload (moved to a fed terminal's `Workspace` test, e2e-move-down: the rewritten config file reaching `Workspace::apply_config` through the reload worker, whose restyle `src/workspace/window_tests/fed.rs::colour_queries_after_a_reload_are_answered_from_the_new_theme` answers queries from)
 - Confidence: high
 - Hash: a71af9fa1972
 
@@ -1868,46 +1799,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: b80f87db99b4
 
-### pointer-query
-- Asserts: the OSC 22 support query `?pointer,crosshair,no-such-name,wait` gets `1,1,0,0` byte for byte on the tab's PTY.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The reply goes out through `Terminal::write`, the input path every case runs; what's specific (`ChannelEvent::Pointer` -> `Terminal::apply_pointer` -> the stacks' reply) ends at `write`, which a message terminal records. The reply text is unit-tested with this query.
-- Lower tier: `src/terminal/mod.rs` tests (GPUI): feed the query through a `Sink` into a message-style terminal, assert `written()` is `ESC]22;1,1,0,0 ESC\`.
-- Harness: terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: d5cfebfad5be
-
-### pointer-current
-- Asserts: after a push of `grab`, `?__current__` reads `grab` and the dump shows `shape=grab screen=primary`; after a push and a pop, a mixed query reads `0,1,text,default` and there is no pointer line.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. A's join holders `pointer-query` and `pointer-dump` both settle as `MOVE`, so `Terminal::apply_pointer` applying ops and writing replies has no staying holder.
-- Lower tier: `src/terminal/mod.rs` tests (GPUI): feed the push and query, assert `written()` and the pointer's description; then push, pop, mixed query.
-- Harness: terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: 238d3ea16630
-
-### pointer-dump
-- Asserts: a push on the primary screen and one on the alternate leave `crosshair` on the alternate in the dump; leaving it brings back `pointer` on the primary; `ESC c` leaves no line.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The links A names (the dump line from `pointer_screen()`, the `Found::Reset` arm calling `self.pointer.clear()`, read in `handle_found`) are entity code a terminal fed through a `Sink` reaches; the per-screen stacks and the sink's tagging are unit-tested. Composed wiring with no lower test is a missing harness.
-- Lower tier: `src/terminal/mod.rs` tests (GPUI): feed the three sequences through a `Sink`, assert `pointer_screen()` and the stacks' description after each.
-- Harness: terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: 0a02cd207806
-
-### pointer-drag
-- Asserts: over a program's crosshair, the last painted frame's grid pointer is `text` while the left button is held, and `crosshair` again after a drag and release (with a selection made).
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. A's reason is that `--- grid-pointer` is what the last painted frame chose. Read GPUI 0.2.2's `App::flush_effects`: under `test-support` it draws every dirty test window (`window.invalidator.is_dirty()` -> `window.draw`), so a `TestAppContext` window paints the grid element after a simulated press or release exactly when a real one would get a frame, and the element's recorded choice can be read. No GPU, window manager or OS cursor is in the assertion.
-- Lower tier: `src/zone_view.rs` tests: a message terminal fed `OSC 22;>crosshair`, simulate a mouse down at a cell, let the window draw, assert the grid pointer `text`; move, mouse up, draw, assert `crosshair` and a selection.
-- Harness: zone-tree, terminal-feed
-- Join held by: n/a
-- Confidence: low
-- Hash: 104c20009289
-
 ### search-local
 - Asserts: searching `line-4` over 300 lines finds 11, current index 1 on `line-49` at column 0 in the middle row; the capture shows that match in the focused-match colour, `line-48` in the match colour and `line-50` in neither.
 - Verdict: KEEP
@@ -1917,16 +1808,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: high
 - Hash: 13457ed7b8f6
-
-### search-step
-- Asserts: `find_next` from the newest match moves to index 2 on `line-48`; next, previous, previous wraps to index 11 on `line-4`.
-- Verdict: MOVE
-- Why: stepping and wrapping are unit-tested in the model (`src/terminal/search.rs::steps_up_and_down_with_wrap`, `src/terminal/search.rs::counts_from_the_bottom` for the index), but the actions bubbling from the find bar's focus to `TerminalView`'s handlers aren't, and no staying case dispatches `find_next`/`find_previous`. A zone-tree window over a terminal holding the 300 lines can open the bar, type the query and dispatch the actions through GPUI's focus.
-- Lower tier: `src/zone_view.rs` tests: a message terminal with `line-1`…`line-300`, dispatch `Find`, type `line-4`, dispatch `FindNext`/`FindPrevious` and read the find state (index, current match's line).
-- Harness: zone-tree, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: ede56b3f7e8d
 
 ### search-long-query
 - Asserts: a 90-character query scrolls inside the find field so its end is visible (ink at the field's left edge), and no text shows in the right padding or past the field; no matches; the input holds the query with the cursor at its end.
