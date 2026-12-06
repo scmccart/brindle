@@ -1578,7 +1578,7 @@ pub fn self_test_dump() -> Result {
          --- limit window=seven_day percent=81 resets=1796356800 status=warning shown\n\
          --- session-info updated=\"2026-11-28T19:05:19.463Z\" info={\"_meta\":{\"codex\":{}}}\n\
          --- prompt status=ready\n--- completion query=\"co\" highlighted=0\n/compact  <how>  Free up context\n\
-         /context    Show usage\n--- focus agent stop=prompt modality=keyboard\n",
+         /context    Show usage\n/exit    Close this zone and end its agent  (Brindle)\n--- focus agent stop=prompt modality=keyboard\n",
     );
     ensure!(lists.agent.len() == 9, "agent lines {:?}", lists.agent);
     ensure!(lists.agent[3].starts_with("usage used=29754 "), "the usage line {:?}", lists.agent);
@@ -1587,7 +1587,8 @@ pub fn self_test_dump() -> Result {
     ensure!(lists.agent[6].starts_with("session-info updated="), "the session-info line {:?}", lists.agent);
     ensure!(lists.agent[8] == "completion query=\"co\" highlighted=0", "the completion line {:?}", lists.agent);
     ensure!(
-        lists.completion_rows == ["/compact  <how>  Free up context", "/context    Show usage"],
+        lists.completion_rows
+            == ["/compact  <how>  Free up context", "/context    Show usage", "/exit    Close this zone and end its agent  (Brindle)"],
         "rows {:?}",
         lists.completion_rows
     );

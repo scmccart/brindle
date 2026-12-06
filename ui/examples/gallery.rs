@@ -6387,6 +6387,7 @@ mod check {
             label: format!("/{key}").into(),
             hint: None,
             description: Some("a command".into()),
+            badge: (key == "context").then(|| "Brindle".into()),
         };
         let rows = brindle_ui::Suggestions { rows: vec![row("compact"), row("context")], highlighted: 0 };
         c.with(move |gallery, _, cx| gallery.prompt.update(cx, |prompt, cx| prompt.set_suggestions(Some(rows), cx)))?;

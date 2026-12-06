@@ -733,11 +733,11 @@ Each line of a diff block SHALL show a sign column, one line number the owner gi
 - **THEN** each line's bottom is the next line's top, and no background shows between them
 
 ### Requirement: Prompt input suggestions
-Given suggestions, a prompt input SHALL show them as a command list in a popover anchored above its input group: each row a label, an optional hint and an optional description cut to one line, with the row the owner names highlighted. The list SHALL take no focus, so typing goes on in the textarea. A primary press on a row SHALL ask the owner to accept it. The owner SHALL hold the rows and the highlight; the prompt input SHALL change neither, nor its text.
+Given suggestions, a prompt input SHALL show them as a list above its textarea: each row a label, an optional hint and an optional description cut to one line, then an optional badge, with the row the owner names highlighted. The list SHALL take no focus, so typing goes on in the textarea. A primary press on a row SHALL ask the owner to accept it. The owner SHALL hold the rows and the highlight; the prompt input SHALL change neither, nor its text.
 
 #### Scenario: Shown above the text
 - **WHEN** the owner gives a prompt input three suggestions with the second highlighted
-- **THEN** three rows show in a popover above the input group, the second highlighted, and the textarea keeps focus
+- **THEN** three rows show above the textarea, the second highlighted, and the textarea keeps focus
 
 #### Scenario: A press asks the owner
 - **WHEN** the user presses the third row
@@ -746,6 +746,10 @@ Given suggestions, a prompt input SHALL show them as a command list in a popover
 #### Scenario: Taken away
 - **WHEN** the owner gives no suggestions
 - **THEN** no list shows
+
+#### Scenario: A badge
+- **WHEN** the owner gives two suggestions, the second with the badge `Brindle` and a long description
+- **THEN** the second row ends with an outline badge reading `Brindle`, its description cut before the badge, and the first row has none
 
 ### Requirement: Prompt input footer items
 Given footer items, a prompt input SHALL show them in its bottom addon, after its add button, as small outline buttons each reading its value and a chevron, or, for an item given as on/off, a small outline toggle reading its name, pressed while on, the first pushed to the addon's end side so the items sit beside the submit button. A primary press on an item SHALL ask the owner, with its key, anchored to the item, so the owner can open its menu there. They SHALL NOT be keyboard stops.

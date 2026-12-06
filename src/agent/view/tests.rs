@@ -281,6 +281,22 @@ fn toggle_detail_notices_draws_the_hidden_notices_of_that_zone_alone() {
     assert_eq!(notices(&mut verbose), 1, "verbose draws it from the start");
 }
 
+/// `agents-exit-command` 4.2: a row of Brindle's own (an option command or
+/// a zone command) carries the `Brindle` badge, the agent's own none.
+#[test]
+fn brindles_commands_carry_a_badge_and_the_agents_do_not() {
+    use crate::agent::commands::completion;
+    use crate::agent::transcript::SlashCommand;
+    let agent = [SlashCommand { name: "compact".into(), description: "Free up context".into(), hint: None }];
+    let list = completion("/", 1, &agent, &[]).expect("a list");
+    let badges: Vec<(String, Option<String>)> = super::suggestions_of(&list)
+        .rows
+        .into_iter()
+        .map(|row| (row.label.to_string(), row.badge.map(|badge| badge.to_string())))
+        .collect();
+    assert_eq!(badges, [("/compact".to_string(), None), ("/exit".to_string(), Some("Brindle".to_string()))]);
+}
+
 /// The agent's order put allow first: the row turns it round.
 fn permission_allow_first() -> Entry {
     let option = |id: &str, name: &str, kind| PermissionOption { id: id.into(), name: name.into(), kind };

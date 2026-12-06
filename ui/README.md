@@ -1217,6 +1217,9 @@ the additions listed for it.
   the Context card (its name, what it reads, a bar).
 - `ContextValues::warning` (G10): the Context trigger's text in the
   owner's warning colour.
+- `Suggestion::badge` (agents-exit-command): a muted outline `Badge` after
+  a suggestion's description, which is cut before it (a row of Brindle's own
+  command in the prompt input's list).
 
 ## Notes for component authors
 

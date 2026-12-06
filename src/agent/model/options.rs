@@ -1,7 +1,7 @@
 //! Slash commands and session options (OpenSpec change `agents-commands`):
 //! the completion list and its keys, and the option commands.
 
-use crate::agent::commands::{self, Completion, CompletionAction, CompletionKey, Local, OptionItem, Pick, Stage};
+use crate::agent::commands::{self, Completion, CompletionAction, CompletionKey, Local, OptionItem, Pick, Stage, ZoneCommand};
 use crate::agent::transcript::{OptionControl, SessionOption};
 use brindle_remote_protocol::client::OptionValue;
 
@@ -21,6 +21,9 @@ pub enum KeyOutcome {
     /// A file couldn't be attached (OpenSpec change `agents-file-mentions`):
     /// the notice line's words, the text kept.
     Refused(String),
+    /// Run a zone command typed in full (OpenSpec change
+    /// `agents-exit-command`): the input emptied.
+    Zone(ZoneCommand),
 }
 
 impl ChatModel {
@@ -131,7 +134,7 @@ impl ChatModel {
     pub fn completion_key(&mut self, key: CompletionKey) -> Option<KeyOutcome> {
         let completion = self.completion.as_ref()?;
         let (len, highlighted) = (completion.items.len(), completion.highlighted);
-        let action = commands::completion_key(key, &completion.stage);
+        let action = commands::completion_key(key, completion);
         match action {
             CompletionAction::Previous | CompletionAction::Next => {
                 let moved = commands::moved(highlighted, len, action == CompletionAction::Next);
@@ -152,6 +155,12 @@ impl ChatModel {
                     }
                 }
                 Some(KeyOutcome::Redraw)
+            }
+            CompletionAction::Run => {
+                let command = commands::typed_in_full(completion)?;
+                self.completion = None;
+                self.refusal = None;
+                Some(KeyOutcome::Zone(command))
             }
             CompletionAction::Accept | CompletionAction::Set => self.take(highlighted),
             CompletionAction::Write => self.write_choice(),
@@ -242,7 +251,7 @@ mod tests {
         let mut zone = with_lists();
         assert_eq!(zone.model.completion_key(CompletionKey::Down), None, "no list, no key");
         assert!(zone.model.typed("/", 1, false));
-        assert_eq!(zone.model.completion().map(|c| c.items.len()), Some(5), "two commands, three options");
+        assert_eq!(zone.model.completion().map(|c| c.items.len()), Some(6), "two commands, three options, /exit");
         assert!(!zone.model.typed("/c", 2, true), "composing leaves it");
         assert!(zone.model.typed("/co", 3, false));
         assert_eq!(zone.model.completion_key(CompletionKey::Down), Some(KeyOutcome::Redraw));
@@ -272,6 +281,37 @@ mod tests {
             })
         );
         assert_eq!(zone.model.suggestion_pressed("/nothing"), None);
+    }
+
+    /// `agents-exit-command` 2.1, 2.2: `/exit` is Brindle's whatever the
+    /// state of the turn, `/exit now` keeps its text with the reason, a
+    /// composition takes enter first, a two-line text is a prompt, and the
+    /// list's enter runs it typed in full while a press only writes it.
+    #[test]
+    fn exit_is_a_zone_command_in_the_submit_and_the_list() {
+        let mut zone = with_lists();
+        assert_eq!(zone.model.submit("/exit", false), Submit::Zone(ZoneCommand::Exit));
+        assert_eq!(zone.model.submit("  /brindle:exit ", false), Submit::Zone(ZoneCommand::Exit));
+        zone.feed(&[turn(TurnState::Working)]);
+        assert_eq!(zone.model.submit("/exit", false), Submit::Zone(ZoneCommand::Exit), "during a turn too");
+        assert_eq!(zone.model.submit("/exit now", false), Submit::Nothing(Why::TakesNothing));
+        assert_eq!(zone.model.refusal(), Some("/exit takes nothing after it"));
+        assert_eq!(zone.model.submit("/exit", true), Submit::Nothing(Why::Composing));
+        assert_eq!(zone.model.submit("/exit", false), Submit::Zone(ZoneCommand::Exit));
+        assert_eq!(zone.model.refusal(), None, "cleared");
+        zone.feed(&[turn(TurnState::Idle)]);
+        assert_eq!(zone.model.submit("/exit\nthen more", false), Submit::Send("/exit\nthen more".into()));
+
+        assert!(zone.model.typed("/ex", 3, false));
+        assert_eq!(zone.model.completion_key(CompletionKey::Enter), Some(KeyOutcome::Text("/exit ".into(), 6)), "partial: name");
+        zone.model.typed("/exit", 5, false);
+        assert_eq!(zone.model.completion_key(CompletionKey::Enter), Some(KeyOutcome::Zone(ZoneCommand::Exit)));
+        assert!(zone.model.completion().is_none());
+        zone.model.typed("", 0, false); // The entity empties the draft.
+        zone.model.typed("/exit", 5, false);
+        assert_eq!(zone.model.completion_key(CompletionKey::Tab), Some(KeyOutcome::Text("/exit ".into(), 6)));
+        zone.model.typed("/e", 2, false);
+        assert_eq!(zone.model.suggestion_pressed("/exit"), Some(KeyOutcome::Text("/exit ".into(), 6)), "a press never runs");
     }
 
     /// A set's answer: an OK changes nothing until the agent's options do;

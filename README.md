@@ -1068,7 +1068,18 @@ slash commands above the input, then Brindle's option commands; typing
 narrows the list. Up and down move through it, enter or tab write the
 highlighted command's name and a space, and escape closes it until the text
 stops being a command; a press on a row takes it. An agent command is sent
-when you send the prompt, as text.
+when you send the prompt, as text. A row of Brindle's own (the option
+commands below, and `/exit`) carries a `Brindle` badge.
+
+`/exit` is Brindle's own too: sent alone from an agent zone's prompt (or
+`/brindle:exit`), it closes the zone as Close Zone does, ending the agent's
+session, and nothing reaches the agent. While the agent is working or waiting
+for a permission it asks first, as Close Zone does, with Cancel focused. The
+tab's last zone closes the tab, and the window's last tab its window.
+Typed in full, `/exit` and enter close the zone at once; a partial word
+completes first. An agent command named `exit` is left out of the list,
+since Brindle's wins. `/exit` needs the prompt input to take text, so a zone
+whose agent is starting or has exited is closed with Close Zone or its ×.
 
 The session's options (its mode, model, and anything else the agent
 offers) show under the input; a press on one lists its choices, or flips a

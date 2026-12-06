@@ -7,6 +7,7 @@
 #[cfg(windows)]
 mod win;
 mod agent;
+mod agent_exit;
 mod agent_plans;
 mod attach;
 mod cards;
@@ -156,6 +157,10 @@ fn unix() -> Vec<Case> {
         display("agent-continue-not-restored", agent::continue_not_restored).needs_fake_agent(),
         display("agent-plan-dismiss", agent_plans::dismiss).needs_fake_agent(),
         display("agent-notices-hidden", agent::notices_hidden).needs_fake_agent(),
+        display("agent-exit-idle", agent_exit::idle).needs_fake_agent(),
+        display("agent-exit-split", agent_exit::split).needs_fake_agent(),
+        display("agent-exit-busy", agent_exit::busy).needs_fake_agent(),
+        display("agent-exit-completion", agent_exit::completion).needs_fake_agent(),
         display("agent-attach-restore", attach::restore).needs_fake_agent(),
         display("agent-image-restore", images::restore).needs_fake_agent(),
     ]
