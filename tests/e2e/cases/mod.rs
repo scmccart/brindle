@@ -13,7 +13,6 @@ mod cards;
 mod clipboard;
 mod cli;
 mod colors;
-mod commands;
 mod conversations;
 mod dump;
 mod fonts;
@@ -28,7 +27,6 @@ mod multi_window;
 mod restore;
 mod notify;
 mod palette;
-mod pointer;
 mod profile_menu;
 mod progress;
 mod context;
@@ -38,7 +36,6 @@ mod search;
 mod settings;
 mod shell;
 mod status;
-mod tab_menu;
 mod tabs;
 mod zone_menu;
 mod zones;
@@ -84,11 +81,7 @@ fn unix() -> Vec<Case> {
         display("remote-ssh-restored-closed", remote::ssh_restored_closed),
         display("remote-offline", remote::offline),
         display("remote-palette-slow-host", remote::palette_slow_host),
-        display("colors-local", colors::local),
         display("colors-split-zone", colors::split_zone),
-        display("colors-reload", colors::reload),
-        display("colors-palette", colors::palette),
-        display("colors-palette-reload", colors::palette_reload),
         display("settings-preview", settings::preview),
         display("settings-cancel", settings::cancel),
         display("settings-apply", settings::apply),
@@ -113,9 +106,7 @@ fn unix() -> Vec<Case> {
         display("ui-font-config", fonts::ui_font_config),
         display("multi-process-local", multi_window::second_process_local),
         display("input-settings-tab", input::settings_tab),
-        display("clipboard-right-click-mouse-mode", clipboard::right_click_mouse_mode),
         display("clipboard-right-click-reload", clipboard::right_click_reload),
-        display("clipboard-select-label", clipboard::select_label),
         display("clipboard-copy-to-app", clipboard::copy_to_app),
         display("clipboard-paste-from-app", clipboard::paste_from_app),
         display("clipboard-osc52-to-app", clipboard::osc52_to_app),
@@ -133,41 +124,18 @@ fn unix() -> Vec<Case> {
         display("restore-forget-on-exit", restore::forget_on_exit),
         display("restore-close-window", restore::close_window),
         display("restore-second-instance", restore::second_instance),
-        display("shell-prompt-jump", shell::prompt_jump),
-        display("shell-no-marks-scroll-line", shell::no_marks_scroll_line),
         display("shell-failed-mark", shell::failed_mark),
-        display("shell-select-output", shell::select_output),
-        display("shell-clear-up-down", shell::clear_up_down),
-        display("shell-633-marks", shell::marks_633),
         display("shell-633-cwd", shell::cwd_633),
-        display("shell-633-palette", shell::palette_gating_633),
-        display("palette-output-hidden-without-integration", shell::palette_output_hidden_without_integration),
         display("shell-script-line-bash", shell::script_line_bash),
         display("shell-script-line-zsh", shell::script_line_zsh),
         display("shell-script-line-fish", shell::script_line_fish),
-        display("notify-osc-local", notify::osc_local),
-        display("notify-background-tab", notify::background_tab),
         display("notify-log-at-exit", notify::log_at_exit),
-        display("notify-osc99-chunks", notify::osc99_chunks),
-        display("notify-osc99-update", notify::osc99_update),
-        display("notify-osc99-query", notify::osc99_query),
-        display("notify-osc99-alive", notify::osc99_alive),
-        display("notify-osc99-off", notify::osc99_off),
-        display("notify-osc99-buttons", notify::osc99_buttons),
-        display("notify-osc99-silent", notify::osc99_silent),
         display("status-local", status::local),
-        display("status-background-tab", status::background_tab),
-        display("progress-report", progress::report_split),
         display("progress-zones", progress::zones),
         display("progress-bar-colour", progress::bar_colour),
         display("context-badge", context::badge),
         display("context-zones", context::zones),
-        display("pointer-query", pointer::query),
-        display("pointer-current", pointer::current),
-        display("pointer-dump", pointer::dump),
-        display("pointer-drag", pointer::drag),
         display("search-local", search::local),
-        display("search-step", search::step),
         display("search-long-query", search::long_query),
         display("search-input-selection", search::input_selection),
         display("search-invalid-regex", search::invalid_regex),
@@ -176,7 +144,6 @@ fn unix() -> Vec<Case> {
         display("palette-zone-action", palette::zone_action),
         display("palette-escape", palette::escape),
         display("palette-fits-window", palette::fits_window),
-        display("commands-rename-tab", commands::rename_tab),
         display("reload-theme-attached", reload::theme_attached),
         display("reload-config-findings", reload::config_findings),
         display("reload-config-editor-local", reload::config_editor_local),
@@ -199,7 +166,6 @@ fn unix() -> Vec<Case> {
         display("profile-menu-pick", profile_menu::pick),
         display("profile-menu-settings", profile_menu::settings),
         display("profile-menu-palette-exclusive", profile_menu::palette_exclusive),
-        display("tab-menu-choose", tab_menu::choose),
         display("zone-menu-items", zone_menu::items),
         display("zone-menu-choose", zone_menu::choose),
         display("local-server-close-zone", local_server::close_zone),
@@ -227,10 +193,7 @@ fn unix() -> Vec<Case> {
         display("instance-attach", instance::attach),
         display("instance-removed-option", instance::removed_option),
         display("instance-unknown-profile", instance::unknown_profile),
-        display("local-server-core-restart", local_server::core_restart),
-        display("local-server-replay-quiet", local_server::replay_quiet),
         display("local-server-reused-id", local_server::reused_id),
-        needing("local-server-sink-panic", &[TestSwitch::SinkPanic], local_server::sink_panic),
         // Unix only: the case makes the server directory unreadable with a mode.
         #[cfg(unix)]
         display("local-server-no-core-back", local_server::no_core_back),
@@ -274,9 +237,6 @@ fn unix() -> Vec<Case> {
         display("agent-continue-not-restored", agent::continue_not_restored).needs_fake_agent(),
         display("agent-plan-dismiss", agent_plans::dismiss).needs_fake_agent(),
         display("agent-conversations-cli", conversations::cli).needs_fake_agent(),
-        display("terminal-to-agent-choose", attach::choose).needs_fake_agent(),
-        display("terminal-to-agent-nothing", attach::nothing).needs_fake_agent(),
-        display("agent-attach-bounds", attach::bounds).needs_fake_agent(),
         display("agent-attach-restore", attach::restore).needs_fake_agent(),
         display("agent-image-restore", images::restore).needs_fake_agent(),
         display("agent-text-large", images::text_large).needs_fake_agent(),
@@ -321,9 +281,9 @@ fn cells(out: &Output) -> Result<Cells> {
 }
 
 /// A file in the case's directory that a command typed into a bash tab
-/// waits for before it goes on, and that a later step's command creates:
-/// what the first command does next happens only after that step, however
-/// slowly the steps run.
+/// waits for before it goes on, and that the case creates later: what the
+/// command does next happens only after that, however slowly the steps
+/// run.
 struct Gate(std::path::PathBuf);
 
 impl Gate {
@@ -334,11 +294,6 @@ impl Gate {
     /// A bash command that returns once the file exists.
     fn wait(&self) -> String {
         format!("while [ ! -e '{}' ]; do sleep 0.1; done", self.0.display())
-    }
-
-    /// A command line, Enter included, that creates the file.
-    fn open(&self) -> String {
-        format!("touch '{}'\r", self.0.display())
     }
 }
 

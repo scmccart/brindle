@@ -1,13 +1,15 @@
 //! Live reload: a theme change redraws open tabs and their zones without
 //! restarting them, and ctrl-, opens the config in an editor on this
-//! machine. (The colors programs get from OSC 10/11 after a reload are
-//! `colors-reload`.)
+//! machine. (The colours programs get from OSC 10, 11, and 4 after a
+//! reload are `src/workspace/window_tests/fed.rs`'s
+//! `colour_queries_after_a_reload_are_answered_from_the_new_theme`.)
 
 use super::cells;
 use crate::brindle::{Run, theme};
 use crate::capture::PxRect;
 use crate::{Ctx, Outcome, Result, ensure};
 
+// Holds the join for: colors-reload and colors-palette-reload (docs/reference/e2e-audit-ledger.md).
 pub fn theme_attached(ctx: &Ctx) -> Result<Outcome> {
     // Two zones side by side with a line of plain text each; the right one
     // (the split) is active, so the dump's grid is its.

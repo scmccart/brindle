@@ -53,8 +53,7 @@ pub fn eventually(limit: Duration, condition: impl FnMut() -> bool) -> bool {
 
 /// As [`eventually`], within `app_limit`, one of the app's own limits that
 /// the condition may come only after, unscaled (`testing R5`), and then
-/// [`limit`]`(limit)`. Only Linux tests use it.
-#[cfg_attr(not(unix), allow(dead_code))]
+/// [`limit`]`(limit)`.
 pub fn eventually_past(app_limit: Duration, limit: Duration, condition: impl FnMut() -> bool) -> bool {
     polled_until(Instant::now() + app_limit + self::limit(limit), condition)
 }

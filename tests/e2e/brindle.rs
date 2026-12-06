@@ -38,7 +38,6 @@ pub mod theme {
     ];
     pub const RED: Rgb = ANSI[1];
     pub const YELLOW: Rgb = ANSI[3];
-    pub const BLUE: Rgb = ANSI[4];
 
     /// The window chrome's `background` token for the `e2e` theme: its
     /// background mixed 35% towards black (`Theme::ui_tokens`), which the

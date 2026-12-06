@@ -370,36 +370,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 546f12613e09
 
-### terminal-to-agent-choose
-- Asserts: with two agent tabs the output asks which (most recently focused first), the shell tab staying active; down and enter put the draft in Alpha's tab, shown with its prompt focused; with no agent zone, the config line says `no agent zone is open` and the terminal keeps focus.
-- Verdict: MOVE
-- Why: Judges: A SPLIT, B MOVE. A keeps `list`/`choose` because agent zones can't be held in a `Workspace` test today: the missing `workspace-agent` harness. `agent-attach-restore` takes only `Target::One`, so the `Ask` palette and its confirm into another tab are held by no staying case, and are buildable lower.
-- Lower tier: a `Workspace` test with two fake-sink agent tabs and a terminal fed marked output: dispatch `SendLastOutputToAgent`, assert the palette rows and active tab, confirm the second, assert the draft, shown tab and focus; with only a terminal, the notice line and focus.
-- Harness: workspace-terminal, workspace-agent, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: ad36fde51666
-
-### terminal-to-agent-nothing
-- Asserts: under 50 lines of scrollback a 200-line output in one write gives the `left the scrollback` notice with the terminal focused; a shell without integration gives the `no prompt marks` notice and the agent tab has no draft.
-- Verdict: MOVE
-- Why: Judges: A SPLIT, B MOVE. A keeps `scrolled` for "whether a real PTY delivers it so", but the assertion doesn't depend on chunking: 200 lines past 50 of scrollback forget the `C` mark however they arrive, and `the_output_to_send_says_why_there_is_none` feeds exactly that flood (300 lines past 100) to a real `Term` and gets `NotInScrollback`. The script's marks are held by `agent-attach-restore`. What no staying case runs is `SendOutput::Nothing` reaching the notice line with focus kept and no draft: a `Workspace` test with a fed terminal.
-- Lower tier: a `Workspace` test with a terminal fed the flood (and one fed unmarked output) and a fake-sink agent zone: dispatch `SendLastOutputToAgent`, assert the notice line, focus and an empty draft.
-- Harness: workspace-terminal, terminal-feed, workspace-agent
-- Join held by: n/a
-- Confidence: medium
-- Hash: eca68423a754
-
-### agent-attach-bounds
-- Asserts: a ninth Attach File… is refused on the notice line with eight kept; a 5.1 MiB output is refused with its size and the 5 MiB limit, the terminal keeping focus; a 120 KB output is sent whole as a link to its kept file of that size.
-- Verdict: MOVE
-- Why: Judges: A SPLIT, B MOVE. A keeps `long` for "a real shell's 5.1 MiB through a real PTY", but program output into the scrollback is the generic output path, and the refusal's decision and words are the attach model's; A keeps `kept` for the upload to a real core, which at 120 KB is one piece (`MAX_PIECE` is 1 MiB less a header), the same single-piece upload `agent-attach-restore` holds, the link-versus-embed being the core's (`an_attached_text_is_embedded_…` links 64 KiB + 1). No staying case runs a refusal reaching the notice line: a `Workspace` test.
-- Lower tier: a `Workspace` test with a fake-sink agent zone: attach nine links through Attach File… and assert the notice line; attach a 5 MiB+ output from a fed terminal and assert the notice line and focus.
-- Harness: workspace-agent, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: ed57ee45f46e
-
 ### agent-attach-restore
 - Asserts: quit with a sent prompt's text attachment in the conversation and a waiting prompt's; the relaunched zone shows the entry with `attachments=1` and its attached line (`name="echo a-$((0+1))" bytes=3 state=closed`), the waiting prompt, and both texts still kept; one prompt sent.
 - Verdict: KEEP
@@ -664,16 +634,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 0a9383ebd531
 
-### clipboard-right-click-mouse-mode
-- Asserts: while `cat -v` has mouse reporting on (DECSET 1000/1006 printed by a script), a right press is reported as `[<2;6;2M` and pastes nothing; shift-right presses paste (twice, one clearing a selection) with no report; the label says pasted.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The program only turns the modes on and echoes what it is sent. The decisions are unit-tested: `src/terminal/mouse.rs::a_right_press_is_reported_while_the_program_reports` and `src/terminal/mouse.rs::shift_right_click_pastes_while_the_program_reports` (reporting with shift held is a paste). The mode set by output is the emulator's parse; the report and paste bytes are written to the session like any input, the path every typed `--send` takes. Feeding `\e[?1000h\e[?1006h` into a terminal and reading the bytes the view writes for each press makes every assertion, including the selection cleared and the label.
-- Lower tier: view integration, `src/workspace.rs` tests: feed the mode-setting output to a terminal, right press, shift-right press, select all, shift-right press; assert the report and paste bytes written, the selection cleared, and the feedback.
-- Harness: workspace-terminal, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: 3ac405af2410
-
 ### clipboard-right-click-reload
 - Asserts: a tab opened with the default config pastes on a right-click once the config file says `right_click = "paste"` and reload_config runs.
 - Verdict: MOVE
@@ -683,16 +643,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: medium
 - Hash: 9c215d6272c6
-
-### clipboard-select-label
-- Asserts: a drag selection over printed text with copy_on_select on shows the "copied" label; with it off there is a selection and no label.
-- Verdict: MOVE
-- Why: The drag is the view's mouse handlers (driven by `debug_pointer`), the label `show_feedback` (unit-tested in `src/terminal/feedback.rs`); the text only has to be in the grid. A test feeding text into a message terminal and driving press/move/release through `TerminalView::debug_pointer` asserts the selection and the label.
-- Lower tier: view integration, `src/workspace.rs` tests: feed a line of text, drag over it with copy_on_select on and off; assert selection and feedback.
-- Harness: workspace-terminal, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: e161016242c2
 
 ### clipboard-copy-to-app
 - Asserts: a drag selection copied with the copy action is read by another program (`xclip -o -selection clipboard`, or `Get-Clipboard` on Windows) as "copy-me".
@@ -914,16 +864,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: d115f9c65530
 
-### tab-menu-choose
-- Asserts: Move Tab Left on the second of three tabs makes it first, still active, focus on its terminal; Rename Tab opens the prompt holding the tab's title "first" with focus in it; Close Tab on the last of three closes it and activates the one before.
-- Verdict: MOVE
-- Why: The items' actions and moves are unit-tested (`src/workspace.rs::tab_menu_items_act_on_the_menus_tab`, `src/workspace.rs::a_menu_move_keeps_the_active_tab`); the prompt's preset text is the tab's automatic title from the program's OSC 2, which needs output fed into a Terminal to set.
-- Lower tier: view integration, `src/workspace.rs` tests: three message-terminal tabs with titles fed by OSC 2, menu keys; assert order, active tab, focus, the prompt's text, and the close.
-- Harness: workspace-terminal, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: 11ce6b3a8350
-
 ### zone-menu-items
 - Asserts: a split tab's active zone menu lists the six splits (agent ones disabled with no agent profile) and Close Zone with their default keys, focus in the menu; escape keeps both zones with focus on the terminal; a config-bound key opens it; a one-zone tab has the menu too.
 - Verdict: MOVE
@@ -948,14 +888,14 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 ## Batch: server
 
 ### remote-container-exec
-- Asserts: a container profile deploys the helper (a planted `/tmp/brindle-remote-<version>` never runs), PTY output with the profile's env, a split in the OSC 7 directory on the remote, the OSC 7501 status record and OSC 9/777 notifications from the remote tab, and the container's core.log saying it started without a scope and with no login warning.
-- Verdict: SPLIT
-- Why: Judges: A KEEP, B SPLIT. Stay (Docker): the deploy past a planted file, PTY IO through `docker exec` and the relay, the split's shell in the remote OSC 7 directory, and the container's core.log. Move: the status record and the two notify-log lines. They are output bytes parsed by the same `SessionSink` that parses the IO line the case keeps, and nothing in the notify or status handling looks at the host (src/workspace.rs, src/notify/, src/terminal/mod.rs have no `Host` branch for them); a terminal fed the exercise's bytes in a Workspace fails for the same parse or routing regressions.
-- Lower tier: the status and notification share: view integration in `src/workspace.rs`, feeding the exercise's bytes into a tab's `Terminal` and checking the status record and the notify log lines.
-- Harness: terminal-feed, workspace-terminal
+- Asserts: a container profile deploys the helper (a planted `/tmp/brindle-remote-<version>` never runs), PTY output with the profile's env, a split in the OSC 7 directory on the remote, and the container's core.log saying it started without a scope and with no login warning.
+- Verdict: KEEP
+- Why: Docker: the deploy past a planted file, PTY IO through `docker exec` and the relay, the split's shell in the remote OSC 7 directory, and the container's core.log need a real container. Trimmed in task 5.5 from SPLIT: the OSC 7501 record and the OSC 9 and 777 notify-log lines moved down, since nothing in the status or notification handling looks at the host.
+- Lower tier: the moved share is `src/workspace/window_tests/fed.rs::a_container_tabs_status_record_and_notifications_are_a_local_tabs` (task 5.5): a fed tab on a container profile's host takes the exercise's bytes and gives the status record and the osc9 and osc777 log lines.
+- Harness: n/a
 - Join held by: n/a
-- Confidence: medium
-- Hash: 6775f4583e0a
+- Confidence: high
+- Hash: 21522a4c9cd0
 
 ### remote-ssh-container
 - Holds the composed path: a remote endpoint, Linux and Windows (`testing R19`)
@@ -1440,26 +1380,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 6a1e3d2dd3b3
 
-### local-server-core-restart
-- Asserts: with the core killed while a tab runs a full-screen program (`less`; on Windows a pwsh script), the tab gets its screen back, the program keeps its pid and answers a key, on the alternate screen. Linux and Windows.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The core's side is tested for real on both platforms in remote-agent/tests/core.rs (a full-screen session rebuilt after a core restart, a client back after a restart getting its replay then live output, each with a Linux and a Windows body). Brindle's client reconnecting to a real restarted core and feeding the replay into its terminal is run by no staying case and is the client-real-core harness, with the replay fed into a `Terminal`. A's reason is that composition, not an inherent e2e need.
-- Lower tier: client-real-core in `src/server/client`: attach a full-screen session, kill the core, check the reconnect's replay, fed into a `Terminal`, shows the alternate screen and later input reaches the program.
-- Harness: client-real-core, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: 5bf35e2e8633
-
-### local-server-replay-quiet
-- Asserts: a bell, an OSC 9 and an OSC 7501 `blocked` status notify once live and not again when the core restarts and the tab gets its replay; the status record is back. Linux and Windows.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The terminal's quieting is `src/terminal/mod.rs::a_replay_raises_no_attention_but_keeps_its_state` (no bell or notice from a replay, the status kept). The earlier adjudication kept it because no test checks that a restarted core rebuilds status records; that is a real-process test not written yet, and the client's reconnect after a restart is client-real-core, which local-server-core-restart (also MOVE) doesn't hold for it in e2e. A missing test is a MOVE.
-- Lower tier: client-real-core with terminal-feed: a session printing a bell, OSC 9 and OSC 7501, the core killed, the reconnect's replay fed into a `Terminal` raising no notification and keeping the status; real-process in remote-agent/tests/core.rs: a restarted core's replay carries the status record.
-- Harness: client-real-core, terminal-feed, real-process
-- Join held by: n/a
-- Confidence: medium
-- Hash: 6abe3bcff748
-
 ### local-server-reused-id
 - Asserts: after the holder then the core are killed, the next core gives a new tab's session the lost one's id; input to and closing of the lost tab reach nothing, and the new tab's program runs on, attached. Linux and Windows.
 - Verdict: MOVE
@@ -1469,16 +1389,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: medium
 - Hash: 95c61fbdba88
-
-### local-server-sink-panic
-- Asserts: Brindle's emulator panicking on one zone's output leaves that zone open saying it can't show the session and that it can be attached again, the session listed detached with its shell running; the other zone on the same connection keeps working; after the quit the let-go session still runs. Linux and Windows.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The client's handling is `src/server/client/connection.rs::a_sink_that_panics_is_told_broken_and_its_session_detached` (against a fake link: the broken session detached, the other still fed). A real core's view of the detach and the sibling on one connection need a client-real-core test with a sink that panics; the fault switch is Brindle's own test wiring, which such a test replaces with a panicking sink.
-- Lower tier: client-real-core: two sessions on one connection, one sink panicking; check the core lists it detached and running, the other keeps its input and output, and the broken line in a `Terminal`.
-- Harness: client-real-core, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: eff815f256a6
 
 ### local-server-no-core-back
 - Asserts: with the core and holder killed while the server directory can't be read, the tab's lost line says no server came back within 15 s and names `Permission denied`. Linux only.
@@ -1563,16 +1473,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: a51b48a3493d
 
-### commands-rename-tab
-- Asserts: Rename Tab with `  server  ` sets the tab title `server`, which a later OSC 2 title doesn't override; renaming to whitespace clears it so the OSC 2 title `auto-title` shows again.
-- Verdict: MOVE
-- Why: the trimming and the manual-over-automatic rule are pure and unit-tested in `src/workspace.rs::title_refresh_automatic_manual_and_clear`. The rest is in-process wiring: the `rename_tab` action opening the prompt, `picker_confirm` calling the submit closure, `set_manual_title`, and an OSC 2 title reaching the zone's automatic title. A `Workspace` test window can dispatch `RenameTab`, type into the prompt and confirm; the OSC 2 title needs output fed into the tab's `Terminal`, which no test harness does yet.
-- Lower tier: `src/workspace.rs` tests: dispatch `RenameTab`, type `  server  `, dispatch `PickerConfirm`, feed `ESC ] 2 ; osc-title BEL` into the terminal, assert the tab title; then rename to whitespace and assert the OSC title.
-- Harness: workspace-terminal, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: fcf598d632e6
-
 ### dump-grid-geometry
 - Asserts: a red-background cell printed at column 5, row 2 is red in the capture inside the rectangle the dump's grid line gives for that cell, and its four neighbours have no red.
 - Verdict: KEEP
@@ -1645,16 +1545,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 37b0cd9e5801
 
-### colors-local
-- Asserts: a script in a local tab sends OSC 11 and OSC 10 queries and reads back the `e2e` theme's background and foreground.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The reply is `Terminal::handle_event`'s `ColorRequest` arm calling `self.write(format(…default_color…))`. Read `Terminal::write` and `send_to_active`: `--send` reaches the PTY through `Terminal::input` -> the same `write` -> `session.input`, so the reply's way to the program is the input path every terminal case runs, and what is specific to a colour query ends at `write`, which a message terminal records (`Backend::Remote` appends to `written` under `cfg(test)`). A test feeding the queries into a message terminal and reading `written()` fails for the same regressions.
-- Lower tier: `src/terminal/mod.rs` tests (GPUI): a message `Terminal` with the `e2e`-like theme fed `ESC]11;?BEL ESC]10;?BEL`, run until parked, assert `written()` holds the two replies.
-- Harness: terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: 5e6fe7d9c832
-
 ### colors-split-zone
 - Asserts: after `split_zone_right` the split is active (`count=2 active=2`) and a query script run there gets the theme's background and foreground.
 - Verdict: MOVE
@@ -1665,36 +1555,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 7b9ded75e7aa
 
-### colors-reload
-- Asserts: after the config's theme is rewritten to `e2e-alt` while running, a query script gets `e2e-alt`'s background and foreground.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. A's reload half is held by agreed `KEEP` `reload-theme-attached` (a rewrite restyles open terminals' `theme`, checked in pixels), but its other half, the reply read from that field, was to be `colors-local`'s, which moves. Once a terminal-feed test answers a query from a changed `theme`, this is `PARTS` with `reload-theme-attached`.
-- Lower tier: `src/terminal/mod.rs` tests: a message terminal, set `theme` to another built-in, feed the queries, assert `written()` carries the new colours.
-- Harness: terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: b637517a148c
-
-### colors-palette
-- Asserts: OSC 4 queries for 4, 196 and 1 each get one reply: the theme's blue, the cube's `ff0000`, the theme's red.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. A's join holder `colors-local` moves. B's point on the single reply checks out: `term-core/src/emulator.rs::queries_get_no_reply_and_the_title_resets` feeds `ESC]11;?` but asserts only the title, and `a_colour_query_gets_only_the_clients_reply` sits in `remote-agent/tests/core.rs`'s `mod on_windows`, so nothing on Linux asserts the core answers no colour query.
-- Lower tier: `src/terminal/mod.rs` tests: feed the three OSC 4 queries into a message terminal and assert the replies in `written()`; `remote-agent/tests/core.rs`: a unix twin of `a_colour_query_gets_only_the_clients_reply`, now `remote-agent/tests/core.rs::a_colour_query_gets_only_the_clients_reply` (OSC 11) beside the Windows one.
-- Harness: terminal-feed, real-process
-- Join held by: n/a
-- Confidence: medium
-- Hash: 5dcb97e7e6a3
-
-### colors-palette-reload
-- Asserts: after the theme is rewritten to `e2e-alt`, an OSC 4 query for 4 gets the alt theme's blue.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. As `colors-reload`: the reload join is `reload-theme-attached`'s, but the reply from the updated `theme` was to be held by `colors-local`, which moves.
-- Lower tier: `src/terminal/mod.rs` tests: set a message terminal's `theme`, feed `ESC]4;4;?BEL`, assert `written()`; the unix core test of `colors-palette`.
-- Harness: terminal-feed, real-process
-- Join held by: n/a
-- Confidence: medium
-- Hash: f7b753d3959c
-
 ### reload-theme-attached
 - Asserts: rewriting the theme while running repaints both zones of a split tab (background and text in alt colours, no old foreground) and the background of an inactive tab shown after switching to it.
 - Verdict: KEEP
@@ -1702,8 +1562,9 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Lower tier: none
 - Harness: n/a
 - Join held by: n/a
+- Holds the join for: colors-reload and colors-palette-reload (moved to a fed terminal's `Workspace` test, e2e-move-down: the rewritten config file reaching `Workspace::apply_config` through the reload worker, whose restyle `src/workspace/window_tests/fed.rs::colour_queries_after_a_reload_are_answered_from_the_new_theme` answers queries from)
 - Confidence: high
-- Hash: a71af9fa1972
+- Hash: d5d2b8445d71
 
 ### reload-config-findings
 - Asserts: a config with an unknown theme, `font.size = 200` and a binding to `split_zone_rihgt` gives a config line naming all five texts, and the capture's background is `brindle-dark`'s; fixing the file while running removes the line and the capture shows the `e2e` background.
@@ -1765,26 +1626,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: b48d4b9a453a
 
-### shell-prompt-jump
-- Asserts: with Brindle's bash script, two 60-line outputs, then `jump_to_previous_prompt` twice: the view's top line is the first prompt (`$ seq 1 60`, then `1`).
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The script's prompt marks are held by agreed `KEEP`s that load the same `eval "$(brindle --shell-integration bash)"` (`shell-failed-mark` places its bar by them; `shell-script-line-bash`; `agent-attach-restore` cuts output by them), so the real script isn't what this case alone checks. What it alone runs is `Terminal::jump_to_prompt` turning a target into a display offset for the action, which a zone tree over a terminal fed marked output can dispatch. A's other joins (`shell-633-marks`, `shell-clear-up-down`) move too.
-- Lower tier: `src/zone_view.rs` tests: a message terminal fed two marked 60-line commands (`133;A … B … C … D`), dispatch `JumpToPreviousPrompt` twice, assert the top visible line is the first prompt.
-- Harness: zone-tree, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: 4de6a9a0d847
-
-### shell-no-marks-scroll-line
-- Asserts: with no shell integration, `jump_to_previous_prompt` after `seq 1 60` scrolls the view exactly one line.
-- Verdict: MOVE
-- Why: the fallback is `TerminalView::jump_to_prompt` scrolling `Delta(1)` when `Terminal::jump_to_prompt` finds no prompt mark; neither is tested below, and both are in-process. No shell or pixel is involved beyond producing 62 lines.
-- Lower tier: `src/zone_view.rs` tests: a message terminal fed more lines than it has rows and no marks, dispatch `JumpToPreviousPrompt`, assert the display offset is 1 (top line one up from the bottom).
-- Harness: zone-tree, terminal-feed
-- Join held by: n/a
-- Confidence: high
-- Hash: 8a11622a0503
-
 ### shell-failed-mark
 - Asserts: with Brindle's bash script, `false` gets a red bar 1 px left of the grid beside its prompt row; `true` gets none; the prompt's first cell has no red.
 - Verdict: KEEP
@@ -1795,36 +1636,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 1984e20831a7
 
-### shell-select-output
-- Asserts: after `printf 'one\ntwo\n'` with Brindle's bash script, `select_last_output` leaves the selection `one\ntwo`.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. A says no other staying case checks the script's output marks (`C` from preexec, `D` at the prompt); but `agent-attach-restore` (agreed `KEEP`) sends the integrated bash's last output and asserts the kept text `a-1`, which `output_to_send` cuts by exactly those `C`/`D` marks. The span is unit-tested (`the_output_to_send_says_why_there_is_none` gets `one\ntwo` from the same marked bytes); `Terminal::select_last_output` building the `Selection` and the view's action are a fed-terminal test.
-- Lower tier: `src/zone_view.rs` tests: a message terminal fed `133;A $ 133;B printf 133;C one\r\ntwo\r\n 133;D;0 133;A $`, dispatch `SelectLastOutput`, assert the selection text is `one\ntwo`.
-- Harness: zone-tree, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: d04f5d4abcbc
-
-### shell-clear-up-down
-- Asserts: after `seq 1 5`, an in-place clear (`CSI H CSI J CSI 3 J`), `seq 1 60` and `false`, previous then next prompt ends at the bottom (`$ false`, `$`).
-- Verdict: MOVE
-- Why: Judges: A SPLIT, B MOVE. A's entry is the adjudicated `SPLIT` whose staying share is only "until a zone_view test dispatches `JumpToNextPrompt`": a missing test, so a `MOVE`. Its parts' join holder `shell-prompt-jump` moves as well. The erase rule is unit-tested; the next-prompt jump to offset 0 is a fed-terminal test.
-- Lower tier: `src/zone_view.rs` tests: feed the marked sequence of `erase_in_place_forgets_prompts`, dispatch previous then next prompt, assert the display offset is 0.
-- Harness: zone-tree, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: 26959b9c0429
-
-### shell-633-marks
-- Asserts: a bash prompt marked only with OSC 633 `A`/`B`/`C`/`D` (typed into `PS1`) drives two prompt jumps to the first prompt.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. A's join holder `shell-prompt-jump` settles as `MOVE`, so the jump-to-offset half has no staying holder. The marks are hand-written, not a shipped script, so a fed terminal reproduces them exactly.
-- Lower tier: `src/zone_view.rs` tests: as for `shell-prompt-jump` with `633;A/B/C/D` in place of 133.
-- Harness: zone-tree, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: 898c9ae9997f
-
 ### shell-633-cwd
 - Asserts: in a Docker container tab, a `633;P;Cwd=/tmp/a\x3bb` report makes a new tab start its shell in `/tmp/a;b`.
 - Verdict: MOVE
@@ -1834,26 +1645,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: medium
 - Hash: 2efe39581ac2
-
-### shell-633-palette
-- Asserts: with the palette filtered to `last command`, a bash tab with no prompt mark lists none of Copy Last Command Line, Select Last Command Output and Copy Last Command Output; after a printed `133;A` all three are listed.
-- Verdict: MOVE
-- Why: the rule is the pure `palette_lists`, unit-tested with `prompt_marks` false and true (`src/actions.rs::the_last_command_actions_are_listed_only_after_a_prompt_mark`). The join is `Workspace` gathering `has_prompt_marks()` from the active terminal into `PaletteFacts` when the palette opens; the mark is a printed byte sequence, no shell script. A workspace test with a message tab fed (or not) `133;A`, opening the palette and filtering, makes it.
-- Lower tier: `src/workspace.rs` tests: open the command palette on a message tab, type `last command`, assert the three titles absent; feed `ESC]133;A BEL` into the terminal, reopen, assert all present.
-- Harness: workspace-terminal, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: 2324acd50e00
-
-### palette-output-hidden-without-integration
-- Asserts: without integration the palette doesn't list Select/Copy Last Command Output; `copy_last_output` leaves a clipboard set by OSC 52 unchanged (read back by pasting); with Brindle's bash script loaded both are listed.
-- Verdict: MOVE
-- Why: listing: as `shell-633-palette` (pure `palette_lists` unit-tested, join through `PaletteFacts` untested); the script's prompt mark is what `shell-failed-mark` runs. Inertness: `last_output_string` returning `None` without a prompt mark is unit-tested (`src/terminal/mod.rs::the_last_output_is_inert_until_a_prompt_mark`), and `TerminalView::copy_last_output` writes nothing on `None`; a zone-tree test with GPUI's test clipboard set beforehand asserts it is unchanged. The X clipboard round trip itself is what the clipboard cases check, not this case's subject.
-- Lower tier: `src/workspace.rs` tests for the listings (as `shell-633-palette`); `src/zone_view.rs` tests: write a clipboard item, dispatch `CopyLastOutput` to an unmarked terminal fed output, assert the clipboard is unchanged.
-- Harness: workspace-terminal, zone-tree, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: 39abde54e7a7
 
 ### shell-script-line-bash
 - Asserts: with Brindle's bash script, Copy Last Command Line copies `echo "a;b" 'c\d'` (the line the script reports from history), and after `HISTCONTROL=ignoreboth` and a space-prefixed `ls -d /`, the screen's `ls -d /` rather than the earlier `echo make`.
@@ -1886,26 +1677,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: e47551e5ec7d
 
-### notify-osc-local
-- Asserts: in an active local tab with `when = "always"`, OSC 777 and OSC 9 log `osc777\tBuild — <tab title>\tdone; 0 errors` and `osc9\t<tab title>\tPing`, and ConEmu's `9;4` and `9;9` log nothing.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B PARTS. B's join holder `notify-log-at-exit` (read in `tests/e2e/cases/notify.rs::log_at_exit`) runs OSC 9 and 777 to the log, but checks only `starts_with("osc9\t")`/`ends_with("\tone")` and `starts_with("osc777\tt")`: it never asserts the tab's title, which `Workspace::on_attention` passes into `policy::layout` as `TabTitle::of(manual_title, &tab.title)`. A bug dropping that value passes it, so the join for this case's exact lines isn't held. A's `KEEP` is composed wiring, a missing harness. Neither judge.
-- Lower tier: `src/workspace.rs` tests: a titled message tab fed the four sequences with a readable test log sink (`Notifier::init_for_test` drops its receiver today), assert the two lines exactly.
-- Harness: workspace-terminal, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: 18cca66c79f5
-
-### notify-background-tab
-- Asserts: with the default `when = "unfocused"`, twenty bells and an OSC 777 from a tab behind a newer active tab log exactly one bell and one OSC 777.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The bell arm of `on_attention` (`if !visible`), the activity from `strip.active()` and the limiter are run by no staying case, but nothing in them is inherent: a `Workspace` test with two message tabs makes the assertion.
-- Lower tier: `src/workspace.rs` tests: two message tabs (the second active), feed 20 BELs and an OSC 777 into the first's terminal, assert one `bell` and one `osc777` line in a readable test log.
-- Harness: workspace-terminal, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: 6ba5cb5a1858
-
 ### notify-log-at-exit
 - Asserts: the only tab's `-e` program sends an OSC 9 and an OSC 777 and exits, so the window closes and Brindle quits; afterwards the log holds both notifications in order.
 - Verdict: KEEP
@@ -1916,115 +1687,25 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 55b4303d1ec4
 
-### notify-osc99-chunks
-- Asserts: an OSC 99 notification in three chunks, one in base64 cut mid-quad, and one `o=invisible` from the active tab log exactly `Build`/`3 failed, 9 passed` (`i=b`) and `Hello` (`i=s`).
-- Verdict: MOVE
-- Why: Judges: A SPLIT, B MOVE. A's parts name `notify-osc99-update` as the join, which settles as `MOVE`, and A's staying share (`o=invisible` through `on_attention`'s occasion) is kept only until a `Workspace` test makes it: a missing test. No staying case carries `TerminalEvent::Notify99`.
-- Lower tier: `src/workspace.rs` tests: feed the six chunks into an active message tab, assert the two logged lines.
-- Harness: workspace-terminal, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: b4821b3d1578
-
-### notify-osc99-update
-- Asserts: an update with the same id is logged with `replaces`, an unnamed one without, the program's `p=close` logs `close\tosc99\ti=job`, and an unknown id's close logs nothing.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. A's reason is the composed OSC 99 route, which no lower test composes; that is a missing `terminal-feed` and readable-log harness, not an inherent need. Read `Terminal::handle_kitty`: chunks go to `notices99.feed` and out as `TerminalEvent::Notify99`, all in-process.
-- Lower tier: `src/workspace.rs` tests: feed the five sequences into a message tab, assert the four logged lines.
-- Harness: workspace-terminal, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: a231ed16fbc1
-
-### notify-osc99-query
-- Asserts: `OSC 99;i=q:p=?;` gets the capability reply byte for byte on the tab's PTY (Linux caps), and logs nothing.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. Read `handle_kitty`: the query is answered by `self.write(kitty::reply_query(id, Notifier::caps(cx)))`, the same `write` as typed input, so the PTY half is generic; the reply text is unit-tested. A message terminal with the test notifier installed records the write.
-- Lower tier: `src/terminal/mod.rs` tests (GPUI): a message terminal fed the query with the test notifier installed, assert `written()` equals the reply and nothing was sent to the notifier.
-- Harness: terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: 65d87d1c49bc
-
-### notify-osc99-alive
-- Asserts: `p=alive` lists `a,b` while both are open; the program's close of `a` (raised with `c=1`) writes its close report; a second `p=alive` lists only `b`; the log has both notifications then `close osc99 i=a`.
-- Verdict: MOVE
-- Why: `answer_alive`, `close_program` and the report texts are unit-tested in `src/notify/mod.rs::clicks_and_closes_emit_outcomes_and_queries_return_reports` (with one notification) and `src/notify/kitty.rs::what_a_close_writes`. The join is `Workspace::on_zone_tree_event` answering `Request99::Alive`/`Close` through `write_osc99_report` into the same terminal; the existing workspace test only routes `Outcome::Report`. A workspace test feeding the sequences and reading `written()` makes it.
-- Lower tier: `src/workspace.rs` tests: feed `i=a:c=1;First`, `i=b;Second`, `i=x:p=alive;`, `i=a:p=close;`, `i=x:p=alive;` into a message tab, assert `written()` holds the two alive replies and the close report in order, and the log lines.
-- Harness: workspace-terminal, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: 4c99a6af6616
-
-### notify-osc99-off
-- Asserts: with `osc99 = false`, an OSC 99 notification shows nothing and a query gets no reply: the next thing the program reads is the DA1 answer (`ESC [ ?`).
-- Verdict: MOVE
-- Why: the switch is read in `Terminal::handle_kitty` from the `Settings` global; nothing below tests it. The DA1 answer is alacritty's `PtyWrite` handled by the same `Terminal::handle_event`. A message terminal with `Settings` whose `notifications.osc99` is false, fed the notification, the query and `ESC[c`, asserting `written()` starts with the DA1 reply and holds no `ESC]99`, makes it.
-- Lower tier: `src/terminal/mod.rs` tests (GPUI): as described.
-- Harness: terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: d4738b79b03f
-
-### notify-osc99-buttons
-- Asserts: buttons split on U+2028 are logged (at most four, an empty label skipped, the fifth dropped): `buttons=Allow|Deny|Three|Four`; an update without `p=buttons` has none and is logged `replaces`.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. A's join holder `notify-osc99-update` settles as `MOVE`, and no staying case runs OSC 99 to the log.
-- Lower tier: `src/workspace.rs` tests: feed the three sequences, assert the two logged lines.
-- Harness: workspace-terminal, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: 76a4faf25655
-
-### notify-osc99-silent
-- Asserts: `s=silent` (base64) with `u=2` is logged `silent` and `urgency=critical`; a named sound gets no flag.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. As `notify-osc99-buttons`: A's join holder moves, and no staying case runs OSC 99 to the log.
-- Lower tier: `src/workspace.rs` tests: feed the two sequences, assert the two logged lines.
-- Harness: workspace-terminal, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: 8b58d40eb064
-
 ### status-local
-- Asserts: run 1: `OSC 7501;?` gets `]7501;?`; the `working` child and `blocked` root records are in the dump; the blocked one notifies once; the tab's yellow dot sits before its title and not after it (capture). Run 2: a `done` record outlives the program and the prompt after it and notifies once.
-- Verdict: SPLIT
-- Why: Judges: A KEEP, B SPLIT. The dot's place and colour are pixels and stay (run 1's capture, which also runs the status-to-tab path with a non-default record). The query reply (`Found::Status(Query)` -> `self.write(status::QUERY_REPLY)`, read in `handle_found`), the dump's records, both notifications and run 2 are in-process and buildable as a `Workspace` test with a fed terminal; A's "it could only go as parts of this same case" is answered by moving them to that test, not by keeping them.
-- Lower tier: pixel checks: none. Reply, records and notifications: MOVE to `src/workspace.rs` tests feeding the 7501 sequences (and a 133 `A` for the prompt) into an active message tab with a readable test log, asserting `written()`, the tab's status records and the log lines.
-- Harness: workspace-terminal, terminal-feed
+- Asserts: a running program's `working` child and `blocked` root records are in the dump, and the tab's yellow dot sits before its title and not after it (capture).
+- Verdict: KEEP
+- Why: Re-judged after e2e-move-down trimmed the split: what stays is the dot's place and colour on the tab face, which is pixels (the run also takes the status-to-tab path with a non-default record). The moved share (the `OSC 7501;?` reply, the records, the `blocked` record's one notification, and a `done` record outliving the prompt after it, notifying once) is `src/workspace/window_tests/fed.rs::a_status_query_is_answered_and_records_notify_once`, over a fed terminal.
+- Lower tier: none for the dot. The reply, records and notifications: `src/workspace/window_tests/fed.rs::a_status_query_is_answered_and_records_notify_once`.
+- Harness: n/a
 - Join held by: n/a
-- Confidence: medium
-- Hash: c778778aa72d
-
-### status-background-tab
-- Asserts: with the default `when = "unfocused"`, a `blocked kind=auth app=brew` record from a tab behind a newer active tab notifies once (`Waiting for a login`), and the active tab shows no records.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. A's join holder is `status-local` run 1, whose notification checks move in the `SPLIT` above; and even kept, it runs an active tab with `when = "always"`, where `policy::wanted` ignores focus, so a bug in the `active`/`visible` `on_attention` computes for a background tab would pass it. Not the same join.
-- Lower tier: `src/workspace.rs` tests: two message tabs, the second active; feed the record into the first; assert one log line and no records on the active tab.
-- Harness: workspace-terminal, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: a3d5f9bf1c23
-
-### progress-report
-- Asserts: `OSC 9;4;1;3` and `0 ST` written apart (the shell waits on a file between them) give the tab `normal 30%`, print nothing on screen, and notify nothing with `when = "always"`.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. The scanner's state across `scan` calls is unit-tested at every split, but the client keeps one `Scanner` per `server::Sink` (a field, `self.scanner.scan_positions(bytes)` per write in `src/terminal/server.rs`), and no `Sink` test feeds a report in two writes; `progress-bar-colour` writes its report whole. So the join this case adds, a report split across two reads of the client's sink, has no staying holder. Buildable through a `Sink` into a terminal.
-- Lower tier: `src/workspace.rs` (or `src/terminal/server.rs`) tests: feed the two halves through the client's `Sink` as separate writes into a message tab's terminal, assert the tab's progress is normal 30% and nothing was logged.
-- Harness: workspace-terminal, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: a349f0ac6aef
+- Confidence: high
+- Hash: d326c6d81e06
 
 ### progress-zones
-- Asserts: two zones report normal 30% (left) and paused 70% (right); the dump shows the tab taking the paused one and each zone its own; the capture shows the right zone header's bar yellow and none in the left's.
-- Verdict: SPLIT
-- Why: Judges: A KEEP, B SPLIT. The header bars are pixels and stay. The tab's line is checked only in the dump (the capture samples the zone headers, not the face), and it is `ZoneTreeView::progress_summary` -> `progress::most_pressing` over the zones' cached progress, with the per-zone lines `describe_zone_progress`: a zone tree of two fed terminals makes them.
-- Lower tier: pixel checks: none. Tab and zone progress: MOVE to a `ZoneTreeView::from_restored` test with two message terminals fed `9;4;1;30` and `9;4;4;70`, asserting each zone's progress and the summary (paused 70%).
-- Harness: zone-tree, terminal-feed
+- Asserts: two zones report normal 30% (left) and paused 70% (right); the capture shows the right zone header's bar yellow and none in the left's.
+- Verdict: KEEP
+- Why: Re-judged after e2e-move-down trimmed the split: what stays is the zone headers' bars, which are pixels. The moved share (the tab taking the paused report, `ZoneTreeView::progress_summary`, and each zone's own line, `describe_zone_progress`) is `src/zone_view.rs::a_tabs_progress_is_its_most_pressing_zones_and_each_zone_keeps_its_own`, over two fed terminals; the `Workspace` reading the summary into the tab is `src/workspace/window_tests/fed.rs::a_progress_report_in_two_writes_sets_the_tabs_bar_and_notifies_nothing`.
+- Lower tier: none for the bars. The tab's and the zones' progress: `src/zone_view.rs::a_tabs_progress_is_its_most_pressing_zones_and_each_zone_keeps_its_own`.
+- Harness: n/a
 - Join held by: n/a
-- Confidence: medium
-- Hash: 912332b9a1ae
+- Confidence: high
+- Hash: 43fdc51e3d87
 
 ### progress-bar-colour
 - Asserts: an error report at 50% puts a red bar along the bottom of the left half of the tab face, none in the right half and none under the face; the dump shows `state=error percent=50`.
@@ -2049,54 +1730,14 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Hash: 8e7902150558
 
 ### context-zones
-- Asserts: with the left zone inside `run0` and the right (active) in none, the tab has no badge and only the left zone has a badge line; the capture shows the yellow icon in the left zone's header and none in the right's.
-- Verdict: SPLIT
-- Why: Judges: A KEEP, B SPLIT. The header icons are pixels and stay. The tab's badge following the active zone (`ZoneTreeView::active_badge`, read by `Workspace` at line 1593) and the zone badge lines are dump checks a zone tree of two fed terminals makes; `context-badge` has one zone, so it doesn't run the active-zone choice.
-- Lower tier: pixel checks: none. Tab and zone badges: MOVE to a `ZoneTreeView::from_restored` test with two message terminals, the left fed `RUN0`'s start, the right active, asserting `active_badge()` is `None` and the badge lines.
-- Harness: zone-tree, terminal-feed
+- Asserts: with the left zone inside `run0` and the right (active) in none, the capture shows the yellow icon in the left zone's header and none in the right's.
+- Verdict: KEEP
+- Why: Re-judged after e2e-move-down trimmed the split: what stays is the zone headers' icons, which are pixels. The moved share (the tab's badge following the active zone, `ZoneTreeView::active_badge`, none while the right zone is active and the left's once it is, the zone badge lines, and the active zone's empty context stack) is `src/zone_view.rs::a_tabs_badge_is_its_active_zones_and_each_zone_keeps_its_own`, over two fed terminals. The `Workspace` reading the active badge into the tab face is held by `context-badge`.
+- Lower tier: none for the icons. The tab's and the zones' badges: `src/zone_view.rs::a_tabs_badge_is_its_active_zones_and_each_zone_keeps_its_own`.
+- Harness: n/a
 - Join held by: n/a
-- Confidence: medium
-- Hash: 533d94b38559
-
-### pointer-query
-- Asserts: the OSC 22 support query `?pointer,crosshair,no-such-name,wait` gets `1,1,0,0` byte for byte on the tab's PTY.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The reply goes out through `Terminal::write`, the input path every case runs; what's specific (`ChannelEvent::Pointer` -> `Terminal::apply_pointer` -> the stacks' reply) ends at `write`, which a message terminal records. The reply text is unit-tested with this query.
-- Lower tier: `src/terminal/mod.rs` tests (GPUI): feed the query through a `Sink` into a message-style terminal, assert `written()` is `ESC]22;1,1,0,0 ESC\`.
-- Harness: terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: d5cfebfad5be
-
-### pointer-current
-- Asserts: after a push of `grab`, `?__current__` reads `grab` and the dump shows `shape=grab screen=primary`; after a push and a pop, a mixed query reads `0,1,text,default` and there is no pointer line.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. A's join holders `pointer-query` and `pointer-dump` both settle as `MOVE`, so `Terminal::apply_pointer` applying ops and writing replies has no staying holder.
-- Lower tier: `src/terminal/mod.rs` tests (GPUI): feed the push and query, assert `written()` and the pointer's description; then push, pop, mixed query.
-- Harness: terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: 238d3ea16630
-
-### pointer-dump
-- Asserts: a push on the primary screen and one on the alternate leave `crosshair` on the alternate in the dump; leaving it brings back `pointer` on the primary; `ESC c` leaves no line.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The links A names (the dump line from `pointer_screen()`, the `Found::Reset` arm calling `self.pointer.clear()`, read in `handle_found`) are entity code a terminal fed through a `Sink` reaches; the per-screen stacks and the sink's tagging are unit-tested. Composed wiring with no lower test is a missing harness.
-- Lower tier: `src/terminal/mod.rs` tests (GPUI): feed the three sequences through a `Sink`, assert `pointer_screen()` and the stacks' description after each.
-- Harness: terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: 0a02cd207806
-
-### pointer-drag
-- Asserts: over a program's crosshair, the last painted frame's grid pointer is `text` while the left button is held, and `crosshair` again after a drag and release (with a selection made).
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. A's reason is that `--- grid-pointer` is what the last painted frame chose. Read GPUI 0.2.2's `App::flush_effects`: under `test-support` it draws every dirty test window (`window.invalidator.is_dirty()` -> `window.draw`), so a `TestAppContext` window paints the grid element after a simulated press or release exactly when a real one would get a frame, and the element's recorded choice can be read. No GPU, window manager or OS cursor is in the assertion.
-- Lower tier: `src/zone_view.rs` tests: a message terminal fed `OSC 22;>crosshair`, simulate a mouse down at a cell, let the window draw, assert the grid pointer `text`; move, mouse up, draw, assert `crosshair` and a selection.
-- Harness: zone-tree, terminal-feed
-- Join held by: n/a
-- Confidence: low
-- Hash: 104c20009289
+- Confidence: high
+- Hash: b80f87db99b4
 
 ### search-local
 - Asserts: searching `line-4` over 300 lines finds 11, current index 1 on `line-49` at column 0 in the middle row; the capture shows that match in the focused-match colour, `line-48` in the match colour and `line-50` in neither.
@@ -2107,16 +1748,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: high
 - Hash: 13457ed7b8f6
-
-### search-step
-- Asserts: `find_next` from the newest match moves to index 2 on `line-48`; next, previous, previous wraps to index 11 on `line-4`.
-- Verdict: MOVE
-- Why: stepping and wrapping are unit-tested in the model (`src/terminal/search.rs::steps_up_and_down_with_wrap`, `src/terminal/search.rs::counts_from_the_bottom` for the index), but the actions bubbling from the find bar's focus to `TerminalView`'s handlers aren't, and no staying case dispatches `find_next`/`find_previous`. A zone-tree window over a terminal holding the 300 lines can open the bar, type the query and dispatch the actions through GPUI's focus.
-- Lower tier: `src/zone_view.rs` tests: a message terminal with `line-1`…`line-300`, dispatch `Find`, type `line-4`, dispatch `FindNext`/`FindPrevious` and read the find state (index, current match's line).
-- Harness: zone-tree, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: ede56b3f7e8d
 
 ### search-long-query
 - Asserts: a 90-character query scrolls inside the find field so its end is visible (ink at the field's left edge), and no text shows in the right padding or past the field; no matches; the input holds the query with the cursor at its end.
@@ -2170,16 +1801,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 
 
 ## Batch: windows
-
-### windows-passthrough
-- Asserts: a pwsh script's OSC 9 becomes a notification in BRINDLE_NOTIFY_LOG, its `?1000h`/`?1006h` set the mouse modes in the dump, and its OSC 11 query gets Brindle's e2e-theme answer, which the script reads back through the console input (`reply=ESC]11;rgb:1010/1414/1818`).
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. What only a real ConPTY shows (whether OpenConsole forwards OSC 9, the mode sets and the OSC 11 query, and whether an OSC 11 reply written as input reaches `[Console]::ReadKey` intact) is the holder and its pseudoconsole, which real-process tests run on Windows with the packaged ConPTY (holder.rs and core.rs already drive pwsh and read its output). Brindle's half (answering OSC 11 with the theme background, OSC 9 to a notice, the mode flags) is the `Terminal` fed the server's bytes, platform-free. The path between them (output to the sink, the reply written as session input) is the same one every typed `--send` and every printed line of the staying Windows shell cases take. A's "only a real ConPTY shows what it forwards" is true, and the real-process tier has one.
-- Lower tier: real-process, `remote-agent/tests/holder.rs` (Windows, packaged ConPTY): the same script through a holder; assert the output carries `ESC]9;e2e-note`, `ESC[?1000h`, `ESC[?1006h` and `ESC]11;?`, then send `ESC]11;rgb:1010/1414/1818 BEL` as input and see `reply=ESC]11;rgb:1010/1414/1818`. Terminal side: feed those bytes to a `Terminal` with the e2e theme and assert the reply written, the notification, and the modes.
-- Harness: real-process, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: 2c0622609d4f
 
 ### windows-close-mid-output
 - Asserts: with a cmd tab flooding, a new tab opened, the flooding tab activated and closed, the window still dumps by its deadline with one tab left (a frozen window gives no dump).
@@ -2270,7 +1891,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: 65c41e52c560
+- Hash: 47d2b51070d2
 
 ### windows-elevation-badge
 - Asserts: on an elevated runner the tab whose program runs elevated shows `tab=1 kind=privileged label="Administrator" draw=icon`; unelevated, no badge (and the elevated half skips).
@@ -2292,7 +1913,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Holds the join for: windows-agent-markdown (deleted as covered in parts, e2e-move-down)
 - Confidence: high
-- Hash: 5e7a47ad2c56
+- Hash: fa2baba6a8f9
 
 ### windows-agent-attach
 - Holds the composed path: an agent zone, Windows (`testing R19`)

@@ -101,7 +101,7 @@ impl Window {
 
     /// Makes the window the focused one, as the user's is, so its active
     /// tab is in front of the user (GPUI's test window starts inactive).
-    fn activate(&mut self) {
+    pub(super) fn activate(&mut self) {
         self.cx.deactivate_window();
         self.cx.update(|window, _| window.activate_window());
         self.settle();
@@ -1754,4 +1754,133 @@ fn an_image_past_the_bounds_is_refused_on_the_notice_line_and_a_tiff_is_a_link()
         Some(format!("{:?}", "c.png would bring the prompt's images to 9 MiB, and a prompt takes at most 8 MiB of images"))
     );
     assert!(f.calls(0).is_empty(), "nothing was sent before the prompt");
+}
+
+// ---- a terminal's output for an agent zone (e2e `D/attach.rs`, task 5.5) ----
+
+/// The `Shell` profile and two agent profiles, `Alpha` and `Beta`.
+const TWO_AGENTS: &str = "[[profiles]]\nname = \"Shell\"\n\n\
+    [[profiles]]\nname = \"Alpha\"\ntype = \"agent\"\ncommand = \"fake-acp\"\n\n\
+    [[profiles]]\nname = \"Beta\"\ntype = \"agent\"\ncommand = \"fake-acp\"\n";
+
+/// The command `line` at a prompt marked as Brindle's bash script marks it
+/// (OSC 133 `A`, `B`, `C`, and `D`), printing `output`, then the next
+/// prompt.
+fn marked(line: &str, output: &str) -> String {
+    format!("\x1b]133;A\x07$ \x1b]133;B\x07{line}\r\n\x1b]133;C\x07{output}\x1b]133;D;0\x07\x1b]133;A\x07$ ")
+}
+
+/// What `echo out-$((40+2))` prints, marked.
+fn out_42() -> String {
+    marked("echo out-$((40+2))", "out-42\r\n")
+}
+
+/// The draft line of [`out_42`]'s output, named by its command line.
+const OUT_42: &str = r#"index=0 kind=text name="echo out-$((40+2))" bytes=6 "out-42""#;
+
+/// The notice line's text (the dump quotes it).
+fn notice(text: &str) -> Option<String> {
+    Some(format!("{text:?}"))
+}
+
+/// `terminal-to-agent-choose`: with two agent tabs, Send Last Command
+/// Output to Agent in a terminal asks which, the most recently focused
+/// first, the terminal's tab staying active; down and enter put the output
+/// in Alpha's draft, named by its command line, and show Alpha's tab with
+/// its prompt focused. With no agent zone, the notice line says so and the
+/// terminal keeps focus.
+#[test]
+fn a_terminals_output_asks_which_agent_zone_and_goes_to_the_chosen_one() {
+    let mut f = FakeAgents::new(TWO_AGENTS);
+    f.w.launch_profile("Alpha");
+    f.feed(0, &[ready()]);
+    f.w.launch_profile("Beta");
+    f.feed(1, &[ready()]);
+    let mut sink = f.w.add_fed_tab();
+    f.w.output(&mut sink, out_42().as_bytes());
+    f.w.action("send_last_output_to_agent");
+    let rows = f.w.palette_labels();
+    assert!(rows.len() == 2 && rows[0].starts_with("Beta") && rows[1].starts_with("Alpha"), "the rows: {rows:?}");
+    assert_eq!(f.w.tabs(), (4, Some(3)), "the terminal's tab stays active");
+    f.w.keys("down enter");
+    assert_eq!(f.w.block("palette"), None, "the palette stays open");
+    assert_eq!(f.w.tabs(), (4, Some(1)), "Alpha's tab shown");
+    assert_eq!(f.w.drafts(), [OUT_42], "Alpha's draft");
+    assert_eq!(f.w.focus(), "agent stop=prompt");
+    f.w.action("activate_tab_3");
+    assert_eq!(f.w.drafts(), Vec::<String>::new(), "Beta's draft");
+
+    let (mut w, mut sink) = Window::with_fed_tab(FAKE_PROFILE);
+    w.output(&mut sink, out_42().as_bytes());
+    w.action("send_last_output_to_agent");
+    assert_eq!(w.line("config"), notice("no agent zone is open"));
+    assert_eq!(w.focus(), "terminal");
+}
+
+/// The notice line when the last command's output left the scrollback.
+const NOT_IN_SCROLLBACK: &str =
+    "no command output to send: the last command's output has left the scrollback, or it printed nothing";
+
+/// The notice line when the shell sends no prompt marks.
+const NO_PROMPT_MARKS: &str = "no command output to send: the shell sends no prompt marks (no shell integration)";
+
+/// `terminal-to-agent-nothing`: with no output to send, the notice line
+/// says why and the terminal keeps focus, its tab active, and the agent
+/// zone gets no draft: under 50 lines of scrollback a command's 200 lines
+/// in one write leave it with the command's marks, and a shell without
+/// integration sends no prompt mark.
+#[test]
+fn with_no_output_to_send_the_notice_says_why_and_the_agent_gets_nothing() {
+    let flood: String = (1..=200).map(|n| format!("{n}\r\n")).chain(["seq-2\r\n".to_string()]).collect();
+    let unmarked = "$ echo out-$((40+2))\r\nout-42\r\n$ ".to_string();
+    for (scrollback, output, why) in [
+        ("scrollback_lines = 50\n", marked("printf '%s\\n' $(seq 1 200) seq-$((1+1))", &flood), NOT_IN_SCROLLBACK),
+        ("", unmarked, NO_PROMPT_MARKS),
+    ] {
+        let mut f = FakeAgents::new(&format!("{scrollback}{FAKE_PROFILE}"));
+        f.w.launch_profile("Fake");
+        f.feed(0, &[ready()]);
+        let mut sink = f.w.add_fed_tab();
+        f.w.output(&mut sink, output.as_bytes());
+        f.w.action("send_last_output_to_agent");
+        assert_eq!(f.w.line("config"), notice(why));
+        assert_eq!((f.w.tabs(), f.w.focus()), ((3, Some(2)), "terminal".to_string()), "{why}");
+        f.w.action("activate_tab_2");
+        assert_eq!(f.w.drafts(), Vec::<String>::new(), "{why}: the agent's draft");
+    }
+}
+
+/// `agent-attach-bounds`' refusals: a ninth Attach File… is refused on the
+/// notice line, the eight kept; a terminal's output over 5 MiB (90,000
+/// lines of 60 bytes, kept whole by the scrollback) is refused with its
+/// size and the limit, the terminal keeping focus and the zone no draft.
+/// (One under the limit going whole as a link to its kept file is
+/// `agent::view::tests::real_core::attach`'s
+/// `a_long_output_goes_as_a_link_to_its_kept_file`.)
+#[test]
+fn a_ninth_attachment_and_an_output_over_5_mib_are_refused_on_the_notice_line() {
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.w.launch_profile("Fake");
+    f.feed(0, &[ready()]);
+    for n in 1..=9 {
+        f.w.attach_file(&format!("f{n}.rs"));
+    }
+    assert_eq!(f.w.drafts().len(), 8, "{:?}", f.w.drafts());
+    assert_eq!(f.w.line("config"), notice("a prompt takes at most 8 attachments"));
+
+    let mut f = FakeAgents::new(&format!("scrollback_lines = 100000\n{FAKE_PROFILE}"));
+    f.w.launch_profile("Fake");
+    f.feed(0, &[ready()]);
+    let mut sink = f.w.add_fed_tab();
+    let zeros = format!("{:059}\r\n", 0).repeat(90_000);
+    f.w.output(&mut sink, marked("yes $(printf '%059d' 0) | head -n 90000", &zeros).as_bytes());
+    f.w.action("send_last_output_to_agent");
+    let line = f.w.line("config").unwrap_or_default();
+    assert!(
+        line.starts_with("\"the output is ") && line.ends_with(" MiB, and an attachment takes at most 5 MiB\""),
+        "the notice line: {line}"
+    );
+    assert_eq!((f.w.tabs(), f.w.focus()), ((3, Some(2)), "terminal".to_string()));
+    f.w.action("activate_tab_2");
+    assert_eq!(f.w.drafts(), Vec::<String>::new(), "the agent's draft");
 }

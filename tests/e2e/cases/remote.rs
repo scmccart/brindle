@@ -83,8 +83,10 @@ static CONTAINER_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 static FIXTURE_IMAGE: OnceLock<Result<String>> = OnceLock::new();
 
 /// A vanilla container profile covers helper injection, PTY input/output,
-/// OSC 7 directory inheritance in a split zone, OSC 7501, and OSC 9/777
-/// notifications, in one disposable container.
+/// and OSC 7 directory inheritance in a split zone, in one disposable
+/// container. Its OSC 7501 record and OSC 9 and 777 notifications are
+/// `workspace::window_tests::fed::a_container_tabs_status_record_and_notifications_are_a_local_tabs`'s
+/// (OpenSpec change `e2e-move-down`, 5.5).
 pub fn container_exec(ctx: &Ctx) -> Result<Outcome> {
     if let Some(outcome) = docker_outcome()? {
         return Ok(outcome);
@@ -107,7 +109,7 @@ pub fn container_exec(ctx: &Ctx) -> Result<Outcome> {
         ),
     ])?;
 
-    let mut config = format!(
+    let config = format!(
         "\n[[profiles]]\n\
          name = {profile:?}\n\
          command = \"/bin/bash\"\n\
@@ -117,7 +119,6 @@ pub fn container_exec(ctx: &Ctx) -> Result<Outcome> {
         profile = CONTAINER_PROFILE,
         container_name = container.name,
     );
-    config.push_str("\n[notifications]\nwhen = \"always\"\n");
     // The marker is assembled by printf so --wait-for cannot match the
     // shell's echo of the command before OSC 7 has actually been consumed.
     let set_cwd = format!(
@@ -126,9 +127,6 @@ pub fn container_exec(ctx: &Ctx) -> Result<Outcome> {
     let exercise = concat!(
         "printf 'REMOTE_CONTAINER_IO:%s' \"$BRINDLE_E2E_MARKER\"; echo; ",
         "printf 'REMOTE_CONTAINER_CWD:%s' \"$PWD\"; echo; ",
-        "printf '\\033]7501;state=working:id=remote:progress=73:app=remote-build\\033\\\\'; ",
-        "printf '\\033]9;remote osc9\\033\\\\'; ",
-        "printf '\\033]777;notify;Remote build;done\\033\\\\'; ",
         "printf 'REMOTE_%s' CONTAINER_STATUS_READY; echo; sleep 30\\r"
     )
     .to_string();
@@ -139,7 +137,6 @@ pub fn container_exec(ctx: &Ctx) -> Result<Outcome> {
         .config(&config);
     let dump = agent
         .give(run)
-        .env("BRINDLE_NOTIFY_LOG", &notify_log(ctx, label))
         .wait_for("REMOTE_CONTAINER_READY>")
         .send(&set_cwd)
         .wait_for("REMOTE_CWD_SET")
@@ -167,24 +164,6 @@ pub fn container_exec(ctx: &Ctx) -> Result<Outcome> {
         dump.screen.iter().any(|line| line == &expected_cwd),
         "the split did not inherit the OSC 7 directory: {:?}",
         dump.screen
-    );
-    let expected_status = ["state=working id=\"remote\" progress=73 app=\"remote-build\""];
-    ensure!(
-        dump.status == expected_status,
-        "remote status {:?}, expected {expected_status:?}",
-        dump.status
-    );
-    let notifications =
-        fs::read_to_string(ctx.dir.join("container-pty.notify")).unwrap_or_default();
-    ensure!(
-        notifications.lines().any(|line| line.starts_with("osc9\t")),
-        "remote OSC 9 notification missing: {notifications:?}"
-    );
-    ensure!(
-        notifications
-            .lines()
-            .any(|line| line.starts_with("osc777\tRemote build")),
-        "remote OSC 777 notification missing: {notifications:?}"
     );
     container.assert_absent(marker)?;
     container.exec(&["rm", "--force", &planted])?;
