@@ -265,16 +265,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 5046923565ff
 
-### windows-agent-close-confirm
-- Asserts: on Windows, as `agent-close-confirm`: the busy agent's close asks, Cancel focused, enter and escape cancel; Close Tab names only the working agent; tab, enter closes the tab and both agents end, only the shell listed.
-- Verdict: MOVE
-- Why: Judges: A SPLIT, B MOVE. B. A keeps the agents ending on the Windows server, but the core ending an agent on a close is `remote-agent/tests/agents.rs::closing_ends_an_agent_that_ignores_the_end_of_its_input`, which runs on Windows too (its spawn and its child check are paired by platform), and the client's `Close` is platform-neutral. What is left is the close through the Windows client to the Windows core, a client-real-core test in the Windows job; `agent-close-confirm` is MOVE in the agreed table.
-- Lower tier: the workspace test of `agent-close-confirm` over client-real-core, run in the Windows job: `src/workspace/window_tests/agents.rs::closing_a_working_agent_asks_first_and_a_closed_tab_ends_its_agents` (written in e2e-move-down task 4.3, which deleted `agent-close-confirm`; this registration goes once the Windows job shows the test run).
-- Harness: workspace-agent, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: f86a9d3dea13
-
 ### windows-agent-login-terminal
 - Asserts: on Windows, as `agent-login-terminal`: a prompt's login demand, the terminal method run in a ConPTY terminal zone beside the agent, its exit 0 restarting the agent, which resumes and answers a prompt.
 - Verdict: MOVE
@@ -359,16 +349,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: ea1bfff3810e
 
-### windows-agent-split
-- Asserts: on Windows, ctrl-shift-alt-e from a PowerShell zone opens an agent zone of the only agent profile, active; a prompt there is answered in that zone and sent once.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The Windows agent path (Brindle's client, the pipe and the Windows core running a turn) is already held by agreed `KEEP`s `windows-agent-prompt-stdin` and `windows-agent-attach`, so this case isn't needed for a composed path. What it alone adds is the split key starting an agent from a ConPTY zone, which is `split_zone` (platform-neutral) and testable by the zone-tree test of `zones-split-kinds` run in the Windows `cargo test` job. Nothing asserted is Windows-inherent.
-- Lower tier: the workspace test over client-real-core, run in the Windows job: `src/workspace/window_tests/agents.rs::the_agent_split_key_in_a_terminal_opens_an_agent_beside_it_that_answers` (ctrl-shift-alt-e in a terminal tab opens the `Fake` agent zone beside it, active, and a prompt there is sent once through the real core and answered; the terminal is the test window's, not a ConPTY shell; written in e2e-move-down task 4.4; this registration goes once the Windows job shows the test run).
-- Harness: zone-tree, workspace-agent, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: b4f2f0094b5d
-
 ### agent-conversations-cli
 - Asserts: `brindle agent Fake -c` continues the first listed conversation with one start; with none listed, the choosing screen with its reason, `actions=conversations,new` and New conversation starting one; `-r` opens the list, a choice taken in the tab, escape leaving the choosing screen's reason; `-c -r` is a usage error; a quit while choosing leaves nothing detached.
 - Verdict: MOVE
@@ -378,16 +358,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: medium
 - Hash: 195978b2f1a6
-
-### windows-agent-continue-latest
-- Asserts: on Windows, `brindle agent Fake -d DIR -c` continues the first listed conversation (`session/resume` of `c1`), ready, one start, no new conversation.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. As for `agent-conversations-cli`, `main`'s share is the pure `Args::opening`; the list and resume through the pipe and the Windows core are Brindle's client against a real core, which the Windows `cargo test` job could run. No staying Windows case lists, but that makes it a `MOVE`, not a `KEEP`.
-- Lower tier: the workspace test over client-real-core, run in the Windows job: `src/workspace/window_tests/agents.rs::an_agent_launched_to_continue_resumes_the_first_listed_conversation` (a `-c` launch's chooser lists through the real core and resumes `c1`; written in e2e-move-down task 4.4; this registration goes once the Windows job shows the test run).
-- Harness: client-real-core, workspace-agent
-- Join held by: n/a
-- Confidence: medium
-- Hash: 922d97716499
 
 ### agent-plan-dismiss
 - Asserts: a finished plan stays after the turn and the next prompt; `agent_dismiss_plan` removes it and the agent sending it unchanged doesn't bring it back; it stays dismissed across a quit and relaunch; sent with a status changed after the relaunch, it shows again (`done=2 total=3 open=no`).
@@ -2300,7 +2270,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: 54e2d763dfff
+- Hash: 65c41e52c560
 
 ### windows-elevation-badge
 - Asserts: on an elevated runner the tab whose program runs elevated shows `tab=1 kind=privileged label="Administrator" draw=icon`; unelevated, no badge (and the elevated half skips).
@@ -2322,7 +2292,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Holds the join for: windows-agent-markdown (deleted as covered in parts, e2e-move-down)
 - Confidence: high
-- Hash: 8ffea1b4286c
+- Hash: 5e7a47ad2c56
 
 ### windows-agent-attach
 - Holds the composed path: an agent zone, Windows (`testing R19`)
@@ -2335,12 +2305,3 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 0ad2e0633b39
 
-### windows-agent-login-withheld
-- Asserts: for a profile run through `cmd /c`, the agent's terminal login method is shown withheld ("the login can't be run through `cmd /c`") with no args. A tab from the prompt doesn't reach it, the prompt stays disabled, no login zone opens, and no `authenticate` is sent.
-- Verdict: MOVE
-- Why: the withholding is a pure decision on the profile's command: `src/agent/login.rs::each_kind_offers_what_it_is`, and in the model with the dump line and the disabled prompt, `src/agent/model/login.rs::a_withheld_method_is_shown_but_not_offered`. Not tested: the view keeping a withheld-only group out of the tab order, and the profile's `cmd /c` command reaching the zone's `AgentCommand`, which `Agent::spawn` sets. The view fixture can test the first (tab from the prompt, focus stop, no Login call). The second needs an agent zone built from a profile.
-- Lower tier: the view test, run in the Windows job too: `src/agent/view/tests.rs::a_login_through_cmd_c_is_withheld_and_never_a_stop` (a zone of a `cmd /c` profile made through `Agent::linked`, as a spawn makes it, so the profile sets the zone's command; fed LoginRequired with one terminal method: the withheld row with no args, tab leaving focus on the prompt, no calls, no login zone asked for, the prompt disabled; written in e2e-move-down task 4.4; this registration goes once the Windows job shows the test run).
-- Harness: view-fixture, workspace-agent
-- Join held by: n/a
-- Confidence: medium
-- Hash: 8db42964e4b0

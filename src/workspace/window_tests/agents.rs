@@ -1363,8 +1363,8 @@ fn a_listing_or_a_continue_that_fails_says_why() {
     real.stop();
 }
 
-/// `windows-agent-continue-latest` (on Windows, once that job runs this
-/// test, its case goes): `brindle agent Fake -c` starts the agent
+/// `windows-agent-continue-latest` (the Windows job runs this test):
+/// `brindle agent Fake -c` starts the agent
 /// choosing, and it continues the first listed conversation, `c1`: ready,
 /// one start, and no new conversation.
 #[test]
