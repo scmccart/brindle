@@ -301,6 +301,12 @@ impl Real {
         self.received().iter().filter(|message| message["method"] == method).count()
     }
 
+    /// The `authenticate` requests' method ids, in order.
+    fn logins_sent(&self) -> Vec<String> {
+        let logins = self.received().into_iter().filter(|message| message["method"] == "authenticate");
+        logins.map(|message| message["params"]["methodId"].as_str().unwrap_or_default().to_string()).collect()
+    }
+
     /// Closes the window, which lets the zone and its session go, and
     /// stops the core: the test fails when a process of the server is left.
     fn stop(mut self) {
@@ -871,5 +877,279 @@ fn a_calls_output_and_items_keep_within_their_bounds() {
     let many = items(&dump, 3);
     assert!(many.len() == 32 && many[31] == "index=31 kind=text cut=no \"item 31\"", "{} items, {:?}", many.len(), many.last());
     assert!(real.delivered("tool_output") >= 2, "{:?}", real.kinds());
+    real.stop();
+}
+
+/// `agent-no-command`: an agent profile whose command doesn't exist. The
+/// core refuses the spawn: the zone is `not-started` with the message
+/// naming the command, the prompt input is disabled, the first prompt is
+/// the draft, and no session is left on the server.
+#[test]
+fn an_agent_whose_command_is_missing_doesnt_start_and_keeps_the_draft() {
+    let Some(core) = RealCore::new("nocmd") else { return };
+    let files = Files { work: core.work().to_path_buf() };
+    let mut request = core.agent_request(&files.gate("unused"));
+    (request.command, request.args) = ("no-such-agent".into(), Vec::new());
+    let mut real = Real::with_request(core, files, request, Some("hi"), None);
+    let dump = real.until(&["state=not-started"]);
+    assert!(dump.starts_with("--- agent zone=1 state=not-started message=\"the agent no-such-agent didn't start: "), "{dump}");
+    assert!(dump.contains("--- prompt status=disabled"), "{dump}");
+    assert_eq!(real.draft(), "hi");
+    assert_eq!(real.connection.list().unwrap(), [], "sessions left");
+    real.stop();
+}
+
+/// What the dump shows while the agent needs a login.
+const NEEDS_LOGIN: &str = "state=login-required";
+
+/// What the dump shows while the agent logs in.
+const LOGGING_IN: &str = "state=logging-in";
+
+/// What the dump shows once the agent is ready.
+const READY: &str = "state=ready";
+
+/// Two agent login methods, as `initialize` offers them.
+const TWO_LOGINS: &str =
+    r#"[{"id":"oauth-personal","name":"Log in with Google"},{"id":"api-key","name":"API Key","description":"Use an API key"}]"#;
+
+/// The two methods' choices, in order, as the dump shows them.
+const TWO_CHOICES: &str = "--- login choice method=\"oauth-personal\" kind=agent \"Log in with Google\"\n\
+                           --- login choice method=\"api-key\" kind=agent \"API Key\" description=\"Use an API key\"\n";
+
+/// An agent that records what it is sent and answers `initialize` offering
+/// the login `methods` (a JSON array).
+fn offering_logins(files: &Files, methods: &str) -> Vec<String> {
+    vec![
+        format!("record {}", files.received().display()),
+        "expect initialize".into(),
+        format!(r#"respond {{"protocolVersion":1,"agentInfo":{{"name":"Fake Agent","version":"1.0"}},"agentCapabilities":{{}},"authMethods":{methods}}}"#),
+    ]
+}
+
+/// As [`offering_logins`], whose `session/new` needs a login.
+fn login_at_start(files: &Files, methods: &str) -> Vec<String> {
+    let mut steps = offering_logins(files, methods);
+    steps.extend(["expect session/new".into(), r#"respond-error -32000 "run fake login""#.into()]);
+    steps
+}
+
+/// The login's `session/new`, then a turn answering `Hello!`.
+fn then_hello() -> [String; 5] {
+    [
+        "expect session/new".into(),
+        r#"respond {"sessionId":"s1"}"#.into(),
+        "expect session/prompt".into(),
+        says("Hello!"),
+        stop("end_turn"),
+    ]
+}
+
+/// The dump's `--- login …` lines.
+fn login_lines(dump: &str) -> Vec<&str> {
+    dump.lines().filter(|line| line.starts_with("--- login ")).collect()
+}
+
+/// `agent-login`'s first run: a login demanded by `session/new`, with no
+/// method offered, shows the agent's message, a disabled prompt input and
+/// no login row.
+#[test]
+fn a_login_demanded_at_the_start_shows_the_agents_words_and_no_row() {
+    let Some(mut real) = Real::new("login", None, None, |files| login_at_start(files, "[]")) else { return };
+    let dump = real.until(&[NEEDS_LOGIN]);
+    assert!(dump.contains("run fake login"), "{dump}");
+    assert!(dump.contains("--- prompt status=disabled"), "{dump}");
+    assert!(login_lines(&dump).is_empty(), "no method, no login row: {dump}");
+    real.stop();
+}
+
+/// `agent-first-prompt-login`: a launch's first prompt to an agent whose
+/// `session/new` needs a login and offers no method is never sent and is
+/// left as a plain draft: no login row, no first prompt waiting for one.
+#[test]
+fn a_first_prompt_to_an_agent_needing_a_login_is_left_as_the_draft() {
+    let Some(mut real) = Real::new("first-login", Some("hi"), None, |files| login_at_start(files, "[]")) else { return };
+    let dump = real.until(&[NEEDS_LOGIN]);
+    assert_eq!(real.draft(), "hi");
+    assert!(login_lines(&dump).is_empty(), "a login row: {dump}");
+    assert!(!dump.contains(" first="), "a waiting first prompt: {dump}");
+    assert_eq!(real.prompts_sent(), Vec::<String>::new());
+    real.stop();
+}
+
+/// `agent-login`'s second run: a login demanded by a prompt after a
+/// finished turn while another prompt waits. The turn fails, the waiting
+/// prompt is held and can't be sent again; Remove Queued Prompt discards it
+/// through the client; the prompt input is disabled, the first turn kept,
+/// and only `one` and `two` were sent.
+#[test]
+fn a_login_demanded_mid_session_holds_the_waiting_prompt_until_discarded() {
+    let Some(mut real) = Real::new("expire", Some("one"), None, |files| {
+        let mut steps = ready_script(files);
+        steps.extend([
+            "expect session/prompt".into(),
+            says("Hello!"),
+            stop("end_turn"),
+            "expect session/prompt".into(),
+            wait_file(&files.gate("expire")),
+            r#"respond-error -32000 "session expired""#.into(),
+            wait_file(&files.gate("never")),
+        ]);
+        steps
+    }) else {
+        return;
+    };
+    real.until(&["agent \"Hello!\""]);
+    real.cx.simulate_input("two");
+    real.cx.simulate_keystrokes("enter");
+    real.until(&["turn=working"]);
+    real.cx.simulate_input("three");
+    real.cx.simulate_keystrokes("enter");
+    real.until(&["--- queued waiting \"three\""]);
+    real.open("expire");
+    real.until(&[NEEDS_LOGIN, "--- queued held reason=login-required resend=no \"three\""]);
+    real.cx.dispatch_action(AgentUnqueue);
+    let dump = real.until_that("the held prompt discarded", |dump| !dump.contains("--- queued"));
+    assert_eq!(field(&dump, "turn"), Some("failed"), "{dump}");
+    assert!(dump.contains("--- prompt status=disabled"), "{dump}");
+    assert!(dump.contains("session expired"), "{dump}");
+    assert!(entries(&dump).starts_with(&["user \"one\"".into(), "agent \"Hello!\"".into(), "user \"two\"".into()]), "{dump}");
+    assert_eq!(real.prompts_sent(), ["one", "two"]);
+    real.stop();
+}
+
+/// `agent-login-methods`: an agent needing a login at the start offers its
+/// two methods in order, nothing chosen; tab, space, tab, enter chooses the
+/// first, and the zone shows it logging in until the agent answers
+/// `authenticate` (a gate); then the agent is ready, a typed prompt is
+/// answered, and one `authenticate` went, for `oauth-personal`.
+#[test]
+fn a_login_method_chosen_by_keys_logs_in_and_the_agent_answers() {
+    let Some(mut real) = Real::new("methods", None, None, |files| {
+        let mut steps = login_at_start(files, TWO_LOGINS);
+        steps.extend(["expect authenticate".into(), wait_file(&files.gate("logged-in")), "respond {}".into()]);
+        steps.extend(then_hello());
+        steps
+    }) else {
+        return;
+    };
+    real.until(&[NEEDS_LOGIN, TWO_CHOICES]);
+    real.cx.simulate_keystrokes("tab space tab enter");
+    real.until(&[LOGGING_IN, "--- login running method=\"oauth-personal\" \"Log in with Google\""]);
+    real.open("logged-in");
+    real.until(&[READY]);
+    real.cx.simulate_input("hi");
+    real.cx.simulate_keystrokes("enter");
+    let dump = real.until(&["agent \"Hello!\""]);
+    assert!(login_lines(&dump).is_empty(), "the row went: {dump}");
+    assert_eq!(entries(&dump), ["user \"hi\"", "agent \"Hello!\""], "{dump}");
+    assert_eq!(real.logins_sent(), ["oauth-personal"]);
+    real.stop();
+}
+
+/// `agent-login-fails`: a login the agent fails offers the methods again
+/// with its words; tab, down, tab, enter chooses the other and logs in;
+/// `authenticate` went for both, in order.
+#[test]
+fn a_failed_login_offers_the_methods_again_and_the_other_logs_in() {
+    let Some(mut real) = Real::new("fails", None, None, |files| {
+        let mut steps = login_at_start(files, TWO_LOGINS);
+        steps.extend([
+            "expect authenticate".into(),
+            wait_file(&files.gate("fail")),
+            r#"respond-error -32603 "browser login timed out""#.into(),
+            "expect authenticate".into(),
+            "respond {}".into(),
+        ]);
+        steps.extend(then_hello());
+        steps
+    }) else {
+        return;
+    };
+    real.until(&[TWO_CHOICES]);
+    real.cx.simulate_keystrokes("tab space tab enter");
+    real.until(&[LOGGING_IN]);
+    real.open("fail");
+    real.until(&["browser login timed out", TWO_CHOICES]);
+    real.cx.simulate_keystrokes("tab down tab enter");
+    let dump = real.until(&[READY]);
+    assert_eq!(real.logins_sent(), ["oauth-personal", "api-key"]);
+    assert!(login_lines(&dump).is_empty(), "the row went: {dump}");
+    real.stop();
+}
+
+/// `agent-login-cancel`: while logging in, Cancel login is the one stop
+/// (`login:cancel`); enter sends `$/cancel_request` through the client and
+/// the core, the methods come back, the agent's late answer to the
+/// cancelled `authenticate` starts nothing, and choosing again logs in:
+/// two `authenticate`, two `session/new`.
+#[test]
+fn cancel_login_sends_the_cancel_and_the_late_answer_starts_nothing() {
+    let Some(mut real) = Real::new("cancel", None, None, |files| {
+        let mut steps = login_at_start(files, TWO_LOGINS);
+        steps.extend([
+            "expect authenticate".into(),
+            "expect $/cancel_request".into(),
+            "respond-to 3 {}".into(),
+            "expect authenticate".into(),
+            "respond {}".into(),
+        ]);
+        steps.extend(then_hello());
+        steps
+    }) else {
+        return;
+    };
+    real.until(&[TWO_CHOICES]);
+    real.cx.simulate_keystrokes("tab space tab enter");
+    real.until(&[LOGGING_IN]);
+    real.cx.simulate_keystrokes("tab");
+    assert_eq!(real.focused(), "login:cancel");
+    real.cx.simulate_keystrokes("enter");
+    real.until(&[NEEDS_LOGIN, TWO_CHOICES]);
+    real.cx.simulate_keystrokes("tab space tab enter");
+    real.until(&[READY]);
+    assert_eq!(real.sent("$/cancel_request"), 1, "the cancel went");
+    assert_eq!(real.logins_sent(), ["oauth-personal", "oauth-personal"]);
+    assert_eq!(real.sent("session/new"), 2, "the late answer started a session");
+    real.stop();
+}
+
+/// `agent-login-prompt`: a login demanded by a prompt while another waits:
+/// the turn fails and the waiting prompt is held; shift-tab, space, tab,
+/// enter logs in; the held prompt can be sent again, and Send Again sends
+/// it in the same session; the failed turn is kept.
+#[test]
+fn a_prompt_held_for_a_login_is_sent_again_after_it() {
+    let Some(mut real) = Real::new("resend", Some("one"), None, |files| {
+        let mut steps = offering_logins(files, TWO_LOGINS);
+        steps.extend([
+            "expect session/new".into(),
+            r#"respond {"sessionId":"s1"}"#.into(),
+            "expect session/prompt".into(),
+            wait_file(&files.gate("expire")),
+            r#"respond-error -32000 "session expired""#.into(),
+            "expect authenticate".into(),
+            "respond {}".into(),
+            "expect session/prompt".into(),
+            says("sent again"),
+            stop("end_turn"),
+        ]);
+        steps
+    }) else {
+        return;
+    };
+    real.until(&["turn=working"]);
+    real.cx.simulate_input("two");
+    real.cx.simulate_keystrokes("enter");
+    real.until(&["--- queued waiting \"two\""]);
+    real.open("expire");
+    real.until(&[NEEDS_LOGIN, "--- queued held reason=login-required resend=no \"two\""]);
+    real.cx.simulate_keystrokes("shift-tab space tab enter");
+    real.until(&[READY, "--- queued held reason=login-required resend=yes \"two\""]);
+    real.cx.dispatch_action(AgentResend);
+    let dump = real.until(&["agent \"sent again\""]);
+    assert_eq!(real.logins_sent(), ["oauth-personal"]);
+    assert_eq!(real.prompts_sent(), ["one", "two"]);
+    assert_eq!(real.sent("session/new"), 1, "the same session");
+    assert_eq!(entries(&dump).first().map(String::as_str), Some("user \"one\""), "the failed turn kept: {dump}");
     real.stop();
 }

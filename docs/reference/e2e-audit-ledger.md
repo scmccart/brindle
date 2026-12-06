@@ -202,76 +202,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 4e08956ca98a
 
-### agent-no-command
-- Asserts: an agent profile whose command doesn't exist: `state=not-started` with the message naming it, the prompt disabled, the first prompt as the draft, and no session left on the server.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. A's reason, no staying case runs a spawn refusal through the client, is a missing harness; a client-real-core test spawning a missing command makes the same assertions.
-- Lower tier: a client-real-core test spawning a missing command with a first prompt, its sink feeding an `Agent`: the not-started phase, the draft, and an empty listing.
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 45f9db809d24
-
-### agent-first-prompt-login
-- Asserts: an agent whose `session/new` needs a login and offers no method: `state=login-required`, the first prompt never sent and left as the draft, no login row, no waiting first prompt.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. B. A's join holder, `agent-login-terminal-env`, is settled MOVE here, and no staying local case carries a login state through the client. (`remote-agent-login-terminal` carries one over SSH, a remote endpoint that skips without Docker; I don't count it for the local path.)
-- Lower tier: a client-real-core test with the case's script and a first prompt, asserting the phase, the draft and no prompt recorded.
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 8a6c45de1524
-
-### agent-login
-- Asserts: run 1: a login demanded by `session/new` shows the agent's message, a disabled prompt, no login row. Run 2: a prompt answered `-32000` while another waits: the turn fails, the waiting prompt is held `login-required resend=no`, Remove Queued Prompt discards it, the prompt stays disabled, the first turn kept, only `one` and `two` sent.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. B. A's three join holders (`agent-login-terminal-env`, `agent-login-prompt`, `agent-queue`) are all settled MOVE here, so no staying case carries a login state or an `AGENT_UNQUEUE` through the client.
-- Lower tier: a client-real-core test with the view fixture, playing the case's two scripts.
-- Harness: client-real-core, view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: a09b7efcc9f0
-
-### agent-login-methods
-- Asserts: an agent needing a login at the start offers two methods, nothing chosen; tab, space, tab, enter chooses the first and the zone shows it logging in until `authenticate` is answered; then ready, a typed prompt answered, one `authenticate` for `oauth-personal`.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. A's reason is that no staying case sends `AGENT_LOGIN` through the client to a real core: true, and a missing harness. The client's half is `src/server/client/session.rs::a_login_goes_out_as_agent_login_and_its_answers_come_back` (a scripted core).
-- Lower tier: a client-real-core test with the view fixture, playing the case's script and keys.
-- Harness: client-real-core, view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: 756f0496fb42
-
-### agent-login-fails
-- Asserts: a failed `authenticate` offers the methods again with the agent's words; tab, down, tab, enter chooses the other and logs in; `authenticate` sent for both in order.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. Not inherently e2e: the failure's crossing through the client to the zone is a missing client-real-core harness, as for `agent-login-methods`, which moves too.
-- Lower tier: a client-real-core test with the view fixture, playing the case's script.
-- Harness: client-real-core, view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: ed659aaa4349
-
-### agent-login-cancel
-- Asserts: while logging in, Cancel login is the one stop; enter sends `$/cancel_request`, the methods come back, the late answer starts nothing, and choosing again logs in (two `authenticate`, two `session/new`).
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. The cancel request's crossing to a real core is a missing client-real-core harness, not an e2e need.
-- Lower tier: a client-real-core test with the view fixture, playing the case's script.
-- Harness: client-real-core, view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: 14131030654c
-
-### agent-login-prompt
-- Asserts: a prompt answered `-32000` while another waits: the turn fails and the waiting prompt is held; shift-tab, space, tab, enter logs in; the held prompt turns `resend=yes` and Send Again sends it in the same session; the failed turn kept.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. A login and a resend through the client to a real core are a missing client-real-core harness; nothing here is inherently e2e.
-- Lower tier: a client-real-core test with the view fixture, playing the case's script with shift-tab.
-- Harness: client-real-core, view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: 170315640dbe
-
 ### agent-first-prompt-after-login
 - Asserts: `-p hi` to an agent needing a login shows `hi` read-only (`first="hi"`) through the login, and `hi` is sent once when ready.
 - Verdict: MOVE
@@ -300,7 +230,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: workspace-session, workspace-agent, client-real-core
 - Join held by: n/a
 - Confidence: medium
-- Hash: 572cfc81672e
+- Hash: 25d7744a7eab
 
 ### agent-login-terminal-fails
 - Asserts: a terminal login whose program exits 1: its zone closes, the methods show again with `the login program exited with status 1`, the agent still needs a login, no `authenticate` sent.
@@ -320,7 +250,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: workspace-session, workspace-agent
 - Join held by: n/a
 - Confidence: medium
-- Hash: 3035cb95d906
+- Hash: c73b01218cf2
 
 ### agent-acp-version
 - Asserts: an agent refusing ACP 1 and one answering version 2 each end `state=failed session=ended` with the version message and a notice holding the agent's stderr, no exit status; neither is sent `session/new`.
@@ -603,7 +533,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: workspace-session, workspace-agent, client-real-core
 - Join held by: n/a
 - Confidence: medium
-- Hash: 572cfc81672e
+- Hash: 25d7744a7eab
 
 ### windows-agent-login-terminal-fails
 - Asserts: on Windows, as `agent-login-terminal-fails`: the login program exiting 1 closes its zone, the methods show again with the status, no `authenticate` sent.
