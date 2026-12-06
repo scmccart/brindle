@@ -1501,16 +1501,6 @@ pub(super) fn turn_then_exit(received: &Path, capabilities: &str, gate: &Path) -
         .step("exit 1")
 }
 
-/// Writes `first` as the profile's `agent.script` and `next` beside it,
-/// closes `gate`, and gives the `Fake` profile and the shell command that
-/// puts `next` in `first`'s place, then runs `then` (opening a gate).
-pub(super) fn continued(ctx: &Ctx, first: Script, next: Script, then: &str) -> Result<(String, String)> {
-    let next = next.write(ctx, "next")?;
-    let profile = first.profile(ctx, "agent")?;
-    let current = ctx.dir.join("agent.script");
-    Ok((profile, format!("cp '{}' '{}' && {then}", next.display(), current.display())))
-}
-
 /// `touch` of `gate`, closed first.
 pub(super) fn touch(gate: &Path) -> String {
     std::fs::remove_file(gate).ok();

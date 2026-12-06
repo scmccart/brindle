@@ -7,7 +7,6 @@
 #[cfg(windows)]
 mod win;
 mod agent;
-mod agent_options;
 mod agent_plans;
 mod attach;
 mod cards;
@@ -273,9 +272,6 @@ fn unix() -> Vec<Case> {
         .needs_fake_agent(),
         display("agent-continue-profile-gone", agent::continue_profile_gone).needs_fake_agent(),
         display("agent-continue-not-restored", agent::continue_not_restored).needs_fake_agent(),
-        display("agent-option-set", agent_options::option_set).needs_fake_agent(),
-        display("agent-option-refused", agent_options::option_refused).needs_fake_agent(),
-        display("agent-option-set-back", agent_options::option_set_back).needs_fake_agent(),
         display("agent-plan-dismiss", agent_plans::dismiss).needs_fake_agent(),
         display("agent-conversations-cli", conversations::cli).needs_fake_agent(),
         display("terminal-to-agent-choose", attach::choose).needs_fake_agent(),

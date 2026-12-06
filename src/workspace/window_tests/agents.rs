@@ -1343,3 +1343,231 @@ fn an_agent_launched_to_continue_resumes_the_first_listed_conversation() {
     assert_eq!((recorded(&record, "initialize").len(), recorded(&record, "session/new").len()), (1, 0), "one start, no new conversation");
     real.stop();
 }
+
+// ---- the agent's options (e2e `C/agent_options.rs`, task 4.4) ----
+
+/// What the dump shows once the agent's two commands are in.
+const COMMANDS_IN: &str = "--- commands count=2";
+
+/// `agentCapabilities` offering `session/resume`.
+const RESUMES: &str = r#"{"sessionCapabilities":{"resume":{}}}"#;
+
+/// v1's `modes`, in mode `current`: Default and Plan.
+fn modes_in(current: &str) -> serde_json::Value {
+    serde_json::json!({"currentModeId": current, "availableModes": [
+        {"id": "default", "name": "Default"}, {"id": "plan", "name": "Plan"}]})
+}
+
+/// The config options: a model select at `model` and a `fast` toggle `fast`.
+fn config_options(model: &str, fast: bool) -> serde_json::Value {
+    serde_json::json!([
+        {"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": model,
+         "options": [{"value": "opus", "name": "Opus"}, {"value": "sonnet", "name": "Sonnet"}]},
+        {"id": "fast", "name": "Fast", "category": "speed", "type": "boolean", "currentValue": fast}])
+}
+
+/// A `respond` step answering a set with the options at `model` and `fast`.
+fn options_answer(model: &str, fast: bool) -> String {
+    format!("respond {}", serde_json::json!({"configOptions": config_options(model, fast)}))
+}
+
+/// A `send` step of the agent's commands `compact` and `review`.
+fn commands_step() -> String {
+    let commands = ["compact", "review"].map(|name| serde_json::json!({"name": name, "description": format!("Runs {name}")}));
+    update(&serde_json::json!({"sessionUpdate": "available_commands_update", "availableCommands": commands}).to_string())
+}
+
+/// An agent recording in `record`, offering `capabilities`, that answers
+/// `session/new` with the options in mode `default` (the model at Opus,
+/// Fast off) and sends its two commands; the test adds the rest.
+fn offering(record: &Path, capabilities: &str) -> Vec<String> {
+    let answer = serde_json::json!({"sessionId": "s1", "modes": modes_in("default"), "configOptions": config_options("opus", false)});
+    let mut steps = initialized(Some(record), capabilities);
+    steps.extend(["expect session/new".into(), format!("respond {answer}"), commands_step()]);
+    steps
+}
+
+/// The values of option `option` the agent recorded in `record` it was
+/// asked to set, in order.
+fn config_sets(record: &Path, option: &str) -> Vec<serde_json::Value> {
+    let sets = recorded(record, "session/set_config_option").into_iter().filter(|params| params["configId"] == option);
+    sets.map(|params| params["value"].clone()).collect()
+}
+
+/// The modes the agent recorded in `record` it was asked to set, in order.
+fn mode_sets(record: &Path) -> Vec<serde_json::Value> {
+    recorded(record, "session/set_mode").into_iter().map(|params| params["modeId"].clone()).collect()
+}
+
+/// The methods of the requests and notices the agent recorded in `record`,
+/// in order.
+fn methods(record: &Path) -> Vec<String> {
+    let text = std::fs::read_to_string(record).unwrap_or_default();
+    let messages = text.lines().filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok());
+    messages.filter_map(|message| message["method"].as_str().map(str::to_string)).collect()
+}
+
+impl Window {
+    /// The active zone's `--- option id="ID" …` line for option `id`, after
+    /// its id.
+    fn option_line(&mut self, id: &str) -> Option<String> {
+        let prefix = format!("id={id:?} ");
+        self.lines_of("option").into_iter().find_map(|line| line.strip_prefix(&prefix).map(str::to_string))
+    }
+
+    /// Whether option `id`'s line has `text`.
+    fn option_has(&mut self, id: &str, text: &str) -> bool {
+        self.option_line(id).is_some_and(|line| line.contains(text))
+    }
+
+    /// The active zone's notices in its conversation, each its entry's text
+    /// after `notice `.
+    fn zone_notices(&mut self) -> Vec<String> {
+        let entries = self.lines_of("entry");
+        let texts = entries.iter().map(|entry| entry.split_once(' ').map_or(entry.as_str(), |(_, text)| text));
+        texts.filter_map(|text| text.strip_prefix("notice ")).map(str::to_string).collect()
+    }
+
+    /// Chooses Sonnet in the options palette, by its rows (Mode, Model,
+    /// Fast): down to Model opens its choices, down to Sonnet sets it.
+    fn choose_sonnet(&mut self) {
+        self.action("agent_options");
+        self.keys("down");
+        self.action("picker_confirm");
+        self.keys("down");
+        self.action("picker_confirm");
+    }
+}
+
+/// `agent-option-set`: the zone's three option lines; Agent Options lists
+/// `Mode: Default`, `Model: Opus`, and `Fast: off`, and choosing Sonnet
+/// closes the palette and sends one `set_config_option` through the
+/// client, the model at Opus until the agent answers; once it has, Sonnet,
+/// and the agent's own `config_option_update` turns Fast on.
+#[test]
+fn an_option_chosen_in_the_palette_is_set_once_the_agent_answers() {
+    let Some(mut real) = RealAgents::scripted("ws-option", FAKE_PROFILE, |work| {
+        let mut steps = offering(&work.join("held.jsonl"), "{}");
+        steps.extend([
+            "expect session/set_config_option".into(),
+            format!("wait-file {}", work.join("answer").display()),
+            options_answer("sonnet", false),
+            update(&serde_json::json!({"sessionUpdate": "config_option_update", "configOptions": config_options("sonnet", true)}).to_string()),
+        ]);
+        vec![steps]
+    }) else {
+        return;
+    };
+    let record = real.core.work().join("held.jsonl");
+    real.w.launch_profile("Fake");
+    real.until("the lists", |w| w.agent_has("state=ready") && w.dump().contains(COMMANDS_IN));
+    assert_eq!(real.w.option_line("mode").as_deref(), Some("category=mode kind=select current=\"default\" name=\"Mode\" choices=2"));
+    assert_eq!(real.w.option_line("model").as_deref(), Some("category=model kind=select current=\"opus\" name=\"Model\" choices=2"));
+    assert_eq!(real.w.option_line("fast").as_deref(), Some("category=other:speed kind=toggle current=off name=\"Fast\""));
+    real.w.action("agent_options");
+    assert_eq!(real.w.list_rows(), ["Mode: Default", "Model: Opus", "Fast: off"], "the palette");
+    real.w.keys("escape");
+
+    real.w.choose_sonnet();
+    assert_eq!(real.w.block("palette"), None, "the palette is still open");
+    real.until("the set", |_| !config_sets(&record, "model").is_empty());
+    assert_eq!(config_sets(&record, "model"), [serde_json::json!("sonnet")]);
+    assert!(real.w.option_has("model", "current=\"opus\""), "before the answer: {:?}", real.w.option_line("model"));
+    real.open("answer");
+    real.until("the agent's answer and its own update", |w| w.option_has("model", "current=\"sonnet\"") && w.option_has("fast", "current=on"));
+    real.stop();
+}
+
+/// `agent-option-refused`: a second set typed while the first is
+/// unanswered is refused by the core, its reason on the window's notice
+/// line, and never reaches the agent; in a second zone, the agent's own
+/// refusal of a set is a `didn't change Model` notice in the conversation
+/// with its words, the model still Opus.
+#[test]
+fn a_set_the_core_or_the_agent_refuses_says_why() {
+    let Some(mut real) = RealAgents::scripted("ws-refused", FAKE_PROFILE, |work| {
+        let mut held = offering(&work.join("held.jsonl"), "{}");
+        held.extend(["expect session/set_config_option".into(), format!("wait-file {}", work.join("never").display())]);
+        let mut refused = offering(&work.join("refused.jsonl"), "{}");
+        refused.extend(["expect session/set_config_option".into(), r#"respond-error -32602 "model unavailable""#.into()]);
+        vec![held, refused]
+    }) else {
+        return;
+    };
+    let work = real.core.work().to_path_buf();
+    real.w.launch_profile("Fake");
+    real.until("the lists", |w| w.agent_has("state=ready") && w.dump().contains(COMMANDS_IN));
+    for command in ["/model sonnet", "/mode plan"] {
+        real.w.send(command);
+        real.w.keys("enter");
+    }
+    real.until("the refusal", |w| w.line("config").is_some_and(|line| line.contains("Mode wasn't changed")));
+    let line = real.w.line("config").unwrap_or_default();
+    assert!(line.contains("hasn't been answered yet"), "config line {line:?}");
+    assert_eq!(config_sets(&work.join("held.jsonl"), "model"), [serde_json::json!("sonnet")], "the first set");
+    assert_eq!(mode_sets(&work.join("held.jsonl")), Vec::<serde_json::Value>::new(), "the second set reached the agent");
+
+    real.w.launch_profile("Fake");
+    real.until("the second zone's lists", |w| w.agent_has("state=ready") && w.dump().contains(COMMANDS_IN));
+    real.w.send("/model sonnet");
+    real.w.keys("enter");
+    real.until("the agent's refusal", |w| w.zone_notices().iter().any(|notice| notice.contains("model unavailable")));
+    let notices = real.w.zone_notices();
+    assert!(notices.iter().any(|notice| notice.contains("didn't change Model") && notice.contains("model unavailable")), "{notices:?}");
+    assert!(real.w.option_has("model", "current=\"opus\""), "{:?}", real.w.option_line("model"));
+    real.stop();
+}
+
+/// `agent-option-set-back`: the user sets Sonnet in the options palette
+/// and steps the mode to Plan; the agent exits, and Continue starts one,
+/// through the client, that answers `session/resume` with its defaults:
+/// the core sets the model, then the mode, back before the agent is ready
+/// (its methods in that order), the zone shows Sonnet and Plan, the
+/// conversation says both were set back, and the user's `Mode:` notice is
+/// the only one.
+#[test]
+fn a_continued_agent_has_the_users_model_and_mode_set_back() {
+    let Some(mut real) = RealAgents::configured(
+        "ws-set-back",
+        |work| {
+            let mut first = offering(&work.join("one.jsonl"), RESUMES);
+            first.extend(answers("Hello!"));
+            first.extend(["expect session/set_config_option".into(), options_answer("sonnet", false)]);
+            first.extend(["expect session/set_mode".into(), "respond {}".into()]);
+            first.extend([format!("wait-file {}", work.join("exit").display()), "exit 1".into()]);
+            let answer = serde_json::json!({"modes": modes_in("default"), "configOptions": config_options("opus", false)});
+            let mut next = initialized(Some(&work.join("two.jsonl")), RESUMES);
+            next.extend(["expect session/resume".into(), format!("respond {answer}"), commands_step()]);
+            next.extend(["expect session/set_config_option".into(), options_answer("sonnet", false)]);
+            next.extend(["expect session/set_mode".into(), "respond {}".into()]);
+            vec![first, next]
+        },
+        |core, scripts| fake_on(core, &scripts[1], None),
+    ) else {
+        return;
+    };
+    let work = real.core.work().to_path_buf();
+    real.w.launch_agent("Fake", "hi");
+    real.until("the answered turn", |w| w.dump().contains(ANSWERED) && w.agent_has(ENDED));
+    real.w.choose_sonnet();
+    real.until("the model at Sonnet", |w| w.option_has("model", "current=\"sonnet\""));
+    real.w.action("agent_next_mode");
+    real.until("the mode at Plan", |w| w.option_has("mode", "current=\"plan\""));
+    real.open("exit");
+    real.until_agent("state=exited:1");
+    real.w.action("agent_continue");
+    real.until("the set-backs", |w| {
+        w.agent_has("state=ready") && w.zone_notices().iter().any(|notice| notice.contains("it was set back to Plan"))
+    });
+    let (one, two) = (work.join("one.jsonl"), work.join("two.jsonl"));
+    assert_eq!((config_sets(&one, "model"), mode_sets(&one)), (vec![serde_json::json!("sonnet")], vec![serde_json::json!("plan")]), "the user's sets");
+    assert_eq!(methods(&two), ["initialize", "session/resume", "session/set_config_option", "session/set_mode"]);
+    assert_eq!((config_sets(&two, "model"), mode_sets(&two)), (vec![serde_json::json!("sonnet")], vec![serde_json::json!("plan")]), "the set-backs");
+    assert!(real.w.option_has("model", "current=\"sonnet\"") && real.w.option_has("mode", "current=\"plan\""), "the dump:\n{}", real.w.dump());
+    let notices = real.w.zone_notices();
+    for set_back in ["the agent didn't keep the conversation's Model; it was set back to Sonnet", "the agent didn't keep the conversation's Mode; it was set back to Plan"] {
+        assert!(notices.iter().any(|notice| notice.contains(set_back)), "{set_back}: {notices:?}");
+    }
+    assert_eq!(notices.iter().filter(|notice| notice.contains("Mode: ")).count(), 1, "the user's mode notice alone: {notices:?}");
+    real.stop();
+}
