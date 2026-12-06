@@ -59,6 +59,19 @@ const STOP_LIMIT: Duration = Duration::from_secs(10);
 /// How long a test waits for what a session says.
 pub const HEARD_LIMIT: Duration = Duration::from_secs(10);
 
+/// The pid that started process `pid`, while it runs.
+#[cfg(windows)]
+pub fn process_parent(pid: u32) -> Option<u32> {
+    sys::parent_of(pid).ok().flatten()
+}
+
+/// Whether process `pid` is in the process list (a program a test's tab
+/// ran, which is gone once its session ended).
+#[cfg(windows)]
+pub fn process_exists(pid: u32) -> bool {
+    sys::parent_of(pid).ok().flatten().is_some()
+}
+
 /// How long a dial waits for the ready signal of a core it starts, before
 /// [`wait::limit`]'s scale: the fixture's own limit, as [`HEARD_LIMIT`] is,
 /// not Brindle's `START_LIMIT`, which no test here checks. The client's
@@ -496,6 +509,15 @@ impl RealCore {
         let processes = sys::server_processes(&self.endpoint).unwrap_or_else(|error| panic!("reading the server's processes: {error}"));
         let runs = |line: &str| line.split(' ').skip(1).find(|word| !word.starts_with('-')) == Some(role);
         processes.into_iter().filter(|(_, line)| runs(line)).map(|(pid, _)| pid).collect()
+    }
+
+    /// Every process of the server, by pid: on Windows, where the process
+    /// list names no role, a test tells its core from a session's holder
+    /// by [`process_parent`] of the session's program.
+    #[cfg(windows)]
+    pub fn server_pids(&self) -> Vec<u32> {
+        let processes = sys::server_processes(&self.endpoint).unwrap_or_else(|error| panic!("reading the server's processes: {error}"));
+        processes.into_iter().map(|(pid, _)| pid).collect()
     }
 
     /// Kills the process `pid` (one of the server's) at once.

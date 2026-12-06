@@ -10,8 +10,8 @@
 //! `client::shared` once the last one ended, the test's starts keep the one
 //! connection, which a test that loses it doesn't need.
 //!
-//! Its tests are Linux's, the shell `/bin/sh`, but for two Windows ones
-//! (`cfg(windows)`, PowerShell 7), which run the title tick's look at a
+//! Its shell is `/bin/sh`, or on Windows PowerShell 7; two tests are
+//! Windows's alone (`cfg(windows)`), which run the title tick's look at a
 //! real session's program.
 
 use std::sync::Arc;
@@ -101,7 +101,6 @@ impl Live {
     }
 
     /// The id of `terminal`'s session on the core, once it runs.
-    #[cfg_attr(windows, allow(dead_code, reason = "the Windows tests read the tab's title"))]
     fn session(&mut self, terminal: &Entity<Terminal>) -> SessionId {
         let terminal = terminal.clone();
         let mut id = None;
@@ -113,29 +112,44 @@ impl Live {
     }
 
     /// The sessions the core lists to the window's connection.
-    #[cfg_attr(windows, allow(dead_code, reason = "the Windows tests read the tab's title"))]
     fn listed(&self) -> Vec<SessionInfo> {
         self.connection.list().unwrap_or_else(|error| panic!("listing the sessions: {error:#}\n{}", self.core.logs()))
     }
 
     /// Session `id`, as the core lists it, if it does.
-    #[cfg_attr(windows, allow(dead_code, reason = "the Windows tests read the tab's title"))]
     fn info(&self, id: SessionId) -> Option<SessionInfo> {
         self.listed().into_iter().find(|info| info.session == id)
     }
 
     /// Session `id`'s program's pid, as the core lists it.
-    #[cfg_attr(windows, allow(dead_code, reason = "the Windows tests read the tab's title"))]
     fn pid(&self, id: SessionId) -> u32 {
         self.info(id).unwrap_or_else(|| panic!("session {id} isn't listed: {:?}", self.listed())).pid
     }
 
     /// Close Window, which quits: the window records itself, its terminals
     /// leave their programs as their `Closing` says, and it is removed.
-    #[cfg_attr(windows, allow(dead_code, reason = "the Windows tests read the tab's title"))]
     fn close_window(&mut self) {
         self.w.action("close_window");
         self.closed = true;
+    }
+
+    /// The server's core and holder pids, with one tab's session `id`
+    /// running: by their command lines on Linux; on Windows, where they
+    /// run one image, the holder is the parent of the session's program
+    /// and the core the other server process.
+    fn core_and_holder(&self, id: SessionId) -> (Vec<u32>, Vec<u32>) {
+        #[cfg(unix)]
+        {
+            let _ = id;
+            (self.core.role_pids("serve"), self.core.role_pids("hold"))
+        }
+        #[cfg(windows)]
+        {
+            let holder = crate::server::client::real_core::process_parent(self.pid(id));
+            let all = self.core.server_pids();
+            let holders: Vec<u32> = all.iter().copied().filter(|&pid| Some(pid) == holder).collect();
+            (all.into_iter().filter(|pid| !holders.contains(pid)).collect(), holders)
+        }
     }
 
     /// One turn of the title tick (`Workspace::new`'s once-a-second look
@@ -180,23 +194,33 @@ fn running(pid: u32) -> bool {
     stat.rsplit_once(") ").is_some_and(|(_, rest)| !rest.starts_with('Z'))
 }
 
-/// `local-server-close-zone` (Linux): Close Zone on the right zone of a
+/// Whether process `pid` still exists, from the process list.
+#[cfg(windows)]
+fn running(pid: u32) -> bool {
+    crate::server::client::real_core::process_exists(pid)
+}
+
+/// What a tab's shell is typed: `unix` for `/bin/sh`, `pwsh` for PowerShell.
+fn typed(unix: &'static str, pwsh: &'static str) -> &'static str {
+    if cfg!(windows) { pwsh } else { unix }
+}
+
+/// `local-server-close-zone`: Close Zone on the right zone of a
 /// split tab ends that zone's program on the core (its session no longer
 /// listed, its process gone) and leaves the tab one zone, with no zones
 /// line, the left zone's output on its screen and its session running,
 /// attached. Close Window then quits, which leaves that session detached,
 /// its program still running. (Closing a zone is `Terminal::close`, a
 /// `CLOSE`; quitting is `Terminal::quit_with`, a `DETACH`.)
-#[cfg(target_os = "linux")]
 #[test]
 fn closing_a_zone_ends_its_program_and_quitting_leaves_the_other_detached() {
     let Some(mut s) = Live::new("close-zone") else { return };
     let left = s.w.terminal();
-    s.w.send("printf 'left-%s\\n' zone\r");
+    s.w.send(typed("printf 'left-%s\\n' zone\r", "'left-{0}' -f 'zone'\r"));
     s.until_shown(&left, "left-zone");
     s.w.action("split_zone_right");
     let right = s.w.terminal();
-    s.w.send("printf 'zoned-%s\\n' 42; exec sleep 1000\r");
+    s.w.send(typed("printf 'zoned-%s\\n' 42; exec sleep 1000\r", "'zoned-{0}' -f 42; Start-Sleep 1000\r"));
     s.until_shown(&right, "zoned-42");
     let (left_id, right_id) = (s.session(&left), s.session(&right));
     let (left_pid, right_pid) = (s.pid(left_id), s.pid(right_id));
@@ -220,17 +244,20 @@ fn closing_a_zone_ends_its_program_and_quitting_leaves_the_other_detached() {
     s.stop();
 }
 
-/// `local-server-close-command` (Linux): a tab launched with a command
+/// `local-server-close-command`: a tab launched with a command
 /// (`brindle terminal -e`), its program running, ends with the window:
 /// Close Window quits, its session closes rather than detaches, so the
 /// program ends and the core lists no session.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_command_tabs_program_ends_when_its_window_closes() {
-    let command = "printf 'commanded-%s\\n' 42; exec sleep 1000";
+    let (program, args) = if cfg!(windows) {
+        ("pwsh", vec!["-NoLogo", "-NoProfile", "-Command", "'commanded-{0}' -f 42; Start-Sleep 1000"])
+    } else {
+        ("/bin/sh", vec!["-c", "printf 'commanded-%s\\n' 42; exec sleep 1000"])
+    };
     let launch = LaunchRequest {
         profile: 0,
-        with: LaunchWith::Command("/bin/sh".into(), vec!["-c".into(), command.into()]),
+        with: LaunchWith::Command(program.into(), args.into_iter().map(String::from).collect()),
         cwd: None,
     };
     let Some(mut s) = Live::launched("close-cmd", Launch::Request(launch)) else { return };
@@ -245,14 +272,13 @@ fn a_command_tabs_program_ends_when_its_window_closes() {
     s.stop();
 }
 
-/// `local-server-layout-live` (Linux): while Brindle runs, the recorder's
+/// `local-server-layout-live`: while Brindle runs, the recorder's
 /// tick (`Workspace::send_layouts`, which `main.rs` calls once a second)
 /// gives a split tab's sessions the tab's layout, so a Brindle killed with
 /// no `DETACH` still leaves it: after one tick, the window's connection is
 /// cut as a killed process's is (`Connection::sever`), and the core lists
 /// both sessions detached, each with the same layout, a horizontal split
 /// naming both sessions' keys.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_split_tabs_layout_reaches_its_sessions_while_brindle_runs() {
     let Some(mut s) = Live::new("layout-live") else { return };
@@ -285,7 +311,7 @@ fn a_split_tabs_layout_reaches_its_sessions_while_brindle_runs() {
     s.stop();
 }
 
-/// `local-server-reused-id` (Linux): a tab's session lost with its core
+/// `local-server-reused-id`: a tab's session lost with its core
 /// and its holder, so the next core starts its ids again and a new tab's
 /// session, on the same connection, gets the lost one's id. Typed into and
 /// closed, the lost tab reaches nothing: the new tab's program shows none
@@ -297,17 +323,16 @@ fn a_split_tabs_layout_reaches_its_sessions_while_brindle_runs() {
 /// when the core goes, so the connection reconnects (Brindle's client
 /// starts a core `START_AFTER` after) and the new tab's session is on it,
 /// where only the key tells the two sessions apart.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_lost_tabs_input_and_close_never_reach_the_session_that_reused_its_id() {
     use crate::server::client::real_core::RECONNECT_LIMIT;
 
     let Some(mut s) = Live::new("reused-id") else { return };
     let lost = s.w.terminal();
-    s.w.send("printf 'first-%s\\n' up\r");
+    s.w.send(typed("printf 'first-%s\\n' up\r", "'first-{0}' -f 'up'\r"));
     s.until_shown(&lost, "first-up");
     let lost_id = s.session(&lost);
-    let (cores, holders) = (s.core.role_pids("serve"), s.core.role_pids("hold"));
+    let (cores, holders) = s.core_and_holder(lost_id);
     assert_eq!((cores.len(), holders.len()), (1, 1), "the core {cores:?} and the holder {holders:?}");
     s.core.kill(cores[0]);
     s.core.kill(holders[0]);
@@ -317,7 +342,7 @@ fn a_lost_tabs_input_and_close_never_reach_the_session_that_reused_its_id() {
 
     s.w.action("new_tab");
     let new = s.w.terminal();
-    s.w.send("printf 'second-%s\\n' up\r");
+    s.w.send(typed("printf 'second-%s\\n' up\r", "'second-{0}' -f 'up'\r"));
     s.until_shown(&new, "second-up");
     let id = s.session(&new);
     assert_eq!(id, lost_id, "the new tab's session got another id than the lost one's, so the test proves nothing");
@@ -328,7 +353,7 @@ fn a_lost_tabs_input_and_close_never_reach_the_session_that_reused_its_id() {
     s.w.send("echo leaked\r");
     s.w.action("close_tab");
     assert_eq!((s.w.tabs(), s.w.terminal()), ((1, Some(0)), new.clone()), "after closing the lost tab");
-    s.w.send("printf 'alive-%s\\n' 2\r");
+    s.w.send(typed("printf 'alive-%s\\n' 2\r", "'alive-{0}' -f 2\r"));
     s.until_shown(&new, "alive-2");
     let screen = s.screen(&new);
     assert!(!screen.contains("leaked"), "the lost tab's input reached the new tab:\n{screen}");
