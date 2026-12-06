@@ -58,16 +58,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: d24fa11c73a1
 
-### agent-palette-commands
-- Asserts: the command palette in an agent zone lists the agent's commands, Split Agent Right, Split Terminal Right and Close Tab, and no terminal command; a terminal's palette lists none of the agent's.
-- Verdict: MOVE
-- Why: The agent-zone filter is unit-tested (`src/actions.rs::an_agent_zone_lists_no_terminal_commands`, `src/actions.rs::palette_lists_only_available_actions`), but the terminal half depends on which actions the focused zone makes available, which the workspace composes. A `Workspace` test with an agent zone and a terminal zone opening the palette in each would assert the same lists; no server event matters beyond the agent being ready.
-- Lower tier: view integration in `src/workspace.rs`'s tests: open the palette with focus in an agent zone and in a terminal zone, assert the listed labels.
-- Harness: workspace-agent, workspace-terminal
-- Join held by: n/a
-- Confidence: medium
-- Hash: 267392584ceb
-
 ### agent-close-confirm
 - Asserts: Close Zone on a working agent opens the confirmation naming it, Cancel focused, turn going on; enter and escape cancel and return focus to the prompt; Close Tab on a tab of a working and an idle zone names only the working one; tab then enter closes the tab and ends both agents (one session left listed).
 - Verdict: MOVE
@@ -110,16 +100,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 5210cc2fa630
 
-### agent-working
-- Asserts: while a tool call runs the zone's last line is the working row `Read main.rs`, the tab face spins and the motion clock runs; split, the working zone's header spins too; once the turn ends no working row, no spinner, the clock stopped.
-- Verdict: MOVE
-- Why: Dump state, no pixels. The working row and the clock are `src/agent/view/tests.rs::the_working_row_ends_the_conversation_while_the_turn_works`; the spinners are the tab strip's and zone header's reading of the zone's status, a workspace composition no lower test runs with an agent zone; and the turn's end here comes after a `tool_call_update`, an event kind no staying case carries through the client.
-- Lower tier: view integration in `src/workspace.rs`'s tests with an agent zone fed a running tool call (spinner on tab and, after `SplitAgentRight`, on the zone header; `Motion::running`), then the end; the `tool_call_update` path over client-real-core.
-- Harness: workspace-agent, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 93bdcfd70108
-
 ### agent-tool-diff
 - Asserts: a running call's open row (`tool_details = "open"`) dumps its diff item, hunk and summary and draws the added and removed lines in the zone set's diff colours.
 - Verdict: KEEP
@@ -151,16 +131,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: f696db162c17
 
-### agent-earlier-page
-- Asserts: after a 400-entry turn left detached, a relaunch restores the zone with only the newest page (its first entry past 1, through the last), `earlier=` counting the entries before it, and the tab titled with the conversation's title.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B KEEP. Neither. The page's share is parts: the server's newest page with its title and its count is `remote-agent/tests/agents.rs::a_long_session_attaches_with_its_newest_page_and_fetches_the_rest_back`, and the relaunch restoring this same session from its newest page is `agent-earlier-scroll` (KEEP), whose fetch to `earlier=none` needs the `Window` count to arrive. The tab title isn't held: A names `agent-session-title`, which this ledger settles as MOVE, and `agent-earlier-scroll` carries the title in its pages but never asserts the tab, so no staying case checks a conversation title reaching the tab strip. That is the `Workspace` with an agent zone, a missing harness.
-- Lower tier: the title: a `Workspace` test holding an agent zone fed a conversation title in a replay, asserting the tab's title. The page: parts, `remote-agent/tests/agents.rs::a_long_session_attaches_with_its_newest_page_and_fetches_the_rest_back`.
-- Harness: workspace-agent
-- Join held by: the page share: agent-earlier-scroll (a relaunch restoring the paged 400-entry conversation)
-- Confidence: medium
-- Hash: cb1227d992a6
-
 ### agent-earlier-scroll
 - Asserts: on a relaunch's attach, shift-pageup reaches the Earlier row, each page goes in front until the zone holds all 401 entries with their parts, away from the end, the motion clock stopped and no notification.
 - Verdict: KEEP
@@ -168,7 +138,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Lower tier: none
 - Harness: n/a
 - Join held by: n/a
-- Holds the join for: agent-tool-page and agent-earlier-reattach (deleted as covered in parts, e2e-move-down)
+- Holds the join for: agent-tool-page and agent-earlier-reattach (deleted as covered in parts, e2e-move-down); agent-earlier-page's page share (a relaunch restoring the newest page of the 400-entry conversation, its `earlier=` count; its tab title moved to `src/workspace/window_tests/agents.rs::a_replayed_conversation_titles_its_tab`, e2e-move-down task 4.3)
 - Confidence: medium
 - Hash: 67eae0dbc50a
 
@@ -275,24 +245,14 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Hash: ddfb81c76c3d
 
 ### agent-notify
-- Asserts: in a background tab a permission request notifies `Fake needs permission` with the command and options, a normal end notifies `Done`, answering in front raises nothing; with `when = "always"` the active tab notifies both, with `agent = false` nothing; a replay after quit and relaunch notifies nothing though it shows the pending permission.
-- Verdict: SPLIT
-- Why: The `live`/`replayed` runs stay: more than one launch (quit, relaunch, replay notifying nothing). The `background`, `always` and `off` runs are a single launch: the words are `src/agent/model/attention.rs::notification_words` and `src/agent/model/attention.rs::a_permission_notice_gives_the_context` (by name), the zone's done notice `src/agent/tests.rs::events_through_the_sink_reach_the_model_and_the_first_prompt_goes_once`; the `when` and per-source policy and the background-tab routing are the workspace's, which `workspace-terminal` tests compose only for terminals. The permission event's join is held by this case's own staying `live` run, which notifies it.
-- Lower tier: the `background`, `always` and `off` runs: view integration in `src/workspace.rs`'s tests with an agent zone fed a permission and a turn's end, in a background and in the active tab, under each `[notifications]` setting, asserting the notify log.
-- Harness: workspace-agent
+- Asserts: live, a permission request notifies `Fake needs permission` with the command and options; a replay after quit and relaunch notifies nothing though it shows the pending permission.
+- Verdict: KEEP
+- Why: More than one launch: the `live` run quits with the permission pending and the `replayed` run's relaunch restores the session, whose replay must notify nothing. Re-judged after its `SPLIT` was carried out (e2e-move-down task 4.3): the `background`, `always` and `off` runs moved to `src/workspace/window_tests/agents.rs::an_agents_permission_and_done_notify_as_the_settings_say` (an agent zone in a `Workspace` test window made active, fed a permission and a turn's end in a background and in the active tab under each `[notifications]` setting, asserting the notify log's lines). The permission event's join through a real core is this case's own `live` run.
+- Lower tier: none
+- Harness: n/a
 - Join held by: n/a
-- Confidence: medium
-- Hash: 7fdc5c2f441b
-
-### agent-session-title
-- Asserts: the tab reads the profile's name and the dump the agent's readable name; the agent's two-line title becomes the tab title on one line and names the `Done` notice; a cleared title restores `Fake`; a renamed tab keeps `Build` and the notice adds it.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. A keeps it because the `Workspace`'s half needs an agent zone in a `Workspace` test, which no seam allows: that is the `workspace-agent` harness, missing, not an e2e need. No staying case asserts a conversation title on the tab (`agent-earlier-scroll` carries one in its pages but checks no tab), so it isn't parts either.
-- Lower tier: a `Workspace` test holding an agent zone fed a title, a cleared title and a turn's end, with `rename_tab`, asserting the tab titles and the notify log under `when = "always"`; the title's crossing over client-real-core.
-- Harness: workspace-agent, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 61d69b13ef30
+- Confidence: high
+- Hash: 45d0e40968e7
 
 ### agent-session-rename
 - Asserts: renaming the tab `Build` sends one `session/set_title` with `Build` to an agent offering titles, and a later launch's sessions palette lists `agent · done · Build · updated 1970-01-01`; an agent not offering titles is sent nothing and its tab still reads `Build`.
@@ -333,16 +293,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: low
 - Hash: ef74c490f9c6
-
-### agent-continue-palette
-- Asserts: `Continue This Conversation` typed into the command palette and confirmed closes the palette and continues as the button does (`session/resume` sent, restart notice).
-- Verdict: MOVE
-- Why: The palette listing and dispatching the agent action is the workspace's (`src/actions.rs::palette_lists_only_available_actions` lists by availability); the restart join is carried by no staying case.
-- Lower tier: view integration in `src/workspace.rs`'s tests: an exited agent zone, palette query and confirm, assert a restart requested; the restart over client-real-core.
-- Harness: workspace-agent, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 18acbe117296
 
 ### agent-continue-profile-gone
 - Asserts: the zone's profile removed from the config file after its agent exited, and the config reloaded: `continue=none:profile-gone`, no button to Tab to, the conversation kept, `agent_continue` starts nothing.

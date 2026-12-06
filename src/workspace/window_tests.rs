@@ -18,6 +18,8 @@ mod agents;
 struct Window {
     ws: Entity<Workspace>,
     cx: &'static mut VisualTestContext,
+    /// What the window's notifications wrote to the notify log.
+    notices: notify::TestLog,
 }
 
 impl Window {
@@ -38,13 +40,14 @@ impl Window {
         let mut findings = loaded.findings;
         findings.extend(loaded.config.findings());
         let (config, report) = (loaded.config, crate::config::ConfigReport { error: None, findings });
-        app.update(|cx| {
+        let notices = app.update(|cx| {
             brindle_ui::init(cx);
             Settings::set_ui_theme(&Theme::default(), cx);
             cx.set_global(Settings::new(config, report, Vec::new()));
             crate::actions::bind_keys(cx);
-            notify::Notifier::init_for_test(cx);
+            let (_, notices) = notify::Notifier::init_for_test_logged(cx);
             cx.set_global(SessionStore::new(None));
+            notices
         });
         let mut app = app;
         let (ws, cx) = app.add_window_view(|window, cx| {
@@ -52,7 +55,7 @@ impl Window {
             Workspace::new(launch, "test".into(), starts, window, cx)
         });
         let cx: &'static mut VisualTestContext = Box::leak(Box::new(cx.clone()));
-        let mut this = Self { ws, cx };
+        let mut this = Self { ws, cx, notices };
         this.focus_terminal();
         this
     }
