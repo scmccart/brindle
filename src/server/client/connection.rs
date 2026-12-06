@@ -1627,6 +1627,17 @@ impl Connection {
         Ok(Running::new(session, pid, key, self.clone()))
     }
 
+    /// Ends the connection for good, as a Brindle that is killed leaves
+    /// it: its link closes with nothing more sent (no `DETACH`, no
+    /// `CLOSE`), so the core detaches its sessions as it does a dead
+    /// client's, and it never reconnects. Its sessions are told they were
+    /// lost. A test's way to drop a window's connection.
+    #[cfg(test)]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "only a Linux workspace test kills its client"))]
+    pub fn sever(&self) {
+        self.ended("the test cut the connection");
+    }
+
     /// The core's sessions, this client's and detached ones. Blocks.
     #[cfg(test)]
     pub fn list(&self) -> Result<Vec<SessionInfo>> {

@@ -970,7 +970,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Asserts: close_zone ends the zone's program and leaves the tab with the other zone (no zones line, `left-zone` shown); quitting leaves that zone's session detached. Linux and Windows.
 - Verdict: MOVE
 - Why: Judges: A KEEP, B MOVE. close_zone reaches the session through the zone tree, a different entry from close_tab, and no staying case dispatches it against a server session (zones-close and windows-zones I settle MOVE). The client's `CLOSE` and the core's handling are the parts cited for local-server-close. A's reason is that nothing below composes the Workspace's zone close with a real core: the client-real-core harness.
-- Lower tier: view integration in `src/workspace.rs`: split a tab with sessions on a real core, dispatch close_zone, check that session is closed and the other runs on, then quit and check it detached.
+- Lower tier: `src/workspace/window_tests/live.rs::closing_a_zone_ends_its_program_and_quitting_leaves_the_other_detached` (Linux: a split tab whose zones are real sessions on a `RealCore`; Close Zone leaves one zone with no zones line and the left zone's output, the closed zone's session no longer listed and its program gone, the other listed attached; Close Window then leaves it detached, its program running). The Linux registration moved in e2e-move-down task 6.4; the Windows one stays in `win.rs` until the test has a Windows body (PowerShell) run in the Windows job.
 - Harness: workspace-session, client-real-core
 - Join held by: n/a
 - Confidence: medium
@@ -990,7 +990,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Asserts: a `-e` launch's program ends when close_window quits Brindle, and no session is left. Linux and Windows.
 - Verdict: MOVE
 - Why: Judges: A KEEP, B MOVE. `-e` becoming a command tab is held on Linux by staying cases that launch with a command (shell-script-line-zsh and -fish, KEEP, run `brindle` with `-e`), and the policy is `Closing::new(command_override.is_some())` in `spawn_request` (src/terminal/mod.rs). The client closes rather than detaches such a session on quit: `src/server/client/session.rs::quitting_leaves_each_session_once_and_the_flush_writes_it`. No staying case quits with a command tab, so the join (Workspace::quit with a command tab on a real core) needs a test, which a Workspace with a real core can run.
-- Lower tier: view integration in `src/workspace.rs`: open a command `LaunchRequest` on a real core, run `Workspace::quit`, check the session is gone and its program ended.
+- Lower tier: `src/workspace/window_tests/live.rs::a_command_tabs_program_ends_when_its_window_closes` (Linux: a launch request with a command, its session real on a `RealCore`; Close Window, which runs `Workspace::quit`, leaves no session listed and the program gone). The Linux registration moved in e2e-move-down task 6.4; the Windows one stays in `win.rs` until the test has a Windows body (PowerShell) run in the Windows job.
 - Harness: workspace-session, client-real-core
 - Join held by: n/a
 - Confidence: medium
@@ -1142,7 +1142,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Asserts: with Brindle killed (no DETACH), both of a split's sessions are listed with one layout naming both keys, sent live by SET_LAYOUT. Linux and Windows.
 - Verdict: MOVE
 - Why: Judges: A KEEP, B MOVE. The kill only makes sure no DETACH carries the layout, which a test can do by dropping the connection. The client's sending is `src/server/client/session.rs::layouts_are_sent_once_per_change_and_only_on_protocol_3`, the core's keeping `remote-agent/tests/core.rs::the_latest_set_layout_outlives_its_client_and_the_core`. The join, the Workspace's once-a-second recorder calling `send_layouts` on a real core, is run by no staying case; a Workspace test with real sessions runs one tick of it.
-- Lower tier: view integration in `src/workspace.rs`: a split tab with sessions on a real core, one recorder tick, drop the connection without detaching, then the core's listing carries the layout on both sessions.
+- Lower tier: `src/workspace/window_tests/live.rs::a_split_tabs_layout_reaches_its_sessions_while_brindle_runs` (Linux: a split tab whose zones are real sessions on a `RealCore`; one `Workspace::send_layouts`, the recorder tick's call, then the window's connection cut with nothing sent (`Connection::sever`, `cfg(test)`), and a second connection lists both sessions detached with one layout, a horizontal split naming both keys). The Linux registration moved in e2e-move-down task 6.4; the Windows one stays in `win.rs` until the test has a Windows body (PowerShell) run in the Windows job.
 - Harness: workspace-session, client-real-core
 - Join held by: n/a
 - Confidence: medium
@@ -1234,7 +1234,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Asserts: after the holder then the core are killed, the next core gives a new tab's session the lost one's id; input to and closing of the lost tab reach nothing, and the new tab's program runs on, attached. Linux and Windows.
 - Verdict: MOVE
 - Why: Judges: A KEEP, B MOVE. The client's guarantee is `src/server/client/connection.rs::a_lost_session_handle_never_reaches_the_session_that_reused_its_id`, against a fake link. A real core reusing the id and the Workspace's actions on the lost tab are run by no staying case; a Workspace test over a real core makes them.
-- Lower tier: view integration in `src/workspace.rs` over a real core: lose a tab's session, restart the core so a new tab gets the same id, type into and close the lost tab, check the new session is untouched and attached.
+- Lower tier: `src/workspace/window_tests/live.rs::a_lost_tabs_input_and_close_never_reach_the_session_that_reused_its_id` (Linux: a tab whose session is real on a `RealCore`; the core and then its holder killed, the tab told `Session lost:` once the client has reconnected to a core it started, a new tab's session on the same connection given the lost one's id; the lost tab typed into and closed, then the new tab's program shows none of it, runs on, and is the core's only session, attached). The Linux registration moved in e2e-move-down task 6.4; the Windows one stays in `win.rs` until the test has a Windows body (PowerShell) run in the Windows job.
 - Harness: workspace-session, client-real-core
 - Join held by: n/a
 - Confidence: medium

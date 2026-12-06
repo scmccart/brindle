@@ -1,0 +1,321 @@
+//! Tabs whose terminals are real sessions on one `RealCore` (OpenSpec change
+//! `e2e-move-down`, task 6.4): [`Live`] opens a `Workspace` test window whose
+//! every terminal start (a launch's tab, a new tab, a split) is
+//! `Terminal::spawn_on` on one connection of Brindle's own client to the
+//! fixture's core (design D3 and D4), so what the window does to a zone, a
+//! tab or itself (Close Zone, Close Tab, Close Window, typed input, the
+//! layouts the recorder sends) reaches a real session through the
+//! terminal's own backend, as in Brindle, and the test reads what the core
+//! lists. Where Brindle would make a new connection through
+//! `client::shared` once the last one ended, the test's starts keep the one
+//! connection, which a test that loses it doesn't need.
+//!
+//! Its tests are Linux's, the shell `/bin/sh`.
+
+use std::sync::Arc;
+
+use brindle_remote_protocol::SessionId;
+use brindle_remote_protocol::client::SessionInfo;
+
+use super::*;
+use crate::server::client::Connection;
+use crate::server::client::real_core::{HEARD_LIMIT, OFFER, RealCore};
+use crate::test_support::wait::eventually_past;
+use crate::zone_view::TestStarts;
+
+/// The one profile, `Shell`: `/bin/sh`, or on Windows a PowerShell 7 with
+/// no profile of its own.
+const LIVE: &str = if cfg!(windows) {
+    "[[profiles]]\nname = \"Shell\"\ncommand = \"pwsh\"\nargs = [\"-NoLogo\", \"-NoProfile\"]\n"
+} else {
+    "[[profiles]]\nname = \"Shell\"\ncommand = \"/bin/sh\"\n"
+};
+
+/// A window whose terminals are real sessions on one connection to a real
+/// core of the test's own.
+struct Live {
+    w: Window,
+    core: RealCore,
+    connection: Arc<Connection>,
+    /// Kept for the window's starts, which hold the connection.
+    starts: Rc<TestStarts>,
+    /// Close Window ran: the window is gone, and only the core is read.
+    closed: bool,
+}
+
+impl Live {
+    /// The window opened as a plain launch opens it, one tab of `Shell`
+    /// ([`LIVE`]), its session starting; `None` when the test skips for
+    /// want of the built helpers. `tag` names the test (short: it is part
+    /// of the server's socket paths).
+    fn new(tag: &str) -> Option<Self> {
+        Self::launched(tag, Launch::Request(LaunchRequest::profile(0)))
+    }
+
+    /// The window opening `launch` under [`LIVE`], every terminal it
+    /// starts a real session on the test's connection.
+    fn launched(tag: &str, launch: Launch) -> Option<Self> {
+        let core = RealCore::new(tag)?;
+        let connection = core.connect(&format!("live-{tag}-{}", std::process::id()), OFFER);
+        let on = connection.clone();
+        let starts = TestStarts::terminals(move |asked, config, cx| {
+            let on = on.clone();
+            let (profile, host, command, cwd) = (&asked.profile, &asked.host, asked.command.clone(), asked.cwd.clone());
+            cx.new(|cx| Terminal::spawn_on(profile, host, command, cwd, config, move || Ok(on), cx))
+        });
+        let w = Window::launched(LIVE, launch, starts.starts());
+        Some(Self { w, core, connection, starts, closed: false })
+    }
+
+    /// Lets the window take what the client delivered until `done` holds,
+    /// within `app_limit` (one of the client's own, unscaled) and then
+    /// [`HEARD_LIMIT`], scaled; fails with the dump, while there is a
+    /// window, and the server's logs when it doesn't.
+    #[cfg_attr(windows, allow(dead_code, reason = "a Linux test waits past the client's reconnect"))]
+    fn until_past(&mut self, what: &str, app_limit: std::time::Duration, mut done: impl FnMut(&mut Self) -> bool) {
+        let held = eventually_past(app_limit, HEARD_LIMIT, || {
+            self.w.settle();
+            done(self)
+        });
+        if !held {
+            let dump = if self.closed { "(the window is closed)".to_string() } else { self.w.dump() };
+            panic!("{what} never held; the dump:\n{dump}\n{}", self.core.logs());
+        }
+    }
+
+    /// As [`Live::until_past`], within [`HEARD_LIMIT`] alone.
+    fn until(&mut self, what: &str, done: impl FnMut(&mut Self) -> bool) {
+        self.until_past(what, std::time::Duration::ZERO, done);
+    }
+
+    /// `terminal`'s visible text.
+    fn screen(&mut self, terminal: &Entity<Terminal>) -> String {
+        terminal.read_with(self.w.cx, |t, _| t.screen_text())
+    }
+
+    /// Waits until `terminal` shows `text`.
+    #[cfg_attr(windows, allow(dead_code, reason = "the Windows tests read the tab's title"))]
+    fn until_shown(&mut self, terminal: &Entity<Terminal>, text: &str) {
+        let terminal = terminal.clone();
+        self.until(&format!("{text:?} shown"), |s| s.screen(&terminal).contains(text));
+    }
+
+    /// The id of `terminal`'s session on the core, once it runs.
+    #[cfg_attr(windows, allow(dead_code, reason = "the Windows tests read the tab's title"))]
+    fn session(&mut self, terminal: &Entity<Terminal>) -> SessionId {
+        let terminal = terminal.clone();
+        let mut id = None;
+        self.until("the session running", |s| {
+            id = terminal.read_with(s.w.cx, |t, _| t.server_session()).map(|(id, _)| id);
+            id.is_some()
+        });
+        id.expect("the session's id")
+    }
+
+    /// The sessions the core lists to the window's connection.
+    #[cfg_attr(windows, allow(dead_code, reason = "the Windows tests read the tab's title"))]
+    fn listed(&self) -> Vec<SessionInfo> {
+        self.connection.list().unwrap_or_else(|error| panic!("listing the sessions: {error:#}\n{}", self.core.logs()))
+    }
+
+    /// Session `id`, as the core lists it, if it does.
+    #[cfg_attr(windows, allow(dead_code, reason = "the Windows tests read the tab's title"))]
+    fn info(&self, id: SessionId) -> Option<SessionInfo> {
+        self.listed().into_iter().find(|info| info.session == id)
+    }
+
+    /// Session `id`'s program's pid, as the core lists it.
+    #[cfg_attr(windows, allow(dead_code, reason = "the Windows tests read the tab's title"))]
+    fn pid(&self, id: SessionId) -> u32 {
+        self.info(id).unwrap_or_else(|| panic!("session {id} isn't listed: {:?}", self.listed())).pid
+    }
+
+    /// Close Window, which quits: the window records itself, its terminals
+    /// leave their programs as their `Closing` says, and it is removed.
+    #[cfg_attr(windows, allow(dead_code, reason = "the Windows tests read the tab's title"))]
+    fn close_window(&mut self) {
+        self.w.action("close_window");
+        self.closed = true;
+    }
+
+    /// Closes the window, if Close Window hasn't, lets go of its terminals
+    /// and the connection, and stops the core: the test fails when a
+    /// process of the server is left.
+    fn stop(self) {
+        let Self { w: Window { ws, cx, .. }, mut core, connection, starts, closed } = self;
+        if !closed {
+            cx.update(|window, _| window.remove_window());
+        }
+        drop(ws);
+        cx.run_until_parked();
+        drop((starts, connection));
+        core.stop();
+    }
+}
+
+/// Whether process `pid` runs (and isn't a zombie), from `/proc`.
+#[cfg(target_os = "linux")]
+fn running(pid: u32) -> bool {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+    stat.rsplit_once(") ").is_some_and(|(_, rest)| !rest.starts_with('Z'))
+}
+
+/// `local-server-close-zone` (Linux): Close Zone on the right zone of a
+/// split tab ends that zone's program on the core (its session no longer
+/// listed, its process gone) and leaves the tab one zone, with no zones
+/// line, the left zone's output on its screen and its session running,
+/// attached. Close Window then quits, which leaves that session detached,
+/// its program still running. (Closing a zone is `Terminal::close`, a
+/// `CLOSE`; quitting is `Terminal::quit_with`, a `DETACH`.)
+#[cfg(target_os = "linux")]
+#[test]
+fn closing_a_zone_ends_its_program_and_quitting_leaves_the_other_detached() {
+    let Some(mut s) = Live::new("close-zone") else { return };
+    let left = s.w.terminal();
+    s.w.send("printf 'left-%s\\n' zone\r");
+    s.until_shown(&left, "left-zone");
+    s.w.action("split_zone_right");
+    let right = s.w.terminal();
+    s.w.send("printf 'zoned-%s\\n' 42; exec sleep 1000\r");
+    s.until_shown(&right, "zoned-42");
+    let (left_id, right_id) = (s.session(&left), s.session(&right));
+    let (left_pid, right_pid) = (s.pid(left_id), s.pid(right_id));
+    assert!(running(right_pid), "the right zone's program {right_pid} doesn't run");
+
+    s.w.action("close_zone");
+    assert_eq!((s.w.tabs(), s.w.line("zones")), ((1, Some(0)), None), "after Close Zone");
+    assert_eq!(s.w.terminal(), left, "the zone left isn't the left one");
+    assert!(s.screen(&left).contains("left-zone"), "the left zone's screen: {:?}", s.screen(&left));
+    s.until("the closed zone's session gone and its program ended", |s| {
+        s.info(right_id).is_none() && !running(right_pid)
+    });
+    let kept = s.info(left_id);
+    assert!(kept.as_ref().is_some_and(|info| info.attached && info.pid == left_pid), "the left zone's session: {kept:?}");
+
+    s.close_window();
+    s.until("the left zone's session detached", |s| {
+        s.info(left_id).is_some_and(|info| !info.attached && info.pid == left_pid)
+    });
+    assert!(running(left_pid), "the detached session's program {left_pid} ended");
+    s.stop();
+}
+
+/// `local-server-close-command` (Linux): a tab launched with a command
+/// (`brindle terminal -e`), its program running, ends with the window:
+/// Close Window quits, its session closes rather than detaches, so the
+/// program ends and the core lists no session.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_command_tabs_program_ends_when_its_window_closes() {
+    let command = "printf 'commanded-%s\\n' 42; exec sleep 1000";
+    let launch = LaunchRequest {
+        profile: 0,
+        with: LaunchWith::Command("/bin/sh".into(), vec!["-c".into(), command.into()]),
+        cwd: None,
+    };
+    let Some(mut s) = Live::launched("close-cmd", Launch::Request(launch)) else { return };
+    let tab = s.w.terminal();
+    s.until_shown(&tab, "commanded-42");
+    let id = s.session(&tab);
+    let pid = s.pid(id);
+    assert!(running(pid), "the command {pid} doesn't run");
+
+    s.close_window();
+    s.until("no session listed and the command ended", |s| s.listed().is_empty() && !running(pid));
+    s.stop();
+}
+
+/// `local-server-layout-live` (Linux): while Brindle runs, the recorder's
+/// tick (`Workspace::send_layouts`, which `main.rs` calls once a second)
+/// gives a split tab's sessions the tab's layout, so a Brindle killed with
+/// no `DETACH` still leaves it: after one tick, the window's connection is
+/// cut as a killed process's is (`Connection::sever`), and the core lists
+/// both sessions detached, each with the same layout, a horizontal split
+/// naming both sessions' keys.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_split_tabs_layout_reaches_its_sessions_while_brindle_runs() {
+    let Some(mut s) = Live::new("layout-live") else { return };
+    let left = s.w.terminal();
+    s.w.action("split_zone_right");
+    let right = s.w.terminal();
+    let ids = [s.session(&left), s.session(&right)];
+    let keys: Vec<String> = ids.iter().map(|&id| s.info(id).expect("listed").key).collect();
+    assert!(keys.iter().all(|key| !key.is_empty()), "the sessions' keys: {keys:?}");
+
+    let ws = s.w.ws.clone();
+    s.w.cx.update(|_, cx| ws.read(cx).send_layouts(cx));
+    let limit = crate::test_support::wait::limit(HEARD_LIMIT);
+    assert!(s.connection.flush(std::time::Instant::now() + limit), "the layouts were never written");
+    s.connection.sever();
+
+    let probe = s.core.connect(&format!("layout-live-probe-{}", std::process::id()), OFFER);
+    let mut listed = Vec::new();
+    s.until("both sessions listed detached with a layout", |_| {
+        listed = probe.list().unwrap_or_default();
+        listed.len() == 2 && listed.iter().all(|info| !info.attached && info.layout.is_some())
+    });
+    let layouts: Vec<&serde_json::Value> = listed.iter().filter_map(|info| info.layout.as_ref()).collect();
+    assert_eq!(layouts[0], layouts[1], "the sessions' layouts differ");
+    let zones = &layouts[0]["zones"];
+    assert_eq!(zones["split"], "horizontal", "not the split: {}", layouts[0]);
+    let named = [&zones["first"]["key"], &zones["second"]["key"]].map(|key| key.as_str().unwrap_or_default().to_string());
+    assert_eq!(named.to_vec(), keys, "the layout's keys, left then right: {}", layouts[0]);
+    drop(probe);
+    s.stop();
+}
+
+/// `local-server-reused-id` (Linux): a tab's session lost with its core
+/// and its holder, so the next core starts its ids again and a new tab's
+/// session, on the same connection, gets the lost one's id. Typed into and
+/// closed, the lost tab reaches nothing: the new tab's program shows none
+/// of that input and runs on, attached, the core's only session.
+///
+/// The core is killed first and then at once its holder (a holder starts a
+/// core of its own 3 s after it lost its core), so no core adopts the
+/// session and keeps its id; and the session is still the connection's
+/// when the core goes, so the connection reconnects (Brindle's client
+/// starts a core `START_AFTER` after) and the new tab's session is on it,
+/// where only the key tells the two sessions apart.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_lost_tabs_input_and_close_never_reach_the_session_that_reused_its_id() {
+    use crate::server::client::real_core::RECONNECT_LIMIT;
+
+    let Some(mut s) = Live::new("reused-id") else { return };
+    let lost = s.w.terminal();
+    s.w.send("printf 'first-%s\\n' up\r");
+    s.until_shown(&lost, "first-up");
+    let lost_id = s.session(&lost);
+    let (cores, holders) = (s.core.role_pids("serve"), s.core.role_pids("hold"));
+    assert_eq!((cores.len(), holders.len()), (1, 1), "the core {cores:?} and the holder {holders:?}");
+    s.core.kill(cores[0]);
+    s.core.kill(holders[0]);
+    s.until_past("the tab's session lost after the reconnect", RECONNECT_LIMIT, |s| {
+        s.screen(&lost).contains("Session lost:")
+    });
+
+    s.w.action("new_tab");
+    let new = s.w.terminal();
+    s.w.send("printf 'second-%s\\n' up\r");
+    s.until_shown(&new, "second-up");
+    let id = s.session(&new);
+    assert_eq!(id, lost_id, "the new tab's session got another id than the lost one's, so the test proves nothing");
+    let pid = s.pid(id);
+
+    s.w.action("prev_tab");
+    assert_eq!(s.w.terminal(), lost, "prev_tab didn't go to the lost tab");
+    s.w.send("echo leaked\r");
+    s.w.action("close_tab");
+    assert_eq!((s.w.tabs(), s.w.terminal()), ((1, Some(0)), new.clone()), "after closing the lost tab");
+    s.w.send("printf 'alive-%s\\n' 2\r");
+    s.until_shown(&new, "alive-2");
+    let screen = s.screen(&new);
+    assert!(!screen.contains("leaked"), "the lost tab's input reached the new tab:\n{screen}");
+    let listed = s.listed();
+    assert!(
+        matches!(listed.as_slice(), [info] if info.session == id && info.pid == pid && info.attached),
+        "want only the new tab's session {id} (pid {pid}) attached: {listed:?}"
+    );
+    s.stop();
+}

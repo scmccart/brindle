@@ -17,6 +17,10 @@ mod agents;
 /// The window's fed terminals: program output through a session's sink
 /// (task 5.2).
 mod fed;
+/// Tabs whose terminals are real sessions on a real core, started
+/// through the window's `Starts` (task 6.4).
+#[cfg(target_os = "linux")]
+mod live;
 /// Fed tabs whose output a real core's sessions send (task 5.5).
 mod served;
 /// Tabs and splits started through the window's `Starts`, their

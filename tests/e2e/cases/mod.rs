@@ -152,9 +152,7 @@ fn unix() -> Vec<Case> {
         display("tabs-strip-colors", tabs::strip_colors),
         display("profile-menu-settings", profile_menu::settings),
         display("profile-menu-palette-exclusive", profile_menu::palette_exclusive),
-        display("local-server-close-zone", local_server::close_zone),
         display("local-server-close-window", local_server::close_window),
-        display("local-server-close-command", local_server::close_command),
         display("local-server-reattach-quit", local_server::reattach_quit),
         display("local-server-633-attach", local_server::attach_633),
         display("local-server-progress-attach", local_server::progress_attach),
@@ -168,7 +166,6 @@ fn unix() -> Vec<Case> {
         needing("local-server-reattach-failed-listing", &[TestSwitch::LaunchListing], local_server::reattach_failed_listing),
         display("local-server-reattach-second", local_server::reattach_second),
         display("local-server-layout", local_server::layout),
-        display("local-server-layout-live", local_server::layout_live),
         display("local-server-palette", local_server::palette),
         display("local-server-palette-highlight", local_server::palette_highlight),
         display("local-server-palette-unlisted", local_server::palette_unlisted),
@@ -177,7 +174,6 @@ fn unix() -> Vec<Case> {
         display("instance-attach", instance::attach),
         display("instance-removed-option", instance::removed_option),
         display("instance-unknown-profile", instance::unknown_profile),
-        display("local-server-reused-id", local_server::reused_id),
         // Unix only: the case makes the server directory unreadable with a mode.
         #[cfg(unix)]
         display("local-server-no-core-back", local_server::no_core_back),

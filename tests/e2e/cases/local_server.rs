@@ -318,6 +318,11 @@ fn screen_has(out: &crate::brindle::Output, text: &str) -> Result {
 
 /// Closing a zone ends its program; the tab keeps the other zone, whose
 /// shell quitting then leaves detached.
+///
+/// Windows only now: on Linux it is the workspace test
+/// `closing_a_zone_ends_its_program_and_quitting_leaves_the_other_detached`
+/// (`src/workspace/window_tests/live.rs`, e2e-move-down task 6.4).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn close_zone(ctx: &Ctx) -> Result<Outcome> {
     let srv = Server::of(ctx);
     let file = ctx.dir.join("sleep-pid");
@@ -367,6 +372,11 @@ pub fn close_window(ctx: &Ctx) -> Result<Outcome> {
 }
 
 /// An `-e` window's program ends with its window, and leaves nothing.
+///
+/// Windows only now: on Linux it is the workspace test
+/// `a_command_tabs_program_ends_when_its_window_closes`
+/// (`src/workspace/window_tests/live.rs`, e2e-move-down task 6.4).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn close_command(ctx: &Ctx) -> Result<Outcome> {
     let srv = Server::of(ctx);
     let file = ctx.dir.join("sleep-pid");
@@ -887,6 +897,11 @@ pub fn layout(ctx: &Ctx) -> Result<Outcome> {
 /// The sessions' copy of a split tab's layout follows the window while
 /// Brindle runs: with no quit to send it (Brindle is killed), both sessions
 /// are listed with one layout naming both.
+///
+/// Windows only now: on Linux it is the workspace test
+/// `a_split_tabs_layout_reaches_its_sessions_while_brindle_runs`
+/// (`src/workspace/window_tests/live.rs`, e2e-move-down task 6.4).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn layout_live(ctx: &Ctx) -> Result<Outcome> {
     let srv = Server::of(ctx);
     // Both sessions listed with one layout of a split naming both keys.
@@ -1172,6 +1187,11 @@ pub fn attach_flag(ctx: &Ctx) -> Result<Outcome> {
 /// starts its ids again and a new tab's session gets the lost one's id. The
 /// lost tab, typed into and closed, reaches nothing: the new tab's program
 /// shows none of that input and keeps running, attached.
+///
+/// Windows only now: on Linux it is the workspace test
+/// `a_lost_tabs_input_and_close_never_reach_the_session_that_reused_its_id`
+/// (`src/workspace/window_tests/live.rs`, e2e-move-down task 6.4).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn reused_id(ctx: &Ctx) -> Result<Outcome> {
     let srv = Server::of(ctx);
     let file = ctx.dir.join("alive-pid");
