@@ -6,7 +6,7 @@ use gpui::SharedString;
 use crate::agent::login::{self, MethodOffer, TerminalLogin};
 use crate::agent::transcript::AgentState;
 
-use super::ChatModel;
+use super::{ChatModel, SessionHandle};
 use super::ledger::Sent;
 use super::phase::{AgentPhase, SessionLife};
 
@@ -109,13 +109,19 @@ impl ChatModel {
 
     /// The login row for the agent's phase (decision 6): the methods in
     /// the agent's order while it needs a login and offers some, a running
-    /// login's method while one runs.
+    /// login's method while one runs. The agent's own login row waits for
+    /// the session to be handed to the zone (`agents-client-state-fixes`
+    /// decision 2): until then a choice or a cancel couldn't go.
     pub fn login_row(&self) -> LoginRow {
         if !self.needs_login() {
             return LoginRow::None;
         }
         if let Some((id, name)) = &self.terminal_login {
             return LoginRow::Running { method: id.clone().into(), name: name.clone().into(), terminal: true };
+        }
+        match self.handle {
+            SessionHandle::Starting => return LoginRow::None,
+            SessionHandle::Running => {}
         }
         match &self.phase {
             AgentPhase::Live(AgentState::LoggingIn { method, name }) => {
@@ -420,6 +426,33 @@ mod tests {
         assert_eq!(zone.model.cancel_login(), CancelLogin::Nothing);
         assert_eq!(zone.model.choose_login("google"), LoginChoice::Nothing);
         assert!(!zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW).contains("--- login"));
+    }
+
+    /// An agent that needs a login before its session is handed to the
+    /// zone offers no login row, since no choice could go; the row shows
+    /// once the session runs, and a choice then goes.
+    #[test]
+    fn the_login_row_waits_for_the_session_to_run() {
+        let mut zone = Zone::starting(None);
+        zone.feed(&[agent_state(AgentState::Starting), login_required(two_methods())]);
+        assert_eq!(zone.model.login_row(), LoginRow::None, "the session not handed over");
+        assert_eq!(zone.model.choose_login("google"), LoginChoice::Nothing);
+        assert!(!zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW).contains("--- login"));
+        zone.model.session_running();
+        assert!(matches!(zone.model.login_row(), LoginRow::Choose { methods, .. } if methods.len() == 2));
+        assert_eq!(zone.model.choose_login("google"), LoginChoice::Agent("google".into()));
+
+        // An attached session whose agent is logging in offers no cancel
+        // before it runs either.
+        let mut attached = Zone::starting(None);
+        attached.feed(&[logging_in("google", "Log in with Google")]);
+        assert_eq!(attached.model.login_row(), LoginRow::None);
+        attached.model.session_running();
+        assert_eq!(
+            attached.model.login_row(),
+            LoginRow::Running { method: "google".into(), name: "Log in with Google".into(), terminal: false }
+        );
+        assert_eq!(attached.model.cancel_login(), CancelLogin::Send);
     }
 
     /// Decision 7: a busy agent still asks before closing, a logging-in
