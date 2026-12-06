@@ -69,7 +69,7 @@ use crate::terminal::{Request99, Terminal, TerminalEvent};
 use crate::terminal_view::{GridLayout, LinkFailed, PointerStep, SendOutput, TerminalView};
 use crate::theme::Theme;
 use crate::zone_view::{
-    AttachFileAsk, CloseZoneAsk, ConversationsAsk, NewAgent, OptionsAsk, SplitAsk, SplitAxis, SplitRefused, SplitWith, Starts, ZONE_GAP, ZoneId, ZoneMenuRequest, ZoneSpec, ZoneStart,
+    AttachFileAsk, CloseZoneAsk, ConversationsAsk, NewAgent, NewTerminal, OptionsAsk, SplitAsk, SplitAxis, SplitRefused, SplitWith, Starts, ZONE_GAP, ZoneId, ZoneMenuRequest, ZoneSpec, ZoneStart,
     ZoneTreeView, describe_badge, ui_badge,
 };
 use crate::agent::close::{BusyAgent, ClosePlan, close_plan, close_text, describe_busy};
@@ -1107,7 +1107,8 @@ impl Workspace {
                     NewTabCwd::FollowActive => self.active_cwd_for(&host, cx),
                     NewTabCwd::ProfileDefault => None,
                 };
-                ZoneStart::Terminal(cx.new(|cx| Terminal::spawn(&profile, &host, command, cwd, &config, cx)))
+                let request = NewTerminal { profile: profile.clone(), host: host.clone(), command, cwd };
+                ZoneStart::Terminal(self.starts.terminal(request, &config, cx))
             }
             LaunchPlan::Agent { opened, first, choose: None } => {
                 let cwd = agent_cwd(request.cwd, &host);
@@ -1326,7 +1327,10 @@ impl Workspace {
         #[cfg(not(any(target_os = "linux", windows)))]
         let _ = (recorded, gone);
         let start = match kind {
-            TabKind::Terminal => ZoneStart::Terminal(cx.new(|cx| Terminal::spawn(profile, host, None, Some(cwd), config, cx))),
+            TabKind::Terminal => {
+                let request = NewTerminal { profile: profile.clone(), host: host.clone(), command: None, cwd: Some(cwd) };
+                ZoneStart::Terminal(self.starts.terminal(request, config, cx))
+            }
             TabKind::Agent => {
                 let (profile, host) = (profile.clone(), host.clone());
                 let request = NewAgent::Spawn { profile, host, cwd: Some(cwd), opened: OpenedBy::Window, first: None };

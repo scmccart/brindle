@@ -47,9 +47,9 @@ Every group ends when `cargo test --workspace`, `cargo clippy --locked --workspa
 
 ## 6. Group E: a session start in a `Workspace` test
 
-- [ ] 6.1 Extend `Starts` to the three `Terminal::spawn` sites (`src/workspace.rs` twice, `src/zone_view.rs` once), with a test value that records each request and returns a fed terminal; verify no behaviour changes as in 4.1, and that a test asserts the profile, directory, command, and environment of a new tab's and a split's request.
-- [ ] 6.2 Move E/zones.rs, E/tabs.rs, E/profile_menu.rs, E/zone_menu.rs, E/palette.rs, E/colors.rs, E/shell.rs, and E/restore.rs (10 cases); verify as the head of this file says.
-- [ ] 6.3 Move E/agent.rs and E/mixed.rs (9 cases: terminal logins, mixed zones, splits beside an agent); verify as above.
+- [x] 6.1 Extend `Starts` to the four `Terminal::spawn` sites (`src/workspace.rs` twice, `src/zone_view.rs` once, `src/zone_view/login.rs` once), with a test value that records each request and returns a fed terminal; verify no behaviour changes as in 4.1, and that a test asserts the profile, directory, command, and environment of a new tab's and a split's request.
+- [x] 6.2 Move E/zones.rs, E/tabs.rs, E/profile_menu.rs, E/zone_menu.rs, E/palette.rs, E/colors.rs, E/shell.rs, and E/restore.rs (10 cases); verify as the head of this file says.
+- [x] 6.3 Move E/agent.rs and E/mixed.rs (9 cases: terminal logins, mixed zones, splits beside an agent); verify as above.
 - [ ] 6.4 Move E/local_server.rs and E/win.rs (8 cases, with `RealCore` where the ledger names it); verify as above, the Windows cases in the Windows job.
 
 ## 7. Groups F and G: the settings dialog and the config path

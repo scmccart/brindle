@@ -1,7 +1,9 @@
 //! Session restore: a plain launch reopens the tabs recorded in the state
-//! file, in one window, with fallbacks for what changed meanwhile. (A state
-//! file of two windows, and one or a config from a version with tmux
-//! support, are `main.rs`'s and `workspace/window_tests.rs`'s tests.)
+//! file, in one window. (A state file of two windows, and one or a config
+//! from a version with tmux support, are `main.rs`'s and
+//! `workspace/window_tests.rs`'s tests; the fallbacks for a gone profile
+//! and directory are `window_tests/started.rs`'s, and for bad state files
+//! `main.rs`'s.)
 
 use std::path::{Path, PathBuf};
 
@@ -77,46 +79,6 @@ pub fn local_tabs(ctx: &Ctx) -> Result<Outcome> {
     // The size comes back as it was: the window doesn't grow per restore.
     let again = state_text(ctx)?;
     ensure!(again.contains("width = 1000.0") && again.contains("height = 660.0"), "size after restore:\n{again}");
-    Ok(Outcome::Pass)
-}
-
-/// A missing profile and a deleted directory fall back to the default
-/// profile in the home directory; bad state files and `--no-restore` give
-/// a normal launch.
-pub fn fallbacks(ctx: &Ctx) -> Result<Outcome> {
-    let home = dir(ctx, "home")?;
-    let gone = ctx.dir.join("deleted");
-    write_state(ctx, &state(0, &[local("Removed", &gone), local("Shell", &ctx.dir)]))?;
-    let out = Run::new(ctx, "fallback")
-        .restore()
-        .default_profile("Shell")
-        .env("HOME", &home.display().to_string())
-        .send("pwd\r")
-        .dump_at(4.0)
-        .run()?;
-    ensure!(titles(&out.dump.tabs) == ["bash*", "bash"], "restored tabs {:?}", out.dump.tabs);
-    ensure!(printed_pwd(&out.dump.screen, &home), "pwd: {:?}", out.dump.screen);
-    // The restored tab of the removed profile (the active one) says so.
-    let text = out.dump.screen.join("\n");
-    ensure!(
-        text.contains("this tab's profile \"Removed\" is gone from the config; using Shell"),
-        "the restored tab doesn't say its profile is gone: {text:?}"
-    );
-
-    for (label, text, log) in [
-        ("corrupt", "this is [not a state file", "not a valid state file"),
-        ("version", "version = 99\n[[windows]]\n", "unknown format version 99"),
-    ] {
-        write_state(ctx, text)?;
-        let out = Run::new(ctx, label).restore().default_profile("Shell").dump_at(3.0).run()?;
-        ensure!(out.dump.tabs.len() == 1, "{label}: tabs {:?}", out.dump.tabs);
-        let log_text = std::fs::read_to_string(ctx.dir.join(format!("{label}.log"))).unwrap_or_default();
-        ensure!(log_text.contains(log), "{label}: the log doesn't say {log:?}");
-    }
-
-    write_state(ctx, &state(0, &[local("Shell", &ctx.dir), local("Shell", &ctx.dir)]))?;
-    let out = Run::new(ctx, "no-restore").restore().default_profile("Shell").arg("--no-restore").dump_at(3.0).run()?;
-    ensure!(out.dump.tabs.len() == 1, "--no-restore: tabs {:?}", out.dump.tabs);
     Ok(Outcome::Pass)
 }
 

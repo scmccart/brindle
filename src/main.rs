@@ -3591,6 +3591,22 @@ mod tests {
         assert_eq!(titles(&restored), (vec!["one", "two"], 0));
     }
 
+    /// `restore-fallbacks`' bad state files: a corrupt one and one of an
+    /// unknown version restore no window, so the launch opens its one tab,
+    /// and what `recorded_window` logs says why.
+    #[test]
+    fn bad_state_files_restore_nothing_and_say_why() {
+        for (name, text, why) in [
+            ("corrupt-state", "this is [not a state file", "not a valid state file"),
+            ("version-state", "version = 99\n[[windows]]\n", "unknown format version 99"),
+        ] {
+            let dir = state_dir(name, text);
+            assert!(recorded_window(&dir).is_none(), "{name}: a window to restore");
+            let logged = session::load(&dir).expect_err(name);
+            assert!(logged.contains(why), "{name}: {logged:?}");
+        }
+    }
+
     #[test]
     fn fault_switches_are_listed_only_in_debug_builds() {
         let listed = fault_switches();

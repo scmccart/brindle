@@ -18,12 +18,10 @@ pub fn all() -> Vec<Case> {
         Case::headless("cli-list-fault-switches", super::cli::list_fault_switches),
         display("windows-close-mid-output", close_mid_output),
         display("windows-flood-responsive", flood_responsive),
-        display("windows-title-child", title_child),
         display("windows-pwsh-integration", pwsh_integration),
         display("windows-pwsh-line", pwsh_line),
         display("windows-dump-when", dump_when),
         display("windows-caption", caption),
-        display("windows-zones", zones),
         display("clipboard-copy-to-app", super::clipboard::copy_to_app),
         display("clipboard-paste-from-app", super::clipboard::paste_from_app),
         display("clipboard-osc52-to-app", super::clipboard::osc52_to_app),
@@ -33,9 +31,7 @@ pub fn all() -> Vec<Case> {
         display("links-notice-expires", super::links::notice_expires),
         display("settings-fonts", super::fonts::settings_fonts),
         display("ui-font-config", super::fonts::ui_font_config),
-        display("local-server-close-zone", local_server::close_zone),
         display("local-server-close-window", local_server::close_window),
-        display("local-server-close-command", local_server::close_command),
         display("local-server-reattach-quit", local_server::reattach_quit),
         display("local-server-reattach-crash", local_server::reattach_crash),
         display("local-server-reattach-killed", local_server::reattach_killed),
@@ -44,18 +40,15 @@ pub fn all() -> Vec<Case> {
         display("local-server-reattach-no-restore", local_server::reattach_no_restore),
         display("local-server-reattach-second", local_server::reattach_second),
         display("local-server-layout", local_server::layout),
-        display("local-server-layout-live", local_server::layout_live),
         display("local-server-palette", local_server::palette),
         display("local-server-palette-highlight", local_server::palette_highlight),
         display("local-server-palette-unlisted", local_server::palette_unlisted),
         display("local-server-attach-flag", local_server::attach_flag),
-        display("local-server-reused-id", local_server::reused_id),
         display("local-server-no-helper", local_server::no_helper),
         display("local-server-upgrade", local_server::upgrade),
         display("local-server-message-box", local_server::message_box),
         display("local-server-elevated", local_server::elevated),
         display("windows-elevated-instances", elevated_instances),
-        display("windows-elevation-badge", elevation_badge),
         // OpenSpec change `agents-commands`: the completion list.
         // OpenSpec change `agents-file-mentions`: an `@` word's files.
         // An agent split of a PowerShell zone by its key (`zones-mixed-tabs`).
@@ -70,8 +63,6 @@ pub fn all() -> Vec<Case> {
         // `brindle agent -c` through the holder's pipe session (`agents-session-list`).
         // A login program's exit status through the holder's ConPTY: 0
         // starts the agent again, 1 shows the methods with the status.
-        display("windows-agent-login-terminal", super::agent::login_terminal).needs_fake_agent(),
-        display("windows-agent-login-terminal-fails", super::agent::login_terminal_fails).needs_fake_agent(),
         // A named Markdown plan, opened by its action, then removed by the
         // agent (`agents-plans`).
         display("remote-container-exec", super::remote::container_exec),
@@ -425,75 +416,6 @@ fn brindle_hosts(pid: u32) -> String {
     hosts.filter(|name| name == "OpenConsole.exe" || name == "conhost.exe").collect::<Vec<_>>().join(",")
 }
 
-/// Under the console's default title, the program's path, the tab is named
-/// after the newest process under its program: `PING`, as `PING.EXE` is
-/// named on disk, then `pwsh` once ping exits. Elevated PowerShell (as on
-/// CI) sets a title of its own, so the default is set first.
-fn title_child(ctx: &Ctx) -> Result<Outcome> {
-    let title = |dump: &Dump| dump.tabs.first().map(|(t, _)| t.clone()).unwrap_or_default();
-    let ping = |count: u32| format!("[Console]::Title = (Get-Process -Id $PID).Path; ping -n {count} 127.0.0.1\r");
-    // `ping -n N` runs for N - 1 s: past the dump (4 s, stretched), with 4 s
-    // to spare.
-    let lasting = ctx.secs(4.0).ceil() as u32 + 4;
-    let args = ["terminal", "pwsh", "--send", &ping(lasting), "--dump-when", "--- tab 1 \"PING\""];
-    let during = run(ctx, "during", &args, &[], 4.0, None)?;
-    ensure!(title(&during.dump) == "PING", "title while ping runs: {:?}", title(&during.dump));
-    // Fixed: the title it ends on, `pwsh`, is the one it starts with.
-    let after = run(ctx, "after", &["terminal", "pwsh", "--send", &ping(1)], &[], 5.0, None)?;
-    ensure!(title(&after.dump) == "pwsh", "title after ping: {:?}", title(&after.dump));
-    // Fixed: the title must stay `server` after the OSC 2, which nothing
-    // marks as done.
-    let renamed = run(
-        ctx,
-        "rename",
-        &[
-            "terminal",
-            "pwsh",
-            "--action",
-            "rename_tab",
-            "--send",
-            "  server  ",
-            "--action",
-            "picker_confirm",
-            "--send",
-            "[Console]::Write(\"`e]2;ignored-title`a\")\r",
-        ],
-        &[],
-        6.5,
-        None,
-    )?;
-    ensure!(title(&renamed.dump) == "server", "title after rename_tab: {:?}", title(&renamed.dump));
-    let cleared = run(
-        ctx,
-        "clear-rename",
-        &[
-            "terminal",
-            "pwsh",
-            "--send",
-            "[Console]::Write(\"`e]2;auto-title`a\")\r",
-            "--action",
-            "rename_tab",
-            "--send",
-            "  server  ",
-            "--action",
-            "picker_confirm",
-            "--action",
-            "rename_tab",
-            "--send",
-            "   ",
-            "--action",
-            "picker_confirm",
-            "--dump-when",
-            "--- tab 1 \"auto-title\"",
-        ],
-        &[],
-        9.5,
-        None,
-    )?;
-    ensure!(title(&cleared.dump) == "auto-title", "title after clearing manual title: {:?}", title(&cleared.dump));
-    Ok(Outcome::Pass)
-}
-
 /// Brindle's PowerShell script in PowerShell 7 and 5.1, under a prompt the
 /// user defined: the prompt still draws, its commands are marked (a jump
 /// finds a prompt and the last output is selected exactly), `$LASTEXITCODE`
@@ -771,99 +693,6 @@ fn flood_responsive(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
-fn zones(ctx: &Ctx) -> Result<Outcome> {
-    let restore_config = CONFIG.to_string();
-    // Its zones' sessions stay for the restore, which reattaches them.
-    let split = run_keeping(
-        ctx,
-        &restore_config,
-        "zones-split",
-        &[
-            "terminal",
-            "cmd",
-            "--send",
-            "echo zone1-left\r",
-            "--action",
-            "split_zone_right",
-            "--action",
-            "split_zone_down",
-            "--action",
-            "focus_zone_left",
-            "--dump-when",
-            "--- zones count=3 active=1",
-        ],
-        &[],
-        6.5,
-        None,
-    )?;
-    ensure!(split.dump.zones.as_deref() == Some("count=3 active=1"), "zones: {:?}", split.dump.zones);
-    let three = [
-        "id=1 rect=0,0,0.5,1 kind=terminal profile=\"cmd\" active",
-        "id=2 rect=0.5,0,0.5,0.5 kind=terminal profile=\"cmd\"",
-        "id=3 rect=0.5,0.5,0.5,0.5 kind=terminal profile=\"cmd\"",
-    ];
-    ensure!(
-        split.dump.zone_list == three,
-        "zone_list: {:?}",
-        split.dump.zone_list
-    );
-    ensure!(screen(&split.dump).contains("zone1-left"), "screen: {}", screen(&split.dump));
-    let state_path = ctx.dir.join("state").join("session.toml");
-    let state_toml = std::fs::read_to_string(&state_path).map_err(|e| format!("reading session.toml: {e}"))?;
-    ctx.save("zones-split-session.toml", &state_toml);
-    ensure!(state_toml.contains("split = \"horizontal\""), "session.toml missing split:\n{state_toml}");
-    ensure!(state_toml.contains("active = true"), "session.toml missing active leaf:\n{state_toml}");
-
-    let restored = run_with(
-        ctx,
-        &restore_config,
-        "zones-restored",
-        &["--action", "open_command_palette", "--dump-when", "Close Zone  [ctrl-shift-x]"],
-        &[],
-        3.5,
-        None,
-    )?;
-    ensure!(restored.dump.zones.as_deref() == Some("count=3 active=1"), "restored zones: {:?}", restored.dump.zones);
-    ensure!(
-        restored.dump.zone_list == three,
-        "restored zone_list: {:?}",
-        restored.dump.zone_list
-    );
-    ensure!(screen(&restored.dump).contains("zone1-left"), "restored screen: {}", screen(&restored.dump));
-    ensure!(
-        restored.dump.palette.iter().any(|r| r == "Split Terminal Right  [ctrl-shift-e]"),
-        "palette rows: {:?}",
-        restored.dump.palette
-    );
-    ensure!(
-        restored.dump.palette.iter().any(|r| r == "Close Zone  [ctrl-shift-x]"),
-        "palette rows: {:?}",
-        restored.dump.palette
-    );
-
-    // Fixed: its check is that no zones line shows.
-    let closed = run(
-        ctx,
-        "zones-close",
-        &[
-            "terminal",
-            "cmd",
-            "--send",
-            "echo zone1-kept\r",
-            "--action",
-            "split_zone_right",
-            "--action",
-            "close_zone",
-        ],
-        &[],
-        5.5,
-        None,
-    )?;
-    ensure!(closed.dump.zones.is_none(), "single zone should have no --- zones: {:?}", closed.dump.zones);
-    ensure!(screen(&closed.dump).contains("zone1-kept"), "screen: {}", screen(&closed.dump));
-    Ok(Outcome::Pass)
-}
-
 /// An elevated and an unelevated Brindle, both with no `BRINDLE_STATE_DIR`,
 /// run at once, each as an instance with its own `session.toml`: the
 /// elevated one in `state-elevated` under `%LOCALAPPDATA%\brindle` (here a
@@ -955,37 +784,6 @@ fn elevated_instances(ctx: &Ctx) -> Result<Outcome> {
     ensure!(screen(&dump).contains("unelevated-tab"), "the unelevated tab: see unelevated.dump");
     ensure!(dump.config.is_none(), "the unelevated window's config line: {:?}", dump.config);
     ensure!(dump.badges.is_empty(), "the unelevated window shows a badge: {:?}", dump.badges);
-    Ok(Outcome::Pass)
-}
-
-/// A tab whose program runs elevated shows the privileged badge, labelled
-/// `Administrator`, on its face (the dump's `--- badge tab=1 …` line: the
-/// tab lines count from 1), and one that doesn't shows none. This process's
-/// token decides which Brindle's programs get, so an unelevated runner can
-/// check the second half only (and skips, saying so); the unelevated
-/// Brindle beside an elevated one has its dump checked for a badge in
-/// [`elevated_instances`]. The badge is read once a second, so the dump is
-/// taken well after the shell is up.
-fn elevation_badge(ctx: &Ctx) -> Result<Outcome> {
-    let elevated = winproc::elevated().map_err(|e| format!("reading this process's token: {e}"))?;
-    // Fixed: unelevated, its check is that no badge shows.
-    let out = crate::brindle::Run::new(ctx, "run")
-        .prompt()
-        .send("'rea' + 'dy'\r")
-        .wait_for("ready")
-        .dump_at(12.0)
-        .run()?;
-    ensure!(out.dump.wait_timeouts.is_empty(), "a wait gave up: {:?}; screen {:?}", out.dump.wait_timeouts, out.dump.screen);
-    if !elevated {
-        ensure!(out.dump.badges.is_empty(), "an unelevated tab shows a badge: {:?}", out.dump.badges);
-        return Ok(Outcome::Skip(
-            "not elevated: an unelevated tab shows no badge, but the elevated half needs an elevated runner \
-             (elevating here would ask through UAC)"
-                .into(),
-        ));
-    }
-    let want = ["tab=1 kind=privileged label=\"Administrator\" draw=icon"];
-    ensure!(out.dump.badges == want, "an elevated tab's badges: {:?}, want {want:?}", out.dump.badges);
     Ok(Outcome::Pass)
 }
 

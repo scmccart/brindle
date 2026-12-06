@@ -18,7 +18,7 @@ use crate::agent::Agent;
 use crate::agent::model::ChatModel;
 use crate::agent::sink::Sink;
 use crate::agent::spawn::{self, AgentSpawnRequest, OpenedBy};
-use crate::agent::test_support::{Call, FAKE_PROFILE, Zone, added, agent, ready, settle, user};
+use crate::agent::test_support::{Call, FAKE_PROFILE, Zone, added, agent, linked, ready, settle, user};
 use crate::agent::transcript::{
     AgentState, Continuation, Conversation, Entry, Event, PermissionKind, PermissionOption, PermissionOutcome, StopReason,
     ToolKind, ToolStatus, TurnState,
@@ -33,8 +33,9 @@ use crate::server::{AgentLink, AgentStart, Host, Unsupported};
 use crate::test_support::wait::eventually;
 use crate::FirstPrompt;
 use crate::workspace::launch::LaunchWith;
-use crate::workspace::{LaunchRequest, Workspace};
-use crate::zone_view::{NewAgent, TestStarts};
+use crate::terminal::Terminal;
+use crate::workspace::{Launch, LaunchRequest, Workspace};
+use crate::zone_view::{Asked, NewAgent, TestStarts};
 use gpui::AppContext as _;
 
 impl Window {
@@ -167,16 +168,45 @@ struct FakeAgents {
 impl FakeAgents {
     /// The window under the config `toml`, with one message-terminal tab.
     fn new(toml: &str) -> Self {
+        Self::making(toml, |asked, cx| Zone::started(&asked.profile().name, asked.first().cloned(), cx))
+    }
+
+    /// As [`FakeAgents::new`], each zone made as a spawn makes it
+    /// (`Zone::linked`), in `directory`: its command, the one a terminal
+    /// login runs, is its profile's.
+    fn linked(toml: &str, directory: PathBuf) -> Self {
+        Self::making(toml, move |asked, cx| Zone::linked(asked.profile(), asked.first().cloned(), Some(directory.clone()), cx))
+    }
+
+    /// The window under the config `toml`, with one message-terminal tab,
+    /// each start's zone made by `make`.
+    fn making(toml: &str, make: impl Fn(&NewAgent, &mut gpui::App) -> Zone + 'static) -> Self {
         let zones: Rc<RefCell<Vec<Zone>>> = Rc::default();
         let made = zones.clone();
         let starts = TestStarts::new(move |asked, cx| {
-            let zone = Zone::started(&asked.profile().name, asked.first().cloned(), cx);
+            let zone = make(asked, cx);
             let agent = zone.agent.clone();
             made.borrow_mut().push(zone);
             agent
         });
         let w = Window::with_starts(toml, starts.starts());
         Self { w, starts, zones }
+    }
+
+    /// As [`FakeAgents::new`], with a second tab, active, of the config's
+    /// default profile, opened as a launch opens it, its terminal fed: a
+    /// session's tab, with every subscription one has (a split's palette,
+    /// a refused split's notice), which the message tab lacks.
+    fn with_terminal_tab(toml: &str) -> Self {
+        let mut this = Self::new(toml);
+        this.w.ws.update_in(this.w.cx, |ws, window, cx| {
+            let profile = Workspace::settings(cx).default_profile_index();
+            ws.launch(LaunchRequest::profile(profile), window, cx);
+        });
+        this.w.settle();
+        let asked = this.starts.take_terminals();
+        assert_eq!(asked.len(), 1, "the tab's start: {asked:?}");
+        this
     }
 
     /// Folds `events` into the zone of start `n` (from 0), as its session's
@@ -255,12 +285,40 @@ impl RealAgents {
     /// agent and a script of its own ([`fake_on`]).
     ///
     /// A start is shaped as its kind shapes it in `Agent`'s own starts
-    /// ([`shaped`]); a zone's own new session starts on the same
-    /// connection ([`connect_on`]).
+    /// ([`shaped`]), its zone made as a spawn makes it (`Agent::linked`,
+    /// so the command a terminal login runs is the profile's); a zone's own
+    /// new session starts on the same connection ([`connect_on`]).
     fn configured(
         tag: &str,
         scripts: impl FnOnce(&Path) -> Vec<Vec<String>>,
         toml: impl FnOnce(&RealCore, &[PathBuf]) -> String,
+    ) -> Option<Self> {
+        Self::opened(tag, scripts, toml, false)
+    }
+
+    /// As [`RealAgents::configured`], the window opening a tab of the
+    /// config's default profile as a plain launch opens it, and every
+    /// terminal (that tab's, a split's) a real session on the same
+    /// connection (`Terminal::spawn_on`), running what its start asks for.
+    /// Linux reads a local session's directory from its process, which is
+    /// what the tests on it look at.
+    #[cfg(target_os = "linux")]
+    fn in_shells(
+        tag: &str,
+        scripts: impl FnOnce(&Path) -> Vec<Vec<String>>,
+        toml: impl FnOnce(&RealCore, &[PathBuf]) -> String,
+    ) -> Option<Self> {
+        Self::opened(tag, scripts, toml, true)
+    }
+
+    /// [`RealAgents::configured`], its terminals real sessions when
+    /// `shells` ([`RealAgents::in_shells`]), else fed by the test, the
+    /// window's first tab a message terminal.
+    fn opened(
+        tag: &str,
+        scripts: impl FnOnce(&Path) -> Vec<Vec<String>>,
+        toml: impl FnOnce(&RealCore, &[PathBuf]) -> String,
+        shells: bool,
     ) -> Option<Self> {
         let core = RealCore::new(tag)?;
         let paths: Vec<PathBuf> = scripts(core.work()).iter().map(|lines| core.agent_script(lines)).collect();
@@ -271,7 +329,7 @@ impl RealAgents {
         let made = Cell::new(0);
         let connection = core.connect(&format!("ws-{}", std::process::id()), OFFER);
         let on = connection.clone();
-        let starts = TestStarts::new(move |asked, cx| {
+        let agent = move |asked: &NewAgent, cx: &mut gpui::App| {
             let (sink, feed) = Sink::new();
             let request = requests[made.get().min(requests.len() - 1)].clone();
             made.set(made.get() + 1);
@@ -280,9 +338,22 @@ impl RealAgents {
             let session = Session::start_agent_with(move || Ok(first), request, Box::new(sink));
             let requests = Box::new(AgentLink::of(session)) as Box<dyn Requests>;
             let connect = connect_on(on.clone());
-            cx.new(|cx| Agent::from_parts(model, feed, Some(requests), "fake-acp".into(), Host::Local, directory, connect, cx))
-        });
-        let w = Window::with_starts(&toml, starts.starts());
+            cx.new(|cx| linked(model, feed, requests, asked.profile(), directory, connect, cx))
+        };
+        let (w, starts) = if shells {
+            let on = connection.clone();
+            let starts = TestStarts::both(agent, move |asked, config, cx| {
+                let on = on.clone();
+                let (profile, host, command, cwd) = (&asked.profile, &asked.host, asked.command.clone(), asked.cwd.clone());
+                cx.new(|cx| Terminal::spawn_on(profile, host, command, cwd, config, move || Ok(on), cx))
+            });
+            let default = Config::parse(&toml).expect("the test config").config.default_profile_index();
+            let w = Window::launched(&toml, Launch::Request(LaunchRequest::profile(default)), starts.starts());
+            (w, starts)
+        } else {
+            let starts = TestStarts::new(agent);
+            (Window::with_starts(&toml, starts.starts()), starts)
+        };
         Some(Self { w, starts, core, connection, scripts })
     }
 
@@ -439,7 +510,7 @@ fn assert_one_fake_spawn(asked: &[NewAgent]) {
 fn an_agent_tab_over_fake_requests_takes_its_conversation_s_title() {
     let mut f = FakeAgents::new(FAKE_PROFILE);
     f.w.launch_profile("Fake");
-    assert_one_fake_spawn(&f.starts.take_asked());
+    assert_one_fake_spawn(&f.starts.take_agents());
     assert_eq!(f.w.tabs(), (2, Some(1)), "the agent tab is the active second tab");
     assert_eq!(f.w.active_title().as_deref(), Some("\"Fake\""), "the dump:\n{}", f.w.dump());
 
@@ -464,7 +535,7 @@ fn an_agent_tab_over_a_real_core_takes_its_conversation_s_title() {
     ];
     let Some(mut real) = RealAgents::new("ws-title", FAKE_PROFILE, &script) else { return };
     real.w.launch_profile("Fake");
-    assert_one_fake_spawn(&real.starts.take_asked());
+    assert_one_fake_spawn(&real.starts.take_agents());
     assert_eq!(real.w.tabs(), (2, Some(1)), "the agent tab is the active second tab");
 
     real.until("the tab's title", |w| w.active_title().as_deref() == Some("\"Hello.txt file creation\""));
@@ -550,7 +621,7 @@ fn a_working_agent_spins_its_tab_and_header_until_its_turn_ends() {
     assert_eq!(f.w.line("motion").as_deref(), Some("running"));
 
     f.w.action("split_agent_right");
-    assert_eq!(f.starts.take_asked().len(), 2, "the split started a second agent");
+    assert_eq!(f.starts.take_agents().len(), 2, "the split started a second agent");
     f.feed(1, &[ready()]);
     assert_eq!(f.w.line("zones").as_deref(), Some("count=2 active=2"), "the dump:\n{}", f.w.dump());
     assert!(f.w.agent_has("zone=2") && f.w.agent_has("turn=idle"), "the new zone: {}", f.w.agent_line());
@@ -888,7 +959,7 @@ fn split_agent_right_starts_a_second_agent_ready_and_focused() {
     real.until("the split's agent ready", |w| w.agent_has("zone=2") && w.agent_has("state=ready"));
     assert_eq!(real.w.line("zones").as_deref(), Some("count=2 active=2"), "the dump:\n{}", real.w.dump());
     assert_eq!(real.w.focus(), "agent stop=prompt", "the new zone's prompt has focus");
-    let asked = real.starts.take_asked();
+    let asked = real.starts.take_agents();
     assert_eq!(asked.len(), 2, "{asked:?}");
     assert!(asked.iter().all(|start| matches!(start, NewAgent::Spawn { .. }) && start.profile().name == "Fake"), "{asked:?}");
     assert!(asked[1].first().is_none(), "the split's agent has no first prompt: {asked:?}");
@@ -912,7 +983,7 @@ fn the_agent_split_key_in_a_terminal_opens_an_agent_beside_it_that_answers() {
     };
     real.w.keys("ctrl-shift-alt-e");
     real.until_ready();
-    let asked = real.starts.take_asked();
+    let asked = real.starts.take_agents();
     assert!(
         matches!(asked.as_slice(), [start @ NewAgent::Spawn { .. }] if start.profile().name == "Fake" && start.first().is_none()),
         "{asked:?}"
@@ -1122,7 +1193,7 @@ fn a_zones_agent_lists_its_conversations_and_one_started_from_a_shell_lists_none
     assert!(line.starts_with("profile=\"Fake\" dir=") && line.contains(&name), "the profile and directory: {line}");
     assert_eq!(real.w.list_rows(), ["Fix the flaky upload test", "Untitled 7f3a9c", "Third"]);
     assert_eq!(recorded(&work.join("zone.jsonl"), "initialize").len(), 1, "the zone's own agent listed");
-    assert_eq!(real.starts.take_asked().len(), 1, "an agent was started for the list");
+    assert_eq!(real.starts.take_agents().len(), 1, "an agent was started for the list");
 
     real.w.keys("escape");
     real.w.action("close_zone");
@@ -1130,7 +1201,7 @@ fn a_zones_agent_lists_its_conversations_and_one_started_from_a_shell_lists_none
     real.w.action("agent_continue_conversation");
     real.until_listed_line("the empty list", |line| line.ends_with("state=empty more=no"));
     assert_eq!(real.w.list_rows(), Vec::<String>::new(), "no rows");
-    let asked = real.starts.take_asked();
+    let asked = real.starts.take_agents();
     assert!(matches!(asked.as_slice(), [NewAgent::Choosing { launch: None, .. }]), "{asked:?}");
     assert_eq!(recorded(&work.join("empty.jsonl"), "session/new"), Vec::<serde_json::Value>::new(), "the chooser started a conversation");
     real.stop();
@@ -1147,7 +1218,7 @@ fn continue_a_conversation_asks_which_of_two_agent_profiles_first() {
     let asked: Vec<&str> = rows.iter().map(|row| row.split("  ").next().unwrap_or_default()).collect();
     assert_eq!(asked, ["Fake", "Other"], "the agent profiles asked");
     assert_eq!(f.w.conversations_line(), None, "something was listed");
-    assert!(f.starts.take_asked().is_empty(), "an agent was started");
+    assert!(f.starts.take_agents().is_empty(), "an agent was started");
 }
 
 /// `agent-conversations-open`, from a shell: a conversation listed by an
@@ -1186,7 +1257,7 @@ fn a_conversation_chosen_from_a_shell_asks_where_and_opens_through_its_lister() 
     real.until_ready();
     assert_eq!(real.w.line("zones").as_deref(), Some("count=2 active=2"), "a split, active:\n{}", real.w.dump());
     assert_eq!(real.w.tabs(), (1, Some(0)), "no tab");
-    let asked = real.starts.take_asked();
+    let asked = real.starts.take_agents();
     assert!(matches!(asked.as_slice(), [NewAgent::Choosing { .. }]), "one start: {asked:?}");
     let split = work.join("split.jsonl");
     assert_eq!(recorded(&split, "initialize").len(), 1, "one start for the list and the choice");
@@ -1232,7 +1303,7 @@ fn a_conversation_a_zone_shows_is_marked_open_and_choosing_it_shows_the_zone() {
     let work = real.core.work().to_path_buf();
     real.w.launch_profile("Fake");
     real.until_ready();
-    assert_eq!(real.starts.take_asked().len(), 1);
+    assert_eq!(real.starts.take_agents().len(), 1);
     real.w.action("activate_tab_1");
     real.w.action("agent_continue_conversation");
     real.until_listed_line("the list", |line| line.ends_with(LISTED));
@@ -1240,7 +1311,7 @@ fn a_conversation_a_zone_shows_is_marked_open_and_choosing_it_shows_the_zone() {
     real.w.action("picker_confirm");
     assert_eq!(real.w.tabs(), (2, Some(1)), "the zone's tab is active");
     assert_eq!(real.w.focus(), "agent stop=prompt", "the zone has focus");
-    assert!(real.starts.take_asked().is_empty(), "an agent was started");
+    assert!(real.starts.take_agents().is_empty(), "an agent was started");
     assert_eq!(recorded(&work.join("zone.jsonl"), "initialize").len(), 1, "the agent was started again");
 
     real.w.action("agent_conversations");
@@ -1286,7 +1357,7 @@ fn a_stopped_zones_conversations_take_a_choice_in_place() {
     real.w.action("picker_confirm");
     real.until_ready();
     assert_eq!((real.w.line("zones"), real.w.tabs()), (None, (2, Some(1))), "in place, no split");
-    let asked = real.starts.take_asked();
+    let asked = real.starts.take_agents();
     assert!(matches!(asked.as_slice(), [NewAgent::Spawn { .. }, NewAgent::Choosing { launch: None, .. }]), "{asked:?}");
     let second = work.join("second.jsonl");
     assert_eq!(resumed(&second), [serde_json::json!("c1")], "c1 wasn't resumed");
@@ -1319,7 +1390,7 @@ fn a_stopped_zones_new_conversation_starts_a_new_session() {
     let second = work.join("second.jsonl");
     assert_eq!((recorded(&second, "session/new").len(), resumed(&second)), (1, Vec::new()), "a new conversation");
     assert_eq!(real.w.lines_of("entry"), Vec::<String>::new(), "the old conversation stayed");
-    assert_eq!(real.starts.take_asked().len(), 1, "the window started the new session");
+    assert_eq!(real.starts.take_agents().len(), 1, "the window started the new session");
     real.stop();
 }
 
@@ -1379,7 +1450,7 @@ fn an_agent_launched_to_continue_resumes_the_first_listed_conversation() {
     let record = real.core.work().join("latest.jsonl");
     real.w.launch_choosing("Fake", LaunchChoice::Last);
     real.until_ready();
-    let asked = real.starts.take_asked();
+    let asked = real.starts.take_agents();
     assert!(matches!(asked.as_slice(), [NewAgent::Choosing { launch: Some(LaunchChoice::Last), .. }]), "{asked:?}");
     assert_eq!(resumed(&record), [serde_json::json!("c1")], "the first listed wasn't continued");
     assert_eq!((recorded(&record, "initialize").len(), recorded(&record, "session/new").len()), (1, 0), "one start, no new conversation");
@@ -1883,4 +1954,466 @@ fn a_ninth_attachment_and_an_output_over_5_mib_are_refused_on_the_notice_line() 
     assert_eq!((f.w.tabs(), f.w.focus()), ((3, Some(2)), "terminal".to_string()));
     f.w.action("activate_tab_2");
     assert_eq!(f.w.drafts(), Vec::<String>::new(), "the agent's draft");
+}
+
+// ---- splits of both kinds, beside an agent (e2e `E/mixed.rs`, task 6.3) ----
+
+/// What the starts were asked for since the last take, each as its kind
+/// and profile (`terminal Shell`, `agent Fake`). An agent's start is a
+/// split's: a new conversation opened from the window, with no first
+/// prompt.
+fn split_starts(starts: &TestStarts) -> Vec<String> {
+    let asked = starts.take_asked();
+    asked
+        .iter()
+        .map(|start| match start {
+            Asked::Terminal(terminal) => format!("terminal {}", terminal.profile.name),
+            Asked::Agent(agent) => {
+                assert!(matches!(agent, NewAgent::Spawn { opened: OpenedBy::Window, first: None, .. }), "{asked:?}");
+                format!("agent {}", agent.profile().name)
+            }
+        })
+        .collect()
+}
+
+/// `zones-split-kinds`: the four split keys, from a terminal's zone and
+/// from an agent's, each split as its kind, the terminal splits with the
+/// default profile (`Shell`) and the agent splits with the only agent
+/// profile (`Fake`), the new zone active and one start asked for each; and
+/// `split_zone_right`, the old name, splits an agent zone with a terminal
+/// and starts no agent.
+#[test]
+fn the_split_keys_split_as_their_kind_from_a_terminal_zone_and_from_an_agent_zone() {
+    let mut f = FakeAgents::with_terminal_tab(FAKE_PROFILE);
+    f.w.keys("ctrl-shift-e");
+    f.w.action("focus_zone_left");
+    f.w.keys("ctrl-shift-o");
+    f.w.keys("ctrl-shift-alt-e");
+    f.w.action("focus_zone_up");
+    f.w.keys("ctrl-shift-alt-o");
+    assert_eq!(f.w.line("zones").as_deref(), Some("count=5 active=5"), "from a terminal: the dump:\n{}", f.w.dump());
+    assert_eq!(
+        f.w.lines_of("zone"),
+        [
+            "id=1 rect=0,0,0.5,0.25 kind=terminal profile=\"Shell\"",
+            "id=5 rect=0,0.25,0.5,0.25 kind=agent profile=\"Fake\" active",
+            "id=3 rect=0,0.5,0.25,0.5 kind=terminal profile=\"Shell\"",
+            "id=4 rect=0.25,0.5,0.25,0.5 kind=agent profile=\"Fake\"",
+            "id=2 rect=0.5,0,0.5,1 kind=terminal profile=\"Shell\"",
+        ],
+        "from a terminal"
+    );
+    assert_eq!(split_starts(&f.starts), ["terminal Shell", "terminal Shell", "agent Fake", "agent Fake"], "from a terminal");
+
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.w.launch_profile("Fake");
+    assert_one_fake_spawn(&f.starts.take_agents());
+    f.feed(0, &[ready()]);
+    f.w.keys("ctrl-shift-e");
+    f.w.action("focus_zone_left");
+    f.w.keys("ctrl-shift-o");
+    f.w.action("focus_zone_up");
+    f.w.keys("ctrl-shift-alt-e");
+    f.w.action("focus_zone_left");
+    f.w.keys("ctrl-shift-alt-o");
+    assert_eq!(f.w.line("zones").as_deref(), Some("count=5 active=5"), "from an agent: the dump:\n{}", f.w.dump());
+    assert_eq!(
+        f.w.lines_of("zone"),
+        [
+            "id=1 rect=0,0,0.25,0.25 kind=agent profile=\"Fake\"",
+            "id=5 rect=0,0.25,0.25,0.25 kind=agent profile=\"Fake\" active",
+            "id=4 rect=0.25,0,0.25,0.5 kind=agent profile=\"Fake\"",
+            "id=3 rect=0,0.5,0.5,0.5 kind=terminal profile=\"Shell\"",
+            "id=2 rect=0.5,0,0.5,1 kind=terminal profile=\"Shell\"",
+        ],
+        "from an agent"
+    );
+    assert_eq!(split_starts(&f.starts), ["terminal Shell", "terminal Shell", "agent Fake", "agent Fake"], "from an agent");
+
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.w.launch_profile("Fake");
+    assert_one_fake_spawn(&f.starts.take_agents());
+    f.w.action("split_zone_right");
+    assert_eq!(f.w.line("zones").as_deref(), Some("count=2 active=2"), "split_zone_right: the dump:\n{}", f.w.dump());
+    assert_eq!(
+        f.w.lines_of("zone"),
+        ["id=1 rect=0,0,0.5,1 kind=agent profile=\"Fake\"", "id=2 rect=0.5,0,0.5,1 kind=terminal profile=\"Shell\" active"]
+    );
+    assert_eq!(split_starts(&f.starts), ["terminal Shell"], "split_zone_right started an agent");
+    assert_eq!(f.w.focus(), "terminal", "the split's terminal has focus");
+}
+
+/// `Shell`, the default; `Fake` and `Fake2`, two agent profiles; and
+/// `Work`, a second terminal profile.
+const SPLIT_PROFILES: &str = "[[profiles]]\nname = \"Shell\"\n\n\
+                              [[profiles]]\nname = \"Fake\"\ntype = \"agent\"\ncommand = \"fake-acp\"\n\n\
+                              [[profiles]]\nname = \"Fake2\"\ntype = \"agent\"\ncommand = \"fake-acp\"\n\n\
+                              [[profiles]]\nname = \"Work\"\ncommand = \"bash\"\nargs = [\"--norc\", \"--noprofile\"]\n";
+
+/// `zones-split-ask`: with two agent profiles, Split Agent Right from a
+/// terminal asks with a palette of both, in the config's order, focus in
+/// it and nothing split yet; down and confirm split with `Fake2`, which
+/// starts; escape splits nothing and gives focus back to the terminal.
+/// Split Right With Profile… lists every profile, the default first, and
+/// `Work` chosen there splits with a `Work` terminal. With no agent
+/// profile, Split Agent Right splits nothing and says so on the config
+/// line.
+#[test]
+fn a_split_of_a_kind_with_two_profiles_asks_which_and_one_with_none_says_so() {
+    let mut f = FakeAgents::with_terminal_tab(SPLIT_PROFILES);
+    f.w.keys("ctrl-shift-alt-e");
+    let (header, rows) = f.w.palette_list().unwrap_or_else(|| panic!("no palette; the dump:\n{}", f.w.dump()));
+    assert_eq!(header, "query=\"\" highlighted=0");
+    let rows: Vec<(&str, &str)> = rows.iter().map(|row| row.split_once("  ").unwrap_or((row.as_str(), ""))).collect();
+    assert!(
+        rows.len() == 2 && rows[0].0 == "Fake" && rows[1].0 == "Fake2" && rows.iter().all(|(_, detail)| detail.starts_with("agent · ")),
+        "the agent profiles' rows: {rows:?}"
+    );
+    assert_eq!(f.w.focus(), "palette");
+    assert_eq!(f.w.line("zones"), None, "split before a choice");
+    assert_eq!(split_starts(&f.starts), Vec::<String>::new(), "started before a choice");
+    f.w.action("list_down");
+    f.w.action("list_confirm");
+    assert_eq!(f.w.block("palette"), None, "the palette is still open");
+    assert_eq!(f.w.line("zones").as_deref(), Some("count=2 active=2"));
+    assert_eq!(
+        f.w.lines_of("zone"),
+        ["id=1 rect=0,0,0.5,1 kind=terminal profile=\"Shell\"", "id=2 rect=0.5,0,0.5,1 kind=agent profile=\"Fake2\" active"]
+    );
+    assert_eq!(split_starts(&f.starts), ["agent Fake2"]);
+
+    let mut f = FakeAgents::with_terminal_tab(SPLIT_PROFILES);
+    f.w.keys("ctrl-shift-alt-e");
+    assert!(f.w.block("palette").is_some(), "no palette");
+    f.w.keys("escape");
+    assert_eq!(f.w.block("palette"), None, "the palette is still open");
+    assert_eq!(f.w.line("zones"), None, "escape split the zone");
+    assert_eq!(f.w.focus(), "terminal", "focus after escape");
+    assert_eq!(split_starts(&f.starts), Vec::<String>::new(), "escape started a zone");
+
+    let mut f = FakeAgents::with_terminal_tab(SPLIT_PROFILES);
+    f.w.action("split_right_with_profile");
+    let labels: Vec<String> = f.w.list_rows().iter().map(|row| super::label(row).to_string()).collect();
+    assert_eq!(labels, ["Shell", "Fake", "Fake2", "Work"], "Split Right With Profile…'s rows");
+    f.w.send("Work");
+    f.w.action("list_confirm");
+    assert_eq!(f.w.block("palette"), None, "the palette is still open");
+    assert_eq!(
+        f.w.lines_of("zone"),
+        ["id=1 rect=0,0,0.5,1 kind=terminal profile=\"Shell\"", "id=2 rect=0.5,0,0.5,1 kind=terminal profile=\"Work\" active"]
+    );
+    assert_eq!(split_starts(&f.starts), ["terminal Work"]);
+
+    let mut f = FakeAgents::with_terminal_tab(super::SHELL);
+    f.w.keys("ctrl-shift-alt-e");
+    assert_eq!((f.w.line("zones"), f.w.block("palette")), (None, None), "split with no agent profile");
+    let line = f.w.line("config");
+    assert!(line.as_deref().is_some_and(|line| line.contains("no agent profile to split with")), "the config line: {line:?}");
+    assert_eq!(split_starts(&f.starts), Vec::<String>::new());
+}
+
+/// `zones-split-directory`, the tab's shell and the agents real sessions
+/// on one real core: an agent split of a shell that went to another
+/// directory asks to start there, though the agent's profile sets `cwd`,
+/// and the agent's `session/new` names it; an agent tab of that profile
+/// starts in the profile's directory, and a terminal split of it asks to
+/// start there too, where its shell prints that directory for `pwd -P`.
+/// Linux reads a local session's directory from its process, as the case
+/// ran.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_split_starts_in_its_zones_directory_whichever_their_kinds() {
+    let dirs = |work: &Path| [work.join("shell dir"), work.join("profile dir")];
+    let Some(mut real) = RealAgents::in_shells(
+        "ws-split-dir",
+        |work| vec![hello(Some(&work.join("beside.jsonl"))), hello(Some(&work.join("launched.jsonl")))],
+        |core, scripts| {
+            let [_, profile_dir] = dirs(core.work());
+            format!(
+                "[[profiles]]\nname = \"Shell\"\ncommand = \"/bin/sh\"\n\n\
+                 [[profiles]]\nname = \"Fake\"\ntype = \"agent\"\ncommand = '{}'\nargs = ['{}']\ncwd = '{}'\n",
+                core.fake_agent().display(),
+                scripts[0].display(),
+                profile_dir.display()
+            )
+        },
+    ) else {
+        return;
+    };
+    let work = real.core.work().to_path_buf();
+    let [shell_dir, profile_dir] = dirs(&work).map(|dir| {
+        std::fs::create_dir_all(&dir).expect("the directory");
+        std::fs::canonicalize(&dir).expect("the directory")
+    });
+    // The launch's tab: the default profile's shell.
+    let asked = real.starts.take_terminals();
+    assert!(matches!(asked.as_slice(), [tab] if tab.profile.name == "Shell"), "{asked:?}");
+
+    real.w.send(&format!("cd '{}'\r", shell_dir.display()));
+    let shell = real.w.terminal();
+    real.until("the shell went to its directory", |w| {
+        shell.read_with(w.cx, |t, _| t.working_directory()).is_some_and(|dir| dir == shell_dir)
+    });
+    real.w.keys("ctrl-shift-alt-e");
+    let asked = real.starts.take_agents();
+    assert!(
+        matches!(asked.as_slice(), [split @ NewAgent::Spawn { .. }] if split.profile().name == "Fake" && split.cwd() == Some(shell_dir.as_path())),
+        "{asked:?}"
+    );
+    let beside = work.join("beside.jsonl");
+    real.until("the split's session/new", |_| !recorded(&beside, "session/new").is_empty());
+    assert_eq!(recorded(&beside, "session/new")[0]["cwd"].as_str(), Some(&*shell_dir.to_string_lossy()));
+
+    real.w.launch_profile("Fake");
+    assert_one_fake_spawn(&real.starts.take_agents());
+    real.until_ready();
+    let launched = work.join("launched.jsonl");
+    real.until("the tab's session/new", |_| !recorded(&launched, "session/new").is_empty());
+    assert_eq!(recorded(&launched, "session/new")[0]["cwd"].as_str(), Some(&*profile_dir.to_string_lossy()));
+    real.w.keys("ctrl-shift-e");
+    let asked = real.starts.take_terminals();
+    assert!(
+        matches!(asked.as_slice(), [split] if split.profile.name == "Shell" && split.cwd.as_deref() == Some(profile_dir.as_path())),
+        "{asked:?}"
+    );
+    real.w.send("printf 'pwd-is:%s:\\n' \"$(pwd -P)\"\r");
+    let want = format!("pwd-is:{}:", profile_dir.display());
+    real.until("the split's shell printed its directory", |w| {
+        let screen = w.terminal().read_with(w.cx, |t, _| t.screen_text());
+        screen.lines().collect::<String>().contains(&want)
+    });
+    real.stop();
+}
+
+// ---- a terminal login's zone (e2e `agent-login-terminal`, `-fails`, and
+// `-env`, and `zones-login-no-split`, task 6.3) ----
+
+/// The agent's one login method, as `initialize` offers it: the agent's
+/// own program run with `login`, setting `LOGIN_MODE` and asking for
+/// `PATH`, which Brindle leaves out.
+const TERMINAL_LOGIN: &str = r#"[{"id":"cli-login","name":"Log in from the terminal","type":"terminal","args":["login"],"env":{"LOGIN_MODE":"device","PATH":"/nowhere"}}]"#;
+
+/// [`TERMINAL_LOGIN`]'s method as the agent's state needing a login
+/// carries it.
+fn needs_terminal_login() -> Event {
+    use crate::agent::transcript::{LoginKind, LoginMethod};
+    let env = [("LOGIN_MODE", "device"), ("PATH", "/nowhere")].map(|(name, value)| (name.to_string(), value.to_string()));
+    let method = LoginMethod {
+        id: "cli-login".into(),
+        name: "Log in from the terminal".into(),
+        description: None,
+        kind: LoginKind::Terminal { args: vec!["login".into()], env: env.into() },
+    };
+    Event::Agent { state: AgentState::LoginRequired { message: "run fake login".into(), methods: vec![method] } }
+}
+
+/// [`TERMINAL_LOGIN`]'s `--- login` line before it is chosen: what it
+/// runs with, what it sets, and what it leaves out.
+const TERMINAL_CHOICE: &str =
+    "choice method=\"cli-login\" kind=terminal \"Log in from the terminal\" args=\"login\" env=\"LOGIN_MODE=device\" dropped=\"PATH\"";
+
+/// `Shell`, and `Fake`, an agent profile whose environment sets `KEPT`
+/// and a `LOGIN_MODE` the login's replaces.
+const LOGIN_PROFILES: &str = "[[profiles]]\nname = \"Shell\"\n\n[[profiles]]\nname = \"Fake\"\ntype = \"agent\"\n\
+                              command = \"fake-acp\"\nargs = [\"--acp\"]\nenv = { KEPT = \"profile\", LOGIN_MODE = \"browser\" }\n";
+
+/// The zone lines of an agent tab with its terminal login's zone open
+/// right of it, active.
+const BESIDE: [&str; 2] =
+    ["id=1 rect=0,0,0.5,1 kind=agent profile=\"Fake\"", "id=2 rect=0.5,0,0.5,1 kind=terminal profile=\"Fake\" active"];
+
+impl FakeAgents {
+    /// An agent tab of [`LOGIN_PROFILES`]' `Fake`, its zone in `directory`
+    /// and its agent needing a login, whose terminal method is then chosen
+    /// by keys: what the login zone's start asked for, and the sink the
+    /// test ends its program with.
+    fn terminal_login(directory: PathBuf) -> (Self, crate::zone_view::NewTerminal, crate::terminal::Sink) {
+        let mut f = Self::linked(LOGIN_PROFILES, directory);
+        f.w.launch_profile("Fake");
+        assert_one_fake_spawn(&f.starts.take_agents());
+        f.feed(0, &[needs_terminal_login()]);
+        assert_eq!(f.w.lines_of("login"), [TERMINAL_CHOICE], "the dump:\n{}", f.w.dump());
+        let login = f.choose_terminal_login();
+        let mut sinks = f.starts.take_sinks();
+        assert_eq!(sinks.len(), 1, "a fed terminal for the login zone");
+        (f, login, sinks.remove(0))
+    }
+
+    /// The login row's terminal method chosen by keys, as the
+    /// questionnaire takes it: what the login zone's start asked for.
+    fn choose_terminal_login(&mut self) -> crate::zone_view::NewTerminal {
+        self.w.keys("tab space tab enter");
+        let asked = self.starts.take_terminals();
+        let [login] = asked.as_slice() else { panic!("not one start: {asked:?}; the dump:\n{}", self.w.dump()) };
+        login.clone()
+    }
+
+    /// The login zone's program ends with `code`, as its session reports.
+    fn login_exits(&mut self, sink: &mut crate::terminal::Sink, code: i32) {
+        use crate::server::SessionSink as _;
+        sink.exited(Some(code));
+        self.w.settle_agents();
+    }
+}
+
+/// `agent-login-terminal-env`, and the login zone's start of
+/// `agent-login-terminal`: the terminal method's choice says what it runs
+/// with, sets and leaves out; chosen, it opens a terminal zone right of the
+/// agent zone, active and focused, whose start runs the agent's profile's
+/// program with `login`, in the agent's directory, with the profile's
+/// environment and the method's `LOGIN_MODE` over it, and not its `PATH`.
+/// The agent zone shows the login running, its prompt disabled. (That a
+/// session gets exactly its request's environment is the terminal
+/// server's `a_session_gets_exactly_the_requests_environment`.)
+#[test]
+fn a_terminal_login_runs_the_agents_program_beside_it_with_the_methods_variables() {
+    let directory = std::env::temp_dir();
+    let (mut f, login, _sink) = FakeAgents::terminal_login(directory.clone());
+    assert_eq!((login.profile.name.as_str(), &login.host), ("Fake", &Host::Local), "{login:?}");
+    assert_eq!(login.command, Some(("fake-acp".to_string(), vec!["--acp".to_string(), "login".to_string()])), "{login:?}");
+    assert_eq!(login.cwd.as_deref(), Some(directory.as_path()), "the agent's directory");
+    let config = f.w.cx.update(|_, cx| Workspace::settings(cx).clone());
+    let request = login.spawn_request(&config, None);
+    assert_eq!((request.command.as_deref(), request.args.as_slice()), (Some("fake-acp"), ["--acp".to_string(), "login".to_string()].as_slice()));
+    assert_eq!(request.env.get("LOGIN_MODE").map(String::as_str), Some("device"), "{:?}", request.env);
+    assert_eq!(request.env.get("KEPT").map(String::as_str), Some("profile"), "{:?}", request.env);
+    assert_ne!(request.env.get("PATH").map(String::as_str), Some("/nowhere"), "{:?}", request.env);
+
+    assert_eq!(f.w.line("zones").as_deref(), Some("count=2 active=2"), "the dump:\n{}", f.w.dump());
+    assert_eq!(f.w.lines_of("zone"), BESIDE);
+    assert_eq!(f.w.focus(), "terminal", "the login zone has focus");
+    f.w.action("focus_zone_left");
+    assert!(f.w.agent_has("state=login-required"), "the agent: {}", f.w.agent_line());
+    assert_eq!(f.w.lines_of("login"), ["running method=\"cli-login\" \"Log in from the terminal\""]);
+    let prompt = f.w.line("prompt").unwrap_or_default();
+    assert!(prompt.split(' ').any(|field| field == "status=disabled"), "the prompt: {prompt}");
+    assert!(f.calls(0).is_empty(), "nothing goes to the server");
+}
+
+/// `agent-login-terminal-fails`, and the end of `agent-login-terminal`
+/// before its restart: the login program exiting 1 closes its zone, and
+/// the agent, still needing a login, offers the method again saying so,
+/// nothing sent (no `AGENT_LOGIN`, so no `authenticate`); chosen again and
+/// exiting 0, its zone closes and the agent is started again with its
+/// profile's command (`AGENT_RESTART`). (The restart through the client
+/// and the core is
+/// [`a_terminal_login_that_succeeds_restarts_the_agent_on_its_conversation`].)
+#[test]
+fn a_terminal_logins_exit_closes_its_zone_and_decides_what_follows() {
+    let (mut f, _, mut sink) = FakeAgents::terminal_login(std::env::temp_dir());
+    f.login_exits(&mut sink, 1);
+    assert_eq!(f.w.line("zones"), None, "the login zone closed: the dump:\n{}", f.w.dump());
+    assert!(f.w.agent_has("state=login-required"), "the agent: {}", f.w.agent_line());
+    let refused = format!("{TERMINAL_CHOICE} refusal=\"the login program exited with status 1\"");
+    assert_eq!(f.w.lines_of("login"), [refused]);
+    assert!(f.calls(0).is_empty(), "sent after the exit");
+
+    f.choose_terminal_login();
+    let mut sinks = f.starts.take_sinks();
+    assert_eq!(
+        f.w.lines_of("zone"),
+        [BESIDE[0], "id=3 rect=0.5,0,0.5,1 kind=terminal profile=\"Fake\" active"],
+        "the login zone again"
+    );
+    f.login_exits(&mut sinks[0], 0);
+    assert_eq!(f.w.line("zones"), None, "the login zone closed: the dump:\n{}", f.w.dump());
+    let calls = f.calls(0);
+    let [Call::Restart(request)] = calls.as_slice() else { panic!("not one restart: {calls:?}") };
+    assert_eq!((request.command.as_str(), request.args.as_slice()), ("fake-acp", ["--acp".to_string()].as_slice()));
+    assert!(f.w.agent_has("state=starting"), "the agent: {}", f.w.agent_line());
+}
+
+/// `zones-login-no-split` (the spec's "Login zone can't be split"), in the
+/// zone the agent's terminal login opens: the four split keys and both
+/// Split … With Profile… split nothing, start nothing and open no palette;
+/// the two zones stay, the login zone a terminal with focus. (Its menu and
+/// buttons, and the agent zone beside it still splitting, are
+/// `zone_view`'s `a_terminal_logins_zone_splits_with_nothing`.)
+#[test]
+fn a_terminal_logins_zone_splits_with_nothing() {
+    let (mut f, _, _sink) = FakeAgents::terminal_login(std::env::temp_dir());
+    for key in ["ctrl-shift-e", "ctrl-shift-o", "ctrl-shift-alt-e", "ctrl-shift-alt-o"] {
+        f.w.keys(key);
+    }
+    f.w.action("split_right_with_profile");
+    f.w.action("split_down_with_profile");
+    assert_eq!(f.w.line("zones").as_deref(), Some("count=2 active=2"), "the dump:\n{}", f.w.dump());
+    assert_eq!(f.w.lines_of("zone"), BESIDE);
+    assert_eq!(f.w.block("palette"), None, "a palette opened");
+    assert_eq!(f.w.focus(), "terminal", "the login zone's focus");
+    assert!(f.starts.take_asked().is_empty(), "a split started a zone");
+}
+
+/// `agent-login-terminal` over a real core: an agent whose prompt's turn
+/// demands a login offers the terminal method; chosen, its zone opens
+/// beside the agent's, and its program exiting 0 starts the agent again
+/// through Brindle's client (the core's notice), which takes up the same
+/// conversation with `session/resume`; the login zone is gone, a new
+/// prompt is answered, and the earlier turns are kept.
+#[test]
+fn a_terminal_login_that_succeeds_restarts_the_agent_on_its_conversation() {
+    let offering = |record: &Path| {
+        let mut steps = vec![format!("record-all {}", record.display()), "expect initialize".to_string()];
+        steps.push(format!(
+            r#"respond {{"protocolVersion":1,"agentInfo":{{"name":"Fake Agent","version":"1.0"}},"agentCapabilities":{{"sessionCapabilities":{{"resume":{{}}}}}},"authMethods":{TERMINAL_LOGIN}}}"#
+        ));
+        steps
+    };
+    let Some(mut real) = RealAgents::configured(
+        "ws-login-terminal",
+        |work| {
+            let mut first = offering(&work.join("first.jsonl"));
+            first.extend(["expect session/new".into(), r#"respond {"sessionId":"s1"}"#.into()]);
+            first.extend(answers("Hello!"));
+            first.extend(["expect session/prompt".into(), r#"respond-error -32000 "session expired""#.into()]);
+            let mut next = offering(&work.join("next.jsonl"));
+            next.extend(["expect session/resume".into(), "respond {}".into()]);
+            next.extend(answers("Again"));
+            vec![first, next]
+        },
+        |core, scripts| fake_on(core, &scripts[1], None),
+    ) else {
+        return;
+    };
+    real.w.launch_agent("Fake", "one");
+    assert_eq!(real.starts.take_agents().len(), 1, "the agent tab's start");
+    real.until("the answer", |w| w.dump().contains(ANSWERED));
+    real.w.send("two");
+    real.w.keys("enter");
+    real.until("the login's choice", |w| w.agent_has("state=login-required") && w.lines_of("login").iter().any(|l| l.starts_with("choice ")));
+    real.w.keys("tab space tab enter");
+    let asked = real.starts.take_terminals();
+    assert!(matches!(asked.as_slice(), [login] if login.profile.name == "Fake"), "{asked:?}");
+    assert_eq!(real.w.line("zones").as_deref(), Some("count=2 active=2"), "the dump:\n{}", real.w.dump());
+    let mut sinks = real.starts.take_sinks();
+    {
+        use crate::server::SessionSink as _;
+        sinks[0].exited(Some(0));
+    }
+    real.until_ready();
+    assert_eq!(real.w.line("zones"), None, "the login zone closed");
+    let notice = "the agent is started again after its login";
+    assert!(real.w.lines_of("entry").iter().any(|e| e.contains("notice ") && e.contains(notice)), "the dump:\n{}", real.w.dump());
+    real.w.send("three");
+    real.w.keys("enter");
+    real.until("the answer after the login", |w| w.dump().contains("agent \"Again\""));
+    let entries: Vec<String> = real
+        .w
+        .lines_of("entry")
+        .iter()
+        .map(|e| e.split_once(' ').map_or(e.clone(), |(_, rest)| rest.to_string()))
+        .filter(|e| e.starts_with("user ") || e.starts_with("agent "))
+        .collect();
+    assert!(
+        entries.starts_with(&["user \"one\"".into(), "agent \"Hello!\"".into(), "user \"two\"".into()])
+            && entries.ends_with(&["user \"three\"".into(), "agent \"Again\"".into()]),
+        "the conversation kept: {entries:?}"
+    );
+    let next = real.core.work().join("next.jsonl");
+    let resumed = recorded(&next, "session/resume");
+    assert_eq!(resumed.iter().map(|params| params["sessionId"].clone()).collect::<Vec<_>>(), [serde_json::json!("s1")]);
+    let prompts = recorded(&next, "session/prompt");
+    let texts: Vec<&str> = prompts.iter().filter_map(|prompt| prompt["prompt"][0]["text"].as_str()).collect();
+    assert_eq!(texts, ["three"], "sent after the login");
+    real.stop();
 }

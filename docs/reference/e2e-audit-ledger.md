@@ -142,36 +142,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 27b7662b284c
 
-### agent-login-terminal
-- Asserts: after a prompt's login demand, the terminal method's choice shows its args, env and what it drops; choosing it opens a terminal zone beside the agent running the profile's command with `login`; its exit 0 restarts the agent (the core's notice), which resumes the same conversation; a new prompt is answered, the login zone gone, the earlier turn kept.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. The login program is the fake agent in a session whose output isn't checked; what crosses is its exit status, which the terminal server reports for any session (tested with real processes), into the zone tree's routing of a login zone's end to its agent, then a restart through the client. Those are a `workspace-session` test starting the login zone's session and a client-real-core restart: missing harnesses, not another program's behaviour.
-- Lower tier: a `Workspace` test whose agent zone opens its login zone: the session started beside it with the plan, its exit 0 routed to the agent, and the restart over client-real-core.
-- Harness: workspace-session, workspace-agent, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 25d7744a7eab
-
-### agent-login-terminal-fails
-- Asserts: a terminal login whose program exits 1: its zone closes, the methods show again with `the login program exited with status 1`, the agent still needs a login, no `authenticate` sent.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. B. A's join holder, `agent-login-terminal`, is settled MOVE here.
-- Lower tier: as for `agent-login-terminal`: a `Workspace` test whose login zone's session exits 1.
-- Harness: workspace-session, workspace-agent, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: a01fa082f376
-
-### agent-login-terminal-env
-- Asserts: a running terminal login's zone sits right of the agent zone, the agent zone shows it running with its prompt disabled, and the login program got `LOGIN_MODE=device` and not `PATH=/nowhere`.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. A session's program getting exactly the request's environment is the terminal server's, tested with real processes (`remote-agent/tests/core.rs` and `holder.rs` each have `a_session_gets_exactly_the_requests_environment`, read by name only). What only this case composes is the plan's variables going into the login zone's spawn request, beside the agent zone: a `workspace-session` test can assert that request.
-- Lower tier: a `Workspace` test: the login zone's spawn request carries `LOGIN_MODE=device` and no `PATH`, in a zone right of the agent's.
-- Harness: workspace-session, workspace-agent
-- Join held by: n/a
-- Confidence: medium
-- Hash: c73b01218cf2
-
 ### agent-quit-restore
 - Asserts: quitting with an agent waiting on a permission and a prompt waiting asks nothing; the next launch restores the tab with the tool entry, the pending permission and the waiting prompt, and the first prompt isn't sent again.
 - Verdict: KEEP
@@ -265,58 +235,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 5046923565ff
 
-### windows-agent-login-terminal
-- Asserts: on Windows, as `agent-login-terminal`: a prompt's login demand, the terminal method run in a ConPTY terminal zone beside the agent, its exit 0 restarting the agent, which resumes and answers a prompt.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. As `agent-login-terminal`: the login program's output isn't checked, only its exit status, which the Windows terminal server reports for any ConPTY session; the login zone's start and routing and the restart are missing `workspace-session` and client-real-core harnesses, run in the Windows job.
-- Lower tier: the workspace test of `agent-login-terminal`, run in the Windows job.
-- Harness: workspace-session, workspace-agent, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 25d7744a7eab
-
-### windows-agent-login-terminal-fails
-- Asserts: on Windows, as `agent-login-terminal-fails`: the login program exiting 1 closes its zone, the methods show again with the status, no `authenticate` sent.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. B. A's join holder, `windows-agent-login-terminal`, is settled MOVE here.
-- Lower tier: the workspace test of `agent-login-terminal-fails`, run in the Windows job.
-- Harness: workspace-session, workspace-agent, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: a01fa082f376
-
-
 ## Batch: agent-features
-
-### zones-split-kinds
-- Asserts: from a shell zone and from an agent zone, ctrl-shift-e/o and ctrl-shift-alt-e/o split as their kind (default `Shell`, the only agent profile), the zone tree's rects and the new zone active, and two then three `session/new`; `split_zone_right` from an agent zone splits a terminal running `echo` and starts no agent.
-- Verdict: MOVE
-- Why: Judges: A SPLIT, B MOVE. A's staying share rests on "no lower test makes a split that starts a zone", which is the missing `workspace-session`/`workspace-agent` harness, not anything inherent. `ZoneTreeView::split_zone` (src/zone_view.rs, around line 1430) calls `split_target` then `Terminal::spawn` or `Agent::spawn` inline, so a zone-tree test with an injectable session starter can press each key from both zone kinds and assert the tree lines and the starts. With the staying share gone, A's `old-name` part has no join holder either.
-- Lower tier: view integration in `src/zone_view.rs`'s tests: a `ZoneTreeView` with a message terminal zone and a fake-sink agent zone, the split keys bound; press each key from each zone, assert `describe_zone_tree`'s lines and one terminal or agent start per split with the expected profile (and none for `split_zone_right` from an agent zone). `split_zone` must take an injectable session starter first.
-- Harness: zone-tree, workspace-session, workspace-agent
-- Join held by: n/a
-- Confidence: medium
-- Hash: 6b7028cb7327
-
-### zones-split-ask
-- Asserts: with two agent profiles, Split Agent Right asks with a palette of both (config order, focus in the palette, no split yet); list down and confirm splits with `Fake2` and starts it; escape splits nothing and refocuses the terminal; Split Right With Profile… lists every profile default first and `Work` chosen splits a `Work` terminal; with no agent profile the config line says `no agent profile to split with`.
-- Verdict: MOVE
-- Why: Judges: A SPLIT, B MOVE. A keeps `choose` and `with-work` because they start a real agent and a real shell after the palette's choice, which is the same missing session-starting harness, not an e2e-only need. The other runs are `Workspace` wiring both judges agree can move. Nothing asserted is inherent.
-- Lower tier: view integration in `src/workspace.rs`'s tests, on the harness of `notify_outcomes_activate_matching_tabs_and_route_reports` with a config holding `Fake`, `Fake2` and `Work`: dispatch `SplitAgentRight` and `SplitRightWithProfile`, assert the palette rows and focus, confirm (assert the started split's profile through an injected starter) and escape, and the notice line with no agent profile.
-- Harness: workspace-terminal, workspace-session, workspace-agent
-- Join held by: n/a
-- Confidence: medium
-- Hash: e0a68de12480
-
-### zones-split-directory
-- Asserts: an agent split of a shell that ran `cd` starts its session (`session/new`'s `cwd`) in the shell's directory though the profile sets `cwd`; a terminal split of an agent zone starts a shell whose `pwd -P` is the agent session's (the profile's) directory.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The directory choice is `split_target` (pure); the inputs are `ZoneContent::working_directory`, which for a local Linux terminal is `PtyProcess::working_directory` reading `/proc/<pid>/cwd` of the session's pid (`src/terminal/mod.rs` `working_directory`, `LOCAL_DIRECTORY = Process`), and for an agent zone its conversation's cwd. A is right that a message terminal can't stand in for a real shell's `cd`, so B's zone-tree test alone is not the same assertion; but a Brindle client against a real core can run `cd` in a real shell and read `Terminal::working_directory`, which is a buildable `client-real-core` test, not an inherent e2e need. The rest is B's zone-tree test with an injected starter.
-- Lower tier: view integration in `src/zone_view.rs`: a terminal zone with a known directory and a fake-sink agent zone fed a conversation cwd; split each by its key and assert the cwd each injected start got. Plus a `client-real-core` test: a `Terminal` on a real local session runs `cd DIR` and `working_directory()` returns `DIR`.
-- Harness: zone-tree, workspace-session, workspace-agent, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 24f9c6f0a089
 
 ### zones-mixed-restore
 - Asserts: a tab with a shell zone and an agent zone (one turn), quit and relaunched, comes back as one tab of the same two zones, with the shell's screen kept, the conversation shown, no second agent start and nothing sent again; after a `--no-restore` launch replaced the state file, the next launch sweeps the detached sessions back as one tab.
@@ -338,16 +257,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: high
 - Hash: d4c66f081a00
-
-### zones-login-no-split
-- Asserts: in a terminal login's zone (the agent asks for a terminal login, the user chooses it, the login program runs), the four split keys and Split Right With Profile… split nothing and open no palette; two zones remain, the login zone a terminal, focus on it.
-- Verdict: MOVE
-- Why: the rule is `ZoneTreeView::splittable` (a zone with `login_for` set), checked in `split_zone` and `ask_split_profile`. No lower test asserts that a login zone refuses splits: `a_login_zone_goes_beside_and_is_never_recorded` covers only the axis and recording. No staying case presses split keys in a login zone. Nothing is inherent.
-- Lower tier: view integration in `src/zone_view.rs`: a ZoneTreeView over a fake-sink agent zone fed a terminal-login request, which opens the login zone. Press the split keys and dispatch SplitRightWithProfile in it, then assert two zones and no `SplitAsk`. The login zone starts a program, so its start must be injectable. The refusal is `src/zone_view.rs::a_terminal_logins_zone_splits_with_nothing`, in a message-terminal zone put beside the agent zone with `login_for` set; the zone a terminal-login request opens waits for that injectable start.
-- Harness: zone-tree, workspace-session
-- Join held by: n/a
-- Confidence: medium
-- Hash: ea1bfff3810e
 
 ### agent-conversations-cli
 - Asserts: `brindle agent Fake -c` continues the first listed conversation with one start; with none listed, the choosing screen with its reason, `actions=conversations,new` and New conversation starting one; `-r` opens the list, a choice taken in the tab, escape leaving the choosing screen's reason; `-c -r` is a usage error; a quit while choosing leaves nothing detached.
@@ -704,16 +613,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: c58d24a3e570
 
-### palette-zone-action
-- Asserts: "split terminal right" run from the command palette closes it and splits the tab into two zones, the new right half active, focus on the terminal.
-- Verdict: MOVE
-- Why: Filtering and confirm are in-process, and the split's tree and rects are `ZoneTree`'s (unit `src/zone_tree.rs` tests); the split starts a session, which a Workspace test can't do today. With session starts in a Workspace test, the palette confirm and the resulting zone list and focus are assertable.
-- Lower tier: view integration, `src/workspace.rs` tests: open the palette, type, ListConfirm; assert palette closed, two zones, zone 2 active at the right half, the terminal focused.
-- Harness: workspace-session
-- Join held by: n/a
-- Confidence: medium
-- Hash: 276b1fc33ad7
-
 ### palette-escape
 - Asserts: ctrl-shift-p opens the palette with focus in it; escape closes it with focus on the terminal; the palette replaces the settings dialog and the dialog the palette (by key both ways), and escape from the replacer returns focus to the terminal.
 - Verdict: MOVE
@@ -733,26 +632,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: high
 - Hash: 22e90ee6ec45
-
-### zones-split-and-focus
-- Asserts: after cd into a directory, split right, split down and focus left give the three-zone tree with zone 1 active and input reaches the left zone; focus right from the tall left zone picks the top-right zone, whose split-started shell runs in the inherited directory (`pwd`).
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The tree, rects and split rule are unit-tested (`src/zone_tree.rs::tree_split_remove_and_rects`, `src/zone_tree.rs::a_split_runs_where_its_profile_says_and_keeps_a_directory_on_its_host`); focus and input routing are Workspace state. A keeps it for the directory read from the running shell's cwd: that is `/proc` read through a server session's pid and a new session spawned there, real processes that a Workspace test with real local sessions on a real core runs without a window. The local Linux path stays held by many cases.
-- Lower tier: view integration, `src/workspace.rs` tests: split, focus, `send_to_active` and the written bytes for the tree and routing; with real sessions on a real core, cd in the first zone, split, and check the new session's directory.
-- Harness: workspace-session, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: ebf925908ff8
-
-### zones-close
-- Asserts: close_zone on one of two zones leaves one tab and no zones line with zone 1's output; `exit` in a split zone closes only that zone; close_tab on a split tab closes it, leaving the other tab.
-- Verdict: MOVE
-- Why: Judges: A SPLIT, B MOVE. A keeps `exit-zone` for a real program's exit reaching the zone through the client. The exit's travel from a real core to a terminal is the ordinary `TerminalEvent::Exited` path (restore-forget-on-exit, KEEP, ends a tab by `exit`); what this run adds is the zone tree closing that one zone on its terminal's end, `ZoneTreeView`'s handling, which a zone-tree test with two terminals, one ending, reaches. Close-zone and close-tab are zone-tree and Workspace state, as both judges agree.
-- Lower tier: view integration, `src/zone_view.rs` (zone-tree): two message-terminal zones, CloseZone, and one terminal ending; assert the zones and the dump's zone lines. `src/workspace.rs`: two tabs, split, close_tab.
-- Harness: zone-tree, workspace-session
-- Join held by: n/a
-- Confidence: medium
-- Hash: 56b2cf381b62
 
 ### zones-restore
 - Asserts: a run that cds two split zones into two directories and quits records `split = "horizontal"` in session.toml; the next launch restores both zones with zone 2 active, attached to the same shells (pwd shows zone-b).
@@ -824,26 +703,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 28fd63677083
 
-### tabs-actions-keep-focus
-- Asserts: new_tab and close_tab leave focus in the active tab's terminal, and new_tab from the focused strip takes focus into the new tab's terminal.
-- Verdict: MOVE
-- Why: Which tab is active and which handle is focused are Workspace state; new_tab starts a session, which a Workspace test can't yet.
-- Lower tier: view integration, `src/workspace.rs` tests: NewTab, CloseTab, FocusTabStrip then NewTab; assert active tab and focus.
-- Harness: workspace-session
-- Join held by: n/a
-- Confidence: high
-- Hash: 4c30ee5e9fa4
-
-### profile-menu-pick
-- Asserts: down, down, enter in the profile menu opens `Other` in a new active tab whose `sh` runs a command (`picked 42`), the menu closed and focus on its terminal.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. A keeps it for a chosen profile's session starting through the server and its `sh` answering. A tab of a non-default profile with its own command, started through the server, is held by instance-unknown-profile (KEEP: `brindle terminal Logs` opens that profile's `sh` tab, `logs-2` on screen); the composed local path is held by many. What is particular here is the menu's keys choosing the profile and the new tab's focus, Workspace wiring (the agreed table moves the menu's other cases).
-- Lower tier: view integration, `src/workspace.rs` tests: OpenProfileMenu, ListDown twice, ListConfirm; assert a second active tab on profile Other (or its launch request's profile) and the focus.
-- Harness: workspace-session
-- Join held by: n/a
-- Confidence: medium
-- Hash: 03981bae21ed
-
 ### profile-menu-settings
 - Asserts: end and enter in the profile menu choose Settings, opening the settings dialog over the one tab with focus in it; escape then closes it with focus on the terminal.
 - Verdict: MOVE
@@ -863,26 +722,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: high
 - Hash: d115f9c65530
-
-### zone-menu-items
-- Asserts: a split tab's active zone menu lists the six splits (agent ones disabled with no agent profile) and Close Zone with their default keys, focus in the menu; escape keeps both zones with focus on the terminal; a config-bound key opens it; a one-zone tab has the menu too.
-- Verdict: MOVE
-- Why: The rows and enabling are unit-tested (`src/zone_view.rs::zone_menu_items`); the shortcut text from the zone's key contexts, the request reaching the Workspace's menu, focus and the bound key are wiring. A split tab needs two zones in a Workspace test (session starts, or a restored split).
-- Lower tier: view integration, `src/workspace.rs` tests: a two-zone tab, OpenZoneMenu; assert describe lines and focus; escape; bound key; one-zone tab.
-- Harness: workspace-session, zone-tree
-- Join held by: n/a
-- Confidence: medium
-- Hash: eb6d524c01e8
-
-### zone-menu-choose
-- Asserts: with the left zone focused, Split Terminal Down from its menu splits that zone (zone 3 below zone 1, active, rects as expected) with focus on the terminal; Close Zone from the left zone's menu closes it, leaving zone 2's terminal and no zone lines.
-- Verdict: MOVE
-- Why: Splitting and closing the menu's zone are `ZoneTreeView` actions on `ZoneTree` (unit-tested); the menu acting on the zone it was opened for is Workspace and zone-tree wiring; the split starts a session.
-- Lower tier: view integration, `src/workspace.rs` tests: two zones, FocusZoneLeft, OpenZoneMenu, ListDown twice, ListConfirm; assert zone lines and focus; then Close Zone.
-- Harness: workspace-session, zone-tree
-- Join held by: n/a
-- Confidence: medium
-- Hash: 34564d0dcf3f
 
 
 ## Batch: server
@@ -1066,16 +905,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: c752178e5ad3
 
-### restore-fallbacks
-- Asserts: from a written state file, a missing profile and a deleted directory restore as the default profile in `$HOME` with the "profile … is gone from the config; using Shell" line; a corrupt file and an unknown version give one tab and log why; `--no-restore` gives one tab.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. Each run is one launch from a file the case writes. The fallbacks are decided in the Workspace (`session::resolve_tab` is called from src/workspace.rs's restore), tested in `src/session.rs::resolve_fallbacks`; a Workspace restore test from a `WindowState` with a removed profile and a gone directory composes it with the tab's line and spawn directory. main.rs's part is `read_launch` → `recorded_window` → `session::load`, whose errors are logged; restore-local-tabs (KEEP) holds that line into the Workspace, and a unit test of `recorded_window` on a temp directory holding a corrupt and a version-99 file covers the bad files. `--no-restore` is held by local-server-reattach-no-restore.
-- Lower tier: view integration in `src/workspace.rs`, restoring a `WindowState` with a removed profile and a gone directory and checking the tab's line and its spawn request's directory; unit in `src/main.rs` for `recorded_window` on bad files.
-- Harness: workspace-session, unit
-- Join held by: n/a
-- Confidence: medium
-- Hash: e543239c20b6
-
 ### restore-no-state-dir
 - Asserts: with no state directory, a plain launch opens one tab, its config line says Brindle can't save its session, and no `session.toml` or `session.lock` is written anywhere under the case directory.
 - Verdict: KEEP
@@ -1116,16 +945,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 49f46435c438
 
-### local-server-close-zone
-- Asserts: close_zone ends the zone's program and leaves the tab with the other zone (no zones line, `left-zone` shown); quitting leaves that zone's session detached. Linux and Windows.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. close_zone reaches the session through the zone tree, a different entry from close_tab, and no staying case dispatches it against a server session (zones-close and windows-zones I settle MOVE). The client's `CLOSE` and the core's handling are the parts cited for local-server-close. A's reason is that nothing below composes the Workspace's zone close with a real core: the client-real-core harness.
-- Lower tier: view integration in `src/workspace.rs`: split a tab with sessions on a real core, dispatch close_zone, check that session is closed and the other runs on, then quit and check it detached.
-- Harness: workspace-session, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: aea3a512c72b
-
 ### local-server-close-window
 - Asserts: closing the window from the window manager (`WM_DELETE_WINDOW`, on Windows `WM_CLOSE`) quits without asking and leaves the program running detached.
 - Verdict: KEEP
@@ -1135,16 +954,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: high
 - Hash: 76366a434777
-
-### local-server-close-command
-- Asserts: a `-e` launch's program ends when close_window quits Brindle, and no session is left. Linux and Windows.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. `-e` becoming a command tab is held on Linux by staying cases that launch with a command (shell-script-line-zsh and -fish, KEEP, run `brindle` with `-e`), and the policy is `Closing::new(command_override.is_some())` in `spawn_request` (src/terminal/mod.rs). The client closes rather than detaches such a session on quit: `src/server/client/session.rs::quitting_leaves_each_session_once_and_the_flush_writes_it`. No staying case quits with a command tab, so the join (Workspace::quit with a command tab on a real core) needs a test, which a Workspace with a real core can run.
-- Lower tier: view integration in `src/workspace.rs`: open a command `LaunchRequest` on a real core, run `Workspace::quit`, check the session is gone and its program ended.
-- Harness: workspace-session, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 11f9e614cead
 
 ### local-server-reattach-quit
 - Holds the composed path: a local terminal, Linux and Windows (`testing R19`)
@@ -1288,16 +1097,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 276edd6e082b
 
-### local-server-layout-live
-- Asserts: with Brindle killed (no DETACH), both of a split's sessions are listed with one layout naming both keys, sent live by SET_LAYOUT. Linux and Windows.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The kill only makes sure no DETACH carries the layout, which a test can do by dropping the connection. The client's sending is `src/server/client/session.rs::layouts_are_sent_once_per_change_and_only_on_protocol_3`, the core's keeping `remote-agent/tests/core.rs::the_latest_set_layout_outlives_its_client_and_the_core`. The join, the Workspace's once-a-second recorder calling `send_layouts` on a real core, is run by no staying case; a Workspace test with real sessions runs one tick of it.
-- Lower tier: view integration in `src/workspace.rs`: a split tab with sessions on a real core, one recorder tick, drop the connection without detaching, then the core's listing carries the layout on both sessions.
-- Harness: workspace-session, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 8c73e08ac2c8
-
 ### local-server-palette
 - Asserts: in a second launch, the sessions palette lists the first launch's detached sessions; ctrl-shift-delete kills the highlighted (newest), enter attaches the next (its output shows), and an empty palette has no rows.
 - Verdict: KEEP
@@ -1379,16 +1178,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: medium
 - Hash: 6a1e3d2dd3b3
-
-### local-server-reused-id
-- Asserts: after the holder then the core are killed, the next core gives a new tab's session the lost one's id; input to and closing of the lost tab reach nothing, and the new tab's program runs on, attached. Linux and Windows.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The client's guarantee is `src/server/client/connection.rs::a_lost_session_handle_never_reaches_the_session_that_reused_its_id`, against a fake link. A real core reusing the id and the Workspace's actions on the lost tab are run by no staying case; a Workspace test over a real core makes them.
-- Lower tier: view integration in `src/workspace.rs` over a real core: lose a tab's session, restart the core so a new tab gets the same id, type into and close the lost tab, check the new session is untouched and attached.
-- Harness: workspace-session, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 95c61fbdba88
 
 ### local-server-no-core-back
 - Asserts: with the core and holder killed while the server directory can't be read, the tab's lost line says no server came back within 15 s and names `Permission denied`. Linux only.
@@ -1545,16 +1334,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 37b0cd9e5801
 
-### colors-split-zone
-- Asserts: after `split_zone_right` the split is active (`count=2 active=2`) and a query script run there gets the theme's background and foreground.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. A's join holder `colors-local` settles as `MOVE`, so the reply path has no staying holder; the split's terminal is built by `Terminal::spawn` with the profile's theme, which a split test feeding the query into the new zone's terminal checks.
-- Lower tier: a `Workspace` (or zone-tree) test: split the active zone, assert two zones with the new one active, feed the OSC 10/11 queries into its `Terminal` and assert `written()`.
-- Harness: workspace-session, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: 7b9ded75e7aa
-
 ### reload-theme-attached
 - Asserts: rewriting the theme while running repaints both zones of a split tab (background and text in alt colours, no old foreground) and the background of an inactive tab shown after switching to it.
 - Verdict: KEEP
@@ -1635,16 +1414,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: high
 - Hash: 1984e20831a7
-
-### shell-633-cwd
-- Asserts: in a Docker container tab, a `633;P;Cwd=/tmp/a\x3bb` report makes a new tab start its shell in `/tmp/a;b`.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The case's own comment says the container is there only because local Linux tabs take their process's directory; the assertion is that the reported directory reaches the new tab's start. Read `Workspace::active_cwd_for`: same endpoint, then `working_directory`, which for `Host::Remote` is `marks.reported_dir()`; that is a `Workspace` test with a fed terminal on a non-local profile. The remote core starting a session in a requested directory is the same core every restore case asks for a directory, and the transport carries the request whole; nothing here needs Docker itself.
-- Lower tier: `src/workspace.rs` tests: a tab on a remote profile whose terminal is fed `633;P;Cwd=/tmp/a\x3bb`, dispatch `NewTab`, assert the injected start's request has `cwd = /tmp/a;b`.
-- Harness: workspace-session, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: 2efe39581ac2
 
 ### shell-script-line-bash
 - Asserts: with Brindle's bash script, Copy Last Command Line copies `echo "a;b" 'c\d'` (the line the script reports from history), and after `HISTCONTROL=ignoreboth` and a space-prefixed `ls -d /`, the screen's `ls -d /` rather than the earlier `echo make`.
@@ -1822,16 +1591,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: dd60afa3bda8
 
-### windows-title-child
-- Asserts: under the console's default title, the tab is named `PING` while ping runs under pwsh and `pwsh` once it exits; a manual title from rename_tab survives a later OSC 2; clearing the manual title brings back the OSC 2 title `auto-title`.
-- Verdict: MOVE
-- Why: Judges: A SPLIT, B MOVE. The parts are tested on Windows: `src/terminal/process.rs::detection_names_the_newest_descendant_and_reads_its_elevation` (newest descendant, console hosts skipped), `src/terminal/process.rs::a_look_at_this_machine_finds_this_process` (a real Toolhelp look), and the title rule `src/workspace.rs::title_refresh_automatic_manual_and_clear` (manual wins, blank clears). The join is the title tick in `Workspace::new` (src/workspace.rs: a 1 s background timer, `process::detect` on the background executor, `set_detected`, `refresh_title`), fed a real session's pid. A's stay reasons (the real process tree; the console host's OSC 2 passing through ConPTY) are real processes and a real ConPTY, which a Workspace test with a real local session on a real core runs too; the runs need no window, pixels or second launch. No staying Windows case runs rename_tab, so `rename` and `clear-rename` need the same test, not a staying case.
-- Lower tier: view integration, `src/workspace.rs` tests (Windows): a Workspace with a real local session (pwsh) on a real core; set the console's default title and run `ping -n N`, advance the title tick, assert `PING` then `pwsh`; dispatch RenameTab, type `  server  `, PickerConfirm, print an OSC 2, assert `server`; rename to blank, assert the OSC 2 title. The rename half alone also fits workspace-terminal with output fed in.
-- Harness: workspace-session, client-real-core, workspace-terminal, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: ca20acf9695e
-
 ### windows-pwsh-integration
 - Holds the composed path: a local terminal, Windows (`testing R19`)
 - Asserts: Brindle's PowerShell script loaded by the README's line under a user `prompt`, in PowerShell 7 and 5.1. The prompt still draws, select_last_output selects `code=3`, `$LASTEXITCODE` survives the prompt, jump_to_previous_prompt shows `MYPROMPT> 1..60` at the top, a new tab starts in the reported `C:\Windows`, and a second launch restores both tabs with the live shell still there.
@@ -1873,16 +1632,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 25c22e348b8a
 
-### windows-zones
-- Asserts: split right, split down, focus left gives `count=3 active=1` with the three rects, and session.toml records the split and active leaf; a relaunch restores the same three zones, active 1, the screen reattached, and the palette lists Split Terminal Right and Close Zone with keys; split then close_zone leaves no zones line.
-- Verdict: MOVE
-- Why: Judges: A SPLIT, B MOVE. A keeps the split and restore runs for "more than one launch with the ConPTY sessions kept detached and reattached". That chain on Windows is held by staying cases: local-server-layout (Windows too) splits, quits with both zones' sessions detached, relaunches and gets the split back reattached (`count=2 active=2`, `right-6` on screen), and local-server-reattach-quit restores a recorded tab from session.toml and reattaches it. What this case adds is platform-free: the nested 3-zone tree with a non-default active leaf going through session.toml (`src/session.rs::zone_tree_round_trip_and_fallbacks`, a nested tree, runs on Windows), its rects (`src/zone_tree.rs::tree_split_remove_and_rects`), `ZoneTreeView::from_restored` describing it, the palette rows, and close_zone's removal. A zone-tree test restoring that tree and a Workspace test that splits and closes would fail for the same regressions.
-- Lower tier: view integration, `src/zone_view.rs` (zone-tree harness): restore the nested 3-zone tree with z1 active and assert the zone list (rects, active). `src/workspace.rs`: split right, split down, focus left, close_zone, and the palette rows with their keys (as palette-lists-for-tab moves).
-- Harness: zone-tree, workspace-session, workspace-terminal
-- Join held by: n/a
-- Confidence: medium
-- Hash: 9f5e709b801a
-
 ### windows-elevated-instances
 - Asserts: an elevated and an unelevated Brindle with no state dir run at once, each an instance with its own session.toml. The elevated one's `state-elevated` is protected for Administrators and SYSTEM, and a planted unprotected one is set aside with its file. The unelevated window shows its tab with no config line and no badge.
 - Verdict: KEEP
@@ -1891,17 +1640,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: 47d2b51070d2
-
-### windows-elevation-badge
-- Asserts: on an elevated runner the tab whose program runs elevated shows `tab=1 kind=privileged label="Administrator" draw=icon`; unelevated, no badge (and the elevated half skips).
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. Token reading is tested against real processes on Windows (`src/terminal/process.rs::reads_this_processes_elevation`), detection with elevation in `src/terminal/process.rs::detection_names_the_newest_descendant_and_reads_its_elevation`, and the badge from an elevation in `src/terminal/mod.rs::a_detected_elevation_badges_a_terminal_over_its_context`. The missing join is the title tick reading a real session's program and setting the tab's badge, which a Workspace test with a real local session makes; on the elevated CI runner the test process, its core and holder, and so the program, are elevated as Brindle's are. A's "no lower test reads a real elevated process" is a test not written yet. No staying Windows case shows the badge (windows-elevated-instances checks only its absence).
-- Lower tier: view integration, `src/workspace.rs` tests (Windows): a Workspace with a real local pwsh session on a real core; after a title tick, assert the tab's badge line (privileged, Administrator) when elevated and none otherwise.
-- Harness: workspace-session, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 7ff732b1e684
+- Hash: 3949d0abeff5
 
 ### windows-agent-prompt-stdin
 - Holds the composed path: an agent zone, Windows (`testing R19`)
@@ -1913,7 +1652,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Holds the join for: windows-agent-markdown (deleted as covered in parts, e2e-move-down)
 - Confidence: high
-- Hash: fa2baba6a8f9
+- Hash: 16bff99c4006
 
 ### windows-agent-attach
 - Holds the composed path: an agent zone, Windows (`testing R19`)

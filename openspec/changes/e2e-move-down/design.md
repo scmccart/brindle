@@ -72,7 +72,7 @@ The two `#[ignore]`d tests become ordinary tests on this fixture.
 
 ### D4. `workspace-agent` and `workspace-session`: one `Starts` value the `Workspace` owns
 
-The three inline `Terminal::spawn` sites and the `Agent::spawn*` calls go through one value, `Starts`, held by the `Workspace` and handed to its `ZoneTreeView`s. Its production value calls today's functions with today's arguments. A test's value returns a terminal fed by the test (D5) or an agent zone wired to `FakeRequests`, and records each start request so a test can assert the profile, directory, command, and environment asked for.
+The four inline `Terminal::spawn` sites and the `Agent::spawn*` calls go through one value, `Starts`, held by the `Workspace` and handed to its `ZoneTreeView`s. Its production value calls today's functions with today's arguments. A test's value returns a terminal fed by the test (D5) or an agent zone wired to `FakeRequests`, and records each start request so a test can assert the profile, directory, command, and environment asked for.
 
 This is wiring, not a decision (`fcis R1`): which profile, directory, and kind to start is still decided by the pure code that decides it now, and the test asserts that decision's result at the seam.
 

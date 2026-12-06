@@ -1,9 +1,9 @@
-//! Shell integration (OSC 133): failed-command marks, in local tabs. VS
-//! Code's OSC 633: its directory report (in a container tab, where a new
-//! tab starts in the reported directory); and each shipped script
-//! reporting its command lines. Prompt jumps, Select Last Command Output,
-//! OSC 633's marks and the last command's palette commands are tested over
-//! a fed terminal in `src/workspace/window_tests/fed.rs`.
+//! Shell integration (OSC 133): failed-command marks, in local tabs, and
+//! each shipped script reporting its command lines. Prompt jumps, Select
+//! Last Command Output, OSC 633's marks and the last command's palette
+//! commands are tested over a fed terminal in
+//! `src/workspace/window_tests/fed.rs`, and a new tab starting in the
+//! directory OSC 633 reported in `window_tests/started.rs`.
 //!
 //! What Copy Last Command Line put on the clipboard is read back by pasting
 //! it into a bash `read` in the tab ([`Clip`]), which saves it to a file.
@@ -124,33 +124,6 @@ pub(super) fn fake_633_command(line: &str) -> String {
     format!(
         r"printf '\033]633;A\007$ \033]633;B\007wrong\015\012\033]633;E;{line};n0nce\007\033]633;C\007\033]633;D;0\007'; printf 'fake-%s\012' done\r"
     )
-}
-
-/// `633;P;Cwd` sets the directory a new tab on the same endpoint starts
-/// in. Local Linux tabs start in their process's directory, so this runs in
-/// a container tab, whose shell reports a directory it never went to.
-pub fn cwd_633(ctx: &Ctx) -> Result<Outcome> {
-    use super::remote::{CONTAINER_PROMPT, in_container_tab};
-    in_container_tab(ctx, "run", |run| {
-        let out = run
-            .wait_for(CONTAINER_PROMPT)
-            .send(r"mkdir -p '/tmp/a;b'; printf '\033]633;P;Cwd=%s\007' '/tmp/a\x3bb'; printf 'cwd-%s\012' set\r")
-            .wait_for("cwd-set")
-            .action("new_tab")
-            .wait_for(CONTAINER_PROMPT)
-            .send(r"printf 'pwd-%s:' is; pwd\r")
-            .dump_when("pwd-is:/tmp/a;b")
-            .dump_at(20.0)
-            .run()?;
-        ensure!(out.dump.wait_timeouts.is_empty(), "waits {:?}; screen {:?}", out.dump.wait_timeouts, out.dump.screen);
-        ensure!(out.dump.tabs.len() == 2, "tabs: {:?}", out.dump.tabs);
-        ensure!(
-            out.dump.screen.iter().any(|l| l == "pwd-is:/tmp/a;b"),
-            "the new tab didn't start in the reported directory: {:?}",
-            out.dump.screen
-        );
-        Ok(Outcome::Pass)
-    })
 }
 
 /// Whether `program` is on `PATH`.

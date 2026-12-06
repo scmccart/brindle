@@ -1,0 +1,613 @@
+//! Tabs and splits whose terminals start through the window's `Starts`
+//! (OpenSpec change `e2e-move-down`, design D4, tasks 6.1 and 6.2): a
+//! [`TestStarts`] records what each start asked for (its profile, host,
+//! command, and directory, and from them the request a spawn sends) and
+//! gives the zone a terminal the test feeds ([`Terminal::fed`], design D5),
+//! so a new tab, a split, and a restored tab open as they do in Brindle,
+//! with no session behind them.
+
+use super::*;
+use crate::zone_view::{NewTerminal, TestStarts};
+
+/// A window whose terminals' starts are recorded, each terminal fed by the
+/// test.
+struct Started {
+    w: Window,
+    starts: Rc<TestStarts>,
+    /// The fed terminals' sinks, in start order.
+    sinks: Vec<Sink>,
+}
+
+impl Started {
+    /// The window under the config `toml`, opened as a plain launch opens
+    /// it: one tab of the default profile, its terminal focused.
+    fn new(toml: &str) -> Self {
+        let default = Config::parse(toml).expect("the test config").config.default_profile_index();
+        Self::launched(toml, Launch::Request(LaunchRequest::profile(default)))
+    }
+
+    /// The window under the config `toml`, opening `launch`.
+    fn launched(toml: &str, launch: Launch) -> Self {
+        let starts = TestStarts::fed();
+        let w = Window::launched(toml, launch, starts.starts());
+        let mut this = Self { w, starts, sinks: Vec::new() };
+        this.keep_sinks();
+        this
+    }
+
+    /// Keeps the sinks of the terminals started since the last call.
+    fn keep_sinks(&mut self) {
+        self.sinks.extend(self.starts.take_sinks());
+    }
+
+    /// An `--action NAME` step, keeping the sinks of what it started.
+    fn action(&mut self, name: &str) {
+        self.w.action(name);
+        self.keep_sinks();
+    }
+
+    /// `--key` steps, keeping the sinks of what they started.
+    fn keys(&mut self, keys: &str) {
+        self.w.keys(keys);
+        self.keep_sinks();
+    }
+
+    /// Program output into the terminal of start `n` (from 0).
+    fn output(&mut self, n: usize, bytes: &[u8]) {
+        self.w.output(&mut self.sinks[n], bytes);
+    }
+
+    /// The program of start `n` ends with `code`, as its session reports.
+    fn exits(&mut self, n: usize, code: i32) {
+        use crate::server::SessionSink as _;
+        self.sinks[n].exited(Some(code));
+        self.w.settle();
+    }
+
+    /// The dump's `--- zones` line (`count=N active=ID`), which a tab of
+    /// one zone has none of.
+    fn zones(&mut self) -> Option<String> {
+        self.w.line("zones")
+    }
+
+    /// The dump's `--- zone` lines, `id=ID rect=X,Y,W,H kind=… profile=…`.
+    fn zone_list(&mut self) -> Vec<String> {
+        zone_list(&mut self.w)
+    }
+
+    /// The active terminal's visible text.
+    fn screen(&mut self) -> String {
+        self.w.terminal().read_with(self.w.cx, |t, _| t.screen_text())
+    }
+
+    /// A key typed now, through the keymap and focus, and the terminals
+    /// `among` that it reached, by their place in `among`: the one focused.
+    fn typed_into(&mut self, among: &[&Entity<Terminal>]) -> Vec<usize> {
+        let before: Vec<String> = among.iter().map(|t| written(&mut self.w, t)).collect();
+        self.keys("z");
+        let after: Vec<String> = among.iter().map(|t| written(&mut self.w, t)).collect();
+        (0..among.len()).filter(|&ix| after[ix] != before[ix]).collect()
+    }
+
+    /// The app's config.
+    fn config(&mut self) -> Config {
+        self.w.cx.update(|_, cx| Workspace::settings(cx).clone())
+    }
+}
+
+/// The dump's `--- zone` lines, `id=ID rect=X,Y,W,H kind=… profile=…`.
+fn zone_list(w: &mut Window) -> Vec<String> {
+    w.dump().lines().filter_map(|line| line.strip_prefix("--- zone ").map(str::to_string)).collect()
+}
+
+/// What `terminal` has had written to its program, as text.
+fn written(w: &mut Window, terminal: &Entity<Terminal>) -> String {
+    String::from_utf8_lossy(&terminal.read_with(w.cx, |t, _| t.written())).into_owned()
+}
+
+// ---- what a start asks for (task 6.1) ----
+
+/// `Shell`, a `/bin/sh` of its own environment, and `Other`, an `sh -i`
+/// pinned to `/var`, with another.
+const STARTS: &str = "[[profiles]]\nname = \"Shell\"\ncommand = \"/bin/sh\"\nenv = { STARTED = \"shell\" }\n\n\
+                      [[profiles]]\nname = \"Other\"\ncommand = \"sh\"\nargs = [\"-i\"]\ncwd = \"/var\"\n\
+                      env = { STARTED = \"other\" }\n";
+
+/// Start `asked`'s profile, command, and directory as the window decided
+/// them, then the program, its arguments, its directory, and its
+/// environment's `STARTED` in the request a spawn sends for it under
+/// `config`, with `home` as the home directory.
+fn spawned(asked: &NewTerminal, config: &Config, home: &Path) -> String {
+    assert_eq!(asked.host, Host::Local, "{asked:?}");
+    let request = asked.spawn_request(config, Some(home.to_path_buf()));
+    format!(
+        "{} {:?} {:?}: {} {:?} in {} with {}",
+        asked.profile.name,
+        asked.command,
+        asked.cwd,
+        request.command.as_deref().unwrap_or("none"),
+        request.args,
+        request.cwd.as_deref().unwrap_or("none"),
+        request.env.get("STARTED").map_or("none", String::as_str),
+    )
+}
+
+/// Task 6.1: a launch's tab asks for its command and directory; a new tab
+/// for its profile's own program, in no directory of its own (the active
+/// tab's terminal reports none), so its home; a tab of a profile with a
+/// directory for that one; and a split for the split zone's profile, in
+/// the same way. Each request carries its profile's environment.
+#[test]
+fn a_new_tabs_and_a_splits_starts_ask_for_their_profile_directory_command_and_environment() {
+    let home = PathBuf::from("/home/tested");
+    let launch = LaunchRequest {
+        profile: 0,
+        with: LaunchWith::Command("printf".into(), vec!["hi".into()]),
+        cwd: Some(PathBuf::from("/srv/started")),
+    };
+    let mut s = Started::launched(STARTS, Launch::Request(launch));
+    let config = s.config();
+    let asked = s.starts.take_terminals();
+    let [launched] = asked.as_slice() else { panic!("not one start: {asked:?}") };
+    assert_eq!(
+        spawned(launched, &config, &home),
+        "Shell Some((\"printf\", [\"hi\"])) Some(\"/srv/started\"): printf [\"hi\"] in /srv/started with shell"
+    );
+
+    s.action("new_tab");
+    s.action("split_zone_right");
+    let asked = s.starts.take_terminals();
+    let [tab, split] = asked.as_slice() else { panic!("not two starts: {asked:?}") };
+    assert_eq!(spawned(tab, &config, &home), "Shell None None: /bin/sh [] in /home/tested with shell");
+    assert_eq!(spawned(split, &config, &home), "Shell None None: /bin/sh [] in /home/tested with shell");
+
+    // `Other` from the profile menu, then a split of its zone.
+    s.action("open_profile_menu");
+    s.keys("down down enter");
+    s.action("split_zone_down");
+    let asked = s.starts.take_terminals();
+    let [tab, split] = asked.as_slice() else { panic!("not two starts: {asked:?}") };
+    assert_eq!(spawned(tab, &config, &home), "Other None None: sh [\"-i\"] in /var with other");
+    assert_eq!(spawned(split, &config, &home), "Other None None: sh [\"-i\"] in /var with other");
+    assert_eq!(s.sinks.len(), 5, "a fed terminal for each start");
+}
+
+// ---- splitting, focusing, and closing zones (e2e `zones-*`, `zone-menu-*`) ----
+
+/// `zones-split-and-focus`: split right, split down, and focus left give
+/// the three-zone tree with zone 1 active, and typed text reaches zone 1's
+/// terminal alone; focus right from the tall left zone picks the top right
+/// one, zone 2. (That a split's shell starts in the directory the split
+/// zone's shell is in is
+/// [`a_split_starts_its_shell_where_the_split_zones_shell_is`].)
+#[test]
+fn split_right_and_down_then_focus_left_and_right_move_input_between_the_zones() {
+    let mut s = Started::new(SHELL);
+    let left = s.w.terminal();
+    s.action("split_zone_right");
+    let top_right = s.w.terminal();
+    s.action("split_zone_down");
+    let bottom_right = s.w.terminal();
+    s.action("focus_zone_left");
+    assert_eq!(s.zones().as_deref(), Some("count=3 active=1"));
+    assert_eq!(
+        s.zone_list(),
+        [
+            "id=1 rect=0,0,0.5,1 kind=terminal profile=\"Shell\" active",
+            "id=2 rect=0.5,0,0.5,0.5 kind=terminal profile=\"Shell\"",
+            "id=3 rect=0.5,0.5,0.5,0.5 kind=terminal profile=\"Shell\"",
+        ]
+    );
+    s.w.send("echo zone1-focused\r");
+    let sent: Vec<String> = [&left, &top_right, &bottom_right].iter().map(|t| written(&mut s.w, t)).collect();
+    assert_eq!(sent, ["echo zone1-focused\r", "", ""], "what each zone's terminal was sent");
+    assert_eq!(s.typed_into(&[&left, &top_right, &bottom_right]), [0], "a key went elsewhere than zone 1");
+
+    s.action("focus_zone_right");
+    assert_eq!(s.zones().as_deref(), Some("count=3 active=2"));
+    assert_eq!(s.typed_into(&[&left, &top_right, &bottom_right]), [1], "a key went elsewhere than zone 2");
+}
+
+/// `zones-split-and-focus`'s directory, with the tab's and the split's
+/// shells real sessions on a real core (`RealCore`, design D3): after `cd`
+/// in the tab's shell, a split asks to start in that directory, which the
+/// window reads from the shell's process, and the split's shell prints it
+/// for `pwd`. Linux reads a local session's directory from its process
+/// (`process::LocalDirectory::Process`), as the case ran.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_split_starts_its_shell_where_the_split_zones_shell_is() {
+    use crate::server::client::real_core::{HEARD_LIMIT, OFFER, RealCore};
+    use crate::test_support::wait::eventually;
+
+    let Some(mut core) = RealCore::new("split-cwd") else { return };
+    let connection = core.connect(&format!("split-cwd-{}", std::process::id()), OFFER);
+    let on = connection.clone();
+    let starts = TestStarts::terminals(move |asked, config, cx| {
+        let on = on.clone();
+        let (profile, host, command, cwd) = (&asked.profile, &asked.host, asked.command.clone(), asked.cwd.clone());
+        cx.new(|cx| Terminal::spawn_on(profile, host, command, cwd, config, move || Ok(on), cx))
+    });
+    let sub = core.work().join("work sub");
+    std::fs::create_dir_all(&sub).expect("the directory");
+    let toml = "[[profiles]]\nname = \"Shell\"\ncommand = \"/bin/sh\"\n";
+    let mut w = Window::launched(toml, Launch::Request(LaunchRequest::profile(0)), starts.starts());
+    let until = |w: &mut Window, what: &str, mut done: Box<dyn FnMut(&mut Window) -> bool>| {
+        let held = eventually(HEARD_LIMIT, || {
+            w.settle();
+            done(w)
+        });
+        assert!(held, "{what} never held; the dump:\n{}\n{}", w.dump(), core.logs());
+    };
+
+    w.send(&format!("cd '{}'\r", sub.display()));
+    let shell = w.terminal();
+    let went = sub.clone();
+    until(&mut w, "the shell went to the directory", Box::new(move |w| {
+        shell.read_with(w.cx, |t, _| t.working_directory()).is_some_and(|dir| dir == went)
+    }));
+    w.action("split_zone_right");
+    let asked = starts.take_terminals();
+    assert_eq!(asked.iter().map(|a| a.cwd.clone()).collect::<Vec<_>>(), [None, Some(sub.clone())], "{asked:?}");
+    w.send("printf 'pwd-is:%s:\\n' \"$(pwd)\"\r");
+    let want = format!("pwd-is:{}:", sub.display());
+    until(&mut w, "the split's shell printed its directory", Box::new(move |w| {
+        let screen = w.terminal().read_with(w.cx, |t, _| t.screen_text());
+        screen.lines().collect::<String>().contains(&want)
+    }));
+
+    let Window { ws, cx, .. } = w;
+    cx.update(|window, _| window.remove_window());
+    drop(ws);
+    cx.run_until_parked();
+    drop((starts, connection));
+    core.stop();
+}
+
+/// `zones-close`: Close Zone on the second of two zones leaves one tab of
+/// one zone, no zones line, zone 1's output on its screen; a split zone
+/// whose program exits closes alone, the same way; and Close Tab on a split
+/// tab closes the tab, leaving the other.
+#[test]
+fn a_closed_or_ended_zone_leaves_its_sibling_and_a_closed_split_tab_leaves_the_other_tab() {
+    let mut s = Started::new(SHELL);
+    s.output(0, b"kept-zone1\r\n");
+    s.action("split_zone_right");
+    s.action("close_zone");
+    assert_eq!((s.w.tabs(), s.zones()), ((1, Some(0)), None), "after Close Zone");
+    assert!(s.screen().contains("kept-zone1"), "zone 1's screen: {:?}", s.screen());
+
+    let mut s = Started::new(SHELL);
+    s.output(0, b"survivor\r\n");
+    s.action("split_zone_down");
+    assert_eq!(s.zones().as_deref(), Some("count=2 active=2"));
+    s.exits(1, 0);
+    assert_eq!((s.w.tabs(), s.zones()), ((1, Some(0)), None), "after zone 2's program exited");
+    assert!(s.screen().contains("survivor"), "zone 1's screen: {:?}", s.screen());
+
+    let mut s = Started::new(SHELL);
+    s.action("new_tab");
+    s.output(1, b"second-tab\r\n");
+    s.action("prev_tab");
+    s.action("split_zone_right");
+    s.action("close_tab");
+    assert_eq!(s.w.tabs(), (1, Some(0)), "after Close Tab on the split tab");
+    assert!(s.screen().contains("second-tab"), "the tab left: {:?}", s.screen());
+}
+
+/// A zone menu's items in a config with no agent profile (the spec's "No
+/// agent profile": the agent splits are disabled).
+const ZONE_MENU: &str = "items=Split Terminal Right|Split Terminal Down|[Split Agent Right]|[Split Agent Down]\
+                         |Split Right With Profile…|Split Down With Profile…|-|Close Zone highlighted=none";
+
+/// `zone-menu-items`: the active zone's menu of a split tab lists the
+/// splits and Close Zone with their default keys, focus in it; escape
+/// closes it, both zones kept and focus back on the zone's terminal; a key
+/// the config binds to `open_zone_menu` opens it; a tab of one zone has
+/// the menu too.
+#[test]
+fn a_zones_menu_lists_its_splits_and_close_with_their_keys() {
+    let mut s = Started::new(SHELL);
+    s.action("split_zone_right");
+    let right = s.w.terminal();
+    s.action("open_zone_menu");
+    let (header, rows) = s.w.block("menu").expect("the zone's menu is open");
+    assert_eq!(header, ZONE_MENU);
+    assert_eq!(
+        rows,
+        [
+            "Split Terminal Right  [ctrl-shift-e]",
+            "Split Terminal Down  [ctrl-shift-o]",
+            // GPUI prints the modifiers in its own order.
+            "Split Agent Right  [ctrl-alt-shift-e]",
+            "Split Agent Down  [ctrl-alt-shift-o]",
+            "Split Right With Profile…",
+            "Split Down With Profile…",
+            "Close Zone  [ctrl-shift-x]",
+        ]
+    );
+    assert_eq!((s.zones().as_deref(), s.w.focus().as_str()), (Some("count=2 active=2"), "menu"));
+    s.keys("down escape");
+    assert_eq!(s.w.block("menu"), None, "the menu is open after escape");
+    assert_eq!((s.zones().as_deref(), s.w.focus().as_str()), (Some("count=2 active=2"), "terminal"));
+    assert_eq!(s.w.terminal(), right, "the active zone changed");
+
+    let mut s = Started::new(&bound(SHELL, "ctrl-shift-m", "open_zone_menu"));
+    s.action("split_zone_right");
+    s.keys("ctrl-shift-m");
+    let (header, _) = s.w.block("menu").expect("the bound key opened the menu");
+    assert_eq!((header.as_str(), s.w.focus().as_str()), (ZONE_MENU, "menu"));
+
+    let mut s = Started::new(SHELL);
+    s.action("open_zone_menu");
+    let (header, _) = s.w.block("menu").expect("a one-zone tab's menu is open");
+    assert_eq!(header, ZONE_MENU);
+}
+
+/// `zone-menu-choose`: with the left zone focused, Split Terminal Down
+/// from its menu splits that zone, zone 3 below zone 1, active, with focus
+/// on its terminal; Close Zone from the left zone's menu closes that zone,
+/// leaving zone 2's terminal and no zones line.
+#[test]
+fn a_zones_menu_splits_and_closes_the_zone_it_is_for() {
+    let mut s = Started::new(SHELL);
+    let left = s.w.terminal();
+    s.action("split_zone_right");
+    let right = s.w.terminal();
+    s.action("focus_zone_left");
+    s.action("open_zone_menu");
+    s.keys("down down enter");
+    assert_eq!(s.w.block("menu"), None, "the menu is open after Split Terminal Down");
+    assert_eq!(s.zones().as_deref(), Some("count=3 active=3"));
+    assert_eq!(
+        s.zone_list(),
+        [
+            "id=1 rect=0,0,0.5,0.5 kind=terminal profile=\"Shell\"",
+            "id=3 rect=0,0.5,0.5,0.5 kind=terminal profile=\"Shell\" active",
+            "id=2 rect=0.5,0,0.5,1 kind=terminal profile=\"Shell\"",
+        ]
+    );
+    let below = s.w.terminal();
+    assert_eq!(s.w.focus(), "terminal");
+    assert_eq!(s.typed_into(&[&left, &right, &below]), [2], "a key went elsewhere than zone 3");
+
+    let mut s = Started::new(SHELL);
+    s.output(0, b"zone-one\r\n");
+    s.action("split_zone_right");
+    s.output(1, b"zone-two\r\n");
+    s.action("focus_zone_left");
+    s.action("open_zone_menu");
+    s.keys("end enter");
+    assert_eq!(s.w.block("menu"), None, "the menu is open after Close Zone");
+    assert_eq!((s.w.tabs(), s.zones()), ((1, Some(0)), None), "after Close Zone");
+    let screen = s.screen();
+    assert!(screen.contains("zone-two") && !screen.contains("zone-one"), "the zone left isn't zone 2: {screen:?}");
+    assert_eq!(s.w.focus(), "terminal");
+}
+
+// ---- new tabs and splits from the palette, the strip, and the profile
+// menu (e2e `palette-zone-action`, `tabs-actions-keep-focus`,
+// `profile-menu-pick`) ----
+
+/// `palette-zone-action`: Split Terminal Right run from the command
+/// palette closes it and splits the tab as its shortcut does: two zones
+/// side by side, the new right one active, a terminal started for it, and
+/// focus on that terminal.
+#[test]
+fn split_terminal_right_from_the_palette_splits_the_tab_and_focuses_the_new_zone() {
+    let mut s = Started::new(SHELL);
+    let left = s.w.terminal();
+    s.starts.take_terminals();
+    s.action("open_command_palette");
+    s.w.send("split terminal right");
+    s.action("picker_confirm");
+    assert_eq!(s.w.block("palette"), None, "the palette is still open");
+    assert_eq!(s.zones().as_deref(), Some("count=2 active=2"));
+    assert_eq!(
+        s.zone_list(),
+        ["id=1 rect=0,0,0.5,1 kind=terminal profile=\"Shell\"", "id=2 rect=0.5,0,0.5,1 kind=terminal profile=\"Shell\" active"]
+    );
+    assert_eq!(s.starts.take_terminals().len(), 1, "one terminal started for the split");
+    let right = s.w.terminal();
+    assert_eq!(s.w.focus(), "terminal");
+    assert_eq!(s.typed_into(&[&left, &right]), [1], "a key went elsewhere than the new zone");
+}
+
+/// `tabs-actions-keep-focus`: New Tab and Close Tab leave focus in the
+/// active tab's terminal, and New Tab with the strip focused takes focus
+/// into the new tab's terminal.
+#[test]
+fn new_and_close_tab_leave_focus_in_the_active_tabs_terminal() {
+    let mut s = Started::new(SHELL);
+    let first = s.w.terminal();
+    s.action("new_tab");
+    let second = s.w.terminal();
+    assert_eq!((s.w.tabs(), s.w.focus().as_str()), ((2, Some(1)), "terminal"), "after new_tab");
+    assert_eq!(s.typed_into(&[&first, &second]), [1], "after new_tab, a key went elsewhere than the new tab");
+
+    let mut s = Started::new(SHELL);
+    let first = s.w.terminal();
+    s.action("new_tab");
+    let second = s.w.terminal();
+    s.action("close_tab");
+    assert_eq!((s.w.tabs(), s.w.focus().as_str()), ((1, Some(0)), "terminal"), "after new_tab and close_tab");
+    assert_eq!(s.typed_into(&[&first, &second]), [0], "after close_tab, a key went elsewhere than the first tab");
+
+    let mut s = Started::new(SHELL);
+    let first = s.w.terminal();
+    s.action("focus_tab_strip");
+    assert_eq!(s.w.focus(), "tabs");
+    s.action("new_tab");
+    let second = s.w.terminal();
+    assert_eq!((s.w.tabs(), s.w.focus().as_str()), ((2, Some(1)), "terminal"), "after new_tab from the strip");
+    assert_eq!(s.typed_into(&[&first, &second]), [1], "after new_tab from the strip, a key went elsewhere");
+}
+
+/// `profile-menu-pick`: down, down, and enter in the profile menu open
+/// `Other` as its shortcut would: a new, active tab whose start asks for
+/// `Other`, whose program `sh` its request runs, the menu closed and focus
+/// on the new tab's terminal.
+#[test]
+fn a_profile_chosen_in_the_profile_menu_opens_its_tab_with_focus() {
+    let mut s = Started::new(TWO_PROFILES);
+    let first = s.w.terminal();
+    let config = s.config();
+    s.starts.take_terminals();
+    s.action("open_profile_menu");
+    s.keys("down down enter");
+    assert_eq!(s.w.block("menu"), None, "the menu is open after enter");
+    assert_eq!((s.w.tabs(), s.w.focus().as_str()), ((2, Some(1)), "terminal"));
+    let asked = s.starts.take_terminals();
+    let [other] = asked.as_slice() else { panic!("not one start: {asked:?}") };
+    let request = other.spawn_request(&config, None);
+    assert_eq!((other.profile.name.as_str(), request.command.as_deref()), ("Other", Some("sh")), "{asked:?}");
+    let picked = s.w.terminal();
+    assert_eq!(s.typed_into(&[&first, &picked]), [1], "a key went elsewhere than the new tab");
+}
+
+// ---- a split's colour replies, and a reported directory (e2e
+// `colors-split-zone`, `shell-633-cwd`) ----
+
+/// `Shell` in the theme `e2e`, and `Other` in `e2e-alt`, which differs in
+/// its foreground and background.
+const THEMED: &str = "[[profiles]]\nname = \"Shell\"\ntheme = \"e2e\"\n\n[[profiles]]\nname = \"Other\"\ntheme = \"e2e-alt\"\n\n\
+                      [themes.e2e]\nforeground = \"#c0c0c0\"\nbackground = \"#101418\"\n\n\
+                      [themes.e2e-alt]\nforeground = \"#a0a0a0\"\nbackground = \"#282020\"\n";
+
+/// `colors-split-zone`: after Split Terminal Right the split is active,
+/// and OSC 11 and OSC 10 queries from its program are answered, in its
+/// terminal alone, with its profile's theme's background and foreground.
+#[test]
+fn a_splits_terminal_answers_colour_queries_from_its_profiles_theme() {
+    let mut s = Started::new(THEMED);
+    let left = s.w.terminal();
+    s.action("split_zone_right");
+    assert_eq!(s.zones().as_deref(), Some("count=2 active=2"));
+    let right = s.w.terminal();
+    s.output(1, b"\x1b]11;?\x07\x1b]10;?\x07");
+    assert_eq!(written(&mut s.w, &right), "\x1b]11;rgb:1010/1414/1818\x07\x1b]10;rgb:c0c0/c0c0/c0c0\x07");
+    assert_eq!(written(&mut s.w, &left), "", "the split zone's terminal answered");
+}
+
+/// `shell-633-cwd`: a tab on a remote endpoint whose shell reports its
+/// directory with VS Code's `633;P;Cwd=/tmp/a\x3bb` makes a new tab there
+/// ask to start in `/tmp/a;b`. The window reads a remote tab's directory
+/// from what its program reported, so the tab's terminal is a real
+/// session's (`Terminal::spawn_on`, on a `RealCore` on this machine, the
+/// tab's host still the endpoint); the new tab's is fed.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_directory_a_remote_shell_reports_is_where_a_new_tab_there_starts() {
+    use std::cell::Cell;
+
+    use crate::server::client::real_core::{HEARD_LIMIT, OFFER, RealCore};
+    use crate::test_support::wait::eventually;
+
+    let Some(mut core) = RealCore::new("osc633-cwd") else { return };
+    let connection = core.connect(&format!("osc633-cwd-{}", std::process::id()), OFFER);
+    let on = connection.clone();
+    let made = Cell::new(0);
+    let starts = TestStarts::terminals(move |asked, config, cx| {
+        made.set(made.get() + 1);
+        if made.get() > 1 {
+            return Terminal::fed(config.profile_theme(&asked.profile), config, cx).0;
+        }
+        let on = on.clone();
+        let (profile, host, command, cwd) = (&asked.profile, &asked.host, asked.command.clone(), asked.cwd.clone());
+        cx.new(|cx| Terminal::spawn_on(profile, host, command, cwd, config, move || Ok(on), cx))
+    });
+    let report = r"printf '\033]633;P;Cwd=%s\007' '/tmp/a\x3bb'; printf 'cwd-%s\n' set; exec cat";
+    let launch = LaunchRequest {
+        profile: 0,
+        with: LaunchWith::Command("/bin/sh".into(), vec!["-c".into(), report.into()]),
+        cwd: None,
+    };
+    let toml = "[[profiles]]\nname = \"Box\"\n[profiles.remote]\ntype = \"ssh\"\nhost = \"box\"\n";
+    let mut w = Window::launched(toml, Launch::Request(launch), starts.starts());
+    let shell = w.terminal();
+    let held = eventually(HEARD_LIMIT, || {
+        w.settle();
+        shell.read_with(w.cx, |t, _| t.screen_text()).contains("cwd-set")
+    });
+    assert!(held, "the shell never reported; the dump:\n{}\n{}", w.dump(), core.logs());
+    w.action("new_tab");
+    let asked = starts.take_terminals();
+    let [first, new] = asked.as_slice() else { panic!("not two starts: {asked:?}") };
+    assert!(!first.host.is_local() && new.host == first.host, "{asked:?}");
+    assert_eq!(new.cwd.as_deref(), Some(Path::new("/tmp/a;b")), "{asked:?}");
+    assert_eq!(w.tabs(), (2, Some(1)));
+
+    let Window { ws, cx, .. } = w;
+    cx.update(|window, _| window.remove_window());
+    drop(ws);
+    cx.run_until_parked();
+    drop((starts, connection));
+    core.stop();
+}
+
+// ---- a split tab recorded and restored (e2e `windows-zones`) ----
+
+/// `windows-zones`' record and restore: split right, split down and focus
+/// left make the three-zone tree with zone 1 active; the window's snapshot,
+/// as the state file writes it, records the split and the active leaf; and
+/// a window restored from that text opens the same three zones, with their
+/// rects and zone 1 active, a terminal started for each. (The split and
+/// focus are [`split_right_and_down_then_focus_left_and_right_move_input_between_the_zones`],
+/// a split closed again
+/// [`a_closed_or_ended_zone_leaves_its_sibling_and_a_closed_split_tab_leaves_the_other_tab`],
+/// and the palette's zone rows `a_terminal_tabs_palette_lists_its_commands_with_their_keys`.)
+#[test]
+fn a_split_tab_recorded_and_restored_keeps_its_three_zones_and_its_active_one() {
+    let mut s = Started::new(SHELL);
+    s.action("split_zone_right");
+    s.action("split_zone_down");
+    s.action("focus_zone_left");
+    let three = [
+        "id=1 rect=0,0,0.5,1 kind=terminal profile=\"Shell\" active",
+        "id=2 rect=0.5,0,0.5,0.5 kind=terminal profile=\"Shell\"",
+        "id=3 rect=0.5,0.5,0.5,0.5 kind=terminal profile=\"Shell\"",
+    ];
+    assert_eq!((s.zones().as_deref(), s.zone_list()), (Some("count=3 active=1"), three.map(String::from).to_vec()));
+    let ws = s.w.ws.clone();
+    let recorded = s.w.cx.update(|window, cx| ws.read(cx).snapshot(window, cx));
+    let text = session::State::new(vec![recorded]).to_text().expect("the state's text");
+    assert!(text.contains("split = \"horizontal\"") && text.contains("active = true"), "the state file:\n{text}");
+
+    let window = session::State::parse(&text).expect("the state").windows.remove(0);
+    let mut back = Started::launched(SHELL, Launch::Restore(window));
+    assert_eq!(back.zones().as_deref(), Some("count=3 active=1"), "restored from:\n{text}");
+    assert_eq!(back.zone_list(), three, "restored from:\n{text}");
+    let asked = back.starts.take_terminals();
+    assert_eq!(asked.iter().map(|a| a.profile.name.as_str()).collect::<Vec<_>>(), ["Shell"; 3], "{asked:?}");
+}
+
+// ---- session restore's fallbacks (e2e `restore-fallbacks`) ----
+
+/// `restore-fallbacks`' window: a recorded tab of a profile the config no
+/// longer has, in a directory that is gone, restores as the default
+/// profile in the home directory, its tab saying why; the next tab, of
+/// `Shell` in a directory that is there, restores in it. (Bad state files
+/// are `main.rs`'s `bad_state_files_restore_nothing_and_say_why`.)
+#[test]
+fn a_restored_tab_of_a_gone_profile_and_directory_starts_as_the_default_in_home() {
+    let there = std::env::temp_dir();
+    let gone = there.join(format!("brindle-gone-{}", std::process::id()));
+    assert!(!gone.exists(), "{} is there", gone.display());
+    let tab = |profile: &str, cwd: &Path| {
+        // A literal string, for a Windows path's backslashes.
+        format!("[[windows.tabs]]\nkind = \"local\"\nprofile = \"{profile}\"\ncwd = '{}'\n", cwd.display())
+    };
+    let text = format!("version = 1\n\n[[windows]]\nactive = 0\n\n{}\n{}", tab("Removed", &gone), tab("Shell", &there));
+    let window = session::State::parse(&text).expect("the state").windows.remove(0);
+    let mut s = Started::launched(SHELL, Launch::Restore(window));
+    let asked = s.starts.take_terminals();
+    let started: Vec<(&str, Option<&Path>)> = asked.iter().map(|a| (a.profile.name.as_str(), a.cwd.as_deref())).collect();
+    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+    assert_eq!(started, [("Shell", Some(home.as_path())), ("Shell", Some(there.as_path()))]);
+    assert_eq!(s.w.tabs(), (2, Some(0)));
+    let screen = s.screen();
+    assert!(
+        screen.contains("this tab's profile \"Removed\" is gone from the config; using Shell"),
+        "the restored tab doesn't say its profile is gone: {screen:?}"
+    );
+}

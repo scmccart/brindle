@@ -316,30 +316,6 @@ fn screen_has(out: &crate::brindle::Output, text: &str) -> Result {
     Ok(())
 }
 
-/// Closing a zone ends its program; the tab keeps the other zone, whose
-/// shell quitting then leaves detached.
-pub fn close_zone(ctx: &Ctx) -> Result<Outcome> {
-    let srv = Server::of(ctx);
-    let file = ctx.dir.join("sleep-pid");
-    let out = Run::new(ctx, "run")
-        .keep_detached()
-        .prompt()
-        .send(&format!("{}\r", echo("left-zone")))
-        .action("split_zone_right")
-        .prompt()
-        .send(&sleeper(ctx, &file, Some("zoned"))?)
-        .wait_for("zoned-42")
-        .action("close_zone")
-        .dump_at(later(8.0))
-        .run()?;
-    ensure!(out.dump.zones.is_none(), "zones left: {:?}", out.dump.zones);
-    screen_has(&out, "left-zone")?;
-    let pid = read_pid(&file).ok_or("sleep never started")?;
-    gone(&srv, 5.0, &[pid])?;
-    detached_pids(&srv, 10.0, 1)?;
-    Ok(Outcome::Pass)
-}
-
 /// Closing the window from the window manager (`WM_DELETE_WINDOW`; on
 /// Windows `WM_CLOSE`) quits Brindle without asking and leaves the program
 /// detached, still running.
@@ -363,34 +339,6 @@ pub fn close_window(ctx: &Ctx) -> Result<Outcome> {
     let pid = read_pid(&file).ok_or("sleep never started")?;
     let detached = detached_pids(&Server::of(ctx), 10.0, 1)?;
     ensure!(in_session(pid, &detached)?, "sleep {pid} isn't detached: {detached:?}");
-    Ok(Outcome::Pass)
-}
-
-/// An `-e` window's program ends with its window, and leaves nothing.
-pub fn close_command(ctx: &Ctx) -> Result<Outcome> {
-    let srv = Server::of(ctx);
-    let file = ctx.dir.join("sleep-pid");
-    let script = format!("echo $$ > \"{}\"; echo commanded-$((40+2)); exec sleep 1000", file.display());
-    let ps1 = ctx.dir.join("commanded.ps1");
-    let ps1_text = ps1.display().to_string();
-    let command: Vec<&str> = if cfg!(windows) {
-        let body = format!("\"$PID\" | Set-Content -LiteralPath '{}'\n'commanded-' + (40+2)\nStart-Sleep 1000\n", file.display());
-        std::fs::write(&ps1, body).map_err(|e| e.to_string())?;
-        vec!["pwsh.exe", "-NoLogo", "-NoProfile", "-File", &ps1_text]
-    } else {
-        vec!["sh", "-c", &script]
-    };
-    Run::new(ctx, "run")
-        .keep_detached()
-        .wait_for("commanded-42")
-        .action("close_window")
-        .expect_exit()
-        .dump_at(later(10.0))
-        .command(&command)
-        .run()?;
-    let pid = read_pid(&file).ok_or("sleep never started")?;
-    gone(&srv, 5.0, &[pid])?;
-    listed_when(&srv, 10.0, "no sessions", <[Listed]>::is_empty)?;
     Ok(Outcome::Pass)
 }
 
@@ -884,85 +832,6 @@ pub fn layout(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
-/// The sessions' copy of a split tab's layout follows the window while
-/// Brindle runs: with no quit to send it (Brindle is killed), both sessions
-/// are listed with one layout naming both.
-pub fn layout_live(ctx: &Ctx) -> Result<Outcome> {
-    let srv = Server::of(ctx);
-    // Both sessions listed with one layout of a split naming both keys.
-    fn split_layout(srv: &Server) -> Result<Option<serde_json::Value>> {
-        let text = srv.command(&["list", "--json"])?;
-        let listed: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("list --json: {e}"))?;
-        let sessions = listed.as_array().cloned().unwrap_or_default();
-        let layouts: Vec<&serde_json::Value> = sessions.iter().filter_map(|s| s.get("layout")).collect();
-        let keys: Vec<&str> = sessions.iter().filter_map(|s| s["key"].as_str()).collect();
-        let named = |node: &serde_json::Value| {
-            [&node["zones"]["first"]["key"], &node["zones"]["second"]["key"]]
-                .iter()
-                .filter_map(|k| k.as_str())
-                .filter(|k| keys.contains(k))
-                .count()
-        };
-        Ok((sessions.len() == 2 && layouts.len() == 2 && layouts[0] == layouts[1] && named(layouts[0]) == 2)
-            .then(|| layouts[0].clone()))
-    }
-    // Only `SET_LAYOUT` can put a layout there, since a kill sends no
-    // `DETACH`, and the core lists a layout only once a session is
-    // detached, so the kill waits on a round trip instead: Brindle's
-    // once-a-second recorder sends the tab's layouts (`send_layouts`) and
-    // then writes the state file on the same tick, so once the state file
-    // records both zones' sessions by key, their layout has been queued
-    // for the core. The right zone's command then waits for `ready` before
-    // it prints its marker, and the input that follows the marker (`touch
-    // typed`) goes to the core on the same connection after that layout;
-    // once `typed` exists the core has handled both.
-    let checked = srv.clone();
-    let state_file = state_dir(ctx).join("session.toml");
-    let [ready, typed] = [ctx.dir.join("ready"), ctx.dir.join("typed")];
-    let (open, done) = (ready.clone(), typed.clone());
-    Run::new(ctx, "split")
-        .keep_detached()
-        .prompt()
-        .action("split_zone_right")
-        .prompt()
-        .send(&format!(
-            "{}\r",
-            sh(
-                &format!(
-                    "while [ ! -e \"{}\" ]; do sleep 0.1; done; {}",
-                    ready.display(),
-                    echo_sum("right", 3, 3)
-                ),
-                &format!(
-                    "while (-not (Test-Path -LiteralPath '{}')) {{ Start-Sleep -Milliseconds 100 }}; {}",
-                    slashed(&ready),
-                    echo_sum("right", 3, 3)
-                ),
-            )
-        ))
-        .wait_for("right-6")
-        .send(&format!(
-            "{}\r",
-            sh(&format!("touch \"{}\"", typed.display()), &format!("'' > '{}'", slashed(&typed)))
-        ))
-        .call_at(later(4.0), move |brindle| {
-            let sessions = listed_when(&checked, 15.0, "both zones' sessions", |s| {
-                s.len() == 2 && s.iter().all(|s| s.attached)
-            })?;
-            checked.in_state_file(&state_file, &sessions)?;
-            std::fs::write(&open, "").map_err(|e| format!("writing {}: {e}", open.display()))?;
-            checked.wait(15.0, "the typed command's file", || Ok(done.exists().then_some(())))?;
-            kill(brindle)
-        })
-        .dump_at(30.0)
-        .expect_killed()
-        .run()?;
-    detached_pids(&srv, 10.0, 2)?;
-    let layout = srv.wait(5.0, "the split's layout on both sessions", || split_layout(&srv))?;
-    ensure!(layout["zones"]["split"] == "horizontal", "not the split: {layout}");
-    Ok(Outcome::Pass)
-}
-
 /// A debug run beside a running Brindle runs on its own: it attaches none
 /// of the detached sessions.
 pub fn reattach_second(ctx: &Ctx) -> Result<Outcome> {
@@ -1165,70 +1034,6 @@ pub fn attach_flag(ctx: &Ctx) -> Result<Outcome> {
         .run()?;
     screen_has(&missing, "could not attach session 999")?;
     screen_has(&missing, "no session 999")?;
-    Ok(Outcome::Pass)
-}
-
-/// The holder and then the core of a tab's session killed, so the next core
-/// starts its ids again and a new tab's session gets the lost one's id. The
-/// lost tab, typed into and closed, reaches nothing: the new tab's program
-/// shows none of that input and keeps running, attached.
-pub fn reused_id(ctx: &Ctx) -> Result<Outcome> {
-    let srv = Server::of(ctx);
-    let file = ctx.dir.join("alive-pid");
-    let watched = file.clone();
-    let out = Run::new(ctx, "run")
-        .keep_detached()
-        .prompt()
-        .call_at(later(2.0), move |_| {
-            let lost = srv.attached(10.0)?;
-            let holder = parent(lost.pid)?.filter(|&pid| is_holder(pid)).ok_or("no holder")?;
-            let core = srv.core().ok_or("no core running")?;
-            // The holder goes first, so none is left to start a core that
-            // would adopt it and keep its ids.
-            kill(holder)?;
-            gone(&srv, 10.0, &[holder])?;
-            kill(core)?;
-            let new = srv.wait(30.0, "the new tab's session", || {
-                if srv.core().is_none_or(|pid| pid == core) {
-                    return Ok(None);
-                }
-                Ok(srv.list()?.into_iter().find(|s| s.attached))
-            })?;
-            ensure!(
-                new.id == lost.id,
-                "the new tab's session got id {}, not the lost one's {}, so the case proves nothing",
-                new.id,
-                lost.id
-            );
-            // Written by the remaining tab's last command, after the lost
-            // tab was typed into and closed.
-            let shell = srv.wait(30.0, "the remaining tab's shell", || Ok(read_pid(&watched)))?;
-            let sessions = srv.list()?;
-            ensure!(
-                matches!(sessions.as_slice(), [s] if s.id == lost.id && s.pid == shell && s.attached),
-                "want only the remaining tab's session {} (shell {shell}) attached: {sessions:?}",
-                lost.id
-            );
-            Ok(())
-        })
-        .wait_for("Session lost:")
-        .action("new_tab")
-        .wait_for(PROMPT_START)
-        .action("prev_tab")
-        .send("echo leaked\r")
-        .action("close_tab")
-        .send(&format!("{}; {}\r", save_pid(&file), echo_sum("alive", 1, 1)))
-        .wait_for("alive-2")
-        .dump_at(later(20.0))
-        .run()?;
-    ensure!(out.dump.tabs.len() == 1, "tabs: {:?}", out.dump.tabs);
-    screen_has(&out, "alive-2")?;
-    ensure!(
-        !out.dump.screen.iter().any(|l| l.contains("leaked")),
-        "the lost tab's input reached the new tab: {:?}",
-        out.dump.screen
-    );
-    ensure!(out.dump.wait_timeouts.is_empty(), "waits that gave up: {:?}", out.dump.wait_timeouts);
     Ok(Outcome::Pass)
 }
 

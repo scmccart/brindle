@@ -48,9 +48,9 @@ pub use crate::zone_tree::{Direction, SplitAxis, ZoneId, ZoneTree, split_target}
 mod login;
 mod starts;
 
-pub use starts::{NewAgent, Starts};
+pub use starts::{NewAgent, NewTerminal, Starts};
 #[cfg(test)]
-pub use starts::TestStarts;
+pub use starts::{Asked, TestStarts};
 
 /// Height of a zone card's header bar, shown when a tab has 2+ zones, its
 /// bottom line included (`brindle_ui::CARD_HEADER_HEIGHT`).
@@ -1443,7 +1443,8 @@ impl ZoneTreeView {
         let (host, cwd) = split_target(&split.profile, &split.host, self.zone_working_directory(target, cx), &profile);
         let start = match profile.kind() {
             ProfileKind::Terminal => {
-                ZoneStart::Terminal(cx.new(|cx| Terminal::spawn(&profile, &host, None, cwd, &config, cx)))
+                let request = NewTerminal { profile: profile.clone(), host: host.clone(), command: None, cwd };
+                ZoneStart::Terminal(self.starts.terminal(request, &config, cx))
             }
             ProfileKind::Agent => {
                 let request = NewAgent::Spawn {
@@ -2443,8 +2444,9 @@ mod tests {
     /// buttons offer no split; two zones remain, focus on the login zone.
     /// The same key in the agent zone asks, so the keys reach the splits.
     /// The login zone is a message terminal put beside the agent zone as
-    /// `open_login_zone` puts its own, `login_for` naming the agent zone:
-    /// that one starts its program, which a test can't yet inject.
+    /// `open_login_zone` puts its own, `login_for` naming the agent zone;
+    /// the zone the agent's terminal login opens, its start the window's
+    /// `Starts`, is `workspace`'s `a_terminal_logins_zone_splits_with_nothing`.
     #[test]
     fn a_terminal_logins_zone_splits_with_nothing() {
         use crate::agent::test_support::{Zone, app, settle};

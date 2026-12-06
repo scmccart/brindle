@@ -1,17 +1,17 @@
 //! A terminal login's zone (OpenSpec change `agents-login`, decision 9):
 //! opened beside its agent zone, never recorded, and ended with its login.
 
-use gpui::{AppContext as _, Context, Window};
+use gpui::{Context, Window};
 
 use crate::agent::LoginZone;
 use crate::agent::login::{self, TerminalLogin};
 use crate::agent::model::LoginZoneEnd;
 use crate::config::Config;
 use crate::settings::Settings;
-use crate::terminal::{Terminal, TerminalEvent};
+use crate::terminal::TerminalEvent;
 use crate::zone_tree::{SplitAxis, ZoneId};
 
-use super::{ZoneSpec, ZoneStart, ZoneTreeView};
+use super::{NewTerminal, ZoneSpec, ZoneStart, ZoneTreeView};
 
 /// Where a terminal login's zone goes beside its agent zone: to the right
 /// when the agent zone is wide enough to split that way, else below.
@@ -75,9 +75,8 @@ impl ZoneTreeView {
         if !self.tree.split(agent_zone, axis, new_id) {
             return;
         }
-        let host = spec.host.clone();
-        let command = Some((plan.command, plan.args));
-        let terminal = cx.new(|cx| Terminal::spawn(&profile, &host, command, cwd, &config, cx));
+        let request = NewTerminal { profile, host: spec.host.clone(), command: Some((plan.command, plan.args)), cwd };
+        let terminal = self.starts.terminal(request, &config, cx);
         self.refresh_zone_title(agent_zone, cx);
         self.insert_zone(new_id, spec, ZoneStart::Terminal(terminal), window, cx);
         if let Some(zone) = self.zones.get_mut(&new_id) {

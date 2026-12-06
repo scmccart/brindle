@@ -1,13 +1,14 @@
-//! Tabs of both kinds (OpenSpec change `zones-mixed-tabs`): the split
-//! commands of each kind from a terminal zone and from an agent zone, the
-//! palette a split asks with, the directory a split starts in, a mixed tab
-//! restored and swept, each zone in its own theme, and a terminal login's
-//! zone that splits with nothing. The agent zones run the fake ACP agent
-//! (`Case::needs_fake_agent`), from scripts written into the case directory.
+//! Tabs of both kinds (OpenSpec change `zones-mixed-tabs`): a mixed tab
+//! restored and swept, and each zone in its own theme. The agent zones run
+//! the fake ACP agent (`Case::needs_fake_agent`), from scripts written into
+//! the case directory. The split commands of each kind, the palette a split
+//! asks with, the directory a split starts in, and a terminal login's zone
+//! that splits with nothing are `Workspace` tests
+//! (`src/workspace/window_tests/agents.rs`, OpenSpec change `e2e-move-down`).
 
 use std::path::{Path, PathBuf};
 
-use super::agent::{READY, Script, TERMINAL_CHOICE, TERMINAL_LOGIN, answered, prompts_sent, says, waited, with_terminal_login};
+use super::agent::{READY, Script, answered, prompts_sent, says, waited};
 use crate::brindle::{Output, Run, theme};
 use crate::{Ctx, Outcome, Result, ensure};
 
@@ -51,18 +52,6 @@ fn sessions_started(received: &Path) -> Result<Vec<serde_json::Value>> {
     Ok(started)
 }
 
-/// The directories the agents recording in `received` started their
-/// sessions in (`session/new`'s `cwd`), with symbolic links resolved.
-fn session_dirs(received: &Path) -> Result<Vec<PathBuf>> {
-    sessions_started(received)?
-        .iter()
-        .map(|params| {
-            let cwd = params["cwd"].as_str().ok_or_else(|| format!("a session/new without a cwd: {params}"))?;
-            std::fs::canonicalize(cwd).map_err(|e| format!("{cwd}: {e}"))
-        })
-        .collect()
-}
-
 /// A directory `name` in the case directory, created, with symbolic links
 /// resolved (as a shell's `pwd -P` prints it).
 fn dir(ctx: &Ctx, name: &str) -> Result<PathBuf> {
@@ -75,220 +64,6 @@ fn expect_zones(out: &Output, header: &str, lines: &[&str], what: &str) -> Resul
     ensure!(out.dump.zones.as_deref() == Some(header), "{what}: zones {:?}, want {header}", out.dump.zones);
     ensure!(out.dump.zone_list == lines, "{what}: zone lines {:#?}", out.dump.zone_list);
     Ok(())
-}
-
-/// The spec's "Split to a terminal" and "Split to an agent", by their keys:
-/// each of the four from a shell's zone and from an agent's, the terminal
-/// splits running the default profile (`Shell`) and the agent splits the
-/// only agent profile (`Fake`), or the agent zone's own, each new zone
-/// focused; and the old `split_zone_right`, from an agent zone, splits a
-/// terminal.
-pub fn split_kinds(ctx: &Ctx) -> Result<Outcome> {
-    let (profile, received) = fake(ctx, "Fake", "from-shell", "")?;
-    let out = Run::new(ctx, "from-shell")
-        .config(&profile)
-        .key("ctrl-shift-e")
-        .action("focus_zone_left")
-        .key("ctrl-shift-o")
-        .key("ctrl-shift-alt-e")
-        .wait_for(READY)
-        .action("focus_zone_up")
-        .key("ctrl-shift-alt-o")
-        .wait_for(READY)
-        .dump_at(12.0)
-        .run()?;
-    waited(&out)?;
-    expect_zones(
-        &out,
-        "count=5 active=5",
-        &[
-            "id=1 rect=0,0,0.5,0.25 kind=terminal profile=\"Shell\"",
-            "id=5 rect=0,0.25,0.5,0.25 kind=agent profile=\"Fake\" active",
-            "id=3 rect=0,0.5,0.25,0.5 kind=terminal profile=\"Shell\"",
-            "id=4 rect=0.25,0.5,0.25,0.5 kind=agent profile=\"Fake\"",
-            "id=2 rect=0.5,0,0.5,1 kind=terminal profile=\"Shell\"",
-        ],
-        "from a shell",
-    )?;
-    ensure!(sessions_started(&received)?.len() == 2, "from a shell: {:?} agents started", sessions_started(&received)?);
-
-    let (profile, received) = fake(ctx, "Fake", "from-agent", "")?;
-    let out = Run::new(ctx, "from-agent")
-        .config(&profile)
-        .agent("Fake")
-        .wait_for(READY)
-        .key("ctrl-shift-e")
-        .action("focus_zone_left")
-        .key("ctrl-shift-o")
-        .action("focus_zone_up")
-        .key("ctrl-shift-alt-e")
-        .wait_for(READY)
-        .action("focus_zone_left")
-        .key("ctrl-shift-alt-o")
-        .wait_for(READY)
-        .dump_at(15.0)
-        .run()?;
-    waited(&out)?;
-    expect_zones(
-        &out,
-        "count=5 active=5",
-        &[
-            "id=1 rect=0,0,0.25,0.25 kind=agent profile=\"Fake\"",
-            "id=5 rect=0,0.25,0.25,0.25 kind=agent profile=\"Fake\" active",
-            "id=4 rect=0.25,0,0.25,0.5 kind=agent profile=\"Fake\"",
-            "id=3 rect=0,0.5,0.5,0.5 kind=terminal profile=\"Shell\"",
-            "id=2 rect=0.5,0,0.5,1 kind=terminal profile=\"Shell\"",
-        ],
-        "from an agent",
-    )?;
-    ensure!(sessions_started(&received)?.len() == 3, "from an agent: {:?} agents started", sessions_started(&received)?);
-
-    let (profile, received) = fake(ctx, "Fake", "old-name", "")?;
-    let out = Run::new(ctx, "old-name")
-        .config(&profile)
-        .agent("Fake")
-        .wait_for(READY)
-        .action("split_zone_right")
-        .send("echo old-$((1+1))\r")
-        .wait_for("old-2")
-        .dump_at(7.0)
-        .run()?;
-    waited(&out)?;
-    expect_zones(
-        &out,
-        "count=2 active=2",
-        &["id=1 rect=0,0,0.5,1 kind=agent profile=\"Fake\"", "id=2 rect=0.5,0,0.5,1 kind=terminal profile=\"Shell\" active"],
-        "split_zone_right",
-    )?;
-    ensure!(sessions_started(&received)?.len() == 1, "split_zone_right started an agent");
-    Ok(Outcome::Pass)
-}
-
-/// The rows of the open palette, after its header, as `(label, detail)`.
-fn palette_rows(out: &Output) -> Vec<(&str, &str)> {
-    out.dump.palette.iter().skip(1).map(|row| row.split_once("  ").unwrap_or((row.as_str(), ""))).collect()
-}
-
-/// The spec's "Several profiles of the kind" and "Split with a chosen
-/// profile": with two agent profiles and neither the default, Split Agent
-/// Right from a shell asks with a palette of both, in the config's order;
-/// the list actions choose the second, which splits the shell's zone; and
-/// escape splits nothing. Split Right With Profile… lists every profile,
-/// the default first, and a second terminal profile chosen there splits
-/// the zone with it. With no agent profile, Split Agent Right splits
-/// nothing and says so on the config line.
-pub fn split_ask(ctx: &Ctx) -> Result<Outcome> {
-    let (first, _) = fake(ctx, "Fake", "fake", "")?;
-    let (second, received) = fake(ctx, "Fake2", "fake2", "")?;
-    let work = "\n[[profiles]]\nname = \"Work\"\ncommand = \"bash\"\nargs = [\"--norc\", \"--noprofile\"]\n";
-    let config = format!("{first}{second}{work}");
-
-    let out = Run::new(ctx, "ask").config(&config).key("ctrl-shift-alt-e").dump_at(3.5).run()?;
-    ensure!(out.dump.palette.first().is_some_and(|l| l == "list query=\"\" highlighted=0"), "the palette: {:?}", out.dump.palette);
-    let rows = palette_rows(&out);
-    ensure!(
-        rows.len() == 2 && rows[0].0 == "Fake" && rows[1].0 == "Fake2" && rows.iter().all(|(_, d)| d.starts_with("agent · ")),
-        "the agent profiles' rows: {rows:?}"
-    );
-    ensure!(out.dump.focus.as_deref() == Some("palette"), "focus: {:?}", out.dump.focus);
-    ensure!(out.dump.zones.is_none(), "split before a choice: {:?}", out.dump.zones);
-
-    let out = Run::new(ctx, "choose")
-        .config(&config)
-        .key("ctrl-shift-alt-e")
-        .action("list_down")
-        .action("list_confirm")
-        .wait_for(READY)
-        .dump_at(7.0)
-        .run()?;
-    waited(&out)?;
-    ensure!(out.dump.palette.is_empty(), "the palette is still open: {:?}", out.dump.palette);
-    expect_zones(
-        &out,
-        "count=2 active=2",
-        &["id=1 rect=0,0,0.5,1 kind=terminal profile=\"Shell\"", "id=2 rect=0.5,0,0.5,1 kind=agent profile=\"Fake2\" active"],
-        "Fake2 chosen",
-    )?;
-    ensure!(sessions_started(&received)?.len() == 1, "Fake2's agent didn't start");
-
-    let out = Run::new(ctx, "escape").config(&config).key("ctrl-shift-alt-e").key("escape").dump_at(4.5).run()?;
-    ensure!(out.dump.palette.is_empty(), "the palette is still open: {:?}", out.dump.palette);
-    ensure!(out.dump.zones.is_none(), "escape split the zone: {:?}", out.dump.zones);
-    ensure!(out.dump.focus.as_deref() == Some("terminal"), "focus after escape: {:?}", out.dump.focus);
-
-    let out = Run::new(ctx, "with-profile").config(&config).action("split_right_with_profile").dump_at(3.5).run()?;
-    let labels: Vec<&str> = palette_rows(&out).iter().map(|(label, _)| *label).collect();
-    ensure!(labels == ["Shell", "Fake", "Fake2", "Work"], "Split Right With Profile…'s rows: {:?}", out.dump.palette);
-
-    let out = Run::new(ctx, "with-work")
-        .config(&config)
-        .action("split_right_with_profile")
-        .send("Work")
-        .action("list_confirm")
-        .send("echo work-$((6*7))\r")
-        .dump_when("work-42")
-        .dump_at(8.0)
-        .run()?;
-    waited(&out)?;
-    expect_zones(
-        &out,
-        "count=2 active=2",
-        &["id=1 rect=0,0,0.5,1 kind=terminal profile=\"Shell\"", "id=2 rect=0.5,0,0.5,1 kind=terminal profile=\"Work\" active"],
-        "Work chosen",
-    )?;
-
-    let out = Run::new(ctx, "refused").key("ctrl-shift-alt-e").dump_at(3.5).run()?;
-    ensure!(out.dump.zones.is_none(), "split with no agent profile: {:?}", out.dump.zones);
-    ensure!(out.dump.palette.is_empty(), "a palette with no agent profile: {:?}", out.dump.palette);
-    ensure!(
-        out.dump.config.as_deref().is_some_and(|line| line.contains("no agent profile to split with")),
-        "the config line: {:?}",
-        out.dump.config
-    );
-    Ok(Outcome::Pass)
-}
-
-/// The spec's "Split starts in the split zone's directory": an agent split
-/// of a shell that has changed directory starts its session there, though
-/// its profile sets `cwd`; and a terminal split of an agent zone starts in
-/// the directory the agent's session started in, its profile's.
-pub fn split_directory(ctx: &Ctx) -> Result<Outcome> {
-    let (shell_dir, profile_dir) = (dir(ctx, "shell-dir")?, dir(ctx, "profile-dir")?);
-    let extra = format!("cwd = '{}'\n", profile_dir.display());
-
-    let (profile, received) = fake(ctx, "Fake", "beside-shell", &extra)?;
-    let out = Run::new(ctx, "agent-split")
-        .config(&profile)
-        .send(&format!("cd '{}'\r", shell_dir.display()))
-        .key("ctrl-shift-alt-e")
-        .wait_for(READY)
-        .dump_at(6.0)
-        .run()?;
-    waited(&out)?;
-    ensure!(out.dump.zones.as_deref() == Some("count=2 active=2"), "zones: {:?}", out.dump.zones);
-    let dirs = session_dirs(&received)?;
-    ensure!(dirs == [shell_dir.clone()], "the agent split's session started in {dirs:?}, not the shell's {shell_dir:?}");
-
-    let (profile, received) = fake(ctx, "Fake", "in-agent-dir", &extra)?;
-    let out = Run::new(ctx, "terminal-split")
-        .config(&profile)
-        .agent("Fake")
-        .wait_for(READY)
-        .key("ctrl-shift-e")
-        .send(&format!("[ \"$(pwd -P)\" = '{}' ] && echo same-$((1+1))\r", profile_dir.display()))
-        .wait_for("same-2")
-        .dump_at(7.0)
-        .run()?;
-    waited(&out)?;
-    expect_zones(
-        &out,
-        "count=2 active=2",
-        &["id=1 rect=0,0,0.5,1 kind=agent profile=\"Fake\"", "id=2 rect=0.5,0,0.5,1 kind=terminal profile=\"Shell\" active"],
-        "a terminal split of an agent",
-    )?;
-    let dirs = session_dirs(&received)?;
-    ensure!(dirs == [profile_dir.clone()], "the agent's session started in {dirs:?}, not its profile's {profile_dir:?}");
-    Ok(Outcome::Pass)
 }
 
 /// The spec's "Mixed tab restored" and "Mixed layout swept": a tab of a
@@ -409,39 +184,6 @@ pub fn mixed_themes(ctx: &Ctx) -> Result<Outcome> {
         }
         expect_dominant(image, &format!("{what}: the tab's face"), Strip::window(image, scale).face(0), *face)?;
     }
-    Ok(Outcome::Pass)
-}
-
-/// The spec's "Login zone can't be split": in a terminal login's zone,
-/// which has focus while its program runs, the four split keys and Split
-/// Right With Profile… split nothing and open no palette.
-pub fn login_no_split(ctx: &Ctx) -> Result<Outcome> {
-    let received = ctx.dir.join("received.jsonl");
-    let env = ctx.dir.join("login.env");
-    let never = ctx.dir.join("never");
-    let agent = Script::login_at_start(&received, TERMINAL_LOGIN);
-    let profile = with_terminal_login(agent, &env, &[format!("wait-file {}", never.display())]).profile(ctx, "login")?;
-    let out = Run::new(ctx, "run")
-        .config(&profile)
-        .agent("Fake")
-        .wait_for(TERMINAL_CHOICE)
-        .key("tab")
-        .key("space")
-        .key("tab")
-        .key("enter")
-        .key("ctrl-shift-e")
-        .key("ctrl-shift-o")
-        .key("ctrl-shift-alt-e")
-        .key("ctrl-shift-alt-o")
-        .action("split_right_with_profile")
-        .dump_at(12.0)
-        .run()?;
-    waited(&out)?;
-    ensure!(env.exists(), "the login program didn't run");
-    ensure!(out.dump.zones.as_deref() == Some("count=2 active=2"), "zones: {:?} {:?}", out.dump.zones, out.dump.zone_list);
-    ensure!(out.dump.zone_list[1].contains(" kind=terminal "), "the login zone: {:?}", out.dump.zone_list);
-    ensure!(out.dump.palette.is_empty(), "a palette opened: {:?}", out.dump.palette);
-    ensure!(out.dump.focus.as_deref() == Some("terminal"), "focus: {:?}", out.dump.focus);
     Ok(Outcome::Pass)
 }
 

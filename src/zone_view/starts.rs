@@ -5,9 +5,10 @@
 //! arguments a start always made; a test's ([`TestStarts`]) records what
 //! each start asked for and gives the zone the test made.
 //!
-//! This is wiring, not a decision (`fcis R1`): which profile, directory and
-//! kind to start is decided before a start reaches it, by the pure code that
-//! always decided it, and a [`NewAgent`] carries that result as it is.
+//! This is wiring, not a decision (`fcis R1`): which profile, directory,
+//! command and kind to start is decided before a start reaches it, by the
+//! pure code that always decided it, and a [`NewAgent`] or a
+//! [`NewTerminal`] carries that result as it is.
 
 use std::path::PathBuf;
 #[cfg(test)]
@@ -23,16 +24,19 @@ use crate::FirstPrompt;
 use crate::agent::Agent;
 use crate::agent::model::LaunchChoice;
 use crate::agent::spawn::OpenedBy;
-use crate::config::Profile;
+use crate::config::{Config, Profile};
 use crate::server::Host;
+use crate::terminal::Terminal;
+#[cfg(test)]
+use crate::terminal::Sink;
 
-/// How the window starts a new zone's agent: on the terminal server, or as
-/// a test says.
+/// How the window starts a new zone's session: on the terminal server, or
+/// as a test says.
 #[derive(Clone)]
 pub enum Starts {
-    /// On the terminal server of the zone's host, as Brindle runs:
-    /// [`Agent::spawn`], [`Agent::spawn_choosing`] or
-    /// [`Agent::spawn_continuing`].
+    /// On the terminal server of the zone's host, as Brindle runs: an
+    /// agent's with [`Agent::spawn`], [`Agent::spawn_choosing`] or
+    /// [`Agent::spawn_continuing`], a terminal's with [`Terminal::spawn`].
     Server,
     /// A test's: each start is recorded, and the test makes the zone.
     #[cfg(test)]
@@ -61,6 +65,22 @@ pub enum NewAgent {
     Continuing { profile: Profile, host: Host, cwd: Option<PathBuf>, conversation: String },
 }
 
+/// What a new terminal zone was asked to start: [`Terminal::spawn`]'s
+/// arguments, as the code that decided the start gave them. A terminal has
+/// one way to start, so this is the one shape.
+#[derive(Clone, Debug)]
+pub struct NewTerminal {
+    /// The profile whose program runs, and whose theme the terminal takes.
+    pub profile: Profile,
+    /// The host whose terminal server runs the session: the tab's.
+    pub host: Host,
+    /// A program and its arguments run in place of the profile's
+    /// (`brindle terminal -e`).
+    pub command: Option<(String, Vec<String>)>,
+    /// The directory it starts in; `None`: as the profile says, else home.
+    pub cwd: Option<PathBuf>,
+}
+
 impl Starts {
     /// The agent `request` asks for, its session starting.
     pub fn agent(&self, request: NewAgent, cx: &mut App) -> Entity<Agent> {
@@ -78,6 +98,18 @@ impl Starts {
             },
             #[cfg(test)]
             Self::Test(test) => test.agent(request, cx),
+        }
+    }
+
+    /// The terminal `request` asks for under `config`, its session starting.
+    pub fn terminal(&self, request: NewTerminal, config: &Config, cx: &mut App) -> Entity<Terminal> {
+        match self {
+            Self::Server => {
+                let NewTerminal { profile, host, command, cwd } = request;
+                cx.new(|cx| Terminal::spawn(&profile, &host, command, cwd, config, cx))
+            }
+            #[cfg(test)]
+            Self::Test(test) => test.terminal(request, config, cx),
         }
     }
 }
@@ -109,25 +141,85 @@ impl NewAgent {
     }
 }
 
+#[cfg(all(test, any(target_os = "linux", windows)))]
+impl NewTerminal {
+    /// What [`Terminal::spawn`] sends the terminal server for this start
+    /// under `config`, with `home` as the home directory: the program and
+    /// its arguments, the directory, and the environment
+    /// (`terminal::spawn_request`, which the spawn calls with the same
+    /// arguments).
+    pub fn spawn_request(&self, config: &Config, home: Option<PathBuf>) -> crate::server::client::SpawnRequest {
+        let (profile, host, command, cwd) = (&self.profile, &self.host, self.command.clone(), self.cwd.clone());
+        crate::terminal::spawn_request(profile, host, command, cwd, config, home).0
+    }
+}
+
+/// One start a [`TestStarts`] was asked for, of either kind.
+#[cfg(test)]
+#[derive(Clone, Debug)]
+pub enum Asked {
+    Agent(NewAgent),
+    Terminal(NewTerminal),
+}
+
 /// What makes a test's agent zone for a start: given what was asked, in the
 /// app.
 #[cfg(test)]
 pub type MakeAgent = Box<dyn Fn(&NewAgent, &mut App) -> Entity<Agent>>;
 
+/// What makes a test's terminal for a start: given what was asked and the
+/// config it was asked under, in the app.
+#[cfg(test)]
+pub type MakeTerminal = Box<dyn Fn(&NewTerminal, &Config, &mut App) -> Entity<Terminal>>;
+
 /// A test's [`Starts`]: what each start asked for, in order, and the test's
-/// own way of making an agent zone for it (one over fake requests, or over
-/// a real core).
+/// own way of making a zone for it: an agent zone as the test says (one
+/// over fake requests, or over a real core), a terminal fed by the test
+/// ([`Terminal::fed`], design D5) unless the test says otherwise.
 #[cfg(test)]
 pub struct TestStarts {
-    asked: RefCell<Vec<NewAgent>>,
+    asked: RefCell<Vec<Asked>>,
     agent: MakeAgent,
+    /// `None`: a fed terminal, its sink kept in `sinks`.
+    terminal: Option<MakeTerminal>,
+    sinks: RefCell<Vec<Sink>>,
 }
 
 #[cfg(test)]
 impl TestStarts {
-    /// Starts that make each agent with `agent`, given what was asked.
+    /// Starts that make each agent with `agent`, given what was asked, and
+    /// each terminal fed by the test, in the asking profile's theme: its
+    /// sink is the test's ([`TestStarts::take_sinks`]).
     pub fn new(agent: impl Fn(&NewAgent, &mut App) -> Entity<Agent> + 'static) -> Rc<Self> {
-        Rc::new(Self { asked: RefCell::default(), agent: Box::new(agent) })
+        Rc::new(Self { asked: RefCell::default(), agent: Box::new(agent), terminal: None, sinks: RefCell::default() })
+    }
+
+    /// Starts whose terminals are each fed by the test, for a test that
+    /// starts no agent (one that does fails, naming it).
+    pub fn fed() -> Rc<Self> {
+        Self::new(|asked, _| panic!("this test starts no agent: {asked:?}"))
+    }
+
+    /// Starts that make each terminal with `terminal`, given what was asked
+    /// and the config, for a test that starts no agent.
+    pub fn terminals(terminal: impl Fn(&NewTerminal, &Config, &mut App) -> Entity<Terminal> + 'static) -> Rc<Self> {
+        Self::both(|asked, _| panic!("this test starts no agent: {asked:?}"), terminal)
+    }
+
+    /// Starts that make each agent with `agent` and each terminal with
+    /// `terminal`, given what was asked (and the config): a test whose
+    /// zones of both kinds are its own, such as agents and shells on one
+    /// real core.
+    pub fn both(
+        agent: impl Fn(&NewAgent, &mut App) -> Entity<Agent> + 'static,
+        terminal: impl Fn(&NewTerminal, &Config, &mut App) -> Entity<Terminal> + 'static,
+    ) -> Rc<Self> {
+        Rc::new(Self {
+            asked: RefCell::default(),
+            agent: Box::new(agent),
+            terminal: Some(Box::new(terminal)),
+            sinks: RefCell::default(),
+        })
     }
 
     /// The [`Starts`] a `Workspace` is given.
@@ -135,14 +227,66 @@ impl TestStarts {
         Starts::Test(self.clone())
     }
 
-    /// What the starts were asked for since the last take, in order.
-    pub fn take_asked(&self) -> Vec<NewAgent> {
+    /// What the starts were asked for since the last take, of both kinds,
+    /// in order.
+    pub fn take_asked(&self) -> Vec<Asked> {
         std::mem::take(&mut *self.asked.borrow_mut())
+    }
+
+    /// What the agent starts were asked for since the last take, in order;
+    /// fails the test, naming them, when a terminal start is among them.
+    pub fn take_agents(&self) -> Vec<NewAgent> {
+        let asked = self.take_asked();
+        let agents: Vec<NewAgent> = asked
+            .iter()
+            .filter_map(|start| match start {
+                Asked::Agent(agent) => Some(agent.clone()),
+                Asked::Terminal(_) => None,
+            })
+            .collect();
+        assert_eq!(agents.len(), asked.len(), "a terminal start among the agent starts: {asked:?}");
+        agents
+    }
+
+    /// What the terminal starts were asked for since the last take, in
+    /// order; fails the test, naming them, when an agent start is among
+    /// them.
+    pub fn take_terminals(&self) -> Vec<NewTerminal> {
+        let asked = self.take_asked();
+        let terminals: Vec<NewTerminal> = asked
+            .iter()
+            .filter_map(|start| match start {
+                Asked::Terminal(terminal) => Some(terminal.clone()),
+                Asked::Agent(_) => None,
+            })
+            .collect();
+        assert_eq!(terminals.len(), asked.len(), "an agent start among the terminal starts: {asked:?}");
+        terminals
+    }
+
+    /// The sinks of the fed terminals made since the last take, in start
+    /// order: what the test writes to one reaches that terminal as its
+    /// session's output.
+    pub fn take_sinks(&self) -> Vec<Sink> {
+        std::mem::take(&mut *self.sinks.borrow_mut())
     }
 
     fn agent(&self, request: NewAgent, cx: &mut App) -> Entity<Agent> {
         let agent = (self.agent)(&request, cx);
-        self.asked.borrow_mut().push(request);
+        self.asked.borrow_mut().push(Asked::Agent(request));
         agent
+    }
+
+    fn terminal(&self, request: NewTerminal, config: &Config, cx: &mut App) -> Entity<Terminal> {
+        let terminal = match &self.terminal {
+            Some(make) => make(&request, config, cx),
+            None => {
+                let (terminal, sink) = Terminal::fed(config.profile_theme(&request.profile), config, cx);
+                self.sinks.borrow_mut().push(sink);
+                terminal
+            }
+        };
+        self.asked.borrow_mut().push(Asked::Terminal(request));
+        terminal
     }
 }

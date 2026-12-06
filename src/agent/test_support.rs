@@ -3,6 +3,7 @@
 //! and an agent fed through a real sink.
 
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,7 +18,7 @@ use crate::agent::sink::Sink;
 use crate::agent::spawn::{AgentRestartRequest, AgentSpawnRequest};
 use crate::agent::transcript::{AgentState, Entry, EntryId, Event};
 use crate::agent::{Agent, Connect, Requests};
-use crate::config::{Config, ConfigReport};
+use crate::config::{Config, ConfigReport, Profile};
 use crate::server::{AgentStart, Host};
 use crate::server::SessionKey;
 use brindle_remote_protocol::client::{OptionValue, PromptAttachment, UploadKind};
@@ -35,6 +36,22 @@ pub fn app() -> TestAppContext {
         cx.set_global(Settings::new(Config::default(), ConfigReport::default(), Vec::new()));
     });
     cx
+}
+
+/// An agent of `profile` on this machine over `feed` and `requests`, in
+/// `directory`, continuing in new sessions through `connect`, made as a
+/// spawn makes its zone (`Agent::linked`): its command, the one a terminal
+/// login runs again, is the profile's.
+pub fn linked(
+    model: ChatModel,
+    feed: crate::agent::sink::Feed,
+    requests: Box<dyn Requests>,
+    profile: &Profile,
+    directory: Option<PathBuf>,
+    connect: Connect,
+    cx: &mut gpui::Context<Agent>,
+) -> Agent {
+    Agent::linked(model, feed, Ok(requests), profile, &Host::Local, directory, connect, cx)
 }
 
 /// Makes the app's config `text`.
@@ -264,6 +281,20 @@ impl Zone {
     /// give a start (`zone_view::TestStarts`).
     pub fn started(profile: &str, first: Option<FirstPrompt>, cx: &mut App) -> Self {
         let mut zone = Self::made(profile, first, true, cx);
+        zone.sink.running();
+        zone
+    }
+
+    /// As [`Zone::started`], made as a spawn makes its zone
+    /// (`Agent::linked`) of `profile` on this machine, in `directory`: the
+    /// zone's command, the one a terminal login runs again, is the
+    /// profile's.
+    pub fn linked(profile: &Profile, first: Option<FirstPrompt>, directory: Option<PathBuf>, cx: &mut App) -> Self {
+        let profile = profile.clone();
+        let mut zone = Self::assembled(cx, move |feed, requests, connect, cx| {
+            let model = ChatModel::new(profile.name.clone(), first);
+            linked(model, feed, Box::new(requests), &profile, directory, connect, cx)
+        });
         zone.sink.running();
         zone
     }

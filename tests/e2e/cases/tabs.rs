@@ -1,9 +1,9 @@
 //! The tab strip: its colours (the window's chrome tokens, the faces apart
 //! with no pill behind them, each in its own terminal's colours with no
-//! line), its `+`
-//! drawn legibly, and tab actions leaving focus where it was. (The strip as
-//! a keyboard stop is a `Workspace` test in
-//! `src/workspace/window_tests.rs`.) Pointer presses
+//! line), and its `+` drawn legibly. (The strip as a keyboard stop is a
+//! `Workspace` test in `src/workspace/window_tests.rs`, and tab actions
+//! leaving focus where it was one in `window_tests/started.rs`.) Pointer
+//! presses
 //! can't be posted on Linux, so a click on a tab or a button, and hovering
 //! for a tooltip, stay manual checks.
 
@@ -308,11 +308,6 @@ pub fn strip_colors(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
-/// A run starting in a bash tab whose `new_tab` opens another bash tab.
-fn shell(run: Run) -> Run {
-    run.profile("Shell").default_profile("Shell")
-}
-
 fn expect_active(out: &Output, count: usize, active: usize, what: &str) -> Result {
     let found = out.dump.tabs.iter().position(|(_, active)| *active);
     ensure!(
@@ -324,33 +319,4 @@ fn expect_active(out: &Output, count: usize, active: usize, what: &str) -> Resul
     Ok(())
 }
 
-fn expect_focus(out: &Output, place: &str, what: &str) -> Result {
-    ensure!(out.dump.focus.as_deref() == Some(place), "{what}: focus {:?}, want {place}", out.dump.focus);
-    Ok(())
-}
-
-/// `new_tab` and `close_tab` leave focus in the active tab's terminal, and
-/// a new tab opened while the strip has focus takes focus into its own.
-pub fn actions_keep_focus(ctx: &Ctx) -> Result<Outcome> {
-    let out = shell(Run::new(ctx, "new-tab")).action("new_tab").dump_at(step_time(1) + 1.5).run()?;
-    expect_active(&out, 2, 1, "after new_tab")?;
-    expect_focus(&out, "terminal", "after new_tab")?;
-
-    let out = shell(Run::new(ctx, "close-tab"))
-        .action("new_tab")
-        .action("close_tab")
-        .dump_at(step_time(2) + 1.5)
-        .run()?;
-    expect_active(&out, 1, 0, "after new_tab and close_tab")?;
-    expect_focus(&out, "terminal", "after close_tab")?;
-
-    let out = shell(Run::new(ctx, "from-strip"))
-        .action("focus_tab_strip")
-        .action("new_tab")
-        .dump_at(step_time(2) + 1.5)
-        .run()?;
-    expect_active(&out, 2, 1, "after new_tab from the strip")?;
-    expect_focus(&out, "terminal", "after new_tab from the strip")?;
-    Ok(Outcome::Pass)
-}
 
