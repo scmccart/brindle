@@ -315,6 +315,129 @@ pub fn agent_ssh(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
+/// The directory palette over SSH (OpenSpec change `agents-directory-picker`):
+/// the agent profile `Remote Agent` opened from a window with a local shell
+/// tab asks where first, lists the container's folders for a typed path (the
+/// lookups run on the container's server; this machine has no such
+/// directory), and the agent's `session/new` is in the folder chosen there.
+/// Skips like [`agent_ssh`].
+pub fn agent_directory(ctx: &Ctx) -> Result<Outcome> {
+    let needs = match Needs::check(ctx)? {
+        Ok(needs) => needs,
+        Err(skip) => return Ok(skip),
+    };
+    let Some(fake) = static_fake_agent()? else {
+        return Ok(Outcome::Skip(format!(
+            "the static fake ACP agent isn't built ({} is missing): run {}",
+            crate::common::fake_agent::STATIC_LINUX,
+            crate::common::fake_agent::STATIC_LINUX_BUILD
+        )));
+    };
+    ensure!(!Path::new("/srv/brindle-e2e/alpha").exists(), "this machine has the container's directory");
+    let ssh = Ssh::start(ctx, &needs.image, Net::Published)?;
+    let agent = "/usr/local/bin/brindle-fake-acp-agent";
+    let (script, sent) = ("/root/agent.script", "/root/sent.jsonl");
+    ssh.container.copy_to(&fake, agent)?;
+    ssh.container.exec(&["chmod", "755", agent])?;
+    ssh.container.exec(&["mkdir", "-p", "/srv/brindle-e2e/alpha", "/srv/brindle-e2e/alpine", "/srv/brindle-e2e/beta"])?;
+    let script_file = super::agent::Script::ready(Path::new(sent)).write(ctx, "agent")?;
+    ssh.container.copy_to(&script_file, script)?;
+
+    let config = ssh.agent_profile(AGENT_PROFILE, agent, script);
+    let out = needs
+        .run(ctx, "directory", &config)
+        .action("new_tab_with_profile_2")
+        .wait_for_dump("--- palette directory profile=\"Remote Agent\"")
+        .send("/srv/brindle-e2e/alph")
+        .wait_for_dump("/srv/brindle-e2e/alpha")
+        .action("list_down")
+        .action("list_confirm")
+        .wait_for(super::agent::READY)
+        .dump_after_last_step(4.0)
+        .run()?;
+    super::agent::waited(&out)?;
+    let cwd = out.dump.agent_field("cwd").map(str::to_string);
+    ensure!(
+        cwd.as_deref().is_some_and(|cwd| cwd.contains("/srv/brindle-e2e/alpha")),
+        "the zone's directory: {:?}",
+        out.dump.agent
+    );
+    let recorded = ssh.container.exec(&["cat", sent])?;
+    ensure!(
+        recorded.lines().any(|line| line.contains("\"session/new\"") && line.contains("\"cwd\":\"/srv/brindle-e2e/alpha\"")),
+        "the agent's session/new wasn't in the chosen folder: {recorded}"
+    );
+    Ok(Outcome::Pass)
+}
+
+/// A split of a local shell zone with an agent profile on the container
+/// asks where the agent starts, as its zone inherits nothing there: escape
+/// leaves the tab whole and starts nothing; a choice splits the zone, and the
+/// agent starts in the folder chosen (OpenSpec change
+/// `agents-directory-picker`). Skips like [`agent_ssh`].
+pub fn agent_split_asks(ctx: &Ctx) -> Result<Outcome> {
+    let needs = match Needs::check(ctx)? {
+        Ok(needs) => needs,
+        Err(skip) => return Ok(skip),
+    };
+    let Some(fake) = static_fake_agent()? else {
+        return Ok(Outcome::Skip(format!(
+            "the static fake ACP agent isn't built ({} is missing): run {}",
+            crate::common::fake_agent::STATIC_LINUX,
+            crate::common::fake_agent::STATIC_LINUX_BUILD
+        )));
+    };
+    let ssh = Ssh::start(ctx, &needs.image, Net::Published)?;
+    let agent = "/usr/local/bin/brindle-fake-acp-agent";
+    let (script, sent) = ("/root/agent.script", "/root/sent.jsonl");
+    ssh.container.copy_to(&fake, agent)?;
+    ssh.container.exec(&["chmod", "755", agent])?;
+    ssh.container.exec(&["mkdir", "-p", "/srv/brindle-e2e/alpha"])?;
+    let script_file = super::agent::Script::ready(Path::new(sent)).write(ctx, "agent")?;
+    ssh.container.copy_to(&script_file, script)?;
+    let config = ssh.agent_profile(AGENT_PROFILE, agent, script);
+
+    let escaped = needs
+        .run(ctx, "escaped", &config)
+        .send("echo local-$((1+1))\r")
+        .wait_for("local-2")
+        .action("split_right_with_profile")
+        .send(AGENT_PROFILE)
+        .action("list_confirm")
+        .wait_for_dump("--- palette directory profile=\"Remote Agent\"")
+        .key("escape")
+        .dump_after_last_step(2.0)
+        .run()?;
+    super::agent::waited(&escaped)?;
+    ensure!(escaped.dump.zone_list.len() <= 1, "escape split the tab: {:#?}", escaped.dump.zone_list);
+    ensure!(escaped.dump.palette.is_empty(), "the palette is open: {:?}", escaped.dump.palette);
+    ensure!(ssh.container.exec(&["sh", "-c", &format!("test ! -e {sent} && echo none")])?.contains("none"), "the agent started");
+
+    let chosen = needs
+        .run(ctx, "chosen", &config)
+        .send("echo local-$((1+1))\r")
+        .wait_for("local-2")
+        .action("split_right_with_profile")
+        .send(AGENT_PROFILE)
+        .action("list_confirm")
+        .wait_for_dump("--- palette directory profile=\"Remote Agent\"")
+        .send("/srv/brindle-e2e/alph")
+        .wait_for_dump("/srv/brindle-e2e/alpha")
+        .action("list_down")
+        .action("list_confirm")
+        .wait_for(super::agent::READY)
+        .dump_after_last_step(4.0)
+        .run()?;
+    super::agent::waited(&chosen)?;
+    ensure!(chosen.dump.zone_list.len() == 2, "the zone was split: {:#?}", chosen.dump.zone_list);
+    let recorded = ssh.container.exec(&["cat", sent])?;
+    ensure!(
+        recorded.lines().any(|line| line.contains("\"session/new\"") && line.contains("\"cwd\":\"/srv/brindle-e2e/alpha\"")),
+        "the agent's session/new wasn't in the chosen folder: {recorded}"
+    );
+    Ok(Outcome::Pass)
+}
+
 /// A terminal login over SSH: an agent profile on the container (an SSH
 /// host profile, so its terminal method isn't withheld) whose agent needs
 /// a login at the start offers the method; enter opens the login zone,

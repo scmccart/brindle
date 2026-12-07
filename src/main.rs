@@ -1864,7 +1864,7 @@ fn record_session(state_dir: Option<PathBuf>, cx: &mut App) {
                 let (file, ticket) = (ticking.clone(), ticking.ticket());
                 cx.background_executor().spawn(async move { write(&file, &text, ticket) }).detach();
             }
-            if let Some(recent_file) = recent_ticking.as_ref().filter(|_| ticks % 2 == 0) {
+            if let Some(recent_file) = recent_ticking.as_ref().filter(|_| ticks.is_multiple_of(2)) {
                 let Ok(text) = cx.update(|cx| cx.update_global(|store: &mut session::RecentStore, _| store.pending_write())) else {
                     break;
                 };

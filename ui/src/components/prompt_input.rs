@@ -279,6 +279,13 @@ pub fn first_line(text: &str) -> &str {
 /// How long the spinner takes for a turn.
 const SPIN: Duration = Duration::from_millis(1000);
 
+/// A short text for the bottom addon and the full text its tooltip gives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place {
+    pub text: SharedString,
+    pub full: SharedString,
+}
+
 pub struct PromptInput {
     area: Entity<TextArea>,
     status: PromptStatus,
@@ -286,6 +293,9 @@ pub struct PromptInput {
     /// The owner's attachments, in a row under the queue row.
     attachments: Vec<AttachmentItem>,
     reason: Option<SharedString>,
+    /// The owner's note on where the session works: muted text in the
+    /// bottom addon, with the full text in its tooltip.
+    place: Option<Place>,
     /// The reason line's action buttons, in order.
     actions: Vec<PromptAction>,
     /// The owner draws the actions ([`PromptInput::set_actions_shown`]).
@@ -356,6 +366,7 @@ impl PromptInput {
             queued: None,
             attachments: Vec::new(),
             reason: None,
+            place: None,
             actions: Vec::new(),
             actions_hidden: false,
             suggestions: None,
@@ -455,6 +466,18 @@ impl PromptInput {
             self.reason = reason;
             cx.notify();
         }
+    }
+
+    /// The muted text after the reason (an agent zone's directory).
+    pub fn set_place(&mut self, place: Option<Place>, cx: &mut Context<Self>) {
+        if self.place != place {
+            self.place = place;
+            cx.notify();
+        }
+    }
+
+    pub fn place(&self) -> Option<&Place> {
+        self.place.as_ref()
     }
 
     pub fn reason(&self) -> Option<&SharedString> {
@@ -1055,6 +1078,16 @@ impl Render for PromptInput {
                 .child(InputGroupText::new(self.reason.clone().unwrap_or_default()).debug_selector("prompt-reason"))
                 .children(action)
         });
+        let place = self.place.clone().map(|place| {
+            let scope = cx.scoped_theme();
+            div()
+                .id("prompt-place")
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .tooltip_with(move |_, _| Tooltip::new(place.full.clone()).in_scope(scope))
+                .child(InputGroupText::new(place.text.clone()).debug_selector("prompt-place-text"))
+        });
         div()
             .flex()
             .flex_col()
@@ -1090,7 +1123,7 @@ impl Render for PromptInput {
                     )
                     .child(InputGroupTextarea::new(&self.area)),
                     )
-                    .child(InputGroupAddon::new(InputGroupAlign::BlockEnd).children(reason).child(tools)),
+                    .child(InputGroupAddon::new(InputGroupAlign::BlockEnd).children(reason).children(place).child(tools)),
             )
     }
 }

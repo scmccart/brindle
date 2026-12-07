@@ -72,6 +72,16 @@ fn batch_form(cause: &str) -> Option<String> {
     Some(rest[..rest.find('`')?].to_string())
 }
 
+/// The core's refusal of a directory a person chose says the directory
+/// isn't one "here"; the zone says where (OpenSpec change
+/// `agents-directory-picker` decision 8), the endpoint it runs on.
+fn named_endpoint(cause: &str, endpoint: &str) -> String {
+    match cause.strip_suffix(" isn't a directory here") {
+        Some(dir) => format!("{dir} isn't a directory on {endpoint}"),
+        None => cause.to_string(),
+    }
+}
+
 /// The alert for `phase` and the session's `life`, or none while the zone
 /// works (design.md decision 13): the action, then the cause. The two
 /// `Failed` rows differ only by `life`: ended, it is a version mismatch's,
@@ -91,10 +101,13 @@ pub fn failure_text(phase: &AgentPhase, life: SessionLife, names: Names<'_>, log
         AgentPhase::NotStarted(StartFailure::NoServer(cause)) => {
             Some(alert(format!("Brindle could not start the agent {}: {cause}", names.command), true, None))
         }
-        AgentPhase::NotStarted(StartFailure::Refused { command, cause }) => Some(Alert {
-            mono: batch_form(cause),
-            ..alert(format!("Brindle could not start the agent {command}: {cause}"), true, None)
-        }),
+        AgentPhase::NotStarted(StartFailure::Refused { command, cause }) => {
+            let cause = named_endpoint(cause, names.endpoint);
+            Some(Alert {
+                mono: batch_form(&cause),
+                ..alert(format!("Brindle could not start the agent {command}: {cause}"), true, None)
+            })
+        }
         AgentPhase::NotStarted(StartFailure::TooOld { endpoint }) => Some(alert(too_old_text(endpoint), true, None)),
         // A login running says so on its row, not in an alert.
         AgentPhase::Live(
@@ -438,6 +451,10 @@ mod tests {
         assert_eq!(alert.text, format!("Brindle could not start the agent npx: {cause}"));
         assert_eq!(alert.mono.as_deref(), Some("cmd /c npx acp"));
         assert!(alert.destructive);
+        // A directory a person chose that is gone: the zone names its endpoint.
+        let gone = StartFailure::Refused { command: "fake".into(), cause: "/srv/old isn't a directory here".into() };
+        let alert = failure_text(&AgentPhase::NotStarted(gone), SessionLife::Open, names, false).unwrap();
+        assert_eq!(alert.text, "Brindle could not start the agent fake: /srv/old isn't a directory on A8");
         let plain = StartFailure::Refused { command: "fake".into(), cause: "not found".into() };
         assert_eq!(failure_text(&AgentPhase::NotStarted(plain), SessionLife::Open, names, false).unwrap().mono, None);
 

@@ -604,6 +604,7 @@ impl Agent {
     ) -> Self {
         let (shared, taker, events) = feed.split();
         let mut model = model;
+        model.set_directory(directory.as_ref().map(|dir| dir.to_string_lossy().into_owned()));
         if let Some(settings) = cx.try_global::<Settings>() {
             model.set_policy(ToolPolicy::of(&settings.config.agent));
             model.set_plan_policy(settings.config.agent.plan_details);
@@ -775,6 +776,7 @@ impl Agent {
         let link = (self.connect)(self.host.clone(), AgentStart::Spawn(request), sink);
         self.command = profile.command.clone().unwrap_or_default();
         self.model.set_command(agent_command(profile, &self.host));
+        self.model.set_directory(Some(directory.to_string_lossy().into_owned()));
         self.directory = Some(directory);
         let (shared, taker, events) = feed.split();
         self.shared = shared;
@@ -1577,6 +1579,11 @@ impl Agent {
             cx.emit(ZoneEvent::TitleChanged);
             cx.notify();
         }
+    }
+
+    /// The endpoint the zone runs on.
+    pub fn host(&self) -> &Host {
+        &self.host
     }
 
     /// Where the session was started: the spawn's directory, or the one

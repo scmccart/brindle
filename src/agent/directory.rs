@@ -425,31 +425,34 @@ impl DirectoryModel {
 
     fn row_of(&self, row: &Row) -> PaletteRow {
         let show = |dir: &str| shown(dir, self.home.as_deref(), self.style);
-        let plain = |label: String, detail: Option<&str>, disabled: bool| PaletteRow {
+        // No row is disabled: a disabled row can't be highlighted, and a gone
+        // or refused one has to be (to be forgotten, or completed from); the
+        // model refuses to choose it ([`DirectoryModel::confirm`]).
+        let plain = |label: String, detail: Option<&str>| PaletteRow {
             label: label.into(),
             detail: detail.map(|d| d.to_string().into()),
             shortcut: None,
-            disabled,
+            disabled: false,
         };
         match row {
-            Row::Active(dir) => plain(show(dir), Some("active zone"), false),
+            Row::Active(dir) => plain(show(dir), Some("active zone")),
             Row::Recent { dir, check } => match check {
-                Check::Missing => plain(show(dir), Some("not found"), true),
-                Check::Failed(why) => plain(show(dir), Some(&format!("not checked: {why}")), false),
-                Check::Unchecked | Check::Checking | Check::There(_) => plain(show(dir), Some("recent"), false),
+                Check::Missing => plain(show(dir), Some("not found")),
+                Check::Failed(why) => plain(show(dir), Some(&format!("not checked: {why}"))),
+                Check::Unchecked | Check::Checking | Check::There(_) => plain(show(dir), Some("recent")),
             },
-            Row::Home => plain("~".to_string(), Some("home directory"), false),
+            Row::Home => plain("~".to_string(), Some("home directory")),
             Row::Typed => {
                 let text = self.typed.as_ref().map(|(path, _)| path.clone()).unwrap_or_default();
                 match self.typed.as_ref().map(|(_, state)| state) {
-                    Some(TypedState::Checking) | None => plain(text, Some("checking…"), false),
-                    Some(TypedState::Dir(_)) => plain(text, Some("directory"), false),
-                    Some(TypedState::Missing) => plain(text, Some("not found"), true),
-                    Some(TypedState::Unchecked(why)) => plain(text, Some(&format!("not checked: {why}")), false),
-                    Some(TypedState::Refused(why)) => plain(text, Some(why), true),
+                    Some(TypedState::Checking) | None => plain(text, Some("checking…")),
+                    Some(TypedState::Dir(_)) => plain(text, Some("directory")),
+                    Some(TypedState::Missing) => plain(text, Some("not found")),
+                    Some(TypedState::Unchecked(why)) => plain(text, Some(&format!("not checked: {why}"))),
+                    Some(TypedState::Refused(why)) => plain(text, Some(why)),
                 }
             }
-            Row::Folder(dir) => plain(dir.clone(), None, false),
+            Row::Folder(dir) => plain(dir.clone(), None),
         }
     }
 
@@ -562,6 +565,32 @@ impl DirectoryModel {
     }
 }
 
+/// How many characters of a directory a zone's label shows before it keeps
+/// only the last two components.
+const LABEL_WIDTH: usize = 40;
+
+/// A zone's directory as its label shows it (decision 16): the home
+/// directory as `~`, a path longer than [`LABEL_WIDTH`] characters cut to
+/// `…/` and its last two components, and a remote host named first
+/// (`A8:~/src/api`). `home` is the home directory in `dir`'s own spelling
+/// (known on this machine only).
+pub fn directory_label(dir: &str, home: Option<&str>, host: Option<&str>, style: PathStyle) -> String {
+    let shown = shown(dir, home, style);
+    let shown = if shown.chars().count() <= LABEL_WIDTH {
+        shown
+    } else {
+        let parts: Vec<&str> = shown.split(|c| is_sep(style, c)).filter(|part| !part.is_empty()).collect();
+        match parts.as_slice() {
+            [.., a, b] => format!("…/{a}/{b}"),
+            [..] => shown,
+        }
+    };
+    match host {
+        Some(host) => format!("{host}:{shown}"),
+        None => shown,
+    }
+}
+
 /// Whether two typed texts are the same: compared as written, so a lookup's
 /// answer is for exactly the text it echoes.
 fn same_text(a: &str, b: &str) -> bool {
@@ -656,7 +685,7 @@ mod tests {
         assert_eq!(model.confirm(0), Some(DirChoice::In("/home/u".into())));
         assert_eq!(model.confirm(1), Some(DirChoice::In("/a".into())));
         assert_eq!(model.confirm(3), Some(DirChoice::Home));
-        assert!(model.groups()[0].rows[missing].disabled);
+        assert!(!model.groups()[0].rows[missing].disabled, "so it can be highlighted and forgotten");
     }
 
     #[test]
@@ -814,6 +843,23 @@ mod tests {
         assert_eq!(model.forget(2).as_deref(), Some("/b"));
         assert_eq!(labels(&model), ["/c", "/a", "~"]);
         assert_eq!(model.forget(2), None, "home");
+    }
+
+    #[test]
+    fn a_zones_label_shortens_the_home_and_long_paths_and_names_a_remote_host() {
+        let home = Some("/home/u");
+        assert_eq!(directory_label("/home/u", home, None, POSIX), "~");
+        assert_eq!(directory_label("/home/u/src/api", home, None, POSIX), "~/src/api");
+        assert_eq!(directory_label("/srv/app", home, None, POSIX), "/srv/app");
+        let long = "/home/u/projects/clients/acme/services/billing/api";
+        assert_eq!(directory_label(long, home, None, POSIX), "…/billing/api");
+        assert_eq!(directory_label("/home/u/src/api", None, Some("A8"), POSIX), "A8:/home/u/src/api");
+        assert_eq!(directory_label("~/src/api", None, Some("A8"), POSIX), "A8:~/src/api");
+        assert_eq!(directory_label("C:\\Users\\u\\src", Some("C:\\Users\\u"), None, WINDOWS), "~/src");
+        assert_eq!(
+            directory_label("D:\\work\\clients\\acme\\services\\billing\\api", None, None, WINDOWS),
+            "…/billing/api"
+        );
     }
 
     #[test]

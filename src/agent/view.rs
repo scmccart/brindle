@@ -29,7 +29,7 @@ use gpui::{
 use brindle_ui::{
     Alert as UiAlert, AlertVariant, BubblePart, Button, ButtonSize, ButtonVariant, Confirmation, ConfirmationAction,
     ConfirmationState, ConfirmationTone, FocusScope, FocusStops, Icon, ItemKey, Marker, MarkerVariant, Message, MessageFrom,
-    MessageScroller, PageDirection, PromptAction, PromptFocus, PromptInput, PromptInputEvent, PromptStatus as UiStatus, Queued,
+    MessageScroller, PageDirection, PromptAction, PromptFocus, PromptInput, PromptPlace, PromptInputEvent, PromptStatus as UiStatus, Queued,
     Reasoning, Resend as UiResend, Response, RichBlock, TextAreaEvent, Tool, TooltipFor as _, TraceContent, TraceIcon,
     TraceText, RadioGroup, RadioItem, radio_focused,
 };
@@ -602,6 +602,18 @@ fn measure_of(font_size_override: Option<f32>, cx: &App) -> Measure {
         ui_family: settings.ui_font_family(),
         code_family: settings.font().family,
     }
+}
+
+/// The zone's directory as the prompt's bottom addon says it (OpenSpec
+/// change `agents-directory-picker` decision 16).
+fn place_of(agent: &Agent) -> Option<PromptPlace> {
+    let dir = agent.directory()?.to_string_lossy().into_owned();
+    let host = agent.host();
+    let style = host.path_style(crate::terminal::process::LOCAL_PATH_STYLE);
+    let home = dirs::home_dir().filter(|_| host.is_local()).map(|home| home.to_string_lossy().into_owned());
+    let remote = (!host.is_local()).then(|| host.name());
+    let text = crate::agent::directory::directory_label(&dir, home.as_deref(), remote.as_deref(), style);
+    Some(PromptPlace { text: text.into(), full: dir.into() })
 }
 
 /// An agent zone's view.
@@ -1214,6 +1226,7 @@ impl AgentView {
         let now = EpochSeconds(clock.as_secs());
         let next_change = agent.model().limits_note(now).and_then(|view| view.next_change);
         let context = agent.model().context(now).map(context_values_of);
+        let place = place_of(agent);
         let wanted = agent.model().drawn_images();
         let pictures = &self.pictures;
         let attachments = attachment_items(agent.model().attachments(), |bytes| pictures.get(bytes));
@@ -1221,6 +1234,7 @@ impl AgentView {
             self.build_picture(bytes, cx);
         }
         self.prompt.update(cx, |prompt, cx| {
+            prompt.set_place(place, cx);
             prompt.set_status(state.status, cx);
             prompt.set_queued(state.queued, cx);
             prompt.set_attachments(attachments, cx);

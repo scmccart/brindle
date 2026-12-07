@@ -2309,3 +2309,27 @@ fn a_send_with_an_image_lets_the_motion_clock_go_at_the_turns_end() {
     assert!(f.cx.debug_bounds("agent-working").is_none(), "none drawn");
     assert!(!running(&mut f), "the clock is let go");
 }
+
+/// A zone says where its session works (`agents-directory-picker`
+/// decision 16): muted text after the reason, the full path in its tooltip
+/// and in the dump's `--- agent` line; the home directory is `~`.
+#[test]
+fn the_prompt_says_where_the_session_works_and_the_dump_carries_the_full_path() {
+    let mut app = app();
+    set_config(FAKE_PROFILE, &mut app);
+    let home = dirs::home_dir().expect("a home directory");
+    let dir = home.join("src").join("api");
+    let profile = app.update(|cx| Settings::get(cx).config.profile("Fake").expect("the Fake profile").clone());
+    let zone = app.update(|cx| Zone::linked(&profile, None, Some(dir.clone()), cx));
+    let mut f = Fixture::over(zone, app);
+    f.settle();
+    let place = f.view.read_with(f.cx, |view, cx| view.prompt.read(cx).place().cloned()).expect("a place");
+    assert_eq!((place.text.as_str(), place.full.as_str()), ("~/src/api", dir.to_string_lossy().as_ref()));
+    assert!(f.cx.debug_bounds("prompt-place-text").is_some(), "drawn");
+    let agent = f.zone.agent.clone();
+    let line = f.cx.update(|_, cx| {
+        let agent = agent.read(cx);
+        agent.model().wait_text(&agent.offer(cx), &links::plan_here, wall_now())
+    });
+    assert!(line.contains(&format!(" cwd={:?}", dir.to_string_lossy())), "{line}");
+}

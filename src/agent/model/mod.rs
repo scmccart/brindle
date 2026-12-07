@@ -219,6 +219,8 @@ pub struct ChatModel {
     conversation: Option<Conversation>,
     /// The agent profile's command, which a terminal login runs again.
     command: AgentCommand,
+    /// Where the session was started, as its host spells it, for the dump.
+    directory: Option<String>,
     /// What the zone says beside the login row: a refused `AGENT_LOGIN`,
     /// or how a terminal login's program ended.
     login_note: Option<String>,
@@ -324,6 +326,7 @@ impl ChatModel {
             endpoint_note: None,
             conversation: None,
             command: AgentCommand::default(),
+            directory: None,
             login_note: None,
             terminal_login: None,
             window: None,
@@ -355,6 +358,12 @@ impl ChatModel {
     /// The agent profile's command, as the session was started with it.
     pub fn set_command(&mut self, command: AgentCommand) {
         self.command = command;
+    }
+
+    /// Where the session was started (OpenSpec change
+    /// `agents-directory-picker` decision 16): the full path the dump shows.
+    pub fn set_directory(&mut self, directory: Option<String>) {
+        self.directory = directory;
     }
 
     /// A restore's note (a recorded profile gone from the config).

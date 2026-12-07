@@ -7,6 +7,7 @@
 #[cfg(windows)]
 mod win;
 mod agent;
+mod agent_directory;
 mod agent_exit;
 mod agent_plans;
 mod agent_settings;
@@ -61,6 +62,8 @@ fn unix() -> Vec<Case> {
         display("remote-container-exec", remote::container_exec),
         display("remote-ssh-container", remote::ssh_container),
         display("remote-agent-ssh", remote::agent_ssh),
+        display("remote-agent-directory", remote::agent_directory),
+        display("remote-agent-split-asks", remote::agent_split_asks),
         display("remote-agent-login-terminal", remote::agent_login_terminal),
         display("remote-agent-attach", remote::agent_attach),
         display("remote-ssh-quit", remote::ssh_quit),
@@ -160,6 +163,11 @@ fn unix() -> Vec<Case> {
         display("agent-notices-hidden", agent::notices_hidden).needs_fake_agent(),
         display("agent-settings-profile-new", agent_settings::new_profile).needs_fake_agent(),
         display("agent-settings-profile-zones", agent_settings::zones).needs_fake_agent(),
+        display("agent-directory-palette", agent_directory::palette).needs_fake_agent(),
+        display("agent-directory-typed", agent_directory::typed).needs_fake_agent(),
+        display("agent-directory-escape", agent_directory::escape).needs_fake_agent(),
+        display("agent-directory-cli", agent_directory::cli).needs_fake_agent(),
+        display("agent-directory-recent-gone", agent_directory::recent_gone).needs_fake_agent(),
         display("agent-exit-idle", agent_exit::idle).needs_fake_agent(),
         display("agent-exit-split", agent_exit::split).needs_fake_agent(),
         display("agent-exit-busy", agent_exit::busy).needs_fake_agent(),
