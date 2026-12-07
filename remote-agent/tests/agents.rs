@@ -6438,7 +6438,9 @@ fn a_client_checks_paths_and_completes_a_typed_one_through_the_core() {
     // A start narrows them; a dot shows the hidden ones.
     let typed = format!("{work_text}{sep}a");
     let completion = client.find_dirs(&[], Some(&typed)).unwrap().complete.unwrap();
-    assert_eq!((completion.dir, completion.names), (None, vec!["api".to_string()]));
+    // Windows names match without regard to case, so `a` also starts `Apps`.
+    let starting_a: &[&str] = if cfg!(windows) { &["api", "Apps"] } else { &["api"] };
+    assert_eq!((completion.dir, completion.names), (None, starting_a.iter().map(|name| name.to_string()).collect::<Vec<_>>()));
     let typed = format!("{work_text}{sep}.");
     let completion = client.find_dirs(&[], Some(&typed)).unwrap().complete.unwrap();
     assert_eq!(completion.names, [".hidden"]);

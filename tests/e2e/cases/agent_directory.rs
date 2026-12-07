@@ -65,7 +65,7 @@ pub fn palette(ctx: &Ctx) -> Result<Outcome> {
     let profile = fake(ctx, &received)?;
     let shell = dir(ctx, "shell-dir")?;
 
-    let asked = asking(ctx, "asks", &profile, &shell).dump_when("active zone").dump_at(20.0).run()?;
+    let asked = asking(ctx, "asks", &profile, &shell).dump_when("active zone").dump_when("--- focus palette").dump_at(20.0).run()?;
     waited(&asked)?;
     ensure!(
         asked.dump.palette.first().is_some_and(|line| line.starts_with("directory profile=\"Fake\" lookups=")),
