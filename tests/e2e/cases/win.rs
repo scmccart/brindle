@@ -49,6 +49,10 @@ pub fn all() -> Vec<Case> {
         // A drive-letter link and a PowerShell command's output, kept
         // (`agents-prompt-context`).
         display("windows-agent-attach", agent_attach).needs_fake_agent(),
+        // A prompt typed while an agent run through `cmd /c` is held before
+        // `initialize` is queued, then sent once it is ready
+        // (`agents-fast-start`).
+        display("windows-agent-type-while-starting", agent_type_while_starting).needs_fake_agent(),
         // A PNG attached as if dropped, uploaded through the pipe and sent
         // as image content (`agents-prompt-images`).
         // A diff and its permission detail through the holder on Windows.
@@ -964,6 +968,36 @@ fn agent_attach(ctx: &Ctx) -> Result<Outcome> {
     ensure!(std::fs::read_to_string(kept).ok().as_deref() == Some("w-2"), "kept {kept}");
     let cache = crate::common::server::cache_dir(&ctx.server_dir).display().to_string().replace('\\', "/");
     ensure!(kept.to_lowercase().starts_with(&cache.to_lowercase()), "kept {kept}, not under {cache}");
+    Ok(Outcome::Pass)
+}
+
+/// `agents-fast-start`: the fake agent runs through `cmd /c` and is held
+/// before `initialize` until a gate file exists. A prompt typed and sent
+/// meanwhile shows as `queued waiting`, the dump saying the agent hasn't
+/// answered; once the gate opens the prompt goes after `session/new`, once,
+/// and is answered.
+fn agent_type_while_starting(ctx: &Ctx) -> Result<Outcome> {
+    use super::agent_start::{cmd_profile, held_at_initialize, methods, open};
+    let received = ctx.dir.join("received.jsonl");
+    let gate = super::agent::gate(ctx, "start");
+    let script = held_at_initialize(&received, &gate).write(ctx, "start")?;
+    let opened = gate.clone();
+    let out = Run::new(ctx, "start")
+        .config(&cmd_profile(ctx, &script))
+        .agent("Fake")
+        .send("early")
+        .key("enter")
+        .wait_for("queued waiting \"early\"")
+        .call_at(3.0, move |_| open(&opened))
+        .dump_at(15.0)
+        .run()?;
+    super::agent::waited(&out)?;
+    ensure!(out.dump.agent_entries() == ["user \"early\"", "agent \"Hello!\""], "entries: {:?}", out.dump.agent);
+    ensure!(
+        methods(&received)? == ["initialize", "session/new", "session/prompt"],
+        "methods: {:?}",
+        methods(&received)?
+    );
     Ok(Outcome::Pass)
 }
 

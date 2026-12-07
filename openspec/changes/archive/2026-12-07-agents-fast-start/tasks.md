@@ -87,7 +87,7 @@ At the end of each group, run `cargo test --workspace` and `cargo clippy --locke
   - the option-defaults case (`agent_options.rs` near 631) checks the pending option and the applying step.
 
   Run `cargo test --test e2e -- agent remote-agent terminal-to-agent` and check that everything passes.
-- [ ] 6.4 Add Windows case `windows-agent-type-while-starting` (`tests/e2e/cases/win.rs`): the fake agent runs through `cmd /c`, gated at `initialize`. The case types `early` and enter, and checks `--- queued waiting "early"`, then the user entry once the gate opens. Run it on a Windows desktop with the user's go-ahead.
+- [x] 6.4 Add Windows case `windows-agent-type-while-starting` (`tests/e2e/cases/win.rs`): the fake agent runs through `cmd /c`, gated at `initialize`. The case types `early` and enter, and checks `--- queued waiting "early"`, then the user entry once the gate opens. Run it on a Windows desktop with the user's go-ahead.
 
 ## 7. The perf case (decision 12)
 

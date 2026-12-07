@@ -22,8 +22,20 @@ fn profile(ctx: &Ctx, script: &Path, options: &str) -> String {
     )
 }
 
+/// The `Fake` profile running `script` through `cmd /c`, as a Windows
+/// agent installed as a batch file runs; only `win.rs`'s case uses it.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(super) fn cmd_profile(ctx: &Ctx, script: &Path) -> String {
+    format!(
+        "\n[[profiles]]\nname = \"Fake\"\ntype = \"agent\"\ncommand = 'cmd'\nargs = ['/c', '{}', '{}']\n",
+        ctx.fake_agent.display(),
+        script.display()
+    )
+}
+
 /// The methods the agent was sent, in order, from its record.
-fn methods(received: &Path) -> Result<Vec<String>> {
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(super) fn methods(received: &Path) -> Result<Vec<String>> {
     let text = std::fs::read_to_string(received).map_err(|e| format!("reading {}: {e}", received.display()))?;
     let mut methods = Vec::new();
     for line in text.lines() {
@@ -36,14 +48,16 @@ fn methods(received: &Path) -> Result<Vec<String>> {
 }
 
 /// Creates `file`, which opens the gate a fake agent's `wait-file` waits on.
-fn open(file: &Path) -> Result {
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(super) fn open(file: &Path) -> Result {
     std::fs::write(file, "").map_err(|e| format!("opening the gate {}: {e}", file.display()))?;
     Ok(())
 }
 
 /// An agent held before it answers `initialize` until `gate_file` exists,
 /// then ready, answering its first prompt with [`HELLO`].
-fn held_at_initialize(received: &Path, gate_file: &Path) -> Script {
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(super) fn held_at_initialize(received: &Path, gate_file: &Path) -> Script {
     Script(vec![
         format!("record {}", received.display()),
         format!("wait-file {}", gate_file.display()),
