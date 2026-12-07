@@ -43,7 +43,7 @@ use crate::theme::Theme;
 use crate::mark::{Mark, mark};
 use crate::terminal::cmdline::{program_title, terminal_automatic_title};
 use crate::motion::{self, Motion};
-pub use crate::zone_tree::{Direction, SplitAxis, ZoneId, ZoneTree, split_target};
+pub use crate::zone_tree::{Direction, SplitAxis, SplitDir, ZoneId, ZoneTree, split_dir, split_host};
 
 mod login;
 mod starts;
@@ -673,6 +673,18 @@ pub struct SplitAsk {
     pub profiles: Vec<ProfileKey>,
 }
 
+/// A split of `zone` along `axis` into a new agent zone of `profile` on
+/// `host` has no directory to start in (OpenSpec change
+/// `agents-directory-picker` decision 2): the window asks in the directory
+/// palette, and splits with the choice ([`ZoneTreeView::split_zone_with`]).
+#[derive(Clone, Debug)]
+pub struct DirectoryAsk {
+    pub zone: ZoneId,
+    pub axis: SplitAxis,
+    pub profile: Profile,
+    pub host: Host,
+}
+
 /// A split ran no profile, which the window's notice line says.
 #[derive(Clone, Copy, Debug)]
 pub struct SplitRefused(pub SplitRefusal);
@@ -733,6 +745,7 @@ impl EventEmitter<TerminalEvent> for ZoneTreeView {}
 impl EventEmitter<ZoneMenuRequest> for ZoneTreeView {}
 impl EventEmitter<CloseZoneAsk> for ZoneTreeView {}
 impl EventEmitter<SplitAsk> for ZoneTreeView {}
+impl EventEmitter<DirectoryAsk> for ZoneTreeView {}
 impl EventEmitter<SplitRefused> for ZoneTreeView {}
 impl EventEmitter<ConversationsAsk> for ZoneTreeView {}
 impl EventEmitter<OptionsAsk> for ZoneTreeView {}
@@ -1443,7 +1456,19 @@ impl ZoneTreeView {
         // The target zone's working directory (an agent zone's: the one its
         // session started in) when the new zone runs on its endpoint; else
         // the spawn takes the profile's directory, or home there.
-        let (host, cwd) = split_target(&split.profile, &split.host, self.zone_working_directory(target, cx), &profile);
+        let dir = self.zone_working_directory(target, cx);
+        let host = split_host(&split.profile, &split.host, &profile);
+        let pins = profile.cwd.as_deref().is_some_and(|dir| !dir.is_empty());
+        let cwd = match split_dir(dir, split.host == host, pins, profile.kind()) {
+            SplitDir::In(dir) => Some(dir),
+            SplitDir::Default => None,
+            // An agent with no directory to inherit and none pinned: the
+            // window asks which (OpenSpec change `agents-directory-picker`).
+            SplitDir::Ask => {
+                cx.emit(DirectoryAsk { zone: target, axis, profile, host });
+                return;
+            }
+        };
         let start = match profile.kind() {
             ProfileKind::Terminal => {
                 let request = NewTerminal { profile: profile.clone(), host: host.clone(), command: None, cwd };

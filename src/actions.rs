@@ -96,6 +96,9 @@ actions!(
         // The sessions palette: end the highlighted session. (The palettes'
         // other keys are the command list's and the overlay's.)
         PickerKill,
+        // The directory palette: complete the highlighted row into the filter
+        // (tab; other palettes keep tab inside).
+        PickerComplete,
         // Settings dialog.
         SettingsUp,
         SettingsDown,
@@ -319,6 +322,7 @@ const ACTIONS: &[(&str, Option<&str>, ActionBuilder)] = &[
     ("picker_confirm", None, || Box::new(brindle_ui::ListConfirm)),
     ("picker_cancel", None, || Box::new(brindle_ui::Dismiss)),
     ("picker_kill", None, || Box::new(PickerKill)),
+    ("picker_complete", None, || Box::new(PickerComplete)),
     ("text_input_left", None, || Box::new(brindle_ui::TextInputLeft)),
     ("text_input_right", None, || Box::new(brindle_ui::TextInputRight)),
     ("text_input_word_left", None, || Box::new(brindle_ui::TextInputWordLeft)),
@@ -661,6 +665,7 @@ pub(crate) fn default_bindings() -> Vec<KeyBinding> {
         // the sessions palette's kill, and enter for a prompt, which submits
         // as a one-field form does (a list's `UiList` enter is nearer).
         KeyBinding::new("ctrl-shift-delete", PickerKill, p),
+        KeyBinding::new("tab", PickerComplete, Some("PaletteComplete")),
         KeyBinding::new("enter", brindle_ui::ListConfirm, p),
         // The section list: the dialog's first Tab stop, a vertical tab
         // list whose keys switch sections at once (Radix's vertical Tabs).

@@ -130,10 +130,6 @@ impl RecentDirs {
         self.hosts.iter().find(|entry| entry.host == *host).map_or(&[], |entry| entry.dirs.as_slice())
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.hosts.is_empty()
-    }
-
     /// Reads the file's text.
     pub fn parse(text: &str) -> RecentLoad {
         #[derive(Deserialize)]
@@ -350,7 +346,7 @@ mod tests {
         assert!(!recent.forget(&ssh("A8"), "/b", POSIX));
         assert_eq!(recent.for_host(&Host::Local), ["/b"]);
         assert!(recent.forget(&Host::Local, "/b", POSIX));
-        assert!(recent.is_empty());
+        assert!(recent.hosts.is_empty());
     }
 
     #[test]

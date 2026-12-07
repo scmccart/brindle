@@ -15,6 +15,7 @@ use gpui::{
 };
 
 mod conversations;
+mod directory;
 mod launch;
 mod notices;
 mod overlays;
@@ -27,7 +28,7 @@ mod window_tests;
 
 use self::conversations::ConversationsPalette;
 pub use self::launch::LaunchWith;
-use self::launch::{LaunchPlan, NewTabCwd, agent_cwd, launch_plan, new_tab_cwd};
+use self::launch::{AgentStart, LaunchPlan, NewTabCwd, agent_cwd, agent_start, launch_plan, new_tab_cwd, recorded_dir};
 use self::notices::Notices;
 use self::overlays::{Opens, OverlayKind, PaletteRole, Toggle, toggle};
 use self::previews::Previews;
@@ -69,7 +70,7 @@ use crate::terminal::{Request99, Terminal, TerminalEvent};
 use crate::terminal_view::{GridLayout, LinkFailed, PointerStep, SendOutput, TerminalView};
 use crate::theme::Theme;
 use crate::zone_view::{
-    AttachFileAsk, CloseZoneAsk, ConversationsAsk, NewAgent, NewTerminal, OptionsAsk, SplitAsk, SplitAxis, SplitRefused, SplitWith, Starts, ZONE_GAP, ZoneId, ZoneMenuRequest, ZoneSpec, ZoneStart,
+    AttachFileAsk, CloseZoneAsk, ConversationsAsk, DirectoryAsk, NewAgent, NewTerminal, OptionsAsk, SplitAsk, SplitAxis, SplitRefused, SplitWith, Starts, ZONE_GAP, ZoneId, ZoneMenuRequest, ZoneSpec, ZoneStart,
     ZoneTreeView, describe_badge, ui_badge,
 };
 use crate::agent::close::{BusyAgent, ClosePlan, close_plan, close_text, describe_busy};
@@ -383,6 +384,9 @@ enum PaletteKind {
     /// Which agent zone takes a terminal's output (OpenSpec change
     /// `agents-prompt-context`): the zones by row, and the output.
     AgentTarget { targets: Vec<ZoneAt>, output: send_output::Output },
+    /// Which directory a new agent zone starts in (OpenSpec change
+    /// `agents-directory-picker`).
+    Directory(Box<directory::DirectoryPalette>),
 }
 
 impl PaletteKind {
@@ -396,6 +400,7 @@ impl PaletteKind {
             Self::Conversations(_) | Self::ConversationsProfile { .. } => PaletteRole::Conversations,
             Self::AgentOptions { .. } => PaletteRole::AgentOptions,
             Self::AgentTarget { .. } => PaletteRole::AgentTarget,
+            Self::Directory(_) => PaletteRole::Directory,
         }
     }
 }
@@ -1117,7 +1122,18 @@ impl Workspace {
                 ZoneStart::Terminal(self.starts.terminal(request, &config, cx))
             }
             LaunchPlan::Agent { opened, first, choose: None } => {
-                let cwd = agent_cwd(request.cwd, &host);
+                let pins = profile.cwd.as_deref().is_some_and(|dir| !dir.is_empty());
+                let cwd = match agent_start(request.cwd, &host, pins, &opened, !self.tabs.is_empty()) {
+                    AgentStart::Start(cwd) => cwd,
+                    // Nothing says where: the directory palette asks first.
+                    AgentStart::Ask => {
+                        self.ask_directory(profile, host, directory::DirThen::Tab, window, cx);
+                        return;
+                    }
+                };
+                if let Some(dir) = recorded_dir(cwd.as_ref(), directory::pinned(&profile), &opened) {
+                    directory::record_dir(&host, &dir, cx);
+                }
                 let request = NewAgent::Spawn { profile: profile.clone(), host: host.clone(), cwd, opened, first };
                 ZoneStart::Agent(self.starts.agent(request, cx))
             }
@@ -1125,6 +1141,9 @@ impl Workspace {
             // `agents-session-list` decision 8).
             LaunchPlan::Agent { opened, first, choose: Some(choose) } => {
                 let cwd = agent_cwd(request.cwd, &host);
+                if let Some(dir) = recorded_dir(cwd.as_ref(), directory::pinned(&profile), &opened) {
+                    directory::record_dir(&host, &dir, cx);
+                }
                 let (profile, host) = (profile.clone(), host.clone());
                 let request = NewAgent::Choosing { profile, host, cwd, opened, first, launch: Some(choose) };
                 ZoneStart::Agent(self.starts.agent(request, cx))
@@ -1466,6 +1485,11 @@ impl Workspace {
             cx.subscribe_in(view, window, |this, view, ask: &SplitAsk, window, cx| {
                 let Some(tab) = this.tabs.iter().find(|t| &t.zones == view).map(|t| t.id) else { return };
                 this.open_split_palette(tab, ask, window, cx);
+            }),
+            cx.subscribe_in(view, window, |this, view, ask: &DirectoryAsk, window, cx| {
+                let Some(tab) = this.tabs.iter().find(|t| &t.zones == view).map(|t| t.id) else { return };
+                let then = directory::DirThen::Split { tab, zone: ask.zone, axis: ask.axis };
+                this.ask_directory(ask.profile.clone(), ask.host.clone(), then, window, cx);
             }),
             cx.subscribe(view, |this, _, SplitRefused(refusal): &SplitRefused, cx| {
                 this.show_notice(refusal.text().to_string(), cx);
@@ -2327,6 +2351,7 @@ impl Workspace {
         let subscription = cx.subscribe_in(&palette, window, |this, _, event, window, cx| match event {
             PaletteEvent::Confirmed(ix) => this.palette_confirmed(*ix, window, cx),
             PaletteEvent::Kill(ix) => this.palette_kill(*ix, window, cx),
+            PaletteEvent::Complete(ix) => this.directory_complete(*ix, cx),
             PaletteEvent::Dismissed => this.palette_dismissed(window, cx),
         });
         self.overlay = Overlay::Palette { kind, _subscription: subscription };
@@ -2349,6 +2374,7 @@ impl Workspace {
         let Overlay::Palette { kind, .. } = &self.overlay else { return };
         match kind {
             PaletteKind::Conversations(_) => self.conversations_confirmed(ix, window, cx),
+            PaletteKind::Directory(_) => self.directory_confirmed(ix, window, cx),
             PaletteKind::AgentOptions { from, picks } => {
                 let (from, pick) = (*from, picks.get(ix).cloned());
                 self.agent_options_confirmed(from, pick, window, cx);
@@ -2517,7 +2543,8 @@ impl Workspace {
                     | PaletteKind::Conversations(_)
                     | PaletteKind::ConversationsProfile { .. }
                     | PaletteKind::AgentOptions { .. }
-                    | PaletteKind::AgentTarget { .. },
+                    | PaletteKind::AgentTarget { .. }
+                    | PaletteKind::Directory(_),
                 ..
             }
             | Overlay::Settings
@@ -2552,6 +2579,10 @@ impl Workspace {
     /// endpoint (by its row's endpoint, id and key), and shows the list
     /// again.
     fn palette_kill(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.directory_palette().is_some() {
+            self.directory_forget(ix, cx);
+            return;
+        }
         let Overlay::Palette { kind: PaletteKind::Sessions { model }, .. } = &mut self.overlay else {
             return;
         };
@@ -2969,6 +3000,9 @@ impl Workspace {
         if let Some(palette) = self.palette.view() {
             if let Overlay::Palette { kind: PaletteKind::Conversations(conversations), .. } = &self.overlay {
                 out.push_str(&conversations.model.describe());
+            }
+            if let Overlay::Palette { kind: PaletteKind::Directory(directory), .. } = &self.overlay {
+                out.push_str(&directory.model.describe());
             }
             out.push_str(&palette.read(cx).describe(cx));
         }

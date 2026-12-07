@@ -27,7 +27,7 @@ use gpui::{
 
 pub use sessions::{KillOutcome, Listing, OPEN_GRACE, SessionRef, SessionRow, SessionsModel};
 
-use crate::actions::PickerKill;
+use crate::actions::{PickerComplete, PickerKill};
 use crate::palette_rows::{PaletteGroup, PaletteRow};
 use brindle_ui::{
     Command, CommandEvent, CommandGroup, CommandItem, Dialog, Dismiss, FocusStops, Input, ItemKey, ListConfirm,
@@ -40,6 +40,9 @@ pub enum PaletteEvent {
     Confirmed(usize),
     /// `picker_kill` on a row (only the sessions palette acts on it).
     Kill(usize),
+    /// `picker_complete` (tab) on a row, in a palette that completes (the
+    /// directory palette's, OpenSpec change `agents-directory-picker`).
+    Complete(usize),
     Dismissed,
 }
 
@@ -125,6 +128,8 @@ pub struct Palette {
     /// the view's whole life, while the input with focus is the mode's.
     focus: FocusHandle,
     mode: Mode,
+    /// Tab completes the highlighted row instead of moving focus.
+    completes: bool,
     _subscription: Option<Subscription>,
 }
 
@@ -169,7 +174,15 @@ impl Palette {
             CommandEvent::Confirmed(ix) => cx.emit(PaletteEvent::Confirmed(ix)),
             CommandEvent::Cancelled => cx.emit(PaletteEvent::Dismissed),
         });
-        Self { focus: cx.focus_handle(), mode: Mode::List(List { groups, command }), _subscription: Some(subscription) }
+        Self { focus: cx.focus_handle(), mode: Mode::List(List { groups, command }), completes: false, _subscription: Some(subscription) }
+    }
+
+    /// Tab completes the highlighted row ([`PaletteEvent::Complete`]); in
+    /// every other palette it stays in the palette, as `command-palette`
+    /// says.
+    pub fn completing(mut self) -> Self {
+        self.completes = true;
+        self
     }
 
     pub fn prompt(request: PromptRequest, cx: &mut Context<Self>) -> Self {
@@ -180,7 +193,7 @@ impl Palette {
             input
         });
         let prompt = Prompt { label: request.label, input, submit: request.submit };
-        Self { focus: cx.focus_handle(), mode: Mode::Prompt(prompt), _subscription: None }
+        Self { focus: cx.focus_handle(), mode: Mode::Prompt(prompt), completes: false, _subscription: None }
     }
 
     /// Replaces a list's groups and its empty message (`None`: the command
@@ -256,6 +269,15 @@ impl Palette {
         }
     }
 
+    /// `picker_complete`: the highlighted row of a list that completes.
+    fn complete(&mut self, _: &PickerComplete, _: &mut Window, cx: &mut Context<Self>) {
+        if let Mode::List(list) = &self.mode
+            && let Some(ix) = list.command.read(cx).highlighted()
+        {
+            cx.emit(PaletteEvent::Complete(ix));
+        }
+    }
+
     /// Enter in a prompt submits it, as enter in a one-field form does. A
     /// list confirms through its command list, which is nearer the focus.
     fn submit(&mut self, _: &ListConfirm, _: &mut Window, cx: &mut Context<Self>) {
@@ -289,9 +311,10 @@ impl Render for Palette {
             Mode::Prompt(prompt) => Self::render_prompt(prompt, cx),
         };
         div()
-            .key_context("Palette")
+            .key_context(if self.completes { "Palette PaletteComplete" } else { "Palette" })
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::kill))
+            .on_action(cx.listener(Self::complete))
             .on_action(cx.listener(Self::submit))
             .on_action(cx.listener(Self::dismiss))
             .cursor(CursorStyle::Arrow)

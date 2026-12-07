@@ -68,6 +68,45 @@ pub fn agent_cwd(requested: Option<PathBuf>, host: &Host) -> Option<PathBuf> {
     }
 }
 
+/// What a window launch of an agent profile does about its directory
+/// (OpenSpec change `agents-directory-picker`, design decision 1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentStart {
+    /// Start now, in this directory, or as the profile and the host say
+    /// when there is none.
+    Start(Option<PathBuf>),
+    /// Ask which directory in the directory palette first.
+    Ask,
+}
+
+/// Whether an agent tab on `host` asks for its directory: only when the
+/// window opens it (`OpenedBy::Window`) with no usable requested directory,
+/// for a profile that pins none (`pins`: a non-empty `cwd`), and in a window
+/// that already has a tab (`has_tabs`: escape needs one to go back to). A
+/// `brindle agent`, a profile with a `cwd`, a restore and the window's
+/// first tab start as they always did.
+pub fn agent_start(requested: Option<PathBuf>, host: &Host, pins: bool, opened: &OpenedBy, has_tabs: bool) -> AgentStart {
+    match (agent_cwd(requested, host), opened, pins, has_tabs) {
+        (Some(cwd), _, _, _) => AgentStart::Start(Some(cwd)),
+        (None, OpenedBy::Window, false, true) => AgentStart::Ask,
+        (None, OpenedBy::Window, true, _)
+        | (None, OpenedBy::Window, false, false)
+        | (None, OpenedBy::AgentCommand(_), _, _) => AgentStart::Start(None),
+    }
+}
+
+/// The directory a started agent zone records as recent
+/// (`agents-directory-picker` decision 9): the one it was asked for, the
+/// profile's `cwd` as the host would read it (`pinned`), or the directory
+/// `brindle agent` ran in; none for a start in the home directory by
+/// default.
+pub fn recorded_dir(asked: Option<&PathBuf>, pinned: Option<PathBuf>, opened: &OpenedBy) -> Option<PathBuf> {
+    asked.cloned().or(pinned).or_else(|| match opened {
+        OpenedBy::AgentCommand(dir) => dir.clone(),
+        OpenedBy::Window => None,
+    })
+}
+
 /// The directory a new tab on some host starts in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NewTabCwd {
@@ -207,6 +246,49 @@ mod tests {
         assert_eq!(agent_cwd(Some("/srv".into()), &local), Some("/srv".into()));
         assert_eq!(agent_cwd(Some("/srv".into()), &ssh), Some("/srv".into()));
         assert_eq!(agent_cwd(Some("src".into()), &ssh), None);
+    }
+
+    /// Only the window, with nothing asked or pinned, in a window with a
+    /// tab, asks.
+    #[test]
+    fn a_window_launch_with_no_directory_and_a_tab_to_return_to_asks() {
+        let [local, ssh, _] = hosts();
+        let here = Some(PathBuf::from("/work"));
+        for host in [&local, &ssh] {
+            assert_eq!(agent_start(None, host, false, &OpenedBy::Window, true), AgentStart::Ask);
+            // The window's first tab has no tab to go back to.
+            assert_eq!(agent_start(None, host, false, &OpenedBy::Window, false), AgentStart::Start(None));
+            // A profile's `cwd` is the answer already.
+            assert_eq!(agent_start(None, host, true, &OpenedBy::Window, true), AgentStart::Start(None));
+            // `brindle agent`, whatever its directory.
+            for launched in [None, here.clone()] {
+                for pins in [false, true] {
+                    for tabs in [false, true] {
+                        assert_eq!(
+                            agent_start(None, host, pins, &OpenedBy::AgentCommand(launched.clone()), tabs),
+                            AgentStart::Start(None)
+                        );
+                    }
+                }
+            }
+        }
+        // A requested directory (`-d`, a restored tab's) starts there; one that means
+        // nothing on a remote endpoint doesn't count.
+        assert_eq!(agent_start(Some("/srv".into()), &ssh, false, &OpenedBy::Window, true), AgentStart::Start(Some("/srv".into())));
+        assert_eq!(agent_start(Some("src".into()), &ssh, false, &OpenedBy::Window, true), AgentStart::Ask);
+        assert_eq!(agent_start(Some("src".into()), &local, false, &OpenedBy::Window, true), AgentStart::Start(Some("src".into())));
+    }
+
+    #[test]
+    fn the_recorded_directory_is_the_one_asked_for_never_the_home_default() {
+        let asked = PathBuf::from("/a");
+        let pinned = PathBuf::from("/p");
+        let launched = OpenedBy::AgentCommand(Some(PathBuf::from("/l")));
+        assert_eq!(recorded_dir(Some(&asked), Some(pinned.clone()), &launched), Some(asked.clone()));
+        assert_eq!(recorded_dir(None, Some(pinned.clone()), &launched), Some(pinned));
+        assert_eq!(recorded_dir(None, None, &launched), Some(PathBuf::from("/l")));
+        assert_eq!(recorded_dir(None, None, &OpenedBy::AgentCommand(None)), None);
+        assert_eq!(recorded_dir(None, None, &OpenedBy::Window), None, "a start at home by default");
     }
 
     #[test]

@@ -19,6 +19,7 @@ pub mod spawn;
 // An agent's earlier conversations: the list, the plans and the palette's
 // model (OpenSpec change `agents-session-list`).
 pub mod conversations;
+pub mod directory;
 
 // Slash commands and session options: completion, the option commands,
 // the options under the input and their palette (OpenSpec change
@@ -441,6 +442,16 @@ impl Agent {
     ) -> Self {
         let model = ChatModel::new(profile.name.clone(), first);
         Self::spawned(model, profile, host, cwd, opened, |request| request, cx)
+    }
+
+    /// Starts an agent of `profile` on `host` in `dir`, which a person chose
+    /// in the directory palette (OpenSpec change `agents-directory-picker`
+    /// decision 8): the server starts it there or refuses, never in the
+    /// home directory instead, and the zone says why.
+    pub fn spawn_in(profile: &Profile, host: &Host, dir: PathBuf, cx: &mut Context<Self>) -> Self {
+        let model = ChatModel::new(profile.name.clone(), None);
+        let text = dir.to_string_lossy().into_owned();
+        Self::spawned(model, profile, host, Some(dir), OpenedBy::Window, move |request| request.required(text), cx)
     }
 
     /// Starts an agent of `profile` that chooses (OpenSpec change
