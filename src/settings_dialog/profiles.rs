@@ -7,10 +7,13 @@
 //! returns the [`ConfigEdit`] to write, never touching the file. The view
 //! half, an `impl SettingsDialog`, follows it.
 
+use std::borrow::Cow;
 use std::path::Path;
 
-use crate::config::{Profile, ProfileKey, ProfileKind, RemoteTarget};
-use crate::config_edit::{self, AGENT_PROFILES_IN_FILE, ConfigEdit, DefaultChange, FileText, IMPLICIT_PROFILE, ProfileRef};
+use brindle_remote_protocol::client::MAX_STARTING_OPTIONS;
+
+use crate::config::{OptionSetting, OptionTextProblem, Profile, ProfileKey, ProfileKind, RemoteTarget, option_text_problem};
+use crate::config_edit::{self, ConfigEdit, DefaultChange, FileText, IMPLICIT_PROFILE, ProfileRef};
 
 use super::{ListMode, Step};
 
@@ -58,10 +61,12 @@ pub struct ProfileRow {
 
 /// What the profile editor edits: a new profile, or the saved one with
 /// this key.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Target {
     New,
-    Saved(ProfileKey),
+    /// The saved profile `key` names, as the editor opened it: a save
+    /// writes only what differs from `opened`.
+    Saved { key: ProfileKey, opened: Box<Profile> },
 }
 
 impl Target {
@@ -69,7 +74,7 @@ impl Target {
     pub fn name(&self) -> Option<&str> {
         match self {
             Target::New => None,
-            Target::Saved(key) => Some(&key.name),
+            Target::Saved { key, .. } => Some(&key.name),
         }
     }
 }
@@ -78,6 +83,8 @@ impl Target {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
     Name,
+    /// A new profile's type: terminal or agent.
+    Type,
     Command,
     Args,
     Cwd,
@@ -95,10 +102,17 @@ pub enum Field {
     Container,
     ContainerUser,
     ConnectAtLaunch,
+    /// An agent on a remote: where it keeps attached text.
+    AttachmentsDir,
+    /// An agent's starting options, as rows.
+    Options,
+    /// An agent's run commands (`terminals`) switch.
+    Terminals,
 }
 
-pub const FIELDS: [Field; 18] = [
+pub const FIELDS: [Field; 22] = [
     Field::Name,
+    Field::Type,
     Field::Remote,
     Field::SshHost,
     Field::SshUser,
@@ -109,17 +123,20 @@ pub const FIELDS: [Field; 18] = [
     Field::Container,
     Field::ContainerUser,
     Field::ConnectAtLaunch,
+    Field::AttachmentsDir,
     Field::Command,
     Field::Args,
     Field::Cwd,
     Field::Env,
+    Field::Options,
+    Field::Terminals,
     Field::Theme,
     Field::FontSize,
     Field::Default,
 ];
 
 /// The fields edited as text, in [`Values::texts`] order.
-pub const TEXT_FIELDS: [Field; 13] = [
+pub const TEXT_FIELDS: [Field; 14] = [
     Field::Name,
     Field::Command,
     Field::Args,
@@ -133,7 +150,18 @@ pub const TEXT_FIELDS: [Field; 13] = [
     Field::SshArgs,
     Field::Container,
     Field::ContainerUser,
+    Field::AttachmentsDir,
 ];
+
+/// The types a new profile can be, in the Type select's order.
+pub const PROFILE_KINDS: [ProfileKind; 2] = [ProfileKind::Terminal, ProfileKind::Agent];
+
+pub fn kind_label(kind: ProfileKind) -> &'static str {
+    match kind {
+        ProfileKind::Terminal => "terminal",
+        ProfileKind::Agent => "agent",
+    }
+}
 
 /// What kind of endpoint a profile runs on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,6 +187,7 @@ impl Field {
     pub fn label(self) -> &'static str {
         match self {
             Field::Name => "Name",
+            Field::Type => "Type",
             Field::Command => "Command",
             Field::Args => "Arguments",
             Field::Cwd => "Directory",
@@ -176,6 +205,9 @@ impl Field {
             Field::Container => "Container",
             Field::ContainerUser => "User",
             Field::ConnectAtLaunch => "Connect at launch",
+            Field::AttachmentsDir => "Attachments",
+            Field::Options => "Starting options",
+            Field::Terminals => "Run commands",
         }
     }
 
@@ -193,7 +225,16 @@ impl Field {
             Field::SshIdentity => "default key",
             Field::SshArgs => "shell words, e.g. -J bastion",
             Field::Container => "name or id",
-            Field::Name | Field::Theme | Field::Default | Field::Remote | Field::Engine | Field::ConnectAtLaunch => "",
+            Field::AttachmentsDir => "the remote user's cache directory",
+            Field::Name
+            | Field::Type
+            | Field::Theme
+            | Field::Default
+            | Field::Remote
+            | Field::Engine
+            | Field::ConnectAtLaunch
+            | Field::Options
+            | Field::Terminals => "",
         }
     }
 
@@ -248,10 +289,82 @@ fn split_words(text: &str) -> Result<Vec<String>, String> {
     shlex::split(text).ok_or_else(|| "not valid shell words (an unclosed quote?)".to_string())
 }
 
+/// The identity of one option row, minted by the editor and never reused:
+/// the view keeps its inputs by it, so removing a row can't hand its
+/// neighbour's inputs to another (`types R3`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct OptionRowId(u32);
+
+impl OptionRowId {
+    /// The id as a number, for an element id.
+    pub fn get(self) -> u32 {
+        self.0
+    }
+}
+
+/// Which part of an option row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OptionPart {
+    Key,
+    Value,
+}
+
+/// One row of the Starting options field.
+#[derive(Clone, Debug, PartialEq)]
+struct OptionRow {
+    id: OptionRowId,
+    key: String,
+    value: String,
+    /// The entry the row was read with: a row left as it was gives it
+    /// back as the file had it (`fast = "true"` stays text).
+    read: Option<(String, OptionSetting)>,
+}
+
+impl OptionRow {
+    fn blank(&self) -> bool {
+        self.key.trim().is_empty() && self.value.trim().is_empty()
+    }
+
+    /// The setting the row gives: the entry it was read with when neither
+    /// part was edited, else the value's text as `OptionSetting::from_field`.
+    fn setting(&self) -> OptionSetting {
+        match &self.read {
+            Some((key, setting)) if *key == self.key && setting.field_text() == self.value => setting.clone(),
+            Some(_) | None => OptionSetting::from_field(&self.value),
+        }
+    }
+}
+
+/// Where a field's problem is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum At {
+    Field(Field),
+    Option(OptionRowId, OptionPart),
+}
+
+/// A problem with the editor's values, shown at its field or row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Invalid {
+    pub at: At,
+    pub why: String,
+}
+
+impl Invalid {
+    fn field(field: Field, why: impl Into<String>) -> Self {
+        Self { at: At::Field(field), why: why.into() }
+    }
+}
+
 /// What the editor holds; compared with the starting values to tell
 /// whether there are unsaved edits.
 #[derive(Clone, Debug, PartialEq)]
 struct Values {
+    /// The profile's type: chosen for a new profile, fixed once saved.
+    kind: ProfileKind,
+    /// An agent's starting options, in the order shown.
+    options: Vec<OptionRow>,
+    /// An agent's `terminals`: kept while a terminal profile is edited.
+    terminals: bool,
     texts: [String; TEXT_FIELDS.len()],
     /// `None` follows the global theme.
     theme: Option<String>,
@@ -261,9 +374,6 @@ struct Values {
     /// The target's `connect_at_launch`, kept as it was: a profile saved
     /// from the editor keeps it, whichever kind of endpoint it is on now.
     connect_at_launch: bool,
-    /// The target's `attachments_dir`, kept as it was: the editor doesn't
-    /// show it, and a profile saved from it keeps it.
-    attachments_dir: Option<String>,
     default: bool,
 }
 
@@ -272,6 +382,17 @@ impl Values {
     /// shell words: those show the words joined plainly, and can't be saved
     /// as they are (see [`ProfileEditor::result`]).
     fn from_profile(p: &Profile, default: bool) -> (Self, Vec<(Field, Unquotable)>) {
+        let options = p
+            .options
+            .iter()
+            .zip(0u32..)
+            .map(|((key, setting), id)| OptionRow {
+                id: OptionRowId(id),
+                key: key.clone(),
+                value: setting.field_text(),
+                read: Some((key.clone(), setting.clone())),
+            })
+            .collect();
         let mut unquotable = Vec::new();
         let mut shown = |field: Field, words: Result<String, Unquotable>, plain: String| match words {
             Ok(words) => words,
@@ -303,11 +424,11 @@ impl Values {
             String::new(),
             String::new(),
             String::new(),
+            p.remote.as_ref().and_then(RemoteTarget::attachments_dir).map(str::to_owned).unwrap_or_default(),
         ];
         let at = |field: Field| TEXT_FIELDS.iter().position(|f| *f == field).expect("text field");
         let mut engine = ENGINES[0].to_string();
         let connect_at_launch = p.remote.as_ref().is_some_and(RemoteTarget::connects_at_launch);
-        let attachments_dir = p.remote.as_ref().and_then(RemoteTarget::attachments_dir).map(str::to_owned);
         let kind = match &p.remote {
             None => RemoteKind::Local,
             Some(RemoteTarget::Ssh { host, user, port, identity_file, ssh_args, connect_at_launch: _, attachments_dir: _ }) => {
@@ -325,11 +446,30 @@ impl Values {
                 RemoteKind::Container
             }
         };
-        (Self { texts, theme: p.theme.clone(), remote: kind, engine, connect_at_launch, attachments_dir, default }, unquotable)
+        let values = Self {
+            kind: p.kind(),
+            options,
+            terminals: p.terminals(),
+            texts,
+            theme: p.theme.clone(),
+            remote: kind,
+            engine,
+            connect_at_launch,
+            default,
+        };
+        (values, unquotable)
     }
 
     fn text(&self, field: Field) -> &str {
         field.text_index().map_or("", |ix| &self.texts[ix])
+    }
+}
+
+/// What is wrong with an option's key or text value, as the field says it.
+fn text_problem(problem: OptionTextProblem) -> &'static str {
+    match problem {
+        OptionTextProblem::TooLong => "is over 1 KiB",
+        OptionTextProblem::ControlCharacter => "holds a control character",
     }
 }
 
@@ -349,6 +489,8 @@ pub struct ProfileEditor {
     unquotable: Vec<(Field, Unquotable)>,
     /// "Follow global" (`None`), then every theme by name.
     pub theme_choices: Vec<Option<String>>,
+    /// The next option row's id: ids are never reused.
+    next_option: u32,
 }
 
 impl ProfileEditor {
@@ -362,14 +504,45 @@ impl ProfileEditor {
         {
             theme_choices.push(Some(theme.clone()));
         }
-        Self { target, return_to, initial: values.clone(), values, unquotable, theme_choices }
+        let next_option = u32::try_from(values.options.len()).unwrap_or(u32::MAX);
+        Self { target, return_to, initial: values.clone(), values, unquotable, theme_choices, next_option }
+    }
+
+    /// The type the editor edits: the chosen one for a new profile, the
+    /// saved profile's otherwise.
+    pub fn kind(&self) -> ProfileKind {
+        self.values.kind
     }
 
     /// The editor's heading.
     pub fn title(&self) -> String {
-        match self.target.name() {
-            Some(name) => format!("Edit {name:?}"),
-            None => "New profile".to_string(),
+        match (self.target.name(), self.values.kind) {
+            (Some(name), ProfileKind::Terminal) => format!("Edit {name:?}"),
+            (Some(name), ProfileKind::Agent) => format!("Edit agent {name:?}"),
+            (None, ProfileKind::Terminal) => "New profile".to_string(),
+            (None, ProfileKind::Agent) => "New agent profile".to_string(),
+        }
+    }
+
+    /// What a blank `field` means, for the editor's type.
+    pub fn placeholder(&self, field: Field) -> &'static str {
+        match (self.values.kind, field) {
+            (ProfileKind::Agent, Field::Command) => "an ACP agent's command, e.g. codex-acp",
+            (ProfileKind::Agent, Field::Args) => "shell words, e.g. --acp",
+            (ProfileKind::Agent, Field::Cwd) => "default (home, or where brindle agent ran)",
+            (ProfileKind::Terminal | ProfileKind::Agent, _) => field.placeholder(),
+        }
+    }
+
+    /// The note beside the buttons: what a save reaches, by type.
+    pub fn note(&self) -> &'static str {
+        match self.values.kind {
+            ProfileKind::Terminal => {
+                "Theme and font size show on this profile's tabs now; command, arguments, directory and environment apply to new tabs only."
+            }
+            ProfileKind::Agent => {
+                "Theme and font size show on this profile's zones now. Running agents keep the rest; new zones and continued conversations take it, and starting options apply to new conversations."
+            }
         }
     }
 
@@ -401,6 +574,7 @@ impl ProfileEditor {
     pub fn choice_labels(&self, field: Field, known: &[String]) -> Vec<String> {
         match field {
             Field::Theme => self.theme_labels(known),
+            Field::Type => PROFILE_KINDS.iter().map(|&k| kind_label(k).to_string()).collect(),
             Field::Remote => REMOTE_KINDS.iter().map(|&k| remote_label(k).to_string()).collect(),
             Field::Engine => ENGINES.iter().map(|e| e.to_string()).collect(),
             Field::Name
@@ -417,7 +591,10 @@ impl ProfileEditor {
             | Field::SshArgs
             | Field::Container
             | Field::ContainerUser
-            | Field::ConnectAtLaunch => Vec::new(),
+            | Field::ConnectAtLaunch
+            | Field::AttachmentsDir
+            | Field::Options
+            | Field::Terminals => Vec::new(),
         }
     }
 
@@ -454,13 +631,19 @@ impl ProfileEditor {
         self.values != self.initial
     }
 
-    /// The fields shown: the target's fields only for its kind.
+    /// The fields shown: the target's fields only for its kind, and the
+    /// ones only an agent profile (or only a new profile) has.
     pub fn visible_fields(&self) -> Vec<Field> {
+        let agent = self.values.kind == ProfileKind::Agent;
+        let new = self.target == Target::New;
         FIELDS
             .into_iter()
             .filter(|f| !f.ssh_only() || self.values.remote == RemoteKind::Ssh)
             .filter(|f| !f.container_only() || self.values.remote == RemoteKind::Container)
             .filter(|f| !f.remote_only() || self.values.remote != RemoteKind::Local)
+            .filter(|f| *f != Field::Type || new)
+            .filter(|f| !matches!(f, Field::Options | Field::Terminals) || agent)
+            .filter(|f| *f != Field::AttachmentsDir || (agent && self.values.remote != RemoteKind::Local))
             .collect()
     }
 
@@ -483,38 +666,71 @@ impl ProfileEditor {
     pub fn choice_count(&self, field: Field) -> usize {
         match field {
             Field::Theme => self.theme_choices.len(),
+            Field::Type => PROFILE_KINDS.len(),
             Field::Remote => REMOTE_KINDS.len(),
             Field::Engine => ENGINES.len(),
-            _ => 0,
+            Field::Name
+            | Field::Command
+            | Field::Args
+            | Field::Cwd
+            | Field::Env
+            | Field::FontSize
+            | Field::Default
+            | Field::SshHost
+            | Field::SshUser
+            | Field::SshPort
+            | Field::SshIdentity
+            | Field::SshArgs
+            | Field::Container
+            | Field::ContainerUser
+            | Field::ConnectAtLaunch
+            | Field::AttachmentsDir
+            | Field::Options
+            | Field::Terminals => 0,
         }
     }
 
     /// The option choice field `field` shows, as an index into its options
     /// (`theme_choices`, [`REMOTE_KINDS`], [`ENGINES`]).
-    #[allow(
-        clippy::wildcard_enum_match_arm,
-        reason = "railway R3 exception: `Field` has 17 variants and only the three select fields have options"
-    )]
     pub fn choice_index(&self, field: Field) -> Option<usize> {
         match field {
             Field::Theme => self.theme_choices.iter().position(|t| *t == self.values.theme),
+            Field::Type => PROFILE_KINDS.iter().position(|k| *k == self.values.kind),
             Field::Remote => REMOTE_KINDS.iter().position(|k| *k == self.values.remote),
             Field::Engine => ENGINES.iter().position(|e| *e == self.values.engine),
-            _ => None,
+            Field::Name
+            | Field::Command
+            | Field::Args
+            | Field::Cwd
+            | Field::Env
+            | Field::FontSize
+            | Field::Default
+            | Field::SshHost
+            | Field::SshUser
+            | Field::SshPort
+            | Field::SshIdentity
+            | Field::SshArgs
+            | Field::Container
+            | Field::ContainerUser
+            | Field::ConnectAtLaunch
+            | Field::AttachmentsDir
+            | Field::Options
+            | Field::Terminals => None,
         }
     }
 
     /// Chooses option `ix` of choice field `field`, as its select does. An
     /// index out of range changes nothing.
-    #[allow(
-        clippy::wildcard_enum_match_arm,
-        reason = "railway R3 exception: `Field` has 17 variants and only the three select fields have options"
-    )]
     pub fn choose(&mut self, field: Field, ix: usize) {
         match field {
             Field::Theme => {
                 if let Some(theme) = self.theme_choices.get(ix) {
                     self.values.theme = theme.clone();
+                }
+            }
+            Field::Type => {
+                if let Some(&kind) = PROFILE_KINDS.get(ix) {
+                    self.choose_kind(kind);
                 }
             }
             Field::Remote => {
@@ -527,7 +743,99 @@ impl ProfileEditor {
                     self.values.engine = engine.to_string();
                 }
             }
-            _ => {}
+            Field::Name
+            | Field::Command
+            | Field::Args
+            | Field::Cwd
+            | Field::Env
+            | Field::FontSize
+            | Field::Default
+            | Field::SshHost
+            | Field::SshUser
+            | Field::SshPort
+            | Field::SshIdentity
+            | Field::SshArgs
+            | Field::Container
+            | Field::ContainerUser
+            | Field::ConnectAtLaunch
+            | Field::AttachmentsDir
+            | Field::Options
+            | Field::Terminals => {}
+        }
+    }
+
+    /// Chooses the type of a new profile; a saved profile's is fixed. The
+    /// other type's values are kept while the editor is open.
+    pub fn choose_kind(&mut self, kind: ProfileKind) {
+        if self.target == Target::New {
+            self.values.kind = kind;
+        }
+    }
+
+    /// The Run commands switch (`terminals`).
+    pub fn terminals(&self) -> bool {
+        self.values.terminals
+    }
+
+    pub fn toggle_terminals(&mut self) {
+        self.values.terminals = !self.values.terminals;
+    }
+
+    /// The option rows as `(id, key, value)`, in the order shown.
+    pub fn option_rows(&self) -> impl Iterator<Item = (OptionRowId, &str, &str)> {
+        self.values.options.iter().map(|row| (row.id, row.key.as_str(), row.value.as_str()))
+    }
+
+    /// Whether another option row can be added.
+    pub fn can_add_option(&self) -> bool {
+        self.values.options.len() < MAX_STARTING_OPTIONS
+    }
+
+    /// Adds a blank row last and returns its id; none at the most rows the
+    /// protocol allows.
+    pub fn add_option(&mut self) -> Option<OptionRowId> {
+        if !self.can_add_option() {
+            return None;
+        }
+        let id = OptionRowId(self.next_option);
+        self.next_option = self.next_option.saturating_add(1);
+        self.values.options.push(OptionRow { id, key: String::new(), value: String::new(), read: None });
+        Some(id)
+    }
+
+    pub fn remove_option(&mut self, id: OptionRowId) {
+        self.values.options.retain(|row| row.id != id);
+    }
+
+    pub fn set_option_key(&mut self, id: OptionRowId, text: &str) {
+        if let Some(row) = self.values.options.iter_mut().find(|row| row.id == id) {
+            row.key = text.to_string();
+        }
+    }
+
+    pub fn set_option_value(&mut self, id: OptionRowId, text: &str) {
+        if let Some(row) = self.values.options.iter_mut().find(|row| row.id == id) {
+            row.value = text.to_string();
+        }
+    }
+
+    /// The row's place, counted from 1, as the dump numbers it.
+    pub(super) fn option_place(&self, id: OptionRowId) -> Option<usize> {
+        self.values.options.iter().position(|row| row.id == id).map(|ix| ix + 1)
+    }
+
+    /// What `invalid` is called in the dump: a field's label, or
+    /// `option N key|value` by the row's place.
+    pub fn invalid_label(&self, invalid: &Invalid) -> Cow<'static, str> {
+        match invalid.at {
+            At::Field(field) => Cow::Borrowed(field.label()),
+            At::Option(id, part) => {
+                let part = match part {
+                    OptionPart::Key => "key",
+                    OptionPart::Value => "value",
+                };
+                Cow::Owned(format!("option {} {part}", self.option_place(id).unwrap_or(0)))
+            }
         }
     }
 
@@ -548,20 +856,22 @@ impl ProfileEditor {
     }
 
     /// The profile the fields describe, or each invalid field's problem.
-    /// `others` are the other profiles' names.
-    pub fn result(&self, others: &[&str]) -> Result<Profile, Vec<(Field, String)>> {
+    /// `others` are the other profiles' names. Only the chosen type's
+    /// fields are read: a hidden type's values are kept, not saved.
+    pub fn result(&self, others: &[&str]) -> Result<Profile, Vec<Invalid>> {
         let mut errors = Vec::new();
+        let agent = self.values.kind == ProfileKind::Agent;
         let text = |f: Field| self.values.text(f).trim();
         let optional = |f: Field| Some(text(f).to_string()).filter(|t| !t.is_empty());
-        let words = |f: Field, errors: &mut Vec<(Field, String)>| {
+        let words = |f: Field, errors: &mut Vec<Invalid>| {
             if let Some((_, reason)) = self.unquotable.iter().find(|(unquotable, _)| *unquotable == f) {
-                errors.push((f, reason.to_string()));
+                errors.push(Invalid::field(f, reason.to_string()));
                 return Vec::new();
             }
             match split_words(self.values.text(f)) {
                 Ok(words) => words,
                 Err(e) => {
-                    errors.push((f, e));
+                    errors.push(Invalid::field(f, e));
                     Vec::new()
                 }
             }
@@ -569,17 +879,20 @@ impl ProfileEditor {
 
         let name = text(Field::Name);
         if name.is_empty() {
-            errors.push((Field::Name, "the name can't be empty".into()));
+            errors.push(Invalid::field(Field::Name, "the name can't be empty"));
         } else if others.iter().any(|o| o.eq_ignore_ascii_case(name)) {
-            errors.push((Field::Name, format!("a profile named {name:?} already exists")));
+            errors.push(Invalid::field(Field::Name, format!("a profile named {name:?} already exists")));
+        }
+        if agent && text(Field::Command).is_empty() {
+            errors.push(Invalid::field(Field::Command, "an agent profile needs a command"));
         }
         let args = words(Field::Args, &mut errors);
         let mut env = std::collections::BTreeMap::new();
         for word in words(Field::Env, &mut errors) {
             match word.split_once('=') {
                 Some((key, value)) if is_env_name(key) => _ = env.insert(key.to_string(), value.to_string()),
-                Some((key, _)) => errors.push((Field::Env, format!("{key:?} isn't a valid variable name"))),
-                None => errors.push((Field::Env, format!("{word:?} has no `=`"))),
+                Some((key, _)) => errors.push(Invalid::field(Field::Env, format!("{key:?} isn't a valid variable name"))),
+                None => errors.push(Invalid::field(Field::Env, format!("{word:?} has no `=`"))),
             }
         }
         let font_size = match optional(Field::FontSize) {
@@ -587,24 +900,25 @@ impl ProfileEditor {
             Some(t) => match t.parse::<f32>() {
                 Ok(size) if (4.0..=96.0).contains(&size) => Some(size),
                 _ => {
-                    errors.push((Field::FontSize, "use a number from 4 to 96".into()));
+                    errors.push(Invalid::field(Field::FontSize, "use a number from 4 to 96"));
                     None
                 }
             },
         };
+        let attachments_dir = optional(Field::AttachmentsDir);
         let remote = match self.values.remote {
             RemoteKind::Local => None,
             RemoteKind::Ssh => {
                 let host = text(Field::SshHost);
                 if host.is_empty() {
-                    errors.push((Field::SshHost, "the host can't be empty".into()));
+                    errors.push(Invalid::field(Field::SshHost, "the host can't be empty"));
                 }
                 let port = match optional(Field::SshPort) {
                     None => None,
                     Some(t) => match t.parse::<u16>() {
                         Ok(port) if port >= 1 => Some(port),
                         _ => {
-                            errors.push((Field::SshPort, "use a number from 1 to 65535".into()));
+                            errors.push(Invalid::field(Field::SshPort, "use a number from 1 to 65535"));
                             None
                         }
                     },
@@ -616,37 +930,78 @@ impl ProfileEditor {
                     identity_file: optional(Field::SshIdentity),
                     ssh_args: words(Field::SshArgs, &mut errors),
                     connect_at_launch: self.values.connect_at_launch,
-                    attachments_dir: self.values.attachments_dir.clone(),
+                    attachments_dir,
                 })
             }
             RemoteKind::Container => {
                 let container = text(Field::Container);
                 if container.is_empty() {
-                    errors.push((Field::Container, "the container can't be empty".into()));
+                    errors.push(Invalid::field(Field::Container, "the container can't be empty"));
                 }
                 Some(RemoteTarget::Container {
                     engine: self.values.engine.clone(),
                     container: container.to_string(),
                     user: optional(Field::ContainerUser),
                     connect_at_launch: self.values.connect_at_launch,
-                    attachments_dir: self.values.attachments_dir.clone(),
+                    attachments_dir,
                 })
             }
         };
+        let options = if agent { self.options_result(&mut errors) } else { std::collections::BTreeMap::new() };
         if !errors.is_empty() {
             return Err(errors);
         }
-        Ok(Profile {
-            name: name.to_string(),
-            remote,
-            command: optional(Field::Command),
-            args,
-            cwd: optional(Field::Cwd),
-            env,
-            theme: self.values.theme.clone(),
-            font_size,
-            ..Default::default()
-        })
+        let mut profile = Profile::with_kind(self.values.kind, name);
+        profile.remote = remote;
+        profile.command = optional(Field::Command);
+        profile.args = args;
+        profile.cwd = optional(Field::Cwd);
+        profile.env = env;
+        profile.theme = self.values.theme.clone();
+        profile.font_size = font_size;
+        profile.options = options;
+        if agent {
+            profile.set_terminals((!self.values.terminals).then_some(false));
+        }
+        Ok(profile)
+    }
+
+    /// The rows' settings, with each row's problem in `errors`: a row blank
+    /// in both parts is left out.
+    fn options_result(&self, errors: &mut Vec<Invalid>) -> std::collections::BTreeMap<String, OptionSetting> {
+        let mut options = std::collections::BTreeMap::new();
+        let rows = || self.values.options.iter().filter(|row| !row.blank());
+        if rows().count() > MAX_STARTING_OPTIONS {
+            errors.push(Invalid::field(Field::Options, format!("at most {MAX_STARTING_OPTIONS} options are allowed")));
+        }
+        for row in rows() {
+            let part = |part| At::Option(row.id, part);
+            let key_blank = row.key.trim().is_empty();
+            if key_blank {
+                errors.push(Invalid { at: part(OptionPart::Key), why: "give the option's key".into() });
+            } else if options.contains_key(&row.key) {
+                errors.push(Invalid { at: part(OptionPart::Key), why: format!("{:?} is set above", row.key) });
+            } else if let Some(problem) = option_text_problem(&row.key) {
+                errors.push(Invalid { at: part(OptionPart::Key), why: format!("the key {}", text_problem(problem)) });
+            }
+            let setting = row.setting();
+            match &setting {
+                OptionSetting::Text(value) if value.trim().is_empty() => errors.push(Invalid {
+                    at: part(OptionPart::Value),
+                    why: "give a value: a choice, or true or false".into(),
+                }),
+                OptionSetting::Text(value) => {
+                    if let Some(problem) = option_text_problem(value) {
+                        errors.push(Invalid { at: part(OptionPart::Value), why: format!("the value {}", text_problem(problem)) });
+                    }
+                }
+                OptionSetting::Flag(_) => {}
+            }
+            if !key_blank {
+                options.entry(row.key.clone()).or_insert(setting);
+            }
+        }
+        options
     }
 
     /// What the profile's open tabs should show now: the chosen theme, and
@@ -850,7 +1205,7 @@ impl ProfilesState {
     /// The name and settings to preview on the edited profile's open tabs.
     pub fn preview(&self) -> Option<(String, Profile)> {
         let Mode::Editor(editor) = &self.mode else { return None };
-        let Target::Saved(key) = &editor.target else { return None };
+        let Target::Saved { key, .. } = &editor.target else { return None };
         let base = self.entries.get(key.find(self.names())?)?.profile.as_ref().ok()?;
         Some((key.name.clone(), editor.preview(base)))
     }
@@ -889,29 +1244,20 @@ impl ProfilesState {
         self.mode = Mode::Editor(ProfileEditor::new(profile, target, default, self.selected.clone(), themes));
     }
 
-    /// The selected profile, unless it is an agent profile, which the
-    /// dialog doesn't edit or duplicate.
-    fn selected_terminal_entry(&self) -> Result<ProfileEntry, String> {
-        let entry = self.selected_entry().ok_or("no profile selected")?;
-        if entry.is_agent() {
-            return Err(AGENT_PROFILES_IN_FILE.into());
-        }
-        Ok(entry.clone())
-    }
-
-    /// The note under the list while an agent profile is selected.
-    pub fn note(&self) -> Option<&'static str> {
-        self.selected_entry().filter(|entry| entry.is_agent()).map(|_| AGENT_PROFILES_IN_FILE)
+    /// The selected profile, of either type.
+    fn selected_openable_entry(&self) -> Result<ProfileEntry, String> {
+        self.selected_entry().cloned().ok_or_else(|| "no profile selected".to_string())
     }
 
     /// Edit: the selected profile.
     pub fn start_edit(&mut self, themes: &[String]) -> Result<(), String> {
         self.editable()?;
-        let entry = self.selected_terminal_entry()?;
+        let entry = self.selected_openable_entry()?;
         let key = self.selected.clone().ok_or("no profile selected")?;
         let profile = entry.profile.map_err(|e| format!("{:?} can't be read: {e}", entry.name))?;
         let default = self.selected_index() == Some(self.default_index());
-        self.open_editor(&profile, Target::Saved(key), default, themes);
+        let target = Target::Saved { key, opened: Box::new(profile.clone()) };
+        self.open_editor(&profile, target, default, themes);
         Ok(())
     }
 
@@ -930,7 +1276,7 @@ impl ProfilesState {
     /// Duplicate: the selected profile's settings as `<name> copy`.
     pub fn start_duplicate(&mut self, themes: &[String]) -> Result<(), String> {
         self.editable()?;
-        let entry = self.selected_terminal_entry()?;
+        let entry = self.selected_openable_entry()?;
         let mut profile = entry.profile.map_err(|e| format!("{:?} can't be read: {e}", entry.name))?;
         let taken = self.names_except(None);
         let free = |n: &String| !taken.iter().any(|t| t.eq_ignore_ascii_case(n));
@@ -959,7 +1305,7 @@ impl ProfilesState {
     }
 
     /// The editor's validation, with the other profiles' names.
-    pub fn editor_result(&self) -> Option<Result<Profile, Vec<(Field, String)>>> {
+    pub fn editor_result(&self) -> Option<Result<Profile, Vec<Invalid>>> {
         let editor = self.editor()?;
         Some(editor.result(&self.names_except(editor.target.name())))
     }
@@ -972,9 +1318,9 @@ impl ProfilesState {
             return Err("Fix the fields marked invalid first".into());
         };
         let editor = self.editor().expect("editing");
-        let at = match &editor.target {
-            Target::New => None,
-            Target::Saved(key) => Some(self.profile_ref(key)?),
+        let (at, opened) = match &editor.target {
+            Target::New => (None, None),
+            Target::Saved { key, opened } => (Some(self.profile_ref(key)?), Some(opened.as_ref().clone())),
         };
         let renamed = editor.target.name().filter(|old| *old != profile.name);
         let default = match (editor.is_default() && !editor.default_locked(), renamed) {
@@ -982,7 +1328,7 @@ impl ProfilesState {
             (false, Some(old)) => DefaultChange::Rename { old: old.to_string(), new: profile.name.clone() },
             (false, None) => DefaultChange::Keep,
         };
-        Ok(Step::Write(ConfigEdit::SaveProfile { at, profile, default }))
+        Ok(Step::Write(ConfigEdit::SaveProfile { at, opened, profile, default }))
     }
 
     /// Discard: back to the list as it was.
@@ -1092,11 +1438,10 @@ impl ProfilesState {
         use super::Btn;
         let editable = self.read_only.is_none();
         let readable = self.selected_entry().is_some_and(|e| e.profile.is_ok());
-        let agent = self.selected_entry().is_some_and(ProfileEntry::is_agent);
         let (ix, len) = (self.selected_index().unwrap_or(0), self.entries.len());
         match b {
             Btn::New => editable,
-            Btn::Duplicate | Btn::Edit => editable && readable && !agent,
+            Btn::Duplicate | Btn::Edit => editable && readable,
             Btn::Delete => editable && len > 1,
             Btn::Up => editable && ix > 0,
             Btn::Down => editable && ix + 1 < len,
@@ -1126,11 +1471,23 @@ impl ProfilesState {
             ),
             Mode::Editor(editor) => {
                 let invalid = match self.editor_result() {
-                    Some(Err(errors)) => errors.iter().map(|(f, _)| f.label()).collect::<Vec<_>>(),
+                    Some(Err(errors)) => errors.iter().map(|invalid| editor.invalid_label(invalid)).collect::<Vec<_>>(),
                     Some(Ok(_)) | None => Vec::new(),
                 };
+                let agent = editor.kind() == ProfileKind::Agent;
+                let terminals = match (agent, editor.terminals()) {
+                    (false, _) => "-",
+                    (true, true) => "on",
+                    (true, false) => "off",
+                };
+                let options = if agent {
+                    let rows: Vec<String> = editor.option_rows().map(|(_, key, value)| format!("{key}={value}")).collect();
+                    format!("[{}]", rows.join(", "))
+                } else {
+                    "-".to_string()
+                };
                 format!(
-                    "--- settings section={section} mode=editor name={:?} field={:?} theme={:?} default={} remote={} connect_at_launch={} invalid={:?} can_save={} error={:?}\n",
+                    "--- settings section={section} mode=editor name={:?} field={:?} theme={:?} default={} remote={} connect_at_launch={} kind={} terminals={} options={} invalid={:?} can_save={} error={:?}\n",
                     editor.text(Field::Name),
                     field,
                     editor.theme().unwrap_or("follow global"),
@@ -1138,6 +1495,9 @@ impl ProfilesState {
                     remote_label(editor.values.remote),
                     // Not shown for a local profile.
                     if editor.values.remote == RemoteKind::Local { "-".to_string() } else { editor.connect_at_launch().to_string() },
+                    kind_label(editor.kind()),
+                    terminals,
+                    options,
                     invalid,
                     invalid.is_empty(),
                     error
@@ -1156,7 +1516,7 @@ impl ProfilesState {
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, InteractiveElement, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 
 use super::{Btn, ListOp, Section, SettingsDialog};
@@ -1165,12 +1525,22 @@ use crate::actions::{
     SettingsSectionPrev,
 };
 use brindle_ui::{
-    ActiveTheme as _, ButtonVariant, Checkbox, FIELD_HEIGHT, Input, Select, SelectEvent, SelectOption, Switch, TextInput,
-    TextInputEvent, option_keyed,
+    ActiveTheme as _, Button, ButtonSize, ButtonVariant, Checkbox, FIELD_HEIGHT, Icon, Input, Select, SelectEvent,
+    SelectOption, Switch, TextInput, TextInputEvent, TooltipFor as _, option_keyed,
 };
 
 /// The fields shown as a select rather than text.
-const SELECT_FIELDS: [Field; 3] = [Field::Theme, Field::Remote, Field::Engine];
+const SELECT_FIELDS: [Field; 4] = [Field::Theme, Field::Type, Field::Remote, Field::Engine];
+
+/// One option row's controls: its inputs and remove button, kept by the
+/// row's id, with the subscriptions that carry their text to the model.
+pub(super) struct OptionInputs {
+    pub(super) id: OptionRowId,
+    pub(super) key: Entity<TextInput>,
+    pub(super) value: Entity<TextInput>,
+    pub(super) remove: FocusHandle,
+    _subscriptions: [Subscription; 2],
+}
 
 impl SettingsDialog {
     /// Creates the profile editor's inputs and selects when it opens and
@@ -1183,17 +1553,28 @@ impl SettingsDialog {
                 select.update(cx, |s, cx| s.close(window, cx));
             }
             self.profile_inputs.clear();
+            self.profile_options.clear();
             self._profile_subscriptions.clear();
             return;
         }
+        self.sync_option_rows(window, cx);
         if !self.profile_inputs.is_empty() {
+            // The placeholders follow the type chosen for a new profile.
+            if let Some(editor) = self.model.profiles.editor() {
+                for (field, input) in &self.profile_inputs {
+                    let placeholder = editor.placeholder(*field);
+                    if input.read(cx).placeholder() != placeholder {
+                        input.update(cx, |input, cx| input.set_placeholder(placeholder, cx));
+                    }
+                }
+            }
             return;
         }
         let editor = self.model.profiles.editor().expect("editing").clone();
         let known = self.model.themes.theme_names();
         for field in TEXT_FIELDS {
             let text = editor.text(field).to_string();
-            let input = cx.new(|cx| TextInput::new(&text, cx).with_placeholder(field.placeholder()));
+            let input = cx.new(|cx| TextInput::new(&text, cx).with_placeholder(editor.placeholder(field)));
             let changed = cx.subscribe_in(&input, window, move |this, input, _: &TextInputEvent, _, cx| {
                 let text = input.read(cx).text().to_string();
                 if let Some(editor) = this.model.profiles.editor_mut() {
@@ -1228,6 +1609,61 @@ impl SettingsDialog {
         }
     }
 
+    /// Keeps one pair of inputs and a remove button per option row of the
+    /// editor, dropping those of removed rows.
+    fn sync_option_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.model.profiles.editor() else { return };
+        let rows: Vec<(OptionRowId, String, String)> =
+            editor.option_rows().map(|(id, key, value)| (id, key.to_string(), value.to_string())).collect();
+        self.profile_options.retain(|inputs| rows.iter().any(|(id, ..)| *id == inputs.id));
+        for (id, key, value) in rows {
+            if self.profile_options.iter().any(|inputs| inputs.id == id) {
+                continue;
+            }
+            let key_input = cx.new(|cx| TextInput::new(&key, cx).with_placeholder("option"));
+            let value_input = cx.new(|cx| TextInput::new(&value, cx).with_placeholder("value"));
+            let on_key = cx.subscribe_in(&key_input, window, move |this, input, _: &TextInputEvent, _, cx| {
+                let text = input.read(cx).text().to_string();
+                if let Some(editor) = this.model.profiles.editor_mut() {
+                    editor.set_option_key(id, &text);
+                }
+                this.model.error = None;
+                cx.notify();
+            });
+            let on_value = cx.subscribe_in(&value_input, window, move |this, input, _: &TextInputEvent, _, cx| {
+                let text = input.read(cx).text().to_string();
+                if let Some(editor) = this.model.profiles.editor_mut() {
+                    editor.set_option_value(id, &text);
+                }
+                this.model.error = None;
+                cx.notify();
+            });
+            self.profile_options.push(OptionInputs {
+                id,
+                key: key_input,
+                value: value_input,
+                remove: cx.focus_handle(),
+                _subscriptions: [on_key, on_value],
+            });
+        }
+    }
+
+    /// Add option: a blank row last, its key input focused.
+    fn add_option(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut added = None;
+        self.edit_profile(window, cx, |editor| added = editor.add_option());
+        let key = added.and_then(|id| self.profile_options.iter().find(|o| o.id == id)).map(|o| o.key.focus_handle(cx));
+        if let Some(key) = key {
+            window.focus(&key);
+        }
+    }
+
+    fn remove_option(&mut self, id: OptionRowId, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit_profile(window, cx, |editor| editor.remove_option(id));
+        // Focus would be left on a dropped control.
+        window.focus(&self.add_option_handle);
+    }
+
     fn profile_input(&self, field: Field) -> Option<&Entity<TextInput>> {
         self.profile_inputs.iter().find(|(f, _)| *f == field).map(|(_, i)| i)
     }
@@ -1238,23 +1674,79 @@ impl SettingsDialog {
 
     /// The focus handle of a shown profile field, `None` for the default
     /// checkbox while it can't be changed (it takes no focus then).
-    #[allow(
-        clippy::wildcard_enum_match_arm,
-        reason = "railway R3 exception: every field but the two switches and the selects is a text input"
-    )]
     fn profile_field_handle(&self, editor: &ProfileEditor, field: Field, cx: &App) -> Option<FocusHandle> {
         match field {
             Field::Default => (!editor.default_locked()).then(|| self.default_handle.clone()),
             Field::ConnectAtLaunch => Some(self.connect_handle.clone()),
-            f if SELECT_FIELDS.contains(&f) => self.profile_select(f).map(|s| s.focus_handle(cx)),
-            f => self.profile_input(f).map(|i| i.focus_handle(cx)),
+            Field::Terminals => Some(self.terminals_handle.clone()),
+            Field::Theme | Field::Type | Field::Remote | Field::Engine => {
+                self.profile_select(field).map(|s| s.focus_handle(cx))
+            }
+            // The rows' controls are stops of their own ([`Self::profile_field_stops`]).
+            Field::Options => None,
+            Field::Name
+            | Field::Command
+            | Field::Args
+            | Field::Cwd
+            | Field::Env
+            | Field::FontSize
+            | Field::SshHost
+            | Field::SshUser
+            | Field::SshPort
+            | Field::SshIdentity
+            | Field::SshArgs
+            | Field::Container
+            | Field::ContainerUser
+            | Field::AttachmentsDir => self.profile_input(field).map(|i| i.focus_handle(cx)),
         }
+    }
+
+    /// The Starting options field's stops: each row's key, value and remove
+    /// button, then Add option while it can add.
+    fn option_stops(&self, editor: &ProfileEditor, cx: &App) -> Vec<FocusHandle> {
+        let mut stops = Vec::new();
+        for (id, ..) in editor.option_rows() {
+            if let Some(inputs) = self.profile_options.iter().find(|o| o.id == id) {
+                stops.extend([inputs.key.focus_handle(cx), inputs.value.focus_handle(cx), inputs.remove.clone()]);
+            }
+        }
+        if editor.can_add_option() {
+            stops.push(self.add_option_handle.clone());
+        }
+        stops
     }
 
     /// The profile editor's field stops: its shown fields, in order.
     pub(super) fn profile_field_stops(&self, cx: &App) -> Vec<FocusHandle> {
         let Some(editor) = self.model.profiles.editor() else { return Vec::new() };
-        editor.visible_fields().into_iter().filter_map(|f| self.profile_field_handle(editor, f, cx)).collect()
+        let mut stops = Vec::new();
+        for field in editor.visible_fields() {
+            match field {
+                Field::Options => stops.extend(self.option_stops(editor, cx)),
+                Field::Name
+                | Field::Type
+                | Field::Command
+                | Field::Args
+                | Field::Cwd
+                | Field::Env
+                | Field::Theme
+                | Field::FontSize
+                | Field::Default
+                | Field::Remote
+                | Field::SshHost
+                | Field::SshUser
+                | Field::SshPort
+                | Field::SshIdentity
+                | Field::SshArgs
+                | Field::Engine
+                | Field::Container
+                | Field::ContainerUser
+                | Field::ConnectAtLaunch
+                | Field::AttachmentsDir
+                | Field::Terminals => stops.extend(self.profile_field_handle(editor, field, cx)),
+            }
+        }
+        stops
     }
 
     /// Scrolls the profile editor's focused field into view.
@@ -1263,7 +1755,8 @@ impl SettingsDialog {
         // The name sits above the scrolling body.
         let rows = editor.visible_fields();
         let focused = rows.iter().position(|&f| {
-            self.profile_field_handle(editor, f, cx).is_some_and(|h| h.is_focused(window))
+            (f == Field::Options && self.option_stops(editor, cx).iter().any(|h| h.is_focused(window)))
+                || self.profile_field_handle(editor, f, cx).is_some_and(|h| h.is_focused(window))
                 || (SELECT_FIELDS.contains(&f) && self.profile_select(f).is_some_and(|s| s.read(cx).is_open()))
         });
         if let Some(ix) = focused.filter(|ix| *ix > 0) {
@@ -1451,7 +1944,6 @@ impl SettingsDialog {
                 window,
                 cx,
             ))
-            .when_some(state.note(), |d, note| d.child(div().text_xs().text_color(muted).child(note)))
             .child(footer)
             .into_any_element()
     }
@@ -1464,18 +1956,22 @@ impl SettingsDialog {
             Some(Err(errors)) => errors,
             Some(Ok(_)) | None => Vec::new(),
         };
-        let error_for = |field: Field| errors.iter().find(|(f, _)| *f == field).map(|(_, e)| e.clone());
+        let error_for =
+            |field: Field| errors.iter().find(|e| e.at == At::Field(field)).map(|e| e.why.clone());
         let label = |text: &'static str| div().w(px(120.0)).flex_none().text_color(muted).child(text);
 
         let row = |this: &Self, field: Field, cx: &mut Context<Self>| -> AnyElement {
             let error = error_for(field);
             let control: AnyElement = match field {
-                Field::Theme | Field::Remote | Field::Engine => {
+                Field::Theme | Field::Type | Field::Remote | Field::Engine => {
                     this.choice_slot(field).flex_1().min_w_0().into_any_element()
                 }
                 Field::Default => this.render_default_toggle(editor, cx),
                 Field::ConnectAtLaunch => this.render_connect_toggle(editor, cx),
-                Field::Name
+                Field::Terminals => this.render_terminals_toggle(editor, cx),
+                Field::Options => this.render_options(editor, &errors, cx),
+                Field::AttachmentsDir
+                | Field::Name
                 | Field::Command
                 | Field::Args
                 | Field::Cwd
@@ -1544,10 +2040,117 @@ impl SettingsDialog {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().text_xs().text_color(muted).child(
-                        "Theme and font size show on this profile's tabs now; command, arguments, directory and environment apply to new tabs only.",
-                    ))
+                    .child(div().flex_1().min_w_0().text_xs().text_color(muted).child(editor.note()))
                     .child(self.editor_buttons(cx)),
+            )
+            .into_any_element()
+    }
+
+    /// The Starting options field: a row of key, value and remove button
+    /// per option, each row's error under it, and Add option.
+    fn render_options(&self, editor: &ProfileEditor, errors: &[Invalid], cx: &mut Context<Self>) -> AnyElement {
+        let t = cx.ui_theme();
+        let (muted, red) = (t.muted_foreground, t.destructive);
+        let rows: Vec<AnyElement> = editor
+            .option_rows()
+            .filter_map(|(id, ..)| self.profile_options.iter().find(|o| o.id == id))
+            .map(|inputs| {
+                let id = inputs.id;
+                let error = |part: OptionPart| errors.iter().find(|e| e.at == At::Option(id, part)).map(|e| e.why.clone());
+                let (key_error, value_error) = (error(OptionPart::Key), error(OptionPart::Value));
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(Input::new(&inputs.key).invalid(key_error.is_some())),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(Input::new(&inputs.value).invalid(value_error.is_some())),
+                            )
+                            .child(
+                                Button::icon_only(("profile-option-remove", id.get()), Icon::X)
+                                    .variant(ButtonVariant::Ghost)
+                                    .size(ButtonSize::IconSm)
+                                    .focus(&inputs.remove)
+                                    .tooltip_for("Remove option", None)
+                                    .on_click(cx.listener(move |this, _, window, cx| this.remove_option(id, window, cx))),
+                            ),
+                    )
+                    .children(
+                        [key_error, value_error]
+                            .into_iter()
+                            .flatten()
+                            .map(|e| div().text_xs().text_color(red).child(SharedString::from(e))),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .gap_1()
+            .children(rows)
+            .child(
+                div().flex().child(
+                    Button::new("profile-add-option", "Add option")
+                        .icon(Icon::Plus)
+                        .variant(ButtonVariant::Outline)
+                        .size(ButtonSize::Sm)
+                        .disabled(!editor.can_add_option())
+                        .focus(&self.add_option_handle)
+                        .on_click(cx.listener(|this, _, window, cx| this.add_option(window, cx))),
+                ),
+            )
+            .child(div().text_xs().text_color(muted).child(
+                "Set when a conversation starts, before its first prompt, the model first. A key is an option's category, id or name; a value is one of its choices, or true or false.",
+            ))
+            .into_any_element()
+    }
+
+    /// The "Run commands" switch (`terminals`) and its note.
+    fn render_terminals_toggle(&self, editor: &ProfileEditor, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.ui_theme().muted_foreground;
+        let toggle = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            this.edit_profile(window, cx, |e| e.toggle_terminals());
+        };
+        div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap_2()
+            .child(
+                Switch::new("profile-terminals", editor.terminals())
+                    .focus(&self.terminals_handle)
+                    .on_click(cx.listener(move |this, _: &bool, window, cx| toggle(this, window, cx))),
+            )
+            .child(
+                div()
+                    .id("profile-terminals-note")
+                    .text_xs()
+                    .text_color(muted)
+                    // The note is the switch's label: a click on it toggles too.
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        window.focus(&this.terminals_handle);
+                        toggle(this, window, cx)
+                    }))
+                    .child("Let the agent have commands run on its host as you, outside its own sandbox"),
             )
             .into_any_element()
     }
@@ -1731,7 +2334,13 @@ theme = "gone"
     fn invalid(state: &ProfilesState) -> Vec<Field> {
         match state.editor_result().unwrap() {
             Ok(_) => Vec::new(),
-            Err(errors) => errors.into_iter().map(|(f, _)| f).collect(),
+            Err(errors) => errors
+                .into_iter()
+                .filter_map(|invalid| match invalid.at {
+                    At::Field(field) => Some(field),
+                    At::Option(..) => None,
+                })
+                .collect(),
         }
     }
 
@@ -1811,7 +2420,7 @@ theme = "gone"
         edit(&mut state, "Odd");
         assert_eq!(invalid(&state), [Field::Args, Field::Env]);
         let Err(errors) = state.editor_result().unwrap() else { panic!("saving must be refused") };
-        assert!(errors.iter().all(|(_, why)| why.contains("can't be written as a shell word")), "{errors:?}");
+        assert!(errors.iter().all(|e| e.why.contains("can't be written as a shell word")), "{errors:?}");
         // The file is untouched by a refused save.
         let before = f.text();
         assert!(f.save(&mut state).is_err());
@@ -2297,7 +2906,7 @@ theme = "gone"
         assert_eq!(state.list_mode(), ListMode::List);
         // A rename of the default renames `default_profile` with it.
         edit(&mut state, "Work").set_text(Field::Name, "Job");
-        let Ok(Step::Write(ConfigEdit::SaveProfile { at, profile, default })) = state.save() else { panic!("a save") };
+        let Ok(Step::Write(ConfigEdit::SaveProfile { at, profile, default, .. })) = state.save() else { panic!("a save") };
         assert_eq!((at, profile.name.as_str()), (Some(work), "Job"));
         assert_eq!(default, DefaultChange::Rename { old: "Work".into(), new: "Job".into() });
         state.discard();
@@ -2307,7 +2916,7 @@ theme = "gone"
         assert_eq!((at, default), (Some(ProfileRef { index: 1, name: Some("htop".into()) }), DefaultChange::Set("htop".into())));
         state.discard();
         state.start_new(&themes()).unwrap();
-        let Ok(Step::Write(ConfigEdit::SaveProfile { at, profile, default })) = state.save() else { panic!("a save") };
+        let Ok(Step::Write(ConfigEdit::SaveProfile { at, profile, default, .. })) = state.save() else { panic!("a save") };
         assert_eq!((at, profile.name.as_str(), default), (None, "Profile 4", DefaultChange::Keep));
         // A profile renamed that isn't the default.
         state.discard();
@@ -2443,23 +3052,24 @@ args = ["--acp"]
         assert!(!state.rows()[0].agent && !state.rows()[0].readable);
     }
 
-    /// agents-profiles 8.1: Edit and Duplicate are unavailable for an agent
-    /// profile, which the note under the list explains, and refused from
-    /// their keys too; New, Delete and the moves work.
+    /// `settings-agent-profiles` 3.4: Edit and Duplicate open an agent
+    /// profile too; New makes a terminal profile unless its Type is
+    /// chosen.
     #[test]
-    fn agent_profiles_are_not_edited_or_duplicated() {
+    fn agent_profiles_are_edited_and_duplicated() {
         let mut f = Fixture::new(AGENT_CONFIG);
         let mut state = f.state();
-        state.select(0);
-        assert!(state.enabled(Btn::Edit) && state.enabled(Btn::Duplicate));
-        assert_eq!(state.note(), None);
         state.select(1);
-        assert!(!state.enabled(Btn::Edit) && !state.enabled(Btn::Duplicate));
-        assert!(state.enabled(Btn::New) && state.enabled(Btn::Delete) && state.enabled(Btn::Up));
-        assert_eq!(state.note(), Some(AGENT_PROFILES_IN_FILE));
-        assert_eq!(state.start_edit(&themes()), Err(AGENT_PROFILES_IN_FILE.to_string()));
-        assert_eq!(state.start_duplicate(&themes()), Err(AGENT_PROFILES_IN_FILE.to_string()));
-        assert_eq!(state.list_mode(), ListMode::List);
+        assert!(state.enabled(Btn::Edit) && state.enabled(Btn::Duplicate));
+        state.start_edit(&themes()).unwrap();
+        let editor = state.editor().unwrap();
+        assert_eq!((editor.kind(), editor.title()), (ProfileKind::Agent, "Edit agent \"Agent\"".to_string()));
+        state.discard();
+        state.start_duplicate(&themes()).unwrap();
+        let editor = state.editor().unwrap();
+        assert_eq!((editor.kind(), editor.text(Field::Name)), (ProfileKind::Agent, "Agent copy"));
+        assert_eq!(editor.text(Field::Command), "agent-acp");
+        state.discard();
         // New makes a terminal profile.
         state.start_new(&themes()).unwrap();
         assert_eq!(state.editor_result().unwrap().unwrap().kind(), ProfileKind::Terminal);
@@ -2473,5 +3083,264 @@ args = ["--acp"]
         assert_eq!(f.config().profiles[0].kind(), ProfileKind::Agent);
         assert_eq!(f.delete(&mut state), Ok(true));
         assert_eq!(names(&state), ["Shell"]);
+    }
+
+    // ---- settings-agent-profiles ----
+
+    const RICH: &str = r#"[[profiles]]
+name = "Shell"
+
+# my agent
+[[profiles]]
+name = "Agent" # shown in the menu
+type = "agent"
+command = "agent-acp"
+args = ["--acp"]
+env = { LOG = "debug" }
+
+[profiles.options]
+# the model
+model = "fast" # quick
+"Fast mode" = true
+quoted = "true"
+"#;
+
+    fn agent_editor(f: &Fixture) -> ProfilesState {
+        let mut state = f.state();
+        state.select(1);
+        state.start_edit(&themes()).unwrap();
+        state
+    }
+
+    /// 3.1: which fields show for a new and a saved profile of each type
+    /// and remote kind; the type is fixed once saved.
+    #[test]
+    fn the_visible_fields_follow_the_type_and_the_target() {
+        let f = Fixture::new(RICH);
+        let mut state = f.state();
+        state.start_new(&themes()).unwrap();
+        let editor = state.editor_mut().unwrap();
+        let shows = |editor: &ProfileEditor, field| editor.visible_fields().contains(&field);
+        assert!(shows(editor, Field::Type));
+        assert!(!shows(editor, Field::Options) && !shows(editor, Field::Terminals) && !shows(editor, Field::AttachmentsDir));
+        editor.choose(Field::Type, 1);
+        assert_eq!((editor.kind(), editor.title().as_str()), (ProfileKind::Agent, "New agent profile"));
+        assert!(shows(editor, Field::Options) && shows(editor, Field::Terminals) && !shows(editor, Field::AttachmentsDir));
+        assert_eq!(editor.choice_index(Field::Type), Some(1));
+        assert_eq!(editor.choice_labels(Field::Type, &[]), ["terminal", "agent"]);
+        for remote in [RemoteKind::Ssh, RemoteKind::Container] {
+            editor.choose_remote(remote);
+            assert!(shows(editor, Field::AttachmentsDir), "{remote:?}");
+        }
+        editor.choose(Field::Type, 0);
+        assert!(!shows(editor, Field::AttachmentsDir), "an agent's only");
+        // A saved profile has no Type, and can't change it.
+        let mut state = agent_editor(&f);
+        let editor = state.editor_mut().unwrap();
+        assert!(!shows(editor, Field::Type) && shows(editor, Field::Options));
+        editor.choose_kind(ProfileKind::Terminal);
+        editor.choose(Field::Type, 0);
+        assert_eq!(editor.kind(), ProfileKind::Agent);
+        state.discard();
+        state.select(0);
+        state.start_edit(&themes()).unwrap();
+        let editor = state.editor().unwrap();
+        assert!(!shows(editor, Field::Type) && !shows(editor, Field::Options));
+        assert_eq!(editor.title(), "Edit \"Shell\"");
+        assert!(editor.note().contains("new tabs only"));
+    }
+
+    /// 3.2: rows by id, in key order when opened.
+    #[test]
+    fn option_rows_are_added_edited_and_removed_by_id() {
+        let f = Fixture::new(RICH);
+        let mut state = agent_editor(&f);
+        let editor = state.editor_mut().unwrap();
+        let rows = |editor: &ProfileEditor| -> Vec<(u32, String, String)> {
+            editor.option_rows().map(|(id, k, v)| (id.get(), k.to_string(), v.to_string())).collect()
+        };
+        assert_eq!(
+            rows(editor),
+            [
+                (0, "Fast mode".into(), "true".into()),
+                (1, "model".into(), "fast".into()),
+                (2, "quoted".into(), "true".into())
+            ]
+        );
+        let (first, middle) = (editor.option_rows().next().unwrap().0, editor.option_rows().nth(1).unwrap().0);
+        editor.remove_option(middle);
+        assert_eq!(rows(editor).iter().map(|r| r.0).collect::<Vec<_>>(), [0, 2], "the others keep their ids and text");
+        let added = editor.add_option().unwrap();
+        assert_eq!(added.get(), 3, "ids aren't reused");
+        editor.set_option_key(added, "mode");
+        editor.set_option_value(added, "plan");
+        editor.set_option_value(first, "false");
+        let profile = state.editor_result().unwrap().unwrap();
+        assert_eq!(profile.options["Fast mode"], OptionSetting::Flag(false), "an edited `false` is a flag");
+        assert_eq!(profile.options["quoted"], OptionSetting::Text("true".into()), "an untouched \"true\" stays text");
+        assert_eq!(profile.options["mode"], OptionSetting::Text("plan".into()));
+        assert!(!profile.options.contains_key("model"));
+    }
+
+    #[test]
+    fn add_option_stops_at_the_most_and_a_blank_row_is_left_out() {
+        let f = Fixture::new(RICH);
+        let mut state = agent_editor(&f);
+        let editor = state.editor_mut().unwrap();
+        while editor.add_option().is_some() {}
+        assert_eq!(editor.option_rows().count(), MAX_STARTING_OPTIONS);
+        assert!(!editor.can_add_option() && editor.add_option().is_none());
+        let blanks: Vec<_> = editor.option_rows().filter(|(_, k, v)| k.is_empty() && v.is_empty()).map(|r| r.0).collect();
+        assert_eq!(blanks.len(), MAX_STARTING_OPTIONS - 3);
+        // Blank rows don't count against Save.
+        let profile = state.editor_result().unwrap().unwrap();
+        assert_eq!(profile.options.len(), 3);
+    }
+
+    /// A hidden type's values are kept while the editor is open, and left
+    /// out of what it gives.
+    #[test]
+    fn a_hidden_types_values_are_kept_and_not_saved() {
+        let f = Fixture::new(RICH);
+        let mut state = f.state();
+        state.start_new(&themes()).unwrap();
+        let editor = state.editor_mut().unwrap();
+        editor.choose(Field::Type, 1);
+        editor.set_text(Field::Command, "agent");
+        let id = editor.add_option().unwrap();
+        editor.set_option_key(id, "mode");
+        editor.set_option_value(id, "plan");
+        editor.toggle_terminals();
+        assert!(!state.editor_result().unwrap().unwrap().terminals());
+        let editor = state.editor_mut().unwrap();
+        editor.choose(Field::Type, 0);
+        let terminal = state.editor_result().unwrap().unwrap();
+        assert_eq!(terminal.kind(), ProfileKind::Terminal);
+        assert!(terminal.options.is_empty() && terminal.terminals());
+        let editor = state.editor_mut().unwrap();
+        editor.choose(Field::Type, 1);
+        assert_eq!(editor.option_rows().count(), 1, "kept while open");
+        assert_eq!(state.editor_result().unwrap().unwrap().options.len(), 1);
+    }
+
+    /// 3.3: each finding, at its place.
+    #[test]
+    fn each_finding_is_marked_at_its_field_or_row() {
+        let f = Fixture::new(RICH);
+        let mut state = f.state();
+        state.start_new(&themes()).unwrap();
+        let editor = state.editor_mut().unwrap();
+        editor.choose(Field::Type, 1);
+        let findings = |state: &ProfilesState| match state.editor_result().unwrap() {
+            Ok(_) => Vec::new(),
+            Err(errors) => errors,
+        };
+        assert_eq!(findings(&state), [Invalid::field(Field::Command, "an agent profile needs a command")]);
+        let editor = state.editor_mut().unwrap();
+        editor.set_text(Field::Command, "agent");
+        let (a, b, c, d) = (
+            editor.add_option().unwrap(),
+            editor.add_option().unwrap(),
+            editor.add_option().unwrap(),
+            editor.add_option().unwrap(),
+        );
+        editor.set_option_value(a, "plan");
+        editor.set_option_key(b, "mode");
+        editor.set_option_key(c, "mode");
+        editor.set_option_value(c, "build");
+        editor.set_option_value(b, "plan");
+        editor.set_option_key(d, "bad");
+        editor.set_option_value(d, &"x".repeat(1025));
+        let found: Vec<(At, String)> = findings(&state).into_iter().map(|i| (i.at, i.why)).collect();
+        assert_eq!(
+            found,
+            [
+                (At::Option(a, OptionPart::Key), "give the option's key".to_string()),
+                (At::Option(c, OptionPart::Key), "\"mode\" is set above".to_string()),
+                (At::Option(d, OptionPart::Value), "the value is over 1 KiB".to_string()),
+            ]
+        );
+        let editor = state.editor_mut().unwrap();
+        editor.set_option_key(a, "k");
+        editor.set_option_value(a, "");
+        assert!(findings(&state).iter().any(|i| i.at == At::Option(a, OptionPart::Value)
+            && i.why == "give a value: a choice, or true or false"));
+        let editor = state.editor().unwrap();
+        let labels: Vec<_> = findings(&state).iter().map(|i| editor.invalid_label(i).into_owned()).collect();
+        assert_eq!(labels, ["option 1 value", "option 3 key", "option 4 value"]);
+    }
+
+    /// 3.3: a profile the config refuses opens, marked.
+    #[test]
+    fn a_profile_the_config_refuses_opens_with_its_problems_marked() {
+        let many: Vec<String> = (0..33).map(|n| format!("k{n} = \"v\"")).collect();
+        let text = format!(
+            "[[profiles]]\nname = \"A\"\ntype = \"agent\"\n[[profiles]]\nname = \"B\"\ntype = \"agent\"\ncommand = \"x\"\n[profiles.options]\n{}\n",
+            many.join("\n")
+        );
+        let f = Fixture::new(&text);
+        let mut state = f.state();
+        state.start_edit(&themes()).unwrap();
+        assert_eq!(invalid(&state), [Field::Command]);
+        state.discard();
+        state.select(1);
+        state.start_edit(&themes()).unwrap();
+        assert_eq!(invalid(&state), [Field::Options]);
+    }
+
+    /// 3.4: a save of an agent profile carries what was opened, writes only
+    /// what changed, and a new agent profile is written with its type.
+    #[test]
+    fn an_agent_save_writes_only_what_changed() {
+        let mut f = Fixture::new(RICH);
+        let mut state = agent_editor(&f);
+        let editor = state.editor_mut().unwrap();
+        editor.set_text(Field::Args, "--acp --verbose");
+        let Ok(Step::Write(ConfigEdit::SaveProfile { opened, .. })) = state.save() else { panic!("a save") };
+        assert_eq!(opened.map(|p| p.name), Some("Agent".to_string()));
+        assert_eq!(f.save(&mut state), Ok(true));
+        assert_eq!(f.text(), RICH.replace("args = [\"--acp\"]", "args = [\"--acp\", \"--verbose\"]"));
+        let profile = f.config().profiles.remove(1);
+        assert_eq!(profile.args, ["--acp", "--verbose"]);
+        // New: an agent, Save unavailable until it has a command.
+        let mut state = f.state();
+        state.start_new(&themes()).unwrap();
+        let editor = state.editor_mut().unwrap();
+        editor.choose(Field::Type, 1);
+        assert!(!state.enabled(Btn::Save));
+        let editor = state.editor_mut().unwrap();
+        editor.set_text(Field::Command, "codex-acp");
+        let id = editor.add_option().unwrap();
+        editor.set_option_key(id, "mode");
+        editor.set_option_value(id, "plan");
+        editor.toggle_terminals();
+        assert!(state.enabled(Btn::Save));
+        assert_eq!(f.save(&mut state), Ok(true));
+        let saved = f.config().profiles.remove(2);
+        assert_eq!((saved.kind(), saved.command.as_deref(), saved.terminals()), (ProfileKind::Agent, Some("codex-acp"), false));
+        assert_eq!(saved.options["mode"], OptionSetting::Text("plan".into()));
+    }
+
+    /// 3.5: the editor's dump line.
+    #[test]
+    fn the_dump_line_names_the_type_terminals_and_options() {
+        let f = Fixture::new(RICH);
+        let mut state = agent_editor(&f);
+        let line = state.describe(&None, "option 1 key");
+        assert!(
+            line.contains("connect_at_launch=- kind=agent terminals=on options=[Fast mode=true, model=fast, quoted=true] invalid=[]"),
+            "{line}"
+        );
+        let editor = state.editor_mut().unwrap();
+        editor.toggle_terminals();
+        let id = editor.add_option().unwrap();
+        editor.set_option_value(id, "x");
+        let line = state.describe(&None, "");
+        assert!(line.contains("terminals=off") && line.contains("invalid=[\"option 4 key\"]"), "{line}");
+        state.discard();
+        state.select(0);
+        state.start_edit(&themes()).unwrap();
+        let line = state.describe(&None, "");
+        assert!(line.contains("kind=terminal terminals=- options=- invalid=[]"), "{line}");
     }
 }

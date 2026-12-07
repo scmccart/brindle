@@ -3023,7 +3023,7 @@ impl Workspace {
         } else if let Some(dialog) =
             self.settings.view().filter(|d| d.read(cx).focus_handle(cx).contains_focused(window, cx))
         {
-            format!("settings stop={:?}", dialog.read(cx).focused_label(window, cx).unwrap_or(""))
+            format!("settings stop={:?}", dialog.read(cx).focused_label(window, cx).unwrap_or_default())
         } else if let Some(dialog) = self.confirm.view().filter(|d| d.read(cx).contains_focused(window, cx)) {
             match dialog.read(cx).focused_stop(window) {
                 Some(stop) => format!("confirm stop={}", stop.word()),

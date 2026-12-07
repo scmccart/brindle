@@ -611,6 +611,11 @@ impl TextInput {
         self
     }
 
+    /// The placeholder shown while the input is empty.
+    pub fn placeholder(&self) -> &str {
+        &self.placeholder
+    }
+
     /// Replaces the placeholder, for an owner that gets it after creating
     /// the entity.
     pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) {
