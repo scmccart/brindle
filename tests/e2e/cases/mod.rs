@@ -9,6 +9,7 @@ mod win;
 mod agent;
 mod agent_exit;
 mod agent_plans;
+mod agent_settings;
 mod attach;
 mod cards;
 mod clipboard;
@@ -157,6 +158,8 @@ fn unix() -> Vec<Case> {
         display("agent-continue-not-restored", agent::continue_not_restored).needs_fake_agent(),
         display("agent-plan-dismiss", agent_plans::dismiss).needs_fake_agent(),
         display("agent-notices-hidden", agent::notices_hidden).needs_fake_agent(),
+        display("agent-settings-profile-new", agent_settings::new_profile).needs_fake_agent(),
+        display("agent-settings-profile-zones", agent_settings::zones).needs_fake_agent(),
         display("agent-exit-idle", agent_exit::idle).needs_fake_agent(),
         display("agent-exit-split", agent_exit::split).needs_fake_agent(),
         display("agent-exit-busy", agent_exit::busy).needs_fake_agent(),

@@ -705,6 +705,19 @@ written as shell words. A profile's theme and font size show
 on its open tabs while you edit; the other settings apply to new tabs. Renaming
 a profile keeps its open tabs linked to it and updates `default_profile`.
 
+Agent profiles are edited there too. A new profile has a Type, `terminal` or
+`agent` (a saved profile's type can't change), and an agent profile's editor
+adds Starting options (a row of option and value per entry: an option's
+category, id or name, and one of its choices, or `true` or `false`; a row
+with a repeated key, or a key or value missing, is marked and Save waits),
+Run commands (the `terminals` key: whether the agent may have commands run on
+its host) and, on an ssh or container target, Attachments (where attached text
+is kept). A save writes only the settings you changed, so the rest of a
+hand-written table, its comments included, stays as it was. It reaches
+running zones no further than their theme and font size: a running agent keeps
+its settings, and new zones, continued conversations and splits take the
+saved ones, with starting options applying to new conversations.
+
 In both editors, tab and shift-tab move through the fields, then the buttons and
 the dialog's close button, then the section list, and wrap around without
 leaving the dialog (up and
@@ -1104,8 +1117,7 @@ values.
 Not yet: syntax highlighting, logging in from the zone (`agents-login`), going on after an agent exits (`agents-session-recovery`),
 and ACP version 2
 (`agents-acp-v2`), each a change of its own; nor the agent's file and
-terminal access, finding or selecting text in a conversation, or editing agent profiles
-in the settings dialog.
+terminal access, or finding or selecting text in a conversation.
 
 **Release note:** a Brindle from before agent tabs rejects a config with an
 agent profile (`type` is an unknown key to it): it shows the error on its

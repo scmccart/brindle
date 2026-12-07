@@ -3,11 +3,12 @@
 //! Every edit works on a `toml_edit` document, so the user's comments,
 //! ordering and formatting survive; only the keys an edit concerns change.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
-use crate::config::{Config, DEFAULT_CONFIG, Profile, ProfileKind, RemoteTarget, RightClick, write_replacing};
+use crate::config::{Config, DEFAULT_CONFIG, OptionSetting, Profile, ProfileKind, RemoteTarget, RightClick, write_replacing};
 use crate::theme::{BUILTIN_THEMES, Theme};
 
 pub fn parse(text: &str) -> Result<DocumentMut, String> {
@@ -82,7 +83,9 @@ pub enum ConfigEdit {
     SaveTheme { original: Option<String>, name: String, theme: Theme },
     DeleteTheme { name: String },
     /// The profile at `at`, or a new one last, with the default changed.
-    SaveProfile { at: Option<ProfileRef>, profile: Profile, default: DefaultChange },
+    /// `opened` is the profile as the editor read it (`None` for a new
+    /// one): a save writes only the settings that differ from it.
+    SaveProfile { at: Option<ProfileRef>, opened: Option<Profile>, profile: Profile, default: DefaultChange },
     /// The profile at `at`, listed as `name`.
     DeleteProfile { at: ProfileRef, name: String },
     /// The profile at `at` one place up or down.
@@ -146,8 +149,8 @@ impl ConfigEdit {
                 upsert_theme(doc, name, theme);
             }
             ConfigEdit::DeleteTheme { name } => delete_theme(doc, name)?,
-            ConfigEdit::SaveProfile { at, profile, default } => {
-                upsert_profile(doc, at.as_ref(), profile)?;
+            ConfigEdit::SaveProfile { at, opened, profile, default } => {
+                upsert_profile(doc, at.as_ref(), opened.as_ref(), profile)?;
                 match default {
                     DefaultChange::Keep => {}
                     DefaultChange::Rename { old, new } => rename_default_profile(doc, old, new),
@@ -452,9 +455,10 @@ fn profile_count(doc: &mut DocumentMut) -> usize {
 /// the dialog read it.
 pub const PROFILES_CHANGED: &str = "The config file changed since the profiles were read; reopen the Profiles section.";
 
-/// Why the settings dialog doesn't edit or duplicate an agent profile, and
-/// why a save onto one's table is refused.
-pub const AGENT_PROFILES_IN_FILE: &str = "Agent profiles are edited in the config file";
+/// Why a save of a profile is refused: the table at its place has another
+/// type than the profile the dialog read.
+pub const PROFILE_TYPE_CHANGED: &str =
+    "The profile's type changed in the config file since the profiles were read; reopen the Profiles section.";
 
 /// The profile at `at`, after checking it is still the one the dialog read.
 fn profile_at<'a>(doc: &'a mut DocumentMut, at: &ProfileRef) -> Result<&'a mut dyn TableLike, String> {
@@ -479,22 +483,30 @@ pub fn materialize_implicit(doc: &mut DocumentMut) {
 }
 
 /// Writes `profile` over the profile at `at`, or appends it when `at` is
-/// `None`. Blank settings are removed; other keys keep their formatting.
-/// A table whose `type` is `agent` is refused: the editor knows only a
-/// terminal profile's keys.
-pub fn upsert_profile(doc: &mut DocumentMut, at: Option<&ProfileRef>, profile: &Profile) -> Result<(), String> {
-    match profile.kind() {
-        ProfileKind::Terminal => {}
-        // `write_profile` writes no `type`: an agent profile would be
-        // saved as a terminal one.
-        ProfileKind::Agent => return Err(AGENT_PROFILES_IN_FILE.into()),
-    }
+/// `None`. Only the settings that differ from `opened` (what the editor
+/// read) are written, so the rest of the table keeps its formatting and
+/// comments; a new profile writes every non-blank setting. A table whose
+/// `type` isn't the profile's is refused ([`PROFILE_TYPE_CHANGED`]).
+pub fn upsert_profile(
+    doc: &mut DocumentMut,
+    at: Option<&ProfileRef>,
+    opened: Option<&Profile>,
+    profile: &Profile,
+) -> Result<(), String> {
     materialize_implicit(doc);
     let table = match at {
         Some(at) => {
             let table = profile_at(doc, at)?;
-            if table.get("type").and_then(|i| i.as_str()) == Some("agent") {
-                return Err(AGENT_PROFILES_IN_FILE.into());
+            let kind = match table.get("type") {
+                None => Some(ProfileKind::Terminal),
+                Some(item) => match item.as_str() {
+                    Some("terminal") => Some(ProfileKind::Terminal),
+                    Some("agent") => Some(ProfileKind::Agent),
+                    Some(_) | None => None,
+                },
+            };
+            if kind != Some(profile.kind()) {
+                return Err(PROFILE_TYPE_CHANGED.into());
             }
             table
         }
@@ -508,11 +520,49 @@ pub fn upsert_profile(doc: &mut DocumentMut, at: Option<&ProfileRef>, profile: &
             profiles.entry(ix).expect("new profile")
         }
     };
-    write_profile(table, profile);
+    write_profile(table, opened, profile);
     Ok(())
 }
 
-fn write_profile(table: &mut dyn TableLike, p: &Profile) {
+/// Writes the entries of `new` under `key`, those of `opened` it no longer
+/// has removed and only the changed ones set, through the table-like the
+/// file has (an inline table or a sub-table), so untouched entries keep
+/// their comments.
+fn write_entries<V: PartialEq>(
+    table: &mut dyn TableLike,
+    key: &str,
+    opened: Option<&BTreeMap<String, V>>,
+    new: &BTreeMap<String, V>,
+    value: impl Fn(&V) -> Value,
+) {
+    if opened == Some(new) {
+        return;
+    }
+    if new.is_empty() {
+        table.remove(key);
+        return;
+    }
+    let existing = table.get_mut(key).and_then(Item::as_table_like_mut);
+    let (Some(opened), Some(entries)) = (opened, existing) else {
+        let mut fresh = InlineTable::new();
+        for (k, v) in new {
+            fresh.insert(k, value(v));
+        }
+        fresh.fmt();
+        set_value(table, key, Value::InlineTable(fresh));
+        return;
+    };
+    for k in opened.keys().filter(|k| !new.contains_key(*k)) {
+        entries.remove(k);
+    }
+    for (k, v) in new {
+        if opened.get(k) != Some(v) {
+            set_value(entries, k, value(v));
+        }
+    }
+}
+
+fn write_profile(table: &mut dyn TableLike, opened: Option<&Profile>, p: &Profile) {
     fn set_or_remove(table: &mut dyn TableLike, key: &str, value: Option<Value>) {
         match value {
             Some(v) => set_value(table, key, v),
@@ -522,53 +572,74 @@ fn write_profile(table: &mut dyn TableLike, p: &Profile) {
     fn strings(items: &[String]) -> Option<Value> {
         (!items.is_empty()).then(|| Value::Array(items.iter().map(String::as_str).collect()))
     }
-    set_value(table, "name", Value::from(p.name.as_str()));
-    if let Some(remote) = &p.remote {
-        let mut target = InlineTable::new();
-        match remote {
-            RemoteTarget::Ssh { host, user, port, identity_file, ssh_args, connect_at_launch: _, attachments_dir: _ } => {
-                target.insert("type", Value::from("ssh"));
-                target.insert("host", Value::from(host.as_str()));
-                if let Some(user) = user { target.insert("user", Value::from(user.as_str())); }
-                if let Some(port) = port { target.insert("port", Value::from(i64::from(*port))); }
-                if let Some(identity) = identity_file { target.insert("identity_file", Value::from(identity.as_str())); }
-                if let Some(args) = strings(ssh_args) { target.insert("ssh_args", args); }
-            }
-            RemoteTarget::Container { engine, container, user, connect_at_launch: _, attachments_dir: _ } => {
-                target.insert("type", Value::from("container"));
-                target.insert("engine", Value::from(engine.as_str()));
-                target.insert("container", Value::from(container.as_str()));
-                if let Some(user) = user { target.insert("user", Value::from(user.as_str())); }
-            }
-        }
-        // Written only when on: off is the default.
-        if remote.connects_at_launch() {
-            target.insert("connect_at_launch", Value::from(true));
-        }
-        if let Some(dir) = remote.attachments_dir() {
-            target.insert("attachments_dir", Value::from(dir));
-        }
-        target.fmt();
-        set_value(table, "remote", Value::InlineTable(target));
-    } else {
-        table.remove("remote");
+    // Whether a setting is to be written: it differs from the opened one.
+    let changed = |same: &dyn Fn(&Profile) -> bool| opened.is_none_or(|o| !same(o));
+    if changed(&|o| o.name == p.name) {
+        set_value(table, "name", Value::from(p.name.as_str()));
     }
-    set_or_remove(table, "command", p.command.as_deref().map(Value::from));
-    set_or_remove(table, "args", strings(&p.args));
-    set_or_remove(table, "cwd", p.cwd.as_deref().map(Value::from));
-    let env = (!p.env.is_empty()).then(|| {
-        let mut t = InlineTable::new();
-        for (k, v) in &p.env {
-            t.insert(k, Value::from(v.as_str()));
+    if opened.is_none() && p.kind() == ProfileKind::Agent {
+        set_value(table, "type", Value::from("agent"));
+    }
+    if changed(&|o| o.remote == p.remote) {
+        if let Some(remote) = &p.remote {
+            let mut target = InlineTable::new();
+            match remote {
+                RemoteTarget::Ssh { host, user, port, identity_file, ssh_args, connect_at_launch: _, attachments_dir: _ } => {
+                    target.insert("type", Value::from("ssh"));
+                    target.insert("host", Value::from(host.as_str()));
+                    if let Some(user) = user { target.insert("user", Value::from(user.as_str())); }
+                    if let Some(port) = port { target.insert("port", Value::from(i64::from(*port))); }
+                    if let Some(identity) = identity_file { target.insert("identity_file", Value::from(identity.as_str())); }
+                    if let Some(args) = strings(ssh_args) { target.insert("ssh_args", args); }
+                }
+                RemoteTarget::Container { engine, container, user, connect_at_launch: _, attachments_dir: _ } => {
+                    target.insert("type", Value::from("container"));
+                    target.insert("engine", Value::from(engine.as_str()));
+                    target.insert("container", Value::from(container.as_str()));
+                    if let Some(user) = user { target.insert("user", Value::from(user.as_str())); }
+                }
+            }
+            // Written only when on: off is the default.
+            if remote.connects_at_launch() {
+                target.insert("connect_at_launch", Value::from(true));
+            }
+            if let Some(dir) = remote.attachments_dir() {
+                target.insert("attachments_dir", Value::from(dir));
+            }
+            target.fmt();
+            set_value(table, "remote", Value::InlineTable(target));
+        } else {
+            table.remove("remote");
         }
-        t.fmt();
-        Value::InlineTable(t)
-    });
-    set_or_remove(table, "env", env);
-    set_or_remove(table, "theme", p.theme.as_deref().map(Value::from));
-    // Through the shortest decimal, so 13.3 isn't written as 13.300000190734863.
-    let font_size = p.font_size.and_then(|s| s.to_string().parse::<f64>().ok()).map(Value::from);
-    set_or_remove(table, "font_size", font_size);
+    }
+    if changed(&|o| o.command == p.command) {
+        set_or_remove(table, "command", p.command.as_deref().map(Value::from));
+    }
+    if changed(&|o| o.args == p.args) {
+        set_or_remove(table, "args", strings(&p.args));
+    }
+    if changed(&|o| o.cwd == p.cwd) {
+        set_or_remove(table, "cwd", p.cwd.as_deref().map(Value::from));
+    }
+    write_entries(table, "env", opened.map(|o| &o.env), &p.env, |v| Value::from(v.as_str()));
+    if changed(&|o| o.theme == p.theme) {
+        set_or_remove(table, "theme", p.theme.as_deref().map(Value::from));
+    }
+    if changed(&|o| o.font_size == p.font_size) {
+        // Through the shortest decimal, so 13.3 isn't written as 13.300000190734863.
+        let font_size = p.font_size.and_then(|s| s.to_string().parse::<f64>().ok()).map(Value::from);
+        set_or_remove(table, "font_size", font_size);
+    }
+    if p.kind() == ProfileKind::Agent {
+        write_entries(table, "options", opened.map(|o| &o.options), &p.options, |v| match v {
+            OptionSetting::Text(text) => Value::from(text.as_str()),
+            OptionSetting::Flag(on) => Value::from(*on),
+        });
+        // `true` is the default, so it is written only as `false`.
+        if changed(&|o| o.terminals() == p.terminals()) {
+            set_or_remove(table, "terminals", (!p.terminals()).then(|| Value::from(false)));
+        }
+    }
     // The removed tmux settings: saving a profile cleans them out of it.
     for key in ["tmux", "tmux_session", "tmux_args"] {
         set_or_remove(table, key, None);
@@ -1203,10 +1274,10 @@ background = "nope"
         assert_eq!((read[0].0.as_deref(), read[1].0.as_deref()), (None, Some("B")));
         let blank = ProfileRef { index: 0, name: None };
         let profile = Profile { name: "A".into(), ..Default::default() };
-        upsert_profile(&mut doc, Some(&blank), &profile).unwrap();
+        upsert_profile(&mut doc, Some(&blank), None, &profile).unwrap();
         assert_eq!(names_of(&doc), ["A", "B"]);
         let stale = ProfileRef { index: 0, name: None };
-        assert_eq!(upsert_profile(&mut doc, Some(&stale), &profile), Err(PROFILES_CHANGED.to_string()));
+        assert_eq!(upsert_profile(&mut doc, Some(&stale), None, &profile), Err(PROFILES_CHANGED.to_string()));
     }
 
     #[test]
@@ -1225,7 +1296,7 @@ background = "nope"
         let mut p = Profile { name: "Shell".into(), cwd: Some("~/src".into()), font_size: Some(13.3), ..Default::default() };
         p.args = vec!["-l".into()];
         p.env.insert("PAGER".into(), "less -R".into());
-        upsert_profile(&mut doc, Some(&shell_ref()), &p).unwrap();
+        upsert_profile(&mut doc, Some(&shell_ref()), None, &p).unwrap();
         let text = doc.to_string();
         assert!(text.starts_with("# top\n\n# the shell\n[[profiles]]\nname = \"Shell\"\ncwd = \"~/src\" # home\n"), "{text}");
         assert!(!text.contains("theme"), "{text}");
@@ -1253,7 +1324,7 @@ background = "nope"
             }),
             ..Default::default()
         };
-        upsert_profile(&mut doc, None, &profile).unwrap();
+        upsert_profile(&mut doc, None, None, &profile).unwrap();
         assert_eq!(reparse(&doc).profiles[1].remote, profile.remote);
     }
 
@@ -1266,7 +1337,7 @@ background = "nope"
             let mut doc = parse(&text).unwrap();
             let read = reparse(&doc).profiles[1].clone();
             assert_eq!(read.remote.as_ref().and_then(RemoteTarget::attachments_dir), Some("~/att"));
-            upsert_profile(&mut doc, Some(&ProfileRef { index: 1, name: Some("R".into()) }), &read).unwrap();
+            upsert_profile(&mut doc, Some(&ProfileRef { index: 1, name: Some("R".into()) }), None, &read).unwrap();
             assert!(doc.to_string().contains("attachments_dir = \"~/att\""), "{doc}");
             assert_eq!(reparse(&doc).profiles[1].remote, read.remote);
         }
@@ -1289,7 +1360,7 @@ background = "nope"
                 let read = reparse(&doc).profiles[1].clone();
                 let target = read.remote.clone().expect("a remote target");
                 assert_eq!(target.connects_at_launch(), on, "{case}");
-                upsert_profile(&mut doc, Some(&ProfileRef { index: 1, name: Some("R".into()) }), &read).unwrap();
+                upsert_profile(&mut doc, Some(&ProfileRef { index: 1, name: Some("R".into()) }), None, &read).unwrap();
                 let saved = doc.to_string();
                 assert!(saved.contains(written), "{case}: {saved}");
                 assert_eq!(saved.contains("connect_at_launch = true"), on, "{case}: {saved}");
@@ -1310,11 +1381,11 @@ background = "nope"
             }),
             ..Default::default()
         };
-        upsert_profile(&mut doc, None, &profile).unwrap();
+        upsert_profile(&mut doc, None, None, &profile).unwrap();
         assert_eq!(reparse(&doc).profiles[1].remote, profile.remote);
         let at = ProfileRef { index: 1, name: Some("devbox".into()) };
         profile.remote = profile.remote.as_ref().map(RemoteTarget::endpoint);
-        upsert_profile(&mut doc, Some(&at), &profile).unwrap();
+        upsert_profile(&mut doc, Some(&at), None, &profile).unwrap();
         assert!(!doc.to_string().contains("connect_at_launch"), "{doc}");
         assert_eq!(reparse(&doc).profiles[1].remote, profile.remote);
     }
@@ -1326,7 +1397,7 @@ background = "nope"
                     [[profiles]]\nname = \"U\"\ntmux = \"control\"\n";
         let mut doc = parse(text).unwrap();
         let p = reparse(&doc).profiles[0].clone();
-        upsert_profile(&mut doc, Some(&ProfileRef { index: 0, name: Some("T".into()) }), &p).unwrap();
+        upsert_profile(&mut doc, Some(&ProfileRef { index: 0, name: Some("T".into()) }), None, &p).unwrap();
         // Only the saved profile is cleaned; the top-level key is left alone.
         assert_eq!(
             doc.to_string(),
@@ -1335,7 +1406,7 @@ background = "nope"
         );
         // The inline form too.
         let mut inline = parse("profiles = [{ name = \"X\", tmux = \"plain\", tmux_args = [] }]\n").unwrap();
-        upsert_profile(&mut inline, Some(&ProfileRef { index: 0, name: Some("X".into()) }), &Profile { name: "X".into(), ..Default::default() }).unwrap();
+        upsert_profile(&mut inline, Some(&ProfileRef { index: 0, name: Some("X".into()) }), None, &Profile { name: "X".into(), ..Default::default() }).unwrap();
         assert!(!inline.to_string().contains("tmux"), "{inline}");
         assert_eq!(names_of(&inline), ["X"]);
     }
@@ -1346,7 +1417,7 @@ background = "nope"
         let mut doc = parse(text).unwrap();
         set_global_theme(&mut doc, "b");
         assert_eq!(doc.to_string(), "theme = \"b\"\ntmux_session_end = \"new_tab\" # old\n");
-        upsert_profile(&mut doc, None, &Profile { name: "Work".into(), ..Default::default() }).unwrap();
+        upsert_profile(&mut doc, None, None, &Profile { name: "Work".into(), ..Default::default() }).unwrap();
         assert!(doc.to_string().contains("tmux_session_end = \"new_tab\" # old\n"), "{doc}");
     }
 
@@ -1355,7 +1426,7 @@ background = "nope"
         let mut doc = doc();
         // Nothing writes the removed tmux settings, whatever the profile holds.
         let p = Profile { name: "New".into(), removed_tmux: Some("control".into()), ..Default::default() };
-        upsert_profile(&mut doc, None, &p).unwrap();
+        upsert_profile(&mut doc, None, None, &p).unwrap();
         assert_eq!(names_of(&doc), ["Shell", "Work", "New"]);
         let text = doc.to_string();
         assert!(text.contains("[[profiles]]\nname = \"New\"\n"), "{text}");
@@ -1363,19 +1434,19 @@ background = "nope"
         assert!(text.find("name = \"New\"").unwrap() < text.find("[themes.mine]").unwrap(), "{text}");
         // The inline form too.
         let mut inline = parse("profiles = [{ name = \"X\" }]\n").unwrap();
-        upsert_profile(&mut inline, None, &p).unwrap();
+        upsert_profile(&mut inline, None, None, &p).unwrap();
         assert_eq!(names_of(&inline), ["X", "New"]);
     }
 
     #[test]
     fn first_profile_on_an_empty_config_keeps_shell() {
         let mut doc = parse("# nothing yet\ntheme = \"mine\"\n").unwrap();
-        upsert_profile(&mut doc, None, &Profile { name: "Work".into(), ..Default::default() }).unwrap();
+        upsert_profile(&mut doc, None, None, &Profile { name: "Work".into(), ..Default::default() }).unwrap();
         assert_eq!(names_of(&doc), ["Shell", "Work"]);
         // Editing the implicit Shell writes it out.
         let mut doc = parse("").unwrap();
         let p = Profile { name: "Shell".into(), cwd: Some("~".into()), ..Default::default() };
-        upsert_profile(&mut doc, Some(&shell_ref()), &p).unwrap();
+        upsert_profile(&mut doc, Some(&shell_ref()), None, &p).unwrap();
         assert_eq!(doc.to_string(), "[[profiles]]\nname = \"Shell\"\ncwd = \"~\"\n");
     }
 
@@ -1385,14 +1456,14 @@ background = "nope"
         let p = Profile { name: "X".into(), ..Default::default() };
         let stale = ProfileRef { index: 1, name: Some("Shell".into()) };
         let before = doc.to_string();
-        assert!(upsert_profile(&mut doc, Some(&stale), &p).unwrap_err().contains("reopen"));
-        assert!(upsert_profile(&mut doc, Some(&ProfileRef { index: 5, name: None }), &p).is_err());
+        assert!(upsert_profile(&mut doc, Some(&stale), None, &p).unwrap_err().contains("reopen"));
+        assert!(upsert_profile(&mut doc, Some(&ProfileRef { index: 5, name: None }), None, &p).is_err());
         assert!(delete_profile(&mut doc, &stale, "Shell").is_err());
         assert!(move_profile(&mut doc, &stale, true).is_err());
         assert_eq!(doc.to_string(), before);
         // A profile without a name is matched by its missing name.
         let mut doc = parse("[[profiles]]\ncwd = \"~\"\n").unwrap();
-        upsert_profile(&mut doc, Some(&ProfileRef { index: 0, name: None }), &Profile { name: "Profile 1".into(), ..Default::default() }).unwrap();
+        upsert_profile(&mut doc, Some(&ProfileRef { index: 0, name: None }), None, &Profile { name: "Profile 1".into(), ..Default::default() }).unwrap();
         assert_eq!(names_of(&doc), ["Profile 1"]);
     }
 
@@ -1591,19 +1662,19 @@ background = "nope"
         let profile = Profile { name: "Job".into(), cwd: Some("~".into()), ..Default::default() };
         // Renamed: the default follows only when it named the old name.
         let rename = DefaultChange::Rename { old: "Shell".into(), new: "Job".into() };
-        let edit = ConfigEdit::SaveProfile { at: Some(shell_ref()), profile: profile.clone(), default: rename };
+        let edit = ConfigEdit::SaveProfile { opened: None, at: Some(shell_ref()), profile: profile.clone(), default: rename };
         let (result, text) = applied(&edit);
         assert_eq!(result, Ok(Applied::Done));
         assert!(text.starts_with("# My config\ndefault_profile = \"Job\"\n"), "{text}");
         let rename = DefaultChange::Rename { old: "Work".into(), new: "Job".into() };
-        let (_, text) = applied(&ConfigEdit::SaveProfile { at: Some(work.clone()), profile: profile.clone(), default: rename });
+        let (_, text) = applied(&ConfigEdit::SaveProfile { opened: None, at: Some(work.clone()), profile: profile.clone(), default: rename });
         assert!(text.starts_with("# My config\ndefault_profile = \"Shell\"\n"), "{text}");
         assert!(text.contains("[[profiles]]\nname = \"Job\"\ncwd = \"~\"\n"), "{text}");
         // Made the default; kept; new.
         let set = DefaultChange::Set("Job".into());
-        let (_, text) = applied(&ConfigEdit::SaveProfile { at: Some(work.clone()), profile: profile.clone(), default: set });
+        let (_, text) = applied(&ConfigEdit::SaveProfile { opened: None, at: Some(work.clone()), profile: profile.clone(), default: set });
         assert!(text.starts_with("# My config\ndefault_profile = \"Job\"\n"), "{text}");
-        let keep = ConfigEdit::SaveProfile { at: None, profile, default: DefaultChange::Keep };
+        let keep = ConfigEdit::SaveProfile { opened: None, at: None, profile, default: DefaultChange::Keep };
         let (result, text) = applied(&keep);
         assert_eq!(result, Ok(Applied::Done));
         assert!(text.starts_with("# My config\ndefault_profile = \"Shell\"\n"), "{text}");
@@ -1612,6 +1683,7 @@ background = "nope"
         assert_eq!(names_of(&doc), ["Shell", "Work", "Job"]);
         // A stale reference is refused.
         let stale = ConfigEdit::SaveProfile {
+            opened: None,
             at: Some(ProfileRef { index: 1, name: Some("Shell".into()) }),
             profile: Profile { name: "X".into(), ..Default::default() },
             default: DefaultChange::Keep,
@@ -1831,35 +1903,152 @@ background = "nope"
         ProfileRef { index: 2, name: Some("Work".into()) }
     }
 
-    /// A profile save onto an agent profile's table is refused and changes
-    /// nothing, as is saving an agent profile at all; a save onto the
-    /// terminal profile beside it is written.
+    /// `settings-agent-profiles` 2.2: a save keeps the table's type. An
+    /// agent save onto an agent table and a terminal save onto a terminal
+    /// one (typed or not) are written; the other pairs, and an unknown type,
+    /// are refused with the document untouched.
     #[test]
-    fn a_profile_save_onto_an_agent_table_is_refused() {
+    fn a_save_must_match_the_tables_type() {
         let text = agent_sample();
         let terminal = Profile { name: "Agent".into(), command: Some("bash".into()), ..Default::default() };
-        let mut doc = parse(&text).unwrap();
-        let onto_agent = ConfigEdit::SaveProfile { at: Some(agent_ref()), profile: terminal.clone(), default: DefaultChange::Keep };
-        assert_eq!(onto_agent.apply(&mut doc), Err(AGENT_PROFILES_IN_FILE.to_string()));
-        assert_eq!(doc.to_string(), text, "nothing written");
         let agent = Profile { kind: ProfileKind::Agent, ..terminal.clone() };
-        for at in [None, Some(work_ref())] {
-            let edit = ConfigEdit::SaveProfile { at, profile: agent.clone(), default: DefaultChange::Keep };
-            assert_eq!(edit.apply(&mut doc), Err(AGENT_PROFILES_IN_FILE.to_string()));
-            assert_eq!(doc.to_string(), text, "nothing written");
-        }
-        let onto_work = ConfigEdit::SaveProfile {
-            at: Some(work_ref()),
-            profile: Profile { name: "Work".into(), ..terminal },
+        let mut doc = parse(&text).unwrap();
+        let save = |at, profile: &Profile| ConfigEdit::SaveProfile {
+            at: Some(at),
+            opened: None,
+            profile: profile.clone(),
             default: DefaultChange::Keep,
         };
-        assert_eq!(onto_work.apply(&mut doc), Ok(Applied::Done));
-        // `type = "terminal"` isn't an agent's table.
-        let mut doc = parse("[[profiles]]\nname = \"T\"\ntype = \"terminal\"\n").unwrap();
-        let at = Some(ProfileRef { index: 0, name: Some("T".into()) });
-        let edit = ConfigEdit::SaveProfile { at, profile: Profile { name: "T".into(), ..Default::default() }, default: DefaultChange::Keep };
+        assert_eq!(save(agent_ref(), &terminal).apply(&mut doc), Err(PROFILE_TYPE_CHANGED.to_string()));
+        assert_eq!(save(work_ref(), &agent).apply(&mut doc), Err(PROFILE_TYPE_CHANGED.to_string()));
+        assert_eq!(doc.to_string(), text, "nothing written");
+        assert_eq!(save(agent_ref(), &agent).apply(&mut doc), Ok(Applied::Done));
+        let onto_work = Profile { name: "Work".into(), ..terminal };
+        assert_eq!(save(work_ref(), &onto_work).apply(&mut doc), Ok(Applied::Done));
+        // `type = "terminal"` is a terminal's table; another type is neither's.
+        for (kind, ok) in [("terminal", true), ("other", false)] {
+            let before = format!("[[profiles]]\nname = \"T\"\ntype = \"{kind}\"\n");
+            let mut doc = parse(&before).unwrap();
+            let at = ProfileRef { index: 0, name: Some("T".into()) };
+            let edit = save(at, &Profile { name: "T".into(), ..Default::default() });
+            assert_eq!(edit.apply(&mut doc).is_ok(), ok, "{kind}");
+            assert_eq!(doc.to_string(), before);
+        }
+    }
+
+    /// A hand-written agent table with a comment per option, a
+    /// `[profiles.options]` sub-table and a remote.
+    const RICH_AGENT: &str = r#"# The agent I use.
+[[profiles]]
+name = "Agent" # what the menu shows
+type = "agent"
+command = "agent-acp"  # on PATH
+args = ["--acp", "--quiet"]
+env = { A = "1", B = "2" } # two
+remote = { type = "ssh", host = "box", attachments_dir = "~/att" }
+font_size = 15
+
+[profiles.options]
+# fast mode
+fast = true # speed
+mode = "plan" # the mode
+"#;
+
+    fn opened_rich() -> Profile {
+        crate::config::Config::parse(RICH_AGENT).unwrap().config.profiles.remove(0)
+    }
+
+    fn save_rich(opened: &Profile, profile: Profile) -> String {
+        let mut doc = parse(RICH_AGENT).unwrap();
+        let edit = ConfigEdit::SaveProfile {
+            at: Some(ProfileRef { index: 0, name: Some("Agent".into()) }),
+            opened: Some(opened.clone()),
+            profile,
+            default: DefaultChange::Keep,
+        };
         assert_eq!(edit.apply(&mut doc), Ok(Applied::Done));
-        assert_eq!(doc.to_string(), "[[profiles]]\nname = \"T\"\ntype = \"terminal\"\n");
+        doc.to_string()
+    }
+
+    /// `settings-agent-profiles` 2.1: a save of one setting leaves the rest
+    /// of a commented agent table byte for byte, as does one that changes
+    /// nothing.
+    #[test]
+    fn a_save_writes_only_what_changed() {
+        let opened = opened_rich();
+        assert_eq!(save_rich(&opened, opened.clone()), RICH_AGENT);
+        let sized = Profile { font_size: Some(16.0), ..opened.clone() };
+        assert_eq!(save_rich(&opened, sized), RICH_AGENT.replace("font_size = 15", "font_size = 16.0"));
+    }
+
+    /// `env` and `options` change entry by entry: the others keep their
+    /// comments, a removed entry goes, a new one is added.
+    #[test]
+    fn env_and_options_change_entry_by_entry() {
+        let opened = opened_rich();
+        let mut changed = opened.clone();
+        changed.options.insert("mode".into(), OptionSetting::Text("build".into()));
+        changed.options.insert("extra".into(), OptionSetting::Flag(false));
+        changed.env.remove("A");
+        changed.env.insert("C".into(), "3".into());
+        let written = save_rich(&opened, changed.clone());
+        assert!(written.contains("fast = true # speed"), "{written}");
+        assert!(written.contains("# fast mode"), "{written}");
+        assert!(written.contains("mode = \"build\" # the mode"), "{written}");
+        assert!(written.contains("extra = false"), "{written}");
+        assert!(written.contains("# two"), "{written}");
+        assert!(written.contains("remote = { type = \"ssh\", host = \"box\", attachments_dir = \"~/att\" }"), "{written}");
+        let reread = crate::config::Config::parse(&written).unwrap().config.profiles.remove(0);
+        assert_eq!((reread.options, reread.env), (changed.options, changed.env));
+        let mut emptied = opened.clone();
+        emptied.options.clear();
+        let written = save_rich(&opened, emptied);
+        assert!(!written.contains("fast") && !written.contains("[profiles.options]"), "{written}");
+    }
+
+    /// `terminals` is written only as `false`, and removed when turned on;
+    /// a remote's `attachments_dir` is written with the target.
+    #[test]
+    fn terminals_and_attachments_are_written() {
+        let opened = opened_rich();
+        let mut off = opened.clone();
+        off.set_terminals(Some(false));
+        let written = save_rich(&opened, off.clone());
+        assert!(written.contains("terminals = false"), "{written}");
+        let mut on = off.clone();
+        on.set_terminals(None);
+        let mut doc = parse(&written).unwrap();
+        let edit = ConfigEdit::SaveProfile {
+            at: Some(ProfileRef { index: 0, name: Some("Agent".into()) }),
+            opened: Some(off),
+            profile: on,
+            default: DefaultChange::Keep,
+        };
+        assert_eq!(edit.apply(&mut doc), Ok(Applied::Done));
+        assert!(!doc.to_string().contains("terminals"), "{doc}");
+        let mut moved = opened.clone();
+        if let Some(RemoteTarget::Ssh { attachments_dir, .. }) = &mut moved.remote {
+            *attachments_dir = Some("/data".into());
+        }
+        assert!(save_rich(&opened, moved).contains("attachments_dir = \"/data\""));
+    }
+
+    /// `settings-agent-profiles` 2.1: a new agent profile's table.
+    #[test]
+    fn a_new_agent_profile_is_written_with_its_type_and_options() {
+        let mut profile = Profile::with_kind(ProfileKind::Agent, "Fresh");
+        profile.command = Some("agent".into());
+        profile.args = vec!["--acp".into()];
+        profile.options.insert("mode".into(), OptionSetting::Text("plan".into()));
+        profile.options.insert("fast".into(), OptionSetting::Flag(true));
+        profile.set_terminals(Some(false));
+        let mut doc = parse("[[profiles]]\nname = \"Shell\"\n").unwrap();
+        upsert_profile(&mut doc, None, None, &profile).unwrap();
+        let text = doc.to_string();
+        let name = text.find("name = \"Fresh\"").unwrap();
+        assert!(text[name..].find("type = \"agent\"").is_some(), "type follows the name: {text}");
+        let reread = crate::config::Config::parse(&text).unwrap().config;
+        assert_eq!(reread.profiles[1], profile);
     }
 
     /// Which variant an edit is: the match has no `_ =>` arm, so a new
@@ -1890,16 +2079,19 @@ background = "nope"
             ConfigEdit::SaveTheme { original: None, name: "new".into(), theme },
             ConfigEdit::DeleteTheme { name: "broken".into() },
             ConfigEdit::SaveProfile {
+                opened: None,
                 at: Some(shell.clone()),
                 profile: Profile { name: "Login".into(), cwd: Some("~".into()), ..Default::default() },
                 default: DefaultChange::Rename { old: "Shell".into(), new: "Login".into() },
             },
             ConfigEdit::SaveProfile {
+                opened: None,
                 at: Some(work_ref()),
                 profile: Profile { name: "Work".into(), font_size: Some(12.0), ..Default::default() },
                 default: DefaultChange::Set("Work".into()),
             },
             ConfigEdit::SaveProfile {
+                opened: None,
                 at: None,
                 profile: Profile { name: "New".into(), ..Default::default() },
                 default: DefaultChange::Keep,

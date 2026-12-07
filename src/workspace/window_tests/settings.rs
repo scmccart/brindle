@@ -678,7 +678,7 @@ fn a_font_size_previews_on_the_grid_and_apply_writes_it_alone() {
 }
 
 // ---- an agent profile, the Clipboard section, and a field's input (task
-// 7.5, e2e `agent-settings-profiles`, `settings-clipboard`,
+// 7.5, `agent-settings-profile-edit`, `-invalid`, e2e `settings-clipboard`,
 // `input-settings-tab`) ----
 
 /// An agent profile's table as a user writes it, comments and all; its
@@ -692,23 +692,54 @@ args = ["--acp"] # its ACP mode
 env = { AGENT_LOG = "debug" }
 "#;
 
-/// `agent-settings-profiles`: the Profiles list shows an agent profile
-/// last and marked, and refuses Edit and Duplicate on it with the
-/// config-file note, writing nothing; saving another profile (`Shell`
-/// renamed `Login`) leaves the agent's table byte for byte; Move Up puts
-/// it above `Shell`, whole, still selected.
+/// `agent-settings-profile-edit`: Edit opens an agent profile with its
+/// type, an argument is appended, an option added and Run commands turned
+/// off; the save writes those three and leaves the table's other lines and
+/// comments byte for byte; saving another profile leaves the agent's table
+/// as written, and Move Up puts it above `Shell`, whole.
 #[test]
-fn an_agent_profile_is_listed_and_moved_but_edited_in_the_file_alone() {
+fn an_agent_profile_is_edited_in_the_dialog_and_saved_as_changed_only() {
     let config = format!("{CONFIG}\n{AGENT_TABLE}");
     let mut w = opened(&config);
-    w.actions(&["settings_last", "settings_edit", "settings_duplicate"]);
+    w.actions(&["settings_last", "settings_edit"]);
     let shown = w.shown();
-    assert!(shown.starts_with("section=Profiles mode=list selected=\"Agent\""), "the dialog: {shown}");
-    assert!(shown.contains("agent=[\"Agent\"]"), "Agent isn't marked: {shown}");
-    assert!(shown.ends_with("error=Some(\"Agent profiles are edited in the config file\")"), "the refusal: {shown}");
-    assert_eq!(w.config_text(), config, "the refused edits wrote");
+    assert!(shown.contains("mode=editor name=\"Agent\"") && shown.contains("kind=agent terminals=on options=[]"), "{shown}");
+    assert_eq!(w.config_text(), config, "opening wrote");
+    // Name, Remote, Command, Arguments.
+    for _ in 0..3 {
+        w.action("settings_next_field");
+    }
+    assert_eq!(w.stop().as_deref(), Some("Arguments"));
+    w.send(" --verbose");
+    // Directory, Environment, then the Starting options' Add option.
+    for _ in 0..3 {
+        w.action("settings_next_field");
+    }
+    assert_eq!(w.stop().as_deref(), Some("Add option"));
+    w.keys("enter");
+    assert_eq!(w.stop().as_deref(), Some("option 1 key"), "the new row's key has focus");
+    w.send("mode");
+    w.action("settings_next_field");
+    w.send("plan");
+    assert!(w.shown().contains("options=[mode=plan]"), "{}", w.shown());
+    // Remove, Add option, then the Run commands switch.
+    for _ in 0..3 {
+        w.action("settings_next_field");
+    }
+    assert_eq!(w.stop().as_deref(), Some("Run commands"));
+    w.keys("space");
+    assert!(w.shown().contains("terminals=off"), "{}", w.shown());
+    w.action("settings_confirm");
+    let written = w.config_text();
+    let want = config
+        .replace("args = [\"--acp\"] # its ACP mode", "args = [\"--acp\", \"--verbose\"] # its ACP mode")
+        .replace(
+            "env = { AGENT_LOG = \"debug\" }\n",
+            "env = { AGENT_LOG = \"debug\" }\noptions = { mode = \"plan\" }\nterminals = false\n",
+        );
+    assert_eq!(written, want, "the saved config");
 
-    let mut w = editing_shell(&config);
+    let mut w = editing_shell(&format!("{CONFIG}\n{AGENT_TABLE}"));
     w.action("text_input_select_home");
     w.send("Login");
     w.action("settings_confirm");
@@ -718,7 +749,7 @@ fn an_agent_profile_is_listed_and_moved_but_edited_in_the_file_alone() {
     assert!(written.contains("name = \"Login\"") && !written.contains("name = \"Shell\""), "Shell wasn't saved:\n{written}");
     assert_eq!(written.matches(AGENT_TABLE).count(), 1, "the agent's table changed:\n{written}");
 
-    let mut w = opened(&config);
+    let mut w = opened(&format!("{CONFIG}\n{AGENT_TABLE}"));
     w.actions(&["settings_last", "settings_move_up"]);
     let shown = w.shown();
     assert!(shown.starts_with("section=Profiles mode=list selected=\"Agent\""), "after the move: {shown}");
@@ -726,6 +757,36 @@ fn an_agent_profile_is_listed_and_moved_but_edited_in_the_file_alone() {
     assert_eq!(written.matches(AGENT_TABLE).count(), 1, "the agent's table changed:\n{written}");
     let at = |name: &str| written.find(&format!("name = \"{name}\""));
     assert!(at("Shell").is_some() && at("Agent") < at("Shell"), "Agent isn't above Shell:\n{written}");
+}
+
+/// `agent-settings-profile-invalid`: a repeated key and a key without a
+/// value are marked on their rows and Save is unavailable. (A profile the
+/// config refuses opens marked: `profiles.rs`'s unit tests.)
+#[test]
+fn option_rows_with_problems_are_marked_and_block_save() {
+    let config = format!("{CONFIG}\n{AGENT_TABLE}");
+    let mut w = opened(&config);
+    w.actions(&["settings_last", "settings_edit"]);
+    for _ in 0..6 {
+        w.action("settings_next_field");
+    }
+    for key in ["mode", "mode"] {
+        w.keys("enter");
+        w.send(key);
+        w.action("settings_next_field");
+        w.send("plan");
+        // The remove button, then Add option again.
+        w.action("settings_next_field");
+        w.action("settings_next_field");
+    }
+    let shown = w.shown();
+    assert!(shown.contains("options=[mode=plan, mode=plan] invalid=[\"option 2 key\"] can_save=false"), "{shown}");
+    w.keys("enter");
+    w.send("fast");
+    let shown = w.shown();
+    assert!(shown.contains("invalid=[\"option 2 key\", \"option 3 value\"] can_save=false"), "{shown}");
+    w.action("settings_confirm");
+    assert_eq!(w.config_text(), config, "a refused save wrote");
 }
 
 /// A comment of the user's in the config, which writes from the dialog

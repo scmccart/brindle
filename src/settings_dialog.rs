@@ -16,6 +16,7 @@
 //! is the view around the model: it reads the file, writes the edits and
 //! reports each write back with [`Model::written`].
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -826,6 +827,10 @@ pub struct SettingsDialog {
     profile_inputs: Vec<(profiles::Field, Entity<TextInput>)>,
     profile_selects: Vec<(profiles::Field, Entity<Select>)>,
     _profile_subscriptions: Vec<Subscription>,
+    /// The inputs and remove button of each option row, by row id.
+    profile_options: Vec<profiles::OptionInputs>,
+    terminals_handle: FocusHandle,
+    add_option_handle: FocusHandle,
     /// The profile editor's default checkbox.
     default_handle: FocusHandle,
     connect_handle: FocusHandle,
@@ -913,6 +918,9 @@ impl SettingsDialog {
             profile_inputs: Vec::new(),
             profile_selects: Vec::new(),
             _profile_subscriptions: Vec::new(),
+            profile_options: Vec::new(),
+            terminals_handle: cx.focus_handle(),
+            add_option_handle: cx.focus_handle(),
             default_handle: cx.focus_handle(),
             connect_handle: cx.focus_handle(),
             profile_list_scroll: ScrollHandle::new(),
@@ -930,19 +938,50 @@ impl SettingsDialog {
     /// The dialog's `--dump-screen-after` line, with the focused control
     /// as an editor's `field=`, and an open family list's search.
     pub fn describe(&self, window: &Window, cx: &App) -> String {
-        self.model.describe_open(self.focused_label(window, cx), self.open_font_list(cx))
+        self.model.describe_open(self.focused_label(window, cx).as_deref(), self.open_font_list(cx))
     }
 
     /// The editor input that has keyboard focus, or a Fonts field's (an
     /// open family list's search included).
     pub fn focused_input(&self, window: &Window, cx: &App) -> Option<Entity<TextInput>> {
-        let mut inputs = self.fields.iter().map(|(_, i)| i).chain(self.profile_inputs.iter().map(|(_, i)| i));
+        let mut inputs = self
+            .fields
+            .iter()
+            .map(|(_, i)| i)
+            .chain(self.profile_inputs.iter().map(|(_, i)| i))
+            .chain(self.profile_options.iter().flat_map(|o| [&o.key, &o.value]));
         inputs.find(|f| f.read(cx).is_focused(window)).cloned().or_else(|| self.focused_font_input(window, cx))
     }
 
     /// The name of the focused control: an editor field's label, a
     /// button's, `list` for a list, `close` for the `X`; `None` for none.
-    pub fn focused_label(&self, window: &Window, cx: &App) -> Option<&'static str> {
+    pub fn focused_label(&self, window: &Window, cx: &App) -> Option<Cow<'static, str>> {
+        self.focused_static_label(window, cx).map(Cow::Borrowed).or_else(|| self.focused_option_label(window, cx))
+    }
+
+    /// The focused option row's control, `option N key|value|remove` by
+    /// the row's place, or the `Add option` button.
+    fn focused_option_label(&self, window: &Window, cx: &App) -> Option<Cow<'static, str>> {
+        let editor = self.model.profiles.editor()?;
+        if self.add_option_handle.is_focused(window) {
+            return Some(Cow::Borrowed("Add option"));
+        }
+        let focused = self.profile_options.iter().find_map(|o| {
+            let part = if o.key.read(cx).is_focused(window) {
+                "key"
+            } else if o.value.read(cx).is_focused(window) {
+                "value"
+            } else if o.remove.is_focused(window) {
+                "remove"
+            } else {
+                return None;
+            };
+            Some((o.id, part))
+        })?;
+        Some(Cow::Owned(format!("option {} {}", editor.option_place(focused.0)?, focused.1)))
+    }
+
+    fn focused_static_label(&self, window: &Window, cx: &App) -> Option<&'static str> {
         if self.sections_handle.is_focused(window) {
             return Some("sections");
         }
@@ -975,6 +1014,9 @@ impl SettingsDialog {
         if self.connect_handle.is_focused(window) {
             return Some(profiles::Field::ConnectAtLaunch.label());
         }
+        if self.terminals_handle.is_focused(window) {
+            return Some(profiles::Field::Terminals.label());
+        }
         if let Some((b, _)) = self.buttons.iter().find(|(_, h)| h.is_focused(window)) {
             return Some(b.label());
         }
@@ -988,9 +1030,13 @@ impl SettingsDialog {
         self.buttons.iter().find(|(btn, _)| *btn == b).map(|(_, h)| h.clone()).expect("every button has a handle")
     }
 
-    /// Whether a button or the close `X` has focus.
+    /// Whether a button (a footer's or an option row's) or the close `X` has focus.
     fn button_focused(&self, window: &Window) -> bool {
-        self.close_handle.is_focused(window) || self.buttons.iter().any(|(_, h)| h.is_focused(window))
+        self.close_handle.is_focused(window)
+            || self.buttons.iter().any(|(_, h)| h.is_focused(window))
+            // The option rows' buttons take enter themselves, too.
+            || self.add_option_handle.is_focused(window)
+            || self.profile_options.iter().any(|o| o.remove.is_focused(window))
     }
 
     /// The theme editor's input for `field`.

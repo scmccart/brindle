@@ -646,6 +646,25 @@ impl<'de> Deserialize<'de> for OptionSetting {
 }
 
 impl OptionSetting {
+    /// What a settings dialog's text field holds as a setting: exactly
+    /// `true` or `false` is a flag, any other text (empty included) text.
+    pub(crate) fn from_field(field: &str) -> Self {
+        match field {
+            "true" => Self::Flag(true),
+            "false" => Self::Flag(false),
+            text => Self::Text(text.to_owned()),
+        }
+    }
+
+    /// The text a settings dialog's field shows for the setting.
+    pub(crate) fn field_text(&self) -> String {
+        match self {
+            Self::Text(text) => text.clone(),
+            Self::Flag(true) => "true".to_owned(),
+            Self::Flag(false) => "false".to_owned(),
+        }
+    }
+
     /// The wire's form of the value.
     pub fn starting_value(&self) -> brindle_remote_protocol::client::StartingValue {
         use brindle_remote_protocol::client::StartingValue;
@@ -656,11 +675,35 @@ impl OptionSetting {
     }
 }
 
+/// Why an options key or text value can't be sent (the protocol's bounds,
+/// which the server enforces too).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptionTextProblem {
+    /// Over `MAX_STARTING_TEXT` bytes.
+    TooLong,
+    /// Holds a control character.
+    ControlCharacter,
+}
+
+/// What is wrong with an options key or text value `text`: its length is
+/// checked first. The config's check and the settings dialog's both use it,
+/// so they can't disagree.
+pub fn option_text_problem(text: &str) -> Option<OptionTextProblem> {
+    use brindle_remote_protocol::client::MAX_STARTING_TEXT;
+    if text.len() > MAX_STARTING_TEXT {
+        Some(OptionTextProblem::TooLong)
+    } else if text.chars().any(char::is_control) {
+        Some(OptionTextProblem::ControlCharacter)
+    } else {
+        None
+    }
+}
+
 /// Why profile `profile`'s `options` can't be sent (decision 10): the
 /// protocol's bounds, which the server enforces too. `None` when they
 /// can.
 fn options_error(profile: &Profile) -> Option<String> {
-    use brindle_remote_protocol::client::{MAX_STARTING_OPTIONS, MAX_STARTING_TEXT};
+    use brindle_remote_protocol::client::MAX_STARTING_OPTIONS;
     let options = &profile.options;
     let texts = || {
         options.iter().flat_map(|(key, value)| {
@@ -671,13 +714,14 @@ fn options_error(profile: &Profile) -> Option<String> {
             std::iter::once(key.as_str()).chain(text)
         })
     };
+    let problem = |wanted: OptionTextProblem| texts().any(|text| option_text_problem(text) == Some(wanted));
     let why = if options.len() > MAX_STARTING_OPTIONS {
         format!("options has {} entries; at most {MAX_STARTING_OPTIONS} are allowed", options.len())
     } else if options.keys().any(String::is_empty) {
         "options has an empty key".to_owned()
-    } else if texts().any(|text| text.len() > MAX_STARTING_TEXT) {
+    } else if problem(OptionTextProblem::TooLong) {
         "options has a key or value over 1 KiB".to_owned()
-    } else if texts().any(|text| text.chars().any(char::is_control)) {
+    } else if problem(OptionTextProblem::ControlCharacter) {
         "options has a key or value holding a control character".to_owned()
     } else {
         return None;
@@ -705,6 +749,19 @@ impl Profile {
     /// The kind of tab the profile opens, from its `type` key.
     pub fn kind(&self) -> ProfileKind {
         self.kind
+    }
+
+    /// A profile of `kind` with `name`, nothing else set: how the settings
+    /// dialog starts a new one. A profile set up so is as `Config::parse`
+    /// reads one, once an agent's has a command.
+    pub(crate) fn with_kind(kind: ProfileKind, name: impl Into<String>) -> Self {
+        Self { kind, name: name.into(), ..Default::default() }
+    }
+
+    /// Sets the `terminals` key as the settings dialog writes it (`None`:
+    /// absent, which reads as `true`).
+    pub(crate) fn set_terminals(&mut self, key: Option<bool>) {
+        self.terminals_key = key;
     }
 
     /// Whether the profile's agent is offered the terminal methods, so it
@@ -1759,6 +1816,66 @@ mod tests {
         assert!(config.notifications.osc9 && config.notifications.osc777 && config.notifications.osc7501);
         assert!(parsed("[notifications]\nwhen = \"sometimes\"").is_err());
         assert!(parsed("[notifications]\nsound = true").is_err());
+    }
+
+    /// `settings-agent-profiles` 1.1: the dialog's check and the config's
+    /// agree on every bound: 1 KiB exactly passes, one byte over and a
+    /// control character fail, in a key and in a text value.
+    #[test]
+    fn option_text_problem_agrees_with_the_configs_checks() {
+        use brindle_remote_protocol::client::MAX_STARTING_TEXT;
+        let cases: [(String, Option<OptionTextProblem>); 5] = [
+            ("p".repeat(MAX_STARTING_TEXT), None),
+            ("p".repeat(MAX_STARTING_TEXT + 1), Some(OptionTextProblem::TooLong)),
+            ("pl\u{1b}an".into(), Some(OptionTextProblem::ControlCharacter)),
+            ("plan mode".into(), None),
+            (format!("{}\u{1b}", "p".repeat(MAX_STARTING_TEXT)), Some(OptionTextProblem::TooLong)),
+        ];
+        for (text, problem) in cases {
+            assert_eq!(option_text_problem(&text), problem, "{:?}", text.len());
+            let value = format!("[[profiles]]\nname = \"A\"\ntype = \"agent\"\ncommand = \"a\"\noptions = {{ mode = {text:?} }}");
+            let key = format!("[[profiles]]\nname = \"A\"\ntype = \"agent\"\ncommand = \"a\"\noptions = {{ {text:?} = true }}");
+            for toml in [value, key] {
+                assert_eq!(parsed(&toml).is_err(), problem.is_some(), "{:?}", text.len());
+            }
+        }
+        assert_eq!(option_text_problem(""), None, "an empty key is the config's own check");
+    }
+
+    /// `settings-agent-profiles` 1.2.
+    #[test]
+    fn a_field_reads_as_a_flag_only_when_it_is_exactly_true_or_false() {
+        for (field, setting) in [
+            ("true", OptionSetting::Flag(true)),
+            ("false", OptionSetting::Flag(false)),
+            ("True", OptionSetting::Text("True".into())),
+            (" true", OptionSetting::Text(" true".into())),
+            ("on", OptionSetting::Text("on".into())),
+            ("", OptionSetting::Text(String::new())),
+        ] {
+            assert_eq!(OptionSetting::from_field(field), setting, "{field:?}");
+            assert_eq!(OptionSetting::from_field(field).field_text(), field);
+        }
+        assert_eq!(OptionSetting::Text("true".into()).field_text(), "true", "an untouched text keeps its form");
+    }
+
+    /// `settings-agent-profiles` 1.2: a built agent profile passes the
+    /// config's checks once it has a command.
+    #[test]
+    fn a_built_agent_profile_is_one_the_config_accepts_once_it_has_a_command() {
+        let mut profile = Profile::with_kind(ProfileKind::Agent, "Mine");
+        assert_eq!((profile.kind(), profile.terminals()), (ProfileKind::Agent, true));
+        profile.set_terminals(Some(false));
+        assert!(!profile.terminals());
+        profile.set_terminals(None);
+        assert!(profile.terminals());
+        let config = Config { profiles: vec![profile.clone()], ..Config::default() };
+        assert!(!profile.runnable(), "no command yet");
+        profile.command = Some("agent".into());
+        assert!(profile.runnable());
+        drop(config);
+        assert!(parsed("[[profiles]]\nname = \"Mine\"\ntype = \"agent\"\ncommand = \"agent\"").is_ok());
+        assert!(parsed("[[profiles]]\nname = \"Mine\"\ntype = \"agent\"").is_err(), "the config refuses no command");
     }
 
     // agents-tool-content 5.1: the `[agent]` table.
