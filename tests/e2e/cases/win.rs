@@ -971,24 +971,40 @@ fn agent_attach(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
-/// `agents-fast-start`: the fake agent runs through `cmd /c` and is held
-/// before `initialize` until a gate file exists. A prompt typed and sent
-/// meanwhile shows as `queued waiting`, the dump saying the agent hasn't
-/// answered; once the gate opens the prompt goes after `session/new`, once,
-/// and is answered.
+/// `agents-fast-start`: the fake agent runs through `cmd /c`. Held before
+/// `initialize` by a gate that never opens, a prompt typed and sent shows
+/// as `queued waiting` with the agent not yet answering; with the gate
+/// open the prompt goes after `session/new`, once, and is answered.
 fn agent_type_while_starting(ctx: &Ctx) -> Result<Outcome> {
     use super::agent_start::{cmd_profile, held_at_initialize, methods, open};
-    let received = ctx.dir.join("received.jsonl");
-    let gate = super::agent::gate(ctx, "start");
-    let script = held_at_initialize(&received, &gate).write(ctx, "start")?;
-    let opened = gate.clone();
-    let out = Run::new(ctx, "start")
+    let held = ctx.dir.join("held.jsonl");
+    let script = held_at_initialize(&held, &super::agent::gate(ctx, "never")).write(ctx, "held")?;
+    let out = Run::new(ctx, "held")
         .config(&cmd_profile(ctx, &script))
         .agent("Fake")
         .send("early")
         .key("enter")
-        .wait_for("queued waiting \"early\"")
-        .call_at(3.0, move |_| open(&opened))
+        .dump_when("queued waiting \"early\"")
+        .dump_at(15.0)
+        .run()?;
+    super::agent::waited(&out)?;
+    ensure!(
+        matches!(out.dump.agent_field("state"), Some("connecting" | "starting")),
+        "the agent hasn't answered: {:?}",
+        out.dump.agent
+    );
+    ensure!(out.dump.agent_entries().is_empty(), "nothing in the conversation yet: {:?}", out.dump.agent);
+
+    let received = ctx.dir.join("open.jsonl");
+    let opened = super::agent::gate(ctx, "open");
+    open(&opened)?;
+    let script = held_at_initialize(&received, &opened).write(ctx, "open")?;
+    let out = Run::new(ctx, "open")
+        .config(&cmd_profile(ctx, &script))
+        .agent("Fake")
+        .send("early")
+        .key("enter")
+        .dump_when(&super::agent::answered())
         .dump_at(15.0)
         .run()?;
     super::agent::waited(&out)?;
