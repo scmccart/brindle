@@ -131,6 +131,7 @@ pub enum EntryKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PathStyle {
     /// `/` between names, one root, names compared exactly.
+    #[cfg_attr(windows, allow(dead_code, reason = "only the Unix seam names it"))]
     Posix,
     /// `\` or `/` between names, a drive letter, names compared without
     /// regard to case.
