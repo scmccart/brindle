@@ -20,12 +20,13 @@ use serde::{Deserialize, Serialize};
 use brindle_term_core::shell_integration::{PathStyle, is_absolute_path};
 
 use crate::config::{Config, Profile};
+use crate::recent_dirs::{self, RecentDirs, RecentLoad};
 use crate::server::Host;
 use crate::zone_tree::{SplitAxis, ZoneId, ZoneTree};
 
 /// The state file format this build reads and writes.
 pub const VERSION: u32 = 1;
-const FILE_NAME: &str = "session.toml";
+pub const FILE_NAME: &str = "session.toml";
 const LOCK_NAME: &str = "session.lock";
 /// The smallest window a restore opens (the window's minimum size).
 pub const MIN_SIZE: (f32, f32) = (360.0, 200.0);
@@ -464,21 +465,23 @@ pub fn load(dir: &Path) -> Result<Option<State>, String> {
     }
 }
 
-/// One state directory's `session.toml`, written in ticket order: a write
+/// One state directory's file (`session.toml`, `recent-dirs.toml`), written
+/// in ticket order: a write
 /// is skipped when a newer ticket has landed, so a slow background write
 /// can't replace the final one on quit. The order is this value's own, so
 /// two directories' writes never skip each other's.
 #[derive(Debug)]
 pub struct StateFile {
     dir: PathBuf,
+    name: &'static str,
     issued: AtomicU64,
     /// The ticket of the last write that landed; `None` before the first.
     landed: Mutex<Option<u64>>,
 }
 
 impl StateFile {
-    pub fn new(dir: PathBuf) -> Self {
-        Self { dir, issued: AtomicU64::new(0), landed: Mutex::new(None) }
+    pub fn new(dir: PathBuf, name: &'static str) -> Self {
+        Self { dir, name, issued: AtomicU64::new(0), landed: Mutex::new(None) }
     }
 
     /// The next ticket, newer than every one issued before it.
@@ -495,7 +498,7 @@ impl StateFile {
             return Ok(());
         }
         private_dir().create(&self.dir)?;
-        let tmp = self.dir.join(format!("{FILE_NAME}.tmp"));
+        let tmp = self.dir.join(format!("{}.tmp", self.name));
         let mut file = private_file().truncate(true).open(&tmp)?;
         file.write_all(text.as_bytes())?;
         file.sync_all()?;
@@ -506,7 +509,7 @@ impl StateFile {
 
     /// The state file's path, for messages.
     pub fn path(&self) -> PathBuf {
-        state_path(&self.dir)
+        self.dir.join(self.name)
     }
 }
 
@@ -963,6 +966,111 @@ pub struct SessionStore {
     lock: Option<Lock>,
 }
 
+/// The recent directories of this process (a GPUI global, OpenSpec change
+/// `agents-directory-picker` decision 10): the list in `recent-dirs.toml`
+/// beside the session state, kept while Brindle runs and written like the
+/// session state is (changes only, off the UI thread, and once more on quit).
+/// Only the instance that owns the state directory writes; a file of a
+/// later version is read as empty and never written over.
+#[derive(Debug, Default)]
+pub struct RecentStore {
+    dirs: RecentDirs,
+    /// Whether this process may write the file.
+    owner: bool,
+    /// The file is of a later version: left as it is.
+    newer: bool,
+    /// Changed since the last write was taken.
+    dirty: bool,
+    /// Changed at all this run: the final write is then due even when the
+    /// tick took the last change (the exit ends a tick's background write).
+    touched: bool,
+}
+
+impl gpui::Global for RecentStore {}
+
+impl RecentStore {
+    /// Reads `dir`'s list; the notice is what a file that doesn't read, or
+    /// that a later Brindle wrote, is logged as.
+    pub fn load(dir: Option<&Path>, owner: bool) -> (Self, Option<String>) {
+        let mut store = Self { owner, ..Self::default() };
+        let Some(dir) = dir else { return (store, None) };
+        let path = dir.join(recent_dirs::FILE_NAME);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return (store, None),
+            Err(err) => return (store, Some(format!("ignoring recent directories {}: {err}", path.display()))),
+        };
+        let notice = match RecentDirs::parse(&text) {
+            RecentLoad::Read(dirs) => {
+                store.dirs = dirs;
+                None
+            }
+            RecentLoad::Bad(why) => Some(format!("ignoring recent directories {}: {why}", path.display())),
+            RecentLoad::Newer(version) => {
+                store.newer = true;
+                Some(format!(
+                    "leaving recent directories {} as it is: it is of format version {version}, newer than this Brindle reads",
+                    path.display()
+                ))
+            }
+        };
+        (store, notice)
+    }
+
+    /// `host`'s directories, most recent first.
+    pub fn for_host(&self, host: &Host) -> &[String] {
+        self.dirs.for_host(host)
+    }
+
+    /// An agent zone started in `dir` on `host`.
+    pub fn record(&mut self, host: &Host, dir: &str, style: PathStyle) {
+        if self.dirs.record(host, dir, style) {
+            self.dirty = true;
+            self.touched = true;
+        }
+    }
+
+    /// `dir` is gone, or was forgotten from the palette.
+    pub fn forget(&mut self, host: &Host, dir: &str, style: PathStyle) {
+        if self.dirs.forget(host, dir, style) {
+            self.dirty = true;
+            self.touched = true;
+        }
+    }
+
+    /// The file's text when a change waits to be written (the tick), taking
+    /// it.
+    pub fn pending_write(&mut self) -> Option<String> {
+        if !self.dirty {
+            return None;
+        }
+        self.dirty = false;
+        self.text()
+    }
+
+    /// The file's text when anything changed this run (quit).
+    pub fn final_write(&mut self) -> Option<String> {
+        self.dirty = false;
+        if !self.touched {
+            return None;
+        }
+        self.text()
+    }
+
+    fn text(&self) -> Option<String> {
+        if !self.owner || self.newer {
+            return None;
+        }
+        match self.dirs.to_text() {
+            Ok(text) => Some(text),
+            Err(err) => {
+                log::warn!("not writing recent directories: they can't be serialized: {err}");
+                None
+            }
+        }
+    }
+}
+
 /// What the state file needs ([`SessionStore::pending_write`]).
 #[derive(Debug, PartialEq)]
 pub enum PendingWrite {
@@ -1069,6 +1177,67 @@ impl SessionStore {
     pub fn final_write(&mut self) -> PendingWrite {
         self.last_written = None;
         self.pending_write()
+    }
+}
+
+#[cfg(test)]
+mod recent_store_tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("brindle-recent-{name}-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_store_writes_changes_once_and_the_final_state_when_anything_changed() {
+        let (mut store, notice) = RecentStore::load(None, true);
+        assert_eq!(notice, None);
+        assert_eq!(store.pending_write(), None);
+        assert_eq!(store.final_write(), None, "nothing changed, nothing to write");
+        store.record(&Host::Local, "/a", PathStyle::Posix);
+        let text = store.pending_write().expect("a change");
+        assert!(text.contains("/a"));
+        assert_eq!(store.pending_write(), None, "taken");
+        store.record(&Host::Local, "/a", PathStyle::Posix);
+        assert_eq!(store.pending_write(), None, "no change");
+        assert_eq!(store.final_write(), Some(text), "the quit writes what the tick took");
+        store.forget(&Host::Local, "/a", PathStyle::Posix);
+        assert!(store.pending_write().is_some());
+    }
+
+    #[test]
+    fn only_the_owner_writes_and_a_newer_file_is_left_alone() {
+        let (mut other, _) = RecentStore::load(None, false);
+        other.record(&Host::Local, "/a", PathStyle::Posix);
+        assert_eq!((other.pending_write(), other.final_write()), (None, None));
+
+        let dir = tmp("newer");
+        std::fs::write(dir.join(recent_dirs::FILE_NAME), "version = 99\n").unwrap();
+        let (mut newer, notice) = RecentStore::load(Some(&dir), true);
+        assert!(notice.unwrap().contains("newer than this Brindle"));
+        newer.record(&Host::Local, "/a", PathStyle::Posix);
+        assert_eq!((newer.pending_write(), newer.final_write()), (None, None));
+        assert_eq!(std::fs::read_to_string(dir.join(recent_dirs::FILE_NAME)).unwrap(), "version = 99\n");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_list_is_read_back_and_a_bad_file_is_ignored_with_a_notice() {
+        let dir = tmp("read");
+        let (mut first, _) = RecentStore::load(Some(&dir), true);
+        first.record(&Host::Local, "/srv/app", PathStyle::Posix);
+        let file = StateFile::new(dir.clone(), recent_dirs::FILE_NAME);
+        file.write(&first.pending_write().unwrap(), file.ticket()).unwrap();
+        let (again, notice) = RecentStore::load(Some(&dir), true);
+        assert_eq!((again.for_host(&Host::Local), notice), (&["/srv/app".to_string()][..], None));
+        std::fs::write(dir.join(recent_dirs::FILE_NAME), "garbage = [").unwrap();
+        let (bad, notice) = RecentStore::load(Some(&dir), true);
+        assert!(bad.for_host(&Host::Local).is_empty());
+        assert!(notice.unwrap().starts_with("ignoring recent directories"));
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
 
@@ -1237,7 +1406,7 @@ mod tests {
     #[test]
     fn atomic_write_and_load() {
         let dir = tmp_dir("write");
-        let file = StateFile::new(dir.to_path_buf());
+        let file = StateFile::new(dir.to_path_buf(), FILE_NAME);
         assert_eq!(file.path(), state_path(&dir));
         assert_eq!(load(&dir), Ok(None));
         file.write(&sample().to_text().expect("serializes"), file.ticket()).unwrap();
@@ -1267,7 +1436,7 @@ mod tests {
     #[test]
     fn a_newer_write_elsewhere_does_not_skip_this_directorys_write() {
         let (a, b) = (tmp_dir("ordered-a"), tmp_dir("ordered-b"));
-        let (file_a, file_b) = (StateFile::new(a.to_path_buf()), StateFile::new(b.to_path_buf()));
+        let (file_a, file_b) = (StateFile::new(a.to_path_buf(), FILE_NAME), StateFile::new(b.to_path_buf(), FILE_NAME));
         let first = file_a.ticket();
         // `b`'s landed ticket is a higher number than `first`.
         file_b.ticket();
@@ -1409,7 +1578,7 @@ mod tests {
                     [[windows]]\n[[windows.tabs]]\nkind = \"tmux\"\nprofile = \"work\"\nsession = \"work\"\n";
         assert!(State::parse(only).unwrap().windows.is_empty());
         let dir = tmp_dir("only-tmux");
-        let file = StateFile::new(dir.to_path_buf());
+        let file = StateFile::new(dir.to_path_buf(), FILE_NAME);
         file.write(only, file.ticket()).unwrap();
         assert_eq!(load(&dir), Ok(None));
     }
@@ -1978,7 +2147,7 @@ mod tests {
     #[test]
     fn a_tick_write_that_lands_after_the_quits_is_dropped() {
         let dir = tmp_dir("final-order");
-        let file = StateFile::new(dir.to_path_buf());
+        let file = StateFile::new(dir.to_path_buf(), FILE_NAME);
         let tick = file.ticket();
         file.write("version = 1\nwindows = []\n", file.ticket()).unwrap();
         file.write(&sample().to_text().expect("serializes"), tick).unwrap();

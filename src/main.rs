@@ -28,6 +28,7 @@ mod picker;
 mod primary;
 mod queue_marks;
 mod reattach;
+mod recent_dirs;
 mod session;
 mod server;
 mod session_env;
@@ -1815,6 +1816,7 @@ fn sweep_launch_hosts(window: gpui::WindowHandle<Workspace>, cx: &mut App) {
 /// The quit writes even a state the tick already took: the exit ends the
 /// tick's background write if it hasn't landed (issue #204).
 fn record_session(state_dir: Option<PathBuf>, cx: &mut App) {
+    let state_dir_for_recent = state_dir.clone();
     fn pending(file: &session::StateFile, cx: &mut App, decide: fn(&mut SessionStore) -> PendingWrite) -> Option<String> {
         let outcome = cx.update_global(|store: &mut SessionStore, _| {
             if store.is_owner() { decide(store) } else { PendingWrite::Nothing }
@@ -1835,11 +1837,15 @@ fn record_session(state_dir: Option<PathBuf>, cx: &mut App) {
     }
     // One ordering for the tick's background writes and the last one. No
     // state directory, no file: the layouts still go to the server.
-    let file = state_dir.map(|dir| Arc::new(session::StateFile::new(dir)));
+    let file = state_dir.map(|dir| Arc::new(session::StateFile::new(dir, session::FILE_NAME)));
     let ticking = file.clone();
+    let recent_file = state_dir_for_recent.map(|dir| Arc::new(session::StateFile::new(dir, recent_dirs::FILE_NAME)));
+    let recent_ticking = recent_file.clone();
     cx.spawn(async move |cx| {
+        let mut ticks = 0u32;
         loop {
             cx.background_executor().timer(Duration::from_secs(1)).await;
+            ticks = ticks.wrapping_add(1);
             // Each window's tabs keep their sessions' layouts current on
             // the same tick: a throttle, changes only (`send_layouts`).
             let sent = cx.update(|cx| {
@@ -1857,6 +1863,16 @@ fn record_session(state_dir: Option<PathBuf>, cx: &mut App) {
             if let Some(text) = text {
                 let (file, ticket) = (ticking.clone(), ticking.ticket());
                 cx.background_executor().spawn(async move { write(&file, &text, ticket) }).detach();
+            }
+            if let Some(recent_file) = recent_ticking.as_ref().filter(|_| ticks.is_multiple_of(2)) {
+                let Ok(text) = cx.update(|cx| cx.update_global(|store: &mut session::RecentStore, _| store.pending_write())) else {
+                    break;
+                };
+                // Every other tick (2 s), and only a change.
+                if let Some(text) = text {
+                    let (file, ticket) = (recent_file.clone(), recent_file.ticket());
+                    cx.background_executor().spawn(async move { write(&file, &text, ticket) }).detach();
+                }
             }
         }
     })
@@ -1878,6 +1894,12 @@ fn record_session(state_dir: Option<PathBuf>, cx: &mut App) {
         // one is skipped.
         if let Some(file) = &file
             && let Some(text) = pending(file, cx, SessionStore::final_write)
+        {
+            write(file, &text, file.ticket());
+        }
+        // The recent directories, last: the windows above recorded their zones'.
+        if let Some(file) = &recent_file
+            && let Some(text) = cx.update_global(|store: &mut session::RecentStore, _| store.final_write())
         {
             write(file, &text, file.ticket());
         }
@@ -2039,6 +2061,13 @@ fn main() {
     let restore_from = state_dir.clone().filter(|_| restoring);
     let reads = start_launch_reads(restore_from.as_deref(), args.attach().is_some(), &local_server);
 
+    // The recent directories of agent zones, read here as the config is, for
+    // the same reason: no file is read on the UI thread (`process R13`).
+    let (recent, recent_notice) = session::RecentStore::load(state_dir.as_deref(), lock.is_some());
+    if let Some(notice) = recent_notice {
+        log::warn!("{notice}");
+    }
+
     // Before any window: windows, shortcuts and toasts share one identity.
     #[cfg(windows)]
     win::set_app_id();
@@ -2100,6 +2129,7 @@ fn main() {
         .detach();
 
         cx.set_global(SessionStore::new(lock));
+        cx.set_global(recent);
         // The next instance would replace it anyway; this keeps the runtime
         // directory tidy.
         #[cfg(unix)]

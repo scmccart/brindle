@@ -650,6 +650,19 @@ impl<L: EventLoop> Core<L> {
         }
         let cwd = match &spawn.conversation {
             Some(conversation) => conversation.cwd.clone(),
+            // A directory a person chose (`cwd_required`) is never swapped
+            // for the home directory (`agents-directory-picker`).
+            None if spawn.cwd_required => {
+                match platform::required_directory(spawn.cwd.as_deref(), &spawn.env) {
+                    Some(cwd) => cwd,
+                    None => {
+                        let wanted = spawn.cwd.as_deref().unwrap_or_default();
+                        let shown: String = wanted.chars().filter(|c| !c.is_control()).take(200).collect();
+                        let message = format!("{shown} isn't a directory here");
+                        return self.send_client(client, error(Some(spawn.req), None, message));
+                    }
+                }
+            }
             None => platform::agent_directory(spawn.cwd.as_deref(), &spawn.env),
         };
         self.queue_spawn(client, SpawnRequest::Agent { spawn, cwd });

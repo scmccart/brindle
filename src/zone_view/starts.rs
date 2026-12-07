@@ -60,6 +60,10 @@ pub enum NewAgent {
         first: Option<FirstPrompt>,
         launch: Option<LaunchChoice>,
     },
+    /// A new conversation in the directory a person chose in the directory
+    /// palette (OpenSpec change `agents-directory-picker`): started there
+    /// or not at all ([`Agent::spawn_in`]).
+    Chosen { profile: Profile, host: Host, dir: PathBuf },
     /// The listed conversation `conversation` continued in a new session
     /// ([`Agent::spawn_continuing`]).
     Continuing { profile: Profile, host: Host, cwd: Option<PathBuf>, conversation: String },
@@ -92,6 +96,7 @@ impl Starts {
                 NewAgent::Choosing { profile, host, cwd, opened, first, launch } => {
                     cx.new(|cx| Agent::spawn_choosing(&profile, &host, cwd, opened, first, launch, cx))
                 }
+                NewAgent::Chosen { profile, host, dir } => cx.new(|cx| Agent::spawn_in(&profile, &host, dir, cx)),
                 NewAgent::Continuing { profile, host, cwd, conversation } => {
                     cx.new(|cx| Agent::spawn_continuing(&profile, &host, cwd, &conversation, cx))
                 }
@@ -119,7 +124,10 @@ impl NewAgent {
     /// The profile the start asked for.
     pub fn profile(&self) -> &Profile {
         match self {
-            Self::Spawn { profile, .. } | Self::Choosing { profile, .. } | Self::Continuing { profile, .. } => profile,
+            Self::Spawn { profile, .. }
+            | Self::Choosing { profile, .. }
+            | Self::Chosen { profile, .. }
+            | Self::Continuing { profile, .. } => profile,
         }
     }
 
@@ -128,6 +136,7 @@ impl NewAgent {
     pub fn cwd(&self) -> Option<&Path> {
         match self {
             Self::Spawn { cwd, .. } | Self::Choosing { cwd, .. } | Self::Continuing { cwd, .. } => cwd.as_deref(),
+            Self::Chosen { dir, .. } => Some(dir),
         }
     }
 
@@ -136,7 +145,7 @@ impl NewAgent {
     pub fn first(&self) -> Option<&FirstPrompt> {
         match self {
             Self::Spawn { first, .. } | Self::Choosing { first, .. } => first.as_ref(),
-            Self::Continuing { .. } => None,
+            Self::Chosen { .. } | Self::Continuing { .. } => None,
         }
     }
 }

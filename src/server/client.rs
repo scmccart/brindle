@@ -50,7 +50,7 @@ mod upgrade;
 mod upload;
 
 pub use connection::{
-    AttachRequest, Attaching, Connection, Foreground, ListingHook, Report, SpawnRequest,
+    AttachRequest, Attaching, Connection, DirsError, Foreground, ListingHook, Report, SpawnRequest,
 };
 pub use super::SessionSink;
 pub use super::Host;

@@ -22,8 +22,8 @@
 //!   after [`GRACEFUL_SHUTDOWN`] end its group or job; after another, kill
 //!   what remains.
 //! - **An agent session's directory** ([`agent_dir`]): absolute, as ACP's
-//!   `session/new` needs, with `~` expanded and the home directory for a
-//!   relative or missing one.
+//!   `session/new` needs, with `~` expanded and, by [`Fallback`], the home
+//!   directory for a relative or missing one or nothing at all.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -193,14 +193,31 @@ pub fn batch_hint(
 pub fn agent_dir(
     cwd: Option<&str>,
     home: Option<&Path>,
+    fallback: Fallback,
     absolute: impl Fn(&Path) -> bool,
     is_dir: impl Fn(&Path) -> bool,
 ) -> Option<PathBuf> {
     let usable = |path: &Path| absolute(path) && is_dir(path);
-    cwd.filter(|cwd| !cwd.is_empty())
+    let wanted = cwd
+        .filter(|cwd| !cwd.is_empty())
         .map(|cwd| expand_home(cwd, home))
-        .filter(|wanted| usable(wanted))
-        .or_else(|| home.filter(|home| usable(home)).map(Path::to_path_buf))
+        .filter(|wanted| usable(wanted));
+    match fallback {
+        Fallback::Home => wanted.or_else(|| home.filter(|home| usable(home)).map(Path::to_path_buf)),
+        Fallback::Refuse => wanted,
+    }
+}
+
+/// What [`agent_dir`] does with a directory that isn't usable (OpenSpec
+/// change `agents-directory-picker`, `SPAWN_AGENT`'s `cwd_required`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fallback {
+    /// The home directory: a spawn that named no directory, or one from
+    /// another host, still starts.
+    Home,
+    /// Nothing: a directory a person chose that isn't there is a refusal,
+    /// never a quiet start elsewhere.
+    Refuse,
 }
 
 /// A step of a pipe session's hang-up, which its platform seam takes.
@@ -298,6 +315,7 @@ mod tests {
         agent_dir(
             cwd,
             home.map(Path::new),
+            Fallback::Home,
             |path| path.to_str().is_some_and(|path| path.starts_with('/')),
             |path| dirs.iter().any(|dir| Path::new(dir) == path),
         )
@@ -318,6 +336,24 @@ mod tests {
         assert_eq!(agent(Some("src"), None, &dirs), None);
         assert_eq!(agent(None, Some("relative"), &["relative"]), None);
         assert_eq!(agent(Some("~/src"), None, &dirs), None);
+    }
+
+    #[test]
+    fn a_required_directory_has_no_home_fallback() {
+        let refuse = |cwd: Option<&str>| {
+            agent_dir(
+                cwd,
+                Some(Path::new("/home/u")),
+                Fallback::Refuse,
+                |path| path.to_str().is_some_and(|path| path.starts_with('/')),
+                |path| ["/home/u", "/srv"].iter().any(|dir| Path::new(dir) == path),
+            )
+        };
+        assert_eq!(refuse(Some("/srv")), Some(PathBuf::from("/srv")));
+        assert_eq!(refuse(Some("~")), Some(PathBuf::from("/home/u")));
+        for cwd in [None, Some(""), Some("src"), Some("/gone"), Some("~/gone")] {
+            assert_eq!(refuse(cwd), None, "{cwd:?}");
+        }
     }
 
     // --- creation ----------------------------------------------------------

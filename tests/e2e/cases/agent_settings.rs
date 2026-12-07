@@ -84,6 +84,10 @@ pub fn new_profile(ctx: &Ctx) -> Result<Outcome> {
         .action("settings_confirm")
         .key("escape")
         .action("new_tab_with_profile_2")
+        // The new profile has no cwd: the palette asks, and the first row
+        // (the shell's directory) starts it.
+        .wait_for_dump("--- palette directory")
+        .action("list_confirm")
         .wait_for("name=\"Fake Agent\"")
         .dump_at(30.0)
         .run()?;

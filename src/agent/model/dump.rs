@@ -458,10 +458,14 @@ impl ChatModel {
             SessionLife::Ended => "ended",
         };
         out.push_str(&format!(
-            " turn={} activity={activity} status={status} link={link} session={session} continue={}\n",
+            " turn={} activity={activity} status={status} link={link} session={session} continue={}",
             turn_word(&self.turn),
             offer.word()
         ));
+        if let Some(directory) = &self.directory {
+            out.push_str(&format!(" cwd={directory:?}"));
+        }
+        out.push('\n');
         out.push_str(&self.login_lines());
         for note in self.notes() {
             out.push_str(&format!("--- note {note:?}\n"));

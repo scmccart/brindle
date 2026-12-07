@@ -204,6 +204,7 @@ impl<L: EventLoop> Core<L> {
                 pid: std::process::id(),
                 holder_protocols,
                 find_files: policy::offers_file_search(protocol),
+                find_dirs: policy::offers_dir_lookup(protocol),
             }),
         );
         let ClientOptions {
@@ -399,6 +400,7 @@ impl<L: EventLoop> Core<L> {
             ToCore::AgentUploadEnd(end) => self.client_agent_upload_end(client, end),
             ToCore::AgentReadAttachment(read) => self.client_agent_read_attachment(client, read),
             ToCore::AgentFindFiles(find) => self.client_find_files(client, find),
+            ToCore::FindDirs(find) => self.client_find_dirs(client, find),
             ToCore::AgentSetTitle(set) => {
                 self.client_agent_command(client, AgentCommand::set_title(set))
             }
@@ -580,6 +582,7 @@ pub(super) fn unsendable(message: &ToClient, failure: &io::Error) -> ToClient {
         ToClient::AgentConversations(m) => (Some(m.req), Some(m.session)),
         ToClient::Attachment(m) => (Some(m.req), Some(m.session)),
         ToClient::AgentFiles(m) => (Some(m.req), Some(m.session)),
+        ToClient::Dirs(m) => (Some(m.req), None),
     };
     error(req, session, unsendable_text(message, failure))
 }
@@ -602,6 +605,7 @@ fn unsendable_text(message: &ToClient, failure: &io::Error) -> String {
         ToClient::AgentConversations(_) => "list of conversations",
         ToClient::Attachment(_) => "attached text",
         ToClient::AgentFiles(_) => "list of files",
+        ToClient::Dirs(_) => "list of directories",
     };
     format!("the terminal server couldn't send its {what}: {failure}")
 }

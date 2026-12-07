@@ -170,9 +170,20 @@ pub struct AgentSpawnRequest {
     /// Whether the agent is offered the terminal methods (the profile's
     /// `terminals`, OpenSpec change `agents-client-terminals`).
     pub terminals: bool,
+    /// Whether `cwd` must be an absolute directory on the server's host
+    /// (`SPAWN_AGENT`'s `cwd_required`, OpenSpec change
+    /// `agents-directory-picker`): a directory a person chose is never
+    /// swapped for the home directory.
+    pub cwd_required: bool,
 }
 
 impl AgentSpawnRequest {
+    /// This start in the directory `dir` a person chose: required to be
+    /// there, so the server refuses rather than start the agent at home.
+    pub fn required(self, dir: String) -> Self {
+        Self { cwd: Some(dir), cwd_required: true, ..self }
+    }
+
     /// This start keeping attached text as `keeping` says.
     pub fn keeping(self, keeping: Keeping) -> Self {
         Self { keeping, ..self }
@@ -312,9 +323,14 @@ mod tests {
             keeping: Keeping::default(),
             options: vec![StartingOption { option: "mode".into(), value: StartingValue::Text { text: "plan".into() } }],
             terminals: true,
+            cwd_required: false,
         };
         let keeping = Keeping { dir: Some("/att".into()), keep_days: Some(7) };
         assert_eq!(base.clone().keeping(keeping.clone()).keeping, keeping);
+
+        let chosen = base.clone().required("/srv/app".into());
+        assert_eq!((chosen.cwd.as_deref(), chosen.cwd_required), (Some("/srv/app"), true));
+        assert!(!base.cwd_required);
 
         let choosing = base.clone().choosing();
         assert_eq!(choosing.start, Some(SpawnStart::Choose));

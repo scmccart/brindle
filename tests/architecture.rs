@@ -1351,7 +1351,7 @@ fn f() {
 ///
 /// A directory module joins file by file, so a file added to it can't skip
 /// the check; its test-only `harness.rs` is test code and stays out.
-const PURE_MODULES: [&str; 119] = [
+const PURE_MODULES: [&str; 122] = [
     "term-core/src/progress.rs",
     "term-core/src/context.rs",
     "term-core/src/pointer.rs",
@@ -1370,6 +1370,8 @@ const PURE_MODULES: [&str; 119] = [
     "src/notify/policy.rs",
     "src/agent/transcript.rs",
     "src/agent/spawn.rs",
+    "src/agent/directory.rs",
+    "src/recent_dirs.rs",
     "src/agent/close.rs",
     "src/server/agent.rs",
     "src/server/client/endpoint_env.rs",
@@ -1436,6 +1438,7 @@ const PURE_MODULES: [&str; 119] = [
     "remote-agent/src/server/core/policy.rs",
     "remote-agent/src/server/core/attachments.rs",
     "remote-agent/src/server/core/files.rs",
+    "remote-agent/src/server/core/dirs.rs",
     "remote-agent/src/server/holder/policy.rs",
     "remote-agent/src/server/login_env.rs",
     "remote-agent/src/acp/envelope.rs",
@@ -3365,6 +3368,7 @@ const APP_BANDS: &[(&str, usize)] = &[
     ("actions", 5),
     ("motion", 5),
     ("latency", 5),
+    ("recent_dirs", 5),
     ("server", 6),
     ("notify", 6),
     ("zone_feed", 6),

@@ -1044,6 +1044,20 @@ args = ["-y", "@agentclientprotocol/claude-agent-acp"]
 remote = { type = "ssh", host = "a8", attachments_dir = "~/att" }
 ```
 
+#### Where an agent starts
+
+An agent profile without a `cwd`, opened from a window that has a tab (a
+shortcut, the New Tab menu, the palette, or a split onto another host), asks
+where first. The directory palette lists the active zone's directory when it
+runs on the same host, the directories agents recently started in on that
+host (marked `not found` when one is gone: `picker_kill`, Ctrl+Shift+Delete by
+default, forgets it), and home. Type a path to list its folders (on the agent's
+own host, so over SSH they are the remote's), Tab completes what they share,
+and Enter starts the agent there; a path that isn't a directory can't be
+chosen. Escape starts nothing. `brindle agent`, a profile with a `cwd`, a
+restore, and a split on the same host (which keeps the zone's directory) never
+ask. The zone shows its directory beside the context meter.
+
 #### Earlier conversations
 
 An agent that offers ACP's `session/list` can list the conversations it had
@@ -1242,7 +1256,7 @@ or two after anything changes, and again on quit, so a crash or logout loses
 at most the last couple of seconds. On Windows it is
 `%LOCALAPPDATA%\brindle\session.toml`, and an elevated Brindle keeps its own in
 `%LOCALAPPDATA%\brindle\state-elevated\`, so it runs beside an unelevated one as
-a separate Brindle with its own session. If a profile or directory has gone
+a separate Brindle with its own session. The directories agents started in are kept beside it, in `recent-dirs.toml` (version 1, per host, the newest 20 each; the file belongs to the Brindle that owns the session, and one written by a newer Brindle is left alone). If a profile or directory has gone
 since then, the default profile or the home directory is used. Closing the last tab forgets the
 tabs, and quitting keeps everything that is open. A state that can't be saved,
 such as one with a tab in a directory whose name isn't valid UTF-8, leaves the

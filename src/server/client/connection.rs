@@ -351,6 +351,8 @@ enum Waiting {
     },
     /// `SESSIONS`.
     List(Reply<Vec<SessionInfo>>),
+    /// `DIRS` (OpenSpec change `agents-directory-picker`).
+    Dirs(Reply<client::Dirs>),
     /// `OK`.
     Done(Reply<()>),
     /// The `OK` or `ERROR` answering an agent session's request `req`
@@ -359,6 +361,15 @@ enum Waiting {
     /// ([`SessionSink::reply`]), whatever becomes of it. `carry` says
     /// whether it goes out on the next link when its own goes down first.
     Agent { req: RequestId, session: SessionId, sink: Sink, carry: Carry },
+}
+
+/// Why a [`Connection::find_dirs_within`] gave no answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DirsError {
+    /// The core's `WELCOME` didn't offer `FIND_DIRS` (an older helper).
+    NotOffered,
+    /// The core refused it, or the link failed, saying why.
+    Failed(String),
 }
 
 /// Whether an agent request still queued when its link goes down goes out
@@ -380,6 +391,7 @@ impl Waiting {
             Self::Spawn { reply, .. } => reply.try_send(Err(anyhow::Error::msg(message))).ok(),
             Self::Attach { reply, .. } => reply.try_send(Err(anyhow::Error::msg(message))).ok(),
             Self::List(reply) => reply.try_send(Err(anyhow::Error::msg(message))).ok(),
+            Self::Dirs(reply) => reply.try_send(Err(anyhow::Error::msg(message))).ok(),
             Self::Done(reply) => reply.try_send(Err(anyhow::Error::msg(message))).ok(),
             Self::Agent { req, session, sink, .. } => {
                 reply_to(session, &sink, req, Err(ReplyError::Failed(message)));
@@ -395,7 +407,7 @@ impl Waiting {
     fn unanswered(self, message: String) {
         match self {
             Self::Agent { req, session, sink, .. } => reply_to(session, &sink, req, Err(ReplyError::Unanswered(message))),
-            other @ (Self::Spawn { .. } | Self::Attach { .. } | Self::List(_) | Self::Done(_)) => other.fail(message),
+            other @ (Self::Spawn { .. } | Self::Attach { .. } | Self::List(_) | Self::Dirs(_) | Self::Done(_)) => other.fail(message),
         }
     }
 }
@@ -486,7 +498,7 @@ impl Pending {
             (Waiting::Agent { carry: Carry::Never, .. }, Sent::Queued) => true,
             (Waiting::Agent { carry: Carry::Never, .. }, Sent::Written | Sent::Carried)
             | (Waiting::Agent { carry: Carry::NextLink, .. }, Sent::Queued | Sent::Written | Sent::Carried)
-            | (Waiting::Spawn { .. } | Waiting::Attach { .. } | Waiting::List(_) | Waiting::Done(_), _) => false,
+            | (Waiting::Spawn { .. } | Waiting::Attach { .. } | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Done(_), _) => false,
         }
     }
 
@@ -497,7 +509,7 @@ impl Pending {
                 Awaits::Listing => true,
                 Awaits::Replay => false,
             },
-            Waiting::Spawn { .. } | Waiting::List(_) | Waiting::Done(_) | Waiting::Agent { .. } => false,
+            Waiting::Spawn { .. } | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Done(_) | Waiting::Agent { .. } => false,
         }
     }
 }
@@ -589,17 +601,20 @@ struct Negotiated {
     /// `WELCOME.find_files`: the core takes `AGENT_FIND_FILES` (OpenSpec
     /// change `agents-file-mentions`).
     find_files: bool,
+    /// `WELCOME.find_dirs`: the core takes `FIND_DIRS` (OpenSpec change
+    /// `agents-directory-picker`).
+    find_dirs: bool,
 }
 
 impl Negotiated {
     fn of(welcome: &client::Welcome) -> Self {
-        Self { protocol: welcome.protocol, find_files: welcome.find_files }
+        Self { protocol: welcome.protocol, find_files: welcome.find_files, find_dirs: welcome.find_dirs }
     }
 
     /// A link on `protocol` that offers no optional request.
     #[cfg(test)]
     fn on(protocol: u32) -> Self {
-        Self { protocol, find_files: false }
+        Self { protocol, find_files: false, find_dirs: false }
     }
 
     /// Whether the core takes `SET_LAYOUT`, which client protocol 3 added.
@@ -871,7 +886,7 @@ impl State {
                 }
                 Waiting::Spawn { .. }
                 | Waiting::Attach { .. }
-                | Waiting::List(_)
+                | Waiting::List(_) | Waiting::Dirs(_)
                 | Waiting::Done(_)
                 | Waiting::Agent { .. } => None,
             })
@@ -987,7 +1002,7 @@ impl State {
                 let displaced = self.show(session, Shown::new(sink.clone(), key.clone()));
                 Routed::Shown { sink, reply, answer: Started { session, pid: spawned.pid, key }, displaced }
             }
-            Some(other @ (Waiting::Attach { .. } | Waiting::List(_) | Waiting::Done(_) | Waiting::Agent { .. })) => {
+            Some(other @ (Waiting::Attach { .. } | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Done(_) | Waiting::Agent { .. })) => {
                 Routed::Close { session, fail: Some((other, "answered with SPAWNED")) }
             }
             None => Routed::Close { session, fail: None },
@@ -1004,7 +1019,7 @@ impl State {
                 let displaced = self.show(session, Shown::new(sink.clone(), key));
                 Routed::Shown { sink, reply, answer: pid, displaced }
             }
-            Some(other @ (Waiting::Spawn { .. } | Waiting::List(_) | Waiting::Done(_) | Waiting::Agent { .. })) => {
+            Some(other @ (Waiting::Spawn { .. } | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Done(_) | Waiting::Agent { .. })) => {
                 Routed::Detach { session, fail: Some((other, "answered with REPLAY_START")) }
             }
             None => Routed::Detach { session, fail: None },
@@ -1421,7 +1436,7 @@ impl Connection {
             };
             match state.requests.get(&req).map(|pending| &pending.waiting) {
                 Some(Waiting::Agent { session, sink, .. }) => Some((*session, sink.clone(), sent)),
-                Some(Waiting::Spawn { .. } | Waiting::Attach { .. } | Waiting::List(_) | Waiting::Done(_)) | None => None,
+                Some(Waiting::Spawn { .. } | Waiting::Attach { .. } | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Done(_)) | None => None,
             }
         };
         if let Some((session, sink, sent)) = told {
@@ -1605,7 +1620,9 @@ impl Connection {
         abandon: Option<&Abandon>,
     ) -> Result<Running> {
         let abandon = abandon.map(|abandon| (Arc::downgrade(self), abandon));
-        let AgentSpawnRequest { command, args, cwd, env, profile, conversation, start, keeping, options, terminals } = request;
+        let AgentSpawnRequest {
+            command, args, cwd, env, profile, conversation, start, keeping, options, terminals, cwd_required,
+        } = request;
         let started = self.ask("start the agent session", abandon, None, |req, reply| {
             let spawn = SpawnAgent {
                 req,
@@ -1621,6 +1638,7 @@ impl Connection {
                 attachments_keep_days: keeping.keep_days,
                 options,
                 terminals,
+                cwd_required,
             };
             (Waiting::Spawn { sink, reply }, Some(ToCore::SpawnAgent(spawn)))
         })?;
@@ -1661,6 +1679,29 @@ impl Connection {
         self.ask("list its sessions", None, limit, |req, reply| {
             (Waiting::List(reply), Some(ToCore::List(Request { req })))
         })
+    }
+
+    /// Which of `check` are directories on the core's host, and the folders
+    /// `complete` completes to (`FIND_DIRS`, OpenSpec change
+    /// `agents-directory-picker`), waiting at most `limit` (a relay
+    /// otherwise waits through reconnects). [`DirsError::NotOffered`] when
+    /// the link's `WELCOME` didn't say the core takes it; any other failure
+    /// is the core's `ERROR` or the link's, as text. Blocks: not on the UI
+    /// thread.
+    pub fn find_dirs_within(
+        &self,
+        check: Vec<String>,
+        complete: Option<String>,
+        limit: Option<Duration>,
+    ) -> Result<client::Dirs, DirsError> {
+        match self.state.lock().link {
+            LinkPhase::Up(Negotiated { find_dirs: false, .. }) => return Err(DirsError::NotOffered),
+            LinkPhase::Up(Negotiated { find_dirs: true, .. }) | LinkPhase::NeverUp | LinkPhase::Down(_) => {}
+        }
+        self.ask("look up directories", None, limit, |req, reply| {
+            (Waiting::Dirs(reply), Some(ToCore::FindDirs(client::FindDirs { req, check, complete })))
+        })
+        .map_err(|failure| DirsError::Failed(format!("{failure:#}")))
     }
 
     #[cfg(test)]
@@ -1974,6 +2015,16 @@ impl Connection {
                     },
                 }
             }
+            ToClient::Dirs(dirs) => {
+                let pending = self.state.lock().requests.remove(&dirs.req);
+                match pending.map(|pending| pending.waiting) {
+                    Some(Waiting::Dirs(reply)) => {
+                        reply.try_send(Ok(dirs)).ok();
+                    }
+                    Some(other) => other.fail("answered with DIRS".into()),
+                    None => {}
+                }
+            }
             ToClient::Sessions(sessions) if self.state.lock().list.is_none_or(|listing| listing.req != sessions.req) => {
                 let pending = self.state.lock().requests.remove(&sessions.req);
                 match pending.map(|pending| pending.waiting) {
@@ -2138,7 +2189,7 @@ impl Connection {
                             Waiting::Agent { .. }
                             | Waiting::Spawn { .. }
                             | Waiting::Attach { .. }
-                            | Waiting::List(_)
+                            | Waiting::List(_) | Waiting::Dirs(_)
                             | Waiting::Done(_),
                         )
                         | None => None,
@@ -2163,7 +2214,7 @@ impl Connection {
                             Waiting::Agent { .. }
                             | Waiting::Spawn { .. }
                             | Waiting::Attach { .. }
-                            | Waiting::List(_)
+                            | Waiting::List(_) | Waiting::Dirs(_)
                             | Waiting::Done(_),
                         )
                         | None => None,
@@ -2188,7 +2239,7 @@ impl Connection {
                             Waiting::Agent { .. }
                             | Waiting::Spawn { .. }
                             | Waiting::Attach { .. }
-                            | Waiting::List(_)
+                            | Waiting::List(_) | Waiting::Dirs(_)
                             | Waiting::Done(_),
                         )
                         | None => None,
@@ -2210,7 +2261,7 @@ impl Connection {
                             Waiting::Agent { .. }
                             | Waiting::Spawn { .. }
                             | Waiting::Attach { .. }
-                            | Waiting::List(_)
+                            | Waiting::List(_) | Waiting::Dirs(_)
                             | Waiting::Done(_),
                         )
                         | None => None,
@@ -2363,7 +2414,7 @@ impl Connection {
             },
             Waiting::Attach { .. }
             | Waiting::Spawn { .. }
-            | Waiting::List(_)
+            | Waiting::List(_) | Waiting::Dirs(_)
             | Waiting::Done(_)
             | Waiting::Agent { .. } => None,
         })?;
@@ -2672,6 +2723,7 @@ impl Connection {
             | ToCore::AgentUploadEnd(client::AgentUploadEnd { req, .. })
             | ToCore::AgentReadAttachment(client::AgentReadAttachment { req, .. })
             | ToCore::AgentFindFiles(client::AgentFindFiles { req, .. })
+            | ToCore::FindDirs(client::FindDirs { req, .. })
             | ToCore::AgentSetTitle(client::AgentSetTitle { req, .. })
             | ToCore::AgentDismissPlan(client::AgentDismissPlan { req, .. }) => Some(*req),
             // No request id the link has to keep: no answer, or one the
@@ -3025,6 +3077,7 @@ fn session_of(message: &ToCore) -> Option<(SessionId, &'static str)> {
         | ToCore::AgentUploadEnd(_)
         | ToCore::AgentReadAttachment(_)
         | ToCore::AgentFindFiles(_)
+        | ToCore::FindDirs(_)
         | ToCore::AgentSetTitle(_)
         | ToCore::AgentDismissPlan(_)
         | ToCore::Hello(_)
@@ -3719,6 +3772,7 @@ pub(super) mod fake {
                         pid: 4242,
                         holder_protocols: vec![2],
                         find_files: false,
+                        find_dirs: false,
                     };
                     far.send(ToClient::Welcome(welcome));
                     welcomed = true;
@@ -4429,7 +4483,7 @@ mod tests {
         assert_eq!(running.find_files("ma"), Err(NotSent::NotOffered));
         assert!(connection.state.lock().requests.is_empty(), "nothing waits");
 
-        connection.state.lock().link = LinkPhase::Up(Negotiated { protocol: 4, find_files: true });
+        connection.state.lock().link = LinkPhase::Up(Negotiated { protocol: 4, find_files: true, find_dirs: false });
         let req = running.find_files("ma").expect("offered");
         let ToCore::AgentFindFiles(find) = far.next() else { panic!("not AGENT_FIND_FILES") };
         assert_eq!((find.req, find.session, find.query.as_str()), (req, running.id(), "ma"));
@@ -4442,8 +4496,61 @@ mod tests {
             format!("reply {refused} Err(Failed(\"session 11: too many file searches are running\"))")
         );
 
-        connection.state.lock().link = LinkPhase::Down(Negotiated { protocol: 4, find_files: true });
+        connection.state.lock().link = LinkPhase::Down(Negotiated { protocol: 4, find_files: true, find_dirs: false });
         assert_eq!(running.find_files("ma"), Err(NotSent::LinkDown), "never held for the next link");
+    }
+
+    /// `agents-directory-picker` 4.1: a lookup goes only on a link whose
+    /// `WELCOME` offered it, its `DIRS` is the request's answer (one for
+    /// another request is ignored), and an `ERROR` is its failure.
+    #[test]
+    fn a_directory_lookup_goes_only_where_it_is_offered_and_is_answered_by_its_request() {
+        let (connection, plan) = relay("A8");
+        let (link, far) = fake::link(&[], |message, out| match message {
+            ToCore::FindDirs(find) if find.complete.as_deref() == Some("/bad") => {
+                out.send(ToClient::Error(client::ErrorMessage {
+                    req: Some(find.req),
+                    session: None,
+                    message: "/bad isn't an absolute path".into(),
+                }));
+            }
+            ToCore::FindDirs(find) => {
+                // An answer to some other request comes first and waits for no one.
+                out.send(ToClient::Dirs(client::Dirs { req: find.req + 1000, ..Default::default() }));
+                out.send(ToClient::Dirs(client::Dirs {
+                    req: find.req,
+                    checked: find.check.iter().map(|path| Some(path.clone())).collect(),
+                    complete: None,
+                }));
+            }
+            _ => fake::spawning(message, out),
+        });
+        plan.link(link);
+        let limit = Some(Duration::from_secs(10));
+        connection.state.lock().link = LinkPhase::Up(Negotiated::on(4));
+        assert_eq!(
+            connection.find_dirs_within(vec!["/a".into()], None, limit),
+            Err(DirsError::NotOffered),
+            "the fake core's WELCOME offers none"
+        );
+        assert!(connection.state.lock().requests.is_empty(), "nothing waits");
+
+        connection.state.lock().link = LinkPhase::Up(Negotiated { protocol: 4, find_files: false, find_dirs: true });
+        let answered = connection.find_dirs_within(vec!["/a".into(), "/b".into()], None, limit).unwrap();
+        assert_eq!(answered.checked, [Some("/a".to_string()), Some("/b".to_string())]);
+        let find = loop {
+            // The link's own first messages come before it.
+            if let ToCore::FindDirs(find) = far.next() {
+                break find;
+            }
+        };
+        assert_eq!(find.check, ["/a", "/b"]);
+        assert!(connection.state.lock().requests.is_empty(), "answered");
+
+        // The link came up while the first lookup waited, with the fake core's `WELCOME`.
+        connection.state.lock().link = LinkPhase::Up(Negotiated { protocol: 4, find_files: false, find_dirs: true });
+        let refused = connection.find_dirs_within(Vec::new(), Some("/bad".into()), limit);
+        assert_eq!(refused, Err(DirsError::Failed("/bad isn't an absolute path".into())));
     }
 
     #[test]
@@ -4455,8 +4562,9 @@ mod tests {
             pid: 1,
             holder_protocols: vec![3],
             find_files,
+            find_dirs: false,
         };
-        assert_eq!(Negotiated::of(&welcome(true)), Negotiated { protocol: 4, find_files: true });
+        assert_eq!(Negotiated::of(&welcome(true)), Negotiated { protocol: 4, find_files: true, find_dirs: false });
         assert_eq!(Negotiated::of(&welcome(false)), Negotiated::on(4));
     }
 
@@ -6084,7 +6192,7 @@ mod tests {
         fn awaits(&self, req: RequestId) -> Option<Awaits> {
             match &self.requests.get(&req)?.waiting {
                 Waiting::Attach { awaits, .. } => Some(*awaits),
-                Waiting::Spawn { .. } | Waiting::List(_) | Waiting::Done(_) | Waiting::Agent { .. } => None,
+                Waiting::Spawn { .. } | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Done(_) | Waiting::Agent { .. } => None,
             }
         }
     }
@@ -6092,7 +6200,7 @@ mod tests {
     fn req_of(pending: &Pending) -> RequestId {
         match &pending.waiting {
             Waiting::Attach { attach, .. } => attach.req,
-            Waiting::Spawn { .. } | Waiting::List(_) | Waiting::Done(_) | Waiting::Agent { .. } => {
+            Waiting::Spawn { .. } | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Done(_) | Waiting::Agent { .. } => {
                 panic!("not an attach")
             }
         }
@@ -6230,6 +6338,7 @@ mod tests {
             Waiting::Spawn { .. } => "spawn",
             Waiting::Attach { .. } => "attach",
             Waiting::List(_) => "list",
+            Waiting::Dirs(_) => "dirs",
             Waiting::Done(_) => "done",
             Waiting::Agent { .. } => "agent",
         }

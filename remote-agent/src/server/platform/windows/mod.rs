@@ -10,12 +10,13 @@ pub mod daemon;
 pub mod dir;
 pub mod event_loop;
 pub mod files;
+pub use files::PATH_STYLE;
 pub mod listen;
 pub mod lock;
 // Its items are the platform's (`platform::spawn_piped`); `platform::piped`
 // is the neutral module of what they decide.
 mod piped;
-pub use piped::{PipeCommand, Piped, agent_directory, spawn_piped};
+pub use piped::{PipeCommand, Piped, agent_directory, required_directory, spawn_piped};
 mod pipe;
 pub mod pty;
 pub mod store;

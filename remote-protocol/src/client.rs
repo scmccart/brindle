@@ -44,7 +44,8 @@
 //! |   64 | `AGENT_CHOOSE`  | client → core | `req, session, conversation?` (protocol 4)                     |
 //! |   65 | `AGENT_FIND_FILES` | client → core | `req, session, query` (protocol 4)                          |
 //! |   66 | `AGENT_DISMISS_PLAN` | client → core | `req, session, plan?` (protocol 4)                        |
-//! |   32 | `WELCOME`       | core → client | `protocol, core_version, core_build, pid, holder_protocols, find_files?` |
+//! |   67 | `FIND_DIRS`     | client → core | `req, check?, complete?` (protocol 4)                          |
+//! |   32 | `WELCOME`       | core → client | `protocol, core_version, core_build, pid, holder_protocols, find_files?, find_dirs?` |
 //! |   33 | `ERROR`         | core → client | `req?, session?, message`                                      |
 //! |   34 | `SPAWNED`       | core → client | `req, session, pid, key?`                                      |
 //! |   35 | `EXIT`          | core → client | `session, code?`                                               |
@@ -210,6 +211,22 @@
 //!   that directory with `/` between names, best first, with `partial`
 //!   when a bound stopped the walk early. Only the client that has the
 //!   session attached may send it; the agent never can.
+//! - Directory lookups (OpenSpec change `agents-directory-picker`, amending
+//!   protocol 4 before it shipped): a core that takes them says so with
+//!   `WELCOME`'s `find_dirs`, set only on a connection that negotiated 4,
+//!   and a client sends `FIND_DIRS` only to such a core. `FIND_DIRS` →
+//!   `DIRS` or `ERROR` asks, with no session, which of at most
+//!   [`MAX_DIR_CHECKS`] paths (`check`) are directories on the core's host
+//!   (`checked` answers each in order with the absolute directory it names,
+//!   or null), and for the folders a typed path (`complete`) completes to:
+//!   `dir`, the absolute directory it names if it is one, and at most
+//!   [`MAX_DIR_NAMES`] `names` of its parent's folders (its own when it
+//!   ends in a separator) that start with its last part, with `partial`
+//!   when a bound stopped the read. A request with neither field, too many
+//!   checks, a path over [`MAX_DIR_PATH`] bytes or a relative one is refused
+//!   with `ERROR`. `SPAWN_AGENT`'s `cwd_required` makes the core refuse a
+//!   start whose `cwd` isn't an absolute directory there, rather than start
+//!   the agent in its home directory.
 //! - Titles (OpenSpec change `agents-session-info`, amending protocol 4
 //!   before it shipped): `AGENT_SET_TITLE` → `OK` or `ERROR` asks a ready
 //!   agent whose conversation takes a title (its `retitle`) to store
@@ -301,6 +318,9 @@ pub const MSG_AGENT_CHOOSE: u8 = 64;
 pub const MSG_AGENT_FIND_FILES: u8 = 65;
 /// Protocol 4 (`agents-plans`).
 pub const MSG_AGENT_DISMISS_PLAN: u8 = 66;
+/// Protocol 4 (`agents-directory-picker`), sent only to a core whose
+/// `WELCOME` has `find_dirs`.
+pub const MSG_FIND_DIRS: u8 = 67;
 pub const MSG_WELCOME: u8 = 32;
 pub const MSG_ERROR: u8 = 33;
 pub const MSG_SPAWNED: u8 = 34;
@@ -322,6 +342,8 @@ pub const MSG_ATTACHMENT: u8 = 44;
 pub const MSG_AGENT_CONVERSATIONS: u8 = 45;
 /// Protocol 4 (`agents-file-mentions`).
 pub const MSG_AGENT_FILES: u8 = 46;
+/// Protocol 4 (`agents-directory-picker`).
+pub const MSG_DIRS: u8 = 47;
 
 /// Bytes for one session: input from the client, output from the core.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -370,6 +392,10 @@ pub struct Welcome {
     /// `agents-file-mentions`); set only on a connection that negotiated 4.
     #[serde(default, skip_serializing_if = "is_false")]
     pub find_files: bool,
+    /// The core takes `FIND_DIRS` (protocol 4, OpenSpec change
+    /// `agents-directory-picker`); set only on a connection that negotiated 4.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub find_dirs: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -657,6 +683,12 @@ pub struct SpawnAgent {
     /// (OpenSpec change `agents-client-terminals`). Left out, it isn't.
     #[serde(default, skip_serializing_if = "is_false")]
     pub terminals: bool,
+    /// Whether `cwd` must be an absolute directory on the server's host
+    /// (OpenSpec change `agents-directory-picker`): left out, one that isn't
+    /// starts the agent in the home directory; set, the server refuses the
+    /// start with an `ERROR` naming it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cwd_required: bool,
 }
 
 /// The most starting values one `SPAWN_AGENT` may carry (as many as a
@@ -1104,6 +1136,64 @@ pub struct AgentFiles {
     pub partial: bool,
 }
 
+/// The most paths a `FIND_DIRS` checks.
+pub const MAX_DIR_CHECKS: usize = 32;
+
+/// The longest path a `FIND_DIRS` or `DIRS` holds, in bytes; the core
+/// refuses a longer one in a request and leaves a longer name out.
+pub const MAX_DIR_PATH: usize = 4 * 1024;
+
+/// The most folder names a `DIRS` completion holds.
+pub const MAX_DIR_NAMES: usize = 50;
+
+/// The most a `DIRS` takes beside its paths and names, escaped.
+const DIRS_ENVELOPE: usize = 512;
+
+const _: () = assert!(
+    2 * (MAX_DIR_CHECKS + 2 + MAX_DIR_NAMES) * MAX_DIR_PATH + DIRS_ENVELOPE <= crate::MAX_FRAME_PAYLOAD_SIZE
+);
+
+/// `FIND_DIRS` (protocol 4, OpenSpec change `agents-directory-picker`):
+/// which of `check` are directories on the core's host, and the folders
+/// `complete` completes to, answered by `DIRS` or `ERROR`. Sent only to a
+/// core whose `WELCOME` has `find_dirs`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FindDirs {
+    pub req: RequestId,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub check: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub complete: Option<String>,
+}
+
+/// `DIRS` (protocol 4, `agents-directory-picker`): the answer to a
+/// `FIND_DIRS`: `checked` has one entry per `check`, in order, the absolute
+/// directory it names or none.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Dirs {
+    pub req: RequestId,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checked: Vec<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub complete: Option<DirCompletion>,
+}
+
+/// The folders a typed path completes to (`DIRS.complete`): `path` as the
+/// core read it, `dir` the absolute directory it names if it is one, and
+/// `names` the folders of its parent (its own when it ends in a separator)
+/// that start with its last part, at most [`MAX_DIR_NAMES`], sorted without
+/// regard to case; `partial` when a bound stopped the read.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirCompletion {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dir: Option<String>,
+    #[serde(default)]
+    pub names: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub partial: bool,
+}
+
 /// `AGENT_PERMISSION` (protocol 4): the answer to the permission request in
 /// entry `entry`, the option chosen, or none to answer it cancelled.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1490,6 +1580,8 @@ pub enum ToCore {
     AgentSetTitle(AgentSetTitle),
     /// Protocol 4: put away one of the agent's plans, or all of them.
     AgentDismissPlan(AgentDismissPlan),
+    /// Protocol 4, to a core that offers it: look up directories.
+    FindDirs(FindDirs),
 }
 
 impl ToCore {
@@ -1528,6 +1620,7 @@ impl ToCore {
             Self::AgentFindFiles(m) => wire::json(MSG_AGENT_FIND_FILES, m),
             Self::AgentSetTitle(m) => wire::json(MSG_AGENT_SET_TITLE, m),
             Self::AgentDismissPlan(m) => wire::json(MSG_AGENT_DISMISS_PLAN, m),
+            Self::FindDirs(m) => wire::json(MSG_FIND_DIRS, m),
         }
     }
 
@@ -1578,6 +1671,7 @@ impl ToCore {
             MSG_AGENT_DISMISS_PLAN => {
                 Self::AgentDismissPlan(wire::from_json("AGENT_DISMISS_PLAN", frame)?)
             }
+            MSG_FIND_DIRS => Self::FindDirs(wire::from_json("FIND_DIRS", frame)?),
             other => return Err(wire::unknown_type("client-to-core", other)),
         })
     }
@@ -1610,6 +1704,8 @@ pub enum ToClient {
     Attachment(AttachmentPiece),
     /// Protocol 4: the answer to an `AGENT_FIND_FILES`.
     AgentFiles(AgentFiles),
+    /// Protocol 4: the answer to a `FIND_DIRS`.
+    Dirs(Dirs),
 }
 
 impl ToClient {
@@ -1639,6 +1735,7 @@ impl ToClient {
             Self::AgentConversations(m) => wire::json(MSG_AGENT_CONVERSATIONS, m),
             Self::Attachment(m) => m.encode(),
             Self::AgentFiles(m) => wire::json(MSG_AGENT_FILES, m),
+            Self::Dirs(m) => wire::json(MSG_DIRS, m),
         }
     }
 
@@ -1670,6 +1767,7 @@ impl ToClient {
             }
             MSG_ATTACHMENT => Self::Attachment(AttachmentPiece::decode(frame)?),
             MSG_AGENT_FILES => Self::AgentFiles(wire::from_json("AGENT_FILES", frame)?),
+            MSG_DIRS => Self::Dirs(wire::from_json("DIRS", frame)?),
             other => return Err(wire::unknown_type("core-to-client", other)),
         })
     }
@@ -1813,6 +1911,7 @@ pub(crate) mod samples {
                     },
                 ],
                 terminals: false,
+                cwd_required: false,
             }),
             ToCore::SpawnAgent(SpawnAgent {
                 req: 15,
@@ -1831,6 +1930,7 @@ pub(crate) mod samples {
                 attachments_keep_days: Some(0),
                 options: Vec::new(),
                 terminals: true,
+                cwd_required: true,
             }),
             ToCore::AgentPrompt(AgentPrompt::text(10, 9, "Write notes.md\n")),
             ToCore::AgentUploadBegin(AgentUploadBegin {
@@ -1975,6 +2075,19 @@ pub(crate) mod samples {
                 session: 9,
                 plan: None,
             }),
+            ToCore::FindDirs(FindDirs {
+                req: 28,
+                check: vec!["/home/u/src".into(), "~/gone".into()],
+                complete: Some("/home/u/s".into()),
+            }),
+            ToCore::FindDirs(FindDirs { req: 29, check: Vec::new(), complete: Some("~/".into()) }),
+            ToCore::SpawnAgent(SpawnAgent {
+                req: 30,
+                command: "fake-acp-agent".into(),
+                cwd: Some("/srv/app".into()),
+                cwd_required: true,
+                ..Default::default()
+            }),
         ]
     }
 
@@ -1987,6 +2100,7 @@ pub(crate) mod samples {
                 pid: 4242,
                 holder_protocols: vec![1],
                 find_files: false,
+                find_dirs: false,
             }),
             ToClient::Welcome(Welcome {
                 protocol: 4,
@@ -1995,6 +2109,7 @@ pub(crate) mod samples {
                 pid: 4243,
                 holder_protocols: vec![3],
                 find_files: true,
+                find_dirs: true,
             }),
             ToClient::Error(ErrorMessage {
                 req: Some(2),
@@ -2153,6 +2268,26 @@ pub(crate) mod samples {
                 paths: Vec::new(),
                 partial: true,
             }),
+            ToClient::Dirs(Dirs {
+                req: 28,
+                checked: vec![Some("/home/u/src".into()), None],
+                complete: Some(DirCompletion {
+                    path: "/home/u/s".into(),
+                    dir: None,
+                    names: vec!["src".into(), "Sites".into()],
+                    partial: false,
+                }),
+            }),
+            ToClient::Dirs(Dirs {
+                req: 29,
+                checked: Vec::new(),
+                complete: Some(DirCompletion {
+                    path: "~/".into(),
+                    dir: Some("/home/u".into()),
+                    names: Vec::new(),
+                    partial: true,
+                }),
+            }),
             ToClient::ServerStatus(ServerStatus {
                 req: 6,
                 core_version: "0.3.0".into(),
@@ -2209,7 +2344,7 @@ mod tests {
         // 25 is retired (`agents-prompt-images`).
         for expected in (MSG_DATA..=MSG_AGENT_UPLOAD_END)
             .filter(|kind| *kind != 25)
-            .chain([MSG_AGENT_LIST, MSG_AGENT_CHOOSE, MSG_AGENT_FIND_FILES, MSG_AGENT_DISMISS_PLAN])
+            .chain([MSG_AGENT_LIST, MSG_AGENT_CHOOSE, MSG_AGENT_FIND_FILES, MSG_AGENT_DISMISS_PLAN, MSG_FIND_DIRS])
         {
             assert!(types.contains(&expected), "no sample of type {expected}");
         }
@@ -2224,7 +2359,7 @@ mod tests {
             assert_eq!(&ToClient::decode(&frame).unwrap(), message);
         }
         assert!(types.contains(&MSG_DATA));
-        for expected in MSG_WELCOME..=MSG_AGENT_FILES {
+        for expected in MSG_WELCOME..=MSG_DIRS {
             assert!(types.contains(&expected), "no sample of type {expected}");
         }
     }
@@ -2470,8 +2605,8 @@ mod tests {
             MSG_AGENT_UPLOAD_END,
             MSG_AGENT_FIND_FILES,
             MSG_AGENT_DISMISS_PLAN,
+            MSG_FIND_DIRS,
             43,
-            47,
             255,
         ] {
             let frame = Frame::new(msg_type, b"{}".to_vec()).unwrap();
@@ -2899,6 +3034,7 @@ mod tests {
             pid: 1,
             holder_protocols: vec![3],
             find_files,
+            find_dirs: false,
         };
         assert_eq!(
             ToClient::Welcome(welcome(false)).encode().unwrap().payload,

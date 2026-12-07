@@ -24,6 +24,9 @@ pub enum PaletteRole {
     /// Which agent zone takes a terminal's output (OpenSpec change
     /// `agents-prompt-context`).
     AgentTarget,
+    /// Which directory a new agent zone starts in (OpenSpec change
+    /// `agents-directory-picker`).
+    Directory,
 }
 
 /// An overlay the window shows.
@@ -79,7 +82,7 @@ pub fn toggle(open: Option<OverlayKind>, wanted: OverlayKind, how: Opens) -> Tog
 mod tests {
     use super::*;
 
-    const KINDS: [OverlayKind; 13] = [
+    const KINDS: [OverlayKind; 14] = [
         OverlayKind::Palette(PaletteRole::NewTab),
         OverlayKind::Palette(PaletteRole::Commands),
         OverlayKind::Palette(PaletteRole::Prompt),
@@ -88,6 +91,7 @@ mod tests {
         OverlayKind::Palette(PaletteRole::Conversations),
         OverlayKind::Palette(PaletteRole::AgentOptions),
         OverlayKind::Palette(PaletteRole::AgentTarget),
+        OverlayKind::Palette(PaletteRole::Directory),
         OverlayKind::Settings,
         OverlayKind::ProfileMenu,
         OverlayKind::ContextMenu,

@@ -928,6 +928,8 @@ pub(super) enum AgentRequest {
     SetTitle,
     /// `AGENT_DISMISS_PLAN` (OpenSpec change `agents-plans`).
     DismissPlan,
+    /// `FIND_DIRS` (OpenSpec change `agents-directory-picker`).
+    FindDirs,
 }
 
 impl AgentRequest {
@@ -952,6 +954,7 @@ impl AgentRequest {
             Self::FindFiles => "AGENT_FIND_FILES",
             Self::SetTitle => "AGENT_SET_TITLE",
             Self::DismissPlan => "AGENT_DISMISS_PLAN",
+            Self::FindDirs => "FIND_DIRS",
         }
     }
 }
@@ -1058,6 +1061,7 @@ pub(super) fn agent_request(message: &ToCore) -> Option<Gated> {
         ToCore::AgentDismissPlan(dismiss) => {
             gated(AgentRequest::DismissPlan, Some(dismiss.req), Some(dismiss.session))
         }
+        ToCore::FindDirs(find) => gated(AgentRequest::FindDirs, Some(find.req), None),
     }
 }
 
@@ -1066,6 +1070,13 @@ pub(super) fn agent_request(message: &ToCore) -> Option<Gated> {
 /// `agents-file-mentions`): only on [`AGENT_PROTOCOL`] and later, where the
 /// message may be sent.
 pub(super) fn offers_file_search(protocol: u32) -> bool {
+    protocol >= AGENT_PROTOCOL
+}
+
+/// Whether a connection that negotiated `protocol` is told the core takes
+/// `FIND_DIRS` (`WELCOME`'s `find_dirs`, OpenSpec change
+/// `agents-directory-picker`): only on [`AGENT_PROTOCOL`] and later.
+pub(super) fn offers_dir_lookup(protocol: u32) -> bool {
     protocol >= AGENT_PROTOCOL
 }
 
@@ -1935,6 +1946,7 @@ mod tests {
             (AgentRequest::FindFiles, "AGENT_FIND_FILES needs client protocol 4"),
             (AgentRequest::SetTitle, "AGENT_SET_TITLE needs client protocol 4"),
             (AgentRequest::DismissPlan, "AGENT_DISMISS_PLAN needs client protocol 4"),
+            (AgentRequest::FindDirs, "FIND_DIRS needs client protocol 4"),
         ];
         for (request, text) in cases {
             for protocol in 1..AGENT_PROTOCOL {
@@ -1950,6 +1962,7 @@ mod tests {
     #[test]
     fn file_searches_are_offered_on_protocol_4_alone() {
         assert_eq!((1..=4).map(offers_file_search).collect::<Vec<_>>(), [false, false, false, true]);
+        assert_eq!((1..=4).map(offers_dir_lookup).collect::<Vec<_>>(), [false, false, false, true]);
     }
 
     #[test]
@@ -2019,6 +2032,12 @@ mod tests {
                 AgentRequest::FindFiles,
                 Some(5),
                 Some(9),
+            ),
+            (
+                ToCore::FindDirs(client::FindDirs { req: 5, check: Vec::new(), complete: Some("/".into()) }),
+                AgentRequest::FindDirs,
+                Some(5),
+                None,
             ),
             (
                 ToCore::AgentCancel(SessionRef { session: 9 }),

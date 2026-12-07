@@ -760,6 +760,7 @@ mod tests {
                 pid: std::process::id(),
                 holder_protocols: vec![1],
                 find_files: false,
+                find_dirs: false,
             };
             ToClient::Welcome(welcome).encode().unwrap().write_to(&mut stream).unwrap();
             while let Ok(frame) = Frame::read_from(&mut stream) {
@@ -811,6 +812,7 @@ mod tests {
                 pid: std::process::id(),
                 holder_protocols: vec![2],
                 find_files: protocol >= 4,
+                find_dirs: false,
             };
             send(&mut stream, ToClient::Welcome(welcome));
             while let Ok(frame) = Frame::read_from(&mut stream) {
@@ -960,6 +962,7 @@ mod tests {
                     pid: std::process::id(),
                     holder_protocols: vec![2],
                     find_files: false,
+                    find_dirs: false,
                 };
                 send(stream, ToClient::Welcome(welcome));
             };
@@ -1659,6 +1662,7 @@ mod tests {
             keeping: Default::default(),
             options: vec![plan()],
             terminals: true,
+            cwd_required: false,
         }
     }
 
