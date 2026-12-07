@@ -28,6 +28,7 @@ mod picker;
 mod primary;
 mod queue_marks;
 mod reattach;
+mod recent_dirs;
 mod session;
 mod server;
 mod session_env;

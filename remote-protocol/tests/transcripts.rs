@@ -55,7 +55,7 @@ forms!(to_core_form, TO_CORE_FORMS, client::ToCore, "client::ToCore::":
     Reparent, SetLayout, SpawnAgent, AgentPrompt, AgentCancel, AgentPermission, AgentUnqueue,
     AgentResend, AgentRestart, AgentLogin, AgentFetch, AgentList, AgentChoose, AgentSetOption,
     AgentReadAttachment, AgentUploadBegin, AgentUploadChunk, AgentUploadEnd, AgentFindFiles,
-    AgentSetTitle, AgentDismissPlan);
+    AgentSetTitle, AgentDismissPlan, FindDirs);
 forms!(option_value_form, OPTION_VALUE_FORMS, client::OptionValue, "client::OptionValue::":
     Choice, Toggle);
 forms!(prompt_attachment_form, PROMPT_ATTACHMENT_FORMS, client::PromptAttachment,
@@ -64,7 +64,7 @@ forms!(upload_kind_form, UPLOAD_KIND_FORMS, client::UploadKind, "client::UploadK
     Text, Png, Jpeg, Gif, Webp);
 forms!(to_client_form, TO_CLIENT_FORMS, client::ToClient, "client::ToClient::":
     Welcome, Error, Spawned, Data, Exit, ReplayStart, ReplayEnd, Sessions, ServerStatus, Ok,
-    Process, Transcript, AgentPage, AgentConversations, Attachment, AgentFiles);
+    Process, Transcript, AgentPage, AgentConversations, Attachment, AgentFiles, Dirs);
 forms!(to_holder_form, TO_HOLDER_FORMS, holder::ToHolder, "holder::ToHolder::":
     Hello, Spawn, Input, Resize, Hangup, CheckpointBegin, CheckpointChunk, CheckpointEnd, Drain,
     Goodbye, Reparent, Pause, Resume, SetMeta, SpawnPipes, CheckpointAppend);
@@ -90,6 +90,35 @@ fn find_files_form(welcome: &client::Welcome) -> &'static str {
     }
 }
 const FIND_FILES_FORMS: &[&str] = &["client::Welcome.find_files=true", "client::Welcome.find_files=false"];
+
+/// Whether a `WELCOME` offers directory lookups (`agents-directory-picker`).
+fn find_dirs_form(welcome: &client::Welcome) -> &'static str {
+    match welcome.find_dirs {
+        true => "client::Welcome.find_dirs=true",
+        false => "client::Welcome.find_dirs=false",
+    }
+}
+const FIND_DIRS_FORMS: &[&str] = &["client::Welcome.find_dirs=true", "client::Welcome.find_dirs=false"];
+
+/// Whether a `SPAWN_AGENT` requires its directory (`agents-directory-picker`).
+fn cwd_required_form(spawn: &client::SpawnAgent) -> &'static str {
+    match spawn.cwd_required {
+        true => "client::SpawnAgent.cwd_required=true",
+        false => "client::SpawnAgent.cwd_required=false",
+    }
+}
+const CWD_REQUIRED_FORMS: &[&str] =
+    &["client::SpawnAgent.cwd_required=true", "client::SpawnAgent.cwd_required=false"];
+
+/// Whether a directory completion says a bound stopped its read.
+fn dirs_partial_form(completion: &client::DirCompletion) -> &'static str {
+    match completion.partial {
+        true => "client::DirCompletion.partial=true",
+        false => "client::DirCompletion.partial=false",
+    }
+}
+const DIRS_PARTIAL_FORMS: &[&str] =
+    &["client::DirCompletion.partial=true", "client::DirCompletion.partial=false"];
 
 /// Whether a dismissal names one plan or means them all (`agents-plans`).
 fn dismiss_form(dismiss: &client::AgentDismissPlan) -> &'static str {
@@ -190,6 +219,9 @@ fn expected_forms() -> Vec<&'static str> {
         PROMPT_ATTACHMENT_FORMS,
         UPLOAD_KIND_FORMS,
         FIND_FILES_FORMS,
+        FIND_DIRS_FORMS,
+        CWD_REQUIRED_FORMS,
+        DIRS_PARTIAL_FORMS,
         PARTIAL_FORMS,
         DISMISS_FORMS,
     ]
@@ -269,6 +301,9 @@ impl Step {
                 if let client::ToCore::AgentDismissPlan(dismiss) = message {
                     forms.push(dismiss_form(dismiss));
                 }
+                if let client::ToCore::SpawnAgent(spawn) = message {
+                    forms.push(cwd_required_form(spawn));
+                }
                 forms
             }
             Self::CoreToClient(message) => {
@@ -278,6 +313,12 @@ impl Step {
                 }
                 if let client::ToClient::Welcome(welcome) = message {
                     forms.push(find_files_form(welcome));
+                    forms.push(find_dirs_form(welcome));
+                }
+                if let client::ToClient::Dirs(dirs) = message
+                    && let Some(completion) = &dirs.complete
+                {
+                    forms.push(dirs_partial_form(completion));
                 }
                 if let client::ToClient::AgentFiles(files) = message {
                     forms.push(partial_form(files));
@@ -660,6 +701,7 @@ fn welcome_2() -> Step {
         pid: 4242,
         holder_protocols: vec![1, 2],
         find_files: false,
+        find_dirs: false,
     }))
 }
 
@@ -682,6 +724,7 @@ fn welcome() -> Step {
         pid: 4242,
         holder_protocols: vec![1],
         find_files: false,
+        find_dirs: false,
     }))
 }
 
@@ -965,6 +1008,7 @@ fn transcripts() -> Vec<Transcript> {
                         pid: 4242,
                         holder_protocols: vec![2],
                         find_files: false,
+                        find_dirs: false,
                     })),
                     c(client::ToCore::SetLayout(client::SetLayout { session: 1, layout: Some(layout(0)) })),
                     c(client::ToCore::SetLayout(client::SetLayout { session: 1, layout: Some(layout(1)) })),
@@ -1600,6 +1644,7 @@ fn transcripts() -> Vec<Transcript> {
     .chain(attachment_transcripts())
     .chain(client_terminal_transcripts())
     .chain(file_search_transcripts())
+    .chain(directory_transcripts())
     .chain(title_transcripts())
     .chain(plan_transcripts())
     .collect()
@@ -1672,6 +1717,7 @@ fn plan_transcripts() -> Vec<Transcript> {
                     pid: 4242,
                     holder_protocols: vec![3],
                     find_files: false,
+                    find_dirs: false,
                 })),
                 dismiss_plan(2, 2, None),
                 error(Some(2), Some(2), "AGENT_DISMISS_PLAN needs client protocol 4"),
@@ -2126,6 +2172,7 @@ fn welcome_4_files() -> Step {
         pid: 4242,
         holder_protocols: vec![3],
         find_files: true,
+        find_dirs: false,
     }))
 }
 
@@ -2213,9 +2260,143 @@ fn file_search_transcripts() -> Vec<Transcript> {
                     pid: 4242,
                     holder_protocols: vec![3],
                     find_files: false,
+                    find_dirs: false,
                 })),
                 find(2, 2, "ma"),
                 error(Some(2), Some(2), "AGENT_FIND_FILES needs client protocol 4"),
+            ],
+        },
+    ]
+}
+
+fn find_dirs(req: u64, check: &[&str], complete: Option<&str>) -> Step {
+    c(client::ToCore::FindDirs(client::FindDirs {
+        req,
+        check: check.iter().map(|path| path.to_string()).collect(),
+        complete: complete.map(str::to_string),
+    }))
+}
+
+fn dirs(
+    req: u64,
+    checked: &[Option<&str>],
+    complete: Option<(&str, Option<&str>, &[&str], bool)>,
+) -> Step {
+    s(client::ToClient::Dirs(client::Dirs {
+        req,
+        checked: checked.iter().map(|dir| dir.map(str::to_string)).collect(),
+        complete: complete.map(|(path, dir, names, partial)| client::DirCompletion {
+            path: path.into(),
+            dir: dir.map(str::to_string),
+            names: names.iter().map(|name| name.to_string()).collect(),
+            partial,
+        }),
+    }))
+}
+
+/// A protocol 4 `WELCOME` that offers directory lookups.
+fn welcome_4_dirs() -> Step {
+    s(client::ToClient::Welcome(client::Welcome {
+        protocol: 4,
+        core_version: "0.6.0".into(),
+        core_build: "e4a3".into(),
+        pid: 4242,
+        holder_protocols: vec![3],
+        find_files: true,
+        find_dirs: true,
+    }))
+}
+
+/// Transcripts added by `agents-directory-picker`, within protocol 4
+/// before it shipped (its design decision 6).
+fn directory_transcripts() -> Vec<Transcript> {
+    vec![
+        Transcript {
+            name: "client-find-dirs",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 directory lookups: a core that offers them in its WELCOME, a check of two paths (one a directory, one not), a typed path's folders, the path naming a directory, and a read a bound stopped early.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4_dirs(),
+                find_dirs(1, &["/home/u/src", "~/gone"], None),
+                dirs(1, &[Some("/home/u/src"), None], None),
+                find_dirs(2, &[], Some("/home/u/s")),
+                dirs(2, &[], Some(("/home/u/s", None, &["Sites", "src"], false))),
+                find_dirs(3, &[], Some("~/src/")),
+                dirs(3, &[], Some(("~/src/", Some("/home/u/src"), &["api", "web"], false))),
+                find_dirs(4, &["/srv"], Some("/srv/a")),
+                dirs(4, &[Some("/srv")], Some(("/srv/a", None, &["app"], true))),
+            ],
+        },
+        Transcript {
+            name: "client-find-dirs-refused",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 directory lookups refused: a request with neither field, a relative path, too many checks, a fifth lookup at once, and a folder that can't be read.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4_dirs(),
+                find_dirs(1, &[], None),
+                error(Some(1), None, "a directory lookup needs a path to check or complete"),
+                find_dirs(2, &[], Some("src/api")),
+                error(Some(2), None, "src/api isn't an absolute path"),
+                find_dirs(3, &["/a"; 33], None),
+                error(Some(3), None, "a directory lookup checks at most 32 paths, not 33"),
+                find_dirs(4, &[], Some("/home/u/s")),
+                error(Some(4), None, "too many directory lookups are running"),
+                find_dirs(5, &[], Some("/root/s")),
+                error(Some(5), None, "can't read /root: Permission denied (os error 13)"),
+            ],
+        },
+        Transcript {
+            name: "client-find-dirs-old-client",
+            protocol: Protocol::Client3,
+            about: "A protocol 3 client sending FIND_DIRS is refused, and a protocol 3 WELCOME offers no directory lookups.",
+            steps: vec![
+                c(client::ToCore::Hello(client::Hello {
+                    min: 1,
+                    max: 3,
+                    client_version: "0.5.0".into(),
+                    client_token: TOKEN.into(),
+                    ..Default::default()
+                })),
+                s(client::ToClient::Welcome(client::Welcome {
+                    protocol: 3,
+                    core_version: "0.6.0".into(),
+                    core_build: "e4a3".into(),
+                    pid: 4242,
+                    holder_protocols: vec![3],
+                    find_files: false,
+                    find_dirs: false,
+                })),
+                find_dirs(2, &["/home/u"], None),
+                error(Some(2), None, "FIND_DIRS needs client protocol 4"),
+            ],
+        },
+        Transcript {
+            name: "client-spawn-agent-cwd-required",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 SPAWN_AGENT with a required directory: one that is a directory starts the agent there, one that isn't is refused naming it, and nothing is started.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4_dirs(),
+                c(client::ToCore::SpawnAgent(client::SpawnAgent {
+                    req: 1,
+                    command: "fake-acp-agent".into(),
+                    cwd: Some("/home/u/src".into()),
+                    cwd_required: true,
+                    policy: Policy::Detach,
+                    ..Default::default()
+                })),
+                spawned(1, 1, 5000),
+                c(client::ToCore::SpawnAgent(client::SpawnAgent {
+                    req: 2,
+                    command: "fake-acp-agent".into(),
+                    cwd: Some("/home/u/gone".into()),
+                    cwd_required: true,
+                    policy: Policy::Detach,
+                    ..Default::default()
+                })),
+                error(Some(2), None, "/home/u/gone isn't a directory"),
             ],
         },
     ]
@@ -2324,6 +2505,7 @@ fn title_transcripts() -> Vec<Transcript> {
                     pid: 4242,
                     holder_protocols: vec![3],
                     find_files: false,
+                    find_dirs: false,
                 })),
                 set_title(2, 2, "Build"),
                 error(Some(2), Some(2), "AGENT_SET_TITLE needs client protocol 4"),
@@ -2540,6 +2722,7 @@ fn options_transcripts() -> Vec<Transcript> {
                     pid: 4242,
                     holder_protocols: vec![3],
                     find_files: false,
+                    find_dirs: false,
                 })),
                 set_option(2, 2, "mode", choice_value("plan")),
                 error(Some(2), Some(2), "AGENT_SET_OPTION needs client protocol 4"),
@@ -2791,6 +2974,7 @@ fn session_list_transcripts() -> Vec<Transcript> {
                     pid: 4242,
                     holder_protocols: vec![3],
                     find_files: false,
+                    find_dirs: false,
                 })),
                 list(2, 2, None),
                 error(Some(2), Some(2), "AGENT_LIST needs client protocol 4"),
@@ -2856,6 +3040,7 @@ fn welcome_4() -> Step {
         pid: 4242,
         holder_protocols: vec![3],
         find_files: false,
+        find_dirs: false,
     }))
 }
 
@@ -3134,6 +3319,7 @@ fn paging_transcripts() -> Vec<Transcript> {
                     pid: 4242,
                     holder_protocols: vec![3],
                     find_files: false,
+                    find_dirs: false,
                 })),
                 fetch(2, 2, 5, 262_144),
                 error(Some(2), Some(2), "AGENT_FETCH needs client protocol 4"),
@@ -3646,6 +3832,7 @@ fn agent_transcripts() -> Vec<Transcript> {
                     pid: 4242,
                     holder_protocols: vec![3],
                     find_files: false,
+                    find_dirs: false,
                 })),
                 c(client::ToCore::List(client::Request { req: 1 })),
                 s(client::ToClient::Sessions(client::Sessions {

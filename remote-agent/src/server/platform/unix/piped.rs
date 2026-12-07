@@ -21,7 +21,7 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use super::super::piped::agent_dir;
+use super::super::piped::{Fallback, agent_dir};
 use super::event_loop::Source;
 use super::pty::Program;
 use crate::pty::{default_signals, home_dir, set_nonblocking, start_directory};
@@ -41,10 +41,19 @@ pub struct PipeCommand<'a> {
 /// directory.
 pub fn agent_directory(cwd: Option<&str>, env: &BTreeMap<String, String>) -> String {
     let home = home_dir(env);
-    agent_dir(cwd, home.as_deref(), Path::is_absolute, Path::is_dir)
+    agent_dir(cwd, home.as_deref(), Fallback::Home, Path::is_absolute, Path::is_dir)
         .or_else(|| std::env::current_dir().ok())
         .map(|dir| dir.to_string_lossy().into_owned())
         .unwrap_or_else(|| "/".to_owned())
+}
+
+/// The absolute directory `cwd` names on this host, with `~` the
+/// environment's home, or `None` when it isn't a directory here
+/// (`Fallback::Refuse`, for `SPAWN_AGENT`'s `cwd_required`).
+pub fn required_directory(cwd: Option<&str>, env: &BTreeMap<String, String>) -> Option<String> {
+    let home = home_dir(env);
+    agent_dir(cwd, home.as_deref(), Fallback::Refuse, Path::is_absolute, Path::is_dir)
+        .map(|dir| dir.to_string_lossy().into_owned())
 }
 
 /// The holder's ends of a program's three pipes, non-blocking.

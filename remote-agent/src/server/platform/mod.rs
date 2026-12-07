@@ -23,7 +23,11 @@
 //!   `WINDOWS`, whether this host's paths are Windows paths;
 //! - `files`: one directory's entries for a file search ([`DirEntry`],
 //!   OpenSpec change `agents-file-mentions`), links not followed, names
-//!   that aren't UTF-8 left out, and on Windows the hidden attribute.
+//!   that aren't UTF-8 left out, and on Windows the hidden attribute; and
+//!   one directory's folders for a directory lookup ([`Folders`], change
+//!   `agents-directory-picker`), links to directories counted;
+//! - `PATH_STYLE` ([`PathStyle`]) and `home_directory`: how this host writes
+//!   its paths, and the user's home directory there.
 //!
 //! Both platforms implement every module. On Windows, `listen`'s paths are
 //! pipe names.
@@ -118,6 +122,30 @@ pub enum EntryKind {
     /// Anything else: a link to a directory, a link that leads nowhere, a
     /// device, a socket. Neither listed nor descended.
     Other,
+}
+
+/// How a host writes its paths (`PATH_STYLE`, OpenSpec change
+/// `agents-directory-picker`): what separates names, what is absolute, and
+/// whether names that differ only in case are the same. Neutral, so
+/// `server/core/dirs.rs` reads either style on every platform.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathStyle {
+    /// `/` between names, one root, names compared exactly.
+    Posix,
+    /// `\` or `/` between names, a drive letter, names compared without
+    /// regard to case.
+    #[cfg_attr(not(windows), allow(dead_code, reason = "only the Windows seam names it"))]
+    Windows,
+}
+
+/// The folders of one directory a lookup read (`files::read_folders`): the
+/// names of the entries that are directories, links to directories
+/// included, names that aren't UTF-8 left out; `truncated` when the read
+/// stopped at its entry limit.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Folders {
+    pub names: Vec<String>,
+    pub truncated: bool,
 }
 
 #[cfg(unix)]

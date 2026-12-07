@@ -508,6 +508,7 @@ impl RealCore {
             keeping: Default::default(),
             options: Vec::new(),
             terminals: true,
+            cwd_required: false,
         }
     }
 

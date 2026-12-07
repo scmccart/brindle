@@ -119,6 +119,7 @@ pub fn agent_spawn_request(
         keeping: Keeping::default(),
         options: starting_options(profile),
         terminals: profile.terminals(),
+        cwd_required: false,
     }
 }
 

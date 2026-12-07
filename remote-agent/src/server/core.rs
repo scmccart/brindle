@@ -41,6 +41,9 @@
 //!   [`MAX_LINGER`]): its `kill` sessions then wait that long for it after
 //!   its connection ends. Each session has an emulator ([`screen`]) fed with
 //!   all of its output.
+//! - **Directory lookups** ([`dirs`], run by `finder`'s workers): `FIND_DIRS`
+//!   checks paths and lists a typed path's folders for a client's directory
+//!   picker, one directory per lookup, with no session and no state kept.
 //! - **Process info** ([`process`]): clients that negotiated protocol 2 and
 //!   asked are told of their sessions' foreground programs (`PROCESS`),
 //!   looked at once a second in sessions that had output or input. A
@@ -58,6 +61,7 @@ mod agents;
 mod attachments;
 mod clients;
 mod commands;
+mod dirs;
 mod files;
 mod finder;
 mod kept;

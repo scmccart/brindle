@@ -1192,6 +1192,7 @@ impl TestClient {
                 ToClient::ServerStatus(status) => status.req == req,
                 ToClient::Attachment(attachment) => attachment.req == req,
                 ToClient::AgentFiles(files) => files.req == req,
+                ToClient::Dirs(dirs) => dirs.req == req,
                 _ => false,
             };
             if matches {
@@ -1601,6 +1602,34 @@ impl TestClient {
             }
             ToClient::Error(error) => Err(error),
             other => panic!("expected AGENT_FILES or ERROR, got {other:?}"),
+        }
+    }
+
+    /// `FIND_DIRS`: `check` and `complete` looked up (OpenSpec change
+    /// `agents-directory-picker`).
+    pub fn find_dirs(&mut self, check: &[&str], complete: Option<&str>) -> Result<client::Dirs, client::ErrorMessage> {
+        let req = self.start_find_dirs(check, complete);
+        self.dirs_reply(req)
+    }
+
+    /// Sends a `FIND_DIRS` without waiting: its answer is read later with
+    /// [`TestClient::dirs_reply`].
+    pub fn start_find_dirs(&mut self, check: &[&str], complete: Option<&str>) -> RequestId {
+        let req = self.take_req();
+        self.send(client::ToCore::FindDirs(client::FindDirs {
+            req,
+            check: check.iter().map(|path| path.to_string()).collect(),
+            complete: complete.map(str::to_string),
+        }));
+        req
+    }
+
+    /// The answer to the `FIND_DIRS` numbered `req`.
+    pub fn dirs_reply(&mut self, req: RequestId) -> Result<client::Dirs, client::ErrorMessage> {
+        match self.reply(req) {
+            ToClient::Dirs(answer) => Ok(answer),
+            ToClient::Error(error) => Err(error),
+            other => panic!("expected DIRS or ERROR, got {other:?}"),
         }
     }
 
@@ -2082,6 +2111,7 @@ pub fn client_agent(script: &Path) -> client::SpawnAgent {
         attachments_keep_days: None,
         options: Vec::new(),
         terminals: false,
+        cwd_required: false,
     }
 }
 

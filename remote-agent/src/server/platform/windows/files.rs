@@ -10,7 +10,40 @@ use std::io;
 use std::os::windows::fs::MetadataExt;
 use std::path::Path;
 
-use crate::server::platform::{DirEntry, EntryKind};
+use std::path::PathBuf;
+
+use crate::server::platform::{DirEntry, EntryKind, Folders, PathStyle};
+
+/// How this host writes its paths (OpenSpec change `agents-directory-picker`).
+pub const PATH_STYLE: PathStyle = PathStyle::Windows;
+
+/// The user's home directory: this process's `USERPROFILE`.
+pub fn home_directory() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE").filter(|home| !home.is_empty()).map(PathBuf::from)
+}
+
+/// The folders of `dir`, reading at most `limit` entries: links and
+/// junctions to directories count, since a person typing a path follows
+/// them.
+pub fn read_folders(dir: &Path, limit: usize) -> io::Result<Folders> {
+    let mut found = Folders::default();
+    for (read, entry) in fs::read_dir(dir)?.enumerate() {
+        if read >= limit {
+            found.truncated = true;
+            break;
+        }
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if fs::metadata(entry.path()).is_ok_and(|target| target.is_dir()) {
+            found.names.push(name);
+        }
+    }
+    Ok(found)
+}
 
 /// `FILE_ATTRIBUTE_HIDDEN`.
 const HIDDEN: u32 = 0x2;
