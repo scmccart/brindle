@@ -347,7 +347,7 @@ impl AgentSession {
         let ended = self.has_ended();
         let agent_ended = match self.transcript.agent() {
             AgentState::Exited { .. } | AgentState::Lost { .. } => true,
-            AgentState::Starting
+            AgentState::Starting { .. }
             | AgentState::Ready { .. }
             | AgentState::LoginRequired { .. }
             | AgentState::LoggingIn { .. }
@@ -1058,7 +1058,7 @@ impl Step<'_> {
     fn failure(&self) -> String {
         match self.s.transcript.agent() {
             AgentState::Failed { message } => message.clone(),
-            AgentState::Starting
+            AgentState::Starting { .. }
             | AgentState::Ready { .. }
             | AgentState::LoginRequired { .. }
             | AgentState::LoggingIn { .. }
@@ -1537,6 +1537,30 @@ impl Step<'_> {
             self.unblock();
             self.mark(Moment::Permission);
         }
+    }
+}
+
+/// Whether a prompt is queued, not refused, in this phase: while the agent
+/// starts, each phase on the way to ready, up to a conversation being
+/// chosen (OpenSpec change `agents-fast-start`, decision 1). A login
+/// demand, a failed or ended agent still refuse.
+pub(super) fn queues_early(phase: &Phase) -> bool {
+    match phase {
+        Phase::Spawning { .. }
+        | Phase::Initializing { .. }
+        | Phase::Creating { .. }
+        | Phase::Resuming { .. }
+        | Phase::Loading { .. }
+        | Phase::Applying { .. }
+        | Phase::Choosing { .. }
+        | Phase::Restarting { .. } => true,
+        Phase::Ready { .. }
+        | Phase::LoginRequired(_)
+        | Phase::LoggingIn { .. }
+        | Phase::Refused
+        | Phase::Broken
+        | Phase::Exited
+        | Phase::Lost => false,
     }
 }
 
@@ -3370,7 +3394,7 @@ mod tests {
             agent.notices(),
             ["6 lines from the agent weren't ACP messages"]
         );
-        assert_eq!(*agent.agent_state(), AgentState::Starting);
+        assert_eq!(*agent.agent_state(), AgentState::starting());
     }
 
     // --- the bounds in sum (OpenSpec change `agents-event-bounds`) ------

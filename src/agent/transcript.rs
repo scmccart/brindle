@@ -11,7 +11,7 @@ pub use brindle_transcript::{
     PROMPT_IMAGES, UPLOAD_LIMIT, DiffLine, Entry, EntryId, Event, Exit, FileChange, FileOp, HoldReason, image_type,
     LoginKind, LoginMethod, NoticeLevel, NoticeWeight, OptionCategory, OptionChoice, OptionControl, Output, PAGE_BYTES, PermissionKind,
     PermissionOption, PermissionOutcome, SessionOption, Slot, SlashCommand, StopReason, ToolItem, ToolKind, ToolStatus,
-    Transcript, TurnState, Window, clean,
+    StartStage, Transcript, TurnState, Window, clean,
 };
 pub use brindle_transcript::SessionDetails;
 /// The agent's plans (OpenSpec change `agents-plans`).

@@ -125,7 +125,7 @@ pub fn agent_spawn_request(
 
 /// The profile's `options` as `SPAWN_AGENT` sends them: in its table's
 /// (sorted) order, the server setting the model's first.
-fn starting_options(profile: &Profile) -> Vec<StartingOption> {
+pub(crate) fn starting_options(profile: &Profile) -> Vec<StartingOption> {
     profile
         .options
         .iter()

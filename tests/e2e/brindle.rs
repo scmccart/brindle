@@ -891,8 +891,10 @@ pub struct Grid {
 }
 
 /// The first words of an agent zone's dump lines ([`Dump::agent`]).
-const AGENT_LINES: [&str; 26] = [
+const AGENT_LINES: [&str; 28] = [
     "agent ",
+    "startup ",
+    "pending-option ",
     "attached ",
     "draft ",
     "login ",
@@ -1180,6 +1182,19 @@ impl Dump {
     /// running …`), each line without `login `.
     pub fn agent_logins(&self) -> Vec<&str> {
         self.agent.iter().filter_map(|line| line.strip_prefix("login ")).collect()
+    }
+
+    /// The agent zone's start steps (`--- startup step=S state=T "LABEL"`),
+    /// each without `startup `, in order (OpenSpec change
+    /// `agents-fast-start`).
+    pub fn agent_startup(&self) -> Vec<&str> {
+        self.agent.iter().filter_map(|line| line.strip_prefix("startup ")).collect()
+    }
+
+    /// The agent zone's pending starting options (`--- pending-option
+    /// key="K" value="V"`), each without `pending-option `.
+    pub fn agent_pending_options(&self) -> Vec<&str> {
+        self.agent.iter().filter_map(|line| line.strip_prefix("pending-option ")).collect()
     }
 
     /// The agent zone's entries (`--- entry N KIND …`), each as `KIND …`
@@ -1633,8 +1648,27 @@ pub fn self_test_dump() -> Result {
          --- agent zone=1 state=login-required turn=idle activity=error status=error link=up session=open\n\
          --- login choice method=\"google\" kind=agent \"Log in with Google\"\n\
          --- login choice method=\"cli\" kind=terminal \"CLI\" args=\"login\" env=\"\" dropped=\"PATH\"\n\
-         --- conversation entries=0 at=end\n--- prompt status=disabled first=\"hi\"\n--- focus other modality=keyboard\n",
+         --- conversation entries=0 at=end\n--- prompt status=disabled\n--- focus other modality=keyboard\n",
     );
+    // The start's steps and pending options, after the agent line.
+    let starting = Dump::parse(
+        "--- agent zone=1 state=starting turn=idle activity=idle status=idle link=up session=open continue=none:not-ended\n\
+         --- startup step=connecting state=done \"Connected to the terminal server\"\n\
+         --- startup step=launching state=running \"Starting Fake\"\n\
+         --- pending-option key=\"mode\" value=\"plan\"\n\
+         --- queued waiting \"early\"\n--- conversation entries=0 at=end\n--- prompt status=starting\n",
+    );
+    ensure!(
+        starting.agent_startup()
+            == [
+                "step=connecting state=done \"Connected to the terminal server\"",
+                "step=launching state=running \"Starting Fake\""
+            ],
+        "startup {:?}",
+        starting.agent
+    );
+    ensure!(starting.agent_pending_options() == ["key=\"mode\" value=\"plan\""], "pending {:?}", starting.agent);
+    ensure!(starting.agent.len() == 7, "agent lines with the start {:?}", starting.agent);
     ensure!(
         login.agent_logins()
             == [

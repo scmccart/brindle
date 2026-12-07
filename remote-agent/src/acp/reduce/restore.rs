@@ -11,7 +11,7 @@ use std::fmt;
 
 use brindle_remote_protocol::client::OptionValue;
 use brindle_remote_protocol::serde_json::{self, Value, json};
-use brindle_transcript::{NoticeLevel, NoticeWeight, OptionCategory, OptionControl, SessionOption};
+use brindle_transcript::{AgentState, NoticeLevel, NoticeWeight, OptionCategory, OptionControl, SessionOption, StartStage};
 
 use super::lifecycle::{Applied, Greeting, Phase};
 use super::options::Compare;
@@ -187,6 +187,9 @@ impl Step<'_> {
                 continue;
             };
             let line = self.s.rpc.starting(&session, &key, &kept.value);
+            if !matches!(self.s.phase, Phase::Applying { .. }) {
+                self.agent(AgentState::starting_in(StartStage::Applying));
+            }
             self.s.phase = Phase::Applying {
                 session,
                 greeting,
@@ -385,7 +388,7 @@ mod tests {
 mod restoring {
     use brindle_remote_protocol::client::{StartingOption, StartingValue};
     use brindle_remote_protocol::serde_json::{self, Value, json};
-    use brindle_transcript::{AgentState, Continuation, OptionControl};
+    use brindle_transcript::{AgentState, Continuation, OptionControl, StartStage};
 
     use super::super::harness::*;
     use super::super::*;
@@ -491,10 +494,13 @@ mod restoring {
         let out = agent.feed(&result(resume, answer("default", "opus")));
         assert_eq!(out.checkpoint, Some(Moment::BeforeRequest));
         assert!(restoring(&agent));
-        assert_eq!(*agent.agent_state(), AgentState::Starting);
+        assert_eq!(*agent.agent_state(), AgentState::starting_in(StartStage::Applying));
         assert_eq!(sets_since(&agent, sent), [("model".to_owned(), json!("sonnet"))]);
-        // Not ready for a prompt or a client's set meanwhile.
-        assert_eq!(agent.prompt("hi").reply, Some(Err(Refused::NotReady)));
+        // A prompt is queued meanwhile (`agents-fast-start`), a client's
+        // set isn't taken.
+        assert_eq!(agent.prompt("hi").reply, Some(Ok(())));
+        assert!(matches!(agent.slot(), Slot::Waiting { .. }));
+        assert_eq!(agent.cmd(Command::Unqueue).reply, Some(Ok(())), "this test sends its own prompt");
         let set = Command::SetOption {
             option: "mode".into(),
             value: OptionValue::Choice { value: "default".into() },

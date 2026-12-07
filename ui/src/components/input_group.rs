@@ -31,6 +31,7 @@ use crate::theme::ActiveTheme;
 #[derive(IntoElement, Default)]
 pub struct InputGroup {
     focused: bool,
+    disabled: bool,
     children: Vec<AnyElement>,
 }
 
@@ -47,6 +48,17 @@ impl InputGroup {
     }
 }
 
+impl InputGroup {
+    /// A disabled group's frame and fill are drawn at half opacity
+    /// (`has-disabled:opacity-50`, `has-disabled:bg-input/50`); the owner
+    /// dims the control and addons that are disabled, since an addon that
+    /// says why (an `InputGroupText`) stays at full opacity.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+}
+
 impl ParentElement for InputGroup {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
         self.children.extend(elements);
@@ -57,6 +69,7 @@ impl RenderOnce for InputGroup {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = cx.ui_theme();
         let border = if self.focused { t.ring } else { t.input };
+        let border = if self.disabled { border.opacity(0.5) } else { border };
         div()
             .debug_selector(|| "input-group".into())
             .flex()
@@ -66,7 +79,7 @@ impl RenderOnce for InputGroup {
             .rounded(t.radius_md())
             .border_1()
             .border_color(border)
-            .when(t.dark, |d| d.bg(t.input.opacity(0.3)))
+            .when(t.dark, |d| d.bg(t.input.opacity(if self.disabled { 0.5 } else { 0.3 })))
             .children(self.children)
             .focus_ring(self.focused, focus_ring(&t), window)
     }

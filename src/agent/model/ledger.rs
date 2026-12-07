@@ -10,8 +10,8 @@ use super::attach::{Draft, SendStep, same_attachments};
 use super::choosing::{LaunchChoice, ListDone, ListFor};
 use super::paging::Paging;
 use super::phase::AgentPhase;
-use super::prompt::{FirstState, UNSENT};
-use super::queue::{queue_row, without_session};
+use super::prompt::{Early, Origin, UNSENT, is_not_ready};
+use super::queue::without_session;
 
 /// Why a list couldn't go while the zone's session is still being set up.
 pub const STARTING: &str = "the agent session is still starting";
@@ -281,7 +281,7 @@ impl ChatModel {
         match sent {
             Sent::FirstPrompt(PromptSent { text, .. }) => match FirstPrompt::new(text.clone()) {
                 Ok(first) => {
-                    self.first = FirstState::Waiting(first);
+                    self.early = Early::Launch(first);
                     Replied::Nothing
                 }
                 // Never: it was one. Kept as the draft rather than lost.
@@ -311,6 +311,7 @@ impl ChatModel {
             // again once the session runs.
             Sent::Upload => {
                 self.sending = None;
+                self.handed_answered();
                 Replied::Nothing
             }
         }
@@ -323,7 +324,7 @@ impl ChatModel {
         let was = match &self.phase {
             AgentPhase::Live(state) => state.clone(),
             AgentPhase::Connecting | AgentPhase::NotStarted(_) | AgentPhase::Lost { .. } | AgentPhase::Broken { .. } => {
-                AgentState::Starting
+                AgentState::starting()
             }
         };
         self.not_sent(Sent::Restart { was }, why)
@@ -346,14 +347,24 @@ impl ChatModel {
         self.refusal = Some(text.into());
     }
 
+    /// The prompt handed over from `early` was answered, or its send
+    /// ended: nothing is held for it any more.
+    pub(super) fn handed_answered(&mut self) {
+        if matches!(self.early, Early::Handed(_)) {
+            self.early = Early::None;
+        }
+    }
+
     fn answered(&mut self, sent: Sent, outcome: Result<(), ReplyError>) -> Replied {
         // A prompt whose answer was lost: the reconnect's replay says.
         let outcome = match (sent, outcome) {
             (Sent::Prompt(sent), Err(ReplyError::Unanswered(_))) => {
+                self.handed_answered();
                 self.uncertain = Some(Uncertain { sent, first: false });
                 return Replied::Nothing;
             }
             (Sent::FirstPrompt(sent), Err(ReplyError::Unanswered(_))) => {
+                self.handed_answered();
                 self.uncertain = Some(Uncertain { sent, first: true });
                 return Replied::Nothing;
             }
@@ -361,9 +372,19 @@ impl ChatModel {
         };
         match outcome {
             (Sent::Prompt(_), Ok(())) => {
+                self.handed_answered();
                 self.refusal = None;
                 self.attached.clear();
                 Replied::ClearDraft
+            }
+            // From an older core, whose agent wasn't ready: held again, to
+            // be handed over at the next change (`agents-fast-start`,
+            // decision 6).
+            (Sent::Prompt(PromptSent { text, .. }), Err(why))
+                if is_not_ready(&why) && self.early == Early::Handed(Origin::Typed) =>
+            {
+                self.early = Early::Typed(text);
+                Replied::Nothing
             }
             // The upload was kept: the send's next step (OpenSpec change
             // `agents-prompt-images`, decision 6).
@@ -378,10 +399,11 @@ impl ChatModel {
                 self.row_refused(entry, index);
                 Replied::Nothing
             }
-            (
-                Sent::FirstPrompt(_) | Sent::Resend | Sent::Unqueue | Sent::Answer(_) | Sent::Restart { .. } | Sent::Login,
-                Ok(()),
-            ) => Replied::Nothing,
+            (Sent::FirstPrompt(_), Ok(())) => {
+                self.handed_answered();
+                Replied::Nothing
+            }
+            (Sent::Resend | Sent::Unqueue | Sent::Answer(_) | Sent::Restart { .. } | Sent::Login, Ok(())) => Replied::Nothing,
             // Answered through `fetched`, which knows the request.
             (Sent::Fetch, Ok(()) | Err(_)) => Replied::Nothing,
             // A list's page comes as `listed`: an `OK` answers none.
@@ -410,21 +432,43 @@ impl ChatModel {
                 self.login_note = Some(why);
                 Replied::Nothing
             }
+            // From an older core: held again, as a typed one is.
+            (Sent::FirstPrompt(PromptSent { text, .. }), Err(why))
+                if is_not_ready(&why) && self.early == Early::Handed(Origin::Launch) =>
+            {
+                match FirstPrompt::new(text.clone()) {
+                    Ok(first) => {
+                        self.early = Early::Launch(first);
+                        self.queue = self.queue_now();
+                        Replied::Nothing
+                    }
+                    Err(_) => {
+                        self.early = Early::None;
+                        Replied::SetDraft(text)
+                    }
+                }
+            }
             (Sent::FirstPrompt(PromptSent { text, .. }), Err(why)) => {
+                self.handed_answered();
                 self.refusal = Some(why);
                 Replied::SetDraft(text)
             }
             // Refused, nothing started: the ended agent shows again, unless
             // the server's events moved it on meanwhile.
             (Sent::Restart { was }, Err(why)) => {
-                if self.phase == AgentPhase::Live(AgentState::Starting) {
+                if self.phase == AgentPhase::Live(AgentState::starting()) {
                     self.phase = AgentPhase::Live(was);
-                    self.queue = queue_row(&self.slot, &self.phase, self.life);
+                    self.queue = self.queue_now();
                 }
                 self.refusal = Some(why);
                 Replied::Nothing
             }
-            (Sent::Prompt(_) | Sent::Resend | Sent::Unqueue | Sent::Answer(_), Err(why)) => {
+            (Sent::Prompt(_), Err(why)) => {
+                self.handed_answered();
+                self.refusal = Some(why);
+                Replied::Nothing
+            }
+            (Sent::Resend | Sent::Unqueue | Sent::Answer(_), Err(why)) => {
                 self.refusal = Some(why);
                 Replied::Nothing
             }
@@ -437,7 +481,6 @@ mod tests {
     use crate::agent::shared::AgentShared;
     use crate::agent::tool::RowState;
     use crate::agent::transcript::{Event, PAGE_BYTES, StopReason};
-    use super::super::prompt::Why;
 
     use super::super::harness::*;
     use super::super::*;
@@ -541,7 +584,7 @@ mod tests {
     fn a_live_ready_after_a_replay_sends_the_first_prompt() {
         let mut zone = Zone::new(Some("run the tests"));
         zone.shared.replay_start();
-        zone.shared.apply(&[agent_state(AgentState::Starting).to_value()]).unwrap();
+        zone.shared.apply(&[agent_state(AgentState::starting()).to_value()]).unwrap();
         zone.shared.replay_end();
         zone.shared.apply(&[ready().to_value()]).unwrap();
         assert_eq!(zone.absorb().first, Some(First::Send("run the tests".into())));
@@ -555,7 +598,6 @@ mod tests {
     fn a_first_prompt_waits_for_the_session_to_run() {
         let mut zone = Zone::starting(Some("run the tests"));
         assert_eq!(zone.feed(&[ready()]).first, None, "the session isn't running yet");
-        assert_eq!(zone.model.first_shown(), None);
         assert_eq!(zone.model.session_running().first, Some(First::Send("run the tests".into())));
         assert_eq!(zone.feed(&[ready()]).first, None, "once");
     }
@@ -564,15 +606,16 @@ mod tests {
     fn the_input_says_connecting_until_the_session_runs() {
         let mut zone = Zone::starting(None);
         zone.feed(&[ready()]);
-        assert_eq!(zone.model.prompt_status(), PromptStatus::Disabled(DisabledWhy::Connecting));
-        assert_eq!(zone.model.submit("hi", false), Submit::Nothing(Why::NotReady(DisabledWhy::Connecting)));
+        assert_eq!(zone.model.prompt_status(), PromptStatus::Starting);
+        assert_eq!(zone.model.submit("hi", false), Submit::Held, "kept until the session runs");
         assert!(!zone.model.can_choose());
-        zone.model.session_running();
+        assert_eq!(zone.model.session_running().first, Some(First::SendTyped("hi".into())));
         assert_eq!(zone.model.prompt_status(), PromptStatus::Ready);
-        assert_eq!(zone.model.submit("hi", false), Submit::Send("hi".into()));
+        zone.model.sent(1, zone.model.sent_prompt("hi", false));
+        zone.model.replied(1, Ok(()));
         zone.model.respawning();
         zone.feed(&[ready()]);
-        assert_eq!(zone.model.prompt_status(), PromptStatus::Disabled(DisabledWhy::Connecting), "a respawn starts again");
+        assert_eq!(zone.model.prompt_status(), PromptStatus::Starting, "a respawn starts again");
     }
 
     /// Decision 1's table, one row per cell.

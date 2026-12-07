@@ -307,7 +307,7 @@ impl ChatModel {
             | AgentPhase::Live(AgentState::Exited { .. } | AgentState::Lost { .. }) => ZoneRun::Stopped,
             AgentPhase::Connecting
             | AgentPhase::Live(
-                AgentState::Starting
+                AgentState::Starting { .. }
                 | AgentState::LoginRequired { .. }
                 | AgentState::LoggingIn { .. }
                 | AgentState::Failed { .. },
@@ -323,7 +323,7 @@ impl ChatModel {
     /// are what the alert names.
     pub fn lister_state(&self, command: &str, endpoint: &str) -> ListerState {
         match &self.phase {
-            AgentPhase::Connecting | AgentPhase::Live(AgentState::Starting) => ListerState::Starting,
+            AgentPhase::Connecting | AgentPhase::Live(AgentState::Starting { .. }) => ListerState::Starting,
             AgentPhase::Live(AgentState::Choosing { .. } | AgentState::Ready { .. }) if self.life == SessionLife::Open => {
                 match self.handle {
                     SessionHandle::Starting => ListerState::Starting,
@@ -417,7 +417,7 @@ mod tests {
     fn a_choosing_zone_waits_quietly() {
         let mut zone = chooser(None);
         assert!(!zone.model.keeps_session(), "started to choose");
-        zone.feed(&[agent_state(AgentState::Starting), choosing(None)]);
+        zone.feed(&[agent_state(AgentState::starting()), choosing(None)]);
         assert_eq!(zone.model.working_row(), None);
         assert!(zone.model.shown_status().is_none_or(|state| state == State::Idle));
         assert_eq!(zone.model.submit("hi", false), Submit::Nothing(Why::NotReady(DisabledWhy::Choosing)));
@@ -436,7 +436,7 @@ mod tests {
     #[test]
     fn a_launch_lists_for_the_latest_or_opens_the_list() {
         let mut last = chooser(Some(LaunchChoice::Last));
-        assert_eq!(last.feed(&[agent_state(AgentState::Starting)]).choosing, None);
+        assert_eq!(last.feed(&[agent_state(AgentState::starting())]).choosing, None);
         assert_eq!(last.feed(&[choosing(None)]).choosing, Some(OnChoosing::ListLatest));
         assert_eq!(last.feed(&[choosing(None)]).choosing, None, "once");
         assert!(last.model.can_list());
@@ -579,7 +579,7 @@ mod tests {
     fn a_zone_still_choosing_closes_its_session_on_quit_and_others_detach() {
         let mut zone = chooser(None);
         assert_eq!(zone.model.leave_on_quit(), Leaving::Close, "started to choose");
-        zone.feed(&[agent_state(AgentState::Starting), choosing(None)]);
+        zone.feed(&[agent_state(AgentState::starting()), choosing(None)]);
         assert_eq!(zone.model.leave_on_quit(), Leaving::Close, "still choosing");
         zone.feed(&[ready()]);
         assert_eq!(zone.model.leave_on_quit(), Leaving::Detach, "a conversation started");

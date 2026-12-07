@@ -19,7 +19,7 @@ use brindle_remote_protocol::SessionId;
 use brindle_remote_protocol::client::{self, AgentActivity, AgentInfo, ToClient};
 use brindle_remote_protocol::serde_json::{self, Value, json};
 use brindle_transcript::{
-    AgentState, Attachment, AttachmentId, DiffLine, Entry, EntryId, Exit, FileChange, FileOp, HoldReason, ITEM_LIMIT, LoginKind,
+    AgentState, StartStage, Attachment, AttachmentId, DiffLine, Entry, EntryId, Exit, FileChange, FileOp, HoldReason, ITEM_LIMIT, LoginKind,
     LoginMethod, OptionControl, Output, PermissionOutcome, Slot, StopReason, ToolItem, ToolKind,
     ToolStatus, TurnState,
 };
@@ -1217,8 +1217,12 @@ fn a_third_prompt_is_refused_while_one_waits() {
     assert_eq!(prompts(&record), ["one", "two"]);
 }
 
+/// OpenSpec change `agents-fast-start`, task 3.1: a prompt sent right after
+/// `SPAWNED`, while the agent still holds `session/new`, is queued; a second
+/// is refused; once the agent answers, the first goes out after `session/new`
+/// and the slot is empty.
 #[test]
-fn a_prompt_before_the_agent_is_ready_is_refused() {
+fn a_prompt_before_the_agent_is_ready_is_queued_and_sent_once_it_is() {
     let (mut dir, mut client) = agent_core("agent-not-ready", &[]);
     let mut script = AgentScript::new(&dir.path, "not-ready");
     let record = script.record();
@@ -1227,15 +1231,23 @@ fn a_prompt_before_the_agent_is_ready_is_refused() {
         .step(r#"respond {"protocolVersion":1,"agentInfo":{"name":"fake","version":"1.0"}}"#)
         .step("expect session/new");
     let gate = script.gate();
-    script.step(r#"respond {"sessionId":"s1"}"#);
+    script
+        .step(r#"respond {"sessionId":"s1"}"#)
+        .step("expect session/prompt")
+        .step(said("Hello!"))
+        .step(stop("end_turn"));
     let (id, _) = spawned(&mut client, &mut dir, client_agent(&script.write()));
 
-    let refusal = client.prompt(id, "too soon").unwrap_err();
-    assert_eq!(refusal.message, format!("session {id}: the agent isn't ready"));
+    client.prompt(id, "too soon").unwrap();
+    let refusal = client.prompt(id, "and again").unwrap_err();
+    assert_eq!(refusal.message, format!("session {id}: a prompt is already queued"));
+    client.transcript_until(id, "has the prompt waiting", slot_is(waiting("too soon")));
+    assert!(!methods(&record).iter().any(|method| method == "session/prompt"), "nothing is sent before the conversation");
     gate.open();
-    let log = client.transcript_until(id, "is ready", ready);
-    assert_eq!((log.entries().count(), log.slot()), (0, &Slot::Empty));
-    assert_eq!(methods(&record), ["initialize", "session/new"]);
+    let log = client.transcript_until(id, "has its turn's end", ended(1));
+    assert_eq!(*log.slot(), Slot::Empty);
+    assert_eq!(methods(&record), ["initialize", "session/new", "session/prompt"]);
+    assert_eq!(prompts(&record), ["too soon"], "sent once");
 }
 
 #[test]
@@ -1859,7 +1871,7 @@ fn a_login_at_the_start_sends_authenticate_then_session_new_and_takes_prompts() 
         [
             needs_login("log in first"),
             logging_in("oauth-personal", "Log in with Google"),
-            AgentState::Starting,
+            AgentState::starting_in(StartStage::Opening),
             AgentState::Ready { name: Some("fake".into()), version: Some("1.0".into()) },
         ]
     );
@@ -1901,7 +1913,7 @@ fn a_failed_login_offers_the_methods_again() {
             logging_in("api-key", "API Key"),
             needs_login("browser login timed out"),
             logging_in("oauth-personal", "Log in with Google"),
-            AgentState::Starting,
+            AgentState::starting_in(StartStage::Opening),
             AgentState::Ready { name: Some("fake".into()), version: Some("1.0".into()) },
         ]
     );
@@ -1955,7 +1967,7 @@ fn a_cancelled_login_sends_cancel_request_and_ignores_the_late_answer() {
             logging_in("oauth-personal", "Log in with Google"),
             needs_login("log in first"),
             logging_in("api-key", "API Key"),
-            AgentState::Starting,
+            AgentState::starting_in(StartStage::Opening),
             AgentState::Ready { name: Some("fake".into()), version: Some("1.0".into()) },
         ]
     );
@@ -1988,7 +2000,7 @@ fn a_login_after_a_prompts_demand_carries_on_and_the_held_prompt_goes_by_a_resen
 
     client.login(id, "oauth-personal").unwrap();
     let log = client.transcript_until(id, "is ready again", ready);
-    assert_in_order(&client.events(id), &["state LoginRequired", "state LoggingIn", "state Starting", "state Ready"]);
+    assert_in_order(&client.events(id), &["state LoginRequired", "state LoggingIn", "state Ready"]);
     // Neither prompt went again on its own, and no new session was made.
     assert_eq!(*log.slot(), held("two", HoldReason::LoginRequired));
     assert!(matches!(log.turn(), TurnState::Failed { .. }), "{:?}", log.turn());
@@ -2315,6 +2327,75 @@ fn a_waiting_prompt_survives_a_core_kill_and_is_sent_once_after_end_turn() {
     assert_eq!(prompts(&record), ["one", "two"], "sent once");
 }
 
+/// A script whose agent holds `session/new` until its gate opens, and then
+/// answers one prompt: the record, the gate, and the mark the agent writes on
+/// reaching `session/new`.
+fn held_at_session_new(dir: &TempDir, name: &str) -> (PathBuf, PathBuf, Gate, PathBuf) {
+    let mut script = AgentScript::new(&dir.path, name);
+    let record = script.record();
+    script
+        .step("expect initialize")
+        .step(r#"respond {"protocolVersion":1,"agentInfo":{"name":"fake","version":"1.0"}}"#)
+        .step("expect session/new");
+    let at_new = script.reached();
+    let gate = script.gate();
+    script
+        .step(r#"respond {"sessionId":"s1"}"#)
+        .step("expect session/prompt")
+        .step(said("Hello!"))
+        .step(stop("end_turn"));
+    (script.write(), record, gate, at_new)
+}
+
+/// OpenSpec change `agents-fast-start`, task 3.2 and decision 5: the core
+/// is killed while the agent holds `session/new` with a prompt waiting. The
+/// next core adopts the session, the agent answers, and the prompt is sent
+/// once; a client attaching then sees the user entry and the answer.
+#[cfg(unix)]
+#[test]
+fn a_prompt_waiting_at_session_new_survives_a_core_kill_and_is_sent_once() {
+    let token = "token-agent-killed-starting";
+    let (mut dir, mut client) = agent_core("agent-killed-starting", &[]);
+    let (script, record, gate, at_new) = held_at_session_new(&dir, "killed-starting");
+    let (id, pid) = spawned(&mut client, &mut dir, detached(&script));
+    reaches(&at_new);
+    client.prompt(id, "early").unwrap();
+    client.transcript_until(id, "has the prompt waiting", slot_is(waiting("early")));
+
+    let mut client = kill_and_restart_core(&mut dir, &mut client, token, || gate.open());
+    let (start, _) = client.reconnect_replay();
+    assert_eq!((start.session, start.pid), (id, pid));
+    let log = client.transcript_until(id, "has the turn's end", ended(1));
+    assert_eq!(says(&log), ["user: early", "agent: Hello!"]);
+    assert_eq!(*log.slot(), Slot::Empty);
+    assert_eq!(prompts(&record), ["early"], "sent once");
+}
+
+/// Task 3.3: the client's connection ends while the agent starts with a
+/// prompt waiting (a detached session); the prompt is sent at ready with no
+/// client attached, and a later attach replays it once.
+#[test]
+fn a_prompt_waiting_at_the_start_is_sent_with_no_client_attached() {
+    let token = "token-agent-detached-starting";
+    let (mut dir, mut client) = agent_core("agent-detached-starting", &[]);
+    let (script, record, gate, at_new) = held_at_session_new(&dir, "detached-starting");
+    let (id, pid) = spawned(&mut client, &mut dir, detached(&script));
+    reaches(&at_new);
+    client.prompt(id, "early").unwrap();
+    client.transcript_until(id, "has the prompt waiting", slot_is(waiting("early")));
+    drop(client);
+    gate.open();
+    assert!(eventually(TIMEOUT, || prompts(&record) == ["early"]), "the prompt wasn't sent: {:?}", prompts(&record));
+
+    let mut client = TestClient::hello(&dir.path, token);
+    dir.track(client.core_pid());
+    let (start, _) = client.reconnect_replay();
+    assert_eq!((start.session, start.pid), (id, pid));
+    let log = client.transcript_until(id, "has the turn's end", ended(1));
+    assert_eq!(says(&log), ["user: early", "agent: Hello!"]);
+    assert_eq!(prompts(&record), ["early"], "replayed, not sent again");
+}
+
 #[test]
 fn a_truncated_tail_fails_the_turn_and_holds_the_waiting_prompt() {
     let token = "token-agent-truncated";
@@ -2395,7 +2476,7 @@ fn a_login_running_when_the_core_is_killed_is_carried_on_by_the_next_core() {
         agent_states(&client.events(id)),
         [
             logging_in("oauth-personal", "Log in with Google"),
-            AgentState::Starting,
+            AgentState::starting_in(StartStage::Opening),
             AgentState::Ready { name: Some("fake".into()), version: Some("1.0".into()) },
         ]
     );
@@ -4236,10 +4317,11 @@ fn a_resume_that_forgets_the_model_and_mode_gets_both_set_back_before_it_is_read
         .step("expect session/set_mode")
         .step("respond {}");
     client.restart(id, &again.write()).unwrap();
-    // The model's set is out: the agent isn't ready, and a prompt waits.
+    // The model's set is out: the agent isn't ready, and a prompt is queued
+    // (`agents-fast-start`), which this case takes back to send its own.
     client.transcript_until(id, "has the resume's options", |log| current(log, "model").as_deref() == Some("opus"));
-    let refusal = client.prompt(id, "two").unwrap_err();
-    assert_eq!(refusal.message, format!("session {id}: the agent isn't ready"));
+    client.prompt(id, "two").unwrap();
+    client.unqueue(id).unwrap();
     assert!(!ready(&client.transcript(id)));
     held.open();
     let log = ready_again(&mut client, &mut dir, id);
@@ -5165,29 +5247,34 @@ fn each_attachment_refusal_says_why_and_a_refused_prompt_leaves_no_file() {
     );
     assert_eq!(files_in(&store), ["1"], "nothing refused was kept");
 
-    // A refused prompt's uploads go, files and all, whatever refused it.
-    assert_eq!(refusal(client.prompt_with(id, "hi", vec![text(1)])), format!("session {id}: the agent isn't ready"));
-    assert_eq!(files_in(&store), Vec::<String>::new());
-    assert_eq!(
-        refusal(client.prompt_with(id, "hi", vec![text(1)])),
-        format!("session {id}: this connection holds no upload 1")
-    );
+    // The agent isn't ready, so a first prompt is queued with its upload
+    // (`agents-fast-start`); a refused prompt's uploads go, files and all,
+    // whatever refused it.
+    client.prompt_with(id, "hi", vec![text(1)]).unwrap();
+    assert_eq!(files_in(&store), ["1"]);
     client.attach_text(id, 2, "b", "two\n").unwrap();
     assert_eq!(
-        refusal(client.prompt_with(id, "hi", vec![text(2), text(7)])),
+        refusal(client.prompt_with(id, "again", vec![text(2)])),
+        format!("session {id}: a prompt is already queued")
+    );
+    assert_eq!(files_in(&store), ["1"], "the refused prompt's upload went");
+    assert_eq!(
+        refusal(client.prompt_with(id, "again", vec![text(2)])),
+        format!("session {id}: this connection holds no upload 2")
+    );
+    client.attach_text(id, 3, "c", "three\n").unwrap();
+    assert_eq!(
+        refusal(client.prompt_with(id, "again", vec![text(3), text(7)])),
         format!("session {id}: this connection holds no upload 7")
     );
-    assert_eq!(files_in(&store), Vec::<String>::new());
+    assert_eq!(files_in(&store), ["1"]);
 
     gate.open();
-    client.transcript_until(id, "is ready", ready);
-    client.attach_text(id, 3, "c", "three\n").unwrap();
-    client.prompt_with(id, "now", vec![text(3)]).unwrap();
     let log = client.transcript_until(id, "has the turn's end", ended(1));
-    // Ids are never reused: the refused prompts' 1 and 2 stay taken.
-    assert_eq!(user_attachments(&log, 0), [kept_text(3, "c", "three\n")]);
-    assert_eq!(files_in(&store), ["3"]);
-    assert_eq!(prompts(&record), ["now"]);
+    // Ids are never reused: the refused prompts' 2 and 3 stay taken.
+    assert_eq!(user_attachments(&log, 0), [kept_text(1, "a", "one\n")]);
+    assert_eq!(files_in(&store), ["1"]);
+    assert_eq!(prompts(&record), ["hi"]);
 }
 
 /// Waits until `store` holds exactly `files`.
@@ -5854,11 +5941,12 @@ fn starting_values_are_set_in_order_before_the_agent_is_ready_and_then_the_promp
     until("the agent gets the model's set", TIMEOUT, || {
         methods(&record).contains(&"session/set_config_option".to_owned()).then_some(())
     });
-    // Not ready while a value is set: a prompt is refused, not queued.
-    let refusal = client.prompt(id, "hi").unwrap_err();
-    assert_eq!(refusal.message, format!("session {id}: the agent isn't ready"));
+    // Not ready while a value is set: a prompt is queued (`agents-fast-start`),
+    // which this case takes back to send its own once the agent is ready.
+    client.prompt(id, "early").unwrap();
+    client.unqueue(id).unwrap();
     let log = client.transcript(id);
-    assert_eq!(*log.agent(), AgentState::Starting);
+    assert_eq!(*log.agent(), AgentState::starting_in(StartStage::Applying));
     assert_eq!(log.options().len(), 3);
 
     held.open();
@@ -5975,7 +6063,7 @@ fn a_set_out_at_a_core_kill_is_answered_to_the_new_core_and_the_rest_are_set() {
     let mut client = kill_and_restart_core(&mut dir, &mut client, token, || {});
     client.reconnect_replay();
     let log = client.transcript(id);
-    assert_eq!(*log.agent(), AgentState::Starting);
+    assert_eq!(*log.agent(), AgentState::starting_in(StartStage::Applying));
     assert_eq!(current(&log, "model").as_deref(), Some("opus"), "the old value until the agent says");
     late.open();
     let log = client.transcript_until(id, "is ready", ready);

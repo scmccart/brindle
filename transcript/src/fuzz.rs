@@ -316,8 +316,14 @@ fn login_method(rng: &mut XorShift) -> LoginMethod {
 }
 
 fn agent(rng: &mut XorShift) -> AgentState {
-    match rng.below(8) {
-        0 => AgentState::Starting,
+    match rng.below(9) {
+        0 => AgentState::starting(),
+        7 => AgentState::starting_in(match rng.below(4) {
+            0 => StartStage::Launching,
+            1 => StartStage::Opening,
+            2 => StartStage::Continuing,
+            _ => StartStage::Applying,
+        }),
         6 => AgentState::Choosing {
             message: rng.chance(2).then(|| text(rng)),
         },

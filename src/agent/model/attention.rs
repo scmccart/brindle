@@ -133,7 +133,7 @@ impl ChatModel {
             (AgentPhase::Live(AgentState::Ready { .. }), SessionLife::Open) => {}
             (
                 AgentPhase::Live(
-                    AgentState::Starting
+                    AgentState::Starting { .. }
                     | AgentState::LoginRequired { .. }
                     | AgentState::LoggingIn { .. }
                     | AgentState::Failed { .. }
@@ -215,7 +215,7 @@ impl ChatModel {
             AgentPhase::Live(AgentState::Exited { code: Some(code), .. }) => format!("exited with status {code}"),
             AgentPhase::Live(AgentState::Exited { code: None, .. }) => "ended by a signal".into(),
             AgentPhase::Live(
-                AgentState::Starting | AgentState::Ready { .. } | AgentState::LoggingIn { .. } | AgentState::Choosing { .. },
+                AgentState::Starting { .. } | AgentState::Ready { .. } | AgentState::LoggingIn { .. } | AgentState::Choosing { .. },
             ) => match &self.turn
             {
                 TurnState::Failed { message } => message.clone(),
@@ -342,7 +342,7 @@ mod tests {
     fn the_shown_status_and_the_seen_rule() {
         let mut zone = Zone::new(None);
         assert_eq!(zone.model.shown_status(), None, "connecting");
-        assert_eq!(zone.feed(&[agent_state(AgentState::Starting)]).status, Some(Some(State::Working)));
+        assert_eq!(zone.feed(&[agent_state(AgentState::starting())]).status, Some(Some(State::Working)));
         zone.feed(&[ready()]);
         assert_eq!(zone.model.shown_status(), Some(State::Idle));
         assert_eq!(zone.model.seen(), None, "idle isn't dropped");

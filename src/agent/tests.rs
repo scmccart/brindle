@@ -40,18 +40,20 @@ fn events_through_the_sink_reach_the_model_and_the_first_prompt_goes_once() {
     let mut terminal_events = cx.events::<ZoneEvent, _>(&zone.agent);
     let mut updates = cx.events::<AgentUpdate, _>(&zone.agent);
 
-    zone.feed(&[Event::Agent { state: AgentState::Starting }]);
+    // The prompt goes to the server as the agent starts, which queues it
+    // (`agents-fast-start`).
+    zone.feed(&[Event::Agent { state: AgentState::starting() }]);
     settle(&cx);
-    assert!(zone.take_calls().is_empty(), "not sent while starting");
+    assert_eq!(zone.take_calls(), [Call::Prompt("hello there".into())]);
     assert_eq!(drained(&mut terminal_events), [ZoneEvent::Status(None)], "live: idle");
     zone.agent.read_with(&cx, |agent, _| {
-        assert_eq!(agent.model().phase(), &AgentPhase::Live(AgentState::Starting));
+        assert_eq!(agent.model().phase(), &AgentPhase::Live(AgentState::starting()));
         assert_eq!(agent.title(), "Fake");
     });
 
     zone.feed(&[ready()]);
     settle(&cx);
-    assert_eq!(zone.take_calls(), [Call::Prompt("hello there".into())]);
+    assert!(zone.take_calls().is_empty(), "once");
     assert_eq!(
         drained(&mut terminal_events),
         [ZoneEvent::Status(None)],
@@ -296,13 +298,13 @@ fn a_restart_sends_agent_restart_and_the_agent_comes_back_on_the_same_session() 
     }
     assert!(zone.take_starts().is_empty(), "the same session");
     zone.agent.read_with(&cx, |agent, _| {
-        assert_eq!(agent.model().phase(), &AgentPhase::Live(AgentState::Starting));
+        assert_eq!(agent.model().phase(), &AgentPhase::Live(AgentState::starting()));
     });
 
     zone.sink.reply(1, Ok(()));
     zone.feed(&[
         added(3, notice("the agent was started again to continue the conversation")),
-        Event::Agent { state: AgentState::Starting },
+        Event::Agent { state: AgentState::starting() },
         conversation(Continuation::Resume),
         ready(),
     ]);
@@ -551,24 +553,23 @@ fn a_terminal_login_opens_a_zone_and_its_success_restarts_the_agent() {
     let calls = zone.take_calls();
     let [Call::Restart(request)] = calls.as_slice() else { panic!("one restart: {calls:?}") };
     assert_eq!((request.command.as_str(), request.args.as_slice()), ("fake-acp", &["--acp".to_string()][..]));
-    zone.agent.read_with(&cx, |agent, _| assert_eq!(agent.model().phase(), &AgentPhase::Live(AgentState::Starting)));
+    zone.agent.read_with(&cx, |agent, _| assert_eq!(agent.model().phase(), &AgentPhase::Live(AgentState::starting())));
 }
 
-/// The first prompt shown while the agent needs a login goes once the
-/// agent is ready, through the view's check that it is unchanged.
+/// The first prompt is held, not shown in the input, while the agent needs
+/// a login, and goes once the agent starts again (`agents-fast-start`,
+/// decision 6).
 #[test]
-fn a_first_prompt_after_a_login_is_sent_if_unchanged() {
+fn a_first_prompt_after_a_login_is_sent_when_the_agent_starts_again() {
     let mut cx = app();
     let mut zone = Zone::new(Some("hello there"), &mut cx);
     let mut updates = cx.events::<AgentUpdate, _>(&zone.agent);
-    zone.feed(&[Event::Agent { state: AgentState::Starting }, login_required()]);
+    zone.feed(&[login_required()]);
     settle(&cx);
-    assert!(drained(&mut updates).contains(&AgentUpdate::SetDraft("hello there".into())));
-    zone.feed(&[Event::Agent { state: AgentState::Starting }, ready()]);
+    assert!(!drained(&mut updates).iter().any(|update| matches!(update, AgentUpdate::SetDraft(_))), "held, not shown");
+    assert!(zone.take_calls().is_empty());
+    zone.feed(&[Event::Agent { state: AgentState::starting() }, ready()]);
     settle(&cx);
-    assert!(drained(&mut updates).contains(&AgentUpdate::SendFirstIfUnchanged("hello there".into())));
-    assert!(zone.take_calls().is_empty(), "the view decides");
-    zone.agent.update(&mut cx, |agent, cx| agent.send_first("hello there", cx));
     assert_eq!(zone.take_calls(), [Call::Prompt("hello there".into())]);
 }
 
@@ -585,7 +586,7 @@ fn a_first_prompt_waits_for_the_session_to_run_and_goes_once() {
     assert!(zone.take_calls().is_empty(), "not sent before the session runs");
     zone.agent.read_with(&cx, |agent, _| {
         assert_eq!(agent.model().refusal(), None);
-        assert_eq!(agent.model().prompt_status(), model::PromptStatus::Disabled(model::DisabledWhy::Connecting));
+        assert_eq!(agent.model().prompt_status(), model::PromptStatus::Starting);
     });
 
     zone.sink.running();
@@ -597,6 +598,53 @@ fn a_first_prompt_waits_for_the_session_to_run_and_goes_once() {
     let drafts = drained(&mut updates).into_iter().filter(|update| matches!(update, AgentUpdate::SetDraft(_)));
     assert_eq!(drafts.count(), 0, "never the draft");
     zone.agent.read_with(&cx, |agent, _| assert_eq!(agent.model().refusal(), None));
+}
+
+/// `agents-fast-start` decision 10: a prompt with an attachment sent while
+/// the agent starts uploads it and then sends the prompt, which the server
+/// queues; a second enter in between sends nothing.
+#[test]
+fn a_prompt_with_an_attachment_sent_while_the_agent_starts_uploads_and_is_queued() {
+    use crate::agent::model::{Draft, PromptStatus};
+    use brindle_remote_protocol::client::{PromptAttachment, UploadKind};
+    let mut cx = app();
+    let mut zone = Zone::new(None, &mut cx);
+    zone.feed(&[Event::Agent { state: AgentState::starting() }]);
+    settle(&cx);
+    zone.agent.read_with(&cx, |agent, _| assert_eq!(agent.model().prompt_status(), PromptStatus::Starting));
+    zone.agent.update(&mut cx, |agent, cx| agent.attach_draft(Draft::text("cargo test", "ok\n"), "the output", cx));
+    zone.agent.update(&mut cx, |agent, cx| agent.prompt("why?", false, cx));
+    assert_eq!(zone.take_calls(), [Call::Upload(UploadKind::Text, "cargo test".into(), b"ok\n".to_vec())]);
+    zone.agent.update(&mut cx, |agent, cx| agent.prompt("again?", false, cx));
+    assert_eq!(zone.take_calls(), [], "no second send while the upload goes");
+    zone.sink.reply(1, Ok(()));
+    settle(&cx);
+    let parts = vec![PromptAttachment::Upload { upload: 1 }];
+    assert_eq!(zone.take_calls(), [Call::PromptWith("why?".into(), parts)]);
+}
+
+/// `agents-fast-start` decision 6: an older core refuses the handed prompt
+/// as not ready; it is held again and goes once more at the next change, and
+/// a reply that isn't that refuses it for good, as the draft.
+#[test]
+fn a_prompt_an_older_core_refused_as_not_ready_is_handed_again_at_ready() {
+    use crate::agent::model::ReplyError;
+    let mut cx = app();
+    let mut zone = Zone::new(Some("hello there"), &mut cx);
+    let mut updates = cx.events::<AgentUpdate, _>(&zone.agent);
+    zone.feed(&[Event::Agent { state: AgentState::starting() }]);
+    settle(&cx);
+    assert_eq!(zone.take_calls(), [Call::Prompt("hello there".into())]);
+    zone.sink.reply(1, Err(ReplyError::Failed("session 8: the agent isn't ready".into())));
+    settle(&cx);
+    zone.agent.read_with(&cx, |agent, _| assert_eq!(agent.model().refusal(), None));
+    assert!(zone.take_calls().is_empty(), "held, not sent in a loop");
+    zone.feed(&[ready()]);
+    settle(&cx);
+    assert_eq!(zone.take_calls(), [Call::Prompt("hello there".into())]);
+    zone.sink.reply(2, Err(ReplyError::Failed("session 8: a prompt is already queued".into())));
+    settle(&cx);
+    assert!(drained(&mut updates).contains(&AgentUpdate::SetDraft("hello there".into())));
 }
 
 /// `agents-client-state-fixes` task 4.5: enter before the session runs
@@ -613,8 +661,13 @@ fn enter_before_the_session_runs_keeps_the_text_without_a_refusal() {
     assert!(zone.take_calls().is_empty(), "the model holds it");
     zone.agent.read_with(&cx, |agent, _| assert_eq!(agent.model().refusal(), None));
 
+    // Once it runs the held prompt goes, once (`agents-fast-start`).
     zone.sink.running();
     settle(&cx);
+    assert_eq!(zone.take_calls(), [Call::Prompt("early".into())]);
+    zone.sink.reply(1, Ok(()));
+    settle(&cx);
+    assert!(drained(&mut updates).contains(&AgentUpdate::ClearDraft), "its answer empties the input");
     zone.refuse.set(Some(NotSent::Starting));
     zone.agent.update(&mut cx, |agent, cx| agent.prompt("raced", false, cx));
     assert_eq!(zone.take_calls(), [Call::Prompt("raced".into())]);

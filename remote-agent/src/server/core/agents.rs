@@ -346,7 +346,7 @@ impl Agent {
                 let transcript = acp.transcript();
                 let name = match transcript.agent() {
                     AgentState::Ready { name, .. } => name.clone(),
-                    AgentState::Starting
+                    AgentState::Starting { .. }
                     | AgentState::LoginRequired { .. }
                     | AgentState::LoggingIn { .. }
                     | AgentState::Failed { .. }
@@ -1484,7 +1484,7 @@ mod tests {
             .map(|object| Event::from_value(&serde_json::from_slice(object.as_bytes()).unwrap()).unwrap())
             .collect();
         assert!(
-            events.iter().any(|event| matches!(event, Event::Agent { state: AgentState::Starting })),
+            events.iter().any(|event| matches!(event, Event::Agent { state: AgentState::Starting { .. } })),
             "{events:?}"
         );
 
@@ -1551,7 +1551,7 @@ mod tests {
         // is whole, never a segment on a base the log no longer matches.
         let mut agent = Agent::new("/home/u".into(), Vec::new());
         agent.stored = Stored::whole(100, checkpoint::Written::default());
-        agent.unsaved.push(Event::Agent { state: AgentState::Starting });
+        agent.unsaved.push(Event::Agent { state: AgentState::starting() });
         let at = AgentCheckpoint::Stepped(Some(reduce::Moment::Stopped));
         assert!(policy::agent_appendable(&agent.stored, at, false, policy::Adoption::Keep));
         agent.forget_stored();

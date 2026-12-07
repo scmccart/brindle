@@ -144,6 +144,13 @@ An agent zone SHALL have a multi-line prompt input under the conversation, takin
 - **WHEN** an attached zone's replay shows the agent ready before Brindle has finished setting up the session, and the user types `hi` and presses enter
 - **THEN** `hi` stays in the input as on its way with no reason shown, and once the session is set up `hi` is sent without another enter, the input is empty, and the agent receives it once
 
+### Requirement: The prompt's reason line fits its zone
+An agent zone's reason (why the prompt is disabled, such as `the agent needs a login`) SHALL show in the prompt input's top addon, above the text and at full opacity, before the reason's buttons, and SHALL wrap at the zone's width, in a zone of any width the tab allows and from the first frame after a split; the reason's buttons SHALL go to a line of their own when they don't fit beside it. A zone that is connecting or whose agent is starting SHALL show no reason, as its input takes a prompt.
+
+#### Scenario: A reason after a split
+- **WHEN** an agent zone is split and the new agent zone shows `the agent can't be used` in its prompt input's top addon
+- **THEN** the text reads across the zone on as few lines as the zone's width allows, not one letter or one word per line
+
 ### Requirement: A queue of one prompt
 A prompt sent during a turn, or while the agent starts, SHALL wait in the session's queue slot, shown in a row above the prompt input as queued, with a remove button. It SHALL be sent when the turn ends normally (stop reason `end_turn`), or once the starting agent is ready. While a turn runs or the agent starts and the slot holds a prompt, enter SHALL keep the input's text, with the reason beside it. Nothing from the slot SHALL ever go into the prompt input.
 

@@ -85,17 +85,10 @@ impl Step<'_> {
         let login = login.clone();
         match result {
             Ok(_) => {
-                self.agent(AgentState::Starting);
                 self.mark(Moment::Login);
                 match login.then {
                     AfterLogin::Start(start) => self.start(start, login.greeting),
-                    AfterLogin::Ready { session } => {
-                        self.s.phase = Phase::Ready { session };
-                        self.agent(AgentState::Ready {
-                            name: login.greeting.name,
-                            version: login.greeting.version,
-                        });
-                    }
+                    AfterLogin::Ready { session } => self.become_ready(session, login.greeting),
                 }
             }
             Err(error) => {
@@ -212,7 +205,7 @@ fn methods_notice(dropped: usize, cut: usize) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use brindle_remote_protocol::serde_json::json;
-    use brindle_transcript::{Activity, Continuation};
+    use brindle_transcript::{Activity, Continuation, Slot, StartStage};
 
 
     use super::super::harness::*;
@@ -245,10 +238,10 @@ mod tests {
             agent.notices(),
             ["2 login methods from the agent were left out, and 1 login method's description was cut"]
         );
-        assert!(matches!(
-            out.events.last(),
-            Some(Event::Added { entry: Entry::Notice { level: NoticeLevel::Warning, .. }, .. })
-        ));
+        assert!(out.events.iter().any(|event| matches!(
+            event,
+            Event::Added { entry: Entry::Notice { level: NoticeLevel::Warning, .. }, .. }
+        )));
         assert_eq!(agent.s.methods.len(), 1);
         assert_eq!(methods_notice(0, 0), None);
         assert_eq!(
@@ -259,6 +252,28 @@ mod tests {
             methods_notice(0, 2).as_deref(),
             Some("2 login methods' descriptions were cut")
         );
+    }
+
+    /// A start's login demand keeps a queued prompt waiting; the login's
+    /// `session/new` then sends it, once (`agents-fast-start`, decision 2).
+    #[test]
+    fn a_prompt_queued_at_a_start_survives_its_login_and_is_sent_once() {
+        let mut agent = Agent::new();
+        agent.step(Input::Spawned);
+        assert_eq!(agent.prompt("hi").reply, Some(Ok(())));
+        agent.feed(&initialized_with_methods(1, both()));
+        agent.feed(&error(2, AUTH_REQUIRED, "Authentication required"));
+        assert!(matches!(agent.slot(), Slot::Waiting { .. }), "kept through the demand");
+        assert_eq!(agent.prompt("again").reply, Some(Err(Refused::LoginRequired)));
+        agent.login("api-key");
+        let auth = agent.authenticate_id();
+        agent.feed(&result(auth, json!({})));
+        assert_eq!(*agent.agent_state(), AgentState::starting_in(StartStage::Opening));
+        let new = agent.last("session/new")["id"].as_u64().unwrap();
+        agent.feed(&result(new, json!({"sessionId": "s2"})));
+        assert_eq!(agent.last("session/prompt")["params"]["sessionId"], "s2");
+        assert_eq!(agent.sent_methods().iter().filter(|m| **m == "session/prompt").count(), 1);
+        assert_eq!(*agent.slot(), Slot::Empty);
     }
 
     #[test]
@@ -420,8 +435,8 @@ mod tests {
         let auth = agent.authenticate_id();
         let n = agent.sent.len();
         let out = agent.feed(&result(auth, json!({})));
-        assert_eq!(shape(&out.events), ["agent starting", "agent ready"]);
-        assert_eq!(out.checkpoint, Some(Moment::Login));
+        assert_eq!(shape(&out.events), ["agent ready"]);
+        assert_eq!(out.checkpoint, Some(Moment::Started), "ready goes through `become_ready`");
         assert!(out.stdin.is_empty());
         assert_eq!(agent.sent.len(), n);
         assert_eq!(
@@ -628,7 +643,7 @@ mod tests {
         let n = agent.events.len();
         agent.feed(&said("late words"));
         assert_eq!(agent.events.len(), n);
-        assert_eq!(agent.prompt("hi").reply, Some(Err(Refused::NotReady)));
+        assert_eq!(agent.prompt("hi").reply, Some(Ok(())), "queued for the restarted agent");
         assert_eq!(
             agent.login("oauth-personal").reply,
             Some(Err(Refused::NoLoginNeeded))
@@ -650,7 +665,8 @@ mod tests {
         agent.feed(&initialized_with_methods(3, both()));
         assert_eq!(agent.last("session/new")["id"], json!(4));
         let out = agent.feed(&result(4, json!({"sessionId": "s2"})));
-        assert_eq!(shape(&out.events), ["conversation", "agent ready"]);
+        // The prompt queued while it restarted goes out at ready.
+        assert_eq!(shape(&out.events), ["conversation", "agent ready", "queue empty", "added user", "turn working"]);
         assert_eq!(
             *agent.s.phase(),
             Phase::Ready {

@@ -53,7 +53,7 @@ mod fuzz;
 mod harness;
 
 pub use event::{
-    AgentState, Attachment, AttachmentId, IMAGE_HEAD, IMAGE_LIMIT, ImageType, MAX_ATTACHMENT_NAME,
+    AgentState, StartStage, Attachment, AttachmentId, IMAGE_HEAD, IMAGE_LIMIT, ImageType, MAX_ATTACHMENT_NAME,
     MAX_ATTACHMENTS, PROMPT_IMAGES, UPLOAD_LIMIT, image_type,
     CALL_LIMIT, ContentBudget, ContextUsage, Continuation, Conversation, Cost, DecodeError, DiffLine,
     ENTRY_FRAMING, Entry, EntryId, Event, Exit, FileChange, FileOp, HUNK_FRAMING, HoldReason, Hunk,
@@ -126,7 +126,7 @@ impl Default for Transcript {
             next: EntryId::FIRST,
             slot: Slot::Empty,
             turn: TurnState::Idle,
-            agent: AgentState::Starting,
+            agent: AgentState::starting(),
             conversation: None,
             trimmed: None,
             size: 0,

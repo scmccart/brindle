@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use std::sync::Once;
 
 use brindle_transcript::{
-    AgentState, Attachment, AttachmentId, ImageType, ContextUsage, Continuation, Conversation, DiffLine, Entry, EntryId, Event, Exit, FileChange,
+    AgentState, StartStage, Attachment, AttachmentId, ImageType, ContextUsage, Continuation, Conversation, DiffLine, Entry, EntryId, Event, Exit, FileChange,
     FileOp, HoldReason, Hunk, Location, LoginKind, LoginMethod, NoticeLevel, NoticeWeight, OptionCategory,
     ItemStatus, OptionChoice, OptionControl, Output, PermissionKind, PermissionOption,
     PermissionOutcome, Plan, PlanBody, PlanItem, Priority, SessionOption, SlashCommand, Slot, StopReason, ToolItem, ToolKind, ToolStatus, TurnState,
@@ -92,6 +92,8 @@ forms!(stop_form, STOP_FORMS, StopReason, "StopReason::":
     EndTurn, MaxTokens, MaxTurnRequests, Refusal, Cancelled, Other);
 forms!(agent_form, AGENT_FORMS, AgentState, "AgentState::":
     Starting, Ready, LoginRequired, LoggingIn, Failed, Exited, Lost, Choosing);
+forms!(start_stage_form, START_STAGE_FORMS, StartStage, "StartStage::":
+    Launching, Opening, Continuing, Applying);
 forms!(continuation_form, CONTINUATION_FORMS, Continuation, "Continuation::":
     ResumeAndLoad, Resume, Load, Neither);
 forms!(login_kind_form, LOGIN_KIND_FORMS, LoginKind, "LoginKind::": Agent, Terminal);
@@ -122,6 +124,7 @@ fn expected_forms() -> Vec<&'static str> {
         TURN_FORMS,
         STOP_FORMS,
         AGENT_FORMS,
+        START_STAGE_FORMS,
         CONTINUATION_FORMS,
         LOGIN_KIND_FORMS,
         TOOL_ITEM_FORMS,
@@ -231,6 +234,9 @@ fn forms(event: &Event) -> Vec<&'static str> {
             forms.push(agent_form(state));
             if let AgentState::LoginRequired { methods, .. } = state {
                 forms.extend(methods.iter().map(|method| login_kind_form(&method.kind)));
+            }
+            if let AgentState::Starting { stage } = state {
+                forms.push(start_stage_form(stage));
             }
         }
         Event::Conversation { conversation } => {
@@ -665,7 +671,10 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                 message: "rate limited".into(),
             }),
         ),
-        ("agent-starting", agent(AgentState::Starting)),
+        ("agent-starting", agent(AgentState::starting())),
+        ("agent-starting-opening", agent(AgentState::starting_in(StartStage::Opening))),
+        ("agent-starting-continuing", agent(AgentState::starting_in(StartStage::Continuing))),
+        ("agent-starting-applying", agent(AgentState::starting_in(StartStage::Applying))),
         (
             "agent-ready",
             agent(AgentState::Ready {
@@ -1436,7 +1445,7 @@ fn a_conversation_with_a_field_it_doesnt_know_decodes_the_same() {
 
 /// The fields whose strings are a closed enum's values: the tags and the
 /// fieldless enums. Every other string is free text.
-const ENUM_FIELDS: [&str; 18] = [
+const ENUM_FIELDS: [&str; 19] = [
     "priority",
     "category",
     "control",
@@ -1447,6 +1456,7 @@ const ENUM_FIELDS: [&str; 18] = [
     "type",
     "turn",
     "agent",
+    "stage",
     "slot",
     "hold",
     "reason",
@@ -1608,4 +1618,32 @@ fn the_protocols_transcript_fixtures_carry_v4_events_that_fold() {
         "no TRANSCRIPT frame in remote-protocol's fixtures"
     );
     assert!(prepended > 0, "no fetch's page in remote-protocol's fixtures");
+}
+
+/// A start's stage that no release knows is a decode error, never a panic
+/// (`railway R5`), and the launching form is the old unit one byte for byte
+/// (OpenSpec change `agents-fast-start`, decision 3).
+#[test]
+fn a_start_stage_round_trips_and_an_unknown_one_is_refused() {
+    let launching = serde_json::to_value(AgentState::starting()).unwrap();
+    assert_eq!(launching, json!({"agent": "starting"}));
+    for stage in [StartStage::Launching, StartStage::Opening, StartStage::Continuing, StartStage::Applying] {
+        let state = AgentState::starting_in(stage);
+        let back: AgentState = serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
+        assert_eq!(back, state);
+    }
+    assert!(serde_json::from_value::<AgentState>(json!({"agent": "starting", "stage": "later"})).is_err());
+}
+
+/// An older client's `Starting` is a unit variant: it still reads a stage
+/// it doesn't know as a start, since serde ignores the extra key.
+#[test]
+fn an_older_unit_starting_reads_a_staged_one_as_starting() {
+    #[derive(Debug, PartialEq, serde::Deserialize)]
+    #[serde(tag = "agent", rename_all = "snake_case")]
+    enum Old {
+        Starting,
+    }
+    let old: Old = serde_json::from_value(json!({"agent": "starting", "stage": "opening"})).unwrap();
+    assert_eq!(old, Old::Starting);
 }

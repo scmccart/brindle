@@ -383,14 +383,21 @@ rule, not a convenience.
   - `PromptInput` (an entity owning its `TextArea`, on an `InputGroup`):
     the queue row above the frame (a muted `xs` `Item`, G6), the
     suggestions above it on a popover's panel (G13), then one frame: the
-    attachments in its `block-start` addon, the `InputGroupTextarea`, and
-    the `block-end` addon, wrapping: the reason (`set_reason`, an
-    `InputGroupText`) and its outline `sm` actions (`set_actions`, G2),
-    then the tools: the add button (an outline `icon-sm` round `plus`
+    reason (`set_reason`, an `InputGroupText`) and its outline `sm`
+    actions (`set_actions`, G2) in the first `block-start` addon, the
+    attachments in the next, the `InputGroupTextarea`, and the `block-end`
+    addon, wrapping. While the status is `Disabled`, the frame and fill
+    are at half opacity (`InputGroup::disabled`, after `has-disabled:`),
+    the read-only text is dimmed as before and the `block-end` addon is
+    wrapped at half opacity, while the reason and its actions stay at full
+    opacity, being what can be acted on (`agents-fast-start`, decision
+    15). The `block-end` addon holds the tools: the add button (an outline `icon-sm` round `plus`
     opening a `DropdownMenu` of the owner's `set_add_items`, each chosen one
     `PromptInputEvent::Add(key)`), the owner's items (`set_footer`) as
     outline `sm` buttons, an on/off one (`FooterItem::pressed`) as an
-    outline `sm` `Toggle` (G17), a select (`FooterItem::choices`) as an
+    outline `sm` `Toggle` (G17), a pending one (`FooterItem::pending`,
+    the option an agent will take once started) disabled: half opacity,
+    no hover or pointer, asking nothing, a select (`FooterItem::choices`) as an
     outline `sm` button opening a `DropdownMenu` of its choices (the
     pattern's `PromptInputSelect`; a choice is
     `PromptInputEvent::FooterChoice`), the first `ml-auto`, then the Context

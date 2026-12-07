@@ -311,7 +311,7 @@ fn state_word(phase: &AgentPhase) -> String {
     match phase {
         AgentPhase::Connecting => "connecting".into(),
         AgentPhase::NotStarted(_) => "not-started".into(),
-        AgentPhase::Live(AgentState::Starting) => "starting".into(),
+        AgentPhase::Live(AgentState::Starting { .. }) => "starting".into(),
         AgentPhase::Live(AgentState::Choosing { .. }) => "choosing".into(),
         AgentPhase::Live(AgentState::Ready { .. }) => "ready".into(),
         AgentPhase::Live(AgentState::LoginRequired { .. }) => "login-required".into(),
@@ -432,7 +432,7 @@ impl ChatModel {
             // Windows a batch file's `cmd /c` form included).
             AgentPhase::NotStarted(failure) => out.push_str(&format!(" message={:?}", failure.to_string())),
             AgentPhase::Live(
-                AgentState::Starting
+                AgentState::Starting { .. }
                 | AgentState::Ready { .. }
                 | AgentState::LoggingIn { .. }
                 | AgentState::Exited { .. }
@@ -466,6 +466,14 @@ impl ChatModel {
             out.push_str(&format!(" cwd={directory:?}"));
         }
         out.push('\n');
+        // The start's steps and the profile's options not yet replaced
+        // (`agents-fast-start`, decisions 8 and 9).
+        for row in self.startup_steps() {
+            out.push_str(&format!("--- startup step={} state={} {:?}\n", row.step.word(), row.state.word(), row.label));
+        }
+        for option in self.pending_options() {
+            out.push_str(&format!("--- pending-option key={:?} value={:?}\n", option.key, option.value));
+        }
         out.push_str(&self.login_lines());
         for note in self.notes() {
             out.push_str(&format!("--- note {note:?}\n"));
@@ -522,9 +530,6 @@ impl ChatModel {
         out.push_str(&format!("--- prompt status={}", status.word()));
         if let PromptStatus::Sending { sent, total } = status {
             out.push_str(&format!(" sent={sent} total={total}"));
-        }
-        if let Some(first) = self.first_shown() {
-            out.push_str(&format!(" first={first:?}"));
         }
         if let Some(refusal) = &self.refusal {
             out.push_str(&format!(" refusal={refusal:?}"));

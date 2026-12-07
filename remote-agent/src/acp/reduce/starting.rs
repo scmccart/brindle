@@ -11,7 +11,7 @@ use std::fmt;
 use brindle_remote_protocol::client::{OptionValue, StartingOption, StartingValue};
 use brindle_remote_protocol::serde_json::Value;
 use brindle_transcript::{
-    NoticeLevel, NoticeWeight, OptionCategory, OptionChoice, OptionControl, SessionOption, clean,
+    AgentState, NoticeLevel, NoticeWeight, StartStage, OptionCategory, OptionChoice, OptionControl, SessionOption, clean,
 };
 
 use crate::acp::envelope::RpcError;
@@ -195,6 +195,9 @@ impl Step<'_> {
                 continue;
             };
             let line = self.s.rpc.starting(&session, &key, &value);
+            if !matches!(self.s.phase, Phase::Applying { .. }) {
+                self.agent(AgentState::starting_in(StartStage::Applying));
+            }
             self.s.phase = Phase::Applying {
                 session,
                 greeting,
@@ -500,7 +503,7 @@ mod tests {
 mod applying {
     use brindle_remote_protocol::serde_json::json;
     use brindle_remote_protocol::client::StartingValue;
-    use brindle_transcript::{AgentState, Continuation, Event, OptionControl};
+    use brindle_transcript::{AgentState, Continuation, Event, OptionControl, Slot, StartStage};
 
     use super::super::harness::*;
     use super::super::*;
@@ -573,15 +576,17 @@ mod applying {
         let mut agent = creating(vec![text("mode", "plan"), text("model", "Sonnet"), flag("fast", true)]);
         let out = agent.feed(&result(2, offering("s1")));
         // The conversation and the options, but not ready.
-        assert_eq!(shape(&out.events), ["conversation", "options 3"]);
+        assert_eq!(shape(&out.events), ["conversation", "options 3", "agent starting"]);
         assert_eq!(out.checkpoint, Some(Moment::BeforeRequest));
         assert!(applying(&agent));
-        assert_eq!(*agent.agent_state(), AgentState::Starting);
+        assert_eq!(*agent.agent_state(), AgentState::starting_in(StartStage::Applying));
         let set = agent.last("session/set_config_option");
         assert_eq!((set["id"].clone(), set["params"]["configId"].clone()), (json!(3), json!("model")));
         assert_eq!(set["params"]["value"], json!("sonnet"));
-        // Not ready for a prompt or a client's set meanwhile.
-        assert_eq!(agent.prompt("hi").reply, Some(Err(Refused::NotReady)));
+        // A prompt is queued meanwhile (`agents-fast-start`), a client's set
+        // isn't taken.
+        assert_eq!(agent.prompt("hi").reply, Some(Ok(())));
+        assert_eq!(agent.cmd(Command::Unqueue).reply, Some(Ok(())), "this test sends its own prompt");
         let set = Command::SetOption {
             option: "model".into(),
             value: OptionValue::Choice { value: "opus".into() },
@@ -611,6 +616,35 @@ mod applying {
             ["initialize", "session/new", "session/set_config_option", "session/set_mode", "session/set_config_option"]
         );
         assert_eq!(agent.turn("hi"), 6);
+    }
+
+    /// OpenSpec change `agents-fast-start`, decisions 2 and 3: a prompt
+    /// queued while the agent starts goes out after the last starting
+    /// value's answer, and the states go launching, opening, applying,
+    /// ready.
+    #[test]
+    fn a_prompt_queued_at_the_start_goes_after_the_last_starting_value() {
+        let mut agent = Agent::new();
+        agent.s = AgentSession::new("/home/u/src".into(), "0.3.0".into())
+            .with_starting(vec![text("mode", "plan"), text("model", "Sonnet")]);
+        agent.step(Input::Spawned);
+        assert_eq!(agent.prompt("early").reply, Some(Ok(())));
+        assert_eq!(*agent.agent_state(), AgentState::starting());
+        agent.feed(&initialized(1, both()));
+        assert_eq!(*agent.agent_state(), AgentState::starting_in(StartStage::Opening));
+        agent.feed(&result(2, offering("s1")));
+        assert_eq!(*agent.agent_state(), AgentState::starting_in(StartStage::Applying));
+        assert!(!agent.sent_methods().contains(&"session/prompt"), "{:?}", agent.sent_methods());
+        agent.feed(&result(3, json!({"configOptions": config("sonnet", Some(false))})));
+        assert!(!agent.sent_methods().contains(&"session/prompt"));
+        let out = agent.feed(&result(4, json!({})));
+        assert!(ready(&agent));
+        assert_eq!(out.checkpoint, Some(Moment::BeforeRequest));
+        assert_eq!(*agent.slot(), Slot::Empty);
+        assert_eq!(agent.sent_methods().last(), Some(&"session/prompt"));
+        assert_eq!(agent.last("session/prompt")["params"]["prompt"][0]["text"], "early");
+        let prompts = agent.sent_methods().iter().filter(|method| **method == "session/prompt").count();
+        assert_eq!(prompts, 1, "sent once");
     }
 
     #[test]

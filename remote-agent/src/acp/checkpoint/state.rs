@@ -1276,7 +1276,7 @@ fn restore_lines(lines: &Map<String, Value>, bytes: &[u8]) -> Result<Lines, Unre
 #[cfg(test)]
 mod tests {
     use brindle_remote_protocol::serde_json::{self, json};
-    use brindle_transcript::{AgentState, Exit, HoldReason, Slot};
+    use brindle_transcript::{AgentState, Exit, HoldReason, Slot, StartStage};
 
     use crate::acp::reduce::{BAD_RUN_QUIET, Command, Input, step};
 
@@ -1709,7 +1709,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [json!("session/new")]
         );
-        assert_eq!(*restored.s.transcript.agent(), AgentState::Starting);
+        assert_eq!(*restored.s.transcript.agent(), AgentState::starting_in(StartStage::Opening));
         restored.feed(&result(4, json!({"sessionId": "s9"})));
         assert_eq!(
             restored.s.phase,
@@ -2366,14 +2366,38 @@ mod tests {
         );
     }
 
+    /// OpenSpec change `agents-fast-start`, decision 5: a session
+    /// checkpointed while `session/new` is out, with a prompt waiting in the
+    /// slot and the opening stage, is adopted and answered: the prompt is
+    /// sent once.
+    #[test]
+    fn a_waiting_prompt_and_the_opening_stage_survive_a_checkpoint_and_are_sent_once() {
+        let mut agent = creating();
+        assert_eq!(agent.prompt("early").reply, Some(Ok(())));
+        assert_eq!(*agent.s.transcript.agent(), AgentState::starting_in(StartStage::Opening));
+        let mut restored = Agent { s: agent.round_trip(), now: agent.now };
+        assert_eq!(restored.s, agent.s);
+        assert!(matches!(restored.s.transcript.slot(), Slot::Waiting { text, .. } if text == "early"));
+        let out = restored.feed(&result(2, json!({"sessionId": "s9"})));
+        assert_eq!(*restored.s.transcript.slot(), Slot::Empty);
+        let lines = sent(&out.stdin);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["method"], "session/prompt");
+        assert_eq!(lines[0]["params"]["sessionId"], "s9");
+    }
+
     /// A build before `agents-session-info` wrote no `retitle` in a
     /// greeting's phase: `creating()`'s base record, as it wrote it.
     #[test]
     fn a_checkpoint_from_before_titles_reads_with_no_title_capability() {
-        // This build writes the same bytes for a greeting with no title.
-        assert_eq!(hex(&encode(&creating().s).expect("it fits").bytes), PINNED_CREATING);
+        // The pinned record's log holds the bare `starting` an older build
+        // wrote (no stage): it reads as launching (OpenSpec change
+        // `agents-fast-start`, decision 4). This build's own record of the
+        // same session adds the stage, so the bytes differ by it alone.
         let before = unhex(PINNED_CREATING);
         let session = decode(&before, Instant::now()).expect("it reads");
+        assert_eq!(*session.transcript.agent(), AgentState::starting());
+        assert_eq!(*creating().s.transcript.agent(), AgentState::starting_in(StartStage::Opening));
         let Phase::Creating { greeting } = &session.phase else {
             panic!("{:?}", session.phase);
         };
@@ -2386,10 +2410,6 @@ mod tests {
             .step_by(2)
             .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).expect("hex"))
             .collect()
-    }
-
-    fn hex(bytes: &[u8]) -> String {
-        bytes.iter().map(|b| format!("{b:02x}")).collect()
     }
 
     /// `creating()`'s base record: format 2, the greeting in the phase

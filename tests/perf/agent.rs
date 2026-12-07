@@ -970,3 +970,116 @@ pub fn self_test_latency() -> Result {
     ensure!(!trickle.contains(&QUIET_REPLY.to_string()) && trickle.len() == args.len() - 2, "{trickle:?}");
     Ok(())
 }
+
+// `agent-start` (OpenSpec change `agents-fast-start`, decision 12): the
+// zone's start, as Brindle's own `agent start` line times it. One run has
+// the agent answer at once, the other holds it before `initialize` for
+// `START_HOLD`, which is how long the input should be typable ahead of
+// the agent being ready.
+
+/// How long the held run's agent waits before it answers `initialize`.
+const START_HOLD: Duration = Duration::from_millis(1_500);
+/// What the start case's `--wait-for` waits for: the first prompt, queued
+/// then sent, in the conversation.
+const START_LAST: &str = "entry 1 user \"go\"";
+
+/// The start line's times, in ms from the request.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StartTimes {
+    pub typable: f64,
+    pub ready: f64,
+}
+
+/// The `agent start zone=Z typable=T … ready=R` line Brindle logged when
+/// the start was over: `None` without one, or when the input never took
+/// keystrokes or the agent was never ready (`-` and `never`).
+pub fn start_times(log: &str) -> Option<StartTimes> {
+    let line = log.lines().find_map(|line| line.split_once("agent start ").map(|(_, rest)| rest))?;
+    let field = |key: &str| line.split(' ').find_map(|word| word.strip_prefix(key)?.strip_prefix('='))?.parse::<f64>().ok();
+    Some(StartTimes { typable: field("typable")?, ready: field("ready")? })
+}
+
+/// The script of an agent held before `initialize` until `gate` exists
+/// (`None`: not held), then ready, recording what it is sent, which ends
+/// its turn without a word.
+pub fn start_script(record: &Path, gate: Option<&Path>) -> String {
+    let mut lines = vec![format!("record {}", record.display())];
+    lines.extend(gate.map(|gate| format!("wait-file {}", gate.display())));
+    lines.extend([
+        "expect initialize".to_string(),
+        r#"respond {"protocolVersion":1,"agentInfo":{"name":"Fake Agent","version":"1.0"}}"#.to_string(),
+        "expect session/new".to_string(),
+        r#"respond {"sessionId":"s1"}"#.to_string(),
+        "expect session/prompt".to_string(),
+        r#"respond {"stopReason":"end_turn"}"#.to_string(),
+    ]);
+    lines.join("\n") + "\n"
+}
+
+/// One start: Brindle opens `Fake` with the first prompt `go` and quits on
+/// seeing it in the conversation; with `hold` the gate opens that long
+/// after the launch. The run's log gives the times.
+fn start_run(ctx: &Ctx, agent: &Path, label: &str, hold: Option<Duration>) -> Result<StartTimes> {
+    let (record, gate) = (ctx.dir.join(format!("{label}.jsonl")), ctx.dir.join(format!("{label}.gate")));
+    let script_path = ctx.dir.join(format!("{label}.script"));
+    let held = hold.map(|_| gate.as_path());
+    std::fs::write(&script_path, start_script(&record, held)).map_err(|e| format!("writing the script: {e}"))?;
+    let interval = STEP_INTERVAL.as_secs_f64().to_string();
+    let args = ["agent", "Fake", "--no-restore", "-p", "go", "--step-interval", &interval, "--wait-for", START_LAST, "--action", "quit"];
+    let mut child = spawn_env(ctx, label, &config(agent, &script_path), &args, &[RENDER_LOG])?;
+    if let Some(hold) = hold {
+        // The hold is the thing measured against: a fixed time, not a wait.
+        std::thread::sleep(hold);
+        std::fs::write(&gate, b"").map_err(|e| format!("opening the gate: {e}"))?;
+    }
+    let started = Instant::now();
+    loop {
+        if child.try_wait().map_err(|e| e.to_string())?.is_some() {
+            break;
+        }
+        if started.elapsed() > EXIT_LIMIT + hold.unwrap_or_default() {
+            end(child);
+            return Err(format!("{label}: Brindle didn't exit within {}s; see {label}.log", EXIT_LIMIT.as_secs()));
+        }
+        std::thread::sleep(POLL);
+    }
+    let log = std::fs::read_to_string(ctx.dir.join(format!("{label}.log"))).unwrap_or_default();
+    ensure!(!wait_gave_up(&log), "{label}: the prompt never showed in the conversation; see {label}.log");
+    let record = std::fs::read_to_string(&record).unwrap_or_default();
+    ensure!(prompt_recorded(&record), "{label}: the agent was never sent the prompt");
+    let logs = ctx.dir.join(label);
+    std::fs::create_dir_all(&logs).map_err(|e| format!("creating {}: {e}", logs.display()))?;
+    crate::common::server::stop(&ctx.helper, &ctx.server_dir, &logs)?;
+    start_times(&log).ok_or_else(|| format!("{label}: no `agent start` line with both times; see {label}.log"))
+}
+
+pub fn start(ctx: &Ctx) -> Result<Measured> {
+    let agent = fake_agent::find(&ctx.default_bin);
+    if let Err(why) = fake_agent::check(&agent, &ctx.default_bin) {
+        return Ok(Measured::Skip(why));
+    }
+    let instant = start_run(ctx, &agent.path, "instant", None)?;
+    let held = start_run(ctx, &agent.path, "held", Some(START_HOLD))?;
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    Ok(Measured::Start(crate::report::StartResult {
+        instant_typable_ms: instant.typable,
+        instant_ready_ms: instant.ready,
+        hold_ms: ms(START_HOLD),
+        held_typable_ms: held.typable,
+        held_ready_ms: held.ready,
+    }))
+}
+
+/// The start line's reader and the script (`--self-test`).
+pub fn self_test_start() -> Result {
+    let log = "x\nagent start zone=3 typable=32 running=41 launching=45 opening=1200 continuing=- applying=1250 ready=1310\ny";
+    ensure!(start_times(log) == Some(StartTimes { typable: 32.0, ready: 1310.0 }), "{:?}", start_times(log));
+    let never = "agent start zone=1 typable=20 running=- launching=- opening=- continuing=- applying=- ready=never";
+    ensure!(start_times(never).is_none(), "an agent that never was ready has no time");
+    ensure!(start_times("no line").is_none(), "no line");
+    let gate = Path::new("/g");
+    let held = start_script(Path::new("/r"), Some(gate));
+    ensure!(held.lines().nth(1) == Some("wait-file /g") && held.lines().nth(2) == Some("expect initialize"), "{held}");
+    ensure!(start_script(Path::new("/r"), None).lines().nth(1) == Some("expect initialize"), "an agent not held");
+    Ok(())
+}

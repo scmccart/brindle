@@ -233,7 +233,7 @@ pub(super) fn every_phase() -> Vec<AgentPhase> {
         AgentPhase::NotStarted(StartFailure::NoServer("no helper".into())),
         AgentPhase::NotStarted(StartFailure::TooOld { endpoint: "A8".into() }),
         AgentPhase::NotStarted(StartFailure::Refused { command: "fake".into(), cause: "not found".into() }),
-        AgentPhase::Live(AgentState::Starting),
+        AgentPhase::Live(AgentState::starting()),
         AgentPhase::Live(AgentState::Ready { name: None, version: None }),
         AgentPhase::Live(AgentState::LoginRequired { message: "log in".into(), methods: Vec::new() }),
         AgentPhase::Live(AgentState::Failed { message: "bad".into() }),

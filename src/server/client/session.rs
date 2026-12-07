@@ -2044,7 +2044,7 @@ mod tests {
                     stream,
                     &[
                         Event::Added { id: EntryId(1), entry: notice },
-                        Event::Agent { state: AgentState::Starting },
+                        Event::Agent { state: AgentState::starting() },
                         Event::Agent { state: ready },
                     ],
                 );
