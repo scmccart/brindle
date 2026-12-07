@@ -1227,6 +1227,11 @@ the additions listed for it.
 - `Suggestion::badge` (agents-exit-command): a muted outline `Badge` after
   a suggestion's description, which is cut before it (a row of Brindle's own
   command in the prompt input's list).
+- `InputGroupText::warning` (agents-fast-start): the text in the destructive
+  colour.
+- `PromptInput::set_reason_warning` (agents-fast-start): the reason line in
+  the destructive colour with a warning icon before it (a refused prompt:
+  one is already queued).
 
 ## Notes for component authors
 

@@ -380,6 +380,11 @@ impl ChatModel {
             self.undrawn.rows.extend(self.facts.unfinished.iter().copied());
         }
         if let Some(slot) = slot {
+            // "A prompt is already queued" is true only while one is: it
+            // goes when the queued prompt is sent or taken away.
+            if matches!(slot, Slot::Empty) && self.refusal.as_deref() == Some(super::prompt::ALREADY_QUEUED) {
+                self.refusal = None;
+            }
             self.slot = slot;
         }
         if let Some((commands, options)) = lists {

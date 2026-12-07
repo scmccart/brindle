@@ -202,6 +202,8 @@ pub struct PromptState {
     pub status: UiStatus,
     pub queued: Option<Queued>,
     pub reason: Option<SharedString>,
+    /// The reason is a refusal of what was asked, not the input's state.
+    pub warning: bool,
     pub actions: Vec<ZoneChoice>,
 }
 
@@ -249,7 +251,8 @@ pub fn prompt_state(model: &ChatModel, offer: &Offer) -> PromptState {
             Some(SharedString::from(why.text()))
         }
     };
-    PromptState { status, queued: queued_of(model.queue()), reason, actions: model.zone_choices(offer) }
+    let warning = reason.as_ref().is_some_and(|shown| model.refusal() == Some(shown.as_ref()));
+    PromptState { status, queued: queued_of(model.queue()), reason, warning, actions: model.zone_choices(offer) }
 }
 
 /// The prompt input's suggestions for the model's completion list (OpenSpec
@@ -1260,6 +1263,7 @@ impl AgentView {
             prompt.set_queued(state.queued, cx);
             prompt.set_attachments(attachments, cx);
             prompt.set_reason(state.reason, cx);
+            prompt.set_reason_warning(state.warning, cx);
             prompt.set_actions(prompt_actions(&state.actions), cx);
             // G16: a choosing agent's reason and buttons are the empty
             // state's, in the conversation's place.

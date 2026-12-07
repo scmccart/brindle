@@ -513,6 +513,7 @@ mod tests {
         zone.feed(&[queue(waiting())]);
         assert_eq!(zone.model.submit("again", false), Submit::Nothing(Why::AlreadyQueued));
         zone.feed(&[queue(Slot::Empty)]);
+        assert_eq!(zone.model.refusal(), None, "the note goes when the queued prompt is sent");
         assert_eq!(zone.model.submit("again", false), Submit::Send("again".into()), "the server queues it");
         assert_eq!(zone.model.refusal(), None);
 

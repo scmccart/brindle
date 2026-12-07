@@ -1,5 +1,7 @@
 //! Follows: https://ui.shadcn.com/docs/components/input-group
 //!
+//! Brindle addition (agents-fast-start): `InputGroupText::warning`, the text in the destructive colour.
+//!
 //! `InputGroup`: shadcn's input group, one frame around a control and its
 //! addons. The frame is `rounded-md border border-input` (`dark:bg-input/30`
 //! in a dark set) and shows the ring while its control has focus
@@ -186,11 +188,18 @@ impl RenderOnce for InputGroupTextarea {
 pub struct InputGroupText {
     text: SharedString,
     selector: &'static str,
+    warning: bool,
 }
 
 impl InputGroupText {
     pub fn new(text: impl Into<SharedString>) -> Self {
-        Self { text: text.into(), selector: "input-group-text" }
+        Self { text: text.into(), selector: "input-group-text", warning: false }
+    }
+
+    /// Brindle addition: a warning, in the destructive colour.
+    pub fn warning(mut self, warning: bool) -> Self {
+        self.warning = warning;
+        self
     }
 
     /// The debug selector it is found by in tests.
@@ -203,6 +212,8 @@ impl InputGroupText {
 impl RenderOnce for InputGroupText {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let selector = self.selector;
+        let t = cx.ui_theme();
+        let color = if self.warning { t.destructive } else { t.muted_foreground };
         // Grows from a zero basis into the row's room, so it wraps at the
         // row's width and never at a measure of its own that gpui 0.2.2 may
         // keep from a narrower pass (the wrapping text pitfall).
@@ -211,7 +222,7 @@ impl RenderOnce for InputGroupText {
             .flex_1()
             .min_w_0()
             .text_size(rems(0.875))
-            .text_color(cx.ui_theme().muted_foreground)
+            .text_color(color)
             .child(self.text)
     }
 }

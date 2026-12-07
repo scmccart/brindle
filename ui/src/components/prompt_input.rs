@@ -2,6 +2,8 @@
 //!
 //! Brindle addition (agents-exit-command): `Suggestion::badge`, a muted outline `Badge` after a suggestion's description.
 //!
+//! Brindle addition (agents-fast-start): `PromptInput::set_reason_warning`, the reason line in the destructive colour with a warning icon.
+//!
 //! `PromptInput`: AI Elements' prompt input, a [`Textarea`] with a submit
 //! button, a queue row above it and a reason line above the text, which
 //! may end with an owner's action button (OpenSpec change
@@ -303,6 +305,8 @@ pub struct PromptInput {
     /// The owner's attachments, in a row under the queue row.
     attachments: Vec<AttachmentItem>,
     reason: Option<SharedString>,
+    /// The reason is a warning: a refusal, not a state.
+    reason_warning: bool,
     /// The owner's note on where the session works: muted text in the
     /// bottom addon, with the full text in its tooltip.
     place: Option<Place>,
@@ -376,6 +380,7 @@ impl PromptInput {
             queued: None,
             attachments: Vec::new(),
             reason: None,
+            reason_warning: false,
             place: None,
             actions: Vec::new(),
             actions_hidden: false,
@@ -474,6 +479,14 @@ impl PromptInput {
     pub fn set_reason(&mut self, reason: Option<SharedString>, cx: &mut Context<Self>) {
         if self.reason != reason {
             self.reason = reason;
+            cx.notify();
+        }
+    }
+
+    /// Whether the reason is a warning (destructive colour, warning icon).
+    pub fn set_reason_warning(&mut self, warning: bool, cx: &mut Context<Self>) {
+        if self.reason_warning != warning {
+            self.reason_warning = warning;
             cx.notify();
         }
     }
@@ -1098,6 +1111,7 @@ impl Render for PromptInput {
         // their stops right after the text area.
         // It takes a line of its own in a narrow zone, the tools wrapping
         // under it.
+        let warning = self.reason_warning && self.reason.is_some();
         let reason = (!self.actions_hidden && (self.reason.is_some() || !action.is_empty())).then(|| {
             div()
                 .flex()
@@ -1105,7 +1119,12 @@ impl Render for PromptInput {
                 .gap_2()
                 .flex_1()
                 .min_w(rems(12.))
-                .child(InputGroupText::new(self.reason.clone().unwrap_or_default()).debug_selector("prompt-reason"))
+                .children(warning.then(|| Icon::TriangleAlert.size(rems(0.875)).color(cx.ui_theme().destructive)))
+                .child(
+                    InputGroupText::new(self.reason.clone().unwrap_or_default())
+                        .warning(warning)
+                        .debug_selector("prompt-reason"),
+                )
                 .children(action)
         });
         let disabled = self.status == PromptStatus::Disabled;
