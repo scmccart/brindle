@@ -147,6 +147,10 @@ An agent zone SHALL have a multi-line prompt input under the conversation, takin
 ### Requirement: The prompt's reason line fits its zone
 An agent zone's reason (why the prompt is disabled, such as `the agent needs a login`) SHALL show in the prompt input's top addon, above the text and at full opacity, before the reason's buttons, and SHALL wrap at the zone's width, in a zone of any width the tab allows and from the first frame after a split; the reason's buttons SHALL go to a line of their own when they don't fit beside it. A zone that is connecting or whose agent is starting SHALL show no reason, as its input takes a prompt.
 
+#### Scenario: Connecting after a split
+- **WHEN** an agent zone is split and the new agent zone is connecting to the terminal server
+- **THEN** its prompt input shows no reason, takes typing, and nothing in it reads one letter or one word per line
+
 #### Scenario: A reason after a split
 - **WHEN** an agent zone is split and the new agent zone shows `the agent can't be used` in its prompt input's top addon
 - **THEN** the text reads across the zone on as few lines as the zone's width allows, not one letter or one word per line

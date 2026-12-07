@@ -104,7 +104,7 @@ A client attached to a ready agent session SHALL be able to send a prompt of pla
 - **THEN** the turn ends as failed, and the transcript shows `rate limited`
 
 ### Requirement: A queue of one prompt
-A prompt sent during a turn SHALL wait in the session's queue slot, and attached clients SHALL be told. Only when the turn ends with stop reason `end_turn` and the agent ready SHALL the server send it as the next turn. While the slot holds a prompt and a turn runs, a further prompt SHALL be refused with an error saying a prompt is already queued. A prompt before the session is ready, or over 256 KiB of UTF-8, SHALL be refused with an error saying why.
+A prompt sent during a turn SHALL wait in the session's queue slot, and attached clients SHALL be told. Only when the turn ends with stop reason `end_turn` and the agent ready SHALL the server send it as the next turn. While the slot holds a prompt and a turn runs, a further prompt SHALL be refused with an error saying a prompt is already queued. A prompt over 256 KiB of UTF-8 SHALL be refused with an error saying why.
 
 #### Scenario: Prompt during a turn
 - **WHEN** a client sends a second prompt while the first turn is running, and the first turn ends with `end_turn`
@@ -115,15 +115,15 @@ A prompt sent during a turn SHALL wait in the session's queue slot, and attached
 - **THEN** it gets an error saying a prompt is already queued, and the waiting prompt and the agent are unchanged
 
 #### Scenario: Prompt before ready
-- **WHEN** a client sends a prompt before the agent has answered `session/new`
-- **THEN** it gets an error saying the agent isn't ready, and nothing is queued
+- **WHEN** a client sends a prompt before the agent has answered `initialize`, and the agent then answers `initialize` and `session/new`
+- **THEN** the client is told the prompt is waiting, the agent receives `session/prompt` only after answering `session/new`, and the client is then told the slot is empty and sees it as a user message
 
 #### Scenario: Oversized prompt
 - **WHEN** a client sends a prompt of 300 KiB
 - **THEN** it gets an error naming the 256 KiB limit, and nothing is added to the log or queued
 
 ### Requirement: A prompt that isn't sent is held
-When the turn a prompt waits for ends any other way than `end_turn` (cancelled, failed, or another stop reason), when the agent stops being ready, or when a restart loses the turn's end, the server SHALL keep the prompt in the slot as held, with the reason, and tell attached clients. It SHALL NOT send a held prompt on its own. A held prompt SHALL be in every replay and SHALL survive detaches, core restarts and upgrades.
+When the turn a prompt waits for ends any other way than `end_turn` (cancelled, failed, or another stop reason), when the agent stops being ready or its start ends before it is ready, or when a restart loses the turn's end, the server SHALL keep the prompt in the slot as held, with the reason, and tell attached clients. It SHALL NOT send a held prompt on its own. A held prompt SHALL be in every replay and SHALL survive detaches, core restarts and upgrades.
 
 #### Scenario: A failed turn holds it
 - **WHEN** a prompt is waiting and the agent answers the running prompt with a JSON-RPC error
@@ -140,6 +140,10 @@ When the turn a prompt waits for ends any other way than `end_turn` (cancelled, 
 #### Scenario: Agent stops with a prompt waiting
 - **WHEN** a prompt is waiting and the agent exits before its turn ends
 - **THEN** the client is told the prompt is held because the agent stopped, then the agent's exit
+
+#### Scenario: A start that ends with a prompt waiting
+- **WHEN** a prompt is waiting while the agent starts, and the agent exits before answering `session/new`
+- **THEN** the client is told the prompt is held because the agent stopped, then the agent's exit, and the agent never receives it
 
 ### Requirement: A held prompt is sent again or discarded by the client
 A client attached to an agent session SHALL be able to send a held prompt again: with no turn running and the agent ready it is sent as a new turn, while a turn runs it waits again, and while the agent isn't ready the request is refused. A client SHALL be able to discard a waiting or held prompt, which empties the slot. Either request with no fitting prompt in the slot SHALL be refused with an error. A new prompt with no turn running SHALL be sent and leave a held prompt held.
@@ -633,7 +637,7 @@ While the agent is logging in, a client's cancel SHALL send the agent `$/cancel_
 - **THEN** the agent state stays "login required", and the agent receives no `session/new`
 
 ### Requirement: Prompts while a login is needed
-While the agent needs a login or is logging in, prompts and resends SHALL be refused with an error saying so. A prompt whose turn failed with `-32000` SHALL end its turn as failed and SHALL never be sent again by the server. A prompt waiting at the demand SHALL be held because a login is needed, and once the agent is ready again the client SHALL be able to send it again or discard it.
+While the agent needs a login or is logging in, prompts and resends SHALL be refused with an error saying so. A prompt whose turn failed with `-32000` SHALL end its turn as failed and SHALL never be sent again by the server. A prompt waiting at a prompt's demand SHALL be held because a login is needed, and once the agent is ready again the client SHALL be able to send it again or discard it. A prompt waiting while the agent started SHALL stay waiting through its start's login.
 
 #### Scenario: Held prompt after a login
 - **WHEN** the agent answered a prompt with `-32000` while another prompt was waiting, and the client logs in successfully
@@ -646,6 +650,10 @@ While the agent needs a login or is logging in, prompts and resends SHALL be ref
 #### Scenario: Prompt while logging in
 - **WHEN** the client sends a prompt while the agent is logging in
 - **THEN** it gets an error saying the agent is logging in, and nothing is queued
+
+#### Scenario: Waiting through a start's login
+- **WHEN** a prompt is waiting while the agent starts, the agent answers `session/new` with `-32000`, the client logs in, and the agent answers the next `session/new`
+- **THEN** the prompt stays waiting through the login, and the agent receives it once, after its answer to the second `session/new`
 
 ### Requirement: A login survives core restarts and upgrades
 A core restart or an upgrade SHALL keep an agent session's login state: its methods, its login-required message, the ACP session a prompt's demand left, and a running login with its `authenticate` request id, so that the agent's answer is applied by the next core.
@@ -993,8 +1001,8 @@ A client SHALL be able to start an agent session that, once its agent has answer
 - **THEN** the agent receives `session/new`, and the session becomes ready as a newly started one does
 
 #### Scenario: A prompt before the choice
-- **WHEN** a client sends a prompt to a session that is choosing
-- **THEN** it gets an error saying the agent isn't ready
+- **WHEN** a client sends a prompt to a session that is choosing, then chooses a new conversation
+- **THEN** the client is told the prompt is waiting, and the agent receives `session/new`, then the prompt
 
 #### Scenario: A choice out of turn
 - **WHEN** a client chooses a conversation in a session whose agent is already ready
@@ -1371,7 +1379,7 @@ The server SHALL refuse, with an error saying why, a prompt with more than 8 att
 - **THEN** it gets an error saying how much the conversation's attachments hold
 
 #### Scenario: A refused prompt keeps nothing
-- **WHEN** a client attaches a text and its prompt is then refused because the agent isn't ready
+- **WHEN** a client attaches a text and its prompt is then refused because the agent needs a login
 - **THEN** no file for that text remains
 
 #### Scenario: Too many image bytes
@@ -1478,7 +1486,7 @@ When an agent session ends, the text kept for it SHALL stay for the number of da
 - **THEN** the continued agent receives the prompt with the attachment
 
 ### Requirement: A new conversation starts with its starting values
-A client starting an agent session SHALL be able to give starting values for its session options, each an option and a text or on/off value. When the agent answers `session/new`, the server SHALL set them one at a time before the agent is ready: model options first, then the rest in the order given. A value equal to the current one SHALL send nothing. Until the last is answered or skipped, prompts and option changes SHALL be refused as not ready.
+A client starting an agent session SHALL be able to give starting values for its session options, each an option and a text or on/off value. When the agent answers `session/new`, the server SHALL set them one at a time before the agent is ready: model options first, then the rest in the order given. A value equal to the current one SHALL send nothing. Until the last is answered or skipped, option changes SHALL be refused as not ready, and prompts SHALL wait.
 
 #### Scenario: Set before ready
 - **WHEN** a client starts an agent session with the values `mode` `plan` and `model` `sonnet`, and the agent answers `session/new` with mode `default` and model `opus`
@@ -1486,7 +1494,7 @@ A client starting an agent session SHALL be able to give starting values for its
 
 #### Scenario: A prompt while they are set
 - **WHEN** a client sends a prompt before the agent has answered the last starting value
-- **THEN** it gets an error saying the agent isn't ready, and the agent receives no prompt
+- **THEN** the client is told the prompt is waiting, and the agent receives it only after answering the last starting value
 
 #### Scenario: Already current
 - **WHEN** a starting value names the option's current value
@@ -1869,7 +1877,7 @@ The server SHALL refuse a request to name a conversation with an error naming th
 - **THEN** it gets an error saying the agent isn't ready
 
 ### Requirement: A continued conversation gets its option values back
-When the agent answers `session/resume` or `session/load` of the session's own conversation, the server SHALL compare each option value the conversation kept with the agent's options, and SHALL set back each that differs, one at a time, before the agent is ready. A kept value that is current SHALL send nothing. Until the last is answered or skipped, prompts and option changes SHALL be refused as not ready.
+When the agent answers `session/resume` or `session/load` of the session's own conversation, the server SHALL compare each option value the conversation kept with the agent's options, and SHALL set back each that differs, one at a time, before the agent is ready. A kept value that is current SHALL send nothing. Until the last is answered or skipped, option changes SHALL be refused as not ready, and prompts SHALL wait.
 
 #### Scenario: A resume that forgets the model and the mode
 - **WHEN** a conversation's model was `sonnet` and its mode `plan`, its agent exits, it is continued, and the new agent answers `session/resume` with the model `opus` and the mode `default`
@@ -1885,7 +1893,7 @@ When the agent answers `session/resume` or `session/load` of the session's own c
 
 #### Scenario: A prompt while they are set back
 - **WHEN** a client sends a prompt before the agent has answered the last value set back
-- **THEN** it gets an error saying the agent isn't ready, and the agent receives no prompt
+- **THEN** the client is told the prompt is waiting, and the agent receives it only after answering the last value set back
 
 ### Requirement: The order a continued conversation's values are set back in
 The values a continued conversation gets back SHALL be set model options first, then the rest in the order the conversation had them, each compared with the options as the previous answer left them.
@@ -2122,3 +2130,37 @@ A client SHALL be able to start an agent session whose working directory is requ
 #### Scenario: Not required
 - **WHEN** a client starts an agent session in `/srv/gone` without requiring it, and the host has no such directory
 - **THEN** the agent receives `session/new` with the home directory, as before
+
+### Requirement: The transcript says the start's stage
+While its agent starts, the server SHALL tell attached clients the start's stage as part of the starting agent state: launching the agent, until it answers `initialize`; opening a new conversation, once `session/new` is sent; continuing one, once `session/resume` or `session/load` is sent; or setting option values before ready, once the first is sent. A launching state SHALL encode as it did before stages existed. The stage SHALL be in every replay and SHALL survive core restarts and upgrades.
+
+#### Scenario: A new conversation's stages
+- **WHEN** a client starts an agent session with the starting value `mode` `plan`, and the agent answers `initialize`, then `session/new` with mode `default`, then the request setting the mode
+- **THEN** the client receives the agent's state as starting while launching, then starting while opening the conversation, then starting while setting option values, then ready, in that order
+
+#### Scenario: A continue's stages
+- **WHEN** a client continues an ended agent session, and the agent started again offers `session/resume`
+- **THEN** the client receives the agent's state as starting while launching, then starting while continuing the conversation, then ready
+
+#### Scenario: Encoded as before
+- **WHEN** a protocol 4 client decodes the starting agent state while launching
+- **THEN** its encoding is the same as before start stages existed
+
+#### Scenario: Across a restart
+- **WHEN** the core is killed with SIGKILL after sending `session/new`, and a client attaches the session once a new core has adopted it
+- **THEN** the replay says the agent is starting while opening the conversation, and the agent's answer is then read as before the restart
+
+### Requirement: Prompts while the agent starts
+A prompt sent while the agent starts, from its spawn until it is ready (through `initialize`, a choice of conversation, the start or continue of its conversation, the option values set before ready, and a restart after a login), SHALL wait in the queue slot, and attached clients SHALL be told. The server SHALL send it as the first turn as soon as the agent is ready. While it waits, a further prompt SHALL be refused with an error saying a prompt is already queued.
+
+#### Scenario: Prompt while launching
+- **WHEN** a client sends a prompt before the agent has answered `initialize`, and the agent then answers `initialize` and `session/new`
+- **THEN** the client is told the prompt is waiting, the agent receives `session/prompt` only after answering `session/new`, and the client is then told the slot is empty and sees it as a user message
+
+#### Scenario: Second prompt while the agent starts
+- **WHEN** a prompt is waiting while the agent starts, and a client sends another
+- **THEN** it gets an error saying a prompt is already queued, and the waiting prompt is unchanged
+
+#### Scenario: Waiting across a restart
+- **WHEN** a prompt is waiting while the agent starts, the core is killed with SIGKILL before the agent answers `session/new`, a new core adopts the session, and the agent then answers
+- **THEN** the agent receives the prompt once, after its answer to `session/new`

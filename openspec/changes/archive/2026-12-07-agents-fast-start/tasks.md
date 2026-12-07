@@ -96,8 +96,8 @@ At the end of each group, run `cargo test --workspace` and `cargo clippy --locke
 
 ## 8. Integration
 
-- [ ] 8.1 Run the `architecture-review` skill on the whole diff, and fix what it finds against `fcis R1`–`R3` and `R7`, `types R1`–`R2`, `railway R5`, `process R2`, `R4`–`R6`, `R12` and `R13`, and `testing R7` and `R14`.
-- [ ] 8.2 Run `cargo test --workspace`, clippy and the whole e2e suite under `scripts/with-xvfb`, and check they pass. Ask the Linux machine's session for the Linux runs when working from Windows.
+- [x] 8.1 Run the `architecture-review` skill on the whole diff, and fix what it finds against `fcis R1`–`R3` and `R7`, `types R1`–`R2`, `railway R5`, `process R2`, `R4`–`R6`, `R12` and `R13`, and `testing R7` and `R14`.
+- [x] 8.2 Run `cargo test --workspace`, clippy and the whole e2e suite under `scripts/with-xvfb`, and check they pass. Ask the Linux machine's session for the Linux runs when working from Windows.
 
 ## 9. Manual checks
 
