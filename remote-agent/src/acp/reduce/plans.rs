@@ -16,7 +16,7 @@ use crate::acp::forms::PlanChange;
 use crate::acp::limits::{MAX_PLAN_ID, MAX_PLAN_NAME};
 
 use super::text::cut_at;
-use super::{Moment, Phase, Refused, Replay, Step};
+use super::{Moment, Phase, Refused, Replay, ReplayEnd, Step};
 
 impl Step<'_> {
     /// A plan the agent sent or removed.
@@ -155,6 +155,7 @@ impl Step<'_> {
             self.s.phase,
             Phase::Loading {
                 replay: Replay::Muted { .. },
+                end: ReplayEnd::Open,
                 ..
             }
         )
@@ -608,7 +609,7 @@ mod tests {
         agent.feed(&named("old", &three()));
         assert_eq!(ids(&agent), ["old"]);
         agent.s.dismissed.insert("gone".into(), checklist("gone", Vec::new()));
-        agent.cmd(Command::Choose { conversation: None });
+        agent.choose(None);
         let id = agent.last("session/new")["id"].as_u64().expect("an id");
         let out = agent.feed(&result(id, json!({"sessionId": "s9"})));
         assert!(out.events.contains(&Event::PlanRemoved { id: "old".into() }), "{:?}", shape(&out.events));

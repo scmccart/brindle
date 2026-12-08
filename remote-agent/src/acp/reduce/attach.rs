@@ -515,7 +515,7 @@ mod tests {
     // --- through the reducer -------------------------------------------
 
     use brindle_remote_protocol::serde_json::{Value, json};
-    use brindle_transcript::{Entry, HoldReason, NoticeLevel, Slot, StopReason};
+    use brindle_transcript::{Entry, EntryId, HoldReason, NoticeLevel, Slot, StopReason};
 
     use super::super::harness::{Agent, result};
     use crate::acp::limits::MAX_PROMPT;
@@ -572,6 +572,75 @@ mod tests {
                 attachments: vec![small, link("~/a.rs")]
             }]
         );
+    }
+
+    /// `agents-air-extensions` decision 13: `AGENT_RETRY` sends a user
+    /// entry's text and attachments again as a new entry, built at send
+    /// time, and the new entry is one more reference to the kept text.
+    #[test]
+    fn a_retry_sends_the_entry_again_with_its_attachments() {
+        let mut agent = embeds();
+        let small = kept(&mut agent, 1, "ok\n");
+        say(&mut agent, "why?", vec![small.clone(), link("~/a.rs")]);
+        let first = agent.last("session/prompt")["params"]["prompt"].clone();
+        let id = agent.last("session/prompt")["id"].as_u64().expect("an id");
+        agent.feed(&result(id, json!({"stopReason": "end_turn"})));
+        let entry = agent.s.transcript().entries().next().map(|(id, _)| id).expect("an entry");
+        assert_eq!(agent.s.entry_texts(entry), [AttachmentId(1)]);
+        let out = agent.cmd(Command::Retry { entry });
+        assert_eq!(out.reply, Some(Ok(())));
+        assert_eq!(agent.last("session/prompt")["params"]["prompt"], first);
+        let users: Vec<Entry> =
+            agent.entries().into_iter().filter(|held| matches!(held, Entry::User { .. })).collect();
+        assert_eq!(users.len(), 2);
+        assert_eq!(users[0], users[1]);
+        assert!(agent.s.referenced().contains(&AttachmentId(1)));
+        assert_eq!(
+            agent
+                .entries()
+                .iter()
+                .filter(|held| kept_ids(held.attachments()).any(|kept| kept == AttachmentId(1)))
+                .count(),
+            2
+        );
+    }
+
+    /// Each refusal says why, and sends nothing.
+    #[test]
+    fn a_retry_is_refused_unless_a_user_entry_can_be_sent_now() {
+        let mut agent = embeds();
+        say(&mut agent, "first", Vec::new());
+        let user = agent.s.transcript().entries().next().map(|(id, _)| id).expect("an entry");
+        let sent = agent.sent.len();
+        // A turn runs.
+        assert_eq!(agent.cmd(Command::Retry { entry: user }).reply, Some(Err(Refused::TurnRunning)));
+        let id = agent.last("session/prompt")["id"].as_u64().expect("an id");
+        agent.feed(&super::super::harness::said("Done."));
+        agent.feed(&result(id, json!({"stopReason": "end_turn"})));
+        // Not a user entry, and an entry the log doesn't hold.
+        let (reply_entry, _) = agent.last_entry();
+        for entry in [reply_entry, EntryId(99)] {
+            let refused = agent.cmd(Command::Retry { entry }).reply;
+            assert_eq!(refused, Some(Err(Refused::NotAPrompt { entry })));
+        }
+        assert_eq!(Refused::NotAPrompt { entry: EntryId(99) }.to_string(), "entry 99 isn't a prompt the log holds");
+        // The agent isn't ready.
+        agent.exit();
+        assert_eq!(agent.cmd(Command::Retry { entry: user }).reply, Some(Err(Refused::Exited)));
+        assert_eq!(agent.sent.len(), sent, "a refused retry sends nothing");
+    }
+
+    #[test]
+    fn a_retry_is_refused_while_a_prompt_waits() {
+        let mut agent = embeds();
+        say(&mut agent, "first", Vec::new());
+        let user = agent.s.transcript().entries().next().map(|(id, _)| id).expect("an entry");
+        say(&mut agent, "next", Vec::new());
+        let id = agent.last("session/prompt")["id"].as_u64().expect("an id");
+        // Cancelled, the waiting prompt is held.
+        agent.feed(&result(id, json!({"stopReason": "refusal"})));
+        assert!(matches!(agent.s.transcript().slot(), Slot::Held { .. }));
+        assert_eq!(agent.cmd(Command::Retry { entry: user }).reply, Some(Err(Refused::AlreadyQueued)));
     }
 
     fn sees() -> Agent {

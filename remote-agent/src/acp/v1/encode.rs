@@ -18,7 +18,7 @@
 //! JSON's own escaping, so no line holds a raw newline, and a request id
 //! from the agent is echoed as it was sent.
 
-use brindle_remote_protocol::client::OptionValue;
+use brindle_remote_protocol::client::{OptionValue, Suggestions};
 use brindle_remote_protocol::serde_json::Value;
 
 use crate::acp::envelope::Id;
@@ -63,13 +63,15 @@ pub fn encode(request: Request<'_>) -> Vec<u8> {
             id,
             cwd,
             directories,
+            suggestions,
         } => call(
             id,
             "session/new",
             &format!(
-                r#"{{"cwd":{}{},"mcpServers":[]}}"#,
+                r#"{{"cwd":{}{},"mcpServers":[]{}}}"#,
                 quote(cwd),
-                additional(directories)
+                additional(directories),
+                predictions(suggestions)
             ),
         ),
         Request::Continue {
@@ -78,13 +80,15 @@ pub fn encode(request: Request<'_>) -> Vec<u8> {
             session,
             cwd,
             directories,
+            suggestions,
         } => {
             let method = continue_method(how);
             let params = format!(
-                r#"{{"sessionId":{},"cwd":{}{},"mcpServers":[]}}"#,
+                r#"{{"sessionId":{},"cwd":{}{},"mcpServers":[]{}}}"#,
                 quote(session),
                 quote(cwd),
-                additional(directories)
+                additional(directories),
+                predictions(suggestions)
             );
             call(id, method, &params)
         }
@@ -291,6 +295,17 @@ fn additional(directories: &[String]) -> String {
     }
     let quoted: Vec<String> = directories.iter().map(|dir| quote(dir)).collect();
     format!(r#","additionalDirectories":[{}]"#, quoted.join(","))
+}
+
+/// A session request's `_meta` asking claude-agent-acp not to predict the
+/// next prompt, with its comma, when the predictions are off; nothing when
+/// they are on, so the line is as before (`agents-air-extensions`,
+/// decision 8).
+fn predictions(suggestions: Suggestions) -> &'static str {
+    match suggestions {
+        Suggestions::On => "",
+        Suggestions::Off => r#","_meta":{"claudeCode":{"options":{"promptSuggestions":false}}}"#,
+    }
 }
 
 /// A request of the core's, by its id.
@@ -503,6 +518,7 @@ mod tests {
                 id: 2,
                 cwd: "/w",
                 directories: &dirs,
+                suggestions: Suggestions::On,
             })),
             "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":\
              {\"cwd\":\"/w\",\"additionalDirectories\":[\"/home/u/.cache/brindle/attachments/s1\"],\"mcpServers\":[]}}\n"
@@ -512,6 +528,7 @@ mod tests {
                 id: 2,
                 cwd: "/w",
                 directories: &[],
+                suggestions: Suggestions::On,
             })),
             "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":\
              {\"cwd\":\"/w\",\"mcpServers\":[]}}\n"
@@ -523,16 +540,54 @@ mod tests {
                 session: "s1",
                 cwd: "/w",
                 directories: &dirs,
+                suggestions: Suggestions::On,
             })),
             "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/resume\",\"params\":\
              {\"sessionId\":\"s1\",\"cwd\":\"/w\",\"additionalDirectories\":[\"/home/u/.cache/brindle/attachments/s1\"],\"mcpServers\":[]}}\n"
         );
         for line in [
-            encode(Request::NewSession { id: 2, cwd: "/w", directories: &dirs }),
-            encode(Request::Continue { id: 3, how: Continued::Load, session: "s1", cwd: "/w", directories: &dirs }),
+            encode(Request::NewSession { id: 2, cwd: "/w", directories: &dirs, suggestions: Suggestions::On }),
+            encode(Request::Continue {
+                id: 3,
+                how: Continued::Load,
+                session: "s1",
+                cwd: "/w",
+                directories: &dirs,
+                suggestions: Suggestions::On,
+            }),
         ] {
             let value: serde_json::Value = serde_json::from_slice(&line).unwrap();
             assert_eq!(value["params"]["additionalDirectories"][0], dirs[0].as_str());
+        }
+    }
+
+    /// With the predictions off (`agents-air-extensions`, decision 8), each
+    /// start asks claude-agent-acp not to make them; on, the line is as
+    /// before.
+    #[test]
+    fn session_requests_turn_the_predicted_prompt_off_when_asked() {
+        assert_eq!(
+            text(encode(Request::NewSession {
+                id: 2,
+                cwd: "/w",
+                directories: &[],
+                suggestions: Suggestions::Off,
+            })),
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":\
+             {\"cwd\":\"/w\",\"mcpServers\":[],\"_meta\":{\"claudeCode\":{\"options\":{\"promptSuggestions\":false}}}}}\n"
+        );
+        for how in [Continued::Resume, Continued::Load] {
+            let line = encode(Request::Continue {
+                id: 3,
+                how,
+                session: "s1",
+                cwd: "/w",
+                directories: &[],
+                suggestions: Suggestions::Off,
+            });
+            let value: serde_json::Value = serde_json::from_slice(&line).unwrap();
+            assert_eq!(value["params"]["_meta"]["claudeCode"]["options"]["promptSuggestions"], false);
+            assert_eq!(value["params"]["sessionId"], "s1");
         }
     }
 

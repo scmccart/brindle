@@ -312,6 +312,21 @@ impl Agent {
         self
     }
 
+    /// Whether this agent's predicted next prompt is asked for and kept
+    /// (`SPAWN_AGENT`'s `suggestions`; OpenSpec change
+    /// `agents-air-extensions`, decision 8).
+    pub(super) fn suggesting(mut self, suggestions: client::Suggestions) -> Self {
+        self.set_suggestions(suggestions);
+        self
+    }
+
+    /// Sets what [`Agent::suggesting`] sets, as a restart says.
+    pub(super) fn set_suggestions(&mut self, suggestions: client::Suggestions) {
+        if let Some(acp) = self.running() {
+            acp.set_suggestions(suggestions);
+        }
+    }
+
     /// Sets what [`Agent::offering`] sets; logged when an environment too
     /// large to keep withholds them.
     pub(super) fn offer_terminals(&mut self, env: Option<&BTreeMap<String, String>>) {
@@ -512,7 +527,8 @@ fn marked(input: &Input<'_>, marker: Option<&[u8]>) -> bool {
             | Command::Choose { .. }
             | Command::SetOption { .. }
             | Command::SetTitle { .. }
-            | Command::DismissPlan { .. },
+            | Command::DismissPlan { .. }
+            | Command::Retry { .. },
         )
         | Input::Fault { .. }
         | Input::Terminal { .. }
@@ -597,6 +613,7 @@ impl AgentCommand {
             session: choose.session,
             command: Command::Choose {
                 conversation: choose.conversation,
+                suggestions: choose.suggestions,
             },
         }
     }
@@ -1333,6 +1350,7 @@ impl<L: EventLoop> Core<L> {
         // The new agent is offered terminals as the restart says, from its
         // own environment (`agents-client-terminals` decision 1).
         let offer = restart.restart.terminals.then(|| restart.restart.env.clone());
+        let suggestions = restart.restart.suggestions;
         session.life = Life::Restarting {
             restart,
             stage: RestartStage::Waiting,
@@ -1340,6 +1358,7 @@ impl<L: EventLoop> Core<L> {
         if let Some(agent) = session.agent() {
             agent.restarted();
             agent.offer_terminals(offer.as_ref());
+            agent.set_suggestions(suggestions);
         }
     }
 

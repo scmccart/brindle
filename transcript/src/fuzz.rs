@@ -1504,7 +1504,7 @@ fn the_fold_never_holds_tool_content_past_its_bounds() {
                 .entries()
                 .filter(|(_, entry)| matches!(entry, Entry::Tool { .. }))
                 .map(|(id, _)| id)
-                .last();
+                .next_back();
             let event = match (rng.below(4), tool) {
                 (0, _) | (_, None) => {
                     let entry = big_tool(&mut rng);

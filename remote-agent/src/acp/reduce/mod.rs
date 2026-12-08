@@ -54,7 +54,7 @@ use std::fmt;
 use std::time::{Duration, Instant};
 
 use brindle_remote_protocol::RequestId;
-use brindle_remote_protocol::client::{OptionValue, StartingOption};
+use brindle_remote_protocol::client::{OptionValue, StartingOption, Suggestions};
 use brindle_remote_protocol::serde_json::Value;
 use brindle_transcript::{
     AgentState, Attachment, AttachmentId, Citation, Conversation, Entry, EntryId, Event, LoginMethod,
@@ -77,6 +77,8 @@ use tools::placeholder;
 pub use attach::Store;
 
 pub mod attach;
+mod compaction;
+mod failures;
 mod info;
 mod lifecycle;
 mod list;
@@ -87,6 +89,7 @@ mod plans;
 mod rename;
 mod restore;
 mod starting;
+mod suggestion;
 mod terminals;
 mod text;
 mod tools;
@@ -95,7 +98,7 @@ mod turn;
 #[cfg(test)]
 mod harness;
 
-pub use lifecycle::{Applied, Greeting, Log, Phase, Replay, Start};
+pub use lifecycle::{Applied, Greeting, Log, Phase, Replay, ReplayEnd, Start};
 pub use restore::KeptValue;
 pub use list::ListAnswer;
 pub use login::{AfterLogin, Login};
@@ -155,6 +158,24 @@ pub(in crate::acp) struct Process {
     pub(in crate::acp) bad: Option<BadRun>,
     /// The tool calls and open outputs by the agent's ids.
     pub(in crate::acp) book: ToolBook,
+    /// Whether this agent sent ACP's own predicted prompt
+    /// (`agents-air-extensions`, decision 8): from then on its `_meta`
+    /// form is ignored. Not checkpointed.
+    pub(in crate::acp) standard_seen: StandardSeen,
+}
+
+/// Whether an agent process sent ACP's own `prompt_suggestions_update`
+/// (`agents-air-extensions`, decision 8). Never checkpointed: after a core
+/// restart a `_meta` form read before the next standard update carries the
+/// same text as it, so nothing shows twice. Always equal, as `DiffMemo` is,
+/// so a restored session equals the live one it came from.
+#[derive(Debug, Clone, Copy, Default)]
+pub(in crate::acp) struct StandardSeen(pub(in crate::acp) bool);
+
+impl PartialEq for StandardSeen {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 impl Process {
@@ -172,6 +193,7 @@ impl Process {
             run: None,
             bad: None,
             book: ToolBook::starting_at(epoch),
+            standard_seen: StandardSeen::default(),
         }
     }
 }
@@ -198,6 +220,10 @@ pub struct AgentSession {
     /// Whether the continue out was chosen in [`Phase::Choosing`]: its
     /// refusal returns there, with the agent's message (decision 11).
     pub(super) chose: bool,
+    /// Whether the agent's predicted next prompt is asked for and kept
+    /// (OpenSpec change `agents-air-extensions`, decision 8): set by the
+    /// spawn, a choice and a restart, checkpointed.
+    pub(super) suggestions: Suggestions,
     /// How each held option is set, by its id (OpenSpec change
     /// `agents-commands`, decision 3): opaque here, compared whole and
     /// handed back to the dialect. Emptied with the options.
@@ -284,6 +310,7 @@ impl AgentSession {
             methods: Vec::new(),
             lists: false,
             chose: false,
+            suggestions: Suggestions::On,
             keys: BTreeMap::new(),
             modes: BTreeMap::new(),
             store: Store::default(),
@@ -303,6 +330,30 @@ impl AgentSession {
     /// conversation (`SPAWN_AGENT`'s `options`).
     pub fn with_starting(self, starting: Vec<StartingOption>) -> Self {
         Self { starting, ..self }
+    }
+
+    /// Whether the agent's predicted next prompt is asked for and kept
+    /// (`SPAWN_AGENT`'s, `AGENT_CHOOSE`'s and `AGENT_RESTART`'s
+    /// `suggestions`; OpenSpec change `agents-air-extensions`, decision 8):
+    /// the next start or continue the session sends asks as it says. The
+    /// agent's own setting changes only with that request, since ACP can't
+    /// change it in a running session.
+    pub fn set_suggestions(&mut self, suggestions: Suggestions) {
+        self.suggestions = suggestions;
+    }
+
+    /// The kept texts and images user entry `entry` names: what the core's
+    /// shell reads into [`AgentSession::texts`] and [`AgentSession::images`]
+    /// before it steps an `AGENT_RETRY` of it (`agents-air-extensions`,
+    /// decision 13). None for any other entry.
+    // Read by the core's `AGENT_RETRY` from task 5.6 of
+    // `agents-air-extensions` on.
+    #[allow(dead_code)]
+    pub fn entry_texts(&self, entry: EntryId) -> Vec<AttachmentId> {
+        self.transcript
+            .entry(entry)
+            .map(|entry| attach::kept_ids(entry.attachments()).collect())
+            .unwrap_or_default()
     }
 
     pub fn transcript(&self) -> &Transcript {
@@ -489,8 +540,12 @@ pub enum Command {
         cursor: Option<String>,
     },
     /// `AGENT_CHOOSE`: continue `conversation` in the session's directory,
-    /// or start a new one with none.
-    Choose { conversation: Option<String> },
+    /// or start a new one with none; `suggestions` as the choice says
+    /// (OpenSpec change `agents-air-extensions`, decision 8).
+    Choose {
+        conversation: Option<String>,
+        suggestions: Suggestions,
+    },
     /// `AGENT_SET_OPTION`: set the session option `option` to `value`
     /// (OpenSpec change `agents-commands`, decision 4).
     SetOption { option: String, value: OptionValue },
@@ -500,6 +555,13 @@ pub enum Command {
     /// `AGENT_DISMISS_PLAN`: put away plan `plan`, or every plan with none
     /// (OpenSpec change `agents-plans`, decision 4).
     DismissPlan { plan: Option<String> },
+    /// `AGENT_RETRY`: send user entry `entry`'s text and attachments again
+    /// as a new prompt (OpenSpec change `agents-air-extensions`, decision
+    /// 13).
+    // Stepped by the core's `AGENT_RETRY` from task 5.6 of
+    // `agents-air-extensions` on; the reducer's tests step it today.
+    #[allow(dead_code)]
+    Retry { entry: EntryId },
 }
 
 impl Command {
@@ -598,6 +660,11 @@ pub enum Refused {
     /// An `AGENT_DISMISS_PLAN` naming a plan the session doesn't hold, or,
     /// with none named, while it holds none (`agents-plans`).
     NoSuchPlan { id: Option<String> },
+    /// An `AGENT_RETRY` naming an entry that isn't a user entry the log
+    /// holds (`agents-air-extensions`, decision 13).
+    NotAPrompt { entry: EntryId },
+    /// An `AGENT_RETRY` while a turn runs.
+    TurnRunning,
 }
 
 impl fmt::Display for Refused {
@@ -675,6 +742,8 @@ impl fmt::Display for Refused {
             ),
             Self::NoSuchPlan { id: Some(id) } => write!(f, "the session has no plan {id:?}"),
             Self::NoSuchPlan { id: None } => f.write_str("the session has no plan"),
+            Self::NotAPrompt { entry } => write!(f, "entry {entry} isn't a prompt the log holds"),
+            Self::TurnRunning => f.write_str("a turn is running"),
         }
     }
 }
@@ -1320,17 +1389,37 @@ impl Step<'_> {
         }
     }
 
+    /// Whether a muted replay runs, counting nothing.
+    fn muted_replay(&self) -> bool {
+        matches!(
+            self.s.phase,
+            Phase::Loading {
+                replay: Replay::Muted { .. },
+                end: ReplayEnd::Open,
+                ..
+            }
+        )
+    }
+
     /// Counts an update of a muted replay, saying whether it was one.
     fn mute(&mut self) -> bool {
         match &mut self.s.phase {
             Phase::Loading {
                 replay: Replay::Muted { updates },
+                end: ReplayEnd::Open,
                 ..
             } => {
                 *updates = updates.saturating_add(1);
                 true
             }
+            // Past the replay's end, updates are live ones
+            // (`agents-air-extensions`, decision 10).
             Phase::Loading {
+                replay: Replay::Muted { .. },
+                end: ReplayEnd::Seen,
+                ..
+            }
+            | Phase::Loading {
                 replay: Replay::Shown,
                 ..
             }
@@ -1408,6 +1497,9 @@ impl Step<'_> {
             | Update::ToolChanged(_)
             | Update::SessionInfo(_)
             | Update::Usage(_)
+            | Update::Compaction(_)
+            | Update::CompactionChunk { .. }
+            | Update::Suggested { .. }
             | Update::Ignored { .. }) => update,
         };
         if self.mute() {
@@ -1424,6 +1516,9 @@ impl Step<'_> {
             Update::ThoughtChunk(content) => self.chunk(RunKind::Thought, content),
             Update::ToolCall(call) => self.tool_call(call),
             Update::ToolChanged(change) => self.tool_change(change),
+            Update::Compaction(form) => self.compaction(form),
+            Update::CompactionChunk { compaction, content } => self.compaction_chunk(&compaction, content),
+            Update::Suggested { text, from } => self.suggested(text, from),
             // Applied above.
             Update::SessionInfo(_)
             | Update::Commands { .. }
@@ -1520,10 +1615,14 @@ impl Step<'_> {
             Command::Answer { entry, option } => self.answer(entry, option),
             Command::Login { method } => self.login(method),
             Command::List { req, cursor } => self.list(req, cursor),
-            Command::Choose { conversation } => self.choose_conversation(conversation),
+            Command::Choose {
+                conversation,
+                suggestions,
+            } => self.choose_conversation(conversation, suggestions),
             Command::SetOption { option, value } => self.set_option(option, value),
             Command::SetTitle { title } => self.set_title(&title),
             Command::DismissPlan { plan } => self.dismiss_plan(plan),
+            Command::Retry { entry } => self.retry(entry),
         };
         self.out.reply = Some(reply);
     }
@@ -1666,9 +1765,8 @@ fn oversized(event: &Event, len: usize, limit: usize) -> String {
 fn text_len(entry: &Entry) -> Option<usize> {
     match entry {
         Entry::User { text, .. } | Entry::Agent { text, .. } | Entry::Thought { text } | Entry::Relayed { text } => Some(text.len()),
-        // agents-air-extensions: group 3 (3.13) grows a compaction's summary
-        // through the chunk run; until then neither new kind is a text entry
-        // here.
+        // A compaction's summary grows by its own updates, never the chunk
+        // run (`compaction.rs`).
         Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } | Entry::Failure(_) | Entry::Compaction { .. } => None,
     }
 }
@@ -1697,6 +1795,7 @@ mod tests {
         PermissionOption, PermissionOutcome, PlanBody, RAW_LIMIT, SessionOption, StopReason, TEXT_CHUNK,
         ToolItem, ToolKind, ToolStatus,
     };
+    use brindle_transcript::{CompactionStatus, CompactionTrigger, OptionChoice, ToolHint};
 
     use super::super::envelope::Id;
     use super::super::limits::{FIELD_LIMIT, MAX_PERMISSION_NAME, MAX_PERMISSION_OPTIONS};
@@ -2525,29 +2624,174 @@ mod tests {
 
     /// Each AIR capture replays through the capture reader with no fault,
     /// its session ready and its last turn ended.
+    /// An AIR capture replayed. The script ran in a Windows temp directory,
+    /// and mcp-skill named its MCP server: the core sends neither.
+    fn air_replay(log: &[u8]) -> Agent {
+        let log: Vec<u8> = log
+            .split(|b| *b == b'\n')
+            .map(|line| match line.strip_prefix(b"c>a\t").map(serde_json::from_slice::<Value>) {
+                Some(Ok(mut sent)) if sent["method"] == "session/new" => {
+                    sent["params"] = json!({"cwd": "/home/user/scratch", "mcpServers": []});
+                    [&b"c>a\t"[..], sent.to_string().as_bytes()].concat()
+                }
+                _ => line.to_vec(),
+            })
+            .collect::<Vec<_>>()
+            .join(&b'\n');
+        replay(&log, |_| {})
+    }
+
+    fn air_capture(name: &str) -> Agent {
+        let (_, log) = AIR_CAPTURES.iter().find(|(own, _)| *own == name).expect("a capture");
+        air_replay(log)
+    }
+
+    fn tool_entries(agent: &Agent) -> Vec<Entry> {
+        agent.entries().into_iter().filter(|entry| matches!(entry, Entry::Tool { .. })).collect()
+    }
+
     #[test]
     fn every_air_capture_replays() {
         for (name, log) in AIR_CAPTURES {
-            // The script ran in a Windows temp directory, and mcp-skill
-            // named its MCP server: the core sends neither.
-            let log: Vec<u8> = log
-                .split(|b| *b == b'\n')
-                .map(|line| match line.strip_prefix(b"c>a\t").map(serde_json::from_slice::<Value>) {
-                    Some(Ok(mut sent)) if sent["method"] == "session/new" => {
-                        sent["params"] = json!({"cwd": "/home/user/scratch", "mcpServers": []});
-                        [&b"c>a\t"[..], sent.to_string().as_bytes()].concat()
-                    }
-                    _ => line.to_vec(),
-                })
-                .collect::<Vec<_>>()
-                .join(&b'\n');
-            let agent = replay(&log, |_| {});
+            let agent = air_replay(log);
             assert!(matches!(agent.s.phase(), Phase::Ready { .. }), "{name}: {:?}", agent.s.phase());
             // The options scenario sends no prompt.
             let ended = matches!(agent.turn_state(), TurnState::Ended { .. });
             let idle = name.ends_with("options") && matches!(agent.turn_state(), TurnState::Idle);
             assert!(ended || idle, "{name}: {:?}", agent.turn_state());
         }
+    }
+
+    /// Task 3.4: the Write and Edit capture's patches are diffs, never the
+    /// placeholder; without AIR, its texts are diffed as before.
+    #[test]
+    fn the_edit_and_write_captures_patches_are_diffs() {
+        for name in ["air-edit-write", "air-old-edit-write"] {
+            let agent = air_capture(name);
+            let items: Vec<ToolItem> = tool_entries(&agent).iter().flat_map(content_of).collect();
+            let diffs: Vec<&FileChange> = items
+                .iter()
+                .filter_map(|item| match item {
+                    ToolItem::Diff(change) => Some(change),
+                    ToolItem::Text { .. } | ToolItem::Output(_) => None,
+                })
+                .collect();
+            assert!(diffs.len() >= 2, "{name}: {items:?}");
+            assert!(diffs.iter().any(|change| change.op == FileOp::Add), "{name}: {diffs:?}");
+            assert!(diffs.iter().any(|change| change.op == FileOp::Modify), "{name}: {diffs:?}");
+            assert!(diffs.iter().all(|change| !change.hunks.is_empty()), "{name}: {diffs:?}");
+            assert!(
+                !items.iter().any(|item| matches!(item, ToolItem::Text { text, .. } if text.contains("couldn't be shown"))),
+                "{name}"
+            );
+        }
+    }
+
+    /// Task 3.12: the Bash capture's `commandTitle`, and the MCP and Skill
+    /// capture's hints and skill marks.
+    #[test]
+    fn the_captures_hints_are_kept() {
+        let hints = |agent: &Agent| -> Vec<ToolHint> {
+            tool_entries(agent)
+                .into_iter()
+                .filter_map(|entry| match entry {
+                    Entry::Tool { hint, .. } => hint,
+                    other => panic!("{other:?}"),
+                })
+                .collect()
+        };
+        let bash = hints(&air_capture("air-bash"));
+        assert!(
+            bash.iter().any(|hint| matches!(hint, ToolHint::Command { description } if !description.is_empty())),
+            "{bash:?}"
+        );
+        let agent = air_capture("air-mcp-skill");
+        let found = hints(&agent);
+        assert!(found.iter().any(|hint| matches!(hint, ToolHint::Mcp { .. })), "{found:?}");
+        assert!(found.iter().any(|hint| matches!(hint, ToolHint::Skill { .. })), "{found:?}");
+        assert!(agent.s.transcript().commands().iter().any(|command| command.skill.is_some()));
+        // Without AIR, nothing is hinted.
+        for name in ["air-old-bash", "air-old-mcp-skill"] {
+            assert!(hints(&air_capture(name)).is_empty(), "{name}");
+        }
+    }
+
+    /// Task 3.5: ExitPlanMode's permission takes the record's title.
+    #[test]
+    fn the_plan_captures_permission_reads_ready_to_code() {
+        let agent = air_capture("air-plan");
+        let titles: Vec<String> = agent
+            .entries()
+            .into_iter()
+            .filter_map(|entry| match entry {
+                Entry::Permission { title, .. } => Some(title),
+                Entry::User { .. }
+                | Entry::Agent { .. }
+                | Entry::Thought { .. }
+                | Entry::Relayed { .. }
+                | Entry::Tool { .. }
+                | Entry::Notice { .. }
+                | Entry::Failure(_)
+                | Entry::Compaction { .. } => None,
+            })
+            .collect();
+        assert!(titles.iter().any(|title| title == "Ready to code?"), "{titles:?}");
+    }
+
+    /// Task 3.7: the `/compact` capture is one compaction entry, completed,
+    /// with its summary and the record's facts; without AIR, none.
+    #[test]
+    fn the_compact_capture_is_one_completed_compaction() {
+        let agent = air_capture("air-compact");
+        let compactions: Vec<Entry> =
+            agent.entries().into_iter().filter(|entry| matches!(entry, Entry::Compaction { .. })).collect();
+        let [Entry::Compaction { status, facts, summary, error, .. }] = &compactions[..] else {
+            panic!("{compactions:?}");
+        };
+        assert_eq!(*status, CompactionStatus::Completed);
+        assert_eq!(facts.trigger, Some(CompactionTrigger::Manual));
+        assert!(facts.before.is_some() && facts.after.is_some() && facts.took_ms.is_some(), "{facts:?}");
+        assert!(!summary.is_empty());
+        assert_eq!(*error, None);
+        let old = air_capture("air-old-compact");
+        assert!(!old.entries().iter().any(|entry| matches!(entry, Entry::Compaction { .. })));
+    }
+
+    /// Task 3.8: in the suggestion capture's two turns no prediction
+    /// arrived in either form (design, "Captures"), so the session holds
+    /// none and no `Suggested` was sent; the forms' tests are synthetic
+    /// (`suggestion.rs`).
+    #[test]
+    fn the_suggestion_capture_predicts_nothing() {
+        for name in ["air-suggestion", "air-old-suggestion"] {
+            let agent = air_capture(name);
+            assert!(!agent.events.iter().any(|event| matches!(event, Event::Suggested { .. })), "{name}");
+            assert_eq!(agent.s.transcript().suggestion(), None, "{name}");
+        }
+    }
+
+    /// Task 3.10: the options capture's recommendation, efforts and mode
+    /// kinds are kept.
+    #[test]
+    fn the_options_capture_keeps_recommendations_efforts_and_mode_kinds() {
+        let agent = air_capture("air-options");
+        let options = agent.s.transcript().options();
+        let model = options.iter().find(|option| option.category == OptionCategory::Model).expect("a model");
+        assert_eq!(model.recommended.as_deref(), Some("opus"), "{model:?}");
+        let choices = |option: &SessionOption| match &option.kind {
+            OptionControl::Select { choices, .. } => choices.clone(),
+            OptionControl::Toggle { .. } => Vec::new(),
+        };
+        assert!(choices(model).iter().any(|choice| choice.efforts.is_some()), "{model:?}");
+        let modes: Vec<OptionChoice> = options
+            .iter()
+            .filter(|option| option.category == OptionCategory::Mode)
+            .flat_map(choices)
+            .collect();
+        assert!(modes.iter().any(|choice| choice.mode.is_some()), "{modes:?}");
+        // Without AIR, none.
+        let old = air_capture("air-old-options");
+        assert!(old.s.transcript().options().iter().all(|option| option.recommended.is_none()));
     }
 
     // --- the plan captures (`agents-plans` tasks 1.1 and 2.5) -------------

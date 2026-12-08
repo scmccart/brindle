@@ -562,7 +562,7 @@ impl Transcript {
     }
 
     /// The kept entries, oldest first.
-    pub fn entries(&self) -> impl Iterator<Item = (EntryId, &Entry)> {
+    pub fn entries(&self) -> impl DoubleEndedIterator<Item = (EntryId, &Entry)> {
         self.entries.iter().map(|kept| (kept.id, &kept.entry))
     }
 

@@ -17,6 +17,7 @@ use brindle_transcript::{
 use crate::acp::envelope::RpcError;
 
 use super::lifecycle::{Applied, Greeting, Phase};
+use super::options::default_met;
 use super::{Moment, Step};
 
 /// Why a starting value can't be set: its text is the notice the log gets.
@@ -143,6 +144,25 @@ pub(super) fn resolve(
     }
 }
 
+/// Whether a starting value is already met though no choice matches it
+/// (`agents-air-extensions`, decision 4): `default`, ignoring case, for an
+/// option whose agent dropped its `default` row for a recommendation
+/// ([`default_met`]).
+pub(super) fn starting_value_met(options: &[SessionOption], wanted: &StartingOption) -> bool {
+    let Some(option) = named(options, &wanted.option) else {
+        return false;
+    };
+    match &wanted.value {
+        StartingValue::Text { text } if same(text, "default") => default_met(
+            option,
+            &OptionValue::Choice {
+                value: "default".to_owned(),
+            },
+        ),
+        StartingValue::Text { .. } | StartingValue::Flag { .. } => false,
+    }
+}
+
 /// Whether `value` is option `id`'s current value already.
 pub(super) fn current(options: &[SessionOption], id: &str, value: &OptionValue) -> bool {
     options
@@ -178,6 +198,9 @@ impl Step<'_> {
     pub(super) fn apply_starting(&mut self, session: String, greeting: Greeting) {
         while let Some(at) = next_starting(self.s.transcript.options(), &self.s.starting) {
             let wanted = self.s.starting.remove(at);
+            if starting_value_met(self.s.transcript.options(), &wanted) {
+                continue;
+            }
             let (id, value) = match resolve(self.s.transcript.options(), &wanted) {
                 Ok(found) => found,
                 Err(why) => {
@@ -727,7 +750,7 @@ mod applying {
         agent.s = AgentSession::choosing("/home/u/src".into(), "0.3.0".into()).with_starting(vec![text("mode", "plan")]);
         agent.step(Input::Spawned);
         agent.feed(&initialized(1, listing_offered()));
-        agent.cmd(Command::Choose { conversation: None });
+        agent.choose(None);
         agent.feed(&result(2, offering("s1")));
         assert!(applying(&agent));
         assert_eq!(agent.last("session/set_mode")["params"]["modeId"], json!("plan"));

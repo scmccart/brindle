@@ -9,10 +9,12 @@
 use brindle_remote_protocol::serde_json::{self, Map, Value};
 use brindle_transcript::{Conversation, Cost, Event};
 
-use crate::acp::forms::{CostForm, InfoUpdate, Patch, UsageUpdate};
+use crate::acp::air::AirRecord;
+use crate::acp::forms::{CostForm, InfoUpdate, Patch, SuggestionForm, UsageUpdate};
 use crate::acp::limits::{DETAILS_LIMIT, MAX_CURRENCY, MAX_UPDATED_AT};
 
 use super::Step;
+use super::lifecycle::{Phase, ReplayEnd};
 use super::text::session_title;
 
 impl Step<'_> {
@@ -21,15 +23,31 @@ impl Step<'_> {
     /// gave the session (no conversation in the log, or another
     /// session's), it names nothing Brindle knows.
     pub(super) fn session_info(&mut self, session: &str, update: InfoUpdate) {
-        let Some(current) = self.own_conversation(session) else {
-            return;
-        };
-        let mut next = current.clone();
         let InfoUpdate {
             title,
             updated_at,
             mut rest,
+            failure,
+            replay_end,
+            suggestion,
         } = update;
+        // AIR's records, already taken out of `rest` (OpenSpec change
+        // `agents-air-extensions`, decision 12): a failure is the log's,
+        // counted in a muted replay; the prediction is the session's; the
+        // replay's end is the load's.
+        self.session_failure(failure);
+        match suggestion {
+            AirRecord::Read(text) if !self.muted_replay() => self.suggested(text, SuggestionForm::Meta),
+            AirRecord::Read(_) | AirRecord::Absent | AirRecord::Unread { .. } => {}
+        }
+        match replay_end {
+            AirRecord::Read(()) => self.replay_ended(),
+            AirRecord::Absent | AirRecord::Unread { .. } => {}
+        }
+        let Some(current) = self.own_conversation(session) else {
+            return;
+        };
+        let mut next = current.clone();
         match title {
             Patch::Keep => {}
             Patch::Clear => next.title = None,
@@ -76,6 +94,15 @@ impl Step<'_> {
         let omitted = merge(&mut next.details.usage, rest);
         next.details.omitted = next.details.omitted.saturating_add(omitted);
         self.renamed(current, next);
+    }
+
+    /// AIR's `loadReplayEnd` (`agents-air-extensions`, decision 10): during
+    /// a load, its replay is over, and updates until the load's answer are
+    /// live ones; anywhere else it is ignored.
+    fn replay_ended(&mut self) {
+        if let Phase::Loading { end, .. } = &mut self.s.phase {
+            *end = ReplayEnd::Seen;
+        }
     }
 
     /// The log's conversation, when it is ACP session `session`'s.
@@ -139,6 +166,22 @@ pub(super) fn merge(kept: &mut Map<String, Value>, rest: Map<String, Value>) -> 
                 let Value::Object(meta) = meta else {
                     continue;
                 };
+                // JetBrains' namespace merges key by key, and AIR's within
+                // it (`agents-air-extensions`, decision 12).
+                let value = if namespace == "jetbrains" {
+                    match merged_jetbrains(meta.get(&namespace), value) {
+                        Some(value) => value,
+                        None => {
+                            meta.remove(&namespace);
+                            if meta.is_empty() {
+                                kept.remove(&key);
+                            }
+                            continue;
+                        }
+                    }
+                } else {
+                    value
+                };
                 let before = meta.insert(namespace.clone(), value);
                 if encoded_len(kept) > DETAILS_LIMIT {
                     if let Some(Value::Object(meta)) = kept.get_mut(&key) {
@@ -165,6 +208,39 @@ pub(super) fn merge(kept: &mut Map<String, Value>, rest: Map<String, Value>) -> 
         }
     }
     omitted
+}
+
+/// The kept `_meta.jetbrains` after an update's (`agents-air-extensions`,
+/// decision 12): both objects merge key by key, and their `air` objects
+/// key by key within that, so an update naming one AIR key keeps the others
+/// kept earlier. An `air` left holding only its `version` is dropped, so
+/// the kept details never flip between records; `None` when nothing is left.
+/// An update's `jetbrains` that isn't an object, or a kept one that isn't,
+/// replaces the kept one whole, as any namespace does.
+fn merged_jetbrains(kept: Option<&Value>, update: Value) -> Option<Value> {
+    let Value::Object(update) = update else {
+        return Some(update);
+    };
+    let mut merged = match kept {
+        Some(Value::Object(kept)) => kept.clone(),
+        Some(_) | None => Map::new(),
+    };
+    for (key, value) in update {
+        let value = match (key.as_str(), merged.get_mut("air"), value) {
+            ("air", Some(Value::Object(air)), Value::Object(update)) => {
+                air.extend(update);
+                continue;
+            }
+            (_, _, value) => value,
+        };
+        merged.insert(key, value);
+    }
+    if let Some(Value::Object(air)) = merged.get("air")
+        && air.keys().all(|key| key == "version")
+    {
+        merged.remove("air");
+    }
+    (!merged.is_empty()).then_some(Value::Object(merged))
 }
 
 fn encoded_len(map: &Map<String, Value>) -> usize {
@@ -211,6 +287,34 @@ mod tests {
         // `null` is a value the agent sent, kept.
         merge(&mut kept, map(json!({"future": null})));
         assert_eq!(kept["future"], Value::Null);
+    }
+
+    /// `agents-air-extensions` decision 12: AIR's keys merge one by one.
+    #[test]
+    fn jetbrains_and_its_air_namespace_merge_key_by_key() {
+        let mut kept = map(json!({"_meta": {"jetbrains": {"air": {"version": 1, "goal": "g"}, "other": 1}}}));
+        merge(&mut kept, map(json!({"_meta": {"jetbrains": {"air": {"version": 1, "archived": false}}}})));
+        assert_eq!(
+            Value::Object(kept.clone()),
+            json!({"_meta": {"jetbrains": {"air": {"version": 1, "goal": "g", "archived": false}, "other": 1}}})
+        );
+        // An update naming only `version` changes nothing kept.
+        merge(&mut kept, map(json!({"_meta": {"jetbrains": {"air": {"version": 1}}}})));
+        assert_eq!(kept["_meta"]["jetbrains"]["air"]["goal"], "g");
+        // An `air` with only its version isn't kept, nor an emptied
+        // `jetbrains`, nor an emptied `_meta`.
+        let mut kept = Map::new();
+        merge(&mut kept, map(json!({"_meta": {"jetbrains": {"air": {"version": 1}}}})));
+        assert_eq!(Value::Object(kept), json!({}));
+        let mut kept = map(json!({"_meta": {"x": 1}}));
+        merge(&mut kept, map(json!({"_meta": {"jetbrains": {"air": {"version": 1}}}})));
+        assert_eq!(Value::Object(kept), json!({"_meta": {"x": 1}}));
+        // A `jetbrains` that isn't an object replaces the kept one whole.
+        let mut kept = map(json!({"_meta": {"jetbrains": {"air": {"version": 1, "goal": "g"}}}}));
+        merge(&mut kept, map(json!({"_meta": {"jetbrains": 7}})));
+        assert_eq!(kept["_meta"]["jetbrains"], json!(7));
+        merge(&mut kept, map(json!({"_meta": {"jetbrains": {"air": {"version": 1, "goal": "h"}}}})));
+        assert_eq!(kept["_meta"]["jetbrains"], json!({"air": {"version": 1, "goal": "h"}}));
     }
 
     #[test]

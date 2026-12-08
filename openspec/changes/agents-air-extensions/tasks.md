@@ -51,7 +51,7 @@ The user answered design.md's open questions 1 to 11 by 2026-12-06. Before start
 ## 3. Decoding and the reducer
 
 - [x] 3.1 In `acp/v1/encode.rs`, add the AIR declaration, `session.compaction` and `session.promptSuggestions` to `initialize` (design decision 1), and update the module doc. Verify the pinned-bytes test, with terminals and without.
-- [ ] 3.2 In `acp/v1/decode.rs`, read each message's `_meta` through `acp/air.rs`:
+- [x] 3.2 In `acp/v1/decode.rs`, read each message's `_meta` through `acp/air.rs`:
   - a `diff` item: `ToolItemForm::Patched`, or `Unavailable` (design decisions 3 and 5);
   - a permission's presentation;
   - a tool call's hint;
@@ -59,32 +59,32 @@ The user answered design.md's open questions 1 to 11 by 2026-12-06. Before start
   - a command's skill.
 
   Update `acp/forms.rs` and `acp/dialect.rs`. Verify decoder unit tests for each, with and without the record, and the captures of task 1.1 decoding with no `BadParams`.
-- [ ] 3.3 Decode `compaction_update` and `compaction_summary_chunk` (through the schema crate's v1 types), and the prompt answer's failure record (`Dialect::prompt_result` returning `Answered { stop, failure }`). Verify decoder tests, an unknown compaction status kept by name, and an answer without `_meta` unchanged.
-- [ ] 3.4 In `reduce/tools.rs`, turn `Patched` into a `FileChange` through `patch::file_change`, with the diff memo keyed by the patch's digest. A refusal or `Unavailable` becomes the text item `[the change to PATH couldn't be shown]`. Verify reducer tests for a patch, a refused patch, a placeholder never read as an empty file, and the Write and Edit captures.
-- [ ] 3.5 In `reduce/permission.rs`, take the request's title from a read presentation and keep its description; read and drop `defaultToNo`. Verify tests for a record, no record, a version-2 record, and the ExitPlanMode capture's `Ready to code?`.
-- [ ] 3.6 Add `reduce/failures.rs`: a record from `session_info_update` adds or revises a failure entry, found by scanning the log for its incident; a same or lower revision is ignored; an unreadable record adds a warning notice. In `reduce/turn.rs`, an error record on the prompt's answer ends the turn as `Failed` with its title, a warning by its stop reason, and an unreadable one as `Failed` (design decision 7). Verify:
+- [x] 3.3 Decode `compaction_update` and `compaction_summary_chunk` (through the schema crate's v1 types), and the prompt answer's failure record (`Dialect::prompt_result` returning `Answered { stop, failure }`). Verify decoder tests, an unknown compaction status kept by name, and an answer without `_meta` unchanged.
+- [x] 3.4 In `reduce/tools.rs`, turn `Patched` into a `FileChange` through `patch::file_change`, with the diff memo keyed by the patch's digest. A refusal or `Unavailable` becomes the text item `[the change to PATH couldn't be shown]`. Verify reducer tests for a patch, a refused patch, a placeholder never read as an empty file, and the Write and Edit captures.
+- [x] 3.5 In `reduce/permission.rs`, take the request's title from a read presentation and keep its description; read and drop `defaultToNo`. Verify tests for a record, no record, a version-2 record, and the ExitPlanMode capture's `Ready to code?`.
+- [x] 3.6 Add `reduce/failures.rs`: a record from `session_info_update` adds or revises a failure entry, found by scanning the log for its incident; a same or lower revision is ignored; an unreadable record adds a warning notice. In `reduce/turn.rs`, an error record on the prompt's answer ends the turn as `Failed` with its title, a warning by its stop reason, and an unreadable one as `Failed` (design decision 7). Verify:
   - tests for a new incident, a revision, a stale revision, two incidents with equal titles, and a muted replay counting records;
   - a waiting prompt held after an error record, and sent after a warning record;
   - the limit capture.
-- [ ] 3.7 Compaction in the reducer: the first update or chunk adds the entry, later ones emit `Compacted`, chunks `Appended`, a summary replacement clears then appends, facts come from the AIR record. Verify tests for each, an unknown status, and the `/compact` capture.
-- [ ] 3.8 The predicted prompt (design decision 8):
+- [x] 3.7 Compaction in the reducer: the first update or chunk adds the entry, later ones emit `Compacted`, chunks `Appended`, a summary replacement clears then appends, facts come from the AIR record. Verify tests for each, an unknown status, and the `/compact` capture.
+- [x] 3.8 The predicted prompt (design decision 8):
   - in `acp/v1/decode.rs`, read `prompt_suggestions_update` by hand from the raw JSON (the schema crate's type is behind `unstable_prompt_suggestions`, which stays off) into `forms::Update::Suggested { text, from: SuggestionForm::Standard }`: the first suggestion whose text blocks, joined, aren't blank, other blocks skipped, cut at 4 KiB; any other shape ignored, never a session failure;
   - the `_meta.promptSuggestions` form read through `acp/air.rs` and always taken out of `session_info_update`;
   - in the reducer, `standard_seen` set by the first standard update, after which the `_meta` form is ignored; `Suggested` only when the text changes; cleared by `send_prompt`; either form ignored while a turn the server sent is live.
 
   Verify decoder tests (a blank first suggestion, a non-text block skipped, an empty list, a text cut at 4 KiB, `suggestions` not an array, a property test over arbitrary JSON), reducer tests for each rule, both forms with the same text giving one `Suggested`, differing forms after `standard_seen`, the `_meta` form alone, and the capture of task 1.1.
-- [ ] 3.9 The replay's end: `Phase::Loading` gains `end: ReplayEnd { Open, Seen }`. After `Seen`, updates are applied live and the muted count stops. Checkpoint it in `checkpoint/state.rs`. Verify tests for a muted and a shown load with updates after the end, a failed load after the end, the key ignored outside a load, and a checkpoint round trip.
-- [ ] 3.10 Options in `reduce/options.rs`:
+- [x] 3.9 The replay's end: `Phase::Loading` gains `end: ReplayEnd { Open, Seen }`. After `Seen`, updates are applied live and the muted count stops. Checkpoint it in `checkpoint/state.rs`. Verify tests for a muted and a shown load with updates after the end, a failed load after the end, the key ignored outside a load, and a checkpoint round trip.
+- [x] 3.10 Options in `reduce/options.rs`:
   - keep `recommended` and `efforts` as decision 4 says;
   - `resolve_defaults` fills `OptionDefault` from the current model choice's efforts;
   - `starting_value` treats `default` as met when the option has a recommendation and no `default` choice.
 
   Verify unit tests for each rule, a recommendation that isn't a choice, the options capture, and the starting-values tests with `model = "default"`.
-- [ ] 3.11 In `reduce/info.rs`, take the read keys out before keeping the rest; merge `jetbrains.air` key by key; drop an `air` object left with only `version` (design decision 12). Verify `merge` tests for each, and the existing session-info tests unchanged.
-- [ ] 3.12 Tool hints in the reducer: set from `tool_call`, changed by an update that carries one, kept by one that doesn't (A2). Verify tests for each kind and the MCP, Skill and Bash captures. Also verify a test that a trimmed permission request keeps the entry's diff (A1).
-- [ ] 3.13 Retry in the reducer: `AGENT_RETRY` for a user entry adds a new user entry with its text and attachments and sends it, and is refused with a reason when the entry isn't a user entry, a turn runs, a prompt waits, or the agent isn't ready. Verify reducer tests for each, and that the kept attachments' references count the new entry.
+- [x] 3.11 In `reduce/info.rs`, take the read keys out before keeping the rest; merge `jetbrains.air` key by key; drop an `air` object left with only `version` (design decision 12). Verify `merge` tests for each, and the existing session-info tests unchanged.
+- [x] 3.12 Tool hints in the reducer: set from `tool_call`, changed by an update that carries one, kept by one that doesn't (A2). Verify tests for each kind and the MCP, Skill and Bash captures. Also verify a test that a trimmed permission request keeps the entry's diff (A1).
+- [x] 3.13 Retry in the reducer: `AGENT_RETRY` for a user entry adds a new user entry with its text and attachments and sends it, and is refused with a reason when the entry isn't a user entry, a turn runs, a prompt waits, or the agent isn't ready. Verify reducer tests for each, and that the kept attachments' references count the new entry.
 
-- [ ] 3.14 With `Suggestions::Off`, add `_meta.claudeCode.options.promptSuggestions: false` to `session/new`, `session/load` and `session/resume`, and drop both `prompt_suggestions_update` and `_meta.promptSuggestions` without a `Suggested` event (the `initialize` declaration unchanged). Verify reducer tests for both scenarios in `agent-sessions`' "Predicted prompts can be turned off".
+- [x] 3.14 With `Suggestions::Off`, add `_meta.claudeCode.options.promptSuggestions: false` to `session/new`, `session/load` and `session/resume`, and drop both `prompt_suggestions_update` and `_meta.promptSuggestions` without a `Suggested` event (the `initialize` declaration unchanged). Verify reducer tests for both scenarios in `agent-sessions`' "Predicted prompts can be turned off".
 
 ## 4. Pure rules in the app
 

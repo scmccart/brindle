@@ -1034,9 +1034,15 @@ mod tests {
         }
     }
 
-    fn adversarial(rng: &mut XorShift, prompt: Option<u64>, asked: &mut u64) -> Move {
+    /// With `air`, one move in three is one of AIR's records, and a
+    /// prompt's answer may carry a failure record
+    /// (`agents-air-extensions`); without, the moves are as they were.
+    fn adversarial(rng: &mut XorShift, prompt: Option<u64>, asked: &mut u64, air: bool) -> Move {
         rng.1 = rng.below(8) == 0;
         let call = format!("c{}", rng.below(8));
+        if air && rng.below(3) == 0 {
+            return air_move(rng, &call, asked);
+        }
         match rng.below(14) {
             0..=2 => {
                 let kind = ["agent_message_chunk", "agent_thought_chunk", "user_message_chunk"][rng.below(3)];
@@ -1093,7 +1099,12 @@ mod tests {
             8 | 9 => match prompt {
                 Some(id) => {
                     let stop = if rng.below(2) == 0 { "end_turn".to_owned() } else { "z".repeat(rng.size(100 * 1024)) };
-                    Move::Answer(json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": stop}}))
+                    let mut result = json!({"stopReason": stop});
+                    // AIR's failure record on the answer.
+                    if air && rng.below(3) == 0 {
+                        result["_meta"] = air_keys(json!({"sessionFailure": failure_record(rng)}));
+                    }
+                    Move::Answer(json!({"jsonrpc": "2.0", "id": id, "result": result}))
                 }
                 None => Move::Prompt(rng.upto(MAX_PROMPT / 2)),
             },
@@ -1126,6 +1137,93 @@ mod tests {
             }
             _ => Move::Prompt(rng.upto(MAX_PROMPT / 2)),
         }
+    }
+
+    /// `value`'s keys in the AIR namespace.
+    fn air_keys(value: Value) -> Value {
+        let mut air = json!({"version": 1});
+        if let (Some(air), Value::Object(keys)) = (air.as_object_mut(), value) {
+            air.extend(keys);
+        }
+        json!({"jetbrains": {"air": air}})
+    }
+
+    /// One of `names`, or now and then a name Brindle doesn't know of up
+    /// to `large` bytes.
+    fn one_of(rng: &mut XorShift, names: &[&str], large: usize) -> String {
+        match rng.below(names.len() + 1) {
+            at if at < names.len() => names[at].to_owned(),
+            _ => rng.sized(large),
+        }
+    }
+
+    /// A `sessionFailure` record of one of a few incidents, its texts at
+    /// any size (`agents-air-extensions` decision 7).
+    fn failure_record(rng: &mut XorShift) -> Value {
+        let incident = if rng.below(8) == 0 { rng.sized(128 * 1024) } else { format!("i{}", rng.below(4)) };
+        let category = one_of(rng, &["service", "limit", "request", "connection"], 64 * 1024);
+        let severity = ["warning", "error"][rng.below(2)];
+        let actions = &["retry", "login", "new_session", "retry", "other"][..rng.below(6)];
+        json!({"id": incident, "revision": rng.below(6) + 1, "category": category, "severity": severity,
+            "title": rng.sized(128 * 1024), "details": rng.sized(128 * 1024), "reason": rng.sized(128 * 1024),
+            "actions": actions})
+    }
+
+    /// One of AIR's records (`agents-air-extensions` task 2.3's leftover):
+    /// a failure, a compaction update or chunk, a predicted prompt in
+    /// either form, a tool call's hint, a permission's presentation.
+    fn air_move(rng: &mut XorShift, call: &str, asked: &mut u64) -> Move {
+        let compaction = if rng.below(8) == 0 { rng.sized(128 * 1024) } else { format!("k{}", rng.below(3)) };
+        let sent = match rng.below(7) {
+            0 => json!({"sessionUpdate": "session_info_update", "_meta": air_keys(json!({"sessionFailure": failure_record(rng)}))}),
+            1 => {
+                let blocks: Vec<Value> =
+                    (0..rng.count(5)).map(|_| json!({"type": "text", "text": rng.sized(512 * 1024)})).collect();
+                let status = one_of(rng, &["in_progress", "completed", "failed", "cancelled"], 64 * 1024);
+                let trigger = one_of(rng, &["manual", "automatic"], 128 * 1024);
+                let mut update = json!({"sessionUpdate": "compaction_update", "compactionId": compaction,
+                    "status": status,
+                    "_meta": air_keys(json!({"contextCompaction": {"version": 1,
+                        "trigger": trigger,
+                        "preTokens": rng.below(1 << 20), "postTokens": rng.below(1 << 20), "durationMs": rng.below(1 << 20)}}))});
+                if rng.below(2) == 0 {
+                    update["summary"] = Value::Array(blocks);
+                }
+                if rng.below(3) == 0 {
+                    update["error"] = json!(rng.sized(128 * 1024));
+                }
+                update
+            }
+            2 => json!({"sessionUpdate": "compaction_summary_chunk", "compactionId": compaction,
+                "content": {"type": "text", "text": rng.sized(2 * 1024 * 1024)}}),
+            3 => {
+                let suggestions: Vec<Value> = (0..rng.count(5))
+                    .map(|_| json!({"prompt": [{"type": "text", "text": rng.sized(64 * 1024)}, {"type": "text", "text": rng.upto(64)}]}))
+                    .collect();
+                json!({"sessionUpdate": "prompt_suggestions_update", "suggestions": suggestions})
+            }
+            4 => json!({"sessionUpdate": "session_info_update",
+                "_meta": {"promptSuggestions": {"suggestions": [{"text": rng.sized(64 * 1024)}]}}}),
+            5 => {
+                let hint = match rng.below(3) {
+                    0 => json!({"commandTitle": rng.sized(128 * 1024)}),
+                    1 => json!({"mcp": {"server": rng.sized(128 * 1024), "tool": rng.sized(128 * 1024)}}),
+                    _ => json!({"skill": {"name": rng.sized(128 * 1024), "path": rng.sized(64 * 1024)}}),
+                };
+                let kind = ["tool_call", "tool_call_update"][rng.below(2)];
+                json!({"sessionUpdate": kind, "toolCallId": call, "title": rng.sized(128 * 1024), "_meta": air_keys(hint)})
+            }
+            _ => {
+                *asked += 1;
+                return Move::Line(line(json!({"jsonrpc": "2.0", "id": format!("p{asked}"),
+                    "method": "session/request_permission",
+                    "params": {"sessionId": "s1", "toolCall": {"toolCallId": call, "title": rng.sized(100 * 1024)},
+                        "options": [{"optionId": "a", "name": rng.sized(64 * 1024), "kind": "allow_once"}],
+                        "_meta": air_keys(json!({"permission": {"version": 1, "title": rng.sized(128 * 1024),
+                            "description": rng.sized(128 * 1024)}}))}})));
+            }
+        };
+        Move::Line(update(sent))
     }
 
     /// The tool entry an event may change.
@@ -1183,6 +1281,33 @@ mod tests {
     /// it ends the session.
     #[test]
     fn every_event_fits_a_frame_over_adversarial_agent_output() {
+        let kinds = adversarial_run(0xeb_0005_2000, STEPS, false);
+        for kind in ["trimmed", "tool_items", "tool_output", "answered", "turn", "queue", "plan", "plan_removed"] {
+            assert!(kinds.get(kind).is_some_and(|n| *n > 0), "no {kind} event in {kinds:?}");
+        }
+    }
+
+    /// How many steps [`every_air_event_fits_a_frame_over_adversarial_agent_output`]
+    /// takes: fewer, as the run above already reaches every other kind.
+    const AIR_STEPS: usize = 160;
+
+    /// The same property with AIR's records among the moves
+    /// (`agents-air-extensions` task 2.3's leftover): failures on a
+    /// session info update and on a prompt's answer, compaction updates
+    /// and chunks, predicted prompts in both forms, tool call hints and a
+    /// permission's presentation, at every size.
+    #[test]
+    fn every_air_event_fits_a_frame_over_adversarial_agent_output() {
+        let kinds = adversarial_run(0x5eed_0a1e_0003, AIR_STEPS, true);
+        for kind in ["added", "revised", "compacted", "suggested", "tool_changed", "answered"] {
+            assert!(kinds.get(kind).is_some_and(|n| *n > 0), "no {kind} event in {kinds:?}");
+        }
+    }
+
+    /// [`STEPS`]-like seeded steps from `seed`, checked as
+    /// [`every_event_fits_a_frame_over_adversarial_agent_output`] says;
+    /// the events by kind.
+    fn adversarial_run(seed: u64, steps: usize, air: bool) -> std::collections::BTreeMap<&'static str, usize> {
         let now = Instant::now();
         let mut s = AgentSession::new("/w".into(), "0.3.0".into());
         assert!(s.offer_terminals(Some(&BTreeMap::from([("HOME".to_owned(), "/h".to_owned())]))));
@@ -1194,13 +1319,13 @@ mod tests {
             now,
         );
         step(&mut s, Input::Stdout(&line(json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "s1"}}))), now);
-        let mut rng = XorShift(0xeb_0005_2000, false);
+        let mut rng = XorShift(seed, false);
         let mut prompt: Option<u64> = None;
         let mut asked = 0;
         // Events by kind, to show the run reached what it is for.
         let mut kinds = std::collections::BTreeMap::<&str, usize>::new();
-        for at in 0..STEPS {
-            let out = match adversarial(&mut rng, prompt, &mut asked) {
+        for at in 0..steps {
+            let out = match adversarial(&mut rng, prompt, &mut asked, air) {
                 Move::Line(bytes) => step(&mut s, Input::Stdout(&bytes), now),
                 Move::Answer(answer) => {
                     prompt = None;
@@ -1302,8 +1427,6 @@ mod tests {
                 assert!(checkpoint::encode(&s).is_ok(), "step {at}");
             }
         }
-        for kind in ["trimmed", "tool_items", "tool_output", "answered", "turn", "queue", "plan", "plan_removed"] {
-            assert!(kinds.get(kind).is_some_and(|n| *n > 0), "no {kind} event in {kinds:?}");
-        }
+        kinds
     }
 }

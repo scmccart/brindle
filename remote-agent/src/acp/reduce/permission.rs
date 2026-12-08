@@ -6,9 +6,10 @@ use brindle_transcript::{
 #[cfg(test)]
 use brindle_transcript::Transcript;
 
+use crate::acp::air::{AirRecord, Presentation};
 use crate::acp::envelope::Id;
 use crate::acp::forms::{OptionKind, Patch, Request, ToolChange, ToolDetail};
-use crate::acp::limits::{MAX_PERMISSION_NAME, MAX_PERMISSION_OPTIONS};
+use crate::acp::limits::{FIELD_LIMIT, MAX_PERMISSION_NAME, MAX_PERMISSION_OPTIONS};
 use crate::acp::rpc;
 
 use super::lifecycle::Phase;
@@ -120,13 +121,20 @@ impl Step<'_> {
                 }
             })
             .unwrap_or_else(|| "the agent asks for permission".to_owned());
+        // AIR's presentation, when read, gives the request its own title
+        // and a description (`agents-air-extensions`, decision 6).
+        let (title, description) = match request.presentation {
+            AirRecord::Read(Presentation { title, description }) => (
+                bound(clean(&title)),
+                description.map(|text| cut_at(clean(&text), FIELD_LIMIT).0),
+            ),
+            AirRecord::Absent | AirRecord::Unread { .. } => (title, None),
+        };
         let shown = !options.is_empty();
         let entry = self.add(Entry::Permission {
             call,
             title,
-            // agents-air-extensions: group 3 (3.5) keeps the record's
-            // description.
-            description: None,
+            description,
             options,
             outcome: None,
         });
@@ -279,7 +287,7 @@ pub(in crate::acp) fn pending_permissions(transcript: &Transcript) -> Vec<EntryI
 
 #[cfg(test)]
 mod tests {
-    use brindle_remote_protocol::serde_json::json;
+    use brindle_remote_protocol::serde_json::{Value, json};
     use brindle_transcript::PermissionKind;
 
     use super::super::harness::*;
@@ -350,6 +358,48 @@ mod tests {
         assert!(
             matches!(agent.last_permission().1, Entry::Permission { title, .. } if title == "Edit main.rs")
         );
+    }
+
+    /// `agents-air-extensions` decision 6: a read presentation gives the
+    /// request its title and description; none, or one of another version,
+    /// leaves them as before.
+    #[test]
+    fn a_presentation_record_titles_and_describes_the_request() {
+        let ask = |agent: &mut Agent, record: Option<Value>| {
+            let mut params = json!({"sessionId": "s1", "toolCall": {"toolCallId": "call_1", "title": "ExitPlanMode"},
+                "options": [{"optionId": "a", "name": "A", "kind": "allow_once"}]});
+            if let Some(record) = record {
+                params["_meta"] = json!({"jetbrains": {"air": {"version": 1, "permission": record}}});
+            }
+            agent.feed(&json!({"jsonrpc": "2.0", "id": 0, "method": "session/request_permission", "params": params}).to_string());
+            match agent.last_permission().1 {
+                Entry::Permission { title, description, .. } => (title, description),
+                other => panic!("{other:?}"),
+            }
+        };
+        let mut agent = Agent::ready();
+        agent.turn("one");
+        assert_eq!(
+            ask(&mut agent, Some(json!({"version": 1, "title": "Ready to code?", "description": "Reason:\u{1b} b", "defaultToNo": true}))),
+            ("Ready to code?".to_owned(), Some("Reason:\u{fffd} b".to_owned()))
+        );
+        let mut agent = Agent::ready();
+        agent.turn("one");
+        assert_eq!(ask(&mut agent, None), ("ExitPlanMode".to_owned(), None));
+        let mut agent = Agent::ready();
+        agent.turn("one");
+        assert_eq!(
+            ask(&mut agent, Some(json!({"version": 2, "title": "Ready to code?"}))),
+            ("ExitPlanMode".to_owned(), None)
+        );
+        // A description is cut at the field limit.
+        let mut agent = Agent::ready();
+        agent.turn("one");
+        let (_, description) = ask(
+            &mut agent,
+            Some(json!({"version": 1, "title": "T", "description": "d".repeat(2 * FIELD_LIMIT)})),
+        );
+        assert_eq!(description.map(|text| text.len()), Some(FIELD_LIMIT));
     }
 
     #[test]
