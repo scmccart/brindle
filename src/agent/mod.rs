@@ -1340,6 +1340,22 @@ impl Agent {
         cx.notify();
     }
 
+    /// Opens a tool call's or a relayed text's sheet in the zone's one
+    /// sheet (OpenSpec change `agents-ui-reference-gaps`, decision 5).
+    pub fn open_sheet(&mut self, sheet: model::ZoneSheet, cx: &mut Context<Self>) {
+        if self.model.open_sheet(sheet) {
+            self.emit_splices(Due::All, cx);
+            cx.notify();
+        }
+    }
+
+    /// Closes the zone's sheet, whichever it shows.
+    pub fn close_sheet(&mut self, cx: &mut Context<Self>) {
+        self.model.close_sheet();
+        self.emit_splices(Due::All, cx);
+        cx.notify();
+    }
+
     /// Asks the server to set option `option` (named `name`) to `value`
     /// (`AGENT_SET_OPTION`, OpenSpec change `agents-commands`): nothing
     /// shows as changed until the agent answers; a refusal goes to the

@@ -14,6 +14,9 @@
 //! Brindle addition (G4): `Marker::on_press`, the text as a link-style
 //! button that asks the owner when pressed and takes no focus (the failed
 //! Earlier row's retry).
+//! Brindle addition (G18): `Marker::truncate`, the text on one line ending
+//! in an ellipsis (a relayed text's line, OpenSpec change
+//! `agents-ui-reference-gaps`).
 
 use std::rc::Rc;
 
@@ -47,6 +50,7 @@ pub struct Marker {
     shimmer: Option<f32>,
     destructive: bool,
     on_press: Option<OnPress>,
+    truncate: bool,
     selector: &'static str,
 }
 
@@ -60,6 +64,7 @@ impl Marker {
             shimmer: None,
             destructive: false,
             on_press: None,
+            truncate: false,
             selector: "marker",
         }
     }
@@ -100,6 +105,14 @@ impl Marker {
         self
     }
 
+    /// The text on one line, ending in an ellipsis where it doesn't fit
+    /// (G18: a relayed text's line, OpenSpec change
+    /// `agents-ui-reference-gaps`).
+    pub fn truncate(mut self) -> Self {
+        self.truncate = true;
+        self
+    }
+
     /// The debug selector the marker is found by.
     pub fn debug_selector(mut self, selector: &'static str) -> Self {
         self.selector = selector;
@@ -118,6 +131,7 @@ impl RenderOnce for Marker {
         };
         let text = match self.shimmer {
             Some(position) => Shimmer::new(self.text).position(position).into_any_element(),
+            None if self.truncate => div().min_w_0().truncate().child(self.text).into_any_element(),
             None => div().whitespace_normal().child(self.text).into_any_element(),
         };
         let selector = self.selector;

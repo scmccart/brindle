@@ -2465,3 +2465,45 @@ fn the_prompt_says_where_the_session_works_and_the_dump_carries_the_full_path() 
     });
     assert!(line.contains(&format!(" cwd={:?}", dir.to_string_lossy())), "{line}");
 }
+
+/// `agents-ui-reference-gaps` 5.1 (G18): relayed text is a muted line at the
+/// start side, indented under its turn's line, never a bubble, one line
+/// however long; a press opens it whole in the zone's sheet, titled `Sent by
+/// the agent`, escape closing it and focus going back; Copy Last Agent
+/// Message skips it.
+#[test]
+fn relayed_text_is_one_indented_line_that_opens_its_sheet() {
+    let long = format!("{}\nand more", "relayed words ".repeat(40));
+    let mut f = Fixture::new();
+    f.feed(&[
+        ready(),
+        added(1, user("hi")),
+        working(),
+        added(2, Entry::Relayed { text: "at the start".into() }),
+        added(3, Entry::tool("call_1".into(), "Read main.rs".into(), crate::agent::transcript::ToolKind::Read, crate::agent::transcript::ToolStatus::Completed)),
+        added(4, Entry::Relayed { text: long.clone() }),
+    ]);
+    f.focus_prompt();
+    let line = f.cx.debug_bounds("agent-relayed").expect("drawn");
+    let content = f.cx.debug_bounds("trace-content").expect("indented as trace content");
+    assert!(content.left() <= line.left() && line.right() <= content.right(), "{line:?} in {content:?}");
+    let scroller = f.cx.debug_bounds("message-scroller").expect("the conversation");
+    assert!(line.left() < scroller.center().x, "at the start side: {line:?}");
+    assert!(line.size.height < gpui::px(30.), "one line: {line:?}");
+    let said = f.zone.agent.read_with(f.cx, |agent, _| agent.model().last_agent_message());
+    assert_eq!(said, None, "not the agent's message");
+    f.cx.simulate_click(gpui::point(line.left() + px(30.), line.center().y), Modifiers::none());
+    f.settle();
+    let sheet = f.zone.agent.read_with(f.cx, |agent, _| agent.model().sheet());
+    assert_eq!(sheet, ZoneSheet::Relayed { entry: EntryId(4) });
+    let title = f.cx.debug_bounds("ui-sheet-title").expect("the sheet shows");
+    assert!(title.size.width > gpui::px(0.));
+    assert!(f.cx.debug_bounds("agent-sheet-text").is_some(), "the text whole");
+    let items = f.view.read_with(f.cx, |view, _| view.sheet_items.clone());
+    assert_eq!(items, [SheetItem::Text(long.into())]);
+    f.cx.simulate_keystrokes("escape");
+    f.settle();
+    assert_eq!(f.zone.agent.read_with(f.cx, |agent, _| agent.model().sheet()), ZoneSheet::Closed);
+    let prompt = f.prompt_handle();
+    assert_eq!(f.focused(), Some(prompt), "focus back on the prompt");
+}

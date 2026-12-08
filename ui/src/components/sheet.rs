@@ -53,6 +53,7 @@ pub struct Sheet {
     close_focus: Option<FocusHandle>,
     on_close: Option<OnClose>,
     children: Vec<AnyElement>,
+    scrolls_itself: bool,
 }
 
 impl Sheet {
@@ -66,6 +67,7 @@ impl Sheet {
             close_focus: None,
             on_close: None,
             children: Vec::new(),
+            scrolls_itself: false,
         }
     }
 
@@ -83,6 +85,15 @@ impl Sheet {
     /// The close button's focus handle, one of the owner's stops.
     pub fn close_focus(mut self, handle: &FocusHandle) -> Self {
         self.close_focus = Some(handle.clone());
+        self
+    }
+
+    /// The owner's content fills the body and scrolls itself, the body
+    /// not: a `MessageScroller` holding the content, which brings its own
+    /// scrollbar and keeps its end in view (OpenSpec change
+    /// `agents-ui-reference-gaps`, decision 5).
+    pub fn scrolls_itself(mut self) -> Self {
+        self.scrolls_itself = true;
         self
     }
 
@@ -162,7 +173,7 @@ impl RenderOnce for Sheet {
                     .debug_selector(|| "ui-sheet-content".into())
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .map(|d| if self.scrolls_itself { d.flex().flex_col() } else { d.overflow_y_scroll() })
                     .px_4()
                     .pb_4()
                     .children(self.children),

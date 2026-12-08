@@ -53,7 +53,7 @@ use crate::actions::{
 use brindle_ui::{Plan as UiPlan, PlanItem as UiPlanItem};
 use crate::agent::login::MethodOffer;
 use crate::agent::markdown::{LinkAction, link_action};
-use crate::agent::model::{
+use crate::agent::model::{ZoneSheet, 
     self as model, AgentPhase, Attached, Block, BlockBody, Draft, DraftKey, ChatModel, Earlier, LoginRow, MethodChoice, NoOffer, Offer, PlanParts, PromptStatus,
     QueueRow, Resend, ShownPart, AttachedState, TailItem, UsageLevel, ContextShown, WorkingRow, ZoneChoice, EpochSeconds,
 };
@@ -702,6 +702,12 @@ pub struct AgentView {
     item_sheet: Option<(EntryId, usize)>,
     /// What had focus when `item_sheet` opened.
     sheet_return: Option<FocusHandle>,
+    /// The body of a tool call's or a relayed text's sheet (OpenSpec change
+    /// `agents-ui-reference-gaps`, decision 5): a scroller over
+    /// `sheet_items`, the items of `sheet_for`.
+    sheet_scroller: Entity<MessageScroller>,
+    sheet_items: Vec<SheetItem>,
+    sheet_for: ZoneSheet,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -772,6 +778,8 @@ impl AgentView {
                         .ok();
                 })
         });
+        let sheet_view = cx.weak_entity();
+        let sheet_scroller = cx.new(|cx| MessageScroller::new(0, move |ix, _, cx| render_sheet_item(&sheet_view, ix, cx), cx));
         let area = prompt.read(cx).area().clone();
         let subscriptions = vec![
             cx.subscribe_in(&agent, window, |this, _, update: &AgentUpdate, _, cx| this.on_update(update, cx)),
@@ -826,9 +834,13 @@ impl AgentView {
             row_from: None,
             item_sheet: None,
             sheet_return: None,
+            sheet_scroller,
+            sheet_items: Vec::new(),
+            sheet_for: ZoneSheet::Closed,
             _subscriptions: subscriptions,
         };
         this.refresh(cx);
+        this.sync_sheet(cx);
         this.follow_earlier(cx);
         this.refresh_motion(cx);
         this
@@ -925,7 +937,46 @@ impl AgentView {
     fn sheet_open(&self, cx: &App) -> bool {
         let model = self.agent.read(cx).model();
         model.open_attachment().is_some()
+            || matches!(model.sheet(), ZoneSheet::Relayed { .. })
             || self.item_sheet.is_some_and(|(entry, item)| model.tool_whole(entry, item).is_some())
+    }
+
+    /// The model's sheet's items, kept in the sheet's scroller: a new sheet
+    /// starts its scroller again; the same one splices from its first
+    /// changed item, so one growing part is measured again alone.
+    fn sync_sheet(&mut self, cx: &mut Context<Self>) {
+        let model = self.agent.read(cx).model();
+        let sheet = model.sheet();
+        let items = match sheet {
+            ZoneSheet::Relayed { entry } => {
+                model.relayed_text(entry).map(|text| vec![SheetItem::Text(text.to_string().into())]).unwrap_or_default()
+            }
+            ZoneSheet::Tool { .. } | ZoneSheet::Attachment { .. } | ZoneSheet::Closed => Vec::new(),
+        };
+        if sheet != self.sheet_for {
+            self.sheet_for = sheet;
+            self.sheet_items = items;
+            let count = self.sheet_items.len();
+            self.sheet_scroller.update(cx, |scroller, cx| scroller.reset(count, cx));
+        } else if items != self.sheet_items {
+            let from = self.sheet_items.iter().zip(&items).take_while(|(old, new)| old == new).count();
+            let (old, new) = (self.sheet_items.len(), items.len());
+            self.sheet_items = items;
+            self.sheet_scroller.update(cx, |scroller, cx| scroller.splice(from..old, new - from, cx));
+        }
+    }
+
+    /// A press on relayed text `entry`'s line (G18): its whole text in the
+    /// zone's sheet, focus going into the sheet and back, on closing, to
+    /// what had it.
+    fn open_relayed(&mut self, entry: EntryId, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.sheet_panel.is_focused(window) && !self.sheet_close.is_focused(window) {
+            self.sheet_return = window.focused(cx);
+        }
+        self.item_sheet = None;
+        self.agent.update(cx, |agent, cx| agent.open_sheet(ZoneSheet::Relayed { entry }, cx));
+        window.focus(&self.sheet_panel);
+        cx.notify();
     }
 
     /// A press on an attachment's row (gap G15): the row opens in the
@@ -964,9 +1015,14 @@ impl AgentView {
     /// closes, focus going back to what had it when it opened (else the
     /// prompt).
     fn close_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let sheet = self.agent.read(cx).model().sheet();
         if let Some((entry, index)) = self.agent.read(cx).model().open_row() {
             self.agent.update(cx, |agent, cx| agent.press_row(entry, index, cx));
             window.focus(&self.row_focus);
+        } else if matches!(sheet, ZoneSheet::Relayed { .. } | ZoneSheet::Tool { .. }) {
+            self.agent.update(cx, |agent, cx| agent.close_sheet(cx));
+            let back = self.sheet_return.take().unwrap_or_else(|| self.prompt.read(cx).focus_handle(cx));
+            window.focus(&back);
         } else if self.item_sheet.take().is_some() {
             let back = self.sheet_return.take().unwrap_or_else(|| self.prompt.read(cx).focus_handle(cx));
             window.focus(&back);
@@ -980,7 +1036,9 @@ impl AgentView {
         let code_font = Settings::get(cx).font().family;
         let view = cx.weak_entity();
         let model = self.agent.read(cx).model();
-        let sheet = if let Some((_, _, attachment, state)) = model.open_attachment() {
+        let sheet = if let ZoneSheet::Relayed { .. } = model.sheet() {
+            Sheet::new("agent-sheet", RELAYED_TITLE).scrolls_itself().child(self.sheet_scroller.clone())
+        } else if let Some((_, _, attachment, state)) = model.open_attachment() {
             let (name, description) = match attachment {
                 Attachment::Image { name, kind, bytes, .. } => (name.clone(), format!("{kind} \u{b7} {}", model::size(*bytes))),
                 Attachment::Text { name, bytes, .. } => (name.clone(), model::size(*bytes)),
@@ -1173,6 +1231,7 @@ impl AgentView {
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let before = self.stops(cx);
         self.refresh(cx);
+        self.sync_sheet(cx);
         self.follow_earlier(cx);
         // The working row came or went.
         self.refresh_motion(cx);
@@ -2025,8 +2084,37 @@ fn block_element(
             message(view, MessageFrom::User, content)
         }
         BlockBody::Relayed { line, .. } => {
-            Marker::new(line.clone()).debug_selector("agent-relayed").into_any_element()
+            // Indented under its line as trace content; a press opens the
+            // whole text in the zone's sheet (G18). No focus (G9).
+            let marker = Marker::new(line.clone())
+                .icon(Icon::CornerDownRight)
+                .truncate()
+                .debug_selector("agent-relayed")
+                .on_press(move |window, cx| {
+                    view.update(cx, |view, cx| view.open_relayed(entry, window, cx)).ok();
+                });
+            // Its own id, so each line's press is its own.
+            div().id(("agent-relayed", entry.0 as usize)).child(TraceContent::new().child(marker)).into_any_element()
         }
+    }
+}
+
+/// A relayed text's sheet's title (G18).
+const RELAYED_TITLE: &str = "Sent by the agent";
+
+/// One item of a tool call's or a relayed text's sheet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SheetItem {
+    /// Text whole and plain.
+    Text(SharedString),
+}
+
+/// The sheet's item `ix`.
+fn render_sheet_item(view: &WeakEntity<AgentView>, ix: usize, cx: &mut App) -> gpui::AnyElement {
+    let Some(entity) = view.upgrade() else { return div().into_any_element() };
+    match entity.read(cx).sheet_items.get(ix) {
+        Some(SheetItem::Text(text)) => div().debug_selector(|| "agent-sheet-text".into()).child(text.clone()).into_any_element(),
+        None => div().into_any_element(),
     }
 }
 

@@ -599,7 +599,9 @@ rule, not a convenience.
     agent zone, not the window): an overlay (`bg-black/10`) and a panel
     at the end side, as tall as the area, `w-3/4` up to `max-w-sm`, on
     `popover` with a `border-l` and `shadow-lg`, holding the title, an
-    optional description, the owner's content, which scrolls within, and
+    optional description, the owner's content, which scrolls within (or,
+    `.scrolls_itself()`, fills the body and scrolls itself: a
+    `MessageScroller` with its scrollbar, `agents-ui-reference-gaps`), and
     a ghost `IconSm` close button. Escape (`Dismiss` in the `UiSheet`
     context), the close button and a press on the overlay ask the owner
     through `.on_close`; the owner keeps Tab among the sheet's stops and
@@ -1255,6 +1257,8 @@ the additions listed for it.
   cancelled step.
 - `ConfirmationTone::Destructive` (agents-zone-attention): a pending
   request's warning icon, tint and destructive border.
+- `Marker::truncate` (G18): a marker's text on one line ending in an
+  ellipsis (a relayed text's line, `agents-ui-reference-gaps`).
 - `Marker::icon` (G4): an icon before a marker's text (a notice's `info`,
   `triangle-alert` or `circle-alert`).
 - `Marker::destructive` (G4): a marker's icon and text in the destructive

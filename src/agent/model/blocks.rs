@@ -694,6 +694,16 @@ impl ChatModel {
         }
     }
 
+    /// Relayed entry `entry`'s whole text, for its sheet (G18).
+    pub fn relayed_text(&self, entry: EntryId) -> Option<&str> {
+        match self.held(entry)? {
+            Entry::Relayed { text } => Some(text),
+            Entry::User { .. } | Entry::Agent { .. } | Entry::Thought { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => {
+                None
+            }
+        }
+    }
+
     /// The open attachment row (gap G15), its attachment and its state.
     pub fn open_attachment(&self) -> Option<(EntryId, usize, &Attachment, &AttachedState)> {
         let (entry, index) = self.open_row()?;
