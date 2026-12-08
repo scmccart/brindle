@@ -103,9 +103,11 @@ fn strip(line: &str) -> &str {
     line.strip_suffix('\n').unwrap_or(line)
 }
 
-/// The hunks so far, and what was left out once the limit was reached.
+/// The hunks so far, and what was left out once the limit was reached;
+/// `patch.rs` keeps a Git patch's lines through it too, so both bound a
+/// change alike.
 #[derive(Default)]
-struct Keep {
+pub(crate) struct Keep {
     hunks: Vec<Hunk>,
     /// The kept lines' [`Hunk::wire_len`]s together.
     len: usize,
@@ -118,7 +120,7 @@ struct Keep {
 impl Keep {
     /// Starts a hunk, returning its index; `None` once the limit is
     /// reached (its lines are all left out).
-    fn hunk(&mut self, old_start: usize, new_start: usize) -> Option<usize> {
+    pub(crate) fn hunk(&mut self, old_start: usize, new_start: usize) -> Option<usize> {
         if self.full {
             return None;
         }
@@ -133,7 +135,7 @@ impl Keep {
     /// Keeps `text`, cleaned, as `make`'s line in `hunk` when it fits,
     /// measuring it before anything is copied; else counts it left out.
     /// Whether it was kept.
-    fn push(&mut self, hunk: Option<usize>, text: &str, make: fn(String) -> DiffLine) -> bool {
+    pub(crate) fn push(&mut self, hunk: Option<usize>, text: &str, make: fn(String) -> DiffLine) -> bool {
         let Some(hunk) = hunk.and_then(|at| self.hunks.get_mut(at)).filter(|_| !self.full) else {
             self.leave_out(1);
             return false;
@@ -156,12 +158,12 @@ impl Keep {
     }
 
     /// Counts `count` lines left out.
-    fn leave_out(&mut self, count: usize) {
+    pub(crate) fn leave_out(&mut self, count: usize) {
         let count = u32::try_from(count).unwrap_or(u32::MAX);
         self.omitted = self.omitted.saturating_add(count);
     }
 
-    fn done(mut self) -> Diffed {
+    pub(crate) fn done(mut self) -> Diffed {
         self.hunks.retain(|hunk| !hunk.lines.is_empty());
         Diffed {
             hunks: self.hunks,

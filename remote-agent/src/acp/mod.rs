@@ -35,6 +35,9 @@ pub mod base64;
 pub mod checkpoint;
 pub mod dialect;
 pub mod diff;
+// Read by the reducer from task 3.4 of `agents-air-extensions` on.
+#[allow(dead_code)]
+pub mod patch;
 pub mod envelope;
 pub mod forms;
 pub mod limits;
