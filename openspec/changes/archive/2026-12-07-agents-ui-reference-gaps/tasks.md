@@ -72,7 +72,7 @@ Each task keeps its component's `//! Follows:` line, adds gallery `--check` scen
 ## 8. Integration
 
 - [x] 8.1 Run `cargo test --workspace` and `cargo clippy --locked --workspace --all-targets -- -D warnings`; verify both pass with no new warnings.
-- [ ] 8.2 Ask the brindle-windows session to run the Windows e2e cases touched by group 7; verify they pass or each failure is reported to the user with its test and message.
+- [x] 8.2 Ask the brindle-windows session to run the Windows e2e cases touched by group 7; verify they pass or each failure is reported to the user with its test and message.
 - [x] 8.3 Run `openspec validate agents-ui-reference-gaps --strict`; verify it passes.
 
 ## Workflow follow-up
