@@ -1088,7 +1088,7 @@ fn config_options(list: Option<&Value>) -> Offered {
     };
     for item in items {
         match config_option(item) {
-            Read::Option(option) => offered.options.push(option),
+            Read::Option(option) => offered.options.push(*option),
             Read::Other => {}
             Read::Unreadable => offered.unreadable += 1,
         }
@@ -1098,7 +1098,7 @@ fn config_options(list: Option<&Value>) -> Offered {
 
 /// What one config option read as.
 enum Read {
-    Option(OfferedOption),
+    Option(Box<OfferedOption>),
     /// A `type` Brindle doesn't show, left out without a word.
     Other,
     Unreadable,
@@ -1145,7 +1145,7 @@ fn config_option(item: &Value) -> Read {
         Some(_) => return Read::Other,
         None => return Read::Unreadable,
     };
-    Read::Option(OfferedOption {
+    Read::Option(Box::new(OfferedOption {
         key: OptionKey::Config { id: id.clone() },
         option: SessionOption {
             id,
@@ -1155,7 +1155,7 @@ fn config_option(item: &Value) -> Read {
             kind,
             default: None,
         },
-    })
+    }))
 }
 
 /// A select's choices, flat (`[{value, name, description?}]`) or grouped

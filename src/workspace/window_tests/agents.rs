@@ -624,7 +624,7 @@ fn reading(status: ToolStatus) -> Event {
 /// `agent::view::tests::real_core::a_completed_calls_row_closes_and_the_toggle_opens_it`.)
 #[test]
 fn a_working_agent_spins_its_tab_and_header_until_its_turn_ends() {
-    let row = "working \"Read main.rs\"";
+    let row = "working \"Working…\"";
     let mut f = FakeAgents::new(FAKE_PROFILE);
     f.w.launch_agent("Fake", "hi");
     f.feed(0, &[ready(), added(1, user("hi")), working(), reading(ToolStatus::InProgress)]);
@@ -1768,7 +1768,7 @@ impl Window {
 }
 
 /// `agent-option-set`: the zone's three option lines; Agent Options lists
-/// `Mode: Default`, `Model: Opus`, and `Fast: off`, and choosing Sonnet
+/// `Mode: Default`, `Model: Opus`, and `Fast: Off`, and choosing Sonnet
 /// closes the palette and sends one `set_config_option` through the
 /// client, the model at Opus until the agent answers; once it has, Sonnet,
 /// and the agent's own `config_option_update` turns Fast on.
@@ -1794,7 +1794,7 @@ fn an_option_chosen_in_the_palette_is_set_once_the_agent_answers() {
     assert_eq!(real.w.option_line("model").as_deref(), Some("category=model kind=select current=\"opus\" name=\"Model\" choices=2"));
     assert_eq!(real.w.option_line("fast").as_deref(), Some("category=other:speed kind=toggle current=off name=\"Fast\""));
     real.w.action("agent_options");
-    assert_eq!(real.w.list_rows(), ["Mode: Default", "Model: Opus", "Fast: off"], "the palette");
+    assert_eq!(real.w.list_rows(), ["Mode: Default", "Model: Opus", "Fast: Off"], "the palette");
     real.w.keys("escape");
 
     real.w.choose_sonnet();
