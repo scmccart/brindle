@@ -38,11 +38,11 @@ The user answered design.md's open questions 1 to 11 by 2026-12-06. Before start
 
 ## 2. Pure modules of the terminal server
 
-- [ ] 2.1 Add `acp/air.rs` (a whole pure module), with `AirRecord<T>`, `Unread`, and one reader per record (`diff_patch`, `permission`, `recommended_value`, `reasoning_efforts`, `session_failure`, `context_compaction`, `load_replay_end`, `prompt_suggestion`, `tool_hint`, `mode_kind`, `command_skill`), each taking a `&Value`. Add it to `fcis`'s whole pure modules table and `PURE_MODULES`. Verify:
+- [x] 2.1 Add `acp/air.rs` (a whole pure module), with `AirRecord<T>`, `Unread`, and one reader per record (`diff_patch`, `permission`, `recommended_value`, `reasoning_efforts`, `session_failure`, `context_compaction`, `load_replay_end`, `prompt_suggestion`, `tool_hint`, `mode_kind`, `command_skill`), each taking a `&Value`. Add it to `fcis`'s whole pure modules table and `PURE_MODULES`. Verify:
   - unit tests per reader for `Read`, a namespace of version 2, a record of version 2, a malformed record and unknown keys;
   - a property test that no reader panics on arbitrary JSON;
   - `the_pure_modules_read_nothing_ambient` and `acp_versions_stay_in_their_modules`.
-- [ ] 2.2 Add `acp/patch.rs` (a whole pure module): `file_change(patch, path) -> Result<FileChange, PatchRefusal>` (design decision 5), lines cleaned and bounded as `diff::hunks` bounds them. Join the same table. Verify:
+- [x] 2.2 Add `acp/patch.rs` (a whole pure module): `file_change(patch, path) -> Result<FileChange, PatchRefusal>` (design decision 5), lines cleaned and bounded as `diff::hunks` bounds them. Join the same table. Verify:
   - unit tests for a modify, an add, a delete, a quoted path, a path with a space, `\ No newline at end of file`, several hunks, and each `PatchRefusal`;
   - a property test that the parsed hunks applied to a random old text give the new text that `diff::hunks` produced a patch for;
   - the captures' patches give the same hunks as `diff::hunks` of their texts.

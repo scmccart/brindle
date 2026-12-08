@@ -118,6 +118,10 @@ pub const ENTRY_LIMIT: usize = 1024 * 1024;
 /// titles, call ids, commands, notices, messages, a stop reason's name.
 pub const FIELD_LIMIT: usize = TEXT_CHUNK;
 
+/// The longest predicted prompt kept, cut at a character boundary (OpenSpec
+/// change `agents-air-extensions`, decision 8).
+pub const MAX_SUGGESTION: usize = 4 * 1024;
+
 /// The longest cited link's URI kept, cut at a character boundary (OpenSpec
 /// change `agents-ui-reference-gaps`, decision 3): a path's bound, so an
 /// agent message's [`MAX_CITATIONS`] citations stay within

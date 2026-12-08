@@ -1,0 +1,890 @@
+//! JetBrains' AIR extensions to ACP, read from a `_meta` value (OpenSpec
+//! change `agents-air-extensions`, decision 3).
+//!
+//! claude-agent-acp sends these records only to a client that declares the
+//! namespace in `initialize` (`v1::encode::AIR`). Each sits in
+//! `_meta.jetbrains.air`, beside the namespace's `version`; the predicted
+//! prompt alone is a root `_meta` key. Every reader takes the `_meta` value
+//! a decoder holds and returns an [`AirRecord`]: absent, read, or present
+//! but not readable (another version, or a shape it doesn't expect). What an
+//! unreadable record does is the caller's, and always falls back to the
+//! standard field.
+//!
+//! The readers check shapes, versions and the values of the enums Brindle
+//! maps; the reducer cleans and bounds the strings, as it does the standard
+//! fields'. Unknown keys are ignored. No reader panics or indexes
+//! (`railway` R5).
+//!
+//! A whole pure module (`fcis` R2, R3; `PURE_MODULES`).
+
+use brindle_transcript::{
+    ChoiceEfforts, CompactionFacts, CompactionTrigger, Failure, FailureAction, FailureCategory,
+    ModeKind, Severity, SkillMark, ToolHint,
+};
+use brindle_remote_protocol::serde_json::{Map, Value};
+
+use super::limits::MAX_SUGGESTION;
+
+/// One AIR record as a reader found it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AirRecord<T> {
+    /// No namespace, or no such key in it.
+    Absent,
+    /// The namespace and the record of version 1, the record valid.
+    Read(T),
+    /// Present, but of another version or malformed.
+    Unread { why: Unread },
+}
+
+/// Why a present record wasn't read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unread {
+    /// The namespace's `version` isn't the integer 1.
+    NamespaceVersion,
+    /// The record's own `version` isn't the integer 1.
+    RecordVersion,
+    /// A shape the reader doesn't expect: `what` names the part.
+    Malformed { what: &'static str },
+}
+
+impl<T> AirRecord<T> {
+    fn malformed(what: &'static str) -> Self {
+        Self::Unread {
+            why: Unread::Malformed { what },
+        }
+    }
+
+    /// The record when read; `None` when absent or unread.
+    pub fn read(self) -> Option<T> {
+        match self {
+            Self::Read(value) => Some(value),
+            Self::Absent | Self::Unread { .. } => None,
+        }
+    }
+}
+
+/// A permission request's presentation record (decision 6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Presentation {
+    pub title: String,
+    pub description: Option<String>,
+}
+
+/// The value of `key` in the AIR namespace of `meta`.
+fn record<'a>(meta: &'a Value, key: &str) -> AirRecord<&'a Value> {
+    let Some(air) = meta.get("jetbrains").and_then(|jetbrains| jetbrains.get("air")) else {
+        return AirRecord::Absent;
+    };
+    let Some(air) = air.as_object() else {
+        return AirRecord::malformed("namespace");
+    };
+    if air.get("version").and_then(Value::as_u64) != Some(1) {
+        return AirRecord::Unread {
+            why: Unread::NamespaceVersion,
+        };
+    }
+    match air.get(key) {
+        Some(value) => AirRecord::Read(value),
+        None => AirRecord::Absent,
+    }
+}
+
+/// The record at `key`, an object of its own `version` 1.
+fn versioned<'a>(meta: &'a Value, key: &str, what: &'static str) -> AirRecord<&'a Map<String, Value>> {
+    match record(meta, key) {
+        AirRecord::Read(value) => match value.as_object() {
+            Some(object) if object.get("version").and_then(Value::as_u64) == Some(1) => AirRecord::Read(object),
+            Some(_) => AirRecord::Unread {
+                why: Unread::RecordVersion,
+            },
+            None => AirRecord::malformed(what),
+        },
+        AirRecord::Absent => AirRecord::Absent,
+        AirRecord::Unread { why } => AirRecord::Unread { why },
+    }
+}
+
+/// An optional string field: absent or null is `None`, another type an error.
+fn optional_string(object: &Map<String, Value>, key: &str) -> Result<Option<String>, ()> {
+    match object.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(()),
+    }
+}
+
+/// An optional count: a non-negative integer, or a non-negative finite
+/// number rounded (`durationMs` is "a number").
+fn optional_count(object: &Map<String, Value>, key: &str) -> Result<Option<u64>, ()> {
+    match object.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(number)) => match (number.as_u64(), number.as_f64()) {
+            (Some(count), _) => Ok(Some(count)),
+            (None, Some(float)) if float.is_finite() && float >= 0.0 && float < u64::MAX as f64 => {
+                Ok(Some(float.round() as u64))
+            }
+            (None, _) => Err(()),
+        },
+        Some(_) => Err(()),
+    }
+}
+
+/// A `diff` item's Git patch (decision 5): `{version: 1, format:
+/// "git_patch", text}`, its text.
+pub fn diff_patch(meta: &Value) -> AirRecord<String> {
+    match versioned(meta, "diffPatch", "diffPatch") {
+        AirRecord::Read(patch) => {
+            if patch.get("format").and_then(Value::as_str) != Some("git_patch") {
+                return AirRecord::malformed("diffPatch format");
+            }
+            match patch.get("text").and_then(Value::as_str) {
+                Some(text) => AirRecord::Read(text.to_owned()),
+                None => AirRecord::malformed("diffPatch text"),
+            }
+        }
+        AirRecord::Absent => AirRecord::Absent,
+        AirRecord::Unread { why } => AirRecord::Unread { why },
+    }
+}
+
+/// A permission request's presentation (decision 6): a title that isn't
+/// blank, and an optional description. `defaultToNo` isn't kept.
+pub fn permission(meta: &Value) -> AirRecord<Presentation> {
+    match versioned(meta, "permission", "permission") {
+        AirRecord::Read(record) => {
+            let title = match record.get("title").and_then(Value::as_str) {
+                Some(title) if !title.trim().is_empty() => title.to_owned(),
+                Some(_) | None => return AirRecord::malformed("permission title"),
+            };
+            match optional_string(record, "description") {
+                Ok(description) => AirRecord::Read(Presentation { title, description }),
+                Err(()) => AirRecord::malformed("permission description"),
+            }
+        }
+        AirRecord::Absent => AirRecord::Absent,
+        AirRecord::Unread { why } => AirRecord::Unread { why },
+    }
+}
+
+/// A config option's recommended value (decision 4).
+pub fn recommended_value(meta: &Value) -> AirRecord<String> {
+    match record(meta, "recommendedValue") {
+        AirRecord::Read(Value::String(value)) => AirRecord::Read(value.clone()),
+        AirRecord::Read(_) => AirRecord::malformed("recommendedValue"),
+        AirRecord::Absent => AirRecord::Absent,
+        AirRecord::Unread { why } => AirRecord::Unread { why },
+    }
+}
+
+/// A model choice's reasoning efforts (decision 4): its values in the
+/// agent's order and the one recommended, which must be among them.
+pub fn reasoning_efforts(meta: &Value) -> AirRecord<ChoiceEfforts> {
+    let object = match record(meta, "reasoningEfforts") {
+        AirRecord::Read(Value::Object(object)) => object,
+        AirRecord::Read(_) => return AirRecord::malformed("reasoningEfforts"),
+        AirRecord::Absent => return AirRecord::Absent,
+        AirRecord::Unread { why } => return AirRecord::Unread { why },
+    };
+    let Some(values) = object.get("values").and_then(Value::as_array) else {
+        return AirRecord::malformed("reasoningEfforts values");
+    };
+    let Some(values) = values
+        .iter()
+        .map(|value| value.as_str().map(str::to_owned))
+        .collect::<Option<Vec<String>>>()
+    else {
+        return AirRecord::malformed("reasoningEfforts values");
+    };
+    match object.get("recommended").and_then(Value::as_str) {
+        Some(recommended) if values.iter().any(|value| value == recommended) => {
+            AirRecord::Read(ChoiceEfforts {
+                recommended: recommended.to_owned(),
+                values,
+            })
+        }
+        Some(_) | None => AirRecord::malformed("reasoningEfforts recommended"),
+    }
+}
+
+/// A session failure record (decision 7). A missing required field, a
+/// revision that isn't a positive integer or an unknown severity is
+/// malformed; an unknown category is [`FailureCategory::Unknown`]; unknown
+/// and repeated actions are left out, the agent's order kept.
+pub fn session_failure(meta: &Value) -> AirRecord<Failure> {
+    let object = match record(meta, "sessionFailure") {
+        AirRecord::Read(Value::Object(object)) => object,
+        AirRecord::Read(_) => return AirRecord::malformed("sessionFailure"),
+        AirRecord::Absent => return AirRecord::Absent,
+        AirRecord::Unread { why } => return AirRecord::Unread { why },
+    };
+    let incident = match object.get("id").and_then(Value::as_str) {
+        Some(id) if !id.is_empty() => id.to_owned(),
+        Some(_) | None => return AirRecord::malformed("sessionFailure id"),
+    };
+    let revision = match object.get("revision").and_then(Value::as_u64) {
+        Some(revision) if revision > 0 => revision,
+        Some(_) | None => return AirRecord::malformed("sessionFailure revision"),
+    };
+    let category = match object.get("category").and_then(Value::as_str) {
+        Some("service") => FailureCategory::Service,
+        Some("limit") => FailureCategory::Limit,
+        Some("request") => FailureCategory::Request,
+        Some("connection") => FailureCategory::Connection,
+        Some(_) => FailureCategory::Unknown,
+        None => return AirRecord::malformed("sessionFailure category"),
+    };
+    let severity = match object.get("severity").and_then(Value::as_str) {
+        Some("warning") => Severity::Warning,
+        Some("error") => Severity::Error,
+        Some(_) | None => return AirRecord::malformed("sessionFailure severity"),
+    };
+    let Some(title) = object.get("title").and_then(Value::as_str) else {
+        return AirRecord::malformed("sessionFailure title");
+    };
+    let (Ok(details), Ok(reason)) = (optional_string(object, "details"), optional_string(object, "reason"))
+    else {
+        return AirRecord::malformed("sessionFailure details");
+    };
+    let Some(offered) = object.get("actions").and_then(Value::as_array) else {
+        return AirRecord::malformed("sessionFailure actions");
+    };
+    let mut actions = Vec::new();
+    for action in offered {
+        let action = match action.as_str() {
+            Some("retry") => FailureAction::Retry,
+            Some("login") => FailureAction::Login,
+            Some("new_session") => FailureAction::NewSession,
+            Some(_) | None => continue,
+        };
+        if !actions.contains(&action) {
+            actions.push(action);
+        }
+    }
+    AirRecord::Read(Failure {
+        incident,
+        revision,
+        category,
+        severity,
+        title: title.to_owned(),
+        details,
+        reason,
+        actions,
+    })
+}
+
+/// A compaction's facts (decision 11): its trigger, the tokens before and
+/// after, and how long it took, each optional.
+pub fn context_compaction(meta: &Value) -> AirRecord<CompactionFacts> {
+    match versioned(meta, "contextCompaction", "contextCompaction") {
+        AirRecord::Read(record) => {
+            let trigger = match record.get("trigger") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(name)) => Some(match name.as_str() {
+                    "manual" => CompactionTrigger::Manual,
+                    "automatic" => CompactionTrigger::Automatic,
+                    "idle" => CompactionTrigger::Idle,
+                    _ => CompactionTrigger::Other { name: name.clone() },
+                }),
+                Some(_) => return AirRecord::malformed("contextCompaction trigger"),
+            };
+            match (
+                optional_count(record, "preTokens"),
+                optional_count(record, "postTokens"),
+                optional_count(record, "durationMs"),
+            ) {
+                (Ok(before), Ok(after), Ok(took_ms)) => AirRecord::Read(CompactionFacts {
+                    trigger,
+                    before,
+                    after,
+                    took_ms,
+                }),
+                _ => AirRecord::malformed("contextCompaction counts"),
+            }
+        }
+        AirRecord::Absent => AirRecord::Absent,
+        AirRecord::Unread { why } => AirRecord::Unread { why },
+    }
+}
+
+/// Whether a `session_info_update` ends a load's replay (decision 10): the
+/// key `true`. `false` is as if absent.
+pub fn load_replay_end(meta: &Value) -> AirRecord<()> {
+    match record(meta, "loadReplayEnd") {
+        AirRecord::Read(Value::Bool(true)) => AirRecord::Read(()),
+        AirRecord::Read(Value::Bool(false)) | AirRecord::Absent => AirRecord::Absent,
+        AirRecord::Read(_) => AirRecord::malformed("loadReplayEnd"),
+        AirRecord::Unread { why } => AirRecord::Unread { why },
+    }
+}
+
+/// The first of `texts` that isn't blank, cut at [`MAX_SUGGESTION`] at a
+/// character boundary; `None` when every one is blank or there are none.
+pub fn first_suggestion<'a>(texts: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let text = texts.into_iter().find(|text| !text.trim().is_empty())?;
+    let mut cut = text.len().min(MAX_SUGGESTION);
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    Some(text[..cut].to_owned())
+}
+
+/// AIR's predicted prompt (decision 8): the root `_meta.promptSuggestions`
+/// `{suggestions: [{text}]}`, not in the AIR namespace. `Read(None)` clears
+/// (an empty list, or only blank texts); a suggestion without a text is
+/// skipped.
+pub fn prompt_suggestion(meta: &Value) -> AirRecord<Option<String>> {
+    let Some(record) = meta.get("promptSuggestions") else {
+        return AirRecord::Absent;
+    };
+    let Some(suggestions) = record.get("suggestions").and_then(Value::as_array) else {
+        return AirRecord::malformed("promptSuggestions");
+    };
+    AirRecord::Read(first_suggestion(
+        suggestions
+            .iter()
+            .filter_map(|suggestion| suggestion.get("text").and_then(Value::as_str)),
+    ))
+}
+
+/// A tool call's hint (decision 9): a command's title, an MCP call's server
+/// and tool, or a skill's name and path. A call is at most one; when more
+/// than one is sent, the first of that order is taken.
+pub fn tool_hint(meta: &Value) -> AirRecord<ToolHint> {
+    match record(meta, "commandTitle") {
+        AirRecord::Read(Value::String(description)) => {
+            return AirRecord::Read(ToolHint::Command {
+                description: description.clone(),
+            });
+        }
+        AirRecord::Read(_) => return AirRecord::malformed("commandTitle"),
+        AirRecord::Unread { why } => return AirRecord::Unread { why },
+        AirRecord::Absent => {}
+    }
+    match record(meta, "mcp") {
+        AirRecord::Read(mcp) => {
+            return match (
+                mcp.get("server").and_then(Value::as_str),
+                mcp.get("tool").and_then(Value::as_str),
+            ) {
+                (Some(server), Some(tool)) => AirRecord::Read(ToolHint::Mcp {
+                    server: server.to_owned(),
+                    tool: tool.to_owned(),
+                }),
+                _ => AirRecord::malformed("mcp"),
+            };
+        }
+        AirRecord::Unread { why } => return AirRecord::Unread { why },
+        AirRecord::Absent => {}
+    }
+    match record(meta, "skill") {
+        AirRecord::Read(Value::Object(skill)) => match (
+            skill.get("name").and_then(Value::as_str),
+            optional_string(skill, "path"),
+        ) {
+            (Some(name), Ok(path)) => AirRecord::Read(ToolHint::Skill {
+                name: name.to_owned(),
+                path,
+            }),
+            _ => AirRecord::malformed("skill"),
+        },
+        AirRecord::Read(_) => AirRecord::malformed("skill"),
+        AirRecord::Absent => AirRecord::Absent,
+        AirRecord::Unread { why } => AirRecord::Unread { why },
+    }
+}
+
+/// A session mode's kind (decision 9). An unknown kind is unread: the
+/// enum has no catch-all, so the hint is left out.
+pub fn mode_kind(meta: &Value) -> AirRecord<ModeKind> {
+    match record(meta, "kind") {
+        AirRecord::Read(Value::String(kind)) => match kind.as_str() {
+            "standard" => AirRecord::Read(ModeKind::Standard),
+            "plan" => AirRecord::Read(ModeKind::Plan),
+            "auto_review" => AirRecord::Read(ModeKind::AutoReview),
+            "full_access" => AirRecord::Read(ModeKind::FullAccess),
+            _ => AirRecord::malformed("mode kind"),
+        },
+        AirRecord::Read(_) => AirRecord::malformed("mode kind"),
+        AirRecord::Absent => AirRecord::Absent,
+        AirRecord::Unread { why } => AirRecord::Unread { why },
+    }
+}
+
+/// A slash command's skill mark (decision 9): `kind: "skill"` with its
+/// `skillPath`. Another kind is no skill.
+pub fn command_skill(meta: &Value) -> AirRecord<SkillMark> {
+    match record(meta, "kind") {
+        AirRecord::Read(Value::String(kind)) if kind == "skill" => match record(meta, "skillPath") {
+            AirRecord::Read(Value::String(path)) => AirRecord::Read(SkillMark { path: path.clone() }),
+            AirRecord::Read(_) | AirRecord::Absent => AirRecord::malformed("skillPath"),
+            AirRecord::Unread { why } => AirRecord::Unread { why },
+        },
+        AirRecord::Read(Value::String(_)) | AirRecord::Absent => AirRecord::Absent,
+        AirRecord::Read(_) => AirRecord::malformed("command kind"),
+        AirRecord::Unread { why } => AirRecord::Unread { why },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use brindle_remote_protocol::serde_json::{self, json};
+
+    use super::*;
+
+    /// `_meta` with the AIR namespace of version 1 holding `record`'s keys.
+    fn air(record: Value) -> Value {
+        let mut namespace = json!({"version": 1, "future": {"x": 1}});
+        if let (Some(namespace), Value::Object(record)) = (namespace.as_object_mut(), record) {
+            namespace.extend(record);
+        }
+        json!({"jetbrains": {"air": namespace, "other": 1}, "claudeCode": {"toolName": "Bash"}})
+    }
+
+    /// The same namespace of version 2.
+    fn air_v2(record: Value) -> Value {
+        let mut meta = air(record);
+        meta["jetbrains"]["air"]["version"] = json!(2);
+        meta
+    }
+
+    const NAMESPACE: AirRecord<()> = AirRecord::Unread {
+        why: Unread::NamespaceVersion,
+    };
+
+    fn why<T>(record: AirRecord<T>) -> AirRecord<()> {
+        match record {
+            AirRecord::Absent => AirRecord::Absent,
+            AirRecord::Read(_) => AirRecord::Read(()),
+            AirRecord::Unread { why } => AirRecord::Unread { why },
+        }
+    }
+
+    fn malformed<T>(record: AirRecord<T>) -> bool {
+        matches!(record, AirRecord::Unread { why: Unread::Malformed { .. } })
+    }
+
+    #[test]
+    fn the_namespace_is_read_only_at_version_1() {
+        let patch = json!({"diffPatch": {"version": 1, "format": "git_patch", "text": "p"}});
+        assert_eq!(diff_patch(&air(patch.clone())), AirRecord::Read("p".into()));
+        assert_eq!(why(diff_patch(&air_v2(patch.clone()))), NAMESPACE);
+        let mut no_version = air(patch.clone());
+        no_version["jetbrains"]["air"].as_object_mut().map(|air| air.remove("version"));
+        assert_eq!(why(diff_patch(&no_version)), NAMESPACE);
+        let mut string_version = air(patch);
+        string_version["jetbrains"]["air"]["version"] = json!("1");
+        assert_eq!(why(diff_patch(&string_version)), NAMESPACE);
+        assert_eq!(diff_patch(&json!({})), AirRecord::Absent);
+        assert_eq!(diff_patch(&json!({"jetbrains": {}})), AirRecord::Absent);
+        assert_eq!(diff_patch(&Value::Null), AirRecord::Absent);
+        assert!(malformed(diff_patch(&json!({"jetbrains": {"air": [1]}}))));
+        assert_eq!(diff_patch(&air(json!({}))), AirRecord::Absent);
+    }
+
+    #[test]
+    fn a_diff_patch_needs_its_version_format_and_text() {
+        let read = |record: Value| diff_patch(&air(json!({"diffPatch": record})));
+        assert_eq!(
+            read(json!({"version": 1, "format": "git_patch", "text": "diff --git", "extra": true})),
+            AirRecord::Read("diff --git".into())
+        );
+        assert_eq!(
+            why(read(json!({"version": 2, "format": "git_patch", "text": ""}))),
+            AirRecord::Unread {
+                why: Unread::RecordVersion
+            }
+        );
+        assert!(malformed(read(json!({"version": 1, "format": "unified", "text": ""}))));
+        assert!(malformed(read(json!({"version": 1, "format": "git_patch"}))));
+        assert!(malformed(read(json!("patch"))));
+        assert_eq!(why(diff_patch(&air_v2(json!({"diffPatch": {}})))), NAMESPACE);
+    }
+
+    #[test]
+    fn a_permission_presentation_has_a_title_and_maybe_a_description() {
+        let read = |record: Value| permission(&air(json!({"permission": record})));
+        assert_eq!(
+            read(json!({"version": 1, "title": "Ready to code?", "defaultToNo": true, "new": 1})),
+            AirRecord::Read(Presentation {
+                title: "Ready to code?".into(),
+                description: None
+            })
+        );
+        assert_eq!(
+            read(json!({"version": 1, "title": "Edit a", "description": "Reason: b"})),
+            AirRecord::Read(Presentation {
+                title: "Edit a".into(),
+                description: Some("Reason: b".into())
+            })
+        );
+        assert_eq!(
+            why(read(json!({"version": 2, "title": "t"}))),
+            AirRecord::Unread {
+                why: Unread::RecordVersion
+            }
+        );
+        assert!(malformed(read(json!({"version": 1, "title": "  "}))));
+        assert!(malformed(read(json!({"version": 1}))));
+        assert!(malformed(read(json!({"version": 1, "title": "t", "description": 3}))));
+        assert_eq!(why(permission(&air_v2(json!({"permission": {}})))), NAMESPACE);
+    }
+
+    #[test]
+    fn a_recommended_value_is_a_string() {
+        assert_eq!(
+            recommended_value(&air(json!({"recommendedValue": "opus"}))),
+            AirRecord::Read("opus".into())
+        );
+        assert!(malformed(recommended_value(&air(json!({"recommendedValue": 1})))));
+        assert_eq!(why(recommended_value(&air_v2(json!({"recommendedValue": "opus"})))), NAMESPACE);
+        assert_eq!(recommended_value(&air(json!({}))), AirRecord::Absent);
+    }
+
+    #[test]
+    fn reasoning_efforts_recommend_one_of_their_values() {
+        let read = |record: Value| reasoning_efforts(&air(json!({"reasoningEfforts": record})));
+        assert_eq!(
+            read(json!({"values": ["low", "medium", "high"], "recommended": "medium", "x": 0})),
+            AirRecord::Read(ChoiceEfforts {
+                values: vec!["low".into(), "medium".into(), "high".into()],
+                recommended: "medium".into()
+            })
+        );
+        assert!(malformed(read(json!({"values": ["low"], "recommended": "medium"}))));
+        assert!(malformed(read(json!({"values": ["low", 2], "recommended": "low"}))));
+        assert!(malformed(read(json!({"recommended": "low"}))));
+        assert!(malformed(read(json!([]))));
+        assert_eq!(
+            why(reasoning_efforts(&air_v2(json!({"reasoningEfforts": {"values": ["a"], "recommended": "a"}})))),
+            NAMESPACE
+        );
+    }
+
+    fn failure_record() -> Value {
+        json!({
+            "id": "turn-1:rate_limit",
+            "revision": 2,
+            "category": "limit",
+            "severity": "error",
+            "title": "You've hit your limit",
+            "details": "Resets at 5pm",
+            "reason": "rate_limit",
+            "actions": ["retry", "teleport", "retry", "new_session", 3, "login"],
+            "later": {"x": 1}
+        })
+    }
+
+    #[test]
+    fn a_session_failure_is_read_with_its_actions_filtered() {
+        assert_eq!(
+            session_failure(&air(json!({"sessionFailure": failure_record()}))),
+            AirRecord::Read(Failure {
+                incident: "turn-1:rate_limit".into(),
+                revision: 2,
+                category: FailureCategory::Limit,
+                severity: Severity::Error,
+                title: "You've hit your limit".into(),
+                details: Some("Resets at 5pm".into()),
+                reason: Some("rate_limit".into()),
+                actions: vec![FailureAction::Retry, FailureAction::NewSession, FailureAction::Login],
+            })
+        );
+        let mut unknown = failure_record();
+        unknown["category"] = json!("quota");
+        unknown["severity"] = json!("warning");
+        if let Some(record) = unknown.as_object_mut() {
+            record.remove("details");
+            record.remove("reason");
+        }
+        let Some(read) = session_failure(&air(json!({"sessionFailure": unknown}))).read() else {
+            panic!("an unknown category reads");
+        };
+        assert_eq!(
+            (read.category, read.severity, read.details, read.reason),
+            (FailureCategory::Unknown, Severity::Warning, None, None)
+        );
+        assert_eq!(why(session_failure(&air_v2(json!({"sessionFailure": failure_record()})))), NAMESPACE);
+    }
+
+    #[test]
+    fn a_session_failure_missing_what_it_needs_is_unread() {
+        let broken: [(&str, Value); 9] = [
+            ("id", json!("")),
+            ("id", Value::Null),
+            ("revision", json!(0)),
+            ("revision", json!(-1)),
+            ("revision", json!(1.5)),
+            ("severity", json!("fatal")),
+            ("title", json!(1)),
+            ("details", json!(["x"])),
+            ("actions", json!("retry")),
+        ];
+        for (key, value) in broken {
+            let mut record = failure_record();
+            record[key] = value.clone();
+            assert!(malformed(session_failure(&air(json!({"sessionFailure": record})))), "{key}: {value}");
+        }
+        for key in ["id", "revision", "category", "severity", "title", "actions"] {
+            let mut record = failure_record();
+            record.as_object_mut().map(|record| record.remove(key));
+            assert!(malformed(session_failure(&air(json!({"sessionFailure": record})))), "no {key}");
+        }
+        assert!(malformed(session_failure(&air(json!({"sessionFailure": "error"})))));
+    }
+
+    #[test]
+    fn compaction_facts_are_each_optional() {
+        let read = |record: Value| context_compaction(&air(json!({"contextCompaction": record})));
+        assert_eq!(read(json!({"version": 1})), AirRecord::Read(CompactionFacts::default()));
+        assert_eq!(
+            read(json!({"version": 1, "trigger": "manual", "preTokens": 46657, "postTokens": 15585, "durationMs": 5432.4, "error": "x"})),
+            AirRecord::Read(CompactionFacts {
+                trigger: Some(CompactionTrigger::Manual),
+                before: Some(46657),
+                after: Some(15585),
+                took_ms: Some(5432),
+            })
+        );
+        assert_eq!(
+            read(json!({"version": 1, "trigger": "scheduled"})).read().and_then(|facts| facts.trigger),
+            Some(CompactionTrigger::Other {
+                name: "scheduled".into()
+            })
+        );
+        assert_eq!(
+            why(read(json!({"version": 2, "trigger": "manual"}))),
+            AirRecord::Unread {
+                why: Unread::RecordVersion
+            }
+        );
+        assert!(malformed(read(json!({"version": 1, "preTokens": -3}))));
+        assert!(malformed(read(json!({"version": 1, "durationMs": "5 s"}))));
+        assert!(malformed(read(json!({"version": 1, "trigger": 1}))));
+        assert_eq!(why(context_compaction(&air_v2(json!({"contextCompaction": {"version": 1}})))), NAMESPACE);
+    }
+
+    #[test]
+    fn the_replay_ends_only_on_true() {
+        assert_eq!(load_replay_end(&air(json!({"loadReplayEnd": true}))), AirRecord::Read(()));
+        assert_eq!(load_replay_end(&air(json!({"loadReplayEnd": false}))), AirRecord::Absent);
+        assert_eq!(load_replay_end(&air(json!({}))), AirRecord::Absent);
+        assert!(malformed(load_replay_end(&air(json!({"loadReplayEnd": "yes"})))));
+        assert_eq!(load_replay_end(&air_v2(json!({"loadReplayEnd": true}))), NAMESPACE);
+    }
+
+    #[test]
+    fn the_predicted_prompt_is_the_first_text_not_blank() {
+        let read = |record: Value| prompt_suggestion(&json!({"promptSuggestions": record, "other": 1}));
+        assert_eq!(
+            read(json!({"suggestions": [{"text": " "}, {"kind": "x"}, {"text": "Run the tests"}, {"text": "b"}]})),
+            AirRecord::Read(Some("Run the tests".into()))
+        );
+        assert_eq!(read(json!({"suggestions": []})), AirRecord::Read(None));
+        assert_eq!(read(json!({"suggestions": [{"text": "\n"}]})), AirRecord::Read(None));
+        assert!(malformed(read(json!({"suggestions": "x"}))));
+        assert!(malformed(read(json!([]))));
+        assert_eq!(prompt_suggestion(&air(json!({}))), AirRecord::Absent);
+        // A root key, not in the namespace: its version doesn't matter.
+        let mut meta = air_v2(json!({}));
+        meta["promptSuggestions"] = json!({"suggestions": [{"text": "a"}]});
+        assert_eq!(prompt_suggestion(&meta), AirRecord::Read(Some("a".into())));
+        let long = "é".repeat(MAX_SUGGESTION);
+        let cut = first_suggestion([long.as_str()]).unwrap_or_default();
+        assert!(cut.len() <= MAX_SUGGESTION && cut.len() > MAX_SUGGESTION - 2 && long.starts_with(&cut));
+    }
+
+    #[test]
+    fn a_tool_hint_is_one_of_three() {
+        assert_eq!(
+            tool_hint(&air(json!({"commandTitle": "Check Python version"}))),
+            AirRecord::Read(ToolHint::Command {
+                description: "Check Python version".into()
+            })
+        );
+        assert_eq!(
+            tool_hint(&air(json!({"mcp": {"server": "capture", "tool": "echo", "x": 1}}))),
+            AirRecord::Read(ToolHint::Mcp {
+                server: "capture".into(),
+                tool: "echo".into()
+            })
+        );
+        assert_eq!(
+            tool_hint(&air(json!({"skill": {"name": "shout", "path": "C:\\s\\SKILL.md"}}))),
+            AirRecord::Read(ToolHint::Skill {
+                name: "shout".into(),
+                path: Some("C:\\s\\SKILL.md".into())
+            })
+        );
+        assert_eq!(
+            tool_hint(&air(json!({"skill": {"name": "shout"}}))),
+            AirRecord::Read(ToolHint::Skill {
+                name: "shout".into(),
+                path: None
+            })
+        );
+        assert!(matches!(
+            tool_hint(&air(json!({"commandTitle": "t", "mcp": {"server": "s", "tool": "t"}}))),
+            AirRecord::Read(ToolHint::Command { .. })
+        ));
+        assert!(malformed(tool_hint(&air(json!({"commandTitle": 1})))));
+        assert!(malformed(tool_hint(&air(json!({"mcp": {"server": "s"}})))));
+        assert!(malformed(tool_hint(&air(json!({"skill": {"path": "p"}})))));
+        assert!(malformed(tool_hint(&air(json!({"skill": "shout"})))));
+        assert_eq!(tool_hint(&air(json!({}))), AirRecord::Absent);
+        assert_eq!(why(tool_hint(&air_v2(json!({"commandTitle": "t"})))), NAMESPACE);
+    }
+
+    #[test]
+    fn a_mode_kind_is_one_of_four() {
+        let read = |kind: Value| mode_kind(&air(json!({"kind": kind})));
+        assert_eq!(read(json!("standard")), AirRecord::Read(ModeKind::Standard));
+        assert_eq!(read(json!("plan")), AirRecord::Read(ModeKind::Plan));
+        assert_eq!(read(json!("auto_review")), AirRecord::Read(ModeKind::AutoReview));
+        assert_eq!(read(json!("full_access")), AirRecord::Read(ModeKind::FullAccess));
+        assert!(malformed(read(json!("yolo"))));
+        assert!(malformed(read(json!(1))));
+        assert_eq!(mode_kind(&air(json!({}))), AirRecord::Absent);
+        assert_eq!(why(mode_kind(&air_v2(json!({"kind": "plan"})))), NAMESPACE);
+    }
+
+    #[test]
+    fn a_skill_command_has_its_path() {
+        assert_eq!(
+            command_skill(&air(json!({"kind": "skill", "skillPath": "/s/SKILL.md"}))),
+            AirRecord::Read(SkillMark {
+                path: "/s/SKILL.md".into()
+            })
+        );
+        assert_eq!(command_skill(&air(json!({"kind": "builtin"}))), AirRecord::Absent);
+        assert_eq!(command_skill(&air(json!({}))), AirRecord::Absent);
+        assert!(malformed(command_skill(&air(json!({"kind": "skill"})))));
+        assert!(malformed(command_skill(&air(json!({"kind": "skill", "skillPath": 1})))));
+        assert!(malformed(command_skill(&air(json!({"kind": ["skill"]})))));
+        assert_eq!(why(command_skill(&air_v2(json!({"kind": "skill", "skillPath": "p"})))), NAMESPACE);
+    }
+
+    /// The `_meta` values the AIR captures carried, each through every
+    /// reader: the records the design notes as captured read.
+    #[test]
+    fn the_captures_records_read() {
+        let captures: [&[u8]; 4] = [
+            include_bytes!("../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-edit-write.log"),
+            include_bytes!("../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-plan.log"),
+            include_bytes!("../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-mcp-skill.log"),
+            include_bytes!("../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-compact.log"),
+        ];
+        let bash: &[u8] = include_bytes!("../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-bash.log");
+        let options: &[u8] = include_bytes!("../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-options.log");
+        let mut metas = Vec::new();
+        for log in captures.iter().chain([&bash, &options]) {
+            for line in log.split(|b| *b == b'\n') {
+                let Some(body) = line.strip_prefix(b"a>c\t") else { continue };
+                let Ok(message) = serde_json::from_slice::<Value>(body) else { continue };
+                collect_metas(&message, &mut metas);
+            }
+        }
+        let count = |read: &dyn Fn(&Value) -> bool| metas.iter().filter(|meta| read(meta)).count();
+        assert!(count(&|meta| diff_patch(meta).read().is_some_and(|text| text.starts_with("diff --git"))) > 0);
+        assert!(count(&|meta| permission(meta).read().is_some_and(|p| p.title == "Ready to code?")) > 0);
+        assert!(count(&|meta| matches!(tool_hint(meta), AirRecord::Read(ToolHint::Command { .. }))) > 0);
+        assert!(count(&|meta| matches!(tool_hint(meta), AirRecord::Read(ToolHint::Mcp { .. }))) > 0);
+        assert!(count(&|meta| matches!(tool_hint(meta), AirRecord::Read(ToolHint::Skill { .. }))) > 0);
+        assert!(count(&|meta| context_compaction(meta).read().is_some_and(|f| f.before == Some(46657))) > 0);
+        assert!(count(&|meta| recommended_value(meta).read().is_some()) > 0);
+        assert!(count(&|meta| reasoning_efforts(meta).read().is_some()) > 0);
+        assert!(count(&|meta| mode_kind(meta).read() == Some(ModeKind::Standard)) > 0);
+        // Nothing the captures carried is unreadable.
+        let unread = |record: AirRecord<()>| matches!(record, AirRecord::Unread { .. });
+        for meta in &metas {
+            assert!(!unread(why(diff_patch(meta))), "{meta}");
+            assert!(!unread(why(permission(meta))), "{meta}");
+            assert!(!unread(why(tool_hint(meta))), "{meta}");
+            assert!(!unread(why(context_compaction(meta))), "{meta}");
+            assert!(!unread(why(reasoning_efforts(meta))), "{meta}");
+            assert!(!unread(why(recommended_value(meta))), "{meta}");
+        }
+    }
+
+    /// Every `_meta` object anywhere in `value`.
+    fn collect_metas(value: &Value, metas: &mut Vec<Value>) {
+        match value {
+            Value::Object(object) => {
+                for (key, inner) in object {
+                    if key == "_meta" {
+                        metas.push(inner.clone());
+                    }
+                    collect_metas(inner, metas);
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|item| collect_metas(item, metas)),
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+        }
+    }
+
+    /// A fixed-seed xorshift, so the property run is the same every time.
+    struct XorShift(u64);
+
+    impl XorShift {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % n.max(1) as u64) as usize
+        }
+    }
+
+    const KEYS: [&str; 30] = [
+        "jetbrains", "air", "version", "diffPatch", "format", "text", "permission", "title",
+        "description", "recommendedValue", "reasoningEfforts", "values", "recommended",
+        "sessionFailure", "id", "revision", "category", "severity", "actions", "contextCompaction",
+        "trigger", "preTokens", "durationMs", "loadReplayEnd", "promptSuggestions", "suggestions",
+        "commandTitle", "mcp", "kind", "skillPath",
+    ];
+
+    /// Arbitrary JSON, its keys mostly the readers' own.
+    fn arbitrary(rng: &mut XorShift, depth: usize) -> Value {
+        match rng.below(if depth == 0 { 6 } else { 9 }) {
+            0 => Value::Null,
+            1 => json!(rng.below(3) == 0),
+            2 => json!(rng.below(4) as i64 - 1),
+            3 => json!(rng.below(1000) as f64 / 7.0 - 3.0),
+            4 => json!(["git_patch", "skill", "", "error", "limit", "retry", "é"][rng.below(7)]),
+            5 => json!(1),
+            6 | 7 => {
+                let mut object = Map::new();
+                for _ in 0..rng.below(5) {
+                    object.insert(KEYS[rng.below(KEYS.len())].into(), arbitrary(rng, depth - 1));
+                }
+                Value::Object(object)
+            }
+            _ => Value::Array((0..rng.below(4)).map(|_| arbitrary(rng, depth - 1)).collect()),
+        }
+    }
+
+    #[test]
+    fn no_reader_panics_on_arbitrary_json() {
+        let mut rng = XorShift(0x2545_f491_4f6c_dd1d);
+        for _ in 0..20_000 {
+            let mut meta = arbitrary(&mut rng, 4);
+            if rng.below(2) == 0 {
+                if rng.below(2) == 0
+                    && let Value::Object(namespace) = &mut meta
+                {
+                    namespace.insert("version".into(), json!(1));
+                }
+                meta = json!({"jetbrains": {"air": meta}});
+            }
+            let _ = diff_patch(&meta);
+            let _ = permission(&meta);
+            let _ = recommended_value(&meta);
+            let _ = reasoning_efforts(&meta);
+            let _ = session_failure(&meta);
+            let _ = context_compaction(&meta);
+            let _ = load_replay_end(&meta);
+            let _ = prompt_suggestion(&meta);
+            let _ = tool_hint(&meta);
+            let _ = mode_kind(&meta);
+            let _ = command_skill(&meta);
+        }
+    }
+}

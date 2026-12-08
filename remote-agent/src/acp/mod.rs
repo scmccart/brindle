@@ -31,6 +31,9 @@
 //!
 //! Each is a whole pure module (`fcis` R2, R3; `PURE_MODULES`).
 
+// Read by the decoder and reducer from group 3 of `agents-air-extensions` on.
+#[allow(dead_code)]
+pub mod air;
 pub mod base64;
 pub mod checkpoint;
 pub mod dialect;

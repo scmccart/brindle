@@ -423,6 +423,31 @@ mod tests {
         }
     }
 
+    /// The patches claude-agent-acp 0.115.1 sent (task 1.1's edit-write
+    /// capture: two new files; its edits came as standard diffs) give the
+    /// hunks `diff::hunks` gives for their texts.
+    #[test]
+    fn the_captured_patches_give_the_hunks_of_their_texts() {
+        let captured: [(&str, &str); 2] = [
+            (
+                "diff --git a/C:/Users/USER/AppData/Local/Temp/brindle-capture-air-9cz29_f9/todo.txt b/C:/Users/USER/AppData/Local/Temp/brindle-capture-air-9cz29_f9/todo.txt\nnew file mode 100644\n--- /dev/null\n+++ b/C:/Users/USER/AppData/Local/Temp/brindle-capture-air-9cz29_f9/todo.txt\n@@ -0,0 +1 @@\n+call mum\n",
+                "call mum\n",
+            ),
+            (
+                "diff --git a/C:/Users/USER/AppData/Local/Temp/brindle-capture-air-9cz29_f9/later.txt b/C:/Users/USER/AppData/Local/Temp/brindle-capture-air-9cz29_f9/later.txt\nnew file mode 100644\n--- /dev/null\n+++ b/C:/Users/USER/AppData/Local/Temp/brindle-capture-air-9cz29_f9/later.txt\n@@ -0,0 +1 @@\n+later\n",
+                "later\n",
+            ),
+        ];
+        let log = include_str!("../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-edit-write.log");
+        for (patch, new) in captured {
+            let escaped = brindle_remote_protocol::serde_json::to_string(patch).unwrap_or_default();
+            assert!(log.contains(&escaped), "the capture holds {patch:?}");
+            let change = file_change(patch, "todo.txt").unwrap_or_else(|why| panic!("{why:?}"));
+            assert_eq!(change.op, FileOp::Add);
+            assert_eq!(change.hunks, diff::hunks("", new).hunks);
+        }
+    }
+
     /// No input makes the parser panic.
     #[test]
     fn arbitrary_text_never_panics() {
