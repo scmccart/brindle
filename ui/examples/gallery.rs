@@ -6427,7 +6427,7 @@ mod check {
             let prompt = gallery.prompt.read(cx);
             (prompt.row_stops().len(), prompt.action_stops().len(), prompt.footer().len())
         })?;
-        ensure!(stops == (0, 0, 3), "the footer's items are {stops:?}, not three items and no stops");
+        ensure!(stops == (0, 0, 4), "the footer's items are {stops:?}, not four items and no stops");
         Ok(())
     }
 
