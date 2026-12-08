@@ -445,6 +445,19 @@ The same scenarios (edit-write, bash, compact, suggestion, options) against code
 
 So the risk below ("Declaring AIR changes what other agents get") is real for Codex, and the change is what Codex users get as well: compaction markers, the predicted prompt, Git-patch diffs, and recommended options.
 
+### A real Claude zone on Windows (task 7.2, 2026-12-08)
+
+The brindle-windows session ran claude-agent-acp in a throwaway instance at `ae60b6c1`, driven by the debug hooks alone, with an ACP trace and dumps kept on that machine.
+
+- **Model and effort:** passed. The model option read `sonnet` with `opus` recommended, never `Default`; effort read `medium`, recommended `medium`. Claude answers `/status` with "isn't available in this environment", so the effort wasn't compared with Claude's own report.
+- **Edit and Write, approved:** passed. Both carried AIR Git patches: an Edit's first update is a standard diff and a later one the patch, and a Write's permission request carries it. Unlike the task 1.1 captures, where only Writes did.
+- **A permission's reason:** passed for Bash (`Reason: This command requires approval`). Edit and Write requests had a title only.
+- **`/compact`:** passed: in progress, completed with the summary, then a second completed with the facts (manual, tokens before and after, the time). The dump showed the summary alone after the first and the trigger, counts and time after the second. The running state was seen in the trace only.
+- **The predicted prompt:** not seen in seven turns with `prompt_suggestions` on, as in task 1.1. Covered by the fake agent's and the real core's tests only; the button stays on the manual list.
+- **A described Bash call:** passed in the model: the call's title `Terminal`, then a `commandTitle` (`List files in current directory, one per line`), and the dump's `command-title` with the command `ls -1A`. The dump can't show which the line draws; the view test `a_described_commands_line_reads_its_description_and_its_sheet_the_command` does, and the look is on the manual list. Only one of the runs had a description.
+- **A continue:** passed. The replay gave every entry once, with one compaction (no trigger or counts, which aren't replayed) and no prediction; permission rows and the `/compact` prompt aren't replayed.
+- **Seen on the way, outside this change:** `-d C:/tmp/air7/proj` (forward slashes) found no earlier conversation while `session/list` listed them, and `-d C:\tmp\air7\proj` worked. Typing `/compact` opens the command list, so enter is pressed twice.
+
 ## Risks / Trade-offs
 
 - [The doc is experimental and describes one adapter; a key can move or change shape] → every record is versioned and read leniently, falls back to the standard field, and is pinned by captures from a named adapter version (task 1.1); a capture of a newer version that differs is a reviewable decoder change.
