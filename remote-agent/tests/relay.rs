@@ -366,7 +366,7 @@ fn an_agent_sessions_frames_pass_through_a_relay_unchanged() {
     // Sent again, it is the next turn.
     client.resend(id).unwrap();
     let says_third = |log: &Transcript| {
-        log.entries().any(|(_, kind)| matches!(kind, Entry::Agent { text } if text == "third"))
+        log.entries().any(|(_, kind)| matches!(kind, Entry::Agent { text, .. } if text == "third"))
     };
     let relayed = client.transcript_until(id, "has the resent prompt's turn", |log| {
         says_third(log) && *log.turn() == TurnState::Ended { stop: StopReason::EndTurn }

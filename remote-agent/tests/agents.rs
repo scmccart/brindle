@@ -326,8 +326,8 @@ fn says(log: &Transcript) -> Vec<String> {
     log.entries()
         .filter_map(|(_, entry)| match entry {
             Entry::User { text, .. } => Some(format!("user: {text}")),
-            Entry::Agent { text } => Some(format!("agent: {text}")),
-            Entry::Thought { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => None,
+            Entry::Agent { text, .. } => Some(format!("agent: {text}")),
+            Entry::Thought { .. } | Entry::Relayed { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => None,
         })
         .collect()
 }
@@ -763,13 +763,15 @@ fn shape(event: &Event) -> String {
     match event {
         Event::Added { entry, .. } => match entry {
             Entry::User { text, .. } => format!("user {text}"),
-            Entry::Agent { text } => format!("agent {text}"),
+            Entry::Agent { text, .. } => format!("agent {text}"),
             Entry::Thought { text } => format!("thought {text}"),
+            Entry::Relayed { text } => format!("relayed {text}"),
             Entry::Tool { call, .. } => format!("tool {call}"),
             Entry::Permission { title, .. } => format!("permission {title}"),
             Entry::Notice { text, .. } => format!("notice {text}"),
         },
         Event::Appended { text, .. } => format!("appended {text}"),
+        Event::Cited { citation, .. } => format!("cited {}", citation.uri),
         Event::ToolChanged { .. } => "tool changed".into(),
         Event::ToolItems { from, items, .. } => format!("tool items {from} {}", items.len()),
         Event::ToolOutput { text, .. } => format!("tool output {text}"),
@@ -1118,7 +1120,7 @@ fn text_passes_unchanged_and_control_characters_are_replaced() {
         entries,
         [
             &Entry::user("hi"),
-            &Entry::Agent { text: kept.into() },
+            &Entry::agent(kept),
             &Entry::Thought { text: "clear \u{FFFD}[2J screen".into() },
         ]
     );
@@ -2114,6 +2116,7 @@ fn kind(event: &Event) -> &'static str {
     match event {
         Event::Added { .. } => "added",
         Event::Appended { .. } => "appended",
+        Event::Cited { .. } => "cited",
         Event::ToolChanged { .. } => "tool_changed",
         Event::ToolItems { .. } => "tool_items",
         Event::ToolOutput { .. } => "tool_output",

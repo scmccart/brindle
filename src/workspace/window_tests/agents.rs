@@ -624,7 +624,7 @@ fn reading(status: ToolStatus) -> Event {
 /// `agent::view::tests::real_core::a_completed_calls_row_closes_and_the_toggle_opens_it`.)
 #[test]
 fn a_working_agent_spins_its_tab_and_header_until_its_turn_ends() {
-    let row = "working \"Read main.rs\"";
+    let row = "working \"Working…\"";
     let mut f = FakeAgents::new(FAKE_PROFILE);
     f.w.launch_agent("Fake", "hi");
     f.feed(0, &[ready(), added(1, user("hi")), working(), reading(ToolStatus::InProgress)]);
@@ -887,35 +887,30 @@ fn rows(w: &mut Window) -> [String; 2] {
     [row(w, 2), row(w, 3)]
 }
 
-/// `[agent]` with the tool row keys `keys`.
+/// `[agent]` with the keys `keys`.
 fn agent_keys(keys: &str) -> String {
     format!("{FAKE_PROFILE}\n[agent]\n{keys}\n")
 }
 
-/// `agent-tool-settings`: with neither `[agent]` key a finished and a
-/// running call's rows are closed; `tool_details = "closed"` with
-/// `tool_details_when_done = "open"` opens the finished one alone; the
-/// config file rewritten to open both and reloaded (Reload Config, the
-/// app's reload worker) opens both rows on screen; a bad value, reloaded,
-/// is named on the config line. (The completion as a `tool_call_update`
-/// through the client from a real core is
-/// `agent::view::tests::real_core::a_completed_calls_row_closes_and_the_toggle_opens_it`.)
+/// The configuration spec's "Removed tool detail keys" (OpenSpec change
+/// `agents-ui-reference-gaps`, task 5.7), replacing `agent-tool-settings`:
+/// with neither `[agent]` key a finished and a running call read
+/// `open=no`; the config file rewritten to set both keys `open` and
+/// reloaded (Reload Config, the app's reload worker) opens no call, and
+/// the config line names both keys as removed, saying a call's detail
+/// opens in a sheet.
 #[test]
-fn a_reloaded_config_opens_the_tool_rows_its_agent_keys_say() {
+fn the_removed_tool_detail_keys_open_nothing_and_are_named() {
     let mut f = two_calls(FAKE_PROFILE);
     assert_eq!(rows(&mut f.w), ["status=completed open=no", "status=in_progress open=no"], "the defaults");
 
-    let mut f = two_calls(&agent_keys("tool_details = \"closed\"\ntool_details_when_done = \"open\""));
-    assert_eq!(rows(&mut f.w), ["status=completed open=yes", "status=in_progress open=no"], "finished rows open");
-
-    let mut f = two_calls(FAKE_PROFILE);
     f.w.rewrite_config(&agent_keys("tool_details = \"open\"\ntool_details_when_done = \"open\""));
     f.w.settle_agents();
-    assert_eq!(rows(&mut f.w), ["status=completed open=yes", "status=in_progress open=yes"], "after the reload");
-
-    f.w.rewrite_config(&agent_keys("tool_details = \"maybe\""));
+    assert_eq!(rows(&mut f.w), ["status=completed open=no", "status=in_progress open=no"], "after the reload");
     let line = f.w.line("config").unwrap_or_default();
-    assert!(line.contains("agent.tool_details") && line.contains("`open` or `closed`"), "the config line: {line:?}");
+    for key in ["agent.tool_details is ignored", "agent.tool_details_when_done is ignored", "opens in a sheet"] {
+        assert!(line.contains(key), "the config line names {key:?}: {line:?}");
+    }
 }
 
 /// `agent-continue-profile-gone`: once the zone's agent has exited with a
@@ -1773,7 +1768,7 @@ impl Window {
 }
 
 /// `agent-option-set`: the zone's three option lines; Agent Options lists
-/// `Mode: Default`, `Model: Opus`, and `Fast: off`, and choosing Sonnet
+/// `Mode: Default`, `Model: Opus`, and `Fast: Off`, and choosing Sonnet
 /// closes the palette and sends one `set_config_option` through the
 /// client, the model at Opus until the agent answers; once it has, Sonnet,
 /// and the agent's own `config_option_update` turns Fast on.
@@ -1799,7 +1794,7 @@ fn an_option_chosen_in_the_palette_is_set_once_the_agent_answers() {
     assert_eq!(real.w.option_line("model").as_deref(), Some("category=model kind=select current=\"opus\" name=\"Model\" choices=2"));
     assert_eq!(real.w.option_line("fast").as_deref(), Some("category=other:speed kind=toggle current=off name=\"Fast\""));
     real.w.action("agent_options");
-    assert_eq!(real.w.list_rows(), ["Mode: Default", "Model: Opus", "Fast: off"], "the palette");
+    assert_eq!(real.w.list_rows(), ["Mode: Default", "Model: Opus", "Fast: Off"], "the palette");
     real.w.keys("escape");
 
     real.w.choose_sonnet();

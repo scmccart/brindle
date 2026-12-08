@@ -18,7 +18,7 @@
 
 use std::ops::Range;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{
     App, AppContext as _, ClipboardItem, Context, ElementId, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable,
@@ -38,22 +38,22 @@ use brindle_ui::{
     TextInputPaste,
 };
 
-use crate::agent::commands::{Completion, CompletionKey, MenuRow, OptionItem, Pick};
+use crate::agent::commands::{Completion, CompletionKey, ItemKind, MenuRow, OptionItem, Pick};
 use brindle_ui::MenuEntry;
-use brindle_ui::{Code, CodeBlock, CodeBlockSize, Diff, Sheet};
+use brindle_ui::{CitationKey, Code, CodeBlock, CodeBlockSize, Diff, HoverCardState, Sheet};
 use brindle_ui::{
     Attachment as UiAttachment, AttachmentSize, ChatInset, ChatSurface, Empty, FieldError, PartSpace, chat_inset, drop_frame,
 };
 
 use crate::actions::{
     AgentAttachFile, AgentCancel, AgentClearAttachments, AgentPasteImage, AgentContinue, AgentConversations, AgentNextMode, AgentOptions, AgentResend, AgentScrollToBottom, AgentSubmit, AgentUnqueue, CopyLastAgentMessage, CopyLastCodeBlock,
-    CopyQueuedPrompt, ScrollPageDown, ScrollPageUp, ScrollToBottom, ToggleAgentThoughts, ToggleAgentToolDetails, ToggleDetailNotices,
-    AgentDismissPlan, ToggleAgentPlan,
+    CopyQueuedPrompt, ScrollPageDown, ScrollPageUp, ScrollToBottom, ToggleAgentThoughts, ToggleDetailNotices,
+    AgentDismissPlan, ToggleAgentPlan, AgentNextToolCall, AgentPreviousToolCall,
 };
 use brindle_ui::{Plan as UiPlan, PlanItem as UiPlanItem};
 use crate::agent::login::MethodOffer;
 use crate::agent::markdown::{LinkAction, link_action};
-use crate::agent::model::{
+use crate::agent::model::{ZoneSheet, 
     self as model, AgentPhase, Attached, Block, BlockBody, Draft, DraftKey, ChatModel, Earlier, LoginRow, MethodChoice, NoOffer, Offer, PlanParts, PromptStatus,
     QueueRow, Resend, ShownPart, AttachedState, TailItem, UsageLevel, ContextShown, WorkingRow, ZoneChoice, EpochSeconds,
 };
@@ -129,10 +129,10 @@ pub fn item_padding(block: &Block) -> (bool, bool) {
             let edges = bubble_part(block.part, block.last).edges();
             (edges.top, edges.bottom)
         }
-        // A tool row and its open detail read as one: padded above its
-        // line and below its last part.
-        BlockBody::Tool { .. } | BlockBody::ToolDetail(_) => (block.part == 0, block.last),
-        BlockBody::Thought { .. } | BlockBody::Permission { .. } | BlockBody::Notice { .. } => (true, true),
+        BlockBody::Tool { .. }
+        | BlockBody::Thought { .. } | BlockBody::Permission { .. } | BlockBody::Notice { .. } | BlockBody::Relayed { .. } => {
+            (true, true)
+        }
     }
 }
 
@@ -375,12 +375,17 @@ pub fn draft_key_of(key: &str) -> Option<DraftKey> {
 pub fn footer_of(items: &[OptionItem]) -> Vec<FooterItem> {
     items
         .iter()
-        .map(|item| FooterItem {
-            key: item.id.clone().into(),
-            label: item.label.clone().into(),
-            pressed: item.pressed,
-            choices: item.choices.iter().map(menu_entry_of).collect(),
-            pending: false,
+        .map(|item| match &item.kind {
+            ItemKind::Select { choices } => FooterItem::Select {
+                key: item.id.clone().into(),
+                label: item.name.clone().into(),
+                value: item.value.clone().into(),
+                choices: choices.iter().map(menu_entry_of).collect(),
+                pending: false,
+            },
+            ItemKind::OnOff { on } => {
+                FooterItem::OnOff { key: item.id.clone().into(), label: item.name.clone().into(), on: *on, pending: false }
+            }
         })
         .collect()
 }
@@ -391,10 +396,10 @@ pub fn footer_of(items: &[OptionItem]) -> Vec<FooterItem> {
 pub fn pending_footer(options: &[model::PendingOption]) -> Vec<FooterItem> {
     options
         .iter()
-        .map(|option| FooterItem {
+        .map(|option| FooterItem::Select {
             key: format!("pending:{}", option.key).into(),
-            label: option.value.clone().into(),
-            pressed: None,
+            label: option.key.clone().into(),
+            value: option.value.clone().into(),
             choices: Vec::new(),
             pending: true,
         })
@@ -565,8 +570,8 @@ pub fn part_gap(block: &Block) -> PartGap {
         | BlockBody::Attached { .. }
         | BlockBody::Thought { .. }
         | BlockBody::Tool { .. }
-        | BlockBody::ToolDetail(_)
         | BlockBody::Permission { .. }
+        | BlockBody::Relayed { .. }
         | BlockBody::Notice { .. } => PartGap::Block,
     }
 }
@@ -682,18 +687,34 @@ pub struct AgentView {
     /// change, and that moment (OpenSpec change `agents-usage-claude`,
     /// decision 5): one at most, none while no limit shows.
     limit_timer: Option<(EpochSeconds, gpui::Task<()>)>,
-    /// The zone's one sheet (gaps G8, G15): its panel's and its close
-    /// button's handles. It shows the open attachment row, the model's, or
-    /// else `item_sheet`, a tool item `Show all` opened.
+    /// The zone's one sheet (gap G15, OpenSpec change
+    /// `agents-ui-reference-gaps` decision 5): its panel's and its close
+    /// button's handles. It shows the model's sheet ([`ZoneSheet`]).
     sheet_panel: FocusHandle,
     sheet_close: FocusHandle,
     /// The handle of the attachment row last pressed (`row_from`), which
     /// the row tracks so closing its sheet gives focus back to it.
     row_focus: FocusHandle,
     row_from: Option<(EntryId, usize)>,
-    item_sheet: Option<(EntryId, usize)>,
-    /// What had focus when `item_sheet` opened.
+    /// What had focus when a tool call's or a relayed text's sheet opened.
     sheet_return: Option<FocusHandle>,
+    /// The body of a tool call's or a relayed text's sheet (OpenSpec change
+    /// `agents-ui-reference-gaps`, decision 5): a scroller over
+    /// `sheet_items`, the items of `sheet_for`.
+    sheet_scroller: Entity<MessageScroller>,
+    sheet_items: Vec<SheetItem>,
+    sheet_for: ZoneSheet,
+    /// The zone's one citation card (OpenSpec change
+    /// `agents-ui-reference-gaps`, decision 3): the citation the pointer
+    /// is over or last left (its block's entry and part, and its key in
+    /// that block's response), the card's state and the timer that
+    /// moves it on.
+    citation: Option<CitedAt>,
+    citation_card: HoverCardState,
+    citation_timer: Option<gpui::Task<()>>,
+    /// A tool call's sheet's title and description, its parts taken out
+    /// into `sheet_items`, so drawing it builds nothing.
+    sheet_head: Option<model::ToolSheet>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -764,6 +785,8 @@ impl AgentView {
                         .ok();
                 })
         });
+        let sheet_view = cx.weak_entity();
+        let sheet_scroller = cx.new(|cx| MessageScroller::new(0, move |ix, _, cx| render_sheet_item(&sheet_view, ix, cx), cx));
         let area = prompt.read(cx).area().clone();
         let subscriptions = vec![
             cx.subscribe_in(&agent, window, |this, _, update: &AgentUpdate, _, cx| this.on_update(update, cx)),
@@ -816,11 +839,18 @@ impl AgentView {
             sheet_close: cx.focus_handle(),
             row_focus: cx.focus_handle(),
             row_from: None,
-            item_sheet: None,
             sheet_return: None,
+            sheet_scroller,
+            sheet_items: Vec::new(),
+            sheet_for: ZoneSheet::Closed,
+            citation: None,
+            citation_card: HoverCardState::closed(Instant::now()),
+            citation_timer: None,
+            sheet_head: None,
             _subscriptions: subscriptions,
         };
         this.refresh(cx);
+        this.sync_sheet(cx);
         this.follow_earlier(cx);
         this.refresh_motion(cx);
         this
@@ -912,19 +942,95 @@ impl AgentView {
             .map(|((entry, option), _)| format!("permission:{}:{option}", entry.0))
     }
 
-    /// Whether the zone's sheet shows: an open attachment, or a tool item
-    /// `Show all` opened that is still there.
+    /// Whether the zone's sheet shows: an open attachment, a tool call's or
+    /// a relayed text's.
     fn sheet_open(&self, cx: &App) -> bool {
         let model = self.agent.read(cx).model();
-        model.open_attachment().is_some()
-            || self.item_sheet.is_some_and(|(entry, item)| model.tool_whole(entry, item).is_some())
+        match model.sheet() {
+            ZoneSheet::Tool { .. } | ZoneSheet::Relayed { .. } => true,
+            ZoneSheet::Attachment { .. } | ZoneSheet::Closed => model.open_attachment().is_some(),
+        }
+    }
+
+    /// The model's sheet's items, kept in the sheet's scroller: a new sheet
+    /// starts its scroller again; the same one splices from its first
+    /// changed item, so one growing part is measured again alone.
+    fn sync_sheet(&mut self, cx: &mut Context<Self>) {
+        let model = self.agent.read(cx).model();
+        let sheet = model.sheet();
+        let mut head = None;
+        let items = match sheet {
+            ZoneSheet::Relayed { entry } => {
+                model.relayed_text(entry).map(|text| vec![SheetItem::Text(text.to_string().into())]).unwrap_or_default()
+            }
+            // One item per part, so a growing output measures one again.
+            ZoneSheet::Tool { entry } => match model.tool_sheet(entry) {
+                Some(mut sheet) => {
+                    let parts = std::mem::take(&mut sheet.parts);
+                    head = Some(sheet);
+                    parts.into_iter().map(SheetItem::Part).collect()
+                }
+                None => Vec::new(),
+            },
+            ZoneSheet::Attachment { .. } | ZoneSheet::Closed => Vec::new(),
+        };
+        self.sheet_head = head;
+        if sheet != self.sheet_for {
+            self.sheet_for = sheet;
+            self.sheet_items = items;
+            let count = self.sheet_items.len();
+            self.sheet_scroller.update(cx, |scroller, cx| scroller.reset(count, cx));
+        } else if items != self.sheet_items {
+            let from = self.sheet_items.iter().zip(&items).take_while(|(old, new)| old == new).count();
+            let (old, new) = (self.sheet_items.len(), items.len());
+            self.sheet_items = items;
+            self.sheet_scroller.update(cx, |scroller, cx| scroller.splice(from..old, new - from, cx));
+        }
+    }
+
+    /// A press on a tool call's line, the `Show all` of a pending
+    /// permission's detail (decision 5) or a relayed text's line (G18):
+    /// `sheet` in place of whichever showed, focus going into it and back,
+    /// on closing, to what had it.
+    fn open_sheet(&mut self, sheet: ZoneSheet, window: &mut Window, cx: &mut Context<Self>) {
+        self.note_return(window, cx);
+        self.agent.update(cx, |agent, cx| agent.open_sheet(sheet, cx));
+        if self.agent.read(cx).model().sheet() == sheet {
+            window.focus(&self.sheet_panel);
+        }
+        cx.notify();
+    }
+
+    /// Keeps what has focus, to give it back when the sheet closes, unless
+    /// focus is in the sheet already (one sheet replacing another).
+    fn note_return(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.sheet_panel.is_focused(window) && !self.sheet_close.is_focused(window) {
+            self.sheet_return = window.focused(cx);
+        }
+    }
+
+    /// Previous or Next Tool Call ([`model::Direction`]): the call it names
+    /// in the zone's sheet, focus going into it.
+    fn step_tool_call(&mut self, direction: model::Direction, window: &mut Window, cx: &mut Context<Self>) {
+        self.note_return(window, cx);
+        if self.agent.update(cx, |agent, cx| agent.step_tool_sheet(direction, cx)) {
+            window.focus(&self.sheet_panel);
+        }
+        cx.notify();
+    }
+
+    fn previous_tool_call(&mut self, _: &AgentPreviousToolCall, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_tool_call(model::Direction::Previous, window, cx);
+    }
+
+    fn next_tool_call(&mut self, _: &AgentNextToolCall, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_tool_call(model::Direction::Next, window, cx);
     }
 
     /// A press on an attachment's row (gap G15): the row opens in the
     /// zone's sheet, closing what it showed, focus going into the sheet; a
     /// press on the open row closes it, focus staying on the row.
     fn press_attached(&mut self, entry: EntryId, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.item_sheet = None;
         self.sheet_return = None;
         self.row_from = Some((entry, index));
         self.agent.update(cx, |agent, cx| agent.press_row(entry, index, cx));
@@ -936,30 +1042,17 @@ impl AgentView {
         cx.notify();
     }
 
-    /// `Show all` on tool entry `entry`'s item `item` (gap G8): the whole
-    /// item in the zone's sheet, closing an open attachment, focus going
-    /// into the sheet and back, on closing, to what had it.
-    fn show_item(&mut self, entry: EntryId, item: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((open, index)) = self.agent.read(cx).model().open_row() {
-            self.agent.update(cx, |agent, cx| agent.press_row(open, index, cx));
-        }
-        if !self.sheet_panel.is_focused(window) && !self.sheet_close.is_focused(window) {
-            self.sheet_return = window.focused(cx);
-        }
-        self.item_sheet = Some((entry, item));
-        window.focus(&self.sheet_panel);
-        cx.notify();
-    }
-
     /// Escape, the close button or a press outside the sheet: an
-    /// attachment's closes, focus going back to its row; a tool item's
-    /// closes, focus going back to what had it when it opened (else the
+    /// attachment's closes, focus going back to its row; a tool call's or a
+    /// relayed text's closes, focus going back to what had it when it opened (else the
     /// prompt).
     fn close_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let sheet = self.agent.read(cx).model().sheet();
         if let Some((entry, index)) = self.agent.read(cx).model().open_row() {
             self.agent.update(cx, |agent, cx| agent.press_row(entry, index, cx));
             window.focus(&self.row_focus);
-        } else if self.item_sheet.take().is_some() {
+        } else if matches!(sheet, ZoneSheet::Relayed { .. } | ZoneSheet::Tool { .. }) {
+            self.agent.update(cx, |agent, cx| agent.close_sheet(cx));
             let back = self.sheet_return.take().unwrap_or_else(|| self.prompt.read(cx).focus_handle(cx));
             window.focus(&back);
         }
@@ -972,7 +1065,9 @@ impl AgentView {
         let code_font = Settings::get(cx).font().family;
         let view = cx.weak_entity();
         let model = self.agent.read(cx).model();
-        let sheet = if let Some((_, _, attachment, state)) = model.open_attachment() {
+        let sheet = if let ZoneSheet::Relayed { .. } = model.sheet() {
+            Sheet::new("agent-sheet", RELAYED_TITLE).scrolls_itself().child(self.sheet_scroller.clone())
+        } else if let Some((_, _, attachment, state)) = model.open_attachment() {
             let (name, description) = match attachment {
                 Attachment::Image { name, kind, bytes, .. } => (name.clone(), format!("{kind} \u{b7} {}", model::size(*bytes))),
                 Attachment::Text { name, bytes, .. } => (name.clone(), model::size(*bytes)),
@@ -989,23 +1084,17 @@ impl AgentView {
             Sheet::new("agent-sheet", name.clone())
                 .description(description)
                 .children(attached_sheet_content(&name, state, picture, &code_font))
+        } else if let ZoneSheet::Tool { .. } = model.sheet() {
+            // The head `sync_sheet` kept: the call's title, in the code
+            // family for a command, and its summary or kind.
+            let head = self.sheet_head.as_ref()?;
+            Sheet::new("agent-sheet", head.title.clone())
+                .when(head.command, |sheet| sheet.title_font(code_font.clone()))
+                .when_some(head.description.clone(), Sheet::description)
+                .scrolls_itself()
+                .child(self.sheet_scroller.clone())
         } else {
-            let (entry, item) = self.item_sheet?;
-            let whole = model.tool_whole(entry, item)?;
-            let copying = view.clone();
-            let content = match &whole {
-                tool::WholeItem::Diff { head, rows } => Diff::new("agent-sheet-diff", rows.iter().cloned())
-                    .font(code_font.clone())
-                    .header(head.op.clone(), head.path.clone(), head.from.clone())
-                    .on_copy(move |_, cx| copy_tool_item(&copying, entry, item, cx))
-                    .into_any_element(),
-                tool::WholeItem::Output { code, .. } => CodeBlock::new("agent-sheet-output", code.clone())
-                    .size(CodeBlockSize::Sm)
-                    .font(code_font.clone())
-                    .on_copy(move |_, _, cx| copy_tool_item(&copying, entry, item, cx))
-                    .into_any_element(),
-            };
-            Sheet::new("agent-sheet", whole.title()).description(whole.description()).child(content)
+            return None;
         };
         Some(
             sheet
@@ -1165,12 +1254,24 @@ impl AgentView {
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let before = self.stops(cx);
         self.refresh(cx);
+        self.sync_sheet(cx);
         self.follow_earlier(cx);
         // The working row came or went.
         self.refresh_motion(cx);
         let after = self.stops(cx);
         let focused = window.focused(cx);
-        if focused.as_ref().is_some_and(|focused| before.contains(focused) && !after.contains(focused)) {
+        // A sheet that closed on its own (its entry left the zone): focus
+        // goes back to what had it before it opened, while that is still a
+        // stop, else to the prompt.
+        let in_sheet = self.sheet_panel.is_focused(window) || self.sheet_close.is_focused(window);
+        if in_sheet && !self.sheet_open(cx) {
+            let back = self
+                .sheet_return
+                .take()
+                .filter(|back| after.contains(back))
+                .unwrap_or_else(|| self.prompt.read(cx).focus_handle(cx));
+            window.focus(&back);
+        } else if focused.as_ref().is_some_and(|focused| before.contains(focused) && !after.contains(focused)) {
             let prompt = self.prompt.read(cx).focus_handle(cx);
             window.focus(&prompt);
         }
@@ -1433,7 +1534,7 @@ impl AgentView {
     }
 
     fn copy_last(&mut self, _: &CopyLastAgentMessage, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = self.agent.read(cx).model().last_agent_message().map(str::to_string) {
+        if let Some(text) = self.agent.read(cx).model().last_agent_message() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
@@ -1444,6 +1545,39 @@ impl AgentView {
         if let Some(text) = self.agent.read(cx).model().last_code_block() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
+    }
+
+    /// The pointer came over citation `key` of block `at` (`Some`) or left
+    /// that block's citations and card (`None`): the zone's one card
+    /// follows ([`citation_hover`]), a timer moving it on.
+    fn hover_citation(&mut self, at: (EntryId, usize), key: Option<CitationKey>, now: Instant, cx: &mut Context<Self>) {
+        let (citation, card) = citation_hover(self.citation, self.citation_card, at, key, now);
+        self.citation = citation;
+        self.set_citation_card(card, cx);
+    }
+
+    fn set_citation_card(&mut self, card: HoverCardState, cx: &mut Context<Self>) {
+        if self.citation_card != card {
+            self.citation_card = card;
+            cx.notify();
+        }
+        self.citation_timer = card.next_change().map(|at| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(at.saturating_duration_since(Instant::now())).await;
+                let _ = this.update(cx, |this, cx| this.citation_card_at(Instant::now(), cx));
+            })
+        });
+    }
+
+    /// The citation card as it stands at `now`, past its delays.
+    fn citation_card_at(&mut self, now: Instant, cx: &mut Context<Self>) {
+        let card = self.citation_card.at(now);
+        self.set_citation_card(card, cx);
+    }
+
+    /// Block `at`'s open citation card, if its citation's.
+    fn open_citation(&self, at: (EntryId, usize)) -> Option<CitationKey> {
+        self.citation.filter(|cited| self.citation_card.open && (cited.entry, cited.part) == at).map(|cited| cited.key)
     }
 
     /// A press released on a link in the conversation, with `modifiers`:
@@ -1478,10 +1612,6 @@ impl AgentView {
 
     fn toggle_detail_notices(&mut self, _: &ToggleDetailNotices, _: &mut Window, cx: &mut Context<Self>) {
         self.agent.update(cx, |agent, cx| agent.toggle_detail_notices(cx));
-    }
-
-    fn toggle_tool_details(&mut self, _: &ToggleAgentToolDetails, _: &mut Window, cx: &mut Context<Self>) {
-        self.agent.update(cx, |agent, cx| agent.toggle_tool_details(cx));
     }
 
     fn scroll_to_end(&mut self, cx: &mut Context<Self>) {
@@ -1713,6 +1843,7 @@ fn render_block(view: &WeakEntity<AgentView>, ix: usize, cx: &mut App) -> gpui::
                 last: ix + 1 == blocks,
                 step: Motion::step(cx),
             },
+            this.open_citation((block.entry, block.part)),
         ),
     );
     let (top, bottom) = item_padding(&block);
@@ -1805,8 +1936,16 @@ fn response(
     Response::new(id, blocks)
         .code_font(code_font)
         .link_modifiers(Modifiers::control())
-        .on_link(move |link, modifiers, _, cx| {
-            let target = link.target.clone();
+        .on_link({
+            let view = view.clone();
+            move |link, modifiers, _, cx| {
+                let target = link.target.clone();
+                view.update(cx, |view, cx| view.press_link(&target, modifiers, cx)).ok();
+            }
+        })
+        // A citation acts on its target as a link does (decision 3).
+        .on_citation(move |citation, modifiers, _, cx| {
+            let target = citation.target.clone();
             view.update(cx, |view, cx| view.press_link(&target, modifiers, cx)).ok();
         })
         .on_copy_code(|text, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_string())))
@@ -1822,16 +1961,18 @@ fn copy_tool_item(view: &WeakEntity<AgentView>, entry: EntryId, item: usize, cx:
     }
 }
 
-/// `Show all` on a tool item's detail (gap G8).
-fn show_all(view: &WeakEntity<AgentView>, entry: EntryId, item: usize, window: &mut Window, cx: &mut App) {
-    view.update(cx, |view, cx| view.show_item(entry, item, window, cx)).ok();
+/// `Show all` on a pending permission's detail: its call's sheet (OpenSpec
+/// change `agents-ui-reference-gaps`, decision 5).
+fn show_all(view: &WeakEntity<AgentView>, entry: EntryId, window: &mut Window, cx: &mut App) {
+    view.update(cx, |view, cx| view.open_sheet(ZoneSheet::Tool { entry }, window, cx)).ok();
 }
 
 /// One part of a tool call's detail (`agents-tool-content` decision 10):
 /// a text item as a response, a run of a diff's lines as a [`Diff`], a run
 /// of an output's or a raw value as a [`CodeBlock`], the locations as a
 /// muted list, a mark in muted words.
-/// A long diff or output shows its first or last lines and `Show all`.
+/// A long diff or output in a permission shows its first or last lines
+/// and `Show all`, which opens the call's sheet, where nothing is cut.
 fn detail_element(
     view: &WeakEntity<AgentView>,
     id: ElementId,
@@ -1849,7 +1990,7 @@ fn detail_element(
                 .font(code_font.clone())
                 .header(head.op.clone(), head.path.clone(), head.from.clone())
                 .on_copy(move |_, cx| copy_tool_item(&copying, entry, item, cx))
-                .when(*more, |diff| diff.show_all(move |window, cx| show_all(&showing, entry, item, window, cx)))
+                .when(*more, |diff| diff.show_all(move |window, cx| show_all(&showing, entry, window, cx)))
                 .into_any_element()
         }
         DetailPart::Output { item, code, more, .. } => {
@@ -1858,7 +1999,7 @@ fn detail_element(
                 .size(CodeBlockSize::Sm)
                 .font(code_font.clone())
                 .on_copy(move |_, _, cx| copy_tool_item(&copying, entry, item, cx))
-                .when(*more, |block| block.show_all(move |window, cx| show_all(&showing, entry, item, window, cx)))
+                .when(*more, |block| block.show_all(move |window, cx| show_all(&showing, entry, window, cx)))
                 .into_any_element()
         }
         DetailPart::Title { code } => CodeBlock::new(id, code.clone())
@@ -1894,7 +2035,7 @@ fn block_element(
     block: &Block,
     handles: &[(SharedString, FocusHandle)],
     code_font: SharedString,
-    (row_focus, motion): (Option<FocusHandle>, LineMotion),
+    (row_focus, motion, open_citation): (Option<FocusHandle>, LineMotion, Option<CitationKey>),
 ) -> gpui::AnyElement {
     let entry = block.entry;
     let id = |what: &str| ElementId::Name(format!("agent-{what}-{}-{}", entry.0, block.part).into());
@@ -1927,7 +2068,15 @@ fn block_element(
     match &block.body {
         BlockBody::UserText { text } => message(view, MessageFrom::User, text.clone().into_any_element()),
         BlockBody::AgentPart { block: rich, .. } => {
-            let content = response(view.clone(), id("response"), [rich.clone()], code_font).into_any_element();
+            // Its citations' card is the zone's one (decision 3).
+            let open = open_citation;
+            let hover = view.clone();
+            let content = response(view.clone(), id("response"), [rich.clone()], code_font)
+                .open_citation(open)
+                .on_citation_hover(move |key, _, cx| {
+                    hover.update(cx, |view, cx| view.hover_citation((entry, part), key, Instant::now(), cx)).ok();
+                })
+                .into_any_element();
             message(view, MessageFrom::Assistant, content)
         }
         BlockBody::Thought { blocks, open } => {
@@ -1944,23 +2093,22 @@ fn block_element(
                 .child(content)
                 .into_any_element()
         }
-        BlockBody::Tool { kind, title, status, summary, review, exit_failed, state } => Tool::new(
+        BlockBody::Tool { kind, title, status, summary, review, exit_failed, state, answer } => Tool::new(
             TraceIcon::Icon(tool::tool_icon(*kind, *review)),
             title.clone(),
             tool::trace_status(*status, *exit_failed, motion.working),
         )
         .id(id("tool"))
-        .when_some(summary.clone(), |tool, summary| tool.summary(summary))
+        .when_some(crate::agent::model::line_summary(answer.as_ref(), summary.as_ref()), |tool, summary| tool.summary(summary))
         .shimmer(motion.running(title).1)
-        .open(state.open())
-        .on_toggle(move |_, _, cx| {
-            view.update(cx, |view, cx| view.agent.update(cx, |agent, cx| agent.toggle_tool(entry, cx))).ok();
+        // A press opens its detail in the zone's sheet (decision 5).
+        .when(state.opens(), |tool| {
+            tool.opens_sheet(move |window, cx| {
+                view.update(cx, |view, cx| view.open_sheet(ZoneSheet::Tool { entry }, window, cx)).ok();
+            })
         })
         .into_any_element(),
-        BlockBody::ToolDetail(shown) => TraceContent::new()
-            .child(detail_element(&view, id("detail"), shown, &code_font))
-            .into_any_element(),
-        BlockBody::Permission { title, options, outcome, detail, .. } => {
+        BlockBody::Permission { title, options, outcome, detail, call, .. } => {
             let state = match outcome {
                 None => ConfirmationState::Requested,
                 Some(PermissionOutcome::Selected { option }) => match options.iter().find(|o| o.id.as_ref() == option) {
@@ -1974,6 +2122,11 @@ fn block_element(
             // answered one plain whatever its tone.
             let mut confirmation =
                 Confirmation::new(id("permission"), title.clone(), state).tone(ConfirmationTone::Destructive);
+            // Its media is the call's icon (decision 2); the destructive
+            // tone's warning icon takes its place while pending.
+            if let Some((kind, review)) = call {
+                confirmation = confirmation.icon(tool::tool_icon(*kind, *review));
+            }
             for option in options.iter().filter(|_| outcome.is_none()) {
                 let mut action = ConfirmationAction::new(option.name.clone())
                     .key(ItemKey::new(option.id.clone()))
@@ -2013,6 +2166,82 @@ fn block_element(
             let content = attached_element(view.clone(), entry, *index, attachment, row_focus);
             message(view, MessageFrom::User, content)
         }
+        BlockBody::Relayed { line, .. } => {
+            // Indented under its line as trace content; a press opens the
+            // whole text in the zone's sheet (G18). No focus (G9).
+            let marker = Marker::new(line.clone())
+                .icon(Icon::CornerDownRight)
+                .truncate()
+                .debug_selector("agent-relayed")
+                .on_press(move |window, cx| {
+                    view.update(cx, |view, cx| view.open_sheet(ZoneSheet::Relayed { entry }, window, cx)).ok();
+                });
+            // Its own id, so each line's press is its own.
+            div().id(("agent-relayed", entry.0 as usize)).child(TraceContent::new().child(marker)).into_any_element()
+        }
+    }
+}
+
+/// A citation in the conversation: its block's entry and part, and its key
+/// in that block's response.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CitedAt {
+    entry: EntryId,
+    part: usize,
+    key: CitationKey,
+}
+
+/// The zone's one citation card after the pointer comes over citation
+/// `key` of block `at` (`Some`) or leaves that block's (`None`), at `now`:
+/// another citation starts the card again, closed; leaving a block that
+/// isn't the card's changes nothing. Pure.
+fn citation_hover(
+    citation: Option<CitedAt>,
+    card: HoverCardState,
+    at: (EntryId, usize),
+    key: Option<CitationKey>,
+    now: Instant,
+) -> (Option<CitedAt>, HoverCardState) {
+    match key {
+        Some(key) => {
+            let over = CitedAt { entry: at.0, part: at.1, key };
+            let card = if citation == Some(over) { card } else { HoverCardState::closed(now) };
+            (Some(over), card.hover(true, now))
+        }
+        None if citation.is_some_and(|cited| (cited.entry, cited.part) == at) => (citation, card.hover(false, now)),
+        None => (citation, card),
+    }
+}
+
+/// A relayed text's sheet's title (G18).
+const RELAYED_TITLE: &str = "Sent by the agent";
+
+/// One item of a tool call's or a relayed text's sheet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SheetItem {
+    /// Text whole and plain.
+    Text(SharedString),
+    /// One part of a tool call's whole detail.
+    Part(ShownPart),
+}
+
+/// The sheet's item `ix`.
+fn render_sheet_item(view: &WeakEntity<AgentView>, ix: usize, cx: &mut App) -> gpui::AnyElement {
+    let Some(entity) = view.upgrade() else { return div().into_any_element() };
+    match entity.read(cx).sheet_items.get(ix) {
+        Some(SheetItem::Text(text)) => div().debug_selector(|| "agent-sheet-text".into()).child(text.clone()).into_any_element(),
+        Some(SheetItem::Part(shown)) => {
+            let shown = shown.clone();
+            let code_font = Settings::get(cx).font().family;
+            // Keyed by its call, so one call's parts never share another's
+            // state.
+            let id = ElementId::Name(format!("agent-sheet-part-{}-{ix}", shown.entry.0).into());
+            div()
+                .debug_selector(|| "agent-sheet-part".into())
+                .child(detail_element(view, id, &shown, &code_font))
+                .into_any_element()
+        }
+        None => div().into_any_element(),
     }
 }
 
@@ -2181,7 +2410,8 @@ impl Render for AgentView {
             .on_action(cx.listener(Self::copy_last))
             .on_action(cx.listener(Self::copy_last_code))
             .on_action(cx.listener(Self::toggle_thoughts))
-            .on_action(cx.listener(Self::toggle_tool_details))
+            .on_action(cx.listener(Self::previous_tool_call))
+            .on_action(cx.listener(Self::next_tool_call))
             .on_action(cx.listener(Self::toggle_detail_notices))
             .on_action(cx.listener(|this, _: &ToggleAgentPlan, _, cx| {
                 this.agent.update(cx, |agent, cx| agent.toggle_plan(cx));

@@ -85,6 +85,7 @@ pub enum TraceIcon {
 }
 
 type OnToggle = Rc<dyn Fn(bool, &mut Window, &mut App) + 'static>;
+type OnOpen = Rc<dyn Fn(&mut Window, &mut App) + 'static>;
 
 /// One trace line.
 #[derive(IntoElement)]
@@ -100,6 +101,7 @@ pub struct TraceLine {
     font: Option<SharedString>,
     open: Option<bool>,
     on_toggle: Option<OnToggle>,
+    on_sheet: Option<OnOpen>,
     actions: Vec<AnyElement>,
 }
 
@@ -117,6 +119,7 @@ impl TraceLine {
             font: None,
             open: None,
             on_toggle: None,
+            on_sheet: None,
             actions: Vec::new(),
         }
     }
@@ -178,6 +181,15 @@ impl TraceLine {
         self
     }
 
+    /// The line opens a sheet the owner draws (the Tool pattern's "Output
+    /// in a Sheet", OpenSpec change `agents-ui-reference-gaps`): it ends in a
+    /// `chevron-right`, and a primary press calls `on_open`. It takes the
+    /// place of an open state.
+    pub fn opens_sheet(mut self, on_open: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_sheet = Some(Rc::new(on_open));
+        self
+    }
+
     /// An action beside the line, outside the part a press flips.
     pub fn action(mut self, action: impl IntoElement) -> Self {
         self.actions.push(action.into_any_element());
@@ -232,12 +244,21 @@ impl RenderOnce for TraceLine {
                 .flex_none()
                 .child(IconElement::new(icon).size(rems(0.875)).color(colors.description))
         });
-        let open = self.open;
-        let chevron = open.map(|open| {
-            div().debug_selector(|| "trace-chevron".into()).flex_none().child(
+        // A sheet's line ends in `chevron-right`, a collapsible's in a
+        // chevron that turns over while open.
+        let open = self.open.filter(|_| self.on_sheet.is_none());
+        let chevron = match (&self.on_sheet, open) {
+            (Some(_), _) => Some(
+                div()
+                    .debug_selector(|| "trace-sheet-chevron".into())
+                    .flex_none()
+                    .child(IconElement::new(Icon::ChevronRight).size(rems(1.)).color(colors.icon)),
+            ),
+            (None, Some(open)) => Some(div().debug_selector(|| "trace-chevron".into()).flex_none().child(
                 IconElement::new(Icon::ChevronDown).size(rems(1.)).color(colors.icon).turn(if open { 0.5 } else { 0. }),
-            )
-        });
+            )),
+            (None, None) => None,
+        };
         let foreground = t.foreground;
         // flex items-center gap-2 py-1 text-sm.
         let trigger = div()
@@ -255,9 +276,21 @@ impl RenderOnce for TraceLine {
             .children(description)
             .children(description_icon)
             .children(chevron);
-        let trigger = match (open, self.on_toggle) {
-            (Some(open), Some(on_toggle)) => trigger
-                .id(self.id.unwrap_or_else(|| "trace-line".into()))
+        let id = self.id.clone();
+        let trigger = match (self.on_sheet, open, self.on_toggle) {
+            (Some(on_open), _, _) => trigger
+                .id(id.unwrap_or_else(|| "trace-line".into()))
+                .cursor_pointer()
+                .hover(move |s| s.text_color(foreground))
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(move |event, window, cx| {
+                    if accepts_click(event) {
+                        on_open(window, cx);
+                    }
+                })
+                .into_any_element(),
+            (None, Some(open), Some(on_toggle)) => trigger
+                .id(id.unwrap_or_else(|| "trace-line".into()))
                 .cursor_pointer()
                 .hover(move |s| s.text_color(foreground))
                 // A press flips the line and moves no focus: the owner's
@@ -269,7 +302,7 @@ impl RenderOnce for TraceLine {
                     }
                 })
                 .into_any_element(),
-            (_, _) => trigger.into_any_element(),
+            (None, _, _) => trigger.into_any_element(),
         };
         div()
             .flex()

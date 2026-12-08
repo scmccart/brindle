@@ -96,20 +96,7 @@ impl Zone {
         zone.feed(&[ready()]);
         zone
     }
-
-    /// This zone with `tool_details = "open"`: rows open while their call
-    /// runs, closed once it has finished (rows start closed by default
-    /// since `agents-zone-review-fixes`).
-    pub(super) fn open_while_running(mut self) -> Self {
-        self.model.set_policy(OPEN_WHILE_RUNNING);
-        self
-    }
 }
-
-/// `[agent] tool_details = "open"` with `tool_details_when_done` left
-/// closed.
-pub(super) const OPEN_WHILE_RUNNING: crate::agent::tool::ToolPolicy =
-    crate::agent::tool::ToolPolicy { running: crate::config::Shown::Open, done: crate::config::Shown::Closed };
 
 pub(super) fn ready() -> Event {
     Event::Agent { state: AgentState::Ready { name: Some("Fake Agent".into()), version: None } }
@@ -156,7 +143,7 @@ pub(super) fn user_with(text: &str, attachments: Vec<crate::agent::transcript::A
 }
 
 pub(super) fn agent(text: &str) -> Entry {
-    Entry::Agent { text: text.into() }
+    Entry::agent(text)
 }
 
 pub(super) fn thought(text: &str) -> Entry {
@@ -192,13 +179,12 @@ pub(super) fn texts(model: &ChatModel) -> Vec<String> {
         .blocks()
         .iter()
         .map(|block| match &block.body {
-            BlockBody::UserText { text } | BlockBody::Notice { text, .. } => text.to_string(),
+            BlockBody::UserText { text } | BlockBody::Notice { text, .. } | BlockBody::Relayed { line: text, .. } => text.to_string(),
             BlockBody::AgentPart { block, .. } => markdown::shown_text(block),
             BlockBody::Thought { blocks, .. } => {
                 blocks.iter().map(|block| markdown::shown_text(block)).collect::<Vec<_>>().join("\n\n")
             }
             BlockBody::Tool { title, .. } | BlockBody::Permission { title, .. } => title.to_string(),
-            BlockBody::ToolDetail(shown) => format!("{:?}", shown.part),
             BlockBody::Attached { attachment, state, .. } => format!("{attachment:?} {}", state.name()),
         })
         .collect()
@@ -321,7 +307,7 @@ pub(super) fn long_log(count: u64) -> Transcript {
 
 /// A zone attached to `server`'s log with its newest page.
 pub(super) fn paged(server: &Transcript) -> Zone {
-    let mut zone = Zone::new(None).open_while_running();
+    let mut zone = Zone::new(None);
     zone.replay(&server.page(PAGE_BYTES));
     zone
 }
@@ -359,6 +345,7 @@ pub(super) fn with_lists() -> Zone {
         description: None,
         category,
         kind: OptionControl::Select { current: current.into(), choices },
+        default: None,
     };
     let options = vec![
         select("mode", "Mode", OptionCategory::Mode, "auto", vec![choice("auto", "Auto"), choice("plan", "Plan")]),
@@ -369,6 +356,7 @@ pub(super) fn with_lists() -> Zone {
             description: None,
             category: OptionCategory::Other { name: "speed".into() },
             kind: OptionControl::Toggle { on: false },
+            default: None,
         },
     ];
     zone.feed(&[
@@ -399,9 +387,9 @@ pub(super) fn in_step(model: &ChatModel) {
     assert_eq!(model.rendered.keys().copied().collect::<Vec<_>>(), markdown);
     for (id, entry) in &model.entries {
         match entry {
-            Entry::Agent { text } => assert_eq!(model.rendered[id], markdown::render(text), "entry {id}"),
+            Entry::Agent { text, citations } => assert_eq!(model.rendered[id], markdown::render_cited(text, citations), "entry {id}"),
             Entry::Thought { text } => assert_eq!(model.rendered[id], markdown::render_whole(text), "entry {id}"),
-            Entry::User { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => {}
+            Entry::User { .. } | Entry::Relayed { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => {}
         }
     }
 }
@@ -430,6 +418,13 @@ pub(super) fn tool_entry(call: &str, status: ToolStatus, content: Vec<ToolItem>)
         unreachable!()
     };
     Entry::Tool { call, title, kind, status, content, more: 0, locations: Vec::new(), input: None, result: None }
+}
+
+/// Whether entry `id` draws nothing: a tool call a pending request shows,
+/// or an answered request whose call carries its answer (OpenSpec change
+/// `agents-ui-reference-gaps`, decision 2).
+pub(super) fn hidden(model: &ChatModel, id: u64) -> bool {
+    model.entry_blocks(EntryId(id)).is_empty()
 }
 
 /// The drawn state of tool entry `id`'s row, and its count of blocks.

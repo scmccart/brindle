@@ -34,6 +34,8 @@ pub struct Button {
     id: ElementId,
     label: Option<SharedString>,
     icon: Option<Icon>,
+    lead: Option<SharedString>,
+    trailing_icon: Option<Icon>,
     /// The icon's side and minimum stroke instead of the size's.
     icon_size: Option<Rems>,
     icon_min_stroke: Option<Pixels>,
@@ -56,6 +58,8 @@ impl Button {
             id: id.into(),
             label: Some(label.into()),
             icon: None,
+            lead: None,
+            trailing_icon: None,
             icon_size: None,
             icon_min_stroke: None,
             icon_turn: 0.,
@@ -77,6 +81,20 @@ impl Button {
     /// A leading icon before the label.
     pub fn icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// Muted words before the label: a Model Selector's option name before
+    /// its value (`Effort` in `Effort Medium`; OpenSpec change
+    /// `agents-ui-reference-gaps`).
+    pub fn lead(mut self, lead: impl Into<SharedString>) -> Self {
+        self.lead = Some(lead.into());
+        self
+    }
+
+    /// An icon after the label, such as a menu trigger's `chevron-down`.
+    pub fn trailing_icon(mut self, icon: Icon) -> Self {
+        self.trailing_icon = Some(icon);
         self
     }
 
@@ -155,7 +173,8 @@ impl RenderOnce for Button {
         let focused = focus.as_ref().is_some_and(|handle| handle.is_focused(window));
         let ring_shown = shows_ring(focused, modality(window, cx), false);
         // shadcn's `has-[>svg]:px-*`: tighter padding beside an icon.
-        let padding_x = if self.icon.is_some() { style.padding_x_with_icon } else { style.padding_x };
+        let padding_x =
+            if self.icon.is_some() || self.trailing_icon.is_some() { style.padding_x_with_icon } else { style.padding_x };
         let mut button = div()
             .id(self.id)
             .flex()
@@ -203,7 +222,15 @@ impl RenderOnce for Button {
                     None => icon,
                 }
             }))
-            .children(self.label);
+            .children(self.lead.map(|lead| {
+                let selector = lead.clone();
+                div()
+                    .debug_selector(move || format!("button-lead {selector}"))
+                    .text_color(cx.ui_theme().muted_foreground)
+                    .child(lead)
+            }))
+            .children(self.label)
+            .children(self.trailing_icon.map(|icon| icon.size(style.icon_size)));
         button = attach(button, self.tooltip.filter(|_| !self.disabled), cx.scoped_theme());
         // The owner's layout refinements win over the component's. The ring
         // follows the corners they leave.

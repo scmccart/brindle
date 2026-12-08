@@ -96,6 +96,9 @@ rule, not a convenience.
       gives each row's control line at least that (`min_h`) with the control
       centred (whatever it is: a field, a select, a switch, a checkbox), and
       puts an error message under it at its natural height.
+    - `Button::lead` and `Button::trailing_icon`: muted words before the
+      label and an icon after it, the spans and `ChevronDownIcon` a Model
+      Selector trigger holds inside its button (`agents-ui-reference-gaps`).
     - `Toggle` (`Toggle::new(id, "Aa")` or `Toggle::icon_only(id, icon)`):
       shadcn's toggle, a button with a `pressed` state the owner holds.
       Variants default and outline, sizes default, sm and lg (`h-9`, `h-8`,
@@ -292,7 +295,7 @@ rule, not a convenience.
   `Lock`, `TriangleAlert`, `ClipboardPaste`, `Ban`, and for the AI elements
   `Send`, `Brain`, `FileText`, `Pencil`, `Trash`, `Move`, `Terminal`,
   `Globe`, `Wrench`, `CircleAlert`, `LoaderCircle`, `ShieldCheck`, `Image`,
-  `Circle`, `CircleDot`, `CircleCheck`, `CircleMinus`, `Info`, `ShieldX` and `Route` (lucide's arcs and
+  `Circle`, `CircleDot`, `CircleCheck`, `CircleMinus`, `Info`, `ShieldX`, `Route`, `ChevronRight` and `CornerDownRight` (lucide's arcs and
   curves flattened into chords once, the path data quoted beside each).
   `IconElement::turn` (and `Button::icon_turn`) draws one turned about its
   centre, a spinner's frame under gpui's `with_animation`. Strokes have butt caps and miter joins, since
@@ -323,11 +326,22 @@ rule, not a convenience.
   border, the ring while focused, the destructive colour when invalid, at
   least 4rem tall, and a press in its padding focuses the area with the
   cursor at the end.
+- **ScrollBar** (`components/scroll_bar.rs`, Scroll Area's scrollbar): a
+  vertical track (`w-2.5`, `p-px`) drawn beside its owner's content, always,
+  so the content's width doesn't change, with a `bg-border rounded-full`
+  thumb while the content is taller than its view. The owner gives
+  `ScrollMetrics { view, content, offset }` and hears `ScrollBarEvent`s: a
+  thumb's drag (`DragStarted`, `DraggedTo { offset }`, `DragEnded`) and a
+  press on the track (`Page { toward_end }`). `thumb_of` (at least 2rem
+  long) and `dragged_offset` are pure. It takes no focus (OpenSpec change
+  `agents-ui-reference-gaps`).
 - **The AI elements** (`components/`), named after shadcn/ui's AI Elements
   and drawn from the tokens; they know nothing of agents:
   - `MessageScroller` (an entity): gpui's `list` with
     `ListAlignment::Bottom`, laying out only the items in view and 512px
-    around. The owner keeps the items, renders one by index
+    around, with a `ScrollBar` at its end from the list's scrollbar
+    offsets (a drag away from the end is `Follow::Away`, a track press
+    pages). The owner keeps the items, renders one by index
     (`MessageScroller::new(count, render_item, cx)`) and reports changes
     with `splice(range, count)` (a changed item is replaced by itself) or
     `reset(count)`. `Follow` (`AtEnd`, `Away`) comes from the list's scroll
@@ -394,12 +408,15 @@ rule, not a convenience.
     15). The `block-end` addon holds the tools: the add button (an outline `icon-sm` round `plus`
     opening a `DropdownMenu` of the owner's `set_add_items`, each chosen one
     `PromptInputEvent::Add(key)`), the owner's items (`set_footer`) as
-    outline `sm` buttons, an on/off one (`FooterItem::pressed`) as an
-    outline `sm` `Toggle` (G17), a pending one (`FooterItem::pending`,
-    the option an agent will take once started) disabled: half opacity,
-    no hover or pointer, asking nothing, a select (`FooterItem::choices`) as an
-    outline `sm` button opening a `DropdownMenu` of its choices (the
-    pattern's `PromptInputSelect`; a choice is
+    outline `sm` Model Selector buttons (`FooterItem`, a closed enum of
+    `Select` and `OnOff`), each reading its label muted (`Button::lead`),
+    then its value (`On` or `Off` for an on/off one) and a `chevron-down`
+    (`Button::trailing_icon`); a pending one (the option an agent will take
+    once started) disabled: half opacity, no hover or pointer, asking
+    nothing; one with choices opens a `DropdownMenu` below it, headed by a
+    `DropdownMenuLabel` of its label, then a select's choices or an on/off
+    one's `On` and `Off` (keys `FOOTER_ON`, `FOOTER_OFF`), the current one
+    checked (the pattern's `PromptInputSelect`; a choice is
     `PromptInputEvent::FooterChoice`), the first `ml-auto`, then the Context
     (`set_context`, a `ContextUsage` whose `HoverCardState` the input
     holds, with its timer) and the round
@@ -439,11 +456,11 @@ rule, not a convenience.
   - `Tool`: a `TraceLine` for one tool call: the owner's icon
     (`TraceIcon`), the title on one line (`one_line`) cut with an
     ellipsis, an optional `.summary` as its description, kept whole, and a
-    `TraceStatus` (no border, no badge). With `.open(Some(open))` it ends
-    in a chevron and a primary press asks the owner to flip it
-    (`.on_toggle`, the line needing an `.id`); the owner draws the content
-    in a `TraceContent`. `.open(None)`: no chevron, and a press does
-    nothing.
+    `TraceStatus` (no border, no badge). With `.opens_sheet(on_open)` it
+    ends in `chevron-right` and a primary press asks the owner to open the
+    call's sheet (the pattern's "Output in a Sheet", the line needing an
+    `.id`; `TraceLine::opens_sheet` underneath); nothing is drawn below the
+    line. Without it: no chevron, and a press does nothing.
   - `Plan` (`components/plan.rs`): an agent's plan, a collapsible
     `TraceLine` (lucide `route`, the owner's `.title` such as
     `Plan: Run the tests`, and `.progress` such as `3 of 7 done` as its
@@ -471,7 +488,7 @@ rule, not a convenience.
     `ItemVariant::{Default, Outline, Muted}` and `ItemSize::{Default, Sm,
     Xs}`. It takes no focus; its actions are the owner's buttons.
   - `Confirmation`: while `ConfirmationState::Requested`, an outline `sm`
-    `Item` (`shield-check`, the title, an optional `.description`, the
+    `Item` (the owner's `.icon`, `shield-check` unless given, the title, an optional `.description`, the
     owner's children as a detail) with one small button per
     `ConfirmationAction` (keyed by `ItemKey`, a focus stop through the
     owner's handle), `on_action(key)`; a detail moves the actions to the
@@ -546,7 +563,14 @@ rule, not a convenience.
     link calls `.on_link(|link, modifiers, …|)` with the modifiers held at
     the release; the pointing hand shows over a link only while the
     owner's `.link_modifiers(Modifiers)` are held (`holds_modifiers`), and
-    a link with a `tooltip` shows it on hover (`tooltip_at`). A pointer
+    a link with a `tooltip` shows it on hover (`tooltip_at`). Citations
+    (Inline Citation, `Inline::cite`, `InlineCitation`): a run on
+    `secondary` in `secondary_foreground`; a press calls `.on_citation`,
+    the pointer over a citation or its card calls
+    `.on_citation_hover(Option<CitationKey>)`, and the owner's
+    `HoverCardState` names the open card (`.open_citation`), drawn above
+    the run's start with the title (else the label) `font-medium`, the
+    description muted and the target `xs` muted. A pointer
     move redraws when the held modifiers change that; for a still pointer,
     the owner redraws on its own `on_modifiers_changed`.
   - `CodeBlock` (`components/code_block.rs`, shadcn's Code Block, default
@@ -577,8 +601,12 @@ rule, not a convenience.
     by its owner as the last child of the `relative` area it covers (an
     agent zone, not the window): an overlay (`bg-black/10`) and a panel
     at the end side, as tall as the area, `w-3/4` up to `max-w-sm`, on
-    `popover` with a `border-l` and `shadow-lg`, holding the title, an
-    optional description, the owner's content, which scrolls within, and
+    `popover` with a `border-l` and `shadow-lg`, holding the title (in
+    the owner's code family with `.title_font(family)`, the reference's
+    `font-mono` title for a path or a command in `trace-sheet`), an
+    optional description, the owner's content, which scrolls within (or,
+    `.scrolls_itself()`, fills the body and scrolls itself: a
+    `MessageScroller` with its scrollbar, `agents-ui-reference-gaps`), and
     a ghost `IconSm` close button. Escape (`Dismiss` in the `UiSheet`
     context), the close button and a press on the overlay ask the owner
     through `.on_close`; the owner keeps Tab among the sheet's stops and
@@ -769,6 +797,25 @@ Popover:
   focus moving outside closes it. Reason: `Overlay` wraps every view in a
   `FocusScope` (add-brindle-ui design, "Focus scope"). A non-modal variant
   without one hasn't been needed so far.
+
+Inline Citation:
+
+- **The chip is a text run, not a Badge.** Reason: gpui lays a paragraph
+  out as one `StyledText`, whose runs can't hold an element, and a run
+  takes a background but no padding, radius or font size of its own, so
+  the chip reads at its paragraph's size (OpenSpec change
+  `agents-ui-reference-gaps`, decision 3). Its card is anchored at the
+  run's first character from the text's layout.
+
+Scroll Area:
+
+- **The scrollbar is drawn beside the content, not over it, and always.**
+  Reason: gpui has no native scrollbar to hide, and a list's scroll
+  offsets come from `ListState`, so `ScrollBar` is the reference's own
+  drawn scrollbar kept in a gutter, the content's width the same whether
+  the thumb shows (OpenSpec change `agents-ui-reference-gaps`, decision 9).
+  It doesn't fade in on hover or scroll (Radix's `type="hover"`), and a
+  track press pages rather than jumping to the press.
 
 Select:
 
@@ -1156,6 +1203,18 @@ forces it), an *approved gap* (naming the change and gap id), or a
   card mixed at most 12 % toward `destructive` while `card_foreground`
   keeps 4.5:1 and `destructive` 3:1 on it; answered, it is plain again.
 - **The plan above the prompt input, starting closed** (`agents-plans`).
+- **G18, relayed text as a Marker line** (`agents-ui-reference-gaps`,
+  approved 2026-12-06): AI Elements have no text the agent sends on the
+  person's side mid-turn, so it is a `Marker` with `corner-down-right`,
+  its text on one line (`Marker::truncate`), nested under its turn's line,
+  a press opening the whole text in the owner's `Sheet`.
+- **G19, an on/off option as a Model Selector menu**
+  (`agents-ui-reference-gaps`, approved 2026-12-06): Model Selector has only
+  menus, so an on/off footer item (`FooterItem::OnOff`) is a button like
+  the others reading its name muted, then `On` or `Off` and a chevron, its
+  menu holding `On` and `Off` under a `DropdownMenuLabel`. It reverses G17
+  (an outline `Toggle`, pressed while on), which didn't read as on; `Toggle`
+  stays for other uses.
 
 *Defects* (to be fixed by `agents-ui-ai-elements`, its task named):
 
@@ -1208,6 +1267,8 @@ the additions listed for it.
   cancelled step.
 - `ConfirmationTone::Destructive` (agents-zone-attention): a pending
   request's warning icon, tint and destructive border.
+- `Marker::truncate` (G18): a marker's text on one line ending in an
+  ellipsis (a relayed text's line, `agents-ui-reference-gaps`).
 - `Marker::icon` (G4): an icon before a marker's text (a notice's `info`,
   `triangle-alert` or `circle-alert`).
 - `Marker::destructive` (G4): a marker's icon and text in the destructive

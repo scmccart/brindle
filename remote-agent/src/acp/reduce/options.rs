@@ -149,6 +149,7 @@ fn bounded_options(offered: Vec<OfferedOption>) -> (Vec<SessionOption>, BTreeMap
                 .map(|text| trimmed(&text, MAX_OPTION_DESCRIPTION)),
             category,
             kind,
+            default: None,
         };
         // One that doesn't fit is left out; a smaller one after it may.
         let grown = len.saturating_add(encoded_len(serde_json::to_vec(&option)).saturating_add(1));
@@ -651,7 +652,7 @@ mod tests {
                     Entry::Notice { weight, .. } => Some(weight),
                     Entry::User { .. }
                     | Entry::Agent { .. }
-                    | Entry::Thought { .. }
+                    | Entry::Thought { .. } | Entry::Relayed { .. }
                     | Entry::Tool { .. }
                     | Entry::Permission { .. } => None,
                 })

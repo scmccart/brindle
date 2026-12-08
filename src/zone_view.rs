@@ -3032,7 +3032,7 @@ mod tests {
     }
 
     #[test]
-    fn a_press_on_a_tool_rows_line_opens_it_and_keeps_the_prompt_focused() {
+    fn a_press_on_a_tool_rows_line_opens_its_sheet_and_focuses_it() {
         use crate::agent::transcript::{ToolKind, ToolStatus};
         let mut app = crate::agent::test_support::app();
         let mut tool = Entry::tool("c1".into(), "Run".into(), ToolKind::Execute, ToolStatus::Completed);
@@ -3043,13 +3043,11 @@ mod tests {
         events.push(added(3, tool));
         let (zone, mut tab, view) = agent_tab(&mut app, &events);
         click(&mut tab, "trace-title");
-        let open = zone.agent.read_with(tab.cx, |agent, _| {
-            agent.model().blocks().iter().any(|b| {
-                matches!(&b.body, crate::agent::model::BlockBody::Tool { state, .. } if state.open() == Some(true))
-            })
-        });
-        assert!(open, "the press opened it");
-        assert_eq!(stop(&mut tab, &view).as_deref(), Some("prompt"));
+        let sheet = zone.agent.read_with(tab.cx, |agent, _| agent.model().sheet());
+        assert_eq!(sheet, crate::agent::model::ZoneSheet::Tool { entry: crate::agent::transcript::EntryId(3) }, "the press opened its sheet");
+        // Focus goes into the sheet (OpenSpec change
+        // `agents-ui-reference-gaps`, decision 5).
+        assert_eq!(stop(&mut tab, &view).as_deref(), Some("sheet"));
     }
 
     #[test]

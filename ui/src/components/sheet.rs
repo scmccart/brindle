@@ -3,8 +3,9 @@
 //! `Sheet`: shadcn's sheet on side `right`, a modal panel at the end of its
 //! owner's area, as tall as it, over an overlay (`bg-black/10`). The panel
 //! (`bg-popover`, `border-l`, `shadow-lg`, `w-3/4`, `sm:max-w-sm`) holds the
-//! header (`p-4 gap-1.5`: the title `font-medium`, the description muted
-//! `text-sm`), the owner's content, which scrolls within (`px-4 pb-4`), and
+//! header (`p-4 gap-1.5`: the title `font-medium`, in the owner's code
+//! family for a path or a command as `trace-sheet`'s `font-mono` title,
+//! [`Sheet::title_font`]; the description muted `text-sm`), the owner's content, which scrolls within (`px-4 pb-4`), and
 //! a ghost `icon-sm` close button at its top right (`top-3 right-3`: the
 //! reference's `top-4 right-4` less the button's own inset).
 //!
@@ -48,11 +49,13 @@ pub const CLOSE_SHEET: &str = "Close";
 pub struct Sheet {
     id: ElementId,
     title: SharedString,
+    title_font: Option<SharedString>,
     description: Option<SharedString>,
     focus: Option<FocusHandle>,
     close_focus: Option<FocusHandle>,
     on_close: Option<OnClose>,
     children: Vec<AnyElement>,
+    scrolls_itself: bool,
 }
 
 impl Sheet {
@@ -61,12 +64,22 @@ impl Sheet {
         Self {
             id: id.into(),
             title: title.into(),
+            title_font: None,
             description: None,
             focus: None,
             close_focus: None,
             on_close: None,
             children: Vec::new(),
+            scrolls_itself: false,
         }
+    }
+
+    /// The family the title is drawn in: the owner's monospace one, for a
+    /// path or a command (the reference's `font-mono` title). Without it,
+    /// the family around the sheet.
+    pub fn title_font(mut self, family: impl Into<SharedString>) -> Self {
+        self.title_font = Some(family.into());
+        self
     }
 
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
@@ -83,6 +96,15 @@ impl Sheet {
     /// The close button's focus handle, one of the owner's stops.
     pub fn close_focus(mut self, handle: &FocusHandle) -> Self {
         self.close_focus = Some(handle.clone());
+        self
+    }
+
+    /// The owner's content fills the body and scrolls itself, the body
+    /// not: a `MessageScroller` holding the content, which brings its own
+    /// scrollbar and keeps its end in view (OpenSpec change
+    /// `agents-ui-reference-gaps`, decision 5).
+    pub fn scrolls_itself(mut self) -> Self {
+        self.scrolls_itself = true;
         self
     }
 
@@ -118,6 +140,7 @@ impl RenderOnce for Sheet {
                 div()
                     .debug_selector(|| "ui-sheet-title".into())
                     .font_weight(FontWeight::MEDIUM)
+                    .when_some(self.title_font, |d, family| d.font_family(family))
                     .text_color(t.popover_foreground)
                     .child(self.title),
             )
@@ -162,7 +185,7 @@ impl RenderOnce for Sheet {
                     .debug_selector(|| "ui-sheet-content".into())
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .map(|d| if self.scrolls_itself { d.flex().flex_col() } else { d.overflow_y_scroll() })
                     .px_4()
                     .pb_4()
                     .children(self.children),

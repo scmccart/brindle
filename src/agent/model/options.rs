@@ -65,13 +65,10 @@ impl ChatModel {
     /// input asks for: the option's name and the value, when `value` is
     /// one of its choices.
     pub fn footer_choice(&self, id: &str, value: &str) -> Option<(String, OptionValue)> {
+        // The menu's rule (OpenSpec change `agents-ui-reference-gaps`): the
+        // checked choice asks nothing.
         let option = self.options.iter().find(|option| option.id == id)?;
-        match &option.kind {
-            OptionControl::Select { choices, .. } if choices.iter().any(|choice| choice.value == value) => {
-                Some((option.name.clone(), OptionValue::Choice { value: value.to_string() }))
-            }
-            OptionControl::Select { .. } | OptionControl::Toggle { .. } => None,
-        }
+        commands::chosen(option, value).map(|value| (option.name.clone(), value))
     }
 
     /// The set a press on option `id` under the input asks for, when it is

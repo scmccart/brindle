@@ -805,6 +805,23 @@ mod tests {
         );
     }
 
+    /// The updates the OpenSpec change `agents-ui-reference-gaps` plays,
+    /// as `docs/reference/e2e.md` shows them: a mid-turn user chunk, a
+    /// `resource_link` chunk, and a tool call sent `pending` and completed
+    /// by a later update, each a `send` kept as written.
+    #[test]
+    fn send_plays_relayed_text_a_link_and_a_pending_tool_call() {
+        let lines = [
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"[Request interrupted by user]"}}}}"#,
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"resource_link","uri":"https://docs.rs/serde","name":"serde","title":"serde - Rust"}}}}"#,
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"c1","title":"Read n.md","kind":"read","status":"pending"}}}"#,
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed"}}}"#,
+        ];
+        for line in lines {
+            assert_eq!(one(&format!("send {line}")), Step::Send { line: line.into() });
+        }
+    }
+
     #[test]
     fn send_raw_keeps_any_text_even_none() {
         assert_eq!(

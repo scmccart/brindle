@@ -858,21 +858,32 @@ impl Gallery {
             prompt.set_placeholder("Ask anything…", cx);
             // An agent's options under the input, as an agent zone shows
             // them (OpenSpec change `agents-commands`).
-            let item = |key: &str, label: &str| brindle_ui::FooterItem { key: key.to_string().into(), label: label.to_string().into(), pressed: None, choices: Vec::new(), pending: false };
-            // A select opens a dropdown of its grouped choices, the
-            // current one checked (`agents-ui-ai-elements` 4.2).
+            // Each a Model Selector button, its name muted before its value
+            // (`agents-ui-reference-gaps`); a select opens a dropdown of
+            // its grouped choices, the current one checked, and an on/off
+            // one a menu of `On` and `Off`.
             let choice = |label: &str, current: bool| brindle_ui::MenuEntry::Item(brindle_ui::MenuItem::new(label.to_string()).checked(current));
-            let model = brindle_ui::FooterItem {
-                choices: vec![
+            let item = |key: &str, label: &str, value: &str, choices: Vec<brindle_ui::MenuEntry>| brindle_ui::FooterItem::Select {
+                key: key.to_string().into(),
+                label: label.to_string().into(),
+                value: value.to_string().into(),
+                choices,
+                pending: false,
+            };
+            let model = item(
+                "model",
+                "Model",
+                "Opus",
+                vec![
                     brindle_ui::MenuEntry::Label("Claude".into()),
                     choice("Opus", true),
                     choice("Sonnet", false),
                     brindle_ui::MenuEntry::Label("Other".into()),
                     choice("Default", false),
                 ],
-                ..item("model", "Opus")
-            };
-            prompt.set_footer(vec![item("mode", "Auto"), model, item("effort", "Medium")], cx);
+            );
+            let ultracode = brindle_ui::FooterItem::OnOff { key: "ultra".into(), label: "Ultracode".into(), on: true, pending: false };
+            prompt.set_footer(vec![item("mode", "Mode", "Auto", Vec::new()), model, item("effort", "Effort", "Medium", Vec::new()), ultracode], cx);
             // The next prompt's attachments (OpenSpec change
             // `agents-prompt-context`): a command's output and a file, and
             // an image with its picture (`agents-prompt-images`).
@@ -1059,7 +1070,7 @@ impl Gallery {
             prompt_log: Vec::new(),
             thought_open: false,
             login_choice: None,
-            tool_open: true,
+            tool_open: false,
             plan_open: false,
             plan_dismissed: false,
             permission: ConfirmationState::Requested,
@@ -2030,20 +2041,20 @@ impl Gallery {
                     .ok();
             })
             .child("The workflow names fxc.exe; the SDK path moved with 10.0.26100.0.");
-        // A tool row that opens, and its diff below it while open.
-        let flipped = cx.weak_entity();
+        // A tool row that opens its diff in a sheet over the box below it.
+        let (opened, closed) = (cx.weak_entity(), cx.weak_entity());
+        let set_open = |gallery: gpui::WeakEntity<Self>, open: bool, cx: &mut App| {
+            gallery
+                .update(cx, |gallery, cx| {
+                    gallery.tool_open = open;
+                    cx.notify();
+                })
+                .ok();
+        };
         let edit = Tool::new(TraceIcon::Icon(Icon::Pencil), "Edit build-windows.yml", TraceStatus::Plain)
             .id("demo-tool-edit")
             .summary("+1 \u{2212}1")
-            .open(Some(self.tool_open))
-            .on_toggle(move |open, _, cx| {
-                flipped
-                    .update(cx, |gallery, cx| {
-                        gallery.tool_open = open;
-                        cx.notify();
-                    })
-                    .ok();
-            });
+            .opens_sheet(move |_, cx| set_open(opened.clone(), true, cx));
         let row = |variant, number, text: &str, hunk_start| CodeLine { variant, number: Some(number), text: text.to_string().into(), hunk_start };
         let diff = Diff::new(
             "demo-diff",
@@ -2056,7 +2067,16 @@ impl Gallery {
         )
         .header("Modified", ".github/workflows/build-windows.yml", None);
         let tool_open = self.tool_open;
-        let edit = div().flex().flex_col().gap_1().child(edit).when(tool_open, |d| d.child(diff));
+        let edit = div().flex().flex_col().gap_1().child(edit).when(tool_open, |d| {
+            d.child(
+                div().relative().h(px(240.)).overflow_hidden().child(
+                    Sheet::new("demo-tool-sheet", "Edit build-windows.yml")
+                        .description("+1 \u{2212}1")
+                        .on_close(move |_, cx| set_open(closed.clone(), false, cx))
+                        .child(diff),
+                ),
+            )
+        });
         // An agent's plan: one line until pressed, its dismiss mark at the
         // end.
         let (plan_flip, plan_gone) = (cx.weak_entity(), cx.weak_entity());
@@ -6407,7 +6427,7 @@ mod check {
             let prompt = gallery.prompt.read(cx);
             (prompt.row_stops().len(), prompt.action_stops().len(), prompt.footer().len())
         })?;
-        ensure!(stops == (0, 0, 3), "the footer's items are {stops:?}, not three items and no stops");
+        ensure!(stops == (0, 0, 4), "the footer's items are {stops:?}, not four items and no stops");
         Ok(())
     }
 

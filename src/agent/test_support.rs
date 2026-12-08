@@ -407,5 +407,5 @@ pub fn user(text: &str) -> Entry {
 }
 
 pub fn agent(text: &str) -> Entry {
-    Entry::Agent { text: text.into() }
+    Entry::agent(text)
 }

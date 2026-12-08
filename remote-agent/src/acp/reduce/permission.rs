@@ -112,7 +112,7 @@ impl Step<'_> {
                     Entry::Tool { title, .. } => Some(title.clone()),
                     Entry::User { .. }
                     | Entry::Agent { .. }
-                    | Entry::Thought { .. }
+                    | Entry::Thought { .. } | Entry::Relayed { .. }
                     | Entry::Permission { .. }
                     | Entry::Notice { .. } => None,
                 }

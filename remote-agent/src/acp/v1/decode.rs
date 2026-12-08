@@ -46,10 +46,11 @@ use agent_client_protocol_schema::v1 as acp;
 use brindle_remote_protocol::serde_json::{self, Map, Value};
 use brindle_transcript::{
     ContextUsage, Exit, Location, LoginKind, LoginMethod, OptionCategory, OptionChoice, OptionControl,
-    PermissionKind, RAW_LIMIT, SessionOption, SlashCommand, StopReason, ToolKind, ToolStatus,
+    PermissionKind, RAW_LIMIT, SessionOption, SlashCommand, StopReason, ToolKind, ToolStatus, clean,
 };
 
 use crate::acp::envelope::{BadParams, Id, RpcError};
+use crate::acp::limits::{MAX_CITATION_TEXT, MAX_CITATION_URI};
 use crate::acp::forms::{
     AgentInfo, Content, ContentKind, Continued, CostForm, InfoUpdate, Initialized, Listed,
     Listing, MAX_LOGIN_ARG, UsageUpdate,
@@ -616,7 +617,21 @@ fn content(block: acp::ContentBlock) -> Content {
         acp::ContentBlock::Text(text) => Content::Text(text.text),
         acp::ContentBlock::Image(_) => Content::Other(ContentKind::Image),
         acp::ContentBlock::Audio(_) => Content::Other(ContentKind::Audio),
-        acp::ContentBlock::ResourceLink(_) => Content::Other(ContentKind::ResourceLink),
+        acp::ContentBlock::ResourceLink(link) => {
+            let field = |text: &str| cut_to(&clean(text), MAX_CITATION_TEXT);
+            let optional = |text: Option<String>| text.map(|text| field(&text)).filter(|text| !text.is_empty());
+            let uri = cut_to(&clean(&link.uri), MAX_CITATION_URI);
+            if uri.trim().is_empty() {
+                Content::Other(ContentKind::ResourceLink)
+            } else {
+                Content::Link {
+                    uri,
+                    name: field(&link.name),
+                    title: optional(link.title),
+                    description: optional(link.description),
+                }
+            }
+        }
         acp::ContentBlock::Resource(_) => Content::Other(ContentKind::Resource),
         _ => Content::Other(ContentKind::Unknown),
     }
@@ -1073,7 +1088,7 @@ fn config_options(list: Option<&Value>) -> Offered {
     };
     for item in items {
         match config_option(item) {
-            Read::Option(option) => offered.options.push(option),
+            Read::Option(option) => offered.options.push(*option),
             Read::Other => {}
             Read::Unreadable => offered.unreadable += 1,
         }
@@ -1083,7 +1098,7 @@ fn config_options(list: Option<&Value>) -> Offered {
 
 /// What one config option read as.
 enum Read {
-    Option(OfferedOption),
+    Option(Box<OfferedOption>),
     /// A `type` Brindle doesn't show, left out without a word.
     Other,
     Unreadable,
@@ -1130,7 +1145,7 @@ fn config_option(item: &Value) -> Read {
         Some(_) => return Read::Other,
         None => return Read::Unreadable,
     };
-    Read::Option(OfferedOption {
+    Read::Option(Box::new(OfferedOption {
         key: OptionKey::Config { id: id.clone() },
         option: SessionOption {
             id,
@@ -1138,8 +1153,9 @@ fn config_option(item: &Value) -> Read {
             description,
             category,
             kind,
+            default: None,
         },
-    })
+    }))
 }
 
 /// A select's choices, flat (`[{value, name, description?}]`) or grouped
@@ -1216,6 +1232,7 @@ fn made(
             description: None,
             category,
             kind: OptionControl::Select { current, choices },
+            default: None,
         },
         key,
     }
@@ -1599,6 +1616,45 @@ mod tests {
         assert_eq!(change.kind, Patch::Set(ToolKind::Other));
         assert_eq!(change.status, Patch::Keep);
         assert_eq!(change.title, Patch::Keep);
+    }
+
+    /// OpenSpec change `agents-ui-reference-gaps`, decision 3: a
+    /// `resource_link` keeps its URI, name, title and description, each
+    /// cleaned and cut (the URI at `MAX_CITATION_URI`, the rest at
+    /// `MAX_CITATION_TEXT`), dropping its type and size; one
+    /// with only a URI and a name has no title or description; one with no
+    /// URI is the placeholder's kind.
+    #[test]
+    fn a_resource_link_keeps_its_fields() {
+        let link = |content: Value| {
+            session_update(json!({"sessionId": "s",
+                "update": {"sessionUpdate": "agent_message_chunk", "content": content}}))
+            .map(|u| u.update)
+        };
+        let long = "é".repeat(MAX_CITATION_TEXT);
+        assert_eq!(
+            link(json!({"type": "resource_link", "uri": "https://docs.rs/serde", "name": "serde\u{1b}",
+                "title": "serde - Rust", "description": long, "mimeType": "text/html", "size": 12})),
+            Ok(Update::AgentChunk(Content::Link {
+                uri: "https://docs.rs/serde".into(),
+                name: "serde\u{fffd}".into(),
+                title: Some("serde - Rust".into()),
+                description: Some("é".repeat(MAX_CITATION_TEXT / 2)),
+            }))
+        );
+        assert_eq!(
+            link(json!({"type": "resource_link", "uri": "file:///n.md", "name": "n.md"})),
+            Ok(Update::AgentChunk(Content::Link {
+                uri: "file:///n.md".into(),
+                name: "n.md".into(),
+                title: None,
+                description: None,
+            }))
+        );
+        assert_eq!(
+            link(json!({"type": "resource_link", "uri": " ", "name": "n"})),
+            Ok(Update::AgentChunk(Content::Other(ContentKind::ResourceLink)))
+        );
     }
 
     #[test]
@@ -3008,6 +3064,7 @@ mod tests {
                         Update::UserChunk(_) => "user",
                         Update::AgentChunk(Content::Text(_)) => "agent text",
                         Update::AgentChunk(Content::Other(_)) => "agent other",
+                        Update::AgentChunk(Content::Link { .. }) => "agent link",
                         Update::ThoughtChunk(_) => "thought",
                         Update::ToolCall(_) => "tool call",
                         Update::ToolChanged(_) => "tool changed",

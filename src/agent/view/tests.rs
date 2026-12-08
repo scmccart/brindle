@@ -191,7 +191,7 @@ fn the_working_row_ends_the_conversation_while_the_turn_works() {
         Entry::tool("call_1".into(), "Read main.rs".into(), crate::agent::transcript::ToolKind::Read, status)
     };
     f.feed(&[added(2, tool(crate::agent::transcript::ToolStatus::InProgress))]);
-    assert_eq!(shown(&mut f).as_deref(), Some("Read main.rs"));
+    assert_eq!(shown(&mut f).as_deref(), Some("Working…"), "a running call shimmers on its own line");
     f.feed(&[Event::Turn { state: TurnState::Blocked }, added(3, permission())]);
     assert_eq!(shown(&mut f), None, "the permission row is the call to action");
     assert!(!running(&mut f));
@@ -204,9 +204,9 @@ fn the_working_row_ends_the_conversation_while_the_turn_works() {
         },
         working(),
     ]);
-    assert_eq!(shown(&mut f).as_deref(), Some("Read main.rs"), "back once answered");
+    assert_eq!(shown(&mut f).as_deref(), Some("Working…"), "back once answered");
     f.cx.run_until_parked();
-    assert!(f.cx.debug_bounds("confirmation-destructive").is_none(), "answered, it is plain");
+    assert!(f.cx.debug_bounds("confirmation-destructive").is_none(), "answered, the request draws nothing");
     f.feed(&[Event::Turn { state: TurnState::Cancelling }]);
     assert_eq!(shown(&mut f).as_deref(), Some("Stopping…"));
     f.feed(&[ended(StopReason::Cancelled)]);
@@ -605,7 +605,7 @@ fn the_zones_actions_act_on_the_agent() {
     assert!(!open(&mut f));
     f.cx.dispatch_action(ToggleAgentThoughts);
     assert!(open(&mut f));
-    // A finished call's row, closed, opens on Toggle Tool Details.
+    // A finished call's sheet opens on Previous Tool Call.
     let mut tool = crate::agent::transcript::Entry::tool(
         "c1".into(),
         "Run".into(),
@@ -625,8 +625,12 @@ fn the_zones_actions_act_on_the_agent() {
         })
     };
     assert_eq!(row(&mut f), Some(crate::agent::tool::RowState::Closed));
-    f.cx.dispatch_action(crate::actions::ToggleAgentToolDetails);
-    assert_eq!(row(&mut f), Some(crate::agent::tool::RowState::Open));
+    f.cx.dispatch_action(crate::actions::AgentPreviousToolCall);
+    let sheet = f.zone.agent.read_with(f.cx, |agent, _| agent.model().sheet());
+    assert_eq!(sheet, ZoneSheet::Tool { entry: EntryId(4) });
+    f.settle();
+    f.cx.simulate_keystrokes("escape");
+    f.settle();
     f.cx.dispatch_action(AgentScrollToBottom);
     assert_eq!(f.view.read_with(f.cx, |view, cx| view.scroller.read(cx).follow()), brindle_ui::Follow::AtEnd);
 }
@@ -787,9 +791,9 @@ fn a_review_row_shows_the_shield_and_its_words() {
     assert_eq!(row, Some((Some("approved \u{b7} risk low".into()), true, crate::agent::tool::RowState::Closed)));
     assert!(f.cx.debug_bounds("trace-description").is_some(), "its words drawn");
     assert!(f.cx.debug_bounds("code-block-label").is_none(), "closed");
-    f.cx.dispatch_action(crate::actions::ToggleAgentToolDetails);
+    f.cx.dispatch_action(crate::actions::AgentPreviousToolCall);
     f.settle();
-    assert!(f.cx.debug_bounds("code-block-label").is_some(), "its report, in a code block");
+    assert!(f.cx.debug_bounds("code-block-label").is_some(), "its report, in a code block in its sheet");
 
     let mut f = Fixture::new();
     let command = Entry::tool("c1".into(), "pwsh -Command \"@'\n# Cycles\n'@\"".into(), ToolKind::Execute, ToolStatus::InProgress);
@@ -797,7 +801,7 @@ fn a_review_row_shows_the_shield_and_its_words() {
     let title = f.cx.debug_bounds("trace-title").expect("drawn");
     let status = f.cx.debug_bounds("trace-line").expect("drawn");
     assert!(title.size.height <= status.size.height * 2., "one line: {title:?} beside {status:?}");
-    f.cx.dispatch_action(crate::actions::ToggleAgentToolDetails);
+    f.cx.dispatch_action(crate::actions::AgentPreviousToolCall);
     f.settle();
     assert!(f.cx.debug_bounds("code-block-label").is_some(), "the whole command");
 }
@@ -1349,7 +1353,7 @@ fn the_earlier_row_fetches_in_view_and_spins_until_the_page_comes() {
     let mut server = Transcript::new();
     let mut events = vec![ready(), added(1, user("go"))];
     for n in 0..40 {
-        events.push(added(n + 2, Entry::Agent { text: format!("{n} {}", "x".repeat(20 * 1024)) }));
+        events.push(added(n + 2, Entry::agent(format!("{n} {}", "x".repeat(20 * 1024)))));
     }
     events.push(ended(StopReason::EndTurn));
     for event in &events {
@@ -1963,6 +1967,7 @@ fn model_options() -> Event {
         description: None,
         category: OptionCategory::Model,
         kind: OptionControl::Select { current: "opus".into(), choices: vec![choice("opus", "Opus"), choice("sonnet", "Sonnet")] },
+        default: None,
     };
     Event::Options { options: vec![model] }
 }
@@ -1982,7 +1987,8 @@ fn a_press_on_an_option_opens_its_menu_and_a_choice_asks_the_server() {
     f.settle();
     assert!(menu.read_with(f.cx, |menu, _| menu.is_open()), "the press opened its menu");
     let entries = menu.read_with(f.cx, |menu, _| menu.entries().to_vec());
-    assert_eq!(entries[0], MenuEntry::Label("Anthropic".into()));
+    // Headed by its name (`agents-ui-reference-gaps`), then its group.
+    assert_eq!(entries[..2], [MenuEntry::Label("Model".into()), MenuEntry::Label("Anthropic".into())]);
     let checked: Vec<_> = entries.iter().filter_map(MenuEntry::item).filter(|item| item.checked == Some(true)).map(|item| item.label.to_string()).collect();
     assert_eq!(checked, ["Opus"]);
     assert!(f.cx.debug_bounds("ui-menu-check").is_some(), "the check is drawn");
@@ -1991,6 +1997,103 @@ fn a_press_on_an_option_opens_its_menu_and_a_choice_asks_the_server() {
     let sets: Vec<Call> = f.calls().into_iter().filter(|call| matches!(call, Call::SetOption(..))).collect();
     let sonnet = brindle_remote_protocol::client::OptionValue::Choice { value: "sonnet".into() };
     assert_eq!(sets, [Call::SetOption("model".into(), sonnet)]);
+    f.focus_prompt();
+    assert_eq!(f.tabs(2), stops, "the option adds no stop");
+}
+
+/// `agents-ui-reference-gaps`'s "Shown", "Two defaults told apart" and
+/// "Resolved": every option is labelled by its name, in the categories'
+/// order; a default with nothing resolved reads `Default`, and one that
+/// resolves reads its choice, the stand-in left out of the menu.
+#[test]
+fn option_buttons_are_labelled_and_show_a_resolved_default() {
+    use crate::agent::transcript::{OptionCategory, OptionChoice, OptionControl, OptionDefault, SessionOption};
+    let choice = |value: &str, name: &str| OptionChoice { value: value.into(), name: name.into(), description: None, group: None };
+    let select = |id: &str, name: &str, category, current: &str, choices: Vec<OptionChoice>, default| SessionOption {
+        id: id.into(),
+        name: name.into(),
+        description: None,
+        category,
+        kind: OptionControl::Select { current: current.into(), choices },
+        default,
+    };
+    let efforts = || vec![choice("default", "Default"), choice("low", "Low"), choice("medium", "Medium"), choice("high", "High")];
+    let shown = |f: &mut Fixture| -> Vec<(String, String)> {
+        let footer = f.view.read_with(f.cx, |view, cx| view.prompt.read(cx).footer().to_vec());
+        footer.iter().map(|item| (item.label().to_string(), item.value().to_string())).collect()
+    };
+    let mut f = Fixture::new();
+    let first = vec![
+        select("effort", "Effort", OptionCategory::ThoughtLevel, "medium", vec![choice("medium", "Medium")], None),
+        select("model", "Model", OptionCategory::Model, "opus", vec![choice("opus", "Opus")], None),
+        select("mode", "Mode", OptionCategory::Mode, "auto", vec![choice("auto", "Auto")], None),
+    ];
+    f.feed(&[ready(), Event::Options { options: first }]);
+    let want = [("Mode", "Auto"), ("Model", "Opus"), ("Effort", "Medium")];
+    assert_eq!(shown(&mut f), want.map(|(a, b)| (a.to_string(), b.to_string())));
+    assert!(f.cx.debug_bounds("button-lead Model").is_some(), "labelled");
+    let two = vec![
+        select("effort", "Effort", OptionCategory::ThoughtLevel, "default", efforts(), None),
+        select("agent", "Agent", OptionCategory::ModelConfig, "default", vec![choice("default", "Default")], None),
+    ];
+    f.feed(&[Event::Options { options: two }]);
+    let want = [("Effort", "Default"), ("Agent", "Default")];
+    assert_eq!(shown(&mut f), want.map(|(a, b)| (a.to_string(), b.to_string())));
+    let resolves = Some(OptionDefault { choice: "default".into(), resolves_to: "high".into() });
+    let resolved = vec![select("effort", "Effort", OptionCategory::ThoughtLevel, "default", efforts(), resolves)];
+    f.feed(&[Event::Options { options: resolved }]);
+    assert_eq!(shown(&mut f), [("Effort".to_string(), "High".to_string())]);
+    let menu = f.view.read_with(f.cx, |view, cx| view.prompt.read(cx).footer_menu("effort").cloned()).expect("a dropdown");
+    let entries = menu.read_with(f.cx, |menu, _| menu.entries().to_vec());
+    let rows: Vec<_> = entries.iter().filter_map(MenuEntry::item).map(|item| (item.label.to_string(), item.checked)).collect();
+    let want = [("Low", Some(false)), ("Medium", Some(false)), ("High", Some(true))];
+    assert_eq!(rows, want.map(|(a, b)| (a.to_string(), b)));
+    assert_eq!(entries[0], MenuEntry::Label("Effort".into()));
+}
+
+/// `agents-ui-reference-gaps`'s "An option that is on" and "A toggle": an
+/// on/off option is a button reading its name muted, then `Off`; its menu,
+/// headed by its name, holds `On` and `Off`, `Off` checked; choosing `On`
+/// asks the server, and the button reads `On` once the server confirms.
+#[test]
+fn an_on_off_option_is_a_menu_of_on_and_off() {
+    use crate::agent::transcript::{OptionCategory, OptionControl, SessionOption};
+    let fast = |on| Event::Options {
+        options: vec![SessionOption {
+            id: "fast".into(),
+            name: "Fast mode".into(),
+            description: None,
+            category: OptionCategory::Model,
+            kind: OptionControl::Toggle { on },
+            default: None,
+        }],
+    };
+    let mut f = Fixture::new();
+    f.feed(&[ready(), fast(false)]);
+    let stops = f.tabs(2);
+    f.focus_prompt();
+    assert!(f.cx.debug_bounds("button-lead Fast mode").is_some(), "its name, muted");
+    let footer = f.view.read_with(f.cx, |view, cx| view.prompt.read(cx).footer().to_vec());
+    assert_eq!(footer[0].value(), SharedString::from("Off"));
+    let menu = f.view.read_with(f.cx, |view, cx| view.prompt.read(cx).footer_menu("fast").cloned()).expect("a dropdown");
+    let button = f.cx.debug_bounds("prompt-footer-0").expect("the button");
+    f.cx.simulate_click(button.center(), Modifiers::none());
+    f.settle();
+    assert!(menu.read_with(f.cx, |menu, _| menu.is_open()));
+    let entries = menu.read_with(f.cx, |menu, _| menu.entries().to_vec());
+    assert_eq!(entries[0], MenuEntry::Label("Fast mode".into()));
+    let rows: Vec<_> = entries.iter().filter_map(MenuEntry::item).map(|item| (item.label.to_string(), item.checked)).collect();
+    assert_eq!(rows, [("On".to_string(), Some(false)), ("Off".to_string(), Some(true))]);
+    f.cx.simulate_keystrokes("down enter");
+    f.settle();
+    let sets: Vec<Call> = f.calls().into_iter().filter(|call| matches!(call, Call::SetOption(..))).collect();
+    let on = brindle_remote_protocol::client::OptionValue::Toggle { on: true };
+    assert_eq!(sets, [Call::SetOption("fast".into(), on)]);
+    let footer = f.view.read_with(f.cx, |view, cx| view.prompt.read(cx).footer().to_vec());
+    assert_eq!(footer[0].value(), SharedString::from("Off"), "unchanged until the server confirms");
+    f.feed(&[fast(true)]);
+    let footer = f.view.read_with(f.cx, |view, cx| view.prompt.read(cx).footer().to_vec());
+    assert_eq!(footer[0].value(), SharedString::from("On"));
     f.focus_prompt();
     assert_eq!(f.tabs(2), stops, "the option adds no stop");
 }
@@ -2091,7 +2194,7 @@ fn notices_are_markers_with_an_icon_per_level() {
 fn the_reply_fills_the_row_a_failed_line_errs_and_an_answer_is_one_line() {
     use crate::agent::transcript::{ToolKind, ToolStatus};
     let mut f = Fixture::new();
-    f.feed(&[ready(), added(1, user("hi")), added(2, Entry::Agent { text: "Hello there.".into() })]);
+    f.feed(&[ready(), added(1, user("hi")), added(2, Entry::agent("Hello there."))]);
     f.cx.run_until_parked();
     let bubble = f.cx.debug_bounds("bubble").expect("the reply's bubble");
     let list = f.cx.debug_bounds("message-scroller").expect("the list");
@@ -2159,7 +2262,7 @@ fn shift_enter_adds_a_line_and_enter_sends_both_as_one_prompt() {
         ended(StopReason::EndTurn),
     ]);
     assert_eq!(f.draft(), "", "the answered prompt left the input");
-    let said = f.zone.agent.read_with(f.cx, |agent, _| agent.model().last_agent_message().map(str::to_string));
+    let said = f.zone.agent.read_with(f.cx, |agent, _| agent.model().last_agent_message());
     assert_eq!(said.as_deref(), Some("first\nsecond"));
 }
 
@@ -2365,4 +2468,434 @@ fn the_prompt_says_where_the_session_works_and_the_dump_carries_the_full_path() 
         agent.model().wait_text(&agent.offer(cx), &links::plan_here, wall_now())
     });
     assert!(line.contains(&format!(" cwd={:?}", dir.to_string_lossy())), "{line}");
+}
+
+/// `agents-ui-reference-gaps` 5.1 (G18): relayed text is a muted line at the
+/// start side, indented under its turn's line, never a bubble, one line
+/// however long; a press opens it whole in the zone's sheet, titled `Sent by
+/// the agent`, escape closing it and focus going back; Copy Last Agent
+/// Message skips it.
+#[test]
+fn relayed_text_is_one_indented_line_that_opens_its_sheet() {
+    let long = format!("{}\nand more", "relayed words ".repeat(40));
+    let mut f = Fixture::new();
+    f.feed(&[
+        ready(),
+        added(1, user("hi")),
+        working(),
+        added(2, Entry::Relayed { text: "at the start".into() }),
+        added(3, Entry::tool("call_1".into(), "Read main.rs".into(), crate::agent::transcript::ToolKind::Read, crate::agent::transcript::ToolStatus::Completed)),
+        added(4, Entry::Relayed { text: long.clone() }),
+    ]);
+    f.focus_prompt();
+    let line = f.cx.debug_bounds("agent-relayed").expect("drawn");
+    let content = f.cx.debug_bounds("trace-content").expect("indented as trace content");
+    assert!(content.left() <= line.left() && line.right() <= content.right(), "{line:?} in {content:?}");
+    let scroller = f.cx.debug_bounds("message-scroller").expect("the conversation");
+    assert!(line.left() < scroller.center().x, "at the start side: {line:?}");
+    assert!(line.size.height < gpui::px(30.), "one line: {line:?}");
+    let said = f.zone.agent.read_with(f.cx, |agent, _| agent.model().last_agent_message());
+    assert_eq!(said, None, "not the agent's message");
+    f.cx.simulate_click(gpui::point(line.left() + px(30.), line.center().y), Modifiers::none());
+    f.settle();
+    let sheet = f.zone.agent.read_with(f.cx, |agent, _| agent.model().sheet());
+    assert_eq!(sheet, ZoneSheet::Relayed { entry: EntryId(4) });
+    let title = f.cx.debug_bounds("ui-sheet-title").expect("the sheet shows");
+    assert!(title.size.width > gpui::px(0.));
+    assert!(f.cx.debug_bounds("agent-sheet-text").is_some(), "the text whole");
+    let items = f.view.read_with(f.cx, |view, _| view.sheet_items.clone());
+    assert_eq!(items, [SheetItem::Text(long.into())]);
+    f.cx.simulate_keystrokes("escape");
+    f.settle();
+    assert_eq!(f.zone.agent.read_with(f.cx, |agent, _| agent.model().sheet()), ZoneSheet::Closed);
+    let prompt = f.prompt_handle();
+    assert_eq!(f.focused(), Some(prompt), "focus back on the prompt");
+}
+
+// `agents-ui-reference-gaps` 5.5 and 5.6: tool calls open in the zone's
+// sheet.
+
+/// A tool call `call` of `kind` titled `title`, `status`, holding `content`.
+fn call_with(call: &str, title: &str, kind: crate::agent::transcript::ToolKind, status: crate::agent::transcript::ToolStatus, content: Vec<crate::agent::transcript::ToolItem>) -> Entry {
+    let mut entry = Entry::tool(call.into(), title.into(), kind, status);
+    if let Entry::Tool { content: own, .. } = &mut entry {
+        *own = content;
+    }
+    entry
+}
+
+/// `cargo test`'s output item holding `text`.
+fn cargo_output(text: &str) -> crate::agent::transcript::ToolItem {
+    crate::agent::transcript::ToolItem::Output(crate::agent::transcript::Output {
+        command: Some("cargo test".into()),
+        text: text.to_string().into(),
+        ..Default::default()
+    })
+}
+
+fn lines_of(count: usize) -> String {
+    (0..count).map(|n| format!("line {n}\n")).collect()
+}
+
+fn zone_sheet(f: &mut Fixture) -> ZoneSheet {
+    f.zone.agent.read_with(f.cx, |agent, _| agent.model().sheet())
+}
+
+fn stop_of(f: &mut Fixture) -> Option<String> {
+    f.cx.update(|window, cx| f.view.read(cx).focused_stop(window, cx))
+}
+
+/// The spec's "A long file change" and "Closed with escape", and task 5.5:
+/// a press on a call's line opens its sheet, titled with the call's title
+/// in the code family (a command), holding its whole detail (40 lines,
+/// where the conversation would cut at 16), the conversation unchanged,
+/// focus inside; escape closes it and gives focus back. Previous Tool Call
+/// on an attachment's open sheet replaces it.
+#[test]
+fn a_tool_calls_line_opens_its_whole_detail_in_the_sheet() {
+    use crate::agent::transcript::{AttachmentId, ToolKind, ToolStatus};
+    let mut f = Fixture::new();
+    let kept = Attachment::Text { id: AttachmentId(1), name: "out".into(), bytes: 2 };
+    let call = call_with("c1", "cargo test", ToolKind::Execute, ToolStatus::Completed, vec![cargo_output(&lines_of(40))]);
+    f.feed(&[ready(), added(1, Entry::User { text: "see".into(), attachments: vec![kept] }), added(2, call)]);
+    f.focus_prompt();
+    let items = |f: &mut Fixture| f.view.read_with(f.cx, |view, cx| view.scroller.read(cx).item_count());
+    let before = items(&mut f);
+    assert!(f.cx.debug_bounds("ui-sheet").is_none());
+
+    let line = f.cx.debug_bounds("trace-title").expect("the call's line");
+    f.cx.simulate_click(line.center(), Modifiers::none());
+    f.settle();
+    assert_eq!(zone_sheet(&mut f), ZoneSheet::Tool { entry: EntryId(2) });
+    assert_eq!(stop_of(&mut f).as_deref(), Some("sheet"), "focus went into the sheet");
+    assert!(f.cx.debug_bounds("ui-sheet-title").is_some() && f.cx.debug_bounds("ui-sheet-description").is_some());
+    let head = f.view.read_with(f.cx, |view, _| view.sheet_head.clone()).expect("a call's head");
+    assert_eq!((head.title.as_ref(), head.command), ("cargo test", true), "a command: the code family");
+    let parts = f.view.read_with(f.cx, |view, _| view.sheet_items.clone());
+    let [SheetItem::Part(ShownPart { part: DetailPart::Output { code, more: false, .. }, .. })] = parts.as_slice() else {
+        panic!("{parts:?}")
+    };
+    assert_eq!(code.copy_text().lines().count(), 40, "nothing cut");
+    assert!(f.cx.debug_bounds("agent-sheet-part").is_some(), "drawn in the sheet");
+    assert_eq!(items(&mut f), before, "the conversation is unchanged");
+    f.cx.simulate_keystrokes("escape");
+    f.settle();
+    assert_eq!(zone_sheet(&mut f), ZoneSheet::Closed);
+    let prompt = f.prompt_handle();
+    assert_eq!(f.focused(), Some(prompt), "focus back where it was");
+
+    // An attachment's sheet, replaced by the call's.
+    let row = f.cx.debug_bounds("agent-attached-text").expect("the attachment");
+    f.cx.simulate_click(row.center(), Modifiers::none());
+    f.settle();
+    assert_eq!(zone_sheet(&mut f), ZoneSheet::Attachment { entry: EntryId(1), index: 0 });
+    f.cx.dispatch_action(crate::actions::AgentPreviousToolCall);
+    f.settle();
+    assert_eq!(zone_sheet(&mut f), ZoneSheet::Tool { entry: EntryId(2) });
+    assert!(f.zone.agent.read_with(f.cx, |agent, _| agent.model().open_attachment().is_none()), "one sheet at a time");
+    assert_eq!(stop_of(&mut f).as_deref(), Some("sheet"));
+    let parts = f.view.read_with(f.cx, |view, _| view.sheet_items.len());
+    assert_eq!(parts, 1, "the call's parts");
+}
+
+/// Task 5.5: a running command's sheet follows its output's end while the
+/// reader is at the end, and holds where the reader scrolled up to.
+#[test]
+fn a_running_calls_sheet_follows_its_output_and_holds_when_scrolled_up() {
+    use crate::agent::transcript::{ToolKind, ToolStatus};
+    let mut f = Fixture::new();
+    let call = call_with("c1", "cargo test", ToolKind::Execute, ToolStatus::InProgress, vec![cargo_output(&lines_of(200))]);
+    f.feed(&[ready(), added(1, user("go")), working(), added(2, call)]);
+    f.cx.dispatch_action(crate::actions::AgentPreviousToolCall);
+    f.settle();
+    assert_eq!(zone_sheet(&mut f), ZoneSheet::Tool { entry: EntryId(2) });
+    let follow = |f: &mut Fixture| f.view.read_with(f.cx, |view, cx| view.sheet_scroller.read(cx).follow());
+    let at_end = |f: &mut Fixture| {
+        let content = f.cx.debug_bounds("ui-sheet-content").expect("the sheet's body");
+        let part = f.view.read_with(f.cx, |view, cx| view.sheet_scroller.read(cx).item_bounds(0)).expect("drawn");
+        assert!(part.top() < content.top(), "taller than the sheet: {part:?} in {content:?}");
+        (content.bottom() - part.bottom()).abs() < px(24.)
+    };
+    assert_eq!(follow(&mut f), brindle_ui::Follow::AtEnd);
+    assert!(at_end(&mut f), "at its end");
+
+    let more = |f: &mut Fixture, text: &str| {
+        f.feed(&[Event::ToolOutput { id: EntryId(2), item: 0, text: text.into(), exit: None }]);
+        f.settle();
+    };
+    more(&mut f, "the newest line\n");
+    let text = f.view.read_with(f.cx, |view, _| match view.sheet_items.last() {
+        Some(SheetItem::Part(ShownPart { part: DetailPart::Output { code, .. }, .. })) => code.copy_text(),
+        other => panic!("{other:?}"),
+    });
+    assert!(text.ends_with("the newest line\n") && text.starts_with("line 0\n"), "the whole output");
+    assert_eq!(follow(&mut f), brindle_ui::Follow::AtEnd);
+    assert!(at_end(&mut f), "still at its end");
+
+    f.view.update(f.cx, |view, cx| view.sheet_scroller.update(cx, |scroller, cx| scroller.scroll_page(PageDirection::Up, cx)));
+    f.settle();
+    assert_eq!(follow(&mut f), brindle_ui::Follow::Away, "scrolled up");
+    let top = f.view.read_with(f.cx, |view, cx| view.sheet_scroller.read(cx).scroll_top());
+    more(&mut f, &lines_of(50));
+    assert_eq!(follow(&mut f), brindle_ui::Follow::Away);
+    let held = f.view.read_with(f.cx, |view, cx| view.sheet_scroller.read(cx).scroll_top());
+    assert_eq!((held.item_ix, held.offset_in_item), (top.item_ix, top.offset_in_item), "it holds");
+    assert!(!at_end(&mut f));
+}
+
+/// Decision 5: a new conversation closes the old one's call's sheet, focus
+/// going back to the prompt.
+#[test]
+fn a_new_conversation_closes_a_calls_sheet() {
+    use crate::agent::transcript::{ToolItem, ToolKind, ToolStatus};
+    let mut f = Fixture::with_config(Some(FAKE_PROFILE));
+    let text = ToolItem::Text { text: "fn main() {}".into(), cut: false };
+    let call = call_with("c1", "Read main.rs", ToolKind::Read, ToolStatus::Completed, vec![text]);
+    f.feed(&[conversation(Continuation::Resume), ready(), added(1, user("hi")), added(2, call), exited()]);
+    f.cx.dispatch_action(crate::actions::AgentPreviousToolCall);
+    f.settle();
+    assert_eq!(zone_sheet(&mut f), ZoneSheet::Tool { entry: EntryId(2) });
+    assert_eq!(stop_of(&mut f).as_deref(), Some("sheet"));
+    f.zone.agent.update(f.cx, |agent, cx| agent.new_conversation(cx));
+    f.settle();
+    assert_eq!(zone_sheet(&mut f), ZoneSheet::Closed);
+    f.cx.update(|window, _| window.refresh());
+    f.settle();
+    assert!(f.cx.debug_bounds("ui-sheet").is_none(), "not drawn");
+    let prompt = f.prompt_handle();
+    assert_eq!(f.focused(), Some(prompt), "focus back on the prompt");
+}
+
+/// The spec's "The newest call" and "Stepping back", and task 5.6: with
+/// no sheet, Next opens nothing and Previous the newest call with a detail;
+/// Previous steps back past a call with none, staying at the first, and
+/// Next steps forward again.
+#[test]
+fn previous_and_next_tool_call_step_through_three_calls() {
+    use crate::agent::transcript::{ToolItem, ToolKind, ToolStatus};
+    let mut f = Fixture::new();
+    let read = |call: &str, title: &str| {
+        let text = ToolItem::Text { text: format!("{title}'s text"), cut: false };
+        call_with(call, title, ToolKind::Read, ToolStatus::Completed, vec![text])
+    };
+    let empty = call_with("c0", "Nothing", ToolKind::Read, ToolStatus::Completed, Vec::new());
+    f.feed(&[
+        ready(),
+        added(1, user("go")),
+        added(2, read("c1", "Read a.rs")),
+        added(3, read("c2", "Read b.rs")),
+        added(4, empty),
+        added(5, read("c3", "Read c.rs")),
+    ]);
+    let title = |f: &mut Fixture| f.view.read_with(f.cx, |view, _| view.sheet_head.as_ref().map(|head| head.title.to_string()));
+    f.cx.dispatch_action(crate::actions::AgentNextToolCall);
+    f.settle();
+    assert_eq!(zone_sheet(&mut f), ZoneSheet::Closed, "Next with no sheet opens nothing");
+    let mut seen = Vec::new();
+    for action in ["previous", "previous", "previous", "previous", "next"] {
+        match action {
+            "previous" => f.cx.dispatch_action(crate::actions::AgentPreviousToolCall),
+            _ => f.cx.dispatch_action(crate::actions::AgentNextToolCall),
+        }
+        f.settle();
+        seen.push((zone_sheet(&mut f), title(&mut f)));
+    }
+    let open = |entry: u64, title: &str| (ZoneSheet::Tool { entry: EntryId(entry) }, Some(title.to_string()));
+    assert_eq!(
+        seen,
+        [open(5, "Read c.rs"), open(3, "Read b.rs"), open(2, "Read a.rs"), open(2, "Read a.rs"), open(3, "Read b.rs")]
+    );
+    assert_eq!(stop_of(&mut f).as_deref(), Some("sheet"));
+}
+
+/// `agents-ui-reference-gaps` 5.4: a `pending` call in a working turn draws
+/// the running status (its title shimmering on the motion clock), while
+/// the working row reads `Working…` and names no tool.
+#[test]
+fn a_pending_call_in_a_working_turn_runs_and_the_row_reads_working() {
+    use crate::agent::transcript::{ToolKind, ToolStatus};
+    let mut f = Fixture::new();
+    f.feed(&[
+        ready(),
+        added(1, user("hi")),
+        working(),
+        added(2, Entry::tool("call_1".into(), "Read main.rs".into(), ToolKind::Read, ToolStatus::Pending)),
+    ]);
+    let (row, status) = f.zone.agent.read_with(f.cx, |agent, _| {
+        let model = agent.model();
+        let status = model.blocks().iter().find_map(|block| {
+            let BlockBody::Tool { status, exit_failed, .. } = &block.body else { return None };
+            Some((*status, *exit_failed))
+        });
+        (model.working_row().map(|row| row.text().to_string()), status)
+    });
+    assert_eq!(row.as_deref(), Some("Working…"));
+    let (status, exit_failed) = status.expect("the call's line");
+    // The view draws the line with the working row's presence as `working`.
+    assert_eq!(tool::trace_status(status, exit_failed, row.is_some()), brindle_ui::TraceStatus::Running);
+    assert!(f.cx.update(|_, cx| Motion::running(cx)), "the clock runs, so the title shimmers");
+    f.feed(&[ended(StopReason::EndTurn)]);
+    assert_eq!(tool::trace_status(status, exit_failed, false), brindle_ui::TraceStatus::Pending, "dimmed once the turn ends");
+}
+
+/// `agents-ui-reference-gaps` 5.2: the permission in its call's place. "The
+/// edit is shown before it is allowed": the request shows the file change
+/// above its buttons, with no line of its own for `Edit main.rs`; "After
+/// the answer": the call's line carries `Allow once`, the request gone, the
+/// change in the call's sheet; "Cancelled by stopping the turn": the line
+/// says `Cancelled`; "A request naming no tool call": one line once
+/// answered.
+#[test]
+fn a_permission_stands_in_its_calls_place() {
+    use crate::agent::transcript::{DiffLine, FileChange, FileOp, Hunk, ToolItem, ToolKind, ToolStatus};
+    let edit = || {
+        let Entry::Tool { call, title, kind, status, .. } =
+            Entry::tool("call_1".into(), "Edit main.rs".into(), ToolKind::Edit, ToolStatus::InProgress)
+        else {
+            unreachable!()
+        };
+        let change = FileChange {
+            op: FileOp::Modify,
+            path: "/p/main.rs".into(),
+            hunks: vec![Hunk {
+                old_start: 1,
+                new_start: 1,
+                lines: vec![DiffLine::Removed("old();".into()), DiffLine::Added("new();".into())],
+            }],
+            omitted: 0,
+        };
+        Entry::Tool { call, title, kind, status, content: vec![ToolItem::Diff(change)], more: 0, locations: Vec::new(), input: None, result: None }
+    };
+    let lines = |f: &mut Fixture| -> Vec<(EntryId, String)> {
+        f.zone.agent.read_with(f.cx, |agent, _| {
+            agent
+                .model()
+                .blocks()
+                .iter()
+                .filter_map(|block| {
+                    let BlockBody::Tool { title, answer, .. } = &block.body else { return None };
+                    Some((block.entry, format!("{title}|{}", answer.as_ref().map(|a| a.to_string()).unwrap_or_default())))
+                })
+                .collect()
+        })
+    };
+    let requests = |f: &mut Fixture| {
+        f.zone.agent.read_with(f.cx, |agent, _| {
+            agent.model().blocks().iter().filter(|block| matches!(block.body, BlockBody::Permission { .. })).count()
+        })
+    };
+    for (outcome, words) in [
+        (PermissionOutcome::Selected { option: "allow-once".into() }, "Allow once"),
+        (PermissionOutcome::Cancelled, "Cancelled"),
+    ] {
+        let mut f = Fixture::new();
+        f.feed(&[ready(), added(1, user("go")), working(), added(2, edit())]);
+        f.feed(&[Event::Turn { state: TurnState::Blocked }, added(3, permission())]);
+        f.cx.run_until_parked();
+        assert!(lines(&mut f).is_empty(), "no line of its own while pending: {:?}", lines(&mut f));
+        assert_eq!(requests(&mut f), 1);
+        assert!(f.cx.debug_bounds("agent-permission-detail").is_some(), "the change above the buttons");
+        f.feed(&[Event::Answered { id: EntryId(3), outcome }, working()]);
+        f.cx.run_until_parked();
+        assert_eq!(lines(&mut f), [(EntryId(2), format!("Edit main.rs|{words}"))]);
+        assert_eq!(requests(&mut f), 0, "the request's row went");
+        let sheet = f.zone.agent.read_with(f.cx, |agent, _| agent.model().tool_sheet(EntryId(2)).map(|sheet| sheet.parts.len()));
+        assert_eq!(sheet, Some(1), "the change in the call's sheet");
+    }
+    let mut f = Fixture::new();
+    let mut lone = permission();
+    if let Entry::Permission { call, .. } = &mut lone {
+        *call = None;
+    }
+    f.feed(&[ready(), added(1, user("go")), working(), Event::Turn { state: TurnState::Blocked }, added(2, lone)]);
+    assert_eq!(requests(&mut f), 1, "its title and buttons alone");
+    f.feed(&[Event::Answered { id: EntryId(2), outcome: PermissionOutcome::Selected { option: "allow-once".into() } }]);
+    f.cx.run_until_parked();
+    assert_eq!(requests(&mut f), 1, "one line, answered");
+    assert!(f.cx.debug_bounds("confirmation-destructive").is_none(), "plain once answered");
+}
+
+/// `agents-ui-reference-gaps` 5.2, "Reject from the keyboard" and "Allow
+/// from the keyboard": tab then enter rejects, tab twice then enter allows,
+/// and the call's line says what was chosen.
+#[test]
+fn a_permission_answered_from_the_keyboard_puts_its_answer_on_the_calls_line() {
+    use crate::agent::transcript::{ToolKind, ToolStatus};
+    for (keys, option, words) in [("tab enter", "reject-once", "Reject"), ("tab tab enter", "allow-once", "Allow once")] {
+        let mut f = Fixture::new();
+        f.feed(&[ready(), added(1, user("go")), working()]);
+        f.feed(&[added(2, Entry::tool("call_1".into(), "cargo test".into(), ToolKind::Execute, ToolStatus::InProgress))]);
+        f.feed(&[Event::Turn { state: TurnState::Blocked }, added(3, permission())]);
+        f.focus_prompt();
+        f.cx.simulate_keystrokes(keys);
+        assert_eq!(f.calls(), [Call::Answer(3, Some(option.into()))], "{keys}");
+        f.feed(&[Event::Answered { id: EntryId(3), outcome: PermissionOutcome::Selected { option: option.into() } }, working()]);
+        let answer = f.zone.agent.read_with(f.cx, |agent, _| {
+            agent.model().blocks().iter().find_map(|block| {
+                let BlockBody::Tool { answer, .. } = &block.body else { return None };
+                Some(answer.as_ref().map(|a| a.to_string()))
+            })
+        });
+        assert_eq!(answer, Some(Some(words.to_string())), "{keys}");
+    }
+}
+
+/// `agents-ui-reference-gaps` 5.3: a web and a file citation in an agent
+/// message. Each dumps as a `--- citation` line (its host, else its name,
+/// acting as a link); resting on one opens the zone's one card after the
+/// open delay, on that block alone, and leaving closes it after the close
+/// delay.
+#[test]
+fn citations_dump_and_open_the_zones_one_card() {
+    use crate::agent::transcript::Citation;
+    use brindle_ui::{HOVER_CLOSE_DELAY, HOVER_OPEN_DELAY};
+    let cited = |at: u64, uri: &str, name: &str| Event::Cited {
+        id: EntryId(2),
+        citation: Citation { at, uri: uri.into(), name: name.into(), title: Some(format!("About {name}")), description: None },
+    };
+    let mut f = Fixture::new();
+    f.feed(&[
+        ready(),
+        added(1, user("go")),
+        added(2, crate::agent::test_support::agent("See the docs. And the file.")),
+        cited(13, "https://docs.rs/gpui", "gpui"),
+        cited(27, "file:///p/main.rs", "main.rs"),
+        ended(StopReason::EndTurn),
+    ]);
+    let dump = f.zone.agent.read_with(f.cx, |agent, cx| agent.model().wait_text(&agent.offer(cx), &links::plan_here, wall_now()));
+    assert!(dump.contains("--- citation entry=2 part=0 target=\"https://docs.rs/gpui\" text=\"docs.rs\""), "{dump}");
+    assert!(dump.contains("--- citation entry=2 part=0 target=\"file:///p/main.rs\" text=\"main.rs\""), "{dump}");
+    let key = brindle_ui::CitationKey { text: 0, index: 1 };
+    let now = Instant::now();
+    f.view.update_in(f.cx, |view, _, cx| view.hover_citation((EntryId(2), 0), Some(key), now, cx));
+    f.cx.run_until_parked();
+    assert_eq!(f.view.read_with(f.cx, |view, _| view.open_citation((EntryId(2), 0))), None, "not before the delay");
+    f.view.update_in(f.cx, |view, _, cx| view.citation_card_at(now + HOVER_OPEN_DELAY, cx));
+    f.cx.run_until_parked();
+    assert_eq!(f.view.read_with(f.cx, |view, _| view.open_citation((EntryId(2), 0))), Some(key));
+    assert_eq!(f.view.read_with(f.cx, |view, _| view.open_citation((EntryId(1), 0))), None, "that block's alone");
+    assert!(f.cx.debug_bounds("response-citation-card").is_some(), "the card is drawn");
+    let left = now + HOVER_OPEN_DELAY;
+    f.view.update_in(f.cx, |view, _, cx| view.hover_citation((EntryId(2), 0), None, left, cx));
+    f.view.update_in(f.cx, |view, _, cx| view.citation_card_at(left + HOVER_CLOSE_DELAY, cx));
+    assert_eq!(f.view.read_with(f.cx, |view, _| view.open_citation((EntryId(2), 0))), None, "closed after leaving");
+}
+
+/// The zone's citation card follows the citation the pointer is over:
+/// another citation starts it again, closed; leaving another block changes
+/// nothing.
+#[test]
+fn citation_hover_starts_again_on_another_citation() {
+    use brindle_ui::{CitationKey, HOVER_OPEN_DELAY};
+    let now = Instant::now();
+    let first = CitationKey { text: 0, index: 0 };
+    let (cited, card) = citation_hover(None, HoverCardState::closed(now), (EntryId(1), 0), Some(first), now);
+    let card = card.at(now + HOVER_OPEN_DELAY);
+    assert!(card.open);
+    let (same, kept) = citation_hover(cited, card, (EntryId(2), 0), None, now + HOVER_OPEN_DELAY);
+    assert_eq!((same, kept), (cited, card), "leaving another block");
+    let second = CitationKey { text: 0, index: 1 };
+    let (moved, card) = citation_hover(cited, card, (EntryId(1), 0), Some(second), now + HOVER_OPEN_DELAY);
+    assert_eq!(moved.map(|cited| cited.key), Some(second));
+    assert!(!card.open, "another citation's card waits its own delay");
 }

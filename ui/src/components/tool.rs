@@ -10,13 +10,12 @@
 //! the title, pending dims it, an error draws it in the destructive colour.
 //! There is no border and no badge.
 //!
-//! AI Elements' header is a collapsible's trigger over the call's input
-//! and output. Here the owner holds the content and whether it shows: with
-//! an open state ([`Tool::open`]) the line ends in a chevron that turns
-//! over while open, and a primary press calls `on_toggle` with the state
-//! asked for; the owner draws the content below, in a
-//! [`TraceContent`](crate::TraceContent). Without one the line has no
-//! chevron and a press does nothing. It takes no focus (gap G9).
+//! The call's input and output open in a sheet (the pattern's "Output in a
+//! Sheet", OpenSpec change `agents-ui-reference-gaps`, decision 5): a line
+//! the owner says opens ([`Tool::opens_sheet`]) ends in `chevron-right`, and
+//! a primary press asks the owner to open its sheet, which the owner draws;
+//! nothing is drawn below the line. Without it the line has no chevron and
+//! a press does nothing. It takes no focus (gap G9).
 
 use std::rc::Rc;
 
@@ -24,7 +23,7 @@ use gpui::{App, ElementId, IntoElement, RenderOnce, SharedString, Window};
 
 use crate::components::trace::{TraceIcon, TraceLine, TraceStatus};
 
-type OnToggle = Rc<dyn Fn(bool, &mut Window, &mut App) + 'static>;
+type OnOpen = Rc<dyn Fn(&mut Window, &mut App) + 'static>;
 
 #[derive(IntoElement)]
 pub struct Tool {
@@ -34,13 +33,12 @@ pub struct Tool {
     status: TraceStatus,
     summary: Option<SharedString>,
     shimmer: Option<f32>,
-    open: Option<bool>,
-    on_toggle: Option<OnToggle>,
+    on_open: Option<OnOpen>,
 }
 
 impl Tool {
     pub fn new(icon: TraceIcon, title: impl Into<SharedString>, status: TraceStatus) -> Self {
-        Self { id: None, icon, title: title.into(), status, summary: None, shimmer: None, open: None, on_toggle: None }
+        Self { id: None, icon, title: title.into(), status, summary: None, shimmer: None, on_open: None }
     }
 
     /// The line's id, unique among the lines of one list: a line that opens
@@ -62,23 +60,17 @@ impl Tool {
         self
     }
 
-    /// Whether the owner's content is open: `None`, the line doesn't open.
-    pub fn open(mut self, open: Option<bool>) -> Self {
-        self.open = open;
-        self
-    }
-
-    /// Called on a primary press on a line that opens, with the state
-    /// asked for: `true` to open.
-    pub fn on_toggle(mut self, on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
-        self.on_toggle = Some(Rc::new(on_toggle));
+    /// The line opens the call's sheet: it ends in `chevron-right`, and a
+    /// primary press calls `on_open`. Without it the line doesn't open.
+    pub fn opens_sheet(mut self, on_open: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_open = Some(Rc::new(on_open));
         self
     }
 }
 
 impl RenderOnce for Tool {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let mut line = TraceLine::new(self.icon, self.title).status(self.status).open(self.open);
+        let mut line = TraceLine::new(self.icon, self.title).status(self.status);
         if let Some(id) = self.id {
             line = line.id(id);
         }
@@ -88,8 +80,8 @@ impl RenderOnce for Tool {
         if let Some(position) = self.shimmer {
             line = line.shimmer(position);
         }
-        if let Some(on_toggle) = self.on_toggle {
-            line = line.on_toggle(move |open, window, cx| on_toggle(open, window, cx));
+        if let Some(on_open) = self.on_open {
+            line = line.opens_sheet(move |window, cx| on_open(window, cx));
         }
         line
     }
@@ -97,7 +89,7 @@ impl RenderOnce for Tool {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Context, ParentElement, Render, Styled, div, px};
+    use gpui::{Context, InteractiveElement, ParentElement, Render, Styled, div, px};
 
     use super::*;
     use crate::icon::Icon;
@@ -114,8 +106,52 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div()
                 .w(px(1500.))
-                .child(Tool::new(TraceIcon::Icon(Icon::Terminal), self.0, self.1).summary("exit 1").open(Some(false)))
+                .child(Tool::new(TraceIcon::Icon(Icon::Terminal), self.0, self.1).summary("exit 1").opens_sheet(|_, _| {}))
         }
+    }
+
+    /// A line that opens a sheet, or not, counting the asks.
+    struct Opens(Option<Rc<std::cell::Cell<u32>>>);
+
+    impl Render for Opens {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let tool = Tool::new(TraceIcon::Icon(Icon::FileText), "Read main.rs", TraceStatus::Plain).id("tool");
+            let tool = match self.0.clone() {
+                Some(asked) => tool.opens_sheet(move |_, _| asked.set(asked.get() + 1)),
+                None => tool,
+            };
+            div().w(px(400.)).child(tool).child(div().debug_selector(|| "after".into()).h(px(10.)))
+        }
+    }
+
+    /// The spec's "Asked to open" and "A row that doesn't open": a line
+    /// that opens ends in `chevron-right`, a press asks the owner once and
+    /// draws nothing below it, and no focus moves; one that doesn't has no
+    /// chevron and a press does nothing.
+    #[test]
+    fn a_line_that_opens_a_sheet_asks_its_owner() {
+        use gpui::Modifiers;
+        let asked = Rc::new(std::cell::Cell::new(0));
+        let mut app = test_support::app();
+        let held = asked.clone();
+        let (_, cx) = app.add_window_view(move |_, _| Opens(Some(held)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("trace-sheet-chevron").is_some());
+        assert!(cx.debug_bounds("trace-chevron").is_none(), "no collapsible's chevron");
+        let line = cx.debug_bounds("trace-line").expect("drawn");
+        let after = cx.debug_bounds("after").expect("drawn");
+        cx.simulate_click(line.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(asked.get(), 1);
+        assert_eq!(cx.debug_bounds("after").expect("drawn"), after, "something drawn below the line");
+        assert!(cx.update(|window, cx| window.focused(cx).is_none()), "took focus");
+        let mut app = test_support::app();
+        let (_, cx) = app.add_window_view(|_, _| Opens(None));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("trace-sheet-chevron").is_none());
+        let line = cx.debug_bounds("trace-line").expect("drawn");
+        cx.simulate_click(line.center(), Modifiers::none());
+        cx.run_until_parked();
     }
 
     /// The spec's "A title of several lines": the captured 11-line command

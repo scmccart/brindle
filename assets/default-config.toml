@@ -56,11 +56,9 @@ osc99 = true
 # or any tab while its window isn't focused). "always": every time.
 when = "unfocused"
 
-# Agent zones. A tool call row opens to show the call's diffs, command output
-# and other content: "open" or "closed" while the call runs (tool_details),
-# and once it has finished (tool_details_when_done). Both are closed unless
-# set; a click on a row's line opens it. A row you open or close by hand
-# stays as you left it.
+# Agent zones. A click on a tool call's line opens the call's diffs, command
+# output and other content in a sheet beside the conversation; Previous Tool
+# Call and Next Tool Call step through the calls from the keyboard.
 #
 # An agent's plan of the task shows above the prompt input as one line, how
 # many of its steps are done and the one in progress; plan_details = "open"
@@ -76,8 +74,6 @@ when = "unfocused"
 # conversation's texts stay attachments_keep_days days after its zone is
 # closed (0 to 3650; 0 removes them at once).
 [agent]
-tool_details = "closed"
-tool_details_when_done = "closed"
 plan_details = "closed"
 # attachments_dir = "~/.cache/brindle/attachments"
 attachments_keep_days = 14

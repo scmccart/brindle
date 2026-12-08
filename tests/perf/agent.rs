@@ -216,11 +216,6 @@ fn config_with(agent: &Path, script: &Path, settings: &str) -> String {
     )
 }
 
-/// Tool call rows open while their call runs, as they were by default
-/// before OpenSpec change `agents-zone-review-fixes`: `agent-tool-output`
-/// measures the open row, so its numbers stay comparable with earlier runs.
-const TOOL_ROWS_OPEN: &str = "[agent]\ntool_details = \"open\"\n";
-
 /// The record file shows the prompt the agent was sent.
 pub fn prompt_recorded(record: &str) -> bool {
     record.lines().any(|line| line.contains("\"session/prompt\""))
@@ -636,7 +631,9 @@ pub fn tool_output(ctx: &Ctx) -> Result<Measured> {
     let text = command_output();
     let deltas = chunks(&text, DELTA_BYTES);
     let open = |label: &str, make: &dyn Fn(&Path, &Path) -> String| {
-        run_with(ctx, &agent.path, label, OUTPUT_LAST_LINE, make, &[], TOOL_ROWS_OPEN)
+        // The call's detail opens only in its sheet now (OpenSpec change
+        // `agents-ui-reference-gaps`, decision 5), so no setting opens it.
+        run_with(ctx, &agent.path, label, OUTPUT_LAST_LINE, make, &[], "")
     };
     let streamed_time = open("streamed", &|record, gate| output_script(record, gate, &deltas))?;
     let whole_time = open("whole", &|record, gate| output_script(record, gate, &[text.as_str()]))?;

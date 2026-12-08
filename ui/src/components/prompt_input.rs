@@ -63,10 +63,10 @@ use crate::actions::{
 use crate::components::menu::{MenuEntry, MenuEvent, MenuItem};
 use crate::components::{
     Badge, Button, ContextUsage, ContextValues, DropdownMenu, HoverCardState, InputGroup, InputGroupAddon, InputGroupAlign, InputGroupText,
-    Attachment, AttachmentSize, InputGroupTextarea, Item, ItemSize, ItemVariant, Toggle, Tooltip, TooltipFor, trigger_label,
+    Attachment, AttachmentSize, InputGroupTextarea, Item, ItemSize, ItemVariant, Tooltip, TooltipFor, trigger_label,
 };
 use crate::icon::Icon;
-use crate::style::{ButtonSize, ButtonVariant, ToggleSize, ToggleVariant};
+use crate::style::{ButtonSize, ButtonVariant};
 use crate::text_area::{TextArea, TextAreaEvent};
 use crate::theme::ActiveTheme;
 
@@ -188,30 +188,75 @@ pub struct AttachmentItem {
     pub picture: Option<Arc<gpui::Image>>,
 }
 
-/// An item in the bottom addon: the owner's key for it, its label, and
-/// for an on/off one whether it is on (a Toggle, G17), or the choices of a
-/// select (its DropdownMenu, the pattern's `PromptInputSelect`).
+/// An item in the bottom addon, a Model Selector button (OpenSpec change
+/// `agents-ui-reference-gaps`, decisions 6 and 8): the owner's key, its
+/// label (the option's name, muted) and its value, then a chevron. A press
+/// opens its menu below it, headed by the label: a select's choices, or an
+/// on/off item's `On` and `Off`, the current one checked; a choice asks the
+/// owner ([`PromptInputEvent::FooterChoice`], an on/off item's choices keyed
+/// `on` and `off`). With no choices a press asks the owner
+/// ([`PromptInputEvent::Footer`]). An on/off item can't hold choices.
+///
+/// `pending`: not live yet (OpenSpec change `agents-fast-start`), drawn as a
+/// disabled control is, at half opacity with no hover or pointer, a press
+/// asking nothing. It keeps its place.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FooterItem {
-    pub key: SharedString,
-    pub label: SharedString,
-    /// `Some(on)` for an on/off item, drawn as a Toggle pressed when on.
-    pub pressed: Option<bool>,
-    /// A select's choices: the button opens a dropdown menu of them, below
-    /// it, and a choice asks the owner ([`PromptInputEvent::FooterChoice`]).
-    /// None: a press asks the owner ([`PromptInputEvent::Footer`]).
-    pub choices: Vec<MenuEntry>,
-    /// Not live yet (OpenSpec change `agents-fast-start`): drawn as a
-    /// disabled control is, at half opacity with no hover or pointer, and
-    /// a press asks the owner nothing. It keeps its place.
-    pub pending: bool,
+pub enum FooterItem {
+    Select { key: SharedString, label: SharedString, value: SharedString, choices: Vec<MenuEntry>, pending: bool },
+    OnOff { key: SharedString, label: SharedString, on: bool, pending: bool },
+}
+
+/// An on/off item's choice keys.
+pub const FOOTER_ON: &str = "on";
+pub const FOOTER_OFF: &str = "off";
+
+impl FooterItem {
+    pub fn key(&self) -> &SharedString {
+        match self {
+            Self::Select { key, .. } | Self::OnOff { key, .. } => key,
+        }
+    }
+
+    pub fn label(&self) -> &SharedString {
+        match self {
+            Self::Select { label, .. } | Self::OnOff { label, .. } => label,
+        }
+    }
+
+    pub fn pending(&self) -> bool {
+        match self {
+            Self::Select { pending, .. } | Self::OnOff { pending, .. } => *pending,
+        }
+    }
+
+    /// What the button reads after the label: a select's value, `On` or
+    /// `Off`.
+    pub fn value(&self) -> SharedString {
+        match self {
+            Self::Select { value, .. } => value.clone(),
+            Self::OnOff { on: true, .. } => "On".into(),
+            Self::OnOff { on: false, .. } => "Off".into(),
+        }
+    }
+
+    /// The menu's entries under its label: a select's choices, or `On` and
+    /// `Off` with the current one checked. Empty: no menu.
+    pub fn choices(&self) -> Vec<MenuEntry> {
+        match self {
+            Self::Select { choices, .. } => choices.clone(),
+            Self::OnOff { on, .. } => vec![
+                MenuEntry::Item(MenuItem::new("On").key(FOOTER_ON).checked(*on)),
+                MenuEntry::Item(MenuItem::new("Off").key(FOOTER_OFF).checked(!*on)),
+            ],
+        }
+    }
 }
 
 /// A footer item's dropdown, kept by the item's key (`types R3`).
 struct FooterMenu {
     key: SharedString,
     /// The trigger's label, which follows the item's.
-    label: Rc<RefCell<SharedString>>,
+    label: Rc<RefCell<(SharedString, SharedString)>>,
     menu: Entity<DropdownMenu>,
     _chosen: Subscription,
 }
@@ -565,20 +610,23 @@ impl PromptInput {
     /// its entries following the item; an item that went takes its own.
     fn sync_footer_menus(&mut self, cx: &mut Context<Self>) {
         let mut kept = std::mem::take(&mut self.footer_menus);
-        for item in self.footer.iter().filter(|item| !item.choices.is_empty()) {
-            let menu = match kept.iter().position(|menu| menu.key == item.key) {
+        for item in self.footer.iter().filter(|item| !item.pending() && !item.choices().is_empty()) {
+            let menu = match kept.iter().position(|menu| menu.key == *item.key()) {
                 Some(at) => kept.swap_remove(at),
                 None => {
-                    let label = Rc::new(RefCell::new(item.label.clone()));
-                    let (trigger_label, key) = (label.clone(), item.key.clone());
+                    let label = Rc::new(RefCell::new((item.label().clone(), item.value())));
+                    let (trigger_label, key) = (label.clone(), item.key().clone());
                     let id = gpui::ElementId::Name(format!("prompt-footer-menu-{key}").into());
-                    // An outline `sm` button with no stop (G9): the menu is
-                    // for a pointer; the owner's actions do the same from
-                    // the keyboard.
+                    // An outline `sm` Model Selector button with no stop
+                    // (G9): the menu is for a pointer; the owner's actions
+                    // do the same from the keyboard.
                     let menu = cx.new(|_| {
                         DropdownMenu::new(
                             move |_, _, _| {
-                                Button::new(id.clone(), trigger_label.borrow().clone())
+                                let (label, value) = trigger_label.borrow().clone();
+                                Button::new(id.clone(), value)
+                                    .lead(label)
+                                    .trailing_icon(Icon::ChevronDown)
                                     .variant(ButtonVariant::Outline)
                                     .size(ButtonSize::Sm)
                             },
@@ -595,8 +643,10 @@ impl PromptInput {
                     FooterMenu { key, label, menu, _chosen: chosen }
                 }
             };
-            *menu.label.borrow_mut() = item.label.clone();
-            let entries = item.choices.clone();
+            *menu.label.borrow_mut() = (item.label().clone(), item.value());
+            // Headed by its name (`DropdownMenuLabel`).
+            let entries: Vec<MenuEntry> =
+                std::iter::once(MenuEntry::Label(item.label().clone())).chain(item.choices()).collect();
             menu.menu.update(cx, |menu, cx| {
                 menu.set_entries(entries);
                 cx.notify();
@@ -850,8 +900,8 @@ impl PromptInput {
     }
 
     /// The tools of the bottom addon (decision 8): the add button, the
-    /// owner's items as outline `sm` buttons (an on/off one a Toggle, G17;
-    /// the first at the row's end, `ml-auto`), the Context and the round
+    /// owner's items as outline `sm` Model Selector buttons (the first at
+    /// the row's end, `ml-auto`), the Context and the round
     /// submit. Each item's press asks the owner; none is a stop (G9).
     fn tools(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         fn id_of(selector: &SharedString) -> gpui::ElementId {
@@ -860,47 +910,32 @@ impl PromptInput {
         let mut children: Vec<gpui::AnyElement> = vec![self.add_menu.clone().into_any_element()];
         let items = div().debug_selector(|| "prompt-footer".into()).ml_auto().flex().flex_wrap().items_center().gap_1();
         let items = items.children(self.footer.iter().enumerate().map(|(ix, item)| {
-            let key = item.key.clone();
+            let key = item.key().clone();
             let selector: SharedString = format!("prompt-footer-{ix}").into();
+            // Its name muted, its value, a chevron.
+            let button = |id| {
+                Button::new(id, item.value())
+                    .lead(item.label().clone())
+                    .trailing_icon(Icon::ChevronDown)
+                    .variant(ButtonVariant::Outline)
+                    .size(ButtonSize::Sm)
+            };
             // A pending item is drawn disabled and asks nothing.
-            if item.pending {
-                let control = match item.pressed {
-                    Some(on) => Toggle::new(id_of(&selector), item.label.clone())
-                        .variant(ToggleVariant::Outline)
-                        .size(ToggleSize::Sm)
-                        .pressed(on)
-                        .disabled(true)
-                        .into_any_element(),
-                    None => Button::new(id_of(&selector), item.label.clone())
-                        .variant(ButtonVariant::Outline)
-                        .size(ButtonSize::Sm)
-                        .disabled(true)
-                        .into_any_element(),
-                };
+            if item.pending() {
+                let control = button(id_of(&selector)).disabled(true);
                 return div().debug_selector(move || selector.to_string()).child(control).into_any_element();
             }
-            // A select: its dropdown takes the press itself.
+            // With choices: its dropdown takes the press itself.
             if let Some(menu) = self.footer_menu(&key) {
                 return div().debug_selector(move || selector.to_string()).child(menu.clone()).into_any_element();
             }
-            let id = gpui::ElementId::Name(selector.clone());
             let press = cx.listener(move |_, _: &gpui::MouseDownEvent, window, cx| {
                 // The text area keeps focus: the press is the owner's.
                 window.prevent_default();
                 cx.emit(PromptInputEvent::Footer(key.clone()));
                 cx.stop_propagation();
             });
-            let control = match item.pressed {
-                Some(on) => Toggle::new(id, item.label.clone())
-                    .variant(ToggleVariant::Outline)
-                    .size(ToggleSize::Sm)
-                    .pressed(on)
-                    .into_any_element(),
-                None => Button::new(id, item.label.clone())
-                    .variant(ButtonVariant::Outline)
-                    .size(ButtonSize::Sm)
-                    .into_any_element(),
-            };
+            let control = button(id_of(&selector));
             div()
                 .debug_selector(move || selector.to_string())
                 .on_mouse_down(gpui::MouseButton::Left, press)
@@ -1252,7 +1287,7 @@ mod tests {
             div()
                 .key_context("Owner")
                 .on_action(cx.listener(|this, _: &OwnerEscape, _, _| this.escapes += 1))
-                .w(px(300.))
+                .w(px(600.))
                 .p(px(10.))
                 .child(self.input.clone())
         }
@@ -1575,10 +1610,10 @@ mod tests {
     #[test]
     fn a_pending_footer_item_keeps_its_place_and_asks_nothing() {
         let (_, input, events, cx) = host();
-        let item = |key: &'static str, pending: bool| FooterItem {
+        let item = |key: &'static str, pending: bool| FooterItem::Select {
             key: key.into(),
             label: key.into(),
-            pressed: None,
+            value: key.into(),
             choices: Vec::new(),
             pending,
         };
@@ -1737,32 +1772,34 @@ mod tests {
         assert_eq!(take(&events), [PromptInputEvent::Stop], "escape stops again");
     }
 
-    /// The spec's "Prompt input footer items": the items show in the bottom
-    /// addon after the add button, before the submit, an on/off one as a
-    /// Toggle (G17); a press asks the owner with the item's key, and none
-    /// is a stop.
+    /// The spec's "Items" (OpenSpec change `agents-ui-reference-gaps`): the
+    /// items show in the bottom addon after the add button, before the
+    /// submit, each reading its label muted, then its value; a press asks
+    /// the owner with the item's key, and none is a stop.
     #[test]
     fn footer_items_ask_the_owner_and_are_no_stops() {
         let (_, input, events, cx) = host();
         let stops = input.read_with(cx, |input, _| (input.row_stops(), input.action_stops()));
-        let item = |key: &'static str, label: &'static str| FooterItem {
+        let item = |key: &'static str, label: &'static str, value: &'static str| FooterItem::Select {
             key: key.into(),
             label: label.into(),
-            pressed: None,
+            value: value.into(),
             choices: Vec::new(),
             pending: false,
         };
-        let toggle = FooterItem { key: "plan".into(), label: "Plan".into(), pressed: Some(true), choices: Vec::new(), pending: false };
         update(&input, cx, |input, cx| {
-            input.set_footer(vec![item("mode", "Auto"), item("model", "Opus"), toggle], cx)
+            input.set_footer(vec![item("mode", "Mode", "Auto"), item("model", "Model", "Opus"), item("effort", "Effort", "Medium")], cx)
         });
         let footer = bounds("prompt-footer", cx).expect("the footer shows");
         let area = bounds("prompt-area", cx).expect("drawn");
         assert!(footer.top() >= area.bottom(), "{footer:?} under {area:?}");
         let (add, submit) = (bounds("prompt-add", cx).expect("the add button"), bounds("prompt-submit", cx).unwrap());
         assert!(add.right() <= footer.left() && footer.right() <= submit.left(), "{add:?} {footer:?} {submit:?}");
+        let (lead, button) = (bounds("button-lead Model", cx).expect("the muted label"), bounds("prompt-footer-1", cx).unwrap());
+        assert!(button.left() <= lead.left() && lead.right() <= button.right(), "{lead:?} in {button:?}");
+        assert!(bounds("button-lead Effort", cx).is_some());
         click("prompt-footer-2", cx);
-        assert_eq!(take(&events), [PromptInputEvent::Footer("plan".into())], "a toggle asks the owner too");
+        assert_eq!(take(&events), [PromptInputEvent::Footer("effort".into())]);
         click("prompt-footer-1", cx);
         assert_eq!(take(&events), [PromptInputEvent::Footer("model".into())]);
         let focused = cx.update(|window, cx| input.read(cx).focused(window, cx));
@@ -1786,10 +1823,10 @@ mod tests {
             MenuEntry::Label("Anthropic".into()),
             MenuEntry::Item(MenuItem::new("Opus").key("opus").checked(true)),
         ];
-        let select = |label: &'static str| FooterItem {
+        let select = |value: &'static str| FooterItem::Select {
             key: "model".into(),
-            label: label.into(),
-            pressed: None,
+            label: "Model".into(),
+            value: value.into(),
             choices: choices.clone(),
             pending: false,
         };
@@ -1810,6 +1847,43 @@ mod tests {
         let same = input.read_with(cx, |input, _| input.footer_menu("model").cloned()).expect("kept");
         assert_eq!(same.entity_id(), menu.entity_id(), "kept by key");
         assert_eq!(input.read_with(cx, |input, _| (input.row_stops(), input.action_stops())), stops, "no new stops");
+        // Headed by the item's name (`DropdownMenuLabel`).
+        let entries = menu.read_with(cx, |menu, _| menu.entries().to_vec());
+        assert_eq!(entries.first(), Some(&MenuEntry::Label("Model".into())));
+    }
+
+    /// The spec's "An on/off item" (OpenSpec change
+    /// `agents-ui-reference-gaps`, G19): `Ultracode On` with a chevron; a
+    /// press opens its menu of `On` and `Off` under its name, `On` checked;
+    /// choosing `Off` asks the owner with the item's key and `off`.
+    #[test]
+    fn an_on_off_item_reads_on_or_off_and_opens_a_menu_of_the_two() {
+        let (_, input, events, cx) = host();
+        let ultracode = |on| FooterItem::OnOff { key: "ultra".into(), label: "Ultracode".into(), on, pending: false };
+        update(&input, cx, |input, cx| input.set_footer(vec![ultracode(true)], cx));
+        assert!(bounds("button-lead Ultracode", cx).is_some(), "its name, muted");
+        assert_eq!(ultracode(true).value(), SharedString::from("On"));
+        assert_eq!(ultracode(false).value(), SharedString::from("Off"));
+        let menu = input.read_with(cx, |input, _| input.footer_menu("ultra").cloned()).expect("a dropdown");
+        click("prompt-footer-0", cx);
+        assert!(menu.read_with(cx, |menu, _| menu.is_open()));
+        assert!(take(&events).is_empty(), "the press is the menu's");
+        let entries = menu.read_with(cx, |menu, _| menu.entries().to_vec());
+        assert_eq!(
+            entries,
+            [
+                MenuEntry::Label("Ultracode".into()),
+                MenuEntry::Item(MenuItem::new("On").key(FOOTER_ON).checked(true)),
+                MenuEntry::Item(MenuItem::new("Off").key(FOOTER_OFF).checked(false)),
+            ]
+        );
+        cx.simulate_keystrokes("down down enter");
+        assert_eq!(take(&events), [PromptInputEvent::FooterChoice { item: "ultra".into(), choice: FOOTER_OFF.into() }]);
+        // A pending one: disabled, no menu.
+        update(&input, cx, |input, cx| {
+            input.set_footer(vec![FooterItem::OnOff { key: "ultra".into(), label: "Ultracode".into(), on: false, pending: true }], cx)
+        });
+        assert!(input.read_with(cx, |input, _| input.footer_menu("ultra").is_none()));
     }
 
     fn context() -> ContextValues {

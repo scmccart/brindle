@@ -179,7 +179,7 @@ impl Agent {
                 Entry::Notice { text, .. } => Some(text),
                 Entry::User { .. }
                 | Entry::Agent { .. }
-                | Entry::Thought { .. }
+                | Entry::Thought { .. } | Entry::Relayed { .. }
                 | Entry::Tool { .. }
                 | Entry::Permission { .. } => None,
             })
@@ -268,6 +268,7 @@ pub(super) fn shape(events: &[Event]) -> Vec<String> {
         .map(|event| match event {
             Event::Added { entry, .. } => format!("added {}", entry_kind(entry)),
             Event::Appended { .. } => "appended".into(),
+            Event::Cited { .. } => "cited".into(),
             Event::ToolChanged { .. } => "tool changed".into(),
             Event::ToolItems { .. } => "tool items".into(),
             Event::ToolOutput { .. } => "tool output".into(),
@@ -295,6 +296,7 @@ pub(super) fn entry_kind(entry: &Entry) -> &'static str {
         Entry::User { .. } => "user",
         Entry::Agent { .. } => "agent",
         Entry::Thought { .. } => "thought",
+        Entry::Relayed { .. } => "relayed",
         Entry::Tool { .. } => "tool",
         Entry::Permission { .. } => "permission",
         Entry::Notice { .. } => "notice",

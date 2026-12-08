@@ -668,9 +668,6 @@ fn a_long_streamed_table_and_list_are_one_block_each() {
     real.stop();
 }
 
-/// `[agent] tool_details = "open"`: rows open while their call runs.
-const TOOL_ROWS_OPEN: &str = "tool_details = \"open\"";
-
 /// A diff item editing `/w/notes.txt` from apple to banana, as ACP's JSON.
 const NOTES_DIFF: &str = r#"{"type":"diff","path":"/w/notes.txt","oldText":"first\nan apple a day\nlast\n","newText":"first\nan banana a day\nlast\n"}"#;
 
@@ -702,12 +699,13 @@ fn output_delta(data: &str) -> String {
 }
 
 /// `agent-tool-diff`'s moved runs (its `open` run, a capture, stays in
-/// e2e): a running call's diff in its open row (`tool_details = "open"`);
-/// once a `tool_call_update` completes the call the row closes, and Toggle
-/// Tool Details opens it again.
+/// e2e) and the command-line spec's "Tool call rows in the dump": a
+/// running call's line reads `open=no`; Previous Tool Call opens its
+/// sheet (`open=yes`); a `tool_call_update` completes the call with the
+/// sheet still on it; once the sheet closes the line reads `open=no`.
 #[test]
-fn a_completed_calls_row_closes_and_the_toggle_opens_it() {
-    let Some(mut real) = Real::new("diff", Some("hi"), Some(TOOL_ROWS_OPEN), |files| {
+fn a_calls_sheet_opens_from_the_keyboard_and_outlives_completion() {
+    let Some(mut real) = Real::new("diff", Some("hi"), None, |files| {
         let mut steps = ready_script(files);
         steps.extend([
             "expect session/prompt".into(),
@@ -721,15 +719,18 @@ fn a_completed_calls_row_closes_and_the_toggle_opens_it() {
     }) else {
         return;
     };
-    let dump = real.until(&["open=yes items=1"]);
+    let dump = real.until(&["status=in_progress open=no items=1"]);
+    assert!(entry(&dump, 2).starts_with("tool call=\"c1\" kind=edit status=in_progress open=no items=1"), "{dump}");
+    real.cx.dispatch_action(crate::actions::AgentPreviousToolCall);
+    let dump = real.until(&["status=in_progress open=yes items=1"]);
     assert!(entry(&dump, 2).starts_with("tool call=\"c1\" kind=edit status=in_progress open=yes items=1"), "{dump}");
     real.open("done");
     let dump = real.until(&[ENDED]);
-    assert!(entry(&dump, 2).contains("status=completed open=no items=1"), "{dump}");
+    assert!(entry(&dump, 2).contains("status=completed open=yes items=1"), "the sheet stays: {dump}");
     assert!(real.delivered("tool_changed") >= 1, "{:?}", real.kinds());
-    real.cx.dispatch_action(crate::actions::ToggleAgentToolDetails);
-    let dump = real.until(&["status=completed open=yes items=1"]);
-    assert!(entry(&dump, 2).contains("status=completed open=yes items=1"), "{dump}");
+    real.cx.simulate_keystrokes("escape");
+    let dump = real.until(&["status=completed open=no items=1"]);
+    assert!(entry(&dump, 2).contains("status=completed open=no items=1"), "{dump}");
     real.stop();
 }
 
@@ -748,18 +749,16 @@ const NOTES_ITEM: &str = "index=0 kind=diff op=modify path=\"/w/notes.txt\" adde
 /// `windows-agent-tool-diff` (deleted, as the Windows job runs this; the
 /// request-only run is also `a_permission_for_a_call_never_sent_brings_its_content_in_a_new_entry`
 /// in the core's reducer): a pending permission shows its call's diff,
-/// with `tool_details` `open` or by default, in a row that reads
-/// `open=permission`; allowed with tab, tab, enter, the row goes back to
-/// the setting's state, with the diff still its one item; a permission
+/// its call reading `open=permission`; allowed with tab, tab, enter, the
+/// call's line comes back reading `open=no`, with the diff still its one
+/// item; a permission
 /// for a call the agent never sent, with its content in the request, makes
 /// a tool entry of its own.
 #[test]
-fn a_pending_permission_shows_its_calls_diff_and_allowing_it_returns_the_row_to_its_setting() {
+fn a_pending_permission_shows_its_calls_diff_and_allowing_it_returns_the_line() {
     for (label, agent, allow, row) in [
-        ("open", Some(TOOL_ROWS_OPEN), false, "open=permission"),
-        ("closed", None, false, "open=permission"),
-        ("allowed", Some(TOOL_ROWS_OPEN), true, "open=yes"),
-        ("allowed-default", None, true, "open=no"),
+        ("pending", None, false, "open=permission"),
+        ("allowed", None, true, "open=no"),
     ] {
         let Some(mut real) = Real::new(label, Some("hi"), agent, |files| {
             let mut steps = ready_script(files);
@@ -818,13 +817,13 @@ fn entries_of_tools(dump: &str) -> Vec<String> {
 }
 
 /// `agent-tool-output`: Codex's `_meta` command output streams into the
-/// open row as one output item, the command, its directory, `exit=none`
-/// and the text so far, the conversation at its end; at the exit the row
-/// holds the whole text, `exit=1`, and reads failed, closed, `exit 1`.
+/// call as one output item, the command, its directory, `exit=none` and
+/// the text so far, the conversation at its end; at the exit the call
+/// holds the whole text, `exit=1`, and reads failed, `exit 1`.
 #[test]
 fn a_commands_streamed_output_is_one_item_and_its_exit_ends_the_row() {
     let lines: String = (1..=200).map(|n| format!("line {n}\\n")).collect();
-    let Some(mut real) = Real::new("output", Some("hi"), Some(TOOL_ROWS_OPEN), |files| {
+    let Some(mut real) = Real::new("output", Some("hi"), None, |files| {
         let mut steps = ready_script(files);
         steps.extend([
             "expect session/prompt".into(),
@@ -842,7 +841,7 @@ fn a_commands_streamed_output_is_one_item_and_its_exit_ends_the_row() {
         return;
     };
     let dump = real.until(&["line 200"]);
-    assert!(entry(&dump, 2).contains("kind=execute status=in_progress open=yes items=1"), "{dump}");
+    assert!(entry(&dump, 2).contains("kind=execute status=in_progress open=no items=1"), "{dump}");
     let running = items(&dump, 2);
     assert!(
         running.len() == 1

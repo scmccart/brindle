@@ -57,14 +57,14 @@ use brindle_remote_protocol::RequestId;
 use brindle_remote_protocol::client::{OptionValue, StartingOption};
 use brindle_remote_protocol::serde_json::Value;
 use brindle_transcript::{
-    AgentState, Attachment, AttachmentId, Conversation, Entry, EntryId, Event, LoginMethod,
-    NoticeLevel, NoticeWeight, Plan, Slot, Transcript, TurnState, chunks, clean,
+    AgentState, Attachment, AttachmentId, Citation, Conversation, Entry, EntryId, Event, LoginMethod,
+    MAX_CITATIONS, NoticeLevel, NoticeWeight, Plan, Slot, Transcript, TurnState, chunks, clean,
 };
 use brindle_transcript::{HoldReason, MAX_EVENT};
 
 use super::envelope::{self, Malformed, Message, RpcError};
 use super::forms::{
-    self, Content, NotificationKind, OptionKey, PromptSupport, Refusal, Request,
+    self, Content, ContentKind, NotificationKind, OptionKey, PromptSupport, Refusal, Request,
     RequestKind, Update,
 };
 use super::limits::{ENTRY_LIMIT, LOG_LIMIT, LOG_TRIM_TO, MAX_PROMPT};
@@ -123,6 +123,9 @@ pub enum RunKind {
     User,
     Agent,
     Thought,
+    /// The agent's user-side text during a live turn (OpenSpec change
+    /// `agents-ui-reference-gaps`, decision 1).
+    Relayed,
 }
 
 /// The chunk run in progress: chunks of `kind` append to `entry` (decision
@@ -975,8 +978,9 @@ impl Step<'_> {
                 text: first,
                 attachments,
             },
-            RunKind::Agent => Entry::Agent { text: first },
+            RunKind::Agent => Entry::agent(first),
             RunKind::Thought => Entry::Thought { text: first },
+            RunKind::Relayed => Entry::Relayed { text: first },
         };
         self.emit(Event::Added { id, entry });
         for piece in pieces {
@@ -1410,7 +1414,12 @@ impl Step<'_> {
             return;
         }
         match update {
-            Update::UserChunk(content) => self.chunk(RunKind::User, content),
+            Update::UserChunk(content) => {
+                // While a prompt Brindle sent runs, user-side text is the
+                // agent's; in a replay it is the person's (decision 1).
+                let kind = if self.relaying() { RunKind::Relayed } else { RunKind::User };
+                self.chunk(kind, content);
+            }
             Update::AgentChunk(content) => self.chunk(RunKind::Agent, content),
             Update::ThoughtChunk(content) => self.chunk(RunKind::Thought, content),
             Update::ToolCall(call) => self.tool_call(call),
@@ -1426,10 +1435,52 @@ impl Step<'_> {
         }
     }
 
+    /// A link the agent cites in its message (decision 3): a `Cited` at
+    /// the open agent run's text length, the run started empty when none
+    /// is open; past [`MAX_CITATIONS`] the link's name goes in as text.
+    fn cite(&mut self, uri: String, name: String, title: Option<String>, description: Option<String>) {
+        let open = self.s.process.run.filter(|run| run.kind == RunKind::Agent).and_then(|run| {
+            let entry = self.s.transcript.entry(run.entry)?;
+            Some((run.entry, text_len(entry).unwrap_or(0), entry.citations().len()))
+        });
+        let (id, at) = match open {
+            Some((_, _, cited)) if cited >= MAX_CITATIONS => {
+                let words = if name.is_empty() { uri } else { name };
+                return self.text_run(RunKind::Agent, &words);
+            }
+            Some((id, at, _)) => (id, at),
+            None => {
+                let id = self.s.transcript.next_id();
+                self.new_text_entry(RunKind::Agent, "");
+                (id, 0)
+            }
+        };
+        self.emit(Event::Cited {
+            id,
+            citation: Citation {
+                at: at as u64,
+                uri,
+                name,
+                title,
+                description,
+            },
+        });
+    }
+
+    /// Whether a turn Brindle sent runs on a ready session: a user chunk
+    /// then is the agent's relayed text.
+    fn relaying(&self) -> bool {
+        matches!(self.s.phase, Phase::Ready { .. }) && self.running()
+    }
+
     fn chunk(&mut self, kind: RunKind, content: Content) {
         let text = match content {
             Content::Text(text) => clean(&text),
             Content::Other(kind) => placeholder(kind).to_owned(),
+            Content::Link { uri, name, title, description } => match kind {
+                RunKind::Agent => return self.cite(uri, name, title, description),
+                RunKind::User | RunKind::Thought | RunKind::Relayed => placeholder(ContentKind::ResourceLink).to_owned(),
+            },
         };
         if text.is_empty() {
             return;
@@ -1493,7 +1544,7 @@ impl Step<'_> {
         let through = match &event {
             Event::Trimmed { through, .. } => *through,
             Event::Added { .. }
-            | Event::Appended { .. }
+            | Event::Appended { .. } | Event::Cited { .. }
             | Event::ToolChanged { .. }
             | Event::ToolItems { .. }
             | Event::ToolOutput { .. }
@@ -1577,7 +1628,7 @@ fn oversized(event: &Event, len: usize, limit: usize) -> String {
     let kind = event.kind();
     let entry = match event {
         Event::Added { id, entry } => Some((*id, Some(entry.kind()))),
-        Event::Appended { id, .. }
+        Event::Appended { id, .. } | Event::Cited { id, .. }
         | Event::ToolChanged { id, .. }
         | Event::ToolItems { id, .. }
         | Event::ToolOutput { id, .. }
@@ -1608,7 +1659,7 @@ fn oversized(event: &Event, len: usize, limit: usize) -> String {
 /// other entry.
 fn text_len(entry: &Entry) -> Option<usize> {
     match entry {
-        Entry::User { text, .. } | Entry::Agent { text } | Entry::Thought { text } => Some(text.len()),
+        Entry::User { text, .. } | Entry::Agent { text, .. } | Entry::Thought { text } | Entry::Relayed { text } => Some(text.len()),
         Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => None,
     }
 }
@@ -1681,12 +1732,104 @@ mod tests {
     }
 
     #[test]
-    fn a_user_prompt_is_no_run_the_agents_user_chunks_extend() {
+    fn a_user_chunk_during_a_live_turn_is_relayed_text_in_one_run() {
         let mut agent = Agent::ready();
         agent.turn("one");
-        agent.feed(&chunk("user_message_chunk", "echo"));
+        agent.feed(&chunk("user_message_chunk", "[Request "));
+        agent.feed(&chunk("user_message_chunk", "interrupted]"));
         let kinds: Vec<&str> = agent.entries().iter().map(entry_kind).collect();
-        assert_eq!(kinds, ["user", "user"]);
+        assert_eq!(kinds, ["user", "relayed"]);
+        assert_eq!(agent.last_entry().1, Entry::Relayed { text: "[Request interrupted]".into() });
+    }
+
+    /// With no turn running the chunk is the person's, as in a replay
+    /// (`a_shown_replay_of_a_user_and_an_agent_message_gives_two_entries`).
+    #[test]
+    fn a_user_chunk_with_no_turn_running_stays_a_user_entry() {
+        let mut agent = Agent::ready();
+        agent.feed(&chunk("user_message_chunk", "typed"));
+        assert_eq!(agent.last_entry().1, Entry::user("typed"));
+    }
+
+    /// A tool call ends a relayed run; the text after it starts another.
+    #[test]
+    fn a_tool_call_ends_a_relayed_run() {
+        let mut agent = Agent::ready();
+        agent.turn("one");
+        agent.feed(&chunk("user_message_chunk", "a"));
+        agent.feed(&tool_call("call_1", "Edit", "pending"));
+        agent.feed(&chunk("user_message_chunk", "b"));
+        let kinds: Vec<&str> = agent.entries().iter().map(entry_kind).collect();
+        assert_eq!(kinds, ["user", "relayed", "tool", "relayed"]);
+    }
+
+    fn link(uri: &str, name: &str) -> String {
+        update(json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "resource_link", "uri": uri, "name": name, "title": "Docs"}}))
+    }
+
+    fn citation_at(entry: &Entry) -> Vec<u64> {
+        entry.citations().iter().map(|citation| citation.at).collect()
+    }
+
+    /// OpenSpec change `agents-ui-reference-gaps`, decision 3: a link in an
+    /// agent message is cited at the run's text length, a link first
+    /// starting the message empty; the text after it goes on in the run.
+    #[test]
+    fn a_link_in_an_agent_message_is_cited_where_it_came() {
+        let mut agent = Agent::ready();
+        agent.turn("one");
+        let out = agent.feed(&link("https://docs.rs/serde", "serde"));
+        assert_eq!(shape(&out.events), ["added agent", "cited"]);
+        agent.feed(&said("See it, and "));
+        agent.feed(&link("file:///n.md", "n.md"));
+        agent.feed(&said("."));
+        let (_, entry) = agent.last_entry();
+        assert_eq!(entry.citations()[0].title.as_deref(), Some("Docs"));
+        assert_eq!(citation_at(&entry), [0, 12]);
+        assert_eq!(entry, Entry::Agent { text: "See it, and .".into(), citations: entry.citations().to_vec() });
+    }
+
+    /// Past `MAX_CITATIONS` a link's name goes in as text; in a thought or
+    /// relayed text a link stays a placeholder.
+    #[test]
+    fn a_link_past_the_most_or_outside_a_message_is_text() {
+        let mut agent = Agent::ready();
+        agent.turn("one");
+        for _ in 0..MAX_CITATIONS {
+            agent.feed(&link("https://a.b", "a"));
+        }
+        agent.feed(&link("https://c.d", "named"));
+        let (_, entry) = agent.last_entry();
+        assert_eq!(entry.citations().len(), MAX_CITATIONS);
+        assert!(matches!(&entry, Entry::Agent { text, .. } if text == "named"));
+
+        agent.feed(&update(json!({"sessionUpdate": "agent_thought_chunk",
+            "content": {"type": "resource_link", "uri": "https://a.b", "name": "a"}})));
+        assert_eq!(agent.last_entry().1, Entry::Thought { text: "[link]".into() });
+        agent.feed(&update(json!({"sessionUpdate": "user_message_chunk",
+            "content": {"type": "resource_link", "uri": "https://a.b", "name": "a"}})));
+        assert_eq!(agent.last_entry().1, Entry::Relayed { text: "[link]".into() });
+    }
+
+    /// A replay and a page send each citation after the piece that reaches
+    /// it, so the log the reducer built pages to the same entries.
+    #[test]
+    fn a_cited_message_pages_to_the_same_entries() {
+        let mut agent = Agent::ready();
+        agent.turn("one");
+        agent.feed(&said(&"x".repeat(TEXT_CHUNK + 10)));
+        agent.feed(&link("https://a.b", "a"));
+        agent.feed(&said("tail"));
+        let transcript = agent.s.transcript();
+        let mut copy = Transcript::new();
+        for event in transcript.page(1024) {
+            copy.apply(&event).expect("the page folds");
+        }
+        let held: Vec<_> = transcript.entries().collect();
+        let paged: Vec<_> = copy.entries().collect();
+        assert_eq!(held[held.len() - 1], paged[paged.len() - 1]);
+        assert_eq!(citation_at(paged[paged.len() - 1].1), [TEXT_CHUNK as u64 + 10]);
     }
 
     #[test]
@@ -1698,7 +1841,8 @@ mod tests {
         assert_eq!(
             agent.last_entry().1,
             Entry::Agent {
-                text: "look: [image]".into()
+                text: "look: [image]".into(),
+                citations: Vec::new()
             }
         );
     }
@@ -1712,7 +1856,7 @@ mod tests {
         for event in &out.events {
             if let Event::Appended { text, .. }
             | Event::Added {
-                entry: Entry::Agent { text },
+                entry: Entry::Agent { text, .. },
                 ..
             } = event
             {
@@ -1750,7 +1894,7 @@ mod tests {
         ));
         assert!(out.events.is_empty());
         agent.feed(&said("hi"));
-        assert_eq!(agent.last_entry().1, Entry::Agent { text: "hi".into() });
+        assert_eq!(agent.last_entry().1, Entry::agent("hi"));
         assert!(agent.notices().is_empty());
     }
 
@@ -1870,9 +2014,7 @@ mod tests {
         agent.feed(&said("a\u{1b}[2Jb\tc\r\nd\re\u{9b}f\u{7f}é"));
         assert_eq!(
             agent.last_entry().1,
-            Entry::Agent {
-                text: "a\u{fffd}[2Jb\tc\r\nd\u{fffd}e\u{fffd}f\u{fffd}é".into()
-            }
+            Entry::agent("a\u{fffd}[2Jb\tc\r\nd\u{fffd}e\u{fffd}f\u{fffd}é")
         );
     }
 
@@ -1896,9 +2038,7 @@ mod tests {
         agent.step(Input::Stdout(back));
         assert_eq!(
             agent.last_entry().1,
-            Entry::Agent {
-                text: "tab\there\r\nend ünïcödé 🦀".into()
-            }
+            Entry::agent("tab\there\r\nend ünïcödé 🦀")
         );
     }
 
@@ -3463,7 +3603,7 @@ mod tests {
             .into_iter()
             .skip(1)
             .map(|entry| match entry {
-                Entry::User { text, .. } | Entry::Agent { text } | Entry::Thought { text } => text,
+                Entry::User { text, .. } | Entry::Agent { text, .. } | Entry::Thought { text } => text,
                 other => panic!("not text: {other:?}"),
             })
             .collect()
@@ -3809,7 +3949,7 @@ mod tests {
                 "ACP handling failed: an appended event for entry 2 is {len} bytes; one transcript event may be at most {LOW_LIMIT}"
             )
         );
-        assert_eq!(agent.entries()[1], Entry::Agent { text: "hi".into() });
+        assert_eq!(agent.entries()[1], Entry::agent("hi"));
     }
 
     /// A `Queue` event past the limit fails the session naming the

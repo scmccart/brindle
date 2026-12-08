@@ -64,6 +64,7 @@ use gpui::{
 };
 
 use crate::components::Button;
+use crate::components::scroll_bar::{ScrollBar, ScrollBarEvent, ScrollMetrics};
 use crate::icon::Icon;
 use crate::style::{ButtonSize, ButtonVariant};
 
@@ -678,11 +679,23 @@ impl Render for MessageScroller {
         let told = self.items_in_view.clone();
         let on_items_view = self.on_items_view.clone();
         let revealing = self.revealing;
-        div()
-            .debug_selector(|| "message-scroller".into())
+        // The bar from the last layout's offsets (OpenSpec change
+        // `agents-ui-reference-gaps`, decision 9), in a gutter kept always.
+        // A list at its end (bottom-aligned, no scroll top of its own) gives
+        // the whole content's height as its offset: the most is the end.
+        let view = f32::from(self.state.viewport_bounds().size.height);
+        let most = f32::from(self.state.max_offset_for_scrollbar().height);
+        let offset = -f32::from(self.state.scroll_px_offset_for_scrollbar().y);
+        let metrics = ScrollMetrics { view, content: view + most, offset: offset.clamp(0., most) };
+        let dragged = scroller.clone();
+        let bar = ScrollBar::new("message-scroller-bar", metrics).on_scroll(move |event, _, cx| {
+            dragged.update(cx, |this, cx| this.scroll_bar_event(event, cx)).ok();
+        });
+        let column = div()
             .relative()
-            .size_full()
-            .min_h_0()
+            .flex_1()
+            .min_w_0()
+            .h_full()
             .child(items)
             // After the items (drawn first), the view: where it is, and
             // whether a page key brought the list back to its end.
@@ -756,13 +769,45 @@ impl Render for MessageScroller {
                             scroller.update(cx, |this, cx| this.scroll_to_end(cx)).ok();
                         }),
                 )
-            }))
+            }));
+        div()
+            .debug_selector(|| "message-scroller".into())
+            .relative()
+            .size_full()
+            .min_h_0()
+            .flex()
+            .flex_row()
+            .child(column)
+            .child(bar)
+    }
+}
+
+impl MessageScroller {
+    /// The scroll bar's drag and track presses: a drag sets the list's
+    /// offset, away from the end unless it reached it, and a track press
+    /// pages as the page keys do.
+    fn scroll_bar_event(&mut self, event: ScrollBarEvent, cx: &mut Context<Self>) {
+        match event {
+            ScrollBarEvent::DragStarted => self.state.scrollbar_drag_started(),
+            ScrollBarEvent::DragEnded => self.state.scrollbar_drag_ended(),
+            ScrollBarEvent::DraggedTo { offset } => {
+                self.state.set_offset_from_scrollbar(gpui::point(px(0.), px(-offset)));
+                let most = f32::from(self.state.max_offset_for_scrollbar().height);
+                self.follow = if offset >= most - 0.5 { Follow::AtEnd } else { Follow::Away };
+                self.anchor = None;
+                self.revealing = None;
+                cx.notify();
+            }
+            ScrollBarEvent::Page { toward_end } => {
+                self.scroll_page(if toward_end { PageDirection::Down } else { PageDirection::Up }, cx);
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use gpui::{AppContext, Entity, Modifiers, ScrollDelta, ScrollWheelEvent, TouchPhase, VisualTestContext, point};
+    use gpui::{AppContext, Entity, Modifiers, MouseButton, ScrollDelta, ScrollWheelEvent, TouchPhase, VisualTestContext, point};
 
     use super::*;
     use crate::test_support;
@@ -841,6 +886,41 @@ mod tests {
         cx.run_until_parked();
         let last = item_bounds(&scroller, 19, cx).expect("the last item in view");
         assert_eq!((f32::from(last.bottom()), f32::from(last.size.height)), (300., 250.));
+        assert_eq!(scroller.read_with(cx, |s, _| s.follow()), Follow::AtEnd);
+    }
+
+    /// The spec's "Dragged away from the end" (OpenSpec change
+    /// `agents-ui-reference-gaps`): at the end, a drag of the bar's thumb up
+    /// scrolls away, so the scroll button shows and an item added at the
+    /// end moves nothing in view; dragging back to the bottom follows again.
+    #[test]
+    fn a_thumb_dragged_up_scrolls_away() {
+        let heights = Rc::new(RefCell::new(vec![50.; 20]));
+        let (scroller, cx) = host(heights.clone());
+        redraw(&scroller, cx);
+        let thumb = cx.debug_bounds("scroll-bar-thumb").expect("a thumb: 1000px in a 300px view");
+        let grab = thumb.center();
+        cx.simulate_mouse_down(grab, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        let up = point(grab.x, grab.y - px(60.));
+        cx.simulate_mouse_move(up, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(up, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(scroller.read_with(cx, |s, _| s.follow()), Follow::Away);
+        let before: Vec<_> = scroller.read_with(cx, |s, _| s.drawn.borrow().items.clone());
+        heights.borrow_mut().push(50.);
+        cx.update(|_, cx| scroller.update(cx, |s, cx| s.splice(20..20, 1, cx)));
+        cx.run_until_parked();
+        let after: Vec<_> = scroller.read_with(cx, |s, _| s.drawn.borrow().items.clone());
+        assert_eq!(before.iter().filter(|(ix, _)| *ix < 20).collect::<Vec<_>>(), after.iter().filter(|(ix, _)| *ix < 20).collect::<Vec<_>>());
+        // Back down past the bottom: at the end, following.
+        let thumb = cx.debug_bounds("scroll-bar-thumb").expect("a thumb");
+        cx.simulate_mouse_down(thumb.center(), MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        let down = point(thumb.center().x, thumb.center().y + px(400.));
+        cx.simulate_mouse_move(down, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(down, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
         assert_eq!(scroller.read_with(cx, |s, _| s.follow()), Follow::AtEnd);
     }
 

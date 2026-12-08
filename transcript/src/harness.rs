@@ -12,7 +12,7 @@ pub(crate) fn added(id: u64, entry: Entry) -> Event {
 }
 
 pub(crate) fn agent(text: &str) -> Entry {
-    Entry::Agent { text: text.into() }
+    Entry::agent(text)
 }
 
 pub(crate) fn tool(call: &str) -> Entry {
@@ -266,6 +266,7 @@ pub(crate) fn mode_option(current: &str) -> SessionOption {
                 },
             ],
         },
+        default: None,
     }
 }
 
@@ -278,6 +279,7 @@ pub(crate) fn fast_option() -> SessionOption {
             name: "speed".into(),
         },
         kind: OptionControl::Toggle { on: false },
+        default: None,
     }
 }
 

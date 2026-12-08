@@ -12,7 +12,7 @@ use brindle_ui::{Inline, RichBlock};
 
 use crate::agent::markdown;
 use crate::agent::shared::{Changes, Dirty};
-use crate::agent::tool::{self, DetailPart, RowState};
+use crate::agent::tool::{self, DetailPart};
 use crate::agent::transcript::{
     Activity, AgentState, Conversation, Entry, EntryId, Exit, Plan, SessionOption, Slot, SlashCommand, ToolItem,
     Transcript, TurnState, Window,
@@ -274,8 +274,8 @@ impl ChatModel {
         Some(match (dirty, own, source) {
             (
                 Dirty::Appended { from_byte },
-                Entry::User { text: own, .. } | Entry::Agent { text: own } | Entry::Thought { text: own },
-                Entry::User { text, .. } | Entry::Agent { text } | Entry::Thought { text },
+                Entry::User { text: own, .. } | Entry::Agent { text: own, .. } | Entry::Thought { text: own },
+                Entry::User { text, .. } | Entry::Agent { text, .. } | Entry::Thought { text },
             ) if own.len() == from_byte && text.is_char_boundary(from_byte) => {
                 Copied::Tail { from_byte, text: text[from_byte..].to_string() }
             }
@@ -335,7 +335,7 @@ impl ChatModel {
                     Entry::Tool { content, .. } => text_indices(content).map(|item| (*id, item)).collect(),
                     Entry::User { .. }
                     | Entry::Agent { .. }
-                    | Entry::Thought { .. }
+                    | Entry::Thought { .. } | Entry::Relayed { .. }
                     | Entry::Permission { .. }
                     | Entry::Notice { .. } => Vec::new(),
                 })
@@ -408,10 +408,10 @@ impl ChatModel {
         self.entries.retain(|(id, _)| *id > through);
         self.rendered.retain(|id, _| *id > through);
         self.texts.retain(|(id, _), _| *id > through);
-        self.by_hand.retain(|id, _| *id > through);
         self.toggled.retain(|id, _| *id > through);
         self.rows.retain(|(id, _), _| *id > through);
         self.fetched.retain(|(id, _), _| *id > through);
+        self.sheet_follows();
         self.undrawn.trim(through);
         let moved = self.facts.trimmed(through);
         self.undrawn.rows.extend(moved);
@@ -436,6 +436,9 @@ impl ChatModel {
                 if let Some(tool) = self.facts.pending.get(&id).and_then(|pending| pending.tool) {
                     self.undrawn.rows.add(tool);
                 }
+                if let Some(tool) = self.facts.answered.get(&id) {
+                    self.undrawn.rows.add(*tool);
+                }
                 self.entries.insert(at, (id, entry));
                 self.undrawn.outputs.remove(&id);
                 self.undrawn.mark(id, Mark::New);
@@ -452,7 +455,10 @@ impl ChatModel {
         let mark = match (copied, own) {
             (
                 Copied::Tail { from_byte, text },
-                Entry::User { text: own, .. } | Entry::Agent { text: own } | Entry::Thought { text: own },
+                Entry::User { text: own, .. }
+                | Entry::Agent { text: own, .. }
+                | Entry::Thought { text: own }
+                | Entry::Relayed { text: own },
             ) if own.len() == from_byte => {
                 own.push_str(&text);
                 self.undrawn.outputs.remove(&id);
@@ -642,7 +648,7 @@ impl ChatModel {
     fn render_text(&mut self, id: EntryId, item: usize) {
         let source = match self.held(id) {
             Some(Entry::Tool { content, .. }) => content.get(item).and_then(text_of).map(str::to_string),
-            Some(Entry::User { .. } | Entry::Agent { .. } | Entry::Thought { .. } | Entry::Permission { .. } | Entry::Notice { .. })
+            Some(Entry::User { .. } | Entry::Agent { .. } | Entry::Thought { .. } | Entry::Relayed { .. } | Entry::Permission { .. } | Entry::Notice { .. })
             | None => None,
         };
         let Some(source) = source else {
@@ -687,15 +693,11 @@ impl ChatModel {
                 }
                 (range.start + same..range.end, fresh[same..].to_vec())
             }
-            // A tool call's parts that changed, and the pending permission
-            // showing its detail; a permission's row.
+            // A tool call's line, and the pending permission showing its
+            // detail, one output's parts of it redrawn when only that
+            // output grew; a permission's row.
             Entry::Tool { .. } | Entry::Permission { .. } => {
-                let mut splices: Vec<Splice> = match output {
-                    Some(grown) => self.redraw_output(id, grown),
-                    None => self.redraw(id),
-                }
-                .into_iter()
-                .collect();
+                let mut splices: Vec<Splice> = self.redraw(id).into_iter().collect();
                 // A permission with no blocks yet is new in this draw: its
                 // own insert draws it, with the call as it is now.
                 for permission in self.facts.showing(id) {
@@ -709,7 +711,7 @@ impl ChatModel {
                 }
                 return splices;
             }
-            Entry::User { .. } | Entry::Thought { .. } | Entry::Notice { .. } => (range, self.draw_entry(id, entry, open)),
+            Entry::User { .. } | Entry::Thought { .. } | Entry::Relayed { .. } | Entry::Notice { .. } => (range, self.draw_entry(id, entry, open)),
         };
         let count = fresh.len();
         self.blocks.splice(range.clone(), fresh);
@@ -722,7 +724,7 @@ impl ChatModel {
         let Some(Entry::Tool { content, .. }) = self.held(id) else { return None };
         let Some(ToolItem::Output(output)) = content.get(item) else { return None };
         Some(
-            tool::output_parts(item, output)
+            tool::output_parts(item, output, Some(tool::DETAIL_LINES))
                 .into_iter()
                 .map(|part| ShownPart { entry: id, part, text: Arc::from([]) })
                 .collect(),
@@ -752,46 +754,6 @@ impl ChatModel {
             first
         };
         Some(start..last)
-    }
-
-    /// Redraws one output's parts of open tool row `id` (decision 6), the
-    /// entry's other items' parts kept; the whole row when it isn't drawn
-    /// open or the parts can't be found.
-    fn redraw_output(&mut self, id: EntryId, grown: GrownOutput) -> Option<Splice> {
-        let range = self.entry_blocks(id);
-        let drawn_open =
-            matches!(self.blocks.get(range.start).map(|block| &block.body), Some(BlockBody::Tool { state: RowState::Open, .. }));
-        let open_now = self.held(id).is_some_and(|entry| self.tool_state(id, entry) == RowState::Open);
-        if !(drawn_open && open_now) {
-            return self.redraw(id);
-        }
-        let Some(parts) = self.output_shown(id, grown.item) else { return self.redraw(id) };
-        let blocks = &self.blocks[range.clone()];
-        let shown: Vec<&ShownPart> = blocks
-            .iter()
-            .filter_map(|block| match &block.body {
-                BlockBody::ToolDetail(part) => Some(part),
-                BlockBody::UserText { .. }
-                | BlockBody::AgentPart { .. }
-                | BlockBody::Thought { .. }
-                | BlockBody::Tool { .. }
-                | BlockBody::Permission { .. }
-                | BlockBody::Notice { .. }
-                | BlockBody::Attached { .. } => None,
-            })
-            .collect();
-        let Some(span) = Self::output_span(&shown, grown) else { return self.redraw(id) };
-        // The row's line is the entry's first block; its detail follows.
-        let span = span.start + 1..span.end + 1;
-        let mut fresh: Vec<Block> = blocks[..span.start].to_vec();
-        fresh.extend(parts.into_iter().map(|part| Block { entry: id, part: 0, start: 0, last: false, body: BlockBody::ToolDetail(part) }));
-        fresh.extend(blocks[span.end..].iter().cloned());
-        let count = fresh.len();
-        for (part, block) in fresh.iter_mut().enumerate() {
-            block.part = part;
-            block.last = part + 1 == count;
-        }
-        self.splice_entry(range, fresh)
     }
 
     /// Redraws the detail permission `permission` shows of tool entry
@@ -837,6 +799,7 @@ mod tests {
     use super::super::*;
     use super::*;
     use crate::agent::shared::Changes;
+    use crate::agent::tool::RowState;
     use crate::agent::transcript::{Event, ITEM_LIMIT, Output, PermissionOutcome, StopReason, ToolStatus};
 
     fn appended(id: u64, text: &str) -> Event {
@@ -874,7 +837,6 @@ mod tests {
     fn drawn_whole(zone: &Zone) -> Vec<Block> {
         let mut fresh = ChatModel::new("Fake", None);
         fresh.session_running();
-        fresh.set_policy(zone.model.policy);
         let reset = Changes { reset: true, ..Changes::default() };
         let taken = fresh.copy_changes(zone.shared.transcript(), reset);
         fresh.absorb(taken);
@@ -892,16 +854,24 @@ mod tests {
         assert_drawn_afresh(&zone.model);
     }
 
-    /// A running tool call whose row is open, with a text item, an output
-    /// and a diff.
+    /// A running tool call, one line, with a text item, an output and a
+    /// diff.
     fn running_tool(zone: &mut Zone, output: &str) {
-        zone.model.set_policy(OPEN_WHILE_RUNNING);
         zone.feed(&[
             added(1, user("go")),
             turn(TurnState::Working),
             added(2, in_progress("c1", vec![text_item("**t**"), output_item(output), diff_item("/p/main.rs")])),
         ]);
-        assert_eq!(row(&zone.model, 2).0, RowState::Open);
+        assert_eq!(row(&zone.model, 2), (RowState::Closed, 1));
+    }
+
+    /// [`running_tool`], then a pending permission naming it, which shows
+    /// its detail (entry 3).
+    fn asked_tool(zone: &mut Zone, output: &str) {
+        running_tool(zone, output);
+        let Entry::Permission { title, options, outcome, .. } = permission("Run it") else { unreachable!() };
+        zone.feed(&[added(3, Entry::Permission { call: Some("c1".into()), title, options, outcome })]);
+        assert!(hidden(&zone.model, 2), "the request stands in its place");
     }
 
     #[test]
@@ -929,7 +899,7 @@ mod tests {
         zone.model.absorb(copy);
 
         // A tail the zone's text doesn't end where: the entry whole.
-        if let Entry::Agent { text } = &mut zone.model.entries[1].1 {
+        if let Entry::Agent { text, .. } = &mut zone.model.entries[1].1 {
             text.push('!');
         }
         fold(&mut zone, &[appended(2, " you")]);
@@ -1137,40 +1107,33 @@ mod tests {
         }
     }
 
+    /// Decision 5 of `agents-ui-reference-gaps`: a call's detail is in its
+    /// sheet, so an output delta leaves its one line as it was.
     #[test]
-    fn an_output_delta_redraws_only_its_last_part() {
+    fn an_output_delta_splices_nothing_on_a_tool_line() {
         let mut zone = Zone::ready();
         running_tool(&mut zone, &lines(0, 120));
-        let range = zone.model.entry_blocks(EntryId(2));
         let before = zone.model.render_stats();
         let absorbed = zone.feed(&[out(2, 1, "more\n")]);
-        // The row, the text part, then the output's one part and the diff.
-        let last_output = range.start + 2;
-        assert_eq!(absorbed.splices, [Splice { range: last_output..last_output + 1, count: 1 }]);
+        assert_eq!(absorbed.splices, []);
         assert_eq!(zone.model.render_stats(), before, "the text item isn't rendered again");
         in_step_whole(&zone);
     }
 
+    /// An output whose front was dropped redraws its parts in the pending
+    /// permission showing its call, the other items' parts kept.
     #[test]
-    fn an_output_whose_front_was_dropped_redraws_all_its_parts_and_no_other_items() {
+    fn an_output_whose_front_was_dropped_redraws_the_permission_alone() {
         let mut zone = Zone::ready();
         let line = format!("{}\n", "x".repeat(99));
-        running_tool(&mut zone, &line.repeat(ITEM_LIMIT / 100 - 5));
-        let range = zone.model.entry_blocks(EntryId(2));
+        asked_tool(&mut zone, &line.repeat(ITEM_LIMIT / 100 - 5));
+        let permission = zone.model.entry_blocks(EntryId(3));
         let before = zone.model.render_stats();
-        let diff_before = zone.model.blocks()[range.end - 1].body.clone();
         let absorbed = zone.feed(&[out(2, 1, &line.repeat(20))]);
         let Entry::Tool { content, .. } = zone.model.held(EntryId(2)).unwrap() else { panic!() };
         let ToolItem::Output(output) = &content[1] else { panic!() };
         assert!(output.omitted > 0, "the front was dropped");
-        // Neither the row's line nor the text part is spliced; the diff
-        // after is the same part, renumbered when the output's count of
-        // parts moved (a block's `part` is its place in the entry).
-        let range_now = zone.model.entry_blocks(EntryId(2));
-        for splice in &absorbed.splices {
-            assert!(splice.range.start >= range.start + 2, "{splice:?}");
-        }
-        assert_eq!(zone.model.blocks()[range_now.end - 1].body, diff_before);
+        assert_eq!(absorbed.splices, [Splice { range: permission, count: 1 }]);
         assert_eq!(zone.model.render_stats(), before);
         in_step_whole(&zone);
     }
@@ -1186,7 +1149,7 @@ mod tests {
         };
         for _ in 0..20 {
             let mut zone = Zone::ready();
-            running_tool(&mut zone, "");
+            asked_tool(&mut zone, "");
             let mut line = 0;
             for _ in 0..30 {
                 let count = next(80) as usize;
@@ -1204,10 +1167,7 @@ mod tests {
     #[test]
     fn a_pending_permission_showing_the_tool_is_redrawn_the_same_way() {
         let mut zone = Zone::ready();
-        running_tool(&mut zone, &lines(0, 10));
-        let Entry::Permission { title, options, outcome, .. } = permission("Run it") else { unreachable!() };
-        zone.feed(&[added(3, Entry::Permission { call: Some("c1".into()), title, options, outcome })]);
-        assert_eq!(row(&zone.model, 2).0, RowState::WithPermission);
+        asked_tool(&mut zone, &lines(0, 10));
         let permission = zone.model.entry_blocks(EntryId(3));
         let absorbed = zone.feed(&[out(2, 1, "eleven\n")]);
         assert_eq!(absorbed.splices, [Splice { range: permission, count: 1 }]);

@@ -167,6 +167,78 @@ fn on_off(on: bool) -> &'static str {
     if on { "on" } else { "off" }
 }
 
+/// An option as its button and its menu show it (OpenSpec change
+/// `agents-ui-reference-gaps`, decisions 6 to 8): its name as the label, its
+/// shown value, and its menu's rows, the shown choice checked. A toggle's
+/// menu is `On` and `Off`, valued `on` and `off`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShownOption {
+    pub label: String,
+    pub value: String,
+    pub menu: Vec<MenuRow>,
+}
+
+/// A select's resolved default (decision 7): the choice standing for the
+/// agent's default and the one it resolves to, when the agent says and the
+/// second is one of its choices.
+fn resolved<'a>(option: &'a SessionOption, choices: &[OptionChoice]) -> Option<(&'a str, &'a str)> {
+    let default = option.default.as_ref()?;
+    choices
+        .iter()
+        .any(|choice| choice.value == default.resolves_to)
+        .then_some((default.choice.as_str(), default.resolves_to.as_str()))
+}
+
+/// What `option`'s button and menu show: with a resolved default, the menu
+/// leaves the stand-in out and, while it is current, the button reads the
+/// choice it resolves to, checked; otherwise as the agent lists them. An
+/// on/off option reads `On` or `Off`.
+pub fn shown_option(option: &SessionOption) -> ShownOption {
+    let (value, menu) = match &option.kind {
+        OptionControl::Select { current, choices } => {
+            let resolved = resolved(option, choices);
+            let checked = match resolved {
+                Some((stand_in, to)) if stand_in == current => to,
+                Some(_) | None => current.as_str(),
+            };
+            let kept: Vec<OptionChoice> = choices
+                .iter()
+                .filter(|choice| resolved.is_none_or(|(stand_in, _)| choice.value != stand_in))
+                .cloned()
+                .collect();
+            let value = choices.iter().find(|choice| choice.value == checked).map_or_else(|| checked.to_string(), |c| c.name.clone());
+            (value, menu_rows(&kept, checked))
+        }
+        OptionControl::Toggle { on } => {
+            let row = |state: bool| MenuRow::Choice {
+                value: on_off(state).to_string(),
+                name: if state { "On" } else { "Off" }.to_string(),
+                description: None,
+                current: state == *on,
+            };
+            (if *on { "On" } else { "Off" }.to_string(), vec![row(true), row(false)])
+        }
+    };
+    ShownOption { label: option.name.clone(), value, menu }
+}
+
+/// The set a choice of `option`'s menu asks for (`on` or `off` for an
+/// on/off option): none for the checked one, or one the menu doesn't hold.
+pub fn chosen(option: &SessionOption, value: &str) -> Option<OptionValue> {
+    let shown = shown_option(option);
+    let row = shown.menu.iter().find_map(|row| match row {
+        MenuRow::Choice { value: own, current, .. } if own == value => Some(*current),
+        MenuRow::Choice { .. } | MenuRow::Group(_) => None,
+    })?;
+    if row {
+        return None;
+    }
+    Some(match &option.kind {
+        OptionControl::Select { .. } => OptionValue::Choice { value: value.to_string() },
+        OptionControl::Toggle { .. } => OptionValue::Toggle { on: value == on_off(true) },
+    })
+}
+
 /// What the completion list shows: an agent's or an option's command
 /// names, or one option's choices after its command and a space.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -578,16 +650,22 @@ pub fn local_command(text: &str, options: &[SessionOption], agent: &[SlashComman
     })
 }
 
-/// An option under the prompt input: its id, its label, and for a toggle
-/// whether it is on (drawn as a pressed Toggle, G17 of
-/// `agents-ui-ai-elements`).
+/// An option under the prompt input, a Model Selector button (OpenSpec
+/// change `agents-ui-reference-gaps`): its id, its name, its shown value
+/// ([`shown_option`]), and a select's menu or an on/off option's state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OptionItem {
     pub id: String,
-    pub label: String,
-    pub pressed: Option<bool>,
-    /// A select's menu (none for a toggle).
-    pub choices: Vec<MenuRow>,
+    pub name: String,
+    pub value: String,
+    pub kind: ItemKind,
+}
+
+/// What an option's menu holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ItemKind {
+    Select { choices: Vec<MenuRow> },
+    OnOff { on: bool },
 }
 
 /// A row of a select option's menu under the input: a group's name, or
@@ -638,19 +716,20 @@ fn category_rank(category: &OptionCategory) -> u8 {
 }
 
 /// The options under the prompt input: mode, model, thinking level, model
-/// configuration, then the others in the agent's order; a select by its
-/// current choice's name, a toggle by its name, pressed when on.
+/// configuration, then the others in the agent's order; each by its name
+/// and shown value.
 pub fn option_items(options: &[SessionOption]) -> Vec<OptionItem> {
     let mut ordered: Vec<&SessionOption> = options.iter().collect();
     ordered.sort_by_key(|option| category_rank(&option.category));
     ordered
         .into_iter()
         .map(|option| {
-            let (label, pressed, choices) = match &option.kind {
-                OptionControl::Select { current, choices } => (current_label(option), None, menu_rows(choices, current)),
-                OptionControl::Toggle { on } => (option.name.clone(), Some(*on), Vec::new()),
+            let shown = shown_option(option);
+            let kind = match &option.kind {
+                OptionControl::Select { .. } => ItemKind::Select { choices: shown.menu },
+                OptionControl::Toggle { on } => ItemKind::OnOff { on: *on },
             };
-            OptionItem { id: option.id.clone(), label, pressed, choices }
+            OptionItem { id: option.id.clone(), name: shown.label, value: shown.value, kind }
         })
         .collect()
 }
@@ -682,6 +761,8 @@ pub enum OptionPick {
     Open { option: String },
     /// Ask the server to set option `option` (named `name`) to `value`.
     Set { option: String, name: String, value: OptionValue },
+    /// Nothing: the choice already shown (`agents-ui-reference-gaps`).
+    Keep,
 }
 
 /// The options palette: its placeholder, its groups, and what each row
@@ -711,7 +792,7 @@ pub fn options_palette(options: &[SessionOption], option: Option<&str>) -> Optio
         let (mut rows, mut picks) = (Vec::new(), Vec::new());
         for item in items {
             let option = options.iter().find(|option| option.id == item.id)?;
-            rows.push(row(format!("{}: {}", option.name, current_label(option)), option.description.clone()));
+            rows.push(row(format!("{}: {}", option.name, shown_option(option).value), option.description.clone()));
             picks.push(match &option.kind {
                 OptionControl::Select { .. } => OptionPick::Open { option: option.id.clone() },
                 OptionControl::Toggle { on } => OptionPick::Set {
@@ -723,63 +804,42 @@ pub fn options_palette(options: &[SessionOption], option: Option<&str>) -> Optio
         }
         return Some(OptionsList { title: "Agent options".into(), groups: vec![PaletteGroup::unnamed(rows)], picks });
     };
+    // The same rows as the option's menu under the input (OpenSpec change
+    // `agents-ui-reference-gaps`, decisions 7 and 8): the two never differ.
     let option = options.iter().find(|option| option.id == id)?;
-    let current = current_value(option);
-    let detail = |value: &OptionValue, description: Option<String>| {
-        let mark = (*value == current).then(|| "current".to_string());
-        match (mark, description) {
-            (Some(mark), Some(description)) => Some(format!("{mark} · {description}")),
-            (mark, description) => mark.or(description),
-        }
-    };
-    let pick = |value: OptionValue| OptionPick::Set { option: option.id.clone(), name: option.name.clone(), value };
-    let (groups, picks) = match &option.kind {
-        OptionControl::Select { choices, .. } => grouped(choices, |choice| {
-            let value = OptionValue::Choice { value: choice.value.clone() };
-            (row(choice.name.clone(), detail(&value, choice.description.clone())), pick(value))
-        }),
-        OptionControl::Toggle { .. } => {
-            let (rows, picks): (Vec<_>, Vec<_>) = [true, false]
-                .into_iter()
-                .map(|on| {
-                    let value = OptionValue::Toggle { on };
-                    (row(on_off(on).to_string(), detail(&value, None)), pick(value))
-                })
-                .unzip();
-            (vec![PaletteGroup::unnamed(rows)], picks)
-        }
-    };
-    Some(OptionsList { title: option.name.clone(), groups, picks })
-}
-
-/// `choices` as groups in the order their names first come (the
-/// ungrouped first), each row with its pick, the picks in the rows'
-/// order across the groups.
-fn grouped(
-    choices: &[OptionChoice],
-    each: impl Fn(&OptionChoice) -> (PaletteRow, OptionPick),
-) -> (Vec<PaletteGroup>, Vec<OptionPick>) {
-    let mut names: Vec<Option<&str>> = vec![None];
-    for choice in choices {
-        let group = choice.group.as_deref();
-        if !names.contains(&group) {
-            names.push(group);
-        }
-    }
     let (mut groups, mut picks) = (Vec::new(), Vec::new());
-    for name in names {
-        let (rows, these): (Vec<_>, Vec<_>) =
-            choices.iter().filter(|choice| choice.group.as_deref() == name).map(&each).unzip();
-        if rows.is_empty() {
-            continue;
+    let mut group: (Option<String>, Vec<PaletteRow>) = (None, Vec::new());
+    let close = |group: &mut (Option<String>, Vec<PaletteRow>), groups: &mut Vec<PaletteGroup>| {
+        let rows = std::mem::take(&mut group.1);
+        if !rows.is_empty() {
+            groups.push(match group.0.take() {
+                Some(name) => PaletteGroup::named(name, rows),
+                None => PaletteGroup::unnamed(rows),
+            });
         }
-        picks.extend(these);
-        groups.push(match name {
-            Some(name) => PaletteGroup::named(name.to_string(), rows),
-            None => PaletteGroup::unnamed(rows),
-        });
+    };
+    for menu_row in shown_option(option).menu {
+        match menu_row {
+            MenuRow::Group(name) => {
+                close(&mut group, &mut groups);
+                group.0 = Some(name);
+            }
+            MenuRow::Choice { value, name, description, current } => {
+                let mark = current.then(|| "current".to_string());
+                let detail = match (mark, description) {
+                    (Some(mark), Some(description)) => Some(format!("{mark} · {description}")),
+                    (mark, description) => mark.or(description),
+                };
+                group.1.push(row(name, detail));
+                picks.push(match chosen(option, &value) {
+                    Some(value) => OptionPick::Set { option: option.id.clone(), name: option.name.clone(), value },
+                    None => OptionPick::Keep,
+                });
+            }
+        }
     }
-    (groups, picks)
+    close(&mut group, &mut groups);
+    Some(OptionsList { title: option.name.clone(), groups, picks })
 }
 
 #[cfg(test)]
@@ -801,6 +861,7 @@ mod tests {
             description: None,
             category,
             kind: OptionControl::Select { current: current.into(), choices },
+            default: None,
         }
     }
 
@@ -811,6 +872,7 @@ mod tests {
             description: None,
             category: OptionCategory::Other { name: "speed".into() },
             kind: OptionControl::Toggle { on },
+            default: None,
         }
     }
 
@@ -826,6 +888,70 @@ mod tests {
 
     fn model() -> SessionOption {
         select("model", "Model", OptionCategory::Model, "opus", vec![choice("opus", "Opus"), choice("sonnet", "Sonnet")])
+    }
+
+    fn effort(current: &str, resolves_to: Option<&str>) -> SessionOption {
+        let choices = vec![choice("default", "Default"), choice("low", "Low"), choice("high", "High")];
+        let mut option = select("effort", "Effort", OptionCategory::ThoughtLevel, current, choices);
+        option.default = resolves_to.map(|to| crate::agent::transcript::OptionDefault { choice: "default".into(), resolves_to: to.into() });
+        option
+    }
+
+    fn checked(shown: &ShownOption) -> Vec<(String, bool)> {
+        shown
+            .menu
+            .iter()
+            .filter_map(|row| match row {
+                MenuRow::Choice { name, current, .. } => Some((name.clone(), *current)),
+                MenuRow::Group(_) => None,
+            })
+            .collect()
+    }
+
+    /// OpenSpec change `agents-ui-reference-gaps`, decision 7: a resolved
+    /// default reads and checks its resolved choice, the stand-in left out
+    /// of the menu; choosing the shown choice asks nothing.
+    #[test]
+    fn a_resolved_default_shows_the_choice_it_resolves_to() {
+        let option = effort("default", Some("high"));
+        let shown = shown_option(&option);
+        assert_eq!((shown.label.as_str(), shown.value.as_str()), ("Effort", "High"));
+        assert_eq!(checked(&shown), [("Low".to_string(), false), ("High".to_string(), true)]);
+        assert_eq!(chosen(&option, "high"), None, "the shown choice");
+        assert_eq!(chosen(&option, "default"), None, "not in the menu");
+        assert_eq!(chosen(&option, "low"), Some(OptionValue::Choice { value: "low".into() }));
+        // Set to a concrete choice, the stand-in still left out.
+        let shown = shown_option(&effort("low", Some("high")));
+        assert_eq!(shown.value, "Low");
+        assert_eq!(checked(&shown), [("Low".to_string(), true), ("High".to_string(), false)]);
+    }
+
+    /// Unset, or resolving to no choice: as the agent lists them.
+    #[test]
+    fn an_unresolved_default_shows_as_listed() {
+        for option in [effort("default", None), effort("default", Some("ultra"))] {
+            let shown = shown_option(&option);
+            assert_eq!(shown.value, "Default");
+            assert_eq!(checked(&shown)[0], ("Default".to_string(), true));
+            assert_eq!(checked(&shown).len(), 3);
+        }
+    }
+
+    /// Decision 8: an on/off option reads `On` or `Off`, its menu the two,
+    /// the checked one asking nothing.
+    #[test]
+    fn an_on_off_option_is_a_menu_of_on_and_off() {
+        let on = toggle("fast", "Fast mode", true);
+        let shown = shown_option(&on);
+        assert_eq!((shown.label.as_str(), shown.value.as_str()), ("Fast mode", "On"));
+        assert_eq!(checked(&shown), [("On".to_string(), true), ("Off".to_string(), false)]);
+        assert_eq!(chosen(&on, "on"), None);
+        assert_eq!(chosen(&on, "off"), Some(OptionValue::Toggle { on: false }));
+        let off = toggle("fast", "Fast mode", false);
+        assert_eq!(shown_option(&off).value, "Off");
+        assert_eq!(chosen(&off, "on"), Some(OptionValue::Toggle { on: true }));
+        let palette = options_palette(&[off], Some("fast")).expect("its choices");
+        assert_eq!(palette.picks[1], OptionPick::Keep, "the palette follows the same rule");
     }
 
     fn agent() -> Vec<SlashCommand> {
@@ -1089,9 +1215,10 @@ mod tests {
         let config = select("ctx", "Context", OptionCategory::ModelConfig, "1m", vec![]);
         let other = toggle("fast", "Fast mode", true);
         let options = [other, config, effort, model(), mode()];
-        let items: Vec<(String, Option<bool>)> = option_items(&options).into_iter().map(|item| (item.label, item.pressed)).collect();
-        let want = [("Auto", None), ("Opus", None), ("Medium", None), ("1m", None), ("Fast mode", Some(true))];
-        assert_eq!(items, want.map(|(label, pressed)| (label.to_string(), pressed)), "a current value not among the choices");
+        let items: Vec<(String, String)> = option_items(&options).into_iter().map(|item| (item.name, item.value)).collect();
+        let want = [("Mode", "Auto"), ("Model", "Opus"), ("Effort", "Medium"), ("Context", "1m"), ("Fast mode", "On")];
+        assert_eq!(items, want.map(|(name, value)| (name.to_string(), value.to_string())), "a current value not among the choices");
+        assert_eq!(option_items(&[toggle("fast", "Fast mode", false)])[0].kind, ItemKind::OnOff { on: false });
         assert!(option_items(&[]).is_empty());
     }
 
@@ -1139,8 +1266,11 @@ mod tests {
         );
         assert!(menu_rows(&choices, "gone").iter().all(|r| !matches!(r, MenuRow::Choice { current: true, .. })), "none current");
         let items = option_items(&[toggle("fast", "Fast mode", false), model()]);
-        assert!(items.iter().find(|item| item.id == "fast").is_some_and(|item| item.choices.is_empty()), "a toggle has no menu");
-        assert!(items.iter().find(|item| item.id == "model").is_some_and(|item| !item.choices.is_empty()));
+        assert!(items.iter().find(|item| item.id == "fast").is_some_and(|item| item.kind == ItemKind::OnOff { on: false }));
+        assert!(items
+            .iter()
+            .find(|item| item.id == "model")
+            .is_some_and(|item| matches!(&item.kind, ItemKind::Select { choices } if !choices.is_empty())));
     }
 
     #[test]
@@ -1158,7 +1288,7 @@ mod tests {
         let options = [toggle("fast", "Fast mode", false), grouped, mode()];
         let all = options_palette(&options, None).unwrap();
         let rows: Vec<&str> = all.groups[0].rows.iter().map(|row| row.label.as_ref()).collect();
-        assert_eq!(rows, ["Mode: Auto", "Model: Sonnet", "Fast mode: off"]);
+        assert_eq!(rows, ["Mode: Auto", "Model: Sonnet", "Fast mode: Off"]);
         assert_eq!(all.picks[1], OptionPick::Open { option: "model".into() });
         assert_eq!(
             all.picks[2],
@@ -1174,15 +1304,17 @@ mod tests {
             .collect();
         assert_eq!(rows, [("Auto", None), ("Opus", Some("Best")), ("Sonnet", Some("current")), ("GPT", None)]);
         let value = |v: &str| OptionValue::Choice { value: v.into() };
-        let picks: Vec<&OptionValue> = model
+        let picks: Vec<Option<&OptionValue>> = model
             .picks
             .iter()
             .map(|pick| match pick {
-                OptionPick::Set { value, .. } => value,
+                OptionPick::Set { value, .. } => Some(value),
+                OptionPick::Keep => None,
                 OptionPick::Open { .. } => unreachable!(),
             })
             .collect();
-        assert_eq!(picks, [&value("auto"), &value("opus"), &value("sonnet"), &value("gpt")], "the rows' order");
+        // The current one asks nothing (`agents-ui-reference-gaps`).
+        assert_eq!(picks, [Some(&value("auto")), Some(&value("opus")), None, Some(&value("gpt"))], "the rows' order");
         assert!(options_palette(&[], None).is_none());
         assert!(options_palette(&options, Some("gone")).is_none());
     }

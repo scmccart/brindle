@@ -1,0 +1,1 @@
+{"event":"options","options":[{"category":{"category":"thought_level"},"default":{"choice":"default","resolves_to":"high"},"id":"effort","kind":{"choices":[{"name":"Default","value":"default"},{"name":"High","value":"high"},{"name":"Low","value":"low"}],"control":"select","current":"default"},"name":"Effort"}]}

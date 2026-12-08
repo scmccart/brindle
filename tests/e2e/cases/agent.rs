@@ -621,6 +621,64 @@ pub(super) fn part(part: usize, kind: &str, text: &str) -> String {
     format!("part={part} kind={kind} {text:?}")
 }
 
+/// Text the agent sends on the person's side mid-turn is relayed (OpenSpec
+/// change `agents-ui-reference-gaps`, G18): after a tool call, the agent's
+/// `user_message_chunk` dumps as `relayed after=N` nested under the call's
+/// line, with its sheet closed, and no user entry of its own.
+pub fn relayed(ctx: &Ctx) -> Result<Outcome> {
+    let profile = Script::ready(&ctx.dir.join("relayed.jsonl"))
+        .step("expect session/prompt")
+        .step(update(r#"{"sessionUpdate":"tool_call","toolCallId":"c1","title":"Run ls","kind":"execute","status":"completed"}"#))
+        .step(update(r#"{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"Keep going"}}"#))
+        .step(says("Done."))
+        .step(stop("end_turn"))
+        .profile(ctx, "relayed")?;
+    let out = Run::new(ctx, "run")
+        .config(&profile)
+        .agent("Fake")
+        .first_prompt("go")
+        .wait_for(ENDED)
+        .dump_when("relayed after=")
+        .dump_at(6.0)
+        .run()?;
+    waited(&out)?;
+    let lines = &out.dump.agent;
+    let line = lines.iter().find(|line| line.contains(" relayed ")).ok_or_else(|| format!("no relayed entry in {lines:?}"))?;
+    ensure!(line.ends_with("relayed after=2 open=no \"Keep going\""), "the relayed entry: {line:?}");
+    let users = lines.iter().filter(|line| line.contains(" user ")).count();
+    ensure!(users == 1, "the relayed text became a user entry: {lines:?}");
+    Ok(Outcome::Pass)
+}
+
+/// A `resource_link` in an agent's message is a citation (OpenSpec change
+/// `agents-ui-reference-gaps`, decision 3): it dumps as a `--- citation`
+/// line labelled by its host, acting as a link, and the message's text
+/// holds no `[link]` stand-in.
+pub fn citation(ctx: &Ctx) -> Result<Outcome> {
+    let profile = Script::ready(&ctx.dir.join("citation.jsonl"))
+        .step("expect session/prompt")
+        .step(says("See the docs."))
+        .step(update(
+            r#"{"sessionUpdate":"agent_message_chunk","content":{"type":"resource_link","uri":"https://docs.rs/gpui","name":"gpui","title":"gpui docs"}}"#,
+        ))
+        .step(stop("end_turn"))
+        .profile(ctx, "citation")?;
+    let out = Run::new(ctx, "run")
+        .config(&profile)
+        .agent("Fake")
+        .first_prompt("cite")
+        .wait_for(ENDED)
+        .dump_when("citation entry=")
+        .dump_at(6.0)
+        .run()?;
+    waited(&out)?;
+    let lines = &out.dump.agent;
+    let cited = ["part=0 target=\"https://docs.rs/gpui\" text=\"docs.rs\" title=\"gpui docs\" action=open"];
+    ensure!(out.dump.agent_citations(2) == cited, "entry 2's citations {:?}", out.dump.agent_citations(2));
+    ensure!(!lines.iter().any(|line| line.contains("[link]")), "a `[link]` stand-in in {lines:?}");
+    Ok(Outcome::Pass)
+}
+
 /// An agent zone's rem in the test config, in logical pixels: the default
 /// font size, which the zone draws its components in.
 const ZONE_REM: f32 = 14.0;
@@ -690,6 +748,10 @@ pub(super) struct Layout {
     header: u32,
 }
 
+/// The conversation scrollbar's gutter in rems (Scroll Area's `w-2.5`,
+/// OpenSpec change `agents-ui-reference-gaps` decision 9).
+const SCROLLBAR_GUTTER: f32 = 0.625;
+
 /// Measures an agent zone's capture for [`markdown_layout`], in the
 /// border colour `border` and the block's fill colour `fill`, with the
 /// zone's rem `rem` logical pixels (its font size).
@@ -700,8 +762,9 @@ pub(super) struct Layout {
 /// down the column `px_3` (0.75rem) inside the card (give or take a pixel)
 /// with a `fill` run down the column inside it by 6px (past its rounded
 /// corner, short of the label's `pl_4`): the prompt input below is bordered
-/// too. Its right border must be one run over the same rows, `px_3` inside
-/// the card's right edge (give or take a pixel), with no `border` right of
+/// too. Its right border must be one run over the same rows, `px_3` and the
+/// scrollbar's gutter ([`SCROLLBAR_GUTTER`]) inside the card's right edge
+/// (give or take a pixel), with no `border` right of
 /// it on those rows. Its header runs from the last `border` run above the
 /// longest `fill` run down that inner column to the last run of rows with
 /// ink (pixels other than `fill`) over the rem from its text's `pl_4`, the
@@ -744,7 +807,9 @@ pub(super) fn measure_layout(
         .min_by_key(|&(a, b)| (a, u32::MAX - (b - a)))
         .ok_or_else(|| format!("no code block border down the columns round {at}"))?;
 
-    let expected = right_border - dev(px_3) - dev(1.0);
+    // The conversation's scrollbar keeps its gutter (`w-2.5`) at the end
+    // of the items whether or not its thumb shows.
+    let expected = right_border - dev(px_3) - dev(SCROLLBAR_GUTTER * rem) - dev(1.0);
     let right = near(expected)
         .find(|&x| match image.runs_in_column(x, rows, border, NEAR)[..] {
             [(a, b)] => a <= rows.0 + 1 && b + 1 >= rows.1,
@@ -794,19 +859,20 @@ pub fn self_test_layout() -> Result {
     const FILL: Rgb = Rgb(0x16, 0x1a, 0x1e);
     const INK: Rgb = Rgb(0xc0, 0xc0, 0xc0);
     // A 200 × 120 window: the card's borders at columns 6 and 193 (a 6px
-    // gap each side); a code block's side borders at 19 and 180 over rows
-    // 52..100, its top border at row 50 over columns 22..178 (its rounded
-    // corners left out), its fill inside them from row 51, its label's ink
+    // gap each side); a code block's side borders at 19 and 170 (the
+    // scrollbar's 10px gutter right of it) over rows 52..100, its top
+    // border at row 50 over columns 22..168 (its rounded corners left
+    // out), its fill inside them from row 51, its label's ink
     // over rows 56..62 and its code's over rows 75..82, both from column
     // 36; and a prompt input's side borders, no fill inside, over rows
     // 104..118.
     let paint = |jagged: bool| {
         move |x: u32, y: u32| {
-            let right = if jagged && y < 70 { 100 } else { 180 };
+            let right = if jagged && y < 70 { 100 } else { 170 };
             let card = x == 6 || x == 193;
             let block = (52..100).contains(&y) && (x == 19 || x == right);
             let prompt = (104..118).contains(&y) && (x == 19 || x == 180);
-            let code_top = y == 50 && (22..178).contains(&x);
+            let code_top = y == 50 && (22..168).contains(&x);
             let ink = ((56..62).contains(&y) && (36..46).contains(&x)) || ((75..82).contains(&y) && (36..52).contains(&x));
             if !(6..=193).contains(&x) {
                 GAP
@@ -814,17 +880,17 @@ pub fn self_test_layout() -> Result {
                 LINE
             } else if ink {
                 INK
-            } else if (51..100).contains(&y) && (20..180).contains(&x) {
+            } else if (51..100).contains(&y) && (20..170).contains(&x) {
                 FILL
             } else {
                 BG
             }
         }
     };
-    // At a 16px rem, px_3 is 12px: the borders at 7 + 12 and 193 - 12 - 1;
+    // At a 16px rem, px_3 is 12px: the borders at 7 + 12 and 193 - 12 - 10 - 1;
     // the header from row 51 to the code's ink at 75.
     let got = measure_layout(&Image::painted(200, 120, paint(false)), LINE, FILL, 16.0)?;
-    let want = Layout { scale: 1.0, content: (7, 193), rows: (52, 100), right: 180, header: 24 };
+    let want = Layout { scale: 1.0, content: (7, 193), rows: (52, 100), right: 170, header: 24 };
     ensure!(got == want, "one code block: {got:?}, want {want:?}");
     let jagged = measure_layout(&Image::painted(200, 120, paint(true)), LINE, FILL, 16.0);
     ensure!(jagged.is_err(), "a jagged code block measured {jagged:?}");
@@ -1397,11 +1463,6 @@ fn tool_call(call: &str, title: &str, status: &str, content: &str, more: &str) -
     ))
 }
 
-/// `[agent] tool_details = "open"`, before a profile: rows open while their
-/// call runs (closed by default since OpenSpec change
-/// `agents-zone-review-fixes`), for the cases that check an open row.
-const TOOL_ROWS_OPEN: &str = "\n[agent]\ntool_details = \"open\"\n";
-
 /// The line of tool entry `entry` holds `want`.
 fn tool_line(out: &crate::brindle::Output, entry: u64, want: &str) -> Result {
     let line = out.dump.agent_entry(entry);
@@ -1409,12 +1470,12 @@ fn tool_line(out: &crate::brindle::Output, entry: u64, want: &str) -> Result {
     Ok(())
 }
 
-/// A diff in a running call's open row (`tool_details = "open"`): its item
-/// and hunk lines, the row's summary, its added and removed lines in the
-/// zone set's diff colours. The row closing once the call completes and
-/// Toggle Tool Details opening it again moved to
+/// A diff in a running call's sheet (Previous Tool Call opens it, OpenSpec
+/// change `agents-ui-reference-gaps` decision 5): its item and hunk lines,
+/// the line's summary, its added and removed lines in the zone set's diff
+/// colours. The sheet outliving the call's completion moved to
 /// `src/agent/view/tests/real_core.rs`'s
-/// `a_completed_calls_row_closes_and_the_toggle_opens_it`.
+/// `a_calls_sheet_opens_from_the_keyboard_and_outlives_completion`.
 // Holds the join for: agent-tool-restore and agent-tool-page (docs/reference/e2e-audit-ledger.md).
 pub fn tool_diff(ctx: &Ctx) -> Result<Outcome> {
     let profile = Script::ready(&ctx.dir.join("received.jsonl"))
@@ -1422,11 +1483,12 @@ pub fn tool_diff(ctx: &Ctx) -> Result<Outcome> {
         .step(tool_call("c1", "Edit notes.txt", "in_progress", &format!("[{NOTES_DIFF}]"), ""))
         .step(format!("wait-file {}", gate(ctx, "never").display()))
         .profile(ctx, "diff")?;
-    let config = format!("{TOOL_ROWS_OPEN}{profile}");
     let out = Run::new(ctx, "open")
-        .config(&config)
+        .config(&profile)
         .agent("Fake")
         .first_prompt("hi")
+        .wait_for("open=no items=1")
+        .action("agent_previous_tool_call")
         .wait_for("open=yes items=1")
         .capture_at(5.0)
         .dump_at(5.5)
@@ -1474,9 +1536,11 @@ pub fn tool_theme(ctx: &Ctx) -> Result<Outcome> {
         .profile(ctx, "theme")?;
     let out = Run::new(ctx, "run")
         .initial_theme("brindle-light")
-        .config(&format!("{TOOL_ROWS_OPEN}{profile}theme = \"e2e\"\n"))
+        .config(&format!("{profile}theme = \"e2e\"\n"))
         .agent("Fake")
         .first_prompt("hi")
+        .wait_for("open=no items=1")
+        .action("agent_previous_tool_call")
         .wait_for("open=yes items=1")
         .capture_at(5.0)
         .dump_at(5.5)

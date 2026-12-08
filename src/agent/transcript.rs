@@ -7,7 +7,7 @@
 //! Pure: values in, values out.
 
 pub use brindle_transcript::{
-    Activity, AgentState, Attachment, ContextUsage, Conversation, Cost, IMAGE_HEAD, IMAGE_LIMIT, ImageType, MAX_ATTACHMENTS,
+    Activity, AgentState, Attachment, Citation, ContextUsage, Conversation, Cost, IMAGE_HEAD, IMAGE_LIMIT, ImageType, MAX_ATTACHMENTS,
     PROMPT_IMAGES, UPLOAD_LIMIT, DiffLine, Entry, EntryId, Event, Exit, FileChange, FileOp, HoldReason, image_type,
     LoginKind, LoginMethod, NoticeLevel, NoticeWeight, OptionCategory, OptionChoice, OptionControl, Output, PAGE_BYTES, PermissionKind,
     PermissionOption, PermissionOutcome, SessionOption, Slot, SlashCommand, StopReason, ToolItem, ToolKind, ToolStatus,
@@ -23,6 +23,10 @@ pub use brindle_transcript::PlanItem;
 /// The tests' kept-text ids; the app reads them inside an [`Attachment`].
 #[cfg(test)]
 pub use brindle_transcript::AttachmentId;
+/// The tests' resolved defaults; the app reads them inside a
+/// [`SessionOption`].
+#[cfg(test)]
+pub use brindle_transcript::OptionDefault;
 
 /// What the zone's tests build tool content with.
 #[cfg(test)]

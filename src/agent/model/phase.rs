@@ -312,15 +312,15 @@ impl ChatModel {
             model.uncertain = None;
             // A new conversation reuses the old one's ids (decision 9).
             model.toggled.clear();
-            model.by_hand.clear();
             model.rows.clear();
+            model.sheet = super::ZoneSheet::Closed;
             model.fetched.clear();
             // A send in progress went with the old session's connection.
             model.sending = None;
             model.auto_open = None;
         }
         // The idle turn finishes the tool calls that ran, and the old
-        // conversation's thoughts, still shown, are drawn as the policy
+        // conversation's thoughts, still shown, are drawn as the turn now
         // says, as its rows are; the working row's splice comes last.
         splices.extend(self.refresh_rows(Rows::All));
         splices.extend(self.update_thoughts(true));

@@ -286,6 +286,7 @@ mod tests {
                     })
                     .collect(),
             },
+            default: None,
         }
     }
 
@@ -371,6 +372,7 @@ mod tests {
             description: None,
             category: other("speed"),
             kind: OptionControl::Toggle { on: false },
+            default: None,
         }
     }
 

@@ -142,7 +142,7 @@ mod tests {
         agent.feed(&said("Hel"));
         agent.feed(&usage_update("s1", 10, 100));
         agent.feed(&said("lo"));
-        assert_eq!(agent.last_entry().1, Entry::Agent { text: "Hello".into() });
+        assert_eq!(agent.last_entry().1, Entry::agent("Hello"));
         agent.feed(&update(json!({"sessionUpdate": "usage_update", "used": -1, "size": 100})));
         agent.end(id, "end_turn");
         // The malformed one is skipped as any malformed update is; the

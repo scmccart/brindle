@@ -1713,7 +1713,7 @@ mod tests {
             let mut events = vec![self.added(Entry::user(text)), Event::Turn { state: TurnState::Working }];
             match text {
                 "hi" => {
-                    events.push(self.added(Entry::Agent { text: "hello back".into() }));
+                    events.push(self.added(Entry::agent("hello back")));
                     events.push(Event::Turn { state: TurnState::Ended { stop: StopReason::EndTurn } });
                     self.running = false;
                 }
@@ -1829,8 +1829,8 @@ mod tests {
         log.entries()
             .filter_map(|(_, entry)| match entry {
                 Entry::User { text, .. } => Some(format!("user: {text}")),
-                Entry::Agent { text } => Some(format!("agent: {text}")),
-                Entry::Thought { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => None,
+                Entry::Agent { text, .. } => Some(format!("agent: {text}")),
+                Entry::Thought { .. } | Entry::Relayed { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => None,
             })
             .collect()
     }
@@ -2561,10 +2561,10 @@ mod tests {
             if let ToCore::Attach(attach) = message {
                 let start = client::ReplayStart { req: Some(attach.req), session: AGENT, pid: 4242 };
                 send(stream, ToClient::ReplayStart(start));
-                let said = Event::Added { id: EntryId(1), entry: Entry::Agent { text: "earlier".into() } };
+                let said = Event::Added { id: EntryId(1), entry: Entry::agent("earlier") };
                 transcript(stream, &[said]);
                 send(stream, ToClient::ReplayEnd(client::SessionRef { session: AGENT }));
-                let live = Event::Added { id: EntryId(2), entry: Entry::Agent { text: "now".into() } };
+                let live = Event::Added { id: EntryId(2), entry: Entry::agent("now") };
                 transcript(stream, &[live]);
             }
         });
@@ -2589,7 +2589,7 @@ mod tests {
     #[test]
     fn a_fetchs_frames_are_folded_in_front_before_its_reply() {
         let dir = temp_dir("agent-fetch");
-        let added = |id: u64, text: &str| Event::Added { id: EntryId(id), entry: Entry::Agent { text: text.into() } };
+        let added = |id: u64, text: &str| Event::Added { id: EntryId(id), entry: Entry::agent(text) };
         let core = scripted_core_at(&dir, 4, move |message, stream| match message {
             ToCore::Attach(attach) => {
                 let start = client::ReplayStart { req: Some(attach.req), session: AGENT, pid: 4242 };
@@ -2727,7 +2727,7 @@ mod tests {
     #[test]
     fn a_panic_in_the_agent_sink_breaks_the_agent_session() {
         let marker = b"BRINDLE-FAULT-7".to_vec();
-        let bad = Event::Added { id: EntryId(1), entry: Entry::Agent { text: "says BRINDLE-FAULT-7".into() } }.to_value();
+        let bad = Event::Added { id: EntryId(1), entry: Entry::agent("says BRINDLE-FAULT-7") }.to_value();
         let why = broken_by("agent-panic", Some(marker), bad);
         assert!(why.contains(crate::zone_feed::SINK_PANIC), "{why}");
     }

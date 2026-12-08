@@ -69,6 +69,7 @@ pub mod radio_group;
 pub mod prompt_input;
 pub mod reasoning;
 pub mod response;
+pub mod scroll_bar;
 pub mod select;
 pub mod separator;
 pub mod sheet;
@@ -102,9 +103,10 @@ pub use shimmer::Shimmer;
 pub use spinner::{SPINNER_STEPS, Spinner};
 pub use reasoning::{Reasoning, THINKING, THOUGHT};
 pub use response::{
-    Code, ColumnAlign, HeadingLevel, Inline, InlineError, InlineLink, ListItem, ListKind, Piece, PieceEdges, Response,
+    Code, ColumnAlign, HeadingLevel, CitationKey, Inline, InlineCitation, InlineError, InlineLink, ListItem, ListKind, Piece, PieceEdges, Response,
     RichBlock, RunBase, RunStyle, Span, Table, Task, holds_modifiers, list_marker, spans, text_runs, tooltip_at,
 };
+pub use scroll_bar::{ScrollBar, ScrollBarEvent, ScrollMetrics, Thumb, dragged_offset, thumb_of};
 pub use code_block::{
     COPY_CODE, CodeBlock, CodeBlockSize, CodeLine, CodeLineVariant, SHOW_ALL, code_line_background, whole_pixel_line_height,
 };
@@ -140,7 +142,7 @@ pub use message::{
 };
 pub use message_scroller::{Follow, MessageScroller, PageDirection, PageScroll, page_scroll};
 pub use prompt_input::{
-    ADD, AttachmentItem, FooterItem, PromptAction, PromptFocus, PromptInput, PromptInputEvent, PromptRequest,
+    ADD, AttachmentItem, FOOTER_OFF, FOOTER_ON, FooterItem, PromptAction, PromptFocus, PromptInput, PromptInputEvent, PromptRequest,
     PromptStatus, Place as PromptPlace, Queued, Resend,
     Suggestion, SuggestionKey, Suggestions, button_request, enter_submits,
     escape_stops, first_line, is_blank,
