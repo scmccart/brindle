@@ -2047,7 +2047,7 @@ fn block_element(
             })
         })
         .into_any_element(),
-        BlockBody::Permission { title, options, outcome, detail, .. } => {
+        BlockBody::Permission { title, options, outcome, detail, call, .. } => {
             let state = match outcome {
                 None => ConfirmationState::Requested,
                 Some(PermissionOutcome::Selected { option }) => match options.iter().find(|o| o.id.as_ref() == option) {
@@ -2061,6 +2061,11 @@ fn block_element(
             // answered one plain whatever its tone.
             let mut confirmation =
                 Confirmation::new(id("permission"), title.clone(), state).tone(ConfirmationTone::Destructive);
+            // Its media is the call's icon (decision 2); the destructive
+            // tone's warning icon takes its place while pending.
+            if let Some((kind, review)) = call {
+                confirmation = confirmation.icon(tool::tool_icon(*kind, *review));
+            }
             for option in options.iter().filter(|_| outcome.is_none()) {
                 let mut action = ConfirmationAction::new(option.name.clone())
                     .key(ItemKey::new(option.id.clone()))

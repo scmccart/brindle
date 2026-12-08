@@ -2737,3 +2737,105 @@ fn a_pending_call_in_a_working_turn_runs_and_the_row_reads_working() {
     f.feed(&[ended(StopReason::EndTurn)]);
     assert_eq!(tool::trace_status(status, exit_failed, false), brindle_ui::TraceStatus::Pending, "dimmed once the turn ends");
 }
+
+/// `agents-ui-reference-gaps` 5.2: the permission in its call's place. "The
+/// edit is shown before it is allowed": the request shows the file change
+/// above its buttons, with no line of its own for `Edit main.rs`; "After
+/// the answer": the call's line carries `Allow once`, the request gone, the
+/// change in the call's sheet; "Cancelled by stopping the turn": the line
+/// says `Cancelled`; "A request naming no tool call": one line once
+/// answered.
+#[test]
+fn a_permission_stands_in_its_calls_place() {
+    use crate::agent::transcript::{DiffLine, FileChange, FileOp, Hunk, ToolItem, ToolKind, ToolStatus};
+    let edit = || {
+        let Entry::Tool { call, title, kind, status, .. } =
+            Entry::tool("call_1".into(), "Edit main.rs".into(), ToolKind::Edit, ToolStatus::InProgress)
+        else {
+            unreachable!()
+        };
+        let change = FileChange {
+            op: FileOp::Modify,
+            path: "/p/main.rs".into(),
+            hunks: vec![Hunk {
+                old_start: 1,
+                new_start: 1,
+                lines: vec![DiffLine::Removed("old();".into()), DiffLine::Added("new();".into())],
+            }],
+            omitted: 0,
+        };
+        Entry::Tool { call, title, kind, status, content: vec![ToolItem::Diff(change)], more: 0, locations: Vec::new(), input: None, result: None }
+    };
+    let lines = |f: &mut Fixture| -> Vec<(EntryId, String)> {
+        f.zone.agent.read_with(f.cx, |agent, _| {
+            agent
+                .model()
+                .blocks()
+                .iter()
+                .filter_map(|block| {
+                    let BlockBody::Tool { title, answer, .. } = &block.body else { return None };
+                    Some((block.entry, format!("{title}|{}", answer.as_ref().map(|a| a.to_string()).unwrap_or_default())))
+                })
+                .collect()
+        })
+    };
+    let requests = |f: &mut Fixture| {
+        f.zone.agent.read_with(f.cx, |agent, _| {
+            agent.model().blocks().iter().filter(|block| matches!(block.body, BlockBody::Permission { .. })).count()
+        })
+    };
+    for (outcome, words) in [
+        (PermissionOutcome::Selected { option: "allow-once".into() }, "Allow once"),
+        (PermissionOutcome::Cancelled, "Cancelled"),
+    ] {
+        let mut f = Fixture::new();
+        f.feed(&[ready(), added(1, user("go")), working(), added(2, edit())]);
+        f.feed(&[Event::Turn { state: TurnState::Blocked }, added(3, permission())]);
+        f.cx.run_until_parked();
+        assert!(lines(&mut f).is_empty(), "no line of its own while pending: {:?}", lines(&mut f));
+        assert_eq!(requests(&mut f), 1);
+        assert!(f.cx.debug_bounds("agent-permission-detail").is_some(), "the change above the buttons");
+        f.feed(&[Event::Answered { id: EntryId(3), outcome }, working()]);
+        f.cx.run_until_parked();
+        assert_eq!(lines(&mut f), [(EntryId(2), format!("Edit main.rs|{words}"))]);
+        assert_eq!(requests(&mut f), 0, "the request's row went");
+        let sheet = f.zone.agent.read_with(f.cx, |agent, _| agent.model().tool_sheet(EntryId(2)).map(|sheet| sheet.parts.len()));
+        assert_eq!(sheet, Some(1), "the change in the call's sheet");
+    }
+    let mut f = Fixture::new();
+    let mut lone = permission();
+    if let Entry::Permission { call, .. } = &mut lone {
+        *call = None;
+    }
+    f.feed(&[ready(), added(1, user("go")), working(), Event::Turn { state: TurnState::Blocked }, added(2, lone)]);
+    assert_eq!(requests(&mut f), 1, "its title and buttons alone");
+    f.feed(&[Event::Answered { id: EntryId(2), outcome: PermissionOutcome::Selected { option: "allow-once".into() } }]);
+    f.cx.run_until_parked();
+    assert_eq!(requests(&mut f), 1, "one line, answered");
+    assert!(f.cx.debug_bounds("confirmation-destructive").is_none(), "plain once answered");
+}
+
+/// `agents-ui-reference-gaps` 5.2, "Reject from the keyboard" and "Allow
+/// from the keyboard": tab then enter rejects, tab twice then enter allows,
+/// and the call's line says what was chosen.
+#[test]
+fn a_permission_answered_from_the_keyboard_puts_its_answer_on_the_calls_line() {
+    use crate::agent::transcript::{ToolKind, ToolStatus};
+    for (keys, option, words) in [("tab enter", "reject-once", "Reject"), ("tab tab enter", "allow-once", "Allow once")] {
+        let mut f = Fixture::new();
+        f.feed(&[ready(), added(1, user("go")), working()]);
+        f.feed(&[added(2, Entry::tool("call_1".into(), "cargo test".into(), ToolKind::Execute, ToolStatus::InProgress))]);
+        f.feed(&[Event::Turn { state: TurnState::Blocked }, added(3, permission())]);
+        f.focus_prompt();
+        f.cx.simulate_keystrokes(keys);
+        assert_eq!(f.calls(), [Call::Answer(3, Some(option.into()))], "{keys}");
+        f.feed(&[Event::Answered { id: EntryId(3), outcome: PermissionOutcome::Selected { option: option.into() } }, working()]);
+        let answer = f.zone.agent.read_with(f.cx, |agent, _| {
+            agent.model().blocks().iter().find_map(|block| {
+                let BlockBody::Tool { answer, .. } = &block.body else { return None };
+                Some(answer.as_ref().map(|a| a.to_string()))
+            })
+        });
+        assert_eq!(answer, Some(Some(words.to_string())), "{keys}");
+    }
+}
