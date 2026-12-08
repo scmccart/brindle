@@ -50,7 +50,7 @@ The user answered design.md's open questions 1 to 11 by 2026-12-06. Before start
 
 ## 3. Decoding and the reducer
 
-- [ ] 3.1 In `acp/v1/encode.rs`, add the AIR declaration, `session.compaction` and `session.promptSuggestions` to `initialize` (design decision 1), and update the module doc. Verify the pinned-bytes test, with terminals and without.
+- [x] 3.1 In `acp/v1/encode.rs`, add the AIR declaration, `session.compaction` and `session.promptSuggestions` to `initialize` (design decision 1), and update the module doc. Verify the pinned-bytes test, with terminals and without.
 - [ ] 3.2 In `acp/v1/decode.rs`, read each message's `_meta` through `acp/air.rs`:
   - a `diff` item: `ToolItemForm::Patched`, or `Unavailable` (design decisions 3 and 5);
   - a permission's presentation;
