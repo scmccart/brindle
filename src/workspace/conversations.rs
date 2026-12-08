@@ -93,6 +93,7 @@ impl Workspace {
                     agent.update(cx, |agent, cx| agent.set_option(&option, name, value, cx));
                 }
             }
+            Some(OptionPick::Keep) => self.dismiss_overlay(window, cx),
             None => {}
         }
     }
