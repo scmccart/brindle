@@ -15,6 +15,13 @@ claude-agent-acp's AIR extensions (https://github.com/agentclientprotocol/claude
 - **Fork at a message** (no capability; `session/fork` with `_meta.jetbrains.air.fork`): a new conversation that keeps the history up to a chosen message, opened in a new zone.
 - **Session index** (`sessionIndex`, which the client asks for): `session/list` gains bounded pages with row metadata (last prompt, model, state, cost, archived), plus `_session/rename`, `_session/archive`/`_session/unarchive`, `_session/batch_get`, and a list subscription (`_session/list/subscribe`, with `_session/list/changes` notifications). The conversations palette could show cost and state, archive rows, and refresh live.
 
+## Side effects inherited from `agents-air-extensions`
+
+Declaring AIR (which `agents-air-extensions` does in every `initialize`) already changes two things this change owns, listed in that change's design decision 2:
+
+- **A11:** `session/list` leaves out conversations whose title starts `[archived] `, and a loaded conversation's title (in `session_info_update` and `session/set_title`'s answer) leaves the prefix out. A conversation archived in another AIR client, or by that title prefix, has already left Brindle's Conversations palette. This change decides whether Brindle shows archived conversations, and how.
+- **A12:** `session/delete` archives instead of deleting. Brindle never sends it today. If this change offers deleting a conversation, it must say that it archives.
+
 ## Open questions
 
 - Whether a rewind also needs Brindle's own log cut in the terminal server (the transcript is Brindle's, not the agent's), and how a rewound part shows, if at all.

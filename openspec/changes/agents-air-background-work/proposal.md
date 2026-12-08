@@ -27,6 +27,13 @@ Claude does work that a turn's tool rows don't show well: commands it moves to t
 - **Attention crosses views.** A permission request in a conversation that isn't shown marks its breadcrumb item and dropdown row as blocked, so a session never stalls unseen.
 - **Keyboard and dump:** palette actions Back to Main and Next/Previous Subagent. The dump names the conversation shown.
 
+## Side effects inherited from `agents-air-extensions`
+
+Declaring AIR already changes two things this change owns, listed in `agents-air-extensions`' design decision 2:
+
+- **A5:** a subagent's streamed text no longer reaches the root session unless the client declares native subagents, `subagent-transcript` or `forwardSubagentText`. Since `agents-air-extensions`, a subagent's report shows only in its Agent or Task call's content; the interleaved text is gone (the user accepted this on 2026-12-06). This change's subagent presentation brings the child's text back, in the child's own conversation.
+- **A8:** an approved plan's id is `plan-mode:<tool call id>` rather than one `plan-mode`, so each plan review is its own plan, kept until the agent removes it or the person dismisses it. If reviews pile up above the prompt (`agents-air-extensions` task 1.1's captures say), a follow-up dismisses a `plan-mode:` plan once a later one is approved. The plan file (`planFile`) here changes the same plans.
+
 ## Open questions
 
 - Which of these to take from AIR, and which to wait for in ACP v2 (`agents-acp-v2`). Prefer ACP's own subagents over AIR's draft, so the presentation above works for both.
