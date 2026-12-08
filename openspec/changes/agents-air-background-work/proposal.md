@@ -18,6 +18,8 @@ Claude does work that a turn's tool rows don't show well: commands it moves to t
 - **Agent file-change report** (`agentFileChangeReport`): the files a turn changed, reported before the turn ends, marked as never complete. It could feed a "changed files" summary on the turn.
 - **Goal** (advertised by the agent; `_session/goal` with `set`, `pause`, `resume`, `clear`): a session-long objective with its status and iterations, which outlives a turn and survives a cancel.
 
+**codex-acp sends these too (2026-12-08).** codex-acp implements AIR as well (`agents-air-codex`): its goal, async tasks (background terminal commands), file-change report and native subagent bridge follow its own doc (https://github.com/agentclientprotocol/codex-acp/blob/main/docs/air-extensions.md). Design each for both adapters; `agents-air-codex` lists what Codex's doc adds.
+
 ## Subagents in the zone (decided, user, 2026-12-06)
 
 - **A child replaces the conversation.** Opening a subagent swaps the zone's conversation for the child session's, drawn by the same renderer (messages, tool lines, Sheets, the dump). Going back to the main conversation swaps it back. Each conversation keeps its own scroll position.

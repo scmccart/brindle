@@ -15,6 +15,8 @@ claude-agent-acp's AIR extensions (https://github.com/agentclientprotocol/claude
 - **Fork at a message** (no capability; `session/fork` with `_meta.jetbrains.air.fork`): a new conversation that keeps the history up to a chosen message, opened in a new zone.
 - **Session index** (`sessionIndex`, which the client asks for): `session/list` gains bounded pages with row metadata (last prompt, model, state, cost, archived), plus `_session/rename`, `_session/archive`/`_session/unarchive`, `_session/batch_get`, and a list subscription (`_session/list/subscribe`, with `_session/list/changes` notifications). The conversations palette could show cost and state, archive rows, and refresh live.
 
+**codex-acp offers these too (2026-12-08).** codex-acp implements AIR as well (`agents-air-codex`), with the same session index, rename, archive, fork and rewind requests and its own refusals, in its doc (https://github.com/agentclientprotocol/codex-acp/blob/main/docs/air-extensions.md). Design each for both adapters.
+
 ## Side effects inherited from `agents-air-extensions`
 
 Declaring AIR (which `agents-air-extensions` does in every `initialize`) already changes two things this change owns, listed in that change's design decision 2:
