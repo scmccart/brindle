@@ -2914,3 +2914,273 @@ fn citation_hover_starts_again_on_another_citation() {
     assert_eq!(moved.map(|cited| cited.key), Some(second));
     assert!(!card.open, "another citation's card waits its own delay");
 }
+
+// `agents-air-extensions` 5.7: AIR's records in the zone.
+
+/// A failure record `incident` at `revision`, an error titled `title`
+/// with `details`, offering Retry and New conversation.
+fn failure_record(revision: u64, title: &str, details: Option<&str>) -> crate::agent::transcript::Failure {
+    use crate::agent::transcript::{FailureAction, FailureCategory, Severity};
+    crate::agent::transcript::Failure {
+        incident: "inc-1".into(),
+        revision,
+        category: FailureCategory::Limit,
+        severity: Severity::Error,
+        title: title.into(),
+        details: details.map(Into::into),
+        reason: None,
+        actions: vec![FailureAction::Retry, FailureAction::Login, FailureAction::NewSession],
+    }
+}
+
+/// A turn that failed with a failure record after the prompt `hi`.
+fn failed_turn(f: &mut Fixture) {
+    f.feed(&[
+        ready(),
+        added(1, user("hi")),
+        working(),
+        added(2, Entry::Failure(failure_record(1, "Rate limit reached", Some("Try again later.")))),
+        Event::Turn { state: TurnState::Failed { message: "Rate limit reached".into() } },
+    ]);
+}
+
+fn failure_title(f: &mut Fixture) -> Option<String> {
+    f.zone.agent.read_with(f.cx, |agent, _| {
+        agent.model().blocks().iter().find_map(|block| match &block.body {
+            BlockBody::Failure { title, .. } => Some(title.to_string()),
+            _ => None,
+        })
+    })
+}
+
+/// The spec's "A failure record" and "A revision": the failure is drawn as
+/// an alert with its details and its buttons (Retry and New conversation,
+/// never Login), and a later revision replaces it in place.
+#[test]
+fn a_failure_is_drawn_as_an_alert_and_revised_in_place() {
+    let mut f = Fixture::new();
+    failed_turn(&mut f);
+    assert!(f.cx.debug_bounds("agent-failure").is_some(), "the alert");
+    assert!(f.cx.debug_bounds("alert-title").is_some());
+    assert!(f.cx.debug_bounds("alert-action-0").is_some() && f.cx.debug_bounds("alert-action-1").is_some());
+    let actions = f.view.read_with(f.cx, |view, _| view.failures.iter().map(|((entry, action), _)| (*entry, *action)).collect::<Vec<_>>());
+    assert_eq!(
+        actions,
+        [(EntryId(2), ShownAction::Retry { prompt: EntryId(1) }), (EntryId(2), ShownAction::NewConversation)]
+    );
+    assert_eq!(failure_look(crate::agent::transcript::Severity::Error), (AlertVariant::Destructive, Icon::CircleAlert));
+    assert_eq!(failure_look(crate::agent::transcript::Severity::Warning), (AlertVariant::Default, Icon::TriangleAlert));
+    let items = f.view.read_with(f.cx, |view, cx| view.scroller.read(cx).item_count());
+    f.feed(&[Event::Revised { id: EntryId(2), failure: failure_record(2, "Still rate limited", None) }]);
+    assert_eq!(failure_title(&mut f).as_deref(), Some("Still rate limited"));
+    assert_eq!(f.view.read_with(f.cx, |view, cx| view.scroller.read(cx).item_count()), items, "in place");
+}
+
+/// The spec's "Retry": tab from the prompt reaches the failure's buttons
+/// after the pending permissions; enter on Retry sends `AGENT_RETRY` of the
+/// failed turn's prompt, and a refusal shows beside the prompt input with
+/// the draft kept.
+#[test]
+fn retry_sends_agent_retry_and_a_refusal_shows_beside_the_input() {
+    let mut f = Fixture::new();
+    failed_turn(&mut f);
+    let prompt = f.prompt_handle();
+    let (retry, fresh) = f.view.read_with(f.cx, |view, _| {
+        (
+            view.failure_handle(ShownAction::Retry { prompt: EntryId(1) }).cloned().expect("Retry"),
+            view.failure_handle(ShownAction::NewConversation).cloned().expect("New conversation"),
+        )
+    });
+    assert_eq!(f.tabs(3), [retry.clone(), fresh, prompt]);
+    f.focus(&retry);
+    assert_eq!(stop_of(&mut f).as_deref(), Some("failure:2:retry"));
+    f.focus_prompt();
+    f.cx.simulate_input("draft");
+    f.focus(&retry);
+    f.cx.simulate_keystrokes("enter");
+    f.settle();
+    assert_eq!(f.calls(), [Call::Retry(1)]);
+    f.zone.sink.reply(1, Err(crate::server::agent::ReplyError::Failed("session 8: a turn is running".into())));
+    f.settle();
+    assert_eq!(f.reason().as_ref().map(|why| why.as_ref()), Some("session 8: a turn is running"));
+    assert_eq!(f.draft(), "draft", "the draft is the person's");
+}
+
+/// The spec's "Predicted prompt": the button shows the prediction above
+/// the input; a press sends it whole as a prompt with no attachments, and
+/// the draft stays, before and after the answer.
+#[test]
+fn a_suggestion_pressed_is_sent_and_the_draft_is_kept() {
+    let mut f = Fixture::new();
+    f.feed(&[ready(), Event::Suggested { text: Some("Run the tests\nthen commit".into()) }]);
+    f.cx.simulate_input("my draft");
+    let row = f.cx.debug_bounds("suggestions").expect("the row");
+    let input = f.cx.debug_bounds("agent-prompt-drop").expect("the prompt input");
+    assert!(row.bottom() <= input.top(), "above the input: {row:?} {input:?}");
+    let button = f.cx.debug_bounds("suggestion-0").expect("the button");
+    f.cx.simulate_click(button.center(), Modifiers::none());
+    f.settle();
+    assert_eq!(f.calls(), [Call::Prompt("Run the tests\nthen commit".into())], "whole, no attachments");
+    assert_eq!(f.draft(), "my draft");
+    f.zone.sink.reply(1, Ok(()));
+    f.settle();
+    assert_eq!(f.draft(), "my draft", "the answer clears nothing");
+}
+
+/// The spec's "The suggestion is a keyboard stop": tab from the prompt
+/// input reaches the button, and enter sends the prediction.
+#[test]
+fn tab_from_the_prompt_reaches_the_suggestion_and_enter_sends_it() {
+    let mut f = Fixture::new();
+    f.feed(&[ready(), Event::Suggested { text: Some("Run the tests".into()) }]);
+    let suggestion = f.view.read_with(f.cx, |view, _| view.suggestion_handle().clone());
+    assert_eq!(f.tabs(1), [suggestion]);
+    assert_eq!(stop_of(&mut f).as_deref(), Some("suggestion"));
+    f.cx.simulate_keystrokes("enter");
+    f.settle();
+    assert_eq!(f.calls(), [Call::Prompt("Run the tests".into())]);
+}
+
+/// The spec's "No suggestion while a turn works" and "Turned off": no
+/// button, and no stop, while a turn works or with `[agent]
+/// prompt_suggestions = false`.
+#[test]
+fn no_suggestion_while_a_turn_works_or_with_the_setting_off() {
+    let mut f = Fixture::new();
+    f.feed(&[ready(), Event::Suggested { text: Some("Run the tests".into()) }, working()]);
+    assert_eq!(f.view.read_with(f.cx, |view, _| view.suggestion.clone()), None);
+    let stops = f.view.read_with(f.cx, |view, cx| view.stops(cx));
+    let suggestion = f.view.read_with(f.cx, |view, _| view.suggestion_handle().clone());
+    assert!(!stops.contains(&suggestion), "no stop while working");
+    let mut off = Fixture::with_config(Some("[agent]\nprompt_suggestions = false\n"));
+    off.feed(&[ready(), Event::Suggested { text: Some("Run the tests".into()) }]);
+    assert_eq!(off.view.read_with(off.cx, |view, _| view.suggestion.clone()), None, "the setting is off");
+}
+
+/// The options with AIR's hints: a model menu marking its recommended
+/// choice, and a mode whose current choice is full access.
+fn air_options(mode: crate::agent::transcript::ModeKind) -> Event {
+    use crate::agent::transcript::{OptionCategory, OptionChoice, OptionControl, SessionOption};
+    let choice = |value: &str, name: &str, mode| OptionChoice {
+        value: value.into(),
+        name: name.into(),
+        description: None,
+        group: None,
+        efforts: None,
+        mode,
+    };
+    let model = SessionOption {
+        id: "model".into(),
+        name: "Model".into(),
+        description: None,
+        category: OptionCategory::Model,
+        kind: OptionControl::Select { current: "opus".into(), choices: vec![choice("opus", "Opus", None), choice("sonnet", "Sonnet", None)] },
+        default: None,
+        recommended: Some("sonnet".into()),
+    };
+    let modes = SessionOption {
+        id: "mode".into(),
+        name: "Mode".into(),
+        description: None,
+        category: OptionCategory::Mode,
+        kind: OptionControl::Select {
+            current: "full".into(),
+            choices: vec![choice("ask", "Ask", Some(crate::agent::transcript::ModeKind::Standard)), choice("full", "Full access", Some(mode))],
+        },
+        default: None,
+        recommended: None,
+    };
+    Event::Options { options: vec![model, modes] }
+}
+
+/// The spec's "Recommended" and "Full access": the model menu's
+/// recommended choice carries the muted `Recommended` mark; the mode's
+/// full access value reads in the destructive colour, a standard one not.
+#[test]
+fn the_recommended_mark_and_the_full_access_value() {
+    use crate::agent::transcript::ModeKind;
+    let mut f = Fixture::new();
+    f.feed(&[ready(), air_options(ModeKind::FullAccess)]);
+    let footer = f.view.read_with(f.cx, |view, cx| view.prompt.read(cx).footer().to_vec());
+    let tones: Vec<_> = footer.iter().map(|item| (item.label().to_string(), item.tone())).collect();
+    assert_eq!(tones, [("Mode".to_string(), FooterTone::Destructive), ("Model".to_string(), FooterTone::Default)]);
+    assert!(f.cx.debug_bounds("button-label-destructive").is_some(), "the value in the destructive colour");
+    let menu = f.view.read_with(f.cx, |view, cx| view.prompt.read(cx).footer_menu("model").cloned()).expect("a dropdown");
+    let entries = menu.read_with(f.cx, |menu, _| menu.entries().to_vec());
+    let marks: Vec<_> = entries.iter().filter_map(MenuEntry::item).map(|item| (item.label.to_string(), item.mark.clone())).collect();
+    assert_eq!(marks, [("Opus".to_string(), None), ("Sonnet".to_string(), Some(RECOMMENDED.into()))]);
+    let mut plain = Fixture::new();
+    plain.feed(&[ready(), air_options(ModeKind::Plan)]);
+    let footer = plain.view.read_with(plain.cx, |view, cx| view.prompt.read(cx).footer().to_vec());
+    assert!(footer.iter().all(|item| item.tone() == FooterTone::Default), "a plan mode reads plain");
+}
+
+/// The spec's "A described command": the line reads the agent's
+/// description, and the sheet's header the command itself.
+#[test]
+fn a_described_commands_line_reads_its_description_and_its_sheet_the_command() {
+    use crate::agent::transcript::{ToolHint, ToolKind, ToolStatus};
+    let mut f = Fixture::new();
+    let mut call = call_with("c1", "cargo test --workspace", ToolKind::Execute, ToolStatus::Completed, vec![cargo_output("ok\n")]);
+    if let Entry::Tool { hint, .. } = &mut call {
+        *hint = Some(ToolHint::Command { description: "Run the tests".into() });
+    }
+    f.feed(&[ready(), added(1, user("go")), added(2, call)]);
+    let title = f.zone.agent.read_with(f.cx, |agent, _| {
+        agent.model().blocks().iter().find_map(|block| match &block.body {
+            BlockBody::Tool { title, .. } => Some(title.to_string()),
+            _ => None,
+        })
+    });
+    assert_eq!(title.as_deref(), Some("Run the tests"));
+    let line = f.cx.debug_bounds("trace-title").expect("the call's line");
+    f.cx.simulate_click(line.center(), Modifiers::none());
+    f.settle();
+    assert_eq!(zone_sheet(&mut f), ZoneSheet::Tool { entry: EntryId(2) });
+    let head = f.view.read_with(f.cx, |view, _| view.sheet_head.clone()).expect("a call's head");
+    assert_eq!((head.title.as_ref(), head.command), ("cargo test --workspace", true), "the command, in the code family");
+}
+
+/// The spec's "Compaction": a separator marker reading the compaction's
+/// line; a press opens its summary in the zone's sheet, and escape closes
+/// it, focus back on the prompt.
+#[test]
+fn a_compactions_marker_opens_its_summary_in_the_sheet() {
+    use crate::agent::transcript::{CompactionFacts, CompactionStatus, CompactionTrigger};
+    let mut f = Fixture::new();
+    let facts = CompactionFacts { trigger: Some(CompactionTrigger::Automatic), before: Some(180_000), after: Some(42_000), took_ms: Some(5_300) };
+    let compaction = Entry::Compaction {
+        compaction: "k1".into(),
+        status: CompactionStatus::Completed,
+        facts,
+        error: None,
+        summary: "The story so far.".into(),
+    };
+    f.feed(&[ready(), added(1, user("go")), added(2, compaction)]);
+    let marker = f.cx.debug_bounds("agent-compaction").expect("the marker");
+    f.cx.simulate_click(gpui::point(marker.center().x, marker.center().y), Modifiers::none());
+    f.settle();
+    assert_eq!(zone_sheet(&mut f), ZoneSheet::Compaction { entry: EntryId(2) });
+    let items = f.view.read_with(f.cx, |view, _| view.sheet_items.clone());
+    assert_eq!(items, [SheetItem::Text("The story so far.".into())]);
+    assert!(f.cx.debug_bounds("ui-sheet-title").is_some(), "the sheet shows");
+    f.cx.simulate_keystrokes("escape");
+    f.settle();
+    assert_eq!(zone_sheet(&mut f), ZoneSheet::Closed);
+    let prompt = f.prompt_handle();
+    assert_eq!(f.focused(), Some(prompt));
+}
+
+/// The spec's "Permission reason": a pending permission's description (the
+/// agent's reason, then the call's summary) is drawn in its description
+/// slot.
+#[test]
+fn a_pending_permissions_description_is_drawn() {
+    let mut f = Fixture::new();
+    let mut asked = permission();
+    if let Entry::Permission { description, .. } = &mut asked {
+        *description = Some("Reason: runs the tests".into());
+    }
+    f.feed(&[ready(), added(1, user("hi")), working(), added(2, asked)]);
+    assert!(f.cx.debug_bounds("item-description").is_some(), "the description slot");
+}

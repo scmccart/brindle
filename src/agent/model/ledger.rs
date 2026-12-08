@@ -129,6 +129,14 @@ pub enum Sent {
     /// goes when the server says it is removed; a refusal, or a request
     /// that couldn't go, goes to the window's notice line.
     DismissPlan,
+    /// The predicted prompt's button pressed (OpenSpec change
+    /// `agents-air-extensions`, decision 8): sent with no attachments, the
+    /// draft left as it is whatever the answer; a refusal is shown beside
+    /// the input, as a prompt's is.
+    Suggested(PromptSent),
+    /// `AGENT_RETRY` from a failure's Retry (decision 7): a refusal is
+    /// shown beside the input, as a prompt's is.
+    Retry,
 }
 
 /// What a reply does to the prompt input.
@@ -188,7 +196,23 @@ impl ChatModel {
     /// A prompt is on its way, or its answer was lost with the link and the
     /// replay hasn't said whether it arrived.
     pub(super) fn in_flight(&self) -> bool {
-        self.uncertain.is_some() || self.pending.values().any(|sent| matches!(sent, Sent::Prompt(_) | Sent::FirstPrompt(_)))
+        self.uncertain.is_some()
+            || self
+                .pending
+                .values()
+                .any(|sent| matches!(sent, Sent::Prompt(_) | Sent::FirstPrompt(_) | Sent::Suggested(_) | Sent::Retry))
+    }
+
+    /// What the ledger records for the predicted prompt `text` sent from
+    /// its button: no attachments, the draft's staying where they are.
+    pub fn suggested_prompt(&self, text: impl Into<String>) -> Sent {
+        Sent::Suggested(PromptSent { text: text.into(), attachments: Vec::new(), after: self.entries.last().map(|(id, _)| *id) })
+    }
+
+    /// The predicted prompt the button sends now: the one it shows, while
+    /// no prompt of the zone's is on its way or being sent.
+    pub fn suggestion_to_send(&self) -> Option<String> {
+        self.suggestion().filter(|_| !self.in_flight() && self.sending().is_none()).map(str::to_string)
     }
 
     /// A request went out as `request`.
@@ -269,7 +293,9 @@ impl ChatModel {
             | Sent::Restart { .. }
             | Sent::Login
             | Sent::List(_)
-            | Sent::Choose => self.answered(sent, Err(ReplyError::Failed(text.into()))),
+            | Sent::Choose
+            | Sent::Suggested(_)
+            | Sent::Retry => self.answered(sent, Err(ReplyError::Failed(text.into()))),
         }
     }
 
@@ -306,7 +332,9 @@ impl ChatModel {
             | Sent::Choose
             | Sent::SetOption { .. }
             | Sent::SetTitle
-            | Sent::DismissPlan => Replied::Nothing,
+            | Sent::DismissPlan
+            | Sent::Suggested(_)
+            | Sent::Retry => Replied::Nothing,
             // The send ends, refusing nothing: the draft stays to send
             // again once the session runs.
             Sent::Upload => {
@@ -469,6 +497,15 @@ impl ChatModel {
                 Replied::Nothing
             }
             (Sent::Resend | Sent::Unqueue | Sent::Answer(_), Err(why)) => {
+                self.refusal = Some(why);
+                Replied::Nothing
+            }
+            // The draft is the person's: neither answer touches it.
+            (Sent::Suggested(_) | Sent::Retry, Ok(())) => {
+                self.refusal = None;
+                Replied::Nothing
+            }
+            (Sent::Suggested(_) | Sent::Retry, Err(why)) => {
                 self.refusal = Some(why);
                 Replied::Nothing
             }
@@ -761,5 +798,40 @@ mod tests {
         assert_eq!(zone.replay(&[ready()]).replied, None);
         zone.model.sent(8, zone.model.sent_prompt("go", true));
         assert_eq!(zone.model.replied(8, Err(ReplyError::Failed("no".into()))), Replied::SetDraft("go".into()));
+    }
+
+    // --- OpenSpec change `agents-air-extensions` -------------------------
+
+    /// Decision 8: the predicted prompt goes while nothing else is on its
+    /// way; its answer never touches the draft, and a refusal shows beside
+    /// the input.
+    #[test]
+    fn a_suggested_prompt_leaves_the_draft_and_shows_a_refusal() {
+        let mut zone = Zone::ready();
+        zone.feed(&[Event::Suggested { text: Some("Run the tests".into()) }]);
+        assert_eq!(zone.model.suggestion_to_send().as_deref(), Some("Run the tests"));
+        let sent = zone.model.suggested_prompt("Run the tests");
+        zone.model.sent(3, sent);
+        assert_eq!(zone.model.suggestion_to_send(), None, "one at a time");
+        assert_eq!(zone.model.replied(3, Ok(())), Replied::Nothing, "the draft stays");
+        assert_eq!(zone.model.refusal(), None);
+        zone.model.sent(4, zone.model.suggested_prompt("Run the tests"));
+        assert_eq!(zone.model.replied(4, Err(ReplyError::Failed("busy".into()))), Replied::Nothing);
+        assert_eq!(zone.model.refusal(), Some("busy"));
+        assert_eq!(zone.model.not_sent(zone.model.suggested_prompt("x"), NotSent::Gone), Replied::Nothing);
+        assert_eq!(zone.model.refusal(), Some(UNSENT));
+    }
+
+    /// Decision 7: a retry's answer changes no draft; a refusal shows
+    /// beside the input, and an acceptance clears it.
+    #[test]
+    fn a_retrys_answer_shows_only_a_refusal() {
+        let mut zone = Zone::ready();
+        zone.model.sent(5, Sent::Retry);
+        assert_eq!(zone.model.replied(5, Err(ReplyError::Failed("entry 9 isn't a prompt".into()))), Replied::Nothing);
+        assert_eq!(zone.model.refusal(), Some("entry 9 isn't a prompt"));
+        zone.model.sent(6, Sent::Retry);
+        assert_eq!(zone.model.replied(6, Ok(())), Replied::Nothing);
+        assert_eq!(zone.model.refusal(), None);
     }
 }

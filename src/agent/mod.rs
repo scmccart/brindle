@@ -150,6 +150,9 @@ pub trait Requests {
     /// (`AGENT_DISMISS_PLAN`, OpenSpec change `agents-plans`): the plan
     /// goes with the change that removes it.
     fn dismiss_plan(&self, plan: Option<&str>) -> Result<RequestId, NotSent>;
+    /// Sends user entry `entry`'s text and attachments again as a new
+    /// prompt (`AGENT_RETRY`, OpenSpec change `agents-air-extensions`).
+    fn retry(&self, entry: u64) -> Result<RequestId, NotSent>;
 }
 
 /// Opens an agent zone's session on a host (`server::agent_link`), or a
@@ -255,6 +258,10 @@ impl Requests for crate::server::AgentLink {
 
     fn dismiss_plan(&self, plan: Option<&str>) -> Result<RequestId, NotSent> {
         crate::server::AgentLink::dismiss_plan(self, plan)
+    }
+
+    fn retry(&self, entry: u64) -> Result<RequestId, NotSent> {
+        crate::server::AgentLink::retry(self, entry)
     }
 }
 
@@ -1458,6 +1465,23 @@ impl Agent {
         }
         self.search_due();
         cx.notify();
+    }
+
+    /// A failure alert's Retry (OpenSpec change `agents-air-extensions`,
+    /// decision 7): the server sends user entry `prompt` again
+    /// (`AGENT_RETRY`); a refusal is shown beside the prompt input.
+    pub fn retry(&mut self, prompt: EntryId, cx: &mut Context<Self>) {
+        self.send(Sent::Retry, |requests| requests.retry(prompt.0), cx);
+    }
+
+    /// The predicted prompt's button (decision 8): the prediction sent
+    /// whole as a prompt with no attachments, the draft and its
+    /// attachments left as they are. Nothing while no button shows or a
+    /// prompt is on its way.
+    pub fn send_suggestion(&mut self, cx: &mut Context<Self>) {
+        let Some(text) = self.model.suggestion_to_send() else { return };
+        let sent = self.model.suggested_prompt(text.clone());
+        self.send(sent, |requests| requests.prompt(&text, Vec::new()), cx);
     }
 
     /// The held prompt's send again (`agent_resend`).

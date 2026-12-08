@@ -4146,6 +4146,7 @@ const REFERENCE_VARIANTS: &[(&str, &[&str])] = &[
     ("BubbleVariant", &["Muted", "Ghost"]),
     ("PlanStatus", &["Pending", "InProgress", "Completed"]),
     ("ConfirmationTone", &["Default"]),
+    ("FooterTone", &["Default"]),
     ("MarkerVariant", &["Default", "Separator"]),
     ("AttachmentState", &["Done", "Uploading", "Error"]),
     ("CodeLineVariant", &["Default", "Added", "Removed"]),

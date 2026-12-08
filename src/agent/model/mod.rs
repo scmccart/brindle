@@ -70,11 +70,9 @@ pub use attach::{
 };
 pub use attention::WorkingRow;
 pub use sheet::{Direction, ZoneSheet};
-// agents-air-extensions: group 5 (5.7) re-exports `CompactionTone` for the
-// compaction's marker it draws.
-pub use blocks::{Block, BlockBody, ShownPart, Splice, TailItem, ToolSheet, line_summary};
+pub use blocks::{Block, BlockBody, CompactionTone, ShownPart, Splice, TailItem, ToolSheet, line_summary};
 pub use failure::{ShownAction, ZoneNow, shown_actions};
-pub use suggestion::shown_suggestion;
+pub use suggestion::{shown_suggestion, suggestion_label};
 pub use change::Due;
 #[cfg(test)]
 pub(crate) use change::RENDER_PROBE;
@@ -414,6 +412,13 @@ impl ChatModel {
     /// ([`shown_actions`]).
     pub fn failure_actions(&self, entry: EntryId) -> Vec<ShownAction> {
         shown_actions(entry, &self.entries, self.zone_now())
+    }
+
+    /// The failure alerts' buttons the zone's keyboard path holds now, in
+    /// the conversation's order: only the newest failure offers any.
+    pub fn failure_stops(&self) -> Vec<(EntryId, ShownAction)> {
+        let Some(&newest) = self.facts.failures.last() else { return Vec::new() };
+        self.failure_actions(newest).into_iter().map(|action| (newest, action)).collect()
     }
 
     /// The agent profile's command, as the session was started with it.

@@ -480,6 +480,12 @@ impl Session {
         self.running(|running| running.dismiss_plan(plan))
     }
 
+    /// Sends user entry `entry` again as a new prompt (`AGENT_RETRY`), as
+    /// [`Session::prompt`].
+    pub fn retry(&self, entry: u64) -> Result<RequestId, NotSent> {
+        self.running(|running| running.retry(entry))
+    }
+
     /// Answers the permission request in entry `entry` with `option`, or
     /// cancelled with none (`AGENT_PERMISSION`), as [`Session::prompt`].
     pub fn answer(&self, entry: u64, option: Option<String>) -> Result<RequestId, NotSent> {

@@ -2051,6 +2051,10 @@ mod air {
         zone.feed(&[added(3, user("again")), added(4, Entry::Failure(second))]);
         assert_eq!(actions(&zone.model, 2), [], "the older record");
         assert_eq!(actions(&zone.model, 4), [ShownAction::Retry { prompt: EntryId(3) }]);
+        // The keyboard path holds the newest failure's buttons alone.
+        assert_eq!(zone.model.failure_stops(), [(EntryId(4), ShownAction::Retry { prompt: EntryId(3) })]);
+        zone.feed(&[turn(TurnState::Working)]);
+        assert_eq!(zone.model.failure_stops(), [], "none while a turn works");
         assert_drawn_afresh(&zone.model);
     }
 

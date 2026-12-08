@@ -1647,6 +1647,14 @@ impl TestClient {
         self.agent_reply(req)
     }
 
+    /// `AGENT_RETRY` (`agents-air-extensions`): user entry `entry` sent
+    /// again as a new prompt.
+    pub fn retry(&mut self, session: SessionId, entry: u64) -> Result<(), client::ErrorMessage> {
+        let req = self.take_req();
+        self.send(client::ToCore::AgentRetry(client::AgentRetry { req, session, entry }));
+        self.agent_reply(req)
+    }
+
     /// `AGENT_RESTART` (change `agents-session-recovery`): the ended agent
     /// is started again as the fake ACP agent playing `script`.
     pub fn restart(&mut self, session: SessionId, script: &Path) -> Result<(), client::ErrorMessage> {

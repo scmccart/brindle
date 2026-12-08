@@ -196,6 +196,12 @@ impl AgentLink {
         self.0.dismiss_plan(plan)
     }
 
+    /// Sends user entry `entry` again as a new prompt (`AGENT_RETRY`,
+    /// OpenSpec change `agents-air-extensions`), as [`AgentLink::prompt`].
+    pub fn retry(&self, entry: u64) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        self.0.retry(entry)
+    }
+
     /// Cancels the running turn, or the agent's login, or says why it
     /// wasn't sent.
     pub fn cancel(&self) -> Result<(), NotSent> {
@@ -300,6 +306,10 @@ impl AgentLink {
     }
 
     pub fn dismiss_plan(&self, _plan: Option<&str>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        match *self {}
+    }
+
+    pub fn retry(&self, _entry: u64) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         match *self {}
     }
 

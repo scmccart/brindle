@@ -565,6 +565,17 @@ pub fn tool_icon(kind: ToolKind, review: bool) -> Icon {
     }
 }
 
+/// The icon a tool call's line shows with its hint (OpenSpec change
+/// `agents-air-extensions`, decision 9): a review's shield, else an MCP
+/// call's `plug` or a skill's `sparkles`, else its kind's.
+pub fn line_icon(kind: ToolKind, review: bool, hint: Option<HintIcon>) -> Icon {
+    match hint.filter(|_| !review) {
+        Some(HintIcon::Mcp) => Icon::Plug,
+        Some(HintIcon::Skill) => Icon::Sparkles,
+        None => tool_icon(kind, review),
+    }
+}
+
 /// A tool call's trace status (OpenSpec change `agents-ui-reference-gaps`,
 /// decision 4's table, after `agents-ui-ai-elements` decision 5): pending
 /// or in progress runs while the turn works, else waits dimmed as pending;
@@ -644,6 +655,11 @@ mod tests {
         assert_eq!(tool_icon(ToolKind::Execute, false), Icon::Terminal);
         assert_eq!(tool_icon(ToolKind::Execute, true), Icon::ShieldCheck);
         assert_eq!(tool_icon(ToolKind::Other, false), Icon::Wrench);
+        // A hint's icon in the kind's place; a review keeps its shield.
+        assert_eq!(line_icon(ToolKind::Other, false, Some(HintIcon::Mcp)), Icon::Plug);
+        assert_eq!(line_icon(ToolKind::Other, false, Some(HintIcon::Skill)), Icon::Sparkles);
+        assert_eq!(line_icon(ToolKind::Execute, false, None), Icon::Terminal);
+        assert_eq!(line_icon(ToolKind::Other, true, Some(HintIcon::Mcp)), Icon::ShieldCheck);
     }
 
     #[test]

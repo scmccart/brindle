@@ -3555,13 +3555,22 @@ fn profile_menu_entries(
         shortcut: settings_shortcut,
         disabled: false,
         checked: None,
+        mark: None,
     };
     rows.into_iter()
         .enumerate()
         .map(|(ix, row)| {
             let key = ItemKey::new(keys.get(ix).map_or_else(|| ix.to_string(), ProfileKey::to_string));
-            MenuItem { key, label: row.label, description: row.detail, shortcut: row.shortcut, disabled: false, checked: None }
-                .into()
+            MenuItem {
+                key,
+                label: row.label,
+                description: row.detail,
+                shortcut: row.shortcut,
+                disabled: false,
+                checked: None,
+                mark: None,
+            }
+            .into()
         })
         .chain([MenuEntry::Separator, settings.into()])
         .collect()

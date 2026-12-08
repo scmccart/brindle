@@ -295,7 +295,7 @@ rule, not a convenience.
   `Lock`, `TriangleAlert`, `ClipboardPaste`, `Ban`, and for the AI elements
   `Send`, `Brain`, `FileText`, `Pencil`, `Trash`, `Move`, `Terminal`,
   `Globe`, `Wrench`, `CircleAlert`, `LoaderCircle`, `ShieldCheck`, `Image`,
-  `Circle`, `CircleDot`, `CircleCheck`, `CircleMinus`, `Info`, `ShieldX`, `Route`, `ChevronRight` and `CornerDownRight` (lucide's arcs and
+  `Circle`, `CircleDot`, `CircleCheck`, `CircleMinus`, `Info`, `ShieldX`, `Route`, `ChevronRight`, `CornerDownRight`, `Plug` and `Sparkles` (lucide's arcs and
   curves flattened into chords once, the path data quoted beside each).
   `IconElement::turn` (and `Button::icon_turn`) draws one turned about its
   centre, a spinner's frame under gpui's `with_animation`. Strokes have butt caps and miter joins, since
@@ -396,7 +396,10 @@ rule, not a convenience.
     under a whole message or its last part, always shown.
   - `PromptInput` (an entity owning its `TextArea`, on an `InputGroup`):
     the queue row above the frame (a muted `xs` `Item`, G6), the
-    suggestions above it on a popover's panel (G13), then one frame: the
+    suggestions above it on a popover's panel (G13; grouped under
+    `Suggestions::headings` as Command's `CommandGroup` headings, each
+    before the row its group starts at by the pure `suggestion_lines`, the
+    owner's highlight a row index across the groups), then one frame: the
     reason (`set_reason`, an `InputGroupText`) and its outline `sm`
     actions (`set_actions`, G2) in the first `block-start` addon, the
     attachments in the next, the `InputGroupTextarea`, and the `block-end`
@@ -410,13 +413,14 @@ rule, not a convenience.
     `PromptInputEvent::Add(key)`), the owner's items (`set_footer`) as
     outline `sm` Model Selector buttons (`FooterItem`, a closed enum of
     `Select` and `OnOff`), each reading its label muted (`Button::lead`),
-    then its value (`On` or `Off` for an on/off one) and a `chevron-down`
-    (`Button::trailing_icon`); a pending one (the option an agent will take
+    then its value (`On` or `Off` for an on/off one; a select's in the
+    destructive colour with `FooterTone::Destructive`, G22) and a
+    `chevron-down` (`Button::trailing_icon`); a pending one (the option an agent will take
     once started) disabled: half opacity, no hover or pointer, asking
     nothing; one with choices opens a `DropdownMenu` below it, headed by a
     `DropdownMenuLabel` of its label, then a select's choices or an on/off
     one's `On` and `Off` (keys `FOOTER_ON`, `FOOTER_OFF`), the current one
-    checked (the pattern's `PromptInputSelect`; a choice is
+    checked, a choice's `MenuItem::mark` (G21) at its end (the pattern's `PromptInputSelect`; a choice is
     `PromptInputEvent::FooterChoice`), the first `ml-auto`, then the Context
     (`set_context`, a `ContextUsage` whose `HoverCardState` the input
     holds, with its timer) and the round
@@ -535,7 +539,19 @@ rule, not a convenience.
     a border line, muted). Nothing takes focus (gap G9).
   - `Alert`: shadcn's alert (`AlertVariant::{Default, Destructive}`,
     `alert_style`), lucide `circle-alert` by default, with the children as
-    the description.
+    the description. Its action slot (shadcn's `AlertAction`, `.action(..)`
+    with `AlertAction::new(label).key(..).focus(&handle)` and
+    `.on_action(..)`) holds outline `sm` buttons at its top end in the
+    owner's order, each a keyboard stop through the owner's handle asking
+    the owner by key (a failure's Retry and New conversation).
+  - `suggestion::Suggestions` (AI Elements' Suggestion, named by its
+    module, as the prompt input's completion list holds the flat
+    `Suggestion` and `Suggestions`): a row of outline `sm` buttons
+    (`shrink-0`, `gap-2`) put above the prompt input, each label on one
+    line (a run of line breaks one space), the row scrolling sideways when
+    they don't fit. Each `suggestion::Suggestion::new(label).key(..)
+    .focus(&handle)` is a keyboard stop through the owner's handle, and a
+    press, enter or space asks the owner with its key (`on_suggest`).
   - `Response` (`components/response.rs`): rich text the owner gives as
     plain data, `Response::new(id, blocks)` over `Arc<RichBlock>`s. The data
     types (`RichBlock`, `HeadingLevel`, `ListKind`, `ListItem`, `Task`,
@@ -1167,6 +1183,16 @@ forces it), an *approved gap* (naming the change and gap id), or a
   second and only while they show.
 - **Alert's title wraps** (shadcn clamps it to one line): an app's titles
   name a failure and its cause and are read whole.
+- **Alert's action slot is the row's last item** (shadcn's is absolute at
+  `top-2.5 right-3` over an alert padded `pr-18`): gpui can't pad the text
+  by the slot's measured width, so several buttons in an absolute slot
+  would cover the title. It sits at the same place, and the text wraps
+  before it.
+- **No scroll fade** (Suggestion's row has `scroll-fade-x`, its ends
+  fading out): gpui 0.2.2 has no mask over a scrolled child, and a
+  gradient laid over the ends would need the colour beneath the row,
+  which the component doesn't know, so the row's ends are cut straight, and its scroll bar is hidden as the
+  reference's `scrollbar-none` hides it.
 - **Response reads no markup** (AI Elements' renders Markdown through
   Streamdown): it draws blocks the owner parsed, so the crate keeps its
   closed dependency list (`ports R3`) and knows no Markdown. It renders
@@ -1293,6 +1319,13 @@ the additions listed for it.
 - `PromptInput::set_reason_warning` (agents-fast-start): the reason line in
   the destructive colour with a warning icon before it (a refused prompt:
   one is already queued).
+- `MenuItem::mark` (G21): muted words at a menu item's end in
+  `DropdownMenuShortcut`'s place and look, the highlight's foreground
+  while highlighted (a recommended model or effort's `Recommended`,
+  `agents-air-extensions`).
+- `FooterTone::Destructive` (G22): a footer select's value
+  (`FooterItem::Select`'s `tone`) in the destructive colour, its label
+  muted (an agent's full access mode, `agents-air-extensions`).
 
 ## Notes for component authors
 

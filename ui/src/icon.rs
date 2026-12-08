@@ -89,6 +89,10 @@ pub enum Icon {
     ChevronRight,
     /// A relayed text's marker.
     CornerDownRight,
+    /// An MCP tool's and a skill's lines (OpenSpec change
+    /// `agents-air-extensions`).
+    Plug,
+    Sparkles,
 }
 
 /// One stroke of an icon, in unit coordinates.
@@ -490,9 +494,33 @@ const ROUTE: &[Stroke] = &[
         radius: 3. / GRID,
     },
 ];
+// lucide `plug`: M12 22v-5, M15 8V2, M17 8a1 1 0 0 1 1 1v4a4 4 0 0 1-4 4h-4
+// a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1z, M9 8V2 (an MCP tool's line), its arcs
+// every 15 degrees
+const PLUG: &[Stroke] = &[
+    Stroke::Polyline(&[p(12., 22.), p(12., 17.)]),
+    Stroke::Polyline(&[p(15., 8.), p(15., 2.)]),
+    Stroke::Polyline(&[p(17., 8.), p(17.259, 8.034), p(17.5, 8.134), p(17.707, 8.293), p(17.866, 8.5), p(17.966, 8.741), p(18., 9.), p(18., 13.), p(17.864, 14.035), p(17.464, 15.), p(16.828, 15.828), p(16., 16.464), p(15.035, 16.864), p(14., 17.), p(10., 17.), p(8.965, 16.864), p(8., 16.464), p(7.172, 15.828), p(6.536, 15.), p(6.136, 14.035), p(6., 13.), p(6., 9.), p(6.034, 8.741), p(6.134, 8.5), p(6.293, 8.293), p(6.5, 8.134), p(6.741, 8.034), p(7., 8.), p(17., 8.)]),
+    Stroke::Polyline(&[p(9., 8.), p(9., 2.)]),
+];
+// lucide `sparkles`: M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0
+// 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594
+// 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594
+// l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z,
+// M20 2v4, M22 4h-4, circle cx=4 cy=20 r=2 (a skill's line), its arcs
+// every 15 degrees
+const SPARKLES: &[Stroke] = &[
+    Stroke::Polyline(&[p(11.017, 2.814), p(11.094, 2.575), p(11.228, 2.362), p(11.411, 2.19), p(11.631, 2.068), p(11.874, 2.006), p(12.126, 2.006), p(12.369, 2.068), p(12.589, 2.19), p(12.772, 2.362), p(12.906, 2.575), p(12.983, 2.814), p(14.034, 8.372), p(14.178, 8.828), p(14.426, 9.236), p(14.764, 9.574), p(15.172, 9.822), p(15.628, 9.966), p(21.186, 11.017), p(21.425, 11.094), p(21.638, 11.228), p(21.81, 11.411), p(21.932, 11.631), p(21.994, 11.874), p(21.994, 12.126), p(21.932, 12.369), p(21.81, 12.589), p(21.638, 12.772), p(21.425, 12.906), p(21.186, 12.983), p(15.628, 14.034), p(15.172, 14.178), p(14.764, 14.426), p(14.426, 14.764), p(14.178, 15.172), p(14.034, 15.628), p(12.983, 21.186), p(12.906, 21.425), p(12.772, 21.638), p(12.589, 21.81), p(12.369, 21.932), p(12.126, 21.994), p(11.874, 21.994), p(11.631, 21.932), p(11.411, 21.81), p(11.228, 21.638), p(11.094, 21.425), p(11.017, 21.186), p(9.966, 15.628), p(9.822, 15.172), p(9.574, 14.764), p(9.236, 14.426), p(8.828, 14.178), p(8.372, 14.034), p(2.814, 12.983), p(2.575, 12.906), p(2.362, 12.772), p(2.19, 12.589), p(2.068, 12.369), p(2.006, 12.126), p(2.006, 11.874), p(2.068, 11.631), p(2.19, 11.411), p(2.362, 11.228), p(2.575, 11.094), p(2.814, 11.017), p(8.372, 9.966), p(8.828, 9.822), p(9.236, 9.574), p(9.574, 9.236), p(9.822, 8.828), p(9.966, 8.372), p(11.017, 2.814)]),
+    Stroke::Polyline(&[p(20., 2.), p(20., 6.)]),
+    Stroke::Polyline(&[p(22., 4.), p(18., 4.)]),
+    Stroke::Circle {
+        center: p(4., 20.),
+        radius: 2. / GRID,
+    },
+];
 
 impl Icon {
-    pub const ALL: [Icon; 40] = [
+    pub const ALL: [Icon; 42] = [
         Icon::Check,
         Icon::ChevronDown,
         Icon::ChevronUp,
@@ -533,6 +561,8 @@ impl Icon {
         Icon::Route,
         Icon::ChevronRight,
         Icon::CornerDownRight,
+        Icon::Plug,
+        Icon::Sparkles,
     ];
 
     pub(crate) fn strokes(self) -> &'static [Stroke] {
@@ -577,6 +607,8 @@ impl Icon {
             Icon::Route => ROUTE,
             Icon::ChevronRight => CHEVRON_RIGHT,
             Icon::CornerDownRight => CORNER_DOWN_RIGHT,
+            Icon::Plug => PLUG,
+            Icon::Sparkles => SPARKLES,
         }
     }
 
@@ -895,6 +927,17 @@ mod tests {
         };
         assert_eq!((grid(center), (radius * GRID).round()), ((11., 11.), 8.));
         assert_eq!(Icon::X.strokes().len(), 2);
+        // `plug`: its prongs and cable, and `sparkles`: the star, its plus
+        // and the small circle (OpenSpec change `agents-air-extensions`).
+        let Stroke::Polyline(cable) = Icon::Plug.strokes()[0] else {
+            panic!("plug starts with its cable");
+        };
+        assert_eq!(cable.iter().copied().map(grid).collect::<Vec<_>>(), [(12., 22.), (12., 17.)]);
+        assert_eq!(Icon::Plug.strokes().len(), 4);
+        let Stroke::Circle { center, radius } = Icon::Sparkles.strokes()[3] else {
+            panic!("sparkles ends with its circle");
+        };
+        assert_eq!((grid(center), (radius * GRID).round()), ((4., 20.), 2.));
         // The split icons are lucide's 18-unit square with one rule through it.
         for (icon, rule) in [(Icon::Columns2, [(12., 3.), (12., 21.)]), (Icon::Rows2, [(3., 12.), (21., 12.)])] {
             let Stroke::Rect { x, y, width, height, radius } = icon.strokes()[0] else {

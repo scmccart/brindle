@@ -47,6 +47,9 @@ pub struct Button {
     focus: Option<FocusHandle>,
     on_click: Option<ClickHandler>,
     tooltip: Option<TooltipHandler>,
+    /// The label in the destructive colour (a footer item's value tone,
+    /// `FooterTone::Destructive`); crate-internal.
+    destructive_label: bool,
     style: StyleRefinement,
 }
 
@@ -69,6 +72,7 @@ impl Button {
             focus: None,
             on_click: None,
             tooltip: None,
+            destructive_label: false,
             style: StyleRefinement::default(),
         }
     }
@@ -150,6 +154,12 @@ impl Button {
         self.on_click = Some(Box::new(on_click));
         self
     }
+
+    /// The label (not the lead) in the destructive colour.
+    pub(crate) fn destructive_label(mut self, destructive: bool) -> Self {
+        self.destructive_label = destructive;
+        self
+    }
 }
 
 /// The tooltip shows only while the button is enabled.
@@ -229,7 +239,14 @@ impl RenderOnce for Button {
                     .text_color(cx.ui_theme().muted_foreground)
                     .child(lead)
             }))
-            .children(self.label)
+            .children(self.label.map(|label| match self.destructive_label {
+                true => div()
+                    .debug_selector(|| "button-label-destructive".into())
+                    .text_color(cx.ui_theme().destructive)
+                    .child(label)
+                    .into_any_element(),
+                false => label.into_any_element(),
+            }))
             .children(self.trailing_icon.map(|icon| icon.size(style.icon_size)));
         button = attach(button, self.tooltip.filter(|_| !self.disabled), cx.scoped_theme());
         // The owner's layout refinements win over the component's. The ring

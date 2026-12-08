@@ -58,9 +58,6 @@ pub fn shown_suggestion<'a>(
 /// The button's label: the prediction on one line, each run of line
 /// breaks (and the spaces around them) one space, its ends trimmed. The
 /// press sends the prediction whole, as it is.
-// agents-air-extensions: group 5 (5.4, 5.7) labels the `Suggestions` row's
-// button with it.
-#[cfg_attr(not(test), expect(dead_code, reason = "agents-air-extensions group 5 (5.7) draws the button"))]
 pub fn suggestion_label(text: &str) -> String {
     text.split(['\r', '\n']).map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join(" ")
 }

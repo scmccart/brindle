@@ -1386,6 +1386,33 @@ fn with_a_held_prompt(tag: &str, later: usize) -> (TempDir, TestClient, SessionI
     (dir, client, id, record)
 }
 
+/// `AGENT_RETRY` (`agents-air-extensions`, decision 13): after a failed
+/// turn, user entry `one` is sent again as a new prompt and the fake agent
+/// receives it; a retry of an entry that isn't a prompt is refused with its
+/// reason.
+#[test]
+fn a_failed_turns_prompt_retried_is_sent_again() {
+    let (mut dir, mut client) = agent_core("agent-retry", &[]);
+    let ending = [r#"respond-error -32603 "the model is down""#.to_owned()];
+    let (script, record, gate) = gated_turn(&dir, "retry", &ending, 1);
+    let (id, _) = spawned(&mut client, &mut dir, client_agent(&script));
+    client.transcript_until(id, "is ready", ready);
+    client.prompt(id, "one").unwrap();
+    gate.open();
+    assert!(eventually(TIMEOUT, || activity_of(&mut client, id) == Some(AgentActivity::Error)));
+    let log = client.transcript(id);
+    let one = log
+        .entries()
+        .find_map(|(entry, kept)| matches!(kept, Entry::User { text, .. } if text == "one").then_some(entry))
+        .expect("the prompt's entry");
+    let refused = client.retry(id, log.next_id().0 + 5).unwrap_err();
+    assert_eq!(refused.message, format!("session {id}: entry {} isn't a prompt the log holds", log.next_id().0 + 5));
+    client.retry(id, one.0).unwrap();
+    let log = client.transcript_until(id, "has the retried turn", |log| says(log).contains(&"agent: later 0".to_owned()));
+    assert_eq!(says(&log).iter().filter(|said| *said == "user: one").count(), 2, "{:?}", says(&log));
+    assert_eq!(prompts(&record), ["one", "one"]);
+}
+
 #[test]
 fn a_held_prompt_sent_again_when_idle_is_a_new_turn() {
     let (_dir, mut client, id, record) = with_a_held_prompt("agent-resend-idle", 1);

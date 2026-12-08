@@ -4,6 +4,8 @@
 //!
 //! Brindle addition (agents-fast-start): `PromptInput::set_reason_warning`, the reason line in the destructive colour with a warning icon.
 //!
+//! Brindle addition (G22): `FooterTone::Destructive`, a footer select's value in the destructive colour, its label muted (an agent's full access mode).
+//!
 //! `PromptInput`: AI Elements' prompt input, a [`Textarea`] with a submit
 //! button, a queue row above it and a reason line above the text, which
 //! may end with an owner's action button (OpenSpec change
@@ -156,10 +158,40 @@ pub struct Suggestion {
 }
 
 /// The suggestions the owner holds, and the row it highlights.
+///
+/// `headings` groups the rows as Command's `CommandGroup` does: each a
+/// heading and the index of the row its group starts at, in order. Empty:
+/// the rows alone. The highlight is a row's index among all the rows, so
+/// it moves across the groups as over one list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Suggestions {
     pub rows: Vec<Suggestion>,
     pub highlighted: usize,
+    pub headings: Vec<(SharedString, usize)>,
+}
+
+/// One line of the suggestion list: a group's heading, or a row by index.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SuggestionLine {
+    Heading(SharedString),
+    Row(usize),
+}
+
+/// The lines the list draws, in order: each heading before the row its
+/// group starts at, then the rows. A heading past the last row, or out of
+/// order, is left out.
+pub fn suggestion_lines(suggestions: &Suggestions) -> Vec<SuggestionLine> {
+    let mut headings = suggestions.headings.iter().peekable();
+    let mut lines = Vec::with_capacity(suggestions.rows.len() + suggestions.headings.len());
+    for ix in 0..suggestions.rows.len() {
+        while let Some((heading, start)) = headings.next_if(|(_, start)| *start <= ix) {
+            if *start == ix {
+                lines.push(SuggestionLine::Heading(heading.clone()));
+            }
+        }
+        lines.push(SuggestionLine::Row(ix));
+    }
+    lines
 }
 
 /// A key the suggestions take while they show, before the text area's own:
@@ -200,10 +232,31 @@ pub struct AttachmentItem {
 /// `pending`: not live yet (OpenSpec change `agents-fast-start`), drawn as a
 /// disabled control is, at half opacity with no hover or pointer, a press
 /// asking nothing. It keeps its place.
+///
+/// `tone`: how a select's value reads ([`FooterTone`]); its label stays
+/// muted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FooterItem {
-    Select { key: SharedString, label: SharedString, value: SharedString, choices: Vec<MenuEntry>, pending: bool },
+    Select {
+        key: SharedString,
+        label: SharedString,
+        value: SharedString,
+        choices: Vec<MenuEntry>,
+        pending: bool,
+        tone: FooterTone,
+    },
     OnOff { key: SharedString, label: SharedString, on: bool, pending: bool },
+}
+
+/// How a footer select's value reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FooterTone {
+    /// The button's foreground, as the reference's.
+    #[default]
+    Default,
+    /// The value in the destructive colour, a risk the option takes (an
+    /// agent's full access mode; Brindle addition G22).
+    Destructive,
 }
 
 /// An on/off item's choice keys.
@@ -226,6 +279,15 @@ impl FooterItem {
     pub fn pending(&self) -> bool {
         match self {
             Self::Select { pending, .. } | Self::OnOff { pending, .. } => *pending,
+        }
+    }
+
+    /// How the value reads: a select's tone; an on/off item's is the
+    /// default.
+    pub fn tone(&self) -> FooterTone {
+        match self {
+            Self::Select { tone, .. } => *tone,
+            Self::OnOff { .. } => FooterTone::Default,
         }
     }
 
@@ -256,7 +318,7 @@ impl FooterItem {
 struct FooterMenu {
     key: SharedString,
     /// The trigger's label, which follows the item's.
-    label: Rc<RefCell<(SharedString, SharedString)>>,
+    label: Rc<RefCell<(SharedString, SharedString, FooterTone)>>,
     menu: Entity<DropdownMenu>,
     _chosen: Subscription,
 }
@@ -614,7 +676,7 @@ impl PromptInput {
             let menu = match kept.iter().position(|menu| menu.key == *item.key()) {
                 Some(at) => kept.swap_remove(at),
                 None => {
-                    let label = Rc::new(RefCell::new((item.label().clone(), item.value())));
+                    let label = Rc::new(RefCell::new((item.label().clone(), item.value(), item.tone())));
                     let (trigger_label, key) = (label.clone(), item.key().clone());
                     let id = gpui::ElementId::Name(format!("prompt-footer-menu-{key}").into());
                     // An outline `sm` Model Selector button with no stop
@@ -623,8 +685,9 @@ impl PromptInput {
                     let menu = cx.new(|_| {
                         DropdownMenu::new(
                             move |_, _, _| {
-                                let (label, value) = trigger_label.borrow().clone();
+                                let (label, value, tone) = trigger_label.borrow().clone();
                                 Button::new(id.clone(), value)
+                                    .destructive_label(tone == FooterTone::Destructive)
                                     .lead(label)
                                     .trailing_icon(Icon::ChevronDown)
                                     .variant(ButtonVariant::Outline)
@@ -643,7 +706,7 @@ impl PromptInput {
                     FooterMenu { key, label, menu, _chosen: chosen }
                 }
             };
-            *menu.label.borrow_mut() = (item.label().clone(), item.value());
+            *menu.label.borrow_mut() = (item.label().clone(), item.value(), item.tone());
             // Headed by its name (`DropdownMenuLabel`).
             let entries: Vec<MenuEntry> =
                 std::iter::once(MenuEntry::Label(item.label().clone())).chain(item.choices()).collect();
@@ -843,11 +906,31 @@ impl PromptInput {
         let (muted, accent, accent_fg, border, radius) =
             (t.muted_foreground, t.accent, t.accent_foreground, t.border, t.radius_md());
         let (popover, popover_fg) = (t.popover, t.popover_foreground);
-        let rows: Vec<gpui::AnyElement> = suggestions
-            .rows
-            .iter()
-            .enumerate()
-            .map(|(ix, row)| {
+        let rows: Vec<gpui::AnyElement> = suggestion_lines(suggestions)
+            .into_iter()
+            .filter_map(|line| match line {
+                SuggestionLine::Heading(heading) => Some(Err(heading)),
+                SuggestionLine::Row(ix) => suggestions.rows.get(ix).map(|row| Ok((ix, row))),
+            })
+            .map(|line| {
+                let (ix, row) = match line {
+                    Ok(row) => row,
+                    // CommandGroup's heading: px-2 py-1.5 text-xs
+                    // font-medium text-muted-foreground.
+                    Err(heading) => {
+                        let selector: SharedString = format!("prompt-suggestion-heading {heading}").into();
+                        return div()
+                            .debug_selector(move || selector.to_string())
+                            .w_full()
+                            .px_2()
+                            .py_1p5()
+                            .text_size(rems(0.75))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(muted)
+                            .child(trigger_label(heading))
+                            .into_any_element();
+                    }
+                };
                 let key = row.key.clone();
                 let highlighted = ix == suggestions.highlighted;
                 let selector: SharedString = format!("prompt-suggestion-{ix}").into();
@@ -915,6 +998,7 @@ impl PromptInput {
             // Its name muted, its value, a chevron.
             let button = |id| {
                 Button::new(id, item.value())
+                    .destructive_label(item.tone() == FooterTone::Destructive)
                     .lead(item.label().clone())
                     .trailing_icon(Icon::ChevronDown)
                     .variant(ButtonVariant::Outline)
@@ -1616,6 +1700,7 @@ mod tests {
             value: key.into(),
             choices: Vec::new(),
             pending,
+            tone: FooterTone::Default,
         };
         update(&input, cx, |input, cx| input.set_footer(vec![item("mode", true), item("model", false)], cx));
         let (first, second) = (bounds("prompt-footer-0", cx).expect("shown"), bounds("prompt-footer-1", cx).expect("shown"));
@@ -1703,7 +1788,64 @@ mod tests {
             description: Some(format!("about {key}").into()),
             badge: None,
         };
-        Suggestions { rows: vec![row("compact", Some("<how>")), row("context", None), row("review", None)], highlighted }
+        Suggestions {
+            rows: vec![row("compact", Some("<how>")), row("context", None), row("review", None)],
+            highlighted,
+            headings: Vec::new(),
+        }
+    }
+
+    /// The spec's "Prompt input suggestion groups": each heading before the
+    /// row its group starts at; a heading out of order or past the rows is
+    /// left out.
+    #[test]
+    fn suggestion_lines_put_each_heading_before_its_group() {
+        let mut grouped = suggestions(0);
+        grouped.headings = vec![("Commands".into(), 0), ("Skills".into(), 2)];
+        assert_eq!(
+            suggestion_lines(&grouped),
+            [
+                SuggestionLine::Heading("Commands".into()),
+                SuggestionLine::Row(0),
+                SuggestionLine::Row(1),
+                SuggestionLine::Heading("Skills".into()),
+                SuggestionLine::Row(2),
+            ]
+        );
+        assert_eq!(suggestion_lines(&suggestions(0)), [0, 1, 2].map(SuggestionLine::Row));
+        grouped.headings = vec![("Skills".into(), 2), ("Commands".into(), 0), ("Late".into(), 9)];
+        assert_eq!(
+            suggestion_lines(&grouped),
+            [
+                SuggestionLine::Row(0),
+                SuggestionLine::Row(1),
+                SuggestionLine::Heading("Skills".into()),
+                SuggestionLine::Row(2),
+            ]
+        );
+    }
+
+    /// The spec's "Prompt input suggestion groups", drawn: the headings
+    /// sit above their groups, and the highlight on the second group's row
+    /// (the owner moved it there across the groups) draws there.
+    #[test]
+    fn grouped_suggestions_show_their_headings_and_the_highlight_crosses_them() {
+        let (_, input, events, cx) = host();
+        let mut grouped = suggestions(2);
+        grouped.headings = vec![("Commands".into(), 0), ("Skills".into(), 2)];
+        update(&input, cx, |input, cx| input.set_suggestions(Some(grouped), cx));
+        let commands = bounds("prompt-suggestion-heading Commands", cx).expect("the first heading");
+        let skills = bounds("prompt-suggestion-heading Skills", cx).expect("the second heading");
+        let (first, second, third) = (
+            bounds("prompt-suggestion-0", cx).unwrap(),
+            bounds("prompt-suggestion-1", cx).unwrap(),
+            bounds("prompt-suggestion-2", cx).unwrap(),
+        );
+        assert!(commands.bottom() <= first.top() && second.bottom() <= skills.top() && skills.bottom() <= third.top());
+        cx.simulate_keystrokes("up");
+        assert_eq!(take(&events), [PromptInputEvent::SuggestionKey(SuggestionKey::Up)], "the owner moves it");
+        click("prompt-suggestion-2", cx);
+        assert_eq!(take(&events), [PromptInputEvent::SuggestionPressed("review".into())]);
     }
 
     /// The spec's "Prompt input suggestions": rows above the text area,
@@ -1730,7 +1872,7 @@ mod tests {
         assert_eq!(input.read_with(cx, |input, cx| input.text(cx).to_string()), "/com");
         update(&input, cx, |input, cx| input.set_suggestions(None, cx));
         assert!(input.read_with(cx, |input, _| input.suggestions().is_none()));
-        let empty = Suggestions { rows: Vec::new(), highlighted: 0 };
+        let empty = Suggestions { rows: Vec::new(), highlighted: 0, headings: Vec::new() };
         update(&input, cx, |input, cx| input.set_suggestions(Some(empty), cx));
         assert!(input.read_with(cx, |input, _| input.suggestions().is_none()), "no rows, no list");
     }
@@ -1786,6 +1928,7 @@ mod tests {
             value: value.into(),
             choices: Vec::new(),
             pending: false,
+            tone: FooterTone::Default,
         };
         update(&input, cx, |input, cx| {
             input.set_footer(vec![item("mode", "Mode", "Auto"), item("model", "Model", "Opus"), item("effort", "Effort", "Medium")], cx)
@@ -1829,6 +1972,7 @@ mod tests {
             value: value.into(),
             choices: choices.clone(),
             pending: false,
+            tone: FooterTone::Default,
         };
         update(&input, cx, |input, cx| input.set_footer(vec![select("Opus")], cx));
         let menu = input.read_with(cx, |input, _| input.footer_menu("model").cloned()).expect("a dropdown");
@@ -1850,6 +1994,54 @@ mod tests {
         // Headed by the item's name (`DropdownMenuLabel`).
         let entries = menu.read_with(cx, |menu, _| menu.entries().to_vec());
         assert_eq!(entries.first(), Some(&MenuEntry::Label("Model".into())));
+    }
+
+    /// The spec's "A recommended choice" (G21): the marked item's menu row
+    /// draws its muted mark after the label and before the check.
+    #[test]
+    fn a_select_menu_marks_the_recommended_choice() {
+        let (_, input, _, cx) = host();
+        let model = FooterItem::Select {
+            key: "model".into(),
+            label: "Model".into(),
+            value: "Opus".into(),
+            choices: vec![MenuEntry::Item(MenuItem::new("Opus").key("opus").checked(true).mark("Recommended"))],
+            pending: false,
+            tone: FooterTone::Default,
+        };
+        update(&input, cx, |input, cx| input.set_footer(vec![model], cx));
+        click("prompt-footer-0", cx);
+        let mark = bounds("ui-menu-mark", cx).expect("the mark shows");
+        let check = bounds("ui-menu-check", cx).expect("the check shows");
+        assert!(mark.right() <= check.left(), "{mark:?} before {check:?}");
+    }
+
+    /// The spec's "A select's value tone" (G22): with the destructive tone
+    /// the value is drawn in the destructive colour, inside the button and
+    /// after its muted label; the default tone draws none, with or without
+    /// choices.
+    #[test]
+    fn a_destructive_selects_value_reads_in_the_destructive_colour() {
+        let mode = |tone, choices: Vec<MenuEntry>| FooterItem::Select {
+            key: "mode".into(),
+            label: "Mode".into(),
+            value: "Full access".into(),
+            choices,
+            pending: false,
+            tone,
+        };
+        let choices = vec![MenuEntry::Item(MenuItem::new("Full access").key("full").checked(true))];
+        let (_, input, _, cx) = host();
+        update(&input, cx, |input, cx| input.set_footer(vec![mode(FooterTone::Default, choices.clone())], cx));
+        assert!(bounds("button-label-destructive", cx).is_none(), "the default tone");
+        assert_eq!(mode(FooterTone::Destructive, Vec::new()).tone(), FooterTone::Destructive);
+        for choices in [choices, Vec::new()] {
+            let (_, input, _, cx) = host();
+            update(&input, cx, |input, cx| input.set_footer(vec![mode(FooterTone::Destructive, choices)], cx));
+            let value = bounds("button-label-destructive", cx).expect("the value in the destructive colour");
+            let (lead, button) = (bounds("button-lead Mode", cx).expect("the label"), bounds("prompt-footer-0", cx).unwrap());
+            assert!(lead.right() <= value.left() && value.right() <= button.right(), "{lead:?} {value:?} in {button:?}");
+        }
     }
 
     /// The spec's "An on/off item" (OpenSpec change

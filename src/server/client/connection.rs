@@ -2727,8 +2727,6 @@ impl Connection {
             | ToCore::FindDirs(client::FindDirs { req, .. })
             | ToCore::AgentSetTitle(client::AgentSetTitle { req, .. })
             | ToCore::AgentDismissPlan(client::AgentDismissPlan { req, .. })
-            // agents-air-extensions: group 5 (5.7) sends it from the alert's
-            // Retry.
             | ToCore::AgentRetry(client::AgentRetry { req, .. }) => Some(*req),
             // No request id the link has to keep: no answer, or one the
             // management requests wait for themselves.
@@ -3536,6 +3534,14 @@ impl Running {
         let session = self.id;
         let plan = plan.map(str::to_string);
         self.agent_request(|req| ToCore::AgentDismissPlan(client::AgentDismissPlan { req, session, plan }))
+    }
+
+    /// Sends user entry `entry`'s text and attachments again as a new
+    /// prompt (`AGENT_RETRY`, OpenSpec change `agents-air-extensions`): `OK`
+    /// once the server sent it, else an error saying why.
+    pub fn retry(&self, entry: u64) -> Result<RequestId, NotSent> {
+        let session = self.id;
+        self.agent_request(|req| ToCore::AgentRetry(client::AgentRetry { req, session, entry }))
     }
     /// Cancels the running turn (`AGENT_CANCEL`, which has no answer; a
     /// refused one comes back as the session's note); [`NotSent::Gone`]

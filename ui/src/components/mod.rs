@@ -75,6 +75,10 @@ pub mod separator;
 pub mod sheet;
 pub mod shimmer;
 pub mod spinner;
+/// AI Elements' Suggestion row, named by its module
+/// (`suggestion::{Suggestion, Suggestions}`), as the prompt input's
+/// completion list holds the flat names.
+pub mod suggestion;
 pub mod switch;
 pub mod tabs;
 pub mod textarea;
@@ -93,7 +97,7 @@ use gpui::{
 use crate::primitives::focus_visible::{Modality, set_modality};
 use crate::style::ring_geometry;
 
-pub use alert::{Alert, AlertStyle, AlertVariant, alert_style};
+pub use alert::{Alert, AlertAction, AlertStyle, AlertVariant, alert_style};
 pub use attachment::{Attachment, AttachmentSize, AttachmentState};
 pub use badge::{Badge, BadgeContent, TITLE_KEEPS, kept_title};
 pub use confirmation::{
@@ -142,9 +146,9 @@ pub use message::{
 };
 pub use message_scroller::{Follow, MessageScroller, PageDirection, PageScroll, page_scroll};
 pub use prompt_input::{
-    ADD, AttachmentItem, FOOTER_OFF, FOOTER_ON, FooterItem, PromptAction, PromptFocus, PromptInput, PromptInputEvent, PromptRequest,
+    ADD, AttachmentItem, FOOTER_OFF, FOOTER_ON, FooterItem, FooterTone, PromptAction, PromptFocus, PromptInput, PromptInputEvent, PromptRequest,
     PromptStatus, Place as PromptPlace, Queued, Resend,
-    Suggestion, SuggestionKey, Suggestions, button_request, enter_submits,
+    Suggestion, SuggestionKey, SuggestionLine, Suggestions, button_request, enter_submits, suggestion_lines,
     escape_stops, first_line, is_blank,
 };
 pub use progress::{Progress, progress_share};

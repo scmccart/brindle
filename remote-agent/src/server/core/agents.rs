@@ -647,6 +647,18 @@ impl AgentCommand {
             command: Command::DismissPlan { plan: dismiss.plan },
         }
     }
+
+    /// `AGENT_RETRY`: send user entry `entry` again (OpenSpec change
+    /// `agents-air-extensions`, decision 13).
+    pub(super) fn retry(retry: client::AgentRetry) -> Self {
+        Self {
+            req: Some(retry.req),
+            session: retry.session,
+            command: Command::Retry {
+                entry: EntryId(retry.entry),
+            },
+        }
+    }
 }
 
 impl<L: EventLoop> Core<L> {

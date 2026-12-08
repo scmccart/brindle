@@ -558,9 +558,6 @@ pub enum Command {
     /// `AGENT_RETRY`: send user entry `entry`'s text and attachments again
     /// as a new prompt (OpenSpec change `agents-air-extensions`, decision
     /// 13).
-    // Stepped by the core's `AGENT_RETRY` from task 5.6 of
-    // `agents-air-extensions` on; the reducer's tests step it today.
-    #[allow(dead_code)]
     Retry { entry: EntryId },
 }
 
