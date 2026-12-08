@@ -96,6 +96,9 @@ rule, not a convenience.
       gives each row's control line at least that (`min_h`) with the control
       centred (whatever it is: a field, a select, a switch, a checkbox), and
       puts an error message under it at its natural height.
+    - `Button::lead` and `Button::trailing_icon`: muted words before the
+      label and an icon after it, the spans and `ChevronDownIcon` a Model
+      Selector trigger holds inside its button (`agents-ui-reference-gaps`).
     - `Toggle` (`Toggle::new(id, "Aa")` or `Toggle::icon_only(id, icon)`):
       shadcn's toggle, a button with a `pressed` state the owner holds.
       Variants default and outline, sizes default, sm and lg (`h-9`, `h-8`,
@@ -1200,6 +1203,11 @@ forces it), an *approved gap* (naming the change and gap id), or a
   card mixed at most 12 % toward `destructive` while `card_foreground`
   keeps 4.5:1 and `destructive` 3:1 on it; answered, it is plain again.
 - **The plan above the prompt input, starting closed** (`agents-plans`).
+- **G18, relayed text as a Marker line** (`agents-ui-reference-gaps`,
+  approved 2026-12-06): AI Elements have no text the agent sends on the
+  person's side mid-turn, so it is a `Marker` with `corner-down-right`,
+  its text on one line (`Marker::truncate`), nested under its turn's line,
+  a press opening the whole text in the owner's `Sheet`.
 - **G19, an on/off option as a Model Selector menu**
   (`agents-ui-reference-gaps`, approved 2026-12-06): Model Selector has only
   menus, so an on/off footer item (`FooterItem::OnOff`) is a button like
