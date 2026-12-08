@@ -261,7 +261,8 @@ mod tests {
             [
                 Entry::user("hi"),
                 Entry::Agent {
-                    text: "hello".into()
+                    text: "hello".into(),
+                    citations: Vec::new()
                 }
             ]
         );
@@ -278,9 +279,7 @@ mod tests {
         assert_eq!(shape(&out.events), ["appended"]);
         assert_eq!(
             agent.last_entry().1,
-            Entry::Agent {
-                text: "Hello!".into()
-            }
+            Entry::agent("Hello!")
         );
     }
 

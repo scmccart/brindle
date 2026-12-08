@@ -1,4 +1,4 @@
-use crate::{Entry, EntryId, Event, FoldError, Slot, Transcript, chunks, item_pieces};
+use crate::{Citation, Entry, EntryId, Event, FoldError, Slot, Transcript, chunks, item_pieces};
 
 /// The most a page or a fetched page holds, in entries' encoded length
 /// (OpenSpec change `agents-log-paging`, design decision 3).
@@ -113,6 +113,7 @@ impl Transcript {
         let Some(first) = events.iter().find_map(|event| match event {
             Event::Added { id, .. } => Some(*id),
             Event::Appended { .. }
+            | Event::Cited { .. }
             | Event::ToolChanged { .. }
             | Event::ToolItems { .. }
             | Event::ToolOutput { .. }
@@ -321,8 +322,9 @@ fn replay_entry(id: EntryId, entry: &Entry, events: &mut Vec<Event>) {
             },
             events,
         ),
-        Entry::Agent { text } => replay_text(id, text, |text| Entry::Agent { text }, events),
+        Entry::Agent { text, citations } => replay_agent(id, text, citations, events),
         Entry::Thought { text } => replay_text(id, text, |text| Entry::Thought { text }, events),
+        Entry::Relayed { text } => replay_text(id, text, |text| Entry::Relayed { text }, events),
         Entry::Permission {
             call,
             title,
@@ -389,6 +391,36 @@ fn replay_entry(id: EntryId, entry: &Entry, events: &mut Vec<Event>) {
             entry: entry.clone(),
         }),
     }
+}
+
+/// An agent message as [`replay_text`] sends it, each citation's `Cited`
+/// after the piece that reaches its `at`, in the citations' order
+/// (`agents-ui-reference-gaps`, decision 3), so a page folds to the same
+/// entry.
+fn replay_agent(id: EntryId, text: &str, citations: &[Citation], events: &mut Vec<Event>) {
+    let mut cited = citations.iter().peekable();
+    let mut reached = 0u64;
+    for (index, piece) in chunks(text).enumerate() {
+        reached = reached.saturating_add(piece.len() as u64);
+        events.push(if index == 0 {
+            Event::Added {
+                id,
+                entry: Entry::agent(piece),
+            }
+        } else {
+            Event::Appended {
+                id,
+                text: piece.to_string(),
+            }
+        });
+        while let Some(citation) = cited.next_if(|citation| citation.at <= reached) {
+            events.push(Event::Cited {
+                id,
+                citation: citation.clone(),
+            });
+        }
+    }
+    // A citation past the text's end can't be folded in; none is kept.
 }
 
 /// A text entry's `Added`, made by `entry` from its first piece, and an
@@ -471,7 +503,7 @@ mod tests {
             let replay = transcript.replay();
             for event in &replay {
                 if let Event::Added { entry, .. } = event
-                    && let Entry::User { text, .. } | Entry::Agent { text } | Entry::Thought { text } =
+                    && let Entry::User { text, .. } | Entry::Agent { text, .. } | Entry::Thought { text } | Entry::Relayed { text } =
                         entry
                 {
                     assert!(text.len() <= TEXT_CHUNK);

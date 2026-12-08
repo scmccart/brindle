@@ -1349,7 +1349,7 @@ fn the_earlier_row_fetches_in_view_and_spins_until_the_page_comes() {
     let mut server = Transcript::new();
     let mut events = vec![ready(), added(1, user("go"))];
     for n in 0..40 {
-        events.push(added(n + 2, Entry::Agent { text: format!("{n} {}", "x".repeat(20 * 1024)) }));
+        events.push(added(n + 2, Entry::agent(format!("{n} {}", "x".repeat(20 * 1024)))));
     }
     events.push(ended(StopReason::EndTurn));
     for event in &events {
@@ -1963,6 +1963,7 @@ fn model_options() -> Event {
         description: None,
         category: OptionCategory::Model,
         kind: OptionControl::Select { current: "opus".into(), choices: vec![choice("opus", "Opus"), choice("sonnet", "Sonnet")] },
+        default: None,
     };
     Event::Options { options: vec![model] }
 }
@@ -2091,7 +2092,7 @@ fn notices_are_markers_with_an_icon_per_level() {
 fn the_reply_fills_the_row_a_failed_line_errs_and_an_answer_is_one_line() {
     use crate::agent::transcript::{ToolKind, ToolStatus};
     let mut f = Fixture::new();
-    f.feed(&[ready(), added(1, user("hi")), added(2, Entry::Agent { text: "Hello there.".into() })]);
+    f.feed(&[ready(), added(1, user("hi")), added(2, Entry::agent("Hello there."))]);
     f.cx.run_until_parked();
     let bubble = f.cx.debug_bounds("bubble").expect("the reply's bubble");
     let list = f.cx.debug_bounds("message-scroller").expect("the list");

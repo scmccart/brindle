@@ -433,7 +433,7 @@ mod tests {
             })
             .collect();
         let events = [
-            ("agent text", Event::Added { id, entry: Entry::Agent { text: text.clone() } }),
+            ("agent text", Event::Added { id, entry: Entry::agent(text.clone()) }),
             ("appended", Event::Appended { id, text: text.clone() }),
             ("notice", Event::Added { id, entry: Entry::Notice { level: NoticeLevel::Warning, weight: brindle_transcript::NoticeWeight::Normal, text: field.clone() } }),
             ("tool", Event::Added { id, entry: tool }),
@@ -645,7 +645,7 @@ mod tests {
         // smallest form (decision 1, I2's second fact), at 20-digit ids.
         let smallest = [
             Entry::user(""),
-            Entry::Agent { text: String::new() },
+            Entry::agent(String::new()),
             Entry::Thought { text: String::new() },
             Entry::Notice { level: NoticeLevel::Info, weight: brindle_transcript::NoticeWeight::Normal, text: String::new() },
             Entry::tool(String::new(), String::new(), ToolKind::Other, ToolStatus::Pending),
@@ -685,7 +685,7 @@ mod tests {
                         Entry::Tool { call, .. } => call.len() + 24,
                         Entry::User { .. }
                         | Entry::Agent { .. }
-                        | Entry::Thought { .. }
+                        | Entry::Thought { .. } | Entry::Relayed { .. }
                         | Entry::Permission { .. }
                         | Entry::Notice { .. } => 0,
                     })
@@ -932,7 +932,7 @@ mod tests {
             | Event::ToolChanged { id, .. }
             | Event::ToolItems { id, .. }
             | Event::ToolOutput { id, .. } => Some(*id),
-            Event::Appended { .. }
+            Event::Appended { .. } | Event::Cited { .. }
             | Event::Answered { .. }
             | Event::Queue { .. }
             | Event::Turn { .. }
@@ -1010,7 +1010,7 @@ mod tests {
                         }
                         Entry::User { .. }
                         | Entry::Agent { .. }
-                        | Entry::Thought { .. }
+                        | Entry::Thought { .. } | Entry::Relayed { .. }
                         | Entry::Tool { .. }
                         | Entry::Permission { .. }
                         | Entry::Notice { .. } => None,

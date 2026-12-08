@@ -691,8 +691,8 @@ impl ChatModel {
         match entry {
             Entry::User { text, attachments } if attachments.is_empty() => format!("user {text:?}"),
             Entry::User { text, attachments } => format!("user attachments={} {text:?}", attachments.len()),
-            Entry::Agent { text } => format!("agent {text:?}"),
-            Entry::Thought { text } => format!("thought open={} {text:?}", self.thought_open(id)),
+            Entry::Agent { text, .. } => format!("agent {text:?}"),
+            Entry::Thought { text } | Entry::Relayed { text } => format!("thought open={} {text:?}", self.thought_open(id)),
             Entry::Tool { call, title, kind, status, content, more, .. } => {
                 // The items left out and the row's summary, each only when
                 // there is one (flags 31 and 33), after `items=` so the

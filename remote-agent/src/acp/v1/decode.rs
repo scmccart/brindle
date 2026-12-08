@@ -1138,6 +1138,7 @@ fn config_option(item: &Value) -> Read {
             description,
             category,
             kind,
+            default: None,
         },
     })
 }
@@ -1216,6 +1217,7 @@ fn made(
             description: None,
             category,
             kind: OptionControl::Select { current, choices },
+            default: None,
         },
         key,
     }

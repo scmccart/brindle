@@ -975,7 +975,7 @@ impl Step<'_> {
                 text: first,
                 attachments,
             },
-            RunKind::Agent => Entry::Agent { text: first },
+            RunKind::Agent => Entry::agent(first),
             RunKind::Thought => Entry::Thought { text: first },
         };
         self.emit(Event::Added { id, entry });
@@ -1493,7 +1493,7 @@ impl Step<'_> {
         let through = match &event {
             Event::Trimmed { through, .. } => *through,
             Event::Added { .. }
-            | Event::Appended { .. }
+            | Event::Appended { .. } | Event::Cited { .. }
             | Event::ToolChanged { .. }
             | Event::ToolItems { .. }
             | Event::ToolOutput { .. }
@@ -1577,7 +1577,7 @@ fn oversized(event: &Event, len: usize, limit: usize) -> String {
     let kind = event.kind();
     let entry = match event {
         Event::Added { id, entry } => Some((*id, Some(entry.kind()))),
-        Event::Appended { id, .. }
+        Event::Appended { id, .. } | Event::Cited { id, .. }
         | Event::ToolChanged { id, .. }
         | Event::ToolItems { id, .. }
         | Event::ToolOutput { id, .. }
@@ -1608,7 +1608,7 @@ fn oversized(event: &Event, len: usize, limit: usize) -> String {
 /// other entry.
 fn text_len(entry: &Entry) -> Option<usize> {
     match entry {
-        Entry::User { text, .. } | Entry::Agent { text } | Entry::Thought { text } => Some(text.len()),
+        Entry::User { text, .. } | Entry::Agent { text, .. } | Entry::Thought { text } | Entry::Relayed { text } => Some(text.len()),
         Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => None,
     }
 }
@@ -1698,7 +1698,8 @@ mod tests {
         assert_eq!(
             agent.last_entry().1,
             Entry::Agent {
-                text: "look: [image]".into()
+                text: "look: [image]".into(),
+                citations: Vec::new()
             }
         );
     }
@@ -1712,7 +1713,7 @@ mod tests {
         for event in &out.events {
             if let Event::Appended { text, .. }
             | Event::Added {
-                entry: Entry::Agent { text },
+                entry: Entry::Agent { text, .. },
                 ..
             } = event
             {
@@ -1750,7 +1751,7 @@ mod tests {
         ));
         assert!(out.events.is_empty());
         agent.feed(&said("hi"));
-        assert_eq!(agent.last_entry().1, Entry::Agent { text: "hi".into() });
+        assert_eq!(agent.last_entry().1, Entry::agent("hi"));
         assert!(agent.notices().is_empty());
     }
 
@@ -1870,9 +1871,7 @@ mod tests {
         agent.feed(&said("a\u{1b}[2Jb\tc\r\nd\re\u{9b}f\u{7f}é"));
         assert_eq!(
             agent.last_entry().1,
-            Entry::Agent {
-                text: "a\u{fffd}[2Jb\tc\r\nd\u{fffd}e\u{fffd}f\u{fffd}é".into()
-            }
+            Entry::agent("a\u{fffd}[2Jb\tc\r\nd\u{fffd}e\u{fffd}f\u{fffd}é")
         );
     }
 
@@ -1896,9 +1895,7 @@ mod tests {
         agent.step(Input::Stdout(back));
         assert_eq!(
             agent.last_entry().1,
-            Entry::Agent {
-                text: "tab\there\r\nend ünïcödé 🦀".into()
-            }
+            Entry::agent("tab\there\r\nend ünïcödé 🦀")
         );
     }
 
@@ -3463,7 +3460,7 @@ mod tests {
             .into_iter()
             .skip(1)
             .map(|entry| match entry {
-                Entry::User { text, .. } | Entry::Agent { text } | Entry::Thought { text } => text,
+                Entry::User { text, .. } | Entry::Agent { text, .. } | Entry::Thought { text } => text,
                 other => panic!("not text: {other:?}"),
             })
             .collect()
@@ -3809,7 +3806,7 @@ mod tests {
                 "ACP handling failed: an appended event for entry 2 is {len} bytes; one transcript event may be at most {LOW_LIMIT}"
             )
         );
-        assert_eq!(agent.entries()[1], Entry::Agent { text: "hi".into() });
+        assert_eq!(agent.entries()[1], Entry::agent("hi"));
     }
 
     /// A `Queue` event past the limit fails the session naming the

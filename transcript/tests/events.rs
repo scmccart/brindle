@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use std::sync::Once;
 
 use brindle_transcript::{
-    AgentState, StartStage, Attachment, AttachmentId, ImageType, ContextUsage, Continuation, Conversation, DiffLine, Entry, EntryId, Event, Exit, FileChange,
+    AgentState, StartStage, Attachment, Citation, OptionDefault, AttachmentId, ImageType, ContextUsage, Continuation, Conversation, DiffLine, Entry, EntryId, Event, Exit, FileChange,
     FileOp, HoldReason, Hunk, Location, LoginKind, LoginMethod, NoticeLevel, NoticeWeight, OptionCategory,
     ItemStatus, OptionChoice, OptionControl, Output, PermissionKind, PermissionOption,
     PermissionOutcome, Plan, PlanBody, PlanItem, Priority, SessionOption, SlashCommand, Slot, StopReason, ToolItem, ToolKind, ToolStatus, TurnState,
@@ -61,7 +61,7 @@ macro_rules! forms {
 
 forms!(event_form, EVENT_FORMS, Event, "Event::":
     Added, Appended, ToolChanged, ToolItems, ToolOutput, Answered, Queue, Turn, Agent,
-    Conversation, Trimmed, Window, Commands, Options, Plan, PlanRemoved);
+    Conversation, Trimmed, Window, Commands, Options, Plan, PlanRemoved, Cited);
 forms!(plan_body_form, PLAN_BODY_FORMS, PlanBody, "PlanBody::": Items, Markdown);
 forms!(item_status_form, ITEM_STATUS_FORMS, ItemStatus, "ItemStatus::":
     Pending, InProgress, Completed, Cancelled, Other);
@@ -73,7 +73,7 @@ forms!(tool_item_form, TOOL_ITEM_FORMS, ToolItem, "ToolItem::": Text, Diff, Outp
 forms!(file_op_form, FILE_OP_FORMS, FileOp, "FileOp::": Add, Delete, Modify, Move, Copy, Other);
 forms!(diff_line_form, DIFF_LINE_FORMS, DiffLine, "DiffLine::": Context, Added, Removed);
 forms!(exit_form, EXIT_FORMS, Exit, "Exit::": Code, Signal);
-forms!(entry_form, ENTRY_FORMS, Entry, "Entry::": User, Agent, Thought, Tool, Permission, Notice);
+forms!(entry_form, ENTRY_FORMS, Entry, "Entry::": User, Agent, Thought, Relayed, Tool, Permission, Notice);
 forms!(tool_kind_form, TOOL_KIND_FORMS, ToolKind, "ToolKind::":
     Read, Edit, Delete, Move, Search, Execute, Think, Fetch, SwitchMode, Other);
 forms!(tool_status_form, TOOL_STATUS_FORMS, ToolStatus, "ToolStatus::":
@@ -194,7 +194,7 @@ fn entry_forms(entry: &Entry, forms: &mut Vec<&'static str>) {
             forms.push(notice_weight_form(weight));
         }
         Entry::User { attachments, .. } => forms.extend(attachments.iter().flat_map(attachment_forms)),
-        Entry::Agent { .. } | Entry::Thought { .. } => {}
+        Entry::Agent { .. } | Entry::Thought { .. } | Entry::Relayed { .. } => {}
     }
 }
 
@@ -261,7 +261,8 @@ fn forms(event: &Event) -> Vec<&'static str> {
         | Event::Trimmed { .. }
         | Event::Window { .. }
         | Event::Commands { .. }
-        | Event::PlanRemoved { .. } => {}
+        | Event::PlanRemoved { .. }
+        | Event::Cited { .. } => {}
     }
     forms
 }
@@ -408,13 +409,52 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                 Entry::user("Write notes.md\nwith a \"title\"\tand é"),
             ),
         ),
-        ("added-agent", added(2, Entry::Agent { text: "Hel".into() })),
+        ("added-agent", added(2, Entry::agent("Hel"))),
         (
             "appended",
             Event::Appended {
                 id: id(2),
                 text: "lo!".into(),
             },
+        ),
+        // OpenSpec change `agents-ui-reference-gaps`: protocol 4, amended.
+        (
+            "added-relayed",
+            added(
+                3,
+                Entry::Relayed {
+                    text: "[Request interrupted by user for tool use]".into(),
+                },
+            ),
+        ),
+        (
+            "cited",
+            Event::Cited {
+                id: id(2),
+                citation: Citation {
+                    at: 5,
+                    uri: "https://docs.rs/serde".into(),
+                    name: "serde".into(),
+                    title: Some("serde - Rust".into()),
+                    description: Some("A serialization framework".into()),
+                },
+            },
+        ),
+        (
+            "added-agent-citations",
+            added(
+                2,
+                Entry::Agent {
+                    text: "See the docs.".into(),
+                    citations: vec![Citation {
+                        at: 13,
+                        uri: "file:///home/me/notes.md".into(),
+                        name: "notes.md".into(),
+                        title: None,
+                        description: None,
+                    }],
+                },
+            ),
         ),
         (
             "added-thought",
@@ -1092,11 +1132,35 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                             name: "speed".into(),
                         },
                         kind: OptionControl::Toggle { on: false },
+                        default: None,
                     },
                 ],
             },
         ),
         ("options-empty", Event::Options { options: vec![] }),
+        // OpenSpec change `agents-ui-reference-gaps`: protocol 4, amended.
+        (
+            "options-default",
+            Event::Options {
+                options: vec![SessionOption {
+                    default: Some(OptionDefault {
+                        choice: "default".into(),
+                        resolves_to: "high".into(),
+                    }),
+                    ..select_option(
+                        "effort",
+                        "Effort",
+                        OptionCategory::ThoughtLevel,
+                        "default",
+                        vec![
+                            choice("default", "Default", None),
+                            choice("high", "High", None),
+                            choice("low", "Low", None),
+                        ],
+                    )
+                }],
+            },
+        ),
         // OpenSpec change `agents-plans`: protocol 4, amended.
         (
             "plan-items",
@@ -1195,6 +1259,7 @@ fn select_option(
             current: current.into(),
             choices,
         },
+        default: None,
     }
 }
 

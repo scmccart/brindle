@@ -152,7 +152,7 @@ impl RenderStats {
     /// One render of `entry`, when it is Markdown.
     fn rendered_entry(&mut self, entry: &Entry) {
         match entry {
-            Entry::Agent { text } | Entry::Thought { text } => self.rendered(text),
+            Entry::Agent { text, .. } | Entry::Thought { text } | Entry::Relayed { text } => self.rendered(text),
             Entry::User { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => {}
         }
     }

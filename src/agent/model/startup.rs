@@ -568,6 +568,7 @@ mod tests {
             description: None,
             category: crate::agent::transcript::OptionCategory::Other { name: "speed".into() },
             kind: crate::agent::transcript::OptionControl::Toggle { on: false },
+            default: None,
         };
         zone.feed(&[Event::Options { options: vec![fast] }]);
         assert!(zone.model.pending_options().is_empty());

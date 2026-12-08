@@ -231,6 +231,27 @@ impl Attachment {
     }
 }
 
+/// The most citations one agent message keeps ([`Entry::Agent`]'s
+/// `citations`; OpenSpec change `agents-ui-reference-gaps`, decision 3):
+/// the reducer writes a later link's name into the text instead, and the
+/// fold refuses a [`Event::Cited`] past it.
+pub const MAX_CITATIONS: usize = 64;
+
+/// A link the agent cited in its message (ACP's `resource_link`), placed
+/// `at` a byte offset of the message's text: the text before it is what
+/// the link supports. `name` is the link's name, `title` and `description`
+/// what the agent said of it, when it did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Citation {
+    pub at: u64,
+    pub uri: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
 /// One entry of the log.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -243,10 +264,22 @@ pub enum Entry {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<Attachment>,
     },
-    /// What the agent said.
-    Agent { text: String },
+    /// What the agent said, with the links it cited in it (OpenSpec
+    /// change `agents-ui-reference-gaps`, decision 3), in the order they
+    /// came; left out when there are none, so a message without them
+    /// encodes as before citations existed.
+    Agent {
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        citations: Vec<Citation>,
+    },
     /// What the agent thought aloud.
     Thought { text: String },
+    /// Text the agent sent on the user's side during a live turn (ACP's
+    /// `user_message_chunk` while a prompt Brindle sent runs), such as what
+    /// follows a rejected permission (`agents-ui-reference-gaps`, decision
+    /// 1). A text entry, grown by [`Event::Appended`].
+    Relayed { text: String },
     /// A tool call, by the agent's id for it, with its content (OpenSpec
     /// change `agents-tool-content`): the items in the agent's order, the
     /// count of items dropped past [`MAX_ITEMS`] or [`CALL_LIMIT`], the
@@ -309,6 +342,28 @@ impl Entry {
             Self::User { attachments, .. } => attachments,
             Self::Agent { .. }
             | Self::Thought { .. }
+            | Self::Relayed { .. }
+            | Self::Tool { .. }
+            | Self::Permission { .. }
+            | Self::Notice { .. } => &[],
+        }
+    }
+
+    /// An agent message with no citations.
+    pub fn agent(text: impl Into<String>) -> Self {
+        Self::Agent {
+            text: text.into(),
+            citations: Vec::new(),
+        }
+    }
+
+    /// An agent message's citations; none for any other kind.
+    pub fn citations(&self) -> &[Citation] {
+        match self {
+            Self::Agent { citations, .. } => citations,
+            Self::User { .. }
+            | Self::Thought { .. }
+            | Self::Relayed { .. }
             | Self::Tool { .. }
             | Self::Permission { .. }
             | Self::Notice { .. } => &[],
@@ -333,7 +388,10 @@ impl Entry {
     /// The text that [`Event::Appended`] grows, for the kinds that have one.
     pub(crate) fn text_mut(&mut self) -> Option<&mut String> {
         match self {
-            Self::User { text, .. } | Self::Agent { text } | Self::Thought { text } => Some(text),
+            Self::User { text, .. }
+            | Self::Agent { text, .. }
+            | Self::Thought { text }
+            | Self::Relayed { text } => Some(text),
             Self::Tool { .. } | Self::Permission { .. } | Self::Notice { .. } => None,
         }
     }
@@ -350,6 +408,7 @@ impl Entry {
             Self::User { .. } => "user",
             Self::Agent { .. } => "agent",
             Self::Thought { .. } => "thought",
+            Self::Relayed { .. } => "relayed",
             Self::Tool { .. } => "tool",
             Self::Permission { .. } => "permission",
             Self::Notice { .. } => "notice",
@@ -1379,6 +1438,19 @@ pub struct SessionOption {
     pub description: Option<String>,
     pub category: OptionCategory,
     pub kind: OptionControl,
+    /// Which choice stands for the agent's default and what it resolves
+    /// to, when the agent says (OpenSpec change `agents-ui-reference-gaps`,
+    /// decision 7); left out when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<OptionDefault>,
+}
+
+/// A select option's `choice` that stands for the agent's default, which
+/// is `resolves_to` (a choice's value).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OptionDefault {
+    pub choice: String,
+    pub resolves_to: String,
 }
 
 /// What an option is about; a category Brindle doesn't know keeps its name,
@@ -1509,11 +1581,14 @@ pub enum Event {
         id: EntryId,
         entry: Entry,
     },
-    /// More text for a user, agent or thought entry.
+    /// More text for a user, agent, thought or relayed entry.
     Appended {
         id: EntryId,
         text: String,
     },
+    /// A link cited in an agent message, after the text it supports
+    /// (OpenSpec change `agents-ui-reference-gaps`, decision 3).
+    Cited { id: EntryId, citation: Citation },
     /// A tool call's fields that changed. `locations` replaces the list
     /// whole; `input` and `result` are left out when unchanged, `null` when
     /// cleared.
@@ -1621,6 +1696,7 @@ impl Event {
         match self {
             Self::Added { .. } => "added",
             Self::Appended { .. } => "appended",
+            Self::Cited { .. } => "cited",
             Self::ToolChanged { .. } => "tool_changed",
             Self::ToolItems { .. } => "tool_items",
             Self::ToolOutput { .. } => "tool_output",

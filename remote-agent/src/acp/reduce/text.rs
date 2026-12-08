@@ -263,7 +263,7 @@ mod tests {
         agent.feed(&said("Hel"));
         agent.feed(&titled(json!("Greeting")));
         agent.feed(&said("lo"));
-        assert_eq!(agent.last_entry().1, Entry::Agent { text: "Hello".into() });
+        assert_eq!(agent.last_entry().1, Entry::agent("Hello"));
         agent.end(id, "end_turn");
         assert_eq!(title_of(&agent), Some("Greeting"));
     }

@@ -261,7 +261,7 @@ pub(super) fn blocks_of(id: EntryId, entry: &Entry, rendered: &[Part], thought_o
                 body: BlockBody::AgentPart { block: part.block.clone(), continues: part.continues },
             })
             .collect(),
-        Entry::Thought { .. } => {
+        Entry::Thought { .. } | Entry::Relayed { .. } => {
             let blocks = rendered.iter().map(|part| part.block.clone()).collect();
             one(BlockBody::Thought { blocks, open: thought_open })
         }
@@ -306,8 +306,8 @@ pub(super) fn render_entry(entry: &Entry) -> Option<(Vec<Part>, bool)> {
     // A thought is one list item (a collapsible can't span items), so its
     // long tables and lists stay whole.
     let (text, render): (&String, fn(&str) -> Vec<Part>) = match entry {
-        Entry::Agent { text } => (text, markdown::render),
-        Entry::Thought { text } => (text, markdown::render_whole),
+        Entry::Agent { text, .. } => (text, markdown::render),
+        Entry::Thought { text } | Entry::Relayed { text } => (text, markdown::render_whole),
         Entry::User { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => return None,
     };
     Some(match std::panic::catch_unwind(|| render(text)) {
@@ -427,7 +427,7 @@ impl ChatModel {
                 rows: (0..attachments.len()).map(|index| self.row_state(id, index).clone()).collect(),
                 ..ToolDraw::default()
             },
-            Entry::Agent { .. } | Entry::Thought { .. } | Entry::Notice { .. } => ToolDraw::default(),
+            Entry::Agent { .. } | Entry::Thought { .. } | Entry::Relayed { .. } | Entry::Notice { .. } => ToolDraw::default(),
         }
     }
 
@@ -462,7 +462,7 @@ impl ChatModel {
                         | Entry::Permission { .. }
                         | Entry::User { .. }
                         | Entry::Agent { .. }
-                        | Entry::Thought { .. }
+                        | Entry::Thought { .. } | Entry::Relayed { .. }
                         | Entry::Notice { .. },
                         _,
                     ) => false,
@@ -521,7 +521,7 @@ impl ChatModel {
                     ),
                     Entry::User { .. }
                     | Entry::Agent { .. }
-                    | Entry::Thought { .. }
+                    | Entry::Thought { .. } | Entry::Relayed { .. }
                     | Entry::Permission { .. }
                     | Entry::Notice { .. } => RowState::Nothing,
                 };
@@ -540,7 +540,7 @@ impl ChatModel {
     pub fn tool_copy_text(&self, entry: EntryId, item: usize) -> Option<String> {
         match self.held(entry)? {
             Entry::Tool { content, .. } => content.get(item).map(tool::copy_text),
-            Entry::User { .. } | Entry::Agent { .. } | Entry::Thought { .. } | Entry::Permission { .. } | Entry::Notice { .. } => {
+            Entry::User { .. } | Entry::Agent { .. } | Entry::Thought { .. } | Entry::Relayed { .. } | Entry::Permission { .. } | Entry::Notice { .. } => {
                 None
             }
         }
@@ -550,7 +550,7 @@ impl ChatModel {
     pub fn tool_whole(&self, entry: EntryId, item: usize) -> Option<tool::WholeItem> {
         match self.held(entry)? {
             Entry::Tool { content, .. } => content.get(item).and_then(tool::whole_item),
-            Entry::User { .. } | Entry::Agent { .. } | Entry::Thought { .. } | Entry::Permission { .. } | Entry::Notice { .. } => {
+            Entry::User { .. } | Entry::Agent { .. } | Entry::Thought { .. } | Entry::Relayed { .. } | Entry::Permission { .. } | Entry::Notice { .. } => {
                 None
             }
         }
@@ -681,8 +681,8 @@ impl ChatModel {
     /// `copy_last_agent_message`: the latest agent message's text.
     pub fn last_agent_message(&self) -> Option<&str> {
         self.entries.iter().rev().find_map(|(_, entry)| match entry {
-            Entry::Agent { text } => Some(text.as_str()),
-            Entry::User { .. } | Entry::Thought { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => {
+            Entry::Agent { text, .. } => Some(text.as_str()),
+            Entry::User { .. } | Entry::Thought { .. } | Entry::Relayed { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => {
                 None
             }
         })
@@ -701,8 +701,8 @@ impl ChatModel {
     pub fn message_text(&self, id: EntryId) -> Option<&str> {
         let index = self.entries.binary_search_by_key(&id, |(own, _)| *own).ok()?;
         match &self.entries[index].1 {
-            Entry::Agent { text } | Entry::User { text, .. } => Some(text),
-            Entry::Thought { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => None,
+            Entry::Agent { text, .. } | Entry::User { text, .. } => Some(text),
+            Entry::Thought { .. } | Entry::Relayed { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => None,
         }
     }
 
@@ -715,7 +715,7 @@ impl ChatModel {
         let mut held = HeldText::default();
         for (_, entry) in &self.entries {
             held.entries += match entry {
-                Entry::User { text, .. } | Entry::Agent { text } | Entry::Thought { text } => text.len(),
+                Entry::User { text, .. } | Entry::Agent { text, .. } | Entry::Thought { text } | Entry::Relayed { text } => text.len(),
                 Entry::Tool { content, .. } => content
                     .iter()
                     .map(|item| match item {

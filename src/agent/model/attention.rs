@@ -167,7 +167,7 @@ impl ChatModel {
                 Entry::Tool { title, status: ToolStatus::InProgress, .. } => return Some(title),
                 Entry::Tool { .. }
                 | Entry::Agent { .. }
-                | Entry::Thought { .. }
+                | Entry::Thought { .. } | Entry::Relayed { .. }
                 | Entry::Permission { .. }
                 | Entry::Notice { .. } => {}
             }
@@ -239,7 +239,7 @@ impl ChatModel {
                 Entry::Permission { outcome: Some(_), .. }
                 | Entry::User { .. }
                 | Entry::Agent { .. }
-                | Entry::Thought { .. }
+                | Entry::Thought { .. } | Entry::Relayed { .. }
                 | Entry::Tool { .. }
                 | Entry::Notice { .. },
             )
@@ -257,7 +257,7 @@ impl ChatModel {
             Entry::Tool { .. }
             | Entry::User { .. }
             | Entry::Agent { .. }
-            | Entry::Thought { .. }
+            | Entry::Thought { .. } | Entry::Relayed { .. }
             | Entry::Permission { .. }
             | Entry::Notice { .. } => None,
         })

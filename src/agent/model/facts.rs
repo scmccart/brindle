@@ -57,7 +57,7 @@ impl Facts {
                 let tool = call.as_ref().and_then(|call| self.newest_tool.get(call)).copied();
                 self.pending.insert(id, Pending { buttons: buttons(options).into_iter().map(|b| b.id).collect(), tool });
             }
-            Entry::Permission { outcome: Some(_), .. } | Entry::Agent { .. } | Entry::Thought { .. } | Entry::Notice { .. } => {}
+            Entry::Permission { outcome: Some(_), .. } | Entry::Agent { .. } | Entry::Thought { .. } | Entry::Relayed { .. } | Entry::Notice { .. } => {}
         }
         self.status(id, entry);
     }
@@ -79,7 +79,7 @@ impl Facts {
             Entry::Permission { outcome: Some(_), .. } => {
                 self.pending.remove(&id);
             }
-            Entry::User { .. } | Entry::Agent { .. } | Entry::Thought { .. } | Entry::Tool { .. } | Entry::Notice { .. } => {}
+            Entry::User { .. } | Entry::Agent { .. } | Entry::Thought { .. } | Entry::Relayed { .. } | Entry::Tool { .. } | Entry::Notice { .. } => {}
         }
         self.status(id, entry);
     }
@@ -99,7 +99,7 @@ impl Facts {
             Entry::Tool { .. }
             | Entry::User { .. }
             | Entry::Agent { .. }
-            | Entry::Thought { .. }
+            | Entry::Thought { .. } | Entry::Relayed { .. }
             | Entry::Permission { .. }
             | Entry::Notice { .. } => {
                 self.unfinished.remove(&id);

@@ -1104,7 +1104,7 @@ mod tests {
         let last_agent = agent.events.iter().rev().find_map(|event| match event {
             Event::Agent { state } => Some(state.clone()),
             Event::Added { .. }
-            | Event::Appended { .. }
+            | Event::Appended { .. } | Event::Cited { .. }
             | Event::ToolChanged { .. }
             | Event::ToolItems { .. }
             | Event::ToolOutput { .. }
@@ -1591,7 +1591,7 @@ mod tests {
         assert_eq!(*agent.turn_state(), ended(StopReason::EndTurn), "no turn");
         // A live chunk afterwards is a new entry, not the old run's.
         agent.feed(&said("Back."));
-        assert!(matches!(agent.last_entry().1, Entry::Agent { text } if text == "Back."));
+        assert!(matches!(agent.last_entry().1, Entry::Agent { text, .. } if text == "Back."));
     }
 
     #[test]
@@ -1736,7 +1736,8 @@ mod tests {
                 },
                 Entry::user("hi"),
                 Entry::Agent {
-                    text: "hello".into()
+                    text: "hello".into(),
+                    citations: Vec::new()
                 },
             ]
         );

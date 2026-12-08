@@ -802,7 +802,7 @@ mod tests {
                     Entry::Notice { weight, .. } => Some(weight),
                     Entry::User { .. }
                     | Entry::Agent { .. }
-                    | Entry::Thought { .. }
+                    | Entry::Thought { .. } | Entry::Relayed { .. }
                     | Entry::Tool { .. }
                     | Entry::Permission { .. } => None,
                 })

@@ -123,7 +123,7 @@ pub fn has_detail(entry: &Entry) -> bool {
                 || input.is_some()
                 || result.is_some()
         }
-        Entry::User { .. } | Entry::Agent { .. } | Entry::Thought { .. } | Entry::Permission { .. } | Entry::Notice { .. } => {
+        Entry::User { .. } | Entry::Agent { .. } | Entry::Thought { .. } | Entry::Relayed { .. } | Entry::Permission { .. } | Entry::Notice { .. } => {
             false
         }
     }
@@ -787,7 +787,7 @@ mod tests {
         assert_eq!(parts[1], DetailPart::Raw { which: Raw::Input, code: Code::new(Some("input".into()), "{\"patch\":1}".into()) });
         assert_eq!(parts[2], DetailPart::Raw { which: Raw::Result, code: Code::new(Some("result".into()), "done".into()) });
         assert!(detail(&tool(Vec::new())).is_empty());
-        assert!(detail(&Entry::Agent { text: "x".into() }).is_empty());
+        assert!(detail(&Entry::agent("x")).is_empty());
     }
 
     /// OpenSpec change `agents-markdown-long-blocks`, decision 7: the view

@@ -87,7 +87,7 @@ pub(in crate::acp) fn tool_index(transcript: &Transcript, epoch: EntryId) -> BTr
             Entry::Tool { call, .. } => Some((call.clone(), id)),
             Entry::User { .. }
             | Entry::Agent { .. }
-            | Entry::Thought { .. }
+            | Entry::Thought { .. } | Entry::Relayed { .. }
             | Entry::Permission { .. }
             | Entry::Notice { .. } => None,
         })
@@ -1133,7 +1133,7 @@ mod tests {
             .filter_map(|event| match event {
                 Event::ToolChanged { status, .. } => *status,
                 Event::Added { .. }
-                | Event::Appended { .. }
+                | Event::Appended { .. } | Event::Cited { .. }
                 | Event::ToolItems { .. }
                 | Event::ToolOutput { .. }
                 | Event::Answered { .. }

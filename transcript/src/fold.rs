@@ -2,7 +2,7 @@ use std::fmt;
 
 use crate::output::output_fields_len;
 use crate::{
-    AgentState, Conversation, Entry, EntryId, Event, Kept, Plan, SessionOption, SlashCommand, Slot,
+    AgentState, Conversation, Entry, EntryId, Event, Kept, MAX_CITATIONS, Plan, SessionOption, SlashCommand, Slot,
     StopReason, TEXT_CHUNK, ToolItem, Transcript, Trim, TurnState, Window,
 };
 
@@ -15,6 +15,13 @@ pub enum FoldError {
     UnknownEntry { id: EntryId },
     /// An `Appended` for an entry with no text to grow.
     NotAppendable { id: EntryId },
+    /// A `Cited` for an entry that isn't an agent message.
+    NotAnAgentMessage { id: EntryId },
+    /// A `Cited` whose `at` is past the message's text, or not on a
+    /// character boundary of it.
+    CitationOutOfRange { id: EntryId, at: u64, len: u64 },
+    /// A `Cited` past [`MAX_CITATIONS`] for one message.
+    TooManyCitations { id: EntryId },
     /// A `ToolChanged`, `ToolItems` or `ToolOutput` for an entry that isn't
     /// a tool call.
     NotATool { id: EntryId },
@@ -62,6 +69,17 @@ impl fmt::Display for FoldError {
             }
             Self::UnknownEntry { id } => write!(f, "there is no entry {id}"),
             Self::NotAppendable { id } => write!(f, "entry {id} has no text to append to"),
+            Self::NotAnAgentMessage { id } => {
+                write!(f, "entry {id} isn't an agent message, so it can't cite a link")
+            }
+            Self::CitationOutOfRange { id, at, len } => write!(
+                f,
+                "agent message {id} cites a link at byte {at}, outside its {len} bytes of text"
+            ),
+            Self::TooManyCitations { id } => write!(
+                f,
+                "agent message {id} cites more than {MAX_CITATIONS} links"
+            ),
             Self::NotATool { id } => write!(f, "entry {id} isn't a tool call"),
             Self::ItemsOutOfRange { id, from, len } => write!(
                 f,
@@ -180,6 +198,28 @@ impl Transcript {
                 let grown = escaped_len(text);
                 kept.size += grown;
                 self.size += grown;
+            }
+            Event::Cited { id, citation } => {
+                let kept = self.kept_mut(*id)?;
+                let Entry::Agent { text, citations } = &mut kept.entry else {
+                    return Err(FoldError::NotAnAgentMessage { id: *id });
+                };
+                let len = text.len() as u64;
+                let on_boundary = usize::try_from(citation.at).is_ok_and(|at| text.is_char_boundary(at));
+                if citation.at > len || !on_boundary {
+                    return Err(FoldError::CitationOutOfRange {
+                        id: *id,
+                        at: citation.at,
+                        len,
+                    });
+                }
+                if citations.len() >= MAX_CITATIONS {
+                    return Err(FoldError::TooManyCitations { id: *id });
+                }
+                citations.push(citation.clone());
+                let (was, size) = (kept.size, kept.entry.measure());
+                kept.size = size;
+                self.size = self.size - was + size;
             }
             Event::ToolChanged {
                 id,
@@ -548,6 +588,7 @@ impl Transcript {
 pub(crate) fn entry_change(event: &Event) -> Option<EntryId> {
     match event {
         Event::Appended { id, .. }
+        | Event::Cited { id, .. }
         | Event::ToolChanged { id, .. }
         | Event::ToolItems { id, .. }
         | Event::ToolOutput { id, .. }
@@ -624,6 +665,87 @@ mod tests {
         let entries: Vec<_> = transcript.entries().collect();
         assert_eq!(entries, [(EntryId(1), &agent("Hello!"))]);
         assert_eq!(transcript.next_id(), EntryId(2));
+    }
+
+    /// A relayed entry is a text entry: appends grow it.
+    #[test]
+    fn a_relayed_entry_grows_by_appends() {
+        let transcript = fold(&[
+            added(1, Entry::Relayed { text: "[Request".into() }),
+            Event::Appended {
+                id: EntryId(1),
+                text: " interrupted]".into(),
+            },
+        ])
+        .unwrap();
+        let entries: Vec<_> = transcript.entries().collect();
+        assert_eq!(entries, [(EntryId(1), &Entry::Relayed { text: "[Request interrupted]".into() })]);
+    }
+
+    fn cite(id: u64, at: u64) -> Event {
+        Event::Cited {
+            id: EntryId(id),
+            citation: Citation {
+                at,
+                uri: "https://docs.rs".into(),
+                name: "docs.rs".into(),
+                title: None,
+                description: None,
+            },
+        }
+    }
+
+    /// OpenSpec change `agents-ui-reference-gaps`, decision 3: a citation
+    /// goes on an agent message at a character boundary of its text, the
+    /// end included, and counts in the entry's size; the fold refuses one
+    /// past the end, inside a character, on another kind of entry, or past
+    /// `MAX_CITATIONS`, changing nothing.
+    #[test]
+    fn a_citation_goes_on_an_agent_message_within_its_text() {
+        let mut transcript = fold(&[added(1, agent("é and")), added(2, Entry::Relayed { text: "x".into() })]).unwrap();
+        let before = transcript.encoded_len();
+        transcript.apply(&cite(1, 0)).unwrap();
+        transcript.apply(&cite(1, 6)).unwrap();
+        let (_, entry) = transcript.entries().next().unwrap();
+        assert_eq!(entry.citations().iter().map(|citation| citation.at).collect::<Vec<_>>(), [0, 6]);
+        assert!(transcript.encoded_len() > before, "the citations count");
+        let size: usize = transcript.entries().map(|(_, entry)| entry.measure()).sum();
+        assert_eq!(transcript.encoded_len(), size);
+
+        let held = transcript.clone();
+        let refusals = [
+            (cite(1, 7), FoldError::CitationOutOfRange { id: EntryId(1), at: 7, len: 6 }),
+            (cite(1, 1), FoldError::CitationOutOfRange { id: EntryId(1), at: 1, len: 6 }),
+            (cite(2, 0), FoldError::NotAnAgentMessage { id: EntryId(2) }),
+            (cite(3, 0), FoldError::UnknownEntry { id: EntryId(3) }),
+        ];
+        for (event, error) in refusals {
+            assert_eq!(transcript.apply(&event), Err(error), "{event:?}");
+            assert_eq!(transcript, held);
+        }
+        for _ in 2..MAX_CITATIONS {
+            transcript.apply(&cite(1, 6)).unwrap();
+        }
+        assert_eq!(transcript.apply(&cite(1, 6)), Err(FoldError::TooManyCitations { id: EntryId(1) }));
+    }
+
+    /// A replay sends each citation after the piece reaching its `at`, so
+    /// a long agent message with citations through it folds back to the
+    /// same entry, and so does every page of it.
+    #[test]
+    fn an_agent_message_with_citations_replays_to_the_same_entry() {
+        let text = "ab".repeat(TEXT_CHUNK);
+        let ats = [0, 3, TEXT_CHUNK as u64, TEXT_CHUNK as u64 + 1, 2 * TEXT_CHUNK as u64, text.len() as u64];
+        let mut events = vec![added(1, agent(&text))];
+        events.extend(ats.iter().map(|&at| cite(1, at)));
+        let transcript = fold(&events).unwrap();
+        let replay = transcript.replay();
+        assert!(replay.iter().filter(|event| matches!(event, Event::Appended { .. })).count() == 1);
+        assert_eq!(fold(&replay).unwrap(), transcript);
+        for budget in [0, 1024, PAGE_BYTES] {
+            let page = fold(&transcript.page(budget)).unwrap();
+            assert_eq!(page.entries().collect::<Vec<_>>(), transcript.entries().collect::<Vec<_>>());
+        }
     }
 
     /// OpenSpec change `agents-absorb-cost`: the zone copies the entries a

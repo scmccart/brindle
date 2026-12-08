@@ -1938,7 +1938,7 @@ mod tests {
         assert!(
             entries(&restored)
                 .iter()
-                .any(|e| matches!(e, Entry::Agent { text } if text == "!"))
+                .any(|e| matches!(e, Entry::Agent { text, .. } if text == "!"))
         );
     }
 

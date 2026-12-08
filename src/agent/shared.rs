@@ -211,6 +211,7 @@ impl AgentShared {
         let before = match event {
             Event::Appended { id, .. } => self.transcript.entry(*id).map(text_len),
             Event::Added { .. }
+            | Event::Cited { .. }
             | Event::ToolChanged { .. }
             | Event::ToolItems { .. }
             | Event::ToolOutput { .. }
@@ -237,7 +238,7 @@ impl AgentShared {
         // is nothing the zone shows to redraw.
         let held = |id: &EntryId| self.transcript.entry(*id).is_some();
         match event {
-            Event::Appended { id, .. }
+            Event::Appended { id, .. } | Event::Cited { id, .. }
             | Event::ToolChanged { id, .. }
             | Event::ToolItems { id, .. }
             | Event::ToolOutput { id, .. }
@@ -247,7 +248,8 @@ impl AgentShared {
             Event::Appended { id, .. } => changes.appended(*id, before.unwrap_or(0)),
             Event::ToolItems { id, from, .. } => changes.tool_content(*id, Dirty::ToolItems { from: *from as usize }),
             Event::ToolOutput { id, item, .. } => changes.tool_content(*id, Dirty::Output { item: *item as usize }),
-            Event::ToolChanged { id, .. } | Event::Answered { id, .. } => changes.replaced(*id),
+            // A citation redraws its message (`agents-ui-reference-gaps`).
+            Event::ToolChanged { id, .. } | Event::Answered { id, .. } | Event::Cited { id, .. } => changes.replaced(*id),
             Event::Queue { .. } => changes.slot_changed = true,
             // The conversation decides whether a continue is offered.
             Event::Turn { .. } | Event::Agent { .. } | Event::Conversation { .. } => changes.turn_or_agent = true,
@@ -294,7 +296,7 @@ impl AgentShared {
 /// without one.
 fn text_len(entry: &Entry) -> usize {
     match entry {
-        Entry::User { text, .. } | Entry::Agent { text } | Entry::Thought { text } => text.len(),
+        Entry::User { text, .. } | Entry::Agent { text, .. } | Entry::Thought { text } | Entry::Relayed { text } => text.len(),
         Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => 0,
     }
 }
@@ -316,7 +318,7 @@ mod tests {
     }
 
     fn agent(text: &str) -> Entry {
-        Entry::Agent { text: text.into() }
+        Entry::agent(text)
     }
 
     fn permission() -> Entry {
@@ -605,6 +607,7 @@ mod tests {
             description: None,
             category: OptionCategory::Mode,
             kind: OptionControl::Select { current: "auto".into(), choices: vec![choice("auto"), choice("plan")] },
+            default: None,
         };
         Event::Options { options: vec![mode] }
     }

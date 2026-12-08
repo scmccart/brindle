@@ -437,7 +437,7 @@ mod tests {
     }
 
     fn added(id: u64, text: &str) -> Value {
-        Event::Added { id: EntryId(id), entry: Entry::Agent { text: text.into() } }.to_value()
+        Event::Added { id: EntryId(id), entry: Entry::agent(text) }.to_value()
     }
 
     /// 4.4: a burst of folds leaves one `Changed` queued, whose changes
@@ -656,7 +656,7 @@ mod tests {
             .transcript()
             .entries()
             .map(|(id, entry)| match entry {
-                Entry::Agent { text } => format!("{}:{text}", id.0),
+                Entry::Agent { text, .. } => format!("{}:{text}", id.0),
                 other => format!("{}:{other:?}", id.0),
             })
             .collect()

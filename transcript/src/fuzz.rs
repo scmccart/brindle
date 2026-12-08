@@ -99,14 +99,36 @@ fn outcome(rng: &mut XorShift) -> PermissionOutcome {
     }
 }
 
+/// A citation at a character boundary of `text` (its end included), with
+/// or without its optional fields.
+fn citation(rng: &mut XorShift, text: &str) -> Citation {
+    let bounds: Vec<usize> = (0..=text.len()).filter(|&at| text.is_char_boundary(at)).collect();
+    Citation {
+        at: bounds[rng.below(bounds.len())] as u64,
+        uri: text_or_short(rng),
+        name: short_text(rng),
+        title: rng.chance(2).then(|| short_text(rng)),
+        description: rng.chance(2).then(|| short_text(rng)),
+    }
+}
+
+fn text_or_short(rng: &mut XorShift) -> String {
+    if rng.chance(2) { "https://docs.rs/serde".into() } else { short_text(rng) }
+}
+
 fn entry(rng: &mut XorShift) -> Entry {
-    match rng.below(6) {
+    match rng.below(7) {
         0 => Entry::User {
             text: text(rng),
             attachments: attachments(rng),
         },
-        1 => Entry::Agent { text: text(rng) },
+        1 => {
+            let text = text(rng);
+            let citations = (0..rng.below(3)).map(|_| citation(rng, &text)).collect();
+            Entry::Agent { text, citations }
+        }
         2 => Entry::Thought { text: text(rng) },
+        6 => Entry::Relayed { text: text(rng) },
         3 => Entry::Tool {
             // A few calls, so permissions name them.
             call: CALLS[rng.below(CALLS.len())].into(),
@@ -445,6 +467,10 @@ pub(crate) fn session_option(rng: &mut XorShift) -> SessionOption {
         description: rng.chance(2).then(|| short_text(rng)),
         category,
         kind,
+        default: rng.chance(3).then(|| OptionDefault {
+            choice: short_text(rng),
+            resolves_to: short_text(rng),
+        }),
     }
 }
 
@@ -518,7 +544,7 @@ fn tool_changed(rng: &mut XorShift, id: EntryId) -> Event {
 /// Any event, with ids near the log's, valid or not.
 fn event(rng: &mut XorShift, near: u64) -> Event {
     let id = EntryId(near.saturating_sub(3) + rng.below(6) as u64);
-    match rng.below(17) {
+    match rng.below(18) {
         0 => Event::Added {
             id,
             entry: entry(rng),
@@ -561,6 +587,13 @@ fn event(rng: &mut XorShift, near: u64) -> Event {
         },
         14 => Event::Plan { plan: plan(rng) },
         15 => Event::PlanRemoved { id: plan_id(rng) },
+        16 => Event::Cited {
+            id,
+            citation: Citation {
+                at: rng.below(40) as u64,
+                ..citation(rng, "")
+            },
+        },
         _ => Event::Window {
             from: id,
             earlier: rng.below(4) as u64,
@@ -600,12 +633,23 @@ fn step(rng: &mut XorShift, transcript: &mut Transcript) -> Option<Event> {
             let (id, _) = ids.iter().rev().find(|(_, entry)| {
                 matches!(
                     entry,
-                    Entry::User { .. } | Entry::Agent { .. } | Entry::Thought { .. }
+                    Entry::User { .. }
+                        | Entry::Agent { .. }
+                        | Entry::Thought { .. }
+                        | Entry::Relayed { .. }
                 )
             })?;
-            Event::Appended {
-                id: *id,
-                text: text(rng),
+            match (rng.below(3), ids.iter().rev().find(|(_, entry)| matches!(entry, Entry::Agent { .. }))) {
+                (0, Some((agent, Entry::Agent { text, citations }))) if citations.len() < MAX_CITATIONS => {
+                    Event::Cited {
+                        id: *agent,
+                        citation: citation(rng, text),
+                    }
+                }
+                _ => Event::Appended {
+                    id: *id,
+                    text: text(rng),
+                },
             }
         }
         4 => {

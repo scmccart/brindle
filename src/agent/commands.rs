@@ -801,6 +801,7 @@ mod tests {
             description: None,
             category,
             kind: OptionControl::Select { current: current.into(), choices },
+            default: None,
         }
     }
 
@@ -811,6 +812,7 @@ mod tests {
             description: None,
             category: OptionCategory::Other { name: "speed".into() },
             kind: OptionControl::Toggle { on },
+            default: None,
         }
     }
 

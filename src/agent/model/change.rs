@@ -274,8 +274,8 @@ impl ChatModel {
         Some(match (dirty, own, source) {
             (
                 Dirty::Appended { from_byte },
-                Entry::User { text: own, .. } | Entry::Agent { text: own } | Entry::Thought { text: own },
-                Entry::User { text, .. } | Entry::Agent { text } | Entry::Thought { text },
+                Entry::User { text: own, .. } | Entry::Agent { text: own, .. } | Entry::Thought { text: own },
+                Entry::User { text, .. } | Entry::Agent { text, .. } | Entry::Thought { text },
             ) if own.len() == from_byte && text.is_char_boundary(from_byte) => {
                 Copied::Tail { from_byte, text: text[from_byte..].to_string() }
             }
@@ -335,7 +335,7 @@ impl ChatModel {
                     Entry::Tool { content, .. } => text_indices(content).map(|item| (*id, item)).collect(),
                     Entry::User { .. }
                     | Entry::Agent { .. }
-                    | Entry::Thought { .. }
+                    | Entry::Thought { .. } | Entry::Relayed { .. }
                     | Entry::Permission { .. }
                     | Entry::Notice { .. } => Vec::new(),
                 })
@@ -452,7 +452,7 @@ impl ChatModel {
         let mark = match (copied, own) {
             (
                 Copied::Tail { from_byte, text },
-                Entry::User { text: own, .. } | Entry::Agent { text: own } | Entry::Thought { text: own },
+                Entry::User { text: own, .. } | Entry::Agent { text: own, .. } | Entry::Thought { text: own },
             ) if own.len() == from_byte => {
                 own.push_str(&text);
                 self.undrawn.outputs.remove(&id);
@@ -642,7 +642,7 @@ impl ChatModel {
     fn render_text(&mut self, id: EntryId, item: usize) {
         let source = match self.held(id) {
             Some(Entry::Tool { content, .. }) => content.get(item).and_then(text_of).map(str::to_string),
-            Some(Entry::User { .. } | Entry::Agent { .. } | Entry::Thought { .. } | Entry::Permission { .. } | Entry::Notice { .. })
+            Some(Entry::User { .. } | Entry::Agent { .. } | Entry::Thought { .. } | Entry::Relayed { .. } | Entry::Permission { .. } | Entry::Notice { .. })
             | None => None,
         };
         let Some(source) = source else {
@@ -709,7 +709,7 @@ impl ChatModel {
                 }
                 return splices;
             }
-            Entry::User { .. } | Entry::Thought { .. } | Entry::Notice { .. } => (range, self.draw_entry(id, entry, open)),
+            Entry::User { .. } | Entry::Thought { .. } | Entry::Relayed { .. } | Entry::Notice { .. } => (range, self.draw_entry(id, entry, open)),
         };
         let count = fresh.len();
         self.blocks.splice(range.clone(), fresh);
@@ -929,7 +929,7 @@ mod tests {
         zone.model.absorb(copy);
 
         // A tail the zone's text doesn't end where: the entry whole.
-        if let Entry::Agent { text } = &mut zone.model.entries[1].1 {
+        if let Entry::Agent { text, .. } = &mut zone.model.entries[1].1 {
             text.push('!');
         }
         fold(&mut zone, &[appended(2, " you")]);

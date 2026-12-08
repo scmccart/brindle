@@ -24,7 +24,9 @@
 //!   event kinds and the values of every closed enum inside an event are
 //!   protocol 4's, pinned by `tests/fixtures/v4/`. Protocol 4's forms
 //!   freeze with the release that first ships it; until then the `agents-*`
-//!   changes amend them in place. Once shipped, an event may only gain
+//!   changes amend them in place (the latest, `agents-ui-reference-gaps`:
+//!   [`Entry::Relayed`], [`Event::Cited`] with an agent entry's
+//!   `citations`, and [`SessionOption`]'s `default`). Once shipped, an event may only gain
 //!   optional fields, defaulted and omitted when unset;
 //!   [`Event::from_value`] ignores fields it doesn't know, and an unknown
 //!   kind or value is a [`DecodeError`].
@@ -55,7 +57,7 @@ mod harness;
 pub use event::{
     AgentState, StartStage, Attachment, AttachmentId, IMAGE_HEAD, IMAGE_LIMIT, ImageType, MAX_ATTACHMENT_NAME,
     MAX_ATTACHMENTS, PROMPT_IMAGES, UPLOAD_LIMIT, image_type,
-    CALL_LIMIT, ContentBudget, ContextUsage, Continuation, Conversation, Cost, DecodeError, DiffLine,
+    CALL_LIMIT, Citation, MAX_CITATIONS, OptionDefault, ContentBudget, ContextUsage, Continuation, Conversation, Cost, DecodeError, DiffLine,
     ENTRY_FRAMING, Entry, EntryId, Event, Exit, FileChange, FileOp, HUNK_FRAMING, HoldReason, Hunk,
     ITEM_LIMIT, ItemStatus, LINE_FRAMING, Location, LoginKind, LoginMethod, MAX_CHOICES,
     MAX_COMMANDS, MAX_EVENT, MAX_ITEMS, MAX_LOCATIONS, MAX_OPTIONS, MAX_PATH, MAX_PLAN_ITEMS,

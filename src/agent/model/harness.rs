@@ -156,7 +156,7 @@ pub(super) fn user_with(text: &str, attachments: Vec<crate::agent::transcript::A
 }
 
 pub(super) fn agent(text: &str) -> Entry {
-    Entry::Agent { text: text.into() }
+    Entry::agent(text)
 }
 
 pub(super) fn thought(text: &str) -> Entry {
@@ -359,6 +359,7 @@ pub(super) fn with_lists() -> Zone {
         description: None,
         category,
         kind: OptionControl::Select { current: current.into(), choices },
+        default: None,
     };
     let options = vec![
         select("mode", "Mode", OptionCategory::Mode, "auto", vec![choice("auto", "Auto"), choice("plan", "Plan")]),
@@ -369,6 +370,7 @@ pub(super) fn with_lists() -> Zone {
             description: None,
             category: OptionCategory::Other { name: "speed".into() },
             kind: OptionControl::Toggle { on: false },
+            default: None,
         },
     ];
     zone.feed(&[
@@ -399,8 +401,8 @@ pub(super) fn in_step(model: &ChatModel) {
     assert_eq!(model.rendered.keys().copied().collect::<Vec<_>>(), markdown);
     for (id, entry) in &model.entries {
         match entry {
-            Entry::Agent { text } => assert_eq!(model.rendered[id], markdown::render(text), "entry {id}"),
-            Entry::Thought { text } => assert_eq!(model.rendered[id], markdown::render_whole(text), "entry {id}"),
+            Entry::Agent { text, .. } => assert_eq!(model.rendered[id], markdown::render(text), "entry {id}"),
+            Entry::Thought { text } | Entry::Relayed { text } => assert_eq!(model.rendered[id], markdown::render_whole(text), "entry {id}"),
             Entry::User { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => {}
         }
     }
