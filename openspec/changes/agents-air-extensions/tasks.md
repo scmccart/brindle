@@ -136,7 +136,7 @@ The user answered design.md's open questions 1 to 11 by 2026-12-06. Before start
 
 ## 7. Manual checks
 
-- [ ] 7.1 Add to `docs/manual-checks/README.md` the checks only a person can make: pressing the predicted prompt's button, a compaction line and an alert's Retry with a real pointer, reaching the suggestion with real Tab and enter, and the look of a failure alert, a compaction line, the suggestion button (a long prediction scrolling sideways), the `Recommended` mark and a full access mode's value. Verify each item names its steps and the expected look.
+- [x] 7.1 Add to `docs/manual-checks/README.md` the checks only a person can make: pressing the predicted prompt's button, a compaction line and an alert's Retry with a real pointer, reaching the suggestion with real Tab and enter, and the look of a failure alert, a compaction line, the suggestion button (a long prediction scrolling sideways), the `Recommended` mark and a full access mode's value. Verify each item names its steps and the expected look.
 - [ ] 7.2 **In the main session**, ask the brindle-windows session (or the user, with `scripts/run-throwaway.sh`) to run a real Claude agent zone through:
   - the model and effort selectors (no `Default`, and the effort Claude reports in `/status`);
   - an Edit and a Write with approvals;
