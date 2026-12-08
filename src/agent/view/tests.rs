@@ -2160,7 +2160,7 @@ fn shift_enter_adds_a_line_and_enter_sends_both_as_one_prompt() {
         ended(StopReason::EndTurn),
     ]);
     assert_eq!(f.draft(), "", "the answered prompt left the input");
-    let said = f.zone.agent.read_with(f.cx, |agent, _| agent.model().last_agent_message().map(str::to_string));
+    let said = f.zone.agent.read_with(f.cx, |agent, _| agent.model().last_agent_message());
     assert_eq!(said.as_deref(), Some("first\nsecond"));
 }
 

@@ -269,6 +269,19 @@ pub struct RunStyle {
     pub code: bool,
     /// Secondary text, in the muted foreground.
     pub muted: bool,
+    /// A citation's chip (Inline Citation): the secondary surface and
+    /// foreground at the `xs` size ([`Inline::cite`]).
+    pub citation: bool,
+}
+
+/// A citation over a range of an [`Inline`]'s text, in bytes: its chip's
+/// label, and what its card shows and a press asks the owner with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InlineCitation {
+    pub range: Range<usize>,
+    pub target: SharedString,
+    pub title: Option<SharedString>,
+    pub description: Option<SharedString>,
 }
 
 /// A link over a range of an [`Inline`]'s text, in bytes.
@@ -288,6 +301,7 @@ pub struct Inline {
     text: SharedString,
     runs: Vec<(usize, RunStyle)>,
     links: Vec<InlineLink>,
+    citations: Vec<InlineCitation>,
 }
 
 /// Why [`Inline::new`] refused its parts.
@@ -362,7 +376,7 @@ impl Inline {
                 second: pair[1].range.clone(),
             });
         }
-        Ok(Self { text, runs, links })
+        Ok(Self { text, runs, links, citations: Vec::new() })
     }
 
     /// Text in one unstyled run, with no links.
@@ -372,7 +386,7 @@ impl Inline {
             0 => Vec::new(),
             len => vec![(len, RunStyle::default())],
         };
-        Self { text, runs, links: Vec::new() }
+        Self { text, runs, links: Vec::new(), citations: Vec::new() }
     }
 
     pub fn text(&self) -> &SharedString {
@@ -387,6 +401,44 @@ impl Inline {
     /// The links, in the order of their starts, none sharing any text.
     pub fn links(&self) -> &[InlineLink] {
         &self.links
+    }
+
+    /// The citations, in the order they were added, each over its label.
+    pub fn citations(&self) -> &[InlineCitation] {
+        &self.citations
+    }
+
+    /// The text with a citation at its end (Inline Citation): a space when
+    /// there is text before, then `label` as a citation run.
+    pub fn cite(
+        mut self,
+        label: impl Into<SharedString>,
+        target: SharedString,
+        title: Option<SharedString>,
+        description: Option<SharedString>,
+    ) -> Self {
+        let label = label.into();
+        let mut text = self.text.to_string();
+        if !text.is_empty() {
+            text.push(' ');
+            self.push_run(1, RunStyle::default());
+        }
+        let start = text.len();
+        text.push_str(&label);
+        self.push_run(label.len(), RunStyle { citation: true, ..RunStyle::default() });
+        self.citations.push(InlineCitation { range: start..text.len(), target, title, description });
+        self.text = text.into();
+        self
+    }
+
+    fn push_run(&mut self, len: usize, style: RunStyle) {
+        if len == 0 {
+            return;
+        }
+        match self.runs.last_mut() {
+            Some((last, own)) if *own == style => *last += len,
+            Some(_) | None => self.runs.push((len, style)),
+        }
     }
 }
 
@@ -1018,6 +1070,19 @@ mod tests {
 
     fn base(bold: bool) -> RunBase {
         RunBase { font: gpui::font("Sans"), color: gpui::red(), bold, code_family: Some("Mono".into()) }
+    }
+
+    /// Inline Citation: a citation follows the text after a space, as a
+    /// run of its own over its label; a lone one has no space.
+    #[test]
+    fn a_citation_follows_the_text_as_its_own_run() {
+        let cited = Inline::plain("Routes stream.").cite("nextjs.org", "https://nextjs.org/docs".into(), None, None);
+        assert_eq!(cited.text().as_ref(), "Routes stream. nextjs.org");
+        let chip = RunStyle { citation: true, ..RunStyle::default() };
+        assert_eq!(cited.runs(), [(15, RunStyle::default()), (10, chip)]);
+        assert_eq!(cited.citations()[0].range, 15..25);
+        let lone = Inline::default().cite("a.b", "https://a.b".into(), Some("A".into()), None);
+        assert_eq!((lone.text().as_ref(), lone.citations()[0].range.clone()), ("a.b", 0..3));
     }
 
     #[test]

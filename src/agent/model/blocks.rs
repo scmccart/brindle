@@ -11,7 +11,7 @@ use gpui::SharedString;
 use crate::agent::markdown::{self, Part};
 use crate::agent::tool::{self, DetailPart, RowState, Shown, ToolPolicy};
 use crate::agent::transcript::{
-    Attachment, Entry, EntryId, NoticeLevel, PermissionKind, PermissionOption, PermissionOutcome, ToolKind, ToolStatus,
+    Attachment, Citation, Entry, EntryId, NoticeLevel, PermissionKind, PermissionOption, PermissionOutcome, ToolKind, ToolStatus,
 };
 
 use super::attach::AttachedState;
@@ -389,12 +389,15 @@ pub(super) fn blocks_of(id: EntryId, entry: &Entry, rendered: &[Part], thought_o
 pub(super) fn render_entry(entry: &Entry) -> Option<(Vec<Part>, bool)> {
     // A thought is one list item (a collapsible can't span items), so its
     // long tables and lists stay whole.
-    let (text, render): (&String, fn(&str) -> Vec<Part>) = match entry {
-        Entry::Agent { text, .. } => (text, markdown::render),
-        Entry::Thought { text } => (text, markdown::render_whole),
+    // An agent message's citations are placed in it (OpenSpec change
+    // `agents-ui-reference-gaps`, decision 3).
+    let (text, citations, whole): (&String, &[Citation], bool) = match entry {
+        Entry::Agent { text, citations } => (text, citations, false),
+        Entry::Thought { text } => (text, &[], true),
         Entry::User { .. } | Entry::Relayed { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => return None,
     };
-    Some(match std::panic::catch_unwind(|| render(text)) {
+    let render = || if whole { markdown::render_whole(text) } else { markdown::render_cited(text, citations) };
+    Some(match std::panic::catch_unwind(render) {
         Ok(parts) => (parts, false),
         Err(_) => {
             let block = RichBlock::Paragraph(Inline::plain(text.clone()));
@@ -815,9 +818,11 @@ impl ChatModel {
     }
 
     /// `copy_last_agent_message`: the latest agent message's text.
-    pub fn last_agent_message(&self) -> Option<&str> {
+    /// Its citations are written in as Markdown links (OpenSpec change
+    /// `agents-ui-reference-gaps`, decision 3); relayed text is skipped.
+    pub fn last_agent_message(&self) -> Option<String> {
         self.entries.iter().rev().find_map(|(_, entry)| match entry {
-            Entry::Agent { text, .. } => Some(text.as_str()),
+            Entry::Agent { text, citations } => Some(markdown::cited_copy(text, citations)),
             Entry::User { .. } | Entry::Thought { .. } | Entry::Relayed { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => {
                 None
             }
@@ -1148,7 +1153,7 @@ mod tests {
         let mut zone = Zone::ready();
         assert_eq!(zone.model.last_agent_message(), None);
         zone.feed(&[added(1, user("hi")), added(2, agent("one")), added(3, agent("two")), added(4, thought("t"))]);
-        assert_eq!(zone.model.last_agent_message(), Some("two"));
+        assert_eq!(zone.model.last_agent_message().as_deref(), Some("two"));
         assert_eq!(zone.model.message_text(EntryId(1)), Some("hi"));
         assert_eq!(zone.model.message_text(EntryId(4)), None);
         assert!(!zone.model.cancel(), "no turn");

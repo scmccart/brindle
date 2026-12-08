@@ -1436,7 +1436,7 @@ impl AgentView {
     }
 
     fn copy_last(&mut self, _: &CopyLastAgentMessage, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = self.agent.read(cx).model().last_agent_message().map(str::to_string) {
+        if let Some(text) = self.agent.read(cx).model().last_agent_message() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }

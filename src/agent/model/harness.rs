@@ -401,7 +401,7 @@ pub(super) fn in_step(model: &ChatModel) {
     assert_eq!(model.rendered.keys().copied().collect::<Vec<_>>(), markdown);
     for (id, entry) in &model.entries {
         match entry {
-            Entry::Agent { text, .. } => assert_eq!(model.rendered[id], markdown::render(text), "entry {id}"),
+            Entry::Agent { text, citations } => assert_eq!(model.rendered[id], markdown::render_cited(text, citations), "entry {id}"),
             Entry::Thought { text } => assert_eq!(model.rendered[id], markdown::render_whole(text), "entry {id}"),
             Entry::User { .. } | Entry::Relayed { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => {}
         }

@@ -21,6 +21,7 @@ use brindle_ui::{
 use gpui::SharedString;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
 
+use crate::agent::transcript::Citation;
 use crate::links::{self, Plan, Refusal};
 
 /// How deep lists and quotes nest before deeper ones are kept as the
@@ -75,11 +76,137 @@ pub fn render_whole(source: &str) -> Vec<Part> {
 }
 
 fn walk(source: &str, split: bool) -> Vec<Part> {
+    walk_planned(source, split, Vec::new()).0
+}
+
+/// The walk, attaching each planned chip to the inline that starts at its
+/// source offset; also gives each inline's start, in order, and the chips
+/// no inline took.
+fn walk_planned(source: &str, split: bool, plan: Vec<(usize, Chip)>) -> (Vec<Part>, Vec<usize>, Vec<Chip>) {
     let mut walk = Walk::new(source, split);
+    walk.plan = plan;
     for (event, range) in Parser::new_ext(source, options()).into_offset_iter() {
         walk.event(event, range);
     }
-    walk.finish()
+    let starts = std::mem::take(&mut walk.starts);
+    let left = std::mem::take(&mut walk.plan).into_iter().map(|(_, chip)| chip).collect();
+    (walk.finish(), starts, left)
+}
+
+/// A citation as its chip draws it (Inline Citation): its label, target,
+/// title and description.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Chip {
+    label: SharedString,
+    target: SharedString,
+    title: Option<SharedString>,
+    description: Option<SharedString>,
+}
+
+impl Chip {
+    fn of(citation: &Citation) -> Self {
+        Self {
+            label: citation_label(&citation.uri, &citation.name).into(),
+            target: citation.uri.clone().into(),
+            title: citation.title.clone().map(Into::into),
+            description: citation.description.clone().map(Into::into),
+        }
+    }
+
+    fn onto(self, inline: Inline) -> Inline {
+        inline.cite(self.label, self.target, self.title, self.description)
+    }
+}
+
+/// An agent message rendered as [`render`] renders it, with its citations
+/// placed (OpenSpec change `agents-ui-reference-gaps`, decision 3): each at
+/// the end of the inline text (a paragraph, a list item's text, a heading,
+/// a table cell, in a quote too) that starts before its `at`, so one that
+/// came after a code block or a rule follows the text before it; one before
+/// every inline is a paragraph of its own, first. The citations are in
+/// `at` order; each keeps its place among those of its inline.
+pub fn render_cited(source: &str, citations: &[Citation]) -> Vec<Part> {
+    if citations.is_empty() {
+        return render(source);
+    }
+    let (_, starts, _) = walk_planned(source, true, Vec::new());
+    let mut plan = Vec::new();
+    let mut first = Vec::new();
+    for citation in citations {
+        let at = usize::try_from(citation.at).unwrap_or(usize::MAX);
+        match starts.iter().take_while(|start| **start < at).last() {
+            Some(start) => plan.push((*start, Chip::of(citation))),
+            None => first.push(Chip::of(citation)),
+        }
+    }
+    let (mut parts, _, left) = walk_planned(source, true, plan);
+    // A source with no block is one empty paragraph: the chips take it.
+    let empty = matches!(&parts[..], [only] if *only.block == RichBlock::Paragraph(Inline::default()));
+    if empty {
+        parts.clear();
+    }
+    if !first.is_empty() {
+        let inline = first.into_iter().fold(Inline::default(), |inline, chip| chip.onto(inline));
+        parts.insert(0, Part { range: 0..0, block: Arc::new(RichBlock::Paragraph(inline)), continues: false });
+    }
+    // Chips planned for an inline the walk didn't build (never): last.
+    if !left.is_empty() {
+        let inline = left.into_iter().fold(Inline::default(), |inline, chip| chip.onto(inline));
+        let end = source.len();
+        parts.push(Part { range: end..end, block: Arc::new(RichBlock::Paragraph(inline)), continues: false });
+    }
+    if parts.is_empty() {
+        parts.push(Part { range: 0..source.len(), block: Arc::new(RichBlock::Paragraph(Inline::default())), continues: false });
+    }
+    parts
+}
+
+/// A citation chip's label: its target's host, else (a `file:` URI, one
+/// with no host) its name, else the target.
+pub fn citation_label(uri: &str, name: &str) -> String {
+    match host_of(uri) {
+        Some(host) => host.to_string(),
+        None if !name.is_empty() => name.to_string(),
+        None => uri.to_string(),
+    }
+}
+
+/// A URI's host: what follows `scheme://` up to the path, without user
+/// information or port; none for `file:` and for a URI with no authority.
+fn host_of(uri: &str) -> Option<&str> {
+    let (scheme, rest) = uri.split_once("://")?;
+    if scheme.eq_ignore_ascii_case("file") || scheme.is_empty() {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    let host = match host.strip_prefix('[') {
+        Some(inner) => inner.split_once(']').map_or(inner, |(address, _)| address),
+        None => host.split(':').next().unwrap_or_default(),
+    };
+    (!host.is_empty()).then_some(host)
+}
+
+/// An agent message's text as Copy Last Agent Message copies it: each
+/// citation written in as a Markdown link of its name (its target when it
+/// has none) and target, at its place, after a space when text that isn't
+/// one comes before it.
+pub fn cited_copy(text: &str, citations: &[Citation]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    for citation in citations {
+        let at = usize::try_from(citation.at).unwrap_or(usize::MAX).clamp(from, text.len());
+        let at = (from..=at).rev().find(|at| text.is_char_boundary(*at)).unwrap_or(from);
+        out.push_str(&text[from..at]);
+        if out.chars().last().is_some_and(|c| !c.is_whitespace()) {
+            out.push(' ');
+        }
+        let name = if citation.name.is_empty() { &citation.uri } else { &citation.name };
+        out.push_str(&format!("[{name}]({})", citation.uri));
+        from = at;
+    }
+    out.push_str(&text[from..]);
+    out
 }
 
 /// Inline text being built: its runs, its links, and the byte ranges of
@@ -91,6 +218,8 @@ struct InlineBuf {
     runs: Vec<(usize, RunStyle)>,
     links: Vec<InlineLink>,
     plain: Vec<Range<usize>>,
+    /// The citations at its end ([`render_cited`]).
+    chips: Vec<Chip>,
 }
 
 impl InlineBuf {
@@ -136,7 +265,7 @@ impl InlineBuf {
             }
         }
         let text = SharedString::from(self.text);
-        match Inline::new(text.clone(), self.runs, self.links) {
+        let inline = match Inline::new(text.clone(), self.runs, self.links) {
             Ok(inline) => inline,
             // A bug in the walk, never the text's fault: the tests' corpus
             // would find it, and a user sees the text unstyled.
@@ -146,7 +275,8 @@ impl InlineBuf {
                 }
                 Inline::plain(text)
             }
-        }
+        };
+        self.chips.into_iter().fold(inline, |inline, chip| chip.onto(inline))
     }
 }
 
@@ -222,6 +352,11 @@ struct Walk<'a> {
     /// Each link target made so far, so a reference used many times holds
     /// one (OpenSpec change `agents-absorb-cost`, decision 8).
     targets: HashMap<String, SharedString>,
+    /// Each inline's source start, in the order they were begun.
+    starts: Vec<usize>,
+    /// The chips still to attach, each with the start of the inline it
+    /// goes at the end of ([`render_cited`]).
+    plan: Vec<(usize, Chip)>,
 }
 
 fn heading_level(level: pulldown_cmark::HeadingLevel) -> HeadingLevel {
@@ -292,6 +427,8 @@ impl<'a> Walk<'a> {
             image: None,
             spare: InlineBuf::default(),
             targets: HashMap::new(),
+            starts: Vec::new(),
+            plan: Vec::new(),
         }
     }
 
@@ -386,12 +523,12 @@ impl<'a> Walk<'a> {
     fn start(&mut self, tag: Tag<'_>, range: Range<usize>) {
         match tag {
             Tag::Paragraph => {
-                self.begin_block(range);
-                self.leaf = Some(Leaf::Paragraph(InlineBuf::default()));
+                self.begin_block(range.clone());
+                self.leaf = Some(Leaf::Paragraph(self.new_inline(range.start)));
             }
             Tag::Heading { level, .. } => {
-                self.begin_block(range);
-                self.leaf = Some(Leaf::Heading(heading_level(level), InlineBuf::default()));
+                self.begin_block(range.clone());
+                self.leaf = Some(Leaf::Heading(heading_level(level), self.new_inline(range.start)));
             }
             Tag::CodeBlock(kind) => {
                 self.begin_block(range);
@@ -454,8 +591,11 @@ impl<'a> Walk<'a> {
                 }
             }
             Tag::TableCell => {
-                if let Some(Leaf::Table(table)) = &mut self.leaf {
-                    table.cell = Some(InlineBuf::default());
+                if matches!(self.leaf, Some(Leaf::Table(_))) {
+                    let cell = self.new_inline(range.start);
+                    if let Some(Leaf::Table(table)) = &mut self.leaf {
+                        table.cell = Some(cell);
+                    }
                 }
             }
             Tag::Emphasis => self.emphasis += 1,
@@ -622,6 +762,16 @@ impl<'a> Walk<'a> {
         }
     }
 
+    /// A new inline starting at source offset `start`: noted, with the
+    /// chips planned for it.
+    fn new_inline(&mut self, start: usize) -> InlineBuf {
+        self.starts.push(start);
+        let (chips, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.plan).into_iter().partition(|(own, _)| *own == start);
+        self.plan = rest;
+        // Only the first inline begun at a start takes its chips.
+        InlineBuf { chips: chips.into_iter().map(|(_, chip)| chip).collect(), ..InlineBuf::default() }
+    }
+
     /// The inline being built, a paragraph opened when the leaf has none
     /// (a tight list item's text) or isn't inline (never, from the parser).
     fn buf(&mut self) -> &mut InlineBuf {
@@ -631,8 +781,15 @@ impl<'a> Walk<'a> {
         };
         if !inline {
             let last = self.last.clone();
-            self.begin_block(last);
-            self.leaf = Some(Leaf::Paragraph(InlineBuf::default()));
+            self.begin_block(last.clone());
+            self.leaf = Some(Leaf::Paragraph(self.new_inline(last.start)));
+        }
+        if let Some(Leaf::Table(TableBuf { cell: None, .. })) = &self.leaf {
+            // Text in a table outside a cell (never, from the parser).
+            let cell = self.new_inline(self.last.start);
+            if let Some(Leaf::Table(table)) = &mut self.leaf {
+                table.cell = Some(cell);
+            }
         }
         match &mut self.leaf {
             Some(Leaf::Table(table)) => table.cell.get_or_insert_with(InlineBuf::default),
@@ -949,6 +1106,70 @@ pub fn last_code(block: &RichBlock) -> Option<&Code> {
 mod tests {
     use super::*;
     use crate::links::plan;
+
+    fn cite(at: usize, uri: &str, name: &str) -> Citation {
+        Citation { at: at as u64, uri: uri.into(), name: name.into(), title: None, description: None }
+    }
+
+    /// Each part's shown text, its chips' labels and targets checked.
+    fn cited(source: &str, citations: &[Citation]) -> Vec<String> {
+        render_cited(source, citations).iter().map(|part| shown_text(&part.block)).collect()
+    }
+
+    /// OpenSpec change `agents-ui-reference-gaps`, decision 3: each
+    /// citation at the end of the inline text that starts before its `at`.
+    #[test]
+    fn a_citation_goes_at_the_end_of_the_inline_text_before_it() {
+        let web = "https://nextjs.org/docs/app";
+        // A paragraph, the link after it.
+        let text = "Routes stream.";
+        assert_eq!(cited(text, &[cite(text.len(), web, "Linking")]), ["Routes stream. nextjs.org"]);
+        // Inside a paragraph, and a blank line after it: still its own.
+        let text = "One.\n\nTwo.";
+        assert_eq!(cited(text, &[cite(2, web, "a"), cite(5, web, "b")]), ["One. nextjs.org nextjs.org", "Two."]);
+        // A list item's text, a heading, a quote and a table cell.
+        let text = "- a\n- b\n";
+        assert_eq!(cited(text, &[cite(3, web, "n")]), ["- a nextjs.org\n- b"]);
+        let text = "# Title\n\nbody";
+        assert_eq!(cited(text, &[cite(7, web, "n")]), ["Title nextjs.org", "body"]);
+        let text = "> quoted";
+        assert!(cited(text, &[cite(text.len(), web, "n")])[0].contains("quoted nextjs.org"));
+        let text = "| h |\n| - |\n| c |\n";
+        let shown = cited(text, &[cite(16, web, "n")]);
+        assert!(shown[0].contains("c nextjs.org"), "{shown:?}");
+        // After a code block or a rule: the text before it.
+        let text = "Run:\n\n```\nx\n```\n";
+        assert_eq!(cited(text, &[cite(text.len(), web, "n")]), ["Run: nextjs.org", "x\n"]);
+        let text = "Above.\n\n---\n";
+        assert_eq!(cited(text, &[cite(text.len(), web, "n")]), ["Above. nextjs.org", ""]);
+        // Before every inline: a paragraph of its own, first; an empty
+        // message is the chip alone.
+        let text = "```\nx\n```\n";
+        assert_eq!(cited(text, &[cite(0, web, "n")]), ["nextjs.org", "x\n"]);
+        assert_eq!(cited("", &[cite(0, web, "n")]), ["nextjs.org"]);
+        let parts = render_cited("Routes.", &[Citation { title: Some("Linking".into()), ..cite(7, web, "n") }]);
+        let RichBlock::Paragraph(inline) = &*parts[0].block else { panic!() };
+        let chip = &inline.citations()[0];
+        assert_eq!((chip.target.as_ref(), chip.title.as_ref().map(|t| t.as_ref()), &inline.text()[chip.range.clone()]), (web, Some("Linking"), "nextjs.org"));
+    }
+
+    #[test]
+    fn a_citations_label_is_its_host_else_its_name() {
+        assert_eq!(citation_label("https://nextjs.org/docs", "Linking"), "nextjs.org");
+        assert_eq!(citation_label("https://me@docs.rs:443/serde", "serde"), "docs.rs");
+        assert_eq!(citation_label("http://[::1]:8080/", "local"), "::1");
+        assert_eq!(citation_label("file:///p/src/main.rs", "main.rs"), "main.rs");
+        assert_eq!(citation_label("urn:isbn:0451450523", "a book"), "a book");
+        assert_eq!(citation_label("mailto:a@b.c", ""), "mailto:a@b.c");
+    }
+
+    #[test]
+    fn the_copy_writes_each_citation_as_a_markdown_link() {
+        let text = "Routes stream. Done.";
+        let citations = [cite(14, "https://nextjs.org/a", "Linking"), cite(20, "file:///n.md", "")];
+        assert_eq!(cited_copy(text, &citations), "Routes stream. [Linking](https://nextjs.org/a) Done. [file:///n.md](file:///n.md)");
+        assert_eq!(cited_copy("plain", &[]), "plain");
+    }
 
     /// Each part's kind and shown text.
     fn kinds(source: &str) -> Vec<(String, String)> {
