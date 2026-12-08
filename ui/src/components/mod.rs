@@ -103,7 +103,7 @@ pub use shimmer::Shimmer;
 pub use spinner::{SPINNER_STEPS, Spinner};
 pub use reasoning::{Reasoning, THINKING, THOUGHT};
 pub use response::{
-    Code, ColumnAlign, HeadingLevel, Inline, InlineCitation, InlineError, InlineLink, ListItem, ListKind, Piece, PieceEdges, Response,
+    Code, ColumnAlign, HeadingLevel, CitationKey, Inline, InlineCitation, InlineError, InlineLink, ListItem, ListKind, Piece, PieceEdges, Response,
     RichBlock, RunBase, RunStyle, Span, Table, Task, holds_modifiers, list_marker, spans, text_runs, tooltip_at,
 };
 pub use scroll_bar::{ScrollBar, ScrollBarEvent, ScrollMetrics, Thumb, dragged_offset, thumb_of};

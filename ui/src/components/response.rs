@@ -44,6 +44,18 @@
 //! (`on_modifiers_changed`), so a still pointer follows the keys. A link
 //! with a tooltip shows it on hover ([`tooltip_at`]); one without shows
 //! none.
+//!
+//! **Citations** (Inline Citation, OpenSpec change
+//! `agents-ui-reference-gaps`). A citation is a run of its text
+//! ([`Inline::cite`]) on the `secondary` surface in `secondary-foreground`:
+//! a chip in the sentence, which gpui can't hold an element inside, so no
+//! padding, radius or `xs` size of its own (a run's font size is its
+//! text's). A press on it calls `.on_citation` as a link's does; the pointer
+//! coming over it or its card, or leaving them, calls `.on_citation_hover`
+//! with its [`CitationKey`] or `None`, and the owner, holding the card's
+//! `HoverCardState`, names the open one with `.open_citation`: its card
+//! (Hover Card's) is drawn above the run's start, on top of what follows.
+//! Neither takes focus.
 
 use std::fmt;
 use std::ops::Range;
@@ -51,16 +63,16 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, CursorStyle, DispatchPhase, ElementId, Font, FontStyle, FontWeight, HitboxBehavior, Hsla,
+    AnyElement, App, AvailableSpace, CursorStyle, DispatchPhase, ElementId, Font, FontStyle, FontWeight, HitboxBehavior, Hsla,
     InteractiveElement, InteractiveText, IntoElement, Modifiers, MouseMoveEvent, ParentElement, Pixels, RenderOnce, SharedString,
-    StrikethroughStyle, StyledText, Styled, TextAlign, TextRun, UnderlineStyle, Window, canvas, div,
-    prelude::FluentBuilder, px, rems,
+    StatefulInteractiveElement, StrikethroughStyle, StyledText, Styled, TextAlign, TextLayout, TextRun, UnderlineStyle, Window, canvas, div,
+    point, prelude::FluentBuilder, px, rems,
 };
 
 use crate::components::code_block::{CodeBlock, OnCopy};
 use crate::components::tooltip::Tooltip;
 use crate::icon::Icon;
-use crate::style::{CHECKBOX_RADIUS, CHECKBOX_TICK_SIZE, checkbox_style};
+use crate::style::{CHECKBOX_RADIUS, CHECKBOX_TICK_SIZE, checkbox_style, popover_style};
 use crate::theme::{ActiveTheme, Tokens};
 
 /// One block of rich text.
@@ -513,6 +525,8 @@ pub fn text_runs(inline: &Inline, base: &RunBase, t: &Tokens) -> Vec<TextRun> {
             }
             let color = if span.link {
                 t.link
+            } else if style.citation {
+                t.secondary_foreground
             } else if style.code {
                 t.foreground
             } else if style.muted {
@@ -520,11 +534,18 @@ pub fn text_runs(inline: &Inline, base: &RunBase, t: &Tokens) -> Vec<TextRun> {
             } else {
                 base.color
             };
+            // A citation's chip on the secondary surface, as code's on the
+            // muted one (a run takes no padding or radius).
+            let background = if style.citation {
+                Some(t.secondary)
+            } else {
+                style.code.then_some(t.muted)
+            };
             TextRun {
                 len: span.len,
                 font,
                 color,
-                background_color: style.code.then_some(t.muted),
+                background_color: background,
                 underline: span.link.then_some(UnderlineStyle { thickness: px(1.), color: Some(t.link), wavy: false }),
                 strikethrough: style.strike.then_some(StrikethroughStyle { thickness: px(1.), color: None }),
             }
@@ -593,6 +614,9 @@ pub struct Response {
     link_modifiers: Modifiers,
     on_link: Option<OnLink>,
     on_copy_code: Option<OnCopy>,
+    on_citation: Option<OnCitation>,
+    on_citation_hover: Option<OnCitationHover>,
+    open_citation: Option<CitationKey>,
 }
 
 impl Response {
@@ -605,7 +629,32 @@ impl Response {
             link_modifiers: Modifiers::none(),
             on_link: None,
             on_copy_code: None,
+            on_citation: None,
+            on_citation_hover: None,
+            open_citation: None,
         }
+    }
+
+    /// Called on a press and release on the same citation, with it and the
+    /// modifiers held at the release, as [`Response::on_link`] is.
+    pub fn on_citation(mut self, on_citation: impl Fn(&InlineCitation, Modifiers, &mut Window, &mut App) + 'static) -> Self {
+        self.on_citation = Some(Rc::new(on_citation));
+        self
+    }
+
+    /// Called as the pointer comes over a citation or its card (`Some`) or
+    /// leaves them (`None`), for the owner's [`HoverCardState`].
+    ///
+    /// [`HoverCardState`]: crate::components::hover_card::HoverCardState
+    pub fn on_citation_hover(mut self, on_hover: impl Fn(Option<CitationKey>, &mut Window, &mut App) + 'static) -> Self {
+        self.on_citation_hover = Some(Rc::new(on_hover));
+        self
+    }
+
+    /// The citation whose card shows, as the owner's state says.
+    pub fn open_citation(mut self, key: Option<CitationKey>) -> Self {
+        self.open_citation = key;
+        self
     }
 
     /// The family code is drawn in, inline and in blocks: the owner's
@@ -653,6 +702,9 @@ struct Draw<'a> {
     link_modifiers: Modifiers,
     on_link: Option<OnLink>,
     on_copy: Option<OnCopy>,
+    on_citation: Option<OnCitation>,
+    on_citation_hover: Option<OnCitationHover>,
+    open_citation: Option<CitationKey>,
     /// Numbers the texts and code blocks, for their element ids.
     next: usize,
 }
@@ -803,24 +855,41 @@ impl Draw<'_> {
         let styled = StyledText::new(inline.text().clone()).with_runs(text_runs(inline, &base, self.t));
         let wrapper = div().debug_selector(move || format!("response-text {n}")).w_full().min_w_0();
         let has_tooltip = inline.links().iter().any(|link| link.tooltip.is_some());
-        if inline.links().is_empty() || (self.on_link.is_none() && !has_tooltip) {
+        let citations: Rc<[InlineCitation]> = inline.citations().into();
+        let cites = !citations.is_empty() && (self.on_citation.is_some() || self.on_citation_hover.is_some());
+        if !cites && (inline.links().is_empty() || (self.on_link.is_none() && !has_tooltip)) {
             return wrapper.child(styled).into_any_element();
         }
+        let layout = styled.layout().clone();
         let links: Rc<[InlineLink]> = inline.links().into();
         let mut text = InteractiveText::new(("response-link", n), styled);
-        let clickable = self.on_link.clone().map(|on_link| {
-            let ranges = links.iter().map(|link| link.range.clone()).collect();
-            let links = links.clone();
-            (ranges, move |ix: usize, window: &mut Window, cx: &mut App| {
-                if let Some(link) = links.get(ix) {
-                    let modifiers = window.modifiers();
-                    on_link(link, modifiers, window, cx);
+        // Links' ranges, then citations': a press on either asks its owner.
+        let on_link = self.on_link.clone().filter(|_| !links.is_empty());
+        let on_citation = self.on_citation.clone().filter(|_| !citations.is_empty());
+        let guarded = on_link.is_some() || on_citation.is_some();
+        if guarded {
+            let ranges = links
+                .iter()
+                .map(|link| link.range.clone())
+                .chain(citations.iter().map(|citation| citation.range.clone()))
+                .collect();
+            let (links, citations) = (links.clone(), citations.clone());
+            text = text.on_click(ranges, move |ix: usize, window: &mut Window, cx: &mut App| {
+                let modifiers = window.modifiers();
+                match (links.get(ix), ix.checked_sub(links.len()).and_then(|at| citations.get(at))) {
+                    (Some(link), _) => {
+                        if let Some(on_link) = &on_link {
+                            on_link(link, modifiers, window, cx);
+                        }
+                    }
+                    (None, Some(citation)) => {
+                        if let Some(on_citation) = &on_citation {
+                            on_citation(citation, modifiers, window, cx);
+                        }
+                    }
+                    (None, None) => {}
                 }
-            })
-        });
-        let guarded = clickable.is_some();
-        if let Some((ranges, listener)) = clickable {
-            text = text.on_click(ranges, listener);
+            });
         }
         if has_tooltip {
             let scope = self.scope;
@@ -828,12 +897,105 @@ impl Draw<'_> {
                 tooltip_at(&links, ix).map(|tooltip| Tooltip::new(tooltip.clone()).in_scope(scope).build(window, cx))
             });
         }
+        // The pointer over a citation's run, or off them (the text left
+        // too), for the owner's card; the open one's card above its run.
+        if cites && let Some(on_hover) = self.on_citation_hover.clone() {
+            let at = citations.clone();
+            let over = on_hover.clone();
+            text = text.on_hover(move |index, _, window, cx| {
+                let found = index.and_then(|index| at.iter().position(|c| c.range.contains(&index)));
+                over(found.map(|index| CitationKey { text: n, index }), window, cx);
+            });
+            let open = self.open_citation.filter(|key| key.text == n);
+            let card = open.and_then(|key| {
+                let citation = citations.get(key.index)?.clone();
+                let label: SharedString = inline.text().get(citation.range.clone()).unwrap_or_default().to_string().into();
+                Some(citation_card(key, citation, label, layout.clone(), self.t, on_hover.clone()))
+            });
+            let left = on_hover;
+            return wrapper
+                .id(("response-cited", n))
+                .relative()
+                .on_hover(move |hovered, window, cx| {
+                    if !hovered {
+                        left(None, window, cx);
+                    }
+                })
+                .child(text)
+                .children(card)
+                .when(guarded, |d| d.child(pointer_guard(self.armed, self.link_modifiers)))
+                .into_any_element();
+        }
         wrapper
             .relative()
             .child(text)
             .when(guarded, |d| d.child(pointer_guard(self.armed, self.link_modifiers)))
             .into_any_element()
     }
+}
+
+/// A citation's place in a response: the text that holds it, counted in
+/// the walk's order (each paragraph, heading and table cell one), and its
+/// index among that text's citations. The same blocks give the same keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CitationKey {
+    pub text: usize,
+    pub index: usize,
+}
+
+type OnCitation = Rc<dyn Fn(&InlineCitation, Modifiers, &mut Window, &mut App) + 'static>;
+type OnCitationHover = Rc<dyn Fn(Option<CitationKey>, &mut Window, &mut App) + 'static>;
+
+/// The open citation's card (Inline Citation's Hover Card): its title, else
+/// its label, `font-medium`; its description muted; its target `xs` muted.
+/// Laid out once the text has been, and drawn above the run's start, on
+/// top of what follows (`side="top"`, `sideOffset=4`). The pointer over it
+/// is over the citation.
+fn citation_card(
+    key: CitationKey,
+    citation: InlineCitation,
+    label: SharedString,
+    layout: TextLayout,
+    t: &Tokens,
+    on_hover: OnCitationHover,
+) -> impl IntoElement {
+    let style = popover_style(t);
+    let card = div()
+        .id(ElementId::Name(format!("response-citation-card-{}-{}", key.text, key.index).into()))
+        .debug_selector(|| "response-citation-card".into())
+        .w(rems(16.))
+        .p_4()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .rounded(style.radius)
+        .border_1()
+        .border_color(style.border)
+        .bg(style.background)
+        .text_color(style.foreground)
+        .shadow_md()
+        .on_hover(move |hovered, window, cx| on_hover(hovered.then_some(key), window, cx))
+        .child(div().font_weight(FontWeight::MEDIUM).child(citation.title.clone().unwrap_or(label)))
+        .children(citation.description.clone().map(|description| {
+            div().text_sm().text_color(t.muted_foreground).child(description)
+        }))
+        .child(div().text_xs().text_color(t.muted_foreground).child(citation.target.clone()))
+        .into_any_element();
+    let start = citation.range.start;
+    canvas(
+        move |_, window, cx| {
+            let Some(run) = layout.position_for_index(start) else { return };
+            let mut card = card;
+            let size = card.layout_as_root(AvailableSpace::min_size(), window, cx);
+            let origin = point(run.x, run.y - size.height - px(4.));
+            window.defer_draw(card, origin, 1);
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
 /// Over a text with links, after it: while the link modifiers aren't held
@@ -878,6 +1040,9 @@ impl RenderOnce for Response {
             link_modifiers: self.link_modifiers,
             on_link: self.on_link,
             on_copy: self.on_copy_code,
+            on_citation: self.on_citation,
+            on_citation_hover: self.on_citation_hover,
+            open_citation: self.open_citation,
             next: 0,
         };
         let blocks: Vec<AnyElement> = self.blocks.iter().map(|block| draw.block(block)).collect();
@@ -1455,5 +1620,111 @@ mod tests {
             assert!((a.left() - b.left()).abs() <= px(0.5), "{a:?} {b:?}");
             assert!((a.size.width - b.size.width).abs() <= px(0.5), "{a:?} {b:?}");
         }
+    }
+
+    /// A response holding `Routes stream.` cited `nextjs.org`, whose owner
+    /// keeps a [`HoverCardState`] at the test's clock, as the zone does.
+    struct Cited {
+        card: crate::components::hover_card::HoverCardState,
+        over: Option<CitationKey>,
+        now: Rc<std::cell::Cell<std::time::Instant>>,
+        log: Log,
+    }
+
+    const ROUTES: &str = "Routes stream. nextjs.org";
+
+    impl Render for Cited {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let inline = Inline::plain("Routes stream.").cite(
+                "nextjs.org",
+                "https://nextjs.org/docs/app".into(),
+                Some("Linking and Navigating".into()),
+                Some("How routes link".into()),
+            );
+            let log = self.log.clone();
+            let host = cx.entity().downgrade();
+            let open = self.card.at(self.now.get()).open.then_some(self.over).flatten();
+            div().w(px(600.)).pt(px(200.)).child(
+                Response::new("response", [paragraph(inline)])
+                    .link_modifiers(Modifiers::control())
+                    .on_citation(move |citation, modifiers, _, _| log.borrow_mut().push((citation.target.clone(), modifiers)))
+                    .on_citation_hover(move |key, _, cx| {
+                        host.update(cx, |this, cx| {
+                            let now = this.now.get();
+                            this.card = this.card.at(now).hover(key.is_some(), now);
+                            this.over = key.or(this.over);
+                            cx.notify();
+                        })
+                        .ok();
+                    })
+                    .open_citation(open),
+            )
+        }
+    }
+
+    fn cited() -> (Log, Rc<std::cell::Cell<std::time::Instant>>, gpui::Entity<Cited>, &'static mut VisualTestContext) {
+        let app: &'static mut TestAppContext = Box::leak(Box::new(test_support::app()));
+        let log: Log = Rc::default();
+        let now = Rc::new(std::cell::Cell::new(std::time::Instant::now()));
+        let (held, clock) = (log.clone(), now.clone());
+        let (host, cx) = app.add_window_view(move |_, _| Cited {
+            card: crate::components::hover_card::HoverCardState::closed(clock.get()),
+            over: None,
+            now: clock,
+            log: held,
+        });
+        cx.run_until_parked();
+        (log, now, host, cx)
+    }
+
+    /// The spec's "A chip in the sentence" and "The card": the chip follows
+    /// the sentence on its line; resting on it the open delay opens a card
+    /// above it with the title, the description and the target, which
+    /// closes once the pointer has been away the close delay.
+    #[test]
+    fn a_citations_card_opens_above_it_after_a_rest_and_closes_after_leaving() {
+        let (_, now, host, cx) = cited();
+        let text = cx.debug_bounds("response-text 0").expect("drawn");
+        let one_line = cx.update(|window, _| window.line_height());
+        assert!(text.size.height <= one_line + px(0.5), "the chip wraps: {text:?}");
+        let chip = over(cx, "response-text 0", ROUTES, 16);
+        cx.simulate_mouse_move(chip, None, Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("response-citation-card").is_none(), "opened before the delay");
+        now.set(now.get() + crate::components::hover_card::HOVER_OPEN_DELAY);
+        cx.update(|_, cx| host.update(cx, |_, cx| cx.notify()));
+        cx.run_until_parked();
+        let card = cx.debug_bounds("response-citation-card").expect("the card");
+        assert!(card.bottom() <= text.top(), "above the chip: {card:?} {text:?}");
+        assert!(card.left() > text.left() + px(40.), "at the chip, not the sentence's start: {card:?}");
+        // Off the text: closed once the close delay has passed.
+        cx.simulate_mouse_move(point(px(590.), px(10.)), None, Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("response-citation-card").is_some(), "closed at once");
+        now.set(now.get() + crate::components::hover_card::HOVER_CLOSE_DELAY);
+        cx.update(|_, cx| host.update(cx, |_, cx| cx.notify()));
+        cx.run_until_parked();
+        // gpui keeps a selector's last bounds across frames, so the card's
+        // leaving shows in what the owner draws, not in `debug_bounds`.
+        let open = cx.update(|_, cx| {
+            let host = host.read(cx);
+            host.card.at(host.now.get()).open
+        });
+        assert!(!open, "still open past the close delay");
+    }
+
+    /// The spec's "Ctrl-click": a press on the chip asks the owner with its
+    /// target and the modifiers; a press on the sentence asks nothing.
+    #[test]
+    fn a_press_on_a_citation_asks_the_owner() {
+        let (log, _, _, cx) = cited();
+        let (sentence, chip) = (over(cx, "response-text 0", ROUTES, 2), over(cx, "response-text 0", ROUTES, 18));
+        cx.simulate_click(sentence, Modifiers::control());
+        cx.run_until_parked();
+        assert!(log.borrow().is_empty());
+        cx.simulate_click(chip, Modifiers::control());
+        cx.run_until_parked();
+        assert_eq!(log.borrow().as_slice(), &[(SharedString::from("https://nextjs.org/docs/app"), Modifiers::control())]);
+        assert!(cx.update(|window, cx| window.focused(cx).is_none()), "took focus");
     }
 }

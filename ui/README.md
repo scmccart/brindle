@@ -557,7 +557,14 @@ rule, not a convenience.
     link calls `.on_link(|link, modifiers, …|)` with the modifiers held at
     the release; the pointing hand shows over a link only while the
     owner's `.link_modifiers(Modifiers)` are held (`holds_modifiers`), and
-    a link with a `tooltip` shows it on hover (`tooltip_at`). A pointer
+    a link with a `tooltip` shows it on hover (`tooltip_at`). Citations
+    (Inline Citation, `Inline::cite`, `InlineCitation`): a run on
+    `secondary` in `secondary_foreground`; a press calls `.on_citation`,
+    the pointer over a citation or its card calls
+    `.on_citation_hover(Option<CitationKey>)`, and the owner's
+    `HoverCardState` names the open card (`.open_citation`), drawn above
+    the run's start with the title (else the label) `font-medium`, the
+    description muted and the target `xs` muted. A pointer
     move redraws when the held modifiers change that; for a still pointer,
     the owner redraws on its own `on_modifiers_changed`.
   - `CodeBlock` (`components/code_block.rs`, shadcn's Code Block, default
@@ -780,6 +787,15 @@ Popover:
   focus moving outside closes it. Reason: `Overlay` wraps every view in a
   `FocusScope` (add-brindle-ui design, "Focus scope"). A non-modal variant
   without one hasn't been needed so far.
+
+Inline Citation:
+
+- **The chip is a text run, not a Badge.** Reason: gpui lays a paragraph
+  out as one `StyledText`, whose runs can't hold an element, and a run
+  takes a background but no padding, radius or font size of its own, so
+  the chip reads at its paragraph's size (OpenSpec change
+  `agents-ui-reference-gaps`, decision 3). Its card is anchored at the
+  run's first character from the text's layout.
 
 Scroll Area:
 
