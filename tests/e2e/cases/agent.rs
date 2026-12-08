@@ -690,6 +690,10 @@ pub(super) struct Layout {
     header: u32,
 }
 
+/// The conversation scrollbar's gutter in rems (Scroll Area's `w-2.5`,
+/// OpenSpec change `agents-ui-reference-gaps` decision 9).
+const SCROLLBAR_GUTTER: f32 = 0.625;
+
 /// Measures an agent zone's capture for [`markdown_layout`], in the
 /// border colour `border` and the block's fill colour `fill`, with the
 /// zone's rem `rem` logical pixels (its font size).
@@ -700,8 +704,9 @@ pub(super) struct Layout {
 /// down the column `px_3` (0.75rem) inside the card (give or take a pixel)
 /// with a `fill` run down the column inside it by 6px (past its rounded
 /// corner, short of the label's `pl_4`): the prompt input below is bordered
-/// too. Its right border must be one run over the same rows, `px_3` inside
-/// the card's right edge (give or take a pixel), with no `border` right of
+/// too. Its right border must be one run over the same rows, `px_3` and the
+/// scrollbar's gutter ([`SCROLLBAR_GUTTER`]) inside the card's right edge
+/// (give or take a pixel), with no `border` right of
 /// it on those rows. Its header runs from the last `border` run above the
 /// longest `fill` run down that inner column to the last run of rows with
 /// ink (pixels other than `fill`) over the rem from its text's `pl_4`, the
@@ -744,7 +749,9 @@ pub(super) fn measure_layout(
         .min_by_key(|&(a, b)| (a, u32::MAX - (b - a)))
         .ok_or_else(|| format!("no code block border down the columns round {at}"))?;
 
-    let expected = right_border - dev(px_3) - dev(1.0);
+    // The conversation's scrollbar keeps its gutter (`w-2.5`) at the end
+    // of the items whether or not its thumb shows.
+    let expected = right_border - dev(px_3) - dev(SCROLLBAR_GUTTER * rem) - dev(1.0);
     let right = near(expected)
         .find(|&x| match image.runs_in_column(x, rows, border, NEAR)[..] {
             [(a, b)] => a <= rows.0 + 1 && b + 1 >= rows.1,
