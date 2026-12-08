@@ -734,6 +734,7 @@ impl ChatModel {
     /// the text and the draft stay, and `why` shows beside the input.
     pub(super) fn upload_failed(&mut self, why: String) {
         self.sending = None;
+        self.handed_answered();
         self.refusal = Some(why);
     }
 
@@ -742,6 +743,7 @@ impl ChatModel {
     /// (which drops it on both sides).
     pub fn stop_send(&mut self) -> Option<RequestId> {
         let sending = self.sending.take()?;
+        self.handed_answered();
         if let Some(current) = sending.current {
             self.pending.remove(&current);
         }

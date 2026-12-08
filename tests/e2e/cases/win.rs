@@ -49,6 +49,10 @@ pub fn all() -> Vec<Case> {
         // A drive-letter link and a PowerShell command's output, kept
         // (`agents-prompt-context`).
         display("windows-agent-attach", agent_attach).needs_fake_agent(),
+        // A prompt typed while an agent run through `cmd /c` is held before
+        // `initialize` is queued, then sent once it is ready
+        // (`agents-fast-start`).
+        display("windows-agent-type-while-starting", agent_type_while_starting).needs_fake_agent(),
         // A PNG attached as if dropped, uploaded through the pipe and sent
         // as image content (`agents-prompt-images`).
         // A diff and its permission detail through the holder on Windows.
@@ -964,6 +968,52 @@ fn agent_attach(ctx: &Ctx) -> Result<Outcome> {
     ensure!(std::fs::read_to_string(kept).ok().as_deref() == Some("w-2"), "kept {kept}");
     let cache = crate::common::server::cache_dir(&ctx.server_dir).display().to_string().replace('\\', "/");
     ensure!(kept.to_lowercase().starts_with(&cache.to_lowercase()), "kept {kept}, not under {cache}");
+    Ok(Outcome::Pass)
+}
+
+/// `agents-fast-start`: the fake agent runs through `cmd /c`. Held before
+/// `initialize` by a gate that never opens, a prompt typed and sent shows
+/// as `queued waiting` with the agent not yet answering; with the gate
+/// open the prompt goes after `session/new`, once, and is answered.
+fn agent_type_while_starting(ctx: &Ctx) -> Result<Outcome> {
+    use super::agent_start::{cmd_profile, held_at_initialize, methods, open};
+    let held = ctx.dir.join("held.jsonl");
+    let script = held_at_initialize(&held, &super::agent::gate(ctx, "never")).write(ctx, "held")?;
+    let out = Run::new(ctx, "held")
+        .config(&cmd_profile(ctx, &script))
+        .agent("Fake")
+        .send("early")
+        .key("enter")
+        .dump_when("queued waiting \"early\"")
+        .dump_at(15.0)
+        .run()?;
+    super::agent::waited(&out)?;
+    ensure!(
+        matches!(out.dump.agent_field("state"), Some("connecting" | "starting")),
+        "the agent hasn't answered: {:?}",
+        out.dump.agent
+    );
+    ensure!(out.dump.agent_entries().is_empty(), "nothing in the conversation yet: {:?}", out.dump.agent);
+
+    let received = ctx.dir.join("open.jsonl");
+    let opened = super::agent::gate(ctx, "open");
+    open(&opened)?;
+    let script = held_at_initialize(&received, &opened).write(ctx, "open")?;
+    let out = Run::new(ctx, "open")
+        .config(&cmd_profile(ctx, &script))
+        .agent("Fake")
+        .send("early")
+        .key("enter")
+        .dump_when(&super::agent::answered())
+        .dump_at(15.0)
+        .run()?;
+    super::agent::waited(&out)?;
+    ensure!(out.dump.agent_entries() == ["user \"early\"", "agent \"Hello!\""], "entries: {:?}", out.dump.agent);
+    ensure!(
+        methods(&received)? == ["initialize", "session/new", "session/prompt"],
+        "methods: {:?}",
+        methods(&received)?
+    );
     Ok(Outcome::Pass)
 }
 

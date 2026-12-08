@@ -2,9 +2,17 @@
 //!
 //! Brindle addition (agents-exit-command): `Suggestion::badge`, a muted outline `Badge` after a suggestion's description.
 //!
+//! Brindle addition (agents-fast-start): `PromptInput::set_reason_warning`, the reason line in the destructive colour with a warning icon.
+//!
 //! `PromptInput`: AI Elements' prompt input, a [`Textarea`] with a submit
-//! button, a queue row above it and a reason line beside the button, which
-//! may end with an owner's action button.
+//! button, a queue row above it and a reason line above the text, which
+//! may end with an owner's action button (OpenSpec change
+//! `agents-fast-start`, decision 15: it sat beside the submit button, where
+//! a long reason pushed the add button along). While the status is
+//! [`PromptStatus::Disabled`] the frame, the text and the bottom row are
+//! drawn at half opacity, as shadcn's disabled input group is; the reason
+//! and its actions stay at full opacity, since they are what can be acted
+//! on.
 //!
 //! An entity: it owns its [`TextArea`] (the draft) and the focus handles of
 //! its buttons, and the owner gives it a [`PromptStatus`], an optional
@@ -193,6 +201,10 @@ pub struct FooterItem {
     /// it, and a choice asks the owner ([`PromptInputEvent::FooterChoice`]).
     /// None: a press asks the owner ([`PromptInputEvent::Footer`]).
     pub choices: Vec<MenuEntry>,
+    /// Not live yet (OpenSpec change `agents-fast-start`): drawn as a
+    /// disabled control is, at half opacity with no hover or pointer, and
+    /// a press asks the owner nothing. It keeps its place.
+    pub pending: bool,
 }
 
 /// A footer item's dropdown, kept by the item's key (`types R3`).
@@ -293,6 +305,8 @@ pub struct PromptInput {
     /// The owner's attachments, in a row under the queue row.
     attachments: Vec<AttachmentItem>,
     reason: Option<SharedString>,
+    /// The reason is a warning: a refusal, not a state.
+    reason_warning: bool,
     /// The owner's note on where the session works: muted text in the
     /// bottom addon, with the full text in its tooltip.
     place: Option<Place>,
@@ -366,6 +380,7 @@ impl PromptInput {
             queued: None,
             attachments: Vec::new(),
             reason: None,
+            reason_warning: false,
             place: None,
             actions: Vec::new(),
             actions_hidden: false,
@@ -464,6 +479,14 @@ impl PromptInput {
     pub fn set_reason(&mut self, reason: Option<SharedString>, cx: &mut Context<Self>) {
         if self.reason != reason {
             self.reason = reason;
+            cx.notify();
+        }
+    }
+
+    /// Whether the reason is a warning (destructive colour, warning icon).
+    pub fn set_reason_warning(&mut self, warning: bool, cx: &mut Context<Self>) {
+        if self.reason_warning != warning {
+            self.reason_warning = warning;
             cx.notify();
         }
     }
@@ -831,11 +854,31 @@ impl PromptInput {
     /// the first at the row's end, `ml-auto`), the Context and the round
     /// submit. Each item's press asks the owner; none is a stop (G9).
     fn tools(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        fn id_of(selector: &SharedString) -> gpui::ElementId {
+            gpui::ElementId::Name(selector.clone())
+        }
         let mut children: Vec<gpui::AnyElement> = vec![self.add_menu.clone().into_any_element()];
         let items = div().debug_selector(|| "prompt-footer".into()).ml_auto().flex().flex_wrap().items_center().gap_1();
         let items = items.children(self.footer.iter().enumerate().map(|(ix, item)| {
             let key = item.key.clone();
             let selector: SharedString = format!("prompt-footer-{ix}").into();
+            // A pending item is drawn disabled and asks nothing.
+            if item.pending {
+                let control = match item.pressed {
+                    Some(on) => Toggle::new(id_of(&selector), item.label.clone())
+                        .variant(ToggleVariant::Outline)
+                        .size(ToggleSize::Sm)
+                        .pressed(on)
+                        .disabled(true)
+                        .into_any_element(),
+                    None => Button::new(id_of(&selector), item.label.clone())
+                        .variant(ButtonVariant::Outline)
+                        .size(ButtonSize::Sm)
+                        .disabled(true)
+                        .into_any_element(),
+                };
+                return div().debug_selector(move || selector.to_string()).child(control).into_any_element();
+            }
             // A select: its dropdown takes the press itself.
             if let Some(menu) = self.footer_menu(&key) {
                 return div().debug_selector(move || selector.to_string()).child(menu.clone()).into_any_element();
@@ -1068,6 +1111,7 @@ impl Render for PromptInput {
         // their stops right after the text area.
         // It takes a line of its own in a narrow zone, the tools wrapping
         // under it.
+        let warning = self.reason_warning && self.reason.is_some();
         let reason = (!self.actions_hidden && (self.reason.is_some() || !action.is_empty())).then(|| {
             div()
                 .flex()
@@ -1075,9 +1119,15 @@ impl Render for PromptInput {
                 .gap_2()
                 .flex_1()
                 .min_w(rems(12.))
-                .child(InputGroupText::new(self.reason.clone().unwrap_or_default()).debug_selector("prompt-reason"))
+                .children(warning.then(|| Icon::TriangleAlert.size(rems(0.875)).color(cx.ui_theme().destructive)))
+                .child(
+                    InputGroupText::new(self.reason.clone().unwrap_or_default())
+                        .warning(warning)
+                        .debug_selector("prompt-reason"),
+                )
                 .children(action)
         });
+        let disabled = self.status == PromptStatus::Disabled;
         let place = self.place.clone().map(|place| {
             let scope = cx.scoped_theme();
             div()
@@ -1099,6 +1149,10 @@ impl Render for PromptInput {
             .child(
                 InputGroup::new()
                     .focused(focused)
+                    .disabled(disabled)
+                    // The reason and its actions come first, at full
+                    // opacity, above the text (decision 15).
+                    .children(reason.map(|reason| InputGroupAddon::new(InputGroupAlign::BlockStart).child(reason)))
                     .children(attachments.map(|row| InputGroupAddon::new(InputGroupAlign::BlockStart).child(row)))
                     // The context wraps the text area alone, so the row's
                     // and the toolbar's buttons keep their own enter.
@@ -1123,7 +1177,21 @@ impl Render for PromptInput {
                     )
                     .child(InputGroupTextarea::new(&self.area)),
                     )
-                    .child(InputGroupAddon::new(InputGroupAlign::BlockEnd).children(reason).children(place).child(tools)),
+                    .child(
+                        InputGroupAddon::new(InputGroupAlign::BlockEnd)
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_2()
+                                    .w_full()
+                                    .min_w_0()
+                                    .when(disabled, |d| d.opacity(0.5))
+                                    .children(place)
+                                    .child(tools),
+                            ),
+                    ),
             )
     }
 }
@@ -1439,7 +1507,7 @@ mod tests {
         });
         let reason = bounds("prompt-action", cx).expect("the action shows");
         let area = bounds("prompt-area", cx).expect("drawn");
-        assert!(reason.top() >= area.bottom(), "{reason:?} under {area:?}");
+        assert!(reason.bottom() <= area.top(), "{reason:?} above {area:?} (decision 15)");
         click("prompt-action", cx);
         let continuing = || PromptInputEvent::Action("Continue conversation".into());
         assert_eq!(take(&events), [continuing()]);
@@ -1483,6 +1551,46 @@ mod tests {
         assert_eq!(cx.update(|window, cx| input.read(cx).focused(window, cx)), Some(PromptFocus::Action("list".into())));
         cx.simulate_keystrokes("enter");
         assert_eq!(take(&events), [PromptInputEvent::Action("list".into())]);
+    }
+
+    /// OpenSpec change `agents-fast-start`, decision 15: a reason, however
+    /// long, sits above the text, so the add button keeps its place whether
+    /// the input is ready or disabled with one.
+    #[test]
+    fn a_reason_above_the_text_leaves_the_add_button_where_it_was() {
+        let (_, input, _, cx) = host();
+        let ready = bounds("prompt-add", cx).expect("the add button");
+        update(&input, cx, |input, cx| {
+            input.set_status(PromptStatus::Disabled, cx);
+            input.set_reason(Some("connecting to the terminal server, which takes a while".into()), cx);
+        });
+        let disabled = bounds("prompt-add", cx).expect("the add button");
+        assert_eq!((disabled.origin.x, disabled.size), (ready.origin.x, ready.size), "{ready:?} then {disabled:?}");
+        let (reason, area) = (bounds("prompt-reason", cx).unwrap(), bounds("prompt-area", cx).unwrap());
+        assert!(reason.bottom() <= area.top(), "{reason:?} above {area:?}");
+    }
+
+    /// A pending footer item keeps its place, is drawn disabled, and a
+    /// press asks the owner nothing (`agents-fast-start`, decision 9).
+    #[test]
+    fn a_pending_footer_item_keeps_its_place_and_asks_nothing() {
+        let (_, input, events, cx) = host();
+        let item = |key: &'static str, pending: bool| FooterItem {
+            key: key.into(),
+            label: key.into(),
+            pressed: None,
+            choices: Vec::new(),
+            pending,
+        };
+        update(&input, cx, |input, cx| input.set_footer(vec![item("mode", true), item("model", false)], cx));
+        let (first, second) = (bounds("prompt-footer-0", cx).expect("shown"), bounds("prompt-footer-1", cx).expect("shown"));
+        assert!(first.right() <= second.left(), "{first:?} before {second:?}");
+        click("prompt-footer-0", cx);
+        assert!(take(&events).is_empty(), "a pending item asks nothing");
+        click("prompt-footer-1", cx);
+        assert_eq!(take(&events), [PromptInputEvent::Footer("model".into())]);
+        let stops = input.read_with(cx, |input, _| input.row_stops());
+        assert!(stops.is_empty(), "no stop: {stops:?}");
     }
 
     /// A disabled prompt input showing `CONNECTING` in a host of a given
@@ -1642,8 +1750,9 @@ mod tests {
             label: label.into(),
             pressed: None,
             choices: Vec::new(),
+            pending: false,
         };
-        let toggle = FooterItem { key: "plan".into(), label: "Plan".into(), pressed: Some(true), choices: Vec::new() };
+        let toggle = FooterItem { key: "plan".into(), label: "Plan".into(), pressed: Some(true), choices: Vec::new(), pending: false };
         update(&input, cx, |input, cx| {
             input.set_footer(vec![item("mode", "Auto"), item("model", "Opus"), toggle], cx)
         });
@@ -1682,6 +1791,7 @@ mod tests {
             label: label.into(),
             pressed: None,
             choices: choices.clone(),
+            pending: false,
         };
         update(&input, cx, |input, cx| input.set_footer(vec![select("Opus")], cx));
         let menu = input.read_with(cx, |input, _| input.footer_menu("model").cloned()).expect("a dropdown");

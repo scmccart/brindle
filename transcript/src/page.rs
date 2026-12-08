@@ -553,7 +553,7 @@ mod tests {
             AgentState::Lost {
                 message: "its holder ended".into(),
             },
-            AgentState::Starting,
+            AgentState::starting(),
         ] {
             transcript.apply(&Event::Agent { state }).unwrap();
             assert_eq!(transcript.conversation(), Some(&first));
@@ -682,7 +682,7 @@ mod tests {
                     }
                 },
                 Event::Agent {
-                    state: AgentState::Starting
+                    state: AgentState::starting()
                 },
             ]
         );

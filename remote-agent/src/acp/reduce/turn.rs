@@ -10,7 +10,7 @@ use crate::acp::limits::MAX_PROMPT;
 
 use super::lifecycle::{Ending, Phase};
 use super::text::bound;
-use super::{Moment, Refused, Step, attach};
+use super::{Moment, Refused, Step, attach, queues_early};
 
 impl Step<'_> {
     pub(super) fn prompted(&mut self, result: Result<Value, &RpcError>) {
@@ -59,7 +59,7 @@ impl Step<'_> {
 
     /// Sends `text` as a new turn: its user entry, the turn working, and
     /// the `session/prompt` line, checkpointed before it is written.
-    fn send_prompt(&mut self, text: String, attachments: Vec<Attachment>) {
+    pub(super) fn send_prompt(&mut self, text: String, attachments: Vec<Attachment>) {
         let Phase::Ready { session } = &self.s.phase else {
             return;
         };
@@ -104,13 +104,18 @@ impl Step<'_> {
         // Before anything is logged or queued (`agents-prompt-images`,
         // task 2.4).
         attach::within_image_bound(&attachments)?;
-        self.readiness()?;
+        // While the agent starts the prompt is queued (OpenSpec change
+        // `agents-fast-start`, decision 1), and `become_ready` sends it.
+        let early = queues_early(&self.s.phase);
+        if !early {
+            self.readiness()?;
+        }
         let text = clean(text);
         if text.len() > MAX_PROMPT {
             return Err(Refused::TooLong { len: text.len() });
         }
         let attachments = attach::cleaned(attachments)?;
-        if !self.running() {
+        if !early && !self.running() {
             // A held prompt stays held, untouched (decision 10).
             self.send_prompt(text, attachments);
             return Ok(());

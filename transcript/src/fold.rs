@@ -490,7 +490,7 @@ impl Transcript {
     /// slot doesn't change it.
     pub fn activity(&self) -> Activity {
         match &self.agent {
-            AgentState::Starting | AgentState::LoggingIn { .. } => Activity::Working,
+            AgentState::Starting { .. } | AgentState::LoggingIn { .. } => Activity::Working,
             // Nothing runs on the user's behalf while a conversation is
             // chosen (`agents-session-list`'s "A choosing zone waits
             // quietly").
@@ -855,7 +855,7 @@ mod tests {
             message: "m".into(),
         };
         let rows = [
-            (AgentState::Starting, TurnState::Idle, Activity::Working),
+            (AgentState::starting(), TurnState::Idle, Activity::Working),
             (AgentState::Choosing { message: None }, TurnState::Idle, Activity::Idle),
             (ready(), TurnState::Working, Activity::Working),
             (ready(), TurnState::Cancelling, Activity::Working),

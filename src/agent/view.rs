@@ -55,7 +55,7 @@ use crate::agent::login::MethodOffer;
 use crate::agent::markdown::{LinkAction, link_action};
 use crate::agent::model::{
     self as model, AgentPhase, Attached, Block, BlockBody, Draft, DraftKey, ChatModel, Earlier, LoginRow, MethodChoice, NoOffer, Offer, PlanParts, PromptStatus,
-    QueueRow, Resend, ShownPart, AttachedState, UsageLevel, ContextShown, WorkingRow, ZoneChoice, EpochSeconds,
+    QueueRow, Resend, ShownPart, AttachedState, TailItem, UsageLevel, ContextShown, WorkingRow, ZoneChoice, EpochSeconds,
 };
 use crate::agent::tool::{self, DetailPart};
 use crate::motion::{self, Motion};
@@ -202,6 +202,8 @@ pub struct PromptState {
     pub status: UiStatus,
     pub queued: Option<Queued>,
     pub reason: Option<SharedString>,
+    /// The reason is a refusal of what was asked, not the input's state.
+    pub warning: bool,
     pub actions: Vec<ZoneChoice>,
 }
 
@@ -226,7 +228,9 @@ pub fn prompt_actions(choices: &[ZoneChoice]) -> Vec<PromptAction> {
 /// keeps its own reason).
 pub fn prompt_state(model: &ChatModel, offer: &Offer) -> PromptState {
     let (status, reason) = match model.prompt_status() {
-        PromptStatus::Ready => (UiStatus::Ready, None),
+        // While the agent starts the input takes a prompt, which the server
+        // queues (`agents-fast-start`, decision 7).
+        PromptStatus::Ready | PromptStatus::Starting => (UiStatus::Ready, None),
         PromptStatus::Submitted => (UiStatus::Submitted, None),
         PromptStatus::Streaming => (UiStatus::Streaming, None),
         // The stop square stops the send (`agents-prompt-images`, flag
@@ -247,7 +251,8 @@ pub fn prompt_state(model: &ChatModel, offer: &Offer) -> PromptState {
             Some(SharedString::from(why.text()))
         }
     };
-    PromptState { status, queued: queued_of(model.queue()), reason, actions: model.zone_choices(offer) }
+    let warning = reason.as_ref().is_some_and(|shown| model.refusal() == Some(shown.as_ref()));
+    PromptState { status, queued: queued_of(model.queue()), reason, warning, actions: model.zone_choices(offer) }
 }
 
 /// The prompt input's suggestions for the model's completion list (OpenSpec
@@ -375,6 +380,23 @@ pub fn footer_of(items: &[OptionItem]) -> Vec<FooterItem> {
             label: item.label.clone().into(),
             pressed: item.pressed,
             choices: item.choices.iter().map(menu_entry_of).collect(),
+            pending: false,
+        })
+        .collect()
+}
+
+/// The profile's starting options not yet replaced by the agent's own, as
+/// the prompt input's pending footer items (`agents-fast-start`, decision
+/// 9): each by its value as the profile writes it.
+pub fn pending_footer(options: &[model::PendingOption]) -> Vec<FooterItem> {
+    options
+        .iter()
+        .map(|option| FooterItem {
+            key: format!("pending:{}", option.key).into(),
+            label: option.value.clone().into(),
+            pressed: None,
+            choices: Vec::new(),
+            pending: true,
         })
         .collect()
 }
@@ -621,6 +643,9 @@ pub struct AgentView {
     agent: Entity<Agent>,
     scroller: Entity<MessageScroller>,
     prompt: Entity<PromptInput>,
+    /// The first frame with an editable input was asked to stamp the
+    /// start's `typable` time (`agents-fast-start`, decision 11).
+    typable_asked: bool,
     /// The pending permission requests' buttons, in the conversation's
     /// order, keyed by entry and option (`types R3`).
     permissions: Vec<((EntryId, SharedString), FocusHandle)>,
@@ -771,6 +796,7 @@ impl AgentView {
             agent,
             scroller,
             prompt,
+            typable_asked: false,
             permissions: Vec::new(),
             #[cfg(test)]
             permission_rebuilds: 0,
@@ -808,7 +834,9 @@ impl AgentView {
             Earlier::None | Earlier::Available { .. } | Earlier::Failed { .. } => false,
         };
         let working = self.agent.read(cx).model().working_row().is_some();
-        Motion::want(cx.entity_id(), working || loading, cx);
+        // The startup block's running step spins and shimmers.
+        let starting = self.agent.read(cx).model().tail_now().iter().any(|item| matches!(item, TailItem::Step(..)));
+        Motion::want(cx.entity_id(), working || loading || starting, cx);
     }
 
     /// The model's Earlier row: the scroller shows it while there is one
@@ -1078,11 +1106,6 @@ impl AgentView {
             AgentUpdate::SetDraftAt(text, cursor) => {
                 self.prompt.update(cx, |prompt, cx| prompt.set_text_at(text, *cursor, cx));
             }
-            AgentUpdate::SendFirstIfUnchanged(text) => {
-                if self.prompt.read(cx).area().read(cx).text() == text.as_str() {
-                    self.agent.update(cx, |agent, cx| agent.send_first(text, cx));
-                }
-            }
         }
     }
 
@@ -1219,7 +1242,8 @@ impl AgentView {
         self.login_choice = choice;
         self.login = login;
         let suggestions = agent.model().completion().map(suggestions_of);
-        let footer = footer_of(&agent.model().option_items());
+        let mut footer = footer_of(&agent.model().option_items());
+        footer.extend(pending_footer(agent.model().pending_options()));
         // The limits' resets are wall time: the clock is read here, once,
         // and the model's note takes it (`fcis R2`).
         let clock = wall_clock();
@@ -1239,6 +1263,7 @@ impl AgentView {
             prompt.set_queued(state.queued, cx);
             prompt.set_attachments(attachments, cx);
             prompt.set_reason(state.reason, cx);
+            prompt.set_reason_warning(state.warning, cx);
             prompt.set_actions(prompt_actions(&state.actions), cx);
             // G16: a choosing agent's reason and buttons are the empty
             // state's, in the conversation's place.
@@ -1642,10 +1667,22 @@ fn render_block(view: &WeakEntity<AgentView>, ix: usize, cx: &mut App) -> gpui::
     let Some(entity) = view.upgrade() else { return div().into_any_element() };
     let this = entity.read(cx);
     let blocks = this.agent.read(cx).model().blocks().len();
-    if ix == blocks
-        && let Some(row) = this.agent.read(cx).model().working_row()
-    {
-        return working_row(&row, Motion::step(cx));
+    if ix >= blocks {
+        let model = this.agent.read(cx).model();
+        return match model.tail_now().get(ix - blocks) {
+            Some(TailItem::Working) => match model.working_row() {
+                Some(row) => working_row(&row, Motion::step(cx)),
+                None => div().into_any_element(),
+            },
+            Some(TailItem::Step(..)) => {
+                let rows = model.startup_rows(cx.background_executor().now());
+                match rows.get(ix - blocks) {
+                    Some(row) => startup_row(row, Motion::step(cx)),
+                    None => div().into_any_element(),
+                }
+            }
+            None => div().into_any_element(),
+        };
     }
     let Some(block) = this.agent.read(cx).model().blocks().get(ix).cloned() else { return div().into_any_element() };
     let handles: Vec<(SharedString, FocusHandle)> = this
@@ -1736,6 +1773,24 @@ fn working_row(row: &WorkingRow, step: u32) -> gpui::AnyElement {
     let text = row.text();
     let position = motion::shimmer_position(step, text.chars().count());
     chat_inset(ChatInset::Working).child(Marker::new(text).shimmer(position).debug_selector("agent-working")).into_any_element()
+}
+
+/// One step of the startup block (`agents-fast-start`, decision 8): a done
+/// step is a check and its past-tense words; the running one a spinner and
+/// its words shimmering, with its seconds once past one.
+fn startup_row(row: &model::StepRow, step: u32) -> gpui::AnyElement {
+    let marker = match row.state {
+        model::StepState::Done => Marker::new(row.label.clone()).icon(Icon::Check),
+        model::StepState::Running => {
+            let text = match row.elapsed {
+                Some(seconds) => format!("{} · {seconds} s", row.label),
+                None => row.label.clone(),
+            };
+            let position = motion::shimmer_position(step, text.chars().count());
+            Marker::new(text).spinner(motion::spinner_step(step)).shimmer(position)
+        }
+    };
+    chat_inset(ChatInset::Working).child(marker.debug_selector("agent-startup")).into_any_element()
 }
 
 /// Rich-text `blocks` as a [`Response`] in `code_font`, its links acting
@@ -2065,7 +2120,16 @@ fn picture_element(id: ElementId, bytes: &model::Bytes, picture: Option<Arc<gpui
 }
 
 impl Render for AgentView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The first frame whose input takes keystrokes: the time is stamped
+        // once that frame is out.
+        if !self.typable_asked && !matches!(self.agent.read(cx).model().prompt_status(), PromptStatus::Disabled(_)) {
+            self.typable_asked = true;
+            let agent = self.agent.downgrade();
+            window.on_next_frame(move |_, cx| {
+                agent.update(cx, |agent, cx| agent.mark_typable(cx)).ok();
+            });
+        }
         let model = self.agent.read(cx).model();
         let endpoint = self.agent.read(cx).names().1;
         let banner = model.banner(&endpoint);

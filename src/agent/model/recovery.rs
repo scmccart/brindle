@@ -99,7 +99,7 @@ pub fn continue_offer(
             AgentPhase::Connecting
             | AgentPhase::Broken { .. }
             | AgentPhase::Live(
-                AgentState::Starting
+                AgentState::Starting { .. }
                 | AgentState::Ready { .. }
                 | AgentState::LoginRequired { .. }
                 | AgentState::LoggingIn { .. }
@@ -142,7 +142,7 @@ impl ChatModel {
         let phase = match &self.phase {
             AgentPhase::Connecting
             | AgentPhase::Live(
-                AgentState::Starting
+                AgentState::Starting { .. }
                 | AgentState::Ready { .. }
                 | AgentState::LoginRequired { .. }
                 | AgentState::LoggingIn { .. }
@@ -225,7 +225,7 @@ mod tests {
                             AgentPhase::Connecting
                             | AgentPhase::Broken { .. }
                             | AgentPhase::Live(
-                                AgentState::Starting
+                                AgentState::Starting { .. }
                                 | AgentState::Ready { .. }
                                 | AgentState::LoginRequired { .. }
                                 | AgentState::LoggingIn { .. }
@@ -347,7 +347,7 @@ mod tests {
         assert!(!zone.model.resend());
 
         zone.model.restarting(9);
-        assert_eq!(zone.model.phase(), &AgentPhase::Live(AgentState::Starting));
+        assert_eq!(zone.model.phase(), &AgentPhase::Live(AgentState::starting()));
         assert_eq!(unavailable(&zone.model).as_deref(), Some("the agent is starting"));
         assert_eq!(zone.model.replied(9, Ok(())), Replied::Nothing);
         let notice = Entry::Notice {
@@ -355,7 +355,7 @@ mod tests {
             weight: crate::agent::transcript::NoticeWeight::Normal,
             text: "the agent was started again to continue the conversation".into(),
         };
-        zone.feed(&[added(1, notice), agent_state(AgentState::Starting)]);
+        zone.feed(&[added(1, notice), agent_state(AgentState::starting())]);
         assert_eq!(unavailable(&zone.model).as_deref(), Some("the agent is starting"));
         assert!(!zone.model.resend(), "not before the continued agent is ready");
         zone.feed(&[conversation_event(crate::agent::transcript::Continuation::Resume), ready()]);
@@ -372,7 +372,7 @@ mod tests {
         let mut zone = Zone::ready();
         zone.feed(&[agent_state(exited())]);
         zone.model.restarting(4);
-        assert_eq!(zone.model.prompt_status(), PromptStatus::Disabled(DisabledWhy::Starting));
+        assert_eq!(zone.model.prompt_status(), PromptStatus::Starting);
         assert_eq!(zone.model.replied(4, Err("session 7: the agent hasn't ended".into())), Replied::Nothing);
         assert_eq!(zone.model.phase(), &AgentPhase::Live(exited()));
         assert_eq!(zone.model.refusal(), Some("session 7: the agent hasn't ended"));
@@ -411,12 +411,12 @@ mod tests {
 
         let mut fresh = AgentShared::new();
         fresh.start_over();
-        fresh.apply(&[agent_state(AgentState::Starting).to_value()]).unwrap();
+        fresh.apply(&[agent_state(AgentState::starting()).to_value()]).unwrap();
         let changes = fresh.take_changes();
         let taken = zone.model.copy_changes(fresh.transcript(), changes);
         zone.model.absorb(taken);
         assert_eq!(zone.model.draw(Due::All), [Splice { range: 0..2, count: 0 }]);
-        assert_eq!(zone.model.phase(), &AgentPhase::Live(AgentState::Starting));
+        assert_eq!(zone.model.phase(), &AgentPhase::Live(AgentState::starting()));
         assert_eq!(zone.model.conversation().map(|c| c.id.as_str()), Some("sess-1"), "known until replaced");
 
         let replay = Entry::Notice {

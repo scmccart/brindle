@@ -1,5 +1,7 @@
 //! Follows: https://ui.shadcn.com/docs/components/input-group
 //!
+//! Brindle addition (agents-fast-start): `InputGroupText::warning`, the text in the destructive colour.
+//!
 //! `InputGroup`: shadcn's input group, one frame around a control and its
 //! addons. The frame is `rounded-md border border-input` (`dark:bg-input/30`
 //! in a dark set) and shows the ring while its control has focus
@@ -31,6 +33,7 @@ use crate::theme::ActiveTheme;
 #[derive(IntoElement, Default)]
 pub struct InputGroup {
     focused: bool,
+    disabled: bool,
     children: Vec<AnyElement>,
 }
 
@@ -47,6 +50,17 @@ impl InputGroup {
     }
 }
 
+impl InputGroup {
+    /// A disabled group's frame and fill are drawn at half opacity
+    /// (`has-disabled:opacity-50`, `has-disabled:bg-input/50`); the owner
+    /// dims the control and addons that are disabled, since an addon that
+    /// says why (an `InputGroupText`) stays at full opacity.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+}
+
 impl ParentElement for InputGroup {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
         self.children.extend(elements);
@@ -57,6 +71,7 @@ impl RenderOnce for InputGroup {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = cx.ui_theme();
         let border = if self.focused { t.ring } else { t.input };
+        let border = if self.disabled { border.opacity(0.5) } else { border };
         div()
             .debug_selector(|| "input-group".into())
             .flex()
@@ -66,7 +81,7 @@ impl RenderOnce for InputGroup {
             .rounded(t.radius_md())
             .border_1()
             .border_color(border)
-            .when(t.dark, |d| d.bg(t.input.opacity(0.3)))
+            .when(t.dark, |d| d.bg(t.input.opacity(if self.disabled { 0.5 } else { 0.3 })))
             .children(self.children)
             .focus_ring(self.focused, focus_ring(&t), window)
     }
@@ -173,11 +188,18 @@ impl RenderOnce for InputGroupTextarea {
 pub struct InputGroupText {
     text: SharedString,
     selector: &'static str,
+    warning: bool,
 }
 
 impl InputGroupText {
     pub fn new(text: impl Into<SharedString>) -> Self {
-        Self { text: text.into(), selector: "input-group-text" }
+        Self { text: text.into(), selector: "input-group-text", warning: false }
+    }
+
+    /// Brindle addition: a warning, in the destructive colour.
+    pub fn warning(mut self, warning: bool) -> Self {
+        self.warning = warning;
+        self
     }
 
     /// The debug selector it is found by in tests.
@@ -190,6 +212,8 @@ impl InputGroupText {
 impl RenderOnce for InputGroupText {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let selector = self.selector;
+        let t = cx.ui_theme();
+        let color = if self.warning { t.destructive } else { t.muted_foreground };
         // Grows from a zero basis into the row's room, so it wraps at the
         // row's width and never at a measure of its own that gpui 0.2.2 may
         // keep from a narrower pass (the wrapping text pitfall).
@@ -198,7 +222,7 @@ impl RenderOnce for InputGroupText {
             .flex_1()
             .min_w_0()
             .text_size(rems(0.875))
-            .text_color(cx.ui_theme().muted_foreground)
+            .text_color(color)
             .child(self.text)
     }
 }

@@ -16,6 +16,7 @@ use crate::agent::transcript::{
 
 use super::attach::AttachedState;
 use super::facts::Rows;
+use super::startup::{Step, StepState};
 use super::{BLOCK_LIMIT, ChatModel, Due, running};
 
 /// One of a permission request's buttons, keyed by its entry and `id`.
@@ -117,18 +118,28 @@ pub struct Splice {
     pub count: usize,
 }
 
-/// The list's change for the working row (OpenSpec change
-/// `agents-zone-attention`, decision 2), the item after the model's `len`
-/// blocks: inserted when it appears (`before` it didn't show, `after` it
-/// does), removed when it goes, nothing otherwise. `ChatModel::finish`
-/// puts it after the blocks' splices, which all fall within the blocks
-/// (`agents-zone-focus-and-scroll`, decision 5).
-pub(super) fn working_splice(before: bool, after: bool, len: usize) -> Option<Splice> {
-    match (before, after) {
-        (false, true) => Some(Splice { range: len..len, count: 1 }),
-        (true, false) => Some(Splice { range: len..len + 1, count: 0 }),
-        (false, false) | (true, true) => None,
-    }
+/// An item of the list after the blocks: the working row, or one of the
+/// startup block's steps (OpenSpec change `agents-fast-start`, decision 8).
+/// They never show together: the working row needs a ready agent, the steps
+/// a starting one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TailItem {
+    Working,
+    Step(Step, StepState),
+}
+
+/// The list's change for the items after the model's `len` blocks (the
+/// working row, OpenSpec change `agents-zone-attention` decision 2; the
+/// startup steps): what the list held (`before`) against what it should
+/// (`after`). An item that appears is inserted, one that goes is removed,
+/// one whose kind or state changed is replaced from the first change on,
+/// and nothing is spliced when only the words of a row changed.
+/// `ChatModel::finish` puts it after the blocks' splices, which all fall
+/// within the blocks (`agents-zone-focus-and-scroll`, decision 5).
+pub(super) fn tail_splice(before: &[TailItem], after: &[TailItem], len: usize) -> Option<Splice> {
+    let same = before.iter().zip(after).take_while(|(old, new)| old == new).count();
+    (same < before.len() || same < after.len())
+        .then(|| Splice { range: len + same..len + before.len(), count: after.len() - same })
 }
 
 /// The byte ranges of `text` its parts cover, from `from` (the start of a
@@ -313,7 +324,23 @@ impl ChatModel {
     /// while it shows (OpenSpec change `agents-zone-focus-and-scroll`,
     /// decision 5).
     pub fn item_count(&self) -> usize {
-        self.blocks.len() + usize::from(self.working_row().is_some())
+        self.blocks.len() + self.tail_now().len()
+    }
+
+    /// The items after the blocks as they should be now: the working row,
+    /// or the startup block's steps.
+    pub fn tail_now(&self) -> Vec<TailItem> {
+        if self.working_row().is_some() {
+            return vec![TailItem::Working];
+        }
+        self.startup_steps().iter().map(|row| TailItem::Step(row.step, row.state)).collect()
+    }
+
+    /// The list's change for the items after the blocks since the list last
+    /// had them: the shell calls it once the start's times were stamped,
+    /// which can add or finish a step.
+    pub fn retail(&mut self) -> Option<Splice> {
+        self.working()
     }
 
     /// Draws entry `id` again, splicing only the blocks that differ (a
@@ -878,11 +905,28 @@ mod tests {
     /// alone otherwise.
     #[test]
     fn the_working_rows_splice_inserts_removes_or_leaves_it() {
-        assert_eq!(working_splice(false, true, 4), Some(Splice { range: 4..4, count: 1 }));
-        assert_eq!(working_splice(true, false, 4), Some(Splice { range: 4..5, count: 0 }));
-        assert_eq!(working_splice(false, true, 0), Some(Splice { range: 0..0, count: 1 }));
-        assert_eq!(working_splice(true, true, 4), None, "its text may change, its place doesn't");
-        assert_eq!(working_splice(false, false, 4), None);
+        use TailItem::Working;
+        assert_eq!(tail_splice(&[], &[Working], 4), Some(Splice { range: 4..4, count: 1 }));
+        assert_eq!(tail_splice(&[Working], &[], 4), Some(Splice { range: 4..5, count: 0 }));
+        assert_eq!(tail_splice(&[], &[Working], 0), Some(Splice { range: 0..0, count: 1 }));
+        assert_eq!(tail_splice(&[Working], &[Working], 4), None, "its text may change, its place doesn't");
+        assert_eq!(tail_splice(&[], &[], 4), None);
+    }
+
+    /// `agents-fast-start` decision 8: the startup steps are items after the
+    /// blocks; a step that is added or finishes splices from where the tail
+    /// first differs, one whose seconds change splices nothing.
+    #[test]
+    fn the_startup_steps_splice_from_where_the_tail_first_differs() {
+        use TailItem::Step as S;
+        use super::super::startup::{Step::*, StepState::*};
+        let (connecting, running) = ([S(Connecting, Running)], [S(Connecting, Done), S(Launching, Running)]);
+        assert_eq!(tail_splice(&[], &connecting, 2), Some(Splice { range: 2..2, count: 1 }));
+        assert_eq!(tail_splice(&connecting, &running, 2), Some(Splice { range: 2..3, count: 2 }), "from the first change");
+        let next = [S(Connecting, Done), S(Launching, Done), S(Opening, Running)];
+        assert_eq!(tail_splice(&running, &next, 2), Some(Splice { range: 3..4, count: 2 }));
+        assert_eq!(tail_splice(&next, &next, 2), None);
+        assert_eq!(tail_splice(&next, &[], 2), Some(Splice { range: 2..5, count: 0 }), "all go at ready");
     }
 
     /// OpenSpec change `agents-zone-focus-and-scroll` decision 5: the

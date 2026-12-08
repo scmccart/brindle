@@ -35,8 +35,7 @@ use ledger::Uncertain;
 use notices::Details;
 use paging::Paging;
 use phase::SessionLife;
-use prompt::FirstState;
-use queue::queue_row;
+use prompt::Early;
 
 mod attach;
 mod attention;
@@ -57,6 +56,7 @@ mod plan;
 mod prompt;
 mod queue;
 mod recovery;
+mod startup;
 mod usage;
 #[cfg(test)]
 mod harness;
@@ -67,7 +67,7 @@ pub use attach::{
     UNDRAWABLE, image_size, loading_text, long_text_line, sending_text, size,
 };
 pub use attention::WorkingRow;
-pub use blocks::{Block, BlockBody, ShownPart, Splice};
+pub use blocks::{Block, BlockBody, ShownPart, Splice, TailItem};
 pub use change::Due;
 #[cfg(test)]
 pub(crate) use change::RENDER_PROBE;
@@ -80,6 +80,7 @@ pub use paging::{Earlier, Fetch};
 pub use phase::{AgentPhase, Link, PromptStatus};
 pub use plan::{PlanParts, Plans, left_out, plan_status};
 pub use prompt::{First, Submit};
+pub use startup::{PendingOption, Start, StepRow, StepState};
 #[cfg(test)]
 pub use phase::DisabledWhy;
 #[cfg(test)]
@@ -196,7 +197,15 @@ pub struct ChatModel {
     /// The thought drawn open on its own: the latest entry while a turn
     /// runs.
     auto_open: Option<EntryId>,
-    first: FirstState,
+    /// A prompt held or handed while the agent starts
+    /// (`agents-fast-start`, decision 6).
+    early: Early,
+    /// A spawned zone's start, for its steps and its log line
+    /// (`agents-fast-start`, decisions 8 and 11).
+    start: Option<Start>,
+    /// The profile's starting options, shown pending until the agent's own
+    /// options arrive (decision 9).
+    starting_options: Vec<PendingOption>,
     /// The requests on their way, by id: the only record of a fetch in
     /// flight ([`Self::earlier`]).
     pending: BTreeMap<RequestId, Sent>,
@@ -250,8 +259,9 @@ pub struct ChatModel {
     facts: Facts,
     /// What the updates since the last draw changed (decision 4).
     undrawn: Undrawn,
-    /// Whether the list holds the working row, as the last draw left it.
-    drawn_working: bool,
+    /// What the list holds after the blocks (the working row or the startup
+    /// steps), as the last draw left it.
+    drawn_tail: Vec<TailItem>,
     /// What the zone knows of choosing (OpenSpec change
     /// `agents-session-list`).
     choosing: Choosing,
@@ -316,7 +326,9 @@ impl ChatModel {
             blocks: Vec::new(),
             toggled: BTreeMap::new(),
             auto_open: None,
-            first: first.map_or(FirstState::None, FirstState::Waiting),
+            early: first.map_or(Early::None, Early::Launch),
+            start: None,
+            starting_options: Vec::new(),
             pending: BTreeMap::new(),
             handle: SessionHandle::Starting,
             uncertain: None,
@@ -338,7 +350,7 @@ impl ChatModel {
             texts: BTreeMap::new(),
             facts: Facts::default(),
             undrawn: Undrawn::default(),
-            drawn_working: false,
+            drawn_tail: Vec::new(),
             choosing: Choosing::default(),
             commands: Vec::new(),
             options: Vec::new(),
@@ -451,7 +463,7 @@ impl ChatModel {
         let ready = match &self.phase {
             AgentPhase::Live(AgentState::Ready { .. }) => true,
             AgentPhase::Live(
-                AgentState::Starting
+                AgentState::Starting { .. }
                 | AgentState::Choosing { .. }
                 | AgentState::LoginRequired { .. }
                 | AgentState::LoggingIn { .. }
@@ -527,7 +539,14 @@ impl ChatModel {
     fn finish(&mut self, before: Before, splices: Vec<Splice>, status_from: StatusFrom) -> Absorbed {
         let replayed = status_from == StatusFrom::Replay;
         let running = self.handle == SessionHandle::Running;
-        self.queue = queue_row(&self.slot, &self.phase, self.life);
+        // Before the queue row, which shows a launch's prompt only while it
+        // is held.
+        let first = self.settle_early(status_from);
+        // The agent's own options take the profile's place.
+        if !self.options.is_empty() {
+            self.starting_options.clear();
+        }
+        self.queue = self.queue_now();
         // The note beside the login row goes with it; a terminal login
         // whose agent moved on (it exited, the session ended) is forgotten.
         if !self.needs_login() {
@@ -561,7 +580,7 @@ impl ChatModel {
             notice: if changed { self.notice(before.status, status, replayed) } else { None },
             title_changed: self.title() != before.title,
             queue_changed: self.queue != before.queue,
-            first: self.settle_first(status_from),
+            first,
             replied: None,
             plans_changed: false,
         }
@@ -591,7 +610,7 @@ mod tests {
         zone.feed(&[session_info(None, None, true)]);
         assert!(zone.model.retitle("Build"), "an untitled conversation");
         for state in [
-            AgentState::Starting,
+            AgentState::starting(),
             AgentState::LoginRequired { message: "log in".into(), methods: Vec::new() },
             AgentState::Exited { code: Some(0), stderr: String::new() },
             AgentState::Lost { message: "gone".into() },
@@ -735,7 +754,7 @@ mod tests {
         zone.feed(&[titled(Some("Old"))]);
         zone.feed(&[agent_state(AgentState::Exited { code: Some(1), stderr: String::new() })]);
         // The new session's log, replayed from the start: no conversation yet.
-        let absorbed = zone.replay(&[agent_state(AgentState::Starting)]);
+        let absorbed = zone.replay(&[agent_state(AgentState::starting())]);
         assert!(!absorbed.title_changed);
         assert_eq!(zone.model.title(), "Old", "kept while the new log has no conversation");
         let absorbed = zone.feed(&[conversation_event(Continuation::Resume), ready()]);

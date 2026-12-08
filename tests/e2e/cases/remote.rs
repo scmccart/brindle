@@ -520,8 +520,10 @@ pub fn agent_login_terminal(ctx: &Ctx) -> Result<Outcome> {
             Ok(())
         })
         .wait_for(NEEDS_LOGIN)
-        .wait_for("prompt status=disabled first=\"hi\"")
+        .wait_for("queued waiting \"hi\"")
         .wait_for(TERMINAL_CHOICE)
+        // The waiting prompt's row has a stop of its own first.
+        .key("tab")
         .key("tab")
         .key("space")
         .key("tab")

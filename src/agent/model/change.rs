@@ -18,7 +18,7 @@ use crate::agent::transcript::{
     Transcript, TurnState, Window,
 };
 
-use super::blocks::{Block, BlockBody, ShownPart, Splice, render_entry, working_splice};
+use super::blocks::{Block, BlockBody, ShownPart, Splice, render_entry, tail_splice};
 use super::facts::{Facts, Rows};
 use super::ledger::Sent;
 use super::{Absorbed, AgentPhase, ChatModel};
@@ -380,6 +380,11 @@ impl ChatModel {
             self.undrawn.rows.extend(self.facts.unfinished.iter().copied());
         }
         if let Some(slot) = slot {
+            // "A prompt is already queued" is true only while one is: it
+            // goes when the queued prompt is sent or taken away.
+            if matches!(slot, Slot::Empty) && self.refusal.as_deref() == Some(super::prompt::ALREADY_QUEUED) {
+                self.refusal = None;
+            }
             self.slot = slot;
         }
         if let Some((commands, options)) = lists {
@@ -598,9 +603,9 @@ impl ChatModel {
     /// the count they left (OpenSpec change `agents-zone-focus-and-scroll`,
     /// decision 5): what changed since the list last had it.
     pub(super) fn working(&mut self) -> Option<Splice> {
-        let now = self.working_row().is_some();
-        let splice = working_splice(self.drawn_working, now, self.blocks.len());
-        self.drawn_working = now;
+        let now = self.tail_now();
+        let splice = tail_splice(&self.drawn_tail, &now, self.blocks.len());
+        self.drawn_tail = now;
         splice
     }
 

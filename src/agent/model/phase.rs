@@ -111,7 +111,7 @@ pub fn failure_text(phase: &AgentPhase, life: SessionLife, names: Names<'_>, log
         AgentPhase::NotStarted(StartFailure::TooOld { endpoint }) => Some(alert(too_old_text(endpoint), true, None)),
         // A login running says so on its row, not in an alert.
         AgentPhase::Live(
-            AgentState::Starting | AgentState::Ready { .. } | AgentState::LoggingIn { .. } | AgentState::Choosing { .. },
+            AgentState::Starting { .. } | AgentState::Ready { .. } | AgentState::LoggingIn { .. } | AgentState::Choosing { .. },
         ) => match life {
             SessionLife::Open => None,
             SessionLife::Ended => {
@@ -158,9 +158,7 @@ pub fn failure_text(phase: &AgentPhase, life: SessionLife, names: Names<'_>, log
 /// Why the prompt input takes nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DisabledWhy {
-    Connecting,
     NotStarted,
-    Starting,
     /// The agent waits for a conversation to be chosen (OpenSpec change
     /// `agents-session-list`).
     Choosing,
@@ -183,9 +181,7 @@ impl DisabledWhy {
     /// The prompt input's reason line.
     pub fn text(self) -> &'static str {
         match self {
-            Self::Connecting => "connecting to the terminal server",
             Self::NotStarted => "the agent didn't start",
-            Self::Starting => "the agent is starting",
             Self::Choosing => CHOOSING,
             Self::LoginRequired => NEEDS_LOGIN,
             Self::LoginElsewhere => {
@@ -217,6 +213,11 @@ pub enum PromptStatus {
     /// change `agents-prompt-images`, decision 6): `sent` bytes of
     /// `total`; the button stops the send. The turn is still idle.
     Sending { sent: u64, total: u64 },
+    /// The zone is connecting, or its agent is starting (OpenSpec change
+    /// `agents-fast-start`, decision 7): the input takes a prompt, which
+    /// the server queues and sends once the agent is ready. The view draws
+    /// it as `Ready`.
+    Starting,
     Disabled(DisabledWhy),
 }
 
@@ -227,6 +228,7 @@ impl PromptStatus {
             Self::Submitted => "submitted",
             Self::Streaming => "streaming",
             Self::Sending { .. } => "sending",
+            Self::Starting => "starting",
             Self::Disabled(_) => "disabled",
         }
     }
@@ -279,7 +281,7 @@ impl ChatModel {
         self.pending.insert(request, Sent::Restart { was });
         self.life_event(|model| {
             model.refusal = None;
-            model.phase = AgentPhase::Live(AgentState::Starting);
+            model.phase = AgentPhase::Live(AgentState::starting());
         })
     }
 
@@ -306,6 +308,7 @@ impl ChatModel {
             model.pending.clear();
             model.refusal = None;
             model.handle = SessionHandle::Starting;
+            model.early = super::prompt::Early::None;
             model.uncertain = None;
             // A new conversation reuses the old one's ids (decision 9).
             model.toggled.clear();
@@ -329,11 +332,11 @@ impl ChatModel {
     pub fn prompt_status(&self) -> PromptStatus {
         let disabled = |why| PromptStatus::Disabled(why);
         match &self.phase {
-            AgentPhase::Connecting => disabled(DisabledWhy::Connecting),
+            AgentPhase::Connecting => PromptStatus::Starting,
             AgentPhase::NotStarted(_) => disabled(DisabledWhy::NotStarted),
             AgentPhase::Lost { .. } => disabled(DisabledWhy::Lost),
             AgentPhase::Broken { .. } => disabled(DisabledWhy::Broken),
-            AgentPhase::Live(AgentState::Starting) => disabled(DisabledWhy::Starting),
+            AgentPhase::Live(AgentState::Starting { .. }) => PromptStatus::Starting,
             AgentPhase::Live(AgentState::Choosing { .. }) => disabled(DisabledWhy::Choosing),
             AgentPhase::Live(AgentState::LoggingIn { .. }) => disabled(DisabledWhy::LoggingIn),
             AgentPhase::Live(AgentState::LoginRequired { .. }) if self.terminal_login.is_some() => {
@@ -350,9 +353,7 @@ impl ChatModel {
                 (SessionLife::Ended, _) => disabled(DisabledWhy::Exited),
                 (SessionLife::Open, Link::Reconnecting) => disabled(DisabledWhy::Reconnecting),
                 // Ready, but the session isn't handed over yet (decision 2).
-                (SessionLife::Open, Link::Up) if self.handle == SessionHandle::Starting => {
-                    disabled(DisabledWhy::Connecting)
-                }
+                (SessionLife::Open, Link::Up) if self.handle == SessionHandle::Starting => PromptStatus::Starting,
                 (SessionLife::Open, Link::Up) if let Some((sent, total)) = self.sending() => {
                     PromptStatus::Sending { sent, total }
                 }
@@ -407,7 +408,7 @@ mod tests {
         let text = |phase: AgentPhase, life| failure_text(&phase, life, names, false).map(|alert| alert.text);
         assert_eq!(text(AgentPhase::Connecting, SessionLife::Open), None);
         assert_eq!(text(AgentPhase::Live(AgentState::Ready { name: None, version: None }), SessionLife::Open), None);
-        assert_eq!(text(AgentPhase::Live(AgentState::Starting), SessionLife::Open), None);
+        assert_eq!(text(AgentPhase::Live(AgentState::starting()), SessionLife::Open), None);
         assert_eq!(
             text(AgentPhase::NotStarted(StartFailure::NoServer("no helper".into())), SessionLife::Open).unwrap(),
             "Brindle could not start the agent fake-acp: no helper"

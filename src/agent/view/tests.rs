@@ -690,13 +690,43 @@ fn set_profile_changes_the_text_size() {
     assert_eq!(f.view.read_with(f.cx, |view, cx| view.font_size(cx)), configured);
 }
 
+/// `agents-fast-start` decision 8: a spawned zone shows its steps after the
+/// conversation, one more as each is reached, and none once the agent is
+/// ready; its profile's options sit under the input as pending items until
+/// the agent's own arrive.
+#[test]
+fn the_startup_block_shows_the_steps_and_goes_when_the_agent_is_ready() {
+    use brindle_remote_protocol::client::{StartingOption, StartingValue};
+    let mut app = app();
+    let options = [StartingOption { option: "mode".into(), value: StartingValue::Text { text: "plan".into() } }];
+    let zone = Zone::spawned(&options, &mut app);
+    let mut f = Fixture::over(zone, app);
+    let tail = |f: &mut Fixture| f.zone.agent.read_with(f.cx, |agent, _| agent.model().tail_now().len());
+    let counts = |f: &mut Fixture| {
+        f.view.read_with(f.cx, |view, cx| (view.scroller.read(cx).item_count(), view.agent.read(cx).model().item_count()))
+    };
+    assert_eq!(counts(&mut f), (1, 1), "connecting");
+    assert_eq!(tail(&mut f), 1, "connecting");
+    assert!(f.cx.debug_bounds("agent-startup").is_some(), "the row is drawn");
+    let pending = f.zone.agent.read_with(f.cx, |agent, _| agent.model().pending_options().len());
+    assert_eq!(pending, 1);
+    f.zone.sink.running();
+    f.feed(&[Event::Agent { state: AgentState::starting() }]);
+    assert_eq!(tail(&mut f), 2, "connected, starting the agent");
+    assert_eq!(counts(&mut f), (2, 2));
+    f.feed(&[Event::Agent { state: AgentState::starting_in(crate::agent::transcript::StartStage::Opening) }]);
+    assert_eq!(tail(&mut f), 3);
+    f.feed(&[ready()]);
+    assert_eq!(tail(&mut f), 0, "none once ready");
+    assert_eq!(counts(&mut f), (0, 0), "the list follows");
+}
+
 #[test]
 fn the_prompt_state_follows_the_model() {
-    use crate::agent::model::DisabledWhy;
     let model = ChatModel::new("Fake", None);
     let state = prompt_state(&model, &Offer::None(NoOffer::NotEnded));
-    assert_eq!((state.status, state.queued.clone(), state.action()), (UiStatus::Disabled, None, None));
-    assert_eq!(state.reason.as_ref().map(SharedString::as_ref), Some(DisabledWhy::Connecting.text()));
+    // Connecting takes a prompt, which the server queues (`agents-fast-start`).
+    assert_eq!((state.status, state.queued.clone(), state.action(), state.reason.clone()), (UiStatus::Ready, None, None, None));
     assert_eq!(bubble_part(0, true), BubblePart::Whole);
     assert_eq!(bubble_part(0, false), BubblePart::First);
     assert_eq!(bubble_part(1, false), BubblePart::Middle);
@@ -1122,7 +1152,7 @@ fn the_login_questionnaire_chooses_then_logs_in_and_cancel_login() {
     f.settle();
     assert_eq!(f.calls(), [Call::Cancel]);
 
-    f.feed(&[Event::Agent { state: AgentState::Starting }, ready()]);
+    f.feed(&[Event::Agent { state: AgentState::starting() }, ready()]);
     assert_eq!(f.focused(), Some(prompt.clone()), "Cancel login went with the row");
     f.view.read_with(f.cx, |view, _| assert_eq!(view.login, crate::agent::model::LoginRow::None));
 
@@ -1140,7 +1170,7 @@ fn the_login_questionnaire_chooses_then_logs_in_and_cancel_login() {
     f.feed(&[Event::Agent { state: AgentState::LoggingIn { method: "google".into(), name: "Log in with Google".into() } }]);
     f.cx.simulate_keystrokes("tab");
     assert_eq!(focused_name(&mut f), "login:cancel");
-    f.feed(&[Event::Agent { state: AgentState::Starting }, ready()]);
+    f.feed(&[Event::Agent { state: AgentState::starting() }, ready()]);
     f.view.read_with(f.cx, |view, _| assert_eq!(view.login, crate::agent::model::LoginRow::None));
 }
 
@@ -1266,7 +1296,7 @@ impl Render for SplitHost {
     }
 }
 
-/// The spec's "Connecting after a split" in a view test: a connecting
+/// The spec's "A reason after a split" in a view test: a disabled
 /// agent zone's reason line reads across the zone at its full width and,
 /// in the next frame, at half of it: at least as wide as `connecting`
 /// (0.6em a character in gpui's test text system) and at most two of the
@@ -1274,7 +1304,10 @@ impl Render for SplitHost {
 #[test]
 fn the_connecting_line_reads_across_a_split_zone() {
     let mut app = app();
-    let zone = Zone::new(None, &mut app);
+    let mut zone = Zone::new(None, &mut app);
+    // A zone that is connecting takes a prompt and shows no reason
+    // (`agents-fast-start`), so the line is the failed agent's.
+    zone.feed(&[Event::Agent { state: AgentState::Failed { message: "x".into() } }]);
     let agent = zone.agent.clone();
     let (host, cx) = app.add_window_view(|window, cx| {
         let view = cx.new(|cx| AgentView::new(agent, Theme::default(), None, window, cx));
@@ -1284,7 +1317,7 @@ fn the_connecting_line_reads_across_a_split_zone() {
     let view = host.read_with(cx, |host, _| host.view.clone());
     assert_eq!(
         view.read_with(cx, |view, cx| view.prompt.read(cx).reason().map(|reason| reason.to_string())).as_deref(),
-        Some("connecting to the terminal server")
+        Some("the agent can't be used")
     );
     let size = f32::from(view.read_with(cx, |view, cx| view.font_size(cx)));
     let connecting = px("connecting".len() as f32 * 0.6 * 0.75 * size);

@@ -109,6 +109,22 @@ pub struct AttachResult {
     pub step_interval_ms: f64,
 }
 
+/// The agent zone's start (OpenSpec change `agents-fast-start`, decision
+/// 12), read from Brindle's own `agent start` log line: when the input first
+/// took keystrokes, and when the agent was ready, with the agent answering
+/// at once and with it held before `initialize`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct StartResult {
+    /// The agent answering at once: the input took keystrokes this many ms
+    /// after the request, and the agent was ready this many after it.
+    pub instant_typable_ms: f64,
+    pub instant_ready_ms: f64,
+    /// The agent held `hold_ms` before it answered `initialize`.
+    pub hold_ms: f64,
+    pub held_typable_ms: f64,
+    pub held_ready_ms: f64,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Summary {
     /// Environment notes: versions, CPU governor, display.
@@ -124,6 +140,9 @@ pub struct Summary {
     /// Absent from runs made before the tool-heavy case existed.
     #[serde(default)]
     pub tool_heavy: BTreeMap<String, ToolHeavyResult>,
+    /// Absent from runs made before the start case existed.
+    #[serde(default)]
+    pub start: BTreeMap<String, StartResult>,
 }
 
 impl Summary {
@@ -342,6 +361,23 @@ pub fn render(summary: &Summary, baseline: Option<&Summary>) -> String {
         }
         out.push_str(&table(&rows));
     }
+    if !summary.start.is_empty() {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        let mut rows = vec![["start (ms)", "typable", "ready", "typable, held", "ready, held"].map(String::from).to_vec()];
+        for (case, result) in &summary.start {
+            let base = baseline.and_then(|b| b.start.get(case));
+            rows.push(vec![
+                case.clone(),
+                cell(result.instant_typable_ms, base.map(|b| b.instant_typable_ms), false),
+                cell(result.instant_ready_ms, base.map(|b| b.instant_ready_ms), false),
+                cell(result.held_typable_ms, base.map(|b| b.held_typable_ms), false),
+                cell(result.held_ready_ms, base.map(|b| b.held_ready_ms), false),
+            ]);
+        }
+        out.push_str(&table(&rows));
+    }
     out
 }
 
@@ -383,7 +419,8 @@ pub fn self_test_render() -> Result {
             && again.throughput == current.throughput
             && again.stream == current.stream
             && again.attach == current.attach
-            && again.tool_heavy == current.tool_heavy,
+            && again.tool_heavy == current.tool_heavy
+            && again.start == current.start,
         "round trip lost data"
     );
     // A summary from before the stream cases still loads, with none.

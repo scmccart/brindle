@@ -1203,7 +1203,7 @@ fn a_first_prompt_to_an_agent_needing_a_login_is_left_as_the_draft() {
     let dump = real.until(&[NEEDS_LOGIN]);
     assert_eq!(real.draft(), "hi");
     assert!(login_lines(&dump).is_empty(), "a login row: {dump}");
-    assert!(!dump.contains(" first="), "a waiting first prompt: {dump}");
+    assert!(!dump.contains("--- queued"), "a waiting first prompt: {dump}");
     assert_eq!(real.prompts_sent(), Vec::<String>::new());
     real.stop();
 }
@@ -1401,15 +1401,15 @@ fn a_first_prompt_waits_through_a_login_and_goes_once_ready() {
     }) else {
         return;
     };
-    real.until(&[NEEDS_LOGIN, TWO_CHOICES, "--- prompt status=disabled first=\"hi\""]);
-    real.cx.simulate_keystrokes("tab space tab enter");
+    real.until(&[NEEDS_LOGIN, TWO_CHOICES, "--- queued waiting \"hi\""]);
+    real.cx.simulate_keystrokes("tab tab space tab enter");
     let dump = real.until(&[LOGGING_IN]);
-    assert!(dump.contains(" first=\"hi\""), "the first prompt waits through the login: {dump}");
+    assert!(dump.contains("--- queued waiting \"hi\""), "the first prompt waits through the login: {dump}");
     assert_eq!(real.prompts_sent(), Vec::<String>::new());
     real.open("logged-in");
     let dump = real.until(&["agent \"Hello!\""]);
     assert_eq!(entries(&dump), ["user \"hi\"", "agent \"Hello!\""], "{dump}");
-    assert!(!dump.contains(" first="), "still waiting: {dump}");
+    assert!(!dump.contains("--- queued"), "nothing waits any more: {dump}");
     assert_eq!(real.prompts_sent(), ["hi"]);
     real.stop();
 }
@@ -1435,15 +1435,15 @@ fn a_cancelled_login_then_the_other_method_sends_the_first_prompt_once() {
     }) else {
         return;
     };
-    real.until(&[NEEDS_LOGIN, TWO_CHOICES, "--- prompt status=disabled first=\"hi\""]);
-    real.cx.simulate_keystrokes("tab space tab enter");
+    real.until(&[NEEDS_LOGIN, TWO_CHOICES, "--- queued waiting \"hi\""]);
+    real.cx.simulate_keystrokes("tab tab space tab enter");
     real.until(&[LOGGING_IN, "--- login running method=\"oauth-personal\" \"Log in with Google\""]);
-    real.cx.simulate_keystrokes("tab enter");
+    real.cx.simulate_keystrokes("tab tab enter");
     real.until(&[NEEDS_LOGIN, TWO_CHOICES]);
-    real.cx.simulate_keystrokes("tab down tab enter");
+    real.cx.simulate_keystrokes("tab tab down tab enter");
     let dump = real.until(&["agent \"Hello!\""]);
     assert_eq!(entries(&dump), ["user \"hi\"", "agent \"Hello!\""], "{dump}");
-    assert!(!dump.contains(" first="), "still waiting: {dump}");
+    assert!(!dump.contains("--- queued"), "nothing waits any more: {dump}");
     assert!(!dump.contains("--- login "), "the row went: {dump}");
     assert_eq!(real.sent("$/cancel_request"), 1, "the cancel went");
     assert_eq!(real.logins_sent(), ["oauth-personal", "api-key"]);

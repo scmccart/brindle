@@ -23,7 +23,7 @@ use brindle_remote_protocol::client::{self, ReplayStart};
 use brindle_remote_protocol::holder as h1;
 use brindle_remote_protocol::serde_json::json;
 use brindle_transcript::{
-    AgentState, DiffLine, Entry, Exit, FileChange, FileOp, HoldReason, Slot, StopReason, ToolItem,
+    AgentState, DiffLine, Entry, Exit, FileChange, FileOp, HoldReason, Slot, StartStage, StopReason, ToolItem,
     TurnState,
 };
 
@@ -927,7 +927,7 @@ fn a_login_running_at_an_upgrade_is_carried_on_by_the_next_core() {
         .collect();
     assert_eq!(
         states,
-        [logging_in, AgentState::Starting, AgentState::Ready { name: Some("fake".into()), version: Some("1.0".into()) }]
+        [logging_in, AgentState::starting_in(StartStage::Opening), AgentState::Ready { name: Some("fake".into()), version: Some("1.0".into()) }]
     );
     assert_eq!(methods(&record), ["initialize", "session/new", "authenticate", "session/new"]);
     let authenticate = recorded(&record).into_iter().find(|value| value["method"] == "authenticate").expect("authenticate");

@@ -9,7 +9,7 @@ use crate::brindle::{Run, Stdin};
 use crate::{Ctx, Outcome, Result, ensure};
 
 /// What a turn's answer says.
-const HELLO: &str = "Hello!";
+pub(super) const HELLO: &str = "Hello!";
 
 /// The fake agent's script for one agent that is ready at once and
 /// answers its first prompt with [`HELLO`], recording what it was sent in

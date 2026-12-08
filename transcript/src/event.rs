@@ -1081,12 +1081,17 @@ pub enum StopReason {
 }
 
 /// Where the agent is.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "agent", rename_all = "snake_case")]
 pub enum AgentState {
-    /// Started; `initialize` and `session/new` not answered yet.
-    #[default]
-    Starting,
+    /// Started; `initialize` and `session/new` not answered yet. `stage`
+    /// says which part of the start runs (OpenSpec change
+    /// `agents-fast-start`, decision 3); launching encodes as
+    /// `{"agent":"starting"}`, as before stages existed.
+    Starting {
+        #[serde(default, skip_serializing_if = "StartStage::is_launching")]
+        stage: StartStage,
+    },
     /// Takes prompts. The name and version are what the agent gave.
     Ready {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1129,6 +1134,49 @@ pub enum AgentState {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
     },
+}
+
+impl Default for AgentState {
+    fn default() -> Self {
+        AgentState::starting()
+    }
+}
+
+impl AgentState {
+    /// The agent's process is starting: the first stage of a start.
+    pub fn starting() -> Self {
+        AgentState::Starting { stage: StartStage::Launching }
+    }
+
+    /// The agent is in `stage` of its start.
+    pub fn starting_in(stage: StartStage) -> Self {
+        AgentState::Starting { stage }
+    }
+}
+
+/// Which part of its start an agent is in (OpenSpec change
+/// `agents-fast-start`, decision 3): its process starting, a conversation
+/// being opened or continued, or the starting values being set.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartStage {
+    /// The process is starting and has not answered `initialize`.
+    #[default]
+    Launching,
+    /// `session/new` is out.
+    Opening,
+    /// `session/resume` or `session/load` is out.
+    Continuing,
+    /// The starting or kept option values are being set.
+    Applying,
+}
+
+impl StartStage {
+    /// Whether this is the stage that encodes as nothing (`serde`'s
+    /// `skip_serializing_if` wants a function).
+    pub fn is_launching(&self) -> bool {
+        matches!(self, StartStage::Launching)
+    }
 }
 
 /// A login method an agent advertised (OpenSpec change `agents-login`,

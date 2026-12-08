@@ -169,7 +169,7 @@ fn same_dir(dir: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use brindle_remote_protocol::serde_json::json;
-    use brindle_transcript::Activity;
+    use brindle_transcript::{Activity, Slot, StartStage};
 
     use super::super::harness::*;
     use super::super::lifecycle::{CANT_CONTINUE, NOT_REPLAYED};
@@ -183,7 +183,7 @@ mod tests {
 
 
     #[test]
-    fn a_choosing_agent_waits_after_initialize_and_refuses_prompts() {
+    fn a_choosing_agent_waits_after_initialize_and_queues_a_prompt_for_the_choice() {
         let mut agent = Agent::new();
         agent.s = AgentSession::choosing("/home/u/src".into(), "0.3.0".into());
         agent.step(Input::Spawned);
@@ -193,7 +193,8 @@ mod tests {
         assert!(matches!(agent.s.phase(), Phase::Choosing { .. }));
         assert_eq!(*agent.agent_state(), AgentState::Choosing { message: None });
         assert_eq!(agent.activity(), Activity::Idle);
-        assert_eq!(agent.prompt("hi").reply, Some(Err(Refused::NotReady)));
+        assert_eq!(agent.prompt("hi").reply, Some(Ok(())), "queued for the conversation chosen");
+        assert!(matches!(agent.slot(), Slot::Waiting { .. }));
         assert_eq!(agent.sent_methods(), ["initialize"]);
     }
 
@@ -202,7 +203,7 @@ mod tests {
         // Offering both, a fresh log loads it, its replay shown.
         let mut agent = Agent::choosing_offering(listing_offered());
         assert_eq!(agent.choose(Some("c7")).reply, Some(Ok(())));
-        assert_eq!(*agent.agent_state(), AgentState::Starting);
+        assert_eq!(*agent.agent_state(), AgentState::starting_in(StartStage::Continuing));
         let load = agent.last("session/load").clone();
         assert_eq!(load["params"]["sessionId"], "c7");
         assert_eq!(load["params"]["cwd"], "/home/u/src");
@@ -218,6 +219,21 @@ mod tests {
         assert_eq!(resume["params"]["sessionId"], "c8");
         resuming.feed(&result(resume["id"].as_u64().unwrap(), json!({})));
         assert_eq!(resuming.notices(), [NOT_REPLAYED]);
+    }
+
+    /// A prompt queued while the conversation is still to be chosen goes
+    /// out once the chosen one is open, once (`agents-fast-start`).
+    #[test]
+    fn a_prompt_queued_while_choosing_is_sent_after_the_chosen_conversation_opens() {
+        let mut agent = Agent::choosing_offering(listing_offered());
+        assert_eq!(agent.prompt("hi").reply, Some(Ok(())));
+        assert_eq!(agent.choose(Some("c7")).reply, Some(Ok(())));
+        assert!(!agent.sent_methods().contains(&"session/prompt"));
+        let id = agent.last("session/load")["id"].as_u64().unwrap();
+        agent.feed(&result(id, json!({})));
+        assert_eq!(agent.last("session/prompt")["params"]["sessionId"], "c7");
+        assert_eq!(agent.sent_methods().iter().filter(|m| **m == "session/prompt").count(), 1);
+        assert_eq!(*agent.slot(), Slot::Empty);
     }
 
     #[test]

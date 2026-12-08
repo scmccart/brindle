@@ -270,6 +270,20 @@ impl Zone {
         Self::build(first, true, cx)
     }
 
+    /// A zone as a spawn makes it (`agents-fast-start`): its session not
+    /// handed over yet, its start begun with `options` the profile asked
+    /// for.
+    pub fn spawned(options: &[brindle_remote_protocol::client::StartingOption], cx: &mut TestAppContext) -> Self {
+        let mut model = ChatModel::new("Fake", None);
+        model.begin_start(std::time::Instant::now(), None, options);
+        model.retail();
+        cx.update(|cx| {
+            Self::assembled(cx, move |feed, requests, connect, cx| {
+                Agent::from_parts(model, feed, Some(Box::new(requests) as Box<dyn Requests>), "fake-acp".into(), Host::Local, None, connect, cx)
+            })
+        })
+    }
+
     /// A zone whose start failed: it has no requests to send through, as
     /// when the server is too old.
     pub fn no_server(cx: &mut TestAppContext) -> Self {

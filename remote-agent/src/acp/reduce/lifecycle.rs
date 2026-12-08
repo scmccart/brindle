@@ -1,8 +1,8 @@
 use brindle_remote_protocol::client::OptionValue;
 use brindle_remote_protocol::serde_json::Value;
 use brindle_transcript::{
-    AgentState, Continuation, Conversation, Event, HoldReason, NoticeLevel, NoticeWeight, PermissionOutcome,
-    StopReason, TurnState, clean,
+    AgentState, Continuation, Conversation, Event, HoldReason, NoticeLevel, NoticeWeight, PermissionOutcome, Slot,
+    StartStage, StopReason, TurnState, clean,
 };
 
 use crate::acp::dialect::{self, Dialect, Unsupported};
@@ -294,7 +294,7 @@ impl Step<'_> {
                 }
                 AgentState::Exited { .. }
                 | AgentState::Lost { .. }
-                | AgentState::Starting
+                | AgentState::Starting { .. }
                 | AgentState::Ready { .. }
                 | AgentState::LoginRequired { .. }
                 | AgentState::LoggingIn { .. }
@@ -359,7 +359,7 @@ impl Step<'_> {
             log: Log::Kept,
         });
         self.notice(NoticeLevel::Info, NoticeWeight::Normal, RESTARTED.to_owned());
-        self.agent(AgentState::Starting);
+        self.agent(AgentState::starting());
         Ok(())
     }
 
@@ -412,7 +412,7 @@ impl Step<'_> {
         self.close_process(Refused::Restarted.to_string(), Closing::Gone);
         self.clear_lists();
         self.notice(NoticeLevel::Info, NoticeWeight::Normal, RESTARTED_AFTER_LOGIN.to_owned());
-        self.agent(AgentState::Starting);
+        self.agent(AgentState::starting());
         self.out.hang_up = true;
         Ok(())
     }
@@ -577,6 +577,7 @@ impl Step<'_> {
         let (conversation, log) = match start {
             Start::New => {
                 let line = self.s.rpc.new_session(&self.s.cwd, &directories);
+                self.agent(AgentState::starting_in(StartStage::Opening));
                 self.s.phase = Phase::Creating { greeting };
                 self.out.stdin.extend(line);
                 self.mark(Moment::BeforeRequest);
@@ -587,6 +588,7 @@ impl Step<'_> {
         };
         let line = match choose(log, greeting.continuation) {
             Choice::Resume => {
+                self.agent(AgentState::starting_in(StartStage::Continuing));
                 let line = self.s.rpc.resume(&conversation.id, &conversation.cwd, &directories);
                 self.s.phase = Phase::Resuming {
                     greeting,
@@ -599,6 +601,7 @@ impl Step<'_> {
                 if replay == Replay::Shown {
                     self.notice(NoticeLevel::Info, NoticeWeight::Normal, REPLAY_SHOWN.to_owned());
                 }
+                self.agent(AgentState::starting_in(StartStage::Continuing));
                 let line = self.s.rpc.load(&conversation.id, &conversation.cwd, &directories);
                 self.s.phase = Phase::Loading {
                     greeting,
@@ -671,7 +674,6 @@ impl Step<'_> {
             }
             None => Start::New,
         };
-        self.agent(AgentState::Starting);
         self.start(start, greeting);
         Ok(())
     }
@@ -885,6 +887,10 @@ impl Step<'_> {
     }
 
     /// The agent takes prompts in ACP session `session`.
+    /// The one door to ready (OpenSpec change `agents-fast-start`,
+    /// decision 2): a prompt the server queued while the agent started
+    /// goes out now, as one queued during a turn goes out when it ends. A
+    /// held prompt stays held.
     pub(super) fn become_ready(&mut self, session: String, greeting: Greeting) {
         self.s.phase = Phase::Ready { session };
         self.agent(AgentState::Ready {
@@ -892,6 +898,12 @@ impl Step<'_> {
             version: greeting.version,
         });
         self.mark(Moment::Started);
+        if let Slot::Waiting { text, attachments } = self.s.transcript.slot() {
+            let (text, attachments) = (text.clone(), attachments.clone());
+            self.emit(Event::Queue { slot: Slot::Empty });
+            self.mark(Moment::QueueChanged);
+            self.send_prompt(text, attachments);
+        }
     }
 
     /// What `initialize` said, as the log has it once the agent is ready:
@@ -899,7 +911,7 @@ impl Step<'_> {
     pub(super) fn greeting_now(&self) -> Greeting {
         let (name, version) = match self.s.transcript.agent() {
             AgentState::Ready { name, version } => (name.clone(), version.clone()),
-            AgentState::Starting
+            AgentState::Starting { .. }
             | AgentState::LoginRequired { .. }
             | AgentState::LoggingIn { .. }
             | AgentState::Failed { .. }
@@ -1156,20 +1168,66 @@ mod tests {
         assert!(out.hang_up);
     }
 
+    /// OpenSpec change `agents-fast-start`, decisions 1 and 2: a prompt
+    /// while the agent starts is queued in the slot, a second is refused,
+    /// and `become_ready` sends the first once, after `session/new`.
     #[test]
-    fn a_prompt_before_ready_is_refused_and_nothing_is_queued() {
+    fn a_prompt_before_ready_is_queued_and_sent_once_at_ready() {
         let mut agent = Agent::new();
         agent.step(Input::Spawned);
         let out = agent.prompt("hi");
-        assert_eq!(out.reply, Some(Err(Refused::NotReady)));
-        assert_eq!(
-            out.reply
-                .as_ref()
-                .map(|r| r.as_ref().map_err(ToString::to_string)),
-            Some(Err("the agent isn't ready".into()))
-        );
-        assert!(out.events.is_empty());
+        assert_eq!(out.reply, Some(Ok(())));
+        assert_eq!(shape(&out.events), ["queue waiting"]);
+        assert_eq!(out.checkpoint, Some(Moment::QueueChanged));
+        assert!(matches!(agent.slot(), Slot::Waiting { text, .. } if text == "hi"));
+        assert_eq!(agent.prompt("again").reply, Some(Err(Refused::AlreadyQueued)));
+        agent.feed(&initialized(1, both()));
+        assert_eq!(agent.sent_methods(), ["initialize", "session/new"], "nothing sent before the conversation");
+        let out = agent.feed(&result(2, json!({"sessionId": "s1"})));
         assert_eq!(*agent.slot(), Slot::Empty);
+        assert!(matches!(agent.s.phase(), Phase::Ready { .. }));
+        assert_eq!(out.checkpoint, Some(Moment::BeforeRequest));
+        assert_eq!(agent.sent_methods(), ["initialize", "session/new", "session/prompt"]);
+        assert_eq!(agent.last("session/prompt")["params"]["prompt"][0]["text"], "hi");
+        assert_eq!(*agent.turn_state(), TurnState::Working);
+    }
+
+    /// Bounds still apply first: nothing of a refused prompt is kept.
+    #[test]
+    fn an_oversized_prompt_while_starting_keeps_nothing() {
+        let mut agent = Agent::new();
+        agent.step(Input::Spawned);
+        let big = "x".repeat(MAX_PROMPT + 1);
+        assert!(matches!(agent.prompt(&big).reply, Some(Err(Refused::TooLong { .. }))));
+        assert_eq!(*agent.slot(), Slot::Empty);
+    }
+
+    /// A prompt a start's login demand holds is refused, as before.
+    #[test]
+    fn a_prompt_at_a_login_demand_is_still_refused() {
+        let mut agent = Agent::new();
+        agent.step(Input::Spawned);
+        agent.feed(&result(1, json!({"protocolVersion": 1, "authMethods": [{"id": "k", "name": "K"}]})));
+        agent.feed(&error(2, AUTH_REQUIRED, "Authentication required"));
+        assert_eq!(agent.prompt("hi").reply, Some(Err(Refused::LoginRequired)));
+        assert_eq!(*agent.slot(), Slot::Empty);
+    }
+
+    /// A start that ends holds the waiting prompt (decision 2): an exit
+    /// before `initialize` is answered, and a refused version.
+    #[test]
+    fn a_start_that_ends_holds_the_waiting_prompt() {
+        let mut agent = Agent::new();
+        agent.step(Input::Spawned);
+        assert_eq!(agent.prompt("hi").reply, Some(Ok(())));
+        agent.step(Input::Exited { code: Some(1), stderr: b"" });
+        assert!(matches!(agent.slot(), Slot::Held { reason: HoldReason::AgentStopped, .. }), "{:?}", agent.slot());
+
+        let mut agent = Agent::new();
+        agent.step(Input::Spawned);
+        assert_eq!(agent.prompt("hi").reply, Some(Ok(())));
+        agent.feed(&result(1, json!({"protocolVersion": 99})));
+        assert!(matches!(agent.slot(), Slot::Held { reason: HoldReason::AgentStopped, .. }), "{:?}", agent.slot());
     }
 
     // --- exits and faults -----------------------------------------------
@@ -1435,7 +1493,8 @@ mod tests {
         assert_eq!(agent.s.cwd(), "/home/u/src", "the conversation's directory");
         agent.step(Input::Spawned);
         let out = agent.feed(&initialized(1, both()));
-        assert_eq!(shape(&out.events), ["added notice"]);
+        assert_eq!(shape(&out.events), ["added notice", "agent starting"]);
+        assert_eq!(*agent.agent_state(), AgentState::starting_in(StartStage::Continuing));
         assert_eq!(agent.notices(), [REPLAY_SHOWN]);
         assert_eq!(agent.last("session/load")["params"]["sessionId"], "s1");
         assert!(!agent.sent_methods().contains(&"session/new"));

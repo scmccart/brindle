@@ -858,7 +858,7 @@ impl Gallery {
             prompt.set_placeholder("Ask anything…", cx);
             // An agent's options under the input, as an agent zone shows
             // them (OpenSpec change `agents-commands`).
-            let item = |key: &str, label: &str| brindle_ui::FooterItem { key: key.to_string().into(), label: label.to_string().into(), pressed: None, choices: Vec::new() };
+            let item = |key: &str, label: &str| brindle_ui::FooterItem { key: key.to_string().into(), label: label.to_string().into(), pressed: None, choices: Vec::new(), pending: false };
             // A select opens a dropdown of its grouped choices, the
             // current one checked (`agents-ui-ai-elements` 4.2).
             let choice = |label: &str, current: bool| brindle_ui::MenuEntry::Item(brindle_ui::MenuItem::new(label.to_string()).checked(current));

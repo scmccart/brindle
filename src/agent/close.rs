@@ -40,7 +40,7 @@ impl AgentBusy {
     /// What the dialog says the agent is doing.
     fn doing(self) -> &'static str {
         match self {
-            Self::Working => "is working",
+            Self::Working => "is still working",
             Self::Blocked => "is waiting for permission",
         }
     }
@@ -92,7 +92,8 @@ pub fn close_plan(zones: &[Closing]) -> ClosePlan {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CloseText {
     pub title: String,
-    /// One line per busy agent, then what closing does.
+    /// One line for a single busy agent, saying what closing does; else a
+    /// line per busy agent, then what closing does.
     pub lines: Vec<String>,
 }
 
@@ -102,8 +103,14 @@ pub fn close_text(busy: &[BusyAgent]) -> CloseText {
         1 => "Close a working agent?".to_string(),
         n => format!("Close {n} working agents?"),
     };
-    let mut lines: Vec<String> = busy.iter().map(|agent| format!("{} {}", agent.name, agent.busy.doing())).collect();
-    lines.push("Closing ends it; the conversation can't be got back.".to_string());
+    let lines = match busy {
+        [only] => vec![format!("{} {}, closing the zone will interrupt it and end the session.", only.name, only.busy.doing())],
+        many => many
+            .iter()
+            .map(|agent| format!("{} {}.", agent.name, agent.busy.doing()))
+            .chain(["Closing the zones will interrupt them and end their sessions.".to_string()])
+            .collect(),
+    };
     CloseText { title, lines }
 }
 
@@ -176,7 +183,7 @@ mod tests {
             close_text(&one),
             CloseText {
                 title: "Close a working agent?".into(),
-                lines: vec!["Fake Agent is working".into(), "Closing ends it; the conversation can't be got back.".into()],
+                lines: vec!["Fake Agent is still working, closing the zone will interrupt it and end the session.".into()],
             }
         );
         let two = [
@@ -185,6 +192,13 @@ mod tests {
         ];
         let text = close_text(&two);
         assert_eq!(text.title, "Close 2 working agents?");
-        assert_eq!(text.lines[..2], ["Fake Agent is working".to_string(), "Other is waiting for permission".to_string()]);
+        assert_eq!(
+            text.lines,
+            [
+                "Fake Agent is still working.".to_string(),
+                "Other is waiting for permission.".to_string(),
+                "Closing the zones will interrupt them and end their sessions.".to_string(),
+            ]
+        );
     }
 }

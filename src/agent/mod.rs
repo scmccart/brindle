@@ -263,13 +263,8 @@ pub enum AgentUpdate {
     /// A prompt was taken: the input empties.
     ClearDraft,
     /// Text the user didn't type goes into the input: a first prompt that
-    /// wasn't sent (design.md decision 3), or one shown while the agent
-    /// needs a login. Never anything from the slot.
+    /// wasn't sent (design.md decision 3). Never anything from the slot.
     SetDraft(String),
-    /// The first prompt shown while the agent needed a login can go now:
-    /// the view sends it ([`Agent::send_first`]) only if the input still
-    /// holds exactly this (OpenSpec change `agents-login` decision 10).
-    SendFirstIfUnchanged(String),
     /// The completion list wrote into the input (OpenSpec change
     /// `agents-commands`): this text, the cursor at this byte.
     SetDraftAt(String, usize),
@@ -489,7 +484,9 @@ impl Agent {
             let dir = dir.or_else(|| request.cwd.clone()).unwrap_or_default();
             request.continuing_listed(&id, &dir)
         };
-        Self::spawned(model, profile, host, cwd, OpenedBy::Window, shape, cx)
+        let mut agent = Self::spawned(model, profile, host, cwd, OpenedBy::Window, shape, cx);
+        agent.model.drop_pending_options();
+        agent
     }
 
     /// `directory` as a reason or a title shows it ([`conversations::shown_dir`]):
@@ -535,7 +532,13 @@ impl Agent {
         };
         let connect = server_connect(crate::server::LocalServer::get(cx).clone());
         let link = connect(host.clone(), AgentStart::Spawn(request), sink);
-        Self::linked(model, feed, link, profile, host, directory, connect, cx)
+        let mut agent = Self::linked(model, feed, link, profile, host, directory, connect, cx);
+        // The start's clock begins here, with the request (`agents-fast-start`,
+        // decision 11); the list's first item is its connecting step.
+        let endpoint = (!host.is_local()).then(|| host.name());
+        agent.model.begin_start(cx.background_executor().now(), endpoint, &spawn::starting_options(profile));
+        agent.model.retail();
+        agent
     }
 
     /// Attaches the detached agent session `session` (with `key`) of
@@ -1043,6 +1046,12 @@ impl Agent {
     /// Hands what the model decided on: the view's splices, the status and
     /// title events, the first prompt's send.
     fn apply_absorbed(&mut self, absorbed: Absorbed, cx: &mut Context<Self>) {
+        // Every change to what the zone shows passes here: the start's
+        // times are stamped as it lands, and logged once it is over.
+        let zone = cx.entity_id().as_u64();
+        if let Some(line) = self.model.progress(cx.background_executor().now(), zone) {
+            log::debug!("{line}");
+        }
         // The queue row and the plan block are drawn from the model in
         // the next frame, which the update's notify asks for.
         let Absorbed { splices, status, notice, title_changed, queue_changed: _, first, choosing, replied, plans_changed: _ } =
@@ -1076,18 +1085,12 @@ impl Agent {
                     }
                 }
             }
-            Some(First::Draft(text) | First::Show(text)) => cx.emit(AgentUpdate::SetDraft(text)),
-            Some(First::SendIfUnchanged(text)) => cx.emit(AgentUpdate::SendFirstIfUnchanged(text)),
+            // A prompt typed before the session ran, with the input's
+            // attachments.
+            Some(First::SendTyped(text)) => self.send_prompt(text, cx),
+            Some(First::Draft(text)) => cx.emit(AgentUpdate::SetDraft(text)),
             None => {}
         }
-    }
-
-    /// Sends the launch's first prompt, which waited for a login: the view
-    /// found its input still holding exactly `text`.
-    pub fn send_first(&mut self, text: &str, cx: &mut Context<Self>) {
-        let text = text.to_string();
-        let sent = self.model.sent_prompt(text.clone(), true);
-        self.send(sent, |requests| requests.prompt(&text, Vec::new()), cx);
     }
 
     /// The login row's method `method` was chosen: `AGENT_LOGIN` for an
@@ -1172,6 +1175,12 @@ impl Agent {
         &self.model
     }
 
+    /// The prompt input took its first frame that accepts keystrokes
+    /// (`agents-fast-start`, decision 11).
+    pub fn mark_typable(&mut self, cx: &mut Context<Self>) {
+        self.model.mark_typable(cx.background_executor().now());
+    }
+
     /// Enter in the prompt input (or `agent_submit`) with `draft`,
     /// `composing` while an input method composes: sent when the model
     /// says so (during a turn the server queues it), else kept with the
@@ -1188,7 +1197,8 @@ impl Agent {
                 self.ask_options(Some(option), cx);
             }
             Submit::Zone(command) => self.run_zone_command(command, cx),
-            Submit::Nothing(_) => cx.notify(),
+            // Kept by the model until the session runs; the input holds it.
+            Submit::Held | Submit::Nothing(_) => cx.notify(),
         }
     }
 

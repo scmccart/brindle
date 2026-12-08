@@ -314,7 +314,7 @@ pub(super) fn turn_name(state: &TurnState) -> &'static str {
 
 pub(super) fn agent_name(state: &AgentState) -> &'static str {
     match state {
-        AgentState::Starting => "starting",
+        AgentState::Starting { .. } => "starting",
         AgentState::Ready { .. } => "ready",
         AgentState::LoginRequired { .. } => "login required",
         AgentState::LoggingIn { .. } => "logging in",

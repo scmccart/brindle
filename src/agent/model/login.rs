@@ -92,7 +92,7 @@ impl ChatModel {
         let phase = match &self.phase {
             AgentPhase::Live(AgentState::LoginRequired { .. } | AgentState::LoggingIn { .. }) => true,
             AgentPhase::Live(
-                AgentState::Starting
+                AgentState::Starting { .. }
                 | AgentState::Ready { .. }
                 | AgentState::Failed { .. }
                 | AgentState::Exited { .. }
@@ -141,7 +141,7 @@ impl ChatModel {
             },
             AgentPhase::Live(
                 AgentState::LoginRequired { .. }
-                | AgentState::Starting
+                | AgentState::Starting { .. }
                 | AgentState::Ready { .. }
                 | AgentState::Failed { .. }
                 | AgentState::Exited { .. }
@@ -164,7 +164,7 @@ impl ChatModel {
             }
             AgentPhase::Live(
                 AgentState::LoggingIn { .. }
-                | AgentState::Starting
+                | AgentState::Starting { .. }
                 | AgentState::Ready { .. }
                 | AgentState::Failed { .. }
                 | AgentState::Exited { .. }
@@ -366,7 +366,7 @@ mod tests {
     #[test]
     fn the_login_row_offers_the_methods_in_order_and_chooses_once() {
         let mut zone = Zone::new(None);
-        let absorbed = zone.feed(&[agent_state(AgentState::Starting), login_required(two_methods())]);
+        let absorbed = zone.feed(&[agent_state(AgentState::starting()), login_required(two_methods())]);
         assert_eq!(absorbed.status, Some(Some(State::Error)));
         let LoginRow::Choose { message, methods } = zone.model.login_row() else { panic!("{:?}", zone.model.login_row()) };
         assert_eq!(message.as_ref(), "run agent login");
@@ -420,7 +420,7 @@ mod tests {
         assert_eq!(zone.model.cancel_login(), CancelLogin::Nothing, "nothing is sent while reconnecting");
         zone.model.set_link(Link::Up);
 
-        zone.feed(&[agent_state(AgentState::Starting), ready()]);
+        zone.feed(&[agent_state(AgentState::starting()), ready()]);
         assert_eq!(zone.model.login_row(), LoginRow::None);
         assert_eq!(zone.model.prompt_status(), PromptStatus::Ready);
         assert_eq!(zone.model.cancel_login(), CancelLogin::Nothing);
@@ -434,7 +434,7 @@ mod tests {
     #[test]
     fn the_login_row_waits_for_the_session_to_run() {
         let mut zone = Zone::starting(None);
-        zone.feed(&[agent_state(AgentState::Starting), login_required(two_methods())]);
+        zone.feed(&[agent_state(AgentState::starting()), login_required(two_methods())]);
         assert_eq!(zone.model.login_row(), LoginRow::None, "the session not handed over");
         assert_eq!(zone.model.choose_login("google"), LoginChoice::Nothing);
         assert!(!zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW).contains("--- login"));
@@ -465,7 +465,7 @@ mod tests {
         zone.feed(&[turn(TurnState::Blocked)]);
         assert_eq!(zone.model.close_busy(), Some(AgentBusy::Blocked));
         let mut zone = Zone::new(None);
-        zone.feed(&[agent_state(AgentState::Starting)]);
+        zone.feed(&[agent_state(AgentState::starting())]);
         assert_eq!(zone.model.close_busy(), Some(AgentBusy::Working), "starting is working");
         zone.feed(&[login_required(two_methods()), logging_in("google", "Log in with Google")]);
         assert_eq!(zone.model.shown_status(), Some(State::Working));
@@ -512,7 +512,7 @@ mod tests {
         // The restart shows the agent starting; the agent moving on drops
         // a login zone the zone still thought ran.
         zone.model.restarting(9);
-        assert_eq!(zone.model.phase(), &AgentPhase::Live(AgentState::Starting));
+        assert_eq!(zone.model.phase(), &AgentPhase::Live(AgentState::starting()));
         zone.feed(&[login_required(methods)]);
         assert!(matches!(zone.model.choose_login("cli"), LoginChoice::Terminal(_)));
         zone.feed(&[agent_state(AgentState::Exited { code: Some(1), stderr: String::new() })]);
@@ -537,38 +537,35 @@ mod tests {
         assert!(dump.contains(" withheld=\"the login can't be run through `cmd /c`\"\n"), "{dump}");
     }
 
-    /// Decision 10: the first prompt is shown while the agent needs a
-    /// login it can run, kept through a failed and a cancelled login and
-    /// while logging in, and sent once, if unchanged, on the first live
-    /// `Ready`; never from a replay.
+    /// `agents-fast-start` decision 6 (after `agents-login` decision 10): the
+    /// launch's prompt is held, not shown, while the agent needs a login it
+    /// can run, through a failed and a cancelled login and while logging in,
+    /// and handed once, when the agent starts again.
     #[test]
     fn the_first_prompt_waits_for_a_login_and_goes_once() {
         let mut zone = Zone::new(Some("hi"));
-        let absorbed = zone.feed(&[agent_state(AgentState::Starting), login_required(two_methods())]);
-        assert_eq!(absorbed.first, Some(First::Show("hi".into())));
-        assert_eq!(zone.model.first_shown(), Some("hi"));
-        assert!(zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW).contains("--- prompt status=disabled first=\"hi\"\n"));
-        // A failed login: back to the methods, still waiting, not shown again.
+        let absorbed = zone.feed(&[login_required(two_methods())]);
+        assert_eq!(absorbed.first, None, "held, not shown in the input");
+        assert!(zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW).contains("--- prompt status=disabled\n"));
+        // A failed login: back to the methods, still held.
         assert_eq!(zone.feed(&[logging_in("google", "Google")]).first, None);
         let failed = AgentState::LoginRequired { message: "browser login timed out".into(), methods: two_methods() };
         assert_eq!(zone.feed(&[agent_state(failed)]).first, None);
         // A cancelled one, the same.
         assert_eq!(zone.feed(&[logging_in("google", "Google"), login_required(two_methods())]).first, None);
-        assert_eq!(zone.model.first_shown(), Some("hi"));
-        // Logged in: starting keeps it, ready sends it if unchanged.
-        assert_eq!(zone.feed(&[logging_in("google", "Google"), agent_state(AgentState::Starting)]).first, None);
-        assert_eq!(zone.feed(&[ready()]).first, Some(First::SendIfUnchanged("hi".into())));
-        assert_eq!(zone.model.first_shown(), None);
+        // Logged in: handed when the agent starts, once.
+        let absorbed = zone.feed(&[logging_in("google", "Google"), agent_state(AgentState::starting())]);
+        assert_eq!(absorbed.first, Some(First::Send("hi".into())));
         assert_eq!(zone.feed(&[login_required(two_methods()), ready()]).first, None, "sent once");
 
-        // A login at start shown, then the agent fails: a plain draft.
+        // A login at start, then the agent fails: a plain draft.
         for end in [
             AgentState::Failed { message: "x".into() },
             AgentState::Exited { code: Some(1), stderr: String::new() },
             AgentState::Lost { message: "its holder ended".into() },
         ] {
             let mut zone = Zone::new(Some("hi"));
-            assert_eq!(zone.feed(&[login_required(two_methods())]).first, Some(First::Show("hi".into())));
+            assert_eq!(zone.feed(&[login_required(two_methods())]).first, None);
             assert_eq!(zone.feed(&[agent_state(end.clone())]).first, Some(First::Draft("hi".into())), "{end:?}");
         }
         let mut zone = Zone::new(Some("hi"));

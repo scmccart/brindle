@@ -98,7 +98,7 @@ fn resend_of(phase: &AgentPhase, life: SessionLife) -> Resend {
         SessionLife::Ended => EXITED,
         SessionLife::Open => match phase {
             AgentPhase::Live(AgentState::Ready { .. }) => return Resend::Available,
-            AgentPhase::Live(AgentState::Starting) => "the agent is starting",
+            AgentPhase::Live(AgentState::Starting { .. }) => "the agent is starting",
             AgentPhase::Live(AgentState::Choosing { .. }) => CHOOSING,
             AgentPhase::Live(AgentState::LoggingIn { .. }) => LOGGING_IN,
             AgentPhase::Live(AgentState::LoginRequired { .. }) => NEEDS_LOGIN,
@@ -127,6 +127,18 @@ pub fn queue_row(slot: &Slot, phase: &AgentPhase, life: SessionLife) -> QueueRow
             why: hold_words(reason).into(),
             resend: resend_of(phase, life),
         },
+    }
+}
+
+impl ChatModel {
+    /// The queue row now: the slot's, or, while the slot is empty, the
+    /// launch's `-p` prompt the client holds, as waiting (OpenSpec change
+    /// `agents-fast-start`, decision 6).
+    pub(super) fn queue_now(&self) -> QueueRow {
+        match (&self.slot, self.early.launch_text()) {
+            (Slot::Empty, Some(text)) => QueueRow::Waiting { text: text.to_string().into(), attachments: 0 },
+            (Slot::Empty | Slot::Waiting { .. } | Slot::Held { .. }, _) => queue_row(&self.slot, &self.phase, self.life),
+        }
     }
 }
 
@@ -246,7 +258,7 @@ mod tests {
         assert_eq!(resend_of(&login, SessionLife::Open), Resend::Unavailable("the agent needs a login".into()));
         let logging_in = AgentPhase::Live(AgentState::LoggingIn { method: "g".into(), name: "Google".into() });
         assert_eq!(resend_of(&logging_in, SessionLife::Open), Resend::Unavailable("the agent is logging in".into()));
-        assert_eq!(resend_of(&AgentPhase::Live(AgentState::Starting), SessionLife::Open), Resend::Unavailable("the agent is starting".into()));
+        assert_eq!(resend_of(&AgentPhase::Live(AgentState::starting()), SessionLife::Open), Resend::Unavailable("the agent is starting".into()));
         assert_eq!(
             resend_of(&AgentPhase::Live(AgentState::Failed { message: "x".into() }), SessionLife::Open),
             Resend::Unavailable("the agent failed".into())
