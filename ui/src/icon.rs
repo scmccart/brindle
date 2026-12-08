@@ -84,6 +84,11 @@ pub enum Icon {
     Info,
     ShieldX,
     Route,
+    /// A tool call's sheet trigger (OpenSpec change
+    /// `agents-ui-reference-gaps`).
+    ChevronRight,
+    /// A relayed text's marker.
+    CornerDownRight,
 }
 
 /// One stroke of an icon, in unit coordinates.
@@ -125,6 +130,22 @@ const fn p(x: f32, y: f32) -> (f32, f32) {
 const CHECK: &[Stroke] = &[Stroke::Polyline(&[p(20., 6.), p(9., 17.), p(4., 12.)])];
 // lucide `chevron-down`: m6 9 6 6 6-6
 const CHEVRON_DOWN: &[Stroke] = &[Stroke::Polyline(&[p(6., 9.), p(12., 15.), p(18., 9.)])];
+// lucide `chevron-right`: m9 18 6-6-6-6
+const CHEVRON_RIGHT: &[Stroke] = &[Stroke::Polyline(&[p(9., 18.), p(15., 12.), p(9., 6.)])];
+// lucide `corner-down-right`: m15 10 5 5-5 5, M4 4v7a4 4 0 0 0 4 4h12
+// (the quarter arc about (8, 11) in steps of 22.5°)
+const CORNER_DOWN_RIGHT: &[Stroke] = &[
+    Stroke::Polyline(&[p(15., 10.), p(20., 15.), p(15., 20.)]),
+    Stroke::Polyline(&[
+        p(4., 4.),
+        p(4., 11.),
+        p(4.30, 12.53),
+        p(5.17, 13.83),
+        p(6.47, 14.70),
+        p(8., 15.),
+        p(20., 15.),
+    ]),
+];
 // lucide `chevron-up`: m18 15-6-6-6 6
 const CHEVRON_UP: &[Stroke] = &[Stroke::Polyline(&[p(18., 15.), p(12., 9.), p(6., 15.)])];
 // lucide `x`: M18 6 6 18, m6 6 12 12
@@ -471,7 +492,7 @@ const ROUTE: &[Stroke] = &[
 ];
 
 impl Icon {
-    pub const ALL: [Icon; 38] = [
+    pub const ALL: [Icon; 40] = [
         Icon::Check,
         Icon::ChevronDown,
         Icon::ChevronUp,
@@ -510,6 +531,8 @@ impl Icon {
         Icon::Info,
         Icon::ShieldX,
         Icon::Route,
+        Icon::ChevronRight,
+        Icon::CornerDownRight,
     ];
 
     pub(crate) fn strokes(self) -> &'static [Stroke] {
@@ -552,6 +575,8 @@ impl Icon {
             Icon::Info => INFO,
             Icon::ShieldX => SHIELD_X,
             Icon::Route => ROUTE,
+            Icon::ChevronRight => CHEVRON_RIGHT,
+            Icon::CornerDownRight => CORNER_DOWN_RIGHT,
         }
     }
 

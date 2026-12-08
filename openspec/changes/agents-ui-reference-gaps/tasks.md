@@ -38,7 +38,7 @@ The user answered design.md's open questions 1 to 5 on 2026-12-06 (G18 and G19 a
 
 Each task keeps its component's `//! Follows:` line, adds gallery `--check` scenarios for what keys can drive (the gallery opens a window: ask first, `testing R5`), `TestAppContext` tests by `debug_selector`, and its `ui/README.md` entry.
 
-- [ ] 4.1 Add lucide `chevron-right` and `corner-down-right` to the icon set; verify the icon test lists them.
+- [x] 4.1 Add lucide `chevron-right` and `corner-down-right` to the icon set; verify the icon test lists them.
 - [ ] 4.2 `ScrollBar` (new, `ui/src/components/scroll_bar.rs`, `//! Follows: https://ui.shadcn.com/docs/components/radix/scroll-area`): Vega's `w-2.5`, `p-px`, `bg-border rounded-full` thumb; the pure `thumb_of(view, content, offset)` with a `2rem` least length; drag and track press reported to the owner; no focus; verify unit tests for `thumb_of` (fits, a third, the least length) and a `TestAppContext` drag test.
 - [ ] 4.3 `MessageScroller` (Message Scroller) draws a `ScrollBar` in a kept gutter at its end, from `ListState`'s scrollbar offsets, a drag away from the end setting `Follow::Away`; verify the spec's "Dragged away from the end" and the existing scroller tests unchanged.
 - [ ] 4.4 `Response` (Message's Markdown, Inline Citation): citation runs on `secondary` (`TextRun::background_color`) in `xs`, a `HoverCard` anchored at the run's bounds with title, description and target, a link-modifier press asking the owner with the target; the hover state the owner's (`HoverCardState`); verify `TestAppContext` tests for the run's place in its line, the card opening and closing from pointer times, and the press.
