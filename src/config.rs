@@ -398,8 +398,8 @@ impl Suggestions {
     }
 }
 
-fn prompt_suggestions<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Suggestions, D::Error> {
-    Suggestions::read(deserializer)
+fn prompt_suggestions<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Suggestions>, D::Error> {
+    Suggestions::read(deserializer).map(Some)
 }
 
 /// A removed key, set to anything: `true`, so parsing names it as ignored.
@@ -431,9 +431,12 @@ pub struct AgentConfig {
     /// Which of Brindle's own notices the conversation draws.
     #[serde(deserialize_with = "transcript")]
     pub transcript: Transcript,
-    /// Whether agents predict the next prompt and zones show it.
+    /// Whether agents predict the next prompt and zones show it, as
+    /// written; `None` when the key is absent, which is on
+    /// ([`AgentConfig::suggestions`]). Only a written value reaches Codex's
+    /// own switch (`AgentSpawnRequest::suggesting`).
     #[serde(deserialize_with = "prompt_suggestions")]
-    pub prompt_suggestions: Suggestions,
+    pub prompt_suggestions: Option<Suggestions>,
     /// Where a local agent's attached text is kept (OpenSpec change
     /// `agents-prompt-context`, decision 1); `None` is the terminal server's
     /// cache directory. A remote profile's is its remote's
@@ -457,7 +460,7 @@ impl Default for AgentConfig {
             removed_tool_details_when_done: false,
             plan_details: Shown::Closed,
             transcript: Transcript::Normal,
-            prompt_suggestions: Suggestions::On,
+            prompt_suggestions: None,
             attachments_dir: None,
             attachments_keep_days: ATTACHMENTS_KEEP_DAYS,
         }
@@ -465,6 +468,12 @@ impl Default for AgentConfig {
 }
 
 impl AgentConfig {
+    /// Whether agents predict the next prompt and zones show it: on unless
+    /// `prompt_suggestions = false` is written.
+    pub fn suggestions(&self) -> Suggestions {
+        self.prompt_suggestions.unwrap_or_default()
+    }
+
     /// The keep time, as normalized (0–3650).
     pub fn keep_days(&self) -> u32 {
         u32::try_from(self.attachments_keep_days.clamp(0, MAX_ATTACHMENTS_KEEP_DAYS)).unwrap_or_default()
@@ -1925,7 +1934,7 @@ mod tests {
             removed_tool_details_when_done: false,
             plan_details: Shown::Closed,
             transcript: Transcript::Normal,
-            prompt_suggestions: Suggestions::On,
+            prompt_suggestions: None,
             attachments_dir: None,
             attachments_keep_days: 14,
         };
@@ -1981,10 +1990,16 @@ mod tests {
     /// another type.
     #[test]
     fn agent_prompt_suggestions_default_on_and_take_a_bool() {
-        assert_eq!(parsed("[agent]").unwrap().agent.prompt_suggestions, Suggestions::On);
-        assert_eq!(parsed(DEFAULT_CONFIG).unwrap().agent.prompt_suggestions, Suggestions::On);
-        assert_eq!(parsed("[agent]\nprompt_suggestions = false").unwrap().agent.prompt_suggestions, Suggestions::Off);
-        assert_eq!(parsed("[agent]\nprompt_suggestions = true").unwrap().agent.prompt_suggestions, Suggestions::On);
+        let agent = |text: &str| parsed(text).unwrap().agent;
+        assert_eq!(agent("[agent]").suggestions(), Suggestions::On);
+        assert_eq!(agent(DEFAULT_CONFIG).suggestions(), Suggestions::On);
+        assert_eq!(agent("[agent]\nprompt_suggestions = false").suggestions(), Suggestions::Off);
+        assert_eq!(agent("[agent]\nprompt_suggestions = true").suggestions(), Suggestions::On);
+        // Whether it was written, which only Codex's switch reads: the
+        // default config leaves the key commented out.
+        assert_eq!(agent("[agent]").prompt_suggestions, None);
+        assert_eq!(agent(DEFAULT_CONFIG).prompt_suggestions, None);
+        assert_eq!(agent("[agent]\nprompt_suggestions = true").prompt_suggestions, Some(Suggestions::On));
         for bad in ["\"off\"", "0"] {
             let err = format!("{:#}", parsed(&format!("[agent]\nprompt_suggestions = {bad}")).unwrap_err());
             assert!(err.contains("agent.prompt_suggestions") && err.contains("`true` or `false`"), "{err}");

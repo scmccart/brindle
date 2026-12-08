@@ -182,10 +182,28 @@ pub struct AgentSpawnRequest {
     pub suggestions: Suggestions,
 }
 
+/// Codex's own switch for its predicted prompt (codex-acp's AIR doc,
+/// "Predicted follow-up prompt"), as a written `[agent] prompt_suggestions`
+/// sets it; nothing when the key is absent, so Codex keeps its default.
+pub fn codex_suggestions(written: Option<Suggestions>) -> Option<(&'static str, &'static str)> {
+    let value = match written? {
+        Suggestions::On => "true",
+        Suggestions::Off => "false",
+    };
+    Some(("CODEX_ACP_PROMPT_SUGGESTIONS", value))
+}
+
 impl AgentSpawnRequest {
-    /// This start asking for predicted prompts as `suggestions` says.
-    pub fn suggesting(self, suggestions: Suggestions) -> Self {
-        Self { suggestions, ..self }
+    /// This start asking for predicted prompts as `[agent]
+    /// prompt_suggestions` says, `written` being the key's value as written
+    /// (`None`, absent, is on). A written value is also mirrored into
+    /// Codex's own switch, which Claude's request option doesn't reach,
+    /// unless the profile's environment already sets it (user, 2026-12-08).
+    pub fn suggesting(mut self, written: Option<Suggestions>) -> Self {
+        if let Some((name, value)) = codex_suggestions(written) {
+            self.env.entry(name.into()).or_insert_with(|| value.into());
+        }
+        Self { suggestions: written.unwrap_or_default(), ..self }
     }
 
     /// This start in the directory `dir` a person chose: required to be
@@ -347,8 +365,18 @@ mod tests {
         };
         let keeping = Keeping { dir: Some("/att".into()), keep_days: Some(7) };
         assert_eq!(base.clone().keeping(keeping.clone()).keeping, keeping);
-        assert_eq!(base.clone().suggesting(Suggestions::Off).suggestions, Suggestions::Off);
-        assert_eq!(base.clone().suggesting(Suggestions::Off).restart().suggestions, Suggestions::Off, "a restart keeps it");
+        assert_eq!(base.clone().suggesting(Some(Suggestions::Off)).suggestions, Suggestions::Off);
+        assert_eq!(base.clone().suggesting(Some(Suggestions::Off)).restart().suggestions, Suggestions::Off, "a restart keeps it");
+        assert_eq!(base.clone().suggesting(None).suggestions, Suggestions::On);
+        // Codex's own switch mirrors a written value only, and never
+        // overrides the profile's environment.
+        let codex = |start: AgentSpawnRequest| start.env.get("CODEX_ACP_PROMPT_SUGGESTIONS").cloned();
+        assert_eq!(codex(base.clone().suggesting(None)), None);
+        assert_eq!(codex(base.clone().suggesting(Some(Suggestions::Off))).as_deref(), Some("false"));
+        assert_eq!(codex(base.clone().suggesting(Some(Suggestions::On))).as_deref(), Some("true"));
+        let mut own = base.clone();
+        own.env.insert("CODEX_ACP_PROMPT_SUGGESTIONS".into(), "true".into());
+        assert_eq!(codex(own.suggesting(Some(Suggestions::Off))).as_deref(), Some("true"), "the profile's own wins");
 
         let chosen = base.clone().required("/srv/app".into());
         assert_eq!((chosen.cwd.as_deref(), chosen.cwd_required), (Some("/srv/app"), true));

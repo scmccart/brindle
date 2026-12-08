@@ -164,7 +164,13 @@ pub(crate) type Connect = Box<dyn Fn(Host, AgentStart, Sink) -> Result<Box<dyn R
 /// `[agent] prompt_suggestions` as loaded (on without a config, as in a
 /// test window).
 fn prompt_suggestions(cx: &App) -> Suggestions {
-    cx.try_global::<Settings>().map_or(Suggestions::On, |settings| settings.config.agent.prompt_suggestions)
+    cx.try_global::<Settings>().map_or(Suggestions::On, |settings| settings.config.agent.suggestions())
+}
+
+/// `[agent] prompt_suggestions` as written, `None` when absent (or with no
+/// config): what a start mirrors into Codex's own switch.
+fn written_suggestions(cx: &App) -> Option<Suggestions> {
+    cx.try_global::<Settings>().and_then(|settings| settings.config.agent.prompt_suggestions)
 }
 
 fn server_connect(local: crate::server::LocalServer) -> Connect {
@@ -524,7 +530,7 @@ impl Agent {
         let directory = spawn::directory(profile, host, cwd.clone(), &opened, home.as_deref());
         let (sink, feed) = Sink::new();
         let keeping = spawn::Keeping::of(host, profile, &Settings::get(cx).config.agent);
-        let suggestions = prompt_suggestions(cx);
+        let suggestions = written_suggestions(cx);
         let request = {
             let (profile, host) = (profile.clone(), host.clone());
             // Built on the session's thread, as a terminal's spawn request
@@ -627,14 +633,14 @@ impl Agent {
         if let Some(settings) = cx.try_global::<Settings>() {
             model.set_plan_policy(settings.config.agent.plan_details);
             model.set_transcript(settings.config.agent.transcript);
-            model.set_suggestions(settings.config.agent.prompt_suggestions);
+            model.set_suggestions(settings.config.agent.suggestions());
         }
         // A reload applies to the notices on screen at once, to the plan
         // block (`agents-plans` decision 5) and to the predicted prompt's
         // button (`agents-air-extensions` decision 8).
         let settings = cx.observe_global::<Settings>(|this: &mut Self, cx| {
             let agent = &Settings::get(cx).config.agent;
-            let (plan_details, suggestions) = (agent.plan_details, agent.prompt_suggestions);
+            let (plan_details, suggestions) = (agent.plan_details, agent.suggestions());
             let splices = this.model.set_transcript(agent.transcript);
             this.splices(splices, cx);
             let plan = this.model.set_plan_policy(plan_details);
@@ -715,7 +721,7 @@ impl Agent {
             home.as_deref(),
             crate::session_env::LOCAL_ENV_IGNORES_CASE,
         )
-        .suggesting(prompt_suggestions(cx))
+        .suggesting(written_suggestions(cx))
         .restart();
         self.command = request.command.clone();
         match self.through(|requests| requests.restart(request)) {
@@ -775,7 +781,7 @@ impl Agent {
         let (sink, feed) = Sink::new();
         feed.shared.lock().start_over();
         let keeping = spawn::Keeping::of(&self.host, profile, &Settings::get(cx).config.agent);
-        let suggestions = prompt_suggestions(cx);
+        let suggestions = written_suggestions(cx);
         let request = {
             let (profile, host, cwd) = (profile.clone(), self.host.clone(), directory.clone());
             // On the session's thread, as a new zone's start.

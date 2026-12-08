@@ -35,7 +35,7 @@ Records both adapters send, with what Codex's doc adds:
 
 ## Inherited from `agents-air-extensions`
 
-- **The predicted prompt's off switch doesn't reach Codex.** `agents-air-extensions` turns predictions off with `_meta.claudeCode.options.promptSuggestions: false`, which only Claude reads. Codex turns them off with the environment variable `CODEX_ACP_PROMPT_SUGGESTIONS=false` at its start. With `[agent] prompt_suggestions = false`, Brindle already shows no prediction from Codex, but Codex still spends one model call per turn making it. Setting that variable when the setting is off could move into `agents-air-extensions` itself, or come here.
+- **The predicted prompt's off switch reaches Codex** (the user's choice, 2026-12-08, done in `agents-air-extensions`). Claude's request option (`_meta.claudeCode.options.promptSuggestions`) doesn't reach Codex, which reads the environment variable `CODEX_ACP_PROMPT_SUGGESTIONS` at its start. A written `[agent] prompt_suggestions` is mirrored into it; an absent key leaves Codex its default.
 - **Failure records from Codex.** Codex maps its own conditions onto the shared categories and actions (a retrying warning revised to an error when it gives up, `unauthorized` left to ACP's `authRequired`). `agents-air-extensions` reads them as Claude's; a Codex limit or rate-limit capture would confirm it.
 - **Compaction from Codex** carries no trigger, token counts or duration, so its marker reads only `Conversation compacted`, and it sends no summary chunks.
 
