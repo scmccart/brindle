@@ -4,7 +4,7 @@
 //! person to approve something (a tool call's permission).
 //!
 //! While [`ConfirmationState::Requested`] it is an outline [`Item`] at the
-//! small size: a `shield-check` media icon, the title, an optional
+//! small size: the owner's media icon (`.icon`, `shield-check` unless given), the title, an optional
 //! description, the owner's children (a detail) in its content, and one
 //! small button per action the owner gives, in its order, each a keyboard
 //! stop through the focus handle the owner passes (enter, space or a
@@ -73,6 +73,13 @@ pub fn confirmation_frame(tone: ConfirmationTone, state: &ConfirmationState, t: 
             ConfirmationFrame { warning: false, background: t.card, border: t.border }
         }
     }
+}
+
+/// The media icon of a requested confirmation: the owner's (`shield-check`
+/// unless it gives one, OpenSpec change `agents-ui-reference-gaps`), or the
+/// warning icon over it in the destructive tone.
+pub fn confirmation_icon(frame: &ConfirmationFrame, owner: Icon) -> Icon {
+    if frame.warning { Icon::TriangleAlert } else { owner }
 }
 
 /// Where a confirmation is.
@@ -156,6 +163,7 @@ pub struct Confirmation {
     description: Option<SharedString>,
     state: ConfirmationState,
     tone: ConfirmationTone,
+    icon: Icon,
     actions: Vec<ConfirmationAction>,
     on_action: Option<OnAction>,
     children: Vec<AnyElement>,
@@ -170,6 +178,7 @@ impl Confirmation {
             description: None,
             state,
             tone: ConfirmationTone::Default,
+            icon: Icon::ShieldCheck,
             actions: Vec::new(),
             on_action: None,
             children: Vec::new(),
@@ -180,6 +189,14 @@ impl Confirmation {
     /// keep the variants the owner gives them.
     pub fn tone(mut self, tone: ConfirmationTone) -> Self {
         self.tone = tone;
+        self
+    }
+
+    /// The media icon while requested, such as the tool call's (`terminal`
+    /// for a command); `shield-check` unless given. The destructive tone's
+    /// warning icon takes its place.
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = icon;
         self
     }
 
@@ -239,8 +256,8 @@ impl RenderOnce for Confirmation {
                 .min_w_0()
                 .child(div().debug_selector(move || format!("confirmation-button-{ix}")).child(button))
         });
-        let (icon, color) =
-            if frame.warning { (Icon::TriangleAlert, Some(t.destructive)) } else { (Icon::ShieldCheck, None) };
+        let icon = confirmation_icon(&frame, self.icon);
+        let color = frame.warning.then_some(t.destructive);
         let has_detail = !self.children.is_empty();
         let mut item = Item::new()
             .variant(ItemVariant::Outline)
@@ -297,6 +314,22 @@ mod tests {
             assert_eq!(confirmation_frame(ConfirmationTone::Destructive, &answered, &t), plain, "{answered:?}");
             assert_eq!(confirmation_frame(ConfirmationTone::Default, &answered, &t), plain, "{answered:?}");
         }
+    }
+
+    /// The spec's "Requested" with the `terminal` icon (OpenSpec change
+    /// `agents-ui-reference-gaps`): the owner's icon shows, the destructive
+    /// tone's warning icon over it, `shield-check` when none is given.
+    #[test]
+    fn a_requested_confirmation_shows_its_owners_icon() {
+        let t = Tokens::neutral_light();
+        let requested = ConfirmationState::Requested;
+        let plain = confirmation_frame(ConfirmationTone::Default, &requested, &t);
+        let warning = confirmation_frame(ConfirmationTone::Destructive, &requested, &t);
+        assert_eq!(confirmation_icon(&plain, Icon::Terminal), Icon::Terminal);
+        assert_eq!(confirmation_icon(&warning, Icon::Terminal), Icon::TriangleAlert);
+        let given = Confirmation::new("c", "Run cargo test", requested.clone()).icon(Icon::Terminal);
+        assert_eq!(given.icon, Icon::Terminal);
+        assert_eq!(Confirmation::new("c", "Run", requested).icon, Icon::ShieldCheck);
     }
 
     struct Toned {

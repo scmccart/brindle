@@ -482,7 +482,7 @@ rule, not a convenience.
     `ItemVariant::{Default, Outline, Muted}` and `ItemSize::{Default, Sm,
     Xs}`. It takes no focus; its actions are the owner's buttons.
   - `Confirmation`: while `ConfirmationState::Requested`, an outline `sm`
-    `Item` (`shield-check`, the title, an optional `.description`, the
+    `Item` (the owner's `.icon`, `shield-check` unless given, the title, an optional `.description`, the
     owner's children as a detail) with one small button per
     `ConfirmationAction` (keyed by `ItemKey`, a focus stop through the
     owner's handle), `on_action(key)`; a detail moves the actions to the
