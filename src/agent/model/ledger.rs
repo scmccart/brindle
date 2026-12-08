@@ -522,9 +522,9 @@ mod tests {
         assert_eq!(zone.model.prompt_status(), PromptStatus::Ready, "settled");
     }
 
-    /// D-6: a new conversation in the zone forgets the old rows' and
-    /// thoughts' toggles: the new log's entries at the same ids are drawn
-    /// as the policy says.
+    /// D-6: a new conversation in the zone forgets the old thoughts'
+    /// toggles and closes the old call's sheet: the new log's entries at
+    /// the same ids are drawn afresh.
     #[test]
     fn a_new_conversation_forgets_the_old_rows_and_thoughts() {
         let mut zone = Zone::ready();
@@ -534,17 +534,18 @@ mod tests {
         assert!(!zone.model.thought_open(EntryId(2)), "closed by hand");
         zone.feed(&[added(3, in_progress("c1", vec![diff_item("/p/a.rs")])), tool_completed(3)]);
         zone.feed(&[turn(TurnState::Ended { stop: StopReason::EndTurn })]);
-        assert_eq!(row(&zone.model, 3).0, RowState::Closed, "finished: closed by policy");
-        zone.model.toggle_tool(EntryId(3));
-        assert_eq!(row(&zone.model, 3).0, RowState::Open, "opened by hand");
+        assert_eq!(row(&zone.model, 3).0, RowState::Closed);
+        assert!(zone.model.open_sheet(ZoneSheet::Tool { entry: EntryId(3) }), "its sheet opened");
 
         zone.model.respawning();
         zone.shared = AgentShared::new();
         zone.shared.start_over();
         zone.feed(&[ready(), added(1, user("again")), turn(TurnState::Working), added(2, thought("thinking"))]);
         assert!(zone.model.thought_open(EntryId(2)), "the new streaming thought is open");
+        assert_eq!(zone.model.sheet(), ZoneSheet::Closed, "the old call's sheet closed");
         zone.feed(&[added(3, in_progress("c9", vec![diff_item("/p/b.rs")])), tool_completed(3)]);
-        assert_eq!(row(&zone.model, 3).0, RowState::Closed, "the new call is closed by policy");
+        assert_eq!(row(&zone.model, 3).0, RowState::Closed);
+        assert_eq!(zone.model.sheet(), ZoneSheet::Closed, "the new call at its id opens nothing");
         assert_drawn_afresh(&zone.model);
     }
 

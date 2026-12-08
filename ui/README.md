@@ -598,7 +598,9 @@ rule, not a convenience.
     by its owner as the last child of the `relative` area it covers (an
     agent zone, not the window): an overlay (`bg-black/10`) and a panel
     at the end side, as tall as the area, `w-3/4` up to `max-w-sm`, on
-    `popover` with a `border-l` and `shadow-lg`, holding the title, an
+    `popover` with a `border-l` and `shadow-lg`, holding the title (in
+    the owner's code family with `.title_font(family)`, the reference's
+    `font-mono` title for a path or a command in `trace-sheet`), an
     optional description, the owner's content, which scrolls within (or,
     `.scrolls_itself()`, fills the body and scrolls itself: a
     `MessageScroller` with its scrollbar, `agents-ui-reference-gaps`), and

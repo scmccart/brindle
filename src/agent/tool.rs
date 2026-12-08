@@ -13,44 +13,21 @@ use brindle_ui::{Code, Icon, TraceStatus};
 use gpui::SharedString;
 
 use crate::agent::transcript::{DiffLine, Entry, Exit, FileChange, FileOp, Output, ToolItem, ToolKind, ToolStatus};
-use crate::config::AgentConfig;
 pub use crate::config::Shown;
 
-/// The most lines of a diff or an output the conversation shows (OpenSpec
-/// change `agents-ui-ai-elements`, gap G8: the reference's `max-h-64` at
-/// the small code block's line height): a diff's first lines, an output's
-/// last, then `Show all`, which opens the whole item in a sheet.
+/// The most lines of a diff or an output a pending permission shows
+/// (OpenSpec change `agents-ui-ai-elements`, gap G8: the reference's
+/// `max-h-64` at the small code block's line height): a diff's first lines,
+/// an output's last, then `Show all`, which opens the call's sheet
+/// (`agents-ui-reference-gaps`, decision 5).
 pub const DETAIL_LINES: usize = 16;
 
-/// How tool call rows open on their own: `[agent]`'s `tool_details` for a
-/// running call, `tool_details_when_done` for a finished one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ToolPolicy {
-    pub running: Shown,
-    pub done: Shown,
-}
-
-impl Default for ToolPolicy {
-    /// Closed, running or finished (OpenSpec change
-    /// `agents-zone-review-fixes` decision 1, the user's).
-    fn default() -> Self {
-        Self { running: Shown::Closed, done: Shown::Closed }
-    }
-}
-
-impl ToolPolicy {
-    /// The policy `[agent]` sets.
-    pub fn of(config: &AgentConfig) -> Self {
-        Self { running: config.tool_details, done: config.tool_details_when_done }
-    }
-}
-
-/// How a tool call's row is drawn (the dump's `open=`).
+/// How a tool call's line is drawn (the dump's `open=`, its sheet aside).
+/// Its detail opens in the zone's sheet (OpenSpec change
+/// `agents-ui-reference-gaps`, decision 5), never below the line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowState {
-    /// The line, then the detail.
-    Open,
-    /// The line alone, with a chevron to open it.
+    /// The line, a press opening its detail in the sheet.
     Closed,
     /// The line alone: a pending permission shows the detail.
     WithPermission,
@@ -62,45 +39,32 @@ impl RowState {
     /// The dump's word.
     pub fn word(self) -> &'static str {
         match self {
-            Self::Open => "yes",
             Self::Closed => "no",
             Self::WithPermission => "permission",
             Self::Nothing => "none",
         }
     }
 
-    /// What the row's chevron shows: none while there is nothing the user
-    /// can open or close.
-    pub fn open(self) -> Option<bool> {
+    /// Whether a press on the line opens its sheet.
+    pub fn opens(self) -> bool {
         match self {
-            Self::Open => Some(true),
-            Self::Closed => Some(false),
-            Self::WithPermission | Self::Nothing => None,
+            Self::Closed => true,
+            Self::WithPermission | Self::Nothing => false,
         }
     }
 }
 
-/// How a row of a call with a detail is drawn, in this order: with a
-/// pending permission that names it; as the user left it; else as the
-/// policy says for a running or a finished call.
-pub fn row_state(
-    entry: &Entry,
-    by_hand: Option<Shown>,
-    running: bool,
-    pending_permission: bool,
-    policy: ToolPolicy,
-) -> RowState {
+/// How a call's line is drawn: with nothing to open; with a pending
+/// permission that names it, which shows the detail; else opening its
+/// sheet.
+pub fn row_state(entry: &Entry, pending_permission: bool) -> RowState {
     if !has_detail(entry) {
         return RowState::Nothing;
     }
     if pending_permission {
         return RowState::WithPermission;
     }
-    let shown = by_hand.unwrap_or(if running { policy.running } else { policy.done });
-    match shown {
-        Shown::Open => RowState::Open,
-        Shown::Closed => RowState::Closed,
-    }
+    RowState::Closed
 }
 
 /// Whether a tool call's status still runs (the turn decides the rest).
@@ -324,6 +288,18 @@ pub fn review_words(review: &Review) -> SharedString {
 /// and result only when it has no content items. Empty for an entry with
 /// nothing to open.
 pub fn detail(entry: &Entry) -> Vec<DetailPart> {
+    detail_cut(entry, Some(DETAIL_LINES))
+}
+
+/// A tool call's whole detail, as its sheet shows it (OpenSpec change
+/// `agents-ui-reference-gaps`, decision 5): [`detail`] with no diff or
+/// output cut to [`DETAIL_LINES`].
+pub fn sheet_detail(entry: &Entry) -> Vec<DetailPart> {
+    detail_cut(entry, None)
+}
+
+/// [`detail`], each diff and output cut to its last `cut` lines.
+fn detail_cut(entry: &Entry, cut: Option<usize>) -> Vec<DetailPart> {
     let Entry::Tool { title, kind, content, more, locations, input, result, .. } = entry else { return Vec::new() };
     let mut parts = Vec::new();
     if several_lines(title) {
@@ -354,8 +330,8 @@ pub fn detail(entry: &Entry) -> Vec<DetailPart> {
                     parts.push(DetailPart::Mark { text: "The rest of this text isn't kept".into() });
                 }
             }
-            ToolItem::Diff(change) => diff_parts(item, change, &mut parts),
-            ToolItem::Output(output) => parts.extend(output_parts(item, output)),
+            ToolItem::Diff(change) => diff_parts(item, change, cut, &mut parts),
+            ToolItem::Output(output) => parts.extend(output_parts(item, output, cut)),
         }
     }
     if *more > 0 {
@@ -425,52 +401,16 @@ pub fn diff_head(change: &FileChange) -> DiffHead {
     DiffHead { op: op_word(&change.op), path: change.path.clone().into(), from }
 }
 
-fn diff_parts(item: usize, change: &FileChange, parts: &mut Vec<DetailPart>) {
+fn diff_parts(item: usize, change: &FileChange, cut: Option<usize>, parts: &mut Vec<DetailPart>) {
     let mut rows = diff_rows(change);
-    let more = rows.len() > DETAIL_LINES;
-    rows.truncate(DETAIL_LINES);
+    let more = cut.is_some_and(|cut| rows.len() > cut);
+    if let Some(cut) = cut {
+        rows.truncate(cut);
+    }
     parts.push(DetailPart::Diff { item, head: diff_head(change), rows: rows.into(), more });
     if change.omitted > 0 {
         let text = format!("{} not shown", plural(u64::from(change.omitted), "more line", "more lines"));
         parts.push(DetailPart::Mark { text: text.into() });
-    }
-}
-
-/// A whole diff or output, as `Show all`'s sheet shows it (gap G8).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WholeItem {
-    Diff { head: DiffHead, rows: Vec<DiffRow> },
-    Output { head: OutputHead, code: Code },
-}
-
-impl WholeItem {
-    /// The sheet's title: the diff's path, the output's label.
-    pub fn title(&self) -> SharedString {
-        match self {
-            Self::Diff { head, .. } => head.path.clone(),
-            Self::Output { head, .. } => head.label.clone(),
-        }
-    }
-
-    /// The sheet's description: the operation and the line count.
-    pub fn description(&self) -> String {
-        match self {
-            Self::Diff { head, rows } => format!("{} \u{b7} {}", head.op, plural(rows.len() as u64, "line", "lines")),
-            Self::Output { code, .. } => plural(code.copy_text().lines().count() as u64, "line", "lines"),
-        }
-    }
-}
-
-/// Tool item `item` whole, when it is a diff or an output.
-pub fn whole_item(item: &ToolItem) -> Option<WholeItem> {
-    match item {
-        ToolItem::Diff(change) => Some(WholeItem::Diff { head: diff_head(change), rows: diff_rows(change) }),
-        ToolItem::Output(output) => {
-            let head = output_head(output);
-            let code = Code::new(Some(head.label.clone()), output.text.to_string());
-            Some(WholeItem::Output { head, code })
-        }
-        ToolItem::Text { .. } => None,
     }
 }
 
@@ -493,7 +433,7 @@ pub fn last_lines(text: &str, count: usize) -> (usize, bool) {
 /// dropped start, then its last [`DETAIL_LINES`] lines under its header.
 /// Built on their own, so a delta redraws one output alone (OpenSpec change
 /// `agents-absorb-cost`, decision 6).
-pub fn output_parts(item: usize, output: &Output) -> Vec<DetailPart> {
+pub fn output_parts(item: usize, output: &Output, cut: Option<usize>) -> Vec<DetailPart> {
     let mut parts = Vec::new();
     if output.omitted > 0 {
         let mut text = format!("The first {} of output aren't kept", plural(output.omitted, "byte", "bytes"));
@@ -504,7 +444,10 @@ pub fn output_parts(item: usize, output: &Output) -> Vec<DetailPart> {
     }
     let head = output_head(output);
     let text = output.text.as_str();
-    let (start, more) = last_lines(text, DETAIL_LINES);
+    let (start, more) = match cut {
+        Some(cut) => last_lines(text, cut),
+        None => (0, false),
+    };
     let code = Code::new(Some(head.label.clone()), text[start..].to_string());
     parts.push(DetailPart::Output { item, head, code, more });
     parts
@@ -712,46 +655,37 @@ mod tests {
         ToolItem::Diff(change(FileOp::Modify, vec![hunk(10, 12, &[" fn main() {", "-    old();", "+    new();", " }"])]))
     }
 
+    /// Decision 5: a call with a detail opens its sheet on a press, unless
+    /// a pending permission shows the detail; one with none opens nothing.
     #[test]
-    fn a_row_state_follows_the_permission_the_hand_then_the_policy() {
+    fn a_row_state_follows_the_detail_then_the_permission() {
         let empty = tool(Vec::new());
         let full = tool(vec![main_rs()]);
-        let policies = [
-            ToolPolicy::default(),
-            ToolPolicy { running: Shown::Closed, done: Shown::Open },
-            ToolPolicy { running: Shown::Open, done: Shown::Open },
-            ToolPolicy { running: Shown::Closed, done: Shown::Closed },
-        ];
-        let hands = [None, Some(Shown::Open), Some(Shown::Closed)];
-        for policy in policies {
-            for by_hand in hands {
-                for running in [false, true] {
-                    for pending in [false, true] {
-                        let state = row_state(&empty, by_hand, running, pending, policy);
-                        assert_eq!(state, RowState::Nothing, "no detail, nothing to open");
-                        let state = row_state(&full, by_hand, running, pending, policy);
-                        let want = if pending {
-                            RowState::WithPermission
-                        } else {
-                            match by_hand.unwrap_or(if running { policy.running } else { policy.done }) {
-                                Shown::Open => RowState::Open,
-                                Shown::Closed => RowState::Closed,
-                            }
-                        };
-                        assert_eq!(state, want, "{policy:?} {by_hand:?} running={running} pending={pending}");
-                    }
-                }
-            }
+        for pending in [false, true] {
+            assert_eq!(row_state(&empty, pending), RowState::Nothing, "no detail, nothing to open");
         }
-        // The defaults (`agents-zone-review-fixes` decision 1, the user's):
-        // closed while running and once done; a pending permission still
-        // shows the detail.
-        assert_eq!(row_state(&full, None, true, false, ToolPolicy::default()), RowState::Closed);
-        assert_eq!(row_state(&full, None, false, false, ToolPolicy::default()), RowState::Closed);
-        assert_eq!(row_state(&full, None, true, true, ToolPolicy::default()), RowState::WithPermission);
-        assert_eq!(RowState::WithPermission.word(), "permission");
-        assert_eq!(RowState::Nothing.open(), None);
-        assert_eq!(RowState::Closed.open(), Some(false));
+        assert_eq!(row_state(&full, false), RowState::Closed);
+        assert_eq!(row_state(&full, true), RowState::WithPermission);
+        assert_eq!(
+            [RowState::Closed, RowState::WithPermission, RowState::Nothing].map(RowState::word),
+            ["no", "permission", "none"]
+        );
+        assert!(RowState::Closed.opens());
+        assert!(!RowState::WithPermission.opens() && !RowState::Nothing.opens());
+    }
+
+    /// Decision 5: the sheet's detail is whole where the conversation's and
+    /// a permission's is cut to [`DETAIL_LINES`].
+    #[test]
+    fn the_sheet_detail_is_whole() {
+        let long: String = (0..40).map(|n| format!("line {n}\n")).collect();
+        let entry = tool(vec![ToolItem::Output(Output { command: Some("seq".into()), text: long.clone().into(), ..Output::default() })]);
+        let cut = detail(&entry);
+        let [DetailPart::Output { code, more: true, .. }] = cut.as_slice() else { panic!("{cut:?}") };
+        assert_eq!(code.copy_text().lines().count(), DETAIL_LINES);
+        let whole = sheet_detail(&entry);
+        let [DetailPart::Output { code, more: false, .. }] = whole.as_slice() else { panic!("{whole:?}") };
+        assert_eq!(code.copy_text(), long);
     }
 
     #[test]
@@ -859,7 +793,7 @@ mod tests {
             detail(&command),
             [DetailPart::Title { code: Code::new(Some("command".into()), CODEX_COMMAND.into()) }]
         );
-        assert_eq!(row_state(&command, None, true, false, ToolPolicy::default()), RowState::Closed, "not none");
+        assert_eq!(row_state(&command, false), RowState::Closed, "not none");
 
         let edit = titled(ToolKind::Edit, "Edit\nmain.rs", vec![main_rs()]);
         let parts = detail(&edit);
@@ -1025,7 +959,7 @@ mod tests {
         let Entry::Tool { content, .. } = &entry else { unreachable!() };
         for (item, content) in content.iter().enumerate() {
             let ToolItem::Output(output) = content else { continue };
-            let own = output_parts(item, output);
+            let own = output_parts(item, output, Some(DETAIL_LINES));
             let at = whole
                 .iter()
                 .position(|part| matches!(part, DetailPart::Output { item: own, .. } if *own == item))

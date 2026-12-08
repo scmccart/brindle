@@ -605,7 +605,7 @@ fn the_zones_actions_act_on_the_agent() {
     assert!(!open(&mut f));
     f.cx.dispatch_action(ToggleAgentThoughts);
     assert!(open(&mut f));
-    // A finished call's row, closed, opens on Toggle Tool Details.
+    // A finished call's sheet opens on Previous Tool Call.
     let mut tool = crate::agent::transcript::Entry::tool(
         "c1".into(),
         "Run".into(),
@@ -625,8 +625,12 @@ fn the_zones_actions_act_on_the_agent() {
         })
     };
     assert_eq!(row(&mut f), Some(crate::agent::tool::RowState::Closed));
-    f.cx.dispatch_action(crate::actions::ToggleAgentToolDetails);
-    assert_eq!(row(&mut f), Some(crate::agent::tool::RowState::Open));
+    f.cx.dispatch_action(crate::actions::AgentPreviousToolCall);
+    let sheet = f.zone.agent.read_with(f.cx, |agent, _| agent.model().sheet());
+    assert_eq!(sheet, ZoneSheet::Tool { entry: EntryId(4) });
+    f.settle();
+    f.cx.simulate_keystrokes("escape");
+    f.settle();
     f.cx.dispatch_action(AgentScrollToBottom);
     assert_eq!(f.view.read_with(f.cx, |view, cx| view.scroller.read(cx).follow()), brindle_ui::Follow::AtEnd);
 }
@@ -787,9 +791,9 @@ fn a_review_row_shows_the_shield_and_its_words() {
     assert_eq!(row, Some((Some("approved \u{b7} risk low".into()), true, crate::agent::tool::RowState::Closed)));
     assert!(f.cx.debug_bounds("trace-description").is_some(), "its words drawn");
     assert!(f.cx.debug_bounds("code-block-label").is_none(), "closed");
-    f.cx.dispatch_action(crate::actions::ToggleAgentToolDetails);
+    f.cx.dispatch_action(crate::actions::AgentPreviousToolCall);
     f.settle();
-    assert!(f.cx.debug_bounds("code-block-label").is_some(), "its report, in a code block");
+    assert!(f.cx.debug_bounds("code-block-label").is_some(), "its report, in a code block in its sheet");
 
     let mut f = Fixture::new();
     let command = Entry::tool("c1".into(), "pwsh -Command \"@'\n# Cycles\n'@\"".into(), ToolKind::Execute, ToolStatus::InProgress);
@@ -797,7 +801,7 @@ fn a_review_row_shows_the_shield_and_its_words() {
     let title = f.cx.debug_bounds("trace-title").expect("drawn");
     let status = f.cx.debug_bounds("trace-line").expect("drawn");
     assert!(title.size.height <= status.size.height * 2., "one line: {title:?} beside {status:?}");
-    f.cx.dispatch_action(crate::actions::ToggleAgentToolDetails);
+    f.cx.dispatch_action(crate::actions::AgentPreviousToolCall);
     f.settle();
     assert!(f.cx.debug_bounds("code-block-label").is_some(), "the whole command");
 }
@@ -2506,4 +2510,200 @@ fn relayed_text_is_one_indented_line_that_opens_its_sheet() {
     assert_eq!(f.zone.agent.read_with(f.cx, |agent, _| agent.model().sheet()), ZoneSheet::Closed);
     let prompt = f.prompt_handle();
     assert_eq!(f.focused(), Some(prompt), "focus back on the prompt");
+}
+
+// `agents-ui-reference-gaps` 5.5 and 5.6: tool calls open in the zone's
+// sheet.
+
+/// A tool call `call` of `kind` titled `title`, `status`, holding `content`.
+fn call_with(call: &str, title: &str, kind: crate::agent::transcript::ToolKind, status: crate::agent::transcript::ToolStatus, content: Vec<crate::agent::transcript::ToolItem>) -> Entry {
+    let mut entry = Entry::tool(call.into(), title.into(), kind, status);
+    if let Entry::Tool { content: own, .. } = &mut entry {
+        *own = content;
+    }
+    entry
+}
+
+/// `cargo test`'s output item holding `text`.
+fn cargo_output(text: &str) -> crate::agent::transcript::ToolItem {
+    crate::agent::transcript::ToolItem::Output(crate::agent::transcript::Output {
+        command: Some("cargo test".into()),
+        text: text.to_string().into(),
+        ..Default::default()
+    })
+}
+
+fn lines_of(count: usize) -> String {
+    (0..count).map(|n| format!("line {n}\n")).collect()
+}
+
+fn zone_sheet(f: &mut Fixture) -> ZoneSheet {
+    f.zone.agent.read_with(f.cx, |agent, _| agent.model().sheet())
+}
+
+fn stop_of(f: &mut Fixture) -> Option<String> {
+    f.cx.update(|window, cx| f.view.read(cx).focused_stop(window, cx))
+}
+
+/// The spec's "A long file change" and "Closed with escape", and task 5.5:
+/// a press on a call's line opens its sheet, titled with the call's title
+/// in the code family (a command), holding its whole detail (40 lines,
+/// where the conversation would cut at 16), the conversation unchanged,
+/// focus inside; escape closes it and gives focus back. Previous Tool Call
+/// on an attachment's open sheet replaces it.
+#[test]
+fn a_tool_calls_line_opens_its_whole_detail_in_the_sheet() {
+    use crate::agent::transcript::{AttachmentId, ToolKind, ToolStatus};
+    let mut f = Fixture::new();
+    let kept = Attachment::Text { id: AttachmentId(1), name: "out".into(), bytes: 2 };
+    let call = call_with("c1", "cargo test", ToolKind::Execute, ToolStatus::Completed, vec![cargo_output(&lines_of(40))]);
+    f.feed(&[ready(), added(1, Entry::User { text: "see".into(), attachments: vec![kept] }), added(2, call)]);
+    f.focus_prompt();
+    let items = |f: &mut Fixture| f.view.read_with(f.cx, |view, cx| view.scroller.read(cx).item_count());
+    let before = items(&mut f);
+    assert!(f.cx.debug_bounds("ui-sheet").is_none());
+
+    let line = f.cx.debug_bounds("trace-title").expect("the call's line");
+    f.cx.simulate_click(line.center(), Modifiers::none());
+    f.settle();
+    assert_eq!(zone_sheet(&mut f), ZoneSheet::Tool { entry: EntryId(2) });
+    assert_eq!(stop_of(&mut f).as_deref(), Some("sheet"), "focus went into the sheet");
+    assert!(f.cx.debug_bounds("ui-sheet-title").is_some() && f.cx.debug_bounds("ui-sheet-description").is_some());
+    let head = f.view.read_with(f.cx, |view, _| view.sheet_head.clone()).expect("a call's head");
+    assert_eq!((head.title.as_ref(), head.command), ("cargo test", true), "a command: the code family");
+    let parts = f.view.read_with(f.cx, |view, _| view.sheet_items.clone());
+    let [SheetItem::Part(ShownPart { part: DetailPart::Output { code, more: false, .. }, .. })] = parts.as_slice() else {
+        panic!("{parts:?}")
+    };
+    assert_eq!(code.copy_text().lines().count(), 40, "nothing cut");
+    assert!(f.cx.debug_bounds("agent-sheet-part").is_some(), "drawn in the sheet");
+    assert_eq!(items(&mut f), before, "the conversation is unchanged");
+    f.cx.simulate_keystrokes("escape");
+    f.settle();
+    assert_eq!(zone_sheet(&mut f), ZoneSheet::Closed);
+    let prompt = f.prompt_handle();
+    assert_eq!(f.focused(), Some(prompt), "focus back where it was");
+
+    // An attachment's sheet, replaced by the call's.
+    let row = f.cx.debug_bounds("agent-attached-text").expect("the attachment");
+    f.cx.simulate_click(row.center(), Modifiers::none());
+    f.settle();
+    assert_eq!(zone_sheet(&mut f), ZoneSheet::Attachment { entry: EntryId(1), index: 0 });
+    f.cx.dispatch_action(crate::actions::AgentPreviousToolCall);
+    f.settle();
+    assert_eq!(zone_sheet(&mut f), ZoneSheet::Tool { entry: EntryId(2) });
+    assert!(f.zone.agent.read_with(f.cx, |agent, _| agent.model().open_attachment().is_none()), "one sheet at a time");
+    assert_eq!(stop_of(&mut f).as_deref(), Some("sheet"));
+    let parts = f.view.read_with(f.cx, |view, _| view.sheet_items.len());
+    assert_eq!(parts, 1, "the call's parts");
+}
+
+/// Task 5.5: a running command's sheet follows its output's end while the
+/// reader is at the end, and holds where the reader scrolled up to.
+#[test]
+fn a_running_calls_sheet_follows_its_output_and_holds_when_scrolled_up() {
+    use crate::agent::transcript::{ToolKind, ToolStatus};
+    let mut f = Fixture::new();
+    let call = call_with("c1", "cargo test", ToolKind::Execute, ToolStatus::InProgress, vec![cargo_output(&lines_of(200))]);
+    f.feed(&[ready(), added(1, user("go")), working(), added(2, call)]);
+    f.cx.dispatch_action(crate::actions::AgentPreviousToolCall);
+    f.settle();
+    assert_eq!(zone_sheet(&mut f), ZoneSheet::Tool { entry: EntryId(2) });
+    let follow = |f: &mut Fixture| f.view.read_with(f.cx, |view, cx| view.sheet_scroller.read(cx).follow());
+    let at_end = |f: &mut Fixture| {
+        let content = f.cx.debug_bounds("ui-sheet-content").expect("the sheet's body");
+        let part = f.view.read_with(f.cx, |view, cx| view.sheet_scroller.read(cx).item_bounds(0)).expect("drawn");
+        assert!(part.top() < content.top(), "taller than the sheet: {part:?} in {content:?}");
+        (content.bottom() - part.bottom()).abs() < px(24.)
+    };
+    assert_eq!(follow(&mut f), brindle_ui::Follow::AtEnd);
+    assert!(at_end(&mut f), "at its end");
+
+    let more = |f: &mut Fixture, text: &str| {
+        f.feed(&[Event::ToolOutput { id: EntryId(2), item: 0, text: text.into(), exit: None }]);
+        f.settle();
+    };
+    more(&mut f, "the newest line\n");
+    let text = f.view.read_with(f.cx, |view, _| match view.sheet_items.last() {
+        Some(SheetItem::Part(ShownPart { part: DetailPart::Output { code, .. }, .. })) => code.copy_text(),
+        other => panic!("{other:?}"),
+    });
+    assert!(text.ends_with("the newest line\n") && text.starts_with("line 0\n"), "the whole output");
+    assert_eq!(follow(&mut f), brindle_ui::Follow::AtEnd);
+    assert!(at_end(&mut f), "still at its end");
+
+    f.view.update(f.cx, |view, cx| view.sheet_scroller.update(cx, |scroller, cx| scroller.scroll_page(PageDirection::Up, cx)));
+    f.settle();
+    assert_eq!(follow(&mut f), brindle_ui::Follow::Away, "scrolled up");
+    let top = f.view.read_with(f.cx, |view, cx| view.sheet_scroller.read(cx).scroll_top());
+    more(&mut f, &lines_of(50));
+    assert_eq!(follow(&mut f), brindle_ui::Follow::Away);
+    let held = f.view.read_with(f.cx, |view, cx| view.sheet_scroller.read(cx).scroll_top());
+    assert_eq!((held.item_ix, held.offset_in_item), (top.item_ix, top.offset_in_item), "it holds");
+    assert!(!at_end(&mut f));
+}
+
+/// Decision 5: a new conversation closes the old one's call's sheet, focus
+/// going back to the prompt.
+#[test]
+fn a_new_conversation_closes_a_calls_sheet() {
+    use crate::agent::transcript::{ToolItem, ToolKind, ToolStatus};
+    let mut f = Fixture::with_config(Some(FAKE_PROFILE));
+    let text = ToolItem::Text { text: "fn main() {}".into(), cut: false };
+    let call = call_with("c1", "Read main.rs", ToolKind::Read, ToolStatus::Completed, vec![text]);
+    f.feed(&[conversation(Continuation::Resume), ready(), added(1, user("hi")), added(2, call), exited()]);
+    f.cx.dispatch_action(crate::actions::AgentPreviousToolCall);
+    f.settle();
+    assert_eq!(zone_sheet(&mut f), ZoneSheet::Tool { entry: EntryId(2) });
+    assert_eq!(stop_of(&mut f).as_deref(), Some("sheet"));
+    f.zone.agent.update(f.cx, |agent, cx| agent.new_conversation(cx));
+    f.settle();
+    assert_eq!(zone_sheet(&mut f), ZoneSheet::Closed);
+    f.cx.update(|window, _| window.refresh());
+    f.settle();
+    assert!(f.cx.debug_bounds("ui-sheet").is_none(), "not drawn");
+    let prompt = f.prompt_handle();
+    assert_eq!(f.focused(), Some(prompt), "focus back on the prompt");
+}
+
+/// The spec's "The newest call" and "Stepping back", and task 5.6: with
+/// no sheet, Next opens nothing and Previous the newest call with a detail;
+/// Previous steps back past a call with none, staying at the first, and
+/// Next steps forward again.
+#[test]
+fn previous_and_next_tool_call_step_through_three_calls() {
+    use crate::agent::transcript::{ToolItem, ToolKind, ToolStatus};
+    let mut f = Fixture::new();
+    let read = |call: &str, title: &str| {
+        let text = ToolItem::Text { text: format!("{title}'s text"), cut: false };
+        call_with(call, title, ToolKind::Read, ToolStatus::Completed, vec![text])
+    };
+    let empty = call_with("c0", "Nothing", ToolKind::Read, ToolStatus::Completed, Vec::new());
+    f.feed(&[
+        ready(),
+        added(1, user("go")),
+        added(2, read("c1", "Read a.rs")),
+        added(3, read("c2", "Read b.rs")),
+        added(4, empty),
+        added(5, read("c3", "Read c.rs")),
+    ]);
+    let title = |f: &mut Fixture| f.view.read_with(f.cx, |view, _| view.sheet_head.as_ref().map(|head| head.title.to_string()));
+    f.cx.dispatch_action(crate::actions::AgentNextToolCall);
+    f.settle();
+    assert_eq!(zone_sheet(&mut f), ZoneSheet::Closed, "Next with no sheet opens nothing");
+    let mut seen = Vec::new();
+    for action in ["previous", "previous", "previous", "previous", "next"] {
+        match action {
+            "previous" => f.cx.dispatch_action(crate::actions::AgentPreviousToolCall),
+            _ => f.cx.dispatch_action(crate::actions::AgentNextToolCall),
+        }
+        f.settle();
+        seen.push((zone_sheet(&mut f), title(&mut f)));
+    }
+    let open = |entry: u64, title: &str| (ZoneSheet::Tool { entry: EntryId(entry) }, Some(title.to_string()));
+    assert_eq!(
+        seen,
+        [open(5, "Read c.rs"), open(3, "Read b.rs"), open(2, "Read a.rs"), open(2, "Read a.rs"), open(3, "Read b.rs")]
+    );
+    assert_eq!(stop_of(&mut f).as_deref(), Some("sheet"));
 }

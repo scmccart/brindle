@@ -73,7 +73,6 @@ use crate::agent::model::{
 use crate::agent::commands::{CompletionKey, ZoneCommand};
 use crate::agent::spawn::AgentSpawnRequest;
 use crate::agent::shared::AgentShared;
-use crate::agent::tool::ToolPolicy;
 use crate::agent::sink::{AgentEvent, Feed, Sink, Taker};
 use crate::agent::spawn::{AgentRestartRequest, OpenedBy, agent_spawn_request, continuing_profile};
 use crate::agent::transcript::{Conversation, EntryId};
@@ -609,17 +608,15 @@ impl Agent {
         let mut model = model;
         model.set_directory(directory.as_ref().map(|dir| dir.to_string_lossy().into_owned()));
         if let Some(settings) = cx.try_global::<Settings>() {
-            model.set_policy(ToolPolicy::of(&settings.config.agent));
             model.set_plan_policy(settings.config.agent.plan_details);
             model.set_transcript(settings.config.agent.transcript);
         }
-        // A reload applies to the rows on screen at once (decision 10),
-        // and to the plan block (`agents-plans` decision 5).
+        // A reload applies to the notices on screen at once, and to the
+        // plan block (`agents-plans` decision 5).
         let settings = cx.observe_global::<Settings>(|this: &mut Self, cx| {
             let agent = &Settings::get(cx).config.agent;
-            let (policy, plan_details) = (ToolPolicy::of(agent), agent.plan_details);
-            let mut splices = this.model.set_policy(policy);
-            splices.extend(this.model.set_transcript(agent.transcript));
+            let plan_details = agent.plan_details;
+            let splices = this.model.set_transcript(agent.transcript);
             this.splices(splices, cx);
             if this.model.set_plan_policy(plan_details) {
                 cx.notify();
@@ -1535,16 +1532,16 @@ impl Agent {
         self.splices(splices, cx);
     }
 
-    /// A press on tool call `entry`'s row: open or close its detail.
-    pub fn toggle_tool(&mut self, entry: EntryId, cx: &mut Context<Self>) {
-        let splices = self.model.toggle_tool(entry);
-        self.splices(splices, cx);
-    }
-
-    /// `toggle_agent_tool_details`.
-    pub fn toggle_tool_details(&mut self, cx: &mut Context<Self>) {
-        let splices = self.model.toggle_tool_details();
-        self.splices(splices, cx);
+    /// `agent_previous_tool_call` and `agent_next_tool_call` (OpenSpec
+    /// change `agents-ui-reference-gaps`, decision 5): whether a tool
+    /// call's sheet shows now.
+    pub fn step_tool_sheet(&mut self, direction: model::Direction, cx: &mut Context<Self>) -> bool {
+        let opened = self.model.step_tool_sheet(direction);
+        if opened {
+            self.emit_splices(Due::All, cx);
+            cx.notify();
+        }
+        opened
     }
 
     /// `toggle_detail_notices`.

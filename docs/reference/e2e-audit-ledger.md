@@ -72,7 +72,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Hash: 5210cc2fa630
 
 ### agent-tool-diff
-- Asserts: a running call's open row (`tool_details = "open"`) dumps its diff item, hunk and summary and draws the added and removed lines in the zone set's diff colours.
+- Asserts: a running call's sheet (opened by `--action agent_previous_tool_call`) dumps its diff item, hunk and summary and draws the added and removed lines in the zone set's diff colours.
 - Verdict: KEEP
 - Why: Pixels: the added and removed line colours counted in a capture; the dump's item, hunk and summary lines ride along, and are the diff's `ToolItems` reaching the zone through a real core that this entry's joins rest on. Re-judged after the trim (e2e-move-down task 3.4): the `closed` and `toggled` runs moved to `src/agent/view/tests/real_core.rs::a_completed_calls_row_closes_and_the_toggle_opens_it`, which carries the completing `tool_call_update` through Brindle's client and a real core.
 - Lower tier: none

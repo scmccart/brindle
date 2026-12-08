@@ -47,8 +47,8 @@ use brindle_ui::{
 
 use crate::actions::{
     AgentAttachFile, AgentCancel, AgentClearAttachments, AgentPasteImage, AgentContinue, AgentConversations, AgentNextMode, AgentOptions, AgentResend, AgentScrollToBottom, AgentSubmit, AgentUnqueue, CopyLastAgentMessage, CopyLastCodeBlock,
-    CopyQueuedPrompt, ScrollPageDown, ScrollPageUp, ScrollToBottom, ToggleAgentThoughts, ToggleAgentToolDetails, ToggleDetailNotices,
-    AgentDismissPlan, ToggleAgentPlan,
+    CopyQueuedPrompt, ScrollPageDown, ScrollPageUp, ScrollToBottom, ToggleAgentThoughts, ToggleDetailNotices,
+    AgentDismissPlan, ToggleAgentPlan, AgentNextToolCall, AgentPreviousToolCall,
 };
 use brindle_ui::{Plan as UiPlan, PlanItem as UiPlanItem};
 use crate::agent::login::MethodOffer;
@@ -129,10 +129,8 @@ pub fn item_padding(block: &Block) -> (bool, bool) {
             let edges = bubble_part(block.part, block.last).edges();
             (edges.top, edges.bottom)
         }
-        // A tool row and its open detail read as one: padded above its
-        // line and below its last part.
-        BlockBody::Tool { .. } | BlockBody::ToolDetail(_) => (block.part == 0, block.last),
-        BlockBody::Thought { .. } | BlockBody::Permission { .. } | BlockBody::Notice { .. } | BlockBody::Relayed { .. } => {
+        BlockBody::Tool { .. }
+        | BlockBody::Thought { .. } | BlockBody::Permission { .. } | BlockBody::Notice { .. } | BlockBody::Relayed { .. } => {
             (true, true)
         }
     }
@@ -572,7 +570,6 @@ pub fn part_gap(block: &Block) -> PartGap {
         | BlockBody::Attached { .. }
         | BlockBody::Thought { .. }
         | BlockBody::Tool { .. }
-        | BlockBody::ToolDetail(_)
         | BlockBody::Permission { .. }
         | BlockBody::Relayed { .. }
         | BlockBody::Notice { .. } => PartGap::Block,
@@ -690,17 +687,16 @@ pub struct AgentView {
     /// change, and that moment (OpenSpec change `agents-usage-claude`,
     /// decision 5): one at most, none while no limit shows.
     limit_timer: Option<(EpochSeconds, gpui::Task<()>)>,
-    /// The zone's one sheet (gaps G8, G15): its panel's and its close
-    /// button's handles. It shows the open attachment row, the model's, or
-    /// else `item_sheet`, a tool item `Show all` opened.
+    /// The zone's one sheet (gap G15, OpenSpec change
+    /// `agents-ui-reference-gaps` decision 5): its panel's and its close
+    /// button's handles. It shows the model's sheet ([`ZoneSheet`]).
     sheet_panel: FocusHandle,
     sheet_close: FocusHandle,
     /// The handle of the attachment row last pressed (`row_from`), which
     /// the row tracks so closing its sheet gives focus back to it.
     row_focus: FocusHandle,
     row_from: Option<(EntryId, usize)>,
-    item_sheet: Option<(EntryId, usize)>,
-    /// What had focus when `item_sheet` opened.
+    /// What had focus when a tool call's or a relayed text's sheet opened.
     sheet_return: Option<FocusHandle>,
     /// The body of a tool call's or a relayed text's sheet (OpenSpec change
     /// `agents-ui-reference-gaps`, decision 5): a scroller over
@@ -708,6 +704,9 @@ pub struct AgentView {
     sheet_scroller: Entity<MessageScroller>,
     sheet_items: Vec<SheetItem>,
     sheet_for: ZoneSheet,
+    /// A tool call's sheet's title and description, its parts taken out
+    /// into `sheet_items`, so drawing it builds nothing.
+    sheet_head: Option<model::ToolSheet>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -832,11 +831,11 @@ impl AgentView {
             sheet_close: cx.focus_handle(),
             row_focus: cx.focus_handle(),
             row_from: None,
-            item_sheet: None,
             sheet_return: None,
             sheet_scroller,
             sheet_items: Vec::new(),
             sheet_for: ZoneSheet::Closed,
+            sheet_head: None,
             _subscriptions: subscriptions,
         };
         this.refresh(cx);
@@ -932,13 +931,14 @@ impl AgentView {
             .map(|((entry, option), _)| format!("permission:{}:{option}", entry.0))
     }
 
-    /// Whether the zone's sheet shows: an open attachment, or a tool item
-    /// `Show all` opened that is still there.
+    /// Whether the zone's sheet shows: an open attachment, a tool call's or
+    /// a relayed text's.
     fn sheet_open(&self, cx: &App) -> bool {
         let model = self.agent.read(cx).model();
-        model.open_attachment().is_some()
-            || matches!(model.sheet(), ZoneSheet::Relayed { .. })
-            || self.item_sheet.is_some_and(|(entry, item)| model.tool_whole(entry, item).is_some())
+        match model.sheet() {
+            ZoneSheet::Tool { .. } | ZoneSheet::Relayed { .. } => true,
+            ZoneSheet::Attachment { .. } | ZoneSheet::Closed => model.open_attachment().is_some(),
+        }
     }
 
     /// The model's sheet's items, kept in the sheet's scroller: a new sheet
@@ -947,12 +947,23 @@ impl AgentView {
     fn sync_sheet(&mut self, cx: &mut Context<Self>) {
         let model = self.agent.read(cx).model();
         let sheet = model.sheet();
+        let mut head = None;
         let items = match sheet {
             ZoneSheet::Relayed { entry } => {
                 model.relayed_text(entry).map(|text| vec![SheetItem::Text(text.to_string().into())]).unwrap_or_default()
             }
-            ZoneSheet::Tool { .. } | ZoneSheet::Attachment { .. } | ZoneSheet::Closed => Vec::new(),
+            // One item per part, so a growing output measures one again.
+            ZoneSheet::Tool { entry } => match model.tool_sheet(entry) {
+                Some(mut sheet) => {
+                    let parts = std::mem::take(&mut sheet.parts);
+                    head = Some(sheet);
+                    parts.into_iter().map(SheetItem::Part).collect()
+                }
+                None => Vec::new(),
+            },
+            ZoneSheet::Attachment { .. } | ZoneSheet::Closed => Vec::new(),
         };
+        self.sheet_head = head;
         if sheet != self.sheet_for {
             self.sheet_for = sheet;
             self.sheet_items = items;
@@ -966,24 +977,49 @@ impl AgentView {
         }
     }
 
-    /// A press on relayed text `entry`'s line (G18): its whole text in the
-    /// zone's sheet, focus going into the sheet and back, on closing, to
-    /// what had it.
-    fn open_relayed(&mut self, entry: EntryId, window: &mut Window, cx: &mut Context<Self>) {
+    /// A press on a tool call's line, the `Show all` of a pending
+    /// permission's detail (decision 5) or a relayed text's line (G18):
+    /// `sheet` in place of whichever showed, focus going into it and back,
+    /// on closing, to what had it.
+    fn open_sheet(&mut self, sheet: ZoneSheet, window: &mut Window, cx: &mut Context<Self>) {
+        self.note_return(window, cx);
+        self.agent.update(cx, |agent, cx| agent.open_sheet(sheet, cx));
+        if self.agent.read(cx).model().sheet() == sheet {
+            window.focus(&self.sheet_panel);
+        }
+        cx.notify();
+    }
+
+    /// Keeps what has focus, to give it back when the sheet closes, unless
+    /// focus is in the sheet already (one sheet replacing another).
+    fn note_return(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.sheet_panel.is_focused(window) && !self.sheet_close.is_focused(window) {
             self.sheet_return = window.focused(cx);
         }
-        self.item_sheet = None;
-        self.agent.update(cx, |agent, cx| agent.open_sheet(ZoneSheet::Relayed { entry }, cx));
-        window.focus(&self.sheet_panel);
+    }
+
+    /// Previous or Next Tool Call ([`model::Direction`]): the call it names
+    /// in the zone's sheet, focus going into it.
+    fn step_tool_call(&mut self, direction: model::Direction, window: &mut Window, cx: &mut Context<Self>) {
+        self.note_return(window, cx);
+        if self.agent.update(cx, |agent, cx| agent.step_tool_sheet(direction, cx)) {
+            window.focus(&self.sheet_panel);
+        }
         cx.notify();
+    }
+
+    fn previous_tool_call(&mut self, _: &AgentPreviousToolCall, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_tool_call(model::Direction::Previous, window, cx);
+    }
+
+    fn next_tool_call(&mut self, _: &AgentNextToolCall, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_tool_call(model::Direction::Next, window, cx);
     }
 
     /// A press on an attachment's row (gap G15): the row opens in the
     /// zone's sheet, closing what it showed, focus going into the sheet; a
     /// press on the open row closes it, focus staying on the row.
     fn press_attached(&mut self, entry: EntryId, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.item_sheet = None;
         self.sheet_return = None;
         self.row_from = Some((entry, index));
         self.agent.update(cx, |agent, cx| agent.press_row(entry, index, cx));
@@ -995,24 +1031,9 @@ impl AgentView {
         cx.notify();
     }
 
-    /// `Show all` on tool entry `entry`'s item `item` (gap G8): the whole
-    /// item in the zone's sheet, closing an open attachment, focus going
-    /// into the sheet and back, on closing, to what had it.
-    fn show_item(&mut self, entry: EntryId, item: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((open, index)) = self.agent.read(cx).model().open_row() {
-            self.agent.update(cx, |agent, cx| agent.press_row(open, index, cx));
-        }
-        if !self.sheet_panel.is_focused(window) && !self.sheet_close.is_focused(window) {
-            self.sheet_return = window.focused(cx);
-        }
-        self.item_sheet = Some((entry, item));
-        window.focus(&self.sheet_panel);
-        cx.notify();
-    }
-
     /// Escape, the close button or a press outside the sheet: an
-    /// attachment's closes, focus going back to its row; a tool item's
-    /// closes, focus going back to what had it when it opened (else the
+    /// attachment's closes, focus going back to its row; a tool call's or a
+    /// relayed text's closes, focus going back to what had it when it opened (else the
     /// prompt).
     fn close_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let sheet = self.agent.read(cx).model().sheet();
@@ -1021,9 +1042,6 @@ impl AgentView {
             window.focus(&self.row_focus);
         } else if matches!(sheet, ZoneSheet::Relayed { .. } | ZoneSheet::Tool { .. }) {
             self.agent.update(cx, |agent, cx| agent.close_sheet(cx));
-            let back = self.sheet_return.take().unwrap_or_else(|| self.prompt.read(cx).focus_handle(cx));
-            window.focus(&back);
-        } else if self.item_sheet.take().is_some() {
             let back = self.sheet_return.take().unwrap_or_else(|| self.prompt.read(cx).focus_handle(cx));
             window.focus(&back);
         }
@@ -1055,23 +1073,17 @@ impl AgentView {
             Sheet::new("agent-sheet", name.clone())
                 .description(description)
                 .children(attached_sheet_content(&name, state, picture, &code_font))
+        } else if let ZoneSheet::Tool { .. } = model.sheet() {
+            // The head `sync_sheet` kept: the call's title, in the code
+            // family for a command, and its summary or kind.
+            let head = self.sheet_head.as_ref()?;
+            Sheet::new("agent-sheet", head.title.clone())
+                .when(head.command, |sheet| sheet.title_font(code_font.clone()))
+                .when_some(head.description.clone(), Sheet::description)
+                .scrolls_itself()
+                .child(self.sheet_scroller.clone())
         } else {
-            let (entry, item) = self.item_sheet?;
-            let whole = model.tool_whole(entry, item)?;
-            let copying = view.clone();
-            let content = match &whole {
-                tool::WholeItem::Diff { head, rows } => Diff::new("agent-sheet-diff", rows.iter().cloned())
-                    .font(code_font.clone())
-                    .header(head.op.clone(), head.path.clone(), head.from.clone())
-                    .on_copy(move |_, cx| copy_tool_item(&copying, entry, item, cx))
-                    .into_any_element(),
-                tool::WholeItem::Output { code, .. } => CodeBlock::new("agent-sheet-output", code.clone())
-                    .size(CodeBlockSize::Sm)
-                    .font(code_font.clone())
-                    .on_copy(move |_, _, cx| copy_tool_item(&copying, entry, item, cx))
-                    .into_any_element(),
-            };
-            Sheet::new("agent-sheet", whole.title()).description(whole.description()).child(content)
+            return None;
         };
         Some(
             sheet
@@ -1237,7 +1249,18 @@ impl AgentView {
         self.refresh_motion(cx);
         let after = self.stops(cx);
         let focused = window.focused(cx);
-        if focused.as_ref().is_some_and(|focused| before.contains(focused) && !after.contains(focused)) {
+        // A sheet that closed on its own (its entry left the zone): focus
+        // goes back to what had it before it opened, while that is still a
+        // stop, else to the prompt.
+        let in_sheet = self.sheet_panel.is_focused(window) || self.sheet_close.is_focused(window);
+        if in_sheet && !self.sheet_open(cx) {
+            let back = self
+                .sheet_return
+                .take()
+                .filter(|back| after.contains(back))
+                .unwrap_or_else(|| self.prompt.read(cx).focus_handle(cx));
+            window.focus(&back);
+        } else if focused.as_ref().is_some_and(|focused| before.contains(focused) && !after.contains(focused)) {
             let prompt = self.prompt.read(cx).focus_handle(cx);
             window.focus(&prompt);
         }
@@ -1545,10 +1568,6 @@ impl AgentView {
 
     fn toggle_detail_notices(&mut self, _: &ToggleDetailNotices, _: &mut Window, cx: &mut Context<Self>) {
         self.agent.update(cx, |agent, cx| agent.toggle_detail_notices(cx));
-    }
-
-    fn toggle_tool_details(&mut self, _: &ToggleAgentToolDetails, _: &mut Window, cx: &mut Context<Self>) {
-        self.agent.update(cx, |agent, cx| agent.toggle_tool_details(cx));
     }
 
     fn scroll_to_end(&mut self, cx: &mut Context<Self>) {
@@ -1889,16 +1908,18 @@ fn copy_tool_item(view: &WeakEntity<AgentView>, entry: EntryId, item: usize, cx:
     }
 }
 
-/// `Show all` on a tool item's detail (gap G8).
-fn show_all(view: &WeakEntity<AgentView>, entry: EntryId, item: usize, window: &mut Window, cx: &mut App) {
-    view.update(cx, |view, cx| view.show_item(entry, item, window, cx)).ok();
+/// `Show all` on a pending permission's detail: its call's sheet (OpenSpec
+/// change `agents-ui-reference-gaps`, decision 5).
+fn show_all(view: &WeakEntity<AgentView>, entry: EntryId, window: &mut Window, cx: &mut App) {
+    view.update(cx, |view, cx| view.open_sheet(ZoneSheet::Tool { entry }, window, cx)).ok();
 }
 
 /// One part of a tool call's detail (`agents-tool-content` decision 10):
 /// a text item as a response, a run of a diff's lines as a [`Diff`], a run
 /// of an output's or a raw value as a [`CodeBlock`], the locations as a
 /// muted list, a mark in muted words.
-/// A long diff or output shows its first or last lines and `Show all`.
+/// A long diff or output in a permission shows its first or last lines
+/// and `Show all`, which opens the call's sheet, where nothing is cut.
 fn detail_element(
     view: &WeakEntity<AgentView>,
     id: ElementId,
@@ -1916,7 +1937,7 @@ fn detail_element(
                 .font(code_font.clone())
                 .header(head.op.clone(), head.path.clone(), head.from.clone())
                 .on_copy(move |_, cx| copy_tool_item(&copying, entry, item, cx))
-                .when(*more, |diff| diff.show_all(move |window, cx| show_all(&showing, entry, item, window, cx)))
+                .when(*more, |diff| diff.show_all(move |window, cx| show_all(&showing, entry, window, cx)))
                 .into_any_element()
         }
         DetailPart::Output { item, code, more, .. } => {
@@ -1925,7 +1946,7 @@ fn detail_element(
                 .size(CodeBlockSize::Sm)
                 .font(code_font.clone())
                 .on_copy(move |_, _, cx| copy_tool_item(&copying, entry, item, cx))
-                .when(*more, |block| block.show_all(move |window, cx| show_all(&showing, entry, item, window, cx)))
+                .when(*more, |block| block.show_all(move |window, cx| show_all(&showing, entry, window, cx)))
                 .into_any_element()
         }
         DetailPart::Title { code } => CodeBlock::new(id, code.clone())
@@ -2019,17 +2040,13 @@ fn block_element(
         .id(id("tool"))
         .when_some(crate::agent::model::line_summary(answer.as_ref(), summary.as_ref()), |tool, summary| tool.summary(summary))
         .shimmer(motion.running(title).1)
-        // Until the detail moves into the zone's sheet (task 5.5), a press
-        // still flips it in place.
-        .when(state.open().is_some(), |tool| {
-            tool.opens_sheet(move |_, cx| {
-                view.update(cx, |view, cx| view.agent.update(cx, |agent, cx| agent.toggle_tool(entry, cx))).ok();
+        // A press opens its detail in the zone's sheet (decision 5).
+        .when(state.opens(), |tool| {
+            tool.opens_sheet(move |window, cx| {
+                view.update(cx, |view, cx| view.open_sheet(ZoneSheet::Tool { entry }, window, cx)).ok();
             })
         })
         .into_any_element(),
-        BlockBody::ToolDetail(shown) => TraceContent::new()
-            .child(detail_element(&view, id("detail"), shown, &code_font))
-            .into_any_element(),
         BlockBody::Permission { title, options, outcome, detail, .. } => {
             let state = match outcome {
                 None => ConfirmationState::Requested,
@@ -2091,7 +2108,7 @@ fn block_element(
                 .truncate()
                 .debug_selector("agent-relayed")
                 .on_press(move |window, cx| {
-                    view.update(cx, |view, cx| view.open_relayed(entry, window, cx)).ok();
+                    view.update(cx, |view, cx| view.open_sheet(ZoneSheet::Relayed { entry }, window, cx)).ok();
                 });
             // Its own id, so each line's press is its own.
             div().id(("agent-relayed", entry.0 as usize)).child(TraceContent::new().child(marker)).into_any_element()
@@ -2107,6 +2124,8 @@ const RELAYED_TITLE: &str = "Sent by the agent";
 enum SheetItem {
     /// Text whole and plain.
     Text(SharedString),
+    /// One part of a tool call's whole detail.
+    Part(ShownPart),
 }
 
 /// The sheet's item `ix`.
@@ -2114,6 +2133,17 @@ fn render_sheet_item(view: &WeakEntity<AgentView>, ix: usize, cx: &mut App) -> g
     let Some(entity) = view.upgrade() else { return div().into_any_element() };
     match entity.read(cx).sheet_items.get(ix) {
         Some(SheetItem::Text(text)) => div().debug_selector(|| "agent-sheet-text".into()).child(text.clone()).into_any_element(),
+        Some(SheetItem::Part(shown)) => {
+            let shown = shown.clone();
+            let code_font = Settings::get(cx).font().family;
+            // Keyed by its call, so one call's parts never share another's
+            // state.
+            let id = ElementId::Name(format!("agent-sheet-part-{}-{ix}", shown.entry.0).into());
+            div()
+                .debug_selector(|| "agent-sheet-part".into())
+                .child(detail_element(view, id, &shown, &code_font))
+                .into_any_element()
+        }
         None => div().into_any_element(),
     }
 }
@@ -2283,7 +2313,8 @@ impl Render for AgentView {
             .on_action(cx.listener(Self::copy_last))
             .on_action(cx.listener(Self::copy_last_code))
             .on_action(cx.listener(Self::toggle_thoughts))
-            .on_action(cx.listener(Self::toggle_tool_details))
+            .on_action(cx.listener(Self::previous_tool_call))
+            .on_action(cx.listener(Self::next_tool_call))
             .on_action(cx.listener(Self::toggle_detail_notices))
             .on_action(cx.listener(|this, _: &ToggleAgentPlan, _, cx| {
                 this.agent.update(cx, |agent, cx| agent.toggle_plan(cx));

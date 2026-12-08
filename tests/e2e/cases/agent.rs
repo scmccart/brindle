@@ -1397,11 +1397,6 @@ fn tool_call(call: &str, title: &str, status: &str, content: &str, more: &str) -
     ))
 }
 
-/// `[agent] tool_details = "open"`, before a profile: rows open while their
-/// call runs (closed by default since OpenSpec change
-/// `agents-zone-review-fixes`), for the cases that check an open row.
-const TOOL_ROWS_OPEN: &str = "\n[agent]\ntool_details = \"open\"\n";
-
 /// The line of tool entry `entry` holds `want`.
 fn tool_line(out: &crate::brindle::Output, entry: u64, want: &str) -> Result {
     let line = out.dump.agent_entry(entry);
@@ -1409,12 +1404,12 @@ fn tool_line(out: &crate::brindle::Output, entry: u64, want: &str) -> Result {
     Ok(())
 }
 
-/// A diff in a running call's open row (`tool_details = "open"`): its item
-/// and hunk lines, the row's summary, its added and removed lines in the
-/// zone set's diff colours. The row closing once the call completes and
-/// Toggle Tool Details opening it again moved to
+/// A diff in a running call's sheet (Previous Tool Call opens it, OpenSpec
+/// change `agents-ui-reference-gaps` decision 5): its item and hunk lines,
+/// the line's summary, its added and removed lines in the zone set's diff
+/// colours. The sheet outliving the call's completion moved to
 /// `src/agent/view/tests/real_core.rs`'s
-/// `a_completed_calls_row_closes_and_the_toggle_opens_it`.
+/// `a_calls_sheet_opens_from_the_keyboard_and_outlives_completion`.
 // Holds the join for: agent-tool-restore and agent-tool-page (docs/reference/e2e-audit-ledger.md).
 pub fn tool_diff(ctx: &Ctx) -> Result<Outcome> {
     let profile = Script::ready(&ctx.dir.join("received.jsonl"))
@@ -1422,11 +1417,12 @@ pub fn tool_diff(ctx: &Ctx) -> Result<Outcome> {
         .step(tool_call("c1", "Edit notes.txt", "in_progress", &format!("[{NOTES_DIFF}]"), ""))
         .step(format!("wait-file {}", gate(ctx, "never").display()))
         .profile(ctx, "diff")?;
-    let config = format!("{TOOL_ROWS_OPEN}{profile}");
     let out = Run::new(ctx, "open")
-        .config(&config)
+        .config(&profile)
         .agent("Fake")
         .first_prompt("hi")
+        .wait_for("open=no items=1")
+        .action("agent_previous_tool_call")
         .wait_for("open=yes items=1")
         .capture_at(5.0)
         .dump_at(5.5)
@@ -1474,9 +1470,11 @@ pub fn tool_theme(ctx: &Ctx) -> Result<Outcome> {
         .profile(ctx, "theme")?;
     let out = Run::new(ctx, "run")
         .initial_theme("brindle-light")
-        .config(&format!("{TOOL_ROWS_OPEN}{profile}theme = \"e2e\"\n"))
+        .config(&format!("{profile}theme = \"e2e\"\n"))
         .agent("Fake")
         .first_prompt("hi")
+        .wait_for("open=no items=1")
+        .action("agent_previous_tool_call")
         .wait_for("open=yes items=1")
         .capture_at(5.0)
         .dump_at(5.5)

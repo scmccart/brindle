@@ -9,7 +9,7 @@ use brindle_ui::{Code, Inline, RichBlock};
 use gpui::SharedString;
 
 use crate::agent::markdown::{self, Part};
-use crate::agent::tool::{self, DetailPart, RowState, Shown, ToolPolicy};
+use crate::agent::tool::{self, DetailPart, RowState};
 use crate::agent::transcript::{
     Attachment, Citation, Entry, EntryId, NoticeLevel, PermissionKind, PermissionOption, PermissionOutcome, ToolKind, ToolStatus,
 };
@@ -39,9 +39,9 @@ pub enum BlockBody {
     /// A thought, whole: all its Markdown blocks.
     Thought { blocks: Arc<[Arc<RichBlock>]>, open: bool },
     /// A tool call's line: its summary ([`tool::summary`]) and how its row
-    /// is drawn ([`tool::row_state`]). An open row's detail follows as
-    /// [`BlockBody::ToolDetail`] blocks of the same entry.
-    /// `summary` a review's words for a review (`review`, drawn with the
+    /// is drawn ([`tool::row_state`]): one line, its detail opening in the
+    /// zone's sheet (OpenSpec change `agents-ui-reference-gaps`, decision
+    /// 5). `summary` a review's words for a review (`review`, drawn with the
     /// review's icon; OpenSpec change `agents-zone-review-fixes`).
     Tool {
         kind: ToolKind,
@@ -56,8 +56,6 @@ pub enum BlockBody {
         /// `agents-ui-reference-gaps`, decision 2: [`answer_words`]).
         answer: Option<SharedString>,
     },
-    /// One part of an open tool call's detail.
-    ToolDetail(ShownPart),
     /// The buttons, reject kinds first, then allow kinds, each group in
     /// the agent's order. While pending, `detail` holds the parts of the
     /// tool entry `shows` (the one its call names), drawn inside the row
@@ -97,9 +95,19 @@ pub struct ShownPart {
     pub text: Rich,
 }
 
+/// A tool call's sheet ([`ChatModel::tool_sheet`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolSheet {
+    pub title: SharedString,
+    /// An `execute` call: its title in the code family.
+    pub command: bool,
+    pub description: Option<SharedString>,
+    pub parts: Vec<ShownPart>,
+}
+
 /// What a tool entry's or a permission's blocks show beyond the entry
-/// itself: a tool row's state and, when open, its detail; a permission's
-/// tool entry and that entry's detail.
+/// itself: a tool row's state; a permission's tool entry and that entry's
+/// detail.
 #[derive(Debug, Clone, Default)]
 pub(super) struct ToolDraw {
     state: Option<RowState>,
@@ -349,12 +357,8 @@ pub(super) fn blocks_of(id: EntryId, entry: &Entry, rendered: &[Part], thought_o
                 Place::Own | Place::Hidden { .. } => None,
             };
             let state = draw.state.unwrap_or(RowState::Nothing);
-            let detail = match state {
-                RowState::Open => draw.detail,
-                RowState::Closed | RowState::WithPermission | RowState::Nothing => Vec::new(),
-            };
             let review = tool::review(entry);
-            let row = BlockBody::Tool {
+            one(BlockBody::Tool {
                 kind: *kind,
                 title: title.clone().into(),
                 status: *status,
@@ -363,13 +367,7 @@ pub(super) fn blocks_of(id: EntryId, entry: &Entry, rendered: &[Part], thought_o
                 exit_failed: tool::last_exit_failed(entry),
                 state,
                 answer,
-            };
-            let count = detail.len() + 1;
-            std::iter::once(row)
-                .chain(detail.into_iter().map(BlockBody::ToolDetail))
-                .enumerate()
-                .map(|(part, body)| Block { entry: id, part, start: 0, last: part + 1 == count, body })
-                .collect()
+            })
         }
         Entry::Permission { title, options, outcome, .. } => one(BlockBody::Permission {
             title: title.clone().into(),
@@ -431,8 +429,7 @@ impl ChatModel {
     }
 
     /// Draws entry `id` again, splicing only the blocks that differ (a
-    /// common start and end kept): an open row's growing output changes
-    /// its last part alone.
+    /// common start and end kept).
     pub(super) fn redraw(&mut self, id: EntryId) -> Option<Splice> {
         let index = self.entries.binary_search_by_key(&id, |(own, _)| *own).ok()?;
         let entry = &self.entries[index].1;
@@ -458,23 +455,20 @@ impl ChatModel {
         Some(Splice { range, count })
     }
 
-    /// Whether tool call `id` runs (decision 10): its status is pending or
-    /// in progress, the turn runs, and it comes after the latest user
-    /// message held (or none is held: the turn's prompt is above the page).
-    fn tool_running(&self, id: EntryId, status: ToolStatus) -> bool {
-        tool::unfinished(status) && running(&self.turn) && self.facts.last_user.is_none_or(|user| id > user)
-    }
-
     /// How tool entry `id`'s row is drawn now.
     pub(super) fn tool_state(&self, id: EntryId, entry: &Entry) -> RowState {
-        let Entry::Tool { status, .. } = entry else { return RowState::Nothing };
-        let pending = self.facts.shown_by_permission(id);
-        tool::row_state(entry, self.by_hand.get(&id).copied(), self.tool_running(id, *status), pending, self.policy)
+        let Entry::Tool { .. } = entry else { return RowState::Nothing };
+        tool::row_state(entry, self.facts.shown_by_permission(id))
     }
 
     /// Tool entry `id`'s detail parts as drawn, its text items rendered.
     fn shown_parts(&self, id: EntryId, entry: &Entry) -> Vec<ShownPart> {
-        tool::detail(entry)
+        self.shown(id, tool::detail(entry))
+    }
+
+    /// `parts` of tool entry `id` as drawn, its text items rendered.
+    fn shown(&self, id: EntryId, parts: Vec<DetailPart>) -> Vec<ShownPart> {
+        parts
             .into_iter()
             .map(|part| {
                 let text = match &part {
@@ -496,12 +490,7 @@ impl ChatModel {
     fn tool_draw(&self, id: EntryId, entry: &Entry) -> ToolDraw {
         match entry {
             Entry::Tool { .. } => {
-                let state = self.tool_state(id, entry);
-                let detail = match state {
-                    RowState::Open => self.shown_parts(id, entry),
-                    RowState::Closed | RowState::WithPermission | RowState::Nothing => Vec::new(),
-                };
-                ToolDraw { state: Some(state), detail, place: self.place(id, entry), ..ToolDraw::default() }
+                ToolDraw { state: Some(self.tool_state(id, entry)), place: self.place(id, entry), ..ToolDraw::default() }
             }
             Entry::Permission { .. } => {
                 let place = self.place(id, entry);
@@ -565,8 +554,7 @@ impl ChatModel {
 
     /// Redraws each of `rows`' tool rows whose state isn't the one drawn,
     /// and each permission among them whose shown tool entry changed (a
-    /// turn's end, a user message, a permission answered or added, the
-    /// policy, a toggle). A change names the rows it can move (OpenSpec
+    /// turn's end, a user message, a permission answered or added). A change names the rows it can move (OpenSpec
     /// change `agents-absorb-cost`, decision 7); the rest can't have.
     pub(super) fn refresh_rows(&mut self, rows: Rows) -> Vec<Splice> {
         let ids: Vec<EntryId> = match rows {
@@ -611,69 +599,6 @@ impl ChatModel {
         stale.into_iter().filter_map(|id| self.redraw(id)).collect()
     }
 
-    /// The policy from the settings (`[agent]`): the rows it changes, and
-    /// only those, are redrawn, after what the updates marked.
-    pub fn set_policy(&mut self, policy: ToolPolicy) -> Vec<Splice> {
-        if self.policy == policy {
-            return Vec::new();
-        }
-        let mut splices = self.draw(Due::All);
-        self.policy = policy;
-        splices.extend(self.refresh_rows(Rows::All));
-        splices
-    }
-
-    /// A press on tool row `id`'s line: opens or closes it, as the user's
-    /// choice; nothing for a row with nothing to open, or whose detail a
-    /// pending permission shows.
-    pub fn toggle_tool(&mut self, id: EntryId) -> Vec<Splice> {
-        let mut splices = self.draw(Due::All);
-        let Some(entry) = self.held(id) else { return splices };
-        let shown = match self.tool_state(id, entry) {
-            RowState::Open => Shown::Closed,
-            RowState::Closed => Shown::Open,
-            RowState::WithPermission | RowState::Nothing => return splices,
-        };
-        self.by_hand.insert(id, shown);
-        splices.extend(self.redraw(id));
-        splices
-    }
-
-    /// `toggle_agent_tool_details`: opens every tool row with a detail when
-    /// any is closed, else closes them all, each as the user's choice.
-    pub fn toggle_tool_details(&mut self) -> Vec<Splice> {
-        let mut splices = self.draw(Due::All);
-        let rows: Vec<(EntryId, RowState)> = self
-            .entries
-            .iter()
-            .filter(|(_, entry)| tool::has_detail(entry))
-            .map(|(id, entry)| {
-                // As the row would be without a pending permission.
-                let state = match entry {
-                    Entry::Tool { status, .. } => tool::row_state(
-                        entry,
-                        self.by_hand.get(id).copied(),
-                        self.tool_running(*id, *status),
-                        false,
-                        self.policy,
-                    ),
-                    Entry::User { .. }
-                    | Entry::Agent { .. }
-                    | Entry::Thought { .. } | Entry::Relayed { .. }
-                    | Entry::Permission { .. }
-                    | Entry::Notice { .. } => RowState::Nothing,
-                };
-                (*id, state)
-            })
-            .collect();
-        let open = rows.iter().any(|(_, state)| *state == RowState::Closed);
-        for (id, _) in &rows {
-            self.by_hand.insert(*id, if open { Shown::Open } else { Shown::Closed });
-        }
-        splices.extend(rows.into_iter().filter_map(|(id, _)| self.redraw(id)));
-        splices
-    }
-
     /// What content item `item` of tool entry `entry` copies.
     pub fn tool_copy_text(&self, entry: EntryId, item: usize) -> Option<String> {
         match self.held(entry)? {
@@ -684,14 +609,23 @@ impl ChatModel {
         }
     }
 
-    /// Tool entry `entry`'s item `item` whole, for `Show all`'s sheet.
-    pub fn tool_whole(&self, entry: EntryId, item: usize) -> Option<tool::WholeItem> {
-        match self.held(entry)? {
-            Entry::Tool { content, .. } => content.get(item).and_then(tool::whole_item),
-            Entry::User { .. } | Entry::Agent { .. } | Entry::Thought { .. } | Entry::Relayed { .. } | Entry::Permission { .. } | Entry::Notice { .. } => {
-                None
-            }
-        }
+    /// Tool entry `entry`'s sheet (OpenSpec change `agents-ui-reference-gaps`,
+    /// decision 5): its title, in the code family for a command, the
+    /// summary (else the kind's word) and its whole detail as drawn.
+    pub fn tool_sheet(&self, entry: EntryId) -> Option<ToolSheet> {
+        let held = self.held(entry)?;
+        let Entry::Tool { title, kind, .. } = held else { return None };
+        let description = tool::review(held)
+            .as_ref()
+            .map(tool::review_words)
+            .or_else(|| tool::summary(held))
+            .or_else(|| super::attention::kind_word(*kind).map(SharedString::from));
+        Some(ToolSheet {
+            title: title.clone().into(),
+            command: matches!(kind, ToolKind::Execute),
+            description,
+            parts: self.shown(entry, tool::sheet_detail(held)),
+        })
     }
 
     /// Relayed entry `entry`'s whole text, for its sheet (G18).
@@ -820,7 +754,6 @@ impl ChatModel {
             | BlockBody::AgentPart { .. }
             | BlockBody::Thought { .. }
             | BlockBody::Tool { .. }
-            | BlockBody::ToolDetail(_)
             | BlockBody::Notice { .. }
             | BlockBody::Relayed { .. }
             | BlockBody::Attached { .. } => None,
@@ -887,9 +820,9 @@ impl ChatModel {
                 // A relayed text's line is a copy of its text, as a user
                 // part is.
                 BlockBody::UserText { text: line } | BlockBody::Relayed { line, .. } => held.user_parts += line.len(),
-                // An open row's text is the row's, not a copy of an entry's.
+                // A pending permission's detail is its own, not a copy of
+                // an entry's.
                 BlockBody::Attached { .. }
-                | BlockBody::ToolDetail(_)
                 | BlockBody::Permission { .. }
                 | BlockBody::AgentPart { .. }
                 | BlockBody::Thought { .. }
@@ -1459,22 +1392,23 @@ mod tests {
         assert_eq!(line_summary(Some(&"Allow once".into()), Some(&"+12 \u{2212}3".into())).map(|s| s.to_string()).as_deref(), Some("Allow once · +12 \u{2212}3"));
     }
 
-    /// Decision 10: with `tool_details = "open"`, a running call's row is
-    /// open, a finished one closed, and the detail is a block per part
-    /// after the row's.
+    /// OpenSpec change `agents-ui-reference-gaps`, decision 5: a tool call
+    /// is one line, running or finished, its detail whole in its sheet
+    /// ([`ChatModel::tool_sheet`]), never below the line.
     #[test]
-    fn a_tool_row_opens_while_its_call_runs_and_closes_when_it_finishes() {
-        let mut zone = Zone::ready().open_while_running();
+    fn a_tool_call_is_one_line_its_detail_in_its_sheet() {
+        let mut zone = Zone::ready();
         zone.feed(&[added(1, user("go")), turn(TurnState::Working)]);
         let absorbed = zone.feed(&[added(2, in_progress("c1", vec![diff_item("/p/main.rs")]))]);
-        assert_eq!(absorbed.splices, [Splice { range: 1..1, count: 2 }], "the row and its diff");
-        assert_eq!(row(&zone.model, 2), (RowState::Open, 2));
+        assert_eq!(absorbed.splices, [Splice { range: 1..1, count: 1 }], "the line alone");
+        assert_eq!(row(&zone.model, 2), (RowState::Closed, 1));
         let BlockBody::Tool { summary, .. } = &zone.model.blocks()[1].body else { panic!() };
         assert_eq!(*summary, Some("+1 \u{2212}1".into()));
-        let BlockBody::ToolDetail(ShownPart { part: DetailPart::Diff { rows, head, .. }, .. }) =
-            &zone.model.blocks()[2].body
-        else {
-            panic!("{:?}", zone.model.blocks())
+        let sheet = zone.model.tool_sheet(EntryId(2)).expect("a call's sheet");
+        assert_eq!((sheet.title.as_ref(), sheet.command), ("Edit c1", false));
+        assert_eq!(sheet.description, Some("+1 \u{2212}1".into()), "the summary");
+        let [ShownPart { part: DetailPart::Diff { rows, head, more: false, .. }, .. }] = sheet.parts.as_slice() else {
+            panic!("{:?}", sheet.parts)
         };
         assert_eq!(head.path.as_ref(), "/p/main.rs");
         assert_eq!(rows[1], DiffRow {
@@ -1483,73 +1417,44 @@ mod tests {
             text: "    old();".into(),
             hunk_start: false
         });
-        assert!(zone.model.blocks()[2].last && !zone.model.blocks()[1].last);
 
         let absorbed = zone.feed(&[tool_completed(2)]);
-        assert_eq!(absorbed.splices, [Splice { range: 1..3, count: 1 }]);
+        assert_eq!(absorbed.splices, [Splice { range: 1..2, count: 1 }], "its status");
         assert_eq!(row(&zone.model, 2), (RowState::Closed, 1));
-        assert_drawn_afresh(&zone.model);
-
-        // One that arrives finished is closed; one left running by a
-        // stopped turn closes with it.
-        zone.feed(&[added(3, tool_entry("c2", ToolStatus::Completed, vec![diff_item("/p/a.rs")]))]);
-        assert_eq!(row(&zone.model, 3), (RowState::Closed, 1));
-        zone.feed(&[added(4, in_progress("c3", vec![diff_item("/p/b.rs")]))]);
-        assert_eq!(row(&zone.model, 4), (RowState::Open, 2));
-        let absorbed = zone.feed(&[turn(TurnState::Ended { stop: StopReason::Cancelled })]);
-        assert_eq!(row(&zone.model, 4), (RowState::Closed, 1));
-        assert!(absorbed.splices.contains(&Splice { range: 3..5, count: 1 }), "{:?}", absorbed.splices);
-        assert_drawn_afresh(&zone.model);
-
-        // Nothing to open: none.
-        zone.feed(&[turn(TurnState::Working), added(5, in_progress("c4", Vec::new()))]);
-        assert_eq!(row(&zone.model, 5), (RowState::Nothing, 1));
-        // A call before the latest user message no longer runs.
-        zone.feed(&[added(6, in_progress("c5", vec![diff_item("/p/c.rs")]))]);
-        assert_eq!(row(&zone.model, 6), (RowState::Open, 2));
-        zone.feed(&[added(7, user("next"))]);
-        assert_eq!(row(&zone.model, 6), (RowState::Closed, 1));
+        // Nothing to open: none, and no sheet.
+        zone.feed(&[added(3, in_progress("c4", Vec::new()))]);
+        assert_eq!(row(&zone.model, 3), (RowState::Nothing, 1));
+        assert_eq!(zone.model.tool_sheet(EntryId(1)), None, "not a call");
         assert_drawn_afresh(&zone.model);
     }
 
-    /// A choice by hand outlives completion and a policy change; a policy
-    /// change splices only the rows it changes.
+    /// An `execute` call's sheet title is a command (the code family), and
+    /// a call with no summary is described by its kind.
     #[test]
-    fn a_choice_by_hand_outlives_completion_and_the_policy() {
-        let mut zone = Zone::ready().open_while_running();
-        zone.feed(&[added(1, user("go")), turn(TurnState::Working)]);
-        zone.feed(&[added(2, in_progress("c1", vec![diff_item("/p/a.rs")]))]);
-        zone.feed(&[added(3, in_progress("c2", vec![diff_item("/p/b.rs")]))]);
-        assert_eq!(zone.model.toggle_tool(EntryId(2)), [Splice { range: 1..3, count: 1 }], "closed by hand");
-        assert_eq!(zone.model.toggle_tool(EntryId(2)), [Splice { range: 1..2, count: 2 }], "opened again");
-        zone.feed(&[tool_completed(2), tool_completed(3)]);
-        assert_eq!(row(&zone.model, 2), (RowState::Open, 2), "still open: the user opened it");
-        assert_eq!(row(&zone.model, 3), (RowState::Closed, 1));
-
-        let all_open = ToolPolicy { running: Shown::Open, done: Shown::Open };
-        let splices = zone.model.set_policy(all_open);
-        assert_eq!(splices, [Splice { range: 3..4, count: 2 }], "only the row that changes");
-        assert_eq!(zone.model.set_policy(all_open), [], "no change, no splice");
-        let splices = zone.model.set_policy(ToolPolicy { running: Shown::Closed, done: Shown::Closed });
-        assert_eq!(splices, [Splice { range: 3..5, count: 1 }]);
-        assert_eq!(row(&zone.model, 2), (RowState::Open, 2), "a choice by hand outlives the policy");
-        assert_eq!(zone.model.toggle_tool(EntryId(9)), [], "no such entry");
-        assert_drawn_afresh(&zone.model);
-
-        // Toggle Tool Details: one closed, so all open; then all close.
-        let splices = zone.model.toggle_tool_details();
-        assert_eq!(splices.len(), 1);
-        assert_eq!((row(&zone.model, 2).0, row(&zone.model, 3).0), (RowState::Open, RowState::Open));
-        zone.model.toggle_tool_details();
-        assert_eq!((row(&zone.model, 2).0, row(&zone.model, 3).0), (RowState::Closed, RowState::Closed));
-        assert_drawn_afresh(&zone.model);
+    fn a_command_sheet_is_titled_in_the_code_family() {
+        let mut zone = Zone::ready();
+        let Entry::Tool { call, status, .. } = in_progress("c1", Vec::new()) else { unreachable!() };
+        let command = Entry::Tool {
+            call,
+            title: "cargo test".into(),
+            kind: ToolKind::Execute,
+            status,
+            content: vec![output_item(Some("cargo test"), "ok\n", None)],
+            more: 0,
+            locations: Vec::new(),
+            input: None,
+            result: None,
+        };
+        zone.feed(&[added(1, user("go")), turn(TurnState::Working), added(2, command)]);
+        let sheet = zone.model.tool_sheet(EntryId(2)).expect("a call's sheet");
+        assert!(sheet.command);
+        let kind = crate::agent::model::attention::kind_word(ToolKind::Execute);
+        assert_eq!(sheet.description.as_ref().map(|words| words.as_ref()), kind);
     }
 
-    /// A call that runs with the zone holding no user message (its turn's
-    /// prompt above the page) is running (flag 7); every call of a replay's
-    /// earlier turns, and of a fetched page, is finished.
+    /// Replays and pages draw every call as its one line, running or not.
     #[test]
-    fn replays_and_pages_draw_earlier_calls_closed_and_a_running_one_open() {
+    fn replays_and_pages_draw_every_call_as_one_line() {
         let mut server = Transcript::new();
         let mut events = vec![ready(), added(1, user("first")), turn(TurnState::Working)];
         events.push(added(2, tool_entry("c1", ToolStatus::InProgress, vec![diff_item("/p/a.rs")])));
@@ -1564,15 +1469,15 @@ mod tests {
         for event in &events {
             server.apply(event).unwrap();
         }
-        let mut whole = Zone::new(None).open_while_running();
+        let mut whole = Zone::new(None);
         whole.replay(&server.replay());
-        assert_eq!(row(&whole.model, 2).0, RowState::Closed, "left in progress by an ended turn");
-        assert_eq!(row(&whole.model, 4).0, RowState::Open, "the running turn's");
-        assert_eq!(row(&whole.model, 25).0, RowState::Open);
+        for id in [2, 4, 25] {
+            assert_eq!(row(&whole.model, id), (RowState::Closed, 1), "{id}");
+        }
 
         let mut zone = paged(&server);
         assert!(zone.model.held(EntryId(3)).is_none(), "the prompt is above the page");
-        assert_eq!(row(&zone.model, 25).0, RowState::Open, "running with no user message held");
+        assert_eq!(row(&zone.model, 25), (RowState::Closed, 1));
         let mut request = 1;
         while let Some(fetch) = zone.model.fetch_due(true, true) {
             zone.model.fetching(request);
@@ -1580,55 +1485,55 @@ mod tests {
             assert_eq!(absorbed.notice, None);
             request += 1;
         }
-        assert_eq!(row(&zone.model, 2).0, RowState::Closed);
-        assert_eq!(row(&zone.model, 4).0, RowState::Open, "after the second prompt, its turn running");
-        assert_eq!(row(&zone.model, 25).0, RowState::Open);
+        for id in [2, 4, 25] {
+            assert_eq!(row(&zone.model, id), (RowState::Closed, 1), "{id}");
+        }
         assert_drawn_afresh(&zone.model);
     }
 
-    /// An open row's growing output splices only its last part; a replaced
-    /// content list redraws from the first part that differs; a trim drops
-    /// an open entry's parts.
+    /// A call's growing output splices nothing in the conversation (its
+    /// sheet shows it); an exit, or a replaced content list, splices the
+    /// line when its summary changes; its sheet has every part, a text
+    /// item rendered; a trim drops the call.
     #[test]
-    fn an_open_rows_changes_splice_only_the_parts_that_change() {
-        let mut zone = Zone::ready().open_while_running();
+    fn a_calls_changes_splice_its_line_alone() {
+        let mut zone = Zone::ready();
         zone.feed(&[added(1, user("go")), turn(TurnState::Working)]);
         zone.feed(&[added(2, in_progress("c1", vec![diff_item("/p/a.rs"), output_item(Some("cargo test"), "", None)]))]);
-        assert_eq!(row(&zone.model, 2), (RowState::Open, 3));
+        assert_eq!(row(&zone.model, 2), (RowState::Closed, 1));
         let absorbed = zone.feed(&[out(2, 1, "line\n", None)]);
-        assert_eq!(absorbed.splices, [Splice { range: 3..4, count: 1 }], "the output's part alone");
+        assert_eq!(absorbed.splices, [], "the line is the same");
         let many: String = (0..60).map(|n| format!("{n}\n")).collect();
-        let absorbed = zone.feed(&[out(2, 1, &many, None)]);
-        assert_eq!(absorbed.splices, [Splice { range: 3..4, count: 1 }], "one part, its last lines");
-        let absorbed = zone.feed(&[out(2, 1, "more\n", None)]);
-        assert_eq!(absorbed.splices, [Splice { range: 3..4, count: 1 }], "the output's part alone again");
+        zone.feed(&[out(2, 1, &many, None)]);
+        let parts = zone.model.tool_sheet(EntryId(2)).unwrap().parts;
+        let [_, ShownPart { part: DetailPart::Output { code, more: false, .. }, .. }] = parts.as_slice() else {
+            panic!("{parts:?}")
+        };
+        assert_eq!(code.copy_text().lines().count(), 61, "the whole output");
         let absorbed = zone.feed(&[out(2, 1, "", Some(Exit::Code { code: 1 }))]);
-        assert!(absorbed.splices.iter().all(|s| s.range.start >= 1), "{:?}", absorbed.splices);
+        assert_eq!(absorbed.splices, [Splice { range: 1..2, count: 1 }]);
         let BlockBody::Tool { summary, .. } = &zone.model.blocks()[1].body else { panic!() };
         assert_eq!(*summary, Some("+1 \u{2212}1 · exit 1".into()));
         assert_drawn_afresh(&zone.model);
 
-        // The list replaced from item 1: the line's summary loses the exit,
-        // and the parts from the row's on are drawn again.
+        // The list replaced from item 1: the line's summary loses the exit.
         let absorbed = zone.feed(&[items(2, 1, vec![ToolItem::Text { text: "**done**".into(), cut: false }])]);
-        assert_eq!(absorbed.splices, [Splice { range: 1..4, count: 3 }]);
-        // Replaced again from item 1 with the summary unchanged: the row
-        // and the diff's part stay.
+        assert_eq!(absorbed.splices, [Splice { range: 1..2, count: 1 }]);
+        // Replaced again with the summary unchanged: nothing.
         let absorbed = zone.feed(&[items(2, 1, vec![ToolItem::Text { text: "**more**".into(), cut: false }])]);
-        assert_eq!(absorbed.splices, [Splice { range: 3..4, count: 1 }]);
-        let BlockBody::ToolDetail(ShownPart { part: DetailPart::Text { .. }, text, .. }) = &zone.model.blocks()[3].body
-        else {
-            panic!()
-        };
+        assert_eq!(absorbed.splices, []);
+        let parts = zone.model.tool_sheet(EntryId(2)).unwrap().parts;
+        let [_, ShownPart { part: DetailPart::Text { .. }, text, .. }] = parts.as_slice() else { panic!("{parts:?}") };
         assert_eq!(text.len(), 1, "rendered");
         assert_drawn_afresh(&zone.model);
 
-        // A trim that drops the open entry drops its parts.
+        // A trim that drops the call drops its line and its renders.
         zone.feed(&[added(3, agent("after"))]);
         let absorbed = zone.feed(&[Event::Trimmed { through: EntryId(2), dropped: 2 }]);
-        assert_eq!(absorbed.splices, [Splice { range: 0..4, count: 0 }]);
+        assert_eq!(absorbed.splices, [Splice { range: 0..2, count: 0 }]);
         assert_eq!(zone.model.blocks().len(), 1);
-        assert!(zone.model.texts.is_empty() && zone.model.by_hand.is_empty());
+        assert!(zone.model.texts.is_empty());
+        assert_eq!(zone.model.tool_sheet(EntryId(2)), None);
     }
 
     /// Decision 10: a pending permission shows its call's detail, and
@@ -1637,13 +1542,12 @@ mod tests {
     /// detail, and the request draws nothing.
     #[test]
     fn a_pending_permission_shows_its_calls_detail() {
-        for policy in [OPEN_WHILE_RUNNING, ToolPolicy::default()] {
+        {
             let mut zone = Zone::ready();
-            zone.model.set_policy(policy);
             zone.feed(&[added(1, user("go")), turn(TurnState::Working)]);
             zone.feed(&[added(2, in_progress("c1", vec![diff_item("/p/main.rs")]))]);
             zone.feed(&[turn(TurnState::Blocked), added(3, named_permission("c1"))]);
-            assert!(hidden(&zone.model, 2), "{policy:?}");
+            assert!(hidden(&zone.model, 2));
             assert_eq!(shown_with(&zone.model, 3), 1);
             let BlockBody::Permission { call, .. } = &zone.model.blocks()[zone.model.entry_blocks(EntryId(3)).start].body
             else {
@@ -1665,8 +1569,7 @@ mod tests {
                 turn(TurnState::Working),
             ]);
             assert!(hidden(&zone.model, 3), "answered: the call's line carries it");
-            let want = if policy.running == Shown::Open { (RowState::Open, 3) } else { (RowState::Closed, 1) };
-            assert_eq!(row(&zone.model, 2), want);
+            assert_eq!(row(&zone.model, 2), (RowState::Closed, 1));
             let BlockBody::Tool { answer, .. } = &zone.model.blocks()[zone.model.entry_blocks(EntryId(2)).start].body
             else {
                 panic!()
@@ -1870,6 +1773,7 @@ mod tests {
         zone.feed(&[added(1, entry)]);
         let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         assert!(dump.contains("kind=execute status=in_progress open=no items=0 \"pwsh -Command"), "{dump}");
-        assert_eq!(zone.model.toggle_tool(EntryId(1)), [Splice { range: 0..1, count: 2 }], "opens to its title");
+        let parts = zone.model.tool_sheet(EntryId(1)).expect("its sheet").parts;
+        assert!(matches!(parts.as_slice(), [ShownPart { part: DetailPart::Title { .. }, .. }]), "opens to its title: {parts:?}");
     }
 }

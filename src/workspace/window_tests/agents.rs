@@ -887,35 +887,12 @@ fn rows(w: &mut Window) -> [String; 2] {
     [row(w, 2), row(w, 3)]
 }
 
-/// `[agent]` with the tool row keys `keys`.
-fn agent_keys(keys: &str) -> String {
-    format!("{FAKE_PROFILE}\n[agent]\n{keys}\n")
-}
-
-/// `agent-tool-settings`: with neither `[agent]` key a finished and a
-/// running call's rows are closed; `tool_details = "closed"` with
-/// `tool_details_when_done = "open"` opens the finished one alone; the
-/// config file rewritten to open both and reloaded (Reload Config, the
-/// app's reload worker) opens both rows on screen; a bad value, reloaded,
-/// is named on the config line. (The completion as a `tool_call_update`
-/// through the client from a real core is
-/// `agent::view::tests::real_core::a_completed_calls_row_closes_and_the_toggle_opens_it`.)
+/// Tool calls read `open=no`, finished or running: their detail opens in
+/// the zone's sheet (OpenSpec change `agents-ui-reference-gaps`).
 #[test]
-fn a_reloaded_config_opens_the_tool_rows_its_agent_keys_say() {
+fn tool_calls_open_no_detail_on_their_own() {
     let mut f = two_calls(FAKE_PROFILE);
-    assert_eq!(rows(&mut f.w), ["status=completed open=no", "status=in_progress open=no"], "the defaults");
-
-    let mut f = two_calls(&agent_keys("tool_details = \"closed\"\ntool_details_when_done = \"open\""));
-    assert_eq!(rows(&mut f.w), ["status=completed open=yes", "status=in_progress open=no"], "finished rows open");
-
-    let mut f = two_calls(FAKE_PROFILE);
-    f.w.rewrite_config(&agent_keys("tool_details = \"open\"\ntool_details_when_done = \"open\""));
-    f.w.settle_agents();
-    assert_eq!(rows(&mut f.w), ["status=completed open=yes", "status=in_progress open=yes"], "after the reload");
-
-    f.w.rewrite_config(&agent_keys("tool_details = \"maybe\""));
-    let line = f.w.line("config").unwrap_or_default();
-    assert!(line.contains("agent.tool_details") && line.contains("`open` or `closed`"), "the config line: {line:?}");
+    assert_eq!(rows(&mut f.w), ["status=completed open=no", "status=in_progress open=no"]);
 }
 
 /// `agent-continue-profile-gone`: once the zone's agent has exited with a

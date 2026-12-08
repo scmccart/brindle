@@ -16,7 +16,6 @@ use crate::agent::commands::Completion;
 use crate::agent::login::AgentCommand;
 use crate::agent::markdown::Part;
 use crate::agent::shared::StatusFrom;
-use crate::agent::tool::{Shown, ToolPolicy};
 use crate::agent::transcript::{
     Activity, AgentState, Conversation, Entry, EntryId, SessionOption, Slot, SlashCommand, TurnState, Window,
 };
@@ -68,8 +67,8 @@ pub use attach::{
     UNDRAWABLE, image_size, loading_text, long_text_line, sending_text, size,
 };
 pub use attention::WorkingRow;
-pub use sheet::ZoneSheet;
-pub use blocks::{Block, BlockBody, ShownPart, Splice, TailItem, line_summary};
+pub use sheet::{Direction, ZoneSheet};
+pub use blocks::{Block, BlockBody, ShownPart, Splice, TailItem, ToolSheet, line_summary};
 pub use change::Due;
 #[cfg(test)]
 pub(crate) use change::RENDER_PROBE;
@@ -243,15 +242,11 @@ pub struct ChatModel {
     window: Option<Window>,
     /// The entries before the window, as last read from it.
     paging: Paging,
-    /// How tool call rows open on their own (`[agent]`, decision 10).
-    policy: ToolPolicy,
     /// Which notices are drawn (`[agent] transcript`), and the zone's own
     /// choice about the ones that setting hides (OpenSpec change
     /// `agents-transcript-verbosity`).
     transcript: crate::config::Transcript,
     details: Details,
-    /// Tool call rows the user opened or closed.
-    by_hand: BTreeMap<EntryId, Shown>,
     /// The rendered Markdown of tool calls' text items, by entry and item;
     /// the source stays in the entry (OpenSpec change `agents-absorb-cost`,
     /// decision 8).
@@ -348,10 +343,8 @@ impl ChatModel {
             terminal_login: None,
             window: None,
             paging: Paging::None,
-            policy: ToolPolicy::default(),
             transcript: crate::config::Transcript::Normal,
             details: Details::AsSetting,
-            by_hand: BTreeMap::new(),
             texts: BTreeMap::new(),
             facts: Facts::default(),
             undrawn: Undrawn::default(),
@@ -784,13 +777,12 @@ mod tests {
     }
 
     /// Decision 8's table on a fixed conversation: a tool's text item is
-    /// held once beside its entry and once rendered, however its row is
-    /// drawn.
+    /// held once beside its entry and once rendered, its line one block.
     #[test]
     fn held_text_counts_the_copies() {
         use crate::agent::tool::RowState;
         use crate::agent::transcript::ToolItem;
-        let mut zone = Zone::ready().open_while_running();
+        let mut zone = Zone::ready();
         let tool = in_progress("c1", vec![ToolItem::Text { text: "abcdefgh".repeat(512), cut: false }]);
         zone.feed(&[
             added(1, user(&"u".repeat(2048))),
@@ -798,7 +790,7 @@ mod tests {
             added(2, agent(&"a".repeat(10 * 1024))),
             added(3, tool),
         ]);
-        assert_eq!(row(&zone.model, 3).0, RowState::Open);
+        assert_eq!(row(&zone.model, 3), (RowState::Closed, 1));
         let held = zone.model.held_text();
         assert_eq!(held.entries, 2048 + 10 * 1024 + 4096, "{held:?}");
         // The tool text is held once beside its entry, and once rendered:

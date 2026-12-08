@@ -158,9 +158,12 @@ actions!(
         CopyLastCodeBlock,
         /// Opens every thought when one is closed, else closes them all.
         ToggleAgentThoughts,
-        /// Opens every tool call row with a detail when one is closed, else
-        /// closes them all.
-        ToggleAgentToolDetails,
+        /// Opens the newest tool call with a detail in the zone's sheet, or,
+        /// with one open, the call before it (OpenSpec change
+        /// `agents-ui-reference-gaps`, decision 5).
+        AgentPreviousToolCall,
+        /// With a tool call's sheet open, shows the call after it.
+        AgentNextToolCall,
         /// Draws every notice the `[agent] transcript` setting hides in this
         /// agent zone, or hides them again (OpenSpec change
         /// `agents-transcript-verbosity`).
@@ -269,7 +272,8 @@ const ACTIONS: &[(&str, Option<&str>, ActionBuilder)] = &[
     ("copy_last_agent_message", Some("Copy Last Agent Message"), || Box::new(CopyLastAgentMessage)),
     ("copy_last_code_block", Some("Copy Last Code Block"), || Box::new(CopyLastCodeBlock)),
     ("toggle_agent_thoughts", Some("Toggle Agent Thoughts"), || Box::new(ToggleAgentThoughts)),
-    ("toggle_agent_tool_details", Some("Toggle Tool Details"), || Box::new(ToggleAgentToolDetails)),
+    ("agent_previous_tool_call", Some("Previous Tool Call"), || Box::new(AgentPreviousToolCall)),
+    ("agent_next_tool_call", Some("Next Tool Call"), || Box::new(AgentNextToolCall)),
     ("toggle_detail_notices", Some("Toggle Detail Notices"), || Box::new(ToggleDetailNotices)),
     ("toggle_agent_plan", Some("Toggle Agent Plan"), || Box::new(ToggleAgentPlan)),
     ("agent_dismiss_plan", Some("Dismiss Agent Plan"), || Box::new(AgentDismissPlan)),
@@ -804,6 +808,33 @@ mod tests {
         }
     }
 
+    /// `agents-ui-reference-gaps` 5.6: Previous Tool Call and Next Tool
+    /// Call are an agent zone's, never a terminal's; Toggle Tool Details is
+    /// gone; none has a default key.
+    #[test]
+    fn the_tool_call_commands_are_listed_in_an_agent_zone() {
+        use std::any::TypeId;
+        let listed = |facts: PaletteFacts, available: &[TypeId]| -> Vec<&'static str> {
+            palette_commands()
+                .into_iter()
+                .filter(|(_, a)| palette_lists(&**a, facts))
+                .filter(|(_, a)| available.contains(&a.as_any().type_id()))
+                .map(|(l, _)| l)
+                .collect()
+        };
+        let agent_zone = [TypeId::of::<AgentPreviousToolCall>(), TypeId::of::<AgentNextToolCall>()];
+        assert_eq!(listed(both_kinds(PaletteZone::Agent), &agent_zone), ["Previous Tool Call", "Next Tool Call"]);
+        // A terminal zone has no agent view to answer them; nothing hides
+        // them from an agent zone's.
+        assert_eq!(listed(PaletteFacts { agent_plans: false, ..both_kinds(PaletteZone::Agent) }, &agent_zone).len(), 2);
+        assert!(palette_commands().iter().all(|(label, _)| *label != "Toggle Tool Details"));
+        assert!(ACTIONS.iter().all(|(name, _, _)| *name != "toggle_agent_tool_details"));
+        let bindings = default_bindings();
+        for action in [&AgentPreviousToolCall as &dyn Action, &AgentNextToolCall] {
+            assert!(bindings.iter().all(|b| !b.action().partial_eq(action)), "{} has no default key", action.name());
+        }
+    }
+
     /// `agents-prompt-context` 6.2 and 6.4: Attach File… is an agent
     /// zone's, Clear Attachments is listed only with attachments, and Send
     /// Last Command Output to Agent is a terminal's once it has a prompt
@@ -941,6 +972,22 @@ mod tests {
         assert_eq!(
             findings,
             [ConfigFinding::UnknownAction { keys: "ctrl-shift-y".into(), action: "split_zone_rihgt".into() }]
+        );
+    }
+
+    /// `agents-ui-reference-gaps` 5.7: a binding to the removed
+    /// `toggle_agent_tool_details` is named as unknown; the new actions bind.
+    #[test]
+    fn a_binding_to_toggle_tool_details_is_unknown() {
+        let (bindings, findings) = user_bindings(&pairs(&[
+            ("ctrl-shift-y", "toggle_agent_tool_details"),
+            ("ctrl-alt-up", "agent_previous_tool_call"),
+            ("ctrl-alt-down", "agent_next_tool_call"),
+        ]));
+        assert_eq!(bindings.len(), 2);
+        assert_eq!(
+            findings,
+            [ConfigFinding::UnknownAction { keys: "ctrl-shift-y".into(), action: "toggle_agent_tool_details".into() }]
         );
     }
 
@@ -1243,7 +1290,8 @@ mod tests {
             "Copy Last Agent Message",
             "Copy Last Code Block",
             "Toggle Agent Thoughts",
-            "Toggle Tool Details",
+            "Previous Tool Call",
+            "Next Tool Call",
             "Scroll Agent to Bottom",
             "Split Agent Right",
             "Split Terminal Right",
