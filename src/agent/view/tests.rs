@@ -2707,3 +2707,33 @@ fn previous_and_next_tool_call_step_through_three_calls() {
     );
     assert_eq!(stop_of(&mut f).as_deref(), Some("sheet"));
 }
+
+/// `agents-ui-reference-gaps` 5.4: a `pending` call in a working turn draws
+/// the running status (its title shimmering on the motion clock), while
+/// the working row reads `Working…` and names no tool.
+#[test]
+fn a_pending_call_in_a_working_turn_runs_and_the_row_reads_working() {
+    use crate::agent::transcript::{ToolKind, ToolStatus};
+    let mut f = Fixture::new();
+    f.feed(&[
+        ready(),
+        added(1, user("hi")),
+        working(),
+        added(2, Entry::tool("call_1".into(), "Read main.rs".into(), ToolKind::Read, ToolStatus::Pending)),
+    ]);
+    let (row, status) = f.zone.agent.read_with(f.cx, |agent, _| {
+        let model = agent.model();
+        let status = model.blocks().iter().find_map(|block| {
+            let BlockBody::Tool { status, exit_failed, .. } = &block.body else { return None };
+            Some((*status, *exit_failed))
+        });
+        (model.working_row().map(|row| row.text().to_string()), status)
+    });
+    assert_eq!(row.as_deref(), Some("Working…"));
+    let (status, exit_failed) = status.expect("the call's line");
+    // The view draws the line with the working row's presence as `working`.
+    assert_eq!(tool::trace_status(status, exit_failed, row.is_some()), brindle_ui::TraceStatus::Running);
+    assert!(f.cx.update(|_, cx| Motion::running(cx)), "the clock runs, so the title shimmers");
+    f.feed(&[ended(StopReason::EndTurn)]);
+    assert_eq!(tool::trace_status(status, exit_failed, false), brindle_ui::TraceStatus::Pending, "dimmed once the turn ends");
+}
