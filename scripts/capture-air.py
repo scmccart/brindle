@@ -3,10 +3,15 @@
 AIR extensions (OpenSpec change `agents-air-extensions`, task 1.1), with no
 window.
 
-    capture-air.py --out DIR --version V [--old] [--only S1,S2] [--load ID] -- AGENT [ARGS...]
+    capture-air.py --out DIR --version V [--name N] [--old] [--only S1,S2] [--load ID] -- AGENT [ARGS...]
 
-Each scenario runs its own agent and writes DIR/claude-agent-acp-V-air-SCENARIO.log
-(with --old, `-old-SCENARIO`, declaring what Brindle declared before this change).
+Each scenario runs its own agent and writes DIR/N-V-air-SCENARIO.log, N
+defaulting to claude-agent-acp (with --old, `-old-SCENARIO`, declaring what
+Brindle declared before this change). With another agent (codex-acp,
+copilot, antigravity), the run shows how it takes the declaration, which
+Brindle sends every agent, and whether it sends ACP's `compaction_update`
+or `prompt_suggestions_update`; the Claude-specific steps (ExitPlanMode,
+Skill) simply don't happen.
 `initialize` carries the change's declaration (design decision 1):
 `_meta.jetbrains.air` version 1 with `diffPatch`, `sessionFailure`,
 `recommendedValue` and `loadReplayEnd`, and ACP's `session.compaction` and
@@ -134,7 +139,7 @@ def report(client):
 class Run:
     def __init__(self, opts, agent, scenario, cwd):
         self.opts, self.agent, self.scenario, self.cwd = opts, agent, scenario, cwd
-        name = "claude-agent-acp-%s-air-%s%s" % (opts["version"], "old-" if opts["old"] else "", scenario)
+        name = "%s-%s-air-%s%s" % (opts["name"], opts["version"], "old-" if opts["old"] else "", scenario)
         self.log = os.path.join(opts["out"], name + ".log")
         if os.path.exists(self.log):
             os.remove(self.log)
@@ -274,7 +279,8 @@ def main():
     split = args.index("--")
     raw, agent = args[:split], args[split + 1 :]
     opt = lambda name: raw[raw.index(name) + 1] if name in raw else None  # noqa: E731
-    opts = {"out": opt("--out"), "version": opt("--version"), "old": "--old" in raw}
+    opts = {"out": opt("--out"), "version": opt("--version"), "old": "--old" in raw,
+            "name": opt("--name") or "claude-agent-acp"}
     if not opts["out"] or not opts["version"]:
         sys.exit(__doc__)
     only = (opt("--only") or ",".join(SCENARIOS)).split(",")
