@@ -1997,6 +1997,56 @@ fn a_press_on_an_option_opens_its_menu_and_a_choice_asks_the_server() {
     assert_eq!(f.tabs(2), stops, "the option adds no stop");
 }
 
+/// `agents-ui-reference-gaps`'s "Shown", "Two defaults told apart" and
+/// "Resolved": every option is labelled by its name, in the categories'
+/// order; a default with nothing resolved reads `Default`, and one that
+/// resolves reads its choice, the stand-in left out of the menu.
+#[test]
+fn option_buttons_are_labelled_and_show_a_resolved_default() {
+    use crate::agent::transcript::{OptionCategory, OptionChoice, OptionControl, OptionDefault, SessionOption};
+    let choice = |value: &str, name: &str| OptionChoice { value: value.into(), name: name.into(), description: None, group: None };
+    let select = |id: &str, name: &str, category, current: &str, choices: Vec<OptionChoice>, default| SessionOption {
+        id: id.into(),
+        name: name.into(),
+        description: None,
+        category,
+        kind: OptionControl::Select { current: current.into(), choices },
+        default,
+    };
+    let efforts = || vec![choice("default", "Default"), choice("low", "Low"), choice("medium", "Medium"), choice("high", "High")];
+    let shown = |f: &mut Fixture| -> Vec<(String, String)> {
+        let footer = f.view.read_with(f.cx, |view, cx| view.prompt.read(cx).footer().to_vec());
+        footer.iter().map(|item| (item.label().to_string(), item.value().to_string())).collect()
+    };
+    let mut f = Fixture::new();
+    let first = vec![
+        select("effort", "Effort", OptionCategory::ThoughtLevel, "medium", vec![choice("medium", "Medium")], None),
+        select("model", "Model", OptionCategory::Model, "opus", vec![choice("opus", "Opus")], None),
+        select("mode", "Mode", OptionCategory::Mode, "auto", vec![choice("auto", "Auto")], None),
+    ];
+    f.feed(&[ready(), Event::Options { options: first }]);
+    let want = [("Mode", "Auto"), ("Model", "Opus"), ("Effort", "Medium")];
+    assert_eq!(shown(&mut f), want.map(|(a, b)| (a.to_string(), b.to_string())));
+    assert!(f.cx.debug_bounds("button-lead Model").is_some(), "labelled");
+    let two = vec![
+        select("effort", "Effort", OptionCategory::ThoughtLevel, "default", efforts(), None),
+        select("agent", "Agent", OptionCategory::ModelConfig, "default", vec![choice("default", "Default")], None),
+    ];
+    f.feed(&[Event::Options { options: two }]);
+    let want = [("Effort", "Default"), ("Agent", "Default")];
+    assert_eq!(shown(&mut f), want.map(|(a, b)| (a.to_string(), b.to_string())));
+    let resolves = Some(OptionDefault { choice: "default".into(), resolves_to: "high".into() });
+    let resolved = vec![select("effort", "Effort", OptionCategory::ThoughtLevel, "default", efforts(), resolves)];
+    f.feed(&[Event::Options { options: resolved }]);
+    assert_eq!(shown(&mut f), [("Effort".to_string(), "High".to_string())]);
+    let menu = f.view.read_with(f.cx, |view, cx| view.prompt.read(cx).footer_menu("effort").cloned()).expect("a dropdown");
+    let entries = menu.read_with(f.cx, |menu, _| menu.entries().to_vec());
+    let rows: Vec<_> = entries.iter().filter_map(MenuEntry::item).map(|item| (item.label.to_string(), item.checked)).collect();
+    let want = [("Low", Some(false)), ("Medium", Some(false)), ("High", Some(true))];
+    assert_eq!(rows, want.map(|(a, b)| (a.to_string(), b)));
+    assert_eq!(entries[0], MenuEntry::Label("Effort".into()));
+}
+
 /// `agents-ui-reference-gaps`'s "An option that is on" and "A toggle": an
 /// on/off option is a button reading its name muted, then `Off`; its menu,
 /// headed by its name, holds `On` and `Off`, `Off` checked; choosing `On`
