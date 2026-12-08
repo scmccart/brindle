@@ -18,7 +18,7 @@
 
 use std::ops::Range;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{
     App, AppContext as _, ClipboardItem, Context, ElementId, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable,
@@ -40,7 +40,7 @@ use brindle_ui::{
 
 use crate::agent::commands::{Completion, CompletionKey, ItemKind, MenuRow, OptionItem, Pick};
 use brindle_ui::MenuEntry;
-use brindle_ui::{Code, CodeBlock, CodeBlockSize, Diff, Sheet};
+use brindle_ui::{CitationKey, Code, CodeBlock, CodeBlockSize, Diff, HoverCardState, Sheet};
 use brindle_ui::{
     Attachment as UiAttachment, AttachmentSize, ChatInset, ChatSurface, Empty, FieldError, PartSpace, chat_inset, drop_frame,
 };
@@ -704,6 +704,14 @@ pub struct AgentView {
     sheet_scroller: Entity<MessageScroller>,
     sheet_items: Vec<SheetItem>,
     sheet_for: ZoneSheet,
+    /// The zone's one citation card (OpenSpec change
+    /// `agents-ui-reference-gaps`, decision 3): the citation the pointer
+    /// is over or last left (its block's entry and part, and its key in
+    /// that block's response), the card's state and the timer that
+    /// moves it on.
+    citation: Option<CitedAt>,
+    citation_card: HoverCardState,
+    citation_timer: Option<gpui::Task<()>>,
     /// A tool call's sheet's title and description, its parts taken out
     /// into `sheet_items`, so drawing it builds nothing.
     sheet_head: Option<model::ToolSheet>,
@@ -835,6 +843,9 @@ impl AgentView {
             sheet_scroller,
             sheet_items: Vec::new(),
             sheet_for: ZoneSheet::Closed,
+            citation: None,
+            citation_card: HoverCardState::closed(Instant::now()),
+            citation_timer: None,
             sheet_head: None,
             _subscriptions: subscriptions,
         };
@@ -1536,6 +1547,39 @@ impl AgentView {
         }
     }
 
+    /// The pointer came over citation `key` of block `at` (`Some`) or left
+    /// that block's citations and card (`None`): the zone's one card
+    /// follows ([`citation_hover`]), a timer moving it on.
+    fn hover_citation(&mut self, at: (EntryId, usize), key: Option<CitationKey>, now: Instant, cx: &mut Context<Self>) {
+        let (citation, card) = citation_hover(self.citation, self.citation_card, at, key, now);
+        self.citation = citation;
+        self.set_citation_card(card, cx);
+    }
+
+    fn set_citation_card(&mut self, card: HoverCardState, cx: &mut Context<Self>) {
+        if self.citation_card != card {
+            self.citation_card = card;
+            cx.notify();
+        }
+        self.citation_timer = card.next_change().map(|at| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(at.saturating_duration_since(Instant::now())).await;
+                let _ = this.update(cx, |this, cx| this.citation_card_at(Instant::now(), cx));
+            })
+        });
+    }
+
+    /// The citation card as it stands at `now`, past its delays.
+    fn citation_card_at(&mut self, now: Instant, cx: &mut Context<Self>) {
+        let card = self.citation_card.at(now);
+        self.set_citation_card(card, cx);
+    }
+
+    /// Block `at`'s open citation card, if its citation's.
+    fn open_citation(&self, at: (EntryId, usize)) -> Option<CitationKey> {
+        self.citation.filter(|cited| self.citation_card.open && (cited.entry, cited.part) == at).map(|cited| cited.key)
+    }
+
     /// A press released on a link in the conversation, with `modifiers`:
     /// with the link gesture it opens, asks first or says why not
     /// ([`link_press`], [`link_step`]); without it nothing happens.
@@ -1799,6 +1843,7 @@ fn render_block(view: &WeakEntity<AgentView>, ix: usize, cx: &mut App) -> gpui::
                 last: ix + 1 == blocks,
                 step: Motion::step(cx),
             },
+            this.open_citation((block.entry, block.part)),
         ),
     );
     let (top, bottom) = item_padding(&block);
@@ -1891,8 +1936,16 @@ fn response(
     Response::new(id, blocks)
         .code_font(code_font)
         .link_modifiers(Modifiers::control())
-        .on_link(move |link, modifiers, _, cx| {
-            let target = link.target.clone();
+        .on_link({
+            let view = view.clone();
+            move |link, modifiers, _, cx| {
+                let target = link.target.clone();
+                view.update(cx, |view, cx| view.press_link(&target, modifiers, cx)).ok();
+            }
+        })
+        // A citation acts on its target as a link does (decision 3).
+        .on_citation(move |citation, modifiers, _, cx| {
+            let target = citation.target.clone();
             view.update(cx, |view, cx| view.press_link(&target, modifiers, cx)).ok();
         })
         .on_copy_code(|text, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_string())))
@@ -1982,7 +2035,7 @@ fn block_element(
     block: &Block,
     handles: &[(SharedString, FocusHandle)],
     code_font: SharedString,
-    (row_focus, motion): (Option<FocusHandle>, LineMotion),
+    (row_focus, motion, open_citation): (Option<FocusHandle>, LineMotion, Option<CitationKey>),
 ) -> gpui::AnyElement {
     let entry = block.entry;
     let id = |what: &str| ElementId::Name(format!("agent-{what}-{}-{}", entry.0, block.part).into());
@@ -2015,7 +2068,15 @@ fn block_element(
     match &block.body {
         BlockBody::UserText { text } => message(view, MessageFrom::User, text.clone().into_any_element()),
         BlockBody::AgentPart { block: rich, .. } => {
-            let content = response(view.clone(), id("response"), [rich.clone()], code_font).into_any_element();
+            // Its citations' card is the zone's one (decision 3).
+            let open = open_citation;
+            let hover = view.clone();
+            let content = response(view.clone(), id("response"), [rich.clone()], code_font)
+                .open_citation(open)
+                .on_citation_hover(move |key, _, cx| {
+                    hover.update(cx, |view, cx| view.hover_citation((entry, part), key, Instant::now(), cx)).ok();
+                })
+                .into_any_element();
             message(view, MessageFrom::Assistant, content)
         }
         BlockBody::Thought { blocks, open } => {
@@ -2118,6 +2179,37 @@ fn block_element(
             // Its own id, so each line's press is its own.
             div().id(("agent-relayed", entry.0 as usize)).child(TraceContent::new().child(marker)).into_any_element()
         }
+    }
+}
+
+/// A citation in the conversation: its block's entry and part, and its key
+/// in that block's response.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CitedAt {
+    entry: EntryId,
+    part: usize,
+    key: CitationKey,
+}
+
+/// The zone's one citation card after the pointer comes over citation
+/// `key` of block `at` (`Some`) or leaves that block's (`None`), at `now`:
+/// another citation starts the card again, closed; leaving a block that
+/// isn't the card's changes nothing. Pure.
+fn citation_hover(
+    citation: Option<CitedAt>,
+    card: HoverCardState,
+    at: (EntryId, usize),
+    key: Option<CitationKey>,
+    now: Instant,
+) -> (Option<CitedAt>, HoverCardState) {
+    match key {
+        Some(key) => {
+            let over = CitedAt { entry: at.0, part: at.1, key };
+            let card = if citation == Some(over) { card } else { HoverCardState::closed(now) };
+            (Some(over), card.hover(true, now))
+        }
+        None if citation.is_some_and(|cited| (cited.entry, cited.part) == at) => (citation, card.hover(false, now)),
+        None => (citation, card),
     }
 }
 

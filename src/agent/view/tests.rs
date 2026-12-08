@@ -2839,3 +2839,63 @@ fn a_permission_answered_from_the_keyboard_puts_its_answer_on_the_calls_line() {
         assert_eq!(answer, Some(Some(words.to_string())), "{keys}");
     }
 }
+
+/// `agents-ui-reference-gaps` 5.3: a web and a file citation in an agent
+/// message. Each dumps as a `--- citation` line (its host, else its name,
+/// acting as a link); resting on one opens the zone's one card after the
+/// open delay, on that block alone, and leaving closes it after the close
+/// delay.
+#[test]
+fn citations_dump_and_open_the_zones_one_card() {
+    use crate::agent::transcript::Citation;
+    use brindle_ui::{HOVER_CLOSE_DELAY, HOVER_OPEN_DELAY};
+    let cited = |at: u64, uri: &str, name: &str| Event::Cited {
+        id: EntryId(2),
+        citation: Citation { at, uri: uri.into(), name: name.into(), title: Some(format!("About {name}")), description: None },
+    };
+    let mut f = Fixture::new();
+    f.feed(&[
+        ready(),
+        added(1, user("go")),
+        added(2, crate::agent::test_support::agent("See the docs. And the file.")),
+        cited(13, "https://docs.rs/gpui", "gpui"),
+        cited(27, "file:///p/main.rs", "main.rs"),
+        ended(StopReason::EndTurn),
+    ]);
+    let dump = f.zone.agent.read_with(f.cx, |agent, cx| agent.model().wait_text(&agent.offer(cx), &links::plan_here, wall_now()));
+    assert!(dump.contains("--- citation entry=2 part=0 target=\"https://docs.rs/gpui\" text=\"docs.rs\""), "{dump}");
+    assert!(dump.contains("--- citation entry=2 part=0 target=\"file:///p/main.rs\" text=\"main.rs\""), "{dump}");
+    let key = brindle_ui::CitationKey { text: 0, index: 1 };
+    let now = Instant::now();
+    f.view.update_in(f.cx, |view, _, cx| view.hover_citation((EntryId(2), 0), Some(key), now, cx));
+    f.cx.run_until_parked();
+    assert_eq!(f.view.read_with(f.cx, |view, _| view.open_citation((EntryId(2), 0))), None, "not before the delay");
+    f.view.update_in(f.cx, |view, _, cx| view.citation_card_at(now + HOVER_OPEN_DELAY, cx));
+    f.cx.run_until_parked();
+    assert_eq!(f.view.read_with(f.cx, |view, _| view.open_citation((EntryId(2), 0))), Some(key));
+    assert_eq!(f.view.read_with(f.cx, |view, _| view.open_citation((EntryId(1), 0))), None, "that block's alone");
+    assert!(f.cx.debug_bounds("response-citation-card").is_some(), "the card is drawn");
+    let left = now + HOVER_OPEN_DELAY;
+    f.view.update_in(f.cx, |view, _, cx| view.hover_citation((EntryId(2), 0), None, left, cx));
+    f.view.update_in(f.cx, |view, _, cx| view.citation_card_at(left + HOVER_CLOSE_DELAY, cx));
+    assert_eq!(f.view.read_with(f.cx, |view, _| view.open_citation((EntryId(2), 0))), None, "closed after leaving");
+}
+
+/// The zone's citation card follows the citation the pointer is over:
+/// another citation starts it again, closed; leaving another block changes
+/// nothing.
+#[test]
+fn citation_hover_starts_again_on_another_citation() {
+    use brindle_ui::{CitationKey, HOVER_OPEN_DELAY};
+    let now = Instant::now();
+    let first = CitationKey { text: 0, index: 0 };
+    let (cited, card) = citation_hover(None, HoverCardState::closed(now), (EntryId(1), 0), Some(first), now);
+    let card = card.at(now + HOVER_OPEN_DELAY);
+    assert!(card.open);
+    let (same, kept) = citation_hover(cited, card, (EntryId(2), 0), None, now + HOVER_OPEN_DELAY);
+    assert_eq!((same, kept), (cited, card), "leaving another block");
+    let second = CitationKey { text: 0, index: 1 };
+    let (moved, card) = citation_hover(cited, card, (EntryId(1), 0), Some(second), now + HOVER_OPEN_DELAY);
+    assert_eq!(moved.map(|cited| cited.key), Some(second));
+    assert!(!card.open, "another citation's card waits its own delay");
+}
