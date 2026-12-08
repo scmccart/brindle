@@ -138,6 +138,30 @@ To get a zone that needs a login, log the agent out first: Codex with `codex log
   - each method's description reads in brindle-light, brindle-dark and solarized-dark;
   - a `-p` first prompt waiting for a login shows in the input, which takes no typing.
 
+## 6. The zone's sheet, relayed text, citations and options (`agents-ui-reference-gaps`)
+
+Run the throwaway as in Setup, with Codex or Copilot. Check each in brindle-light, brindle-dark and solarized-dark where it says so.
+
+- [ ] **A citation's card:** ask the agent to cite a web page (Copilot and Codex send `resource_link`s when they search).
+  - Rest the pointer on the citation's chip: after a moment its card opens above or below it, with the title, the description and the address.
+  - Move onto the card: it stays open. Move off both: it closes after a moment.
+  - Rest on another citation: the first card closes and the other's opens after its own delay.
+  - Ctrl-click the chip: the page opens, or asks first, as a link does. A plain click does nothing.
+- [ ] **The conversation's scrollbar,** in a conversation longer than the zone:
+  - the thumb shows beside the messages, its length the visible share;
+  - dragging it scrolls the conversation with the pointer, and letting go leaves it there;
+  - pressing the track above or below the thumb pages up or down by one view.
+- [ ] **A running command's sheet:** ask for a long-running command (`for i in $(seq 1 200); do echo $i; sleep 0.1; done`).
+  - Press its line while it runs: the sheet opens on the right, its title the command in the monospace family, and follows the output's end.
+  - Scroll the sheet up: it holds there while lines arrive. Scroll back to the end: it follows again.
+  - Escape or the close button closes it, and focus goes back to where it was.
+- [ ] **Relayed text:** Copilot sends text on your side mid-turn when it hands a subagent a task. It shows as one muted line under the turn's line, with a `↳` icon, cut with an ellipsis when long.
+  - Pressing it opens a sheet titled `Sent by the agent` with the whole text.
+- [ ] **An on/off option,** with an agent that offers one (Codex's `Fast`), in the three themes:
+  - its button under the input reads the name muted, then `On` or `Off`, then a chevron;
+  - pressing it opens a menu headed by the name, with `On` and `Off`, the current one checked;
+  - choosing the other changes the button's value, and the agent takes it (its next reply follows the setting).
+
 ## Not yet testable
 
 - **Pointer presses in tests.** These checks could be automated with an in-process pointer hook. That's blocked by gpui 0.2.2 and recorded as the proposal-only change `debug-pointer-hook`.
