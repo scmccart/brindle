@@ -426,6 +426,17 @@ impl<T> Patch<T> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Content {
     Text(String),
+    /// A `resource_link` with a URI (OpenSpec change
+    /// `agents-ui-reference-gaps`, decision 3): each field cleaned and cut
+    /// (the URI at `MAX_CITATION_URI`, the rest at `MAX_CITATION_TEXT`); its
+    /// media type and size are dropped. One with no
+    /// URI is `Other(ContentKind::ResourceLink)`.
+    Link {
+        uri: String,
+        name: String,
+        title: Option<String>,
+        description: Option<String>,
+    },
     /// A block that isn't text, by its kind; the reducer shows a placeholder.
     Other(ContentKind),
 }

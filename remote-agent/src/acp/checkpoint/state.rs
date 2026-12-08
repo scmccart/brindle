@@ -515,6 +515,7 @@ fn run_kind_name(kind: RunKind) -> &'static str {
         RunKind::User => "user",
         RunKind::Agent => "agent",
         RunKind::Thought => "thought",
+        RunKind::Relayed => "relayed",
     }
 }
 
@@ -853,8 +854,9 @@ pub(super) fn restore(
         let kind_matches = match (run.kind, transcript.entry(run.entry)) {
             (RunKind::User, Some(Entry::User { .. }))
             | (RunKind::Agent, Some(Entry::Agent { .. }))
-            | (RunKind::Thought, Some(Entry::Thought { .. })) => true,
-            (RunKind::User | RunKind::Agent | RunKind::Thought, Some(_) | None) => false,
+            | (RunKind::Thought, Some(Entry::Thought { .. }))
+            | (RunKind::Relayed, Some(Entry::Relayed { .. })) => true,
+            (RunKind::User | RunKind::Agent | RunKind::Thought | RunKind::Relayed, Some(_) | None) => false,
         };
         if !kind_matches {
             return Err(Unreadable::Entry {
@@ -1247,6 +1249,7 @@ fn restore_run(run: &Map<String, Value>) -> Result<Run, Unreadable> {
         "user" => RunKind::User,
         "agent" => RunKind::Agent,
         "thought" => RunKind::Thought,
+        "relayed" => RunKind::Relayed,
         _ => return Err(Unreadable::Field { name }),
     };
     let entry = EntryId(number(run, "entry").map_err(|_| Unreadable::Field { name })?);

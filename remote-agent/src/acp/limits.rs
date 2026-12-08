@@ -23,13 +23,14 @@
 //!
 //! | Event | Largest fields | At most (bytes) |
 //! | --- | --- | --- |
-//! | `Added` of text; `Appended` | one `chunks` piece | 2T + F |
+//! | `Added` of text (a relayed entry too); `Appended` | one `chunks` piece | 2T + F |
 //! | `Added` of a notice | a [`FIELD_LIMIT`] text | 2T + F |
 //! | `Added` of a tool call; `ToolChanged` | call and title [`FIELD_LIMIT`], 32 locations of [`MAX_PATH`], raw input and result [`RAW_LIMIT`] | [`TOOL_HEADER_EVENT`] |
 //! | `ToolItems` | items of at most T of `wire_len` together, or one larger item alone (at most [`LARGEST_ITEM`]) | [`TOOL_ITEMS_EVENT`] |
 //! | `ToolOutput` | a piece or the filter's held line, a [`SIGNAL_RESERVE`] name | 2T + 128 + F |
 //! | `Added` of a permission | call, title, [`MAX_PERMISSION_OPTIONS`] options of [`MAX_PERMISSION_ID`] and [`MAX_PERMISSION_NAME`] | [`PERMISSION_EVENT`] |
 //! | `Answered` | an option id | 2 × [`MAX_PERMISSION_ID`] + F |
+//! | `Cited` | a [`MAX_CITATION_URI`] URI and three [`MAX_CITATION_TEXT`] texts; at most [`MAX_CITATIONS`] an agent message, together [`CITATIONS_LEN`] (`agents-ui-reference-gaps`) | [`CITED_EVENT`] |
 //! | `Queue` | a [`MAX_PROMPT`] prompt, a held slot's [`FIELD_LIMIT`] stop name, its attachments | [`QUEUE_EVENT`] |
 //! | `Added` of a prompt's user entry | one `chunks` piece, [`MAX_ATTACHMENTS`] attachments of a [`MAX_PATH`] path and a [`MAX_ATTACHMENT_NAME`] name ([`ATTACHMENTS_LEN`]) | [`PROMPT_ADDED_EVENT`] |
 //! | `Turn` | a failure message or stop name | 2T + F |
@@ -47,7 +48,9 @@
 //! **The derivation of I2.** A trim at each step's end drops whole entries
 //! down to [`LOG_TRIM_TO`], which it reaches when the newest entry alone is
 //! within it: a text entry holds at most [`ENTRY_LIMIT`] (the reducer
-//! starts a new one past it), so the largest entry, [`LARGEST_ENTRY`], is.
+//! starts a new one past it), and an agent message at most
+//! [`MAX_CITATIONS`] citations besides, so the largest entry,
+//! [`LARGEST_ENTRY`], is.
 //! A stored log (its replay and the tools map) is at most twice its
 //! measure, since the measure counts `ENTRY_FRAMING` an entry; the rest of
 //! the state is the partial line, the login methods, the open outputs,
@@ -83,7 +86,7 @@ use brindle_remote_protocol::holder::MAX_CHECKPOINT_LEN;
 use brindle_transcript::{
     ENTRY_FRAMING, IMAGE_LIMIT, ITEM_LIMIT, MAX_ATTACHMENT_NAME, MAX_ATTACHMENTS, MAX_EVENT,
     MAX_ITEMS, MAX_LOCATIONS, MAX_PATH, MAX_PLAN_ITEMS, PLAN_ITEM_TEXT, PLAN_TEXT, PLANS_LIMIT,
-    PROMPT_IMAGES, RAW_LIMIT, SIGNAL_RESERVE, TEXT_CHUNK,
+    MAX_CITATIONS, PROMPT_IMAGES, RAW_LIMIT, SIGNAL_RESERVE, TEXT_CHUNK,
 };
 
 use super::envelope::MAX_ID_LEN;
@@ -114,6 +117,22 @@ pub const ENTRY_LIMIT: usize = 1024 * 1024;
 /// The most every other string field keeps, cut at a character boundary:
 /// titles, call ids, commands, notices, messages, a stop reason's name.
 pub const FIELD_LIMIT: usize = TEXT_CHUNK;
+
+/// The longest cited link's URI kept, cut at a character boundary (OpenSpec
+/// change `agents-ui-reference-gaps`, decision 3): a path's bound, so an
+/// agent message's [`MAX_CITATIONS`] citations stay within
+/// [`CITATIONS_LEN`] and the largest entry within [`LOG_TRIM_TO`] (I2).
+pub const MAX_CITATION_URI: usize = MAX_PATH;
+
+/// The longest cited link's name, title or description kept.
+pub const MAX_CITATION_TEXT: usize = 1024;
+
+/// The most an agent message's citations add to its encoding: each field
+/// at its bound, escaped, with the field names.
+pub const CITATIONS_LEN: usize = MAX_CITATIONS * (2 * (MAX_CITATION_URI + 3 * MAX_CITATION_TEXT) + 128);
+
+/// The most a `Cited` event encodes to.
+pub const CITED_EVENT: usize = CITATIONS_LEN / MAX_CITATIONS + EVENT_FIELDS;
 
 /// The most options a permission request keeps, in the agent's order.
 pub const MAX_PERMISSION_OPTIONS: usize = 16;
@@ -254,8 +273,9 @@ pub const QUEUE_EVENT: usize = 2 * MAX_PROMPT + 2 * FIELD_LIMIT + ATTACHMENTS_LE
 pub const PROMPT_ADDED_EVENT: usize = 2 * TEXT_CHUNK + ATTACHMENTS_LEN + EVENT_FIELDS;
 
 /// The largest entry the log can hold, measured: a text entry of
-/// [`ENTRY_LIMIT`], escaped, with its framing and its fields.
-pub const LARGEST_ENTRY: usize = 2 * ENTRY_LIMIT + ENTRY_FRAMING + 64;
+/// [`ENTRY_LIMIT`], escaped, an agent message's citations, with its framing
+/// and its fields.
+pub const LARGEST_ENTRY: usize = 2 * ENTRY_LIMIT + CITATIONS_LEN + ENTRY_FRAMING + 64;
 
 /// The longest plan id kept (OpenSpec change `agents-plans`, decision 12):
 /// a dismissal names it, so a longer one (or one holding a control
@@ -310,6 +330,7 @@ const _: () = assert!(QUEUE_EVENT <= MAX_EVENT);
 const _: () = assert!(PROMPT_ADDED_EVENT <= MAX_EVENT);
 const _: () = assert!(CONVERSATION_EVENT <= MAX_EVENT);
 const _: () = assert!(PLAN_EVENT <= MAX_EVENT);
+const _: () = assert!(CITED_EVENT <= MAX_EVENT);
 // A plan at its bounds is one event, so `PLANS_LIMIT` holds several.
 const _: () = assert!(4 * PLAN_EVENT <= PLANS_LIMIT);
 // A prompt at every bound is one line under 13 MiB (`agents-prompt-images`,
@@ -351,6 +372,39 @@ mod tests {
     /// `len` bytes of `"`, which escapes to twice its bytes.
     fn quotes(len: usize) -> String {
         "\"".repeat(len)
+    }
+
+    /// A citation with every field at its bound, each escaping to twice
+    /// its bytes (OpenSpec change `agents-ui-reference-gaps`).
+    fn largest_citation() -> brindle_transcript::Citation {
+        brindle_transcript::Citation {
+            at: u64::MAX,
+            uri: quotes(MAX_CITATION_URI),
+            name: quotes(MAX_CITATION_TEXT),
+            title: Some(quotes(MAX_CITATION_TEXT)),
+            description: Some(quotes(MAX_CITATION_TEXT)),
+        }
+    }
+
+    /// An agent message of `ENTRY_LIMIT` escaping to twice its bytes, with
+    /// `MAX_CITATIONS` citations at their bounds, measures within
+    /// `LARGEST_ENTRY`, so I2's trim still reaches `LOG_TRIM_TO`.
+    #[test]
+    fn a_cited_message_at_its_bounds_is_within_the_largest_entry() {
+        let mut log = Transcript::new();
+        let id = log.next_id();
+        log.apply(&Event::Added { id, entry: Entry::agent(String::new()) }).expect("an entry");
+        for _ in 0..ENTRY_LIMIT / TEXT_CHUNK {
+            log.apply(&Event::Appended { id, text: quotes(TEXT_CHUNK) }).expect("a piece");
+        }
+        for _ in 0..MAX_CITATIONS {
+            let citation = brindle_transcript::Citation { at: ENTRY_LIMIT as u64, ..largest_citation() };
+            log.apply(&Event::Cited { id, citation }).expect("a citation");
+        }
+        assert!(log.encoded_len() <= LARGEST_ENTRY, "{} measured", log.encoded_len());
+        for event in log.replay() {
+            assert_fits("a cited message's replay", &event);
+        }
     }
 
     fn assert_fits(name: &str, event: &Event) {
@@ -506,6 +560,8 @@ mod tests {
                 id,
                 entry: Entry::User { text: text.clone(), attachments: attachments.clone() },
             }),
+            ("relayed", Event::Added { id, entry: Entry::Relayed { text: text.clone() } }),
+            ("cited", Event::Cited { id, citation: largest_citation() }),
         ];
         for (name, event) in &events {
             assert_fits(name, event);
@@ -647,6 +703,7 @@ mod tests {
             Entry::user(""),
             Entry::agent(String::new()),
             Entry::Thought { text: String::new() },
+            Entry::Relayed { text: String::new() },
             Entry::Notice { level: NoticeLevel::Info, weight: brindle_transcript::NoticeWeight::Normal, text: String::new() },
             Entry::tool(String::new(), String::new(), ToolKind::Other, ToolStatus::Pending),
             Entry::Tool {
@@ -844,6 +901,13 @@ mod tests {
         match rng.below(14) {
             0..=2 => {
                 let kind = ["agent_message_chunk", "agent_thought_chunk", "user_message_chunk"][rng.below(3)];
+                if rng.below(3) == 0 {
+                    // A link at any size, cited in a message past
+                    // `MAX_CITATIONS` too (`agents-ui-reference-gaps`).
+                    return Move::Line(update(json!({"sessionUpdate": kind, "content": {"type": "resource_link",
+                        "uri": rng.sized(64 * 1024), "name": rng.sized(64 * 1024),
+                        "title": rng.sized(64 * 1024), "description": rng.sized(64 * 1024)}})));
+                }
                 let text = rng.sized(2 * 1024 * 1024);
                 Move::Line(update(json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}})))
             }

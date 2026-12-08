@@ -525,6 +525,8 @@ impl Step<'_> {
             let item = match form {
                 ToolItemForm::Content(Content::Text(text)) => text_item(&text),
                 ToolItemForm::Content(Content::Other(kind)) => text_item(placeholder(kind)),
+                // A tool call's link isn't a citation (`agents-ui-reference-gaps`).
+                ToolItemForm::Content(Content::Link { .. }) => text_item(placeholder(ContentKind::ResourceLink)),
                 ToolItemForm::Unknown { kind } => {
                     text_item(&format!("[content Brindle doesn't show: {kind}]"))
                 }
