@@ -450,11 +450,11 @@ rule, not a convenience.
   - `Tool`: a `TraceLine` for one tool call: the owner's icon
     (`TraceIcon`), the title on one line (`one_line`) cut with an
     ellipsis, an optional `.summary` as its description, kept whole, and a
-    `TraceStatus` (no border, no badge). With `.open(Some(open))` it ends
-    in a chevron and a primary press asks the owner to flip it
-    (`.on_toggle`, the line needing an `.id`); the owner draws the content
-    in a `TraceContent`. `.open(None)`: no chevron, and a press does
-    nothing.
+    `TraceStatus` (no border, no badge). With `.opens_sheet(on_open)` it
+    ends in `chevron-right` and a primary press asks the owner to open the
+    call's sheet (the pattern's "Output in a Sheet", the line needing an
+    `.id`; `TraceLine::opens_sheet` underneath); nothing is drawn below the
+    line. Without it: no chevron, and a press does nothing.
   - `Plan` (`components/plan.rs`): an agent's plan, a collapsible
     `TraceLine` (lucide `route`, the owner's `.title` such as
     `Plan: Run the tests`, and `.progress` such as `3 of 7 done` as its

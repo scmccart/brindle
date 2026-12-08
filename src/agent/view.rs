@@ -1955,9 +1955,12 @@ fn block_element(
         .id(id("tool"))
         .when_some(crate::agent::model::line_summary(answer.as_ref(), summary.as_ref()), |tool, summary| tool.summary(summary))
         .shimmer(motion.running(title).1)
-        .open(state.open())
-        .on_toggle(move |_, _, cx| {
-            view.update(cx, |view, cx| view.agent.update(cx, |agent, cx| agent.toggle_tool(entry, cx))).ok();
+        // Until the detail moves into the zone's sheet (task 5.5), a press
+        // still flips it in place.
+        .when(state.open().is_some(), |tool| {
+            tool.opens_sheet(move |_, cx| {
+                view.update(cx, |view, cx| view.agent.update(cx, |agent, cx| agent.toggle_tool(entry, cx))).ok();
+            })
         })
         .into_any_element(),
         BlockBody::ToolDetail(shown) => TraceContent::new()
