@@ -657,6 +657,7 @@ fn a_working_agent_spins_its_tab_and_header_until_its_turn_ends() {
         input: None,
         result: None,
         more: None,
+        hint: None,
     };
     f.feed(0, &[completed, added(3, agent("done")), ended()]);
     assert!(f.w.agent_has("zone=1") && f.w.agent_has(ENDED), "the first zone: {}", f.w.agent_line());
@@ -701,6 +702,7 @@ fn asks() -> [Event; 3] {
     let permission = Entry::Permission {
         call: Some("call_1".into()),
         title: ASKED.into(),
+        description: None,
         options: vec![option("allow-once", "Allow", PermissionKind::AllowOnce), option("reject-once", "Reject", PermissionKind::RejectOnce)],
         outcome: None,
     };
@@ -871,6 +873,7 @@ fn two_calls(toml: &str) -> FakeAgents {
         input: None,
         result: None,
         more: None,
+        hint: None,
     };
     f.feed(0, &[completed, editing(3, "c2", ToolStatus::InProgress)]);
     f

@@ -181,7 +181,9 @@ impl Agent {
                 | Entry::Agent { .. }
                 | Entry::Thought { .. } | Entry::Relayed { .. }
                 | Entry::Tool { .. }
-                | Entry::Permission { .. } => None,
+                | Entry::Permission { .. }
+                | Entry::Failure(_)
+                | Entry::Compaction { .. } => None,
             })
             .collect()
     }
@@ -287,6 +289,10 @@ pub(super) fn shape(events: &[Event]) -> Vec<String> {
             Event::Options { options } => format!("options {}", options.len()),
             Event::Plan { .. } => "plan".into(),
             Event::PlanRemoved { .. } => "plan removed".into(),
+            Event::Revised { .. } => "revised".into(),
+            Event::Compacted { .. } => "compacted".into(),
+            Event::Suggested { text: Some(_) } => "suggested".into(),
+            Event::Suggested { text: None } => "suggestion cleared".into(),
         })
         .collect()
 }
@@ -300,6 +306,8 @@ pub(super) fn entry_kind(entry: &Entry) -> &'static str {
         Entry::Tool { .. } => "tool",
         Entry::Permission { .. } => "permission",
         Entry::Notice { .. } => "notice",
+        Entry::Failure(_) => "failure",
+        Entry::Compaction { .. } => "compaction",
     }
 }
 

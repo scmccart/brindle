@@ -8,7 +8,7 @@ The user answered design.md's open questions 1 to 11 by 2026-12-06. Before start
 
 ## 1. Shared contracts: captures, the transcript and the client protocol
 
-- [ ] 1.1 Write `scripts/capture-air.py` on `scripts/acpclient.py`, an `initialize` carrying this change's declaration (design decision 1), with scenarios:
+- [x] 1.1 Write `scripts/capture-air.py` on `scripts/acpclient.py`, an `initialize` carrying this change's declaration (design decision 1), with scenarios:
   - an Edit and a Write approved, and a Write without approval;
   - a rejected ExitPlanMode and an approved one;
   - an MCP call and a Skill call;
@@ -20,10 +20,10 @@ The user answered design.md's open questions 1 to 11 by 2026-12-06. Before start
   - a second turn after a predicted prompt (both its forms, `prompt_suggestions_update` and `_meta.promptSuggestions`, and their order).
 
   Then **in the main session** (subagents never run real agents), ask the brindle-windows session to run it against claude-agent-acp, and also once with the old declaration. Save the logs as `remote-agent/tests/fixtures/acp/claude-agent-acp-<version>-air-<scenario>.log`. Note in design.md which keys arrived, whether reviews pile up as plans (A8), and what a Write's permission request carries (A1). Verify each log replays through the existing capture tests' reader.
-- [ ] 1.2 Add `Failure`, `FailureCategory`, `Severity`, `FailureAction`, `Entry::Failure` and `Event::Revised { id, failure }` to `brindle-transcript` (`event.rs`, `fold.rs`). The fold refuses `Revised` on a non-failure entry or with a revision not above the entry's (`FoldError`). Verify fold unit tests for each refusal, a new fixture under `tests/fixtures/v4/`, a `fuzz.rs` case, and every existing fixture byte for byte.
-- [ ] 1.3 Add `Entry::Compaction` (`CompactionStatus`, `CompactionTrigger`, `CompactionFacts`), its summary grown by `Appended`, and `Event::Compacted { id, status, facts, error, clear_summary }`. Verify fold tests (append, clear then append, a `Compacted` on another kind refused), a fixture, a fuzz case, and that a page and a replay of a compaction fold to the same entry.
-- [ ] 1.4 Add the transcript's `suggestion` and `Event::Suggested { text }` (omitted text clears), carried in a page and a replay after the window. Verify fold tests, a fixture, and the paging property tests with a suggestion set.
-- [ ] 1.5 Add the optional fields, each omitted when unset:
+- [x] 1.2 Add `Failure`, `FailureCategory`, `Severity`, `FailureAction`, `Entry::Failure` and `Event::Revised { id, failure }` to `brindle-transcript` (`event.rs`, `fold.rs`). The fold refuses `Revised` on a non-failure entry or with a revision not above the entry's (`FoldError`). Verify fold unit tests for each refusal, a new fixture under `tests/fixtures/v4/`, a `fuzz.rs` case, and every existing fixture byte for byte.
+- [x] 1.3 Add `Entry::Compaction` (`CompactionStatus`, `CompactionTrigger`, `CompactionFacts`), its summary grown by `Appended`, and `Event::Compacted { id, status, facts, error, clear_summary }`. Verify fold tests (append, clear then append, a `Compacted` on another kind refused), a fixture, a fuzz case, and that a page and a replay of a compaction fold to the same entry.
+- [x] 1.4 Add the transcript's `suggestion` and `Event::Suggested { text }` (omitted text clears), carried in a page and a replay after the window. Verify fold tests, a fixture, and the paging property tests with a suggestion set.
+- [x] 1.5 Add the optional fields, each omitted when unset:
   - `description` on `Entry::Permission`;
   - `hint: Option<ToolHint>` on `Entry::Tool` and `Event::ToolChanged`;
   - `recommended` on `SessionOption`;
@@ -31,10 +31,10 @@ The user answered design.md's open questions 1 to 11 by 2026-12-06. Before start
   - `skill: Option<SkillMark>` on `SlashCommand`.
 
   Verify a fixture with each set, the existing fixtures unchanged, and fuzz cases.
-- [ ] 1.6 Add `AGENT_RETRY { req, session, entry }` (client → core, protocol 4) to `remote-protocol/src/client.rs`, with its row in the module's message table. Verify its transcript test in both directions and a `fuzz.rs` case.
-- [ ] 1.7 Note in `brindle-transcript`'s crate doc, `remote-protocol`'s client doc and `docs/code-map.md`'s transcript entry that this change amends protocol 4 in place (design decision 14). Verify `cargo test -p brindle-transcript -p brindle-remote-protocol` passes.
+- [x] 1.6 Add `AGENT_RETRY { req, session, entry }` (client → core, protocol 4) to `remote-protocol/src/client.rs`, with its row in the module's message table. Verify its transcript test in both directions and a `fuzz.rs` case.
+- [x] 1.7 Note in `brindle-transcript`'s crate doc, `remote-protocol`'s client doc and `docs/code-map.md`'s transcript entry that this change amends protocol 4 in place (design decision 14). Verify `cargo test -p brindle-transcript -p brindle-remote-protocol` passes.
 
-- [ ] 1.8 The predicted prompt's off switch (design decision 8): `Suggestions { On, Off }` as an optional field on `SPAWN_AGENT` and the continue requests in `remote-protocol/src/client.rs`, omitted when `On`. Verify a transcript fixture with `Off`, and that the existing fixtures decode as `On`.
+- [x] 1.8 The predicted prompt's off switch (design decision 8): `Suggestions { On, Off }` as an optional field on `SPAWN_AGENT` and the continue requests in `remote-protocol/src/client.rs`, omitted when `On`. Verify a transcript fixture with `Off`, and that the existing fixtures decode as `On`.
 
 ## 2. Pure modules of the terminal server
 

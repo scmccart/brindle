@@ -129,6 +129,7 @@ pub(super) fn tool_completed(id: u64) -> Event {
         input: None,
         result: None,
         more: None,
+        hint: None,
     }
 }
 
@@ -158,6 +159,7 @@ pub(super) fn permission(title: &str) -> Entry {
     Entry::Permission {
         call: Some("call_2".into()),
         title: title.into(),
+        description: None,
         options: vec![
             option("reject-once", "Reject", PermissionKind::RejectOnce),
             option("allow-once", "Allow once", PermissionKind::AllowOnce),
@@ -336,9 +338,16 @@ pub(super) fn with_lists() -> Zone {
         name: name.into(),
         description: format!("about {name}"),
         hint: hint.map(Into::into),
+        skill: None,
     };
-    let choice =
-        |value: &str, name: &str| OptionChoice { value: value.into(), name: name.into(), description: None, group: None };
+    let choice = |value: &str, name: &str| OptionChoice {
+        value: value.into(),
+        name: name.into(),
+        description: None,
+        group: None,
+        efforts: None,
+        mode: None,
+    };
     let select = |id: &str, name: &str, category, current: &str, choices| SessionOption {
         id: id.into(),
         name: name.into(),
@@ -346,6 +355,7 @@ pub(super) fn with_lists() -> Zone {
         category,
         kind: OptionControl::Select { current: current.into(), choices },
         default: None,
+        recommended: None,
     };
     let options = vec![
         select("mode", "Mode", OptionCategory::Mode, "auto", vec![choice("auto", "Auto"), choice("plan", "Plan")]),
@@ -357,6 +367,7 @@ pub(super) fn with_lists() -> Zone {
             category: OptionCategory::Other { name: "speed".into() },
             kind: OptionControl::Toggle { on: false },
             default: None,
+            recommended: None,
         },
     ];
     zone.feed(&[
@@ -389,7 +400,13 @@ pub(super) fn in_step(model: &ChatModel) {
         match entry {
             Entry::Agent { text, citations } => assert_eq!(model.rendered[id], markdown::render_cited(text, citations), "entry {id}"),
             Entry::Thought { text } => assert_eq!(model.rendered[id], markdown::render_whole(text), "entry {id}"),
-            Entry::User { .. } | Entry::Relayed { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => {}
+            Entry::User { .. }
+            | Entry::Relayed { .. }
+            | Entry::Tool { .. }
+            | Entry::Permission { .. }
+            | Entry::Notice { .. }
+            | Entry::Failure(_)
+            | Entry::Compaction { .. } => {}
         }
     }
 }
@@ -417,7 +434,7 @@ pub(super) fn tool_entry(call: &str, status: ToolStatus, content: Vec<ToolItem>)
     else {
         unreachable!()
     };
-    Entry::Tool { call, title, kind, status, content, more: 0, locations: Vec::new(), input: None, result: None }
+    Entry::Tool { call, title, kind, status, content, more: 0, locations: Vec::new(), input: None, result: None, hint: None }
 }
 
 /// Whether entry `id` draws nothing: a tool call a pending request shows,

@@ -11,7 +11,8 @@ use gpui::SharedString;
 use crate::agent::markdown::{self, Part};
 use crate::agent::tool::{self, DetailPart, RowState};
 use crate::agent::transcript::{
-    Attachment, Citation, Entry, EntryId, NoticeLevel, PermissionKind, PermissionOption, PermissionOutcome, ToolKind, ToolStatus,
+    Attachment, Citation, Entry, EntryId, NoticeLevel, PermissionKind, PermissionOption, PermissionOutcome, Severity, ToolKind,
+    ToolStatus,
 };
 
 use super::attach::AttachedState;
@@ -172,7 +173,7 @@ pub(super) fn relayed_parent(entries: &[(EntryId, Entry)], id: EntryId) -> Optio
     let before = entries.partition_point(|(own, _)| *own < id);
     entries[..before].iter().rev().find_map(|(own, entry)| match entry {
         Entry::Tool { .. } | Entry::Permission { .. } | Entry::Thought { .. } | Entry::User { .. } => Some(*own),
-        Entry::Agent { .. } | Entry::Relayed { .. } | Entry::Notice { .. } => None,
+        Entry::Agent { .. } | Entry::Relayed { .. } | Entry::Notice { .. } | Entry::Failure(_) | Entry::Compaction { .. } => None,
     })
 }
 
@@ -378,6 +379,18 @@ pub(super) fn blocks_of(id: EntryId, entry: &Entry, rendered: &[Part], thought_o
             call: if outcome.is_none() { draw.call } else { None },
         }),
         Entry::Notice { level, text, .. } => one(BlockBody::Notice { level: *level, text: text.clone().into() }),
+        // agents-air-extensions: group 4 (4.3) and 5 (5.7) draw a failure as
+        // an alert with its actions; until then it is a notice of its title.
+        Entry::Failure(failure) => one(BlockBody::Notice {
+            level: match failure.severity {
+                Severity::Warning => NoticeLevel::Warning,
+                Severity::Error => NoticeLevel::Error,
+            },
+            text: failure.title.clone().into(),
+        }),
+        // agents-air-extensions: group 4 (4.3) draws a compaction's line;
+        // until then it isn't drawn.
+        Entry::Compaction { .. } => Vec::new(),
     }
 }
 
@@ -392,7 +405,15 @@ pub(super) fn render_entry(entry: &Entry) -> Option<(Vec<Part>, bool)> {
     let (text, citations, whole): (&String, &[Citation], bool) = match entry {
         Entry::Agent { text, citations } => (text, citations, false),
         Entry::Thought { text } => (text, &[], true),
-        Entry::User { .. } | Entry::Relayed { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => return None,
+        // agents-air-extensions: group 4 (4.5) renders a compaction's
+        // summary in its sheet, not in the list.
+        Entry::User { .. }
+        | Entry::Relayed { .. }
+        | Entry::Tool { .. }
+        | Entry::Permission { .. }
+        | Entry::Notice { .. }
+        | Entry::Failure(_)
+        | Entry::Compaction { .. } => return None,
     };
     let render = || if whole { markdown::render_whole(text) } else { markdown::render_cited(text, citations) };
     Some(match std::panic::catch_unwind(render) {
@@ -505,7 +526,9 @@ impl ChatModel {
                     | Entry::Thought { .. }
                     | Entry::Relayed { .. }
                     | Entry::Permission { .. }
-                    | Entry::Notice { .. } => None,
+                    | Entry::Notice { .. }
+                    | Entry::Failure(_)
+                    | Entry::Compaction { .. } => None,
                 };
                 ToolDraw { detail: self.shown_parts(tool, tool_entry), shows: Some(tool), place, call, ..ToolDraw::default() }
             }
@@ -514,7 +537,9 @@ impl ChatModel {
                 ..ToolDraw::default()
             },
             Entry::Relayed { .. } => ToolDraw { after: relayed_parent(&self.entries, id), ..ToolDraw::default() },
-            Entry::Agent { .. } | Entry::Thought { .. } | Entry::Notice { .. } => ToolDraw::default(),
+            Entry::Agent { .. } | Entry::Thought { .. } | Entry::Notice { .. } | Entry::Failure(_) | Entry::Compaction { .. } => {
+                ToolDraw::default()
+            }
         }
     }
 
@@ -542,7 +567,9 @@ impl ChatModel {
             | Entry::Agent { .. }
             | Entry::Thought { .. }
             | Entry::Relayed { .. }
-            | Entry::Notice { .. } => Place::Own,
+            | Entry::Notice { .. }
+            | Entry::Failure(_)
+            | Entry::Compaction { .. } => Place::Own,
         }
     }
 
@@ -589,7 +616,9 @@ impl ChatModel {
                         | Entry::User { .. }
                         | Entry::Agent { .. }
                         | Entry::Thought { .. } | Entry::Relayed { .. }
-                        | Entry::Notice { .. },
+                        | Entry::Notice { .. }
+                        | Entry::Failure(_)
+                        | Entry::Compaction { .. },
                         _,
                     ) => false,
                 }
@@ -603,9 +632,14 @@ impl ChatModel {
     pub fn tool_copy_text(&self, entry: EntryId, item: usize) -> Option<String> {
         match self.held(entry)? {
             Entry::Tool { content, .. } => content.get(item).map(tool::copy_text),
-            Entry::User { .. } | Entry::Agent { .. } | Entry::Thought { .. } | Entry::Relayed { .. } | Entry::Permission { .. } | Entry::Notice { .. } => {
-                None
-            }
+            Entry::User { .. }
+            | Entry::Agent { .. }
+            | Entry::Thought { .. }
+            | Entry::Relayed { .. }
+            | Entry::Permission { .. }
+            | Entry::Notice { .. }
+            | Entry::Failure(_)
+            | Entry::Compaction { .. } => None,
         }
     }
 
@@ -632,9 +666,14 @@ impl ChatModel {
     pub fn relayed_text(&self, entry: EntryId) -> Option<&str> {
         match self.held(entry)? {
             Entry::Relayed { text } => Some(text),
-            Entry::User { .. } | Entry::Agent { .. } | Entry::Thought { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => {
-                None
-            }
+            Entry::User { .. }
+            | Entry::Agent { .. }
+            | Entry::Thought { .. }
+            | Entry::Tool { .. }
+            | Entry::Permission { .. }
+            | Entry::Notice { .. }
+            | Entry::Failure(_)
+            | Entry::Compaction { .. } => None,
         }
     }
 
@@ -766,9 +805,14 @@ impl ChatModel {
     pub fn last_agent_message(&self) -> Option<String> {
         self.entries.iter().rev().find_map(|(_, entry)| match entry {
             Entry::Agent { text, citations } => Some(markdown::cited_copy(text, citations)),
-            Entry::User { .. } | Entry::Thought { .. } | Entry::Relayed { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => {
-                None
-            }
+            Entry::User { .. }
+            | Entry::Thought { .. }
+            | Entry::Relayed { .. }
+            | Entry::Tool { .. }
+            | Entry::Permission { .. }
+            | Entry::Notice { .. }
+            | Entry::Failure(_)
+            | Entry::Compaction { .. } => None,
         })
     }
 
@@ -786,7 +830,13 @@ impl ChatModel {
         let index = self.entries.binary_search_by_key(&id, |(own, _)| *own).ok()?;
         match &self.entries[index].1 {
             Entry::Agent { text, .. } | Entry::User { text, .. } => Some(text),
-            Entry::Thought { .. } | Entry::Relayed { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => None,
+            Entry::Thought { .. }
+            | Entry::Relayed { .. }
+            | Entry::Tool { .. }
+            | Entry::Permission { .. }
+            | Entry::Notice { .. }
+            | Entry::Failure(_)
+            | Entry::Compaction { .. } => None,
         }
     }
 
@@ -808,7 +858,8 @@ impl ChatModel {
                         ToolItem::Diff(_) => 0,
                     })
                     .sum(),
-                Entry::Permission { .. } | Entry::Notice { .. } => 0,
+                Entry::Compaction { summary, .. } => summary.len(),
+                Entry::Permission { .. } | Entry::Notice { .. } | Entry::Failure(_) => 0,
             };
         }
         held.rendered = self.rendered.values().flatten().map(|part| markdown::shown_text(&part.block).len()).sum();
@@ -1345,7 +1396,7 @@ mod tests {
 
     fn named_permission(call: &str) -> Entry {
         let Entry::Permission { title, options, outcome, .. } = permission("Write a file") else { unreachable!() };
-        Entry::Permission { call: Some(call.into()), title, options, outcome }
+        Entry::Permission { call: Some(call.into()), title, description: None, options, outcome }
     }
 
     /// The detail parts permission `id` shows.
@@ -1444,6 +1495,7 @@ mod tests {
             locations: Vec::new(),
             input: None,
             result: None,
+            hint: None,
         };
         zone.feed(&[added(1, user("go")), turn(TurnState::Working), added(2, command)]);
         let sheet = zone.model.tool_sheet(EntryId(2)).expect("a call's sheet");
@@ -1700,6 +1752,7 @@ mod tests {
             locations: Vec::new(),
             input: Some(input.into()),
             result: None,
+            hint: None,
         };
         zone.feed(&[added(1, user("go")), turn(TurnState::Working), added(2, entry)]);
     }
@@ -1715,6 +1768,7 @@ mod tests {
             input: None,
             result: Some(Some(result.into())),
             more: None,
+            hint: None,
         }
     }
 
@@ -1769,6 +1823,7 @@ mod tests {
             locations: Vec::new(),
             input: None,
             result: None,
+            hint: None,
         };
         zone.feed(&[added(1, entry)]);
         let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);

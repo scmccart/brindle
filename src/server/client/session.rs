@@ -1719,7 +1719,7 @@ mod tests {
                 }
                 "ask" => {
                     let title = "Write a file".to_string();
-                    let permission = Entry::Permission { call: Some("call_1".into()), title, options: Vec::new(), outcome: None };
+                    let permission = Entry::Permission { call: Some("call_1".into()), title, description: None, options: Vec::new(), outcome: None };
                     events.push(self.added(permission));
                     events.push(Event::Turn { state: TurnState::Blocked });
                 }
@@ -1830,7 +1830,13 @@ mod tests {
             .filter_map(|(_, entry)| match entry {
                 Entry::User { text, .. } => Some(format!("user: {text}")),
                 Entry::Agent { text, .. } => Some(format!("agent: {text}")),
-                Entry::Thought { .. } | Entry::Relayed { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => None,
+                Entry::Thought { .. }
+                | Entry::Relayed { .. }
+                | Entry::Tool { .. }
+                | Entry::Permission { .. }
+                | Entry::Notice { .. }
+                | Entry::Failure(_)
+                | Entry::Compaction { .. } => None,
             })
             .collect()
     }
@@ -2070,6 +2076,7 @@ mod tests {
             args: vec!["--second".into()],
             env: BTreeMap::from([("AGENT_KEY".to_string(), "2".to_string())]),
             terminals: true,
+            suggestions: client::Suggestions::On,
         };
         assert_eq!(recv(&agent.core), ToCore::AgentRestart(sent));
         let ready = |log: &Transcript| matches!(log.agent(), AgentState::Ready { .. }) && log.entries().count() == 1;
@@ -2107,7 +2114,7 @@ mod tests {
         };
         assert_eq!(next_life(&mut agent.feed), AgentEvent::Conversations { request: req, page });
         let chose = agent.session.choose(Some("s1".into())).unwrap();
-        let sent = client::AgentChoose { req: chose, session: AGENT, conversation: Some("s1".into()) };
+        let sent = client::AgentChoose { req: chose, session: AGENT, conversation: Some("s1".into()), suggestions: client::Suggestions::On };
         assert_eq!(recv(&agent.core), ToCore::AgentChoose(sent));
         let refused = AgentEvent::Reply { request: chose, outcome: Err("session 7: the agent isn't choosing".into()) };
         assert_eq!(next_life(&mut agent.feed), refused);

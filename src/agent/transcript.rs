@@ -16,6 +16,8 @@ pub use brindle_transcript::{
 pub use brindle_transcript::SessionDetails;
 /// The agent's plans (OpenSpec change `agents-plans`).
 pub use brindle_transcript::{ItemStatus, Plan, PlanBody, Priority};
+/// AIR's failure records (OpenSpec change `agents-air-extensions`).
+pub use brindle_transcript::Severity;
 /// A plan's item, which the tests build; the app reads them inside a
 /// [`Plan`].
 #[cfg(test)]

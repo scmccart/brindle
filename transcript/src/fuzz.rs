@@ -116,8 +116,88 @@ fn text_or_short(rng: &mut XorShift) -> String {
     if rng.chance(2) { "https://docs.rs/serde".into() } else { short_text(rng) }
 }
 
+const FAILURE_CATEGORIES: [FailureCategory; 5] = [
+    FailureCategory::Service,
+    FailureCategory::Limit,
+    FailureCategory::Request,
+    FailureCategory::Connection,
+    FailureCategory::Unknown,
+];
+const FAILURE_ACTIONS: [FailureAction; 3] =
+    [FailureAction::Retry, FailureAction::Login, FailureAction::NewSession];
+
+/// A failure record of one of a few incidents (OpenSpec change
+/// `agents-air-extensions`), with or without its optional fields.
+pub(crate) fn failure(rng: &mut XorShift, revision: u64) -> Failure {
+    Failure {
+        incident: ["p1:error", "t1:error"][rng.below(2)].into(),
+        revision,
+        category: FAILURE_CATEGORIES[rng.below(FAILURE_CATEGORIES.len())],
+        severity: if rng.chance(2) { Severity::Warning } else { Severity::Error },
+        title: text(rng),
+        details: rng.chance(2).then(|| text(rng)),
+        reason: rng.chance(2).then(|| short_text(rng)),
+        actions: (0..rng.below(4))
+            .map(|_| FAILURE_ACTIONS[rng.below(FAILURE_ACTIONS.len())])
+            .collect(),
+    }
+}
+
+fn compaction_status(rng: &mut XorShift) -> CompactionStatus {
+    match rng.below(5) {
+        0 => CompactionStatus::InProgress,
+        1 => CompactionStatus::Completed,
+        2 => CompactionStatus::Failed,
+        3 => CompactionStatus::Cancelled,
+        _ => CompactionStatus::Other { name: short_text(rng) },
+    }
+}
+
+fn compaction_facts(rng: &mut XorShift) -> CompactionFacts {
+    CompactionFacts {
+        trigger: rng.chance(2).then(|| match rng.below(4) {
+            0 => CompactionTrigger::Manual,
+            1 => CompactionTrigger::Automatic,
+            2 => CompactionTrigger::Idle,
+            _ => CompactionTrigger::Other { name: short_text(rng) },
+        }),
+        before: rng.chance(2).then(|| rng.next()),
+        after: rng.chance(2).then(|| rng.below(1 << 20) as u64),
+        took_ms: rng.chance(2).then(|| rng.below(1 << 16) as u64),
+    }
+}
+
+fn tool_hint(rng: &mut XorShift) -> ToolHint {
+    match rng.below(3) {
+        0 => ToolHint::Command {
+            description: short_text(rng),
+        },
+        1 => ToolHint::Mcp {
+            server: short_text(rng),
+            tool: short_text(rng),
+        },
+        _ => ToolHint::Skill {
+            name: short_text(rng),
+            path: rng.chance(2).then(|| short_text(rng)),
+        },
+    }
+}
+
 fn entry(rng: &mut XorShift) -> Entry {
+    // A failure or a compaction in the notice's share, so the other kinds
+    // keep theirs.
     match rng.below(7) {
+        5 if rng.chance(3) => {
+            let revision = 1 + rng.below(3) as u64;
+            Entry::Failure(failure(rng, revision))
+        }
+        5 if rng.chance(2) => Entry::Compaction {
+            compaction: ["c1", "c2"][rng.below(2)].into(),
+            status: compaction_status(rng),
+            facts: compaction_facts(rng),
+            error: rng.chance(3).then(|| short_text(rng)),
+            summary: text(rng),
+        },
         0 => Entry::User {
             text: text(rng),
             attachments: attachments(rng),
@@ -140,12 +220,14 @@ fn entry(rng: &mut XorShift) -> Entry {
             locations: locations(rng),
             input: rng.chance(2).then(|| text(rng)),
             result: rng.chance(3).then(|| text(rng)),
+            hint: rng.chance(3).then(|| tool_hint(rng)),
         },
         4 => Entry::Permission {
             call: rng
                 .chance(2)
                 .then(|| CALLS[rng.below(CALLS.len())].to_string()),
             title: text(rng),
+            description: rng.chance(3).then(|| short_text(rng)),
             options: (0..rng.below(4))
                 .map(|_| PermissionOption {
                     id: text(rng),
@@ -432,9 +514,12 @@ fn commands(rng: &mut XorShift) -> Vec<SlashCommand> {
             name: short_text(rng),
             description: short_text(rng),
             hint: rng.chance(2).then(|| short_text(rng)),
+            skill: rng.chance(3).then(|| SkillMark { path: short_text(rng) }),
         })
         .collect()
 }
+
+const MODE_KINDS: [ModeKind; 4] = [ModeKind::Standard, ModeKind::Plan, ModeKind::AutoReview, ModeKind::FullAccess];
 
 pub(crate) fn session_option(rng: &mut XorShift) -> SessionOption {
     let category = match rng.below(5) {
@@ -457,6 +542,11 @@ pub(crate) fn session_option(rng: &mut XorShift) -> SessionOption {
                     name: short_text(rng),
                     description: rng.chance(2).then(|| short_text(rng)),
                     group: rng.chance(2).then(|| short_text(rng)),
+                    efforts: rng.chance(3).then(|| ChoiceEfforts {
+                        values: (0..rng.below(4)).map(|_| short_text(rng)).collect(),
+                        recommended: short_text(rng),
+                    }),
+                    mode: rng.chance(3).then(|| MODE_KINDS[rng.below(MODE_KINDS.len())]),
                 })
                 .collect(),
         }
@@ -471,6 +561,7 @@ pub(crate) fn session_option(rng: &mut XorShift) -> SessionOption {
             choice: short_text(rng),
             resolves_to: short_text(rng),
         }),
+        recommended: rng.chance(3).then(|| short_text(rng)),
     }
 }
 
@@ -538,13 +629,41 @@ fn tool_changed(rng: &mut XorShift, id: EntryId) -> Event {
         input: rng.chance(3).then(|| rng.chance(2).then(|| text(rng))),
         result: rng.chance(3).then(|| rng.chance(2).then(|| text(rng))),
         more: rng.chance(4).then(|| rng.below(3) as u32),
+        hint: rng.chance(4).then(|| tool_hint(rng)),
+    }
+}
+
+/// A `Compacted` of entry `id`.
+fn compacted(rng: &mut XorShift, id: EntryId) -> Event {
+    Event::Compacted {
+        id,
+        status: compaction_status(rng),
+        facts: compaction_facts(rng),
+        error: rng.chance(3).then(|| short_text(rng)),
+        clear_summary: rng.chance(3),
+    }
+}
+
+/// A `Suggested`, setting or clearing the prediction.
+fn suggested(rng: &mut XorShift) -> Event {
+    Event::Suggested {
+        text: rng.chance(4).then(|| text(rng)).or_else(|| rng.chance(3).then(|| "Run the tests".into())),
     }
 }
 
 /// Any event, with ids near the log's, valid or not.
 fn event(rng: &mut XorShift, near: u64) -> Event {
     let id = EntryId(near.saturating_sub(3) + rng.below(6) as u64);
-    match rng.below(18) {
+    match rng.below(21) {
+        17 => {
+            let revision = rng.below(5) as u64;
+            Event::Revised {
+                id,
+                failure: failure(rng, revision),
+            }
+        }
+        18 => compacted(rng, id),
+        19 => suggested(rng),
         0 => Event::Added {
             id,
             entry: entry(rng),
@@ -637,6 +756,7 @@ fn step(rng: &mut XorShift, transcript: &mut Transcript) -> Option<Event> {
                         | Entry::Agent { .. }
                         | Entry::Thought { .. }
                         | Entry::Relayed { .. }
+                        | Entry::Compaction { .. }
                 )
             })?;
             match (rng.below(3), ids.iter().rev().find(|(_, entry)| matches!(entry, Entry::Agent { .. }))) {
@@ -691,7 +811,32 @@ fn step(rng: &mut XorShift, transcript: &mut Transcript) -> Option<Event> {
                 outcome: outcome(rng),
             }
         }
-        6 => Event::Queue { slot: slot(rng) },
+        6 => match rng.below(4) {
+            0 => {
+                // A later revision of a failure (`agents-air-extensions`).
+                let (id, held, incident) = ids.iter().rev().find_map(|(id, entry)| {
+                    if let Entry::Failure(failure) = entry {
+                        Some((*id, failure.revision, failure.incident.clone()))
+                    } else {
+                        None
+                    }
+                })?;
+                let revision = held + 1 + rng.below(2) as u64;
+                Event::Revised {
+                    id,
+                    failure: Failure { incident, ..failure(rng, revision) },
+                }
+            }
+            1 => {
+                let (id, _) = ids
+                    .iter()
+                    .rev()
+                    .find(|(_, entry)| matches!(entry, Entry::Compaction { .. }))?;
+                compacted(rng, *id)
+            }
+            2 => suggested(rng),
+            _ => Event::Queue { slot: slot(rng) },
+        },
         7 => match rng.below(7) {
             0 => Event::Turn { state: turn(rng) },
             1 => Event::Agent { state: agent(rng) },
@@ -843,6 +988,38 @@ const WORDS: &[&str] = &[
     "high",
     "medium",
     "low",
+    "failure",
+    "compaction",
+    "revised",
+    "compacted",
+    "suggested",
+    "incident",
+    "revision",
+    "severity",
+    "warning",
+    "error",
+    "limit",
+    "unknown",
+    "details",
+    "actions",
+    "retry",
+    "new_session",
+    "facts",
+    "trigger",
+    "automatic",
+    "before",
+    "after",
+    "took_ms",
+    "summary",
+    "clear_summary",
+    "recommended",
+    "efforts",
+    "values",
+    "full_access",
+    "skill",
+    "mcp",
+    "command",
+    "server",
 ];
 
 fn random_json(rng: &mut XorShift, depth: usize) -> Value {
@@ -1042,6 +1219,7 @@ fn a_page_folds_to_the_logs_suffix_and_holds_what_it_must() {
     let mut paged = 0usize;
     let mut tools = 0usize;
     let mut listed = 0usize;
+    let mut suggested = 0usize;
     for _ in 0..LOGS {
         let log = random_transcript(&mut rng);
         for budget in budgets(&mut rng, &log) {
@@ -1090,10 +1268,11 @@ fn a_page_folds_to_the_logs_suffix_and_holds_what_it_must() {
                 (log.slot(), log.turn(), log.agent(), log.conversation())
             );
             assert_eq!(
-                (copy.commands(), copy.options()),
-                (log.commands(), log.options())
+                (copy.commands(), copy.options(), copy.suggestion()),
+                (log.commands(), log.options(), log.suggestion())
             );
             listed += usize::from(!log.commands().is_empty() && !log.options().is_empty());
+            suggested += usize::from(paged_with_suggestion(&copy, log.suggestion()));
             if copy.encoded_len() > budget {
                 assert!(
                     copy.entries().count() == 1 || copy.entries().next().map(|(id, _)| id) == lowest,
@@ -1105,6 +1284,14 @@ fn a_page_folds_to_the_logs_suffix_and_holds_what_it_must() {
     assert!(paged > LOGS / 2, "only {paged} pages had a window");
     assert!(tools > LOGS / 20, "only {tools} pending permissions named a tool entry");
     assert!(listed > 0, "no paged log held both commands and options");
+    // `agents-air-extensions`: a predicted prompt rides in pages that hold a
+    // window too.
+    assert!(suggested > LOGS / 20, "only {suggested} windowed pages held a suggestion");
+}
+
+/// Whether `copy` is a windowed page holding the log's predicted prompt.
+fn paged_with_suggestion(copy: &Transcript, suggestion: Option<&str>) -> bool {
+    copy.window().is_some() && suggestion.is_some() && copy.suggestion() == suggestion
 }
 
 #[test]
@@ -1273,6 +1460,7 @@ fn big_tool(rng: &mut XorShift) -> Entry {
         locations: big_locations(rng),
         input: big_raw(rng),
         result: big_raw(rng),
+        hint: None,
     }
 }
 
@@ -1332,6 +1520,7 @@ fn the_fold_never_holds_tool_content_past_its_bounds() {
                     input: rng.chance(2).then(|| big_raw(&mut rng)),
                     result: rng.chance(2).then(|| big_raw(&mut rng)),
                     more: None,
+                    hint: None,
                 },
                 (2, Some(id)) => {
                     let len = match transcript.entry(id) {

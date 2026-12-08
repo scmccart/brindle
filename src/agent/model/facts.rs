@@ -67,7 +67,14 @@ impl Facts {
                     self.answered.insert(id, tool);
                 }
             }
-            Entry::Agent { .. } | Entry::Thought { .. } | Entry::Relayed { .. } | Entry::Notice { .. } => {}
+            // agents-air-extensions: group 4 (4.1) finds the newest failure
+            // from the log, not from these facts.
+            Entry::Agent { .. }
+            | Entry::Thought { .. }
+            | Entry::Relayed { .. }
+            | Entry::Notice { .. }
+            | Entry::Failure(_)
+            | Entry::Compaction { .. } => {}
         }
         self.status(id, entry);
     }
@@ -91,7 +98,14 @@ impl Facts {
                     self.answered.insert(id, tool);
                 }
             }
-            Entry::User { .. } | Entry::Agent { .. } | Entry::Thought { .. } | Entry::Relayed { .. } | Entry::Tool { .. } | Entry::Notice { .. } => {}
+            Entry::User { .. }
+            | Entry::Agent { .. }
+            | Entry::Thought { .. }
+            | Entry::Relayed { .. }
+            | Entry::Tool { .. }
+            | Entry::Notice { .. }
+            | Entry::Failure(_)
+            | Entry::Compaction { .. } => {}
         }
         self.status(id, entry);
     }
@@ -113,7 +127,9 @@ impl Facts {
             | Entry::Agent { .. }
             | Entry::Thought { .. } | Entry::Relayed { .. }
             | Entry::Permission { .. }
-            | Entry::Notice { .. } => {
+            | Entry::Notice { .. }
+            | Entry::Failure(_)
+            | Entry::Compaction { .. } => {
                 self.unfinished.remove(&id);
             }
         }

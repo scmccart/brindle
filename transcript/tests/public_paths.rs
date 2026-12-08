@@ -15,6 +15,12 @@ use brindle_transcript::{
     SessionOption, SlashCommand, Slot, StopReason, TEXT_CHUNK, ToolItem, ToolKind, ToolStatus,
     Transcript, TurnState, Window, chunks, clean, cleaned_len, escaped_len, item_pieces,
 };
+// AIR's records (OpenSpec change `agents-air-extensions`).
+#[allow(unused_imports)]
+use brindle_transcript::{
+    ChoiceEfforts, CompactionFacts, CompactionStatus, CompactionTrigger, Failure, FailureAction,
+    FailureCategory, ModeKind, Severity, SkillMark, ToolHint,
+};
 
 #[test]
 fn every_public_item_keeps_its_path() {}

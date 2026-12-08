@@ -89,7 +89,9 @@ pub(in crate::acp) fn tool_index(transcript: &Transcript, epoch: EntryId) -> BTr
             | Entry::Agent { .. }
             | Entry::Thought { .. } | Entry::Relayed { .. }
             | Entry::Permission { .. }
-            | Entry::Notice { .. } => None,
+            | Entry::Notice { .. }
+            | Entry::Failure(_)
+            | Entry::Compaction { .. } => None,
         })
         .collect()
 }
@@ -292,6 +294,8 @@ impl Step<'_> {
             input,
             result,
             more,
+            // agents-air-extensions: group 3 (3.12) sets a changed hint.
+            hint: None,
         });
     }
 
@@ -750,6 +754,7 @@ mod tests {
                 input: None,
                 result: None,
                 more: None,
+                hint: None,
             }
         );
         assert!(
@@ -1101,6 +1106,7 @@ mod tests {
                 input: None,
                 result: None,
                 more: None,
+                hint: None,
             }]
         );
         assert_eq!(
@@ -1148,7 +1154,10 @@ mod tests {
                 | Event::Options { .. }
                 | Event::Plan { .. }
                 | Event::PlanRemoved { .. }
-                | Event::Window { .. } => None,
+                | Event::Window { .. }
+                | Event::Revised { .. }
+                | Event::Compacted { .. }
+                | Event::Suggested { .. } => None,
             })
             .collect();
         assert_eq!(

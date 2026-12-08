@@ -1679,6 +1679,7 @@ impl TestClient {
             args: args.iter().map(|arg| arg.to_string()).collect(),
             env,
             terminals: false,
+            suggestions: client::Suggestions::On,
         }));
         self.agent_reply(req)
     }
@@ -1729,6 +1730,7 @@ impl TestClient {
             req,
             session,
             conversation: conversation.map(str::to_owned),
+            suggestions: client::Suggestions::On,
         }));
         self.agent_reply(req)
     }
@@ -2112,6 +2114,7 @@ pub fn client_agent(script: &Path) -> client::SpawnAgent {
         options: Vec::new(),
         terminals: false,
         cwd_required: false,
+        suggestions: client::Suggestions::On,
     }
 }
 

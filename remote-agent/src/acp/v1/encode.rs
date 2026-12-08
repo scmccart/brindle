@@ -9,7 +9,12 @@
 //! runs an agent's terminal login methods), and since `agents-commands`
 //! also `{"session":{"configOptions":{"boolean":{}}}}` (the zone shows a
 //! toggle), and since `agents-plans` `{"plan":{}}` (the zone shows the
-//! newer plan forms, `plan_update` and `plan_removed`). Every string goes through
+//! newer plan forms, `plan_update` and `plan_removed`). Since
+//! `agents-air-extensions` (its decision 1) it also offers ACP's
+//! `session.compaction` and `session.promptSuggestions`, and always
+//! declares JetBrains' AIR extensions ([`AIR`]) in `_meta`, whatever the
+//! profile or agent: an agent that doesn't know them ignores the key.
+//! Every string goes through
 //! JSON's own escaping, so no line holds a raw newline, and a request id
 //! from the agent is echoed as it was sent.
 
@@ -19,6 +24,12 @@ use brindle_remote_protocol::serde_json::Value;
 use crate::acp::envelope::Id;
 use crate::acp::forms::{CommandExit, Continued, OptionKey, PromptPart, Request, TerminalRefusal};
 use crate::acp::limits::{MAX_TERMINAL_REQUESTS, MAX_TERMINALS};
+
+/// The AIR declaration in `initialize`'s `clientCapabilities`: version 1,
+/// with the capabilities whose records the core reads
+/// (`agents-air-extensions` decision 1; the doc is
+/// https://github.com/agentclientprotocol/claude-agent-acp/blob/main/docs/air-extensions.md).
+pub const AIR: &str = r#""_meta":{"jetbrains":{"air":{"version":1,"capabilities":["diffPatch","sessionFailure","recommendedValue","loadReplayEnd"]}}}"#;
 
 /// The ACP version this module speaks.
 pub const VERSION: u16 = 1;
@@ -38,7 +49,7 @@ pub fn encode(request: Request<'_>) -> Vec<u8> {
                 id,
                 "initialize",
                 &format!(
-                    r#"{{"protocolVersion":{VERSION},"clientCapabilities":{{"auth":{{"terminal":true}},"session":{{"configOptions":{{"boolean":{{}}}}}},"plan":{{}}{terminal}}},"clientInfo":{{"name":"brindle","version":{}}}}}"#,
+                    r#"{{"protocolVersion":{VERSION},"clientCapabilities":{{"auth":{{"terminal":true}},"session":{{"configOptions":{{"boolean":{{}}}},"compaction":{{}},"promptSuggestions":{{}}}},"plan":{{}}{terminal},{AIR}}},"clientInfo":{{"name":"brindle","version":{}}}}}"#,
                     quote(version)
                 ),
             )

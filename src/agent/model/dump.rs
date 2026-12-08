@@ -748,7 +748,8 @@ impl ChatModel {
                     content.len()
                 )
             }
-            Entry::Permission { call, title, options, outcome } => {
+            // agents-air-extensions: group 4 (4.6) dumps the description.
+            Entry::Permission { call, title, options, outcome, description: _ } => {
                 let call = call.as_ref().map(|call| format!(" call={call:?}")).unwrap_or_default();
                 // The agent's order, not the row's (the spec's "Debug hooks
                 // in an agent zone").
@@ -778,6 +779,10 @@ impl ChatModel {
                 };
                 format!("notice level={level}{weight} {text:?}")
             }
+            // agents-air-extensions: group 4 (4.6) gives each its own line
+            // and the failure's details; until then a kind and its text.
+            Entry::Failure(failure) => format!("failure {:?}", failure.title),
+            Entry::Compaction { summary, .. } => format!("compaction {summary:?}"),
         }
     }
 }
@@ -1116,9 +1121,10 @@ mod tests {
             category: OptionCategory::ThoughtLevel,
             kind: OptionControl::Select {
                 current: "default".into(),
-                choices: vec![crate::agent::transcript::OptionChoice { value: "default".into(), name: "Default".into(), description: None, group: None }],
+                choices: vec![crate::agent::transcript::OptionChoice { value: "default".into(), name: "Default".into(), description: None, group: None, efforts: None, mode: None }],
             },
             default: None,
+            recommended: None,
         };
         effort.default = Some(crate::agent::transcript::OptionDefault { choice: "default".into(), resolves_to: "high".into() });
         zone.feed(&[Event::Options { options: vec![effort] }]);

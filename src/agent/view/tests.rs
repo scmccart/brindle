@@ -141,6 +141,7 @@ fn permission() -> Entry {
     Entry::Permission {
         call: Some("call_1".into()),
         title: "Run cargo test?".into(),
+        description: None,
         options: vec![
             option("reject-once", "Reject", PermissionKind::RejectOnce),
             option("allow-once", "Allow once", PermissionKind::AllowOnce),
@@ -287,7 +288,7 @@ fn toggle_detail_notices_draws_the_hidden_notices_of_that_zone_alone() {
 fn brindles_commands_carry_a_badge_and_the_agents_do_not() {
     use crate::agent::commands::completion;
     use crate::agent::transcript::SlashCommand;
-    let agent = [SlashCommand { name: "compact".into(), description: "Free up context".into(), hint: None }];
+    let agent = [SlashCommand { name: "compact".into(), description: "Free up context".into(), hint: None, skill: None }];
     let list = completion("/", 1, &agent, &[]).expect("a list");
     let badges: Vec<(String, Option<String>)> = super::suggestions_of(&list)
         .rows
@@ -303,6 +304,7 @@ fn permission_allow_first() -> Entry {
     Entry::Permission {
         call: Some("call_1".into()),
         title: "Run cargo test?".into(),
+        description: None,
         options: vec![
             option("allow-once", "Allow once", PermissionKind::AllowOnce),
             option("reject-once", "Reject", PermissionKind::RejectOnce),
@@ -1960,6 +1962,8 @@ fn model_options() -> Event {
         name: name.into(),
         description: None,
         group: Some("Anthropic".into()),
+        efforts: None,
+        mode: None,
     };
     let model = SessionOption {
         id: "model".into(),
@@ -1968,6 +1972,7 @@ fn model_options() -> Event {
         category: OptionCategory::Model,
         kind: OptionControl::Select { current: "opus".into(), choices: vec![choice("opus", "Opus"), choice("sonnet", "Sonnet")] },
         default: None,
+        recommended: None,
     };
     Event::Options { options: vec![model] }
 }
@@ -2008,7 +2013,14 @@ fn a_press_on_an_option_opens_its_menu_and_a_choice_asks_the_server() {
 #[test]
 fn option_buttons_are_labelled_and_show_a_resolved_default() {
     use crate::agent::transcript::{OptionCategory, OptionChoice, OptionControl, OptionDefault, SessionOption};
-    let choice = |value: &str, name: &str| OptionChoice { value: value.into(), name: name.into(), description: None, group: None };
+    let choice = |value: &str, name: &str| OptionChoice {
+        value: value.into(),
+        name: name.into(),
+        description: None,
+        group: None,
+        efforts: None,
+        mode: None,
+    };
     let select = |id: &str, name: &str, category, current: &str, choices: Vec<OptionChoice>, default| SessionOption {
         id: id.into(),
         name: name.into(),
@@ -2016,6 +2028,7 @@ fn option_buttons_are_labelled_and_show_a_resolved_default() {
         category,
         kind: OptionControl::Select { current: current.into(), choices },
         default,
+        recommended: None,
     };
     let efforts = || vec![choice("default", "Default"), choice("low", "Low"), choice("medium", "Medium"), choice("high", "High")];
     let shown = |f: &mut Fixture| -> Vec<(String, String)> {
@@ -2066,6 +2079,7 @@ fn an_on_off_option_is_a_menu_of_on_and_off() {
             category: OptionCategory::Model,
             kind: OptionControl::Toggle { on },
             default: None,
+            recommended: None,
         }],
     };
     let mut f = Fixture::new();
@@ -2330,6 +2344,7 @@ fn two_commands() -> Event {
         name: name.into(),
         description: format!("Runs {name}"),
         hint: None,
+        skill: None,
     };
     Event::Commands { commands: vec![command("compact"), command("context")] }
 }
@@ -2764,7 +2779,7 @@ fn a_permission_stands_in_its_calls_place() {
             }],
             omitted: 0,
         };
-        Entry::Tool { call, title, kind, status, content: vec![ToolItem::Diff(change)], more: 0, locations: Vec::new(), input: None, result: None }
+        Entry::Tool { call, title, kind, status, content: vec![ToolItem::Diff(change)], more: 0, locations: Vec::new(), input: None, result: None, hint: None }
     };
     let lines = |f: &mut Fixture| -> Vec<(EntryId, String)> {
         f.zone.agent.read_with(f.cx, |agent, _| {

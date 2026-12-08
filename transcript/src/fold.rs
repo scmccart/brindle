@@ -59,6 +59,15 @@ pub enum FoldError {
     },
     /// A fetched page with entries for a transcript that holds every entry.
     NoWindow,
+    /// A `Revised` for an entry that isn't a failure.
+    NotAFailure { id: EntryId },
+    /// A `Revised` whose revision isn't above the entry's.
+    StaleRevision { id: EntryId, revision: u64, held: u64 },
+    /// A `Revised` naming another incident than the entry's: the incident
+    /// is the failure's identity.
+    OtherIncident { id: EntryId },
+    /// A `Compacted` for an entry that isn't a compaction.
+    NotACompaction { id: EntryId },
 }
 
 impl fmt::Display for FoldError {
@@ -138,6 +147,13 @@ impl fmt::Display for FoldError {
             Self::NoWindow => {
                 f.write_str("a fetched page came for a transcript that holds every entry")
             }
+            Self::NotAFailure { id } => write!(f, "entry {id} isn't a failure, so it can't be revised"),
+            Self::StaleRevision { id, revision, held } => write!(
+                f,
+                "failure {id} was revised to revision {revision}, but it holds revision {held}"
+            ),
+            Self::NotACompaction { id } => write!(f, "entry {id} isn't a compaction"),
+            Self::OtherIncident { id } => write!(f, "failure {id} was revised with another incident's record"),
         }
     }
 }
@@ -230,6 +246,7 @@ impl Transcript {
                 input,
                 result,
                 more,
+                hint,
             } => {
                 let kept = self.kept_mut(*id)?;
                 let Entry::Tool {
@@ -240,6 +257,7 @@ impl Transcript {
                     input: own_input,
                     result: own_result,
                     more: own_more,
+                    hint: own_hint,
                     ..
                 } = &mut kept.entry
                 else {
@@ -265,6 +283,9 @@ impl Transcript {
                 }
                 if let Some(more) = more {
                     *own_more = *more;
+                }
+                if let Some(hint) = hint {
+                    *own_hint = Some(hint.clone());
                 }
                 kept.entry.bound_tool();
                 self.resize_entry(*id);
@@ -345,6 +366,51 @@ impl Transcript {
                 None => self.plans.push(plan.clone()),
             },
             Event::PlanRemoved { id } => self.plans.retain(|held| held.id != *id),
+            Event::Revised { id, failure } => {
+                let kept = self.kept_mut(*id)?;
+                let Entry::Failure(own) = &mut kept.entry else {
+                    return Err(FoldError::NotAFailure { id: *id });
+                };
+                if failure.incident != own.incident {
+                    return Err(FoldError::OtherIncident { id: *id });
+                }
+                if failure.revision <= own.revision {
+                    return Err(FoldError::StaleRevision {
+                        id: *id,
+                        revision: failure.revision,
+                        held: own.revision,
+                    });
+                }
+                own.clone_from(failure);
+                self.resize_entry(*id);
+            }
+            Event::Compacted {
+                id,
+                status,
+                facts,
+                error,
+                clear_summary,
+            } => {
+                let kept = self.kept_mut(*id)?;
+                let Entry::Compaction {
+                    status: own_status,
+                    facts: own_facts,
+                    error: own_error,
+                    summary,
+                    ..
+                } = &mut kept.entry
+                else {
+                    return Err(FoldError::NotACompaction { id: *id });
+                };
+                own_status.clone_from(status);
+                own_facts.clone_from(facts);
+                own_error.clone_from(error);
+                if *clear_summary {
+                    summary.clear();
+                }
+                self.resize_entry(*id);
+            }
+            Event::Suggested { text } => self.suggestion.clone_from(text),
             Event::Window { from, earlier } => {
                 if !self.entries.is_empty() {
                     return Err(FoldError::WindowAfterEntries);
@@ -484,6 +550,12 @@ impl Transcript {
         &self.plans
     }
 
+    /// The agent's predicted next prompt, while it has one (OpenSpec change
+    /// `agents-air-extensions`, decision 8).
+    pub fn suggestion(&self) -> Option<&str> {
+        self.suggestion.as_deref()
+    }
+
     /// The plan with id `id`, if the session holds one.
     pub fn plan(&self, id: &str) -> Option<&Plan> {
         self.plans.iter().find(|plan| plan.id == id)
@@ -592,7 +664,9 @@ pub(crate) fn entry_change(event: &Event) -> Option<EntryId> {
         | Event::ToolChanged { id, .. }
         | Event::ToolItems { id, .. }
         | Event::ToolOutput { id, .. }
-        | Event::Answered { id, .. } => Some(*id),
+        | Event::Answered { id, .. }
+        | Event::Revised { id, .. }
+        | Event::Compacted { id, .. } => Some(*id),
         Event::Added { .. }
         | Event::Queue { .. }
         | Event::Turn { .. }
@@ -603,6 +677,7 @@ pub(crate) fn entry_change(event: &Event) -> Option<EntryId> {
         | Event::Options { .. }
         | Event::Plan { .. }
         | Event::PlanRemoved { .. }
+        | Event::Suggested { .. }
         | Event::Window { .. } => None,
     }
 }
@@ -1246,6 +1321,7 @@ mod tests {
                 input: Some(Some("in".into())),
                 result: Some(Some("out".into())),
                 more: Some(4),
+                hint: None,
             })
             .unwrap();
         transcript
@@ -1258,6 +1334,7 @@ mod tests {
                 input: Some(None),
                 result: None,
                 more: None,
+                hint: None,
             })
             .unwrap();
         let Some(Entry::Tool {
@@ -1408,6 +1485,7 @@ mod tests {
                 input: Some(Some(raw)),
                 result: None,
                 more: None,
+                hint: None,
             })
             .unwrap();
         let forty: Vec<ToolItem> = (0..40).map(|n| text_item(&format!("item {n}"))).collect();
@@ -1458,11 +1536,263 @@ mod tests {
                     input: None,
                     result: None,
                     more: Some(*more),
+                    hint: None,
                 })
                 .unwrap();
             }
             assert_eq!(fold(&log.replay()).unwrap(), log);
             assert_eq!(header.entry(EntryId(1)), log.entry(EntryId(1)));
         }
+    }
+
+    // OpenSpec change `agents-air-extensions`, tasks 1.2 to 1.5.
+
+    fn failure(revision: u64, severity: Severity, title: &str) -> Failure {
+        Failure {
+            incident: "t1:error".into(),
+            revision,
+            category: FailureCategory::Service,
+            severity,
+            title: title.into(),
+            details: None,
+            reason: None,
+            actions: vec![FailureAction::Retry],
+        }
+    }
+
+    fn revised(id: u64, failure: Failure) -> Event {
+        Event::Revised { id: EntryId(id), failure }
+    }
+
+    /// Task 1.2: a revision replaces the failure in place, at its place,
+    /// and counts in the log's measure.
+    #[test]
+    fn a_revision_replaces_a_failure_in_place() {
+        let warning = failure(1, Severity::Warning, "Retrying Claude, attempt 1 of 10.");
+        let error = Failure {
+            details: Some("Claude is overloaded and the retries ran out.".into()),
+            ..failure(2, Severity::Error, "Claude is overloaded.")
+        };
+        let transcript = fold(&[
+            added(1, Entry::user("hi")),
+            added(2, Entry::Failure(warning)),
+            added(3, agent("ok")),
+            revised(2, error.clone()),
+        ])
+        .unwrap();
+        assert_eq!(transcript.entry(EntryId(2)), Some(&Entry::Failure(error)));
+        assert_eq!(transcript.next_id(), EntryId(4));
+        assert_eq!(transcript.encoded_len(), measured(&transcript));
+        assert_eq!(fold(&transcript.replay()).unwrap(), transcript);
+    }
+
+    /// Task 1.2: the fold refuses a revision of an entry that isn't a
+    /// failure, of one it doesn't hold, and one not above the entry's,
+    /// changing nothing.
+    #[test]
+    fn the_fold_refuses_a_revision_of_another_kind_or_not_above_the_entrys() {
+        let transcript = fold(&[
+            added(1, Entry::Failure(failure(2, Severity::Warning, "a"))),
+            added(2, agent("ok")),
+        ])
+        .unwrap();
+        let refusals = [
+            (
+                revised(1, failure(2, Severity::Error, "b")),
+                FoldError::StaleRevision { id: EntryId(1), revision: 2, held: 2 },
+            ),
+            (
+                revised(1, failure(1, Severity::Error, "b")),
+                FoldError::StaleRevision { id: EntryId(1), revision: 1, held: 2 },
+            ),
+            (revised(2, failure(3, Severity::Error, "b")), FoldError::NotAFailure { id: EntryId(2) }),
+            (
+                revised(1, Failure { incident: "t2:error".into(), ..failure(3, Severity::Error, "b") }),
+                FoldError::OtherIncident { id: EntryId(1) },
+            ),
+            (revised(3, failure(3, Severity::Error, "b")), FoldError::UnknownEntry { id: EntryId(3) }),
+        ];
+        for (event, refusal) in refusals {
+            let mut copy = transcript.clone();
+            assert_eq!(copy.apply(&event), Err(refusal.clone()), "{event:?}");
+            assert!(!refusal.to_string().is_empty());
+            assert_eq!(copy, transcript, "a refused revision changed the log");
+        }
+    }
+
+    fn compaction(summary: &str) -> Entry {
+        Entry::Compaction {
+            compaction: "c1".into(),
+            status: CompactionStatus::InProgress,
+            facts: CompactionFacts::default(),
+            error: None,
+            summary: summary.into(),
+        }
+    }
+
+    fn compacted(id: u64, status: CompactionStatus, clear_summary: bool) -> Event {
+        Event::Compacted {
+            id: EntryId(id),
+            status,
+            facts: CompactionFacts {
+                trigger: Some(CompactionTrigger::Automatic),
+                before: Some(180_000),
+                after: Some(42_000),
+                took_ms: None,
+            },
+            error: None,
+            clear_summary,
+        }
+    }
+
+    /// Task 1.3: a compaction's summary grows by appends, and `Compacted`
+    /// sets its status and facts.
+    #[test]
+    fn a_compaction_grows_by_appends_and_compacted_sets_its_status() {
+        let transcript = fold(&[
+            added(1, compaction("")),
+            appended(1, "The user "),
+            appended(1, "asked for notes."),
+            compacted(1, CompactionStatus::Completed, false),
+        ])
+        .unwrap();
+        let Some(Entry::Compaction { status, facts, summary, .. }) = transcript.entry(EntryId(1)) else {
+            panic!("no compaction entry")
+        };
+        assert_eq!(status, &CompactionStatus::Completed);
+        assert_eq!(facts.before, Some(180_000));
+        assert_eq!(summary, "The user asked for notes.");
+        assert_eq!(transcript.encoded_len(), measured(&transcript));
+    }
+
+    /// Task 1.3: a summary replacement clears the summary, then appends
+    /// the new one; an error is set and cleared with the status.
+    #[test]
+    fn a_cleared_summary_is_replaced_by_the_appends_after_it() {
+        let failed = Event::Compacted {
+            id: EntryId(1),
+            status: CompactionStatus::Failed,
+            facts: CompactionFacts::default(),
+            error: Some("context too large".into()),
+            clear_summary: false,
+        };
+        let mut transcript = fold(&[added(1, compaction("old summary")), failed]).unwrap();
+        let Some(Entry::Compaction { error, facts, .. }) = transcript.entry(EntryId(1)) else {
+            panic!("no compaction entry")
+        };
+        assert_eq!((error.as_deref(), facts.is_empty()), (Some("context too large"), true));
+        transcript.apply(&compacted(1, CompactionStatus::Completed, true)).unwrap();
+        transcript.apply(&appended(1, "new summary")).unwrap();
+        let Some(Entry::Compaction { error, summary, .. }) = transcript.entry(EntryId(1)) else {
+            panic!("no compaction entry")
+        };
+        assert_eq!((error, summary.as_str()), (&None, "new summary"));
+        assert_eq!(transcript.encoded_len(), measured(&transcript));
+    }
+
+    /// Task 1.3: a `Compacted` for another kind of entry is refused,
+    /// changing nothing.
+    #[test]
+    fn a_compacted_of_another_kind_is_refused() {
+        let transcript = fold(&[added(1, agent("ok")), added(2, Entry::Failure(failure(1, Severity::Error, "x")))]).unwrap();
+        for id in [1, 2] {
+            let mut copy = transcript.clone();
+            assert_eq!(
+                copy.apply(&compacted(id, CompactionStatus::Completed, false)),
+                Err(FoldError::NotACompaction { id: EntryId(id) })
+            );
+            assert_eq!(copy, transcript);
+        }
+        assert_eq!(
+            transcript.clone().apply(&compacted(3, CompactionStatus::Completed, false)),
+            Err(FoldError::UnknownEntry { id: EntryId(3) })
+        );
+    }
+
+    /// Task 1.3: a replay and a page of a compaction whose summary passes a
+    /// chunk fold to the same entry.
+    #[test]
+    fn a_page_and_a_replay_of_a_compaction_fold_to_the_same_entry() {
+        let summary = "é summary ".repeat(TEXT_CHUNK / 5);
+        let mut log = fold(&[added(1, agent("before")), added(2, compaction(""))]).unwrap();
+        for piece in chunks(&summary) {
+            log.apply(&appended(2, piece)).unwrap();
+        }
+        log.apply(&compacted(2, CompactionStatus::Completed, false)).unwrap();
+        let replay = log.replay();
+        assert!(
+            replay.iter().filter(|event| matches!(event, Event::Appended { id: EntryId(2), .. })).count() > 0,
+            "the summary is split"
+        );
+        assert_eq!(fold(&replay).unwrap(), log);
+        let page = fold(&log.page(1)).unwrap();
+        assert_eq!(page.entry(EntryId(2)), log.entry(EntryId(2)));
+        assert_eq!(page.window().map(|window| window.from), Some(EntryId(2)));
+    }
+
+    fn suggested(text: Option<&str>) -> Event {
+        Event::Suggested {
+            text: text.map(Into::into),
+        }
+    }
+
+    /// Task 1.4: `Suggested` sets the prediction, a later one replaces it,
+    /// and one without text clears it.
+    #[test]
+    fn suggested_sets_replaces_and_clears_the_prediction() {
+        let mut transcript = Transcript::new();
+        assert_eq!(transcript.suggestion(), None);
+        transcript.apply(&suggested(Some("Run the tests"))).unwrap();
+        assert_eq!(transcript.suggestion(), Some("Run the tests"));
+        transcript.apply(&suggested(Some("Commit it"))).unwrap();
+        assert_eq!(transcript.suggestion(), Some("Commit it"));
+        transcript.apply(&suggested(None)).unwrap();
+        assert_eq!(transcript.suggestion(), None);
+    }
+
+    /// Task 1.4: the prediction is in a replay and in a page after the
+    /// window, outside the budget; none adds no event.
+    #[test]
+    fn the_prediction_is_carried_in_a_replay_and_a_page() {
+        let mut log = long(6, 100);
+        assert!(!log.replay().iter().any(|event| matches!(event, Event::Suggested { .. })));
+        log.apply(&suggested(Some("Run the tests"))).unwrap();
+        assert_eq!(log.replay().last(), Some(&suggested(Some("Run the tests"))));
+        let page = log.page(1);
+        assert!(matches!(page.first(), Some(Event::Window { .. })), "{page:?}");
+        let copy = fold(&page).unwrap();
+        assert!(copy.window().is_some());
+        assert_eq!(copy.suggestion(), Some("Run the tests"));
+        assert_eq!(fold(&log.replay()).unwrap(), log);
+        // A fetch carries entries only.
+        let fetched = log.fetch(copy.window().map_or(EntryId(1), |window| window.from), PAGE_BYTES);
+        assert!(!fetched.events.iter().any(|event| matches!(event, Event::Suggested { .. })));
+    }
+
+    /// Task 1.5: a tool change's hint replaces the entry's, and one without
+    /// it keeps it.
+    #[test]
+    fn a_tool_change_without_a_hint_keeps_the_entrys() {
+        let hint = ToolHint::Command {
+            description: "Run the tests".into(),
+        };
+        let with_hint = |hint: Option<ToolHint>| Event::ToolChanged {
+            id: EntryId(1),
+            title: None,
+            kind: None,
+            status: Some(ToolStatus::Completed),
+            locations: None,
+            input: None,
+            result: None,
+            more: None,
+            hint,
+        };
+        let transcript = fold(&[added(1, tool("c1")), with_hint(Some(hint.clone())), with_hint(None)]).unwrap();
+        let Some(Entry::Tool { hint: kept, status, .. }) = transcript.entry(EntryId(1)) else {
+            panic!("no tool entry")
+        };
+        assert_eq!((kept, status), (&Some(hint), &ToolStatus::Completed));
+        assert_eq!(transcript.encoded_len(), measured(&transcript));
+        assert_eq!(fold(&transcript.replay()).unwrap(), transcript);
     }
 }

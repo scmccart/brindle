@@ -452,6 +452,8 @@ mod tests {
             locations: locations.clone(),
             input: Some(quotes(RAW_LIMIT)),
             result: Some(quotes(RAW_LIMIT)),
+            // agents-air-extensions: group 2 (2.3) bounds a hint's fields.
+            hint: None,
         };
         let output = ToolItem::Output(Output {
             command: Some(field.clone()),
@@ -500,6 +502,8 @@ mod tests {
                 input: Some(Some(quotes(RAW_LIMIT))),
                 result: Some(Some(quotes(RAW_LIMIT))),
                 more: Some(u32::MAX),
+                // agents-air-extensions: group 2 (2.3).
+                hint: None,
             }),
             ("one output", Event::ToolItems { id, from: u32::MAX, items: vec![output] }),
             ("small items", Event::ToolItems { id, from: u32::MAX, items: small }),
@@ -514,6 +518,8 @@ mod tests {
                 entry: Entry::Permission {
                     call: Some(field.clone()),
                     title: field.clone(),
+                    // agents-air-extensions: group 2 (2.3).
+                    description: None,
                     options,
                     outcome: Some(PermissionOutcome::Selected { option: quotes(MAX_PERMISSION_ID) }),
                 },
@@ -716,10 +722,12 @@ mod tests {
                 locations: Vec::new(),
                 input: None,
                 result: None,
+                hint: None,
             },
             Entry::Permission {
                 call: None,
                 title: String::new(),
+                description: None,
                 options: Vec::new(),
                 outcome: Some(PermissionOutcome::Cancelled),
             },
@@ -744,7 +752,9 @@ mod tests {
                         | Entry::Agent { .. }
                         | Entry::Thought { .. } | Entry::Relayed { .. }
                         | Entry::Permission { .. }
-                        | Entry::Notice { .. } => 0,
+                        | Entry::Notice { .. }
+                        | Entry::Failure(_)
+                        | Entry::Compaction { .. } => 0,
                     })
                     .sum::<usize>();
             assert!(stored <= 2 * log.encoded_len(), "{entry:?}: {stored} stored, {} measured", log.encoded_len());
@@ -1007,7 +1017,10 @@ mod tests {
             | Event::Commands { .. }
             | Event::Options { .. }
             | Event::Plan { .. }
-            | Event::PlanRemoved { .. } => None,
+            | Event::PlanRemoved { .. }
+            | Event::Revised { .. }
+            | Event::Compacted { .. }
+            | Event::Suggested { .. } => None,
         }
     }
 
@@ -1077,7 +1090,9 @@ mod tests {
                         | Entry::Thought { .. } | Entry::Relayed { .. }
                         | Entry::Tool { .. }
                         | Entry::Permission { .. }
-                        | Entry::Notice { .. } => None,
+                        | Entry::Notice { .. }
+                        | Entry::Failure(_)
+                        | Entry::Compaction { .. } => None,
                     });
                     let command = match (waiting, s.transcript().slot()) {
                         (Some((entry, option)), _) => Command::Answer { entry, option },

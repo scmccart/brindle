@@ -847,11 +847,11 @@ mod tests {
     use super::*;
 
     fn command(name: &str, description: &str, hint: Option<&str>) -> SlashCommand {
-        SlashCommand { name: name.into(), description: description.into(), hint: hint.map(Into::into) }
+        SlashCommand { name: name.into(), description: description.into(), hint: hint.map(Into::into), skill: None }
     }
 
     fn choice(value: &str, name: &str) -> OptionChoice {
-        OptionChoice { value: value.into(), name: name.into(), description: None, group: None }
+        OptionChoice { value: value.into(), name: name.into(), description: None, group: None, efforts: None, mode: None }
     }
 
     fn select(id: &str, name: &str, category: OptionCategory, current: &str, choices: Vec<OptionChoice>) -> SessionOption {
@@ -862,6 +862,7 @@ mod tests {
             category,
             kind: OptionControl::Select { current: current.into(), choices },
             default: None,
+            recommended: None,
         }
     }
 
@@ -873,6 +874,7 @@ mod tests {
             category: OptionCategory::Other { name: "speed".into() },
             kind: OptionControl::Toggle { on },
             default: None,
+            recommended: None,
         }
     }
 
@@ -1242,10 +1244,10 @@ mod tests {
     #[test]
     fn a_selects_menu_groups_its_choices_and_marks_the_current_one() {
         let choices = vec![
-            OptionChoice { value: "auto".into(), name: "Auto".into(), description: None, group: None },
-            OptionChoice { value: "opus".into(), name: "Opus".into(), description: Some("Best".into()), group: Some("Anthropic".into()) },
-            OptionChoice { value: "gpt".into(), name: "GPT".into(), description: None, group: Some("OpenAI".into()) },
-            OptionChoice { value: "sonnet".into(), name: "Sonnet".into(), description: None, group: Some("Anthropic".into()) },
+            OptionChoice { value: "auto".into(), name: "Auto".into(), description: None, group: None, efforts: None, mode: None },
+            OptionChoice { value: "opus".into(), name: "Opus".into(), description: Some("Best".into()), group: Some("Anthropic".into()), efforts: None, mode: None },
+            OptionChoice { value: "gpt".into(), name: "GPT".into(), description: None, group: Some("OpenAI".into()), efforts: None, mode: None },
+            OptionChoice { value: "sonnet".into(), name: "Sonnet".into(), description: None, group: Some("Anthropic".into()), efforts: None, mode: None },
         ];
         let row = |value: &str, name: &str, description: Option<&str>, current: bool| MenuRow::Choice {
             value: value.into(),
@@ -1279,10 +1281,10 @@ mod tests {
         grouped.kind = OptionControl::Select {
             current: "sonnet".into(),
             choices: vec![
-                OptionChoice { value: "auto".into(), name: "Auto".into(), description: None, group: None },
-                OptionChoice { value: "opus".into(), name: "Opus".into(), description: Some("Best".into()), group: Some("Anthropic".into()) },
-                OptionChoice { value: "gpt".into(), name: "GPT".into(), description: None, group: Some("OpenAI".into()) },
-                OptionChoice { value: "sonnet".into(), name: "Sonnet".into(), description: None, group: Some("Anthropic".into()) },
+                OptionChoice { value: "auto".into(), name: "Auto".into(), description: None, group: None, efforts: None, mode: None },
+                OptionChoice { value: "opus".into(), name: "Opus".into(), description: Some("Best".into()), group: Some("Anthropic".into()), efforts: None, mode: None },
+                OptionChoice { value: "gpt".into(), name: "GPT".into(), description: None, group: Some("OpenAI".into()), efforts: None, mode: None },
+                OptionChoice { value: "sonnet".into(), name: "Sonnet".into(), description: None, group: Some("Anthropic".into()), efforts: None, mode: None },
             ],
         };
         let options = [toggle("fast", "Fast mode", false), grouped, mode()];

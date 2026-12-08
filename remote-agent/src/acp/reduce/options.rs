@@ -79,6 +79,8 @@ fn bounded_commands(offered: Vec<SlashCommand>) -> Vec<SlashCommand> {
             name: command.name,
             description: trimmed(&command.description, MAX_OPTION_DESCRIPTION),
             hint: command.hint.map(|hint| trimmed(&hint, MAX_OPTION_NAME)),
+            // agents-air-extensions: group 3 (3.2) keeps a skill's mark.
+            skill: None,
         };
         let grown = len.saturating_add(encoded_len(serde_json::to_vec(&command)).saturating_add(1));
         if grown > TEXT_CHUNK {
@@ -126,6 +128,10 @@ fn bounded_options(offered: Vec<OfferedOption>) -> (Vec<SessionOption>, BTreeMap
                             .description
                             .map(|text| trimmed(&text, MAX_OPTION_DESCRIPTION)),
                         group: choice.group.map(|group| trimmed(&group, MAX_OPTION_NAME)),
+                        // agents-air-extensions: group 3 (3.2, 3.10) keeps a
+                        // choice's efforts and mode kind.
+                        efforts: None,
+                        mode: None,
                     })
                     .collect();
                 OptionControl::Select { current, choices }
@@ -150,6 +156,8 @@ fn bounded_options(offered: Vec<OfferedOption>) -> (Vec<SessionOption>, BTreeMap
             category,
             kind,
             default: None,
+            // agents-air-extensions: group 3 (3.10) keeps the recommendation.
+            recommended: None,
         };
         // One that doesn't fit is left out; a smaller one after it may.
         let grown = len.saturating_add(encoded_len(serde_json::to_vec(&option)).saturating_add(1));
@@ -654,7 +662,9 @@ mod tests {
                     | Entry::Agent { .. }
                     | Entry::Thought { .. } | Entry::Relayed { .. }
                     | Entry::Tool { .. }
-                    | Entry::Permission { .. } => None,
+                    | Entry::Permission { .. }
+                    | Entry::Failure(_)
+                    | Entry::Compaction { .. } => None,
                 })
                 .collect()
         };

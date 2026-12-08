@@ -86,7 +86,7 @@ mod tests {
         else {
             unreachable!()
         };
-        Entry::Tool { call, title, kind, status, content, more: 0, locations: Vec::new(), input: None, result: None }
+        Entry::Tool { call, title, kind, status, content, more: 0, locations: Vec::new(), input: None, result: None, hint: None }
     }
 
     fn entries() -> Vec<(EntryId, Entry)> {

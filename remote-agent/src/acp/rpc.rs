@@ -479,10 +479,7 @@ mod tests {
         let plain = text(&Rpc::new().initialize_offering("0.3.0", false)).to_owned();
         assert_eq!(
             offered,
-            plain.replace(
-                r#""session":{"configOptions":{"boolean":{}}},"plan":{}}"#,
-                r#""session":{"configOptions":{"boolean":{}}},"plan":{},"terminal":true}"#
-            )
+            plain.replace(r#""plan":{},"_meta""#, r#""plan":{},"terminal":true,"_meta""#)
         );
         assert_ne!(offered, plain);
         assert_eq!(plain, text(&Rpc::new().initialize("0.3.0")));
@@ -495,22 +492,28 @@ mod tests {
     fn initialize_asks_for_version_1_advertising_auth_terminal_and_boolean_options() {
         let mut rpc = Rpc::new();
         // The capture's line, from before the boolean capability
-        // (`agents-commands`) and the plan one (`agents-plans`), with them
-        // added beside `auth`.
+        // (`agents-commands`), the plan one (`agents-plans`), and the
+        // compaction, predicted prompt and AIR ones
+        // (`agents-air-extensions`), with them added beside `auth`.
         let earlier = captured(CLAUDE_AUTH, r#"{"jsonrpc":"2.0","id":1,"method":"initialize""#);
         assert_eq!(
             text(&rpc.initialize("0.3.0")),
             earlier.replace(
                 r#"{"auth":{"terminal":true}}"#,
-                r#"{"auth":{"terminal":true},"session":{"configOptions":{"boolean":{}}},"plan":{}}"#
+                r#"{"auth":{"terminal":true},"session":{"configOptions":{"boolean":{}},"compaction":{},"promptSuggestions":{}},"plan":{},"_meta":{"jetbrains":{"air":{"version":1,"capabilities":["diffPatch","sessionFailure","recommendedValue","loadReplayEnd"]}}}}"#
             )
         );
         assert_eq!(
             text(&Rpc::new().initialize("1.2.3")),
             "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\
-             \"clientCapabilities\":{\"auth\":{\"terminal\":true},\"session\":{\"configOptions\":{\"boolean\":{}}},\"plan\":{}},\
+             \"clientCapabilities\":{\"auth\":{\"terminal\":true},\
+             \"session\":{\"configOptions\":{\"boolean\":{}},\"compaction\":{},\"promptSuggestions\":{}},\"plan\":{},\
+             \"_meta\":{\"jetbrains\":{\"air\":{\"version\":1,\
+             \"capabilities\":[\"diffPatch\",\"sessionFailure\",\"recommendedValue\",\"loadReplayEnd\"]}}}},\
              \"clientInfo\":{\"name\":\"brindle\",\"version\":\"1.2.3\"}}}\n"
         );
+        let value: Value = serde_json::from_str(text(&Rpc::new().initialize("1.2.3"))).unwrap_or_default();
+        assert_eq!(value["params"]["clientCapabilities"]["_meta"]["jetbrains"]["air"]["version"], json!(1));
     }
 
     #[test]

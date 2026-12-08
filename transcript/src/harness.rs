@@ -40,6 +40,7 @@ pub(crate) fn changed(
         input: None,
         result: None,
         more: None,
+        hint: None,
     }
 }
 
@@ -47,6 +48,7 @@ pub(crate) fn permission() -> Entry {
     Entry::Permission {
         call: Some("call_1".into()),
         title: "Write notes.md".into(),
+        description: None,
         options: vec![
             PermissionOption {
                 id: "allow-once".into(),
@@ -240,6 +242,7 @@ pub(crate) fn compact() -> SlashCommand {
         name: "compact".into(),
         description: "Free up context".into(),
         hint: Some("<instructions>".into()),
+        skill: None,
     }
 }
 
@@ -257,16 +260,21 @@ pub(crate) fn mode_option(current: &str) -> SessionOption {
                     name: "Ask".into(),
                     description: Some("Asks first".into()),
                     group: None,
+                    efforts: None,
+                    mode: None,
                 },
                 OptionChoice {
                     value: "code".into(),
                     name: "Code".into(),
                     description: None,
                     group: Some("Edits".into()),
+                    efforts: None,
+                    mode: None,
                 },
             ],
         },
         default: None,
+        recommended: None,
     }
 }
 
@@ -280,6 +288,7 @@ pub(crate) fn fast_option() -> SessionOption {
         },
         kind: OptionControl::Toggle { on: false },
         default: None,
+        recommended: None,
     }
 }
 

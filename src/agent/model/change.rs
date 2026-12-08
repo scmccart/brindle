@@ -337,7 +337,9 @@ impl ChatModel {
                     | Entry::Agent { .. }
                     | Entry::Thought { .. } | Entry::Relayed { .. }
                     | Entry::Permission { .. }
-                    | Entry::Notice { .. } => Vec::new(),
+                    | Entry::Notice { .. }
+                    | Entry::Failure(_)
+                    | Entry::Compaction { .. } => Vec::new(),
                 })
                 .collect();
             self.undrawn = Undrawn { all: true, texts, rows: Rows::All, thoughts: true, ..Undrawn::default() };
@@ -648,7 +650,16 @@ impl ChatModel {
     fn render_text(&mut self, id: EntryId, item: usize) {
         let source = match self.held(id) {
             Some(Entry::Tool { content, .. }) => content.get(item).and_then(text_of).map(str::to_string),
-            Some(Entry::User { .. } | Entry::Agent { .. } | Entry::Thought { .. } | Entry::Relayed { .. } | Entry::Permission { .. } | Entry::Notice { .. })
+            Some(
+                Entry::User { .. }
+                | Entry::Agent { .. }
+                | Entry::Thought { .. }
+                | Entry::Relayed { .. }
+                | Entry::Permission { .. }
+                | Entry::Notice { .. }
+                | Entry::Failure(_)
+                | Entry::Compaction { .. },
+            )
             | None => None,
         };
         let Some(source) = source else {
@@ -711,7 +722,15 @@ impl ChatModel {
                 }
                 return splices;
             }
-            Entry::User { .. } | Entry::Thought { .. } | Entry::Relayed { .. } | Entry::Notice { .. } => (range, self.draw_entry(id, entry, open)),
+            // agents-air-extensions: group 4 (4.3) draws a revised failure
+            // and a grown compaction; each is drawn whole again, as a
+            // notice is.
+            Entry::User { .. }
+            | Entry::Thought { .. }
+            | Entry::Relayed { .. }
+            | Entry::Notice { .. }
+            | Entry::Failure(_)
+            | Entry::Compaction { .. } => (range, self.draw_entry(id, entry, open)),
         };
         let count = fresh.len();
         self.blocks.splice(range.clone(), fresh);
@@ -870,7 +889,7 @@ mod tests {
     fn asked_tool(zone: &mut Zone, output: &str) {
         running_tool(zone, output);
         let Entry::Permission { title, options, outcome, .. } = permission("Run it") else { unreachable!() };
-        zone.feed(&[added(3, Entry::Permission { call: Some("c1".into()), title, options, outcome })]);
+        zone.feed(&[added(3, Entry::Permission { call: Some("c1".into()), title, description: None, options, outcome })]);
         assert!(hidden(&zone.model, 2), "the request stands in its place");
     }
 
@@ -1210,7 +1229,7 @@ mod tests {
                 4 => {
                     let Entry::Permission { title, options, outcome, .. } = permission("May I?") else { unreachable!() };
                     pending.push(id);
-                    Some(added(id, Entry::Permission { call: Some(format!("c{}", next(3))), title, options, outcome }))
+                    Some(added(id, Entry::Permission { call: Some(format!("c{}", next(3))), title, description: None, options, outcome }))
                 }
                 5 => {
                     let held: Vec<u64> = pending.iter().copied().filter(|p| *p >= first).collect();

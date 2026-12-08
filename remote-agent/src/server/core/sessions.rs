@@ -2290,6 +2290,7 @@ mod tests {
                     args: Vec::new(),
                     env: Default::default(),
                     terminals: false,
+                    suggestions: Default::default(),
                 },
                 cwd: "/w".into(),
             },

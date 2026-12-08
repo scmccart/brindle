@@ -1557,7 +1557,10 @@ impl Step<'_> {
             | Event::Options { .. }
             | Event::Plan { .. }
             | Event::PlanRemoved { .. }
-            | Event::Window { .. } => return,
+            | Event::Window { .. }
+            | Event::Revised { .. }
+            | Event::Compacted { .. }
+            | Event::Suggested { .. } => return,
         };
         self.out.events.push(event);
         self.s.process.book.forget_through(through);
@@ -1632,8 +1635,11 @@ fn oversized(event: &Event, len: usize, limit: usize) -> String {
         | Event::ToolChanged { id, .. }
         | Event::ToolItems { id, .. }
         | Event::ToolOutput { id, .. }
-        | Event::Answered { id, .. } => Some((*id, None)),
-        Event::Queue { .. }
+        | Event::Answered { id, .. }
+        | Event::Revised { id, .. }
+        | Event::Compacted { id, .. } => Some((*id, None)),
+        Event::Suggested { .. }
+        | Event::Queue { .. }
         | Event::Turn { .. }
         | Event::Agent { .. }
         | Event::Conversation { .. }
@@ -1660,7 +1666,10 @@ fn oversized(event: &Event, len: usize, limit: usize) -> String {
 fn text_len(entry: &Entry) -> Option<usize> {
     match entry {
         Entry::User { text, .. } | Entry::Agent { text, .. } | Entry::Thought { text } | Entry::Relayed { text } => Some(text.len()),
-        Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => None,
+        // agents-air-extensions: group 3 (3.13) grows a compaction's summary
+        // through the chunk run; until then neither new kind is a text entry
+        // here.
+        Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } | Entry::Failure(_) | Entry::Compaction { .. } => None,
     }
 }
 
@@ -2490,6 +2499,54 @@ mod tests {
                 agent.turn_state()
             );
             assert!(agent.s.rpc().outgoing().is_empty(), "{name}");
+        }
+    }
+
+    // --- the AIR captures (`agents-air-extensions` task 1.1) ---------------
+
+    /// claude-agent-acp 0.115.1 with the AIR declaration, and (`-old-`)
+    /// with the one before it, through `scripts/capture-air.py`'s scenarios.
+    const AIR_CAPTURES: [(&str, &[u8]); 14] = [
+        ("air-bash", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-bash.log")),
+        ("air-compact", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-compact.log")),
+        ("air-edit-write", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-edit-write.log")),
+        ("air-mcp-skill", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-mcp-skill.log")),
+        ("air-options", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-options.log")),
+        ("air-plan", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-plan.log")),
+        ("air-suggestion", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-suggestion.log")),
+        ("air-old-bash", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-old-bash.log")),
+        ("air-old-compact", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-old-compact.log")),
+        ("air-old-edit-write", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-old-edit-write.log")),
+        ("air-old-mcp-skill", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-old-mcp-skill.log")),
+        ("air-old-options", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-old-options.log")),
+        ("air-old-plan", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-old-plan.log")),
+        ("air-old-suggestion", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-old-suggestion.log")),
+    ];
+
+    /// Each AIR capture replays through the capture reader with no fault,
+    /// its session ready and its last turn ended.
+    #[test]
+    fn every_air_capture_replays() {
+        for (name, log) in AIR_CAPTURES {
+            // The script ran in a Windows temp directory, and mcp-skill
+            // named its MCP server: the core sends neither.
+            let log: Vec<u8> = log
+                .split(|b| *b == b'\n')
+                .map(|line| match line.strip_prefix(b"c>a\t").map(serde_json::from_slice::<Value>) {
+                    Some(Ok(mut sent)) if sent["method"] == "session/new" => {
+                        sent["params"] = json!({"cwd": "/home/user/scratch", "mcpServers": []});
+                        [&b"c>a\t"[..], sent.to_string().as_bytes()].concat()
+                    }
+                    _ => line.to_vec(),
+                })
+                .collect::<Vec<_>>()
+                .join(&b'\n');
+            let agent = replay(&log, |_| {});
+            assert!(matches!(agent.s.phase(), Phase::Ready { .. }), "{name}: {:?}", agent.s.phase());
+            // The options scenario sends no prompt.
+            let ended = matches!(agent.turn_state(), TurnState::Ended { .. });
+            let idle = name.ends_with("options") && matches!(agent.turn_state(), TurnState::Idle);
+            assert!(ended || idle, "{name}: {:?}", agent.turn_state());
         }
     }
 

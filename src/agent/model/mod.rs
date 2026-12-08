@@ -154,7 +154,13 @@ impl RenderStats {
     fn rendered_entry(&mut self, entry: &Entry) {
         match entry {
             Entry::Agent { text, .. } | Entry::Thought { text } => self.rendered(text),
-            Entry::User { .. } | Entry::Relayed { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => {}
+            Entry::User { .. }
+            | Entry::Relayed { .. }
+            | Entry::Tool { .. }
+            | Entry::Permission { .. }
+            | Entry::Notice { .. }
+            | Entry::Failure(_)
+            | Entry::Compaction { .. } => {}
         }
     }
 }

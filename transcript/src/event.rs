@@ -301,13 +301,23 @@ pub enum Entry {
         input: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         result: Option<String>,
+        /// What the agent said of the call beyond its title (AIR's tool
+        /// call hints; OpenSpec change `agents-air-extensions`, decision 9);
+        /// left out when unset.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hint: Option<ToolHint>,
     },
     /// A permission request and, once answered, its outcome. `call` is the
-    /// tool call it asks about, when the agent named one.
+    /// tool call it asks about, when the agent named one. `description` is
+    /// what the agent said of the request beside its title (AIR's
+    /// permission presentation; `agents-air-extensions`, decision 6), left
+    /// out when unset.
     Permission {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         call: Option<String>,
         title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
         #[serde(default)]
         options: Vec<PermissionOption>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -324,6 +334,137 @@ pub enum Entry {
         #[serde(default, skip_serializing_if = "NoticeWeight::is_normal")]
         weight: NoticeWeight,
         text: String,
+    },
+    /// A failure the agent reported (AIR's `sessionFailure`; OpenSpec
+    /// change `agents-air-extensions`, decision 7): one incident, whose
+    /// later revisions replace it in place ([`Event::Revised`]).
+    Failure(Failure),
+    /// A compaction of the conversation's context (ACP's
+    /// `compaction_update`; `agents-air-extensions`, decision 11), by the
+    /// agent's id for it: where it is, what the agent said of it, its error
+    /// when it failed, and its summary, grown by [`Event::Appended`]. The
+    /// facts and error are left out when unset.
+    Compaction {
+        compaction: String,
+        status: CompactionStatus,
+        #[serde(default, skip_serializing_if = "CompactionFacts::is_empty")]
+        facts: CompactionFacts,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+        // Always encoded, as a text entry's text is, so an `Appended` grows
+        // the log's measure by its escaped length alone.
+        #[serde(default)]
+        summary: String,
+    },
+}
+
+/// A failure the agent reported (OpenSpec change `agents-air-extensions`,
+/// decision 7): its incident (the agent's id for it) and revision (from 1),
+/// what kind of failure it is and how bad, what is shown of it, the agent's
+/// own reason (kept, not drawn), and the actions it offers that Brindle
+/// knows, in the agent's order without repeats. The details, reason and
+/// actions are left out when unset or empty.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Failure {
+    pub incident: String,
+    pub revision: u64,
+    pub category: FailureCategory,
+    pub severity: Severity,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<FailureAction>,
+}
+
+/// What kind of failure the agent reported; one Brindle doesn't know is
+/// [`FailureCategory::Unknown`] (the reader maps it so).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureCategory {
+    Service,
+    Limit,
+    Request,
+    Connection,
+    Unknown,
+}
+
+/// How bad a reported failure is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    Warning,
+    Error,
+}
+
+/// An action a failure offers: send the turn's prompt again, log in, or
+/// start a new conversation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureAction {
+    Retry,
+    Login,
+    NewSession,
+}
+
+/// Where a compaction is; a status Brindle doesn't know keeps its name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum CompactionStatus {
+    InProgress,
+    Completed,
+    Failed,
+    Cancelled,
+    Other { name: String },
+}
+
+/// What started a compaction; a trigger Brindle doesn't know keeps its
+/// name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "trigger", rename_all = "snake_case")]
+pub enum CompactionTrigger {
+    Manual,
+    Automatic,
+    Idle,
+    Other { name: String },
+}
+
+/// What the agent said of a compaction (AIR's `contextCompaction`): its
+/// trigger, the context's tokens before and after, and how long it took in
+/// milliseconds, each left out when unknown.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompactionFacts {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<CompactionTrigger>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub took_ms: Option<u64>,
+}
+
+impl CompactionFacts {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// What the agent said a tool call is beyond its title (AIR's tool call
+/// hints; OpenSpec change `agents-air-extensions`, decision 9): a command
+/// with its description, an MCP server's tool, or a skill. A call is at
+/// most one of these.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ToolHint {
+    Command { description: String },
+    Mcp { server: String, tool: String },
+    Skill {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
     },
 }
 
@@ -345,7 +486,9 @@ impl Entry {
             | Self::Relayed { .. }
             | Self::Tool { .. }
             | Self::Permission { .. }
-            | Self::Notice { .. } => &[],
+            | Self::Notice { .. }
+            | Self::Failure(_)
+            | Self::Compaction { .. } => &[],
         }
     }
 
@@ -366,7 +509,9 @@ impl Entry {
             | Self::Relayed { .. }
             | Self::Tool { .. }
             | Self::Permission { .. }
-            | Self::Notice { .. } => &[],
+            | Self::Notice { .. }
+            | Self::Failure(_)
+            | Self::Compaction { .. } => &[],
         }
     }
 
@@ -382,6 +527,7 @@ impl Entry {
             locations: Vec::new(),
             input: None,
             result: None,
+            hint: None,
         }
     }
 
@@ -391,8 +537,9 @@ impl Entry {
             Self::User { text, .. }
             | Self::Agent { text, .. }
             | Self::Thought { text }
-            | Self::Relayed { text } => Some(text),
-            Self::Tool { .. } | Self::Permission { .. } | Self::Notice { .. } => None,
+            | Self::Relayed { text }
+            | Self::Compaction { summary: text, .. } => Some(text),
+            Self::Tool { .. } | Self::Permission { .. } | Self::Notice { .. } | Self::Failure(_) => None,
         }
     }
 
@@ -412,6 +559,8 @@ impl Entry {
             Self::Tool { .. } => "tool",
             Self::Permission { .. } => "permission",
             Self::Notice { .. } => "notice",
+            Self::Failure(_) => "failure",
+            Self::Compaction { .. } => "compaction",
         }
     }
 
@@ -1424,6 +1573,17 @@ pub struct SlashCommand {
     pub description: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
+    /// Set when the command runs one of the agent's skills (AIR's command
+    /// `kind`; OpenSpec change `agents-air-extensions`, decision 9); left
+    /// out when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill: Option<SkillMark>,
+}
+
+/// A slash command that is a skill, and the file the skill is kept in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillMark {
+    pub path: String,
 }
 
 /// One of the session's options as the agent offers it (OpenSpec change
@@ -1443,6 +1603,11 @@ pub struct SessionOption {
     /// decision 7); left out when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<OptionDefault>,
+    /// The choice the agent recommends (a choice's value), when it names
+    /// one of the option's choices (AIR's `recommendedValue`; OpenSpec
+    /// change `agents-air-extensions`, decision 4); left out when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended: Option<String>,
 }
 
 /// A select option's `choice` that stands for the agent's default, which
@@ -1491,6 +1656,34 @@ pub struct OptionChoice {
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
+    /// The efforts a model choice runs at (AIR's `reasoningEfforts`;
+    /// OpenSpec change `agents-air-extensions`, decision 4); left out when
+    /// unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub efforts: Option<ChoiceEfforts>,
+    /// What kind of mode a mode choice is (AIR's mode `kind`; decision 9);
+    /// left out when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<ModeKind>,
+}
+
+/// A model choice's efforts: their values, at most [`MAX_CHOICES`], and the
+/// one the agent recommends, which is one of them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChoiceEfforts {
+    pub values: Vec<String>,
+    pub recommended: String,
+}
+
+/// What a mode lets the agent do (AIR's mode `kind`): ask as usual, plan
+/// only, review its own actions, or act without asking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModeKind {
+    Standard,
+    Plan,
+    AutoReview,
+    FullAccess,
 }
 
 /// How many bytes of plans a session holds at most, counted as their
@@ -1608,6 +1801,10 @@ pub enum Event {
         result: Option<Option<String>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         more: Option<u32>,
+        /// The call's hint, when the agent said it again; left out keeps
+        /// the entry's (`agents-air-extensions`, decision 9).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hint: Option<ToolHint>,
     },
     /// A tool call's content from item `from` on is replaced by `items`: a
     /// replaced list is `from: 0`, an appended item `from` the length, and
@@ -1676,6 +1873,32 @@ pub enum Event {
     Plan { plan: Plan },
     /// The plan with this id is gone; nothing when none has it.
     PlanRemoved { id: String },
+    /// A later revision of a failure entry's record, which replaces it in
+    /// place (OpenSpec change `agents-air-extensions`, decision 7). The fold
+    /// refuses it for an entry that isn't a failure, and for a revision not
+    /// above the entry's.
+    Revised { id: EntryId, failure: Failure },
+    /// A compaction entry's status, facts and error as they now are, each
+    /// replacing the last (`agents-air-extensions`, decision 11), and with
+    /// `clear_summary` its summary emptied before the `Appended`s that
+    /// replace it. The facts and error are left out when unset,
+    /// `clear_summary` when false.
+    Compacted {
+        id: EntryId,
+        status: CompactionStatus,
+        #[serde(default, skip_serializing_if = "CompactionFacts::is_empty")]
+        facts: CompactionFacts,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        clear_summary: bool,
+    },
+    /// The session's predicted next prompt (`agents-air-extensions`,
+    /// decision 8); left out, there is none.
+    Suggested {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+    },
 }
 
 impl Event {
@@ -1711,6 +1934,9 @@ impl Event {
             Self::Options { .. } => "options",
             Self::Plan { .. } => "plan",
             Self::PlanRemoved { .. } => "plan_removed",
+            Self::Revised { .. } => "revised",
+            Self::Compacted { .. } => "compacted",
+            Self::Suggested { .. } => "suggested",
         }
     }
 
@@ -2163,6 +2389,7 @@ mod tests {
             }],
             input: Some("{\"path\":\"/p\"}".into()),
             result: Some("ok".into()),
+            hint: None,
         };
         let events = [
             added(1, entry),
@@ -2177,6 +2404,7 @@ mod tests {
                 input: Some(None),
                 result: Some(Some("r".into())),
                 more: Some(0),
+                hint: None,
             },
         ];
         for event in events {

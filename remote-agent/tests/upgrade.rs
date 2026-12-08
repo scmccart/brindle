@@ -523,7 +523,13 @@ fn says(log: &Transcript) -> Vec<String> {
         .filter_map(|(_, entry)| match entry {
             Entry::User { text, .. } => Some(format!("user: {text}")),
             Entry::Agent { text, .. } => Some(format!("agent: {text}")),
-            Entry::Thought { .. } | Entry::Relayed { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => None,
+            Entry::Thought { .. }
+            | Entry::Relayed { .. }
+            | Entry::Tool { .. }
+            | Entry::Permission { .. }
+            | Entry::Notice { .. }
+            | Entry::Failure(_)
+            | Entry::Compaction { .. } => None,
         })
         .collect()
 }
@@ -735,7 +741,14 @@ fn an_upgrade_keeps_a_tool_calls_file_change_and_its_open_output() {
         .entries()
         .filter_map(|(_, entry)| match entry {
             Entry::Tool { content, .. } => Some(content.clone()),
-            Entry::User { .. } | Entry::Agent { .. } | Entry::Thought { .. } | Entry::Relayed { .. } | Entry::Permission { .. } | Entry::Notice { .. } => None,
+            Entry::User { .. }
+            | Entry::Agent { .. }
+            | Entry::Thought { .. }
+            | Entry::Relayed { .. }
+            | Entry::Permission { .. }
+            | Entry::Notice { .. }
+            | Entry::Failure(_)
+            | Entry::Compaction { .. } => None,
         })
         .collect();
     let [edit, run] = &contents[..] else {
@@ -967,7 +980,14 @@ fn an_upgrade_mid_load_leaves_the_next_core_to_finish_it() {
         .entries()
         .filter_map(|(_, entry)| match entry {
             Entry::Notice { text, .. } => Some(text.as_str()),
-            Entry::User { .. } | Entry::Agent { .. } | Entry::Thought { .. } | Entry::Relayed { .. } | Entry::Tool { .. } | Entry::Permission { .. } => None,
+            Entry::User { .. }
+            | Entry::Agent { .. }
+            | Entry::Thought { .. }
+            | Entry::Relayed { .. }
+            | Entry::Tool { .. }
+            | Entry::Permission { .. }
+            | Entry::Failure(_)
+            | Entry::Compaction { .. } => None,
         })
         .collect();
     assert_eq!(notices, ["this continues an earlier conversation; what follows is the agent's replay of it"]);

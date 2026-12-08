@@ -804,7 +804,9 @@ mod tests {
                     | Entry::Agent { .. }
                     | Entry::Thought { .. } | Entry::Relayed { .. }
                     | Entry::Tool { .. }
-                    | Entry::Permission { .. } => None,
+                    | Entry::Permission { .. }
+                    | Entry::Failure(_)
+                    | Entry::Compaction { .. } => None,
                 })
                 .collect()
         };

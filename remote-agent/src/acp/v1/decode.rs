@@ -1154,6 +1154,8 @@ fn config_option(item: &Value) -> Read {
             category,
             kind,
             default: None,
+            // agents-air-extensions: group 3 (3.10) reads the recommendation.
+            recommended: None,
         },
     }))
 }
@@ -1188,6 +1190,10 @@ fn select_choice(item: &Value, value: &str, group: Option<&str>) -> Option<Optio
         name: text("name")?,
         description: optional_text(item, "description").ok()?,
         group: group.map(str::to_owned),
+        // agents-air-extensions: group 3 (3.2, 3.10) reads a choice's efforts
+        // and mode kind.
+        efforts: None,
+        mode: None,
     })
 }
 
@@ -1233,6 +1239,8 @@ fn made(
             category,
             kind: OptionControl::Select { current, choices },
             default: None,
+            // agents-air-extensions: group 3 (3.10) reads the recommendation.
+            recommended: None,
         },
         key,
     }
@@ -1270,6 +1278,8 @@ fn commands(update: &Value) -> Result<Update, BadParams> {
                     .and_then(|input| input.get("hint"))
                     .and_then(Value::as_str)
                     .map(str::to_owned),
+                // agents-air-extensions: group 3 (3.2) reads a skill's mark.
+                skill: None,
             }),
             (None, _) | (_, None) => unreadable += 1,
         }
@@ -2105,16 +2115,19 @@ mod tests {
                     name: "compact".into(),
                     description: "Compacts".into(),
                     hint: Some("<instructions>".into()),
+                    skill: None,
                 },
                 SlashCommand {
                     name: "review".into(),
                     description: "Reviews".into(),
                     hint: None,
+                    skill: None,
                 },
                 SlashCommand {
                     name: "odd".into(),
                     description: "Odd input".into(),
                     hint: None,
+                    skill: None,
                 },
             ]
         );
@@ -2277,18 +2290,24 @@ mod tests {
                         name: "Opus".into(),
                         description: Some("Big".into()),
                         group: Some("Anthropic".into()),
+                        efforts: None,
+                        mode: None,
                     },
                     OptionChoice {
                         value: "sonnet".into(),
                         name: "Sonnet".into(),
                         description: None,
                         group: Some("Anthropic".into()),
+                        efforts: None,
+                        mode: None,
                     },
                     OptionChoice {
                         value: "local".into(),
                         name: "Local".into(),
                         description: None,
                         group: None,
+                        efforts: None,
+                        mode: None,
                     },
                 ],
             }

@@ -25,13 +25,13 @@
 //! |   12 | `STEP_DOWN`     | client → core | `req`                                                          |
 //! |   13 | `REPARENT`      | client → core | `session, hwnd` (reserved; a Linux core refuses it)            |
 //! |   14 | `SET_LAYOUT`    | client → core | `session, layout?` (protocol 3 only)                           |
-//! |   15 | `SPAWN_AGENT`   | client → core | `req, command, args, cwd, env, policy, profile?, conversation?, start?, attachments_dir?, attachments_keep_days?` (protocol 4) |
+//! |   15 | `SPAWN_AGENT`   | client → core | `req, command, args, cwd, env, policy, profile?, conversation?, start?, attachments_dir?, attachments_keep_days?, suggestions?` (protocol 4) |
 //! |   16 | `AGENT_PROMPT`  | client → core | `req, session, text, attachments?` (protocol 4)                |
 //! |   17 | `AGENT_CANCEL`  | client → core | `session` (protocol 4)                                         |
 //! |   18 | `AGENT_PERMISSION` | client → core | `req, session, entry, option?` (protocol 4)                 |
 //! |   19 | `AGENT_UNQUEUE` | client → core | `req, session` (protocol 4)                                    |
 //! |   20 | `AGENT_RESEND`  | client → core | `req, session` (protocol 4)                                    |
-//! |   21 | `AGENT_RESTART` | client → core | `req, session, command, args, env` (protocol 4)                |
+//! |   21 | `AGENT_RESTART` | client → core | `req, session, command, args, env, suggestions?` (protocol 4)  |
 //! |   22 | `AGENT_LOGIN`   | client → core | `req, session, method` (protocol 4)                            |
 //! |   23 | `AGENT_FETCH`   | client → core | `req, session, before, max_bytes` (protocol 4)                 |
 //! |   24 | `AGENT_SET_OPTION` | client → core | `req, session, option, value` (protocol 4)                  |
@@ -41,10 +41,11 @@
 //! |   28 | `AGENT_UPLOAD_CHUNK` | client → core | session, upload, bytes (binary; protocol 4)               |
 //! |   29 | `AGENT_UPLOAD_END` | client → core | `req, session, upload` (protocol 4)                         |
 //! |   31 | `AGENT_LIST`    | client → core | `req, session, cursor?` (protocol 4)                           |
-//! |   64 | `AGENT_CHOOSE`  | client → core | `req, session, conversation?` (protocol 4)                     |
+//! |   64 | `AGENT_CHOOSE`  | client → core | `req, session, conversation?, suggestions?` (protocol 4)       |
 //! |   65 | `AGENT_FIND_FILES` | client → core | `req, session, query` (protocol 4)                          |
 //! |   66 | `AGENT_DISMISS_PLAN` | client → core | `req, session, plan?` (protocol 4)                        |
 //! |   67 | `FIND_DIRS`     | client → core | `req, check?, complete?` (protocol 4)                          |
+//! |   68 | `AGENT_RETRY`   | client → core | `req, session, entry` (protocol 4)                             |
 //! |   32 | `WELCOME`       | core → client | `protocol, core_version, core_build, pid, holder_protocols, find_files?, find_dirs?` |
 //! |   33 | `ERROR`         | core → client | `req?, session?, message`                                      |
 //! |   34 | `SPAWNED`       | core → client | `req, session, pid, key?`                                      |
@@ -241,6 +242,19 @@
 //!   whatever the agent's state. The agent isn't told; the plan stays away
 //!   until the agent sends it changed. `WELCOME` gains no flag: a core
 //!   from before it sends no plans, so its client has none to dismiss.
+//! - AIR extensions (OpenSpec change `agents-air-extensions`, its design
+//!   decision 14, amending protocol 4 in place before it shipped): the
+//!   transcript gains failure and compaction entries, the `revised`,
+//!   `compacted` and `suggested` events, and optional fields, which this
+//!   crate carries without reading. `AGENT_RETRY` → `OK` or `ERROR` asks
+//!   the core to send user entry `entry`'s text and attachments again as a
+//!   new prompt, refused with the reason when the entry isn't a user entry
+//!   the log holds, a turn runs, a prompt waits, or the agent isn't ready;
+//!   only the client that has the session attached may send it.
+//!   `SPAWN_AGENT`'s, `AGENT_CHOOSE`'s and `AGENT_RESTART`'s `suggestions`
+//!   ([`Suggestions`]) turns the predicted next prompt off with `off`; left
+//!   out, it is on, so an older client's requests keep it. `WELCOME` gains
+//!   no flag: Brindle and its core are always the same build's.
 //!
 //! A client below 4 isn't shown agent sessions, and is refused an `ATTACH`
 //! of one with an `ERROR` naming the session. Nothing else differs from
@@ -321,6 +335,8 @@ pub const MSG_AGENT_DISMISS_PLAN: u8 = 66;
 /// Protocol 4 (`agents-directory-picker`), sent only to a core whose
 /// `WELCOME` has `find_dirs`.
 pub const MSG_FIND_DIRS: u8 = 67;
+/// Protocol 4 (`agents-air-extensions`).
+pub const MSG_AGENT_RETRY: u8 = 68;
 pub const MSG_WELCOME: u8 = 32;
 pub const MSG_ERROR: u8 = 33;
 pub const MSG_SPAWNED: u8 = 34;
@@ -689,6 +705,32 @@ pub struct SpawnAgent {
     /// start with an `ERROR` naming it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub cwd_required: bool,
+    /// Whether the agent is asked to predict the next prompt (OpenSpec
+    /// change `agents-air-extensions`, decision 8). Left out, it is.
+    #[serde(default, skip_serializing_if = "Suggestions::is_on")]
+    pub suggestions: Suggestions,
+}
+
+/// Whether an agent session keeps the agent's predicted next prompt
+/// (`SPAWN_AGENT`'s, `AGENT_CHOOSE`'s and `AGENT_RESTART`'s
+/// `suggestions`; OpenSpec change `agents-air-extensions`, decision 8):
+/// with `off`, the server asks the agent not to predict and keeps no
+/// prediction it sends anyway. `on` is left out, so a request that doesn't
+/// say, or comes from a client that predates it, keeps predictions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Suggestions {
+    #[default]
+    On,
+    Off,
+}
+
+impl Suggestions {
+    /// Whether this is the value that encodes as nothing (`serde`'s
+    /// `skip_serializing_if` wants a function).
+    pub fn is_on(&self) -> bool {
+        matches!(self, Self::On)
+    }
 }
 
 /// The most starting values one `SPAWN_AGENT` may carry (as many as a
@@ -750,6 +792,9 @@ pub struct AgentChoose {
     pub session: SessionId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation: Option<String>,
+    /// As [`SpawnAgent::suggestions`] says, for the conversation chosen.
+    #[serde(default, skip_serializing_if = "Suggestions::is_on")]
+    pub suggestions: Suggestions,
 }
 
 /// `AGENT_CONVERSATIONS` (protocol 4): the answer to an `AGENT_LIST`, in the
@@ -801,6 +846,9 @@ pub struct AgentRestart {
     /// as [`SpawnAgent::terminals`] says.
     #[serde(default, skip_serializing_if = "is_false")]
     pub terminals: bool,
+    /// As [`SpawnAgent::suggestions`] says, for the conversation continued.
+    #[serde(default, skip_serializing_if = "Suggestions::is_on")]
+    pub suggestions: Suggestions,
 }
 
 /// `AGENT_LOGIN` (protocol 4): log the agent in with the login method whose
@@ -840,6 +888,16 @@ pub struct AgentDismissPlan {
     pub session: SessionId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
+}
+
+/// `AGENT_RETRY` (protocol 4, OpenSpec change `agents-air-extensions`,
+/// decision 13): send user entry `entry`'s text and attachments again as a
+/// new prompt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentRetry {
+    pub req: RequestId,
+    pub session: SessionId,
+    pub entry: u64,
 }
 
 /// The value an `AGENT_SET_OPTION` sets: one of a select option's choices,
@@ -1582,6 +1640,8 @@ pub enum ToCore {
     AgentDismissPlan(AgentDismissPlan),
     /// Protocol 4, to a core that offers it: look up directories.
     FindDirs(FindDirs),
+    /// Protocol 4: send a user entry's prompt again.
+    AgentRetry(AgentRetry),
 }
 
 impl ToCore {
@@ -1621,6 +1681,7 @@ impl ToCore {
             Self::AgentSetTitle(m) => wire::json(MSG_AGENT_SET_TITLE, m),
             Self::AgentDismissPlan(m) => wire::json(MSG_AGENT_DISMISS_PLAN, m),
             Self::FindDirs(m) => wire::json(MSG_FIND_DIRS, m),
+            Self::AgentRetry(m) => wire::json(MSG_AGENT_RETRY, m),
         }
     }
 
@@ -1672,6 +1733,7 @@ impl ToCore {
                 Self::AgentDismissPlan(wire::from_json("AGENT_DISMISS_PLAN", frame)?)
             }
             MSG_FIND_DIRS => Self::FindDirs(wire::from_json("FIND_DIRS", frame)?),
+            MSG_AGENT_RETRY => Self::AgentRetry(wire::from_json("AGENT_RETRY", frame)?),
             other => return Err(wire::unknown_type("client-to-core", other)),
         })
     }
@@ -1912,6 +1974,7 @@ pub(crate) mod samples {
                 ],
                 terminals: false,
                 cwd_required: false,
+                suggestions: Suggestions::On,
             }),
             ToCore::SpawnAgent(SpawnAgent {
                 req: 15,
@@ -1931,6 +1994,7 @@ pub(crate) mod samples {
                 options: Vec::new(),
                 terminals: true,
                 cwd_required: true,
+                suggestions: Suggestions::Off,
             }),
             ToCore::AgentPrompt(AgentPrompt::text(10, 9, "Write notes.md\n")),
             ToCore::AgentUploadBegin(AgentUploadBegin {
@@ -2003,6 +2067,7 @@ pub(crate) mod samples {
                 args: vec!["@agentclientprotocol/claude-agent-acp".into()],
                 env: BTreeMap::from([("HOME".into(), "/home/u".into())]),
                 terminals: true,
+                suggestions: Suggestions::Off,
             }),
             ToCore::AgentLogin(AgentLogin {
                 req: 17,
@@ -2029,11 +2094,13 @@ pub(crate) mod samples {
                 req: 21,
                 session: 9,
                 conversation: Some("sess-9a".into()),
+                suggestions: Suggestions::Off,
             }),
             ToCore::AgentChoose(AgentChoose {
                 req: 22,
                 session: 9,
                 conversation: None,
+                suggestions: Suggestions::On,
             }),
             ToCore::AgentSetOption(AgentSetOption {
                 req: 23,
@@ -2087,6 +2154,11 @@ pub(crate) mod samples {
                 cwd: Some("/srv/app".into()),
                 cwd_required: true,
                 ..Default::default()
+            }),
+            ToCore::AgentRetry(AgentRetry {
+                req: 31,
+                session: 9,
+                entry: 4,
             }),
         ]
     }

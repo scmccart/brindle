@@ -1639,6 +1639,9 @@ impl Connection {
                 options,
                 terminals,
                 cwd_required,
+                // agents-air-extensions: group 4 (4.7) passes
+                // `[agent] prompt_suggestions`.
+                suggestions: client::Suggestions::On,
             };
             (Waiting::Spawn { sink, reply }, Some(ToCore::SpawnAgent(spawn)))
         })?;
@@ -2725,7 +2728,10 @@ impl Connection {
             | ToCore::AgentFindFiles(client::AgentFindFiles { req, .. })
             | ToCore::FindDirs(client::FindDirs { req, .. })
             | ToCore::AgentSetTitle(client::AgentSetTitle { req, .. })
-            | ToCore::AgentDismissPlan(client::AgentDismissPlan { req, .. }) => Some(*req),
+            | ToCore::AgentDismissPlan(client::AgentDismissPlan { req, .. })
+            // agents-air-extensions: group 5 (5.7) sends it from the alert's
+            // Retry.
+            | ToCore::AgentRetry(client::AgentRetry { req, .. }) => Some(*req),
             // No request id the link has to keep: no answer, or one the
             // management requests wait for themselves.
             ToCore::Hello(_)
@@ -3080,6 +3086,7 @@ fn session_of(message: &ToCore) -> Option<(SessionId, &'static str)> {
         | ToCore::FindDirs(_)
         | ToCore::AgentSetTitle(_)
         | ToCore::AgentDismissPlan(_)
+        | ToCore::AgentRetry(_)
         | ToCore::Hello(_)
         | ToCore::Spawn(_)
         | ToCore::Attach(_)
@@ -3415,7 +3422,9 @@ impl Running {
     pub fn restart(&self, request: AgentRestartRequest) -> Result<RequestId, NotSent> {
         let session = self.id;
         let AgentRestartRequest { command, args, env, terminals } = request;
-        self.agent_request(|req| ToCore::AgentRestart(AgentRestart { req, session, command, args, env, terminals }))
+        // agents-air-extensions: group 4 (4.7) passes `[agent] prompt_suggestions`.
+        let suggestions = client::Suggestions::On;
+        self.agent_request(|req| ToCore::AgentRestart(AgentRestart { req, session, command, args, env, terminals, suggestions }))
     }
 
     /// Logs the agent in with its login method `method` (`AGENT_LOGIN`):
@@ -3490,7 +3499,9 @@ impl Running {
     /// events.
     pub fn choose(&self, conversation: Option<String>) -> Result<RequestId, NotSent> {
         let session = self.id;
-        self.agent_request(|req| ToCore::AgentChoose(client::AgentChoose { req, session, conversation }))
+        // agents-air-extensions: group 4 (4.7) passes `[agent] prompt_suggestions`.
+        let suggestions = client::Suggestions::On;
+        self.agent_request(|req| ToCore::AgentChoose(client::AgentChoose { req, session, conversation, suggestions }))
     }
 
     /// Sets the session option whose id is `option` to `value`
@@ -4126,7 +4137,7 @@ mod tests {
             ..SpawnAgent::default()
         });
         let restart =
-            ToCore::AgentRestart(AgentRestart { req: 6, session: 9, command: "agy".into(), args: Vec::new(), env: own.clone(), terminals: true });
+            ToCore::AgentRestart(AgentRestart { req: 6, session: 9, command: "agy".into(), args: Vec::new(), env: own.clone(), terminals: true, suggestions: client::Suggestions::On });
         assert_eq!(env_of(frame(&restart, None)), own);
         let started = env_of(frame(&agent, Some(&endpoint)));
         assert_eq!((started["PATH"].as_str(), started["MODEL"].as_str()), ("/home/u/.local/bin:/usr/bin", "small"));

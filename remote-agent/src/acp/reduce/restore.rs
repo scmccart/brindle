@@ -261,10 +261,13 @@ mod tests {
                         name: (*name).into(),
                         description: None,
                         group: None,
+                        efforts: None,
+                        mode: None,
                     })
                     .collect(),
             },
             default: None,
+            recommended: None,
         }
     }
 
@@ -276,6 +279,7 @@ mod tests {
             category: OptionCategory::Other { name: "speed".into() },
             kind: OptionControl::Toggle { on },
             default: None,
+            recommended: None,
         }
     }
 

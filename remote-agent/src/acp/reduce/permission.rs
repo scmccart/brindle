@@ -114,7 +114,9 @@ impl Step<'_> {
                     | Entry::Agent { .. }
                     | Entry::Thought { .. } | Entry::Relayed { .. }
                     | Entry::Permission { .. }
-                    | Entry::Notice { .. } => None,
+                    | Entry::Notice { .. }
+                    | Entry::Failure(_)
+                    | Entry::Compaction { .. } => None,
                 }
             })
             .unwrap_or_else(|| "the agent asks for permission".to_owned());
@@ -122,6 +124,9 @@ impl Step<'_> {
         let entry = self.add(Entry::Permission {
             call,
             title,
+            // agents-air-extensions: group 3 (3.5) keeps the record's
+            // description.
+            description: None,
             options,
             outcome: None,
         });
@@ -301,6 +306,7 @@ mod tests {
             Entry::Permission {
                 call: Some("call_1".into()),
                 title: "Write a file".into(),
+                description: None,
                 options: vec![
                     PermissionOption {
                         id: "allow-once".into(),

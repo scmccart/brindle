@@ -327,7 +327,13 @@ fn says(log: &Transcript) -> Vec<String> {
         .filter_map(|(_, entry)| match entry {
             Entry::User { text, .. } => Some(format!("user: {text}")),
             Entry::Agent { text, .. } => Some(format!("agent: {text}")),
-            Entry::Thought { .. } | Entry::Relayed { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => None,
+            Entry::Thought { .. }
+            | Entry::Relayed { .. }
+            | Entry::Tool { .. }
+            | Entry::Permission { .. }
+            | Entry::Notice { .. }
+            | Entry::Failure(_)
+            | Entry::Compaction { .. } => None,
         })
         .collect()
 }
@@ -769,6 +775,8 @@ fn shape(event: &Event) -> String {
             Entry::Tool { call, .. } => format!("tool {call}"),
             Entry::Permission { title, .. } => format!("permission {title}"),
             Entry::Notice { text, .. } => format!("notice {text}"),
+            Entry::Failure(failure) => format!("failure {}", failure.title),
+            Entry::Compaction { compaction, .. } => format!("compaction {compaction}"),
         },
         Event::Appended { text, .. } => format!("appended {text}"),
         Event::Cited { citation, .. } => format!("cited {}", citation.uri),
@@ -796,6 +804,9 @@ fn shape(event: &Event) -> String {
         ),
         Event::Plan { plan } => format!("plan {:?} {}", plan.id, plan_progress(plan)),
         Event::PlanRemoved { id } => format!("plan removed {id:?}"),
+        Event::Revised { failure, .. } => format!("revised {} {}", failure.revision, failure.title),
+        Event::Compacted { status, .. } => format!("compacted {status:?}"),
+        Event::Suggested { text } => format!("suggested {text:?}"),
     }
 }
 
@@ -2131,6 +2142,9 @@ fn kind(event: &Event) -> &'static str {
         Event::Options { .. } => "options",
         Event::Plan { .. } => "plan",
         Event::PlanRemoved { .. } => "plan_removed",
+        Event::Revised { .. } => "revised",
+        Event::Compacted { .. } => "compacted",
+        Event::Suggested { .. } => "suggested",
     }
 }
 

@@ -407,6 +407,16 @@ impl<L: EventLoop> Core<L> {
             ToCore::AgentDismissPlan(dismiss) => {
                 self.client_agent_command(client, AgentCommand::dismiss_plan(dismiss))
             }
+            // agents-air-extensions: group 5 (5.6) routes it to the session's
+            // reducer (3.13); until then it is refused.
+            ToCore::AgentRetry(retry) => self.send_client(
+                client,
+                error(
+                    Some(retry.req),
+                    Some(retry.session),
+                    format!("session {}: AGENT_RETRY isn't taken yet", retry.session),
+                ),
+            ),
         }
     }
 

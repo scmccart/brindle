@@ -24,9 +24,15 @@
 //!   event kinds and the values of every closed enum inside an event are
 //!   protocol 4's, pinned by `tests/fixtures/v4/`. Protocol 4's forms
 //!   freeze with the release that first ships it; until then the `agents-*`
-//!   changes amend them in place (the latest, `agents-ui-reference-gaps`:
+//!   changes amend them in place (`agents-ui-reference-gaps`:
 //!   [`Entry::Relayed`], [`Event::Cited`] with an agent entry's
-//!   `citations`, and [`SessionOption`]'s `default`). Once shipped, an event may only gain
+//!   `citations`, and [`SessionOption`]'s `default`; the latest,
+//!   `agents-air-extensions`, its design decision 14: [`Entry::Failure`]
+//!   and [`Entry::Compaction`], [`Event::Revised`], [`Event::Compacted`]
+//!   and [`Event::Suggested`], and the optional fields `description` on a
+//!   permission, `hint` on a tool call and its change, `recommended` on an
+//!   option, `efforts` and `mode` on a choice, and `skill` on a command).
+//!   Once shipped, an event may only gain
 //!   optional fields, defaulted and omitted when unset;
 //!   [`Event::from_value`] ignores fields it doesn't know, and an unknown
 //!   kind or value is a [`DecodeError`].
@@ -66,6 +72,8 @@ pub use event::{
     Priority, RAW_LIMIT,
     SIGNAL_RESERVE, SessionDetails, SessionOption, SlashCommand, Slot, StopReason, TEXT_CHUNK, ToolItem, ToolKind,
     ToolStatus, TurnState, clean, cleaned_len, item_pieces,
+    ChoiceEfforts, CompactionFacts, CompactionStatus, CompactionTrigger, Failure, FailureAction,
+    FailureCategory, ModeKind, Severity, SkillMark, ToolHint,
 };
 pub use fold::{Activity, FoldError, chunks, escaped_len};
 pub use output::{Output, OutputText};
@@ -119,6 +127,8 @@ pub struct Transcript {
     /// Set by [`Event::Plan`] and [`Event::PlanRemoved`]: the agent's
     /// plans, in the order they were first set, ids unique.
     plans: Vec<Plan>,
+    /// Set by [`Event::Suggested`]: the agent's predicted next prompt.
+    suggestion: Option<String>,
 }
 
 impl Default for Transcript {
@@ -136,6 +146,7 @@ impl Default for Transcript {
             commands: Vec::new(),
             options: Vec::new(),
             plans: Vec::new(),
+            suggestion: None,
         }
     }
 }
