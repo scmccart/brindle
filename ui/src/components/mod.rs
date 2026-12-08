@@ -69,6 +69,7 @@ pub mod radio_group;
 pub mod prompt_input;
 pub mod reasoning;
 pub mod response;
+pub mod scroll_bar;
 pub mod select;
 pub mod separator;
 pub mod sheet;
@@ -105,6 +106,7 @@ pub use response::{
     Code, ColumnAlign, HeadingLevel, Inline, InlineCitation, InlineError, InlineLink, ListItem, ListKind, Piece, PieceEdges, Response,
     RichBlock, RunBase, RunStyle, Span, Table, Task, holds_modifiers, list_marker, spans, text_runs, tooltip_at,
 };
+pub use scroll_bar::{ScrollBar, ScrollBarEvent, ScrollMetrics, Thumb, dragged_offset, thumb_of};
 pub use code_block::{
     COPY_CODE, CodeBlock, CodeBlockSize, CodeLine, CodeLineVariant, SHOW_ALL, code_line_background, whole_pixel_line_height,
 };

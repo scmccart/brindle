@@ -323,6 +323,15 @@ rule, not a convenience.
   border, the ring while focused, the destructive colour when invalid, at
   least 4rem tall, and a press in its padding focuses the area with the
   cursor at the end.
+- **ScrollBar** (`components/scroll_bar.rs`, Scroll Area's scrollbar): a
+  vertical track (`w-2.5`, `p-px`) drawn beside its owner's content, always,
+  so the content's width doesn't change, with a `bg-border rounded-full`
+  thumb while the content is taller than its view. The owner gives
+  `ScrollMetrics { view, content, offset }` and hears `ScrollBarEvent`s: a
+  thumb's drag (`DragStarted`, `DraggedTo { offset }`, `DragEnded`) and a
+  press on the track (`Page { toward_end }`). `thumb_of` (at least 2rem
+  long) and `dragged_offset` are pure. It takes no focus (OpenSpec change
+  `agents-ui-reference-gaps`).
 - **The AI elements** (`components/`), named after shadcn/ui's AI Elements
   and drawn from the tokens; they know nothing of agents:
   - `MessageScroller` (an entity): gpui's `list` with
@@ -769,6 +778,16 @@ Popover:
   focus moving outside closes it. Reason: `Overlay` wraps every view in a
   `FocusScope` (add-brindle-ui design, "Focus scope"). A non-modal variant
   without one hasn't been needed so far.
+
+Scroll Area:
+
+- **The scrollbar is drawn beside the content, not over it, and always.**
+  Reason: gpui has no native scrollbar to hide, and a list's scroll
+  offsets come from `ListState`, so `ScrollBar` is the reference's own
+  drawn scrollbar kept in a gutter, the content's width the same whether
+  the thumb shows (OpenSpec change `agents-ui-reference-gaps`, decision 9).
+  It doesn't fade in on hover or scroll (Radix's `type="hover"`), and a
+  track press pages rather than jumping to the press.
 
 Select:
 
