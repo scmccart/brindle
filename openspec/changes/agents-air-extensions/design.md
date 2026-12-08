@@ -413,6 +413,20 @@ The user accepted (2026-12-06) the side effects of declaring AIR set out in deci
 10. **Approved plans per review (A8).** **Decided (user, 2026-12-06):** as recommended. Was *Recommended:* wait for the capture (task 1.1). If reviews pile up above the prompt, a follow-up dismisses a `plan-mode:` plan once a later one is approved. *Alternative:* add that rule now.
 11. **`agents-ui-reference-gaps` decision 7's wording.** **Decided (user, 2026-12-06):** as recommended: that change's decision 7 and task 2.5 now say that with `recommendedValue` claude-agent-acp removes Claude's `default` rows, so there is nothing to resolve, that this change fills `OptionDefault` only from a model choice's `reasoningEfforts` when an effort `default` row remains (decision 4), and that it adds `SessionOption.recommended`. The amendment was made on 2026-12-06 (task 8.1). *Rejected:* leaving it, noting the difference here only.
 
+## Captures (task 1.1, 2026-12-08)
+
+`scripts/capture-air.py` against claude-agent-acp 0.115.1 on Windows, with this change's declaration and (`-old-`) with today's: `remote-agent/tests/fixtures/acp/claude-agent-acp-0.115.1-air-{edit-write,plan,mcp-skill,bash,compact,options,suggestion}.log` and their `-old-` twins. `limit` and `load` weren't run (the account wasn't at its limit), so no `sessionFailure` record and no `loadReplayEnd` was captured: their readers and tests follow the AIR doc's shapes. The `-old-` runs carry no AIR key anywhere.
+
+What arrived with the declaration:
+- **`diffPatch`** on a `diff` content item's `_meta.jetbrains.air`: `{version: 1, format: "git_patch", text}`, the text a `diff --git` patch whose paths are the file's absolute path (`a/C:/Users/…`), `/dev/null` for a new file. The reader also requires `format` to be `git_patch` (another format is `Unread`).
+- **Permission presentation** on `session/request_permission`'s own `_meta.jetbrains.air.permission` (not the tool call's): `{version: 1, title}`; ExitPlanMode's request is titled `Approve Plan` and its record `Ready to code?`. No description arrived in these runs, and no `defaultToNo`.
+- **A1:** the plan run's Edit permission's `toolCall` held only `toolCallId`, `title` and `rawInput`, no `content`, as decision 2 says. In the edit-write run every Edit and Write ran without asking (the account's own permission settings), so no Write permission was captured.
+- **A8:** one review was approved, giving one `plan_update` with `planId` `plan-mode:<tool call id>`; reviews piling up wasn't seen (open question 10's follow-up stays conditional).
+- **Hints:** a Bash call's `commandTitle` comes on a `tool_call_update` (the first `tool_call` is titled `Terminal` with no hint), so A2's "absent keeps" matters; an MCP call's `mcp: {server, tool}` on its `tool_call` beside the top-level `is_mcp_tool_call`; a Skill call's `skill: {name, path}`.
+- **Compaction:** `compaction_update` `in_progress` (its `contextCompaction` record holding only `version`), then `completed` with the whole `summary` as content blocks, then a second `completed` with no summary and the facts (`trigger: "manual"`, `preTokens`, `postTokens`, `durationMs`). An update without `summary` keeps the summary; facts merge field by field.
+- **Options:** the model option names `recommendedValue: "opus"` and lists no `default` model; modes carry `_meta.jetbrains.air.kind: "standard"`. Without AIR, the list still has `Default (recommended)`.
+- **The predicted prompt:** in two turns no prediction arrived in either form (no `prompt_suggestions_update`, no `_meta.promptSuggestions`). The adapter skips predictions in some states (decision 8's risks), and the account may have them off. The readers follow the doc's and ACP's shapes; the real check is task 7.2's.
+
 ## Risks / Trade-offs
 
 - [The doc is experimental and describes one adapter; a key can move or change shape] → every record is versioned and read leniently, falls back to the standard field, and is pinned by captures from a named adapter version (task 1.1); a capture of a newer version that differs is a reviewable decoder change.
