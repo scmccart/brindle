@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 
 use brindle_remote_protocol::client::{AgentConversation, ListedConversation, SpawnStart, StartingOption};
 
+pub use crate::config::Suggestions;
 use crate::config::{AgentConfig, Profile};
 use crate::server::Host;
 
@@ -175,9 +176,18 @@ pub struct AgentSpawnRequest {
     /// `agents-directory-picker`): a directory a person chose is never
     /// swapped for the home directory.
     pub cwd_required: bool,
+    /// Whether the agent is asked for a predicted next prompt
+    /// (`SPAWN_AGENT`'s `suggestions`, `[agent] prompt_suggestions`;
+    /// OpenSpec change `agents-air-extensions`, decision 8).
+    pub suggestions: Suggestions,
 }
 
 impl AgentSpawnRequest {
+    /// This start asking for predicted prompts as `suggestions` says.
+    pub fn suggesting(self, suggestions: Suggestions) -> Self {
+        Self { suggestions, ..self }
+    }
+
     /// This start in the directory `dir` a person chose: required to be
     /// there, so the server refuses rather than start the agent at home.
     pub fn required(self, dir: String) -> Self {
@@ -214,7 +224,13 @@ impl AgentSpawnRequest {
     /// command, its arguments and its environment. The session keeps its
     /// directory, the conversation's.
     pub fn restart(self) -> AgentRestartRequest {
-        AgentRestartRequest { command: self.command, args: self.args, env: self.env, terminals: self.terminals }
+        AgentRestartRequest {
+            command: self.command,
+            args: self.args,
+            env: self.env,
+            terminals: self.terminals,
+            suggestions: self.suggestions,
+        }
     }
 }
 
@@ -227,6 +243,9 @@ pub struct AgentRestartRequest {
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
     pub terminals: bool,
+    /// `[agent] prompt_suggestions` (OpenSpec change
+    /// `agents-air-extensions`, decision 8).
+    pub suggestions: Suggestions,
 }
 
 /// One page of listed conversations delivered past [`crate::server::SessionSink`],
@@ -324,9 +343,12 @@ mod tests {
             options: vec![StartingOption { option: "mode".into(), value: StartingValue::Text { text: "plan".into() } }],
             terminals: true,
             cwd_required: false,
+            suggestions: Suggestions::On,
         };
         let keeping = Keeping { dir: Some("/att".into()), keep_days: Some(7) };
         assert_eq!(base.clone().keeping(keeping.clone()).keeping, keeping);
+        assert_eq!(base.clone().suggesting(Suggestions::Off).suggestions, Suggestions::Off);
+        assert_eq!(base.clone().suggesting(Suggestions::Off).restart().suggestions, Suggestions::Off, "a restart keeps it");
 
         let chosen = base.clone().required("/srv/app".into());
         assert_eq!((chosen.cwd.as_deref(), chosen.cwd_required), (Some("/srv/app"), true));
@@ -345,7 +367,13 @@ mod tests {
         let restart = base.clone().restart();
         assert_eq!(
             restart,
-            AgentRestartRequest { command: base.command, args: base.args, env: base.env, terminals: true }
+            AgentRestartRequest {
+                command: base.command,
+                args: base.args,
+                env: base.env,
+                terminals: true,
+                suggestions: Suggestions::On
+            }
         );
     }
 }

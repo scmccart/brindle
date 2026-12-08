@@ -12,7 +12,9 @@ use std::sync::Arc;
 use brindle_ui::{Code, Icon, TraceStatus};
 use gpui::SharedString;
 
-use crate::agent::transcript::{DiffLine, Entry, Exit, FileChange, FileOp, Output, ToolItem, ToolKind, ToolStatus};
+use crate::agent::transcript::{
+    DiffLine, Entry, Exit, FileChange, FileOp, Output, ToolHint, ToolItem, ToolKind, ToolStatus,
+};
 pub use crate::config::Shown;
 
 /// The most lines of a diff or an output a pending permission shows
@@ -87,8 +89,8 @@ pub fn has_detail(entry: &Entry) -> bool {
                 || input.is_some()
                 || result.is_some()
         }
-        // agents-air-extensions: group 4 (4.5) opens a compaction's sheet,
-        // which is its own, not a tool's.
+        // A compaction's sheet is its own (`ZoneSheet::Compaction`), not a
+        // tool's.
         Entry::User { .. }
         | Entry::Agent { .. }
         | Entry::Thought { .. }
@@ -501,6 +503,46 @@ pub fn last_exit_failed(entry: &Entry) -> bool {
         Some(Exit::Code { code }) => *code != 0,
         Some(Exit::Signal { .. }) => true,
         None => false,
+    }
+}
+
+/// A tool call line's title (OpenSpec change `agents-air-extensions`,
+/// decision 9; open question 4): a command's description when the agent
+/// gave one (`commandTitle`), else the call's own title. The tool call
+/// sheet's header stays the call's own title, the command.
+pub fn line_title(entry: &Entry) -> String {
+    match entry {
+        Entry::Tool { hint: Some(ToolHint::Command { description }), .. } if !description.trim().is_empty() => {
+            description.clone()
+        }
+        Entry::Tool { title, .. } => title.clone(),
+        Entry::User { .. }
+        | Entry::Agent { .. }
+        | Entry::Thought { .. }
+        | Entry::Relayed { .. }
+        | Entry::Permission { .. }
+        | Entry::Notice { .. }
+        | Entry::Failure(_)
+        | Entry::Compaction { .. } => String::new(),
+    }
+}
+
+/// The icon a hint gives a tool call's line in its kind's place (decision
+/// 9): lucide `plug` for an MCP server's tool, `sparkles` for a skill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HintIcon {
+    Mcp,
+    Skill,
+}
+
+/// The icon tool call `entry`'s hint gives its line, if any; a command's
+/// hint gives none.
+pub fn hint_icon(entry: &Entry) -> Option<HintIcon> {
+    let Entry::Tool { hint: Some(hint), .. } = entry else { return None };
+    match hint {
+        ToolHint::Mcp { .. } => Some(HintIcon::Mcp),
+        ToolHint::Skill { .. } => Some(HintIcon::Skill),
+        ToolHint::Command { .. } => None,
     }
 }
 

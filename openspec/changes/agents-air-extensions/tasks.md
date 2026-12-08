@@ -88,25 +88,25 @@ The user answered design.md's open questions 1 to 11 by 2026-12-06. Before start
 
 ## 4. Pure rules in the app
 
-- [ ] 4.1 `src/agent/model/failure.rs` (pure): `shown_actions(entry, log, zone)`, giving Retry and New conversation on the newest failure only, while no turn runs and the agent is ready, and never Login. Verify unit tests for each rule, an older record, a turn running, and a record with no user entry before it.
-- [ ] 4.2 `src/agent/model/suggestion.rs` (pure): `shown_suggestion(turn, agent, slot, setting, suggestion) -> Option<&str>` (design decision 8: no turn working, blocked or cancelling, the agent ready, the slot empty, the setting on; the input's draft doesn't matter), and the button's one-line label (each run of line breaks a space). Verify unit tests over each turn state, the agent not ready, a queued and a held prompt, the setting off, a draft in the input, and a label of several lines.
-- [ ] 4.3 In `src/agent/model/blocks.rs` and `src/agent/tool.rs`:
+- [x] 4.1 `src/agent/model/failure.rs` (pure): `shown_actions(entry, log, zone)`, giving Retry and New conversation on the newest failure only, while no turn runs and the agent is ready, and never Login. Verify unit tests for each rule, an older record, a turn running, and a record with no user entry before it.
+- [x] 4.2 `src/agent/model/suggestion.rs` (pure): `shown_suggestion(turn, agent, slot, setting, suggestion) -> Option<&str>` (design decision 8: no turn working, blocked or cancelling, the agent ready, the slot empty, the setting on; the input's draft doesn't matter), and the button's one-line label (each run of line breaks a space). Verify unit tests over each turn state, the agent not ready, a queued and a held prompt, the setting off, a draft in the input, and a label of several lines.
+- [x] 4.3 In `src/agent/model/blocks.rs` and `src/agent/tool.rs`:
   - a failure block (severity, title, details, shown actions);
   - a compaction block (the marker's text from status and facts, through the context badge's token format);
   - the pending permission's description joined with the call's summary, `Reason: … · summary` (open question 5);
   - a tool line's title, description and icon from its hint: `tool::line_title(entry)` the `commandTitle` when there is one, else the call's title; the description the summary alone; the tool call sheet's header still the call's own title, the command (open question 4).
 
   Verify unit tests for each, a command with and without a `commandTitle`, a revision redrawing one block in place (a splice of that entry alone), and a failure block drawn at `quiet` verbosity.
-- [ ] 4.4 In `src/agent/commands.rs`:
+- [x] 4.4 In `src/agent/commands.rs`:
   - group the slash list's rows under `Commands` and `Skills` when both kinds show;
   - `shown_option` gives each menu choice a `recommended` flag (the option's `recommended`), drawn as the `Recommended` mark (G21, design decision 4);
   - `shown_option` gives the mode option's value the destructive tone while the current choice's mode kind is `FullAccess` (G22, design decision 9).
 
   Verify unit tests for both kinds, one kind, narrowing across groups, a recommended choice and none, and a full access mode and a standard one.
-- [ ] 4.5 Add `ZoneSheet::Compaction { entry }` to `src/agent/model/sheet.rs`; a compaction entry leaving the zone closes it. Verify its unit tests.
-- [ ] 4.6 The dump (`src/agent/model/dump.rs`): `--- entry N failure …`, `--- failure-details`, `--- entry N compaction …`, `--- suggestion` while the button shows, ` recommended=` on options, ` hint=` and a command's ` command-title=` on tools, ` description=` on permissions, and ` skills=N` on commands. Update `docs/reference/debug-hooks.md` in the same commit. Verify the dump's unit tests.
+- [x] 4.5 Add `ZoneSheet::Compaction { entry }` to `src/agent/model/sheet.rs`; a compaction entry leaving the zone closes it. Verify its unit tests.
+- [x] 4.6 The dump (`src/agent/model/dump.rs`): `--- entry N failure …`, `--- failure-details`, `--- entry N compaction …`, `--- suggestion` while the button shows, ` recommended=` on options, ` hint=` and a command's ` command-title=` on tools, ` description=` on permissions, and ` skills=N` on commands. Update `docs/reference/debug-hooks.md` in the same commit. Verify the dump's unit tests.
 
-- [ ] 4.7 `[agent] prompt_suggestions` in `src/config.rs` (bool, default `true`, read as the other `[agent]` keys are) into `Suggestions`. Pass it to the spawn and continue requests, make `shown_suggestion` show nothing when it's `Off`, and apply a reload to open zones. Add ` suggestions=off` to the dump's `--- agent` line, and the key to README.md's `[agent]` keys with its cost. Verify config unit tests (default, `false`, a wrong type), a `shown_suggestion` test with `Off`, and a model test that a reload hides a shown suggestion.
+- [x] 4.7 `[agent] prompt_suggestions` in `src/config.rs` (bool, default `true`, read as the other `[agent]` keys are) into `Suggestions`. Pass it to the spawn and continue requests, make `shown_suggestion` show nothing when it's `Off`, and apply a reload to open zones. Add ` suggestions=off` to the dump's `--- agent` line, and the key to README.md's `[agent]` keys with its cost. Verify config unit tests (default, `false`, a wrong type), a `shown_suggestion` test with `Off`, and a model test that a reload hides a shown suggestion.
 
 ## 5. Components, the server's shell and the zone
 

@@ -1621,7 +1621,7 @@ impl Connection {
     ) -> Result<Running> {
         let abandon = abandon.map(|abandon| (Arc::downgrade(self), abandon));
         let AgentSpawnRequest {
-            command, args, cwd, env, profile, conversation, start, keeping, options, terminals, cwd_required,
+            command, args, cwd, env, profile, conversation, start, keeping, options, terminals, cwd_required, suggestions,
         } = request;
         let started = self.ask("start the agent session", abandon, None, |req, reply| {
             let spawn = SpawnAgent {
@@ -1639,9 +1639,7 @@ impl Connection {
                 options,
                 terminals,
                 cwd_required,
-                // agents-air-extensions: group 4 (4.7) passes
-                // `[agent] prompt_suggestions`.
-                suggestions: client::Suggestions::On,
+                suggestions: wire_suggestions(suggestions),
             };
             (Waiting::Spawn { sink, reply }, Some(ToCore::SpawnAgent(spawn)))
         })?;
@@ -2903,6 +2901,15 @@ impl Ending {
     }
 }
 
+/// `[agent] prompt_suggestions` as the client protocol carries it
+/// (OpenSpec change `agents-air-extensions`, decision 8).
+fn wire_suggestions(suggestions: crate::config::Suggestions) -> client::Suggestions {
+    match suggestions {
+        crate::config::Suggestions::On => client::Suggestions::On,
+        crate::config::Suggestions::Off => client::Suggestions::Off,
+    }
+}
+
 /// A duration as a reason gives it: whole minutes as `5 minutes`, whole
 /// seconds as `30 s`, else `400 ms`.
 fn span_text(span: Duration) -> String {
@@ -3421,9 +3428,8 @@ impl Running {
     /// as transcript events.
     pub fn restart(&self, request: AgentRestartRequest) -> Result<RequestId, NotSent> {
         let session = self.id;
-        let AgentRestartRequest { command, args, env, terminals } = request;
-        // agents-air-extensions: group 4 (4.7) passes `[agent] prompt_suggestions`.
-        let suggestions = client::Suggestions::On;
+        let AgentRestartRequest { command, args, env, terminals, suggestions } = request;
+        let suggestions = wire_suggestions(suggestions);
         self.agent_request(|req| ToCore::AgentRestart(AgentRestart { req, session, command, args, env, terminals, suggestions }))
     }
 
@@ -3497,10 +3503,9 @@ impl Running {
     /// conversation `conversation`, or starts a new one with `None`. `OK`
     /// once the agent was asked, then the start's states as transcript
     /// events.
-    pub fn choose(&self, conversation: Option<String>) -> Result<RequestId, NotSent> {
+    pub fn choose(&self, conversation: Option<String>, suggestions: crate::config::Suggestions) -> Result<RequestId, NotSent> {
         let session = self.id;
-        // agents-air-extensions: group 4 (4.7) passes `[agent] prompt_suggestions`.
-        let suggestions = client::Suggestions::On;
+        let suggestions = wire_suggestions(suggestions);
         self.agent_request(|req| ToCore::AgentChoose(client::AgentChoose { req, session, conversation, suggestions }))
     }
 

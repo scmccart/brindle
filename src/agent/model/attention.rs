@@ -214,8 +214,8 @@ impl ChatModel {
     /// permission` when none is pending.
     fn pending_body(&self) -> String {
         let latest = self.facts.pending.keys().next_back().and_then(|id| match self.held(*id) {
-            // agents-air-extensions: group 4 (4.3) shows the description in
-            // the request; the notification keeps the title.
+            // The request shows its description (`agents-air-extensions`);
+            // the notification keeps the title.
             Some(Entry::Permission { call, title, options, outcome: None, description: _ }) => Some((call, title.as_str(), options.as_slice())),
             Some(
                 Entry::Permission { outcome: Some(_), .. }

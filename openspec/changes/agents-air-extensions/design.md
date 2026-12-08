@@ -429,10 +429,24 @@ What arrived with the declaration:
 - **Options:** the model option names `recommendedValue: "opus"` and lists no `default` model; modes carry `_meta.jetbrains.air.kind: "standard"`. Without AIR, the list still has `Default (recommended)`.
 - **The predicted prompt:** in two turns no prediction arrived in either form (no `prompt_suggestions_update`, no `_meta.promptSuggestions`). The adapter skips predictions in some states (decision 8's risks), and the account may have them off. The readers follow the doc's and ACP's shapes; the real check is task 7.2's.
 
+### The other agents with this declaration (2026-12-08)
+
+The same scenarios (edit-write, bash, compact, suggestion, options) against codex-acp 2.13.0, Copilot 1.0.122, and Antigravity 1.5.20, each with this change's declaration and (`-old-`) with today's: `remote-agent/tests/fixtures/acp/{codex-acp-2.13.0,copilot-1.0.122,antigravity-1.5.20}-air[-old]-*.log`. Every one initializes and runs its turns as before, and all 30 replay through the reducer with no fault (`every_other_agents_air_capture_replays`).
+
+- **Copilot and Antigravity** send none of the new forms with either declaration: no `compaction_update`, no prediction in either form, no `jetbrains` key. Copilot answers `/compact` with a plain reply; Antigravity ends the turn with no text.
+- **codex-acp implements AIR too**, contrary to this design's earlier assumption that only claude-agent-acp reads `_meta.jetbrains`. With the declaration it sends:
+  - `compaction_update` (`in_progress`, then `completed`) for `/compact`, which becomes a compaction entry where without it was a tool call; no `compaction_summary_chunk`;
+  - the predicted prompt only as `_meta.promptSuggestions` on `session_info_update` (never `prompt_suggestions_update`), cleared to `[]` between turns. Decision 8's "`_meta` form until a standard one is seen" is what shows it;
+  - `diffPatch` on its edits, `recommendedValue` and `reasoningEfforts` on its options, a mode's `kind`, and a command's `skillPath`, all read as for Claude;
+  - keys this change doesn't read and ignores: `phase` (`commentary` or `final`) on every agent message chunk, `goal` (`actions`, `controlMethod`), and `commandAction` (`configId`, `kind`, `presentation`, `resetValue`, `value`) on available commands. `phase` would let Brindle tell Codex's running commentary from its final answer; that and the others are follow-ups, not this change.
+- The `-old-` runs of all three match the earlier captures' kinds of update.
+
+So the risk below ("Declaring AIR changes what other agents get") is real for Codex, and the change is what Codex users get as well: compaction markers, the predicted prompt, Git-patch diffs, and recommended options.
+
 ## Risks / Trade-offs
 
 - [The doc is experimental and describes one adapter; a key can move or change shape] → every record is versioned and read leniently, falls back to the standard field, and is pinned by captures from a named adapter version (task 1.1); a capture of a newer version that differs is a reviewable decoder change.
-- [Declaring AIR changes what other agents get] → only claude-agent-acp reads `_meta.jetbrains`; ACP requires agents to ignore unknown `_meta`. The real-core tests run Codex's and Copilot's recorded traffic unchanged (task 6.1).
+- [Declaring AIR changes what other agents get] → claude-agent-acp and codex-acp 2.13.0 read `_meta.jetbrains` (see "The other agents with this declaration"); Copilot and Antigravity ignore it, as ACP requires of unknown `_meta`. Codex's AIR traffic replays through the reducer with no fault, and the real-core tests run Codex's and Copilot's older recorded traffic unchanged (task 6.1).
 - [A failure record ends a turn as `end_turn`, so a decoder that missed the record would send a waiting prompt into a limit] → an unreadable record fails the turn (decision 7). A reducer test feeds the rate-limit capture with a waiting prompt.
 - [`recommendedValue` makes Claude run at `medium` effort where the SDK chose before] → it is what the selector shows. The manual check (task 7.2) confirms the effort in Claude's own `/status`.
 - [A starting value `default` in a profile no longer names a choice] → decision 4's rule treats it as met. Other values are reported as today.

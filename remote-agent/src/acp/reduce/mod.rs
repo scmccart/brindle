@@ -2622,6 +2622,42 @@ mod tests {
         ("air-old-suggestion", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-old-suggestion.log")),
     ];
 
+    /// codex-acp 2.13.0, Copilot 1.0.122, and Antigravity 1.5.20 through
+    /// the same scenarios, with the AIR declaration and (`-old-`) without:
+    /// what Brindle's declaration does to agents other than Claude.
+    const OTHER_AIR_CAPTURES: [(&str, &[u8]); 30] = [
+        ("antigravity-1.5.20-air-bash", include_bytes!("../../../tests/fixtures/acp/antigravity-1.5.20-air-bash.log")),
+        ("antigravity-1.5.20-air-compact", include_bytes!("../../../tests/fixtures/acp/antigravity-1.5.20-air-compact.log")),
+        ("antigravity-1.5.20-air-edit-write", include_bytes!("../../../tests/fixtures/acp/antigravity-1.5.20-air-edit-write.log")),
+        ("antigravity-1.5.20-air-old-bash", include_bytes!("../../../tests/fixtures/acp/antigravity-1.5.20-air-old-bash.log")),
+        ("antigravity-1.5.20-air-old-compact", include_bytes!("../../../tests/fixtures/acp/antigravity-1.5.20-air-old-compact.log")),
+        ("antigravity-1.5.20-air-old-edit-write", include_bytes!("../../../tests/fixtures/acp/antigravity-1.5.20-air-old-edit-write.log")),
+        ("antigravity-1.5.20-air-old-options", include_bytes!("../../../tests/fixtures/acp/antigravity-1.5.20-air-old-options.log")),
+        ("antigravity-1.5.20-air-old-suggestion", include_bytes!("../../../tests/fixtures/acp/antigravity-1.5.20-air-old-suggestion.log")),
+        ("antigravity-1.5.20-air-options", include_bytes!("../../../tests/fixtures/acp/antigravity-1.5.20-air-options.log")),
+        ("antigravity-1.5.20-air-suggestion", include_bytes!("../../../tests/fixtures/acp/antigravity-1.5.20-air-suggestion.log")),
+        ("codex-acp-2.13.0-air-bash", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.13.0-air-bash.log")),
+        ("codex-acp-2.13.0-air-compact", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.13.0-air-compact.log")),
+        ("codex-acp-2.13.0-air-edit-write", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.13.0-air-edit-write.log")),
+        ("codex-acp-2.13.0-air-old-bash", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.13.0-air-old-bash.log")),
+        ("codex-acp-2.13.0-air-old-compact", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.13.0-air-old-compact.log")),
+        ("codex-acp-2.13.0-air-old-edit-write", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.13.0-air-old-edit-write.log")),
+        ("codex-acp-2.13.0-air-old-options", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.13.0-air-old-options.log")),
+        ("codex-acp-2.13.0-air-old-suggestion", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.13.0-air-old-suggestion.log")),
+        ("codex-acp-2.13.0-air-options", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.13.0-air-options.log")),
+        ("codex-acp-2.13.0-air-suggestion", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.13.0-air-suggestion.log")),
+        ("copilot-1.0.122-air-bash", include_bytes!("../../../tests/fixtures/acp/copilot-1.0.122-air-bash.log")),
+        ("copilot-1.0.122-air-compact", include_bytes!("../../../tests/fixtures/acp/copilot-1.0.122-air-compact.log")),
+        ("copilot-1.0.122-air-edit-write", include_bytes!("../../../tests/fixtures/acp/copilot-1.0.122-air-edit-write.log")),
+        ("copilot-1.0.122-air-old-bash", include_bytes!("../../../tests/fixtures/acp/copilot-1.0.122-air-old-bash.log")),
+        ("copilot-1.0.122-air-old-compact", include_bytes!("../../../tests/fixtures/acp/copilot-1.0.122-air-old-compact.log")),
+        ("copilot-1.0.122-air-old-edit-write", include_bytes!("../../../tests/fixtures/acp/copilot-1.0.122-air-old-edit-write.log")),
+        ("copilot-1.0.122-air-old-options", include_bytes!("../../../tests/fixtures/acp/copilot-1.0.122-air-old-options.log")),
+        ("copilot-1.0.122-air-old-suggestion", include_bytes!("../../../tests/fixtures/acp/copilot-1.0.122-air-old-suggestion.log")),
+        ("copilot-1.0.122-air-options", include_bytes!("../../../tests/fixtures/acp/copilot-1.0.122-air-options.log")),
+        ("copilot-1.0.122-air-suggestion", include_bytes!("../../../tests/fixtures/acp/copilot-1.0.122-air-suggestion.log")),
+    ];
+
     /// Each AIR capture replays through the capture reader with no fault,
     /// its session ready and its last turn ended.
     /// An AIR capture replayed. The script ran in a Windows temp directory,
@@ -2659,6 +2695,49 @@ mod tests {
             let ended = matches!(agent.turn_state(), TurnState::Ended { .. });
             let idle = name.ends_with("options") && matches!(agent.turn_state(), TurnState::Idle);
             assert!(ended || idle, "{name}: {:?}", agent.turn_state());
+        }
+    }
+
+    /// The other agents' captures replay with no fault, a ready session and
+    /// each turn ended; none of them leaves a patch unshown.
+    #[test]
+    fn every_other_agents_air_capture_replays() {
+        for (name, log) in OTHER_AIR_CAPTURES {
+            let agent = air_replay(log);
+            assert!(matches!(agent.s.phase(), Phase::Ready { .. }), "{name}: {:?}", agent.s.phase());
+            let ended = matches!(agent.turn_state(), TurnState::Ended { .. });
+            let idle = name.ends_with("options") && matches!(agent.turn_state(), TurnState::Idle);
+            assert!(ended || idle, "{name}: {:?}", agent.turn_state());
+            let unshown = tool_entries(&agent)
+                .iter()
+                .flat_map(content_of)
+                .any(|item| matches!(item, ToolItem::Text { text, .. } if text.contains("couldn't be shown")));
+            assert!(!unshown, "{name}");
+            let entries = agent.entries();
+            let compacted = entries.iter().any(|entry| {
+                matches!(entry, Entry::Compaction { status: CompactionStatus::Completed, .. })
+            });
+            let failed = entries.iter().any(|entry| matches!(entry, Entry::Failure(_)));
+            assert!(!failed, "{name}");
+            // Only codex-acp takes the declaration: its /compact becomes a
+            // compaction entry (a tool call without it), and its predicted
+            // prompt, sent only as `_meta.promptSuggestions`, is kept.
+            let codex_air = name.starts_with("codex-acp") && !name.contains("-old-");
+            assert_eq!(compacted, codex_air && name.ends_with("compact"), "{name}");
+            if codex_air && name.ends_with("suggestion") {
+                assert!(agent.s.transcript.suggestion().is_some(), "{name}");
+            }
+            if !codex_air {
+                assert_eq!(agent.s.transcript.suggestion(), None, "{name}");
+            }
+            if codex_air && name.ends_with("edit-write") {
+                let diffs = tool_entries(&agent)
+                    .iter()
+                    .flat_map(content_of)
+                    .filter(|item| matches!(item, ToolItem::Diff(change) if !change.hunks.is_empty()))
+                    .count();
+                assert!(diffs > 0, "{name}");
+            }
         }
     }
 

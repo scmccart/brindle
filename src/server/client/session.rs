@@ -454,8 +454,8 @@ impl Session {
     }
 
     /// Ends a choosing agent's wait (`AGENT_CHOOSE`), as [`Session::prompt`].
-    pub fn choose(&self, conversation: Option<String>) -> Result<RequestId, NotSent> {
-        self.running(|running| running.choose(conversation))
+    pub fn choose(&self, conversation: Option<String>, suggestions: crate::config::Suggestions) -> Result<RequestId, NotSent> {
+        self.running(|running| running.choose(conversation, suggestions))
     }
 
     /// Sets session option `option` to `value` (`AGENT_SET_OPTION`), as
@@ -1663,6 +1663,7 @@ mod tests {
             options: vec![plan()],
             terminals: true,
             cwd_required: false,
+            suggestions: crate::config::Suggestions::On,
         }
     }
 
@@ -2067,6 +2068,9 @@ mod tests {
             args: vec!["--second".into()],
             env: BTreeMap::from([("AGENT_KEY".to_string(), "2".to_string())]),
             terminals: true,
+            // `[agent] prompt_suggestions = false` goes with it
+            // (`agents-air-extensions` 4.7).
+            suggestions: crate::config::Suggestions::Off,
         };
         let req = agent.session.restart(request.clone()).unwrap();
         let sent = client::AgentRestart {
@@ -2076,7 +2080,7 @@ mod tests {
             args: vec!["--second".into()],
             env: BTreeMap::from([("AGENT_KEY".to_string(), "2".to_string())]),
             terminals: true,
-            suggestions: client::Suggestions::On,
+            suggestions: client::Suggestions::Off,
         };
         assert_eq!(recv(&agent.core), ToCore::AgentRestart(sent));
         let ready = |log: &Transcript| matches!(log.agent(), AgentState::Ready { .. }) && log.entries().count() == 1;
@@ -2113,8 +2117,8 @@ mod tests {
             next: None,
         };
         assert_eq!(next_life(&mut agent.feed), AgentEvent::Conversations { request: req, page });
-        let chose = agent.session.choose(Some("s1".into())).unwrap();
-        let sent = client::AgentChoose { req: chose, session: AGENT, conversation: Some("s1".into()), suggestions: client::Suggestions::On };
+        let chose = agent.session.choose(Some("s1".into()), crate::config::Suggestions::Off).unwrap();
+        let sent = client::AgentChoose { req: chose, session: AGENT, conversation: Some("s1".into()), suggestions: client::Suggestions::Off };
         assert_eq!(recv(&agent.core), ToCore::AgentChoose(sent));
         let refused = AgentEvent::Reply { request: chose, outcome: Err("session 7: the agent isn't choosing".into()) };
         assert_eq!(next_life(&mut agent.feed), refused);
@@ -2485,7 +2489,7 @@ mod tests {
         let starting = Err(NotSent::Starting);
         assert_eq!(session.prompt("hi"), starting);
         assert_eq!((session.resend(), session.unqueue(), session.answer(1, None)), (starting, starting, starting));
-        assert_eq!((session.fetch(1, 1024), session.list(None), session.choose(None)), (starting, starting, starting));
+        assert_eq!((session.fetch(1, 1024), session.list(None), session.choose(None, crate::config::Suggestions::On)), (starting, starting, starting));
         assert_eq!(session.cancel(), Err(NotSent::Starting));
         release.send(()).unwrap();
         // A connection that fails is no server.

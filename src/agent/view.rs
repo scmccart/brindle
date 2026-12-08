@@ -59,7 +59,7 @@ use crate::agent::model::{ZoneSheet,
 };
 use crate::agent::tool::{self, DetailPart};
 use crate::motion::{self, Motion};
-use crate::agent::transcript::{Attachment, EntryId, NoticeLevel, PermissionKind, PermissionOutcome};
+use crate::agent::transcript::{Attachment, EntryId, NoticeLevel, PermissionKind, PermissionOutcome, Severity};
 use crate::agent::{Agent, AgentUpdate, AttachRefused};
 use crate::settings::Settings;
 use crate::links::{self, OpenError, Plan};
@@ -130,9 +130,14 @@ pub fn item_padding(block: &Block) -> (bool, bool) {
             (edges.top, edges.bottom)
         }
         BlockBody::Tool { .. }
-        | BlockBody::Thought { .. } | BlockBody::Permission { .. } | BlockBody::Notice { .. } | BlockBody::Relayed { .. } => {
-            (true, true)
-        }
+        | BlockBody::Thought { .. }
+        | BlockBody::Permission { .. }
+        | BlockBody::Notice { .. }
+        | BlockBody::Failure { .. }
+        | BlockBody::Relayed { .. } => (true, true),
+        // agents-air-extensions: group 5 (5.7) draws the compaction's
+        // marker, padded as a notice is; until then it takes no room.
+        BlockBody::Compaction { .. } => (false, false),
     }
 }
 
@@ -372,6 +377,8 @@ pub fn draft_key_of(key: &str) -> Option<DraftKey> {
 
 /// The prompt input's footer for the options under it, each keyed by its
 /// option's id.
+// agents-air-extensions: group 5 (5.5, 5.7) draws each item's `tone` (a
+// full access mode's value in the destructive colour, G22).
 pub fn footer_of(items: &[OptionItem]) -> Vec<FooterItem> {
     items
         .iter()
@@ -411,7 +418,9 @@ pub fn pending_footer(options: &[model::PendingOption]) -> Vec<FooterItem> {
 fn menu_entry_of(row: &MenuRow) -> MenuEntry {
     match row {
         MenuRow::Group(name) => MenuEntry::Label(name.clone().into()),
-        MenuRow::Choice { value, name, description, current } => {
+        // agents-air-extensions: group 5 (5.5, 5.7) draws `recommended` as
+        // the item's muted `Recommended` mark (`MenuItem::mark`, G21).
+        MenuRow::Choice { value, name, description, current, recommended: _ } => {
             let item = MenuItem::new(name.clone()).key(ItemKey::new(value.clone())).checked(*current);
             MenuEntry::Item(match description {
                 Some(description) => item.description(description.clone()),
@@ -572,7 +581,9 @@ pub fn part_gap(block: &Block) -> PartGap {
         | BlockBody::Tool { .. }
         | BlockBody::Permission { .. }
         | BlockBody::Relayed { .. }
-        | BlockBody::Notice { .. } => PartGap::Block,
+        | BlockBody::Notice { .. }
+        | BlockBody::Failure { .. }
+        | BlockBody::Compaction { .. } => PartGap::Block,
     }
 }
 
@@ -949,6 +960,9 @@ impl AgentView {
         match model.sheet() {
             ZoneSheet::Tool { .. } | ZoneSheet::Relayed { .. } => true,
             ZoneSheet::Attachment { .. } | ZoneSheet::Closed => model.open_attachment().is_some(),
+            // agents-air-extensions: group 5 (5.7) shows a compaction's
+            // summary in the sheet; nothing opens it until then.
+            ZoneSheet::Compaction { .. } => false,
         }
     }
 
@@ -972,7 +986,9 @@ impl AgentView {
                 }
                 None => Vec::new(),
             },
-            ZoneSheet::Attachment { .. } | ZoneSheet::Closed => Vec::new(),
+            // agents-air-extensions: group 5 (5.7) puts the compaction's
+            // summary (`model.compaction_summary`) in the sheet's scroller.
+            ZoneSheet::Attachment { .. } | ZoneSheet::Closed | ZoneSheet::Compaction { .. } => Vec::new(),
         };
         self.sheet_head = head;
         if sheet != self.sheet_for {
@@ -2093,7 +2109,9 @@ fn block_element(
                 .child(content)
                 .into_any_element()
         }
-        BlockBody::Tool { kind, title, status, summary, review, exit_failed, state, answer } => Tool::new(
+        // agents-air-extensions: group 5 (5.3, 5.7) draws `hint`'s `plug` or
+        // `sparkles` icon in its kind's place.
+        BlockBody::Tool { kind, title, hint: _, status, summary, review, exit_failed, state, answer } => Tool::new(
             TraceIcon::Icon(tool::tool_icon(*kind, *review)),
             title.clone(),
             tool::trace_status(*status, *exit_failed, motion.working),
@@ -2108,7 +2126,10 @@ fn block_element(
             })
         })
         .into_any_element(),
-        BlockBody::Permission { title, options, outcome, detail, call, .. } => {
+        // agents-air-extensions: group 5 (5.7) draws `description` (the
+        // agent's reason and the call's summary) in Confirmation's
+        // description slot.
+        BlockBody::Permission { title, description: _, options, outcome, detail, call, .. } => {
             let state = match outcome {
                 None => ConfirmationState::Requested,
                 Some(PermissionOutcome::Selected { option }) => match options.iter().find(|o| o.id.as_ref() == option) {
@@ -2162,6 +2183,25 @@ fn block_element(
                 .debug_selector("agent-notice")
                 .into_any_element()
         }
+        // agents-air-extensions: group 5 (5.1, 5.7) draws the failure as an
+        // Alert with its details and its actions' buttons; until then a
+        // notice of its title, as before.
+        BlockBody::Failure { severity, title, details: _, actions: _ } => {
+            let level = match severity {
+                Severity::Warning => NoticeLevel::Warning,
+                Severity::Error => NoticeLevel::Error,
+            };
+            let (icon, destructive) = notice_marker(level);
+            Marker::new(title.clone())
+                .icon(icon)
+                .destructive(destructive)
+                .debug_selector("agent-notice")
+                .into_any_element()
+        }
+        // agents-air-extensions: group 5 (5.7) draws the compaction's
+        // marker (its spinner and shimmer while running, its tone, a press
+        // opening its summary's sheet); until then nothing, as before.
+        BlockBody::Compaction { line: _, tone: _, summary: _ } => div().into_any_element(),
         BlockBody::Attached { index, attachment, .. } => {
             let content = attached_element(view.clone(), entry, *index, attachment, row_focus);
             message(view, MessageFrom::User, content)

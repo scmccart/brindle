@@ -138,6 +138,7 @@ impl Mentions {
             range: mention.range.clone(),
             items,
             highlighted: 0,
+            groups: crate::agent::commands::Groups::None,
         })
     }
 }

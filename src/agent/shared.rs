@@ -73,6 +73,9 @@ pub struct Changes {
     /// A `Plan` or `PlanRemoved` event came (OpenSpec change
     /// `agents-plans`): read the plans whole with [`Transcript::plans`].
     pub plans_changed: bool,
+    /// A `Suggested` event came (OpenSpec change `agents-air-extensions`,
+    /// decision 8): read the prediction with [`Transcript::suggestion`].
+    pub suggestion_changed: bool,
     /// A replay started: the transcript was rebuilt from nothing, and the
     /// zone starts over from it.
     pub reset: bool,
@@ -255,12 +258,11 @@ impl AgentShared {
             Event::ToolOutput { id, item, .. } => changes.tool_content(*id, Dirty::Output { item: *item as usize }),
             // A citation redraws its message (`agents-ui-reference-gaps`).
             Event::ToolChanged { id, .. } | Event::Answered { id, .. } | Event::Cited { id, .. } => changes.replaced(*id),
-            // agents-air-extensions: group 4 (4.3) draws a revised failure
-            // and a compaction's status; each redraws its entry until then.
+            // A revised failure and a compaction's new status redraw their
+            // entry (`agents-air-extensions`, decisions 7 and 11).
             Event::Revised { id, .. } | Event::Compacted { id, .. } => changes.replaced(*id),
-            // agents-air-extensions: group 4 (4.2) shows the predicted
-            // prompt; until then nothing the zone draws changes.
-            Event::Suggested { .. } => {}
+            // The predicted prompt (decision 8).
+            Event::Suggested { .. } => changes.suggestion_changed = true,
             Event::Queue { .. } => changes.slot_changed = true,
             // The conversation decides whether a continue is offered.
             Event::Turn { .. } | Event::Agent { .. } | Event::Conversation { .. } => changes.turn_or_agent = true,

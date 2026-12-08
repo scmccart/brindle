@@ -108,8 +108,9 @@ pub fn context_of(
 /// A token count, short: under 1,000 as written; then thousands with one
 /// decimal (a trailing `.0` dropped) while that reads under `100k`; whole
 /// thousands while under `1000k`; then millions with one decimal. Rounded
-/// half up, in integers.
-fn tokens(count: u64) -> String {
+/// half up, in integers. A compaction's line reads its counts so too
+/// (OpenSpec change `agents-air-extensions`, decision 11).
+pub(super) fn tokens(count: u64) -> String {
     let count = u128::from(count);
     if count < 1_000 {
         count.to_string()

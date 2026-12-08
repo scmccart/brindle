@@ -120,6 +120,9 @@ pub fn agent_spawn_request(
         options: starting_options(profile),
         terminals: profile.terminals(),
         cwd_required: false,
+        // `[agent] prompt_suggestions` is the zone's to set
+        // ([`AgentSpawnRequest::suggesting`]).
+        suggestions: crate::config::Suggestions::On,
     }
 }
 
@@ -297,7 +300,13 @@ mod tests {
             let restart = start.clone().restart();
             assert_eq!(
                 restart,
-                AgentRestartRequest { command: start.command, args: start.args, env: start.env.clone(), terminals: true }
+                AgentRestartRequest {
+                    command: start.command,
+                    args: start.args,
+                    env: start.env.clone(),
+                    terminals: true,
+                    suggestions: crate::config::Suggestions::On,
+                }
             );
             assert_eq!(restart.env.get("TERM"), None, "{host:?}");
             assert_eq!(restart.env.get("MODEL").map(String::as_str), Some("small"), "{host:?}");

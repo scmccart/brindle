@@ -1351,7 +1351,7 @@ fn f() {
 ///
 /// A directory module joins file by file, so a file added to it can't skip
 /// the check; its test-only `harness.rs` is test code and stays out.
-const PURE_MODULES: [&str; 126] = [
+const PURE_MODULES: [&str; 128] = [
     "term-core/src/progress.rs",
     "term-core/src/context.rs",
     "term-core/src/pointer.rs",
@@ -1397,6 +1397,8 @@ const PURE_MODULES: [&str; 126] = [
     "src/agent/model/options.rs",
     "src/agent/model/attach.rs",
     "src/agent/model/mention.rs",
+    "src/agent/model/failure.rs",
+    "src/agent/model/suggestion.rs",
     "src/agent/mentions.rs",
     "src/agent/model/usage.rs",
     "src/agent/model/limits.rs",

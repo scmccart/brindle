@@ -1383,6 +1383,19 @@ the open zones, and **Toggle Detail Notices** in the command palette (the
 action `toggle_detail_notices`) draws or hides a zone's hidden notices until
 the zone closes.
 
+After a turn, an agent that can predict your next prompt (Claude, through
+claude-agent-acp) offers it as a button above the prompt input; a press sends
+it, leaving what you typed as it is. Each prediction costs the agent one more
+model request per turn, so `prompt_suggestions` in the same table turns it off:
+
+```toml
+[agent]
+prompt_suggestions = false   # default true
+```
+
+A saved change hides the button in the open zones at once; the agent stops
+predicting from the next session Brindle starts or continues.
+
 #### kitty's notification protocol (OSC 99)
 
 Programs that speak [kitty's desktop notification protocol][osc99] can do more

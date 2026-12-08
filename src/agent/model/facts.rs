@@ -38,6 +38,10 @@ pub(super) struct Facts {
     /// decision 2): the call's line carries the answer, the request draws
     /// nothing.
     pub answered: BTreeMap<EntryId, EntryId>,
+    /// The failure entries held (OpenSpec change `agents-air-extensions`,
+    /// decision 7): the alerts whose actions a turn, the agent or a newer
+    /// failure can change.
+    pub failures: BTreeSet<EntryId>,
 }
 
 impl Facts {
@@ -67,13 +71,13 @@ impl Facts {
                     self.answered.insert(id, tool);
                 }
             }
-            // agents-air-extensions: group 4 (4.1) finds the newest failure
-            // from the log, not from these facts.
+            Entry::Failure(_) => {
+                self.failures.insert(id);
+            }
             Entry::Agent { .. }
             | Entry::Thought { .. }
             | Entry::Relayed { .. }
             | Entry::Notice { .. }
-            | Entry::Failure(_)
             | Entry::Compaction { .. } => {}
         }
         self.status(id, entry);
@@ -144,6 +148,7 @@ impl Facts {
         }
         self.newest_tool.retain(|_, id| *id > through);
         self.unfinished.retain(|id| *id > through);
+        self.failures.retain(|id| *id > through);
         let gone: Vec<EntryId> = self.pending.range(..=through).map(|(id, _)| *id).collect();
         for id in gone {
             if let Some(tool) = self.pending.remove(&id).and_then(|pending| pending.tool) {

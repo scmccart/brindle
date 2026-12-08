@@ -76,7 +76,7 @@ use crate::agent::shared::AgentShared;
 use crate::agent::sink::{AgentEvent, Feed, Sink, Taker};
 use crate::agent::spawn::{AgentRestartRequest, OpenedBy, agent_spawn_request, continuing_profile};
 use crate::agent::transcript::{Conversation, EntryId};
-use crate::config::{Config, Profile};
+use crate::config::{Config, Profile, Suggestions};
 use crate::notify::osc::{Notice, Source};
 use brindle_remote_protocol::client::{OptionValue, PromptAttachment, UploadKind};
 use brindle_remote_protocol::{RequestId, SessionId};
@@ -134,8 +134,10 @@ pub trait Requests {
     /// place of a reply (OpenSpec change `agents-session-list`).
     fn list(&self, cursor: Option<String>) -> Result<RequestId, NotSent>;
     /// Ends a choosing agent's wait (`AGENT_CHOOSE`): continues
-    /// `conversation`, or starts a new one with `None`.
-    fn choose(&self, conversation: Option<String>) -> Result<RequestId, NotSent>;
+    /// `conversation`, or starts a new one with `None`; the agent is asked
+    /// for predicted prompts as `suggestions` says (`[agent]
+    /// prompt_suggestions`, OpenSpec change `agents-air-extensions`).
+    fn choose(&self, conversation: Option<String>, suggestions: Suggestions) -> Result<RequestId, NotSent>;
     /// Sets the session option whose id is `option` to `value`
     /// (`AGENT_SET_OPTION`, OpenSpec change `agents-commands`): the new
     /// value comes as an `Options` event once the agent answers.
@@ -156,6 +158,12 @@ pub trait Requests {
 pub(crate) type Connect = Box<dyn Fn(Host, AgentStart, Sink) -> Result<Box<dyn Requests>, Unsupported>>;
 
 /// The terminal server's [`Connect`], this machine's being `local`.
+/// `[agent] prompt_suggestions` as loaded (on without a config, as in a
+/// test window).
+fn prompt_suggestions(cx: &App) -> Suggestions {
+    cx.try_global::<Settings>().map_or(Suggestions::On, |settings| settings.config.agent.prompt_suggestions)
+}
+
 fn server_connect(local: crate::server::LocalServer) -> Connect {
     Box::new(move |host, start, sink| {
         crate::server::agent_link(host, local.clone(), start, Box::new(sink))
@@ -233,8 +241,8 @@ impl Requests for crate::server::AgentLink {
         crate::server::AgentLink::list(self, cursor)
     }
 
-    fn choose(&self, conversation: Option<String>) -> Result<RequestId, NotSent> {
-        crate::server::AgentLink::choose(self, conversation)
+    fn choose(&self, conversation: Option<String>, suggestions: Suggestions) -> Result<RequestId, NotSent> {
+        crate::server::AgentLink::choose(self, conversation, suggestions)
     }
 
     fn set_option(&self, option: &str, value: OptionValue) -> Result<RequestId, NotSent> {
@@ -509,6 +517,7 @@ impl Agent {
         let directory = spawn::directory(profile, host, cwd.clone(), &opened, home.as_deref());
         let (sink, feed) = Sink::new();
         let keeping = spawn::Keeping::of(host, profile, &Settings::get(cx).config.agent);
+        let suggestions = prompt_suggestions(cx);
         let request = {
             let (profile, host) = (profile.clone(), host.clone());
             // Built on the session's thread, as a terminal's spawn request
@@ -525,7 +534,8 @@ impl Agent {
                         home.as_deref(),
                         crate::session_env::LOCAL_ENV_IGNORES_CASE,
                     )
-                    .keeping(keeping),
+                    .keeping(keeping)
+                    .suggesting(suggestions),
                 )
             })
         };
@@ -610,15 +620,18 @@ impl Agent {
         if let Some(settings) = cx.try_global::<Settings>() {
             model.set_plan_policy(settings.config.agent.plan_details);
             model.set_transcript(settings.config.agent.transcript);
+            model.set_suggestions(settings.config.agent.prompt_suggestions);
         }
-        // A reload applies to the notices on screen at once, and to the
-        // plan block (`agents-plans` decision 5).
+        // A reload applies to the notices on screen at once, to the plan
+        // block (`agents-plans` decision 5) and to the predicted prompt's
+        // button (`agents-air-extensions` decision 8).
         let settings = cx.observe_global::<Settings>(|this: &mut Self, cx| {
             let agent = &Settings::get(cx).config.agent;
-            let plan_details = agent.plan_details;
+            let (plan_details, suggestions) = (agent.plan_details, agent.prompt_suggestions);
             let splices = this.model.set_transcript(agent.transcript);
             this.splices(splices, cx);
-            if this.model.set_plan_policy(plan_details) {
+            let plan = this.model.set_plan_policy(plan_details);
+            if this.model.set_suggestions(suggestions) || plan {
                 cx.notify();
             }
         });
@@ -695,6 +708,7 @@ impl Agent {
             home.as_deref(),
             crate::session_env::LOCAL_ENV_IGNORES_CASE,
         )
+        .suggesting(prompt_suggestions(cx))
         .restart();
         self.command = request.command.clone();
         match self.through(|requests| requests.restart(request)) {
@@ -754,6 +768,7 @@ impl Agent {
         let (sink, feed) = Sink::new();
         feed.shared.lock().start_over();
         let keeping = spawn::Keeping::of(&self.host, profile, &Settings::get(cx).config.agent);
+        let suggestions = prompt_suggestions(cx);
         let request = {
             let (profile, host, cwd) = (profile.clone(), self.host.clone(), directory.clone());
             // On the session's thread, as a new zone's start.
@@ -769,7 +784,8 @@ impl Agent {
                         home.as_deref(),
                         crate::session_env::LOCAL_ENV_IGNORES_CASE,
                     )
-                    .keeping(keeping),
+                    .keeping(keeping)
+                    .suggesting(suggestions),
                 )
             })
         };
@@ -806,8 +822,9 @@ impl Agent {
     /// new one with `None` (`AGENT_CHOOSE`). One that can't go now isn't
     /// sent, and the choosing screen says why ([`ChatModel::choose`]).
     pub fn choose(&mut self, conversation: Option<String>, cx: &mut Context<Self>) {
+        let suggestions = prompt_suggestions(cx);
         match self.model.choose() {
-            Choose::Send => match self.through(|requests| requests.choose(conversation)) {
+            Choose::Send => match self.through(|requests| requests.choose(conversation, suggestions)) {
                 Ok(request) => self.model.chose(request),
                 Err(why) => {
                     let replied = self.model.not_sent(Sent::Choose, why);

@@ -19,6 +19,9 @@ pub enum ZoneSheet {
     Tool { entry: EntryId },
     /// Relayed text `entry`, whole.
     Relayed { entry: EntryId },
+    /// Compaction `entry`'s summary (OpenSpec change
+    /// `agents-air-extensions`, decision 11).
+    Compaction { entry: EntryId },
 }
 
 impl ZoneSheet {
@@ -26,7 +29,9 @@ impl ZoneSheet {
     pub fn entry(self) -> Option<EntryId> {
         match self {
             Self::Closed => None,
-            Self::Attachment { entry, .. } | Self::Tool { entry } | Self::Relayed { entry } => Some(entry),
+            Self::Attachment { entry, .. } | Self::Tool { entry } | Self::Relayed { entry } | Self::Compaction { entry } => {
+                Some(entry)
+            }
         }
     }
 
@@ -60,7 +65,7 @@ pub fn step(entries: &[(EntryId, Entry)], open: ZoneSheet, direction: Direction)
         .collect();
     let current = match open {
         ZoneSheet::Tool { entry } => entry,
-        ZoneSheet::Closed | ZoneSheet::Attachment { .. } | ZoneSheet::Relayed { .. } => {
+        ZoneSheet::Closed | ZoneSheet::Attachment { .. } | ZoneSheet::Relayed { .. } | ZoneSheet::Compaction { .. } => {
             return match direction {
                 Direction::Previous => calls.last().copied(),
                 Direction::Next => None,
@@ -125,5 +130,19 @@ mod tests {
         assert_eq!(attachment.kept(|_| false), ZoneSheet::Closed);
         assert_eq!(ZoneSheet::Closed.kept(|_| false), ZoneSheet::Closed);
         assert_eq!(attachment.entry(), Some(EntryId(1)));
+    }
+
+    /// `agents-air-extensions` 4.5: a compaction's sheet closes when its
+    /// entry leaves the zone, and steps like any sheet that isn't a tool
+    /// call's.
+    #[test]
+    fn a_compactions_sheet_closes_when_its_entry_leaves() {
+        let open = ZoneSheet::Compaction { entry: EntryId(5) };
+        assert_eq!(open.entry(), Some(EntryId(5)));
+        assert_eq!(open.kept(|id| id == EntryId(5)), open);
+        assert_eq!(open.kept(|_| false), ZoneSheet::Closed);
+        let entries = entries();
+        assert_eq!(step(&entries, open, Direction::Previous), Some(EntryId(6)), "as closed");
+        assert_eq!(step(&entries, open, Direction::Next), None);
     }
 }

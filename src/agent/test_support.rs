@@ -193,7 +193,7 @@ impl Requests for FakeRequests {
         self.record(Call::List(cursor))
     }
 
-    fn choose(&self, conversation: Option<String>) -> Result<RequestId, NotSent> {
+    fn choose(&self, conversation: Option<String>, _suggestions: crate::config::Suggestions) -> Result<RequestId, NotSent> {
         self.record(Call::Choose(conversation))
     }
 
