@@ -11,7 +11,7 @@ use crate::agent::transcript::{
 use brindle_term_core::status::State;
 use crate::links::Plan;
 
-use super::ChatModel;
+use super::{ChatModel, ZoneSheet};
 use super::attach::{AttachedState, Draft};
 use super::limits::EpochSeconds;
 use super::usage::UsageLevel;
@@ -403,6 +403,18 @@ impl ChatModel {
                     markdown::action_word(&action)
                 ));
             }
+            // Its citations after its links (`agents-ui-reference-gaps`).
+            for (citation, text) in group.iter().flat_map(|part| markdown::block_citations(&part.block)) {
+                let action = markdown::link_action(&citation.target, plan(&citation.target));
+                let title = citation.title.as_ref().map(|t| format!(" title={:?}", t.as_ref())).unwrap_or_default();
+                let description =
+                    citation.description.as_ref().map(|d| format!(" description={:?}", d.as_ref())).unwrap_or_default();
+                out.push_str(&format!(
+                    "--- citation entry={id} part={index} target={:?} text={text:?}{title}{description} action={}\n",
+                    citation.target.as_ref(),
+                    markdown::action_word(&action)
+                ));
+            }
         }
         out
     }
@@ -628,8 +640,15 @@ impl ChatModel {
                 }
                 OptionControl::Toggle { on } => ("toggle", if *on { "on" } else { "off" }.to_string(), String::new()),
             };
+            // A choice standing for the agent's default, and what it
+            // resolves to, when the agent says (`agents-ui-reference-gaps`).
+            let default = option
+                .default
+                .as_ref()
+                .map(|d| format!(" default={:?} resolves={:?}", d.choice, d.resolves_to))
+                .unwrap_or_default();
             out.push_str(&format!(
-                "--- option id={:?} category={category} kind={kind} current={current} name={:?}{choices}\n",
+                "--- option id={:?} category={category} kind={kind} current={current} name={:?}{choices}{default}\n",
                 option.id, option.name
             ));
         }
@@ -692,7 +711,14 @@ impl ChatModel {
             Entry::User { text, attachments } if attachments.is_empty() => format!("user {text:?}"),
             Entry::User { text, attachments } => format!("user attachments={} {text:?}", attachments.len()),
             Entry::Agent { text, .. } => format!("agent {text:?}"),
-            Entry::Thought { text } | Entry::Relayed { text } => format!("thought open={} {text:?}", self.thought_open(id)),
+            Entry::Thought { text } => format!("thought open={} {text:?}", self.thought_open(id)),
+            // Its whole text on one line, what it is nested under, and
+            // whether the sheet shows it (`agents-ui-reference-gaps`).
+            Entry::Relayed { text } => {
+                let after = super::blocks::relayed_parent(&self.entries, id).map(|m| format!(" after={m}")).unwrap_or_default();
+                let open = if self.sheet == (ZoneSheet::Relayed { entry: id }) { "yes" } else { "no" };
+                format!("relayed{after} open={open} {:?}", super::blocks::relayed_line(text))
+            }
             Entry::Tool { call, title, kind, status, content, more, .. } => {
                 // The items left out and the row's summary, each only when
                 // there is one (flags 31 and 33), after `items=` so the
@@ -717,7 +743,8 @@ impl ChatModel {
                     "tool call={call:?} kind={} status={} open={} items={}{more}{summary}{review} {title:?}",
                     tool_kind_word(*kind),
                     tool_status_word(*status),
-                    self.tool_state(id, entry).word(),
+                    // `yes` while the zone's sheet shows it.
+                    if self.sheet == (ZoneSheet::Tool { entry: id }) { "yes" } else { self.tool_state(id, entry).word() },
                     content.len()
                 )
             }
@@ -1040,6 +1067,66 @@ mod tests {
         zone.feed(&[added(4, agent("[f](file:///etc/hosts)"))]);
         let windows = |uri: &str| crate::links::plan(uri, "thishost", true);
         assert!(zone.model.wait_text(&found(&zone.model), &windows, DUMP_NOW).contains("action=refuse:no-drive\n"));
+    }
+
+    /// OpenSpec change `agents-ui-reference-gaps`, decision 10: a relayed
+    /// entry's line (nested, one line, open while its sheet shows), a
+    /// citation line after its block's links, a tool call's `open=yes`
+    /// while its sheet shows, and a resolved default on its option's line.
+    #[test]
+    fn the_dump_shows_relayed_text_citations_sheets_and_defaults() {
+        use crate::agent::transcript::{Citation, ToolStatus};
+        let mut zone = Zone::ready();
+        let item = vec![crate::agent::transcript::ToolItem::Text { text: "x".into(), cut: false }];
+        zone.feed(&[
+            added(1, user("go")),
+            added(2, super::super::harness::tool_entry("c1", ToolStatus::Completed, item)),
+            added(3, Entry::Relayed { text: "keep\ngoing".into() }),
+            added(4, agent("See [docs](https://example.com).")),
+            Event::Cited {
+                id: EntryId(4),
+                citation: Citation {
+                    at: 32,
+                    uri: "https://docs.rs/gpui".into(),
+                    name: "gpui".into(),
+                    title: Some("gpui".into()),
+                    description: None,
+                },
+            },
+        ]);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        assert!(dump.contains("--- entry 3 relayed after=2 open=no \"keep going\"\n"), "{dump}");
+        let expected = "\
+--- block entry=4 part=0 kind=paragraph \"See docs. docs.rs\"
+--- link entry=4 part=0 target=\"https://example.com\" text=\"docs\" action=open
+--- citation entry=4 part=0 target=\"https://docs.rs/gpui\" text=\"docs.rs\" title=\"gpui\" action=open
+";
+        assert!(dump.contains(expected), "{dump}");
+        assert!(zone.model.open_sheet(ZoneSheet::Relayed { entry: EntryId(3) }));
+        let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
+        assert!(wait.contains("--- entry 3 relayed after=2 open=yes \"keep going\"\n"), "{wait}");
+        assert!(zone.model.open_sheet(ZoneSheet::Tool { entry: EntryId(2) }));
+        let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
+        assert!(wait.contains("--- entry 2 tool call=\"c1\" kind=edit status=completed open=yes items=1"), "{wait}");
+        assert!(wait.contains("--- entry 3 relayed after=2 open=no"), "{wait}");
+        let mut effort = SessionOption {
+            id: "effort".into(),
+            name: "Effort".into(),
+            description: None,
+            category: OptionCategory::ThoughtLevel,
+            kind: OptionControl::Select {
+                current: "default".into(),
+                choices: vec![crate::agent::transcript::OptionChoice { value: "default".into(), name: "Default".into(), description: None, group: None }],
+            },
+            default: None,
+        };
+        effort.default = Some(crate::agent::transcript::OptionDefault { choice: "default".into(), resolves_to: "high".into() });
+        zone.feed(&[Event::Options { options: vec![effort] }]);
+        let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
+        assert!(
+            wait.contains("--- option id=\"effort\" category=thought_level kind=select current=\"default\" name=\"Effort\" choices=1 default=\"default\" resolves=\"high\"\n"),
+            "{wait}"
+        );
     }
 
     /// Was the e2e case `agent-markdown-links` (OpenSpec change

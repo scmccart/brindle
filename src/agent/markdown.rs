@@ -16,7 +16,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use brindle_ui::{
-    Code, ColumnAlign, HeadingLevel, Inline, InlineLink, ListItem, ListKind, Piece, RichBlock, RunStyle, Table, Task,
+    Code, ColumnAlign, HeadingLevel, Inline, InlineCitation, InlineLink, ListItem, ListKind, Piece, RichBlock, RunStyle, Table, Task,
 };
 use gpui::SharedString;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
@@ -1059,34 +1059,46 @@ fn blocks_text(blocks: &[RichBlock]) -> String {
 /// too), each with the text it covers.
 pub fn block_links(block: &RichBlock) -> Vec<(&InlineLink, &str)> {
     let mut found = Vec::new();
-    collect_links(block, &mut found);
+    each_inline(block, &mut |inline| {
+        for link in inline.links() {
+            found.push((link, inline.text().get(link.range.clone()).unwrap_or_default()));
+        }
+    });
     found
 }
 
-fn inline_links<'b>(inline: &'b Inline, found: &mut Vec<(&'b InlineLink, &'b str)>) {
-    for link in inline.links() {
-        found.push((link, inline.text().get(link.range.clone()).unwrap_or_default()));
-    }
+/// The citations in `block`, in reading order, each with its label
+/// (OpenSpec change `agents-ui-reference-gaps`, decision 3).
+pub fn block_citations(block: &RichBlock) -> Vec<(&InlineCitation, &str)> {
+    let mut found = Vec::new();
+    each_inline(block, &mut |inline| {
+        for citation in inline.citations() {
+            found.push((citation, inline.text().get(citation.range.clone()).unwrap_or_default()));
+        }
+    });
+    found
 }
 
-fn collect_links<'b>(block: &'b RichBlock, found: &mut Vec<(&'b InlineLink, &'b str)>) {
+/// Calls `each` on every inline text of `block` that is shown, in reading
+/// order.
+fn each_inline<'b>(block: &'b RichBlock, each: &mut dyn FnMut(&'b Inline)) {
     match block {
-        RichBlock::Paragraph(text) | RichBlock::Heading { text, .. } => inline_links(text, found),
+        RichBlock::Paragraph(text) | RichBlock::Heading { text, .. } => each(text),
         RichBlock::Code(_) | RichBlock::Rule => {}
         RichBlock::List { items, .. } => {
             for block in items.iter().flat_map(|item| &item.blocks) {
-                collect_links(block, found);
+                each_inline(block, each);
             }
         }
         RichBlock::Quote(blocks) => {
             for block in blocks {
-                collect_links(block, found);
+                each_inline(block, each);
             }
         }
         RichBlock::Table(table) => {
             let head = if table_head_shown(table) { table.head() } else { &[] };
             for cell in head.iter().chain(table.rows().iter().flatten()) {
-                inline_links(cell, found);
+                each(cell);
             }
         }
     }
