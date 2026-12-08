@@ -858,21 +858,32 @@ impl Gallery {
             prompt.set_placeholder("Ask anything…", cx);
             // An agent's options under the input, as an agent zone shows
             // them (OpenSpec change `agents-commands`).
-            let item = |key: &str, label: &str| brindle_ui::FooterItem { key: key.to_string().into(), label: label.to_string().into(), pressed: None, choices: Vec::new(), pending: false };
-            // A select opens a dropdown of its grouped choices, the
-            // current one checked (`agents-ui-ai-elements` 4.2).
+            // Each a Model Selector button, its name muted before its value
+            // (`agents-ui-reference-gaps`); a select opens a dropdown of
+            // its grouped choices, the current one checked, and an on/off
+            // one a menu of `On` and `Off`.
             let choice = |label: &str, current: bool| brindle_ui::MenuEntry::Item(brindle_ui::MenuItem::new(label.to_string()).checked(current));
-            let model = brindle_ui::FooterItem {
-                choices: vec![
+            let item = |key: &str, label: &str, value: &str, choices: Vec<brindle_ui::MenuEntry>| brindle_ui::FooterItem::Select {
+                key: key.to_string().into(),
+                label: label.to_string().into(),
+                value: value.to_string().into(),
+                choices,
+                pending: false,
+            };
+            let model = item(
+                "model",
+                "Model",
+                "Opus",
+                vec![
                     brindle_ui::MenuEntry::Label("Claude".into()),
                     choice("Opus", true),
                     choice("Sonnet", false),
                     brindle_ui::MenuEntry::Label("Other".into()),
                     choice("Default", false),
                 ],
-                ..item("model", "Opus")
-            };
-            prompt.set_footer(vec![item("mode", "Auto"), model, item("effort", "Medium")], cx);
+            );
+            let ultracode = brindle_ui::FooterItem::OnOff { key: "ultra".into(), label: "Ultracode".into(), on: true, pending: false };
+            prompt.set_footer(vec![item("mode", "Mode", "Auto", Vec::new()), model, item("effort", "Effort", "Medium", Vec::new()), ultracode], cx);
             // The next prompt's attachments (OpenSpec change
             // `agents-prompt-context`): a command's output and a file, and
             // an image with its picture (`agents-prompt-images`).

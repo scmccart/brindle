@@ -1983,7 +1983,8 @@ fn a_press_on_an_option_opens_its_menu_and_a_choice_asks_the_server() {
     f.settle();
     assert!(menu.read_with(f.cx, |menu, _| menu.is_open()), "the press opened its menu");
     let entries = menu.read_with(f.cx, |menu, _| menu.entries().to_vec());
-    assert_eq!(entries[0], MenuEntry::Label("Anthropic".into()));
+    // Headed by its name (`agents-ui-reference-gaps`), then its group.
+    assert_eq!(entries[..2], [MenuEntry::Label("Model".into()), MenuEntry::Label("Anthropic".into())]);
     let checked: Vec<_> = entries.iter().filter_map(MenuEntry::item).filter(|item| item.checked == Some(true)).map(|item| item.label.to_string()).collect();
     assert_eq!(checked, ["Opus"]);
     assert!(f.cx.debug_bounds("ui-menu-check").is_some(), "the check is drawn");

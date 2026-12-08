@@ -38,7 +38,7 @@ use brindle_ui::{
     TextInputPaste,
 };
 
-use crate::agent::commands::{Completion, CompletionKey, MenuRow, OptionItem, Pick};
+use crate::agent::commands::{Completion, CompletionKey, ItemKind, MenuRow, OptionItem, Pick};
 use brindle_ui::MenuEntry;
 use brindle_ui::{Code, CodeBlock, CodeBlockSize, Diff, Sheet};
 use brindle_ui::{
@@ -377,12 +377,17 @@ pub fn draft_key_of(key: &str) -> Option<DraftKey> {
 pub fn footer_of(items: &[OptionItem]) -> Vec<FooterItem> {
     items
         .iter()
-        .map(|item| FooterItem {
-            key: item.id.clone().into(),
-            label: item.label.clone().into(),
-            pressed: item.pressed,
-            choices: item.choices.iter().map(menu_entry_of).collect(),
-            pending: false,
+        .map(|item| match &item.kind {
+            ItemKind::Select { choices } => FooterItem::Select {
+                key: item.id.clone().into(),
+                label: item.name.clone().into(),
+                value: item.value.clone().into(),
+                choices: choices.iter().map(menu_entry_of).collect(),
+                pending: false,
+            },
+            ItemKind::OnOff { on } => {
+                FooterItem::OnOff { key: item.id.clone().into(), label: item.name.clone().into(), on: *on, pending: false }
+            }
         })
         .collect()
 }
@@ -393,10 +398,10 @@ pub fn footer_of(items: &[OptionItem]) -> Vec<FooterItem> {
 pub fn pending_footer(options: &[model::PendingOption]) -> Vec<FooterItem> {
     options
         .iter()
-        .map(|option| FooterItem {
+        .map(|option| FooterItem::Select {
             key: format!("pending:{}", option.key).into(),
-            label: option.value.clone().into(),
-            pressed: None,
+            label: option.key.clone().into(),
+            value: option.value.clone().into(),
             choices: Vec::new(),
             pending: true,
         })

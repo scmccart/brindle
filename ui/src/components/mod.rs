@@ -142,7 +142,7 @@ pub use message::{
 };
 pub use message_scroller::{Follow, MessageScroller, PageDirection, PageScroll, page_scroll};
 pub use prompt_input::{
-    ADD, AttachmentItem, FooterItem, PromptAction, PromptFocus, PromptInput, PromptInputEvent, PromptRequest,
+    ADD, AttachmentItem, FOOTER_OFF, FOOTER_ON, FooterItem, PromptAction, PromptFocus, PromptInput, PromptInputEvent, PromptRequest,
     PromptStatus, Place as PromptPlace, Queued, Resend,
     Suggestion, SuggestionKey, Suggestions, button_request, enter_submits,
     escape_stops, first_line, is_blank,

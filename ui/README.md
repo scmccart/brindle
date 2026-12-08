@@ -405,12 +405,15 @@ rule, not a convenience.
     15). The `block-end` addon holds the tools: the add button (an outline `icon-sm` round `plus`
     opening a `DropdownMenu` of the owner's `set_add_items`, each chosen one
     `PromptInputEvent::Add(key)`), the owner's items (`set_footer`) as
-    outline `sm` buttons, an on/off one (`FooterItem::pressed`) as an
-    outline `sm` `Toggle` (G17), a pending one (`FooterItem::pending`,
-    the option an agent will take once started) disabled: half opacity,
-    no hover or pointer, asking nothing, a select (`FooterItem::choices`) as an
-    outline `sm` button opening a `DropdownMenu` of its choices (the
-    pattern's `PromptInputSelect`; a choice is
+    outline `sm` Model Selector buttons (`FooterItem`, a closed enum of
+    `Select` and `OnOff`), each reading its label muted (`Button::lead`),
+    then its value (`On` or `Off` for an on/off one) and a `chevron-down`
+    (`Button::trailing_icon`); a pending one (the option an agent will take
+    once started) disabled: half opacity, no hover or pointer, asking
+    nothing; one with choices opens a `DropdownMenu` below it, headed by a
+    `DropdownMenuLabel` of its label, then a select's choices or an on/off
+    one's `On` and `Off` (keys `FOOTER_ON`, `FOOTER_OFF`), the current one
+    checked (the pattern's `PromptInputSelect`; a choice is
     `PromptInputEvent::FooterChoice`), the first `ml-auto`, then the Context
     (`set_context`, a `ContextUsage` whose `HoverCardState` the input
     holds, with its timer) and the round

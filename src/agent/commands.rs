@@ -650,16 +650,22 @@ pub fn local_command(text: &str, options: &[SessionOption], agent: &[SlashComman
     })
 }
 
-/// An option under the prompt input: its id, its label, and for a toggle
-/// whether it is on (drawn as a pressed Toggle, G17 of
-/// `agents-ui-ai-elements`).
+/// An option under the prompt input, a Model Selector button (OpenSpec
+/// change `agents-ui-reference-gaps`): its id, its name, its shown value
+/// ([`shown_option`]), and a select's menu or an on/off option's state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OptionItem {
     pub id: String,
-    pub label: String,
-    pub pressed: Option<bool>,
-    /// A select's menu (none for a toggle).
-    pub choices: Vec<MenuRow>,
+    pub name: String,
+    pub value: String,
+    pub kind: ItemKind,
+}
+
+/// What an option's menu holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ItemKind {
+    Select { choices: Vec<MenuRow> },
+    OnOff { on: bool },
 }
 
 /// A row of a select option's menu under the input: a group's name, or
@@ -710,22 +716,20 @@ fn category_rank(category: &OptionCategory) -> u8 {
 }
 
 /// The options under the prompt input: mode, model, thinking level, model
-/// configuration, then the others in the agent's order; a select by its
-/// current choice's name, a toggle by its name, pressed when on.
+/// configuration, then the others in the agent's order; each by its name
+/// and shown value.
 pub fn option_items(options: &[SessionOption]) -> Vec<OptionItem> {
     let mut ordered: Vec<&SessionOption> = options.iter().collect();
     ordered.sort_by_key(|option| category_rank(&option.category));
     ordered
         .into_iter()
         .map(|option| {
-            let (label, pressed, choices) = match &option.kind {
-                OptionControl::Select { .. } => {
-                    let shown = shown_option(option);
-                    (shown.value, None, shown.menu)
-                }
-                OptionControl::Toggle { on } => (option.name.clone(), Some(*on), Vec::new()),
+            let shown = shown_option(option);
+            let kind = match &option.kind {
+                OptionControl::Select { .. } => ItemKind::Select { choices: shown.menu },
+                OptionControl::Toggle { on } => ItemKind::OnOff { on: *on },
             };
-            OptionItem { id: option.id.clone(), label, pressed, choices }
+            OptionItem { id: option.id.clone(), name: shown.label, value: shown.value, kind }
         })
         .collect()
 }
@@ -1211,9 +1215,10 @@ mod tests {
         let config = select("ctx", "Context", OptionCategory::ModelConfig, "1m", vec![]);
         let other = toggle("fast", "Fast mode", true);
         let options = [other, config, effort, model(), mode()];
-        let items: Vec<(String, Option<bool>)> = option_items(&options).into_iter().map(|item| (item.label, item.pressed)).collect();
-        let want = [("Auto", None), ("Opus", None), ("Medium", None), ("1m", None), ("Fast mode", Some(true))];
-        assert_eq!(items, want.map(|(label, pressed)| (label.to_string(), pressed)), "a current value not among the choices");
+        let items: Vec<(String, String)> = option_items(&options).into_iter().map(|item| (item.name, item.value)).collect();
+        let want = [("Mode", "Auto"), ("Model", "Opus"), ("Effort", "Medium"), ("Context", "1m"), ("Fast mode", "On")];
+        assert_eq!(items, want.map(|(name, value)| (name.to_string(), value.to_string())), "a current value not among the choices");
+        assert_eq!(option_items(&[toggle("fast", "Fast mode", false)])[0].kind, ItemKind::OnOff { on: false });
         assert!(option_items(&[]).is_empty());
     }
 
@@ -1261,8 +1266,11 @@ mod tests {
         );
         assert!(menu_rows(&choices, "gone").iter().all(|r| !matches!(r, MenuRow::Choice { current: true, .. })), "none current");
         let items = option_items(&[toggle("fast", "Fast mode", false), model()]);
-        assert!(items.iter().find(|item| item.id == "fast").is_some_and(|item| item.choices.is_empty()), "a toggle has no menu");
-        assert!(items.iter().find(|item| item.id == "model").is_some_and(|item| !item.choices.is_empty()));
+        assert!(items.iter().find(|item| item.id == "fast").is_some_and(|item| item.kind == ItemKind::OnOff { on: false }));
+        assert!(items
+            .iter()
+            .find(|item| item.id == "model")
+            .is_some_and(|item| matches!(&item.kind, ItemKind::Select { choices } if !choices.is_empty())));
     }
 
     #[test]
