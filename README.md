@@ -864,21 +864,22 @@ a launch beside a running Brindle is handed to it. From `brindle --help`:
 An agent zone shows the conversation, newest at the bottom, with the prompt
 input under it. Tool calls show as rows with their status, a permission
 request as buttons for its options, and the agent's thoughts as closed
-blocks that Toggle Agent Thoughts opens. A tool call's row opens to show
-what the agent sent with it: the diffs of the files it edits (added lines
-green, removed red), a command's output as it runs and how it ended, its
-text, and the files it works on. A row's title is one line; a title of
-several lines (a long command) shows whole, with a copy button, at the top
-of the row's detail. Rows start closed, running or finished; a click on the
-row, or Toggle Tool Details for every row, opens or closes it, and a row you
-opened or closed stays as you left it. A permission request shows its
-call's diff above its buttons. An agent's review of a call before it runs
-(Codex's Guardian review: a `think` call whose raw value holds a `review`)
-shows as a row with a shield, its status and risk on its line (`approved ·
-risk low`, `in review`), and its report, line for line, in its detail. Each diff
-and output has a copy button (a diff copies as a unified diff). A long item
-is cut (a diff keeps its start, an output its end), and the row says what
-was left out. The zone's status dot follows the agent: working, blocked
+blocks that Toggle Agent Thoughts opens. A tool call is one line; a click
+on it opens a sheet beside the conversation with what the agent sent with
+it, whole: the diffs of the files it edits (added lines green, removed
+red), a command's output as it runs (the sheet following its end while you
+are at the end) and how it ended, its text, and the files it works on. A
+title of several lines (a long command) shows whole, with a copy button, at
+the top of the sheet. Previous Tool Call opens the newest call's sheet, and
+with a sheet open Previous Tool Call and Next Tool Call step to the call
+before or after it; escape closes it. A permission request shows its
+call's diff above its buttons, a long item cut (a diff keeps its start, an
+output its end) with Show all opening the call's sheet. An agent's review
+of a call before it runs (Codex's Guardian review: a `think` call whose raw
+value holds a `review`) shows as a line with a shield, its status and risk
+on it (`approved · risk low`, `in review`), and its report, line for line,
+in its sheet. Each diff and output has a copy button (a diff copies as a
+unified diff). The zone's status dot follows the agent: working, blocked
 (waiting on a permission), done or error, as a program's status does; a done
 or error dot goes once you type in the prompt input. An agent's tab title is
 the name it gives, else the profile's.
@@ -927,11 +928,12 @@ is stopped, fails or ends for a limit holds the waiting prompt instead (the
 row says why), which you can send again or discard. Commands in the palette
 while an agent zone has focus: Send Prompt, Stop Agent Turn, Remove Queued
 Prompt, Send Held Prompt Again, Copy Queued Prompt, Copy Last Agent Message,
-Copy Last Code Block, Toggle Agent Thoughts, Toggle Tool Details and Scroll
-Agent to Bottom (the actions `agent_submit`, `agent_cancel`, `agent_unqueue`,
-`agent_resend`, `copy_queued_prompt`, `copy_last_agent_message`,
-`copy_last_code_block`, `toggle_agent_thoughts`, `toggle_agent_tool_details`,
-`toggle_detail_notices`, `agent_scroll_to_bottom`),
+Copy Last Code Block, Toggle Agent Thoughts, Previous Tool Call, Next Tool
+Call and Scroll Agent to Bottom (the actions `agent_submit`, `agent_cancel`,
+`agent_unqueue`, `agent_resend`, `copy_queued_prompt`,
+`copy_last_agent_message`, `copy_last_code_block`, `toggle_agent_thoughts`,
+`agent_previous_tool_call`, `agent_next_tool_call`, `toggle_detail_notices`,
+`agent_scroll_to_bottom`; the tool call ones have no default key),
 with the zone and tab commands; the terminal's commands aren't listed there.
 
 An agent that reports a plan of its task shows it above the prompt input,
@@ -1356,22 +1358,12 @@ apply, and a conversation replayed when Brindle attaches to it again notifies
 nothing. `notifications.agent = false` keeps the tab's status dot and drops the
 notifications.
 
-Whether tool call rows open on their own is the `[agent]` table's:
-
-```toml
-[agent]
-tool_details = "closed"            # a running call's row: "open" or "closed"
-tool_details_when_done = "closed"  # a finished call's row
-```
-
-Both are closed by default; `tool_details = "open"` opens a running call's
-row until it finishes, as earlier releases did by default.
-
-A row opened or closed by hand stays as you left it, and a change applies
-to the open zones when the config is saved.
+The `[agent]` table's `tool_details` and `tool_details_when_done` are gone:
+a tool call's detail opens in its sheet. A config that still sets them
+loads, and its config line names them as ignored until you delete them.
 
 An agent's plan starts closed, one line; `plan_details = "open"` in the
-same table shows its items at once. Opened or closed by hand, it stays so
+`[agent]` table shows its items at once. Opened or closed by hand, it stays so
 in that zone.
 
 How many of Brindle's own notices the conversation draws is `transcript`, in

@@ -887,12 +887,30 @@ fn rows(w: &mut Window) -> [String; 2] {
     [row(w, 2), row(w, 3)]
 }
 
-/// Tool calls read `open=no`, finished or running: their detail opens in
-/// the zone's sheet (OpenSpec change `agents-ui-reference-gaps`).
+/// `[agent]` with the keys `keys`.
+fn agent_keys(keys: &str) -> String {
+    format!("{FAKE_PROFILE}\n[agent]\n{keys}\n")
+}
+
+/// The configuration spec's "Removed tool detail keys" (OpenSpec change
+/// `agents-ui-reference-gaps`, task 5.7), replacing `agent-tool-settings`:
+/// with neither `[agent]` key a finished and a running call read
+/// `open=no`; the config file rewritten to set both keys `open` and
+/// reloaded (Reload Config, the app's reload worker) opens no call, and
+/// the config line names both keys as removed, saying a call's detail
+/// opens in a sheet.
 #[test]
-fn tool_calls_open_no_detail_on_their_own() {
+fn the_removed_tool_detail_keys_open_nothing_and_are_named() {
     let mut f = two_calls(FAKE_PROFILE);
-    assert_eq!(rows(&mut f.w), ["status=completed open=no", "status=in_progress open=no"]);
+    assert_eq!(rows(&mut f.w), ["status=completed open=no", "status=in_progress open=no"], "the defaults");
+
+    f.w.rewrite_config(&agent_keys("tool_details = \"open\"\ntool_details_when_done = \"open\""));
+    f.w.settle_agents();
+    assert_eq!(rows(&mut f.w), ["status=completed open=no", "status=in_progress open=no"], "after the reload");
+    let line = f.w.line("config").unwrap_or_default();
+    for key in ["agent.tool_details is ignored", "agent.tool_details_when_done is ignored", "opens in a sheet"] {
+        assert!(line.contains(key), "the config line names {key:?}: {line:?}");
+    }
 }
 
 /// `agent-continue-profile-gone`: once the zone's agent has exited with a

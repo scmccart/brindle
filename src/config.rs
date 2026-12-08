@@ -323,9 +323,8 @@ impl Default for NotificationConfig {
     }
 }
 
-/// Whether a tool call row in an agent zone is open on its own (`[agent]`'s
-/// `tool_details` and `tool_details_when_done`, OpenSpec change
-/// `agents-tool-content` decision 10).
+/// Whether an agent zone's plan is open on its own (`[agent]`'s
+/// `plan_details`, OpenSpec change `agents-plans` decision 6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shown {
     Open,
@@ -377,12 +376,10 @@ fn transcript<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Trans
     Transcript::read(deserializer)
 }
 
-fn tool_details<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Shown, D::Error> {
-    Shown::read("tool_details", deserializer)
-}
-
-fn tool_details_when_done<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Shown, D::Error> {
-    Shown::read("tool_details_when_done", deserializer)
+/// A removed key, set to anything: `true`, so parsing names it as ignored.
+fn removed<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    serde::de::IgnoredAny::deserialize(deserializer)?;
+    Ok(true)
 }
 
 fn plan_details<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Shown, D::Error> {
@@ -393,12 +390,14 @@ fn plan_details<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Sho
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct AgentConfig {
-    /// A running tool call's row.
-    #[serde(deserialize_with = "tool_details")]
-    pub tool_details: Shown,
-    /// A finished tool call's row.
-    #[serde(deserialize_with = "tool_details_when_done")]
-    pub tool_details_when_done: Shown,
+    /// The removed `tool_details` and `tool_details_when_done` keys, still
+    /// accepted (whatever their value) so old configs load: a tool call's
+    /// detail opens in the zone's sheet (OpenSpec change
+    /// `agents-ui-reference-gaps`, decision 5). Parsing reports them.
+    #[serde(rename = "tool_details", deserialize_with = "removed")]
+    removed_tool_details: bool,
+    #[serde(rename = "tool_details_when_done", deserialize_with = "removed")]
+    removed_tool_details_when_done: bool,
     /// Whether the agent's plan shows its items, or is one line (OpenSpec
     /// change `agents-plans` decision 6).
     #[serde(deserialize_with = "plan_details")]
@@ -424,11 +423,9 @@ pub const MAX_ATTACHMENTS_KEEP_DAYS: i64 = 3650;
 
 impl Default for AgentConfig {
     fn default() -> Self {
-        // Rows start closed (OpenSpec change `agents-zone-review-fixes`
-        // decision 1, the user's).
         Self {
-            tool_details: Shown::Closed,
-            tool_details_when_done: Shown::Closed,
+            removed_tool_details: false,
+            removed_tool_details_when_done: false,
             plan_details: Shown::Closed,
             transcript: Transcript::Normal,
             attachments_dir: None,
@@ -905,9 +902,11 @@ impl Config {
     }
 
     /// One finding for each removed key the file still sets: `restore_session`
-    /// and `tmux_session_end` at the top, and each profile's `tmux`,
-    /// `tmux_session` and `tmux_args` (naming the profile).
+    /// and `tmux_session_end` at the top, `[agent]`'s `tool_details` and
+    /// `tool_details_when_done`, and each profile's `tmux`, `tmux_session`
+    /// and `tmux_args` (naming the profile).
     fn removed_findings(&self) -> Vec<ConfigFinding> {
+        const SHEET: &str = "a tool call's detail opens in a sheet";
         const GONE: &str = "Brindle no longer has tmux support";
         const TMUX: &str = "Brindle no longer has tmux support; to run tmux in its tabs, set command = \"tmux\" and args = [\"new-session\", \"-A\", \"-s\", \"main\"]";
         let mut found = Vec::new();
@@ -920,6 +919,15 @@ impl Config {
         }
         if self.removed_tmux_session_end.is_some() {
             found.push(ConfigFinding::Removed { key: "tmux_session_end".into(), profile: None, hint: Some(GONE) });
+        }
+        let agent = [
+            ("agent.tool_details", self.agent.removed_tool_details),
+            ("agent.tool_details_when_done", self.agent.removed_tool_details_when_done),
+        ];
+        for (key, set) in agent {
+            if set {
+                found.push(ConfigFinding::Removed { key: key.into(), profile: None, hint: Some(SHEET) });
+            }
         }
         for profile in &self.profiles {
             let keys = [
@@ -1880,13 +1888,11 @@ mod tests {
 
     // agents-tool-content 5.1: the `[agent]` table.
 
-    /// `agents-zone-review-fixes` decision 1 (the user's): rows start
-    /// closed, running or finished.
     #[test]
-    fn agent_tool_details_default_closed_while_running_and_when_done() {
+    fn agent_defaults() {
         let defaults = AgentConfig {
-            tool_details: Shown::Closed,
-            tool_details_when_done: Shown::Closed,
+            removed_tool_details: false,
+            removed_tool_details_when_done: false,
             plan_details: Shown::Closed,
             transcript: Transcript::Normal,
             attachments_dir: None,
@@ -1898,15 +1904,28 @@ mod tests {
         assert_eq!(parsed(DEFAULT_CONFIG).unwrap().agent, defaults, "the shipped config says the defaults");
     }
 
+    /// The spec's "Removed tool detail keys" (OpenSpec change
+    /// `agents-ui-reference-gaps`, task 5.7): whatever they hold, the rest
+    /// of the config loads with no error, and the config line names each
+    /// key as removed and ignored, saying a tool call's detail opens in a
+    /// sheet.
     #[test]
-    fn agent_tool_details_take_open_and_closed() {
-        for (word, shown) in [("open", Shown::Open), ("closed", Shown::Closed)] {
-            let config = parsed(&format!("[agent]\ntool_details = {word:?}")).unwrap();
-            assert_eq!(config.agent.tool_details, shown);
-            assert_eq!(config.agent.tool_details_when_done, Shown::Closed);
-            let config = parsed(&format!("[agent]\ntool_details_when_done = {word:?}")).unwrap();
-            assert_eq!(config.agent.tool_details_when_done, shown);
-            assert_eq!(config.agent.tool_details, Shown::Closed);
+    fn the_tool_detail_keys_are_removed_and_named() {
+        let text = "[agent]\ntool_details = \"open\"\ntool_details_when_done = \"open\"\nplan_details = \"open\"";
+        let loaded = Config::parse(text).expect("no error");
+        assert_eq!(loaded.config.agent.plan_details, Shown::Open, "the rest loads");
+        let lines: Vec<String> = loaded.findings.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            lines,
+            [
+                "agent.tool_details is ignored: a tool call's detail opens in a sheet",
+                "agent.tool_details_when_done is ignored: a tool call's detail opens in a sheet",
+            ]
+        );
+        // Any value, even one the keys never took.
+        for value in ["true", "\"maybe\"", "3"] {
+            let findings = findings_of(&format!("[agent]\ntool_details = {value}"));
+            assert_eq!(findings.len(), 1, "{value}");
         }
     }
 
@@ -1926,19 +1945,6 @@ mod tests {
         }
     }
 
-    /// A value that isn't one of the two names the key and both values,
-    /// and loads the defaults, as every invalid config does.
-    #[test]
-    fn a_bad_tool_details_value_names_the_key_and_its_values() {
-        for key in ["tool_details", "tool_details_when_done"] {
-            let err = format!("{:#}", parsed(&format!("[agent]\n{key} = \"maybe\"")).unwrap_err());
-            assert!(err.contains(&format!("agent.{key}")), "{err}");
-            assert!(err.contains("maybe") && err.contains("`open`") && err.contains("`closed`"), "{err}");
-        }
-        let err = format!("{:#}", parsed("[agent]\ntool_details = true").unwrap_err());
-        assert!(err.contains("agent.tool_details"), "{err}");
-    }
-
     // agents-plans 4.1: whether a plan starts open.
 
     #[test]
@@ -1948,7 +1954,6 @@ mod tests {
         for (word, shown) in [("open", Shown::Open), ("closed", Shown::Closed)] {
             let config = parsed(&format!("[agent]\nplan_details = {word:?}")).unwrap();
             assert_eq!(config.agent.plan_details, shown);
-            assert_eq!(config.agent.tool_details, Shown::Closed, "the rows' keys are their own");
         }
         let err = format!("{:#}", parsed("[agent]\nplan_details = \"auto\"").unwrap_err());
         assert!(err.contains("agent.plan_details"), "{err}");
