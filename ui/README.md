@@ -336,7 +336,9 @@ rule, not a convenience.
   and drawn from the tokens; they know nothing of agents:
   - `MessageScroller` (an entity): gpui's `list` with
     `ListAlignment::Bottom`, laying out only the items in view and 512px
-    around. The owner keeps the items, renders one by index
+    around, with a `ScrollBar` at its end from the list's scrollbar
+    offsets (a drag away from the end is `Follow::Away`, a track press
+    pages). The owner keeps the items, renders one by index
     (`MessageScroller::new(count, render_item, cx)`) and reports changes
     with `splice(range, count)` (a changed item is replaced by itself) or
     `reset(count)`. `Follow` (`AtEnd`, `Away`) comes from the list's scroll
