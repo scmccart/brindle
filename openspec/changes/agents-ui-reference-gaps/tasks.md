@@ -66,7 +66,7 @@ Each task keeps its component's `//! Follows:` line, adds gallery `--check` scen
 ## 7. End to end and manual checks
 
 - [ ] 7.1 Move the e2e cases that set `tool_details = "open"` (`tests/e2e/cases/agent.rs`, `TOOL_ROWS_OPEN` and its users) onto `--action agent_previous_tool_call` and the dump's `open=yes`, and update every case waiting on `--- working "TITLE"`; verify `BRINDLE_E2E=1 cargo test --test e2e` under `scripts/with-xvfb` inside `systemd-run --user --scope` passes on Linux.
-- [ ] 7.2 Add e2e cases only for what the launched app alone shows: `agent-relayed` (the fake agent's mid-turn user chunk dumps as `relayed after=N`) and `agent-citation` (a `resource_link` dumps as a `--- citation` line, no `[link]`); verify both pass.
+- [x] 7.2 Add e2e cases only for what the launched app alone shows: `agent-relayed` (the fake agent's mid-turn user chunk dumps as `relayed after=N`) and `agent-citation` (a `resource_link` dumps as a `--- citation` line, no `[link]`); verify both pass.
 - [x] 7.3 Add manual checks to `docs/manual-checks/agents.md`: resting on a citation opens its card and leaving closes it; dragging the conversation's scrollbar thumb and pressing its track; a tool call's sheet following a running command and holding when scrolled up; a relayed text's marker opening its sheet; the on/off option's `On`/`Off` button and menu in three themes; give the user `scripts/run-throwaway.sh` steps; verify the list names each check's steps and expected result.
 
 ## 8. Integration

@@ -891,7 +891,7 @@ pub struct Grid {
 }
 
 /// The first words of an agent zone's dump lines ([`Dump::agent`]).
-const AGENT_LINES: [&str; 28] = [
+const AGENT_LINES: [&str; 29] = [
     "agent ",
     "startup ",
     "pending-option ",
@@ -911,6 +911,7 @@ const AGENT_LINES: [&str; 28] = [
     "entry ",
     "block ",
     "link ",
+    "citation ",
     "item ",
     "hunk ",
     "location ",
@@ -1222,6 +1223,12 @@ impl Dump {
     /// action=A`.
     pub fn agent_links(&self, entry: u64) -> Vec<&str> {
         self.entry_lines("link ", entry)
+    }
+
+    /// The citations in entry `entry`'s parts (`--- citation entry=N
+    /// part=P target="…" text="…" title="…" action=A`), each from `part=P`.
+    pub fn agent_citations(&self, entry: u64) -> Vec<&str> {
+        self.entry_lines("citation ", entry)
     }
 
     /// Tool call entry `entry`'s content items (`--- item entry=N index=I
@@ -1579,11 +1586,17 @@ pub fn self_test_dump() -> Result {
          continue=none:not-ended\n\
          --- note \"gone\"\n--- entry 1 user \"hi there\"\n--- entry 2 agent \"Hello!\"\n\
          --- block entry=2 part=0 kind=paragraph \"Hello!\"\n\
-         --- link entry=2 part=0 target=\"https://example.com\" text=\"Hello\" action=open\n--- working \"Working…\"\n\
+         --- link entry=2 part=0 target=\"https://example.com\" text=\"Hello\" action=open\n\
+         --- citation entry=2 part=0 target=\"https://docs.rs/gpui\" text=\"docs.rs\" action=open\n--- working \"Working…\"\n\
          --- queued waiting \"next\"\n\
          --- conversation entries=2 at=end\n--- prompt status=ready\n--- focus other modality=keyboard\n",
     );
-    ensure!(dump.agent.len() == 10, "agent lines {:?}", dump.agent);
+    ensure!(dump.agent.len() == 11, "agent lines {:?}", dump.agent);
+    ensure!(
+        dump.agent_citations(2) == ["part=0 target=\"https://docs.rs/gpui\" text=\"docs.rs\" action=open"],
+        "citations {:?}",
+        dump.agent_citations(2)
+    );
     // The lists' lines are agent lines; the completion's rows follow it.
     let lists = Dump::parse(
         "--- agent zone=1 state=ready\n--- commands count=2\n\
