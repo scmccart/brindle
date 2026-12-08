@@ -1997,6 +1997,53 @@ fn a_press_on_an_option_opens_its_menu_and_a_choice_asks_the_server() {
     assert_eq!(f.tabs(2), stops, "the option adds no stop");
 }
 
+/// `agents-ui-reference-gaps`'s "An option that is on" and "A toggle": an
+/// on/off option is a button reading its name muted, then `Off`; its menu,
+/// headed by its name, holds `On` and `Off`, `Off` checked; choosing `On`
+/// asks the server, and the button reads `On` once the server confirms.
+#[test]
+fn an_on_off_option_is_a_menu_of_on_and_off() {
+    use crate::agent::transcript::{OptionCategory, OptionControl, SessionOption};
+    let fast = |on| Event::Options {
+        options: vec![SessionOption {
+            id: "fast".into(),
+            name: "Fast mode".into(),
+            description: None,
+            category: OptionCategory::Model,
+            kind: OptionControl::Toggle { on },
+            default: None,
+        }],
+    };
+    let mut f = Fixture::new();
+    f.feed(&[ready(), fast(false)]);
+    let stops = f.tabs(2);
+    f.focus_prompt();
+    assert!(f.cx.debug_bounds("button-lead Fast mode").is_some(), "its name, muted");
+    let footer = f.view.read_with(f.cx, |view, cx| view.prompt.read(cx).footer().to_vec());
+    assert_eq!(footer[0].value(), SharedString::from("Off"));
+    let menu = f.view.read_with(f.cx, |view, cx| view.prompt.read(cx).footer_menu("fast").cloned()).expect("a dropdown");
+    let button = f.cx.debug_bounds("prompt-footer-0").expect("the button");
+    f.cx.simulate_click(button.center(), Modifiers::none());
+    f.settle();
+    assert!(menu.read_with(f.cx, |menu, _| menu.is_open()));
+    let entries = menu.read_with(f.cx, |menu, _| menu.entries().to_vec());
+    assert_eq!(entries[0], MenuEntry::Label("Fast mode".into()));
+    let rows: Vec<_> = entries.iter().filter_map(MenuEntry::item).map(|item| (item.label.to_string(), item.checked)).collect();
+    assert_eq!(rows, [("On".to_string(), Some(false)), ("Off".to_string(), Some(true))]);
+    f.cx.simulate_keystrokes("down enter");
+    f.settle();
+    let sets: Vec<Call> = f.calls().into_iter().filter(|call| matches!(call, Call::SetOption(..))).collect();
+    let on = brindle_remote_protocol::client::OptionValue::Toggle { on: true };
+    assert_eq!(sets, [Call::SetOption("fast".into(), on)]);
+    let footer = f.view.read_with(f.cx, |view, cx| view.prompt.read(cx).footer().to_vec());
+    assert_eq!(footer[0].value(), SharedString::from("Off"), "unchanged until the server confirms");
+    f.feed(&[fast(true)]);
+    let footer = f.view.read_with(f.cx, |view, cx| view.prompt.read(cx).footer().to_vec());
+    assert_eq!(footer[0].value(), SharedString::from("On"));
+    f.focus_prompt();
+    assert_eq!(f.tabs(2), stops, "the option adds no stop");
+}
+
 /// 4.2: the add button's Attach File… asks the window for a path for this
 /// zone, as `agent_attach_file` does.
 #[test]

@@ -1196,6 +1196,13 @@ forces it), an *approved gap* (naming the change and gap id), or a
   card mixed at most 12 % toward `destructive` while `card_foreground`
   keeps 4.5:1 and `destructive` 3:1 on it; answered, it is plain again.
 - **The plan above the prompt input, starting closed** (`agents-plans`).
+- **G19, an on/off option as a Model Selector menu**
+  (`agents-ui-reference-gaps`, approved 2026-12-06): Model Selector has only
+  menus, so an on/off footer item (`FooterItem::OnOff`) is a button like
+  the others reading its name muted, then `On` or `Off` and a chevron, its
+  menu holding `On` and `Off` under a `DropdownMenuLabel`. It reverses G17
+  (an outline `Toggle`, pressed while on), which didn't read as on; `Toggle`
+  stays for other uses.
 
 *Defects* (to be fixed by `agents-ui-ai-elements`, its task named):
 

@@ -60,8 +60,8 @@ Each task keeps its component's `//! Follows:` line, adds gallery `--check` scen
 
 ## 6. On/off options (G19, approved 2026-12-06)
 
-- [ ] 6.1 An `OnOff` option (Model Selector, DropdownMenu): the zone opens a menu anchored to its button, headed by a `DropdownMenuLabel` of the name, holding the radio items `On` and `Off` with the current one checked; choosing the other asks the server, choosing the checked one asks nothing; verify view tests for the spec's "An option that is on" and "A toggle".
-- [ ] 6.2 Remove the `Toggle` from the prompt input's footer (the component stays for other uses) and update `ui/README.md`'s G17 entry as reversed by this change, with G19 approved as a Model Selector menu; verify the prompt input's footer tests no longer build a `Toggle`.
+- [x] 6.1 An `OnOff` option (Model Selector, DropdownMenu): the zone opens a menu anchored to its button, headed by a `DropdownMenuLabel` of the name, holding the radio items `On` and `Off` with the current one checked; choosing the other asks the server, choosing the checked one asks nothing; verify view tests for the spec's "An option that is on" and "A toggle".
+- [x] 6.2 Remove the `Toggle` from the prompt input's footer (the component stays for other uses) and update `ui/README.md`'s G17 entry as reversed by this change, with G19 approved as a Model Selector menu; verify the prompt input's footer tests no longer build a `Toggle`.
 
 ## 7. End to end and manual checks
 
