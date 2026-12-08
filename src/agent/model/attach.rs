@@ -12,11 +12,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::agent::transcript::{
-    Attachment, EntryId, IMAGE_LIMIT, ImageType, MAX_ATTACHMENTS, PROMPT_IMAGES, UPLOAD_LIMIT, clean, image_type,
+    Attachment, Entry, EntryId, IMAGE_LIMIT, ImageType, MAX_ATTACHMENTS, PROMPT_IMAGES, UPLOAD_LIMIT, clean, image_type,
 };
 use brindle_remote_protocol::client::{PromptAttachment, UploadKind};
 
 use super::change::Mark;
+use super::sheet::{self, Direction, ZoneSheet};
 use super::{ChatModel, RequestId};
 
 /// An attachment's bytes, shared between the draft, the send and an open
@@ -790,23 +791,78 @@ impl ChatModel {
         self.fetched.remove(&(entry, index));
         if self.row_state(entry, index).open() {
             self.rows.remove(&(entry, index));
+            self.sheet = ZoneSheet::Closed;
             RowPress::Nothing
         } else {
-            let others: Vec<(EntryId, usize)> = self.rows.keys().copied().filter(|row| *row != (entry, index)).collect();
-            for (other, at) in others {
-                self.rows.remove(&(other, at));
-                self.fetched.remove(&(other, at));
-                self.undrawn.mark(other, Mark::Changed);
-            }
+            self.close_rows();
             self.rows.insert((entry, index), AttachedState::Loading { got: 0, total });
+            self.sheet = ZoneSheet::Attachment { entry, index };
             RowPress::Read { id, offset: 0 }
+        }
+    }
+
+    /// Closes every attachment row, dropping its bytes.
+    fn close_rows(&mut self) {
+        let open: Vec<(EntryId, usize)> = self.rows.keys().copied().collect();
+        for (entry, at) in open {
+            self.rows.remove(&(entry, at));
+            self.fetched.remove(&(entry, at));
+            self.undrawn.mark(entry, Mark::Changed);
         }
     }
 
     /// The row open in the zone, if any (gap G15: one at a time), drawn as
     /// the zone's attachment sheet.
     pub fn open_row(&self) -> Option<(EntryId, usize)> {
-        self.rows.keys().next().copied()
+        match self.sheet {
+            ZoneSheet::Attachment { entry, index } => Some((entry, index)),
+            ZoneSheet::Closed | ZoneSheet::Tool { .. } | ZoneSheet::Relayed { .. } => None,
+        }
+    }
+
+    /// The zone's sheet (OpenSpec change `agents-ui-reference-gaps`).
+    pub fn sheet(&self) -> ZoneSheet {
+        self.sheet
+    }
+
+    /// Opens tool call `entry`'s or relayed text `entry`'s sheet in place of
+    /// whichever was open; an attachment's open row closes. `false` for an
+    /// entry the zone doesn't hold as that kind.
+    pub fn open_sheet(&mut self, sheet: ZoneSheet) -> bool {
+        let fits = match sheet {
+            ZoneSheet::Tool { entry } => matches!(self.held(entry), Some(Entry::Tool { .. })),
+            ZoneSheet::Relayed { entry } => matches!(self.held(entry), Some(Entry::Relayed { .. })),
+            // An attachment opens through its row's press.
+            ZoneSheet::Attachment { .. } | ZoneSheet::Closed => false,
+        };
+        if fits {
+            self.close_rows();
+            self.sheet = sheet;
+        }
+        fits
+    }
+
+    /// Closes the zone's sheet, whichever it is.
+    pub fn close_sheet(&mut self) {
+        self.close_rows();
+        self.sheet = ZoneSheet::Closed;
+    }
+
+    /// Previous or Next Tool Call ([`sheet::step`]): opens the call it
+    /// names; `false` when there is none.
+    pub fn step_tool_sheet(&mut self, direction: Direction) -> bool {
+        match sheet::step(&self.entries, self.sheet, direction) {
+            Some(entry) => self.open_sheet(ZoneSheet::Tool { entry }),
+            None => false,
+        }
+    }
+
+    /// The sheet after the entries changed: closed with its entry gone.
+    pub(super) fn sheet_follows(&mut self) {
+        let kept = self.sheet.kept(|id| self.held(id).is_some());
+        if kept != self.sheet {
+            self.close_sheet();
+        }
     }
 
     /// A read that couldn't go: its row closes again.
@@ -814,6 +870,9 @@ impl ChatModel {
         self.fetched.remove(&(entry, index));
         if self.rows.remove(&(entry, index)).is_some() {
             self.undrawn.mark(entry, Mark::Changed);
+        }
+        if self.sheet == (ZoneSheet::Attachment { entry, index }) {
+            self.sheet = ZoneSheet::Closed;
         }
     }
 
@@ -914,7 +973,7 @@ impl ChatModel {
 
 #[cfg(test)]
 mod tests {
-    use crate::agent::transcript::AttachmentId;
+    use crate::agent::transcript::{AttachmentId, Event, ToolItem, ToolStatus};
 
     use super::super::harness::*;
     use super::super::{BlockBody, Due, Replied, ReplyError, Sent, TurnState};
@@ -1466,6 +1525,41 @@ mod tests {
         assert_eq!(*zone.model.row_state(first, 0), AttachedState::Closed, "the first closed, its text dropped");
         assert_eq!(zone.model.press_row(second, 0), RowPress::Nothing);
         assert_eq!(zone.model.open_row(), None);
+    }
+
+    /// OpenSpec change `agents-ui-reference-gaps`, decision 5: one sheet in
+    /// a zone; a tool sheet closes an open attachment row, a row's press
+    /// replaces a tool sheet, Previous and Next step the calls, and a sheet
+    /// whose entry is trimmed closes.
+    #[test]
+    fn one_sheet_is_open_in_a_zone() {
+        let mut zone = Zone::ready();
+        let item = || vec![ToolItem::Text { text: "x".into(), cut: false }];
+        zone.feed(&[
+            added(1, user_with("a", vec![kept(5, "one", 3)])),
+            added(2, tool_entry("c1", ToolStatus::Completed, item())),
+            added(3, Entry::Relayed { text: "also".into() }),
+            added(4, tool_entry("c2", ToolStatus::Completed, item())),
+        ]);
+        let (user, first, relayed, second) = (EntryId(1), EntryId(2), EntryId(3), EntryId(4));
+        zone.model.press_row(user, 0);
+        assert_eq!(zone.model.sheet(), ZoneSheet::Attachment { entry: user, index: 0 });
+        assert!(zone.model.open_sheet(ZoneSheet::Tool { entry: first }));
+        assert_eq!(zone.model.open_row(), None, "the row closed");
+        assert_eq!(*zone.model.row_state(user, 0), AttachedState::Closed);
+        assert!(!zone.model.open_sheet(ZoneSheet::Tool { entry: relayed }), "not a tool call");
+        assert!(zone.model.open_sheet(ZoneSheet::Relayed { entry: relayed }));
+        assert!(zone.model.step_tool_sheet(Direction::Previous));
+        assert_eq!(zone.model.sheet(), ZoneSheet::Tool { entry: second }, "the newest call");
+        assert!(zone.model.step_tool_sheet(Direction::Previous));
+        assert_eq!(zone.model.sheet(), ZoneSheet::Tool { entry: first });
+        zone.model.press_row(user, 0);
+        assert_eq!(zone.model.sheet(), ZoneSheet::Attachment { entry: user, index: 0 }, "a row replaces it");
+        zone.model.close_sheet();
+        assert_eq!((zone.model.sheet(), zone.model.open_row()), (ZoneSheet::Closed, None));
+        zone.model.open_sheet(ZoneSheet::Tool { entry: first });
+        zone.feed(&[Event::Trimmed { through: first, dropped: 2 }]);
+        assert_eq!(zone.model.sheet(), ZoneSheet::Closed, "its entry left");
     }
 
     /// Task 4.4: an image row fetches piece by piece, loading with what

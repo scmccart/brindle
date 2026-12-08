@@ -23,6 +23,10 @@ pub use brindle_transcript::PlanItem;
 /// The tests' kept-text ids; the app reads them inside an [`Attachment`].
 #[cfg(test)]
 pub use brindle_transcript::AttachmentId;
+/// The tests' resolved defaults; the app reads them inside a
+/// [`SessionOption`].
+#[cfg(test)]
+pub use brindle_transcript::OptionDefault;
 
 /// What the zone's tests build tool content with.
 #[cfg(test)]

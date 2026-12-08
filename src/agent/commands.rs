@@ -889,7 +889,7 @@ mod tests {
     fn effort(current: &str, resolves_to: Option<&str>) -> SessionOption {
         let choices = vec![choice("default", "Default"), choice("low", "Low"), choice("high", "High")];
         let mut option = select("effort", "Effort", OptionCategory::ThoughtLevel, current, choices);
-        option.default = resolves_to.map(|to| brindle_transcript::OptionDefault { choice: "default".into(), resolves_to: to.into() });
+        option.default = resolves_to.map(|to| crate::agent::transcript::OptionDefault { choice: "default".into(), resolves_to: to.into() });
         option
     }
 

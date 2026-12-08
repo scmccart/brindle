@@ -314,6 +314,7 @@ impl ChatModel {
             model.toggled.clear();
             model.by_hand.clear();
             model.rows.clear();
+            model.sheet = super::ZoneSheet::Closed;
             model.fetched.clear();
             // A send in progress went with the old session's connection.
             model.sending = None;

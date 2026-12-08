@@ -56,6 +56,7 @@ mod plan;
 mod prompt;
 mod queue;
 mod recovery;
+mod sheet;
 mod startup;
 mod usage;
 #[cfg(test)]
@@ -67,6 +68,7 @@ pub use attach::{
     UNDRAWABLE, image_size, loading_text, long_text_line, sending_text, size,
 };
 pub use attention::WorkingRow;
+pub use sheet::ZoneSheet;
 pub use blocks::{Block, BlockBody, ShownPart, Splice, TailItem, line_summary};
 pub use change::Due;
 #[cfg(test)]
@@ -296,6 +298,9 @@ pub struct ChatModel {
     rows: BTreeMap<(EntryId, usize), AttachedState>,
     /// The bytes of each row still loading, as its pieces arrive.
     fetched: BTreeMap<(EntryId, usize), Vec<u8>>,
+    /// The zone's one sheet (OpenSpec change `agents-ui-reference-gaps`):
+    /// an attachment's open row is its `Attachment`.
+    sheet: ZoneSheet,
 }
 
 fn running(turn: &TurnState) -> bool {
@@ -364,6 +369,7 @@ impl ChatModel {
             sending: None,
             rows: BTreeMap::new(),
             fetched: BTreeMap::new(),
+            sheet: ZoneSheet::Closed,
         }
     }
 
