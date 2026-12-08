@@ -252,6 +252,35 @@ pub fn update(update: Value) -> String {
     format!("send {message}")
 }
 
+/// `send` steps of the lines a real agent wrote in capture `name`
+/// (`tests/fixtures/acp/<name>.log`, its `a>c` lines) that `pick` takes, in
+/// the order they came, each made one for session `s1` (a notification's
+/// `params.sessionId`). How a script plays AIR records (OpenSpec change
+/// `agents-air-extensions`, task 6.2): the captured line, sent whole.
+pub fn captured(name: &str, pick: impl Fn(&Value) -> bool) -> Vec<String> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/acp").join(format!("{name}.log"));
+    let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("reading {}: {error}", path.display()));
+    let steps: Vec<String> = text
+        .lines()
+        .filter_map(|line| line.strip_suffix('\r').unwrap_or(line).strip_prefix("a>c\t"))
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|line| pick(line))
+        .map(|mut line| {
+            if line["params"].get("sessionId").is_some() {
+                line["params"]["sessionId"] = json!("s1");
+            }
+            format!("send {line}")
+        })
+        .collect();
+    assert!(!steps.is_empty(), "{name}: no line picked");
+    steps
+}
+
+/// The update a `session/update` line carries, else `Null`.
+pub fn update_of(line: &Value) -> &Value {
+    &line["params"]["update"]
+}
+
 /// A `send` step of an agent message chunk.
 pub fn said(text: &str) -> String {
     update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}))

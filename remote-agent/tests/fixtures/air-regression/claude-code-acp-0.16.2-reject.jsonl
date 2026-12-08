@@ -1,0 +1,20 @@
+{"event":"agent","state":{"agent":"starting","stage":"opening"}}
+{"event":"conversation","conversation":{"id":"00000000-0000-4000-8000-000000000003","cwd":"/home/user/scratch","continuation":"resume_and_load"}}
+{"event":"options","options":[{"id":"mode","name":"Mode","category":{"category":"mode"},"kind":{"control":"select","current":"default","choices":[{"value":"default","name":"Default","description":"Standard behavior, prompts for dangerous operations"},{"value":"acceptEdits","name":"Accept Edits","description":"Auto-accept file edit operations"},{"value":"plan","name":"Plan Mode","description":"Planning mode, no actual tool execution"},{"value":"dontAsk","name":"Don't Ask","description":"Don't prompt for permissions, deny if not pre-approved"},{"value":"bypassPermissions","name":"Bypass Permissions","description":"Bypass all permission checks"}]}},{"id":"model","name":"Model","category":{"category":"model"},"kind":{"control":"select","current":"default","choices":[{"value":"default","name":"Default (recommended)","description":"Opus 4.6 · Most capable for complex work"},{"value":"sonnet","name":"Sonnet","description":"Sonnet 4.5 · Best for everyday tasks"},{"value":"haiku","name":"Haiku","description":"Haiku 4.5 · Fastest for quick answers"}]}}]}
+{"event":"agent","state":{"agent":"ready","name":"Claude Code","version":"0.16.2"}}
+{"event":"commands","commands":[{"name":"debug","description":"Debug your current Claude Code session by reading the session debug log. (bundled)","hint":"[issue description]"},{"name":"compact","description":"Clear conversation history but keep a summary in context. Optional: /compact [instructions for summarization]","hint":"<optional custom summarization instructions>"},{"name":"context","description":"Show current context usage"},{"name":"init","description":"Initialize a new CLAUDE.md file with codebase documentation"}]}
+{"event":"added","id":1,"entry":{"type":"user","text":"Please create a file named hello.txt in the current working directory containing the single word hi. Use your file-writing tool; do not just describe it."}}
+{"event":"turn","state":{"turn":"working"}}
+{"event":"added","id":2,"entry":{"type":"tool","call":"toolu_01QKHXuPmKfJoqVQ1Y5T53cq","title":"Write","kind":"edit","status":"pending"}}
+{"event":"tool_changed","id":2,"input":"{}"}
+{"event":"tool_changed","id":2,"title":"Write /home/user/scratch/hello.txt"}
+{"event":"tool_items","id":2,"from":0,"items":[{"item":"diff","op":"add","path":"/home/user/scratch/hello.txt","hunks":[{"old_start":1,"new_start":1,"lines":["+hi"]}]}]}
+{"event":"tool_changed","id":2,"locations":[{"path":"/home/user/scratch/hello.txt"}],"input":"{\n  \"file_path\": \"/home/user/scratch/hello.txt\",\n  \"content\": \"hi\\n\"\n}"}
+{"event":"added","id":3,"entry":{"type":"permission","call":"toolu_01QKHXuPmKfJoqVQ1Y5T53cq","title":"Write /home/user/scratch/hello.txt","options":[{"id":"allow_always","name":"Always Allow","kind":"allow_always"},{"id":"allow","name":"Allow","kind":"allow_once"},{"id":"reject","name":"Reject","kind":"reject_once"}]}}
+{"event":"turn","state":{"turn":"blocked"}}
+{"event":"answered","id":3,"outcome":{"outcome":"selected","option":"reject"}}
+{"event":"turn","state":{"turn":"working"}}
+{"event":"tool_changed","id":2,"status":"failed"}
+{"event":"tool_items","id":2,"from":0,"items":[{"item":"text","text":"```\nThe user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.\n```"}]}
+{"event":"tool_changed","id":2,"result":"The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed."}
+{"event":"turn","state":{"turn":"ended","stop":{"reason":"end_turn"}}}

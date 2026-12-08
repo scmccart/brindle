@@ -2738,6 +2738,171 @@ mod tests {
         }
     }
 
+    /// A capture made before this change, and the events the reducer gave
+    /// for it before this change.
+    macro_rules! before {
+        ($name:literal) => {
+            (
+                $name,
+                include_bytes!(concat!("../../../tests/fixtures/acp/", $name, ".log")),
+                include_str!(concat!("../../../tests/fixtures/air-regression/", $name, ".jsonl")),
+            )
+        };
+    }
+
+    /// `agents-air-extensions` task 6.1: every capture from before the AIR
+    /// declaration (Codex, Copilot, Antigravity, and the older Claude ones),
+    /// with the events the reducer emitted for it at `4dec5b32`, the last
+    /// commit before the change's reducer work. The snapshot was made once,
+    /// in a worktree of that commit, by replaying each capture as
+    /// `replay_before` does and writing each event's `to_value()` as a JSON
+    /// line; it is never regenerated, so a difference is a change in what
+    /// these agents' sessions show.
+    const BEFORE_AIR: [(&str, &[u8], &str); 88] = [
+        before!("agy-1.5.17-attach-embedded"),
+        before!("agy-1.5.17-attach-link-at-appdata"),
+        before!("agy-1.5.17-attach-link-at-home"),
+        before!("agy-1.5.17-attach-link-perm-accept-edits-at-appdata"),
+        before!("agy-1.5.17-attach-link-perm-auto-at-appdata"),
+        before!("agy-1.5.17-attach-link-perm-plan-at-appdata"),
+        before!("agy-1.5.17-attach-link"),
+        before!("agy-1.5.17-attach-no-dirs-at-appdata"),
+        before!("agy-1.5.17-attach-no-dirs-perm-default-at-appdata"),
+        before!("agy-1.5.17-attach-no-dirs"),
+        before!("agy-1.5.17-usage-cost"),
+        before!("antigravity-1.5.16-auth-terminal"),
+        before!("antigravity-1.5.16-edit-run-terminal"),
+        before!("antigravity-1.5.16-edit-run"),
+        before!("antigravity-1.5.16-list"),
+        before!("antigravity-1.5.16-reject"),
+        before!("antigravity-1.5.16-trusted-workspace"),
+        before!("antigravity-1.5.17-client-terminal"),
+        before!("antigravity-1.5.17-option-restore"),
+        before!("antigravity-1.5.17-plan-multistep-advertised"),
+        before!("claude-0.113.0-attach-link-at-appdata"),
+        before!("claude-0.113.0-attach-link-at-home"),
+        before!("claude-0.113.0-attach-link-perm-acceptEdits-at-appdata"),
+        before!("claude-0.113.0-attach-link-perm-bypassPermissions-at-appdata"),
+        before!("claude-0.113.0-attach-link-perm-default-at-appdata"),
+        before!("claude-0.113.0-attach-link-perm-plan-at-appdata"),
+        before!("claude-0.113.0-attach-no-dirs-at-appdata"),
+        before!("claude-0.113.0-attach-no-dirs-perm-default-at-appdata"),
+        before!("claude-agent-acp-0.112.0-auto"),
+        before!("claude-agent-acp-0.112.0-edit-run-terminal"),
+        before!("claude-agent-acp-0.112.0-edit-run"),
+        before!("claude-agent-acp-0.112.0-haiku-reject"),
+        before!("claude-agent-acp-0.112.0-list"),
+        before!("claude-agent-acp-0.112.0-reject"),
+        before!("claude-agent-acp-0.113.0-attach-embedded"),
+        before!("claude-agent-acp-0.113.0-attach-link"),
+        before!("claude-agent-acp-0.113.0-attach-no-dirs"),
+        before!("claude-agent-acp-0.113.0-client-terminal"),
+        before!("claude-agent-acp-0.113.0-continue-options"),
+        before!("claude-agent-acp-0.113.0-option-restore"),
+        before!("claude-agent-acp-0.113.0-plan-multistep"),
+        before!("claude-agent-acp-0.113.0-plan-tasklist-advertised"),
+        before!("claude-agent-acp-0.113.0-plan-tasklist"),
+        before!("claude-agent-acp-0.113.0-set-title"),
+        before!("claude-agent-acp-0.113.0-usage-cost"),
+        before!("claude-code-acp-0.16.2-auth-terminal"),
+        before!("claude-code-acp-0.16.2-reject"),
+        before!("codex-2.12.1-attach-link-at-appdata"),
+        before!("codex-2.12.1-attach-link-at-home"),
+        before!("codex-2.12.1-attach-link-perm-agent-full-access-at-appdata"),
+        before!("codex-2.12.1-attach-link-perm-read-only-at-appdata"),
+        before!("codex-2.12.1-attach-link-perm-workspace-write-at-appdata"),
+        before!("codex-2.12.1-attach-no-dirs-at-appdata"),
+        before!("codex-2.12.1-attach-no-dirs-perm-read-only-at-appdata"),
+        before!("codex-acp-2.12.0-auth-terminal"),
+        before!("codex-acp-2.12.0-edit-run-terminal"),
+        before!("codex-acp-2.12.0-edit-run"),
+        before!("codex-acp-2.12.0-list"),
+        before!("codex-acp-2.12.0-reject"),
+        before!("codex-acp-2.12.1-attach-embedded"),
+        before!("codex-acp-2.12.1-attach-link"),
+        before!("codex-acp-2.12.1-attach-no-dirs"),
+        before!("codex-acp-2.12.1-client-terminal"),
+        before!("codex-acp-2.12.1-command-tool-call"),
+        before!("codex-acp-2.12.1-continue-options"),
+        before!("codex-acp-2.12.1-guardian-aborted"),
+        before!("codex-acp-2.12.1-option-restore"),
+        before!("codex-acp-2.12.1-plan-multistep"),
+        before!("codex-acp-2.12.1-plan-tasklist-advertised"),
+        before!("codex-acp-2.12.1-set-title"),
+        before!("codex-acp-2.12.1-usage-cost"),
+        before!("copilot-1.0.115-auth-terminal"),
+        before!("copilot-1.0.115-reject"),
+        before!("copilot-1.0.116-list"),
+        before!("copilot-1.0.117-apply-patch"),
+        before!("copilot-1.0.117-attach-embedded"),
+        before!("copilot-1.0.117-attach-link-at-appdata"),
+        before!("copilot-1.0.117-attach-link-at-home"),
+        before!("copilot-1.0.117-attach-link-perm-auto-at-appdata"),
+        before!("copilot-1.0.117-attach-link-perm-on-at-appdata"),
+        before!("copilot-1.0.117-attach-link"),
+        before!("copilot-1.0.117-client-terminal"),
+        before!("copilot-1.0.117-continue-options"),
+        before!("copilot-1.0.117-option-restore"),
+        before!("copilot-1.0.117-plan-multistep"),
+        before!("copilot-1.0.117-plan-tasklist-advertised"),
+        before!("copilot-1.0.117-plan-tasklist"),
+        before!("copilot-1.0.117-usage-cost"),
+    ];
+
+    /// A capture replayed as the snapshot was made: started in the
+    /// directory its `session/new` names (else the default), with that
+    /// line's parameters made the core's own (`cwd` and no MCP servers),
+    /// since the attach captures sent added directories the core doesn't.
+    fn replay_before(log: &[u8]) -> Agent {
+        let cwd = log
+            .split(|b| *b == b'\n')
+            .filter_map(|line| line.strip_prefix(b"c>a\t"))
+            .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+            .find(|line| line["method"] == "session/new")
+            .and_then(|line| line["params"]["cwd"].as_str().map(str::to_owned))
+            .unwrap_or_else(|| "/home/user/scratch".to_owned());
+        let log: Vec<u8> = log
+            .split(|b| *b == b'\n')
+            .map(|line| match line.strip_prefix(b"c>a\t").map(serde_json::from_slice::<Value>) {
+                Some(Ok(mut sent)) if sent["method"] == "session/new" => {
+                    sent["params"] = json!({"cwd": cwd, "mcpServers": []});
+                    [&b"c>a\t"[..], sent.to_string().as_bytes()].concat()
+                }
+                _ => line.to_vec(),
+            })
+            .collect::<Vec<_>>()
+            .join(&b'\n');
+        let mut agent = Agent::in_dir(&cwd);
+        agent.step(Input::Spawned);
+        replay_into(agent, &log, |_| {})
+    }
+
+    /// Task 6.1: declaring AIR and reading `_meta` changed nothing for an
+    /// agent that sent no AIR record: each capture from before the change
+    /// emits the events it emitted then, one for one.
+    #[test]
+    fn the_captures_before_air_emit_the_events_they_did() {
+        let mut differ = Vec::new();
+        for (name, log, before) in BEFORE_AIR {
+            let now: Vec<Value> = replay_before(log).events.iter().map(Event::to_value).collect();
+            let then: Vec<Value> = before
+                .lines()
+                .map(|line| serde_json::from_str(line).expect("a snapshot line"))
+                .collect();
+            if now != then {
+                let at = now.iter().zip(&then).position(|(a, b)| a != b).unwrap_or(now.len().min(then.len()));
+                differ.push(format!(
+                    "{name}: {} events, {} before; first differs at {at}:\n  now    {}\n  before {}",
+                    now.len(),
+                    then.len(),
+                    now.get(at).map_or("(none)".into(), Value::to_string),
+                    then.get(at).map_or("(none)".into(), Value::to_string),
+                ));
+            }
+        }
+        assert!(differ.is_empty(), "{}", differ.join("\n"));
+    }
+
     /// Task 3.4: the Write and Edit capture's patches are diffs, never the
     /// placeholder; without AIR, its texts are diffed as before.
     #[test]

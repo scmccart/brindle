@@ -1,0 +1,162 @@
+{"event":"agent","state":{"agent":"starting","stage":"opening"}}
+{"event":"options","options":[{"id":"mode","name":"Mode","description":"Controls how Copilot responds: a conversational agent, planning multi-step work, or autonomous autopilot.","category":{"category":"mode"},"kind":{"control":"select","current":"","choices":[{"value":"https://agentclientprotocol.com/protocol/session-modes#agent","name":"Agent","description":"Default agent mode for conversational interactions"},{"value":"https://agentclientprotocol.com/protocol/session-modes#plan","name":"Plan","description":"Plan mode for creating and executing multi-step plans"},{"value":"https://agentclientprotocol.com/protocol/session-modes#autopilot","name":"Autopilot","description":"Autonomous mode that enables allow-all and runs until task completion without user interaction (experimental)"}]}},{"id":"allow_all","name":"Permissions","description":"Controls whether Copilot prompts for approval before using tools, accessing paths, or fetching URLs.","category":{"category":"other","name":"permissions"},"kind":{"control":"select","current":"off","choices":[{"value":"off","name":"Manual","description":"Require approval for tool, path, and URL requests"},{"value":"auto","name":"Assisted","description":"LLM review approves requests it judges safe; prompts otherwise. Not a security boundary."},{"value":"on","name":"Allow All","description":"Automatically approve all tool, path, and URL requests"}]}}]}
+{"event":"conversation","conversation":{"id":"f7d4b32b-d8f6-4eaa-be9f-a7813ac851b9","cwd":"/home/user/scratch","continuation":"load"}}
+{"event":"options","options":[{"id":"mode","name":"Mode","description":"Controls how Copilot responds: a conversational agent, planning multi-step work, or autonomous autopilot.","category":{"category":"mode"},"kind":{"control":"select","current":"https://agentclientprotocol.com/protocol/session-modes#agent","choices":[{"value":"https://agentclientprotocol.com/protocol/session-modes#agent","name":"Agent","description":"Default agent mode for conversational interactions"},{"value":"https://agentclientprotocol.com/protocol/session-modes#plan","name":"Plan","description":"Plan mode for creating and executing multi-step plans"},{"value":"https://agentclientprotocol.com/protocol/session-modes#autopilot","name":"Autopilot","description":"Autonomous mode that enables allow-all and runs until task completion without user interaction (experimental)"}]}},{"id":"allow_all","name":"Permissions","description":"Controls whether Copilot prompts for approval before using tools, accessing paths, or fetching URLs.","category":{"category":"other","name":"permissions"},"kind":{"control":"select","current":"off","choices":[{"value":"off","name":"Manual","description":"Require approval for tool, path, and URL requests"},{"value":"auto","name":"Assisted","description":"LLM review approves requests it judges safe; prompts otherwise. Not a security boundary."},{"value":"on","name":"Allow All","description":"Automatically approve all tool, path, and URL requests"}]}}]}
+{"event":"agent","state":{"agent":"ready","name":"Copilot","version":"1.0.117"}}
+{"event":"commands","commands":[{"name":"add-dir","description":"Allow file access to a directory and load its .github skills and agents as trusted configuration","hint":"directory"},{"name":"allow-all","description":"Enable all permissions","hint":"[on|off|show]"},{"name":"permissions","description":"Switch between permission modes","hint":"[default|assisted|allow-all|show]"},{"name":"autopilot","description":"Toggle autopilot mode, or set an autopilot objective with an optional AI-credit limit (--max-ai-credits)","hint":"[on|off|<objective>] [--max-ai-credits <N>]"},{"name":"compact","description":"Summarize conversation history to reduce context window usage. Optionally provide focus instructions.","hint":"focus instructions"},{"name":"blame","description":"Trace code history with git blame and linked Copilot sessions","hint":"text | pull request | commit"},{"name":"chronicle","description":"Session history tools and insights","hint":"[standup|search|tips|cost-tips|improve|reindex]"},{"name":"context","description":"Show context window token usage for the current model, split into System Prompt, Custom Instructions, System Tools, MCP Tools, Messages, Free Space and Buffer (room reserved for the reply and compaction). Experimental mode adds usage per skill, subagent, MCP server, tool and plugin, and the largest messages."},{"name":"cwd","description":"Change working directory or show current directory","hint":"directory"},{"name":"env","description":"Show loaded environment details (instructions, MCP servers, skills, agents, hooks, plugins, LSPs, extensions)"},{"name":"every","description":"Schedule a recurring prompt or skill for this session","hint":"<interval> <prompt>"},{"name":"after","description":"Schedule a one-shot prompt or skill for this session","hint":"<delay> <prompt>"},{"name":"fleet","description":"Enable fleet mode for parallel subagent execution","hint":"prompt"},{"name":"index","description":"Inspect and manage this worktree's shared search index","hint":"[status|preview|collect --run|advance <commit>|refresh|policy <version> <file>|release]"},{"name":"init","description":"Initialize instructions; add guidance after /init","hint":"[suppress|<instructions>]"},{"name":"list-dirs","description":"Display allowed directories and exact session path grants"},{"name":"mcp","description":"Manage MCP server configuration","hint":"[list|show|enable|disable|reload]"},{"name":"memory","description":"Show memory status, or enable/disable memory across sessions","hint":"[on|off|show]"},{"name":"model","description":"Select the AI model for this session (use 'auto' to let Copilot pick automatically). Use /config model to set the user default, '--repo'/'--local' to set the repo default, or 'plan'/'--plan' to set the plan-mode model. Switching keeps the chat history: the conversation carries over to the chosen model, and the usage percentage is then measured against that model's own token window, so it can jump. If the conversation is over that model's prompt limit, Copilot first offers to summarize it, to switch with a long-window tier (when the model has one it fits in) or to keep the current model.","hint":"model"},{"name":"plan","description":"Create an implementation plan before coding","hint":"prompt"},{"name":"plugin","description":"Manage plugins and plugin marketplaces","hint":"[list]"},{"name":"rename","description":"Rename the current session","hint":"name"},{"name":"research","description":"Run deep research investigation using GitHub search and web sources","hint":"topic"},{"name":"remote","description":"Show remote status or toggle remote control from GitHub web and mobile","hint":"[on|off|show]"},{"name":"reset-allowed-tools","description":"Reset session tool and exact-path approvals, turn off allow-all, and clear saved approvals for this location"},{"name":"review","description":"Run code review agent to analyze changes","hint":"additional instructions"},{"name":"sandbox","description":"Manage sandbox settings and permissions. Unless policy requires sandboxing, enable/disable are saved for new sessions; add session for this session only.","hint":"[config|status|policy|enable|disable|ca]"},{"name":"security-review","description":"Scan uncommitted changes (staged and unstaged) for security vulnerabilities, or the branch diff when the working tree is clean.","hint":"additional instructions"},{"name":"session","description":"View and manage sessions","hint":"[info|checkpoints|files|plan|rename]"},{"name":"share","description":"Share the session via GitHub and get a shareable link","hint":"[link|off]"},{"name":"skills","description":"Manage skills for enhanced capabilities","hint":"[list|info|reload|add|remove]"},{"name":"subconscious","description":"Manage Copilot Subconscious memory consolidation","hint":"[run]"},{"name":"usage","description":"Display session usage metrics and statistics"},{"name":"difit","description":"Ask the user for a code review through difit after code changes.","hint":"instructions for the skill"},{"name":"difit-review","description":"A skill for reviewing a specific diff and showing the findings as comments inside difit (the diff viewer). Use it to review branch diffs, commit diffs, or GitHub PRs, then preload findings or code explanations into difit with `--comment` before launching it for the user.","hint":"instructions for the skill"}]}
+{"event":"added","id":1,"entry":{"type":"user","text":"Run the shell command `seq 1 4` and tell me its output."}}
+{"event":"turn","state":{"turn":"working"}}
+{"event":"conversation","conversation":{"id":"f7d4b32b-d8f6-4eaa-be9f-a7813ac851b9","cwd":"/home/user/scratch","continuation":"load","title":"Run the shell command `seq 1 4` and tell me its output.","details":{"updated_at":"2026-11-28T21:59:18.725Z"}}}
+{"event":"commands","commands":[{"name":"add-dir","description":"Allow file access to a directory and load its .github skills and agents as trusted configuration","hint":"directory"},{"name":"allow-all","description":"Enable all permissions","hint":"[on|off|show]"},{"name":"permissions","description":"Switch between permission modes","hint":"[default|assisted|allow-all|show]"},{"name":"autopilot","description":"Toggle autopilot mode, or set an autopilot objective with an optional AI-credit limit (--max-ai-credits)","hint":"[on|off|<objective>] [--max-ai-credits <N>]"},{"name":"compact","description":"Summarize conversation history to reduce context window usage. Optionally provide focus instructions.","hint":"focus instructions"},{"name":"blame","description":"Trace code history with git blame and linked Copilot sessions","hint":"text | pull request | commit"},{"name":"chronicle","description":"Session history tools and insights","hint":"[standup|search|tips|cost-tips|improve|reindex]"},{"name":"context","description":"Show context window token usage for the current model, split into System Prompt, Custom Instructions, System Tools, MCP Tools, Messages, Free Space and Buffer (room reserved for the reply and compaction). Experimental mode adds usage per skill, subagent, MCP server, tool and plugin, and the largest messages."},{"name":"cwd","description":"Change working directory or show current directory","hint":"directory"},{"name":"env","description":"Show loaded environment details (instructions, MCP servers, skills, agents, hooks, plugins, LSPs, extensions)"},{"name":"every","description":"Schedule a recurring prompt or skill for this session","hint":"<interval> <prompt>"},{"name":"after","description":"Schedule a one-shot prompt or skill for this session","hint":"<delay> <prompt>"},{"name":"fleet","description":"Enable fleet mode for parallel subagent execution","hint":"prompt"},{"name":"index","description":"Inspect and manage this worktree's shared search index","hint":"[status|preview|collect --run|advance <commit>|refresh|policy <version> <file>|release]"},{"name":"init","description":"Initialize instructions; add guidance after /init","hint":"[suppress|<instructions>]"},{"name":"list-dirs","description":"Display allowed directories and exact session path grants"},{"name":"mcp","description":"Manage MCP server configuration","hint":"[list|show|enable|disable|reload]"},{"name":"memory","description":"Show memory status, or enable/disable memory across sessions","hint":"[on|off|show]"},{"name":"model","description":"Select the AI model for this session (use 'auto' to let Copilot pick automatically). Use /config model to set the user default, '--repo'/'--local' to set the repo default, or 'plan'/'--plan' to set the plan-mode model. Switching keeps the chat history: the conversation carries over to the chosen model, and the usage percentage is then measured against that model's own token window, so it can jump. If the conversation is over that model's prompt limit, Copilot first offers to summarize it, to switch with a long-window tier (when the model has one it fits in) or to keep the current model.","hint":"model"},{"name":"plan","description":"Create an implementation plan before coding","hint":"prompt"},{"name":"plugin","description":"Manage plugins and plugin marketplaces","hint":"[list]"},{"name":"rename","description":"Rename the current session","hint":"name"},{"name":"research","description":"Run deep research investigation using GitHub search and web sources","hint":"topic"},{"name":"remote","description":"Show remote status or toggle remote control from GitHub web and mobile","hint":"[on|off|show]"},{"name":"reset-allowed-tools","description":"Reset session tool and exact-path approvals, turn off allow-all, and clear saved approvals for this location"},{"name":"review","description":"Run code review agent to analyze changes","hint":"additional instructions"},{"name":"rubber-duck","description":"Get an independent critique of your current work from the rubber duck agent","hint":"additional instructions"},{"name":"sandbox","description":"Manage sandbox settings and permissions. Unless policy requires sandboxing, enable/disable are saved for new sessions; add session for this session only.","hint":"[config|status|policy|enable|disable|ca]"},{"name":"security-review","description":"Scan uncommitted changes (staged and unstaged) for security vulnerabilities, or the branch diff when the working tree is clean.","hint":"additional instructions"},{"name":"session","description":"View and manage sessions","hint":"[info|checkpoints|files|plan|rename]"},{"name":"share","description":"Share the session via GitHub and get a shareable link","hint":"[link|off]"},{"name":"skills","description":"Manage skills for enhanced capabilities","hint":"[list|info|reload|add|remove]"},{"name":"subconscious","description":"Manage Copilot Subconscious memory consolidation","hint":"[run]"},{"name":"usage","description":"Display session usage metrics and statistics"},{"name":"difit","description":"Ask the user for a code review through difit after code changes.","hint":"instructions for the skill"},{"name":"difit-review","description":"A skill for reviewing a specific diff and showing the findings as comments inside difit (the diff viewer). Use it to review branch diffs, commit diffs, or GitHub PRs, then preload findings or code explanations into difit with `--comment` before launching it for the user.","hint":"instructions for the skill"}]}
+{"event":"conversation","conversation":{"id":"f7d4b32b-d8f6-4eaa-be9f-a7813ac851b9","cwd":"/home/user/scratch","continuation":"load","title":"Run the shell command `seq 1 4` and tell me its output.","usage":{"used":18125,"size":922000},"details":{"updated_at":"2026-11-28T21:59:18.725Z"}}}
+{"event":"added","id":2,"entry":{"type":"tool","call":"call_WsZGk2V0ilxNUrivsBOcrPT8","title":"seq 1 4","kind":"execute","status":"pending"}}
+{"event":"tool_changed","id":2,"input":"{\n  \"command\": \"seq 1 4\",\n  \"description\": \"Print numbers 1 through 4\"\n}"}
+{"event":"tool_changed","id":2,"input":"{\n  \"command\": \"seq 1 4\",\n  \"commands\": [\n    \"seq\"\n  ]\n}"}
+{"event":"added","id":3,"entry":{"type":"permission","call":"call_WsZGk2V0ilxNUrivsBOcrPT8","title":"seq 1 4","options":[{"id":"allow_once","name":"Allow once","kind":"allow_once"},{"id":"allow_always","name":"Always allow","kind":"allow_always"},{"id":"reject_once","name":"Deny","kind":"reject_once"}]}}
+{"event":"turn","state":{"turn":"blocked"}}
+{"event":"answered","id":3,"outcome":{"outcome":"selected","option":"allow_once"}}
+{"event":"turn","state":{"turn":"working"}}
+{"event":"tool_items","id":2,"from":0,"items":[{"item":"text","text":"seq: \nLine |\n   2 |  seq 1 4\n     |  ~~~\n     | The term 'seq' is not recognized as a name of a cmdlet, function, script file, or executable program.\nCheck the spelling of the name, or if a path was included, verify that the path is correct and try again.\n"}]}
+{"event":"tool_changed","id":2,"status":"completed"}
+{"event":"tool_items","id":2,"from":0,"items":[{"item":"text","text":"seq: \nLine |\n   2 |  seq 1 4\n     |  ~~~\n     | The term 'seq' is not recognized as a name of a cmdlet, function, script file, or executable program.\nCheck the spelling of the name, or if a path was included, verify that the path is correct and try again.\n<shellId: 0 completed with exit code 1>"}]}
+{"event":"tool_changed","id":2,"result":"{\n  \"content\": \"seq: \\nLine |\\n   2 |  seq 1 4\\n     |  ~~~\\n     | The term 'seq' is not recognized as a name of a cmdlet, function, script file, or executable program.\\nCheck the spelling of the name, or if a path was included, verify that the path is correct and try again.\\n<shellId: 0 completed with exit code 1>\",\n  \"detailedContent\": \"seq: \\nLine |\\n   2 |  seq 1 4\\n     |  ~~~\\n     | The term 'seq' is not recognized as a name of a cmdlet, function, script file, or executable program.\\nCheck the spelling of the name, or if a path was included, verify that the path is correct and try again.\\n<shellId: 0 completed with exit code 1>\",\n  \"contents\": [\n    {\n      \"type\": \"shell_exit\",\n      \"shellId\": \"0\",\n      \"exitCode\": 1,\n      \"cwd\": \"/home/user/scratch\",\n      \"outputPreview\": \"seq: \\nLine |\\n   2 |  seq 1 4\\n     |  ~~~\\n     | The term 'seq' is not recognized as a name of a cmdlet, function, script file, or executable program.\\nCheck the spelling of the name, or if a path was included, verify that the path is correct and try again.\\n\"\n    }\n  ],\n  \"structuredContent\": {\n    \"shellId\": \"0\"\n  }\n}"}
+{"event":"conversation","conversation":{"id":"f7d4b32b-d8f6-4eaa-be9f-a7813ac851b9","cwd":"/home/user/scratch","continuation":"load","title":"Run the shell command `seq 1 4` and tell me its output.","usage":{"used":16800,"size":922000},"details":{"updated_at":"2026-11-28T21:59:18.725Z"}}}
+{"event":"added","id":4,"entry":{"type":"thought","text":"**Exploring shell commands**\n\nI"}}
+{"event":"appended","id":4,"text":" need"}
+{"event":"appended","id":4,"text":" to"}
+{"event":"appended","id":4,"text":" clarify"}
+{"event":"appended","id":4,"text":" what"}
+{"event":"appended","id":4,"text":" the"}
+{"event":"appended","id":4,"text":" user"}
+{"event":"appended","id":4,"text":" wants"}
+{"event":"appended","id":4,"text":"."}
+{"event":"appended","id":4,"text":" They"}
+{"event":"appended","id":4,"text":" specifically"}
+{"event":"appended","id":4,"text":" asked"}
+{"event":"appended","id":4,"text":" to"}
+{"event":"appended","id":4,"text":" run"}
+{"event":"appended","id":4,"text":" the"}
+{"event":"appended","id":4,"text":" shell"}
+{"event":"appended","id":4,"text":" command"}
+{"event":"appended","id":4,"text":" `"}
+{"event":"appended","id":4,"text":"seq"}
+{"event":"appended","id":4,"text":"`,"}
+{"event":"appended","id":4,"text":" but"}
+{"event":"appended","id":4,"text":" I"}
+{"event":"appended","id":4,"text":" find"}
+{"event":"appended","id":4,"text":" it's"}
+{"event":"appended","id":4,"text":" not"}
+{"event":"appended","id":4,"text":" available"}
+{"event":"appended","id":4,"text":" in"}
+{"event":"appended","id":4,"text":" a"}
+{"event":"appended","id":4,"text":" Windows"}
+{"event":"appended","id":4,"text":" environment"}
+{"event":"appended","id":4,"text":"."}
+{"event":"appended","id":4,"text":" I"}
+{"event":"appended","id":4,"text":" wonder"}
+{"event":"appended","id":4,"text":" if"}
+{"event":"appended","id":4,"text":" I"}
+{"event":"appended","id":4,"text":" could"}
+{"event":"appended","id":4,"text":" use"}
+{"event":"appended","id":4,"text":" Git"}
+{"event":"appended","id":4,"text":" Bash"}
+{"event":"appended","id":4,"text":" or"}
+{"event":"appended","id":4,"text":" Power"}
+{"event":"appended","id":4,"text":"Shell"}
+{"event":"appended","id":4,"text":" instead"}
+{"event":"appended","id":4,"text":"."}
+{"event":"appended","id":4,"text":" The"}
+{"event":"appended","id":4,"text":" command"}
+{"event":"appended","id":4,"text":" `"}
+{"event":"appended","id":4,"text":"bash"}
+{"event":"appended","id":4,"text":" -"}
+{"event":"appended","id":4,"text":"lc"}
+{"event":"appended","id":4,"text":" '"}
+{"event":"appended","id":4,"text":"seq"}
+{"event":"appended","id":4,"text":" 1"}
+{"event":"appended","id":4,"text":" 4"}
+{"event":"appended","id":4,"text":"'"}
+{"event":"appended","id":4,"text":"`"}
+{"event":"appended","id":4,"text":" might"}
+{"event":"appended","id":4,"text":" work"}
+{"event":"appended","id":4,"text":" in"}
+{"event":"appended","id":4,"text":" Git"}
+{"event":"appended","id":4,"text":" Bash"}
+{"event":"appended","id":4,"text":","}
+{"event":"appended","id":4,"text":" but"}
+{"event":"appended","id":4,"text":" it"}
+{"event":"appended","id":4,"text":" has"}
+{"event":"appended","id":4,"text":" to"}
+{"event":"appended","id":4,"text":" be"}
+{"event":"appended","id":4,"text":" the"}
+{"event":"appended","id":4,"text":" `"}
+{"event":"appended","id":4,"text":"seq"}
+{"event":"appended","id":4,"text":"`"}
+{"event":"appended","id":4,"text":" command"}
+{"event":"appended","id":4,"text":"."}
+{"event":"appended","id":4,"text":" Should"}
+{"event":"appended","id":4,"text":" I"}
+{"event":"appended","id":4,"text":" try"}
+{"event":"appended","id":4,"text":" using"}
+{"event":"appended","id":4,"text":" bash"}
+{"event":"appended","id":4,"text":"?"}
+{"event":"appended","id":4,"text":" Power"}
+{"event":"appended","id":4,"text":"Shell"}
+{"event":"appended","id":4,"text":" does"}
+{"event":"appended","id":4,"text":" invoke"}
+{"event":"appended","id":4,"text":" bash"}
+{"event":"appended","id":4,"text":" if"}
+{"event":"appended","id":4,"text":" it's"}
+{"event":"appended","id":4,"text":" available"}
+{"event":"appended","id":4,"text":"."}
+{"event":"added","id":5,"entry":{"type":"agent","text":"I"}}
+{"event":"appended","id":5,"text":" ran"}
+{"event":"appended","id":5,"text":" `"}
+{"event":"appended","id":5,"text":"seq"}
+{"event":"appended","id":5,"text":" "}
+{"event":"appended","id":5,"text":"1"}
+{"event":"appended","id":5,"text":" "}
+{"event":"appended","id":5,"text":"4"}
+{"event":"appended","id":5,"text":"`,"}
+{"event":"appended","id":5,"text":" but"}
+{"event":"appended","id":5,"text":" `"}
+{"event":"appended","id":5,"text":"seq"}
+{"event":"appended","id":5,"text":"`"}
+{"event":"appended","id":5,"text":" is"}
+{"event":"appended","id":5,"text":" not"}
+{"event":"appended","id":5,"text":" available"}
+{"event":"appended","id":5,"text":" in this"}
+{"event":"appended","id":5,"text":" PowerShell"}
+{"event":"appended","id":5,"text":" environment."}
+{"event":"appended","id":5,"text":" It produced"}
+{"event":"appended","id":5,"text":" no sequence"}
+{"event":"appended","id":5,"text":" output."}
+{"event":"turn","state":{"turn":"ended","stop":{"reason":"end_turn"}}}
+{"event":"added","id":6,"entry":{"type":"user","text":"Run `cmd /c echo 1 2 3 4` and tell me its output."}}
+{"event":"turn","state":{"turn":"working"}}
+{"event":"conversation","conversation":{"id":"f7d4b32b-d8f6-4eaa-be9f-a7813ac851b9","cwd":"/home/user/scratch","continuation":"load","title":"Run the shell command `seq 1 4` and tell me its output.","usage":{"used":17044,"size":922000},"details":{"updated_at":"2026-11-28T21:59:18.725Z"}}}
+{"event":"added","id":7,"entry":{"type":"tool","call":"call_dBEC29cs16qTieIOAZwLGONc","title":"cmd /c echo 1 2 3 4","kind":"execute","status":"pending"}}
+{"event":"tool_changed","id":7,"input":"{\n  \"command\": \"cmd /c echo 1 2 3 4\",\n  \"description\": \"Echo four numbers through cmd\"\n}"}
+{"event":"tool_changed","id":7,"input":"{\n  \"command\": \"cmd /c echo 1 2 3 4\",\n  \"commands\": [\n    \"cmd\"\n  ]\n}"}
+{"event":"added","id":8,"entry":{"type":"permission","call":"call_dBEC29cs16qTieIOAZwLGONc","title":"cmd /c echo 1 2 3 4","options":[{"id":"allow_once","name":"Allow once","kind":"allow_once"},{"id":"allow_always","name":"Always allow","kind":"allow_always"},{"id":"reject_once","name":"Deny","kind":"reject_once"}]}}
+{"event":"turn","state":{"turn":"blocked"}}
+{"event":"answered","id":8,"outcome":{"outcome":"selected","option":"allow_once"}}
+{"event":"turn","state":{"turn":"working"}}
+{"event":"tool_items","id":7,"from":0,"items":[{"item":"text","text":"1 2 3 4\n"}]}
+{"event":"tool_changed","id":7,"status":"completed"}
+{"event":"tool_items","id":7,"from":0,"items":[{"item":"text","text":"1 2 3 4\n<shellId: 1 completed with exit code 0>"}]}
+{"event":"tool_changed","id":7,"result":"{\n  \"content\": \"1 2 3 4\\n<shellId: 1 completed with exit code 0>\",\n  \"detailedContent\": \"1 2 3 4\\n<shellId: 1 completed with exit code 0>\",\n  \"contents\": [\n    {\n      \"type\": \"shell_exit\",\n      \"shellId\": \"1\",\n      \"exitCode\": 0,\n      \"cwd\": \"/home/user/scratch\",\n      \"outputPreview\": \"1 2 3 4\\n\"\n    }\n  ],\n  \"structuredContent\": {\n    \"shellId\": \"1\"\n  }\n}"}
+{"event":"conversation","conversation":{"id":"f7d4b32b-d8f6-4eaa-be9f-a7813ac851b9","cwd":"/home/user/scratch","continuation":"load","title":"Run the shell command `seq 1 4` and tell me its output.","usage":{"used":17047,"size":922000},"details":{"updated_at":"2026-11-28T21:59:18.725Z"}}}
+{"event":"added","id":9,"entry":{"type":"agent","text":"```"}}
+{"event":"appended","id":9,"text":"text"}
+{"event":"appended","id":9,"text":"\n"}
+{"event":"appended","id":9,"text":"1"}
+{"event":"appended","id":9,"text":" "}
+{"event":"appended","id":9,"text":"2"}
+{"event":"appended","id":9,"text":" "}
+{"event":"appended","id":9,"text":"3"}
+{"event":"appended","id":9,"text":" "}
+{"event":"appended","id":9,"text":"4"}
+{"event":"appended","id":9,"text":"\n"}
+{"event":"appended","id":9,"text":"```"}
+{"event":"turn","state":{"turn":"ended","stop":{"reason":"end_turn"}}}
