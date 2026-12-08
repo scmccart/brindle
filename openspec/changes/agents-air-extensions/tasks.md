@@ -46,7 +46,7 @@ The user answered design.md's open questions 1 to 11 by 2026-12-06. Before start
   - unit tests for a modify, an add, a delete, a quoted path, a path with a space, `\ No newline at end of file`, several hunks, and each `PatchRefusal`;
   - a property test that the parsed hunks applied to a random old text give the new text that `diff::hunks` produced a patch for;
   - the captures' patches give the same hunks as `diff::hunks` of their texts.
-- [ ] 2.3 Add `acp/limits.rs` rows: a failure entry, `Revised` within `MAX_EVENT`, a compaction entry and `Compacted`, `MAX_SUGGESTION` (4 KiB), a hint's fields at `FIELD_LIMIT`, efforts at `MAX_CHOICES`, and `MAX_PATCH` (8 MiB). Add a case for each in its tests. Verify `cargo test -p brindle-remote-agent acp::limits`.
+- [x] 2.3 Add `acp/limits.rs` rows: a failure entry, `Revised` within `MAX_EVENT`, a compaction entry and `Compacted`, `MAX_SUGGESTION` (4 KiB), a hint's fields at `FIELD_LIMIT`, efforts at `MAX_CHOICES`, and `MAX_PATCH` (8 MiB). Add a case for each in its tests. Verify `cargo test -p brindle-remote-agent acp::limits`.
 
 ## 3. Decoding and the reducer
 

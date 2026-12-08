@@ -25,10 +25,13 @@
 //! | --- | --- | --- |
 //! | `Added` of text (a relayed entry too); `Appended` | one `chunks` piece | 2T + F |
 //! | `Added` of a notice | a [`FIELD_LIMIT`] text | 2T + F |
-//! | `Added` of a tool call; `ToolChanged` | call and title [`FIELD_LIMIT`], 32 locations of [`MAX_PATH`], raw input and result [`RAW_LIMIT`] | [`TOOL_HEADER_EVENT`] |
+//! | `Added` of a tool call; `ToolChanged` | call and title [`FIELD_LIMIT`], 32 locations of [`MAX_PATH`], raw input and result [`RAW_LIMIT`], a hint of at most two [`FIELD_LIMIT`] fields ([`HINT_LEN`], `agents-air-extensions`) | [`TOOL_HEADER_EVENT`] |
+//! | `Added` of a failure; `Revised` | an incident, title, details and reason of [`FIELD_LIMIT`] each, three actions (`agents-air-extensions`) | [`FAILURE_EVENT`] |
+//! | `Added` of a compaction; `Compacted` | one `chunks` piece of its summary, an id, error and two `Other` names of [`FIELD_LIMIT`], three counts | [`COMPACTION_EVENT`] |
+//! | `Suggested` | a [`MAX_SUGGESTION`] prediction | [`SUGGESTED_EVENT`] |
 //! | `ToolItems` | items of at most T of `wire_len` together, or one larger item alone (at most [`LARGEST_ITEM`]) | [`TOOL_ITEMS_EVENT`] |
 //! | `ToolOutput` | a piece or the filter's held line, a [`SIGNAL_RESERVE`] name | 2T + 128 + F |
-//! | `Added` of a permission | call, title, [`MAX_PERMISSION_OPTIONS`] options of [`MAX_PERMISSION_ID`] and [`MAX_PERMISSION_NAME`] | [`PERMISSION_EVENT`] |
+//! | `Added` of a permission | call, title, an AIR description of [`FIELD_LIMIT`], [`MAX_PERMISSION_OPTIONS`] options of [`MAX_PERMISSION_ID`] and [`MAX_PERMISSION_NAME`] | [`PERMISSION_EVENT`] |
 //! | `Answered` | an option id | 2 × [`MAX_PERMISSION_ID`] + F |
 //! | `Cited` | a [`MAX_CITATION_URI`] URI and three [`MAX_CITATION_TEXT`] texts; at most [`MAX_CITATIONS`] an agent message, together [`CITATIONS_LEN`] (`agents-ui-reference-gaps`) | [`CITED_EVENT`] |
 //! | `Queue` | a [`MAX_PROMPT`] prompt, a held slot's [`FIELD_LIMIT`] stop name, its attachments | [`QUEUE_EVENT`] |
@@ -36,7 +39,7 @@
 //! | `Turn` | a failure message or stop name | 2T + F |
 //! | `Agent` | `LoginRequired`'s message and `MAX_LOGIN_METHODS_LEN` of methods, or `refuse`'s 6T | 2T + `MAX_LOGIN_METHODS_LEN` + F |
 //! | `Conversation` | a [`MAX_SESSION_ID`] id, the directory the agent was started in (at most 96 KiB as UTF-8), a 256-character title, the usage's two integers and `retitle`, and its details: two maps of at most [`DETAILS_LIMIT`] encoded, a [`MAX_UPDATED_AT`] time, a cost of a number and a [`MAX_CURRENCY`] code, a count (`agents-session-info`) | [`CONVERSATION_EVENT`] |
-//! | `Commands`, `Options` | the whole list, kept within T encoded | T + F |
+//! | `Commands`, `Options` | the whole list, kept within T encoded, a command's skill path and a choice's efforts (at most `MAX_CHOICES` values of [`FIELD_LIMIT`]) included | T + F |
 //! | `Plan` | a [`MAX_PLAN_ID`] id and [`MAX_PLAN_ITEMS`] items of a [`PLAN_ITEM_TEXT`] text and two [`MAX_PLAN_NAME`] names, or a [`PLAN_TEXT`] text and a [`MAX_PATH`] path (`agents-plans`) | [`PLAN_EVENT`] |
 //! | `PlanRemoved` | a [`MAX_PLAN_ID`] id | 2 × [`MAX_PLAN_ID`] + F |
 //! | `Trimmed`, `Window` | two integers | F |
@@ -49,8 +52,9 @@
 //! down to [`LOG_TRIM_TO`], which it reaches when the newest entry alone is
 //! within it: a text entry holds at most [`ENTRY_LIMIT`] (the reducer
 //! starts a new one past it), and an agent message at most
-//! [`MAX_CITATIONS`] citations besides, so the largest entry,
-//! [`LARGEST_ENTRY`], is.
+//! [`MAX_CITATIONS`] citations besides, a compaction its fields
+//! ([`COMPACTION_FIELDS`]) besides its summary of at most `ENTRY_LIMIT`,
+//! so the largest entry, [`LARGEST_ENTRY`], is.
 //! A stored log (its replay and the tools map) is at most twice its
 //! measure, since the measure counts `ENTRY_FRAMING` an entry; the rest of
 //! the state is the partial line, the login methods, the open outputs,
@@ -67,6 +71,7 @@
 //! (`acp::reduce`); the login methods' bounds (`acp::forms`);
 //! `MAX_PENDING_PERMISSIONS` (`acp::rpc`); `MAX_ID_LEN` (`acp::envelope`);
 //! `MAX_LINE` (`acp::lines`); `MAX_DIFF_LINES` (`acp::diff`);
+//! `MAX_PATCH` (`acp::patch`, which a line's `MAX_LINE` already bounds);
 //! `plain::MAX_STRING`; and the frame, envelopes, checkpoint and tails
 //! (`brindle-remote-protocol`). A new field an agent fills gets a bound
 //! here or beside its decoder, a row above, and a generator in this
@@ -227,13 +232,38 @@ pub const STATE_SLACK: usize = 3 * 1024 * 1024;
 /// An event's tag, id and field names, at most.
 const EVENT_FIELDS: usize = 128;
 
+/// The most a tool call's AIR hint encodes to (`agents-air-extensions`,
+/// decision 9): an MCP call's server and tool, the largest of the three,
+/// each a [`FIELD_LIMIT`] field escaped (a command's title is one, a
+/// skill's name one and its path a [`MAX_PATH`]).
+pub const HINT_LEN: usize = 2 * 2 * FIELD_LIMIT + 64;
+
 /// The most a tool entry's header event (`Added` without content, or
 /// `ToolChanged`) encodes to.
 pub const TOOL_HEADER_EVENT: usize = 2 * FIELD_LIMIT
     + 2 * FIELD_LIMIT
     + MAX_LOCATIONS * (2 * MAX_PATH + 40)
     + 2 * 2 * RAW_LIMIT
+    + HINT_LEN
     + EVENT_FIELDS;
+
+/// The most a failure's `Added` or `Revised` encodes to
+/// (`agents-air-extensions`, decision 7): its incident, title, details
+/// and reason, each a [`FIELD_LIMIT`] field escaped, a revision, its
+/// category and severity, and three actions.
+pub const FAILURE_EVENT: usize = 4 * 2 * FIELD_LIMIT + 3 * 16 + 96 + EVENT_FIELDS;
+
+/// A compaction entry's fields besides its summary (decision 11): its id,
+/// error and two `Other` names (status and trigger), each a
+/// [`FIELD_LIMIT`] field escaped, and three counts with their names.
+pub const COMPACTION_FIELDS: usize = 4 * 2 * FIELD_LIMIT + 3 * 40 + 128;
+
+/// The most a compaction's `Added` (with one `chunks` piece of its
+/// summary) or `Compacted` encodes to.
+pub const COMPACTION_EVENT: usize = 2 * TEXT_CHUNK + COMPACTION_FIELDS + EVENT_FIELDS;
+
+/// The most a `Suggested` encodes to (decision 8).
+pub const SUGGESTED_EVENT: usize = 2 * MAX_SUGGESTION + EVENT_FIELDS;
 
 /// The largest one tool item measures (`ToolItem::wire_len`): an output's
 /// text, command, directory and exit.
@@ -243,10 +273,14 @@ pub const LARGEST_ITEM: usize = ITEM_LIMIT + FIELD_LIMIT + MAX_PATH + SIGNAL_RES
 /// of `wire_len` or one item alone, escaped, with each item's own fields.
 pub const TOOL_ITEMS_EVENT: usize = 2 * LARGEST_ITEM + MAX_ITEMS * 192 + EVENT_FIELDS;
 
-/// The most a permission's `Added` encodes to.
+/// The most a permission's `Added` encodes to: its call, title and AIR
+/// description, its options, and (in a replay) the option chosen.
 pub const PERMISSION_EVENT: usize = 2 * FIELD_LIMIT
     + 2 * FIELD_LIMIT
+    + 2 * FIELD_LIMIT
     + MAX_PERMISSION_OPTIONS * (2 * MAX_PERMISSION_ID + 2 * MAX_PERMISSION_NAME + 48)
+    + 2 * MAX_PERMISSION_ID
+    + 48
     + EVENT_FIELDS;
 
 /// The most a prompt's attachments encode to (OpenSpec change
@@ -277,9 +311,12 @@ pub const QUEUE_EVENT: usize = 2 * MAX_PROMPT + 2 * FIELD_LIMIT + ATTACHMENTS_LE
 pub const PROMPT_ADDED_EVENT: usize = 2 * TEXT_CHUNK + ATTACHMENTS_LEN + EVENT_FIELDS;
 
 /// The largest entry the log can hold, measured: a text entry of
-/// [`ENTRY_LIMIT`], escaped, an agent message's citations, with its framing
-/// and its fields.
-pub const LARGEST_ENTRY: usize = 2 * ENTRY_LIMIT + CITATIONS_LEN + ENTRY_FRAMING + 64;
+/// [`ENTRY_LIMIT`], escaped, an agent message's citations or a
+/// compaction's fields, with its framing and its fields.
+pub const LARGEST_ENTRY: usize = 2 * ENTRY_LIMIT
+    + if CITATIONS_LEN > COMPACTION_FIELDS { CITATIONS_LEN } else { COMPACTION_FIELDS }
+    + ENTRY_FRAMING
+    + 64;
 
 /// The longest plan id kept (OpenSpec change `agents-plans`, decision 12):
 /// a dismissal names it, so a longer one (or one holding a control
@@ -335,6 +372,9 @@ const _: () = assert!(PROMPT_ADDED_EVENT <= MAX_EVENT);
 const _: () = assert!(CONVERSATION_EVENT <= MAX_EVENT);
 const _: () = assert!(PLAN_EVENT <= MAX_EVENT);
 const _: () = assert!(CITED_EVENT <= MAX_EVENT);
+const _: () = assert!(FAILURE_EVENT <= MAX_EVENT);
+const _: () = assert!(COMPACTION_EVENT <= MAX_EVENT);
+const _: () = assert!(SUGGESTED_EVENT <= MAX_EVENT);
 // A plan at its bounds is one event, so `PLANS_LIMIT` holds several.
 const _: () = assert!(4 * PLAN_EVENT <= PLANS_LIMIT);
 // A prompt at every bound is one line under 13 MiB (`agents-prompt-images`,
@@ -360,7 +400,8 @@ mod tests {
         EntryId, Event, Exit, HoldReason, ItemStatus, Location, LoginKind, LoginMethod, NoticeLevel,
         Output, PAGE_BYTES, Cost, Plan, PlanBody, PlanItem, Priority, SessionDetails,
         PermissionKind, PermissionOption, PermissionOutcome, Slot, StopReason, ToolItem, ToolKind,
-        ToolStatus, Transcript, TurnState,
+        ToolStatus, Transcript, TurnState, CompactionFacts, CompactionStatus, CompactionTrigger,
+        Failure, FailureAction, FailureCategory, Severity, ToolHint,
     };
 
     use super::super::checkpoint;
@@ -411,6 +452,67 @@ mod tests {
         }
     }
 
+    /// The largest tool hint: an MCP call's two fields at their bound.
+    fn largest_hint() -> ToolHint {
+        ToolHint::Mcp {
+            server: quotes(FIELD_LIMIT),
+            tool: quotes(FIELD_LIMIT),
+        }
+    }
+
+    /// A failure with every field at its bound (`agents-air-extensions`).
+    fn largest_failure() -> Failure {
+        Failure {
+            incident: quotes(FIELD_LIMIT),
+            revision: u64::MAX,
+            category: FailureCategory::Connection,
+            severity: Severity::Warning,
+            title: quotes(FIELD_LIMIT),
+            details: Some(quotes(FIELD_LIMIT)),
+            reason: Some(quotes(FIELD_LIMIT)),
+            actions: vec![FailureAction::NewSession, FailureAction::Retry, FailureAction::Login],
+        }
+    }
+
+    /// A compaction's facts at their bounds.
+    fn largest_facts() -> CompactionFacts {
+        CompactionFacts {
+            trigger: Some(CompactionTrigger::Other { name: quotes(FIELD_LIMIT) }),
+            before: Some(u64::MAX),
+            after: Some(u64::MAX),
+            took_ms: Some(u64::MAX),
+        }
+    }
+
+    /// A compaction entry with every field at its bound and `summary`.
+    fn largest_compaction(summary: String) -> Entry {
+        Entry::Compaction {
+            compaction: quotes(FIELD_LIMIT),
+            status: CompactionStatus::Other { name: quotes(FIELD_LIMIT) },
+            facts: largest_facts(),
+            error: Some(quotes(FIELD_LIMIT)),
+            summary,
+        }
+    }
+
+    /// A compaction whose summary reached `ENTRY_LIMIT`, escaping to twice
+    /// its bytes, measures within `LARGEST_ENTRY` and replays in events
+    /// that fit.
+    #[test]
+    fn a_compaction_at_its_bounds_is_within_the_largest_entry() {
+        let mut log = Transcript::new();
+        let id = log.next_id();
+        log.apply(&Event::Added { id, entry: largest_compaction(String::new()) }).expect("an entry");
+        for _ in 0..ENTRY_LIMIT / TEXT_CHUNK {
+            log.apply(&Event::Appended { id, text: quotes(TEXT_CHUNK) }).expect("a piece");
+        }
+        assert!(log.encoded_len() <= LARGEST_ENTRY, "{} measured", log.encoded_len());
+        for event in log.replay() {
+            assert_fits("a compaction's replay", &event);
+            assert!(event.encoded_len() <= COMPACTION_EVENT, "{} bytes", event.encoded_len());
+        }
+    }
+
     fn assert_fits(name: &str, event: &Event) {
         let len = event.encoded_len();
         assert!(len <= MAX_EVENT, "{name}: {len} bytes");
@@ -456,8 +558,7 @@ mod tests {
             locations: locations.clone(),
             input: Some(quotes(RAW_LIMIT)),
             result: Some(quotes(RAW_LIMIT)),
-            // agents-air-extensions: group 2 (2.3) bounds a hint's fields.
-            hint: None,
+            hint: Some(largest_hint()),
         };
         let output = ToolItem::Output(Output {
             command: Some(field.clone()),
@@ -506,8 +607,7 @@ mod tests {
                 input: Some(Some(quotes(RAW_LIMIT))),
                 result: Some(Some(quotes(RAW_LIMIT))),
                 more: Some(u32::MAX),
-                // agents-air-extensions: group 2 (2.3).
-                hint: None,
+                hint: Some(largest_hint()),
             }),
             ("one output", Event::ToolItems { id, from: u32::MAX, items: vec![output] }),
             ("small items", Event::ToolItems { id, from: u32::MAX, items: small }),
@@ -522,8 +622,7 @@ mod tests {
                 entry: Entry::Permission {
                     call: Some(field.clone()),
                     title: field.clone(),
-                    // agents-air-extensions: group 2 (2.3).
-                    description: None,
+                    description: Some(field.clone()),
                     options,
                     outcome: Some(PermissionOutcome::Selected { option: quotes(MAX_PERMISSION_ID) }),
                 },
@@ -576,6 +675,32 @@ mod tests {
         for (name, event) in &events {
             assert_fits(name, event);
         }
+        // AIR's entries and events (`agents-air-extensions`), each within
+        // its row.
+        let failure = largest_failure();
+        let compaction = largest_compaction(text.clone());
+        let compacted = Event::Compacted {
+            id,
+            status: CompactionStatus::Other { name: field.clone() },
+            facts: largest_facts(),
+            error: Some(field.clone()),
+            clear_summary: true,
+        };
+        let air: [(&str, Event, usize); 5] = [
+            ("failure", Event::Added { id, entry: Entry::Failure(failure.clone()) }, FAILURE_EVENT),
+            ("revised", Event::Revised { id, failure }, FAILURE_EVENT),
+            ("compaction", Event::Added { id, entry: compaction }, COMPACTION_EVENT),
+            ("compacted", compacted, COMPACTION_EVENT),
+            ("suggested", Event::Suggested { text: Some(quotes(MAX_SUGGESTION)) }, SUGGESTED_EVENT),
+        ];
+        for (name, event, row) in &air {
+            assert_fits(name, event);
+            assert!(event.encoded_len() <= *row, "{name}: {} bytes", event.encoded_len());
+        }
+        for (name, event) in [("tool", &events[3].1), ("tool changed", &events[4].1)] {
+            assert!(event.encoded_len() <= TOOL_HEADER_EVENT, "{name}: {} bytes", event.encoded_len());
+        }
+        assert!(events[8].1.encoded_len() <= PERMISSION_EVENT, "permission");
         // The largest plans (`agents-plans` decision 12): a checklist at
         // every bound and a Markdown text at its own, each one event.
         let name = || quotes(MAX_PLAN_NAME);

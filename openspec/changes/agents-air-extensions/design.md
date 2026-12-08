@@ -208,14 +208,16 @@ struct Failure {
     revision: u64,                 // positive
     category: FailureCategory,     // Service | Limit | Request | Connection | Unknown
     severity: Severity,            // Warning | Error
-    title: String,                 // at most ENTRY_LIMIT
-    details: Option<String>,
+    title: String,                 // at most FIELD_LIMIT
+    details: Option<String>,       // at most FIELD_LIMIT, as `reason`
     reason: Option<String>,        // kept for the dump, not drawn
     actions: Vec<FailureAction>,   // Retry | Login | NewSession; unknown and repeated left out, agent's order
 }
 ```
 
 A record missing a required field, with a revision that isn't a positive integer, or an unknown severity, is `Unread`. An unknown category is `Unknown`.
+
+Every text field is cut at `FIELD_LIMIT` (task 2.3; the title was first set at `ENTRY_LIMIT`), so a failure's `Added` or `Revised` is one event within `MAX_EVENT` (`acp/limits.rs`'s `FAILURE_EVENT`): a failure is never streamed, as a text entry is.
 
 **Identity and revisions.** A record whose `incident` no entry in the log holds adds a new entry at the stream position. One whose incident an entry holds with a lower revision emits `Event::Revised { id, failure }`, which replaces that entry's record in place. A same or lower revision is ignored. The reducer finds the entry by scanning the log from its end (bounded by the log, as `self.tool(id)` does), so it keeps no map and the checkpoint gains nothing. A record whose earlier entry was trimmed from the log adds a new one. The fold refuses `Revised` on an entry that isn't a failure, or with a revision not above the entry's, with a `FoldError` (never a panic).
 
