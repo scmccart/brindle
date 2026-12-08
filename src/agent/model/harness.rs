@@ -192,7 +192,7 @@ pub(super) fn texts(model: &ChatModel) -> Vec<String> {
         .blocks()
         .iter()
         .map(|block| match &block.body {
-            BlockBody::UserText { text } | BlockBody::Notice { text, .. } => text.to_string(),
+            BlockBody::UserText { text } | BlockBody::Notice { text, .. } | BlockBody::Relayed { line: text, .. } => text.to_string(),
             BlockBody::AgentPart { block, .. } => markdown::shown_text(block),
             BlockBody::Thought { blocks, .. } => {
                 blocks.iter().map(|block| markdown::shown_text(block)).collect::<Vec<_>>().join("\n\n")
@@ -402,8 +402,8 @@ pub(super) fn in_step(model: &ChatModel) {
     for (id, entry) in &model.entries {
         match entry {
             Entry::Agent { text, .. } => assert_eq!(model.rendered[id], markdown::render(text), "entry {id}"),
-            Entry::Thought { text } | Entry::Relayed { text } => assert_eq!(model.rendered[id], markdown::render_whole(text), "entry {id}"),
-            Entry::User { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => {}
+            Entry::Thought { text } => assert_eq!(model.rendered[id], markdown::render_whole(text), "entry {id}"),
+            Entry::User { .. } | Entry::Relayed { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => {}
         }
     }
 }
@@ -432,6 +432,13 @@ pub(super) fn tool_entry(call: &str, status: ToolStatus, content: Vec<ToolItem>)
         unreachable!()
     };
     Entry::Tool { call, title, kind, status, content, more: 0, locations: Vec::new(), input: None, result: None }
+}
+
+/// Whether entry `id` draws nothing: a tool call a pending request shows,
+/// or an answered request whose call carries its answer (OpenSpec change
+/// `agents-ui-reference-gaps`, decision 2).
+pub(super) fn hidden(model: &ChatModel, id: u64) -> bool {
+    model.entry_blocks(EntryId(id)).is_empty()
 }
 
 /// The drawn state of tool entry `id`'s row, and its count of blocks.

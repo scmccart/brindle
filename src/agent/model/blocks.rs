@@ -52,6 +52,9 @@ pub enum BlockBody {
         /// Its last command that ended failed (`tool::last_exit_failed`).
         exit_failed: bool,
         state: RowState,
+        /// An answered request's words before the summary (OpenSpec change
+        /// `agents-ui-reference-gaps`, decision 2: [`answer_words`]).
+        answer: Option<SharedString>,
     },
     /// One part of an open tool call's detail.
     ToolDetail(ShownPart),
@@ -66,8 +69,16 @@ pub enum BlockBody {
         outcome: Option<PermissionOutcome>,
         detail: Arc<[ShownPart]>,
         shows: Option<EntryId>,
+        /// While pending, the kind of the call it shows and whether that is
+        /// a review: the request's media is the call's icon (decision 2).
+        call: Option<(ToolKind, bool)>,
     },
     Notice { level: NoticeLevel, text: SharedString },
+    /// Text the agent sent on the person's side (OpenSpec change
+    /// `agents-ui-reference-gaps`, decision 1): one marker line, `line`
+    /// ([`relayed_line`]), indented under entry `after`
+    /// ([`relayed_parent`]); a press opens it whole in the zone's sheet.
+    Relayed { line: SharedString, after: Option<EntryId> },
     /// A user message's attachment `index`, in its bubble under its text
     /// (OpenSpec change `agents-prompt-context`, decision 9): a link by its
     /// path, a kept text as a row in `state`.
@@ -96,6 +107,71 @@ pub(super) struct ToolDraw {
     shows: Option<EntryId>,
     /// A user message's attachments' rows, in order.
     rows: Vec<AttachedState>,
+    /// The entry a relayed text is nested under.
+    after: Option<EntryId>,
+    /// Where a tool call or a permission request is drawn (decision 2).
+    place: Place,
+    /// A pending request's call's kind, and whether it is a review: its
+    /// media.
+    call: Option<(ToolKind, bool)>,
+}
+
+/// Where a tool call or a permission request is drawn (OpenSpec change
+/// `agents-ui-reference-gaps`, decision 2): a request stands in its call's
+/// place while it waits, and once answered the call's line carries the
+/// answer.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) enum Place {
+    /// Its own line.
+    #[default]
+    Own,
+    /// Nothing: a call whose request `by` waits, or an answered request
+    /// whose call `by` carries its answer.
+    Hidden { by: EntryId },
+    /// A call's line, its answer first in its description.
+    Answered { answer: SharedString },
+}
+
+/// A tool call line's description: an answer's words, then the summary
+/// (`Allow once · +12 −3`), either alone, or none.
+pub fn line_summary(answer: Option<&SharedString>, summary: Option<&SharedString>) -> Option<SharedString> {
+    match (answer, summary) {
+        (Some(answer), Some(summary)) => Some(format!("{answer} · {summary}").into()),
+        (Some(one), None) | (None, Some(one)) => Some(one.clone()),
+        (None, None) => None,
+    }
+}
+
+/// What an answered permission request's call line says first: the chosen
+/// option's name (its id when the request lists none by it), or
+/// `Cancelled`; `None` for a request not answered.
+pub(super) fn answer_words(entry: &Entry) -> Option<SharedString> {
+    let Entry::Permission { options, outcome: Some(outcome), .. } = entry else { return None };
+    Some(match outcome {
+        PermissionOutcome::Selected { option } => match options.iter().find(|own| own.id == *option) {
+            Some(chosen) => chosen.name.clone().into(),
+            None => option.clone().into(),
+        },
+        PermissionOutcome::Cancelled => "Cancelled".into(),
+    })
+}
+
+/// The entry relayed text `id` is nested under (decision 1): the newest
+/// tool call, permission or thought after its turn's user message, else
+/// that user message; `None` when neither is held before it (the turn's
+/// prompt is above the page).
+pub(super) fn relayed_parent(entries: &[(EntryId, Entry)], id: EntryId) -> Option<EntryId> {
+    let before = entries.partition_point(|(own, _)| *own < id);
+    entries[..before].iter().rev().find_map(|(own, entry)| match entry {
+        Entry::Tool { .. } | Entry::Permission { .. } | Entry::Thought { .. } | Entry::User { .. } => Some(*own),
+        Entry::Agent { .. } | Entry::Relayed { .. } | Entry::Notice { .. } => None,
+    })
+}
+
+/// A relayed text on one line: each run of line breaks a space, the ends
+/// trimmed. The view cuts it with an ellipsis at the line's width.
+pub fn relayed_line(text: &str) -> String {
+    text.trim().split(['\r', '\n']).filter(|line| !line.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
 /// One item of the conversation's list: an entry, or one part of a message
@@ -261,11 +337,17 @@ pub(super) fn blocks_of(id: EntryId, entry: &Entry, rendered: &[Part], thought_o
                 body: BlockBody::AgentPart { block: part.block.clone(), continues: part.continues },
             })
             .collect(),
-        Entry::Thought { .. } | Entry::Relayed { .. } => {
+        Entry::Relayed { text } => one(BlockBody::Relayed { line: relayed_line(text).into(), after: draw.after }),
+        Entry::Thought { .. } => {
             let blocks = rendered.iter().map(|part| part.block.clone()).collect();
             one(BlockBody::Thought { blocks, open: thought_open })
         }
+        Entry::Tool { .. } | Entry::Permission { .. } if matches!(draw.place, Place::Hidden { .. }) => Vec::new(),
         Entry::Tool { title, kind, status, .. } => {
+            let answer = match draw.place {
+                Place::Answered { answer } => Some(answer),
+                Place::Own | Place::Hidden { .. } => None,
+            };
             let state = draw.state.unwrap_or(RowState::Nothing);
             let detail = match state {
                 RowState::Open => draw.detail,
@@ -280,6 +362,7 @@ pub(super) fn blocks_of(id: EntryId, entry: &Entry, rendered: &[Part], thought_o
                 review: review.is_some(),
                 exit_failed: tool::last_exit_failed(entry),
                 state,
+                answer,
             };
             let count = detail.len() + 1;
             std::iter::once(row)
@@ -294,6 +377,7 @@ pub(super) fn blocks_of(id: EntryId, entry: &Entry, rendered: &[Part], thought_o
             outcome: outcome.clone(),
             detail: if outcome.is_none() { draw.detail.into() } else { Arc::from([]) },
             shows: if outcome.is_none() { draw.shows } else { None },
+            call: if outcome.is_none() { draw.call } else { None },
         }),
         Entry::Notice { level, text, .. } => one(BlockBody::Notice { level: *level, text: text.clone().into() }),
     }
@@ -307,8 +391,8 @@ pub(super) fn render_entry(entry: &Entry) -> Option<(Vec<Part>, bool)> {
     // long tables and lists stay whole.
     let (text, render): (&String, fn(&str) -> Vec<Part>) = match entry {
         Entry::Agent { text, .. } => (text, markdown::render),
-        Entry::Thought { text } | Entry::Relayed { text } => (text, markdown::render_whole),
-        Entry::User { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => return None,
+        Entry::Thought { text } => (text, markdown::render_whole),
+        Entry::User { .. } | Entry::Relayed { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => return None,
     };
     Some(match std::panic::catch_unwind(|| render(text)) {
         Ok(parts) => (parts, false),
@@ -414,20 +498,59 @@ impl ChatModel {
                     RowState::Open => self.shown_parts(id, entry),
                     RowState::Closed | RowState::WithPermission | RowState::Nothing => Vec::new(),
                 };
-                ToolDraw { state: Some(state), detail, shows: None, rows: Vec::new() }
+                ToolDraw { state: Some(state), detail, place: self.place(id, entry), ..ToolDraw::default() }
             }
             Entry::Permission { .. } => {
+                let place = self.place(id, entry);
                 let Some(tool) = self.facts.pending.get(&id).and_then(|pending| pending.tool) else {
-                    return ToolDraw::default();
+                    return ToolDraw { place, ..ToolDraw::default() };
                 };
-                let Some(tool_entry) = self.held(tool) else { return ToolDraw::default() };
-                ToolDraw { state: None, detail: self.shown_parts(tool, tool_entry), shows: Some(tool), rows: Vec::new() }
+                let Some(tool_entry) = self.held(tool) else { return ToolDraw { place, ..ToolDraw::default() } };
+                let call = match tool_entry {
+                    Entry::Tool { kind, .. } => Some((*kind, tool::review(tool_entry).is_some())),
+                    Entry::User { .. }
+                    | Entry::Agent { .. }
+                    | Entry::Thought { .. }
+                    | Entry::Relayed { .. }
+                    | Entry::Permission { .. }
+                    | Entry::Notice { .. } => None,
+                };
+                ToolDraw { detail: self.shown_parts(tool, tool_entry), shows: Some(tool), place, call, ..ToolDraw::default() }
             }
             Entry::User { attachments, .. } => ToolDraw {
                 rows: (0..attachments.len()).map(|index| self.row_state(id, index).clone()).collect(),
                 ..ToolDraw::default()
             },
-            Entry::Agent { .. } | Entry::Thought { .. } | Entry::Relayed { .. } | Entry::Notice { .. } => ToolDraw::default(),
+            Entry::Relayed { .. } => ToolDraw { after: relayed_parent(&self.entries, id), ..ToolDraw::default() },
+            Entry::Agent { .. } | Entry::Thought { .. } | Entry::Notice { .. } => ToolDraw::default(),
+        }
+    }
+
+    /// Where tool call or permission request `id` is drawn now (decision
+    /// 2): a call a pending request shows is hidden, as is an answered
+    /// request whose call is held; a call's line carries its newest
+    /// answered request's words.
+    pub(super) fn place(&self, id: EntryId, entry: &Entry) -> Place {
+        match entry {
+            Entry::Tool { .. } => {
+                if let Some(by) = self.facts.showing(id).first() {
+                    return Place::Hidden { by: *by };
+                }
+                match self.facts.answer_of(id).and_then(|permission| self.held(permission)).and_then(answer_words) {
+                    Some(answer) => Place::Answered { answer },
+                    None => Place::Own,
+                }
+            }
+            Entry::Permission { outcome: Some(_), .. } => match self.facts.answered.get(&id) {
+                Some(tool) if self.held(*tool).is_some() => Place::Hidden { by: *tool },
+                Some(_) | None => Place::Own,
+            },
+            Entry::Permission { outcome: None, .. }
+            | Entry::User { .. }
+            | Entry::Agent { .. }
+            | Entry::Thought { .. }
+            | Entry::Relayed { .. }
+            | Entry::Notice { .. } => Place::Own,
         }
     }
 
@@ -452,8 +575,20 @@ impl ChatModel {
             .filter_map(|id| self.held(id).map(|entry| (id, entry)))
             .filter(|(id, entry)| {
                 let range = self.entry_blocks(*id);
-                match (entry, self.blocks.get(range.start).filter(|block| block.entry == *id).map(|block| &block.body)) {
-                    (Entry::Tool { .. }, Some(BlockBody::Tool { state, .. })) => *state != self.tool_state(*id, entry),
+                let drawn = self.blocks.get(range.start).filter(|block| block.entry == *id).map(|block| &block.body);
+                let place = self.place(*id, entry);
+                if drawn.is_none() != matches!(place, Place::Hidden { .. }) {
+                    // Hidden and drawn, or shown and not (decision 2).
+                    return matches!(entry, Entry::Tool { .. } | Entry::Permission { .. });
+                }
+                match (entry, drawn) {
+                    (Entry::Tool { .. }, Some(BlockBody::Tool { state, answer, .. })) => {
+                        let wanted = match place {
+                            Place::Answered { answer } => Some(answer),
+                            Place::Own | Place::Hidden { .. } => None,
+                        };
+                        *state != self.tool_state(*id, entry) || *answer != wanted
+                    }
                     (Entry::Permission { outcome: None, .. }, Some(BlockBody::Permission { shows, .. })) => {
                         *shows != self.facts.pending.get(id).and_then(|pending| pending.tool)
                     }
@@ -674,6 +809,7 @@ impl ChatModel {
             | BlockBody::Tool { .. }
             | BlockBody::ToolDetail(_)
             | BlockBody::Notice { .. }
+            | BlockBody::Relayed { .. }
             | BlockBody::Attached { .. } => None,
         }
     }
@@ -733,7 +869,9 @@ impl ChatModel {
         // change `agents-absorb-cost` decision 8), so neither adds here.
         for block in &self.blocks {
             match &block.body {
-                BlockBody::UserText { text } => held.user_parts += text.len(),
+                // A relayed text's line is a copy of its text, as a user
+                // part is.
+                BlockBody::UserText { text: line } | BlockBody::Relayed { line, .. } => held.user_parts += line.len(),
                 // An open row's text is the row's, not a copy of an entry's.
                 BlockBody::Attached { .. }
                 | BlockBody::ToolDetail(_)
@@ -819,6 +957,60 @@ mod tests {
         let tool = Entry::tool("c".into(), "Read".into(), ToolKind::Read, ToolStatus::Pending);
         assert!(matches!(drawn(EntryId(3), &tool, false)[0].body, BlockBody::Tool { kind: ToolKind::Read, .. }));
         assert!(matches!(drawn(EntryId(4), &thought("t"), true)[0].body, BlockBody::Thought { open: true, .. }));
+    }
+
+    fn relayed(text: &str) -> Entry {
+        Entry::Relayed { text: text.into() }
+    }
+
+    fn log(entries: Vec<Entry>) -> Vec<(EntryId, Entry)> {
+        entries.into_iter().enumerate().map(|(i, entry)| (EntryId(i as u64 + 1), entry)).collect()
+    }
+
+    /// OpenSpec change `agents-ui-reference-gaps`, decision 1: relayed
+    /// text nests under the newest tool call, permission or thought of its
+    /// turn, else under the turn's user message.
+    #[test]
+    fn relayed_text_nests_under_the_newest_trace_line_of_its_turn() {
+        let tool = || Entry::tool("c".into(), "Run rm".into(), ToolKind::Execute, ToolStatus::Failed);
+        // After a tool call, the agent's words between skipped.
+        let entries = log(vec![user("hi"), tool(), agent("ok"), relayed("[Request interrupted]")]);
+        assert_eq!(relayed_parent(&entries, EntryId(4)), Some(EntryId(2)));
+        // After a permission.
+        let entries = log(vec![user("hi"), tool(), permission("Run rm?"), relayed("x")]);
+        assert_eq!(relayed_parent(&entries, EntryId(4)), Some(EntryId(3)));
+        // After a thought, a relayed text before skipped.
+        let entries = log(vec![user("hi"), thought("t"), relayed("a"), relayed("b")]);
+        assert_eq!(relayed_parent(&entries, EntryId(4)), Some(EntryId(2)));
+        // At the turn's start.
+        let entries = log(vec![user("hi"), relayed("x")]);
+        assert_eq!(relayed_parent(&entries, EntryId(2)), Some(EntryId(1)));
+        // Across two turns: the first turn's tool call isn't the second's.
+        let entries = log(vec![user("one"), tool(), agent("done"), user("two"), agent("hm"), relayed("x")]);
+        assert_eq!(relayed_parent(&entries, EntryId(6)), Some(EntryId(4)));
+        // The prompt above the page.
+        let entries = log(vec![agent("a"), relayed("x")]);
+        assert_eq!(relayed_parent(&entries, EntryId(2)), None);
+    }
+
+    #[test]
+    fn a_relayed_text_of_several_lines_is_one_line() {
+        assert_eq!(relayed_line("one\ntwo\r\n\n\nthree\n"), "one two three");
+        assert_eq!(relayed_line("[Request interrupted]"), "[Request interrupted]");
+        let [Block { body: BlockBody::Relayed { line, after: None }, .. }] = &drawn(EntryId(2), &relayed("a\n\nb"), false)[..] else {
+            panic!("one marker line");
+        };
+        assert_eq!(line.as_ref(), "a b");
+    }
+
+    /// The zone draws the marker under its parent.
+    #[test]
+    fn a_zone_draws_relayed_text_after_its_tool_call() {
+        let mut zone = Zone::ready();
+        let tool = Entry::tool("c".into(), "Run rm".into(), ToolKind::Execute, ToolStatus::Failed);
+        zone.feed(&[added(1, user("hi")), added(2, tool), added(3, relayed("no"))]);
+        let last = zone.model.blocks().last().expect("blocks");
+        assert_eq!(last.body, BlockBody::Relayed { line: "no".into(), after: Some(EntryId(2)) });
     }
 
     /// Decision 8: new entries splice in at the end, a streaming message
@@ -942,8 +1134,8 @@ mod tests {
         assert_eq!(zone.model.item_count(), 2, "the block and the row");
         let tool = Entry::tool("c1".into(), "Read main.rs".into(), ToolKind::Read, ToolStatus::InProgress);
         let absorbed = zone.feed(&[added(2, tool)]);
-        assert_eq!(absorbed.splices, [Splice { range: 1..1, count: 1 }], "the row's words changed, its place didn't");
-        assert_eq!(zone.model.working_row(), Some(WorkingRow::Tool { title: "Read main.rs".into() }));
+        assert_eq!(absorbed.splices, [Splice { range: 1..1, count: 1 }], "the row stays after the blocks");
+        assert_eq!(zone.model.working_row(), Some(WorkingRow::Working), "the row keeps its words (agents-ui-reference-gaps decision 4)");
         assert_eq!(zone.model.item_count(), 3);
         let absorbed = zone.model.ended();
         assert_eq!(absorbed.splices, [Splice { range: 2..3, count: 0 }], "the row goes from after the blocks");
@@ -1215,6 +1407,43 @@ mod tests {
         detail.len()
     }
 
+    /// Tool entry `id`'s line's answer words.
+    fn answer_on(model: &ChatModel, id: u64) -> Option<String> {
+        let BlockBody::Tool { answer, .. } = &model.blocks()[model.entry_blocks(EntryId(id)).start].body else { panic!() };
+        answer.as_ref().map(ToString::to_string)
+    }
+
+    /// OpenSpec change `agents-ui-reference-gaps`, decision 2: a rejected
+    /// or cancelled request's words go on its call's line; a request far
+    /// below its call still hides it while pending; a request naming no
+    /// call keeps its own line, answered.
+    #[test]
+    fn an_answered_request_moves_onto_its_calls_line() {
+        for (outcome, words) in [
+            (PermissionOutcome::Selected { option: "reject-once".into() }, "Reject"),
+            (PermissionOutcome::Cancelled, "Cancelled"),
+        ] {
+            let mut zone = Zone::ready();
+            zone.feed(&[added(1, user("go")), turn(TurnState::Working)]);
+            zone.feed(&[added(2, in_progress("c1", vec![diff_item("/p/main.rs")]))]);
+            for n in 3..8 {
+                zone.feed(&[added(n, agent("far"))]);
+            }
+            zone.feed(&[added(8, named_permission("c1"))]);
+            assert!(hidden(&zone.model, 2), "pending far below its call");
+            zone.feed(&[Event::Answered { id: EntryId(8), outcome }]);
+            assert!(hidden(&zone.model, 8));
+            assert_eq!(answer_on(&zone.model, 2).as_deref(), Some(words));
+            assert_drawn_afresh(&zone.model);
+        }
+
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, user("go")), added(2, permission("Run it"))]);
+        zone.feed(&[Event::Answered { id: EntryId(2), outcome: PermissionOutcome::Cancelled }]);
+        assert!(!hidden(&zone.model, 2), "a request naming no held call keeps its line");
+        assert_eq!(line_summary(Some(&"Allow once".into()), Some(&"+12 \u{2212}3".into())).map(|s| s.to_string()).as_deref(), Some("Allow once · +12 \u{2212}3"));
+    }
+
     /// Decision 10: with `tool_details = "open"`, a running call's row is
     /// open, a finished one closed, and the detail is a block per part
     /// after the row's.
@@ -1387,8 +1616,10 @@ mod tests {
         assert!(zone.model.texts.is_empty() && zone.model.by_hand.is_empty());
     }
 
-    /// Decision 10: a pending permission shows its call's detail, its row
-    /// shows the line alone; answered, the detail goes back to the row.
+    /// Decision 10: a pending permission shows its call's detail, and
+    /// stands in its row's place (OpenSpec change `agents-ui-reference-gaps`,
+    /// decision 2); answered, the row comes back with the answer and the
+    /// detail, and the request draws nothing.
     #[test]
     fn a_pending_permission_shows_its_calls_detail() {
         for policy in [OPEN_WHILE_RUNNING, ToolPolicy::default()] {
@@ -1397,8 +1628,13 @@ mod tests {
             zone.feed(&[added(1, user("go")), turn(TurnState::Working)]);
             zone.feed(&[added(2, in_progress("c1", vec![diff_item("/p/main.rs")]))]);
             zone.feed(&[turn(TurnState::Blocked), added(3, named_permission("c1"))]);
-            assert_eq!(row(&zone.model, 2), (RowState::WithPermission, 1), "{policy:?}");
+            assert!(hidden(&zone.model, 2), "{policy:?}");
             assert_eq!(shown_with(&zone.model, 3), 1);
+            let BlockBody::Permission { call, .. } = &zone.model.blocks()[zone.model.entry_blocks(EntryId(3)).start].body
+            else {
+                panic!()
+            };
+            assert_eq!(*call, Some((ToolKind::Edit, false)), "the call's icon is the request's media");
             let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
             assert!(dump.contains("status=in_progress open=permission items=1 summary=\"+1 \u{2212}1\" \"Edit c1\""), "{dump}");
             assert!(dump.contains("outcome=pending detail=1 \"Write a file\""), "{dump}");
@@ -1413,9 +1649,14 @@ mod tests {
                 Event::Answered { id: EntryId(3), outcome: PermissionOutcome::Selected { option: "allow-once".into() } },
                 turn(TurnState::Working),
             ]);
-            assert_eq!(shown_with(&zone.model, 3), 0, "answered: no detail");
+            assert!(hidden(&zone.model, 3), "answered: the call's line carries it");
             let want = if policy.running == Shown::Open { (RowState::Open, 3) } else { (RowState::Closed, 1) };
             assert_eq!(row(&zone.model, 2), want);
+            let BlockBody::Tool { answer, .. } = &zone.model.blocks()[zone.model.entry_blocks(EntryId(2)).start].body
+            else {
+                panic!()
+            };
+            assert_eq!(answer.as_ref().map(|a| a.as_ref()), Some("Allow once"));
             let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
             assert!(dump.contains("outcome=selected:allow-once \"Write a file\""), "{dump}");
             assert_drawn_afresh(&zone.model);
@@ -1426,7 +1667,7 @@ mod tests {
         zone.feed(&[turn(TurnState::Working), added(1, in_progress("c1", vec![diff_item("/p/a.rs")]))]);
         zone.feed(&[added(2, named_permission("c1"))]);
         zone.feed(&[Event::Answered { id: EntryId(2), outcome: PermissionOutcome::Cancelled }]);
-        assert_eq!(shown_with(&zone.model, 2), 0);
+        assert!(hidden(&zone.model, 2));
         assert_eq!(row(&zone.model, 1).0, RowState::Closed);
 
         // No call, or a call the model doesn't hold: as before.
@@ -1459,7 +1700,7 @@ mod tests {
         }
         let zone = paged(&server);
         assert_eq!(zone.model.entries.first().map(|(id, _)| *id), Some(EntryId(2)));
-        assert_eq!(row(&zone.model, 2).0, RowState::WithPermission);
+        assert!(hidden(&zone.model, 2), "the request stands in its place");
         assert_eq!(shown_with(&zone.model, 23), 1);
     }
 

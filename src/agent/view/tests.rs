@@ -191,7 +191,7 @@ fn the_working_row_ends_the_conversation_while_the_turn_works() {
         Entry::tool("call_1".into(), "Read main.rs".into(), crate::agent::transcript::ToolKind::Read, status)
     };
     f.feed(&[added(2, tool(crate::agent::transcript::ToolStatus::InProgress))]);
-    assert_eq!(shown(&mut f).as_deref(), Some("Read main.rs"));
+    assert_eq!(shown(&mut f).as_deref(), Some("Working…"), "a running call shimmers on its own line");
     f.feed(&[Event::Turn { state: TurnState::Blocked }, added(3, permission())]);
     assert_eq!(shown(&mut f), None, "the permission row is the call to action");
     assert!(!running(&mut f));
@@ -204,9 +204,9 @@ fn the_working_row_ends_the_conversation_while_the_turn_works() {
         },
         working(),
     ]);
-    assert_eq!(shown(&mut f).as_deref(), Some("Read main.rs"), "back once answered");
+    assert_eq!(shown(&mut f).as_deref(), Some("Working…"), "back once answered");
     f.cx.run_until_parked();
-    assert!(f.cx.debug_bounds("confirmation-destructive").is_none(), "answered, it is plain");
+    assert!(f.cx.debug_bounds("confirmation-destructive").is_none(), "answered, the request draws nothing");
     f.feed(&[Event::Turn { state: TurnState::Cancelling }]);
     assert_eq!(shown(&mut f).as_deref(), Some("Stopping…"));
     f.feed(&[ended(StopReason::Cancelled)]);

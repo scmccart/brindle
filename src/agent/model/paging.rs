@@ -310,7 +310,7 @@ mod tests {
             rows.push(zone.model.working_row());
             request += 1;
         }
-        assert!(rows.contains(&Some(WorkingRow::Tool { title: "cargo build".into() })), "{rows:?}");
-        assert_eq!(zone.model.working_row(), Some(WorkingRow::Tool { title: "cargo build".into() }));
+        assert!(rows.iter().all(|row| *row == Some(WorkingRow::Working)), "{rows:?}");
+        assert_eq!(zone.model.working_row(), Some(WorkingRow::Working));
     }
 }

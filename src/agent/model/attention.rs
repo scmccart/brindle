@@ -5,7 +5,7 @@ use gpui::SharedString;
 
 use crate::agent::close::AgentBusy;
 use crate::agent::transcript::{
-    AgentState, Entry, EntryId, ToolKind, ToolStatus, TurnState, status_of,
+    AgentState, Entry, EntryId, ToolKind, TurnState, status_of,
 };
 use brindle_term_core::status::State;
 
@@ -18,10 +18,10 @@ use super::queue::stop_word;
 /// runs (decision 2): it isn't an entry and is never copied.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkingRow {
-    /// `Working…`.
+    /// `Working…`. A running tool call shimmers on its own line instead
+    /// of naming itself here (OpenSpec change `agents-ui-reference-gaps`,
+    /// decision 4).
     Working,
-    /// The title of the turn's newest tool call in progress.
-    Tool { title: SharedString },
     /// `Stopping…`: a cancel is on its way.
     Stopping,
 }
@@ -31,7 +31,6 @@ impl WorkingRow {
     pub fn text(&self) -> SharedString {
         match self {
             Self::Working => "Working…".into(),
-            Self::Tool { title } => title.clone(),
             Self::Stopping => "Stopping…".into(),
         }
     }
@@ -124,9 +123,9 @@ impl ChatModel {
     }
 
     /// The working row at the end of the conversation (decision 2): none
-    /// unless the agent is ready on an open session; while the turn works,
-    /// the title of its newest tool call in progress (after the latest
-    /// user message), else `Working…`; `Stopping…` while a cancel is on
+    /// unless the agent is ready on an open session; `Working…` while the
+    /// turn works, whatever its tool calls (`agents-ui-reference-gaps`
+    /// decision 4: a running call shimmers on its line); `Stopping…` while a cancel is on
     /// its way; none while it waits on a permission or once it is over.
     pub fn working_row(&self) -> Option<WorkingRow> {
         match (&self.phase, self.life) {
@@ -150,29 +149,10 @@ impl ChatModel {
             | (AgentPhase::Live(AgentState::Ready { .. }), SessionLife::Ended) => return None,
         }
         match &self.turn {
-            TurnState::Working => Some(self.tool_in_progress().map_or(WorkingRow::Working, |title| WorkingRow::Tool {
-                title: title.to_string().into(),
-            })),
+            TurnState::Working => Some(WorkingRow::Working),
             TurnState::Cancelling => Some(WorkingRow::Stopping),
             TurnState::Blocked | TurnState::Idle | TurnState::Ended { .. } | TurnState::Failed { .. } => None,
         }
-    }
-
-    /// The title of the newest tool call in progress after the latest user
-    /// message.
-    fn tool_in_progress(&self) -> Option<&str> {
-        for (_, entry) in self.entries.iter().rev() {
-            match entry {
-                Entry::User { .. } => return None,
-                Entry::Tool { title, status: ToolStatus::InProgress, .. } => return Some(title),
-                Entry::Tool { .. }
-                | Entry::Agent { .. }
-                | Entry::Thought { .. } | Entry::Relayed { .. }
-                | Entry::Permission { .. }
-                | Entry::Notice { .. } => {}
-            }
-        }
-        None
     }
 
     /// Whether closing the zone asks first ([`crate::agent::close`]): a
@@ -285,7 +265,7 @@ impl ChatModel {
 
 #[cfg(test)]
 mod tests {
-    use crate::agent::transcript::{Event, PermissionKind, PermissionOutcome, StopReason};
+    use crate::agent::transcript::{Event, PermissionKind, PermissionOutcome, StopReason, ToolStatus};
 
     use super::super::harness::*;
     use super::super::*;
@@ -421,16 +401,16 @@ mod tests {
         assert_eq!(zone.model.working_row(), None, "idle");
         assert_eq!(fed(&mut zone, &[added(1, user("hi")), turn(TurnState::Working)]), (Some(WorkingRow::Working), Some(true)));
         assert_eq!(WorkingRow::Working.text(), "Working…");
+        // A call running or pending leaves the row's words as they were
+        // (`agents-ui-reference-gaps` decision 4).
         let row = fed(&mut zone, &[tool(2, "c1", "Read main.rs", ToolStatus::InProgress)]);
-        assert_eq!(row, (Some(WorkingRow::Tool { title: "Read main.rs".into() }), None), "its words, not its place");
-        assert_eq!(zone.model.working_row().unwrap().text(), "Read main.rs");
+        assert_eq!(row, (Some(WorkingRow::Working), None), "a call in progress");
+        zone.feed(&[tool(3, "c2", "Edit", ToolStatus::Pending)]);
+        assert_eq!(zone.model.working_row(), Some(WorkingRow::Working), "a pending call");
         assert_eq!(fed(&mut zone, &[tool_completed(2)]).0, Some(WorkingRow::Working), "a completed call");
-        // The newest of two in progress.
-        zone.feed(&[tool(3, "c2", "First", ToolStatus::InProgress), tool(4, "c3", "Second", ToolStatus::InProgress)]);
-        assert_eq!(zone.model.working_row(), Some(WorkingRow::Tool { title: "Second".into() }));
         assert_eq!(fed(&mut zone, &[turn(TurnState::Blocked)]), (None, Some(false)), "a permission waits");
         let row = fed(&mut zone, &[turn(TurnState::Working)]);
-        assert_eq!(row, (Some(WorkingRow::Tool { title: "Second".into() }), Some(true)));
+        assert_eq!(row, (Some(WorkingRow::Working), Some(true)));
         assert_eq!(fed(&mut zone, &[turn(TurnState::Cancelling)]), (Some(WorkingRow::Stopping), None));
         assert_eq!(WorkingRow::Stopping.text(), "Stopping…");
         let row = fed(&mut zone, &[turn(TurnState::Ended { stop: StopReason::Cancelled })]);

@@ -573,15 +573,16 @@ pub fn tool_icon(kind: ToolKind, review: bool) -> Icon {
     }
 }
 
-/// A tool call's trace status (`agents-ui-ai-elements` decision 5):
-/// pending stays pending; in progress runs while the turn works, else
-/// waits as pending; completed is plain, or an error when its last command
-/// failed; failed is an error.
+/// A tool call's trace status (OpenSpec change `agents-ui-reference-gaps`,
+/// decision 4's table, after `agents-ui-ai-elements` decision 5): pending
+/// or in progress runs while the turn works, else waits dimmed as pending;
+/// completed is plain, or an error when its last command failed; failed is
+/// an error. A call whose permission request waits isn't drawn (decision
+/// 2), so it has no row here.
 pub fn trace_status(status: ToolStatus, exit_failed: bool, working: bool) -> TraceStatus {
     match status {
-        ToolStatus::Pending => TraceStatus::Pending,
-        ToolStatus::InProgress if working => TraceStatus::Running,
-        ToolStatus::InProgress => TraceStatus::Pending,
+        ToolStatus::Pending | ToolStatus::InProgress if working => TraceStatus::Running,
+        ToolStatus::Pending | ToolStatus::InProgress => TraceStatus::Pending,
         ToolStatus::Completed if exit_failed => TraceStatus::Error,
         ToolStatus::Completed => TraceStatus::Plain,
         ToolStatus::Failed => TraceStatus::Error,
@@ -632,13 +633,18 @@ mod tests {
     #[test]
     fn a_tool_calls_trace_status_follows_its_status_exit_and_turn() {
         use ToolStatus::{Completed, Failed, InProgress, Pending};
+        // `agents-ui-reference-gaps` decision 4: pending runs too while the
+        // turn works (claude-agent-acp never sends `in_progress`).
         let rows = [
-            (Pending, false, true, TraceStatus::Pending),
+            (Pending, false, true, TraceStatus::Running),
+            (Pending, false, false, TraceStatus::Pending),
             (InProgress, false, true, TraceStatus::Running),
             (InProgress, false, false, TraceStatus::Pending),
+            (Completed, false, true, TraceStatus::Plain),
             (Completed, false, false, TraceStatus::Plain),
             (Completed, true, false, TraceStatus::Error),
             (Failed, false, true, TraceStatus::Error),
+            (Failed, false, false, TraceStatus::Error),
         ];
         for (status, failed, working, want) in rows {
             assert_eq!(trace_status(status, failed, working), want, "{status:?} {failed} {working}");

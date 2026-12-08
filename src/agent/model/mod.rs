@@ -67,7 +67,7 @@ pub use attach::{
     UNDRAWABLE, image_size, loading_text, long_text_line, sending_text, size,
 };
 pub use attention::WorkingRow;
-pub use blocks::{Block, BlockBody, ShownPart, Splice, TailItem};
+pub use blocks::{Block, BlockBody, ShownPart, Splice, TailItem, line_summary};
 pub use change::Due;
 #[cfg(test)]
 pub(crate) use change::RENDER_PROBE;
@@ -152,8 +152,8 @@ impl RenderStats {
     /// One render of `entry`, when it is Markdown.
     fn rendered_entry(&mut self, entry: &Entry) {
         match entry {
-            Entry::Agent { text, .. } | Entry::Thought { text } | Entry::Relayed { text } => self.rendered(text),
-            Entry::User { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => {}
+            Entry::Agent { text, .. } | Entry::Thought { text } => self.rendered(text),
+            Entry::User { .. } | Entry::Relayed { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => {}
         }
     }
 }

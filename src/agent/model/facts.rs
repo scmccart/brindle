@@ -33,6 +33,11 @@ pub(super) struct Facts {
     /// Tool entries whose status is pending or in progress: the rows a
     /// turn's or a user message's change can move.
     pub unfinished: BTreeSet<EntryId>,
+    /// Each answered permission request and the held tool entry its call
+    /// names, before it (OpenSpec change `agents-ui-reference-gaps`,
+    /// decision 2): the call's line carries the answer, the request draws
+    /// nothing.
+    pub answered: BTreeMap<EntryId, EntryId>,
 }
 
 impl Facts {
@@ -57,7 +62,12 @@ impl Facts {
                 let tool = call.as_ref().and_then(|call| self.newest_tool.get(call)).copied();
                 self.pending.insert(id, Pending { buttons: buttons(options).into_iter().map(|b| b.id).collect(), tool });
             }
-            Entry::Permission { outcome: Some(_), .. } | Entry::Agent { .. } | Entry::Thought { .. } | Entry::Relayed { .. } | Entry::Notice { .. } => {}
+            Entry::Permission { call, outcome: Some(_), .. } => {
+                if let Some(tool) = call.as_ref().and_then(|call| self.newest_tool.get(call)).copied() {
+                    self.answered.insert(id, tool);
+                }
+            }
+            Entry::Agent { .. } | Entry::Thought { .. } | Entry::Relayed { .. } | Entry::Notice { .. } => {}
         }
         self.status(id, entry);
     }
@@ -77,7 +87,9 @@ impl Facts {
                 }
             }
             Entry::Permission { outcome: Some(_), .. } => {
-                self.pending.remove(&id);
+                if let Some(tool) = self.pending.remove(&id).and_then(|pending| pending.tool) {
+                    self.answered.insert(id, tool);
+                }
             }
             Entry::User { .. } | Entry::Agent { .. } | Entry::Thought { .. } | Entry::Relayed { .. } | Entry::Tool { .. } | Entry::Notice { .. } => {}
         }
@@ -128,7 +140,21 @@ impl Facts {
                 moved.insert(*id);
             }
         }
+        // An answer whose request or call went: the other draws again.
+        self.answered.retain(|permission, tool| {
+            let kept = *permission > through && *tool > through;
+            if !kept {
+                moved.insert(*permission);
+                moved.insert(*tool);
+            }
+            kept
+        });
         moved
+    }
+
+    /// The newest answered permission request that names tool entry `id`.
+    pub fn answer_of(&self, id: EntryId) -> Option<EntryId> {
+        self.answered.iter().rev().find(|(_, tool)| **tool == id).map(|(permission, _)| *permission)
     }
 
     /// Whether a pending permission shows tool entry `id`.

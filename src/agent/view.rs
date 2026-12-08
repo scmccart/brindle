@@ -132,7 +132,9 @@ pub fn item_padding(block: &Block) -> (bool, bool) {
         // A tool row and its open detail read as one: padded above its
         // line and below its last part.
         BlockBody::Tool { .. } | BlockBody::ToolDetail(_) => (block.part == 0, block.last),
-        BlockBody::Thought { .. } | BlockBody::Permission { .. } | BlockBody::Notice { .. } => (true, true),
+        BlockBody::Thought { .. } | BlockBody::Permission { .. } | BlockBody::Notice { .. } | BlockBody::Relayed { .. } => {
+            (true, true)
+        }
     }
 }
 
@@ -567,6 +569,7 @@ pub fn part_gap(block: &Block) -> PartGap {
         | BlockBody::Tool { .. }
         | BlockBody::ToolDetail(_)
         | BlockBody::Permission { .. }
+        | BlockBody::Relayed { .. }
         | BlockBody::Notice { .. } => PartGap::Block,
     }
 }
@@ -1944,13 +1947,13 @@ fn block_element(
                 .child(content)
                 .into_any_element()
         }
-        BlockBody::Tool { kind, title, status, summary, review, exit_failed, state } => Tool::new(
+        BlockBody::Tool { kind, title, status, summary, review, exit_failed, state, answer } => Tool::new(
             TraceIcon::Icon(tool::tool_icon(*kind, *review)),
             title.clone(),
             tool::trace_status(*status, *exit_failed, motion.working),
         )
         .id(id("tool"))
-        .when_some(summary.clone(), |tool, summary| tool.summary(summary))
+        .when_some(crate::agent::model::line_summary(answer.as_ref(), summary.as_ref()), |tool, summary| tool.summary(summary))
         .shimmer(motion.running(title).1)
         .open(state.open())
         .on_toggle(move |_, _, cx| {
@@ -2012,6 +2015,9 @@ fn block_element(
         BlockBody::Attached { index, attachment, .. } => {
             let content = attached_element(view.clone(), entry, *index, attachment, row_focus);
             message(view, MessageFrom::User, content)
+        }
+        BlockBody::Relayed { line, .. } => {
+            Marker::new(line.clone()).debug_selector("agent-relayed").into_any_element()
         }
     }
 }

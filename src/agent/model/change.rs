@@ -436,6 +436,9 @@ impl ChatModel {
                 if let Some(tool) = self.facts.pending.get(&id).and_then(|pending| pending.tool) {
                     self.undrawn.rows.add(tool);
                 }
+                if let Some(tool) = self.facts.answered.get(&id) {
+                    self.undrawn.rows.add(*tool);
+                }
                 self.entries.insert(at, (id, entry));
                 self.undrawn.outputs.remove(&id);
                 self.undrawn.mark(id, Mark::New);
@@ -452,7 +455,10 @@ impl ChatModel {
         let mark = match (copied, own) {
             (
                 Copied::Tail { from_byte, text },
-                Entry::User { text: own, .. } | Entry::Agent { text: own, .. } | Entry::Thought { text: own },
+                Entry::User { text: own, .. }
+                | Entry::Agent { text: own, .. }
+                | Entry::Thought { text: own }
+                | Entry::Relayed { text: own },
             ) if own.len() == from_byte => {
                 own.push_str(&text);
                 self.undrawn.outputs.remove(&id);
@@ -777,6 +783,7 @@ impl ChatModel {
                 | BlockBody::Tool { .. }
                 | BlockBody::Permission { .. }
                 | BlockBody::Notice { .. }
+                | BlockBody::Relayed { .. }
                 | BlockBody::Attached { .. } => None,
             })
             .collect();
@@ -1207,7 +1214,7 @@ mod tests {
         running_tool(&mut zone, &lines(0, 10));
         let Entry::Permission { title, options, outcome, .. } = permission("Run it") else { unreachable!() };
         zone.feed(&[added(3, Entry::Permission { call: Some("c1".into()), title, options, outcome })]);
-        assert_eq!(row(&zone.model, 2).0, RowState::WithPermission);
+        assert!(hidden(&zone.model, 2), "the request stands in its place");
         let permission = zone.model.entry_blocks(EntryId(3));
         let absorbed = zone.feed(&[out(2, 1, "eleven\n")]);
         assert_eq!(absorbed.splices, [Splice { range: permission, count: 1 }]);
