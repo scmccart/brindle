@@ -1,0 +1,206 @@
+//! Follows: https://ui.shadcn.com/docs/components/breadcrumb
+//!
+//! `Breadcrumb`: shadcn's breadcrumb, the trail of where the person is, a
+//! list of items with a `chevron-right` separator between each pair. An
+//! item is the current page (the foreground colour, nothing to press), a
+//! link to an earlier one (muted, the foreground under the pointer; a press
+//! asks the owner and takes no focus, since an app has no `href`), or an
+//! ellipsis standing for items left out (`BreadcrumbEllipsis`).
+//!
+//! The list draws the separators itself, one between each pair, which is
+//! what every shadcn example does by hand; its gap is `gap-1.5` at every
+//! width, since `sm:gap-2.5` is a viewport breakpoint and a zone isn't a
+//! viewport. It wraps as the reference's does. The owner composes a tooltip
+//! around the trail.
+
+use std::rc::Rc;
+
+use gpui::{
+    App, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, rems,
+};
+
+use crate::components::accepts_click;
+use crate::icon::{Icon, IconElement};
+use crate::theme::ActiveTheme;
+
+type OnPress = Rc<dyn Fn(&mut Window, &mut App) + 'static>;
+
+/// One item of a trail.
+#[derive(Clone)]
+pub enum BreadcrumbItem {
+    /// The current page (`BreadcrumbPage`).
+    Page(SharedString),
+    /// An earlier page (`BreadcrumbLink`): its text and what a press asks.
+    Link(SharedString, OnPress),
+    /// Items left out (`BreadcrumbEllipsis`).
+    Ellipsis,
+}
+
+impl BreadcrumbItem {
+    pub fn page(text: impl Into<SharedString>) -> Self {
+        Self::Page(text.into())
+    }
+
+    pub fn link(text: impl Into<SharedString>, on_press: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        Self::Link(text.into(), Rc::new(on_press))
+    }
+}
+
+/// A trail of items, the separators between them drawn by the list.
+#[derive(IntoElement)]
+pub struct Breadcrumb {
+    items: Vec<BreadcrumbItem>,
+}
+
+impl Breadcrumb {
+    pub fn new(items: impl IntoIterator<Item = BreadcrumbItem>) -> Self {
+        Self { items: items.into_iter().collect() }
+    }
+}
+
+impl RenderOnce for Breadcrumb {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = cx.ui_theme();
+        let (muted, foreground) = (t.muted_foreground, t.foreground);
+        let mut children = Vec::with_capacity(self.items.len() * 2);
+        for (ix, item) in self.items.into_iter().enumerate() {
+            if ix > 0 {
+                let selector = format!("breadcrumb-separator-{}", ix - 1);
+                children.push(
+                    div()
+                        .debug_selector(move || selector.clone())
+                        .flex()
+                        .items_center()
+                        .child(IconElement::new(Icon::ChevronRight).size(rems(0.875)))
+                        .into_any_element(),
+                );
+            }
+            let selector = format!("breadcrumb-item-{ix}");
+            // `inline-flex items-center gap-1.5`.
+            let cell = div().debug_selector(move || selector.clone()).flex().items_center().gap_1p5().min_w_0();
+            let content = match item {
+                // An item's text is one line with an ellipsis, not shadcn's
+                // `wrap-break-word` (user, 2026-12-09): GPUI keeps one text
+                // layout per element, and wrapping `min-w-0` text measured
+                // at no width in some hosts keeps those lines, a letter a
+                // line in a right-sized box. Unwrapped text has one layout.
+                BreadcrumbItem::Page(text) => div().min_w_0().truncate().text_color(foreground).child(text).into_any_element(),
+                BreadcrumbItem::Link(text, on_press) => div()
+                    .id(("breadcrumb-link", ix))
+                    .min_w_0()
+                    .truncate()
+                    .cursor_pointer()
+                    .hover(move |s| s.text_color(foreground))
+                    // A press asks the owner and takes no focus.
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(move |event, window, cx| {
+                        if accepts_click(event) {
+                            on_press(window, cx);
+                        }
+                    })
+                    .child(text)
+                    .into_any_element(),
+                BreadcrumbItem::Ellipsis => div()
+                    .size(rems(1.25))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(IconElement::new(Icon::Ellipsis).size(rems(1.)))
+                    .into_any_element(),
+            };
+            children.push(cell.child(content).into_any_element());
+        }
+        // `Breadcrumb` is a `nav`, a block around the list: GPUI's flex
+        // column sizes a flex-wrap row of `min-w-0` items placed straight in
+        // it at their min-content, squeezing every item to a letter a line.
+        // `BreadcrumbList`: `flex flex-wrap items-center gap-1.5 text-sm
+        // text-muted-foreground`, whole items wrapping onto lines.
+        let list = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1p5()
+            .min_w_0()
+            .text_size(rems(0.875))
+            .text_color(muted)
+            .children(children);
+        div().debug_selector(|| "breadcrumb".into()).min_w_0().child(list)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use gpui::{Context, FocusHandle, Modifiers, Render, px};
+
+    use super::*;
+    use crate::test_support;
+
+    struct Host {
+        root: FocusHandle,
+        elsewhere: FocusHandle,
+        items: fn(Rc<Cell<u32>>) -> Vec<BreadcrumbItem>,
+        pressed: Rc<Cell<u32>>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            // The root tracks focus, as an app's view does: a press nothing
+            // prevents would focus it.
+            div()
+                .track_focus(&self.root)
+                .w(px(400.))
+                .flex()
+                .flex_col()
+                .child(div().track_focus(&self.elsewhere).h(px(20.)))
+                .child(Breadcrumb::new((self.items)(self.pressed.clone())))
+        }
+    }
+
+    fn host(items: fn(Rc<Cell<u32>>) -> Vec<BreadcrumbItem>, pressed: Rc<Cell<u32>>) -> impl FnOnce(&mut Window, &mut Context<Host>) -> Host {
+        move |_, cx| Host { root: cx.focus_handle(), elsewhere: cx.focus_handle(), items, pressed }
+    }
+
+    /// A trail of the current page alone draws one item and no separator.
+    #[test]
+    fn a_page_alone_has_no_separator() {
+        let mut app = test_support::app();
+        let (_, cx) = app.add_window_view(host(|_| vec![BreadcrumbItem::page("~/src/api")], Rc::default()));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("breadcrumb-item-0").is_some(), "the page");
+        assert!(cx.debug_bounds("breadcrumb-item-1").is_none(), "one item");
+        assert!(cx.debug_bounds("breadcrumb-separator-0").is_none(), "no separator");
+    }
+
+    /// Three items draw two separators, each between its pair, and a link's
+    /// press asks the owner and leaves focus where it was.
+    #[test]
+    fn separators_go_between_items_and_a_link_asks_without_focus() {
+        let mut app = test_support::app();
+        let pressed = Rc::new(Cell::new(0));
+        let items = |pressed: Rc<Cell<u32>>| {
+            vec![
+                BreadcrumbItem::link("~/src/api", move |_, _| pressed.set(pressed.get() + 1)),
+                BreadcrumbItem::Ellipsis,
+                BreadcrumbItem::page("code-reviewer"),
+            ]
+        };
+        let (view, cx) = app.add_window_view(host(items, pressed.clone()));
+        let elsewhere = cx.update(|_, cx| view.read(cx).elsewhere.clone());
+        cx.update(|window, _| window.focus(&elsewhere));
+        cx.run_until_parked();
+        let bounds = |cx: &mut gpui::VisualTestContext, name: &'static str| cx.debug_bounds(name).unwrap_or_else(|| panic!("{name}"));
+        let (first, second, third) =
+            (bounds(cx, "breadcrumb-item-0"), bounds(cx, "breadcrumb-item-1"), bounds(cx, "breadcrumb-item-2"));
+        let (a, b) = (bounds(cx, "breadcrumb-separator-0"), bounds(cx, "breadcrumb-separator-1"));
+        assert!(cx.debug_bounds("breadcrumb-separator-2").is_none(), "two separators");
+        assert!(first.right() <= a.left() && a.right() <= second.left(), "{first:?} {a:?} {second:?}");
+        assert!(second.right() <= b.left() && b.right() <= third.left(), "{second:?} {b:?} {third:?}");
+        cx.simulate_click(first.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(pressed.get(), 1);
+        assert!(cx.update(|window, _| elsewhere.is_focused(window)), "the press moved focus");
+    }
+}

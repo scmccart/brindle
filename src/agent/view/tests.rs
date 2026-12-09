@@ -2461,28 +2461,101 @@ fn a_send_with_an_image_lets_the_motion_clock_go_at_the_turns_end() {
     assert!(!running(&mut f), "the clock is let go");
 }
 
-/// A zone says where its session works (`agents-directory-picker`
-/// decision 16): muted text after the reason, the full path in its tooltip
-/// and in the dump's `--- agent` line; the home directory is `~`.
-#[test]
-fn the_prompt_says_where_the_session_works_and_the_dump_carries_the_full_path() {
+/// A fixture whose zone is the Fake profile's, working in the directory
+/// `parts` name under the home directory (OpenSpec change
+/// `agents-zone-breadcrumb`).
+fn in_home_dir(parts: &[&str]) -> (Fixture, std::path::PathBuf) {
     let mut app = app();
     set_config(FAKE_PROFILE, &mut app);
     let home = dirs::home_dir().expect("a home directory");
-    let dir = home.join("src").join("api");
+    let dir = parts.iter().fold(home, |dir, part| dir.join(part));
     let profile = app.update(|cx| Settings::get(cx).config.profile("Fake").expect("the Fake profile").clone());
     let zone = app.update(|cx| Zone::linked(&profile, None, Some(dir.clone()), cx));
     let mut f = Fixture::over(zone, app);
     f.settle();
-    let place = f.view.read_with(f.cx, |view, cx| view.prompt.read(cx).place().cloned()).expect("a place");
-    assert_eq!((place.text.as_str(), place.full.as_str()), ("~/src/api", dir.to_string_lossy().as_ref()));
-    assert!(f.cx.debug_bounds("prompt-place-text").is_some(), "drawn");
+    (f, dir)
+}
+
+fn bounds_of(f: &mut Fixture, selector: &'static str) -> gpui::Bounds<gpui::Pixels> {
+    f.cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} isn't drawn"))
+}
+
+/// `agents-zone-breadcrumb`'s "A local directory", "The only item" and
+/// "Shown while starting": the breadcrumb directly above the prompt input
+/// holds one item, the directory as `~/src/api` with the full path as its
+/// tooltip, from before the agent is ready; the prompt input holds no
+/// directory, and the dump's `--- agent` line still carries the full path.
+#[test]
+fn the_breadcrumb_above_the_prompt_says_where_the_session_works() {
+    let (mut f, dir) = in_home_dir(&["src", "api"]);
+    let full = dir.to_string_lossy().into_owned();
+    let root = f.view.read_with(f.cx, |view, _| view.crumb_root.clone()).expect("a root crumb while starting");
+    assert_eq!((root.0.as_ref(), root.1.as_ref()), ("~/src/api", full.as_str()));
+    assert!(f.cx.debug_bounds("breadcrumb-item-0").is_some(), "drawn while starting");
+    f.feed(&[ready()]);
+    assert!(f.cx.debug_bounds("breadcrumb-item-0").is_some(), "the directory");
+    assert!(f.cx.debug_bounds("breadcrumb-item-1").is_none(), "the only item");
+    assert!(f.cx.debug_bounds("breadcrumb-separator-0").is_none(), "no separator");
+    assert!(f.cx.debug_bounds("prompt-place-text").is_none(), "nothing in the prompt input");
+    let (trail, prompt) = (bounds_of(&mut f, "agent-trail"), bounds_of(&mut f, "agent-prompt-drop"));
+    assert!(trail.bottom() <= prompt.top(), "above the input: {trail:?} {prompt:?}");
     let agent = f.zone.agent.clone();
     let line = f.cx.update(|_, cx| {
         let agent = agent.read(cx);
         agent.model().wait_text(&agent.offer(cx), &links::plan_here, wall_now())
     });
-    assert!(line.contains(&format!(" cwd={:?}", dir.to_string_lossy())), "{line}");
+    assert!(line.contains(&format!(" cwd={full:?}")), "{line}");
+}
+
+/// `agents-zone-breadcrumb`'s "Below a suggestion": the predicted prompt
+/// is above the breadcrumb's row, and the row is directly above the input.
+#[test]
+fn the_breadcrumb_sits_between_a_suggestion_and_the_prompt() {
+    let (mut f, _) = in_home_dir(&["src", "api"]);
+    f.feed(&[ready(), Event::Suggested { text: Some("Run the tests".into()) }]);
+    let suggestion = bounds_of(&mut f, "suggestions");
+    let (trail, prompt) = (bounds_of(&mut f, "agent-trail"), bounds_of(&mut f, "agent-prompt-drop"));
+    assert!(suggestion.bottom() <= trail.top(), "{suggestion:?} above {trail:?}");
+    assert!(trail.bottom() <= prompt.top(), "{trail:?} above {prompt:?}");
+}
+
+/// `agents-zone-breadcrumb`'s "A long conversation": paged up several
+/// times, the breadcrumb hasn't moved.
+#[test]
+fn the_breadcrumb_stays_put_while_the_conversation_scrolls() {
+    let (mut f, _) = in_home_dir(&["src", "api"]);
+    long_turn(&mut f);
+    let before = bounds_of(&mut f, "agent-trail");
+    let last = f.view.read_with(f.cx, |view, cx| view.agent.read(cx).model().blocks().len()) - 1;
+    for _ in 0..4 {
+        page_up(&mut f);
+    }
+    let (shown, viewport) = drawn(&mut f, last);
+    assert!(shown.is_none_or(|item| item.top() >= viewport.bottom()), "paged away from the end: {shown:?} {viewport:?}");
+    assert_eq!(bounds_of(&mut f, "agent-trail"), before);
+}
+
+/// `agents-zone-breadcrumb`'s "Narrowed while following the end": narrowed
+/// until the directory doesn't fit, the crumb stays one line ending inside
+/// its row (truncated, user 2026-12-09), and the conversation keeps its last
+/// item whole above the dock.
+#[test]
+fn a_truncated_breadcrumb_keeps_the_conversations_end_in_view() {
+    let (mut f, _) = in_home_dir(&["src", "customer-portal-billing-and-invoices"]);
+    let mut events = vec![ready()];
+    events.extend((1..=12).map(|n| added(n, crate::agent::test_support::agent(&format!("Reply {n}")))));
+    f.feed(&events);
+    f.cx.simulate_resize(gpui::size(px(640.), px(480.)));
+    f.settle();
+    let line = bounds_of(&mut f, "agent-trail").size.height;
+    f.cx.simulate_resize(gpui::size(px(150.), px(480.)));
+    f.settle();
+    let trail = bounds_of(&mut f, "agent-trail");
+    let item = bounds_of(&mut f, "breadcrumb-item-0");
+    assert!(trail.size.height < line * 1.5, "one line: {trail:?} against one line of {line:?}, the item {item:?}");
+    assert!(item.right() <= trail.right() + px(0.5), "the crumb {item:?} ends inside the row {trail:?}");
+    let last = bounds_of(&mut f, "agent-part 12-0");
+    assert!(last.bottom() <= trail.top(), "the end in view: {last:?} above {trail:?}");
 }
 
 /// `agents-ui-reference-gaps` 5.1 (G18): relayed text is a muted line at the

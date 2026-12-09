@@ -41,6 +41,7 @@ use brindle_ui::{
 };
 use brindle_ui::{CodeLine, CodeLineVariant, ContextLimit, ContextUsage, ContextValues, Diff, Empty, Progress, RadioGroup, RadioItem};
 use brindle_ui::{Attachment, AttachmentSize, AttachmentState, Sheet};
+use brindle_ui::{Breadcrumb, BreadcrumbItem};
 use brindle_ui::suggestion::{Suggestion, Suggestions};
 use brindle_ui::{
     Code, CodeBlock, ColumnAlign, HeadingLevel, Inline, InlineLink, ListItem, ListKind, Piece as TablePiece, Response, RichBlock,
@@ -316,6 +317,20 @@ fn command_groups() -> Vec<CommandGroup> {
     ]
 }
 
+/// The family the gallery draws code in: the first installed of the
+/// monospace families Brindle falls back to (`resolve_family` in the app's
+/// `settings.rs`), else any installed family named "mono". The generic
+/// `monospace` is the last resort: fontconfig resolves it, but DirectWrite
+/// has no such family and GPUI panics on it.
+fn code_family(installed: &[String]) -> String {
+    ["DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", "Ubuntu Mono", "Cascadia Mono", "Consolas"]
+        .into_iter()
+        .find_map(|want| installed.iter().find(|have| have.eq_ignore_ascii_case(want)))
+        .or_else(|| installed.iter().find(|name| name.to_lowercase().contains("mono")))
+        .cloned()
+        .unwrap_or_else(|| "monospace".into())
+}
+
 /// The shells the gallery's select offers: `zsh` is disabled.
 fn shells() -> Vec<SelectOption> {
     vec!["bash".into(), "fish".into(), "foot".into(), SelectOption::new("zsh").disabled(true), "nu".into()]
@@ -522,6 +537,8 @@ fn label(text: impl Into<SharedString>, cx: &App) -> Div {
 /// so Tab and shift-Tab move through them as on a web page.
 pub struct Gallery {
     focus: FocusHandle,
+    /// The family code is drawn in: [`code_family`] of the installed ones.
+    code_font: SharedString,
     dark: bool,
     handles: HashMap<String, FocusHandle>,
     clicks: Counts,
@@ -812,6 +829,7 @@ impl Gallery {
     }
 
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let code_font: SharedString = code_family(&cx.text_system().all_font_names()).into();
         let handles: HashMap<String, FocusHandle> =
             Self::handle_names().into_iter().map(|name| (name, cx.focus_handle())).collect();
         let context_menu = cx.new(|_| ContextMenu::new());
@@ -1046,6 +1064,7 @@ impl Gallery {
         ];
         Self {
             focus,
+            code_font,
             dark: false,
             handles,
             clicks: Counts::default(),
@@ -2234,6 +2253,35 @@ impl Gallery {
                             .child(
                                 Alert::untitled().icon(Icon::Info).description("Reconnecting to the terminal server…"),
                             )
+                            // Breadcrumbs: an agent zone's directory alone, a
+                            // link back and the current page, and a deep
+                            // trail with an ellipsis.
+                            // Straight in a flex column, as a zone's dock
+                            // places one: each trail's bounds by its place.
+                            .child({
+                                let records = self.records.clone();
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_3()
+                                    .child(Breadcrumb::new([BreadcrumbItem::page("~/src/api")]))
+                                    .child(Breadcrumb::new([
+                                        BreadcrumbItem::link("~/src/api", |_, _| {}),
+                                        BreadcrumbItem::page("code-reviewer"),
+                                    ]))
+                                    .child(Breadcrumb::new([
+                                        BreadcrumbItem::link("~/src/api", |_, _| {}),
+                                        BreadcrumbItem::Ellipsis,
+                                        BreadcrumbItem::link("code-reviewer", |_, _| {}),
+                                        BreadcrumbItem::page("security-review"),
+                                    ]))
+                                    .on_children_prepainted(move |bounds, _, _| {
+                                        let mut records = records.borrow_mut();
+                                        for (name, bounds) in ["breadcrumb:alone", "breadcrumb:link", "breadcrumb:deep"].into_iter().zip(bounds) {
+                                            records.insert(name.to_string(), bounds);
+                                        }
+                                    })
+                            })
                             .child(
                                 Item::new()
                                     .variant(ItemVariant::Muted)
@@ -2313,7 +2361,7 @@ impl Gallery {
                             )
                             .child(permission)
                             .child(recorded(answered, "permission-answered", &self.records))
-                            .child(login)
+                            .child(recorded(login, "login-choices", &self.records))
                             .child(Alert::new("Heads up").description("The agent edits files in this directory."))
                             .child(
                                 Alert::new("Brindle could not start the agent")
@@ -2399,7 +2447,7 @@ impl Gallery {
         let weak = cx.weak_entity();
         let (on_link, on_copy, on_block_copy) = (log(&weak), log(&weak), log(&weak));
         let response = Response::new("demo-response", self.response.iter().cloned())
-            .code_font("monospace")
+            .code_font(self.code_font.clone())
             .link_modifiers(gpui::Modifiers::control())
             .on_link(move |link, modifiers, _, cx| {
                 let held = if modifiers.control { "ctrl" } else { "plain" };
@@ -2410,7 +2458,7 @@ impl Gallery {
             "demo-code-block",
             Code::new(Some("sh".into()), "cargo run -p brindle-ui --example gallery\n".into()),
         )
-        .font("monospace")
+        .font(self.code_font.clone())
         .on_copy(move |text, _, cx| on_block_copy(format!("copy:{text}"), cx));
         div()
             .flex()
@@ -2452,7 +2500,7 @@ impl Gallery {
     fn layout_section(&self, cx: &mut Context<Self>) -> Div {
         let records = &self.records;
         let code = |label: Option<&str>| Code::new(label.map(|l| l.to_string().into()), "let x = 1;\n".into());
-        let block = |id: &'static str, label: Option<&str>| CodeBlock::new(id, code(label)).font("monospace");
+        let block = |id: &'static str, label: Option<&str>| CodeBlock::new(id, code(label)).font(self.code_font.clone());
         let parts = div()
             .w(px(LAYOUT_ROW))
             .flex()
@@ -2483,7 +2531,7 @@ impl Gallery {
                 div().w(px(LAYOUT_ROW)).flex().flex_col().children([("rust", Some("rust")), ("none", None)].map(
                     |(name, label)| {
                         let response = Response::new(("layout-response", name.len()), [Arc::new(RichBlock::Code(code(label)))])
-                            .code_font("monospace");
+                            .code_font(self.code_font.clone());
                         Message::new(("layout-code", name.len()), MessageFrom::Assistant)
                             .child(recorded(response, &format!("label:{name}"), records))
                     },
@@ -3869,6 +3917,8 @@ mod check {
         c.run_check("message-parts-line-up", check).await;
         let check = code_block_label_one_line(&mut c).await;
         c.run_check("code-block-label-one-line", check).await;
+        let check = text_paints_inside_its_box(&mut c).await;
+        c.run_check("text-paints-inside-its-box", check).await;
         let check = prompt_reason_wraps(&mut c).await;
         c.run_check("prompt-reason-wraps", check).await;
 
@@ -6817,6 +6867,33 @@ mod check {
         ensure!(long.size.height > short.size.height, "the long part ({long:?}) didn't wrap");
         ensure!(user.size.width < px(super::LAYOUT_ROW / 2.), "the person's ok is {user:?}, wider than half the row");
         ensure!(user.right() > short.right(), "the person's ok ({user:?}) isn't at the row's end ({short:?})");
+        Ok(())
+    }
+
+    /// Short trails placed straight in a flex column, and the login
+    /// choices: their text is painted where their boxes are, on one line,
+    /// not a letter a line spilling below. Reads painted pixels: a box can
+    /// be right while its text was laid out at another width.
+    async fn text_paints_inside_its_box(c: &mut Checker) -> Check {
+        for name in ["breadcrumb:alone", "breadcrumb:link", "breadcrumb:deep", "login-choices"] {
+            c.reveal(name).await?;
+            let bounds = c.recorded(name)?;
+            // The row just below the box, in the column's 12px gap: ink
+            // there is text that spilled out of the box.
+            let below = bounds.bottom() + px(6.);
+            let bg = c.pixel(point(bounds.right() - px(2.), below)).await?;
+            let row: Vec<_> = (0..100).map(|i| point(bounds.left() + px(2. + i as f32 * 3.), below)).collect();
+            let spilled = c.pixels(&row).await?.into_iter().filter(|p| *p != bg).count();
+            ensure!(spilled == 0, "{name} {bounds:?}: {spilled} inked pixels just below its box, its text spilled out");
+            if name.starts_with("breadcrumb") {
+                // Its first item's text reaches across, not down: ink 40px
+                // in from its start on the middle line.
+                let middle = bounds.top() + bounds.size.height / 2.;
+                let across: Vec<_> = (0..12).map(|i| point(bounds.left() + px(28. + i as f32 * 2.), middle)).collect();
+                let inked = c.pixels(&across).await?.into_iter().filter(|p| *p != bg).count();
+                ensure!(inked > 0, "{name} {bounds:?}: no ink 28-50px along its middle line, its text isn't across");
+            }
+        }
         Ok(())
     }
 
