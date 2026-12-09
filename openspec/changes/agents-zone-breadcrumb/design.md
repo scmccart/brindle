@@ -36,11 +36,13 @@ The trail's first item names where the session works, not "Main": the directory 
 
 - `Breadcrumb` (the `nav`): holds a list; no styling of its own.
 - List: `flex flex-wrap items-center wrap-break-word text-muted-foreground gap-1.5 text-sm` (`sm:gap-2.5` is a viewport breakpoint; the zone is not a viewport, so `gap-1.5` is the one used: a constraint, see the table).
-- Item: `inline-flex items-center gap-1.5`, built by the owner as `BreadcrumbItem::page(text)` or `BreadcrumbItem::link(text, on_press)`.
+- Item: `inline-flex items-center gap-1.5`, its text `min-w-0 truncate` (a deviation, below), built by the owner as `BreadcrumbItem::page(text)` or `BreadcrumbItem::link(text, on_press)`.
 - Link: muted, `hover:text-foreground`; a press asks the owner (`on_press`) and takes no focus.
 - Page: `text-foreground font-normal`.
 - Separator: `chevron-right` at `size-3.5`, drawn between items by the component (shadcn has the owner place `BreadcrumbSeparator`; here the list puts one between each pair, which is what every shadcn example does).
 - Ellipsis: `more-horizontal` at `size-4` in a `size-5` box, as an item kind (`BreadcrumbItem::Ellipsis`), for depth.
+
+*An item's text truncates (user, 2026-12-09).* The reference's `wrap-break-word` lets one item's text wrap. In GPUI that needs the text's box at `min-w-0`, and such an item is measured at no width in some hosts (the gallery's fixed column in a flex row; Taffy's intrinsic pass hands the text a definite width of 0): GPUI's text element keeps one layout, the last measured, and reuses it when a later pass asks for its content size, so the box is right and the text inside is painted a letter a line. Text that doesn't wrap has no wrap width and one layout, so each item's text is one line ending in an ellipsis when its line is too short; the list still wraps whole items onto lines. The user chose this over the wrapping text. *Rejected:* patching GPUI's text cache: the project doesn't patch GPUI.
 
 The item is a closed enum (`Page`, `Link`, `Ellipsis`) holding only the reference's parts (`design R8`). A tooltip is composed by the owner around an item (shadcn Tooltip), as the place's is today. The model is plain data, so the component is a `RenderOnce` with no state; its tests are a gallery entry and a GPUI test-window test of the debug selectors (`breadcrumb-item-N`, `breadcrumb-separator-N`).
 
@@ -50,9 +52,9 @@ The dock (`ChatInset::Dock`: `flex-none flex-col gap-2 px-3 pt-1 pb-3`) gains on
 
 shadcn has no counterpart for a row in a chat dock above the prompt input; AI Elements' Prompt Input has no slot above its group. This is gap **G23**, which the user approved on 2026-12-08: a row with nothing of its own but the dock's spacing around a Breadcrumb.
 
-**Scrolling and height.** The dock is `flex-none` under the conversation's `flex-1 min-h-0` column, so the row's line is taken from the conversation's height. It is present from the first frame, so in the common case its height never changes. When it does (a narrow zone wraps the trail; later, crumbs added), the message scroller's own rules hold: following its end, it lays out from the bottom and keeps the end in view; scrolled away, it keeps its top item and offset (`message_scroller.rs` rules 1–4). No new code; a view test pins it (spec "The breadcrumb keeps the conversation's end in view").
+**Scrolling and height.** The dock is `flex-none` under the conversation's `flex-1 min-h-0` column, so the row's line is taken from the conversation's height. It is present from the first frame, and a narrow zone truncates the crumb on its one line, so its height doesn't change today. When it does (later, crumbs added and wrapped onto a second line), the message scroller's own rules hold: following its end, it lays out from the bottom and keeps the end in view; scrolled away, it keeps its top item and offset (`message_scroller.rs` rules 1–4). No new code; a view test pins it (spec "The breadcrumb keeps the conversation's end in view").
 
-**Narrow zones.** The list wraps as the reference does (`flex-wrap`, `wrap-break-word`), and the label is already capped at 40 characters by `directory_label`, so one directory needs at most two lines at the zone's minimum width. The row's `min-w-0` lets the label shrink inside it rather than widen the dock. The tooltip is the Tooltip component's, which places itself inside the window.
+**Narrow zones.** The crumb's text truncates with an ellipsis on its one line (decision 2's deviation, user 2026-12-09), the full path still in its tooltip. The row's `min-w-0` lets the label shrink inside it rather than widen the dock. The tooltip is the Tooltip component's, which places itself inside the window.
 
 *Rejected (user, 2026-12-08):* a header row at the zone's top, above the banner (this change's first draft): far from where the user reads while typing. *Rejected:* the workspace's zone header, as decision 16 of `agents-directory-picker` did: it shows only in tabs of two or more zones. *Rejected:* the crumb inside the prompt input's `block-start` addon: that addon is the reason's and the attachments' (decision 15 of `agents-fast-start`), and the trail is the zone's, not the draft's; it would also move with the input group's focus ring. *Rejected:* staying in the `block-end` addon: it competes with the reason and the Context trigger for width, which is what the user asked to leave.
 
@@ -81,7 +83,7 @@ shadcn has no counterpart for a row in a chat dock above the prompt input; AI El
 ## Risks / Trade-offs
 
 - [The conversation loses a line of height to the row] → one `text-sm` line plus the dock's `gap-2`; the place's addon line it replaces didn't grow the input, so this is a net loss of about one line, accepted for the trail's room.
-- [A very narrow zone wraps the trail] → at most two lines for a directory (40-character cap); the scroller keeps its end or its position (decision 3).
+- [A very narrow zone hides the end of the directory's label] → the label ends in an ellipsis, and the tooltip carries the full path; the row stays one line, so the conversation keeps its height.
 - [The row sits between the suggestion and the input it fills] → the suggestion is still adjacent to the dock's input block, one row up; the user chose this order.
 
 ## Migration Plan

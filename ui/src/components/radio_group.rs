@@ -118,9 +118,13 @@ impl RenderOnce for RadioGroup {
                     d.child(div().debug_selector(|| "radio-indicator".into()).size(rems(0.5)).rounded_full().bg(t.primary))
                 })
                 .focus_ring(ring && focused_at == Some(ix), focus_ring(&t), window);
+            // Grows into the row: a `min-w-0` column left at its content
+            // size is laid out at no width in some hosts (a fixed column
+            // in a flex row), its label a letter a line.
             let text = div()
                 .flex()
                 .flex_col()
+                .flex_1()
                 .gap_1()
                 .min_w_0()
                 .child(div().text_size(rems(0.875)).font_weight(gpui::FontWeight::MEDIUM).child(item.label))
@@ -267,5 +271,34 @@ mod tests {
         cx.simulate_click(third.center(), gpui::Modifiers::none());
         assert_eq!(log.borrow().last().map(|k| k.as_ref()), Some("c"));
         assert!(cx.debug_bounds("radio-indicator").is_some());
+    }
+
+    struct LoginHost(FocusHandle);
+
+    impl Render for LoginHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let item = RadioItem {
+                key: "google".into(),
+                label: "Log in with Google".into(),
+                description: None,
+                disabled: false,
+            };
+            let choices = crate::Confirmation::new("login", "Log in to continue", crate::ConfirmationState::Requested)
+                .child(RadioGroup::new("group", &self.0, vec![item]));
+            // The gallery's place for it: a fixed-width column in a row.
+            div().flex().child(div().w(px(380.)).flex().flex_col().child(choices))
+        }
+    }
+
+    /// A choice's label is laid out across its row, not squeezed into a
+    /// letter-wide column a letter a line: in a Confirmation's item, in a
+    /// column in a flex row, its row is one line tall.
+    #[test]
+    fn a_label_in_a_confirmation_is_one_line() {
+        let mut app = test_support::app();
+        let (_, cx) = app.add_window_view(|_, cx| LoginHost(cx.focus_handle()));
+        cx.run_until_parked();
+        let row = cx.debug_bounds("radio-item-0").expect("the choice");
+        assert!(row.size.height < px(30.), "the choice is {row:?}: its label wrapped");
     }
 }
