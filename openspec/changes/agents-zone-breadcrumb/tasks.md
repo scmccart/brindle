@@ -16,7 +16,7 @@
 ## 3. Documents and the plan that builds on this
 
 - [x] 3.1 Update `docs/code-map.md`: the prompt input's bottom addon (no place), the agent zone's layout (the header row and its Breadcrumb), and `directory_label`'s use as the crumb; verify by reading the entries against the code.
-- [x] 3.2 Edit `openspec/changes/agents-air-background-work/proposal.md`'s breadcrumb bullet: the trail's first item is the directory (this change), it always shows, and it becomes a link back once a child is open; verify `openspec validate agents-air-background-work` passes.
+- [x] 3.2 Edit `openspec/changes/agents-air-background-work/proposal.md`'s breadcrumb bullet: the trail's first item is the directory (this change), it always shows, and it becomes a link back once a child is open; verify `openspec validate agents-air-background-work` reports only the proposal stage's missing deltas.
 - [x] 3.3 Run `cargo clippy --locked --workspace --all-targets -- -D warnings` and `cargo test --workspace`; both pass.
 - [ ] 3.4 Manual check (real pointer): the crumb's tooltip appears on hover with the full path, and dragging a split to narrow the zone wraps the trail without clipping while the conversation keeps its end; add it to `docs/manual-checks/README.md` and hand it to the user with `scripts/run-throwaway.ps1`.
 
