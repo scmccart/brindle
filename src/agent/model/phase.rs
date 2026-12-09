@@ -312,6 +312,7 @@ impl ChatModel {
             model.uncertain = None;
             // A new conversation reuses the old one's ids (decision 9).
             model.toggled.clear();
+            model.steps_toggled.clear();
             model.rows.clear();
             model.sheet = super::ZoneSheet::Closed;
             model.fetched.clear();
@@ -324,6 +325,7 @@ impl ChatModel {
         // says, as its rows are; the working row's splice comes last.
         splices.extend(self.refresh_rows(Rows::All));
         splices.extend(self.update_thoughts(true));
+        splices.extend(self.refresh_steps());
         splices.extend(self.working());
         self.finish(before, splices, StatusFrom::Unchanged)
     }

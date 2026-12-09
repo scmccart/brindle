@@ -152,11 +152,16 @@ Run the throwaway as in Setup, with Codex or Copilot. Check each in brindle-ligh
   - dragging it scrolls the conversation with the pointer, and letting go leaves it there;
   - pressing the track above or below the thumb pages up or down by one view.
 - [ ] **A running command's sheet:** ask for a long-running command (`for i in $(seq 1 200); do echo $i; sleep 0.1; done`).
-  - Press its line while it runs: the sheet opens on the right, its title the command in the monospace family, and follows the output's end.
-  - Scroll the sheet up: it holds there while lines arrive. Scroll back to the end: it follows again.
+  - Press its line while it runs: the sheet opens on the right, its title the command in the monospace family, at the top of the output, with the scroll button showing.
+  - Press the scroll button: it goes to the end and follows the output from there. Scroll the sheet up: it holds there while lines arrive. Scroll back to the end: it follows again.
   - Escape or the close button closes it, and focus goes back to where it was.
 - [ ] **Relayed text:** Copilot sends text on your side mid-turn when it hands a subagent a task. It shows as one muted line under the turn's line, with a `↳` icon, cut with an ellipsis when long.
   - Pressing it opens a sheet titled `Sent by the agent` with the whole text.
+- [ ] **Tool steps** (OpenSpec change `agents-tool-steps`), in a zone as wide as the window, asking for something that takes several tool calls:
+  - while the agent works, its calls sit under one `Working…` line with a spinner, the working row gone from the end;
+  - once it replies, they close under `Took N steps` (`, 1 failed` in red when one failed), the lines its edits changed (`+16 −4`) right after the title, not at the zone's far end;
+  - pressing the summary opens and closes the group; Toggle Agent Steps opens or closes them all; a single call stays a plain line.
+- [ ] **A long file change's sheet:** ask the agent to edit a long file. Press the call's line: the sheet opens at the diff's first line, not its end.
 - [ ] **An on/off option,** with an agent that offers one (Codex's `Fast`), in the three themes:
   - its button under the input reads the name muted, then `On` or `Off`, then a chevron;
   - pressing it opens a menu headed by the name, with `On` and `Off`, the current one checked;

@@ -58,6 +58,7 @@ mod queue;
 mod recovery;
 mod sheet;
 mod startup;
+mod steps;
 mod suggestion;
 mod usage;
 #[cfg(test)]
@@ -70,7 +71,8 @@ pub use attach::{
 };
 pub use attention::WorkingRow;
 pub use sheet::{Direction, ZoneSheet};
-pub use blocks::{Block, BlockBody, CompactionTone, ShownPart, Splice, TailItem, ToolSheet, line_summary};
+pub use blocks::{Block, BlockBody, CompactionTone, Inset, ShownPart, Splice, TailItem, ToolSheet, line_summary};
+pub use steps::SummaryTone;
 pub use failure::{ShownAction, ZoneNow, shown_actions};
 pub use suggestion::{shown_suggestion, suggestion_label};
 pub use change::Due;
@@ -208,6 +210,17 @@ pub struct ChatModel {
     /// The thought drawn open on its own: the latest entry while a turn
     /// runs.
     auto_open: Option<EntryId>,
+    /// How each step of a grouped run is drawn (OpenSpec change
+    /// `agents-tool-steps`, decision 2), as its blocks are now.
+    steps: BTreeMap<EntryId, blocks::StepDraw>,
+    /// Each grouped run's key, whether it is open and its summary's
+    /// title, for the dump.
+    step_heads: BTreeMap<EntryId, (bool, gpui::SharedString)>,
+    /// The newest grouped run is live: its summary stands for the working
+    /// row (decision 3).
+    steps_live: bool,
+    /// Step groups the user opened or closed, by key.
+    steps_toggled: BTreeMap<EntryId, bool>,
     /// A prompt held or handed while the agent starts
     /// (`agents-fast-start`, decision 6).
     early: Early,
@@ -341,6 +354,10 @@ impl ChatModel {
             blocks: Vec::new(),
             toggled: BTreeMap::new(),
             auto_open: None,
+            steps: BTreeMap::new(),
+            step_heads: BTreeMap::new(),
+            steps_live: false,
+            steps_toggled: BTreeMap::new(),
             early: first.map_or(Early::None, Early::Launch),
             start: None,
             starting_options: Vec::new(),
@@ -584,6 +601,8 @@ impl ChatModel {
         splices.extend(self.refresh_rows(Rows::All));
         // So can a failure alert's actions (`agents-air-extensions`).
         splices.extend(self.refresh_failures());
+        // The newest step group follows the turn (`agents-tool-steps`).
+        splices.extend(self.refresh_steps());
         splices.extend(self.working());
         self.finish(before, splices, StatusFrom::Unchanged)
     }

@@ -175,7 +175,11 @@ fn the_working_row_ends_the_conversation_while_the_turn_works() {
             let (blocks, working) = (model.blocks().len(), model.working_row());
             let items = view.scroller.read(cx).item_count();
             assert!(items == blocks || items == blocks + 1, "{items} items for {blocks} blocks");
-            assert_eq!(items == blocks + 1, working.is_some(), "the row is the last item exactly while it shows");
+            // A live step group's summary stands for the row
+            // (`agents-tool-steps` decision 3).
+            let row = model.tail_now().contains(&TailItem::Working);
+            assert_eq!(items == blocks + 1, row, "the row is the last item exactly while it shows");
+            assert!(!row || working.is_some());
             working.map(|row| row.text().to_string())
         })
     };
@@ -193,6 +197,10 @@ fn the_working_row_ends_the_conversation_while_the_turn_works() {
     };
     f.feed(&[added(2, tool(crate::agent::transcript::ToolStatus::InProgress))]);
     assert_eq!(shown(&mut f).as_deref(), Some("Working…"), "a running call shimmers on its own line");
+    f.cx.run_until_parked();
+    assert!(f.cx.debug_bounds("agent-working").is_none(), "the call's step group stands for the row");
+    assert!(f.cx.debug_bounds("chain-of-thought").is_some(), "its summary is drawn");
+    assert!(running(&mut f), "the summary runs on the clock");
     f.feed(&[Event::Turn { state: TurnState::Blocked }, added(3, permission())]);
     assert_eq!(shown(&mut f), None, "the permission row is the call to action");
     assert!(!running(&mut f));
@@ -979,6 +987,7 @@ fn only_a_messages_outer_edges_are_padded() {
         start: 0,
         last,
         body: BlockBody::AgentPart { block: render("a").remove(0).block, continues: false },
+        inset: Inset::None,
     };
     assert_eq!(item_padding(&part(0, true)), (true, true));
     assert_eq!(item_padding(&part(0, false)), (true, false));
@@ -988,6 +997,13 @@ fn only_a_messages_outer_edges_are_padded() {
     assert_eq!(item_padding(&user), (false, false));
     let notice = Block { body: BlockBody::Notice { level: NoticeLevel::Info, text: "n".into() }, ..part(1, false) };
     assert_eq!(item_padding(&notice), (true, true));
+    // `agents-tool-steps`: a step group's summary is padded below only
+    // while closed; an open group's steps by their insets alone.
+    let steps = |open| BlockBody::Steps { title: "Took 2 steps".into(), description: None, tone: SummaryTone::Done, open, key: EntryId(1) };
+    assert_eq!(item_padding(&Block { body: steps(false), ..part(0, true) }), (true, true));
+    assert_eq!(item_padding(&Block { body: steps(true), ..part(0, true) }), (true, false));
+    let step = Block { inset: Inset::Step { first: true, last: true }, ..notice };
+    assert_eq!(item_padding(&step), (false, false));
 }
 
 /// `agents-markdown-long-blocks` decision 4: a part continuing a long table
@@ -1008,6 +1024,7 @@ fn a_continued_parts_gap_is_its_rows_or_items() {
             start: rendered.range.start,
             last: false,
             body: BlockBody::AgentPart { block: rendered.block, continues: rendered.continues },
+            inset: Inset::None,
         })
         .collect();
     let gaps: Vec<PartGap> = blocks.iter().map(part_gap).collect();
@@ -2702,13 +2719,28 @@ fn a_running_calls_sheet_follows_its_output_and_holds_when_scrolled_up() {
         assert!(part.top() < content.top(), "taller than the sheet: {part:?} in {content:?}");
         (content.bottom() - part.bottom()).abs() < px(24.)
     };
-    assert_eq!(follow(&mut f), brindle_ui::Follow::AtEnd);
-    assert!(at_end(&mut f), "at its end");
-
+    // The spec's "Opened while running" (`agents-tool-steps` decision 8):
+    // it opens at its start, away from the end, and output arriving
+    // leaves it there; the scroll button takes it to the end, which it
+    // then follows.
+    let at_start = |f: &mut Fixture| {
+        let content = f.cx.debug_bounds("ui-sheet-content").expect("the sheet's body");
+        let part = f.view.read_with(f.cx, |view, cx| view.sheet_scroller.read(cx).item_bounds(0)).expect("drawn");
+        (part.top() - content.top()).abs() < px(24.)
+    };
+    assert_eq!(follow(&mut f), brindle_ui::Follow::Away);
+    assert!(at_start(&mut f), "at its start");
     let more = |f: &mut Fixture, text: &str| {
         f.feed(&[Event::ToolOutput { id: EntryId(2), item: 0, text: text.into(), exit: None }]);
         f.settle();
     };
+    more(&mut f, "line 200\n");
+    assert!(at_start(&mut f), "output arriving leaves it at its start");
+    f.view.update(f.cx, |view, cx| view.sheet_scroller.update(cx, |scroller, cx| scroller.scroll_to_end(cx)));
+    f.settle();
+    assert_eq!(follow(&mut f), brindle_ui::Follow::AtEnd);
+    assert!(at_end(&mut f), "at its end");
+
     more(&mut f, "the newest line\n");
     let text = f.view.read_with(f.cx, |view, _| match view.sheet_items.last() {
         Some(SheetItem::Part(ShownPart { part: DetailPart::Output { code, .. }, .. })) => code.copy_text(),
@@ -3254,4 +3286,111 @@ fn a_pending_permissions_description_is_drawn() {
     }
     f.feed(&[ready(), added(1, user("hi")), working(), added(2, asked)]);
     assert!(f.cx.debug_bounds("item-description").is_some(), "the description slot");
+}
+
+// OpenSpec change `agents-tool-steps` section 4: step groups and sheets
+// opening at their start.
+
+/// The spec's "Grouped while working" and "Closed by the reply": while the
+/// turn works the calls are drawn inset under the group's summary, which
+/// stands for the working row and runs on the motion clock; the reply
+/// closes it, a press on the summary opens it again.
+#[test]
+fn a_step_group_is_open_while_working_and_closed_by_the_reply() {
+    use crate::agent::transcript::{ToolKind, ToolStatus};
+    let mut f = Fixture::new();
+    let read = |call: &str| Entry::tool(call.into(), format!("Read {call}"), ToolKind::Read, ToolStatus::Completed);
+    f.feed(&[ready(), added(1, user("go")), working(), added(2, read("a")), added(3, read("b"))]);
+    f.settle();
+    assert!(f.cx.debug_bounds("chain-of-thought").is_some(), "the summary");
+    assert!(f.cx.debug_bounds("step-inset").is_some(), "the steps, inset");
+    assert!(f.cx.debug_bounds("agent-working").is_none(), "the summary stands for the row");
+    assert!(f.cx.update(|_, cx| Motion::running(cx)), "its spinner runs on the clock");
+    f.feed(&[added(4, crate::agent::test_support::agent("Found it."))]);
+    f.settle();
+    assert!(f.cx.debug_bounds("chain-of-thought").is_some(), "the summary stays");
+    assert!(f.cx.debug_bounds("step-inset").is_none(), "closed by the reply");
+    assert!(f.cx.debug_bounds("agent-working").is_some(), "the row is back after the reply");
+    let summary = f.cx.debug_bounds("chain-of-thought").expect("drawn");
+    let title = f.cx.debug_bounds("trace-title").expect("the summary's title");
+    f.cx.simulate_click(gpui::point(title.center().x, summary.center().y), Modifiers::none());
+    f.settle();
+    assert!(f.cx.debug_bounds("step-inset").is_some(), "a press opens it");
+}
+
+/// The spec's "A pending request stays in view": a group with a pending
+/// request is open, the request's buttons drawn with their handles.
+#[test]
+fn a_pending_request_keeps_its_step_group_open() {
+    use crate::agent::transcript::{ToolKind, ToolStatus};
+    let mut f = Fixture::new();
+    let call = Entry::tool("call_1".into(), "Run cargo test".into(), ToolKind::Execute, ToolStatus::Pending);
+    f.feed(&[ready(), added(1, user("go")), working(), added(2, Entry::tool("c0".into(), "Read a".into(), ToolKind::Read, ToolStatus::Completed))]);
+    f.zone.agent.update(f.cx, |agent, cx| agent.toggle_step_group(EntryId(2), cx));
+    f.feed(&[added(3, call), Event::Turn { state: TurnState::Blocked }, added(4, permission())]);
+    f.settle();
+    assert!(f.cx.debug_bounds("confirmation-destructive").is_some(), "the request is drawn");
+    assert!(f.view.read_with(f.cx, |view, _| view.permission_handle(EntryId(4), "reject-once").is_some()), "its buttons are stops");
+    assert!(!f.cx.update(|_, cx| Motion::running(cx)), "waiting runs no clock");
+}
+
+/// Task 4.2: Toggle Agent Steps opens three closed groups.
+#[test]
+fn toggle_agent_steps_opens_every_closed_group() {
+    use crate::agent::transcript::{ToolKind, ToolStatus};
+    let mut f = Fixture::new();
+    let read = |call: &str| Entry::tool(call.into(), format!("Read {call}"), ToolKind::Read, ToolStatus::Completed);
+    f.feed(&[ready()]);
+    for n in 0..3 {
+        let at = n * 4 + 1;
+        f.feed(&[
+            added(at, user("go")),
+            added(at + 1, read("a")),
+            added(at + 2, read("b")),
+            added(at + 3, crate::agent::test_support::agent("ok")),
+        ]);
+    }
+    let open = |f: &mut Fixture| {
+        f.zone.agent.read_with(f.cx, |agent, _| agent.model().step_groups().filter(|(_, open, _)| *open).count())
+    };
+    assert_eq!(open(&mut f), 0);
+    f.focus_prompt();
+    f.cx.dispatch_action(crate::actions::ToggleAgentSteps);
+    f.settle();
+    assert_eq!(open(&mut f), 3);
+    assert!(f.cx.debug_bounds("step-inset").is_some());
+    f.cx.dispatch_action(crate::actions::ToggleAgentSteps);
+    f.settle();
+    assert_eq!(open(&mut f), 0);
+}
+
+/// The sheet's scroller shows its first part's top at the sheet body's
+/// top.
+fn sheet_at_start(f: &mut Fixture) -> bool {
+    let content = f.cx.debug_bounds("ui-sheet-content").expect("the sheet's body");
+    let part = f.view.read_with(f.cx, |view, cx| view.sheet_scroller.read(cx).item_bounds(0)).expect("drawn");
+    (part.top() - content.top()).abs() < px(24.)
+}
+
+/// The spec's "A long file change" and "Stepping keeps the start": a
+/// call's sheet opens at the start of its detail, and stepping to another
+/// call opens that one at its start, wherever the first was scrolled to.
+#[test]
+fn a_calls_sheet_opens_at_its_start() {
+    use crate::agent::transcript::{ToolKind, ToolStatus};
+    let mut f = Fixture::new();
+    let call = |id: &str| call_with(id, "cargo test", ToolKind::Execute, ToolStatus::Completed, vec![cargo_output(&lines_of(200))]);
+    f.feed(&[ready(), added(1, user("go")), added(2, call("c1")), added(3, crate::agent::test_support::agent("ok")), added(4, call("c2"))]);
+    f.cx.dispatch_action(crate::actions::AgentPreviousToolCall);
+    f.settle();
+    assert_eq!(zone_sheet(&mut f), ZoneSheet::Tool { entry: EntryId(4) });
+    assert!(sheet_at_start(&mut f), "a long detail opens at its start");
+    assert_eq!(f.view.read_with(f.cx, |view, cx| view.sheet_scroller.read(cx).follow()), brindle_ui::Follow::Away);
+    f.view.update(f.cx, |view, cx| view.sheet_scroller.update(cx, |scroller, cx| scroller.scroll_to_end(cx)));
+    f.settle();
+    assert!(!sheet_at_start(&mut f));
+    f.cx.dispatch_action(crate::actions::AgentPreviousToolCall);
+    f.settle();
+    assert_eq!(zone_sheet(&mut f), ZoneSheet::Tool { entry: EntryId(2) });
+    assert!(sheet_at_start(&mut f), "the next call opens at its start");
 }

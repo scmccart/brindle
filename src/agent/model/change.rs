@@ -420,6 +420,8 @@ impl ChatModel {
         self.rendered.retain(|id, _| *id > through);
         self.texts.retain(|(id, _), _| *id > through);
         self.toggled.retain(|id, _| *id > through);
+        self.steps_toggled.retain(|id, _| *id > through);
+        self.steps.retain(|id, _| *id > through);
         self.rows.retain(|(id, _), _| *id > through);
         self.fetched.retain(|(id, _), _| *id > through);
         self.sheet_follows();
@@ -574,9 +576,17 @@ impl ChatModel {
                 self.keep_render(id, render);
             }
             let old = self.blocks.len();
+            // Every entry is drawn again, so the groups as they are now.
+            self.take_steps();
             self.blocks = self.entries.iter().flat_map(|(id, entry)| self.draw_entry(*id, entry, false)).collect();
             splices.push(Splice { range: 0..old, count: self.blocks.len() });
         } else {
+            // The step groups as they are now, so a new entry is drawn in
+            // its group and the drawn ones it moves are redrawn first
+            // (OpenSpec change `agents-tool-steps`).
+            let new: BTreeSet<EntryId> =
+                undrawn.entries.iter().filter(|(_, mark)| **mark == Mark::New).map(|(id, _)| *id).collect();
+            splices.extend(self.refresh_steps_but(&new));
             let mut run: Option<(usize, Vec<Block>)> = None;
             for (id, mark) in std::mem::take(&mut undrawn.entries) {
                 let Ok(index) = self.entries.binary_search_by_key(&id, |(own, _)| *own) else { continue };
@@ -608,11 +618,17 @@ impl ChatModel {
         splices.extend(self.update_thoughts(undrawn.thoughts));
         splices.extend(self.refresh_rows(undrawn.rows));
         splices.extend(self.refresh_failures());
+        splices.extend(self.refresh_steps());
         splices.extend(self.working());
         splices
     }
 
     /// Whether a settled draw left entries for the next whole one.
+    /// The entries a settled draw left for the next whole one.
+    pub(super) fn left_undrawn(&self) -> Vec<EntryId> {
+        self.undrawn.entries.keys().copied().collect()
+    }
+
     pub fn draw_left(&self) -> bool {
         !self.undrawn.entries.is_empty()
     }
@@ -739,7 +755,12 @@ impl ChatModel {
             | Entry::Relayed { .. }
             | Entry::Notice { .. }
             | Entry::Failure(_)
-            | Entry::Compaction { .. } => (range, self.draw_entry(id, entry, open)),
+            | Entry::Compaction { .. } => {
+                // A step group's summary before it is kept when unchanged
+                // (`agents-tool-steps`).
+                let fresh = self.draw_entry(id, entry, open);
+                return self.splice_entry(range, fresh).into_iter().collect();
+            }
         };
         let count = fresh.len();
         self.blocks.splice(range.clone(), fresh);
@@ -787,13 +808,12 @@ impl ChatModel {
     /// Redraws the detail permission `permission` shows of tool entry
     /// `tool` with one output's parts again.
     fn redraw_permission_output(&mut self, permission: EntryId, tool: EntryId, grown: GrownOutput) -> Option<Splice> {
-        let range = self.entry_blocks(permission);
-        let Some(BlockBody::Permission { detail, shows: Some(shows), outcome: None, .. }) =
-            self.blocks.get(range.start).map(|block| &block.body)
+        // Its own block, past a step group's summary (`agents-tool-steps`).
+        let Some((at, BlockBody::Permission { detail, shows: Some(shows), outcome: None, .. })) = self.own_block(permission)
         else {
             return self.redraw(permission);
         };
-        if *shows != tool || range.len() != 1 {
+        if *shows != tool {
             return self.redraw(permission);
         }
         let Some(parts) = self.output_shown(tool, grown.item) else { return self.redraw(permission) };
@@ -805,11 +825,11 @@ impl ChatModel {
         if fresh[..] == detail[..] {
             return None;
         }
-        let block = &mut self.blocks[range.start];
+        let block = &mut self.blocks[at];
         if let BlockBody::Permission { detail, .. } = &mut block.body {
             *detail = fresh.into();
         }
-        Some(Splice { range, count: 1 })
+        Some(Splice { range: at..at + 1, count: 1 })
     }
 }
 
@@ -976,7 +996,9 @@ mod tests {
         let mut zone = Zone::ready();
         zone.feed(&[added(1, user("go")), turn(TurnState::Working), added(2, in_progress("call_2", vec![output_item("a\n")]))]);
         zone.feed_batch(&[&[out(2, 0, "b\n")], &[added(3, permission("May I?"))]]);
-        assert_eq!(blocks_of_entry(zone.model.blocks(), 3).len(), 1);
+        let own: Vec<Block> =
+            blocks_of_entry(zone.model.blocks(), 3).into_iter().filter(|b| !matches!(b.body, BlockBody::Steps { .. })).collect();
+        assert_eq!(own.len(), 1, "after its step group's summary");
         in_step_whole(&zone);
     }
 
@@ -1155,7 +1177,8 @@ mod tests {
         let mut zone = Zone::ready();
         let line = format!("{}\n", "x".repeat(99));
         asked_tool(&mut zone, &line.repeat(ITEM_LIMIT / 100 - 5));
-        let permission = zone.model.entry_blocks(EntryId(3));
+        let at = zone.model.permission_block(EntryId(3)).expect("pending");
+        let permission = at..at + 1;
         let before = zone.model.render_stats();
         let absorbed = zone.feed(&[out(2, 1, &line.repeat(20))]);
         let Entry::Tool { content, .. } = zone.model.held(EntryId(2)).unwrap() else { panic!() };
@@ -1196,7 +1219,8 @@ mod tests {
     fn a_pending_permission_showing_the_tool_is_redrawn_the_same_way() {
         let mut zone = Zone::ready();
         asked_tool(&mut zone, &lines(0, 10));
-        let permission = zone.model.entry_blocks(EntryId(3));
+        let at = zone.model.permission_block(EntryId(3)).expect("pending");
+        let permission = at..at + 1;
         let absorbed = zone.feed(&[out(2, 1, "eleven\n")]);
         assert_eq!(absorbed.splices, [Splice { range: permission, count: 1 }]);
         in_step_whole(&zone);
