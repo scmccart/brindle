@@ -35,8 +35,8 @@ While the zone shows its main conversation, the directory SHALL be the breadcrum
 - **THEN** the breadcrumb is still directly above the prompt input, in the same place
 
 ### Requirement: The breadcrumb keeps the conversation's end in view
-When the breadcrumb's row changes height, such as when a narrow zone wraps it onto a second line, a conversation following its end SHALL stay at its end, and one scrolled away SHALL keep the items it shows.
+In a zone too narrow for the crumb, its text SHALL stay on one line and end in an ellipsis inside the row. When the breadcrumb's row changes height, a conversation following its end SHALL stay at its end, and one scrolled away SHALL keep the items it shows.
 
 #### Scenario: Narrowed while following the end
-- **WHEN** the conversation is at its end and the zone is narrowed until the breadcrumb wraps
-- **THEN** the conversation's last item is still fully in view above the dock
+- **WHEN** the conversation is at its end and the zone is narrowed until the crumb's label no longer fits
+- **THEN** the breadcrumb's row is still one line, the crumb ends inside it, and the conversation's last item is still fully in view above the dock

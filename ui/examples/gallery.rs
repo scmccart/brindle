@@ -2405,7 +2405,7 @@ impl Gallery {
                             )
                             .child(permission)
                             .child(recorded(answered, "permission-answered", &self.records))
-                            .child(login)
+                            .child(recorded(login, "login-choices", &self.records))
                             .child(Alert::new("Heads up").description("The agent edits files in this directory."))
                             .child(
                                 Alert::new("Brindle could not start the agent")
@@ -3961,8 +3961,8 @@ mod check {
         c.run_check("message-parts-line-up", check).await;
         let check = code_block_label_one_line(&mut c).await;
         c.run_check("code-block-label-one-line", check).await;
-        let check = breadcrumbs_one_line(&mut c).await;
-        c.run_check("breadcrumbs-short-trails-one-line", check).await;
+        let check = text_paints_inside_its_box(&mut c).await;
+        c.run_check("text-paints-inside-its-box", check).await;
         let check = prompt_reason_wraps(&mut c).await;
         c.run_check("prompt-reason-wraps", check).await;
 
@@ -6924,23 +6924,39 @@ mod check {
         Ok(())
     }
 
+    /// Short trails placed straight in a flex column, and the login
+    /// choices: their text is painted where their boxes are, on one line,
+    /// not a letter a line spilling below. Reads painted pixels: a box can
+    /// be right while its text was laid out at another width.
+    async fn text_paints_inside_its_box(c: &mut Checker) -> Check {
+        for name in ["breadcrumb:alone", "breadcrumb:link", "breadcrumb:deep", "login-choices"] {
+            c.reveal(name).await?;
+            let bounds = c.recorded(name)?;
+            // The row just below the box, in the column's 12px gap: ink
+            // there is text that spilled out of the box.
+            let below = bounds.bottom() + px(6.);
+            let bg = c.pixel(point(bounds.right() - px(2.), below)).await?;
+            let row: Vec<_> = (0..100).map(|i| point(bounds.left() + px(2. + i as f32 * 3.), below)).collect();
+            let spilled = c.pixels(&row).await?.into_iter().filter(|p| *p != bg).count();
+            ensure!(spilled == 0, "{name} {bounds:?}: {spilled} inked pixels just below its box, its text spilled out");
+            if name.starts_with("breadcrumb") {
+                // Its first item's text reaches across, not down: ink 40px
+                // in from its start on the middle line.
+                let middle = bounds.top() + bounds.size.height / 2.;
+                let across: Vec<_> = (0..12).map(|i| point(bounds.left() + px(28. + i as f32 * 2.), middle)).collect();
+                let inked = c.pixels(&across).await?.into_iter().filter(|p| *p != bg).count();
+                ensure!(inked > 0, "{name} {bounds:?}: no ink 28-50px along its middle line, its text isn't across");
+            }
+        }
+        Ok(())
+    }
+
     /// The spec's "A short label inside a message" and "A label too long
     /// for its row": a block labelled `rust` in an agent's message, and one
     /// whose label is wider than its 240px column, are each as tall as a
     /// block of the same code with no label beside them (whose header is the
     /// copy button's row), so each label is one line; the long one stays in
     /// its column.
-    /// Short trails in a 380px column: each draws on one line, its items
-    /// side by side at their text's width, none squeezed to wrap.
-    async fn breadcrumbs_one_line(c: &mut Checker) -> Check {
-        for name in ["breadcrumb:alone", "breadcrumb:link", "breadcrumb:deep"] {
-            c.reveal(name).await?;
-            let trail = c.recorded(name)?;
-            ensure!(trail.size.height < px(28.), "{name} is {trail:?}: its items wrapped");
-        }
-        Ok(())
-    }
-
     async fn code_block_label_one_line(c: &mut Checker) -> Check {
         let rust = c.recorded("label:rust")?;
         let none = c.recorded("label:none")?;
