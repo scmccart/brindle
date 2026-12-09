@@ -55,7 +55,14 @@ impl ChatModel {
     pub(super) fn notice_hidden(&self, entry: &Entry) -> bool {
         match entry {
             Entry::Notice { level, weight, .. } => !notice_shown(*level, *weight, self.transcript, self.details),
-            Entry::User { .. } | Entry::Agent { .. } | Entry::Thought { .. } | Entry::Relayed { .. } | Entry::Tool { .. } | Entry::Permission { .. } => false,
+            Entry::User { .. }
+            | Entry::Agent { .. }
+            | Entry::Thought { .. }
+            | Entry::Relayed { .. }
+            | Entry::Tool { .. }
+            | Entry::Permission { .. }
+            | Entry::Failure(_)
+            | Entry::Compaction { .. } => false,
         }
     }
 

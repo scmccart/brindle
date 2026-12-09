@@ -214,14 +214,18 @@ impl ChatModel {
     /// permission` when none is pending.
     fn pending_body(&self) -> String {
         let latest = self.facts.pending.keys().next_back().and_then(|id| match self.held(*id) {
-            Some(Entry::Permission { call, title, options, outcome: None }) => Some((call, title.as_str(), options.as_slice())),
+            // The request shows its description (`agents-air-extensions`);
+            // the notification keeps the title.
+            Some(Entry::Permission { call, title, options, outcome: None, description: _ }) => Some((call, title.as_str(), options.as_slice())),
             Some(
                 Entry::Permission { outcome: Some(_), .. }
                 | Entry::User { .. }
                 | Entry::Agent { .. }
                 | Entry::Thought { .. } | Entry::Relayed { .. }
                 | Entry::Tool { .. }
-                | Entry::Notice { .. },
+                | Entry::Notice { .. }
+                | Entry::Failure(_)
+                | Entry::Compaction { .. },
             )
             | None => None,
         });
@@ -239,7 +243,9 @@ impl ChatModel {
             | Entry::Agent { .. }
             | Entry::Thought { .. } | Entry::Relayed { .. }
             | Entry::Permission { .. }
-            | Entry::Notice { .. } => None,
+            | Entry::Notice { .. }
+            | Entry::Failure(_)
+            | Entry::Compaction { .. } => None,
         })
     }
 
@@ -279,6 +285,7 @@ mod tests {
         let entry = Entry::Permission {
             call: None,
             title: "Run cargo test?".into(),
+            description: None,
             options: vec![
                 option("allow-always", "Always allow", PermissionKind::AllowAlways),
                 option("allow-once", "Allow once", PermissionKind::AllowOnce),
@@ -523,6 +530,7 @@ mod tests {
                 Entry::Permission {
                     call: Some(call.into()),
                     title: title.into(),
+                    description: None,
                     options: vec![
                         option("allow-once", "Allow once", PermissionKind::AllowOnce),
                         option("reject-once", "Reject", PermissionKind::RejectOnce),

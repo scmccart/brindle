@@ -4,9 +4,9 @@ use crate::agent::login::MethodOffer;
 use crate::agent::markdown;
 use crate::agent::tool;
 use crate::agent::transcript::{
-    AgentState, Attachment, Conversation, DiffLine, Entry, EntryId, Exit, FileOp, ItemStatus, NoticeLevel, NoticeWeight, OptionCategory,
-    OptionControl, PermissionOutcome, PlanBody, Priority, SessionDetails, ToolItem, ToolKind, ToolStatus, TurnState,
-    status_of,
+    AgentState, Attachment, CompactionStatus, CompactionTrigger, Conversation, DiffLine, Entry, EntryId, Exit, FailureCategory, FileOp,
+    ItemStatus, ModeKind, NoticeLevel, NoticeWeight, OptionCategory, OptionControl, PermissionOutcome, PlanBody, Priority, SessionDetails,
+    Severity, ToolHint, ToolItem, ToolKind, ToolStatus, TurnState, status_of,
 };
 use brindle_term_core::status::State;
 use crate::links::Plan;
@@ -474,6 +474,11 @@ impl ChatModel {
             turn_word(&self.turn),
             offer.word()
         ));
+        // `[agent] prompt_suggestions`, only when off (`agents-air-extensions`).
+        match self.suggestions_setting() {
+            crate::config::Suggestions::On => {}
+            crate::config::Suggestions::Off => out.push_str(" suggestions=off"),
+        }
         if let Some(directory) = &self.directory {
             out.push_str(&format!(" cwd={directory:?}"));
         }
@@ -494,6 +499,11 @@ impl ChatModel {
         out.push_str(&plan_lines(&self.plans));
         for (id, entry) in self.entries.iter().filter(|(_, entry)| !self.notice_hidden(entry)) {
             out.push_str(&format!("--- entry {id} {}\n", self.entry_line(*id, entry)));
+            if let Entry::Failure(failure) = entry
+                && let Some(details) = &failure.details
+            {
+                out.push_str(&format!("--- failure-details entry={id} {details:?}\n"));
+            }
             out.push_str(&self.part_lines(*id, plan));
             out.push_str(&self.attached_lines(*id, entry));
             out.push_str(&tool_lines(*id, entry));
@@ -555,6 +565,11 @@ impl ChatModel {
             out.push_str(&format!(" actions={}", words.join(",")));
         }
         out.push('\n');
+        // The predicted prompt, whole, while its button shows
+        // (`agents-air-extensions`, decision 8).
+        if let Some(suggestion) = self.suggestion() {
+            out.push_str(&format!("--- suggestion {suggestion:?}\n"));
+        }
         if let Some(completion) = &self.completion {
             out.push_str(&completion.lines());
         }
@@ -623,7 +638,10 @@ impl ChatModel {
     fn list_lines(&self, now: EpochSeconds) -> String {
         let mut out = String::new();
         if !self.commands.is_empty() {
-            out.push_str(&format!("--- commands count={}\n", self.commands.len()));
+            // How many are skills, only when some are (`agents-air-extensions`).
+            let skills = self.commands.iter().filter(|command| command.skill.is_some()).count();
+            let skills = if skills > 0 { format!(" skills={skills}") } else { String::new() };
+            out.push_str(&format!("--- commands count={}{skills}\n", self.commands.len()));
         }
         for item in self.option_items() {
             let Some(option) = self.options.iter().find(|option| option.id == item.id) else { continue };
@@ -647,8 +665,20 @@ impl ChatModel {
                 .as_ref()
                 .map(|d| format!(" default={:?} resolves={:?}", d.choice, d.resolves_to))
                 .unwrap_or_default();
+            // The agent's recommended choice, and the current choice's mode
+            // kind, when it says (`agents-air-extensions`, decisions 4 and 9).
+            let recommended = option.recommended.as_ref().map(|r| format!(" recommended={r:?}")).unwrap_or_default();
+            let mode = match &option.kind {
+                OptionControl::Select { current, choices } => choices
+                    .iter()
+                    .find(|choice| choice.value == *current)
+                    .and_then(|choice| choice.mode)
+                    .map(|mode| format!(" mode={}", mode_word(mode)))
+                    .unwrap_or_default(),
+                OptionControl::Toggle { .. } => String::new(),
+            };
             out.push_str(&format!(
-                "--- option id={:?} category={category} kind={kind} current={current} name={:?}{choices}{default}\n",
+                "--- option id={:?} category={category} kind={kind} current={current} name={:?}{choices}{default}{recommended}{mode}\n",
                 option.id, option.name
             ));
         }
@@ -719,7 +749,7 @@ impl ChatModel {
                 let open = if self.sheet == (ZoneSheet::Relayed { entry: id }) { "yes" } else { "no" };
                 format!("relayed{after} open={open} {:?}", super::blocks::relayed_line(text))
             }
-            Entry::Tool { call, title, kind, status, content, more, .. } => {
+            Entry::Tool { call, title, kind, status, content, more, hint, .. } => {
                 // The items left out and the row's summary, each only when
                 // there is one (flags 31 and 33), after `items=` so the
                 // `open=… items=N` prefixes still match.
@@ -739,8 +769,16 @@ impl ChatModel {
                         format!(" review={}{risk}", review.status.word())
                     })
                     .unwrap_or_default();
+                // Its hint, and a command's description, before the title,
+                // which stays the call's own (`agents-air-extensions`).
+                let hint = match hint {
+                    None => String::new(),
+                    Some(ToolHint::Command { description }) => format!(" hint=command command-title={description:?}"),
+                    Some(ToolHint::Mcp { .. }) => " hint=mcp".into(),
+                    Some(ToolHint::Skill { .. }) => " hint=skill".into(),
+                };
                 format!(
-                    "tool call={call:?} kind={} status={} open={} items={}{more}{summary}{review} {title:?}",
+                    "tool call={call:?} kind={} status={} open={} items={}{more}{summary}{review}{hint} {title:?}",
                     tool_kind_word(*kind),
                     tool_status_word(*status),
                     // `yes` while the zone's sheet shows it.
@@ -748,7 +786,7 @@ impl ChatModel {
                     content.len()
                 )
             }
-            Entry::Permission { call, title, options, outcome } => {
+            Entry::Permission { call, title, options, outcome, description } => {
                 let call = call.as_ref().map(|call| format!(" call={call:?}")).unwrap_or_default();
                 // The agent's order, not the row's (the spec's "Debug hooks
                 // in an agent zone").
@@ -764,7 +802,9 @@ impl ChatModel {
                     Some(BlockBody::Permission { detail, .. }) if !detail.is_empty() => format!(" detail={}", detail.len()),
                     Some(_) | None => String::new(),
                 };
-                format!("permission{call} options={} outcome={outcome}{shown} {title:?}", options.join("|"))
+                // The agent's description of it (`agents-air-extensions`).
+                let description = description.as_ref().map(|d| format!(" description={d:?}")).unwrap_or_default();
+                format!("permission{call} options={} outcome={outcome}{shown}{description} {title:?}", options.join("|"))
             }
             Entry::Notice { level, weight, text } => {
                 let level = match level {
@@ -778,7 +818,82 @@ impl ChatModel {
                 };
                 format!("notice level={level}{weight} {text:?}")
             }
+            // Its details follow on their own line (`--- failure-details`).
+            Entry::Failure(failure) => {
+                let actions: Vec<&str> = self.failure_actions(id).iter().map(|action| action.word()).collect();
+                let actions = if actions.is_empty() { String::new() } else { format!(" actions={}", actions.join(",")) };
+                let reason = failure.reason.as_ref().map(|r| format!(" reason={r:?}")).unwrap_or_default();
+                format!(
+                    "failure severity={} category={} revision={}{actions}{reason} {:?}",
+                    severity_word(failure.severity),
+                    category_word(failure.category),
+                    failure.revision,
+                    failure.title
+                )
+            }
+            Entry::Compaction { status, facts, error, summary, .. } => {
+                let mut line = format!("compaction status={}", compaction_status_word(status));
+                if let Some(trigger) = &facts.trigger {
+                    line.push_str(&format!(" trigger={}", trigger_word(trigger)));
+                }
+                for (key, value) in [("before", facts.before), ("after", facts.after), ("took", facts.took_ms)] {
+                    if let Some(value) = value {
+                        line.push_str(&format!(" {key}={value}"));
+                    }
+                }
+                if let Some(error) = error {
+                    line.push_str(&format!(" error={error:?}"));
+                }
+                // `yes` while the zone's sheet shows its summary.
+                let open = if self.sheet == (ZoneSheet::Compaction { entry: id }) { " open=yes" } else { "" };
+                format!("{line} summary={}{open}", summary.len())
+            }
         }
+    }
+}
+
+fn severity_word(severity: Severity) -> &'static str {
+    match severity {
+        Severity::Warning => "warning",
+        Severity::Error => "error",
+    }
+}
+
+fn category_word(category: FailureCategory) -> &'static str {
+    match category {
+        FailureCategory::Service => "service",
+        FailureCategory::Limit => "limit",
+        FailureCategory::Request => "request",
+        FailureCategory::Connection => "connection",
+        FailureCategory::Unknown => "unknown",
+    }
+}
+
+fn compaction_status_word(status: &CompactionStatus) -> String {
+    match status {
+        CompactionStatus::InProgress => "in_progress".into(),
+        CompactionStatus::Completed => "completed".into(),
+        CompactionStatus::Failed => "failed".into(),
+        CompactionStatus::Cancelled => "cancelled".into(),
+        CompactionStatus::Other { name } => format!("other:{name}"),
+    }
+}
+
+fn trigger_word(trigger: &CompactionTrigger) -> String {
+    match trigger {
+        CompactionTrigger::Manual => "manual".into(),
+        CompactionTrigger::Automatic => "automatic".into(),
+        CompactionTrigger::Idle => "idle".into(),
+        CompactionTrigger::Other { name } => format!("other:{name}"),
+    }
+}
+
+fn mode_word(mode: ModeKind) -> &'static str {
+    match mode {
+        ModeKind::Standard => "standard",
+        ModeKind::Plan => "plan",
+        ModeKind::AutoReview => "auto_review",
+        ModeKind::FullAccess => "full_access",
     }
 }
 
@@ -1116,9 +1231,10 @@ mod tests {
             category: OptionCategory::ThoughtLevel,
             kind: OptionControl::Select {
                 current: "default".into(),
-                choices: vec![crate::agent::transcript::OptionChoice { value: "default".into(), name: "Default".into(), description: None, group: None }],
+                choices: vec![crate::agent::transcript::OptionChoice { value: "default".into(), name: "Default".into(), description: None, group: None, efforts: None, mode: None }],
             },
             default: None,
+            recommended: None,
         };
         effort.default = Some(crate::agent::transcript::OptionDefault { choice: "default".into(), resolves_to: "high".into() });
         zone.feed(&[Event::Options { options: vec![effort] }]);
@@ -1422,5 +1538,90 @@ mod tests {
              --- limit window=seven_day percent=81 resets={week} status=warning expired\n"
         );
         assert!(dump.contains(&expected), "{dump}");
+    }
+
+    /// OpenSpec change `agents-air-extensions` task 4.6: failure records,
+    /// compactions, the predicted prompt, recommended choices, tool hints,
+    /// permission descriptions, the skills count and the setting off.
+    #[test]
+    fn the_dump_shows_airs_records() {
+        use crate::agent::transcript::{
+            CompactionFacts, CompactionStatus, CompactionTrigger, FailureAction, ModeKind, OptionChoice, Severity, SkillMark,
+            SlashCommand, StopReason,
+        };
+        let mut zone = Zone::ready();
+        let mut record = failure("i1", 2, Severity::Error, "You've hit your usage limit", vec![FailureAction::Retry, FailureAction::NewSession]);
+        record.details = Some("Resets at 5pm".into());
+        record.reason = Some("rate_limit".into());
+        let facts = CompactionFacts {
+            trigger: Some(CompactionTrigger::Automatic),
+            before: Some(180_000),
+            after: Some(42_000),
+            took_ms: Some(5_300),
+        };
+        let Entry::Permission { call, title, options, outcome, .. } = permission("npm test") else { unreachable!() };
+        let asked = Entry::Permission { call, title, description: Some("Reason: verify".into()), options, outcome };
+        let commands = vec![
+            SlashCommand { name: "compact".into(), description: "Free up context".into(), hint: None, skill: None },
+            SlashCommand {
+                name: "review".into(),
+                description: "a skill".into(),
+                hint: None,
+                skill: Some(SkillMark { path: "/skills/review.md".into() }),
+            },
+        ];
+        let choice = |value: &str, mode: ModeKind| OptionChoice {
+            value: value.into(),
+            name: value.into(),
+            description: None,
+            group: None,
+            efforts: None,
+            mode: Some(mode),
+        };
+        let mode = SessionOption {
+            id: "mode".into(),
+            name: "Mode".into(),
+            description: None,
+            category: OptionCategory::Mode,
+            kind: OptionControl::Select {
+                current: "bypass".into(),
+                choices: vec![choice("default", ModeKind::Standard), choice("bypass", ModeKind::FullAccess)],
+            },
+            default: None,
+            recommended: Some("default".into()),
+        };
+        zone.feed(&[
+            Event::Commands { commands },
+            Event::Options { options: vec![mode] },
+            added(1, user("go")),
+            turn(TurnState::Working),
+            added(2, command_call("c1", "cargo test", Some("Run the tests"))),
+            added(3, asked),
+            added(4, compaction(CompactionStatus::Completed, facts, "The summary.")),
+            added(5, Entry::Failure(record)),
+            turn(TurnState::Ended { stop: StopReason::EndTurn }),
+            Event::Suggested { text: Some("Run the tests".into()) },
+        ]);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        for line in [
+            "--- commands count=2 skills=1\n",
+            "--- option id=\"mode\" category=mode kind=select current=\"bypass\" name=\"Mode\" choices=2 recommended=\"default\" mode=full_access\n",
+            " hint=command command-title=\"Run the tests\" \"cargo test\"\n",
+            " description=\"Reason: verify\" \"npm test\"\n",
+            "--- entry 4 compaction status=completed trigger=automatic before=180000 after=42000 took=5300 summary=12\n",
+            "--- entry 5 failure severity=error category=limit revision=2 actions=retry,new_conversation reason=\"rate_limit\" \"You've hit your usage limit\"\n--- failure-details entry=5 \"Resets at 5pm\"\n",
+            "--- suggestion \"Run the tests\"\n",
+        ] {
+            assert!(dump.contains(line), "{line:?} in:\n{dump}");
+        }
+        assert!(!dump.contains("suggestions=off"), "on is the default: {dump}");
+
+        // Off: the agent line says so and the suggestion line goes.
+        zone.model.set_suggestions(crate::config::Suggestions::Off);
+        assert!(zone.model.open_sheet(ZoneSheet::Compaction { entry: EntryId(4) }));
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        assert!(dump.lines().next().is_some_and(|line| line.contains(" suggestions=off")), "{dump}");
+        assert!(!dump.contains("--- suggestion "), "{dump}");
+        assert!(dump.contains(" summary=12 open=yes\n"), "{dump}");
     }
 }

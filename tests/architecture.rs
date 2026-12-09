@@ -1351,7 +1351,7 @@ fn f() {
 ///
 /// A directory module joins file by file, so a file added to it can't skip
 /// the check; its test-only `harness.rs` is test code and stays out.
-const PURE_MODULES: [&str; 124] = [
+const PURE_MODULES: [&str; 128] = [
     "term-core/src/progress.rs",
     "term-core/src/context.rs",
     "term-core/src/pointer.rs",
@@ -1397,6 +1397,8 @@ const PURE_MODULES: [&str; 124] = [
     "src/agent/model/options.rs",
     "src/agent/model/attach.rs",
     "src/agent/model/mention.rs",
+    "src/agent/model/failure.rs",
+    "src/agent/model/suggestion.rs",
     "src/agent/mentions.rs",
     "src/agent/model/usage.rs",
     "src/agent/model/limits.rs",
@@ -1449,6 +1451,8 @@ const PURE_MODULES: [&str; 124] = [
     "remote-agent/src/acp/v1/decode.rs",
     "remote-agent/src/acp/v1/encode.rs",
     "remote-agent/src/acp/diff.rs",
+    "remote-agent/src/acp/patch.rs",
+    "remote-agent/src/acp/air.rs",
     "remote-agent/src/acp/limits.rs",
     "remote-agent/src/acp/uri.rs",
     "remote-agent/src/acp/base64.rs",
@@ -4142,6 +4146,7 @@ const REFERENCE_VARIANTS: &[(&str, &[&str])] = &[
     ("BubbleVariant", &["Muted", "Ghost"]),
     ("PlanStatus", &["Pending", "InProgress", "Completed"]),
     ("ConfirmationTone", &["Default"]),
+    ("FooterTone", &["Default"]),
     ("MarkerVariant", &["Default", "Separator"]),
     ("AttachmentState", &["Done", "Uploading", "Error"]),
     ("CodeLineVariant", &["Default", "Added", "Removed"]),

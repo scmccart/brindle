@@ -43,6 +43,7 @@ mod change;
 mod choosing;
 mod dump;
 mod facts;
+mod failure;
 mod ledger;
 mod limits;
 mod login;
@@ -57,6 +58,7 @@ mod queue;
 mod recovery;
 mod sheet;
 mod startup;
+mod suggestion;
 mod usage;
 #[cfg(test)]
 mod harness;
@@ -68,7 +70,9 @@ pub use attach::{
 };
 pub use attention::WorkingRow;
 pub use sheet::{Direction, ZoneSheet};
-pub use blocks::{Block, BlockBody, ShownPart, Splice, TailItem, ToolSheet, line_summary};
+pub use blocks::{Block, BlockBody, CompactionTone, ShownPart, Splice, TailItem, ToolSheet, line_summary};
+pub use failure::{ShownAction, ZoneNow, shown_actions};
+pub use suggestion::{shown_suggestion, suggestion_label};
 pub use change::Due;
 #[cfg(test)]
 pub(crate) use change::RENDER_PROBE;
@@ -154,7 +158,13 @@ impl RenderStats {
     fn rendered_entry(&mut self, entry: &Entry) {
         match entry {
             Entry::Agent { text, .. } | Entry::Thought { text } => self.rendered(text),
-            Entry::User { .. } | Entry::Relayed { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => {}
+            Entry::User { .. }
+            | Entry::Relayed { .. }
+            | Entry::Tool { .. }
+            | Entry::Permission { .. }
+            | Entry::Notice { .. }
+            | Entry::Failure(_)
+            | Entry::Compaction { .. } => {}
         }
     }
 }
@@ -296,6 +306,11 @@ pub struct ChatModel {
     /// The zone's one sheet (OpenSpec change `agents-ui-reference-gaps`):
     /// an attachment's open row is its `Attachment`.
     sheet: ZoneSheet,
+    /// The agent's predicted next prompt, as the transcript last had it,
+    /// and whether `[agent] prompt_suggestions` lets it show (OpenSpec
+    /// change `agents-air-extensions`, decision 8).
+    suggestion: Option<String>,
+    suggestions: crate::config::Suggestions,
 }
 
 fn running(turn: &TurnState) -> bool {
@@ -363,7 +378,47 @@ impl ChatModel {
             rows: BTreeMap::new(),
             fetched: BTreeMap::new(),
             sheet: ZoneSheet::Closed,
+            suggestion: None,
+            suggestions: crate::config::Suggestions::On,
         }
+    }
+
+    /// The predicted next prompt its button shows now
+    /// ([`shown_suggestion`]), whole.
+    pub fn suggestion(&self) -> Option<&str> {
+        shown_suggestion(&self.turn, &self.phase, &self.queue, self.suggestions, self.suggestion.as_deref())
+    }
+
+    /// `[agent] prompt_suggestions` from a config load: `true` when it
+    /// changed, so the zone draws again (a reload hides or shows the
+    /// button at once).
+    pub fn set_suggestions(&mut self, suggestions: crate::config::Suggestions) -> bool {
+        let changed = self.suggestions != suggestions;
+        self.suggestions = suggestions;
+        changed
+    }
+
+    /// The setting, for the dump's `--- agent` line.
+    pub(super) fn suggestions_setting(&self) -> crate::config::Suggestions {
+        self.suggestions
+    }
+
+    /// What the failure alerts' actions read of the zone now.
+    pub(super) fn zone_now(&self) -> ZoneNow {
+        ZoneNow { running: running(&self.turn), ready: suggestion::agent_ready(&self.phase) }
+    }
+
+    /// The buttons failure entry `entry`'s alert shows now
+    /// ([`shown_actions`]).
+    pub fn failure_actions(&self, entry: EntryId) -> Vec<ShownAction> {
+        shown_actions(entry, &self.entries, self.zone_now())
+    }
+
+    /// The failure alerts' buttons the zone's keyboard path holds now, in
+    /// the conversation's order: only the newest failure offers any.
+    pub fn failure_stops(&self) -> Vec<(EntryId, ShownAction)> {
+        let Some(&newest) = self.facts.failures.last() else { return Vec::new() };
+        self.failure_actions(newest).into_iter().map(|action| (newest, action)).collect()
     }
 
     /// The agent profile's command, as the session was started with it.
@@ -527,6 +582,8 @@ impl ChatModel {
         change(self);
         // A tool row's state can follow the phase and the session's life.
         splices.extend(self.refresh_rows(Rows::All));
+        // So can a failure alert's actions (`agents-air-extensions`).
+        splices.extend(self.refresh_failures());
         splices.extend(self.working());
         self.finish(before, splices, StatusFrom::Unchanged)
     }

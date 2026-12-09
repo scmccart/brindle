@@ -16,7 +16,7 @@ use std::ops::Range;
 
 use brindle_ui::filter::fuzzy_match;
 
-use crate::agent::transcript::{OptionCategory, OptionChoice, OptionControl, SessionOption, SlashCommand};
+use crate::agent::transcript::{ModeKind, OptionCategory, OptionChoice, OptionControl, SessionOption, SlashCommand};
 use crate::palette_rows::{PaletteGroup, PaletteRow};
 use brindle_remote_protocol::client::OptionValue;
 
@@ -67,6 +67,9 @@ impl ZoneCommand {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandBy {
     Agent,
+    /// One of the agent's skills (OpenSpec change `agents-air-extensions`,
+    /// decision 9): an agent command listed under `Skills`.
+    Skill,
     /// Brindle's own option command.
     Option,
     /// Brindle's own zone command.
@@ -77,8 +80,15 @@ impl CommandBy {
     /// Whether the command is Brindle's, which a row marks.
     pub fn is_brindle(self) -> bool {
         match self {
-            Self::Agent => false,
+            Self::Agent | Self::Skill => false,
             Self::Option | Self::Zone(_) => true,
+        }
+    }
+
+    fn is_skill(self) -> bool {
+        match self {
+            Self::Skill => true,
+            Self::Agent | Self::Option | Self::Zone(_) => false,
         }
     }
 }
@@ -176,6 +186,28 @@ pub struct ShownOption {
     pub label: String,
     pub value: String,
     pub menu: Vec<MenuRow>,
+    /// How the value is drawn (OpenSpec change `agents-air-extensions`,
+    /// G22).
+    pub tone: ValueTone,
+}
+
+/// How an option button's value is drawn: as usual, or in the destructive
+/// colour while the current mode's kind is full access (OpenSpec change
+/// `agents-air-extensions`, decision 9, approved gap G22).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ValueTone {
+    #[default]
+    Plain,
+    Destructive,
+}
+
+/// The tone of a select's value whose current choice is `current` among
+/// `choices`: destructive while that choice is a full access mode.
+fn value_tone(choices: &[OptionChoice], current: &str) -> ValueTone {
+    match choices.iter().find(|choice| choice.value == current).and_then(|choice| choice.mode) {
+        Some(ModeKind::FullAccess) => ValueTone::Destructive,
+        Some(ModeKind::Standard | ModeKind::Plan | ModeKind::AutoReview) | None => ValueTone::Plain,
+    }
 }
 
 /// A select's resolved default (decision 7): the choice standing for the
@@ -194,7 +226,8 @@ fn resolved<'a>(option: &'a SessionOption, choices: &[OptionChoice]) -> Option<(
 /// choice it resolves to, checked; otherwise as the agent lists them. An
 /// on/off option reads `On` or `Off`.
 pub fn shown_option(option: &SessionOption) -> ShownOption {
-    let (value, menu) = match &option.kind {
+    let mut tone = ValueTone::Plain;
+    let (value, mut menu) = match &option.kind {
         OptionControl::Select { current, choices } => {
             let resolved = resolved(option, choices);
             let checked = match resolved {
@@ -207,6 +240,7 @@ pub fn shown_option(option: &SessionOption) -> ShownOption {
                 .cloned()
                 .collect();
             let value = choices.iter().find(|choice| choice.value == checked).map_or_else(|| checked.to_string(), |c| c.name.clone());
+            tone = value_tone(choices, checked);
             (value, menu_rows(&kept, checked))
         }
         OptionControl::Toggle { on } => {
@@ -215,11 +249,21 @@ pub fn shown_option(option: &SessionOption) -> ShownOption {
                 name: if state { "On" } else { "Off" }.to_string(),
                 description: None,
                 current: state == *on,
+                recommended: false,
             };
             (if *on { "On" } else { "Off" }.to_string(), vec![row(true), row(false)])
         }
     };
-    ShownOption { label: option.name.clone(), value, menu }
+    // The agent's recommendation marks its item (G21).
+    if let Some(recommended) = &option.recommended {
+        for row in &mut menu {
+            match row {
+                MenuRow::Choice { value, recommended: mark, .. } => *mark = value == recommended,
+                MenuRow::Group(_) => {}
+            }
+        }
+    }
+    ShownOption { label: option.name.clone(), value, menu, tone }
 }
 
 /// The set a choice of `option`'s menu asks for (`on` or `off` for an
@@ -284,6 +328,47 @@ pub struct Completion {
     pub range: Range<usize>,
     pub items: Vec<Suggestion>,
     pub highlighted: usize,
+    /// The headings its rows are grouped under.
+    pub groups: Groups,
+}
+
+/// The headings of the completion list's rows (OpenSpec change
+/// `agents-air-extensions`, decision 9): none, or, when the commands
+/// shown hold both commands and the agent's skills, the commands under
+/// `Commands` and the skills, from row `skills` on, under `Skills`. The
+/// highlight moves across them as across one list.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Groups {
+    #[default]
+    None,
+    CommandsAndSkills { skills: usize },
+}
+
+impl Groups {
+    /// The headings and the row each starts at, in order.
+    pub fn headings(self) -> Vec<(&'static str, usize)> {
+        match self {
+            Self::None => Vec::new(),
+            Self::CommandsAndSkills { skills } => vec![("Commands", 0), ("Skills", skills)],
+        }
+    }
+}
+
+/// `items` grouped (decision 9): when both commands and skills are among
+/// them, the commands first and then the skills, each in the order given,
+/// with their headings; otherwise as given, with none.
+fn grouped(items: Vec<Suggestion>) -> (Vec<Suggestion>, Groups) {
+    let skill = |item: &Suggestion| matches!(item.pick, Pick::Command { by, .. } if by.is_skill());
+    let (skills, commands): (Vec<Suggestion>, Vec<Suggestion>) = items.into_iter().partition(skill);
+    if skills.is_empty() || commands.is_empty() {
+        let mut items = commands;
+        items.extend(skills);
+        return (items, Groups::None);
+    }
+    let at = commands.len();
+    let mut items = commands;
+    items.extend(skills);
+    (items, Groups::CommandsAndSkills { skills: at })
 }
 
 impl Completion {
@@ -420,7 +505,10 @@ pub fn completion(text: &str, cursor: usize, commands: &[SlashCommand], options:
                 label: format!("/{}", command.name),
                 hint: command.hint.clone(),
                 description: Some(command.description.clone()).filter(|d| !d.is_empty()),
-                pick: Pick::Command { name: command.name.clone(), by: CommandBy::Agent },
+                pick: Pick::Command {
+                    name: command.name.clone(),
+                    by: if command.skill.is_some() { CommandBy::Skill } else { CommandBy::Agent },
+                },
             };
             (rank(word, [command.name.as_str()]), item)
         });
@@ -456,12 +544,14 @@ pub fn completion(text: &str, cursor: usize, commands: &[SlashCommand], options:
         let items = ranked(
             agent.collect::<Vec<_>>().into_iter().chain(own.collect::<Vec<_>>()).chain(zone.collect::<Vec<_>>()),
         );
+        let (items, groups) = grouped(items);
         return (!items.is_empty()).then(|| Completion {
             stage: Stage::Commands,
             query: word.to_string(),
             range: slash..word_end,
             items,
             highlighted: 0,
+            groups,
         });
     }
     // The second stage: one line, the cursor after the word.
@@ -492,6 +582,7 @@ pub fn completion(text: &str, cursor: usize, commands: &[SlashCommand], options:
         range: start..line_end,
         items,
         highlighted,
+        groups: Groups::None,
     })
 }
 
@@ -659,6 +750,8 @@ pub struct OptionItem {
     pub name: String,
     pub value: String,
     pub kind: ItemKind,
+    /// How its value is drawn ([`ShownOption::tone`]).
+    pub tone: ValueTone,
 }
 
 /// What an option's menu holds.
@@ -669,11 +762,13 @@ pub enum ItemKind {
 }
 
 /// A row of a select option's menu under the input: a group's name, or
-/// one of its choices, the current one marked.
+/// one of its choices, the current one marked, and the one the agent
+/// recommends marked `recommended` (OpenSpec change `agents-air-extensions`,
+/// G21: drawn as a muted `Recommended`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MenuRow {
     Group(String),
-    Choice { value: String, name: String, description: Option<String>, current: bool },
+    Choice { value: String, name: String, description: Option<String>, current: bool, recommended: bool },
 }
 
 /// A select's choices as its menu's rows, grouped as the palette groups
@@ -699,6 +794,7 @@ pub fn menu_rows(choices: &[OptionChoice], current: &str) -> Vec<MenuRow> {
             name: choice.name.clone(),
             description: choice.description.clone(),
             current: choice.value == current,
+            recommended: false,
         }));
     }
     rows
@@ -729,7 +825,7 @@ pub fn option_items(options: &[SessionOption]) -> Vec<OptionItem> {
                 OptionControl::Select { .. } => ItemKind::Select { choices: shown.menu },
                 OptionControl::Toggle { on } => ItemKind::OnOff { on: *on },
             };
-            OptionItem { id: option.id.clone(), name: shown.label, value: shown.value, kind }
+            OptionItem { id: option.id.clone(), name: shown.label, value: shown.value, kind, tone: shown.tone }
         })
         .collect()
 }
@@ -824,7 +920,8 @@ pub fn options_palette(options: &[SessionOption], option: Option<&str>) -> Optio
                 close(&mut group, &mut groups);
                 group.0 = Some(name);
             }
-            MenuRow::Choice { value, name, description, current } => {
+            // The palette lists the choices as before (decision 4).
+            MenuRow::Choice { value, name, description, current, recommended: _ } => {
                 let mark = current.then(|| "current".to_string());
                 let detail = match (mark, description) {
                     (Some(mark), Some(description)) => Some(format!("{mark} · {description}")),
@@ -847,11 +944,11 @@ mod tests {
     use super::*;
 
     fn command(name: &str, description: &str, hint: Option<&str>) -> SlashCommand {
-        SlashCommand { name: name.into(), description: description.into(), hint: hint.map(Into::into) }
+        SlashCommand { name: name.into(), description: description.into(), hint: hint.map(Into::into), skill: None }
     }
 
     fn choice(value: &str, name: &str) -> OptionChoice {
-        OptionChoice { value: value.into(), name: name.into(), description: None, group: None }
+        OptionChoice { value: value.into(), name: name.into(), description: None, group: None, efforts: None, mode: None }
     }
 
     fn select(id: &str, name: &str, category: OptionCategory, current: &str, choices: Vec<OptionChoice>) -> SessionOption {
@@ -862,6 +959,7 @@ mod tests {
             category,
             kind: OptionControl::Select { current: current.into(), choices },
             default: None,
+            recommended: None,
         }
     }
 
@@ -873,6 +971,7 @@ mod tests {
             category: OptionCategory::Other { name: "speed".into() },
             kind: OptionControl::Toggle { on },
             default: None,
+            recommended: None,
         }
     }
 
@@ -1090,7 +1189,14 @@ mod tests {
 
     #[test]
     fn each_key_does_its_action() {
-        let of = |stage: Stage| Completion { stage, query: String::new(), range: 0..0, items: Vec::new(), highlighted: 0 };
+        let of = |stage: Stage| Completion {
+            stage,
+            query: String::new(),
+            range: 0..0,
+            items: Vec::new(),
+            highlighted: 0,
+            groups: Groups::None,
+        };
         let commands = of(Stage::Commands);
         let choices = of(Stage::Choices { command: "mode".into(), option: "mode".into() });
         let files = of(Stage::Files { partial: false });
@@ -1242,16 +1348,17 @@ mod tests {
     #[test]
     fn a_selects_menu_groups_its_choices_and_marks_the_current_one() {
         let choices = vec![
-            OptionChoice { value: "auto".into(), name: "Auto".into(), description: None, group: None },
-            OptionChoice { value: "opus".into(), name: "Opus".into(), description: Some("Best".into()), group: Some("Anthropic".into()) },
-            OptionChoice { value: "gpt".into(), name: "GPT".into(), description: None, group: Some("OpenAI".into()) },
-            OptionChoice { value: "sonnet".into(), name: "Sonnet".into(), description: None, group: Some("Anthropic".into()) },
+            OptionChoice { value: "auto".into(), name: "Auto".into(), description: None, group: None, efforts: None, mode: None },
+            OptionChoice { value: "opus".into(), name: "Opus".into(), description: Some("Best".into()), group: Some("Anthropic".into()), efforts: None, mode: None },
+            OptionChoice { value: "gpt".into(), name: "GPT".into(), description: None, group: Some("OpenAI".into()), efforts: None, mode: None },
+            OptionChoice { value: "sonnet".into(), name: "Sonnet".into(), description: None, group: Some("Anthropic".into()), efforts: None, mode: None },
         ];
         let row = |value: &str, name: &str, description: Option<&str>, current: bool| MenuRow::Choice {
             value: value.into(),
             name: name.into(),
             description: description.map(Into::into),
             current,
+            recommended: false,
         };
         assert_eq!(
             menu_rows(&choices, "opus"),
@@ -1279,10 +1386,10 @@ mod tests {
         grouped.kind = OptionControl::Select {
             current: "sonnet".into(),
             choices: vec![
-                OptionChoice { value: "auto".into(), name: "Auto".into(), description: None, group: None },
-                OptionChoice { value: "opus".into(), name: "Opus".into(), description: Some("Best".into()), group: Some("Anthropic".into()) },
-                OptionChoice { value: "gpt".into(), name: "GPT".into(), description: None, group: Some("OpenAI".into()) },
-                OptionChoice { value: "sonnet".into(), name: "Sonnet".into(), description: None, group: Some("Anthropic".into()) },
+                OptionChoice { value: "auto".into(), name: "Auto".into(), description: None, group: None, efforts: None, mode: None },
+                OptionChoice { value: "opus".into(), name: "Opus".into(), description: Some("Best".into()), group: Some("Anthropic".into()), efforts: None, mode: None },
+                OptionChoice { value: "gpt".into(), name: "GPT".into(), description: None, group: Some("OpenAI".into()), efforts: None, mode: None },
+                OptionChoice { value: "sonnet".into(), name: "Sonnet".into(), description: None, group: Some("Anthropic".into()), efforts: None, mode: None },
             ],
         };
         let options = [toggle("fast", "Fast mode", false), grouped, mode()];
@@ -1338,5 +1445,98 @@ mod tests {
     fn the_cursor_in_a_command_word() {
         assert!(in_command("/co", 3) && in_command(" /co x", 6));
         assert!(!in_command("/co", 0) && !in_command("text", 2) && !in_command("/co\nx", 5));
+    }
+
+    // OpenSpec change `agents-air-extensions` task 4.4.
+
+    fn skill(name: &str) -> SlashCommand {
+        SlashCommand { skill: Some(crate::agent::transcript::SkillMark { path: format!("/skills/{name}.md") }), ..command(name, "a skill", None) }
+    }
+
+    fn with_skills(text: &str) -> Option<Completion> {
+        let commands = vec![command("compact", "Free up context", None), skill("review"), skill("commit")];
+        completion(text, text.len(), &commands, &[mode()])
+    }
+
+    #[test]
+    fn skills_are_grouped_after_the_commands_when_both_show() {
+        let list = with_skills("/").unwrap();
+        assert_eq!(
+            labels(&Some(list.clone())),
+            ["/compact", "/mode", "/exit", "/review", "/commit"],
+            "the commands in their order, then the skills in theirs"
+        );
+        assert_eq!(list.groups, Groups::CommandsAndSkills { skills: 3 });
+        assert_eq!(list.groups.headings(), [("Commands", 0), ("Skills", 3)]);
+        assert!(matches!(list.items[3].pick, Pick::Command { by: CommandBy::Skill, .. }));
+        assert!(!CommandBy::Skill.is_brindle());
+        // The highlight moves across the groups as across one list.
+        assert_eq!(moved(2, list.items.len(), true), 3);
+        assert_eq!(moved(3, list.items.len(), false), 2);
+    }
+
+    #[test]
+    fn one_kind_shows_no_headings() {
+        let commands = at_end("/").unwrap();
+        assert_eq!(commands.groups, Groups::None, "commands only");
+        assert_eq!(commands.groups.headings(), []);
+        // Narrowed to skills alone: no headings either.
+        let skills = with_skills("/re").unwrap();
+        assert_eq!(labels(&Some(skills.clone())), ["/review"]);
+        assert_eq!(skills.groups, Groups::None);
+        // Narrowed across both groups, the order holds.
+        let both = with_skills("/co").unwrap();
+        assert_eq!(labels(&Some(both.clone())), ["/compact", "/commit"]);
+        assert_eq!(both.groups, Groups::CommandsAndSkills { skills: 1 });
+    }
+
+    #[test]
+    fn the_recommended_choice_is_marked_in_the_menu() {
+        let recommended = |shown: &ShownOption| -> Vec<(String, bool)> {
+            shown
+                .menu
+                .iter()
+                .filter_map(|row| match row {
+                    MenuRow::Choice { name, recommended, .. } => Some((name.clone(), *recommended)),
+                    MenuRow::Group(_) => None,
+                })
+                .collect()
+        };
+        let choices = vec![choice("low", "Low"), choice("medium", "Medium"), choice("high", "High")];
+        let mut effort = select("effort", "Effort", OptionCategory::ThoughtLevel, "high", choices);
+        let none = shown_option(&effort);
+        assert!(recommended(&none).iter().all(|(_, mark)| !mark), "no recommendation, no mark");
+        effort.recommended = Some("medium".into());
+        let shown = shown_option(&effort);
+        assert_eq!(
+            recommended(&shown),
+            [("Low".to_string(), false), ("Medium".to_string(), true), ("High".to_string(), false)]
+        );
+        assert_eq!(checked(&shown)[2], ("High".to_string(), true), "the current one stays checked");
+        assert_eq!(shown.value, "High");
+        // The palette lists the choices as before.
+        let palette = options_palette(&[effort], Some("effort")).unwrap();
+        assert_eq!(palette.picks.len(), 3);
+    }
+
+    #[test]
+    fn a_full_access_modes_value_is_destructive() {
+        use crate::agent::transcript::ModeKind;
+        let kinded = |value: &str, name: &str, kind: ModeKind| OptionChoice { mode: Some(kind), ..choice(value, name) };
+        let choices = vec![
+            kinded("default", "Default", ModeKind::Standard),
+            kinded("acceptEdits", "Accept Edits", ModeKind::Standard),
+            kinded("plan", "Plan", ModeKind::Plan),
+            kinded("bypassPermissions", "Bypass Permissions", ModeKind::FullAccess),
+        ];
+        let bypass = select("mode", "Mode", OptionCategory::Mode, "bypassPermissions", choices.clone());
+        let shown = shown_option(&bypass);
+        assert_eq!((shown.value.as_str(), shown.tone), ("Bypass Permissions", ValueTone::Destructive));
+        let items = option_items(&[bypass]);
+        assert_eq!(items[0].tone, ValueTone::Destructive);
+        let standard = select("mode", "Mode", OptionCategory::Mode, "acceptEdits", choices);
+        assert_eq!(shown_option(&standard).tone, ValueTone::Plain);
+        assert_eq!(shown_option(&mode()).tone, ValueTone::Plain, "no kind");
+        assert_eq!(shown_option(&toggle("fast", "Fast", true)).tone, ValueTone::Plain);
     }
 }

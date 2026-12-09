@@ -3,16 +3,17 @@ use std::collections::BTreeMap;
 use brindle_remote_protocol::client::OptionValue;
 use brindle_remote_protocol::serde_json::{self, Value};
 use brindle_transcript::{
-    Event, MAX_CHOICES, MAX_COMMANDS, MAX_OPTIONS, NoticeLevel, NoticeWeight, OptionCategory, OptionChoice,
-    OptionControl, SessionOption, SlashCommand, TEXT_CHUNK, clean,
+    ChoiceEfforts, Event, MAX_CHOICES, MAX_COMMANDS, MAX_OPTIONS, NoticeLevel, NoticeWeight, OptionCategory,
+    OptionChoice, OptionControl, OptionDefault, SessionOption, SkillMark, SlashCommand, TEXT_CHUNK, clean,
 };
 
 use crate::acp::envelope::RpcError;
 use crate::acp::forms::{Offered, OfferedOption, OptionKey};
+use crate::acp::limits::FIELD_LIMIT;
 
 use super::lifecycle::{Applied, Phase};
 use super::restore::kept_values;
-use super::text::cut_at;
+use super::text::{cut_at, path_text};
 use super::{Moment, Refused, Step};
 
 /// The longest option id or choice value kept (`agents-commands` flag 6):
@@ -79,6 +80,11 @@ fn bounded_commands(offered: Vec<SlashCommand>) -> Vec<SlashCommand> {
             name: command.name,
             description: trimmed(&command.description, MAX_OPTION_DESCRIPTION),
             hint: command.hint.map(|hint| trimmed(&hint, MAX_OPTION_NAME)),
+            // A skill's mark, its path bounded (`agents-air-extensions`,
+            // decision 9).
+            skill: command.skill.map(|skill| SkillMark {
+                path: path_text(&skill.path),
+            }),
         };
         let grown = len.saturating_add(encoded_len(serde_json::to_vec(&command)).saturating_add(1));
         if grown > TEXT_CHUNK {
@@ -126,12 +132,20 @@ fn bounded_options(offered: Vec<OfferedOption>) -> (Vec<SessionOption>, BTreeMap
                             .description
                             .map(|text| trimmed(&text, MAX_OPTION_DESCRIPTION)),
                         group: choice.group.map(|group| trimmed(&group, MAX_OPTION_NAME)),
+                        efforts: choice.efforts.and_then(bounded_efforts),
+                        mode: choice.mode,
                     })
                     .collect();
                 OptionControl::Select { current, choices }
             }
             OptionControl::Toggle { on } => OptionControl::Toggle { on },
         };
+        // Kept only when it names a kept choice (`agents-air-extensions`,
+        // decision 4).
+        let recommended = option.recommended.filter(|recommended| match &kind {
+            OptionControl::Select { choices, .. } => choices.iter().any(|choice| choice.value == *recommended),
+            OptionControl::Toggle { .. } => false,
+        });
         let category = match option.category {
             OptionCategory::Other { name } => OptionCategory::Other {
                 name: trimmed(&name, MAX_OPTION_NAME),
@@ -150,6 +164,7 @@ fn bounded_options(offered: Vec<OfferedOption>) -> (Vec<SessionOption>, BTreeMap
             category,
             kind,
             default: None,
+            recommended,
         };
         // One that doesn't fit is left out; a smaller one after it may.
         let grown = len.saturating_add(encoded_len(serde_json::to_vec(&option)).saturating_add(1));
@@ -161,6 +176,87 @@ fn bounded_options(offered: Vec<OfferedOption>) -> (Vec<SessionOption>, BTreeMap
         options.push(option);
     }
     (options, keys)
+}
+
+/// A choice's efforts, kept only when its recommendation is one of its
+/// values (`agents-air-extensions`, decision 4): at most [`MAX_CHOICES`]
+/// values, each cleaned and cut at [`FIELD_LIMIT`].
+fn bounded_efforts(efforts: ChoiceEfforts) -> Option<ChoiceEfforts> {
+    let values: Vec<String> = efforts
+        .values
+        .iter()
+        .take(MAX_CHOICES)
+        .map(|value| trimmed(value, FIELD_LIMIT))
+        .collect();
+    let recommended = trimmed(&efforts.recommended, FIELD_LIMIT);
+    values.contains(&recommended).then_some(ChoiceEfforts { values, recommended })
+}
+
+/// The value a choice that stands for the agent's default has.
+const DEFAULT_CHOICE: &str = "default";
+
+/// `options` with the thought level's `default` filled
+/// (`agents-air-extensions`, decision 4): when a thought-level option
+/// still lists a choice `default`, and the current model choice's
+/// recommended effort is one of that option's choices, its `default` is
+/// that choice resolving to the recommendation. Every other option's is
+/// left unset.
+pub(super) fn resolve_defaults(mut options: Vec<SessionOption>) -> Vec<SessionOption> {
+    let recommended = options.iter().find_map(|option| match (&option.category, &option.kind) {
+        (OptionCategory::Model, OptionControl::Select { current, choices }) => choices
+            .iter()
+            .find(|choice| choice.value == *current)
+            .and_then(|choice| choice.efforts.as_ref())
+            .map(|efforts| efforts.recommended.clone()),
+        (
+            OptionCategory::Mode
+            | OptionCategory::Model
+            | OptionCategory::ModelConfig
+            | OptionCategory::ThoughtLevel
+            | OptionCategory::Other { .. },
+            OptionControl::Select { .. } | OptionControl::Toggle { .. },
+        ) => None,
+    });
+    for option in &mut options {
+        option.default = match (&option.category, &option.kind, &recommended) {
+            (OptionCategory::ThoughtLevel, OptionControl::Select { choices, .. }, Some(recommended))
+                if choices.iter().any(|choice| choice.value == DEFAULT_CHOICE)
+                    && choices.iter().any(|choice| choice.value == *recommended) =>
+            {
+                Some(OptionDefault {
+                    choice: DEFAULT_CHOICE.to_owned(),
+                    resolves_to: recommended.clone(),
+                })
+            }
+            (
+                OptionCategory::Mode
+                | OptionCategory::Model
+                | OptionCategory::ModelConfig
+                | OptionCategory::ThoughtLevel
+                | OptionCategory::Other { .. },
+                OptionControl::Select { .. } | OptionControl::Toggle { .. },
+                Some(_) | None,
+            ) => None,
+        };
+    }
+    options
+}
+
+/// Whether a starting or kept `value` for `option` is already met though
+/// the agent no longer lists it (`agents-air-extensions`, decision 4): a
+/// `default` when the option has a recommendation and no `default` choice,
+/// since the agent dropped that row for its recommendation. Nothing is set
+/// and nothing is said.
+pub(super) fn default_met(option: &SessionOption, value: &OptionValue) -> bool {
+    let OptionValue::Choice { value } = value else {
+        return false;
+    };
+    let OptionControl::Select { choices, .. } = &option.kind else {
+        return false;
+    };
+    value == DEFAULT_CHOICE
+        && option.recommended.is_some()
+        && !choices.iter().any(|choice| choice.value == DEFAULT_CHOICE)
 }
 
 /// The current value of each mode option, by id.
@@ -330,6 +426,8 @@ impl Step<'_> {
         keys: BTreeMap<String, OptionKey>,
         compare: Compare,
     ) {
+        // Each time, so a model switch resolves the effort's default anew.
+        let options = resolve_defaults(options);
         let before: BTreeMap<String, String> = mode_values(self.s.transcript.options());
         self.s.keys = keys;
         if options.as_slice() != self.s.transcript.options() {
@@ -478,7 +576,7 @@ impl Step<'_> {
 #[cfg(test)]
 mod tests {
     use brindle_remote_protocol::serde_json::{self, json};
-    use brindle_transcript::Continuation;
+    use brindle_transcript::{Continuation, MAX_PATH};
 
 
     use super::super::harness::*;
@@ -654,7 +752,9 @@ mod tests {
                     | Entry::Agent { .. }
                     | Entry::Thought { .. } | Entry::Relayed { .. }
                     | Entry::Tool { .. }
-                    | Entry::Permission { .. } => None,
+                    | Entry::Permission { .. }
+                    | Entry::Failure(_)
+                    | Entry::Compaction { .. } => None,
                 })
                 .collect()
         };
@@ -993,6 +1093,198 @@ mod tests {
         agent.feed(&initialized(1, both()));
         agent.feed(&result(2, json!(null)));
         assert!(agent.notices().iter().all(|text| !text.starts_with("Mode")));
+    }
+
+    // --- AIR's recommendations (`agents-air-extensions` decision 4) -------
+
+    fn choice_of(value: &str) -> OptionChoice {
+        OptionChoice {
+            value: value.into(),
+            name: value.to_uppercase(),
+            description: None,
+            group: None,
+            efforts: None,
+            mode: None,
+        }
+    }
+
+    fn select(id: &str, category: OptionCategory, current: &str, choices: Vec<OptionChoice>) -> SessionOption {
+        SessionOption {
+            id: id.into(),
+            name: id.into(),
+            description: None,
+            category,
+            kind: OptionControl::Select {
+                current: current.into(),
+                choices,
+            },
+            default: None,
+            recommended: None,
+        }
+    }
+
+    fn efforts(values: &[&str], recommended: &str) -> ChoiceEfforts {
+        ChoiceEfforts {
+            values: values.iter().map(|value| (*value).to_owned()).collect(),
+            recommended: recommended.into(),
+        }
+    }
+
+    fn offered(option: SessionOption) -> OfferedOption {
+        OfferedOption {
+            key: OptionKey::Config { id: option.id.clone() },
+            option,
+        }
+    }
+
+    #[test]
+    fn a_recommendation_is_kept_only_when_it_names_a_kept_choice() {
+        let mut model = select("model", OptionCategory::Model, "opus", vec![choice_of("opus"), choice_of("sonnet")]);
+        model.recommended = Some("opus".into());
+        let mut gone = model.clone();
+        gone.id = "other".into();
+        gone.recommended = Some("haiku".into());
+        let (options, _) = bounded_options(vec![offered(model), offered(gone)]);
+        assert_eq!(options[0].recommended.as_deref(), Some("opus"));
+        assert_eq!(options[1].recommended, None);
+    }
+
+    #[test]
+    fn efforts_are_kept_only_when_their_recommendation_is_one_of_them() {
+        assert_eq!(bounded_efforts(efforts(&["low", "high"], "high")), Some(efforts(&["low", "high"], "high")));
+        assert_eq!(bounded_efforts(efforts(&["low", "high"], "max")), None);
+        let many: Vec<String> = (0..MAX_CHOICES + 5).map(|n| format!("e{n}")).collect();
+        let refs: Vec<&str> = many.iter().map(String::as_str).collect();
+        let kept = bounded_efforts(efforts(&refs, "e0")).expect("kept");
+        assert_eq!(kept.values.len(), MAX_CHOICES);
+        // Cut and cleaned alike, the recommendation still matches.
+        let long = format!("\u{1b}{}", "x".repeat(FIELD_LIMIT));
+        let kept = bounded_efforts(efforts(&[&long], &long)).expect("kept");
+        assert!(kept.recommended.len() <= FIELD_LIMIT && kept.values == [kept.recommended.clone()]);
+    }
+
+    #[test]
+    fn the_thought_levels_default_resolves_to_the_current_models_recommended_effort() {
+        let mut opus = choice_of("opus");
+        opus.efforts = Some(efforts(&["low", "medium", "high"], "high"));
+        let mut haiku = choice_of("haiku");
+        haiku.efforts = Some(efforts(&["low"], "low"));
+        let model = select("model", OptionCategory::Model, "opus", vec![opus, haiku]);
+        let effort = select(
+            "effort",
+            OptionCategory::ThoughtLevel,
+            "default",
+            vec![choice_of("default"), choice_of("low"), choice_of("high")],
+        );
+        let resolved = resolve_defaults(vec![model.clone(), effort.clone()]);
+        assert_eq!(resolved[0].default, None);
+        assert_eq!(
+            resolved[1].default,
+            Some(OptionDefault {
+                choice: "default".into(),
+                resolves_to: "high".into()
+            })
+        );
+        // No `default` choice: unset.
+        let mut plain = effort.clone();
+        plain.kind = OptionControl::Select {
+            current: "low".into(),
+            choices: vec![choice_of("low"), choice_of("high")],
+        };
+        assert_eq!(resolve_defaults(vec![model.clone(), plain])[1].default, None);
+        // A recommendation the option doesn't list: unset.
+        let mut other = model.clone();
+        other.kind = OptionControl::Select {
+            current: "haiku".into(),
+            choices: vec![{
+                let mut haiku = choice_of("haiku");
+                haiku.efforts = Some(efforts(&["minimal"], "minimal"));
+                haiku
+            }],
+        };
+        assert_eq!(resolve_defaults(vec![other, effort.clone()])[1].default, None);
+        // No model with efforts: unset.
+        assert_eq!(resolve_defaults(vec![effort])[0].default, None);
+    }
+
+    #[test]
+    fn default_is_met_when_the_agent_dropped_its_row_for_a_recommendation() {
+        let mut model = select("model", OptionCategory::Model, "opus", vec![choice_of("opus"), choice_of("sonnet")]);
+        let default = choice("default");
+        assert!(!default_met(&model, &default), "no recommendation");
+        model.recommended = Some("opus".into());
+        assert!(default_met(&model, &default));
+        assert!(!default_met(&model, &choice("haiku")));
+        assert!(!default_met(&model, &OptionValue::Toggle { on: true }));
+        // The agent still lists `default`: an ordinary choice.
+        let mut listed = model.clone();
+        listed.kind = OptionControl::Select {
+            current: "opus".into(),
+            choices: vec![choice_of("default"), choice_of("opus")],
+        };
+        assert!(!default_met(&listed, &default));
+    }
+
+    /// The starting value `model = "default"` against an agent that
+    /// dropped the row for its recommendation: met, nothing set or said.
+    #[test]
+    fn a_starting_default_model_is_met_by_the_recommendation() {
+        let mut agent = Agent::new();
+        agent.s = AgentSession::new("/home/u/src".into(), "0.3.0".into()).with_starting(vec![
+            brindle_remote_protocol::client::StartingOption {
+                option: "model".into(),
+                value: brindle_remote_protocol::client::StartingValue::Text { text: "default".into() },
+            },
+        ]);
+        agent.step(Input::Spawned);
+        agent.feed(&initialized(1, both()));
+        agent.feed(&result(2, json!({"sessionId": "s1", "configOptions": [
+            {"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "opus",
+             "_meta": {"jetbrains": {"air": {"version": 1, "recommendedValue": "opus"}}},
+             "options": [{"value": "opus", "name": "Opus"}, {"value": "sonnet", "name": "Sonnet"}]}]})));
+        assert!(matches!(agent.s.phase(), Phase::Ready { .. }), "{:?}", agent.s.phase());
+        assert!(agent.notices().is_empty(), "{:?}", agent.notices());
+        assert!(!agent.sent_methods().contains(&"session/set_config_option"));
+        // Without the recommendation, it is reported as before.
+        let mut agent = Agent::new();
+        agent.s = AgentSession::new("/home/u/src".into(), "0.3.0".into()).with_starting(vec![
+            brindle_remote_protocol::client::StartingOption {
+                option: "model".into(),
+                value: brindle_remote_protocol::client::StartingValue::Text { text: "default".into() },
+            },
+        ]);
+        agent.step(Input::Spawned);
+        agent.feed(&initialized(1, both()));
+        agent.feed(&result(2, json!({"sessionId": "s1", "configOptions": config_options("opus", false)})));
+        assert_eq!(agent.notices().len(), 1, "{:?}", agent.notices());
+    }
+
+    /// A kept `default` is met the same way (`resolve_kept`).
+    #[test]
+    fn a_kept_default_is_met_by_the_recommendation() {
+        let mut model = select("model", OptionCategory::Model, "opus", vec![choice_of("opus")]);
+        model.recommended = Some("opus".into());
+        let kept = KeptValue {
+            id: "model".into(),
+            name: "Model".into(),
+            value: choice("default"),
+            shown: "Default".into(),
+        };
+        assert_eq!(super::super::restore::resolve_kept(&[model.clone()], &kept), Ok(true));
+        model.recommended = None;
+        assert!(super::super::restore::resolve_kept(&[model], &kept).is_err());
+    }
+
+    #[test]
+    fn a_skill_marks_path_is_bounded() {
+        let commands = bounded_commands(vec![SlashCommand {
+            name: "pdf".into(),
+            description: "Reads PDFs".into(),
+            hint: None,
+            skill: Some(SkillMark { path: format!("/s/\u{1b}{}", "p".repeat(MAX_PATH)) }),
+        }]);
+        let path = &commands[0].skill.as_ref().expect("a mark").path;
+        assert!(path.len() <= MAX_PATH && path.contains('\u{fffd}'), "{}", path.len());
     }
 
     #[test]

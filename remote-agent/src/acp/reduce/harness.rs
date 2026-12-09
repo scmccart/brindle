@@ -181,7 +181,9 @@ impl Agent {
                 | Entry::Agent { .. }
                 | Entry::Thought { .. } | Entry::Relayed { .. }
                 | Entry::Tool { .. }
-                | Entry::Permission { .. } => None,
+                | Entry::Permission { .. }
+                | Entry::Failure(_)
+                | Entry::Compaction { .. } => None,
             })
             .collect()
     }
@@ -198,8 +200,7 @@ impl Agent {
         self.s
             .transcript
             .entries()
-            .filter(|(_, entry)| matches!(entry, Entry::Permission { .. }))
-            .last()
+            .rfind(|(_, entry)| matches!(entry, Entry::Permission { .. }))
             .map(|(id, entry)| (id, entry.clone()))
             .expect("a permission entry")
     }
@@ -287,6 +288,10 @@ pub(super) fn shape(events: &[Event]) -> Vec<String> {
             Event::Options { options } => format!("options {}", options.len()),
             Event::Plan { .. } => "plan".into(),
             Event::PlanRemoved { .. } => "plan removed".into(),
+            Event::Revised { .. } => "revised".into(),
+            Event::Compacted { .. } => "compacted".into(),
+            Event::Suggested { text: Some(_) } => "suggested".into(),
+            Event::Suggested { text: None } => "suggestion cleared".into(),
         })
         .collect()
 }
@@ -300,6 +305,8 @@ pub(super) fn entry_kind(entry: &Entry) -> &'static str {
         Entry::Tool { .. } => "tool",
         Entry::Permission { .. } => "permission",
         Entry::Notice { .. } => "notice",
+        Entry::Failure(_) => "failure",
+        Entry::Compaction { .. } => "compaction",
     }
 }
 
@@ -452,6 +459,38 @@ impl Agent {
     pub(super) fn sent_since(&self, n: usize) -> &[Value] {
         &self.sent[n..]
     }
+
+    /// An ended agent started again by `AGENT_RESTART` that offers only
+    /// `session/load`: its load of `s1` is out, its replay muted.
+    pub(super) fn muted_load() -> Self {
+        let mut agent = Self::ended();
+        let id = agent.restart();
+        agent.feed(&initialized(id, load_only()));
+        assert!(matches!(
+            agent.s.phase(),
+            Phase::Loading { replay: Replay::Muted { updates: 0 }, end: ReplayEnd::Open, .. }
+        ));
+        agent
+    }
+
+    /// A new session continuing `s1` into a fresh log, by load: its replay
+    /// shown.
+    pub(super) fn shown_load() -> Self {
+        let mut agent = Self::new();
+        agent.s = AgentSession::continuing(conversation_s1(Continuation::Load), "0.3.0".into());
+        agent.step(Input::Spawned);
+        agent.feed(&initialized(1, load_only()));
+        assert!(matches!(
+            agent.s.phase(),
+            Phase::Loading { replay: Replay::Shown, end: ReplayEnd::Open, .. }
+        ));
+        agent
+    }
+
+    /// The id of the last `session/load` written.
+    pub(super) fn load_id(&self) -> u64 {
+        self.last("session/load")["id"].as_u64().expect("an id")
+    }
 }
 
 // agents-login 3.3: logging in.
@@ -563,6 +602,7 @@ impl Agent {
     pub(super) fn choose(&mut self, conversation: Option<&str>) -> Output {
         self.cmd(Command::Choose {
             conversation: conversation.map(str::to_owned),
+            suggestions: Suggestions::On,
         })
     }
 

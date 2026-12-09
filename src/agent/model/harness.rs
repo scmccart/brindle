@@ -5,7 +5,7 @@ use crate::agent::markdown;
 use crate::agent::shared::AgentShared;
 use crate::agent::tool::RowState;
 use crate::agent::transcript::{
-    DiffLine, Event, FileChange, FileOp, HoldReason, Hunk, OptionCategory, OptionControl, PAGE_BYTES, PermissionKind,
+    DiffLine, Event, FileChange, FileOp, HoldReason, Hunk, OptionCategory, OptionControl, Output, PAGE_BYTES, PermissionKind,
     PermissionOption, StopReason, ToolItem, ToolKind, ToolStatus,
 };
 use crate::links::Plan;
@@ -129,6 +129,7 @@ pub(super) fn tool_completed(id: u64) -> Event {
         input: None,
         result: None,
         more: None,
+        hint: None,
     }
 }
 
@@ -158,6 +159,7 @@ pub(super) fn permission(title: &str) -> Entry {
     Entry::Permission {
         call: Some("call_2".into()),
         title: title.into(),
+        description: None,
         options: vec![
             option("reject-once", "Reject", PermissionKind::RejectOnce),
             option("allow-once", "Allow once", PermissionKind::AllowOnce),
@@ -179,7 +181,11 @@ pub(super) fn texts(model: &ChatModel) -> Vec<String> {
         .blocks()
         .iter()
         .map(|block| match &block.body {
-            BlockBody::UserText { text } | BlockBody::Notice { text, .. } | BlockBody::Relayed { line: text, .. } => text.to_string(),
+            BlockBody::UserText { text }
+            | BlockBody::Notice { text, .. }
+            | BlockBody::Relayed { line: text, .. }
+            | BlockBody::Failure { title: text, .. }
+            | BlockBody::Compaction { line: text, .. } => text.to_string(),
             BlockBody::AgentPart { block, .. } => markdown::shown_text(block),
             BlockBody::Thought { blocks, .. } => {
                 blocks.iter().map(|block| markdown::shown_text(block)).collect::<Vec<_>>().join("\n\n")
@@ -336,9 +342,16 @@ pub(super) fn with_lists() -> Zone {
         name: name.into(),
         description: format!("about {name}"),
         hint: hint.map(Into::into),
+        skill: None,
     };
-    let choice =
-        |value: &str, name: &str| OptionChoice { value: value.into(), name: name.into(), description: None, group: None };
+    let choice = |value: &str, name: &str| OptionChoice {
+        value: value.into(),
+        name: name.into(),
+        description: None,
+        group: None,
+        efforts: None,
+        mode: None,
+    };
     let select = |id: &str, name: &str, category, current: &str, choices| SessionOption {
         id: id.into(),
         name: name.into(),
@@ -346,6 +359,7 @@ pub(super) fn with_lists() -> Zone {
         category,
         kind: OptionControl::Select { current: current.into(), choices },
         default: None,
+        recommended: None,
     };
     let options = vec![
         select("mode", "Mode", OptionCategory::Mode, "auto", vec![choice("auto", "Auto"), choice("plan", "Plan")]),
@@ -357,6 +371,7 @@ pub(super) fn with_lists() -> Zone {
             category: OptionCategory::Other { name: "speed".into() },
             kind: OptionControl::Toggle { on: false },
             default: None,
+            recommended: None,
         },
     ];
     zone.feed(&[
@@ -389,7 +404,13 @@ pub(super) fn in_step(model: &ChatModel) {
         match entry {
             Entry::Agent { text, citations } => assert_eq!(model.rendered[id], markdown::render_cited(text, citations), "entry {id}"),
             Entry::Thought { text } => assert_eq!(model.rendered[id], markdown::render_whole(text), "entry {id}"),
-            Entry::User { .. } | Entry::Relayed { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => {}
+            Entry::User { .. }
+            | Entry::Relayed { .. }
+            | Entry::Tool { .. }
+            | Entry::Permission { .. }
+            | Entry::Notice { .. }
+            | Entry::Failure(_)
+            | Entry::Compaction { .. } => {}
         }
     }
 }
@@ -417,7 +438,7 @@ pub(super) fn tool_entry(call: &str, status: ToolStatus, content: Vec<ToolItem>)
     else {
         unreachable!()
     };
-    Entry::Tool { call, title, kind, status, content, more: 0, locations: Vec::new(), input: None, result: None }
+    Entry::Tool { call, title, kind, status, content, more: 0, locations: Vec::new(), input: None, result: None, hint: None }
 }
 
 /// Whether entry `id` draws nothing: a tool call a pending request shows,
@@ -444,6 +465,60 @@ pub(super) fn assert_drawn_afresh(model: &ChatModel) {
     let fresh: Vec<Block> =
         model.entries.iter().flat_map(|(id, entry)| model.draw_entry(*id, entry, model.thought_open(*id))).collect();
     assert_eq!(model.blocks(), fresh.as_slice());
+}
+
+// `agents-air-extensions` group 4: AIR's records in the zone.
+
+/// A failure record of incident `incident` at `revision`, titled `title`,
+/// offering `actions`.
+pub(super) fn failure(
+    incident: &str,
+    revision: u64,
+    severity: crate::agent::transcript::Severity,
+    title: &str,
+    actions: Vec<crate::agent::transcript::FailureAction>,
+) -> crate::agent::transcript::Failure {
+    crate::agent::transcript::Failure {
+        incident: incident.into(),
+        revision,
+        category: crate::agent::transcript::FailureCategory::Limit,
+        severity,
+        title: title.into(),
+        details: None,
+        reason: None,
+        actions,
+    }
+}
+
+/// A compaction `id` in `status` with `facts`, its summary `summary`.
+pub(super) fn compaction(
+    status: crate::agent::transcript::CompactionStatus,
+    facts: crate::agent::transcript::CompactionFacts,
+    summary: &str,
+) -> Entry {
+    Entry::Compaction { compaction: "k1".into(), status, facts, error: None, summary: summary.into() }
+}
+
+/// A command tool call `call` running `command`, with the agent's
+/// description `title` when given (`commandTitle`).
+pub(super) fn command_call(call: &str, command: &str, title: Option<&str>) -> Entry {
+    let Entry::Tool { call, kind, status, .. } = Entry::tool(call.into(), command.into(), ToolKind::Execute, ToolStatus::Completed)
+    else {
+        unreachable!()
+    };
+    let exit = Output { exit: Some(crate::agent::transcript::Exit::Code { code: 0 }), ..Output::default() };
+    Entry::Tool {
+        call,
+        title: command.into(),
+        kind,
+        status,
+        content: vec![ToolItem::Output(exit)],
+        more: 0,
+        locations: Vec::new(),
+        input: None,
+        result: None,
+        hint: title.map(|title| crate::agent::transcript::ToolHint::Command { description: title.into() }),
+    }
 }
 
 // `agents-session-list` 4.3: the choosing screen.

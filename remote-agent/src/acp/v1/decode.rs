@@ -15,10 +15,24 @@
 //!   `agents-commands`) `available_commands_update`, `config_option_update`
 //!   and `current_mode_update`, and (`agents-session-info`)
 //!   `usage_update`, and (`agents-plans`) `plan`, `plan_update` and
-//!   `plan_removed`, are decoded; every other kind is [`Update::Ignored`].
+//!   `plan_removed`, and (`agents-air-extensions`) `compaction_update`,
+//!   `compaction_summary_chunk` and `prompt_suggestions_update`, are
+//!   decoded; every other kind is [`Update::Ignored`].
 //!   `session_info_update` and `usage_update` keep every key they carry,
 //!   the typed ones read and the rest as sent (`agents-session-info`
-//!   decision 14).
+//!   decision 14), but for the AIR keys the reducer reads, which are taken
+//!   out (`agents-air-extensions` decision 12).
+//! - **AIR** (`agents-air-extensions`): each message's `_meta` records are
+//!   read through [`crate::acp::air`] into the forms, an absent record
+//!   leaving the message as before: a `diff` item's Git patch
+//!   ([`ToolItemForm::Patched`], or [`ToolItemForm::Unavailable`] when
+//!   unread), a permission's presentation, a tool call's hint, an option's
+//!   recommendation and a choice's efforts and mode kind, a command's
+//!   skill, a session info update's failure, replay end and predicted
+//!   prompt, a compaction's facts, and the prompt answer's failure
+//!   ([`Answered`]). `prompt_suggestions_update` is read by hand
+//!   ([`standard_suggestion`]), since the crate's type is behind a feature
+//!   that stays off; a shape it doesn't expect is ignored.
 //! - **Session options** are read by hand from the raw JSON, item by item
 //!   ([`start_options`]): config options, then one option made from v1's
 //!   `modes` and one from the unstable `models` list when no config option
@@ -26,7 +40,8 @@
 //!   [`OptionKey::Models`].
 //! - **The stop reason** is read from the result's `Value`, since the crate's
 //!   `StopReason` has no catch-all: a reason Brindle doesn't know is
-//!   [`StopReason::Other`].
+//!   [`StopReason::Other`]. A compaction's status Brindle doesn't know is
+//!   kept by its name too.
 //! - **A permission request** is decoded by hand, keeping an option kind
 //!   Brindle doesn't know as text ([`OptionKind::Unknown`]), and its id is in
 //!   the envelope, so even a request whose params fail to decode can be
@@ -42,16 +57,20 @@
 
 use std::collections::BTreeMap;
 
+use agent_client_protocol_schema::MaybeUndefined;
 use agent_client_protocol_schema::v1 as acp;
 use brindle_remote_protocol::serde_json::{self, Map, Value};
 use brindle_transcript::{
-    ContextUsage, Exit, Location, LoginKind, LoginMethod, OptionCategory, OptionChoice, OptionControl,
+    CompactionStatus, ContextUsage, Exit, Location, LoginKind, LoginMethod, OptionCategory, OptionChoice, OptionControl,
     PermissionKind, RAW_LIMIT, SessionOption, SlashCommand, StopReason, ToolKind, ToolStatus, clean,
 };
 
+use crate::acp::air::{self, AirRecord};
 use crate::acp::envelope::{BadParams, Id, RpcError};
 use crate::acp::limits::{MAX_CITATION_TEXT, MAX_CITATION_URI};
+use crate::acp::patch::MAX_PATCH;
 use crate::acp::forms::{
+    Answered, CompactionForm, SuggestionForm,
     AgentInfo, Content, ContentKind, Continued, CostForm, InfoUpdate, Initialized, Listed,
     Listing, MAX_LOGIN_ARG, UsageUpdate,
     MAX_LOGIN_ARGS,
@@ -392,13 +411,15 @@ fn load_result(result: Value) -> Result<(), BadParams> {
 }
 
 /// Why the turn a `session/prompt` result ends, read from `stopReason`
-/// itself: a reason Brindle doesn't know keeps its name.
-pub fn prompt_result(result: &Value) -> Result<StopReason, BadParams> {
+/// itself: a reason Brindle doesn't know keeps its name. Its `_meta`'s AIR
+/// failure record (OpenSpec change `agents-air-extensions`, decision 7) is
+/// read beside it.
+pub fn prompt_result(result: &Value) -> Result<Answered, BadParams> {
     let name = result
         .get("stopReason")
         .and_then(Value::as_str)
         .ok_or_else(|| BadParams::missing("stopReason"))?;
-    Ok(match name {
+    let stop = match name {
         "end_turn" => StopReason::EndTurn,
         "max_tokens" => StopReason::MaxTokens,
         "max_turn_requests" => StopReason::MaxTurnRequests,
@@ -407,7 +428,9 @@ pub fn prompt_result(result: &Value) -> Result<StopReason, BadParams> {
         other => StopReason::Other {
             name: other.to_owned(),
         },
-    })
+    };
+    let failure = result.get("_meta").map_or(AirRecord::Absent, air::session_failure);
+    Ok(Answered { stop, failure })
 }
 
 pub fn session_update(mut params: Value) -> Result<SessionUpdate, BadParams> {
@@ -440,9 +463,102 @@ pub fn session_update(mut params: Value) -> Result<SessionUpdate, BadParams> {
         "plan" => Update::Plan(unnamed_plan(&update)?),
         "plan_update" => Update::Plan(plan_update(&update)),
         "plan_removed" => Update::Plan(plan_removed(&update)),
+        "compaction_update" => Update::Compaction(compaction(update)?),
+        "compaction_summary_chunk" => compaction_chunk(update)?,
+        "prompt_suggestions_update" => match standard_suggestion(&update) {
+            Some(text) => Update::Suggested {
+                text,
+                from: SuggestionForm::Standard,
+            },
+            None => Update::Ignored { kind },
+        },
         _ => Update::Ignored { kind },
     };
     Ok(SessionUpdate { session_id, update })
+}
+
+/// `compaction_update` (OpenSpec change `agents-air-extensions`, decision
+/// 11), through the schema crate's type: a status v1 doesn't name keeps
+/// its name; `summary` and `error` keep, clear or set (an empty summary
+/// clears); the facts come from `_meta`'s AIR record, read first.
+fn compaction(update: Value) -> Result<CompactionForm, BadParams> {
+    let facts = update
+        .get("_meta")
+        .map_or(AirRecord::Absent, air::context_compaction);
+    let update: acp::CompactionUpdate =
+        serde_json::from_value(update).map_err(|e| BadParams::from_serde(&e))?;
+    let summary = match update.summary {
+        MaybeUndefined::Undefined => Patch::Keep,
+        MaybeUndefined::Null => Patch::Clear,
+        MaybeUndefined::Value(blocks) if blocks.is_empty() => Patch::Clear,
+        MaybeUndefined::Value(blocks) => Patch::Set(blocks.into_iter().map(content).collect()),
+    };
+    let error = match update.error {
+        MaybeUndefined::Undefined => Patch::Keep,
+        MaybeUndefined::Null => Patch::Clear,
+        MaybeUndefined::Value(error) => Patch::Set(error),
+    };
+    Ok(CompactionForm {
+        compaction: update.compaction_id.0.to_string(),
+        status: compaction_status(update.status),
+        summary,
+        error,
+        facts,
+    })
+}
+
+/// A compaction's status; one v1 adds later than 1.22.0 is kept by its
+/// name too.
+#[allow(
+    clippy::wildcard_enum_match_arm,
+    reason = "foreign enum: CompactionStatus, which is non_exhaustive"
+)]
+fn compaction_status(status: acp::CompactionStatus) -> CompactionStatus {
+    match status {
+        acp::CompactionStatus::InProgress => CompactionStatus::InProgress,
+        acp::CompactionStatus::Completed => CompactionStatus::Completed,
+        acp::CompactionStatus::Failed => CompactionStatus::Failed,
+        acp::CompactionStatus::Cancelled => CompactionStatus::Cancelled,
+        acp::CompactionStatus::Other(name) => CompactionStatus::Other { name },
+        other => CompactionStatus::Other {
+            name: serde_json::to_value(&other)
+                .ok()
+                .and_then(|value| value.as_str().map(str::to_owned))
+                .unwrap_or_default(),
+        },
+    }
+}
+
+/// `compaction_summary_chunk`: one block of a compaction's summary.
+fn compaction_chunk(update: Value) -> Result<Update, BadParams> {
+    let chunk: acp::CompactionSummaryChunk =
+        serde_json::from_value(update).map_err(|e| BadParams::from_serde(&e))?;
+    Ok(Update::CompactionChunk {
+        compaction: chunk.compaction_id.0.to_string(),
+        content: content(chunk.content),
+    })
+}
+
+/// ACP's `prompt_suggestions_update`, read by hand (the schema crate's type
+/// is behind `unstable_prompt_suggestions`, which stays off;
+/// `agents-air-extensions` decision 8): `{suggestions: [{prompt:
+/// [ContentBlock]}]}`, the first suggestion whose text blocks, joined,
+/// aren't blank, other blocks skipped, cut at `MAX_SUGGESTION`.
+/// `Some(None)` clears (an empty list, or only blank ones); any other shape
+/// is `None`, an update Brindle can't read, never a failure.
+fn standard_suggestion(update: &Value) -> Option<Option<String>> {
+    let suggestions = update.get("suggestions")?.as_array()?;
+    let mut texts = Vec::with_capacity(suggestions.len());
+    for suggestion in suggestions {
+        let blocks = suggestion.get("prompt")?.as_array()?;
+        let text: String = blocks
+            .iter()
+            .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
+            .filter_map(|block| block.get("text").and_then(Value::as_str))
+            .collect();
+        texts.push(text);
+    }
+    Some(air::first_suggestion(texts.iter().map(String::as_str)))
 }
 
 /// v1's `plan` (OpenSpec change `agents-plans`, decision 2): the unnamed
@@ -578,11 +694,53 @@ fn session_info(update: Value) -> InfoUpdate {
     rest.remove("sessionUpdate");
     let title = text_patch(&mut rest, "title");
     let updated_at = text_patch(&mut rest, "updatedAt");
+    // AIR's records (OpenSpec change `agents-air-extensions`, decisions 7,
+    // 8, 10 and 12): read, then taken out of what is kept.
+    let (failure, replay_end, suggestion) = match rest.get_mut("_meta") {
+        Some(meta) => {
+            let read = (air::session_failure(meta), air::load_replay_end(meta), air::prompt_suggestion(meta));
+            if take_read_keys(meta) {
+                rest.remove("_meta");
+            }
+            read
+        }
+        None => (AirRecord::Absent, AirRecord::Absent, AirRecord::Absent),
+    };
     InfoUpdate {
         title,
         updated_at,
         rest,
+        failure,
+        replay_end,
+        suggestion,
     }
+}
+
+/// Takes the keys the reducer reads out of a session info update's
+/// `_meta`: the predicted prompt, and the failure record and replay end in
+/// the AIR namespace. What is left is kept as sent (decision 12), but for
+/// what taking them emptied; true when that is all of `_meta`.
+fn take_read_keys(meta: &mut Value) -> bool {
+    let Some(meta) = meta.as_object_mut() else {
+        return false;
+    };
+    let mut took = meta.remove("promptSuggestions").is_some();
+    if let Some(Value::Object(jetbrains)) = meta.get_mut("jetbrains") {
+        if let Some(Value::Object(namespace)) = jetbrains.get_mut("air") {
+            took |= namespace.remove("sessionFailure").is_some();
+            took |= namespace.remove("loadReplayEnd").is_some();
+            // What taking them left empty goes too (decision 12): an AIR
+            // namespace holding only its version, then an empty
+            // `jetbrains`.
+            if took && namespace.keys().all(|key| key == "version") {
+                jetbrains.remove("air");
+            }
+        }
+        if took && jetbrains.is_empty() {
+            meta.remove("jetbrains");
+        }
+    }
+    took && meta.is_empty()
 }
 
 /// ACP's "undefined, null or a string" field `key`, taken out of `rest`
@@ -723,6 +881,9 @@ fn tool_detail(mut taken: Map<String, Value>) -> ToolDetail {
     detail.result = raw(taken.remove("rawOutput"));
     if let Some(meta) = taken.get("_meta") {
         detail.outputs = terminal_meta(meta);
+        // An unread hint is left out, as an absent one: the call keeps
+        // its own (`agents-air-extensions`, decisions 3 and 9).
+        detail.hint = air::tool_hint(meta).read();
     }
     detail
 }
@@ -738,6 +899,22 @@ fn tool_item(item: Value) -> Option<ToolItemForm> {
     let kind = item.get("type")?.as_str()?.to_owned();
     if !matches!(kind.as_str(), "content" | "diff" | "terminal") {
         return Some(ToolItemForm::Unknown { kind });
+    }
+    // AIR's Git patch (`agents-air-extensions`, decisions 3 and 5): once
+    // its key is present, the placeholder texts beside it are never read.
+    if kind == "diff"
+        && let Some(meta) = item.get("_meta")
+    {
+        let path = || item.get("path").and_then(Value::as_str).map(str::to_owned);
+        match air::diff_patch(meta) {
+            AirRecord::Absent => {}
+            AirRecord::Read(patch) if patch.len() <= MAX_PATCH => {
+                return Some(ToolItemForm::Patched { path: path()?, patch });
+            }
+            AirRecord::Read(_) | AirRecord::Unread { .. } => {
+                return Some(ToolItemForm::Unavailable { path: path()? });
+            }
+        }
     }
     let item: acp::ToolCallContent = serde_json::from_value(item).ok()?;
     Some(match item {
@@ -945,6 +1122,9 @@ pub fn permission_request(mut params: Value) -> Result<PermissionRequest, BadPar
         .iter()
         .filter_map(requested_option)
         .collect();
+    // The request's own `_meta`, not its tool call's (`agents-air-extensions`
+    // decision 6; the captures of task 1.1).
+    let presentation = params.get("_meta").map_or(AirRecord::Absent, air::permission);
     let call = params
         .get_mut("toolCall")
         .map(Value::take)
@@ -953,6 +1133,7 @@ pub fn permission_request(mut params: Value) -> Result<PermissionRequest, BadPar
         session_id,
         call,
         options,
+        presentation,
     })
 }
 
@@ -1010,7 +1191,9 @@ pub fn start_options(result: &Value) -> Offered {
             result.get("modes").and_then(|modes| listed(modes, "currentModeId", "availableModes", "id"))
     {
         let id = free_id(&offered.options, "mode");
-        offered.options.push(made(id, "Mode", OptionCategory::Mode, current, choices, OptionKey::Modes));
+        let mut option = made(id, "Mode", OptionCategory::Mode, current, choices, OptionKey::Modes);
+        option.option.recommended = result.get("modes").and_then(recommendation);
+        offered.options.push(option);
     }
     if !has(&offered, &OptionCategory::Model)
         && let Some((current, choices)) = result
@@ -1018,7 +1201,9 @@ pub fn start_options(result: &Value) -> Offered {
             .and_then(|models| listed(models, "currentModelId", "availableModels", "modelId"))
     {
         let id = free_id(&offered.options, "model");
-        offered.options.push(made(id, "Model", OptionCategory::Model, current, choices, OptionKey::Models));
+        let mut option = made(id, "Model", OptionCategory::Model, current, choices, OptionKey::Models);
+        option.option.recommended = result.get("models").and_then(recommendation);
+        offered.options.push(option);
     }
     offered
 }
@@ -1154,8 +1339,16 @@ fn config_option(item: &Value) -> Read {
             category,
             kind,
             default: None,
+            // The reducer keeps it only when it names one of the choices.
+            recommended: recommendation(item),
         },
     }))
+}
+
+/// AIR's `recommendedValue` in `item`'s `_meta` (`agents-air-extensions`,
+/// decision 4); unread is none.
+fn recommendation(item: &Value) -> Option<String> {
+    item.get("_meta").and_then(|meta| air::recommended_value(meta).read())
 }
 
 /// A select's choices, flat (`[{value, name, description?}]`) or grouped
@@ -1188,6 +1381,10 @@ fn select_choice(item: &Value, value: &str, group: Option<&str>) -> Option<Optio
         name: text("name")?,
         description: optional_text(item, "description").ok()?,
         group: group.map(str::to_owned),
+        // AIR's model efforts and mode kind (`agents-air-extensions`,
+        // decisions 4 and 9); unread is none.
+        efforts: item.get("_meta").and_then(|meta| air::reasoning_efforts(meta).read()),
+        mode: item.get("_meta").and_then(|meta| air::mode_kind(meta).read()),
     })
 }
 
@@ -1233,6 +1430,8 @@ fn made(
             category,
             kind: OptionControl::Select { current, choices },
             default: None,
+            // `start_options` reads the list's own.
+            recommended: None,
         },
         key,
     }
@@ -1270,6 +1469,8 @@ fn commands(update: &Value) -> Result<Update, BadParams> {
                     .and_then(|input| input.get("hint"))
                     .and_then(Value::as_str)
                     .map(str::to_owned),
+                // AIR's command kind (`agents-air-extensions`, decision 9).
+                skill: item.get("_meta").and_then(|meta| air::command_skill(meta).read()),
             }),
             (None, _) | (_, None) => unreadable += 1,
         }
@@ -1359,6 +1560,11 @@ fn cost_form(cost: &Value) -> Option<CostForm> {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+
+    use brindle_transcript::{ChoiceEfforts, ModeKind, SkillMark, ToolHint};
+
+    use crate::acp::air::Presentation;
+    use crate::acp::limits::MAX_SUGGESTION;
 
     use super::*;
     use crate::acp::envelope::{Malformed, Message, decode};
@@ -1471,16 +1677,41 @@ mod tests {
     #[test]
     fn a_stop_reason_brindle_does_not_know_keeps_its_name() {
         assert_eq!(
-            prompt_result(&json!({"stopReason": "paused_for_review"})),
+            prompt_result(&json!({"stopReason": "paused_for_review"})).map(|answered| answered.stop),
             Ok(StopReason::Other {
                 name: "paused_for_review".into()
             })
         );
+        // An answer without `_meta` is as before: no failure record.
         assert_eq!(
             prompt_result(&json!({"stopReason": "cancelled"})),
-            Ok(StopReason::Cancelled)
+            Ok(Answered {
+                stop: StopReason::Cancelled,
+                failure: AirRecord::Absent,
+            })
         );
         assert!(prompt_result(&json!({})).is_err());
+    }
+
+    /// `agents-air-extensions` decision 7: the answer's failure record,
+    /// read, unread, and absent from a `_meta` holding other keys.
+    #[test]
+    fn a_prompt_answer_carries_its_failure_record() {
+        let answer = |record: Value| {
+            json!({"stopReason": "end_turn", "_meta": {"jetbrains": {"air": {"version": 1, "sessionFailure": record}}}})
+        };
+        let read = prompt_result(&answer(json!({"id": "i1", "revision": 1, "category": "limit",
+            "severity": "error", "title": "Usage limit reached", "actions": ["retry"]})))
+        .unwrap();
+        assert_eq!(read.stop, StopReason::EndTurn);
+        let AirRecord::Read(failure) = read.failure else {
+            panic!("{read:?}");
+        };
+        assert_eq!((failure.incident.as_str(), failure.title.as_str()), ("i1", "Usage limit reached"));
+        let unread = prompt_result(&answer(json!({"id": "i1", "revision": 0, "severity": "error", "title": "x"})));
+        assert!(matches!(unread, Ok(Answered { failure: AirRecord::Unread { .. }, .. })), "{unread:?}");
+        let other = prompt_result(&json!({"stopReason": "end_turn", "_meta": {"claudeCode": {}}}));
+        assert!(matches!(other, Ok(Answered { failure: AirRecord::Absent, .. })), "{other:?}");
     }
 
     fn rpc_error(code: i64, data: Option<Value>) -> RpcError {
@@ -1595,10 +1826,45 @@ mod tests {
                     title,
                     updated_at,
                     rest: object(rest),
+                    failure: AirRecord::Absent,
+                    replay_end: AirRecord::Absent,
+                    suggestion: AirRecord::Absent,
                 })),
                 "{fields}"
             );
         }
+    }
+
+    /// `agents-air-extensions` decision 12: the keys the reducer reads are
+    /// read and taken out of what is kept; the rest of `_meta` stays.
+    #[test]
+    fn session_info_reads_and_takes_out_the_air_keys() {
+        let update = json!({"sessionUpdate": "session_info_update", "_meta": {
+            "promptSuggestions": {"suggestions": [{"text": "Run the tests"}]},
+            "jetbrains": {"air": {"version": 1, "loadReplayEnd": true, "goal": "g",
+                "sessionFailure": {"id": "i", "revision": 1, "category": "service", "severity": "warning", "title": "Slow", "actions": []}}},
+            "claudeCode": {"x": 1}}});
+        let Ok(SessionUpdate { update: Update::SessionInfo(info), .. }) =
+            session_update(json!({"sessionId": "s", "update": update}))
+        else {
+            panic!("not session info");
+        };
+        assert_eq!(info.replay_end, AirRecord::Read(()));
+        assert_eq!(info.suggestion, AirRecord::Read(Some("Run the tests".into())));
+        assert!(matches!(&info.failure, AirRecord::Read(failure) if failure.title == "Slow"));
+        assert_eq!(
+            Value::Object(info.rest),
+            json!({"_meta": {"jetbrains": {"air": {"version": 1, "goal": "g"}}, "claudeCode": {"x": 1}}})
+        );
+        // Without them, nothing is read and `_meta` is kept whole.
+        let update = json!({"sessionUpdate": "session_info_update", "_meta": {"claudeCode": {"x": 1}}});
+        let Ok(SessionUpdate { update: Update::SessionInfo(info), .. }) =
+            session_update(json!({"sessionId": "s", "update": update}))
+        else {
+            panic!("not session info");
+        };
+        assert_eq!((info.failure, info.replay_end, info.suggestion), (AirRecord::Absent, AirRecord::Absent, AirRecord::Absent));
+        assert_eq!(Value::Object(info.rest), json!({"_meta": {"claudeCode": {"x": 1}}}));
     }
 
     #[test]
@@ -1986,7 +2252,7 @@ mod tests {
                             Some("session/new") => new_session_result(result)
                                 .map_or_else(|e| Decoded::Bad(e.0), |_| Decoded::NewSession),
                             Some("session/prompt") => prompt_result(&result)
-                                .map_or_else(|e| Decoded::Bad(e.0), Decoded::Stopped),
+                                .map_or_else(|e| Decoded::Bad(e.0), |answered| Decoded::Stopped(answered.stop)),
                             Some(_) => Decoded::NotBrindles,
                             None => panic!("a response to nothing sent: {}", id.encode()),
                         }
@@ -2105,16 +2371,19 @@ mod tests {
                     name: "compact".into(),
                     description: "Compacts".into(),
                     hint: Some("<instructions>".into()),
+                    skill: None,
                 },
                 SlashCommand {
                     name: "review".into(),
                     description: "Reviews".into(),
                     hint: None,
+                    skill: None,
                 },
                 SlashCommand {
                     name: "odd".into(),
                     description: "Odd input".into(),
                     hint: None,
+                    skill: None,
                 },
             ]
         );
@@ -2277,18 +2546,24 @@ mod tests {
                         name: "Opus".into(),
                         description: Some("Big".into()),
                         group: Some("Anthropic".into()),
+                        efforts: None,
+                        mode: None,
                     },
                     OptionChoice {
                         value: "sonnet".into(),
                         name: "Sonnet".into(),
                         description: None,
                         group: Some("Anthropic".into()),
+                        efforts: None,
+                        mode: None,
                     },
                     OptionChoice {
                         value: "local".into(),
                         name: "Local".into(),
                         description: None,
                         group: None,
+                        efforts: None,
+                        mode: None,
                     },
                 ],
             }
@@ -3074,6 +3349,9 @@ mod tests {
                         Update::Current { .. } => "current",
                         Update::Usage(_) => "usage",
                         Update::Plan(_) => "plan",
+                        Update::Compaction(_) => "compaction",
+                        Update::CompactionChunk { .. } => "compaction chunk",
+                        Update::Suggested { .. } => "suggested",
                         Update::Ignored { .. } => "ignored",
                     });
                 }
@@ -3165,6 +3443,9 @@ mod tests {
             | Update::Options(_)
             | Update::Current { .. }
             | Update::Plan(_)
+            | Update::Compaction(_)
+            | Update::CompactionChunk { .. }
+            | Update::Suggested { .. }
             | Update::Ignored { .. } => None,
         }
     }
@@ -3515,6 +3796,7 @@ mod tests {
                             OptionKind::Known(PermissionKind::RejectOnce)
                         ),
                     ],
+                    presentation: AirRecord::Absent,
                 }),
                 Decoded::Permission(PermissionRequest {
                     session_id: "sess-1".into(),
@@ -3531,6 +3813,7 @@ mod tests {
                             OptionKind::Known(PermissionKind::RejectOnce)
                         ),
                     ],
+                    presentation: AirRecord::Absent,
                 }),
                 Decoded::Stopped(StopReason::Other {
                     name: "paused_for_review".into()
@@ -3714,6 +3997,8 @@ mod tests {
                     ToolItemForm::RawDiff { path, old, new } => Some((path, old, new)),
                     ToolItemForm::Content(_)
                     | ToolItemForm::Terminal { .. }
+                    | ToolItemForm::Patched { .. }
+                    | ToolItemForm::Unavailable { .. }
                     | ToolItemForm::Unknown { .. } => None,
                 })
                 .collect();
@@ -3979,6 +4264,7 @@ mod tests {
                     terminal: "t1".into(),
                     bytes: b"ok\n".to_vec(),
                 }],
+                hint: None,
             },
         }
     }
@@ -4042,7 +4328,290 @@ mod tests {
                         kind: OptionKind::Known(PermissionKind::RejectAlways),
                     },
                 ],
+                presentation: AirRecord::Absent,
             })
         );
+    }
+
+    // --- AIR (`agents-air-extensions` tasks 3.2, 3.3 and 3.8) ------------
+
+    /// The AIR captures of task 1.1, both declarations.
+    const AIR_CAPTURE_NAMES: [&str; 14] = [
+        "bash", "compact", "edit-write", "mcp-skill", "options", "plan", "suggestion",
+        "old-bash", "old-compact", "old-edit-write", "old-mcp-skill", "old-options", "old-plan", "old-suggestion",
+    ];
+
+    fn air_capture(name: &str) -> &'static [u8] {
+        match name {
+            "bash" => include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-bash.log"),
+            "compact" => include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-compact.log"),
+            "edit-write" => include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-edit-write.log"),
+            "mcp-skill" => include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-mcp-skill.log"),
+            "options" => include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-options.log"),
+            "plan" => include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-plan.log"),
+            "suggestion" => include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-suggestion.log"),
+            "old-bash" => include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-old-bash.log"),
+            "old-compact" => include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-old-compact.log"),
+            "old-edit-write" => {
+                include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-old-edit-write.log")
+            }
+            "old-mcp-skill" => include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-old-mcp-skill.log"),
+            "old-options" => include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-old-options.log"),
+            "old-plan" => include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-old-plan.log"),
+            "old-suggestion" => {
+                include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-old-suggestion.log")
+            }
+            other => panic!("no capture {other}"),
+        }
+    }
+
+    #[test]
+    fn the_air_captures_decode_with_no_bad_params() {
+        let mut compactions = 0;
+        for name in AIR_CAPTURE_NAMES {
+            for line in decode_capture(air_capture(name)).1 {
+                let line = line.unwrap_or_else(|e| panic!("{name}: {e:?}"));
+                assert!(!matches!(line, Decoded::Bad(_)), "{name}: {line:?}");
+                if let Decoded::Update(Update::Compaction(_)) = line {
+                    compactions += 1;
+                }
+            }
+        }
+        assert_eq!(compactions, 3, "the compact run's three updates");
+    }
+
+    fn air(key: &str, value: Value) -> Value {
+        json!({"jetbrains": {"air": {"version": 1, key: value}}})
+    }
+
+    fn items_of(update: Value) -> Vec<ToolItemForm> {
+        let Ok(SessionUpdate { update: Update::ToolChanged(change), .. }) =
+            session_update(json!({"sessionId": "s", "update": update}))
+        else {
+            panic!("not a tool update");
+        };
+        match change.detail.content {
+            Patch::Set(items) => items,
+            Patch::Keep | Patch::Clear => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_diff_items_patch_is_patched_unavailable_or_absent() {
+        let item = |meta: Option<Value>| {
+            let mut item = json!({"type": "diff", "path": "/w/a.txt", "oldText": "1\n", "newText": "2\n"});
+            if let Some(meta) = meta {
+                item["_meta"] = meta;
+            }
+            items_of(json!({"sessionUpdate": "tool_call_update", "toolCallId": "c", "content": [item]}))
+        };
+        assert_eq!(
+            item(Some(air("diffPatch", json!({"version": 1, "format": "git_patch", "text": "P"})))),
+            [ToolItemForm::Patched { path: "/w/a.txt".into(), patch: "P".into() }]
+        );
+        for unread in [
+            air("diffPatch", json!({"version": 2, "format": "git_patch", "text": "P"})),
+            air("diffPatch", json!({"version": 1, "format": "other", "text": "P"})),
+            air("diffPatch", json!({"version": 1, "format": "git_patch", "text": "x".repeat(MAX_PATCH + 1)})),
+        ] {
+            assert_eq!(item(Some(unread)), [ToolItemForm::Unavailable { path: "/w/a.txt".into() }]);
+        }
+        // Without the record, or with other `_meta`, the texts as before.
+        for meta in [None, Some(json!({"claudeCode": {}}))] {
+            assert_eq!(
+                item(meta),
+                [ToolItemForm::RawDiff { path: "/w/a.txt".into(), old: Some("1\n".into()), new: "2\n".into() }]
+            );
+        }
+    }
+
+    #[test]
+    fn a_permissions_presentation_is_read_from_the_requests_own_meta() {
+        let request = |meta: Value| {
+            permission_request(json!({"sessionId": "s", "options": [], "_meta": meta,
+                "toolCall": {"toolCallId": "c", "_meta": air("permission", json!({"version": 1, "title": "Not this"}))}}))
+            .map(|request| request.presentation)
+        };
+        assert_eq!(
+            request(air("permission", json!({"version": 1, "title": "Ready to code?", "description": "d"}))),
+            Ok(AirRecord::Read(Presentation { title: "Ready to code?".into(), description: Some("d".into()) }))
+        );
+        assert_eq!(request(json!({})), Ok(AirRecord::Absent));
+        assert!(matches!(request(air("permission", json!({"version": 2, "title": "T"}))), Ok(AirRecord::Unread { .. })));
+    }
+
+    #[test]
+    fn a_tool_calls_hint_is_read_from_a_call_and_an_update() {
+        let hint = |update: Value| match session_update(json!({"sessionId": "s", "update": update})) {
+            Ok(SessionUpdate { update: Update::ToolCall(call), .. }) => call.detail.hint,
+            Ok(SessionUpdate { update: Update::ToolChanged(change), .. }) => change.detail.hint,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            hint(json!({"sessionUpdate": "tool_call", "toolCallId": "c", "title": "t",
+                "_meta": air("mcp", json!({"server": "s", "tool": "t"}))})),
+            Some(ToolHint::Mcp { server: "s".into(), tool: "t".into() })
+        );
+        assert_eq!(
+            hint(json!({"sessionUpdate": "tool_call_update", "toolCallId": "c",
+                "_meta": air("commandTitle", json!("Run the tests"))})),
+            Some(ToolHint::Command { description: "Run the tests".into() })
+        );
+        assert_eq!(hint(json!({"sessionUpdate": "tool_call_update", "toolCallId": "c"})), None);
+        assert_eq!(
+            hint(json!({"sessionUpdate": "tool_call_update", "toolCallId": "c", "_meta": air("commandTitle", json!(1))})),
+            None
+        );
+    }
+
+    #[test]
+    fn options_read_their_recommendation_efforts_and_mode_kinds() {
+        let result = new_session_result(json!({"sessionId": "s",
+            "modes": {"currentModeId": "default", "availableModes": [
+                {"id": "default", "name": "Manual", "_meta": air("kind", json!("standard"))},
+                {"id": "yolo", "name": "Bypass", "_meta": air("kind", json!("full_access"))},
+                {"id": "odd", "name": "Odd", "_meta": air("kind", json!("sideways"))}]},
+            "configOptions": [{"id": "model", "name": "Model", "category": "model", "type": "select",
+                "currentValue": "opus", "_meta": air("recommendedValue", json!("opus")),
+                "options": [
+                    {"value": "opus", "name": "Opus", "_meta": air("reasoningEfforts", json!({"values": ["low", "high"], "recommended": "high"}))},
+                    {"value": "haiku", "name": "Haiku"}]}]}))
+        .expect("decoded");
+        let options = result.offered.options;
+        let model = &options.iter().find(|offered| offered.option.id == "model").expect("model").option;
+        assert_eq!(model.recommended.as_deref(), Some("opus"));
+        let OptionControl::Select { choices, .. } = &model.kind else {
+            panic!("{model:?}");
+        };
+        assert_eq!(
+            choices[0].efforts,
+            Some(ChoiceEfforts { values: vec!["low".into(), "high".into()], recommended: "high".into() })
+        );
+        assert_eq!(choices[1].efforts, None);
+        let mode = options.iter().find(|offered| offered.option.category == OptionCategory::Mode).expect("modes");
+        let OptionControl::Select { choices, .. } = &mode.option.kind else {
+            panic!("{mode:?}");
+        };
+        let kinds: Vec<Option<ModeKind>> = choices.iter().map(|choice| choice.mode).collect();
+        assert_eq!(kinds, [Some(ModeKind::Standard), Some(ModeKind::FullAccess), None]);
+    }
+
+    #[test]
+    fn a_commands_skill_mark_is_read() {
+        let Ok(SessionUpdate { update: Update::Commands { commands, .. }, .. }) = session_update(json!({"sessionId": "s",
+            "update": {"sessionUpdate": "available_commands_update", "availableCommands": [
+                {"name": "pdf", "description": "PDFs",
+                 "_meta": {"jetbrains": {"air": {"version": 1, "kind": "skill", "skillPath": "/s/pdf"}}}},
+                {"name": "compact", "description": "Compacts"}]}}))
+        else {
+            panic!("not commands");
+        };
+        assert_eq!(commands[0].skill, Some(SkillMark { path: "/s/pdf".into() }));
+        assert_eq!(commands[1].skill, None);
+    }
+
+    #[test]
+    fn compaction_updates_and_chunks_decode() {
+        let decoded = |update: Value| session_update(json!({"sessionId": "s", "update": update})).map(|u| u.update);
+        let Ok(Update::Compaction(form)) = decoded(json!({"sessionUpdate": "compaction_update", "compactionId": "c1",
+            "status": "completed", "summary": [{"type": "text", "text": "S"}], "error": null,
+            "_meta": air("contextCompaction", json!({"version": 1, "trigger": "automatic", "preTokens": 9}))}))
+        else {
+            panic!("not a compaction");
+        };
+        assert_eq!(form.compaction, "c1");
+        assert_eq!(form.status, CompactionStatus::Completed);
+        assert_eq!(form.summary, Patch::Set(vec![Content::Text("S".into())]));
+        assert_eq!(form.error, Patch::Clear);
+        assert!(matches!(&form.facts, AirRecord::Read(facts) if facts.before == Some(9) && facts.after.is_none()));
+        // No summary keeps it; an empty one clears; an unknown status keeps
+        // its name.
+        let Ok(Update::Compaction(form)) =
+            decoded(json!({"sessionUpdate": "compaction_update", "compactionId": "c1", "status": "paused", "summary": []}))
+        else {
+            panic!("not a compaction");
+        };
+        assert_eq!(form.status, CompactionStatus::Other { name: "paused".into() });
+        assert_eq!((form.summary, form.error, form.facts), (Patch::Clear, Patch::Keep, AirRecord::Absent));
+        assert_eq!(
+            decoded(json!({"sessionUpdate": "compaction_summary_chunk", "compactionId": "c1",
+                "content": {"type": "text", "text": "more"}})),
+            Ok(Update::CompactionChunk { compaction: "c1".into(), content: Content::Text("more".into()) })
+        );
+        // One without its id is malformed.
+        assert!(decoded(json!({"sessionUpdate": "compaction_update", "status": "completed"})).is_err());
+    }
+
+    fn suggestions(value: Value) -> Option<Option<String>> {
+        standard_suggestion(&json!({"sessionUpdate": "prompt_suggestions_update", "suggestions": value}))
+    }
+
+    fn prompt(blocks: Value) -> Value {
+        json!({"prompt": blocks})
+    }
+
+    #[test]
+    fn the_standard_prediction_is_the_first_one_not_blank() {
+        let text = |text: &str| json!({"type": "text", "text": text});
+        assert_eq!(
+            suggestions(json!([prompt(json!([text("  ")])), prompt(json!([text("Run "), text("tests")]))])),
+            Some(Some("Run tests".into()))
+        );
+        // A block that isn't text is skipped.
+        assert_eq!(
+            suggestions(json!([prompt(json!([{"type": "image", "data": "", "mimeType": "image/png"}, text("Go")]))])),
+            Some(Some("Go".into()))
+        );
+        assert_eq!(suggestions(json!([])), Some(None));
+        let long = suggestions(json!([prompt(json!([text(&"é".repeat(MAX_SUGGESTION))]))])).flatten().expect("a text");
+        assert!(long.len() <= MAX_SUGGESTION && long.chars().all(|c| c == 'é'));
+        // Any other shape is ignored.
+        for odd in [json!({"a": 1}), json!("x"), json!([{"text": "no prompt"}]), json!([prompt(json!("x"))])] {
+            assert_eq!(suggestions(odd.clone()), None, "{odd}");
+        }
+        assert_eq!(standard_suggestion(&json!({"sessionUpdate": "prompt_suggestions_update"})), None);
+        // Through the decoder: ignored by kind, never malformed.
+        let decoded = session_update(json!({"sessionId": "s", "update": {"sessionUpdate": "prompt_suggestions_update", "suggestions": 7}}));
+        assert!(matches!(decoded.map(|u| u.update), Ok(Update::Ignored { .. })));
+        let decoded = session_update(json!({"sessionId": "s", "update": {"sessionUpdate": "prompt_suggestions_update",
+            "suggestions": [prompt(json!([text("Go")]))]}}));
+        assert_eq!(
+            decoded.map(|u| u.update),
+            Ok(Update::Suggested { text: Some("Go".into()), from: SuggestionForm::Standard })
+        );
+    }
+
+    /// A property test: the standard prediction's reader, over arbitrary
+    /// JSON, never panics and never returns a text past its bound.
+    #[test]
+    fn the_prediction_reader_takes_any_json() {
+        fn arbitrary(rng: &mut XorShift, depth: usize) -> Value {
+            match rng.below(if depth == 0 { 4 } else { 7 }) {
+                0 => Value::Null,
+                1 => json!(rng.below(2) == 0),
+                2 => json!(rng.below(1000)),
+                3 => json!(["text", "prompt", "type", " ", "\u{1b}x", "suggestions"][rng.below(6)].repeat(rng.below(3000))),
+                4 => Value::Array((0..rng.below(4)).map(|_| arbitrary(rng, depth - 1)).collect()),
+                _ => {
+                    let keys = ["type", "text", "prompt", "suggestions", "x"];
+                    Value::Object(
+                        (0..rng.below(4))
+                            .map(|_| (keys[rng.below(keys.len())].to_owned(), arbitrary(rng, depth - 1)))
+                            .collect(),
+                    )
+                }
+            }
+        }
+        let mut rng = XorShift(0x2545_f491_4f6c_dd1d);
+        for _ in 0..20_000 {
+            let mut update = arbitrary(&mut rng, 4);
+            if rng.below(2) == 0 {
+                update = json!({"suggestions": [{"prompt": [{"type": "text", "text": arbitrary(&mut rng, 1)}, arbitrary(&mut rng, 2)]}, arbitrary(&mut rng, 3)]});
+            }
+            if let Some(Some(text)) = standard_suggestion(&update) {
+                assert!(text.len() <= MAX_SUGGESTION && !text.trim().is_empty());
+            }
+            let _ = session_update(json!({"sessionId": "s", "update": {"sessionUpdate": "prompt_suggestions_update", "suggestions": update}}));
+        }
     }
 }

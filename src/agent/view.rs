@@ -9,9 +9,11 @@
 //! Keys (design.md decision 1): in the `AgentZone` context escape stops the
 //! turn and the page keys scroll; the prompt input's and its text area's
 //! contexts have enter and shift-enter. Tab walks the zone's stops
-//! ([`FocusStops`]): the prompt, the Continue conversation button while an
-//! ended agent can be continued, the queue row's buttons, the pending
-//! permission requests' buttons, and the stop button while a turn runs.
+//! ([`FocusStops`]): the prompt, the predicted prompt's button while it
+//! shows, the Continue conversation button while an ended agent can be
+//! continued, the queue row's buttons, the pending permission requests'
+//! buttons, the newest failure alert's buttons, and the stop button while
+//! a turn runs.
 //! When a stop the focus is on goes away (the row's buttons when the slot
 //! changes, the stop button when the turn ends, a permission answered, the
 //! Continue button once pressed), focus goes back to the prompt.
@@ -27,18 +29,18 @@ use gpui::{
 };
 
 use brindle_ui::{
-    Alert as UiAlert, AlertVariant, BubblePart, Button, ButtonSize, ButtonVariant, Confirmation, ConfirmationAction,
+    Alert as UiAlert, AlertAction, AlertVariant, BubblePart, Button, ButtonSize, ButtonVariant, Confirmation, ConfirmationAction,
     ConfirmationState, ConfirmationTone, FocusScope, FocusStops, Icon, ItemKey, Marker, MarkerVariant, Message, MessageFrom,
     MessageScroller, PageDirection, PromptAction, PromptFocus, PromptInput, PromptPlace, PromptInputEvent, PromptStatus as UiStatus, Queued,
     Reasoning, Resend as UiResend, Response, RichBlock, TextAreaEvent, Tool, TooltipFor as _, TraceContent, TraceIcon,
     TraceText, RadioGroup, RadioItem, radio_focused,
 };
 use brindle_ui::{
-    AttachmentItem, ContextLimit, ContextValues, FooterItem, MenuItem, Suggestion, SuggestionKey, Suggestions, TextInputBackspace,
+    AttachmentItem, ContextLimit, ContextValues, FooterItem, FooterTone, MenuItem, Suggestion, SuggestionKey, Suggestions, TextInputBackspace,
     TextInputPaste,
 };
 
-use crate::agent::commands::{Completion, CompletionKey, ItemKind, MenuRow, OptionItem, Pick};
+use crate::agent::commands::{Completion, CompletionKey, ItemKind, MenuRow, OptionItem, Pick, ValueTone};
 use brindle_ui::MenuEntry;
 use brindle_ui::{CitationKey, Code, CodeBlock, CodeBlockSize, Diff, HoverCardState, Sheet};
 use brindle_ui::{
@@ -53,13 +55,13 @@ use crate::actions::{
 use brindle_ui::{Plan as UiPlan, PlanItem as UiPlanItem};
 use crate::agent::login::MethodOffer;
 use crate::agent::markdown::{LinkAction, link_action};
-use crate::agent::model::{ZoneSheet, 
+use crate::agent::model::{ZoneSheet, CompactionTone, ShownAction,
     self as model, AgentPhase, Attached, Block, BlockBody, Draft, DraftKey, ChatModel, Earlier, LoginRow, MethodChoice, NoOffer, Offer, PlanParts, PromptStatus,
     QueueRow, Resend, ShownPart, AttachedState, TailItem, UsageLevel, ContextShown, WorkingRow, ZoneChoice, EpochSeconds,
 };
 use crate::agent::tool::{self, DetailPart};
 use crate::motion::{self, Motion};
-use crate::agent::transcript::{Attachment, EntryId, NoticeLevel, PermissionKind, PermissionOutcome};
+use crate::agent::transcript::{Attachment, EntryId, NoticeLevel, PermissionKind, PermissionOutcome, Severity};
 use crate::agent::{Agent, AgentUpdate, AttachRefused};
 use crate::settings::Settings;
 use crate::links::{self, OpenError, Plan};
@@ -130,11 +132,20 @@ pub fn item_padding(block: &Block) -> (bool, bool) {
             (edges.top, edges.bottom)
         }
         BlockBody::Tool { .. }
-        | BlockBody::Thought { .. } | BlockBody::Permission { .. } | BlockBody::Notice { .. } | BlockBody::Relayed { .. } => {
-            (true, true)
-        }
+        | BlockBody::Thought { .. }
+        | BlockBody::Permission { .. }
+        | BlockBody::Notice { .. }
+        | BlockBody::Failure { .. }
+        | BlockBody::Relayed { .. }
+        | BlockBody::Compaction { .. } => (true, true),
     }
 }
+
+/// The predicted prompt's button's key: the row holds one.
+const SUGGESTION_KEY: &str = "suggestion";
+
+/// The mark after a recommended choice in an option's menu (G21).
+pub const RECOMMENDED: &str = "Recommended";
 
 /// The Continue conversation button's label.
 #[cfg(test)]
@@ -272,7 +283,8 @@ pub fn suggestions_of(completion: &Completion) -> Suggestions {
             },
         })
         .collect();
-    Suggestions { rows, highlighted: completion.highlighted }
+    let headings = completion.groups.headings().into_iter().map(|(heading, start)| (heading.into(), start)).collect();
+    Suggestions { rows, highlighted: completion.highlighted, headings }
 }
 
 /// The prompt input's attachment items for the draft (OpenSpec change
@@ -372,6 +384,8 @@ pub fn draft_key_of(key: &str) -> Option<DraftKey> {
 
 /// The prompt input's footer for the options under it, each keyed by its
 /// option's id.
+/// A select's value tone is drawn as its footer tone: a full access mode's
+/// value in the destructive colour (G22).
 pub fn footer_of(items: &[OptionItem]) -> Vec<FooterItem> {
     items
         .iter()
@@ -382,6 +396,10 @@ pub fn footer_of(items: &[OptionItem]) -> Vec<FooterItem> {
                 value: item.value.clone().into(),
                 choices: choices.iter().map(menu_entry_of).collect(),
                 pending: false,
+                tone: match item.tone {
+                    ValueTone::Plain => FooterTone::Default,
+                    ValueTone::Destructive => FooterTone::Destructive,
+                },
             },
             ItemKind::OnOff { on } => {
                 FooterItem::OnOff { key: item.id.clone().into(), label: item.name.clone().into(), on: *on, pending: false }
@@ -402,6 +420,7 @@ pub fn pending_footer(options: &[model::PendingOption]) -> Vec<FooterItem> {
             value: option.value.clone().into(),
             choices: Vec::new(),
             pending: true,
+            tone: FooterTone::Default,
         })
         .collect()
 }
@@ -411,8 +430,10 @@ pub fn pending_footer(options: &[model::PendingOption]) -> Vec<FooterItem> {
 fn menu_entry_of(row: &MenuRow) -> MenuEntry {
     match row {
         MenuRow::Group(name) => MenuEntry::Label(name.clone().into()),
-        MenuRow::Choice { value, name, description, current } => {
+        // The recommended choice's muted `Recommended` mark (G21).
+        MenuRow::Choice { value, name, description, current, recommended } => {
             let item = MenuItem::new(name.clone()).key(ItemKey::new(value.clone())).checked(*current);
+            let item = if *recommended { item.mark(RECOMMENDED) } else { item };
             MenuEntry::Item(match description {
                 Some(description) => item.description(description.clone()),
                 None => item,
@@ -572,7 +593,9 @@ pub fn part_gap(block: &Block) -> PartGap {
         | BlockBody::Tool { .. }
         | BlockBody::Permission { .. }
         | BlockBody::Relayed { .. }
-        | BlockBody::Notice { .. } => PartGap::Block,
+        | BlockBody::Notice { .. }
+        | BlockBody::Failure { .. }
+        | BlockBody::Compaction { .. } => PartGap::Block,
     }
 }
 
@@ -592,6 +615,16 @@ pub fn notice_marker(level: NoticeLevel) -> (Icon, bool) {
         NoticeLevel::Info => (Icon::Info, false),
         NoticeLevel::Warning => (Icon::TriangleAlert, false),
         NoticeLevel::Error => (Icon::CircleAlert, true),
+    }
+}
+
+/// A failure record's alert (OpenSpec change `agents-air-extensions`,
+/// decision 7): an error's destructive variant with `circle-alert`, a
+/// warning's default one with `triangle-alert`.
+pub fn failure_look(severity: Severity) -> (AlertVariant, Icon) {
+    match severity {
+        Severity::Error => (AlertVariant::Destructive, Icon::CircleAlert),
+        Severity::Warning => (AlertVariant::Default, Icon::TriangleAlert),
     }
 }
 
@@ -658,6 +691,15 @@ pub struct AgentView {
     /// change `agents-absorb-cost`, task 8.1).
     #[cfg(test)]
     permission_rebuilds: usize,
+    /// The newest failure alert's buttons (OpenSpec change
+    /// `agents-air-extensions`, decision 7), keyed by entry and action
+    /// (`types R3`): stops after the pending permissions'.
+    failures: Vec<((EntryId, ShownAction), FocusHandle)>,
+    /// The predicted prompt's button (decision 8), a stop right after the
+    /// prompt input while it shows.
+    suggestion_focus: FocusHandle,
+    /// The predicted prompt the button shows, as the model last gave it.
+    suggestion: Option<SharedString>,
     /// The login row as the model last gave it.
     login: LoginRow,
     /// The login questionnaire's chosen method, by id (`types R3`; G1 of
@@ -729,10 +771,11 @@ impl Focusable for AgentView {
 }
 
 impl FocusStops for AgentView {
-    /// The prompt, the Continue conversation button while it shows, the
-    /// queue row's buttons, the login row's method buttons or its Cancel
-    /// login, the pending permissions' buttons, then the stop button while
-    /// a turn runs.
+    /// The prompt, the predicted prompt's button while it shows, the
+    /// Continue conversation button while it shows, the queue row's
+    /// buttons, the login row's method buttons or its Cancel login, the
+    /// pending permissions' buttons, the newest failure's buttons, then the
+    /// stop button while a turn runs.
     /// While the zone's sheet is open, its close button alone: focus stays
     /// inside it (gaps G8, G15).
     fn stops(&self, cx: &App) -> Vec<FocusHandle> {
@@ -741,10 +784,12 @@ impl FocusStops for AgentView {
         }
         let prompt = self.prompt.read(cx);
         let mut stops = vec![prompt.focus_handle(cx)];
+        stops.extend(self.suggestion.is_some().then(|| self.suggestion_focus.clone()));
         stops.extend(prompt.action_stops());
         stops.extend(prompt.row_stops());
         stops.extend(self.login_stops());
         stops.extend(self.permissions.iter().map(|(_, handle)| handle.clone()));
+        stops.extend(self.failures.iter().map(|(_, handle)| handle.clone()));
         stops.extend(prompt.stop_button());
         stops
     }
@@ -823,6 +868,9 @@ impl AgentView {
             permissions: Vec::new(),
             #[cfg(test)]
             permission_rebuilds: 0,
+            failures: Vec::new(),
+            suggestion_focus: cx.focus_handle(),
+            suggestion: None,
             login: LoginRow::None,
             login_choice: None,
             login_group: cx.focus_handle(),
@@ -898,8 +946,8 @@ impl AgentView {
 
     /// The zone's stop with keyboard focus, for the dump's focus line
     /// (`agent stop=…`): `prompt`, `continue`, `queued:remove`,
-    /// `queued:send-again`, `queued:discard`, `permission:<entry>:<option>`
-    /// or `stop`.
+    /// `queued:send-again`, `queued:discard`, `permission:<entry>:<option>`,
+    /// `failure:<entry>:<action>`, `suggestion` or `stop`.
     pub fn focused_stop(&self, window: &Window, cx: &App) -> Option<String> {
         if self.sheet_close.is_focused(window) {
             return Some("sheet:close".into());
@@ -936,6 +984,12 @@ impl AgentView {
         if self.cancel_login.is_focused(window) {
             return Some("login:cancel".into());
         }
+        if self.suggestion_focus.is_focused(window) {
+            return Some("suggestion".into());
+        }
+        if let Some(((entry, action), _)) = self.failures.iter().find(|(_, handle)| handle.is_focused(window)) {
+            return Some(format!("failure:{}:{}", entry.0, action.word()));
+        }
         self.permissions
             .iter()
             .find(|(_, handle)| handle.is_focused(window))
@@ -947,7 +1001,7 @@ impl AgentView {
     fn sheet_open(&self, cx: &App) -> bool {
         let model = self.agent.read(cx).model();
         match model.sheet() {
-            ZoneSheet::Tool { .. } | ZoneSheet::Relayed { .. } => true,
+            ZoneSheet::Tool { .. } | ZoneSheet::Relayed { .. } | ZoneSheet::Compaction { .. } => true,
             ZoneSheet::Attachment { .. } | ZoneSheet::Closed => model.open_attachment().is_some(),
         }
     }
@@ -972,6 +1026,11 @@ impl AgentView {
                 }
                 None => Vec::new(),
             },
+            // The summary, one item, in the sheet's scroller.
+            ZoneSheet::Compaction { entry } => model
+                .compaction_summary(entry)
+                .map(|summary| vec![SheetItem::Text(summary.to_string().into())])
+                .unwrap_or_default(),
             ZoneSheet::Attachment { .. } | ZoneSheet::Closed => Vec::new(),
         };
         self.sheet_head = head;
@@ -1051,7 +1110,7 @@ impl AgentView {
         if let Some((entry, index)) = self.agent.read(cx).model().open_row() {
             self.agent.update(cx, |agent, cx| agent.press_row(entry, index, cx));
             window.focus(&self.row_focus);
-        } else if matches!(sheet, ZoneSheet::Relayed { .. } | ZoneSheet::Tool { .. }) {
+        } else if matches!(sheet, ZoneSheet::Relayed { .. } | ZoneSheet::Tool { .. } | ZoneSheet::Compaction { .. }) {
             self.agent.update(cx, |agent, cx| agent.close_sheet(cx));
             let back = self.sheet_return.take().unwrap_or_else(|| self.prompt.read(cx).focus_handle(cx));
             window.focus(&back);
@@ -1067,6 +1126,8 @@ impl AgentView {
         let model = self.agent.read(cx).model();
         let sheet = if let ZoneSheet::Relayed { .. } = model.sheet() {
             Sheet::new("agent-sheet", RELAYED_TITLE).scrolls_itself().child(self.sheet_scroller.clone())
+        } else if let ZoneSheet::Compaction { .. } = model.sheet() {
+            Sheet::new("agent-sheet", COMPACTION_TITLE).scrolls_itself().child(self.sheet_scroller.clone())
         } else if let Some((_, _, attachment, state)) = model.open_attachment() {
             let (name, description) = match attachment {
                 Attachment::Image { name, kind, bytes, .. } => (name.clone(), format!("{kind} \u{b7} {}", model::size(*bytes))),
@@ -1329,7 +1390,6 @@ impl AgentView {
         let agent = self.agent.read(cx);
         let state = prompt_state(agent.model(), &agent.offer(cx));
         let choosing = agent.model().is_choosing();
-        let pending = agent.model().pending_permissions();
         let login = agent.model().login_row();
         let choice = model::kept_login_choice(self.login_choice.as_ref(), &login);
         // A stop that goes takes its handle with it, as a method's button
@@ -1374,6 +1434,23 @@ impl AgentView {
             prompt.set_context(context, cx);
         });
         self.time_limit(next_change, clock, cx);
+        // The predicted prompt's button, and the newest failure's buttons,
+        // each handle kept by its key while its stop stays.
+        let model = self.agent.read(cx).model();
+        self.suggestion = model.suggestion().map(|text| SharedString::from(text.to_string()));
+        let failures = model.failure_stops();
+        if !failures.iter().eq(self.failures.iter().map(|(key, _)| key)) {
+            let mut kept = std::mem::take(&mut self.failures);
+            for key in failures {
+                let handle = match kept.iter().position(|(own, _)| *own == key) {
+                    Some(at) => kept.swap_remove(at).1,
+                    None => cx.focus_handle(),
+                };
+                self.failures.push((key, handle));
+            }
+        }
+        let agent = self.agent.read(cx);
+        let pending = agent.model().pending_permissions();
         // The set (16 requests at most) as the handles were built from:
         // kept while it is the same, as while a message streams.
         let keys = pending.iter().flat_map(|(entry, options)| options.iter().map(move |option| (*entry, option)));
@@ -1429,6 +1506,52 @@ impl AgentView {
     #[cfg(test)]
     pub fn permission_handle(&self, entry: EntryId, option: &str) -> Option<&FocusHandle> {
         self.permissions.iter().find(|((own, id), _)| *own == entry && id == option).map(|(_, handle)| handle)
+    }
+
+    /// A failure alert's button (decision 7): Retry asks the server to send
+    /// its prompt again; New conversation runs what the zone's own New
+    /// conversation button runs.
+    fn failure_action(&mut self, action: ShownAction, cx: &mut Context<Self>) {
+        match action {
+            ShownAction::Retry { prompt } => self.agent.update(cx, |agent, cx| agent.retry(prompt, cx)),
+            ShownAction::NewConversation => self.agent.update(cx, |agent, cx| agent.new_conversation(cx)),
+        }
+    }
+
+    /// The focus handle of the newest failure's button `action`, while it
+    /// shows.
+    #[cfg(test)]
+    pub fn failure_handle(&self, action: ShownAction) -> Option<&FocusHandle> {
+        self.failures.iter().find(|((_, own), _)| *own == action).map(|(_, handle)| handle)
+    }
+
+    /// The predicted prompt's button's handle.
+    #[cfg(test)]
+    pub fn suggestion_handle(&self) -> &FocusHandle {
+        &self.suggestion_focus
+    }
+
+    /// The predicted prompt's button pressed (decision 8).
+    fn send_suggestion(&mut self, cx: &mut Context<Self>) {
+        self.agent.update(cx, |agent, cx| agent.send_suggestion(cx));
+    }
+
+    /// The predicted prompt's row above the prompt input while it shows:
+    /// one button labelled with the prediction on one line
+    /// ([`model::suggestion_label`]), a stop asking the agent to send it.
+    fn suggestion_row(&self, view: WeakEntity<Self>) -> Option<brindle_ui::suggestion::Suggestions> {
+        let text = self.suggestion.as_ref()?;
+        Some(
+            brindle_ui::suggestion::Suggestions::new("agent-suggestions")
+                .suggestion(
+                    brindle_ui::suggestion::Suggestion::new(model::suggestion_label(text))
+                        .key(SUGGESTION_KEY)
+                        .focus(&self.suggestion_focus),
+                )
+                .on_suggest(move |_, _, cx| {
+                    view.update(cx, |view, cx| view.send_suggestion(cx)).ok();
+                }),
+        )
     }
 
     fn submit(&mut self, _: &AgentSubmit, _: &mut Window, cx: &mut Context<Self>) {
@@ -1815,11 +1938,18 @@ fn render_block(view: &WeakEntity<AgentView>, ix: usize, cx: &mut App) -> gpui::
         };
     }
     let Some(block) = this.agent.read(cx).model().blocks().get(ix).cloned() else { return div().into_any_element() };
+    // A permission's buttons' handles by option, a failure's by action.
     let handles: Vec<(SharedString, FocusHandle)> = this
         .permissions
         .iter()
         .filter(|((entry, _), _)| *entry == block.entry)
         .map(|((_, option), handle)| (option.clone(), handle.clone()))
+        .chain(
+            this.failures
+                .iter()
+                .filter(|((entry, _), _)| *entry == block.entry)
+                .map(|((_, action), handle)| (SharedString::from(action.word()), handle.clone())),
+        )
         .collect();
     let code_font = Settings::get(cx).font().family;
     // The row an attachment sheet was opened from holds the focus to give
@@ -2093,8 +2223,10 @@ fn block_element(
                 .child(content)
                 .into_any_element()
         }
-        BlockBody::Tool { kind, title, status, summary, review, exit_failed, state, answer } => Tool::new(
-            TraceIcon::Icon(tool::tool_icon(*kind, *review)),
+        // Its title is `tool::line_title`'s (a command's description when it
+        // has one); an MCP or skill call's icon is its hint's.
+        BlockBody::Tool { kind, title, hint, status, summary, review, exit_failed, state, answer } => Tool::new(
+            TraceIcon::Icon(tool::line_icon(*kind, *review, *hint)),
             title.clone(),
             tool::trace_status(*status, *exit_failed, motion.working),
         )
@@ -2108,7 +2240,9 @@ fn block_element(
             })
         })
         .into_any_element(),
-        BlockBody::Permission { title, options, outcome, detail, call, .. } => {
+        // `description` (the agent's reason, then the call's summary) in
+        // Confirmation's description slot.
+        BlockBody::Permission { title, description, options, outcome, detail, call, .. } => {
             let state = match outcome {
                 None => ConfirmationState::Requested,
                 Some(PermissionOutcome::Selected { option }) => match options.iter().find(|o| o.id.as_ref() == option) {
@@ -2126,6 +2260,9 @@ fn block_element(
             // tone's warning icon takes its place while pending.
             if let Some((kind, review)) = call {
                 confirmation = confirmation.icon(tool::tool_icon(*kind, *review));
+            }
+            if let Some(description) = description {
+                confirmation = confirmation.description(description.clone());
             }
             for option in options.iter().filter(|_| outcome.is_none()) {
                 let mut action = ConfirmationAction::new(option.name.clone())
@@ -2161,6 +2298,56 @@ fn block_element(
                 .destructive(destructive)
                 .debug_selector("agent-notice")
                 .into_any_element()
+        }
+        // An Alert (decision 7): an error's destructive variant with
+        // `circle-alert`, a warning's default one with `triangle-alert`,
+        // its details as the description, and the buttons it shows now in
+        // its action slot, each a stop of the zone's.
+        BlockBody::Failure { severity, title, details, actions } => {
+            let (variant, icon) = failure_look(*severity);
+            let mut alert = UiAlert::new(title.clone()).id(id("failure")).variant(variant).icon(icon);
+            if let Some(details) = details {
+                alert = alert.description(details.clone());
+            }
+            for action in actions {
+                let mut button = AlertAction::new(action.label()).key(action.word());
+                if let Some((_, handle)) = handles.iter().find(|(own, _)| own.as_ref() == action.word()) {
+                    button = button.focus(handle);
+                }
+                alert = alert.action(button);
+            }
+            let actions = actions.clone();
+            div()
+                .debug_selector(|| "agent-failure".into())
+                .child(alert.on_action(move |key: &ItemKey, _, cx| {
+                    let Some(action) = actions.iter().find(|action| action.word() == key.as_str()).copied() else {
+                        return;
+                    };
+                    view.update(cx, |view, cx| view.failure_action(action, cx)).ok();
+                }))
+                .into_any_element()
+        }
+        // A separator Marker (decision 11): a spinner and its words
+        // shimmering while it runs, destructive once failed; with a summary
+        // its words open it in the zone's sheet.
+        BlockBody::Compaction { line, tone, summary } => {
+            let marker = Marker::new(line.clone()).variant(MarkerVariant::Separator).debug_selector("agent-compaction");
+            let marker = match tone {
+                CompactionTone::Running => {
+                    let (step, position) = motion.running(line);
+                    marker.spinner(step).shimmer(position)
+                }
+                CompactionTone::Plain => marker,
+                CompactionTone::Destructive => marker.destructive(true),
+            };
+            let marker = if *summary {
+                marker.on_press(move |window, cx| {
+                    view.update(cx, |view, cx| view.open_sheet(ZoneSheet::Compaction { entry }, window, cx)).ok();
+                })
+            } else {
+                marker
+            };
+            div().id(("agent-compaction", entry.0 as usize)).child(marker).into_any_element()
         }
         BlockBody::Attached { index, attachment, .. } => {
             let content = attached_element(view.clone(), entry, *index, attachment, row_focus);
@@ -2215,6 +2402,10 @@ fn citation_hover(
 
 /// A relayed text's sheet's title (G18).
 const RELAYED_TITLE: &str = "Sent by the agent";
+
+/// A compaction's summary's sheet's title (OpenSpec change
+/// `agents-air-extensions`, decision 11).
+pub const COMPACTION_TITLE: &str = "Compaction summary";
 
 /// One item of a tool call's or a relayed text's sheet.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2366,6 +2557,7 @@ impl Render for AgentView {
         let alert = self.alert(cx);
         let login = self.login_row(cx.weak_entity(), cx);
         let plans = self.plans(cx.weak_entity(), cx);
+        let suggestion = self.suggestion_row(cx.weak_entity());
         let family = Settings::get(cx).ui_font_family();
         let conversation = match self.choosing_screen(cx.weak_entity(), cx) {
             Some(screen) => screen.into_any_element(),
@@ -2469,6 +2661,9 @@ impl Render for AgentView {
                             .children(plans)
                             .children(alert)
                             .children(login)
+                            // The predicted prompt above the input (AI
+                            // Elements' Suggestion, decision 8).
+                            .children(suggestion)
                             // Files hovering over the zone highlight the
                             // prompt input they would join.
                             .child(

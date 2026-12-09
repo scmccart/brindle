@@ -44,6 +44,10 @@ pub struct ChangeCopy {
     /// The agent's plans, when `reset` or `plans_changed` (OpenSpec change
     /// `agents-plans`, decision 12).
     plans: Option<Vec<Plan>>,
+    /// The agent's predicted next prompt, when `reset` or
+    /// `suggestion_changed` (OpenSpec change `agents-air-extensions`,
+    /// decision 8).
+    suggestion: Option<Option<String>>,
 }
 
 /// One changed entry's copy (decision 2): exactly one of these.
@@ -262,7 +266,9 @@ impl ChatModel {
         let lists = (changes.reset || changes.lists_changed)
             .then(|| (transcript.commands().to_vec(), transcript.options().to_vec()));
         let plans = (changes.reset || changes.plans_changed).then(|| transcript.plans().to_vec());
-        ChangeCopy { changes, entries, session, slot, window: transcript.window(), lists, plans }
+        let suggestion =
+            (changes.reset || changes.suggestion_changed).then(|| transcript.suggestion().map(str::to_string));
+        ChangeCopy { changes, entries, session, slot, window: transcript.window(), lists, plans, suggestion }
     }
 
     /// Held entry `id`'s copy after `dirty`: the least the zone needs, or
@@ -310,7 +316,10 @@ impl ChatModel {
     /// the rest with the next [`draw`](Self::draw).
     pub fn absorb(&mut self, taken: ChangeCopy) -> Absorbed {
         let before = self.before();
-        let ChangeCopy { changes, entries, session, slot, window, lists, plans } = taken;
+        let ChangeCopy { changes, entries, session, slot, window, lists, plans, suggestion } = taken;
+        if let Some(suggestion) = suggestion {
+            self.suggestion = suggestion;
+        }
         let mut splices = Vec::new();
         let last_user = self.facts.last_user;
         if changes.reset {
@@ -337,7 +346,9 @@ impl ChatModel {
                     | Entry::Agent { .. }
                     | Entry::Thought { .. } | Entry::Relayed { .. }
                     | Entry::Permission { .. }
-                    | Entry::Notice { .. } => Vec::new(),
+                    | Entry::Notice { .. }
+                    | Entry::Failure(_)
+                    | Entry::Compaction { .. } => Vec::new(),
                 })
                 .collect();
             self.undrawn = Undrawn { all: true, texts, rows: Rows::All, thoughts: true, ..Undrawn::default() };
@@ -596,6 +607,7 @@ impl ChatModel {
         }
         splices.extend(self.update_thoughts(undrawn.thoughts));
         splices.extend(self.refresh_rows(undrawn.rows));
+        splices.extend(self.refresh_failures());
         splices.extend(self.working());
         splices
     }
@@ -648,7 +660,16 @@ impl ChatModel {
     fn render_text(&mut self, id: EntryId, item: usize) {
         let source = match self.held(id) {
             Some(Entry::Tool { content, .. }) => content.get(item).and_then(text_of).map(str::to_string),
-            Some(Entry::User { .. } | Entry::Agent { .. } | Entry::Thought { .. } | Entry::Relayed { .. } | Entry::Permission { .. } | Entry::Notice { .. })
+            Some(
+                Entry::User { .. }
+                | Entry::Agent { .. }
+                | Entry::Thought { .. }
+                | Entry::Relayed { .. }
+                | Entry::Permission { .. }
+                | Entry::Notice { .. }
+                | Entry::Failure(_)
+                | Entry::Compaction { .. },
+            )
             | None => None,
         };
         let Some(source) = source else {
@@ -711,7 +732,14 @@ impl ChatModel {
                 }
                 return splices;
             }
-            Entry::User { .. } | Entry::Thought { .. } | Entry::Relayed { .. } | Entry::Notice { .. } => (range, self.draw_entry(id, entry, open)),
+            // A revised failure and a changed compaction are drawn whole
+            // again, as a notice is: one block each (`agents-air-extensions`).
+            Entry::User { .. }
+            | Entry::Thought { .. }
+            | Entry::Relayed { .. }
+            | Entry::Notice { .. }
+            | Entry::Failure(_)
+            | Entry::Compaction { .. } => (range, self.draw_entry(id, entry, open)),
         };
         let count = fresh.len();
         self.blocks.splice(range.clone(), fresh);
@@ -870,7 +898,7 @@ mod tests {
     fn asked_tool(zone: &mut Zone, output: &str) {
         running_tool(zone, output);
         let Entry::Permission { title, options, outcome, .. } = permission("Run it") else { unreachable!() };
-        zone.feed(&[added(3, Entry::Permission { call: Some("c1".into()), title, options, outcome })]);
+        zone.feed(&[added(3, Entry::Permission { call: Some("c1".into()), title, description: None, options, outcome })]);
         assert!(hidden(&zone.model, 2), "the request stands in its place");
     }
 
@@ -1210,7 +1238,7 @@ mod tests {
                 4 => {
                     let Entry::Permission { title, options, outcome, .. } = permission("May I?") else { unreachable!() };
                     pending.push(id);
-                    Some(added(id, Entry::Permission { call: Some(format!("c{}", next(3))), title, options, outcome }))
+                    Some(added(id, Entry::Permission { call: Some(format!("c{}", next(3))), title, description: None, options, outcome }))
                 }
                 5 => {
                     let held: Vec<u64> = pending.iter().copied().filter(|p| *p >= first).collect();
@@ -1306,5 +1334,24 @@ mod tests {
         in_step_whole(&zone);
         zone.feed(&[items(2, 1, vec![output_item("x\n")])]);
         assert_eq!(zone.model.texts.keys().copied().collect::<Vec<_>>(), [(EntryId(2), 0)], "no longer text: forgotten");
+    }
+
+    /// `agents-air-extensions` 4.2 and 4.7: the predicted prompt comes over
+    /// with its event, shows once the turn ends, and a reload turning
+    /// `[agent] prompt_suggestions` off hides it at once.
+    #[test]
+    fn a_prediction_shows_after_the_turn_and_a_reload_hides_it() {
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, user("go")), turn(TurnState::Working), Event::Suggested { text: Some("Run the tests".into()) }]);
+        assert_eq!(zone.model.suggestion(), None, "not while the turn works");
+        zone.feed(&[turn(TurnState::Ended { stop: StopReason::EndTurn })]);
+        assert_eq!(zone.model.suggestion(), Some("Run the tests"));
+        assert!(zone.model.set_suggestions(crate::config::Suggestions::Off), "a change draws again");
+        assert_eq!(zone.model.suggestion(), None);
+        assert!(!zone.model.set_suggestions(crate::config::Suggestions::Off), "no change");
+        assert!(zone.model.set_suggestions(crate::config::Suggestions::On));
+        assert_eq!(zone.model.suggestion(), Some("Run the tests"));
+        zone.feed(&[Event::Suggested { text: None }]);
+        assert_eq!(zone.model.suggestion(), None, "withdrawn");
     }
 }

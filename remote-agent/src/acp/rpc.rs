@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use brindle_remote_protocol::RequestId;
-use brindle_remote_protocol::client::OptionValue;
+use brindle_remote_protocol::client::{OptionValue, Suggestions};
 use brindle_transcript::EntryId;
 
 use super::dialect::Dialect;
@@ -176,27 +176,30 @@ impl Rpc {
     }
 
     /// A new conversation in `cwd` (already absolute), with no MCP servers,
-    /// and `directories` in its scope beside it.
-    pub fn new_session(&mut self, cwd: &str, directories: &[String]) -> Vec<u8> {
+    /// and `directories` in its scope beside it; with `suggestions` off, the
+    /// agent is asked not to predict the next prompt
+    /// (`agents-air-extensions`, decision 8).
+    pub fn new_session(&mut self, cwd: &str, directories: &[String], suggestions: Suggestions) -> Vec<u8> {
         let id = self.request(Purpose::NewSession);
         self.dialect.encode(Request::NewSession {
             id,
             cwd,
             directories,
+            suggestions,
         })
     }
 
     /// Continues conversation `session` in `cwd` (its own directory) with
-    /// no replay, with no MCP servers, and `directories` as
-    /// [`new_session`](Self::new_session) has them.
-    pub fn resume(&mut self, session: &str, cwd: &str, directories: &[String]) -> Vec<u8> {
-        self.continuing(Purpose::Resume, Continued::Resume, session, cwd, directories)
+    /// no replay, with no MCP servers, and `directories` and `suggestions`
+    /// as [`new_session`](Self::new_session) has them.
+    pub fn resume(&mut self, session: &str, cwd: &str, directories: &[String], suggestions: Suggestions) -> Vec<u8> {
+        self.continuing(Purpose::Resume, Continued::Resume, session, cwd, directories, suggestions)
     }
 
     /// Continues conversation `session` in `cwd`, replayed first, as
     /// [`resume`](Self::resume).
-    pub fn load(&mut self, session: &str, cwd: &str, directories: &[String]) -> Vec<u8> {
-        self.continuing(Purpose::Load, Continued::Load, session, cwd, directories)
+    pub fn load(&mut self, session: &str, cwd: &str, directories: &[String], suggestions: Suggestions) -> Vec<u8> {
+        self.continuing(Purpose::Load, Continued::Load, session, cwd, directories, suggestions)
     }
 
     fn continuing(
@@ -206,6 +209,7 @@ impl Rpc {
         session: &str,
         cwd: &str,
         directories: &[String],
+        suggestions: Suggestions,
     ) -> Vec<u8> {
         let id = self.request(purpose);
         self.dialect.encode(Request::Continue {
@@ -214,6 +218,7 @@ impl Rpc {
             session,
             cwd,
             directories,
+            suggestions,
         })
     }
 
@@ -479,10 +484,7 @@ mod tests {
         let plain = text(&Rpc::new().initialize_offering("0.3.0", false)).to_owned();
         assert_eq!(
             offered,
-            plain.replace(
-                r#""session":{"configOptions":{"boolean":{}}},"plan":{}}"#,
-                r#""session":{"configOptions":{"boolean":{}}},"plan":{},"terminal":true}"#
-            )
+            plain.replace(r#""plan":{},"_meta""#, r#""plan":{},"terminal":true,"_meta""#)
         );
         assert_ne!(offered, plain);
         assert_eq!(plain, text(&Rpc::new().initialize("0.3.0")));
@@ -495,22 +497,28 @@ mod tests {
     fn initialize_asks_for_version_1_advertising_auth_terminal_and_boolean_options() {
         let mut rpc = Rpc::new();
         // The capture's line, from before the boolean capability
-        // (`agents-commands`) and the plan one (`agents-plans`), with them
-        // added beside `auth`.
+        // (`agents-commands`), the plan one (`agents-plans`), and the
+        // compaction, predicted prompt and AIR ones
+        // (`agents-air-extensions`), with them added beside `auth`.
         let earlier = captured(CLAUDE_AUTH, r#"{"jsonrpc":"2.0","id":1,"method":"initialize""#);
         assert_eq!(
             text(&rpc.initialize("0.3.0")),
             earlier.replace(
                 r#"{"auth":{"terminal":true}}"#,
-                r#"{"auth":{"terminal":true},"session":{"configOptions":{"boolean":{}}},"plan":{}}"#
+                r#"{"auth":{"terminal":true},"session":{"configOptions":{"boolean":{}},"compaction":{},"promptSuggestions":{}},"plan":{},"_meta":{"jetbrains":{"air":{"version":1,"capabilities":["diffPatch","sessionFailure","recommendedValue","loadReplayEnd"]}}}}"#
             )
         );
         assert_eq!(
             text(&Rpc::new().initialize("1.2.3")),
             "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\
-             \"clientCapabilities\":{\"auth\":{\"terminal\":true},\"session\":{\"configOptions\":{\"boolean\":{}}},\"plan\":{}},\
+             \"clientCapabilities\":{\"auth\":{\"terminal\":true},\
+             \"session\":{\"configOptions\":{\"boolean\":{}},\"compaction\":{},\"promptSuggestions\":{}},\"plan\":{},\
+             \"_meta\":{\"jetbrains\":{\"air\":{\"version\":1,\
+             \"capabilities\":[\"diffPatch\",\"sessionFailure\",\"recommendedValue\",\"loadReplayEnd\"]}}}},\
              \"clientInfo\":{\"name\":\"brindle\",\"version\":\"1.2.3\"}}}\n"
         );
+        let value: Value = serde_json::from_str(text(&Rpc::new().initialize("1.2.3"))).unwrap_or_default();
+        assert_eq!(value["params"]["clientCapabilities"]["_meta"]["jetbrains"]["air"]["version"], json!(1));
     }
 
     #[test]
@@ -618,7 +626,7 @@ mod tests {
         let mut rpc = Rpc::new();
         rpc.initialize("0.3.0");
         assert_eq!(
-            text(&rpc.new_session("/home/user/scratch", &[])),
+            text(&rpc.new_session("/home/user/scratch", &[], Suggestions::On)),
             captured(CLAUDE, r#"{"jsonrpc":"2.0","id":2,"method":"session/new""#)
         );
     }
@@ -628,12 +636,12 @@ mod tests {
         let mut rpc = Rpc::from_parts(7, BTreeMap::new(), BTreeMap::new())
             .unwrap_or_else(|e| panic!("{e:?}"));
         assert_eq!(
-            text(&rpc.resume("sess-1", "/home/u/src", &[])),
+            text(&rpc.resume("sess-1", "/home/u/src", &[], Suggestions::On)),
             "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"session/resume\",\"params\":\
              {\"sessionId\":\"sess-1\",\"cwd\":\"/home/u/src\",\"mcpServers\":[]}}\n"
         );
         assert_eq!(
-            text(&rpc.load("sess-1", "C:\\Users\\u \"x\"", &[])),
+            text(&rpc.load("sess-1", "C:\\Users\\u \"x\"", &[], Suggestions::On)),
             "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"session/load\",\"params\":\
              {\"sessionId\":\"sess-1\",\"cwd\":\"C:\\\\Users\\\\u \\\"x\\\"\",\"mcpServers\":[]}}\n"
         );
@@ -737,10 +745,10 @@ mod tests {
         let mut rpc = Rpc::new();
         for bytes in [
             rpc.initialize("0.3.0"),
-            rpc.new_session("/", &[]),
-            rpc.new_session("/", &["/c\n".to_owned()]),
-            rpc.resume("s\n", "/", &[]),
-            rpc.load("s", "/\n", &["/c".to_owned()]),
+            rpc.new_session("/", &[], Suggestions::On),
+            rpc.new_session("/", &["/c\n".to_owned()], Suggestions::Off),
+            rpc.resume("s\n", "/", &[], Suggestions::Off),
+            rpc.load("s", "/\n", &["/c".to_owned()], Suggestions::On),
             say(&mut rpc, "s", "hi"),
             rpc.prompt(
                 "s",
@@ -771,7 +779,7 @@ mod tests {
     fn requests_get_ids_from_1_up_each_with_its_purpose() {
         let mut rpc = Rpc::new();
         rpc.initialize("0.3.0");
-        rpc.new_session("/", &[]);
+        rpc.new_session("/", &[], Suggestions::On);
         say(&mut rpc, "s", "hi");
         assert_eq!(rpc.next_id(), 4);
         assert_eq!(
@@ -809,7 +817,7 @@ mod tests {
     #[test]
     fn forgetting_a_purpose_drops_only_its_requests() {
         let mut rpc = Rpc::new();
-        rpc.new_session("/", &[]);
+        rpc.new_session("/", &[], Suggestions::On);
         say(&mut rpc, "s", "hi");
         assert!(rpc.forget(Purpose::Prompt));
         assert!(!rpc.forget(Purpose::Prompt));

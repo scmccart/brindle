@@ -1621,7 +1621,7 @@ impl Connection {
     ) -> Result<Running> {
         let abandon = abandon.map(|abandon| (Arc::downgrade(self), abandon));
         let AgentSpawnRequest {
-            command, args, cwd, env, profile, conversation, start, keeping, options, terminals, cwd_required,
+            command, args, cwd, env, profile, conversation, start, keeping, options, terminals, cwd_required, suggestions,
         } = request;
         let started = self.ask("start the agent session", abandon, None, |req, reply| {
             let spawn = SpawnAgent {
@@ -1639,6 +1639,7 @@ impl Connection {
                 options,
                 terminals,
                 cwd_required,
+                suggestions: wire_suggestions(suggestions),
             };
             (Waiting::Spawn { sink, reply }, Some(ToCore::SpawnAgent(spawn)))
         })?;
@@ -2725,7 +2726,8 @@ impl Connection {
             | ToCore::AgentFindFiles(client::AgentFindFiles { req, .. })
             | ToCore::FindDirs(client::FindDirs { req, .. })
             | ToCore::AgentSetTitle(client::AgentSetTitle { req, .. })
-            | ToCore::AgentDismissPlan(client::AgentDismissPlan { req, .. }) => Some(*req),
+            | ToCore::AgentDismissPlan(client::AgentDismissPlan { req, .. })
+            | ToCore::AgentRetry(client::AgentRetry { req, .. }) => Some(*req),
             // No request id the link has to keep: no answer, or one the
             // management requests wait for themselves.
             ToCore::Hello(_)
@@ -2894,6 +2896,15 @@ impl Ending {
             Ending::Closed => "the terminal server closed the connection".to_string(),
             Ending::Failed(error) => format!("reading from the terminal server failed: {error}"),
         }
+    }
+}
+
+/// `[agent] prompt_suggestions` as the client protocol carries it
+/// (OpenSpec change `agents-air-extensions`, decision 8).
+fn wire_suggestions(suggestions: crate::config::Suggestions) -> client::Suggestions {
+    match suggestions {
+        crate::config::Suggestions::On => client::Suggestions::On,
+        crate::config::Suggestions::Off => client::Suggestions::Off,
     }
 }
 
@@ -3080,6 +3091,7 @@ fn session_of(message: &ToCore) -> Option<(SessionId, &'static str)> {
         | ToCore::FindDirs(_)
         | ToCore::AgentSetTitle(_)
         | ToCore::AgentDismissPlan(_)
+        | ToCore::AgentRetry(_)
         | ToCore::Hello(_)
         | ToCore::Spawn(_)
         | ToCore::Attach(_)
@@ -3414,8 +3426,9 @@ impl Running {
     /// as transcript events.
     pub fn restart(&self, request: AgentRestartRequest) -> Result<RequestId, NotSent> {
         let session = self.id;
-        let AgentRestartRequest { command, args, env, terminals } = request;
-        self.agent_request(|req| ToCore::AgentRestart(AgentRestart { req, session, command, args, env, terminals }))
+        let AgentRestartRequest { command, args, env, terminals, suggestions } = request;
+        let suggestions = wire_suggestions(suggestions);
+        self.agent_request(|req| ToCore::AgentRestart(AgentRestart { req, session, command, args, env, terminals, suggestions }))
     }
 
     /// Logs the agent in with its login method `method` (`AGENT_LOGIN`):
@@ -3488,9 +3501,10 @@ impl Running {
     /// conversation `conversation`, or starts a new one with `None`. `OK`
     /// once the agent was asked, then the start's states as transcript
     /// events.
-    pub fn choose(&self, conversation: Option<String>) -> Result<RequestId, NotSent> {
+    pub fn choose(&self, conversation: Option<String>, suggestions: crate::config::Suggestions) -> Result<RequestId, NotSent> {
         let session = self.id;
-        self.agent_request(|req| ToCore::AgentChoose(client::AgentChoose { req, session, conversation }))
+        let suggestions = wire_suggestions(suggestions);
+        self.agent_request(|req| ToCore::AgentChoose(client::AgentChoose { req, session, conversation, suggestions }))
     }
 
     /// Sets the session option whose id is `option` to `value`
@@ -3520,6 +3534,14 @@ impl Running {
         let session = self.id;
         let plan = plan.map(str::to_string);
         self.agent_request(|req| ToCore::AgentDismissPlan(client::AgentDismissPlan { req, session, plan }))
+    }
+
+    /// Sends user entry `entry`'s text and attachments again as a new
+    /// prompt (`AGENT_RETRY`, OpenSpec change `agents-air-extensions`): `OK`
+    /// once the server sent it, else an error saying why.
+    pub fn retry(&self, entry: u64) -> Result<RequestId, NotSent> {
+        let session = self.id;
+        self.agent_request(|req| ToCore::AgentRetry(client::AgentRetry { req, session, entry }))
     }
     /// Cancels the running turn (`AGENT_CANCEL`, which has no answer; a
     /// refused one comes back as the session's note); [`NotSent::Gone`]
@@ -4126,7 +4148,7 @@ mod tests {
             ..SpawnAgent::default()
         });
         let restart =
-            ToCore::AgentRestart(AgentRestart { req: 6, session: 9, command: "agy".into(), args: Vec::new(), env: own.clone(), terminals: true });
+            ToCore::AgentRestart(AgentRestart { req: 6, session: 9, command: "agy".into(), args: Vec::new(), env: own.clone(), terminals: true, suggestions: client::Suggestions::On });
         assert_eq!(env_of(frame(&restart, None)), own);
         let started = env_of(frame(&agent, Some(&endpoint)));
         assert_eq!((started["PATH"].as_str(), started["MODEL"].as_str()), ("/home/u/.local/bin:/usr/bin", "small"));

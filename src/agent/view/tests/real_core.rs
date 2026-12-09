@@ -53,6 +53,8 @@ mod plans;
 mod attach;
 /// Task 3.6's: images sent at once, waiting, and discarded.
 mod images;
+/// `agents-air-extensions` task 6.3's: AIR's records from the captures.
+mod air;
 
 /// The kinds of the transcript events the client delivered, in order.
 type Kinds = Arc<Mutex<Vec<String>>>;

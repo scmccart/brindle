@@ -560,6 +560,41 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
             client::MSG_AGENT_DISMISS_PLAN,
             format!(r#"{{"req":{value},"session":{value},"plan":{value}}}"#),
         ));
+        // Retries and the predicted prompt's off switch
+        // (`agents-air-extensions`).
+        cases.push((
+            client::MSG_AGENT_RETRY,
+            format!(r#"{{"req":{value},"session":{value},"entry":{value}}}"#),
+        ));
+        cases.push((
+            client::MSG_AGENT_RETRY,
+            format!(r#"{{"req":1,"session":1,"entry":{value}}}"#),
+        ));
+        cases.push((
+            client::MSG_SPAWN_AGENT,
+            format!(r#"{{"req":1,"command":"a","suggestions":{value}}}"#),
+        ));
+        cases.push((
+            client::MSG_AGENT_CHOOSE,
+            format!(r#"{{"req":1,"session":1,"suggestions":{value}}}"#),
+        ));
+        cases.push((
+            client::MSG_AGENT_RESTART,
+            format!(r#"{{"req":1,"session":1,"command":"a","suggestions":{value}}}"#),
+        ));
+    }
+    // A value of `suggestions` other than `on` and `off` is refused.
+    for (msg_type, payload) in [
+        (client::MSG_SPAWN_AGENT, r#"{"req":1,"command":"a","suggestions":"later"}"#),
+        (client::MSG_AGENT_CHOOSE, r#"{"req":1,"session":1,"suggestions":"OFF"}"#),
+        (client::MSG_AGENT_RESTART, r#"{"req":1,"session":1,"suggestions":""}"#),
+    ] {
+        let frame = Frame {
+            msg_type,
+            payload: payload.as_bytes().to_vec(),
+        };
+        let error = client::ToCore::decode(&frame).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{error}");
     }
     let decoders = decoders();
     for (msg_type, payload) in cases {

@@ -407,6 +407,9 @@ impl<L: EventLoop> Core<L> {
             ToCore::AgentDismissPlan(dismiss) => {
                 self.client_agent_command(client, AgentCommand::dismiss_plan(dismiss))
             }
+            ToCore::AgentRetry(retry) => {
+                self.client_agent_command(client, AgentCommand::retry(retry))
+            }
         }
     }
 

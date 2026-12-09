@@ -675,7 +675,8 @@ impl Session {
                         (Some(conversation), _) => Agent::continuing(conversation),
                     }
                     .keeping(super::kept::spawn_store(spawn))
-                    .offering(spawn.terminals.then_some(&spawn.env)),
+                    .offering(spawn.terminals.then_some(&spawn.env))
+                    .suggesting(spawn.suggestions),
                 )),
                 0,
                 0,
@@ -2290,6 +2291,7 @@ mod tests {
                     args: Vec::new(),
                     env: Default::default(),
                     terminals: false,
+                    suggestions: Default::default(),
                 },
                 cwd: "/w".into(),
             },

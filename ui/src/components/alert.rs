@@ -10,13 +10,29 @@
 //! (a command in the monospace font on a line of its own). It takes no
 //! focus. shadcn clamps the title to one line; here it wraps, since an
 //! app's titles name a failure and its cause and are read whole.
+//!
+//! `AlertAction` (shadcn's action slot): outline `sm` buttons at the
+//! alert's top end, in the owner's order, each a keyboard stop through the
+//! focus handle the owner passes (enter, space or a primary press
+//! activates it) and asking the owner for its action by key
+//! (`on_action`), so a press names the action the person saw even when the
+//! alert is rebuilt. shadcn's slot is absolute (`top-2.5 right-3`) over an
+//! alert padded `pr-18` for one small button; here it is the row's last
+//! item at the same place, since gpui can't pad the text by the slot's
+//! measured width, and an absolute slot of several buttons would cover the
+//! title.
+
+use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, FontWeight, Hsla, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div, rems,
+    AnyElement, App, ElementId, FocusHandle, FontWeight, Hsla, IntoElement, ParentElement, RenderOnce, SharedString,
+    Styled, Window, div, rems,
 };
 use gpui::InteractiveElement;
 
+use crate::components::{Button, ItemKey};
 use crate::icon::Icon;
+use crate::style::{ButtonSize, ButtonVariant};
 use crate::theme::{ActiveTheme, Tokens};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -58,29 +74,83 @@ pub fn alert_style(variant: AlertVariant, t: &Tokens) -> AlertStyle {
     }
 }
 
+/// One button of an alert's action slot (shadcn's `AlertAction` holding a
+/// `Button variant=outline size=sm`).
+pub struct AlertAction {
+    pub key: ItemKey,
+    pub label: SharedString,
+    pub focus: Option<FocusHandle>,
+}
+
+impl AlertAction {
+    /// An action keyed by its label.
+    pub fn new(label: impl Into<SharedString>) -> Self {
+        let label = label.into();
+        Self { key: ItemKey::new(label.clone()), label, focus: None }
+    }
+
+    pub fn key(mut self, key: impl Into<ItemKey>) -> Self {
+        self.key = key.into();
+        self
+    }
+
+    /// The handle that makes the button a keyboard stop.
+    pub fn focus(mut self, handle: &FocusHandle) -> Self {
+        self.focus = Some(handle.clone());
+        self
+    }
+}
+
+type OnAction = Rc<dyn Fn(&ItemKey, &mut Window, &mut App) + 'static>;
+
 #[derive(IntoElement)]
 pub struct Alert {
+    id: ElementId,
     title: Option<SharedString>,
     icon: Icon,
     variant: AlertVariant,
+    actions: Vec<AlertAction>,
+    on_action: Option<OnAction>,
     children: Vec<AnyElement>,
 }
 
 impl Alert {
     /// An alert with lucide `circle-alert`.
     pub fn new(title: impl Into<SharedString>) -> Self {
-        Self {
-            title: Some(title.into()),
-            icon: Icon::CircleAlert,
-            variant: AlertVariant::Default,
-            children: Vec::new(),
-        }
+        Self { title: Some(title.into()), ..Self::untitled() }
     }
 
     /// An alert with no title: its icon and the description alone
     /// (shadcn's `AlertTitle` is optional).
     pub fn untitled() -> Self {
-        Self { title: None, icon: Icon::CircleAlert, variant: AlertVariant::Default, children: Vec::new() }
+        Self {
+            id: "alert".into(),
+            title: None,
+            icon: Icon::CircleAlert,
+            variant: AlertVariant::Default,
+            actions: Vec::new(),
+            on_action: None,
+            children: Vec::new(),
+        }
+    }
+
+    /// The id its action buttons are tracked under, unique among the
+    /// alerts of one list that hold actions.
+    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
+        self.id = id.into();
+        self
+    }
+
+    /// A button in the action slot, after those given before.
+    pub fn action(mut self, action: AlertAction) -> Self {
+        self.actions.push(action);
+        self
+    }
+
+    /// Called with the pressed action's key.
+    pub fn on_action(mut self, on_action: impl Fn(&ItemKey, &mut Window, &mut App) + 'static) -> Self {
+        self.on_action = Some(Rc::new(on_action));
+        self
     }
 
     pub fn icon(mut self, icon: Icon) -> Self {
@@ -109,6 +179,37 @@ impl RenderOnce for Alert {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = &cx.ui_theme();
         let style = alert_style(self.variant, t);
+        let on_action = self.on_action;
+        let buttons: Vec<_> = self
+            .actions
+            .into_iter()
+            .enumerate()
+            .map(|(ix, action)| {
+                let id = ElementId::NamedInteger("alert-action".into(), ix as u64);
+                let mut button = Button::new(id, action.label).variant(ButtonVariant::Outline).size(ButtonSize::Sm);
+                if let Some(handle) = action.focus.as_ref() {
+                    button = button.focus(handle);
+                }
+                if let Some(on_action) = on_action.clone() {
+                    let key = action.key;
+                    button = button.on_click(move |_, window, cx| on_action(&key, window, cx));
+                }
+                div().debug_selector(move || format!("alert-action-{ix}")).flex_none().child(button)
+            })
+            .collect();
+        // The slot at `top-2.5 right-3`: the alert's padding less 0.125rem
+        // above and 0.25rem at the end.
+        let actions = (!buttons.is_empty()).then(|| {
+            div()
+                .id(self.id)
+                .debug_selector(|| "alert-actions".into())
+                .flex()
+                .flex_none()
+                .gap_2()
+                .mt(rems(-0.125))
+                .mr(rems(-0.25))
+                .children(buttons)
+        });
         // rounded-lg border px-4 py-3 text-sm, a 1rem icon column and
         // gap-x-3 gap-y-0.5.
         div()
@@ -143,6 +244,7 @@ impl RenderOnce for Alert {
                     }))
                     .child(div().flex().flex_col().gap_1().text_color(style.description).children(self.children)),
             )
+            .children(actions)
     }
 }
 
@@ -180,5 +282,54 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("alert").is_some());
         assert!(cx.debug_bounds("alert-title").is_none());
+    }
+
+    struct WithActions {
+        retry: gpui::FocusHandle,
+        fresh: gpui::FocusHandle,
+        asked: Rc<std::cell::RefCell<Vec<ItemKey>>>,
+    }
+
+    impl gpui::Render for WithActions {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let asked = self.asked.clone();
+            div().w(gpui::px(480.)).child(
+                Alert::new("Rate limit reached")
+                    .variant(AlertVariant::Destructive)
+                    .description("Try again in a few minutes.")
+                    .action(AlertAction::new("Retry").key("retry").focus(&self.retry))
+                    .action(AlertAction::new("New conversation").key("new").focus(&self.fresh))
+                    .on_action(move |key, _, _| asked.borrow_mut().push(key.clone())),
+            )
+        }
+    }
+
+    /// The spec's "Alert actions": the buttons sit at the alert's top end
+    /// after its text, in the owner's order; enter on a focused one and a
+    /// press on another ask the owner by key.
+    #[test]
+    fn an_alerts_actions_ask_the_owner_by_key() {
+        let mut app = crate::test_support::app();
+        let asked = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let asked2 = asked.clone();
+        let (host, cx) = app.add_window_view(move |_, cx| WithActions {
+            retry: cx.focus_handle(),
+            fresh: cx.focus_handle(),
+            asked: asked2,
+        });
+        cx.run_until_parked();
+        let title = cx.debug_bounds("alert-title").expect("the title");
+        let retry = cx.debug_bounds("alert-action-0").expect("Retry shows");
+        let fresh = cx.debug_bounds("alert-action-1").expect("New conversation shows");
+        assert!(title.right() <= retry.left(), "the slot after the text: {title:?}, {retry:?}");
+        assert!(retry.right() <= fresh.left(), "in the owner's order");
+        assert!(retry.top() < title.bottom(), "at the alert's top");
+        let handle = host.read_with(cx, |host, _| host.retry.clone());
+        cx.update(|window, _| handle.focus(window));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        assert_eq!(*asked.borrow(), [ItemKey::from("retry")]);
+        cx.simulate_click(fresh.center(), gpui::Modifiers::none());
+        assert_eq!(*asked.borrow(), [ItemKey::from("retry"), ItemKey::from("new")]);
     }
 }

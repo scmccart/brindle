@@ -1,25 +1,40 @@
 use brindle_remote_protocol::serde_json::Value;
 use brindle_transcript::{
-    Attachment, Event, HoldReason, MAX_ATTACHMENTS, NoticeLevel, NoticeWeight, PermissionOutcome, Slot,
-    StopReason, TurnState, clean,
+    Attachment, Entry, EntryId, Event, Failure as FailureRecord, HoldReason, MAX_ATTACHMENTS, NoticeLevel,
+    NoticeWeight, PermissionOutcome, Severity, Slot, StopReason, TurnState, clean,
 };
 
+use crate::acp::air::AirRecord;
 use crate::acp::envelope::RpcError;
-use crate::acp::forms::{Failure, Request};
+use crate::acp::forms::{Answered, Failure, Request};
 use crate::acp::limits::MAX_PROMPT;
 
 use super::lifecycle::{Ending, Phase};
 use super::text::bound;
-use super::{Moment, Refused, Step, attach, queues_early};
+use super::{Moment, Refused, Step, attach, failures, queues_early};
 
 impl Step<'_> {
     pub(super) fn prompted(&mut self, result: Result<Value, &RpcError>) {
         match result {
             Ok(result) => match self.s.rpc.dialect().prompt_result(&result) {
-                Ok(StopReason::Other { name }) => self.end_turn(Ending::Stop(StopReason::Other {
-                    name: bound(clean(&name)),
-                })),
-                Ok(stop) => self.end_turn(Ending::Stop(stop)),
+                Ok(Answered { stop, failure }) => {
+                    let stop = match stop {
+                        StopReason::Other { name } => StopReason::Other {
+                            name: bound(clean(&name)),
+                        },
+                        stop @ (StopReason::EndTurn
+                        | StopReason::MaxTokens
+                        | StopReason::MaxTurnRequests
+                        | StopReason::Refusal
+                        | StopReason::Cancelled) => stop,
+                    };
+                    // The entry first, then the turn's end (decision 7).
+                    let ending = answer_ending(stop, &failure);
+                    if let AirRecord::Read(failure) = failure {
+                        self.record_failure(failure);
+                    }
+                    self.end_turn(ending);
+                }
                 Err(_) => self.end_turn(Ending::Failed(
                     "the agent's answer to the prompt isn't one Brindle can read".to_owned(),
                 )),
@@ -64,6 +79,11 @@ impl Step<'_> {
             return;
         };
         let session = session.clone();
+        // A sent prompt makes the predicted one stale
+        // (`agents-air-extensions`, decision 8).
+        if self.s.transcript.suggestion().is_some() {
+            self.emit(Event::Suggested { text: None });
+        }
         // The parts are built at send time (OpenSpec change
         // `agents-prompt-context`, decision 6): a queued prompt may go long
         // after it was attached, to another agent than the one it was
@@ -130,6 +150,38 @@ impl Step<'_> {
             }
             Slot::Waiting { .. } | Slot::Held { .. } => Err(Refused::AlreadyQueued),
         }
+    }
+
+    /// `AGENT_RETRY` (OpenSpec change `agents-air-extensions`, decision
+    /// 13): user entry `entry`'s text and attachments sent again as a new
+    /// prompt, its new user entry one more reference to the kept files.
+    /// Refused, saying why, unless the entry is a user entry the log holds,
+    /// the agent is ready, no turn runs and the slot is empty.
+    pub(super) fn retry(&mut self, entry: EntryId) -> Result<(), Refused> {
+        let (text, attachments) = match self.s.transcript.entry(entry) {
+            Some(Entry::User { text, attachments }) => (text.clone(), attachments.clone()),
+            Some(
+                Entry::Agent { .. }
+                | Entry::Thought { .. }
+                | Entry::Relayed { .. }
+                | Entry::Tool { .. }
+                | Entry::Permission { .. }
+                | Entry::Notice { .. }
+                | Entry::Failure(_)
+                | Entry::Compaction { .. },
+            )
+            | None => return Err(Refused::NotAPrompt { entry }),
+        };
+        self.readiness()?;
+        if self.running() {
+            return Err(Refused::TurnRunning);
+        }
+        match self.s.transcript.slot() {
+            Slot::Empty => {}
+            Slot::Waiting { .. } | Slot::Held { .. } => return Err(Refused::AlreadyQueued),
+        }
+        self.send_prompt(text, attachments);
+        Ok(())
     }
 
     pub(super) fn unqueue(&mut self) -> Result<(), Refused> {
@@ -216,6 +268,22 @@ impl Step<'_> {
 /// Why a waiting prompt is held when its turn ends as `ending` (decision
 /// 10). A `cancelled` stop the user didn't ask for (Codex ends a turn so
 /// after a rejected permission) is a stop reason, not the user's cancel.
+/// How a prompt's answer with stop reason `stop` and AIR's `failure` ends
+/// the turn (OpenSpec change `agents-air-extensions`, decision 7): an error
+/// record fails it with its title, so a waiting prompt is held as after a
+/// JSON-RPC error; a warning ends it by its stop reason; a record Brindle
+/// couldn't read fails it, so nothing is sent after a failure unseen.
+pub(super) fn answer_ending(stop: StopReason, failure: &AirRecord<FailureRecord>) -> Ending {
+    match failure {
+        AirRecord::Absent => Ending::Stop(stop),
+        AirRecord::Read(record) => match record.severity {
+            Severity::Error => Ending::Failed(failures::bounded(record.clone()).title),
+            Severity::Warning => Ending::Stop(stop),
+        },
+        AirRecord::Unread { .. } => Ending::Failed(failures::UNREAD_FAILURE.to_owned()),
+    }
+}
+
 fn hold_reason(ending: &Ending, cancelling: bool) -> HoldReason {
     match ending {
         // Reached only when the agent isn't ready.

@@ -816,7 +816,7 @@ impl ChatModel {
     pub fn open_row(&self) -> Option<(EntryId, usize)> {
         match self.sheet {
             ZoneSheet::Attachment { entry, index } => Some((entry, index)),
-            ZoneSheet::Closed | ZoneSheet::Tool { .. } | ZoneSheet::Relayed { .. } => None,
+            ZoneSheet::Closed | ZoneSheet::Tool { .. } | ZoneSheet::Relayed { .. } | ZoneSheet::Compaction { .. } => None,
         }
     }
 
@@ -832,6 +832,8 @@ impl ChatModel {
         let fits = match sheet {
             ZoneSheet::Tool { entry } => matches!(self.held(entry), Some(Entry::Tool { .. })),
             ZoneSheet::Relayed { entry } => matches!(self.held(entry), Some(Entry::Relayed { .. })),
+            // A compaction with a summary (`agents-air-extensions`).
+            ZoneSheet::Compaction { entry } => self.compaction_summary(entry).is_some(),
             // An attachment opens through its row's press.
             ZoneSheet::Attachment { .. } | ZoneSheet::Closed => false,
         };

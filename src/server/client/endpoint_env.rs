@@ -70,7 +70,9 @@ pub fn start_of(message: &ToCore) -> Option<Start> {
         | ToCore::AgentFindFiles(_)
         | ToCore::FindDirs(_)
         | ToCore::AgentSetTitle(_)
-        | ToCore::AgentDismissPlan(_) => None,
+        | ToCore::AgentDismissPlan(_)
+        // A retry sends a prompt to the running agent; it starts nothing.
+        | ToCore::AgentRetry(_) => None,
     }
 }
 
@@ -201,7 +203,8 @@ pub fn over_endpoint(message: &ToCore, endpoint: &EndpointEnv) -> Option<(ToCore
         | ToCore::AgentFindFiles(_)
         | ToCore::FindDirs(_)
         | ToCore::AgentSetTitle(_)
-        | ToCore::AgentDismissPlan(_) => return None,
+        | ToCore::AgentDismissPlan(_)
+        | ToCore::AgentRetry(_) => return None,
     };
     Some((message, fallback))
 }
@@ -269,7 +272,7 @@ mod tests {
     }
 
     fn restart(env: BTreeMap<String, String>) -> AgentRestart {
-        AgentRestart { req: 3, session: 7, command: "agy".into(), args: vec!["acp".into()], env, terminals: true }
+        AgentRestart { req: 3, session: 7, command: "agy".into(), args: vec!["acp".into()], env, terminals: true, suggestions: Default::default() }
     }
 
     /// Every `ToCore` variant, one each.
@@ -320,6 +323,7 @@ mod tests {
             (ToCore::AgentRestart(restart(BTreeMap::new())), Some(Start::Program)),
             (ToCore::AgentLogin(AgentLogin { req: 1, session: 1, method: "m".into() }), None),
             (ToCore::AgentFetch(AgentFetch { req: 1, session: 1, before: 9, max_bytes: 1024 }), None),
+            (ToCore::AgentRetry(client::AgentRetry { req: 1, session: 1, entry: 1 }), None),
         ]
     }
 

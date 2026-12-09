@@ -33,7 +33,8 @@ impl Transcript {
     /// [`TEXT_CHUNK`] bytes and a permission's outcome as its `Answered`,
     /// the slot's `Queue` when it isn't empty, the `Conversation` when there
     /// is one, then `Turn` and `Agent`, then `Commands` and `Options` when
-    /// each isn't empty.
+    /// each isn't empty, each plan's `Plan`, and the predicted prompt's
+    /// `Suggested` when there is one.
     pub fn replay(&self) -> Vec<Event> {
         self.replay_from(0)
     }
@@ -46,7 +47,8 @@ impl Transcript {
     /// `agents-tool-content`, design decision 15); then a `Window` naming
     /// how many kept entries precede them. Everything that isn't an entry
     /// (the slot, the conversation, the turn, the agent's state, its
-    /// commands and options) is in every page, outside the budget. A log that fits the budget pages as its `replay()`.
+    /// commands, options and plans, and the predicted prompt) is in every
+    /// page, after the window and outside the budget. A log that fits the budget pages as its `replay()`.
     pub fn page(&self, budget: usize) -> Vec<Event> {
         let mut start = self.entries.len() - self.newest_within(self.entries.len(), budget);
         for (index, kept) in self.entries.iter().enumerate() {
@@ -127,6 +129,9 @@ impl Transcript {
             | Event::Options { .. }
             | Event::Plan { .. }
             | Event::PlanRemoved { .. }
+            | Event::Revised { .. }
+            | Event::Compacted { .. }
+            | Event::Suggested { .. }
             | Event::Window { .. } => None,
         }) else {
             return match self.window {
@@ -284,6 +289,11 @@ impl Transcript {
         for plan in &self.plans {
             emit(Event::Plan { plan: plan.clone() })?;
         }
+        if let Some(text) = &self.suggestion {
+            emit(Event::Suggested {
+                text: Some(text.clone()),
+            })?;
+        }
         Ok(())
     }
 }
@@ -325,9 +335,28 @@ fn replay_entry(id: EntryId, entry: &Entry, events: &mut Vec<Event>) {
         Entry::Agent { text, citations } => replay_agent(id, text, citations, events),
         Entry::Thought { text } => replay_text(id, text, |text| Entry::Thought { text }, events),
         Entry::Relayed { text } => replay_text(id, text, |text| Entry::Relayed { text }, events),
+        Entry::Compaction {
+            compaction,
+            status,
+            facts,
+            error,
+            summary,
+        } => replay_text(
+            id,
+            summary,
+            |summary| Entry::Compaction {
+                compaction: compaction.clone(),
+                status: status.clone(),
+                facts: facts.clone(),
+                error: error.clone(),
+                summary,
+            },
+            events,
+        ),
         Entry::Permission {
             call,
             title,
+            description,
             options,
             outcome,
         } => {
@@ -336,6 +365,7 @@ fn replay_entry(id: EntryId, entry: &Entry, events: &mut Vec<Event>) {
                 entry: Entry::Permission {
                     call: call.clone(),
                     title: title.clone(),
+                    description: description.clone(),
                     options: options.clone(),
                     outcome: None,
                 },
@@ -357,6 +387,7 @@ fn replay_entry(id: EntryId, entry: &Entry, events: &mut Vec<Event>) {
             locations,
             input,
             result,
+            hint,
         } => {
             // The entry without its content, then its items in the pieces
             // the live split sends (`agents-event-bounds` decision 2), each
@@ -374,6 +405,7 @@ fn replay_entry(id: EntryId, entry: &Entry, events: &mut Vec<Event>) {
                     locations: locations.clone(),
                     input: input.clone(),
                     result: result.clone(),
+                    hint: hint.clone(),
                 },
             });
             let mut from = 0usize;
@@ -386,7 +418,7 @@ fn replay_entry(id: EntryId, entry: &Entry, events: &mut Vec<Event>) {
                 from += piece.len();
             }
         }
-        Entry::Notice { .. } => events.push(Event::Added {
+        Entry::Notice { .. } | Entry::Failure(_) => events.push(Event::Added {
             id,
             entry: entry.clone(),
         }),
@@ -697,6 +729,7 @@ mod tests {
                     Entry::Permission {
                         call,
                         title,
+                        description: None,
                         options,
                         outcome: None
                     }

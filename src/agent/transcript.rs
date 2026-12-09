@@ -16,6 +16,15 @@ pub use brindle_transcript::{
 pub use brindle_transcript::SessionDetails;
 /// The agent's plans (OpenSpec change `agents-plans`).
 pub use brindle_transcript::{ItemStatus, Plan, PlanBody, Priority};
+/// AIR's failure records, compactions, tool hints and mode kinds (OpenSpec
+/// change `agents-air-extensions`).
+pub use brindle_transcript::{
+    CompactionFacts, CompactionStatus, CompactionTrigger, FailureAction, FailureCategory, ModeKind, Severity, ToolHint,
+};
+/// What the zone's tests build AIR's records with; the app reads them
+/// inside an [`Entry`] or a [`SessionOption`].
+#[cfg(test)]
+pub use brindle_transcript::{Failure, SkillMark};
 /// A plan's item, which the tests build; the app reads them inside a
 /// [`Plan`].
 #[cfg(test)]

@@ -10,11 +10,10 @@ use brindle_remote_protocol::serde_json::Value;
 
 use super::envelope::{BadParams, Id, RpcError};
 use super::forms::{
-    Continued, Failure, Initialized, Listing, Methods, NewSession, NotificationKind, Offered, OfferedOption, OptionKey,
+    Answered, Continued, Failure, Initialized, Listing, Methods, NewSession, NotificationKind, Offered, OfferedOption, OptionKey,
     PermissionRequest, Request, RequestKind, SessionUpdate, TerminalMethod, TerminalRequest,
 };
 use super::v1;
-use brindle_transcript::StopReason;
 
 /// An ACP protocol version Brindle speaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,7 +152,9 @@ impl Dialect {
         }
     }
 
-    pub fn prompt_result(self, result: &Value) -> Result<StopReason, BadParams> {
+    /// A prompt's answer: its stop reason and the failure record it carries
+    /// (OpenSpec change `agents-air-extensions`, decision 7).
+    pub fn prompt_result(self, result: &Value) -> Result<Answered, BadParams> {
         match self {
             Self::V1 => v1::decode::prompt_result(result),
         }

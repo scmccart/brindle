@@ -39,6 +39,8 @@
 //! [`release_over`] says it landed on). A release anywhere else does
 //! nothing.
 //!
+//! Brindle addition (G21): `MenuItem::mark`, muted words at an item's end in `DropdownMenuShortcut`'s place and look (a recommended choice's `Recommended`).
+//!
 //! [`ContextMenu`]: crate::components::context_menu::ContextMenu
 //! [`DropdownMenu`]: crate::components::dropdown_menu::DropdownMenu
 //! [`Select`]: crate::components::select::Select
@@ -87,13 +89,32 @@ pub struct MenuItem {
     /// keeps room at its end for the indicator, a check drawn when `true`;
     /// `None` for a plain item.
     pub checked: Option<bool>,
+    /// Muted words at the item's end in a shortcut's place and look (a
+    /// choice's `Recommended`; Brindle addition G21).
+    pub mark: Option<SharedString>,
 }
 
 impl MenuItem {
     /// An item labelled, and keyed, `label`.
     pub fn new(label: impl Into<SharedString>) -> Self {
         let label = label.into();
-        Self { key: ItemKey::new(label.clone()), label, description: None, shortcut: None, disabled: false, checked: None }
+        Self {
+            key: ItemKey::new(label.clone()),
+            label,
+            description: None,
+            shortcut: None,
+            disabled: false,
+            checked: None,
+            mark: None,
+        }
+    }
+
+    /// Muted words at the item's end, where `DropdownMenuShortcut` sits and
+    /// as it looks (`text-muted-foreground ml-auto text-xs`, the highlight's
+    /// foreground while highlighted).
+    pub fn mark(mut self, mark: impl Into<SharedString>) -> Self {
+        self.mark = Some(mark.into());
+        self
     }
 
     /// A radio item of a group, checked when it is the group's value.
@@ -630,10 +651,27 @@ fn item_row(item: &MenuItem, highlighted: bool, style: &MenuStyle) -> Div {
         )
         // `ml-auto`, with room before the keys.
         .when_some(item.shortcut.clone(), |d, keys| d.child(Kbd::new(keys).ml_auto().pl_4()))
+        // The mark in the shortcut's place and look (G21); `tracking-widest`
+        // is left out, as gpui 0.2.2 has no letter spacing.
+        .when_some(item.mark.clone(), |d, mark| {
+            let color = if highlighted { style.highlight_foreground } else { style.muted };
+            d.child(
+                div()
+                    .debug_selector(|| "ui-menu-mark".into())
+                    .flex_none()
+                    .ml_auto()
+                    .pl_4()
+                    .text_size(style.description_size)
+                    .text_color(color)
+                    .child(mark),
+            )
+        })
         // A radio item's indicator at the end (`absolute right-2`, the
         // item keeping `pr-8` for it): a `size-4` check when it is checked.
+        // After a mark, the mark took the free space.
         .when_some(item.checked, |d, checked| {
-            d.child(div().flex_none().ml_auto().size(rems(1.)).when(checked, |d| {
+            let after_mark = item.mark.is_some();
+            d.child(div().flex_none().when(!after_mark, |d| d.ml_auto()).size(rems(1.)).when(checked, |d| {
                 d.debug_selector(|| "ui-menu-check".into()).child(IconElement::new(Icon::Check).size(rems(1.)))
             }))
         })
@@ -917,6 +955,10 @@ mod tests {
         let item = MenuItem::new("toolbox").description("toolbox container · dev").shortcut("ctrl-alt-3");
         assert_eq!(item.description.as_ref().map(|s| s.as_ref()), Some("toolbox container · dev"));
         assert_eq!(item.shortcut.as_ref().map(|s| s.as_ref()), Some("ctrl-alt-3"));
+        assert_eq!(item.mark, None);
+        let marked = MenuItem::new("Opus").mark("Recommended");
+        assert_eq!(marked.mark.as_ref().map(|s| s.as_ref()), Some("Recommended"));
+        assert_eq!(marked.label.as_ref(), "Opus", "the mark is no part of the label typeahead reads");
         let entry: MenuEntry = item.disabled(true).into();
         assert!(!entry.is_enabled());
         let shared: MenuEntry = SharedString::from("fish").into();

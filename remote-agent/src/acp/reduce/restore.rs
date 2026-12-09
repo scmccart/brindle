@@ -14,7 +14,7 @@ use brindle_remote_protocol::serde_json::{self, Value, json};
 use brindle_transcript::{AgentState, NoticeLevel, NoticeWeight, OptionCategory, OptionControl, SessionOption, StartStage};
 
 use super::lifecycle::{Applied, Greeting, Phase};
-use super::options::Compare;
+use super::options::{Compare, default_met};
 use super::{Moment, Step};
 
 /// An option's value as last in effect in the conversation (decision 5):
@@ -123,6 +123,10 @@ pub(super) fn resolve_kept(options: &[SessionOption], kept: &KeptValue) -> Resul
         (OptionControl::Select { current, choices }, OptionValue::Choice { value }) => {
             if choices.iter().any(|choice| choice.value == *value) {
                 Ok(current == value)
+            } else if default_met(option, &kept.value) {
+                // The agent dropped its `default` row for a recommendation
+                // (`agents-air-extensions`, decision 4): already met.
+                Ok(true)
             } else {
                 Err(no_choice())
             }
@@ -261,10 +265,13 @@ mod tests {
                         name: (*name).into(),
                         description: None,
                         group: None,
+                        efforts: None,
+                        mode: None,
                     })
                     .collect(),
             },
             default: None,
+            recommended: None,
         }
     }
 
@@ -276,6 +283,7 @@ mod tests {
             category: OptionCategory::Other { name: "speed".into() },
             kind: OptionControl::Toggle { on },
             default: None,
+            recommended: None,
         }
     }
 

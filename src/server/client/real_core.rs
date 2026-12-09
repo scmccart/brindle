@@ -509,6 +509,7 @@ impl RealCore {
             options: Vec::new(),
             terminals: true,
             cwd_required: false,
+            suggestions: crate::config::Suggestions::On,
         }
     }
 

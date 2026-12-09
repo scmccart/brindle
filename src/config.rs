@@ -376,6 +376,32 @@ fn transcript<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Trans
     Transcript::read(deserializer)
 }
 
+/// Whether agents are asked for a predicted next prompt and agent zones
+/// show it (`[agent]`'s `prompt_suggestions`, OpenSpec change
+/// `agents-air-extensions` decision 8): each prediction costs the agent one
+/// more model request per turn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Suggestions {
+    #[default]
+    On,
+    Off,
+}
+
+impl Suggestions {
+    fn read<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = toml::Value::deserialize(deserializer)?;
+        match value.as_bool() {
+            Some(true) => Ok(Self::On),
+            Some(false) => Ok(Self::Off),
+            None => Err(serde::de::Error::custom(format!("agent.prompt_suggestions is `true` or `false`, not {value}"))),
+        }
+    }
+}
+
+fn prompt_suggestions<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Suggestions>, D::Error> {
+    Suggestions::read(deserializer).map(Some)
+}
+
 /// A removed key, set to anything: `true`, so parsing names it as ignored.
 fn removed<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
     serde::de::IgnoredAny::deserialize(deserializer)?;
@@ -405,6 +431,12 @@ pub struct AgentConfig {
     /// Which of Brindle's own notices the conversation draws.
     #[serde(deserialize_with = "transcript")]
     pub transcript: Transcript,
+    /// Whether agents predict the next prompt and zones show it, as
+    /// written; `None` when the key is absent, which is on
+    /// ([`AgentConfig::suggestions`]). Only a written value reaches Codex's
+    /// own switch (`AgentSpawnRequest::suggesting`).
+    #[serde(deserialize_with = "prompt_suggestions")]
+    pub prompt_suggestions: Option<Suggestions>,
     /// Where a local agent's attached text is kept (OpenSpec change
     /// `agents-prompt-context`, decision 1); `None` is the terminal server's
     /// cache directory. A remote profile's is its remote's
@@ -428,6 +460,7 @@ impl Default for AgentConfig {
             removed_tool_details_when_done: false,
             plan_details: Shown::Closed,
             transcript: Transcript::Normal,
+            prompt_suggestions: None,
             attachments_dir: None,
             attachments_keep_days: ATTACHMENTS_KEEP_DAYS,
         }
@@ -435,6 +468,12 @@ impl Default for AgentConfig {
 }
 
 impl AgentConfig {
+    /// Whether agents predict the next prompt and zones show it: on unless
+    /// `prompt_suggestions = false` is written.
+    pub fn suggestions(&self) -> Suggestions {
+        self.prompt_suggestions.unwrap_or_default()
+    }
+
     /// The keep time, as normalized (0–3650).
     pub fn keep_days(&self) -> u32 {
         u32::try_from(self.attachments_keep_days.clamp(0, MAX_ATTACHMENTS_KEEP_DAYS)).unwrap_or_default()
@@ -1895,6 +1934,7 @@ mod tests {
             removed_tool_details_when_done: false,
             plan_details: Shown::Closed,
             transcript: Transcript::Normal,
+            prompt_suggestions: None,
             attachments_dir: None,
             attachments_keep_days: 14,
         };
@@ -1942,6 +1982,27 @@ mod tests {
         for bad in ["\"loud\"", "true"] {
             let err = format!("{:#}", parsed(&format!("[agent]\ntranscript = {bad}")).unwrap_err());
             assert!(err.contains("agent.transcript") && err.contains("`quiet`, `normal` or `verbose`"), "{err}");
+        }
+    }
+
+    /// `agents-air-extensions` 4.7: `[agent] prompt_suggestions` defaults
+    /// to on, takes `false`, and names the key and its values when given
+    /// another type.
+    #[test]
+    fn agent_prompt_suggestions_default_on_and_take_a_bool() {
+        let agent = |text: &str| parsed(text).unwrap().agent;
+        assert_eq!(agent("[agent]").suggestions(), Suggestions::On);
+        assert_eq!(agent(DEFAULT_CONFIG).suggestions(), Suggestions::On);
+        assert_eq!(agent("[agent]\nprompt_suggestions = false").suggestions(), Suggestions::Off);
+        assert_eq!(agent("[agent]\nprompt_suggestions = true").suggestions(), Suggestions::On);
+        // Whether it was written, which only Codex's switch reads: the
+        // default config leaves the key commented out.
+        assert_eq!(agent("[agent]").prompt_suggestions, None);
+        assert_eq!(agent(DEFAULT_CONFIG).prompt_suggestions, None);
+        assert_eq!(agent("[agent]\nprompt_suggestions = true").prompt_suggestions, Some(Suggestions::On));
+        for bad in ["\"off\"", "0"] {
+            let err = format!("{:#}", parsed(&format!("[agent]\nprompt_suggestions = {bad}")).unwrap_err());
+            assert!(err.contains("agent.prompt_suggestions") && err.contains("`true` or `false`"), "{err}");
         }
     }
 

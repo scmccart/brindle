@@ -1,0 +1,1 @@
+{"entry":{"actions":["retry","login","new_session"],"category":"limit","details":"Resets at 6 pm.","incident":"p1:error","reason":"rate_limit","revision":1,"severity":"error","title":"You've hit your usage limit.","type":"failure"},"event":"added","id":11}

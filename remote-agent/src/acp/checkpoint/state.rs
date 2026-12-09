@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::time::Instant;
 
-use brindle_remote_protocol::client::StartingOption;
+use brindle_remote_protocol::client::{StartingOption, Suggestions};
 use brindle_remote_protocol::serde_json::{self, Map, Value, json};
 use brindle_transcript::{
     Attachment, Continuation, Conversation, Entry, EntryId, Event, ITEM_LIMIT, LoginMethod,
@@ -19,7 +19,8 @@ use crate::acp::limits::{
 };
 use crate::acp::reduce::{
     AfterLogin, AgentSession, Applied, BadRun, Greeting, KeptValue, Log, Login, Offer, OpenOutput, Phase, Replay,
-    Run, Process, RunKind, Start, Store, Terminal, Terminals, ToolBook, env_len, tool_index,
+    ReplayEnd, Run, Process, RunKind, StandardSeen, Start, Store, Terminal, Terminals, ToolBook, env_len,
+    tool_index,
 };
 use crate::acp::rpc::{Purpose, Rpc};
 
@@ -203,6 +204,10 @@ pub(super) fn write_state(
     if session.chose {
         state.value("chose", &json!(true))?;
     }
+    // Left out when on (`agents-air-extensions`, decision 8).
+    if session.suggestions == Suggestions::Off {
+        state.value("suggestions_off", &json!(true))?;
+    }
     // The options' keys and the modes last in effect (`agents-commands`,
     // decision 12), left out when empty.
     if !session.keys.is_empty() {
@@ -373,6 +378,7 @@ fn phase_value(phase: &Phase) -> Value {
             greeting,
             conversation,
             replay,
+            end,
         } => {
             let mut value = greeting_value("loading", greeting);
             value["conversation"] = json!(conversation);
@@ -382,6 +388,11 @@ fn phase_value(phase: &Phase) -> Value {
                     value["updates"] = json!(updates);
                 }
                 Replay::Shown => value["replay"] = json!("shown"),
+            }
+            // Left out while open (`agents-air-extensions`, decision 10).
+            match end {
+                ReplayEnd::Open => {}
+                ReplayEnd::Seen => value["replay_end"] = json!(true),
             }
             value
         }
@@ -771,6 +782,7 @@ pub(super) fn restore(
         Some(value) => value.as_bool().ok_or(Unreadable::Field { name }),
     };
     let (lists, chose) = (flag("lists")?, flag("chose")?);
+    let suggestions = if flag("suggestions_off")? { Suggestions::Off } else { Suggestions::On };
     let mut keys = BTreeMap::new();
     if let Some(stored) = state.get("option_keys") {
         for (id, key) in object(stored, "option_keys")? {
@@ -924,6 +936,7 @@ pub(super) fn restore(
                 outputs,
                 ..ToolBook::starting_at(tool_epoch)
             },
+            standard_seen: StandardSeen::default(),
         },
         phase,
         cwd,
@@ -931,6 +944,7 @@ pub(super) fn restore(
         methods,
         lists,
         chose,
+        suggestions,
         keys,
         modes,
         store,
@@ -1085,6 +1099,11 @@ fn restore_phase(phase: &Map<String, Value>) -> Result<Phase, Unreadable> {
                 },
                 "shown" => Replay::Shown,
                 _ => return Err(Unreadable::Field { name: "replay" }),
+            },
+            end: match phase.get("replay_end") {
+                None => ReplayEnd::Open,
+                Some(Value::Bool(true)) => ReplayEnd::Seen,
+                Some(_) => return Err(Unreadable::Field { name: "replay_end" }),
             },
         },
         "ready" => Phase::Ready {
@@ -1382,11 +1401,26 @@ mod tests {
                 greeting: greeting(Some("Copilot"), None, Continuation::Load),
                 conversation: "s1".into(),
                 replay: Replay::Muted { updates: 7 },
+                end: ReplayEnd::Open,
             },
             Phase::Loading {
                 greeting: greeting(None, None, Continuation::ResumeAndLoad),
                 conversation: "s1".into(),
                 replay: Replay::Shown,
+                end: ReplayEnd::Open,
+            },
+            // Past the replay's end (`agents-air-extensions`, decision 10).
+            Phase::Loading {
+                greeting: greeting(Some("claude-agent-acp"), None, Continuation::Load),
+                conversation: "s1".into(),
+                replay: Replay::Muted { updates: 3 },
+                end: ReplayEnd::Seen,
+            },
+            Phase::Loading {
+                greeting: greeting(None, None, Continuation::Load),
+                conversation: "s1".into(),
+                replay: Replay::Shown,
+                end: ReplayEnd::Seen,
             },
             Phase::Ready {
                 session: "s1".into(),
@@ -1543,6 +1577,7 @@ mod tests {
         // A choice out is kept as one.
         agent.step(Input::Command(Command::Choose {
             conversation: Some("c1".into()),
+            suggestions: Suggestions::On,
         }));
         assert!(agent.s.chose);
         assert!(agent.round_trip().chose);
@@ -1555,6 +1590,46 @@ mod tests {
             decode(&rebuild(&state, &partial), agent.now),
             Err(Unreadable::Field { name: "lists" })
         );
+    }
+
+    /// `agents-air-extensions` decision 8: the predictions' setting
+    /// round-trips, written only when off; `standard_seen` isn't kept.
+    /// Decision 10: a load's seen replay end round-trips, written only
+    /// when seen (`every_phase_round_trips` holds both ends).
+    #[test]
+    fn the_suggestions_setting_and_a_replays_end_round_trip() {
+        let mut agent = Agent::ready();
+        let (state, _) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        assert!(state.get("suggestions_off").is_none());
+        assert_eq!(agent.round_trip().suggestions, Suggestions::On);
+        agent.s.set_suggestions(Suggestions::Off);
+        agent.s.process.standard_seen = StandardSeen(true);
+        let (mut state, partial) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        assert_eq!(state["suggestions_off"], json!(true));
+        let restored = agent.round_trip();
+        assert_eq!(restored.suggestions, Suggestions::Off);
+        assert!(!restored.process.standard_seen.0);
+        state["suggestions_off"] = json!("yes");
+        assert_eq!(
+            decode(&rebuild(&state, &partial), agent.now),
+            Err(Unreadable::Field { name: "suggestions_off" })
+        );
+        // A loading phase's end.
+        let phase = |end| Phase::Loading {
+            greeting: greeting(None, None, Continuation::Load),
+            conversation: "s1".into(),
+            replay: Replay::Muted { updates: 2 },
+            end,
+        };
+        let open = phase_value(&phase(ReplayEnd::Open));
+        assert!(open.get("replay_end").is_none());
+        let seen = phase_value(&phase(ReplayEnd::Seen));
+        assert_eq!(seen["replay_end"], json!(true));
+        assert_eq!(restore_phase(seen.as_object().unwrap()), Ok(phase(ReplayEnd::Seen)));
+        assert_eq!(restore_phase(open.as_object().unwrap()), Ok(phase(ReplayEnd::Open)));
+        let mut odd = seen;
+        odd["replay_end"] = json!(false);
+        assert_eq!(restore_phase(odd.as_object().unwrap()), Err(Unreadable::Field { name: "replay_end" }));
     }
 
     /// OpenSpec change `agents-prompt-context`, decision 3: the store and

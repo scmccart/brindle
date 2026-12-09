@@ -1,4 +1,4 @@
-use brindle_remote_protocol::client::OptionValue;
+use brindle_remote_protocol::client::{OptionValue, Suggestions};
 use brindle_remote_protocol::serde_json::Value;
 use brindle_transcript::{
     AgentState, Continuation, Conversation, Event, HoldReason, NoticeLevel, NoticeWeight, PermissionOutcome, Slot,
@@ -37,11 +37,14 @@ pub enum Phase {
         log: Log,
     },
     /// `session/load` of conversation `conversation` is sent and not
-    /// answered: the agent replays it first, muted or shown.
+    /// answered: the agent replays it first, muted or shown, until `end`
+    /// says the replay is over (OpenSpec change `agents-air-extensions`,
+    /// decision 10).
     Loading {
         greeting: Greeting,
         conversation: String,
         replay: Replay,
+        end: ReplayEnd,
     },
     /// A new conversation's starting values are being set before the agent
     /// is ready in the ACP session `session` (OpenSpec change
@@ -141,6 +144,17 @@ pub enum Replay {
     Muted { updates: u64 },
     /// A fresh log takes it as ordinary updates.
     Shown,
+}
+
+/// Whether a load's replay is over (AIR's `loadReplayEnd`;
+/// `agents-air-extensions`, decision 10): until the agent says so it is
+/// `Open`, and every update is the replay's; once `Seen`, updates until the
+/// load's answer are applied as live ones and no longer counted. The load's
+/// answer still ends the phase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplayEnd {
+    Open,
+    Seen,
 }
 
 /// What `initialize` said that the agent's ready state and conversation
@@ -576,7 +590,7 @@ impl Step<'_> {
         let directories = self.directories();
         let (conversation, log) = match start {
             Start::New => {
-                let line = self.s.rpc.new_session(&self.s.cwd, &directories);
+                let line = self.s.rpc.new_session(&self.s.cwd, &directories, self.s.suggestions);
                 self.agent(AgentState::starting_in(StartStage::Opening));
                 self.s.phase = Phase::Creating { greeting };
                 self.out.stdin.extend(line);
@@ -589,7 +603,7 @@ impl Step<'_> {
         let line = match choose(log, greeting.continuation) {
             Choice::Resume => {
                 self.agent(AgentState::starting_in(StartStage::Continuing));
-                let line = self.s.rpc.resume(&conversation.id, &conversation.cwd, &directories);
+                let line = self.s.rpc.resume(&conversation.id, &conversation.cwd, &directories, self.s.suggestions);
                 self.s.phase = Phase::Resuming {
                     greeting,
                     conversation: conversation.id,
@@ -602,11 +616,12 @@ impl Step<'_> {
                     self.notice(NoticeLevel::Info, NoticeWeight::Normal, REPLAY_SHOWN.to_owned());
                 }
                 self.agent(AgentState::starting_in(StartStage::Continuing));
-                let line = self.s.rpc.load(&conversation.id, &conversation.cwd, &directories);
+                let line = self.s.rpc.load(&conversation.id, &conversation.cwd, &directories, self.s.suggestions);
                 self.s.phase = Phase::Loading {
                     greeting,
                     conversation: conversation.id,
                     replay,
+                    end: ReplayEnd::Open,
                 };
                 line
             }
@@ -645,11 +660,21 @@ impl Step<'_> {
     /// `AGENT_CHOOSE` (decision 1): in [`Phase::Choosing`] only, a
     /// conversation continues as a fresh log's does, by what the agent
     /// offers, or a new one starts.
-    pub(super) fn choose_conversation(&mut self, conversation: Option<String>) -> Result<(), Refused> {
+    pub(super) fn choose_conversation(
+        &mut self,
+        conversation: Option<String>,
+        suggestions: Suggestions,
+    ) -> Result<(), Refused> {
         let Phase::Choosing { greeting } = &self.s.phase else {
             return Err(Refused::NotChoosing);
         };
         let greeting = greeting.clone();
+        // A refused choice changes nothing; an accepted one starts as it
+        // says (`agents-air-extensions`, decision 8).
+        let accepted = conversation.as_ref().is_none_or(|id| id.len() <= MAX_LISTED_ID);
+        if accepted {
+            self.s.suggestions = suggestions;
+        }
         let start = match conversation {
             Some(id) if id.len() > MAX_LISTED_ID => {
                 return Err(Refused::TooLongToList {
@@ -739,6 +764,7 @@ impl Step<'_> {
                 greeting,
                 conversation,
                 replay,
+                ..
             } => {
                 let (notice, log) = match replay {
                     Replay::Muted { updates } => {
@@ -952,7 +978,7 @@ mod tests {
         let out = agent.step(Input::Spawned);
         assert_eq!(
             out.stdin,
-            b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"auth\":{\"terminal\":true},\"session\":{\"configOptions\":{\"boolean\":{}}},\"plan\":{}},\"clientInfo\":{\"name\":\"brindle\",\"version\":\"0.3.0\"}}}\n"
+            b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"auth\":{\"terminal\":true},\"session\":{\"configOptions\":{\"boolean\":{}},\"compaction\":{},\"promptSuggestions\":{}},\"plan\":{},\"_meta\":{\"jetbrains\":{\"air\":{\"version\":1,\"capabilities\":[\"diffPatch\",\"sessionFailure\",\"recommendedValue\",\"loadReplayEnd\"]}}}},\"clientInfo\":{\"name\":\"brindle\",\"version\":\"0.3.0\"}}}\n"
         );
         assert_eq!(out.checkpoint, Some(Moment::BeforeRequest));
         assert_eq!(*agent.s.phase(), Phase::Initializing { start: Start::New });
@@ -1117,7 +1143,10 @@ mod tests {
             | Event::Options { .. }
             | Event::Plan { .. }
             | Event::PlanRemoved { .. }
-            | Event::Window { .. } => None,
+            | Event::Window { .. }
+            | Event::Revised { .. }
+            | Event::Compacted { .. }
+            | Event::Suggested { .. } => None,
         });
         assert!(matches!(last_agent, Some(AgentState::Failed { .. })));
     }
@@ -2263,6 +2292,65 @@ mod tests {
         ));
         assert!(agent.sent_since(sent).is_empty(), "nothing goes to a refused agent");
         assert!(matches!(agent.agent_state(), AgentState::Failed { .. }));
+    }
+
+    // --- the replay's end (`agents-air-extensions` decision 10) ----------
+
+    fn replay_end() -> String {
+        update(json!({"sessionUpdate": "session_info_update",
+            "_meta": {"jetbrains": {"air": {"version": 1, "loadReplayEnd": true}}}}))
+    }
+
+    #[test]
+    fn past_a_muted_replays_end_updates_are_live_and_uncounted() {
+        let mut agent = Agent::muted_load();
+        let kept = agent.entries().len();
+        assert!(agent.feed(&said("Replayed.")).events.is_empty());
+        assert!(agent.feed(&replay_end()).events.is_empty());
+        assert!(matches!(agent.s.phase(), Phase::Loading { end: ReplayEnd::Seen, replay: Replay::Muted { updates: 1 }, .. }));
+        // Live: applied, not counted.
+        assert_eq!(shape(&agent.feed(&said("Live.")).events), ["added agent"]);
+        assert_eq!(agent.entries().len(), kept + 1);
+        assert!(matches!(agent.s.phase(), Phase::Loading { replay: Replay::Muted { updates: 1 }, .. }));
+        let id = agent.load_id();
+        agent.feed(&result(id, json!(null)));
+        assert!(matches!(agent.s.phase(), Phase::Ready { .. }));
+        assert!(agent.notices().contains(&"conversation continued; the agent's replay of 1 update wasn't shown".to_owned()));
+    }
+
+    #[test]
+    fn past_a_shown_replays_end_updates_are_applied_as_before() {
+        let mut agent = Agent::shown_load();
+        assert_eq!(shape(&agent.feed(&said("Replayed.")).events), ["added agent"]);
+        agent.feed(&replay_end());
+        assert!(matches!(agent.s.phase(), Phase::Loading { end: ReplayEnd::Seen, replay: Replay::Shown, .. }));
+        assert_eq!(shape(&agent.feed(&said(" Live.")).events), ["appended"]);
+        let id = agent.load_id();
+        agent.feed(&result(id, json!(null)));
+        assert!(matches!(agent.s.phase(), Phase::Ready { .. }));
+    }
+
+    /// The load's answer stays authoritative: refused after the replay's
+    /// end, the load fails as before.
+    #[test]
+    fn a_load_refused_after_its_replays_end_fails() {
+        let mut agent = Agent::muted_load();
+        agent.feed(&replay_end());
+        let id = agent.load_id();
+        let out = agent.feed(&error(id, -32603, "no such session"));
+        assert!(out.hang_up);
+        assert!(matches!(agent.agent_state(), AgentState::Failed { .. }));
+    }
+
+    #[test]
+    fn the_replays_end_is_ignored_outside_a_load() {
+        let mut agent = Agent::ready();
+        let before = agent.s.phase().clone();
+        assert!(agent.feed(&replay_end()).events.is_empty());
+        assert_eq!(*agent.s.phase(), before);
+        // Nor is it kept in the conversation's details.
+        let details = &agent.s.transcript().conversation().unwrap().details.info;
+        assert!(details.get("_meta").is_none(), "{details:?}");
     }
 
     /// A-3: the exit closed what the agent had out; the restart after it

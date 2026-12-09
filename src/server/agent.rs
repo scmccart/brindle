@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 
 use brindle_remote_protocol::client::{AgentConversation, ListedConversation, SpawnStart, StartingOption};
 
+pub use crate::config::Suggestions;
 use crate::config::{AgentConfig, Profile};
 use crate::server::Host;
 
@@ -175,9 +176,36 @@ pub struct AgentSpawnRequest {
     /// `agents-directory-picker`): a directory a person chose is never
     /// swapped for the home directory.
     pub cwd_required: bool,
+    /// Whether the agent is asked for a predicted next prompt
+    /// (`SPAWN_AGENT`'s `suggestions`, `[agent] prompt_suggestions`;
+    /// OpenSpec change `agents-air-extensions`, decision 8).
+    pub suggestions: Suggestions,
+}
+
+/// Codex's own switch for its predicted prompt (codex-acp's AIR doc,
+/// "Predicted follow-up prompt"), as a written `[agent] prompt_suggestions`
+/// sets it; nothing when the key is absent, so Codex keeps its default.
+pub fn codex_suggestions(written: Option<Suggestions>) -> Option<(&'static str, &'static str)> {
+    let value = match written? {
+        Suggestions::On => "true",
+        Suggestions::Off => "false",
+    };
+    Some(("CODEX_ACP_PROMPT_SUGGESTIONS", value))
 }
 
 impl AgentSpawnRequest {
+    /// This start asking for predicted prompts as `[agent]
+    /// prompt_suggestions` says, `written` being the key's value as written
+    /// (`None`, absent, is on). A written value is also mirrored into
+    /// Codex's own switch, which Claude's request option doesn't reach,
+    /// unless the profile's environment already sets it (user, 2026-12-08).
+    pub fn suggesting(mut self, written: Option<Suggestions>) -> Self {
+        if let Some((name, value)) = codex_suggestions(written) {
+            self.env.entry(name.into()).or_insert_with(|| value.into());
+        }
+        Self { suggestions: written.unwrap_or_default(), ..self }
+    }
+
     /// This start in the directory `dir` a person chose: required to be
     /// there, so the server refuses rather than start the agent at home.
     pub fn required(self, dir: String) -> Self {
@@ -214,7 +242,13 @@ impl AgentSpawnRequest {
     /// command, its arguments and its environment. The session keeps its
     /// directory, the conversation's.
     pub fn restart(self) -> AgentRestartRequest {
-        AgentRestartRequest { command: self.command, args: self.args, env: self.env, terminals: self.terminals }
+        AgentRestartRequest {
+            command: self.command,
+            args: self.args,
+            env: self.env,
+            terminals: self.terminals,
+            suggestions: self.suggestions,
+        }
     }
 }
 
@@ -227,6 +261,9 @@ pub struct AgentRestartRequest {
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
     pub terminals: bool,
+    /// `[agent] prompt_suggestions` (OpenSpec change
+    /// `agents-air-extensions`, decision 8).
+    pub suggestions: Suggestions,
 }
 
 /// One page of listed conversations delivered past [`crate::server::SessionSink`],
@@ -324,9 +361,22 @@ mod tests {
             options: vec![StartingOption { option: "mode".into(), value: StartingValue::Text { text: "plan".into() } }],
             terminals: true,
             cwd_required: false,
+            suggestions: Suggestions::On,
         };
         let keeping = Keeping { dir: Some("/att".into()), keep_days: Some(7) };
         assert_eq!(base.clone().keeping(keeping.clone()).keeping, keeping);
+        assert_eq!(base.clone().suggesting(Some(Suggestions::Off)).suggestions, Suggestions::Off);
+        assert_eq!(base.clone().suggesting(Some(Suggestions::Off)).restart().suggestions, Suggestions::Off, "a restart keeps it");
+        assert_eq!(base.clone().suggesting(None).suggestions, Suggestions::On);
+        // Codex's own switch mirrors a written value only, and never
+        // overrides the profile's environment.
+        let codex = |start: AgentSpawnRequest| start.env.get("CODEX_ACP_PROMPT_SUGGESTIONS").cloned();
+        assert_eq!(codex(base.clone().suggesting(None)), None);
+        assert_eq!(codex(base.clone().suggesting(Some(Suggestions::Off))).as_deref(), Some("false"));
+        assert_eq!(codex(base.clone().suggesting(Some(Suggestions::On))).as_deref(), Some("true"));
+        let mut own = base.clone();
+        own.env.insert("CODEX_ACP_PROMPT_SUGGESTIONS".into(), "true".into());
+        assert_eq!(codex(own.suggesting(Some(Suggestions::Off))).as_deref(), Some("true"), "the profile's own wins");
 
         let chosen = base.clone().required("/srv/app".into());
         assert_eq!((chosen.cwd.as_deref(), chosen.cwd_required), (Some("/srv/app"), true));
@@ -345,7 +395,13 @@ mod tests {
         let restart = base.clone().restart();
         assert_eq!(
             restart,
-            AgentRestartRequest { command: base.command, args: base.args, env: base.env, terminals: true }
+            AgentRestartRequest {
+                command: base.command,
+                args: base.args,
+                env: base.env,
+                terminals: true,
+                suggestions: Suggestions::On
+            }
         );
     }
 }

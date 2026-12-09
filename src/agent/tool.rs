@@ -12,7 +12,9 @@ use std::sync::Arc;
 use brindle_ui::{Code, Icon, TraceStatus};
 use gpui::SharedString;
 
-use crate::agent::transcript::{DiffLine, Entry, Exit, FileChange, FileOp, Output, ToolItem, ToolKind, ToolStatus};
+use crate::agent::transcript::{
+    DiffLine, Entry, Exit, FileChange, FileOp, Output, ToolHint, ToolItem, ToolKind, ToolStatus,
+};
 pub use crate::config::Shown;
 
 /// The most lines of a diff or an output a pending permission shows
@@ -87,9 +89,16 @@ pub fn has_detail(entry: &Entry) -> bool {
                 || input.is_some()
                 || result.is_some()
         }
-        Entry::User { .. } | Entry::Agent { .. } | Entry::Thought { .. } | Entry::Relayed { .. } | Entry::Permission { .. } | Entry::Notice { .. } => {
-            false
-        }
+        // A compaction's sheet is its own (`ZoneSheet::Compaction`), not a
+        // tool's.
+        Entry::User { .. }
+        | Entry::Agent { .. }
+        | Entry::Thought { .. }
+        | Entry::Relayed { .. }
+        | Entry::Permission { .. }
+        | Entry::Notice { .. }
+        | Entry::Failure(_)
+        | Entry::Compaction { .. } => false,
     }
 }
 
@@ -497,6 +506,46 @@ pub fn last_exit_failed(entry: &Entry) -> bool {
     }
 }
 
+/// A tool call line's title (OpenSpec change `agents-air-extensions`,
+/// decision 9; open question 4): a command's description when the agent
+/// gave one (`commandTitle`), else the call's own title. The tool call
+/// sheet's header stays the call's own title, the command.
+pub fn line_title(entry: &Entry) -> String {
+    match entry {
+        Entry::Tool { hint: Some(ToolHint::Command { description }), .. } if !description.trim().is_empty() => {
+            description.clone()
+        }
+        Entry::Tool { title, .. } => title.clone(),
+        Entry::User { .. }
+        | Entry::Agent { .. }
+        | Entry::Thought { .. }
+        | Entry::Relayed { .. }
+        | Entry::Permission { .. }
+        | Entry::Notice { .. }
+        | Entry::Failure(_)
+        | Entry::Compaction { .. } => String::new(),
+    }
+}
+
+/// The icon a hint gives a tool call's line in its kind's place (decision
+/// 9): lucide `plug` for an MCP server's tool, `sparkles` for a skill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HintIcon {
+    Mcp,
+    Skill,
+}
+
+/// The icon tool call `entry`'s hint gives its line, if any; a command's
+/// hint gives none.
+pub fn hint_icon(entry: &Entry) -> Option<HintIcon> {
+    let Entry::Tool { hint: Some(hint), .. } = entry else { return None };
+    match hint {
+        ToolHint::Mcp { .. } => Some(HintIcon::Mcp),
+        ToolHint::Skill { .. } => Some(HintIcon::Skill),
+        ToolHint::Command { .. } => None,
+    }
+}
+
 /// The icon a tool call's line shows: a review's shield (OpenSpec change
 /// `agents-zone-review-fixes`), else its kind's.
 pub fn tool_icon(kind: ToolKind, review: bool) -> Icon {
@@ -513,6 +562,17 @@ pub fn tool_icon(kind: ToolKind, review: bool) -> Icon {
         ToolKind::Think => Icon::Brain,
         ToolKind::Fetch => Icon::Globe,
         ToolKind::SwitchMode | ToolKind::Other => Icon::Wrench,
+    }
+}
+
+/// The icon a tool call's line shows with its hint (OpenSpec change
+/// `agents-air-extensions`, decision 9): a review's shield, else an MCP
+/// call's `plug` or a skill's `sparkles`, else its kind's.
+pub fn line_icon(kind: ToolKind, review: bool, hint: Option<HintIcon>) -> Icon {
+    match hint.filter(|_| !review) {
+        Some(HintIcon::Mcp) => Icon::Plug,
+        Some(HintIcon::Skill) => Icon::Sparkles,
+        None => tool_icon(kind, review),
     }
 }
 
@@ -595,6 +655,11 @@ mod tests {
         assert_eq!(tool_icon(ToolKind::Execute, false), Icon::Terminal);
         assert_eq!(tool_icon(ToolKind::Execute, true), Icon::ShieldCheck);
         assert_eq!(tool_icon(ToolKind::Other, false), Icon::Wrench);
+        // A hint's icon in the kind's place; a review keeps its shield.
+        assert_eq!(line_icon(ToolKind::Other, false, Some(HintIcon::Mcp)), Icon::Plug);
+        assert_eq!(line_icon(ToolKind::Other, false, Some(HintIcon::Skill)), Icon::Sparkles);
+        assert_eq!(line_icon(ToolKind::Execute, false, None), Icon::Terminal);
+        assert_eq!(line_icon(ToolKind::Other, true, Some(HintIcon::Mcp)), Icon::ShieldCheck);
     }
 
     #[test]
@@ -622,7 +687,7 @@ mod tests {
         else {
             unreachable!()
         };
-        Entry::Tool { call, title, kind, status, content, more: 0, locations: Vec::new(), input: None, result: None }
+        Entry::Tool { call, title, kind, status, content, more: 0, locations: Vec::new(), input: None, result: None, hint: None }
     }
 
     fn with(entry: Entry, change: impl FnOnce(&mut Entry)) -> Entry {

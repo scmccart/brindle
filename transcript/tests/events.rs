@@ -31,6 +31,10 @@ use brindle_transcript::{
     PermissionOutcome, Plan, PlanBody, PlanItem, Priority, SessionOption, SlashCommand, Slot, StopReason, ToolItem, ToolKind, ToolStatus, TurnState,
 };
 use brindle_transcript::{Cost, SessionDetails};
+use brindle_transcript::{
+    ChoiceEfforts, CompactionFacts, CompactionStatus, CompactionTrigger, Failure, FailureAction,
+    FailureCategory, ModeKind, Severity, SkillMark, ToolHint,
+};
 use serde_json::{Map, Value, json};
 
 /// A JSON object's map, for a conversation's details.
@@ -61,7 +65,19 @@ macro_rules! forms {
 
 forms!(event_form, EVENT_FORMS, Event, "Event::":
     Added, Appended, ToolChanged, ToolItems, ToolOutput, Answered, Queue, Turn, Agent,
-    Conversation, Trimmed, Window, Commands, Options, Plan, PlanRemoved, Cited);
+    Conversation, Trimmed, Window, Commands, Options, Plan, PlanRemoved, Cited, Revised, Compacted,
+    Suggested);
+forms!(failure_category_form, FAILURE_CATEGORY_FORMS, FailureCategory, "FailureCategory::":
+    Service, Limit, Request, Connection, Unknown);
+forms!(severity_form, SEVERITY_FORMS, Severity, "Severity::": Warning, Error);
+forms!(failure_action_form, FAILURE_ACTION_FORMS, FailureAction, "FailureAction::":
+    Retry, Login, NewSession);
+forms!(compaction_status_form, COMPACTION_STATUS_FORMS, CompactionStatus, "CompactionStatus::":
+    InProgress, Completed, Failed, Cancelled, Other);
+forms!(compaction_trigger_form, COMPACTION_TRIGGER_FORMS, CompactionTrigger, "CompactionTrigger::":
+    Manual, Automatic, Idle, Other);
+forms!(tool_hint_form, TOOL_HINT_FORMS, ToolHint, "ToolHint::": Command, Mcp, Skill);
+forms!(mode_kind_form, MODE_KIND_FORMS, ModeKind, "ModeKind::": Standard, Plan, AutoReview, FullAccess);
 forms!(plan_body_form, PLAN_BODY_FORMS, PlanBody, "PlanBody::": Items, Markdown);
 forms!(item_status_form, ITEM_STATUS_FORMS, ItemStatus, "ItemStatus::":
     Pending, InProgress, Completed, Cancelled, Other);
@@ -73,7 +89,8 @@ forms!(tool_item_form, TOOL_ITEM_FORMS, ToolItem, "ToolItem::": Text, Diff, Outp
 forms!(file_op_form, FILE_OP_FORMS, FileOp, "FileOp::": Add, Delete, Modify, Move, Copy, Other);
 forms!(diff_line_form, DIFF_LINE_FORMS, DiffLine, "DiffLine::": Context, Added, Removed);
 forms!(exit_form, EXIT_FORMS, Exit, "Exit::": Code, Signal);
-forms!(entry_form, ENTRY_FORMS, Entry, "Entry::": User, Agent, Thought, Relayed, Tool, Permission, Notice);
+forms!(entry_form, ENTRY_FORMS, Entry, "Entry::":
+    User, Agent, Thought, Relayed, Tool, Permission, Notice, Failure, Compaction);
 forms!(tool_kind_form, TOOL_KIND_FORMS, ToolKind, "ToolKind::":
     Read, Edit, Delete, Move, Search, Execute, Think, Fetch, SwitchMode, Other);
 forms!(tool_status_form, TOOL_STATUS_FORMS, ToolStatus, "ToolStatus::":
@@ -138,8 +155,28 @@ fn expected_forms() -> Vec<&'static str> {
         PLAN_BODY_FORMS,
         ITEM_STATUS_FORMS,
         PRIORITY_FORMS,
+        FAILURE_CATEGORY_FORMS,
+        SEVERITY_FORMS,
+        FAILURE_ACTION_FORMS,
+        COMPACTION_STATUS_FORMS,
+        COMPACTION_TRIGGER_FORMS,
+        TOOL_HINT_FORMS,
+        MODE_KIND_FORMS,
     ]
     .concat()
+}
+
+/// A failure's forms: its category, severity and actions.
+fn failure_forms(failure: &Failure, forms: &mut Vec<&'static str>) {
+    forms.push(failure_category_form(&failure.category));
+    forms.push(severity_form(&failure.severity));
+    forms.extend(failure.actions.iter().map(failure_action_form));
+}
+
+/// A compaction's forms: its status and its trigger, when it has one.
+fn compaction_forms(status: &CompactionStatus, facts: &CompactionFacts, forms: &mut Vec<&'static str>) {
+    forms.push(compaction_status_form(status));
+    forms.extend(facts.trigger.iter().map(compaction_trigger_form));
 }
 
 fn item_forms(item: &ToolItem, forms: &mut Vec<&'static str>) {
@@ -171,6 +208,7 @@ fn entry_forms(entry: &Entry, forms: &mut Vec<&'static str>) {
             kind,
             status,
             content,
+            hint,
             ..
         } => {
             forms.push(tool_kind_form(kind));
@@ -178,7 +216,10 @@ fn entry_forms(entry: &Entry, forms: &mut Vec<&'static str>) {
             for item in content {
                 item_forms(item, forms);
             }
+            forms.extend(hint.iter().map(tool_hint_form));
         }
+        Entry::Failure(failure) => failure_forms(failure, forms),
+        Entry::Compaction { status, facts, .. } => compaction_forms(status, facts, forms),
         Entry::Permission {
             options, outcome, ..
         } => {
@@ -203,10 +244,13 @@ fn forms(event: &Event) -> Vec<&'static str> {
     let mut forms = vec![event_form(event)];
     match event {
         Event::Added { entry, .. } => entry_forms(entry, &mut forms),
-        Event::ToolChanged { kind, status, .. } => {
+        Event::ToolChanged { kind, status, hint, .. } => {
             forms.extend(kind.iter().map(tool_kind_form));
             forms.extend(status.iter().map(tool_status_form));
+            forms.extend(hint.iter().map(tool_hint_form));
         }
+        Event::Revised { failure, .. } => failure_forms(failure, &mut forms),
+        Event::Compacted { status, facts, .. } => compaction_forms(status, facts, &mut forms),
         Event::ToolItems { items, .. } => {
             for item in items {
                 item_forms(item, &mut forms);
@@ -246,6 +290,9 @@ fn forms(event: &Event) -> Vec<&'static str> {
             for option in options {
                 forms.push(category_form(&option.category));
                 forms.push(control_form(&option.kind));
+                if let OptionControl::Select { choices, .. } = &option.kind {
+                    forms.extend(choices.iter().filter_map(|choice| choice.mode.as_ref()).map(mode_kind_form));
+                }
             }
         }
         Event::Plan { plan } => {
@@ -262,7 +309,8 @@ fn forms(event: &Event) -> Vec<&'static str> {
         | Event::Window { .. }
         | Event::Commands { .. }
         | Event::PlanRemoved { .. }
-        | Event::Cited { .. } => {}
+        | Event::Cited { .. }
+        | Event::Suggested { .. } => {}
     }
     forms
 }
@@ -292,6 +340,7 @@ fn changed(title: Option<&str>, kind: Option<ToolKind>, status: Option<ToolStatu
         input: None,
         result: None,
         more: None,
+        hint: None,
     }
 }
 
@@ -311,6 +360,7 @@ fn changed_content(
         input,
         result,
         more,
+        hint: None,
     }
 }
 
@@ -484,6 +534,7 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                 Entry::Permission {
                     call: Some("call_1".into()),
                     title: "Write notes.md".into(),
+                    description: None,
                     options: vec![
                         option("allow-once", "Allow", PermissionKind::AllowOnce),
                         option("allow-always", "Always allow", PermissionKind::AllowAlways),
@@ -505,6 +556,7 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                 Entry::Permission {
                     call: None,
                     title: "Run make".into(),
+                    description: None,
                     options: vec![option("allow-once", "Allow", PermissionKind::AllowOnce)],
                     outcome: Some(PermissionOutcome::Selected {
                         option: "allow-once".into(),
@@ -1006,6 +1058,7 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                     ],
                     input: Some("{\n  \"path\": \"/p/main.rs\"\n}".into()),
                     result: Some("done".into()),
+                    hint: None,
                 },
             ),
         ),
@@ -1078,11 +1131,13 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                         name: "compact".into(),
                         description: "Free up context by summarizing the conversation".into(),
                         hint: Some("<optional custom summarization instructions>".into()),
+                        skill: None,
                     },
                     SlashCommand {
                         name: "context".into(),
                         description: "Show current context usage".into(),
                         hint: None,
+                        skill: None,
                     },
                 ],
             },
@@ -1133,6 +1188,7 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                         },
                         kind: OptionControl::Toggle { on: false },
                         default: None,
+                        recommended: None,
                     },
                 ],
             },
@@ -1223,7 +1279,283 @@ fn fixtures() -> Vec<(&'static str, Event)> {
             },
         ),
         ("plan-removed", Event::PlanRemoved { id: "design".into() }),
+        // OpenSpec change `agents-air-extensions`: protocol 4, amended in
+        // place (its design decision 14). Failure records (decision 7).
+        (
+            "added-failure-error",
+            added(
+                11,
+                Entry::Failure(Failure {
+                    incident: "p1:error".into(),
+                    revision: 1,
+                    category: FailureCategory::Limit,
+                    severity: Severity::Error,
+                    title: "You've hit your usage limit.".into(),
+                    details: Some("Resets at 6 pm.".into()),
+                    reason: Some("rate_limit".into()),
+                    actions: vec![FailureAction::Retry, FailureAction::Login, FailureAction::NewSession],
+                }),
+            ),
+        ),
+        (
+            "added-failure-warning",
+            added(
+                11,
+                Entry::Failure(failure("t1:error", 1, FailureCategory::Service, Severity::Warning)),
+            ),
+        ),
+        (
+            "revised",
+            Event::Revised {
+                id: id(11),
+                failure: Failure {
+                    details: Some("Claude is overloaded.".into()),
+                    actions: vec![FailureAction::Retry],
+                    ..failure("t1:error", 2, FailureCategory::Request, Severity::Error)
+                },
+            },
+        ),
+        (
+            "revised-connection",
+            Event::Revised {
+                id: id(11),
+                failure: failure("t1:error", 3, FailureCategory::Connection, Severity::Error),
+            },
+        ),
+        (
+            "revised-unknown",
+            Event::Revised {
+                id: id(11),
+                failure: failure("t1:error", 4, FailureCategory::Unknown, Severity::Warning),
+            },
+        ),
+        // Compactions (decision 11).
+        (
+            "added-compaction",
+            added(
+                12,
+                Entry::Compaction {
+                    compaction: "c1".into(),
+                    status: CompactionStatus::InProgress,
+                    facts: CompactionFacts {
+                        trigger: Some(CompactionTrigger::Manual),
+                        ..CompactionFacts::default()
+                    },
+                    error: None,
+                    summary: String::new(),
+                },
+            ),
+        ),
+        (
+            "added-compaction-summary",
+            added(
+                12,
+                Entry::Compaction {
+                    compaction: "c2".into(),
+                    status: CompactionStatus::Completed,
+                    facts: CompactionFacts::default(),
+                    error: None,
+                    summary: "The user asked for notes.md".into(),
+                },
+            ),
+        ),
+        (
+            "compacted",
+            Event::Compacted {
+                id: id(12),
+                status: CompactionStatus::Completed,
+                facts: CompactionFacts {
+                    trigger: Some(CompactionTrigger::Automatic),
+                    before: Some(180_000),
+                    after: Some(42_000),
+                    took_ms: Some(5_300),
+                },
+                error: None,
+                clear_summary: false,
+            },
+        ),
+        (
+            "compacted-failed",
+            Event::Compacted {
+                id: id(12),
+                status: CompactionStatus::Failed,
+                facts: CompactionFacts::default(),
+                error: Some("context too large".into()),
+                clear_summary: false,
+            },
+        ),
+        (
+            "compacted-cancelled",
+            Event::Compacted {
+                id: id(12),
+                status: CompactionStatus::Cancelled,
+                facts: CompactionFacts {
+                    trigger: Some(CompactionTrigger::Idle),
+                    ..CompactionFacts::default()
+                },
+                error: None,
+                clear_summary: false,
+            },
+        ),
+        (
+            "compacted-other-clear",
+            Event::Compacted {
+                id: id(12),
+                status: CompactionStatus::Other { name: "paused".into() },
+                facts: CompactionFacts {
+                    trigger: Some(CompactionTrigger::Other { name: "budget".into() }),
+                    ..CompactionFacts::default()
+                },
+                error: None,
+                clear_summary: true,
+            },
+        ),
+        // The predicted prompt (decision 8).
+        (
+            "suggested",
+            Event::Suggested {
+                text: Some("Run the tests".into()),
+            },
+        ),
+        ("suggested-cleared", Event::Suggested { text: None }),
+        // The optional fields (decisions 4, 6 and 9).
+        (
+            "added-permission-description",
+            added(
+                5,
+                Entry::Permission {
+                    call: Some("call_1".into()),
+                    title: "Ready to code?".into(),
+                    description: Some("Reason: Needed to verify the change.".into()),
+                    options: vec![option("allow-once", "Allow", PermissionKind::AllowOnce)],
+                    outcome: None,
+                },
+            ),
+        ),
+        (
+            "added-tool-hint-command",
+            added(
+                4,
+                hinted(
+                    Entry::tool("call_2".into(), "cargo test".into(), ToolKind::Execute, ToolStatus::Pending),
+                    ToolHint::Command {
+                        description: "Run the tests".into(),
+                    },
+                ),
+            ),
+        ),
+        (
+            "added-tool-hint-skill",
+            added(
+                4,
+                hinted(
+                    Entry::tool("call_3".into(), "Skill".into(), ToolKind::Other, ToolStatus::Completed),
+                    ToolHint::Skill {
+                        name: "review".into(),
+                        path: Some("/home/u/.claude/skills/review/SKILL.md".into()),
+                    },
+                ),
+            ),
+        ),
+        (
+            "tool-changed-hint",
+            Event::ToolChanged {
+                id: id(4),
+                title: None,
+                kind: None,
+                status: None,
+                locations: None,
+                input: None,
+                result: None,
+                more: None,
+                hint: Some(ToolHint::Mcp {
+                    server: "github".into(),
+                    tool: "create_issue".into(),
+                }),
+            },
+        ),
+        (
+            "options-recommended",
+            Event::Options {
+                options: vec![
+                    SessionOption {
+                        recommended: Some("sonnet".into()),
+                        ..select_option(
+                            "model",
+                            "Model",
+                            OptionCategory::Model,
+                            "sonnet",
+                            vec![
+                                OptionChoice {
+                                    efforts: Some(ChoiceEfforts {
+                                        values: vec!["low".into(), "medium".into(), "high".into()],
+                                        recommended: "medium".into(),
+                                    }),
+                                    ..choice("sonnet", "Sonnet", None)
+                                },
+                                choice("haiku", "Haiku", None),
+                            ],
+                        )
+                    },
+                    select_option(
+                        "mode",
+                        "Mode",
+                        OptionCategory::Mode,
+                        "default",
+                        vec![
+                            mode_choice("default", "Default", ModeKind::Standard),
+                            mode_choice("plan", "Plan", ModeKind::Plan),
+                            mode_choice("auto", "Auto", ModeKind::AutoReview),
+                            mode_choice("bypassPermissions", "Bypass permissions", ModeKind::FullAccess),
+                        ],
+                    ),
+                ],
+            },
+        ),
+        (
+            "commands-skill",
+            Event::Commands {
+                commands: vec![SlashCommand {
+                    name: "review".into(),
+                    description: "Review the change".into(),
+                    hint: None,
+                    skill: Some(SkillMark {
+                        path: "/home/u/.claude/skills/review/SKILL.md".into(),
+                    }),
+                }],
+            },
+        ),
     ]
+}
+
+/// A failure record with a title and no details, reason or actions.
+fn failure(incident: &str, revision: u64, category: FailureCategory, severity: Severity) -> Failure {
+    Failure {
+        incident: incident.into(),
+        revision,
+        category,
+        severity,
+        title: format!("Retrying Claude, attempt {revision} of 10."),
+        details: None,
+        reason: None,
+        actions: Vec::new(),
+    }
+}
+
+/// A tool entry with `hint`.
+fn hinted(mut entry: Entry, hint: ToolHint) -> Entry {
+    if let Entry::Tool { hint: own, .. } = &mut entry {
+        *own = Some(hint);
+    }
+    entry
+}
+
+/// A mode choice of `kind`.
+fn mode_choice(value: &str, name: &str, kind: ModeKind) -> OptionChoice {
+    OptionChoice {
+        mode: Some(kind),
+        ..choice(value, name, None)
+    }
 }
 
 fn plan_item(text: &str, status: ItemStatus, priority: Priority) -> PlanItem {
@@ -1240,6 +1572,8 @@ fn choice(value: &str, name: &str, group: Option<&str>) -> OptionChoice {
         name: name.into(),
         description: (value == "plan").then(|| "Plans before it edits".into()),
         group: group.map(Into::into),
+        efforts: None,
+        mode: None,
     }
 }
 
@@ -1260,6 +1594,7 @@ fn select_option(
             choices,
         },
         default: None,
+        recommended: None,
     }
 }
 
@@ -1510,7 +1845,10 @@ fn a_conversation_with_a_field_it_doesnt_know_decodes_the_same() {
 
 /// The fields whose strings are a closed enum's values: the tags and the
 /// fieldless enums. Every other string is free text.
-const ENUM_FIELDS: [&str; 19] = [
+const ENUM_FIELDS: [&str; 22] = [
+    "severity",
+    "trigger",
+    "mode",
     "priority",
     "category",
     "control",
@@ -1532,6 +1870,11 @@ const ENUM_FIELDS: [&str; 19] = [
     "continuation",
 ];
 
+/// The fields named as an enum field is whose strings are free text under
+/// their parent: a failure's `reason` (`agents-air-extensions` decision 7),
+/// the agent's own words, in an added entry and in a revision.
+const FREE_TEXT_FIELDS: [(&str, &str); 2] = [("entry", "reason"), ("failure", "reason")];
+
 /// Each copy of `value` with one enum-valued string replaced by `unknown`,
 /// none inside raw values ([`RAW_FIELDS`]).
 fn with_one_unknown_value(value: &Value, unknown: &str) -> Vec<Value> {
@@ -1546,7 +1889,10 @@ fn with_one_unknown_value_in(parent: &str, value: &Value, unknown: &str) -> Vec<
                 if parent == "details" && RAW_FIELDS.contains(&key.as_str()) {
                     continue;
                 }
-                if ENUM_FIELDS.contains(&key.as_str()) && inner.is_string() {
+                if ENUM_FIELDS.contains(&key.as_str())
+                    && inner.is_string()
+                    && !FREE_TEXT_FIELDS.contains(&(parent, key.as_str()))
+                {
                     let mut copy = object.clone();
                     copy.insert(key.clone(), Value::String(unknown.into()));
                     copies.push(Value::Object(copy));

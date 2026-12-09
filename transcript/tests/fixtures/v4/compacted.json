@@ -1,0 +1,1 @@
+{"event":"compacted","facts":{"after":42000,"before":180000,"took_ms":5300,"trigger":{"trigger":"automatic"}},"id":12,"status":{"status":"completed"}}

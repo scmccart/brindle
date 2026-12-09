@@ -930,6 +930,8 @@ pub(super) enum AgentRequest {
     DismissPlan,
     /// `FIND_DIRS` (OpenSpec change `agents-directory-picker`).
     FindDirs,
+    /// `AGENT_RETRY` (OpenSpec change `agents-air-extensions`).
+    Retry,
 }
 
 impl AgentRequest {
@@ -955,6 +957,7 @@ impl AgentRequest {
             Self::SetTitle => "AGENT_SET_TITLE",
             Self::DismissPlan => "AGENT_DISMISS_PLAN",
             Self::FindDirs => "FIND_DIRS",
+            Self::Retry => "AGENT_RETRY",
         }
     }
 }
@@ -1062,6 +1065,9 @@ pub(super) fn agent_request(message: &ToCore) -> Option<Gated> {
             gated(AgentRequest::DismissPlan, Some(dismiss.req), Some(dismiss.session))
         }
         ToCore::FindDirs(find) => gated(AgentRequest::FindDirs, Some(find.req), None),
+        ToCore::AgentRetry(retry) => {
+            gated(AgentRequest::Retry, Some(retry.req), Some(retry.session))
+        }
     }
 }
 
@@ -1526,6 +1532,7 @@ mod tests {
                     args: Vec::new(),
                     env: BTreeMap::new(),
                     terminals: false,
+                    suggestions: Default::default(),
                 },
                 cwd: "/w".into(),
             },
@@ -1947,6 +1954,7 @@ mod tests {
             (AgentRequest::SetTitle, "AGENT_SET_TITLE needs client protocol 4"),
             (AgentRequest::DismissPlan, "AGENT_DISMISS_PLAN needs client protocol 4"),
             (AgentRequest::FindDirs, "FIND_DIRS needs client protocol 4"),
+            (AgentRequest::Retry, "AGENT_RETRY needs client protocol 4"),
         ];
         for (request, text) in cases {
             for protocol in 1..AGENT_PROTOCOL {
@@ -2104,6 +2112,7 @@ mod tests {
                     req: 5,
                     session: 9,
                     conversation: None,
+                    suggestions: Default::default(),
                 }),
                 AgentRequest::Choose,
                 Some(5),
@@ -2138,6 +2147,16 @@ mod tests {
                 }),
                 AgentRequest::DismissPlan,
                 Some(7),
+                Some(9),
+            ),
+            (
+                ToCore::AgentRetry(client::AgentRetry {
+                    req: 8,
+                    session: 9,
+                    entry: 4,
+                }),
+                AgentRequest::Retry,
+                Some(8),
                 Some(9),
             ),
         ];

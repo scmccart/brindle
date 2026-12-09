@@ -73,8 +73,15 @@ when = "unfocused"
 # names its own with `attachments_dir` in its remote table. Each
 # conversation's texts stay attachments_keep_days days after its zone is
 # closed (0 to 3650; 0 removes them at once).
+#
+# An agent that can predict the next prompt (Claude) offers it as a button
+# above the prompt input after a turn; each prediction costs the agent one
+# more model request a turn, and prompt_suggestions = false turns it off.
+# Written either way, it also sets Codex's own CODEX_ACP_PROMPT_SUGGESTIONS
+# switch to match; left out, Codex keeps its own default.
 [agent]
 plan_details = "closed"
+# prompt_suggestions = true
 # attachments_dir = "~/.cache/brindle/attachments"
 attachments_keep_days = 14
 

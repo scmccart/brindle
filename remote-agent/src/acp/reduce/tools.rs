@@ -2,15 +2,15 @@ use std::collections::BTreeMap;
 
 use brindle_transcript::{
     ContentBudget, Entry, EntryId, Event, Exit, FileChange, FileOp, Location, MAX_LOCATIONS,
-    NoticeLevel, NoticeWeight, Output as ToolOutputItem, SIGNAL_RESERVE, ToolItem, ToolKind, ToolStatus,
-    Transcript, chunks, clean, item_pieces,
+    NoticeLevel, NoticeWeight, Output as ToolOutputItem, SIGNAL_RESERVE, ToolHint, ToolItem, ToolKind,
+    ToolStatus, Transcript, chunks, clean, item_pieces,
 };
 
 use crate::acp::forms::{
     Content, ContentKind, OutputForm, Patch, ToolCall, ToolChange, ToolDetail, ToolItemForm,
 };
-use crate::acp::limits::MAX_TERMINAL_ID;
-use crate::acp::{diff, plain};
+use crate::acp::limits::{FIELD_LIMIT, MAX_TERMINAL_ID};
+use crate::acp::{diff, patch, plain};
 
 use super::Step;
 use super::text::{bound, cut_at, path_text, raw_text, text_item};
@@ -89,7 +89,9 @@ pub(in crate::acp) fn tool_index(transcript: &Transcript, epoch: EntryId) -> BTr
             | Entry::Agent { .. }
             | Entry::Thought { .. } | Entry::Relayed { .. }
             | Entry::Permission { .. }
-            | Entry::Notice { .. } => None,
+            | Entry::Notice { .. }
+            | Entry::Failure(_)
+            | Entry::Compaction { .. } => None,
         })
         .collect()
 }
@@ -122,6 +124,15 @@ impl DiffMemo {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut hasher = DefaultHasher::new();
         (path, old, new).hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// The digest of a Git patch for `path` (`agents-air-extensions`,
+    /// decision 5), apart from any pair of texts'.
+    pub(in crate::acp) fn patch_digest(path: &str, patch: &str) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hasher = DefaultHasher::new();
+        ("git_patch", path, patch).hash(&mut hasher);
         hasher.finish()
     }
 
@@ -261,6 +272,7 @@ impl Step<'_> {
             input: own_input,
             result: own_result,
             more: own_more,
+            hint: own_hint,
             ..
         }) = self.s.transcript.entry(entry)
         else {
@@ -273,6 +285,8 @@ impl Step<'_> {
         let input = fields.input.filter(|input| input != own_input);
         let result = fields.result.filter(|result| result != own_result);
         let more = fields.more.filter(|more| more != own_more);
+        // A hint only changes by one that differs (A2).
+        let hint = fields.hint.filter(|hint| Some(hint) != own_hint.as_ref());
         if title.is_none()
             && kind.is_none()
             && status.is_none()
@@ -280,6 +294,7 @@ impl Step<'_> {
             && input.is_none()
             && result.is_none()
             && more.is_none()
+            && hint.is_none()
         {
             return;
         }
@@ -292,6 +307,7 @@ impl Step<'_> {
             input,
             result,
             more,
+            hint,
         });
     }
 
@@ -340,6 +356,9 @@ impl Step<'_> {
         });
         fields.input = detail.input.value().map(|text| Some(raw_text(text)));
         fields.result = detail.result.value().map(|text| Some(raw_text(text)));
+        // AIR's hint, from a `tool_call` or an update; one without keeps it
+        // (`agents-air-extensions`, decision 9).
+        fields.hint = detail.hint.map(bounded_hint);
         self.change_tool_fields(entry, None, None, None, fields);
         for form in detail.outputs {
             match form {
@@ -554,6 +573,27 @@ impl Step<'_> {
                     }
                     continue;
                 }
+                // A Git patch (`agents-air-extensions`, decision 5): read
+                // once, then reused by its digest as a diff is; a patch
+                // Brindle refuses is a placeholder, never an empty file.
+                ToolItemForm::Patched { path, patch } => {
+                    let digest = DiffMemo::patch_digest(&path, &patch);
+                    let reused = self.s.process.book.diffs.reused(entry, at, digest, &old);
+                    let item = reused.or_else(|| {
+                        patch::file_change(&patch, &path_text(&path)).ok().map(ToolItem::Diff)
+                    });
+                    match item {
+                        Some(item) => {
+                            if budget.take(&item) {
+                                digests.push((at, digest));
+                                kept.push(item);
+                            }
+                            continue;
+                        }
+                        None => unshown_change(&path),
+                    }
+                }
+                ToolItemForm::Unavailable { path } => unshown_change(&path),
                 ToolItemForm::Terminal { terminal } if terminal.len() > MAX_TERMINAL_ID => {
                     // Ignored, as its output is (`tool_detail`), and
                     // counted.
@@ -674,6 +714,13 @@ impl Step<'_> {
     }
 }
 
+/// The text item for a change Brindle can't show as a diff
+/// (`agents-air-extensions`, decision 5): a refused patch, or a diff item
+/// whose patch record wasn't read.
+fn unshown_change(path: &str) -> ToolItem {
+    text_item(&format!("[the change to {} couldn't be shown]", path_text(path)))
+}
+
 /// What a chunk that isn't text shows.
 pub(super) fn placeholder(kind: ContentKind) -> &'static str {
     match kind {
@@ -693,11 +740,31 @@ struct ToolFields {
     input: Option<Option<String>>,
     result: Option<Option<String>>,
     more: Option<u32>,
+    hint: Option<ToolHint>,
+}
+
+/// `hint` with every text cleaned and cut: a field at [`FIELD_LIMIT`], a
+/// skill's path at `MAX_PATH`, so a header event stays within `HINT_LEN`.
+pub(super) fn bounded_hint(hint: ToolHint) -> ToolHint {
+    let field = |text: &str| cut_at(clean(text), FIELD_LIMIT).0;
+    match hint {
+        ToolHint::Command { description } => ToolHint::Command {
+            description: field(&description),
+        },
+        ToolHint::Mcp { server, tool } => ToolHint::Mcp {
+            server: field(&server),
+            tool: field(&tool),
+        },
+        ToolHint::Skill { name, path } => ToolHint::Skill {
+            name: field(&name),
+            path: path.as_deref().map(path_text),
+        },
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use brindle_remote_protocol::serde_json::json;
+    use brindle_remote_protocol::serde_json::{self, Value, json};
     use brindle_transcript::{DiffLine, ITEM_LIMIT, MAX_ITEMS, RAW_LIMIT, TEXT_CHUNK};
 
     use crate::acp::dialect::Dialect;
@@ -750,6 +817,7 @@ mod tests {
                 input: None,
                 result: None,
                 more: None,
+                hint: None,
             }
         );
         assert!(
@@ -1101,6 +1169,7 @@ mod tests {
                 input: None,
                 result: None,
                 more: None,
+                hint: None,
             }]
         );
         assert_eq!(
@@ -1148,7 +1217,10 @@ mod tests {
                 | Event::Options { .. }
                 | Event::Plan { .. }
                 | Event::PlanRemoved { .. }
-                | Event::Window { .. } => None,
+                | Event::Window { .. }
+                | Event::Revised { .. }
+                | Event::Compacted { .. }
+                | Event::Suggested { .. } => None,
             })
             .collect();
         assert_eq!(
@@ -1492,5 +1564,140 @@ mod tests {
         assert_eq!(terminals, ["t3", "t4"]);
         book.forget_through(EntryId(4));
         assert_eq!(book, ToolBook::default());
+    }
+
+    // --- AIR (`agents-air-extensions` decisions 5 and 9) -----------------
+
+    const NEW_FILE: &str = "diff --git a/w/new.txt b/w/new.txt\nnew file mode 100644\n--- /dev/null\n+++ b/w/new.txt\n@@ -0,0 +1,2 @@\n+one\n+two\n";
+
+    fn patched(path: &str, patch: Value) -> Value {
+        json!({"type": "diff", "path": path, "newText": "one\ntwo\n",
+               "_meta": {"jetbrains": {"air": {"version": 1, "diffPatch": patch}}}})
+    }
+
+    fn content_update(call: &str, content: Value) -> String {
+        update(json!({"sessionUpdate": "tool_call_update", "toolCallId": call, "content": [content]}))
+    }
+
+    #[test]
+    fn a_patch_is_a_diff_read_once() {
+        let mut agent = Agent::ready();
+        agent.feed(&tool_call("c1", "Write new.txt", "in_progress"));
+        let item = patched("/w/new.txt", json!({"version": 1, "format": "git_patch", "text": NEW_FILE}));
+        agent.feed(&content_update("c1", item.clone()));
+        let [ToolItem::Diff(change)] = &content_of(&tool_entry(&agent, "c1"))[..] else {
+            panic!("{:?}", tool_entry(&agent, "c1"));
+        };
+        assert_eq!((&change.op, change.path.as_str()), (&FileOp::Add, "/w/new.txt"));
+        assert_eq!(change.hunks.len(), 1);
+        // Sent again: reused by its digest, nothing changes.
+        let entry = agent.s.process.book.tools["c1"];
+        let digest = DiffMemo::patch_digest("/w/new.txt", NEW_FILE);
+        assert_eq!(agent.s.process.book.diffs.digest_at(entry, 0), Some(digest));
+        assert!(agent.feed(&content_update("c1", item)).events.is_empty());
+    }
+
+    /// A refused patch and an unread record are the placeholder, never an
+    /// empty file made from the item's texts.
+    #[test]
+    fn a_refused_or_unread_patch_is_a_placeholder() {
+        let placeholder = ToolItem::Text {
+            text: "[the change to /w/new.txt couldn't be shown]".into(),
+            cut: false,
+        };
+        for record in [
+            // Refused: no file header.
+            json!({"version": 1, "format": "git_patch", "text": "not a patch"}),
+            // Unread: another format, another version, no text.
+            json!({"version": 1, "format": "unified", "text": NEW_FILE}),
+            json!({"version": 2, "format": "git_patch", "text": NEW_FILE}),
+            json!({"version": 1, "format": "git_patch"}),
+        ] {
+            let mut agent = Agent::ready();
+            agent.feed(&tool_call("c1", "Write new.txt", "in_progress"));
+            agent.feed(&content_update("c1", patched("/w/new.txt", record.clone())));
+            assert_eq!(content_of(&tool_entry(&agent, "c1")), std::slice::from_ref(&placeholder), "{record}");
+        }
+        // With no record, the texts are diffed as before.
+        let mut agent = Agent::ready();
+        agent.feed(&tool_call("c1", "Write new.txt", "in_progress"));
+        agent.feed(&content_update("c1", diff_item("/w/new.txt", "a\n", "b\n")));
+        assert!(matches!(&content_of(&tool_entry(&agent, "c1"))[..], [ToolItem::Diff(_)]));
+    }
+
+    fn hint_meta(key: &str, value: Value) -> Value {
+        json!({"jetbrains": {"air": {"version": 1, key: value}}})
+    }
+
+    fn hint_of(agent: &Agent, call: &str) -> Option<ToolHint> {
+        match tool_entry(agent, call) {
+            Entry::Tool { hint, .. } => hint,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_hint_is_set_by_a_call_changed_by_an_update_and_kept_by_one_without() {
+        let mut agent = Agent::ready();
+        agent.feed(&update(json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "x",
+            "_meta": hint_meta("mcp", json!({"server": "files", "tool": "read"}))})));
+        assert_eq!(
+            hint_of(&agent, "c1"),
+            Some(ToolHint::Mcp { server: "files".into(), tool: "read".into() })
+        );
+        // An update without one keeps it (A2), and sends nothing for it.
+        assert!(agent.feed(&tool_update("c1", "in_progress")).events.iter().all(
+            |event| !matches!(event, Event::ToolChanged { hint: Some(_), .. })
+        ));
+        assert!(matches!(hint_of(&agent, "c1"), Some(ToolHint::Mcp { .. })));
+        // Bash's `commandTitle` comes on an update.
+        agent.feed(&tool_call("c2", "Terminal", "pending"));
+        assert_eq!(hint_of(&agent, "c2"), None);
+        let out = agent.feed(&meta("c2", hint_meta("commandTitle", json!("Run the tests"))));
+        assert!(matches!(&out.events[..], [Event::ToolChanged { hint: Some(ToolHint::Command { .. }), .. }]), "{:?}", out.events);
+        assert_eq!(hint_of(&agent, "c2"), Some(ToolHint::Command { description: "Run the tests".into() }));
+        // The same again sends nothing.
+        assert!(agent.feed(&meta("c2", hint_meta("commandTitle", json!("Run the tests")))).events.is_empty());
+        // A skill, its path bounded.
+        agent.feed(&meta("c3", hint_meta("skill", json!({"name": "pdf\u{1b}", "path": "/s/pdf"}))));
+        assert_eq!(
+            hint_of(&agent, "c3"),
+            Some(ToolHint::Skill { name: "pdf\u{fffd}".into(), path: Some("/s/pdf".into()) })
+        );
+        // An unread hint leaves the call as it was.
+        agent.feed(&meta("c2", hint_meta("commandTitle", json!(7))));
+        assert!(matches!(hint_of(&agent, "c2"), Some(ToolHint::Command { .. })));
+    }
+
+    #[test]
+    fn a_hint_is_bounded_within_its_measure() {
+        let long = "\u{1b}".repeat(FIELD_LIMIT);
+        for hint in [
+            ToolHint::Command { description: long.clone() },
+            ToolHint::Mcp { server: long.clone(), tool: long.clone() },
+            ToolHint::Skill { name: long.clone(), path: Some(long.clone()) },
+        ] {
+            let bounded = bounded_hint(hint);
+            let len = serde_json::to_vec(&bounded).map_or(usize::MAX, |bytes| bytes.len());
+            assert!(len <= crate::acp::limits::HINT_LEN, "{len}");
+        }
+    }
+
+    /// A1: a permission request whose `toolCall` holds no content leaves
+    /// the entry's diff as it was.
+    #[test]
+    fn a_trimmed_permission_request_keeps_the_entrys_diff() {
+        let mut agent = Agent::ready();
+        agent.feed(&update(json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Edit a.txt",
+            "kind": "edit", "content": [diff_item("/w/a.txt", "1\n", "2\n")]})));
+        let before = content_of(&tool_entry(&agent, "c1"));
+        assert!(matches!(&before[..], [ToolItem::Diff(_)]));
+        agent.feed(
+            &json!({"jsonrpc": "2.0", "id": 9, "method": "session/request_permission", "params": {"sessionId": "s1",
+                "toolCall": {"toolCallId": "c1", "title": "Edit a.txt", "rawInput": {"file_path": "/w/a.txt"}},
+                "options": [{"optionId": "a", "name": "Allow", "kind": "allow_once"}]}})
+            .to_string(),
+        );
+        assert_eq!(content_of(&tool_entry(&agent, "c1")), before);
     }
 }

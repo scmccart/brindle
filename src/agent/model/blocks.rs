@@ -9,12 +9,14 @@ use brindle_ui::{Code, Inline, RichBlock};
 use gpui::SharedString;
 
 use crate::agent::markdown::{self, Part};
-use crate::agent::tool::{self, DetailPart, RowState};
+use crate::agent::tool::{self, DetailPart, HintIcon, RowState};
 use crate::agent::transcript::{
-    Attachment, Citation, Entry, EntryId, NoticeLevel, PermissionKind, PermissionOption, PermissionOutcome, ToolKind, ToolStatus,
+    Attachment, Citation, CompactionFacts, CompactionStatus, CompactionTrigger, Entry, EntryId, NoticeLevel, PermissionKind,
+    PermissionOption, PermissionOutcome, Severity, ToolKind, ToolStatus,
 };
 
 use super::attach::AttachedState;
+use super::failure::ShownAction;
 use super::facts::Rows;
 use super::startup::{Step, StepState};
 use super::{BLOCK_LIMIT, ChatModel, Due, running};
@@ -43,9 +45,14 @@ pub enum BlockBody {
     /// zone's sheet (OpenSpec change `agents-ui-reference-gaps`, decision
     /// 5). `summary` a review's words for a review (`review`, drawn with the
     /// review's icon; OpenSpec change `agents-zone-review-fixes`).
+    /// `title` is [`tool::line_title`]'s (a command's description when the
+    /// agent gave one), and `hint` the icon an MCP or skill call shows in
+    /// its kind's place (OpenSpec change `agents-air-extensions`, decision
+    /// 9).
     Tool {
         kind: ToolKind,
         title: SharedString,
+        hint: Option<HintIcon>,
         status: ToolStatus,
         summary: Option<SharedString>,
         review: bool,
@@ -61,8 +68,12 @@ pub enum BlockBody {
     /// tool entry `shows` (the one its call names), drawn inside the row
     /// above the buttons (OpenSpec change `agents-tool-content` decision
     /// 10, flag 25).
+    /// `description`, while pending, is the agent's reason for the request
+    /// and its call's summary joined ([`permission_description`]; OpenSpec
+    /// change `agents-air-extensions`, decision 6).
     Permission {
         title: SharedString,
+        description: Option<SharedString>,
         options: Vec<PermissionButton>,
         outcome: Option<PermissionOutcome>,
         detail: Arc<[ShownPart]>,
@@ -72,6 +83,15 @@ pub enum BlockBody {
         call: Option<(ToolKind, bool)>,
     },
     Notice { level: NoticeLevel, text: SharedString },
+    /// A failure the agent reported (OpenSpec change
+    /// `agents-air-extensions`, decision 7), drawn as an alert at every
+    /// transcript level: how bad it is, its title and details, and the
+    /// buttons it shows now ([`super::shown_actions`]).
+    Failure { severity: Severity, title: SharedString, details: Option<SharedString>, actions: Vec<ShownAction> },
+    /// A compaction of the conversation (decision 11): one marker line
+    /// ([`compaction_line`]) in its tone, a press opening its summary in
+    /// the zone's sheet when it has one.
+    Compaction { line: SharedString, tone: CompactionTone, summary: bool },
     /// Text the agent sent on the person's side (OpenSpec change
     /// `agents-ui-reference-gaps`, decision 1): one marker line, `line`
     /// ([`relayed_line`]), indented under entry `after`
@@ -122,6 +142,73 @@ pub(super) struct ToolDraw {
     /// A pending request's call's kind, and whether it is a review: its
     /// media.
     call: Option<(ToolKind, bool)>,
+    /// A pending request's call's summary, after the request's own
+    /// description (OpenSpec change `agents-air-extensions`, decision 6).
+    call_summary: Option<SharedString>,
+    /// A failure's buttons now (decision 7).
+    actions: Vec<ShownAction>,
+}
+
+/// A pending permission request's description (OpenSpec change
+/// `agents-air-extensions`, decision 6; open question 5): the agent's
+/// reason for it, then ` · `, then its call's summary (`Reason: … · +12
+/// −3`), either alone, or none.
+pub fn permission_description(reason: Option<&str>, summary: Option<&SharedString>) -> Option<SharedString> {
+    let reason = reason.filter(|reason| !reason.trim().is_empty()).map(|reason| SharedString::from(reason.to_string()));
+    line_summary(reason.as_ref(), summary)
+}
+
+/// How a compaction's marker is drawn: running (a spinner and shimmer),
+/// plain, or in the destructive tone when it failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompactionTone {
+    Running,
+    Plain,
+    Destructive,
+}
+
+/// A duration in milliseconds as the compaction line reads it: seconds to
+/// a tenth, a whole number without its `.0` (`5.3 s`, `12 s`).
+fn seconds(ms: u64) -> String {
+    let tenths = (ms + 50) / 100;
+    if tenths.is_multiple_of(10) { format!("{} s", tenths / 10) } else { format!("{}.{} s", tenths / 10, tenths % 10) }
+}
+
+/// A compaction's marker line and tone (OpenSpec change
+/// `agents-air-extensions`, decision 11): `Compacting conversation…`
+/// while it runs; `Conversation compacted`, then what the agent said of it
+/// (a trigger other than manual, the tokens before and after in the
+/// context badge's format, how long it took), each left out when unknown,
+/// once done; `Compaction failed: ERROR`, destructive; `Compaction
+/// cancelled`; a status Brindle doesn't know by its name.
+pub fn compaction_line(status: &CompactionStatus, facts: &CompactionFacts, error: Option<&str>) -> (String, CompactionTone) {
+    match status {
+        CompactionStatus::InProgress => ("Compacting conversation\u{2026}".into(), CompactionTone::Running),
+        CompactionStatus::Completed => {
+            let mut words = vec!["Conversation compacted".to_string()];
+            match &facts.trigger {
+                Some(CompactionTrigger::Automatic) => words.push("automatic".into()),
+                Some(CompactionTrigger::Idle) => words.push("idle".into()),
+                Some(CompactionTrigger::Other { name }) => words.push(name.clone()),
+                Some(CompactionTrigger::Manual) | None => {}
+            }
+            match (facts.before, facts.after) {
+                (Some(before), Some(after)) => {
+                    words.push(format!("{} \u{2192} {} tokens", super::usage::tokens(before), super::usage::tokens(after)));
+                }
+                (None, Some(after)) => words.push(format!("{} tokens", super::usage::tokens(after))),
+                (Some(_), None) | (None, None) => {}
+            }
+            words.extend(facts.took_ms.map(seconds));
+            (words.join(" \u{b7} "), CompactionTone::Plain)
+        }
+        CompactionStatus::Failed => match error.filter(|error| !error.trim().is_empty()) {
+            Some(error) => (format!("Compaction failed: {error}"), CompactionTone::Destructive),
+            None => ("Compaction failed".into(), CompactionTone::Destructive),
+        },
+        CompactionStatus::Cancelled => ("Compaction cancelled".into(), CompactionTone::Plain),
+        CompactionStatus::Other { name } => (format!("Compaction {name}"), CompactionTone::Plain),
+    }
 }
 
 /// Where a tool call or a permission request is drawn (OpenSpec change
@@ -172,7 +259,7 @@ pub(super) fn relayed_parent(entries: &[(EntryId, Entry)], id: EntryId) -> Optio
     let before = entries.partition_point(|(own, _)| *own < id);
     entries[..before].iter().rev().find_map(|(own, entry)| match entry {
         Entry::Tool { .. } | Entry::Permission { .. } | Entry::Thought { .. } | Entry::User { .. } => Some(*own),
-        Entry::Agent { .. } | Entry::Relayed { .. } | Entry::Notice { .. } => None,
+        Entry::Agent { .. } | Entry::Relayed { .. } | Entry::Notice { .. } | Entry::Failure(_) | Entry::Compaction { .. } => None,
     })
 }
 
@@ -351,7 +438,7 @@ pub(super) fn blocks_of(id: EntryId, entry: &Entry, rendered: &[Part], thought_o
             one(BlockBody::Thought { blocks, open: thought_open })
         }
         Entry::Tool { .. } | Entry::Permission { .. } if matches!(draw.place, Place::Hidden { .. }) => Vec::new(),
-        Entry::Tool { title, kind, status, .. } => {
+        Entry::Tool { kind, status, .. } => {
             let answer = match draw.place {
                 Place::Answered { answer } => Some(answer),
                 Place::Own | Place::Hidden { .. } => None,
@@ -360,7 +447,8 @@ pub(super) fn blocks_of(id: EntryId, entry: &Entry, rendered: &[Part], thought_o
             let review = tool::review(entry);
             one(BlockBody::Tool {
                 kind: *kind,
-                title: title.clone().into(),
+                title: tool::line_title(entry).into(),
+                hint: tool::hint_icon(entry),
                 status: *status,
                 summary: review.as_ref().map(tool::review_words).or_else(|| tool::summary(entry)),
                 review: review.is_some(),
@@ -369,8 +457,13 @@ pub(super) fn blocks_of(id: EntryId, entry: &Entry, rendered: &[Part], thought_o
                 answer,
             })
         }
-        Entry::Permission { title, options, outcome, .. } => one(BlockBody::Permission {
+        Entry::Permission { title, options, outcome, description, .. } => one(BlockBody::Permission {
             title: title.clone().into(),
+            description: if outcome.is_none() {
+                permission_description(description.as_deref(), draw.call_summary.as_ref())
+            } else {
+                None
+            },
             options: buttons(options),
             outcome: outcome.clone(),
             detail: if outcome.is_none() { draw.detail.into() } else { Arc::from([]) },
@@ -378,6 +471,16 @@ pub(super) fn blocks_of(id: EntryId, entry: &Entry, rendered: &[Part], thought_o
             call: if outcome.is_none() { draw.call } else { None },
         }),
         Entry::Notice { level, text, .. } => one(BlockBody::Notice { level: *level, text: text.clone().into() }),
+        Entry::Failure(failure) => one(BlockBody::Failure {
+            severity: failure.severity,
+            title: failure.title.clone().into(),
+            details: failure.details.clone().map(Into::into),
+            actions: draw.actions,
+        }),
+        Entry::Compaction { status, facts, error, summary, .. } => {
+            let (line, tone) = compaction_line(status, facts, error.as_deref());
+            one(BlockBody::Compaction { line: line.into(), tone, summary: !summary.is_empty() })
+        }
     }
 }
 
@@ -392,7 +495,15 @@ pub(super) fn render_entry(entry: &Entry) -> Option<(Vec<Part>, bool)> {
     let (text, citations, whole): (&String, &[Citation], bool) = match entry {
         Entry::Agent { text, citations } => (text, citations, false),
         Entry::Thought { text } => (text, &[], true),
-        Entry::User { .. } | Entry::Relayed { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => return None,
+        // A compaction's summary shows in its sheet as plain text, never in
+        // the list.
+        Entry::User { .. }
+        | Entry::Relayed { .. }
+        | Entry::Tool { .. }
+        | Entry::Permission { .. }
+        | Entry::Notice { .. }
+        | Entry::Failure(_)
+        | Entry::Compaction { .. } => return None,
     };
     let render = || if whole { markdown::render_whole(text) } else { markdown::render_cited(text, citations) };
     Some(match std::panic::catch_unwind(render) {
@@ -505,16 +616,27 @@ impl ChatModel {
                     | Entry::Thought { .. }
                     | Entry::Relayed { .. }
                     | Entry::Permission { .. }
-                    | Entry::Notice { .. } => None,
+                    | Entry::Notice { .. }
+                    | Entry::Failure(_)
+                    | Entry::Compaction { .. } => None,
                 };
-                ToolDraw { detail: self.shown_parts(tool, tool_entry), shows: Some(tool), place, call, ..ToolDraw::default() }
+                let call_summary = tool::review(tool_entry).as_ref().map(tool::review_words).or_else(|| tool::summary(tool_entry));
+                ToolDraw {
+                    detail: self.shown_parts(tool, tool_entry),
+                    shows: Some(tool),
+                    place,
+                    call,
+                    call_summary,
+                    ..ToolDraw::default()
+                }
             }
+            Entry::Failure(_) => ToolDraw { actions: self.failure_actions(id), ..ToolDraw::default() },
             Entry::User { attachments, .. } => ToolDraw {
                 rows: (0..attachments.len()).map(|index| self.row_state(id, index).clone()).collect(),
                 ..ToolDraw::default()
             },
             Entry::Relayed { .. } => ToolDraw { after: relayed_parent(&self.entries, id), ..ToolDraw::default() },
-            Entry::Agent { .. } | Entry::Thought { .. } | Entry::Notice { .. } => ToolDraw::default(),
+            Entry::Agent { .. } | Entry::Thought { .. } | Entry::Notice { .. } | Entry::Compaction { .. } => ToolDraw::default(),
         }
     }
 
@@ -542,7 +664,9 @@ impl ChatModel {
             | Entry::Agent { .. }
             | Entry::Thought { .. }
             | Entry::Relayed { .. }
-            | Entry::Notice { .. } => Place::Own,
+            | Entry::Notice { .. }
+            | Entry::Failure(_)
+            | Entry::Compaction { .. } => Place::Own,
         }
     }
 
@@ -589,7 +713,9 @@ impl ChatModel {
                         | Entry::User { .. }
                         | Entry::Agent { .. }
                         | Entry::Thought { .. } | Entry::Relayed { .. }
-                        | Entry::Notice { .. },
+                        | Entry::Notice { .. }
+                        | Entry::Failure(_)
+                        | Entry::Compaction { .. },
                         _,
                     ) => false,
                 }
@@ -599,13 +725,55 @@ impl ChatModel {
         stale.into_iter().filter_map(|id| self.redraw(id)).collect()
     }
 
+    /// Redraws each failure alert whose drawn buttons aren't the ones it
+    /// shows now (OpenSpec change `agents-air-extensions`, decision 7): a
+    /// turn starting or ending, the agent's state, or a newer failure moves
+    /// them.
+    pub(super) fn refresh_failures(&mut self) -> Vec<Splice> {
+        let stale: Vec<EntryId> = self
+            .facts
+            .failures
+            .iter()
+            .copied()
+            .filter(|id| {
+                let range = self.entry_blocks(*id);
+                match self.blocks.get(range.start).filter(|block| block.entry == *id).map(|block| &block.body) {
+                    Some(BlockBody::Failure { actions, .. }) => *actions != self.failure_actions(*id),
+                    Some(_) | None => false,
+                }
+            })
+            .collect();
+        stale.into_iter().filter_map(|id| self.redraw(id)).collect()
+    }
+
+    /// Compaction entry `entry`'s summary, for its sheet; `None` when it
+    /// has none.
+    pub fn compaction_summary(&self, entry: EntryId) -> Option<&str> {
+        match self.held(entry)? {
+            Entry::Compaction { summary, .. } => Some(summary.as_str()).filter(|summary| !summary.is_empty()),
+            Entry::User { .. }
+            | Entry::Agent { .. }
+            | Entry::Thought { .. }
+            | Entry::Relayed { .. }
+            | Entry::Tool { .. }
+            | Entry::Permission { .. }
+            | Entry::Notice { .. }
+            | Entry::Failure(_) => None,
+        }
+    }
+
     /// What content item `item` of tool entry `entry` copies.
     pub fn tool_copy_text(&self, entry: EntryId, item: usize) -> Option<String> {
         match self.held(entry)? {
             Entry::Tool { content, .. } => content.get(item).map(tool::copy_text),
-            Entry::User { .. } | Entry::Agent { .. } | Entry::Thought { .. } | Entry::Relayed { .. } | Entry::Permission { .. } | Entry::Notice { .. } => {
-                None
-            }
+            Entry::User { .. }
+            | Entry::Agent { .. }
+            | Entry::Thought { .. }
+            | Entry::Relayed { .. }
+            | Entry::Permission { .. }
+            | Entry::Notice { .. }
+            | Entry::Failure(_)
+            | Entry::Compaction { .. } => None,
         }
     }
 
@@ -632,9 +800,14 @@ impl ChatModel {
     pub fn relayed_text(&self, entry: EntryId) -> Option<&str> {
         match self.held(entry)? {
             Entry::Relayed { text } => Some(text),
-            Entry::User { .. } | Entry::Agent { .. } | Entry::Thought { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => {
-                None
-            }
+            Entry::User { .. }
+            | Entry::Agent { .. }
+            | Entry::Thought { .. }
+            | Entry::Tool { .. }
+            | Entry::Permission { .. }
+            | Entry::Notice { .. }
+            | Entry::Failure(_)
+            | Entry::Compaction { .. } => None,
         }
     }
 
@@ -755,6 +928,8 @@ impl ChatModel {
             | BlockBody::Thought { .. }
             | BlockBody::Tool { .. }
             | BlockBody::Notice { .. }
+            | BlockBody::Failure { .. }
+            | BlockBody::Compaction { .. }
             | BlockBody::Relayed { .. }
             | BlockBody::Attached { .. } => None,
         }
@@ -766,9 +941,14 @@ impl ChatModel {
     pub fn last_agent_message(&self) -> Option<String> {
         self.entries.iter().rev().find_map(|(_, entry)| match entry {
             Entry::Agent { text, citations } => Some(markdown::cited_copy(text, citations)),
-            Entry::User { .. } | Entry::Thought { .. } | Entry::Relayed { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => {
-                None
-            }
+            Entry::User { .. }
+            | Entry::Thought { .. }
+            | Entry::Relayed { .. }
+            | Entry::Tool { .. }
+            | Entry::Permission { .. }
+            | Entry::Notice { .. }
+            | Entry::Failure(_)
+            | Entry::Compaction { .. } => None,
         })
     }
 
@@ -786,7 +966,13 @@ impl ChatModel {
         let index = self.entries.binary_search_by_key(&id, |(own, _)| *own).ok()?;
         match &self.entries[index].1 {
             Entry::Agent { text, .. } | Entry::User { text, .. } => Some(text),
-            Entry::Thought { .. } | Entry::Relayed { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => None,
+            Entry::Thought { .. }
+            | Entry::Relayed { .. }
+            | Entry::Tool { .. }
+            | Entry::Permission { .. }
+            | Entry::Notice { .. }
+            | Entry::Failure(_)
+            | Entry::Compaction { .. } => None,
         }
     }
 
@@ -808,7 +994,8 @@ impl ChatModel {
                         ToolItem::Diff(_) => 0,
                     })
                     .sum(),
-                Entry::Permission { .. } | Entry::Notice { .. } => 0,
+                Entry::Compaction { summary, .. } => summary.len(),
+                Entry::Permission { .. } | Entry::Notice { .. } | Entry::Failure(_) => 0,
             };
         }
         held.rendered = self.rendered.values().flatten().map(|part| markdown::shown_text(&part.block).len()).sum();
@@ -820,6 +1007,9 @@ impl ChatModel {
                 // A relayed text's line is a copy of its text, as a user
                 // part is.
                 BlockBody::UserText { text: line } | BlockBody::Relayed { line, .. } => held.user_parts += line.len(),
+                // A failure's and a compaction's words are short and their
+                // own.
+                BlockBody::Failure { .. } | BlockBody::Compaction { .. } => {}
                 // A pending permission's detail is its own, not a copy of
                 // an entry's.
                 BlockBody::Attached { .. }
@@ -1345,7 +1535,7 @@ mod tests {
 
     fn named_permission(call: &str) -> Entry {
         let Entry::Permission { title, options, outcome, .. } = permission("Write a file") else { unreachable!() };
-        Entry::Permission { call: Some(call.into()), title, options, outcome }
+        Entry::Permission { call: Some(call.into()), title, description: None, options, outcome }
     }
 
     /// The detail parts permission `id` shows.
@@ -1444,6 +1634,7 @@ mod tests {
             locations: Vec::new(),
             input: None,
             result: None,
+            hint: None,
         };
         zone.feed(&[added(1, user("go")), turn(TurnState::Working), added(2, command)]);
         let sheet = zone.model.tool_sheet(EntryId(2)).expect("a call's sheet");
@@ -1700,6 +1891,7 @@ mod tests {
             locations: Vec::new(),
             input: Some(input.into()),
             result: None,
+            hint: None,
         };
         zone.feed(&[added(1, user("go")), turn(TurnState::Working), added(2, entry)]);
     }
@@ -1715,6 +1907,7 @@ mod tests {
             input: None,
             result: Some(Some(result.into())),
             more: None,
+            hint: None,
         }
     }
 
@@ -1769,11 +1962,226 @@ mod tests {
             locations: Vec::new(),
             input: None,
             result: None,
+            hint: None,
         };
         zone.feed(&[added(1, entry)]);
         let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         assert!(dump.contains("kind=execute status=in_progress open=no items=0 \"pwsh -Command"), "{dump}");
         let parts = zone.model.tool_sheet(EntryId(1)).expect("its sheet").parts;
         assert!(matches!(parts.as_slice(), [ShownPart { part: DetailPart::Title { .. }, .. }]), "opens to its title: {parts:?}");
+    }
+}
+
+/// OpenSpec change `agents-air-extensions` task 4.3: failure, compaction,
+/// permission and tool line blocks.
+#[cfg(test)]
+mod air {
+    use crate::agent::transcript::{
+        CompactionFacts, CompactionStatus, CompactionTrigger, Event, FailureAction, Severity, StopReason, ToolHint,
+    };
+
+    use super::super::harness::*;
+    use super::super::*;
+    use super::*;
+
+    fn failure_body(model: &ChatModel, id: u64) -> BlockBody {
+        let range = model.entry_blocks(EntryId(id));
+        assert_eq!(range.len(), 1, "one block: {:?}", model.blocks());
+        model.blocks()[range.start].body.clone()
+    }
+
+    fn actions(model: &ChatModel, id: u64) -> Vec<ShownAction> {
+        match failure_body(model, id) {
+            BlockBody::Failure { actions, .. } => actions,
+            other => panic!("not a failure: {other:?}"),
+        }
+    }
+
+    /// A zone whose turn for `go` failed with an error record offering
+    /// Retry and New conversation.
+    fn failed_zone() -> Zone {
+        let mut zone = Zone::ready();
+        let mut record = failure("i1", 1, Severity::Error, "You've hit your usage limit", vec![FailureAction::Retry, FailureAction::NewSession]);
+        record.details = Some("Resets at 5pm".into());
+        zone.feed(&[added(1, user("go")), turn(TurnState::Working), added(2, Entry::Failure(record))]);
+        zone
+    }
+
+    #[test]
+    fn a_failure_is_an_alert_with_its_details_and_actions_once_no_turn_runs() {
+        let mut zone = failed_zone();
+        let BlockBody::Failure { severity, title, details, actions } = failure_body(&zone.model, 2) else { panic!() };
+        let details = details.map(|details| details.to_string());
+        assert_eq!(
+            (severity, title.as_ref(), details.as_deref()),
+            (Severity::Error, "You've hit your usage limit", Some("Resets at 5pm"))
+        );
+        assert_eq!(actions, [], "none while the turn works");
+        let range = zone.model.entry_blocks(EntryId(2));
+        let absorbed = zone.feed(&[turn(TurnState::Failed { message: "You've hit your usage limit".into() })]);
+        assert!(absorbed.splices.contains(&Splice { range, count: 1 }), "the alert alone: {:?}", absorbed.splices);
+        assert_eq!(self::actions(&zone.model, 2), [ShownAction::Retry { prompt: EntryId(1) }, ShownAction::NewConversation]);
+        assert_drawn_afresh(&zone.model);
+        // The agent going away takes them away again.
+        zone.feed(&[agent_state(AgentState::Exited { code: Some(1), stderr: String::new() })]);
+        assert_eq!(self::actions(&zone.model, 2), []);
+    }
+
+    #[test]
+    fn a_revision_redraws_its_alert_in_place() {
+        let mut zone = Zone::ready();
+        let warning = failure("i1", 1, Severity::Warning, "Retrying Claude, attempt 2 of 10.", Vec::new());
+        zone.feed(&[added(1, user("go")), turn(TurnState::Working), added(2, Entry::Failure(warning)), added(3, agent("still here"))]);
+        let range = zone.model.entry_blocks(EntryId(2));
+        let error = failure("i1", 2, Severity::Error, "Claude is overloaded", vec![FailureAction::Retry]);
+        let absorbed = zone.feed(&[Event::Revised { id: EntryId(2), failure: error }]);
+        assert_eq!(absorbed.splices, [Splice { range: range.clone(), count: 1 }], "that entry alone");
+        let BlockBody::Failure { severity, title, .. } = failure_body(&zone.model, 2) else { panic!() };
+        assert_eq!((severity, title.as_ref()), (Severity::Error, "Claude is overloaded"));
+        assert_eq!(zone.model.entry_blocks(EntryId(2)), range, "at the same place");
+        assert_drawn_afresh(&zone.model);
+    }
+
+    #[test]
+    fn only_the_newest_failure_offers_actions() {
+        let mut zone = failed_zone();
+        zone.feed(&[turn(TurnState::Failed { message: "x".into() })]);
+        assert_eq!(actions(&zone.model, 2).len(), 2);
+        let second = failure("i2", 1, Severity::Error, "Again", vec![FailureAction::Retry]);
+        zone.feed(&[added(3, user("again")), added(4, Entry::Failure(second))]);
+        assert_eq!(actions(&zone.model, 2), [], "the older record");
+        assert_eq!(actions(&zone.model, 4), [ShownAction::Retry { prompt: EntryId(3) }]);
+        // The keyboard path holds the newest failure's buttons alone.
+        assert_eq!(zone.model.failure_stops(), [(EntryId(4), ShownAction::Retry { prompt: EntryId(3) })]);
+        zone.feed(&[turn(TurnState::Working)]);
+        assert_eq!(zone.model.failure_stops(), [], "none while a turn works");
+        assert_drawn_afresh(&zone.model);
+    }
+
+    #[test]
+    fn a_failure_is_drawn_at_quiet() {
+        let mut zone = Zone::ready();
+        zone.model.set_transcript(crate::config::Transcript::Quiet);
+        let warning = failure("i1", 1, Severity::Warning, "Retrying", Vec::new());
+        zone.feed(&[added(1, Entry::Failure(warning))]);
+        assert!(matches!(failure_body(&zone.model, 1), BlockBody::Failure { .. }));
+        assert_eq!(zone.model.notices_hidden(), 0);
+    }
+
+    #[test]
+    fn a_compactions_line_reads_its_status_and_facts() {
+        let facts = CompactionFacts {
+            trigger: Some(CompactionTrigger::Automatic),
+            before: Some(180_000),
+            after: Some(42_000),
+            took_ms: Some(5_300),
+        };
+        let line = |status: &CompactionStatus, facts: &CompactionFacts, error: Option<&str>| compaction_line(status, facts, error);
+        assert_eq!(
+            line(&CompactionStatus::Completed, &facts, None),
+            ("Conversation compacted \u{b7} automatic \u{b7} 180k \u{2192} 42k tokens \u{b7} 5.3 s".to_string(), CompactionTone::Plain)
+        );
+        let none = CompactionFacts::default();
+        assert_eq!(line(&CompactionStatus::Completed, &none, None).0, "Conversation compacted");
+        let manual = CompactionFacts { trigger: Some(CompactionTrigger::Manual), took_ms: Some(12_000), ..none.clone() };
+        assert_eq!(line(&CompactionStatus::Completed, &manual, None).0, "Conversation compacted \u{b7} 12 s", "manual isn't said");
+        let idle = CompactionFacts { trigger: Some(CompactionTrigger::Idle), after: Some(900), ..none.clone() };
+        assert_eq!(line(&CompactionStatus::Completed, &idle, None).0, "Conversation compacted \u{b7} idle \u{b7} 900 tokens");
+        assert_eq!(line(&CompactionStatus::InProgress, &facts, None), ("Compacting conversation\u{2026}".to_string(), CompactionTone::Running));
+        assert_eq!(
+            line(&CompactionStatus::Failed, &none, Some("context too small")),
+            ("Compaction failed: context too small".to_string(), CompactionTone::Destructive)
+        );
+        assert_eq!(line(&CompactionStatus::Failed, &none, None).0, "Compaction failed");
+        assert_eq!(line(&CompactionStatus::Cancelled, &none, None), ("Compaction cancelled".to_string(), CompactionTone::Plain));
+        assert_eq!(line(&CompactionStatus::Other { name: "paused".into() }, &none, None).0, "Compaction paused");
+    }
+
+    #[test]
+    fn a_compaction_is_one_marker_redrawn_as_it_goes() {
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, compaction(CompactionStatus::InProgress, CompactionFacts::default(), ""))]);
+        let body = |zone: &Zone| zone.model.blocks()[zone.model.entry_blocks(EntryId(1)).start].body.clone();
+        assert_eq!(
+            body(&zone),
+            BlockBody::Compaction { line: "Compacting conversation\u{2026}".into(), tone: CompactionTone::Running, summary: false }
+        );
+        let facts = CompactionFacts { before: Some(180_000), after: Some(42_000), ..CompactionFacts::default() };
+        let absorbed = zone.feed(&[
+            Event::Compacted { id: EntryId(1), status: CompactionStatus::Completed, facts, error: None, clear_summary: false },
+            Event::Appended { id: EntryId(1), text: "The summary.".into() },
+        ]);
+        assert_eq!(absorbed.splices, [Splice { range: 0..1, count: 1 }]);
+        assert_eq!(
+            body(&zone),
+            BlockBody::Compaction {
+                line: "Conversation compacted \u{b7} 180k \u{2192} 42k tokens".into(),
+                tone: CompactionTone::Plain,
+                summary: true
+            }
+        );
+        assert_eq!(zone.model.compaction_summary(EntryId(1)), Some("The summary."));
+        assert_drawn_afresh(&zone.model);
+    }
+
+    #[test]
+    fn a_pending_permissions_description_joins_its_reason_and_the_calls_summary() {
+        let joined = |reason: Option<&str>, summary: Option<&str>| {
+            permission_description(reason, summary.map(|s| SharedString::from(s.to_string())).as_ref()).map(|d| d.to_string())
+        };
+        assert_eq!(
+            joined(Some("Reason: Needed to verify the change."), Some("exit 1")).as_deref(),
+            Some("Reason: Needed to verify the change. \u{b7} exit 1")
+        );
+        assert_eq!(joined(Some("Reason: x"), None).as_deref(), Some("Reason: x"));
+        assert_eq!(joined(None, Some("exit 1")).as_deref(), Some("exit 1"));
+        assert_eq!(joined(Some("  "), None), None);
+
+        let mut zone = Zone::ready();
+        let call = command_call("call_2", "npm test", None);
+        let Entry::Permission { call: named, title, options, outcome, .. } = permission("npm test") else { unreachable!() };
+        let request = Entry::Permission {
+            call: named,
+            title,
+            description: Some("Reason: Needed to verify the change.".into()),
+            options,
+            outcome,
+        };
+        zone.feed(&[added(1, user("go")), turn(TurnState::Working), added(2, call), added(3, request)]);
+        let BlockBody::Permission { title, description, .. } = zone.model.blocks()[zone.model.entry_blocks(EntryId(3)).start].body.clone()
+        else {
+            panic!("{:?}", zone.model.blocks())
+        };
+        assert_eq!(title.as_ref(), "npm test");
+        assert_eq!(description.map(|d| d.to_string()).as_deref(), Some("Reason: Needed to verify the change. \u{b7} exit 0"));
+    }
+
+    #[test]
+    fn a_tool_lines_title_and_icon_come_from_its_hint() {
+        let described = command_call("c1", "cargo test", Some("Run the tests"));
+        let plain = command_call("c2", "cargo build", None);
+        assert_eq!(tool::line_title(&described), "Run the tests");
+        assert_eq!(tool::line_title(&plain), "cargo build");
+        assert_eq!(tool::hint_icon(&described), None);
+        let with = |hint: ToolHint| {
+            let mut entry = plain.clone();
+            if let Entry::Tool { hint: own, .. } = &mut entry {
+                *own = Some(hint);
+            }
+            entry
+        };
+        assert_eq!(tool::hint_icon(&with(ToolHint::Mcp { server: "github".into(), tool: "create_issue".into() })), Some(HintIcon::Mcp));
+        assert_eq!(tool::hint_icon(&with(ToolHint::Skill { name: "review".into(), path: None })), Some(HintIcon::Skill));
+
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, described), added(2, plain), turn(TurnState::Ended { stop: StopReason::EndTurn })]);
+        let line = |id: u64| match &zone.model.blocks()[zone.model.entry_blocks(EntryId(id)).start].body {
+            BlockBody::Tool { title, summary, .. } => (title.to_string(), summary.as_ref().map(ToString::to_string)),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(line(1), ("Run the tests".to_string(), Some("exit 0".to_string())), "the summary alone");
+        assert_eq!(line(2), ("cargo build".to_string(), Some("exit 0".to_string())));
+        let sheet = zone.model.tool_sheet(EntryId(1)).expect("its sheet");
+        assert_eq!((sheet.title.as_ref(), sheet.command), ("cargo test", true), "the sheet is headed by the command");
     }
 }

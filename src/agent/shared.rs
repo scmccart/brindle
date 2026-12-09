@@ -73,6 +73,9 @@ pub struct Changes {
     /// A `Plan` or `PlanRemoved` event came (OpenSpec change
     /// `agents-plans`): read the plans whole with [`Transcript::plans`].
     pub plans_changed: bool,
+    /// A `Suggested` event came (OpenSpec change `agents-air-extensions`,
+    /// decision 8): read the prediction with [`Transcript::suggestion`].
+    pub suggestion_changed: bool,
     /// A replay started: the transcript was rebuilt from nothing, and the
     /// zone starts over from it.
     pub reset: bool,
@@ -225,7 +228,10 @@ impl AgentShared {
             | Event::Options { .. }
             | Event::Plan { .. }
             | Event::PlanRemoved { .. }
-            | Event::Window { .. } => None,
+            | Event::Window { .. }
+            | Event::Revised { .. }
+            | Event::Compacted { .. }
+            | Event::Suggested { .. } => None,
         };
         self.transcript
             .apply(event)
@@ -243,6 +249,8 @@ impl AgentShared {
             | Event::ToolItems { id, .. }
             | Event::ToolOutput { id, .. }
             | Event::Answered { id, .. }
+            | Event::Revised { id, .. }
+            | Event::Compacted { id, .. }
                 if !held(id) => {}
             Event::Added { id, .. } => changes.added(*id),
             Event::Appended { id, .. } => changes.appended(*id, before.unwrap_or(0)),
@@ -250,6 +258,11 @@ impl AgentShared {
             Event::ToolOutput { id, item, .. } => changes.tool_content(*id, Dirty::Output { item: *item as usize }),
             // A citation redraws its message (`agents-ui-reference-gaps`).
             Event::ToolChanged { id, .. } | Event::Answered { id, .. } | Event::Cited { id, .. } => changes.replaced(*id),
+            // A revised failure and a compaction's new status redraw their
+            // entry (`agents-air-extensions`, decisions 7 and 11).
+            Event::Revised { id, .. } | Event::Compacted { id, .. } => changes.replaced(*id),
+            // The predicted prompt (decision 8).
+            Event::Suggested { .. } => changes.suggestion_changed = true,
             Event::Queue { .. } => changes.slot_changed = true,
             // The conversation decides whether a continue is offered.
             Event::Turn { .. } | Event::Agent { .. } | Event::Conversation { .. } => changes.turn_or_agent = true,
@@ -297,7 +310,9 @@ impl AgentShared {
 fn text_len(entry: &Entry) -> usize {
     match entry {
         Entry::User { text, .. } | Entry::Agent { text, .. } | Entry::Thought { text } | Entry::Relayed { text } => text.len(),
-        Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => 0,
+        // A compaction's summary grows by `Appended` (agents-air-extensions).
+        Entry::Compaction { summary, .. } => summary.len(),
+        Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } | Entry::Failure(_) => 0,
     }
 }
 
@@ -325,6 +340,7 @@ mod tests {
         Entry::Permission {
             call: Some("call_2".into()),
             title: "Run cargo test?".into(),
+            description: None,
             options: vec![PermissionOption { id: "allow-once".into(), name: "Allow once".into(), kind: PermissionKind::AllowOnce }],
             outcome: None,
         }
@@ -363,6 +379,7 @@ mod tests {
                 input: None,
                 result: None,
                 more: None,
+                hint: None,
             },
             Event::Answered { id: EntryId(5), outcome: PermissionOutcome::Selected { option: "allow-once".into() } },
             Event::Queue { slot: Slot::waiting("next") },
@@ -526,6 +543,7 @@ mod tests {
                         input: None,
                         result: None,
                         more: None,
+                        hint: None,
                     },
                     out(1, 0, "w\n"),
                 ],
@@ -594,13 +612,21 @@ mod tests {
             name: "compact".into(),
             description: "Free up context".into(),
             hint: Some("<instructions>".into()),
+            skill: None,
         };
         Event::Commands { commands: vec![compact] }
     }
 
     fn options() -> Event {
         use crate::agent::transcript::{OptionCategory, OptionChoice, OptionControl, SessionOption};
-        let choice = |value: &str| OptionChoice { value: value.into(), name: value.into(), description: None, group: None };
+        let choice = |value: &str| OptionChoice {
+            value: value.into(),
+            name: value.into(),
+            description: None,
+            group: None,
+            efforts: None,
+            mode: None,
+        };
         let mode = SessionOption {
             id: "mode".into(),
             name: "Mode".into(),
@@ -608,6 +634,7 @@ mod tests {
             category: OptionCategory::Mode,
             kind: OptionControl::Select { current: "auto".into(), choices: vec![choice("auto"), choice("plan")] },
             default: None,
+            recommended: None,
         };
         Event::Options { options: vec![mode] }
     }

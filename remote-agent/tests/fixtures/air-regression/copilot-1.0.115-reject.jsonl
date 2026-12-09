@@ -1,0 +1,95 @@
+{"event":"agent","state":{"agent":"starting","stage":"opening"}}
+{"event":"commands","commands":[{"name":"compact","description":"Summarize conversation history to reduce context window usage. Optionally provide focus instructions.","hint":"focus instructions"},{"name":"context","description":"Show context window token usage for the current model, split into System Prompt, Custom Instructions, System Tools, MCP Tools, Messages, Free Space and Buffer (room reserved for the reply and compaction). Experimental mode adds usage per skill, subagent, MCP server, tool and plugin, and the largest messages."},{"name":"init","description":"Initialize instructions; add guidance after /init","hint":"[suppress|<instructions>]"},{"name":"review","description":"Run code review agent to analyze changes","hint":"additional instructions"}]}
+{"event":"conversation","conversation":{"id":"00000000-0000-4000-8000-000000000001","cwd":"/home/user/scratch","continuation":"load"}}
+{"event":"options","options":[{"id":"mode","name":"Mode","description":"Controls how Copilot responds: a conversational agent, planning multi-step work, or autonomous autopilot.","category":{"category":"mode"},"kind":{"control":"select","current":"https://agentclientprotocol.com/protocol/session-modes#agent","choices":[{"value":"https://agentclientprotocol.com/protocol/session-modes#agent","name":"Agent","description":"Default agent mode for conversational interactions"},{"value":"https://agentclientprotocol.com/protocol/session-modes#plan","name":"Plan","description":"Plan mode for creating and executing multi-step plans"},{"value":"https://agentclientprotocol.com/protocol/session-modes#autopilot","name":"Autopilot","description":"Autonomous mode that enables allow-all and runs until task completion without user interaction (experimental)"}]}},{"id":"model","name":"Model","description":"The AI model Copilot uses to generate responses.","category":{"category":"model"},"kind":{"control":"select","current":"auto","choices":[{"value":"auto","name":"Auto","description":"Let Copilot pick the best model"},{"value":"auto","name":"Auto","description":"Auto"}]}},{"id":"allow_all","name":"Allow All","description":"Controls whether Copilot prompts for approval before using tools, accessing paths, or fetching URLs.","category":{"category":"other","name":"permissions"},"kind":{"control":"select","current":"off","choices":[{"value":"on","name":"On","description":"Automatically approve all tool, path, and URL requests"},{"value":"off","name":"Off","description":"Require approval for tool, path, and URL requests"}]}}]}
+{"event":"agent","state":{"agent":"ready","name":"Copilot","version":"1.0.115"}}
+{"event":"added","id":1,"entry":{"type":"user","text":"Please create a file named hello.txt in the current working directory containing the single word hi. Use your file-writing tool; do not just describe it."}}
+{"event":"turn","state":{"turn":"working"}}
+{"event":"conversation","conversation":{"id":"00000000-0000-4000-8000-000000000001","cwd":"/home/user/scratch","continuation":"load","title":"Please create a file named hello.txt in the current working directory containing the single word hi. Use your file-writing tool; do not just describe it.","details":{"updated_at":"2026-11-25T02:42:24.757Z"}}}
+{"event":"conversation","conversation":{"id":"00000000-0000-4000-8000-000000000001","cwd":"/home/user/scratch","continuation":"load","title":"Please create a file named hello.txt in the current working directory containing the single word hi. Use your file-writing tool; do not just describe it.","usage":{"used":17298,"size":922000},"details":{"updated_at":"2026-11-25T02:42:24.757Z"}}}
+{"event":"added","id":2,"entry":{"type":"thought","text":"**Considering file-writing tools**\n\nI"}}
+{"event":"appended","id":2,"text":" need"}
+{"event":"appended","id":2,"text":" to"}
+{"event":"appended","id":2,"text":" think"}
+{"event":"appended","id":2,"text":" about"}
+{"event":"appended","id":2,"text":" whether"}
+{"event":"appended","id":2,"text":" we"}
+{"event":"appended","id":2,"text":" need"}
+{"event":"appended","id":2,"text":" to"}
+{"event":"appended","id":2,"text":" use"}
+{"event":"appended","id":2,"text":" session"}
+{"event":"appended","id":2,"text":" artifacts"}
+{"event":"appended","id":2,"text":"."}
+{"event":"appended","id":2,"text":" The"}
+{"event":"appended","id":2,"text":" user"}
+{"event":"appended","id":2,"text":" mentioned"}
+{"event":"appended","id":2,"text":" a"}
+{"event":"appended","id":2,"text":" file"}
+{"event":"appended","id":2,"text":"-writing"}
+{"event":"appended","id":2,"text":" tool"}
+{"event":"appended","id":2,"text":" and"}
+{"event":"appended","id":2,"text":" the"}
+{"event":"appended","id":2,"text":" current"}
+{"event":"appended","id":2,"text":" working"}
+{"event":"appended","id":2,"text":" directory"}
+{"event":"appended","id":2,"text":"."}
+{"event":"appended","id":2,"text":" I"}
+{"event":"appended","id":2,"text":"’m"}
+{"event":"appended","id":2,"text":" making"}
+{"event":"appended","id":2,"text":" a"}
+{"event":"appended","id":2,"text":" note"}
+{"event":"appended","id":2,"text":" that"}
+{"event":"appended","id":2,"text":" apply"}
+{"event":"appended","id":2,"text":"_patch"}
+{"event":"appended","id":2,"text":" is"}
+{"event":"appended","id":2,"text":" okay"}
+{"event":"appended","id":2,"text":","}
+{"event":"appended","id":2,"text":" which"}
+{"event":"appended","id":2,"text":" is"}
+{"event":"appended","id":2,"text":" helpful"}
+{"event":"appended","id":2,"text":"!"}
+{"event":"appended","id":2,"text":" Also"}
+{"event":"appended","id":2,"text":","}
+{"event":"appended","id":2,"text":" I"}
+{"event":"appended","id":2,"text":"’ll"}
+{"event":"appended","id":2,"text":" need"}
+{"event":"appended","id":2,"text":" to"}
+{"event":"appended","id":2,"text":" ensure"}
+{"event":"appended","id":2,"text":" I"}
+{"event":"appended","id":2,"text":" reference"}
+{"event":"appended","id":2,"text":" hello"}
+{"event":"appended","id":2,"text":".txt"}
+{"event":"appended","id":2,"text":" correctly"}
+{"event":"appended","id":2,"text":","}
+{"event":"appended","id":2,"text":" probably"}
+{"event":"appended","id":2,"text":" in"}
+{"event":"appended","id":2,"text":" a"}
+{"event":"appended","id":2,"text":" relative"}
+{"event":"appended","id":2,"text":" path"}
+{"event":"appended","id":2,"text":"."}
+{"event":"appended","id":2,"text":" It"}
+{"event":"appended","id":2,"text":"’s"}
+{"event":"appended","id":2,"text":" important"}
+{"event":"appended","id":2,"text":" to"}
+{"event":"appended","id":2,"text":" get"}
+{"event":"appended","id":2,"text":" this"}
+{"event":"appended","id":2,"text":" right"}
+{"event":"appended","id":2,"text":" so"}
+{"event":"appended","id":2,"text":" everything"}
+{"event":"appended","id":2,"text":" works"}
+{"event":"appended","id":2,"text":" smoothly"}
+{"event":"appended","id":2,"text":" for"}
+{"event":"appended","id":2,"text":" the"}
+{"event":"appended","id":2,"text":" user"}
+{"event":"appended","id":2,"text":"!"}
+{"event":"added","id":3,"entry":{"type":"tool","call":"custom_call_1ybYnkHkezEV27AO8m5onS7V","title":"apply_patch","kind":"edit","status":"pending"}}
+{"event":"tool_changed","id":3,"input":"*** Begin Patch\n*** Add File: hello.txt\n+hi\n*** End Patch\n"}
+{"event":"tool_changed","id":3,"locations":[{"path":"/home/user/scratch/hello.txt"}],"input":"{\n  \"fileName\": \"/home/user/scratch/hello.txt\",\n  \"diff\": \"\\ndiff --git a/home/user/scratch/hello.txt b/home/user/scratch/hello.txt\\ncreate file mode 100644\\nindex 0000000..0000000\\n--- a/dev/null\\n+++ b/home/user/scratch/hello.txt\\ncopilot:whole-file-v1\\n@@ -1,0 +1,1 @@\\n+hi\\n\\n\"\n}"}
+{"event":"added","id":4,"entry":{"type":"permission","call":"custom_call_1ybYnkHkezEV27AO8m5onS7V","title":"Create file","options":[{"id":"allow_once","name":"Allow once","kind":"allow_once"},{"id":"allow_always","name":"Always allow","kind":"allow_always"},{"id":"reject_once","name":"Deny","kind":"reject_once"}]}}
+{"event":"turn","state":{"turn":"blocked"}}
+{"event":"answered","id":4,"outcome":{"outcome":"selected","option":"reject_once"}}
+{"event":"turn","state":{"turn":"working"}}
+{"event":"tool_changed","id":3,"status":"failed"}
+{"event":"tool_changed","id":3,"result":"{\n  \"message\": \"The user rejected this tool call.\",\n  \"code\": \"rejected\"\n}"}
+{"event":"added","id":5,"entry":{"type":"agent","text":"Info: Operation cancelled by user"}}
+{"event":"turn","state":{"turn":"ended","stop":{"reason":"end_turn"}}}

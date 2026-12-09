@@ -94,6 +94,9 @@ pub enum Call {
     SetOption(String, OptionValue),
     SetTitle(String),
     DismissPlan(Option<String>),
+    /// `AGENT_RETRY` of a user entry (OpenSpec change
+    /// `agents-air-extensions`).
+    Retry(u64),
 }
 
 pub type Calls = Rc<RefCell<Vec<Call>>>;
@@ -193,7 +196,7 @@ impl Requests for FakeRequests {
         self.record(Call::List(cursor))
     }
 
-    fn choose(&self, conversation: Option<String>) -> Result<RequestId, NotSent> {
+    fn choose(&self, conversation: Option<String>, _suggestions: crate::config::Suggestions) -> Result<RequestId, NotSent> {
         self.record(Call::Choose(conversation))
     }
 
@@ -207,6 +210,10 @@ impl Requests for FakeRequests {
 
     fn dismiss_plan(&self, plan: Option<&str>) -> Result<RequestId, NotSent> {
         self.record(Call::DismissPlan(plan.map(str::to_string)))
+    }
+
+    fn retry(&self, entry: u64) -> Result<RequestId, NotSent> {
+        self.record(Call::Retry(entry))
     }
 }
 

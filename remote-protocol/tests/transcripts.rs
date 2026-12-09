@@ -55,7 +55,8 @@ forms!(to_core_form, TO_CORE_FORMS, client::ToCore, "client::ToCore::":
     Reparent, SetLayout, SpawnAgent, AgentPrompt, AgentCancel, AgentPermission, AgentUnqueue,
     AgentResend, AgentRestart, AgentLogin, AgentFetch, AgentList, AgentChoose, AgentSetOption,
     AgentReadAttachment, AgentUploadBegin, AgentUploadChunk, AgentUploadEnd, AgentFindFiles,
-    AgentSetTitle, AgentDismissPlan, FindDirs);
+    AgentSetTitle, AgentDismissPlan, FindDirs, AgentRetry);
+forms!(suggestions_form, SUGGESTIONS_FORMS, client::Suggestions, "client::Suggestions::": On, Off);
 forms!(option_value_form, OPTION_VALUE_FORMS, client::OptionValue, "client::OptionValue::":
     Choice, Toggle);
 forms!(prompt_attachment_form, PROMPT_ATTACHMENT_FORMS, client::PromptAttachment,
@@ -224,6 +225,7 @@ fn expected_forms() -> Vec<&'static str> {
         DIRS_PARTIAL_FORMS,
         PARTIAL_FORMS,
         DISMISS_FORMS,
+        SUGGESTIONS_FORMS,
     ]
     .concat()
 }
@@ -303,6 +305,13 @@ impl Step {
                 }
                 if let client::ToCore::SpawnAgent(spawn) = message {
                     forms.push(cwd_required_form(spawn));
+                    forms.push(suggestions_form(&spawn.suggestions));
+                }
+                if let client::ToCore::AgentChoose(choose) = message {
+                    forms.push(suggestions_form(&choose.suggestions));
+                }
+                if let client::ToCore::AgentRestart(restart) = message {
+                    forms.push(suggestions_form(&restart.suggestions));
                 }
                 forms
             }
@@ -1647,7 +1656,180 @@ fn transcripts() -> Vec<Transcript> {
     .chain(directory_transcripts())
     .chain(title_transcripts())
     .chain(plan_transcripts())
+    .chain(air_transcripts())
     .collect()
+}
+
+fn retry(req: u64, session: u32, entry: u64) -> Step {
+    c(client::ToCore::AgentRetry(client::AgentRetry { req, session, entry }))
+}
+
+/// A failure entry's or revision's record of incident `t1:error`.
+fn failure_record(revision: u64, severity: &str, title: &str) -> serde_json::Value {
+    json!({"incident": "t1:error", "revision": revision, "category": "service", "severity": severity,
+        "title": title, "actions": ["retry", "new_session"]})
+}
+
+/// Added by `agents-air-extensions`, within protocol 4 before it shipped
+/// (its design decisions 7, 8, 11, 13 and 14).
+fn air_transcripts() -> Vec<Transcript> {
+    let mut failure_entry = failure_record(1, "warning", "Retrying Claude, attempt 1 of 10.");
+    failure_entry["type"] = json!("failure");
+    vec![
+        Transcript {
+            name: "client-agent-air",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 with AIR's records: a session started with predicted prompts off; a turn fails with a failure entry that is revised; AGENT_RETRY sends user entry 1 again and is answered OK, then refused while the turn runs and for an entry that isn't a user entry; a compaction entry grows and completes; a predicted prompt is set and cleared.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4(),
+                c(client::ToCore::SpawnAgent(client::SpawnAgent {
+                    req: 1,
+                    command: "fake-acp-agent".into(),
+                    args: vec!["--script".into(), "/home/u/air.script".into()],
+                    cwd: Some("~/src".into()),
+                    env: BTreeMap::from([("HOME".into(), "/home/u".into())]),
+                    policy: Policy::Detach,
+                    profile: Some("Claude".into()),
+                    suggestions: client::Suggestions::Off,
+                    ..Default::default()
+                })),
+                spawned(1, 1, 5000),
+                transcript(1, vec![conversation("resume_and_load"), ready()]),
+                prompt(2, 1, "Write notes.md"),
+                ok(2),
+                transcript(
+                    1,
+                    vec![added(1, text_entry("user", "Write notes.md")), turn(json!({"turn": "working"}))],
+                ),
+                transcript(1, vec![added(2, failure_entry)]),
+                transcript(
+                    1,
+                    vec![
+                        json!({"event": "revised", "id": 2,
+                            "failure": failure_record(2, "error", "Claude is overloaded.")}),
+                        turn(json!({"turn": "failed", "message": "Claude is overloaded."})),
+                    ],
+                ),
+                retry(3, 1, 1),
+                ok(3),
+                transcript(
+                    1,
+                    vec![added(3, text_entry("user", "Write notes.md")), turn(json!({"turn": "working"}))],
+                ),
+                retry(4, 1, 1),
+                error(Some(4), Some(1), "session 1: a turn is running"),
+                retry(5, 1, 2),
+                error(Some(5), Some(1), "session 1: entry 2 isn't a user entry"),
+                transcript(
+                    1,
+                    vec![
+                        added(4, json!({"type": "compaction", "compaction": "c1",
+                            "status": {"status": "in_progress"}, "summary": ""})),
+                        json!({"event": "appended", "id": 4, "text": "The user asked for notes.md."}),
+                        json!({"event": "compacted", "id": 4, "status": {"status": "completed"},
+                            "facts": {"trigger": {"trigger": "automatic"}, "before": 180000, "after": 42000}}),
+                        turn(json!({"turn": "ended", "stop": {"reason": "end_turn"}})),
+                        json!({"event": "suggested", "text": "Run the tests"}),
+                    ],
+                ),
+                transcript(1, vec![json!({"event": "suggested"})]),
+            ],
+        },
+        Transcript {
+            name: "client-agent-suggestions-off",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 with predicted prompts off when a conversation is chosen and when an ended agent is run again: AGENT_CHOOSE and AGENT_RESTART carry suggestions off.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4(),
+                c(client::ToCore::SpawnAgent(client::SpawnAgent {
+                    req: 1,
+                    command: "fake-acp-agent".into(),
+                    args: vec!["--script".into(), "/home/u/list.script".into()],
+                    cwd: Some("~/src".into()),
+                    env: BTreeMap::from([("HOME".into(), "/home/u".into())]),
+                    policy: Policy::Detach,
+                    profile: Some("Agent".into()),
+                    start: Some(client::SpawnStart::Choose),
+                    suggestions: client::Suggestions::Off,
+                    ..Default::default()
+                })),
+                spawned(1, 1, 5000),
+                transcript(1, vec![json!({"event": "agent", "state": {"agent": "choosing"}})]),
+                c(client::ToCore::AgentChoose(client::AgentChoose {
+                    req: 2,
+                    session: 1,
+                    conversation: Some(CONVERSATION.into()),
+                    suggestions: client::Suggestions::Off,
+                })),
+                ok(2),
+                transcript(1, vec![conversation("resume"), ready()]),
+                transcript(
+                    1,
+                    vec![json!({"event": "agent", "state": {"agent": "exited", "code": 1, "stderr": ""}})],
+                ),
+                c(client::ToCore::AgentRestart(client::AgentRestart {
+                    req: 3,
+                    session: 1,
+                    command: "fake-acp-agent".into(),
+                    args: vec!["--script".into(), "/home/u/list.script".into()],
+                    env: BTreeMap::from([("HOME".into(), "/home/u".into())]),
+                    terminals: false,
+                    suggestions: client::Suggestions::Off,
+                })),
+                ok(3),
+                transcript(1, vec![ready()]),
+            ],
+        },
+        Transcript {
+            name: "client-agent-retry-old-client",
+            protocol: Protocol::Client3,
+            about: "A protocol 3 client sending AGENT_RETRY is refused.",
+            steps: vec![
+                c(client::ToCore::Hello(client::Hello {
+                    min: 1,
+                    max: 3,
+                    client_version: "0.5.0".into(),
+                    client_token: TOKEN.into(),
+                    ..Default::default()
+                })),
+                s(client::ToClient::Welcome(client::Welcome {
+                    protocol: 3,
+                    core_version: "0.6.0".into(),
+                    core_build: "e4a3".into(),
+                    pid: 4242,
+                    holder_protocols: vec![3],
+                    find_files: false,
+                    find_dirs: false,
+                })),
+                retry(2, 2, 1),
+                error(Some(2), Some(2), "AGENT_RETRY needs client protocol 4"),
+            ],
+        },
+    ]
+}
+
+/// OpenSpec change `agents-air-extensions`, task 1.8: every `SPAWN_AGENT`,
+/// `AGENT_CHOOSE` and `AGENT_RESTART` in the fixtures from before it
+/// decodes with predicted prompts on.
+#[test]
+fn the_older_fixtures_decode_with_predicted_prompts_on() {
+    let air = ["client-agent-air", "client-agent-suggestions-off", "client-agent-retry-old-client"];
+    let mut seen = 0usize;
+    for (transcript, text) in read_fixtures().into_iter().filter(|(transcript, _)| !air.contains(&transcript.name)) {
+        for step in parse(&transcript, &text) {
+            let suggestions = match step {
+                Step::Client(client::ToCore::SpawnAgent(spawn)) => spawn.suggestions,
+                Step::Client(client::ToCore::AgentChoose(choose)) => choose.suggestions,
+                Step::Client(client::ToCore::AgentRestart(restart)) => restart.suggestions,
+                _ => continue,
+            };
+            assert_eq!(suggestions, client::Suggestions::On, "{}", transcript.name);
+            seen += 1;
+        }
+    }
+    assert!(seen > 10, "only {seen} requests were checked");
 }
 
 fn dismiss_plan(req: u64, session: u32, plan: Option<&str>) -> Step {
@@ -1768,6 +1950,7 @@ fn client_terminal_transcripts() -> Vec<Transcript> {
                     args: vec!["--script".into(), "/home/u/terminals.script".into()],
                     env: BTreeMap::from([("HOME".into(), "/home/u".into())]),
                     terminals: true,
+                    suggestions: client::Suggestions::On,
                 })),
                 ok(2),
             ],
@@ -2833,6 +3016,7 @@ fn choose(req: u64, session: u32, conversation: Option<&str>) -> Step {
         req,
         session,
         conversation: conversation.map(str::to_owned),
+        suggestions: client::Suggestions::On,
     }))
 }
 
@@ -3605,6 +3789,7 @@ fn agent_transcripts() -> Vec<Transcript> {
                         ("PATH".into(), "/usr/local/bin:/usr/bin".into()),
                     ]),
                     terminals: false,
+                    suggestions: client::Suggestions::On,
                 })),
                 ok(12),
                 transcript(

@@ -35,12 +35,13 @@ use brindle_ui::{
     ThemeScope, ToggleVariant, Tokens, Tooltip, TooltipFor, UiTheme,
 };
 use brindle_ui::{
-    Alert, AlertVariant, BubblePart, Confirmation, ConfirmationAction, ConfirmationState, ConfirmationTone,
+    Alert, AlertAction, AlertVariant, BubblePart, Confirmation, ConfirmationAction, ConfirmationState, ConfirmationTone,
     Item, ItemSize, ItemVariant, Marker, MarkerVariant, Message, MessageFrom, MessageScroller, Plan, PlanItem, PlanStatus,
     PromptInput, PromptInputEvent, PromptStatus, Reasoning, SPINNER_STEPS, Shimmer, Spinner, Tool, TraceIcon, TraceStatus,
 };
 use brindle_ui::{CodeLine, CodeLineVariant, ContextLimit, ContextUsage, ContextValues, Diff, Empty, Progress, RadioGroup, RadioItem};
 use brindle_ui::{Attachment, AttachmentSize, AttachmentState, Sheet};
+use brindle_ui::suggestion::{Suggestion, Suggestions};
 use brindle_ui::{
     Code, CodeBlock, ColumnAlign, HeadingLevel, Inline, InlineLink, ListItem, ListKind, Piece as TablePiece, Response, RichBlock,
     RunStyle, Table, Task,
@@ -799,6 +800,7 @@ impl Gallery {
                 "command-popover", "corner-0", "corner-1", "corner-2", "corner-3", "checkbox", "checkbox-off", "switch",
                 "switch-off", "theme", "toggle", "toggle-off", "dropdown-trigger", "long-dropdown-trigger", "tabs-default",
                 "tabs-plain", "tabs-strip", "confirm-allow", "confirm-reject", "login-group", "login-submit",
+                "alert-retry", "alert-new", "suggestion",
             ]
             .map(String::from),
         );
@@ -869,6 +871,17 @@ impl Gallery {
                 value: value.to_string().into(),
                 choices,
                 pending: false,
+                tone: brindle_ui::FooterTone::Default,
+            };
+            // A full access mode reads its value in the destructive colour
+            // (G22); the model menu marks the recommended choice (G21).
+            let mode = brindle_ui::FooterItem::Select {
+                key: "mode".into(),
+                label: "Mode".into(),
+                value: "Full access".into(),
+                choices: vec![choice("Ask", false), choice("Full access", true)],
+                pending: false,
+                tone: brindle_ui::FooterTone::Destructive,
             };
             let model = item(
                 "model",
@@ -877,13 +890,13 @@ impl Gallery {
                 vec![
                     brindle_ui::MenuEntry::Label("Claude".into()),
                     choice("Opus", true),
-                    choice("Sonnet", false),
+                    brindle_ui::MenuEntry::Item(brindle_ui::MenuItem::new("Sonnet").checked(false).mark("Recommended")),
                     brindle_ui::MenuEntry::Label("Other".into()),
                     choice("Default", false),
                 ],
             );
             let ultracode = brindle_ui::FooterItem::OnOff { key: "ultra".into(), label: "Ultracode".into(), on: true, pending: false };
-            prompt.set_footer(vec![item("mode", "Mode", "Auto", Vec::new()), model, item("effort", "Effort", "Medium", Vec::new()), ultracode], cx);
+            prompt.set_footer(vec![mode, model, item("effort", "Effort", "Medium", Vec::new()), ultracode], cx);
             // The next prompt's attachments (OpenSpec change
             // `agents-prompt-context`): a command's output and a file, and
             // an image with its picture (`agents-prompt-images`).
@@ -1081,6 +1094,14 @@ impl Gallery {
             scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Whether the demo prompt input is idle (ready, with no queue row), as
+    /// an agent zone shows its suggestion and a failure's actions only
+    /// while no turn runs.
+    fn prompt_idle(&self, cx: &App) -> bool {
+        let prompt = self.prompt.read(cx);
+        prompt.status() == PromptStatus::Ready && prompt.queued().is_none()
     }
 
     /// The focus handle of the control called `name`.
@@ -2157,6 +2178,28 @@ impl Gallery {
                                     .overflow_hidden()
                                     .child(self.conversation.clone()),
                             )
+                            .children({
+                                // AI Elements' Suggestion above the prompt
+                                // input, a press logged as `suggest:KEY`;
+                                // as in the agent zone, shown only while the
+                                // prompt input is idle.
+                                let gallery = cx.weak_entity();
+                                self.prompt_idle(cx).then(|| Suggestions::new("demo-suggestions")
+                                    .suggestion(
+                                        Suggestion::new("Run the tests and fix what fails")
+                                            .key("tests")
+                                            .focus(&self.handle("suggestion")),
+                                    )
+                                    .on_suggest(move |key, _, cx| {
+                                        let key = key.as_str().to_string();
+                                        gallery
+                                            .update(cx, |gallery, cx| {
+                                                gallery.prompt_log.push(format!("suggest:{key}"));
+                                                cx.notify();
+                                            })
+                                            .ok();
+                                    }))
+                            })
                             .child(recorded(self.prompt.clone(), "prompt-input", &self.records))
                             .child(self.full_prompt.clone()),
                     )
@@ -2276,7 +2319,34 @@ impl Gallery {
                                 Alert::new("Brindle could not start the agent")
                                     .variant(AlertVariant::Destructive)
                                     .description("npx: command not found"),
-                            ),
+                            )
+                            .child({
+                                // A failure with its actions (`AlertAction`),
+                                // a press logged as `alert:KEY`; as in the
+                                // agent zone, the actions show only while
+                                // the prompt input is idle.
+                                let gallery = cx.weak_entity();
+                                let mut alert = Alert::new("Rate limit reached")
+                                    .id("demo-alert-actions")
+                                    .variant(AlertVariant::Destructive)
+                                    .description("The account's limit resets in 2 hours.");
+                                if self.prompt_idle(cx) {
+                                    alert = alert
+                                        .action(AlertAction::new("Retry").key("retry").focus(&self.handle("alert-retry")))
+                                        .action(
+                                            AlertAction::new("New conversation").key("new").focus(&self.handle("alert-new")),
+                                        );
+                                }
+                                alert.on_action(move |key, _, cx| {
+                                        let key = key.as_str().to_string();
+                                        gallery
+                                            .update(cx, |gallery, cx| {
+                                                gallery.permission_log.push(format!("alert:{key}"));
+                                                cx.notify();
+                                            })
+                                            .ok();
+                                    })
+                            }),
                     ),
             )
             .child(div().text_size(px(12.)).text_color(t.muted_foreground).child(format!(
@@ -2546,11 +2616,16 @@ impl FocusStops for Gallery {
         // streaming.
         let prompt = self.prompt.read(cx);
         stops.push(prompt.focus_handle(cx));
+        let idle = self.prompt_idle(cx);
+        stops.extend(idle.then(|| self.handle("suggestion")));
         stops.extend(prompt.action_stop());
         stops.extend(prompt.row_stops());
         stops.extend(named(&["login-group"]).into_iter().chain(self.login_choice.is_some().then(|| self.handle("login-submit"))));
         if self.permission == ConfirmationState::Requested {
             stops.extend(named(&["confirm-allow", "confirm-reject"]));
+        }
+        if idle {
+            stops.extend(named(&["alert-retry", "alert-new"]));
         }
         stops.extend(prompt.stop_button());
         stops.extend(named(&["corner-0", "corner-1", "corner-2", "corner-3"]));
@@ -3774,6 +3849,10 @@ mod check {
         c.run_check("confirmation-described-actions-stack-and-a-disabled-one-is-no-stop", check).await;
         let check = confirmation_destructive_answered(&mut c).await;
         c.run_check("confirmation-destructive-answered-draws-in-the-default-tone", check).await;
+        let check = alert_actions_ask_by_key(&mut c).await;
+        c.run_check("alert-action-enter-asks-the-owner-by-key", check).await;
+        let check = suggestion_after_the_prompt_input(&mut c).await;
+        c.run_check("suggestion-is-the-stop-after-the-prompt-input-and-enter-asks-the-owner", check).await;
         let check = scroller_keeps_the_view_while_away(&mut c).await;
         c.run_check("message-scroller-item-added-while-away-keeps-the-view", check).await;
         let check = scroller_top_item_grows(&mut c).await;
@@ -6409,7 +6488,13 @@ mod check {
             description: Some("a command".into()),
             badge: (key == "context").then(|| "Brindle".into()),
         };
-        let rows = brindle_ui::Suggestions { rows: vec![row("compact"), row("context")], highlighted: 0 };
+        // Grouped under headings (Command's `CommandGroup`), the
+        // highlight moving across them by the owner's keys.
+        let rows = brindle_ui::Suggestions {
+            rows: vec![row("compact"), row("context")],
+            highlighted: 0,
+            headings: vec![("Commands".into(), 0), ("Skills".into(), 1)],
+        };
         c.with(move |gallery, _, cx| gallery.prompt.update(cx, |prompt, cx| prompt.set_suggestions(Some(rows), cx)))?;
         c.tick().await;
         for key in ["down", "tab", "enter", "escape"] {
@@ -6466,6 +6551,41 @@ mod check {
             gallery.stops(cx).contains(&reject)
         })?;
         ensure!(!listed, "an answered permission's button is still a stop");
+        Ok(())
+    }
+
+    /// The spec's "Alert actions": enter on the focused Retry asks the
+    /// owner for `retry`, and it is a stop of the gallery's.
+    async fn alert_actions_ask_by_key(c: &mut Checker) -> Check {
+        c.with(|gallery, _, _| gallery.permission_log.clear())?;
+        c.focus("alert-retry").await?;
+        c.key("enter").await?;
+        let log = c.with(|gallery, _, _| gallery.permission_log.clone())?;
+        ensure!(log == ["alert:retry"], "enter on Retry asked {log:?}");
+        let retry = c.handle("alert-retry")?;
+        let listed = c.with(move |gallery, _, cx| {
+            use brindle_ui::FocusStops as _;
+            gallery.stops(cx).contains(&retry)
+        })?;
+        ensure!(listed, "the alert's Retry is no stop");
+        Ok(())
+    }
+
+    /// The spec's "Suggestion": the button is the stop right after the
+    /// prompt input, and enter on it asks the owner with its key.
+    async fn suggestion_after_the_prompt_input(c: &mut Checker) -> Check {
+        let suggestion = c.handle("suggestion")?;
+        let after = c.with(move |gallery, _, cx| {
+            use brindle_ui::FocusStops as _;
+            let stops = gallery.stops(cx);
+            let prompt = gallery.prompt.read(cx).focus_handle(cx);
+            stops.iter().position(|stop| *stop == prompt).map(|at| stops.get(at + 1) == Some(&suggestion))
+        })?;
+        ensure!(after == Some(true), "the suggestion isn't the stop after the prompt input ({after:?})");
+        c.focus("suggestion").await?;
+        c.key("enter").await?;
+        let log = c.with(|gallery, _, _| gallery.prompt_log.clone())?;
+        ensure!(log.last().map(String::as_str) == Some("suggest:tests"), "enter on the suggestion asked {log:?}");
         Ok(())
     }
 

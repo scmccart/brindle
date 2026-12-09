@@ -660,7 +660,12 @@ mod tests {
         assert_eq!(init["id"], json!(3));
         assert_eq!(
             init["params"]["clientCapabilities"],
-            json!({"auth": {"terminal": true}, "session": {"configOptions": {"boolean": {}}}, "plan": {}})
+            json!({
+                "auth": {"terminal": true},
+                "session": {"configOptions": {"boolean": {}}, "compaction": {}, "promptSuggestions": {}},
+                "plan": {},
+                "_meta": {"jetbrains": {"air": {"version": 1, "capabilities": ["diffPatch", "sessionFailure", "recommendedValue", "loadReplayEnd"]}}}
+            })
         );
         agent.feed(&initialized_with_methods(3, both()));
         assert_eq!(agent.last("session/new")["id"], json!(4));

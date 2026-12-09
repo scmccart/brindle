@@ -25,10 +25,13 @@
 //! | --- | --- | --- |
 //! | `Added` of text (a relayed entry too); `Appended` | one `chunks` piece | 2T + F |
 //! | `Added` of a notice | a [`FIELD_LIMIT`] text | 2T + F |
-//! | `Added` of a tool call; `ToolChanged` | call and title [`FIELD_LIMIT`], 32 locations of [`MAX_PATH`], raw input and result [`RAW_LIMIT`] | [`TOOL_HEADER_EVENT`] |
+//! | `Added` of a tool call; `ToolChanged` | call and title [`FIELD_LIMIT`], 32 locations of [`MAX_PATH`], raw input and result [`RAW_LIMIT`], a hint of at most two [`FIELD_LIMIT`] fields ([`HINT_LEN`], `agents-air-extensions`) | [`TOOL_HEADER_EVENT`] |
+//! | `Added` of a failure; `Revised` | an incident, title, details and reason of [`FIELD_LIMIT`] each, three actions (`agents-air-extensions`) | [`FAILURE_EVENT`] |
+//! | `Added` of a compaction; `Compacted` | one `chunks` piece of its summary, an id, error and two `Other` names of [`FIELD_LIMIT`], three counts | [`COMPACTION_EVENT`] |
+//! | `Suggested` | a [`MAX_SUGGESTION`] prediction | [`SUGGESTED_EVENT`] |
 //! | `ToolItems` | items of at most T of `wire_len` together, or one larger item alone (at most [`LARGEST_ITEM`]) | [`TOOL_ITEMS_EVENT`] |
 //! | `ToolOutput` | a piece or the filter's held line, a [`SIGNAL_RESERVE`] name | 2T + 128 + F |
-//! | `Added` of a permission | call, title, [`MAX_PERMISSION_OPTIONS`] options of [`MAX_PERMISSION_ID`] and [`MAX_PERMISSION_NAME`] | [`PERMISSION_EVENT`] |
+//! | `Added` of a permission | call, title, an AIR description of [`FIELD_LIMIT`], [`MAX_PERMISSION_OPTIONS`] options of [`MAX_PERMISSION_ID`] and [`MAX_PERMISSION_NAME`] | [`PERMISSION_EVENT`] |
 //! | `Answered` | an option id | 2 × [`MAX_PERMISSION_ID`] + F |
 //! | `Cited` | a [`MAX_CITATION_URI`] URI and three [`MAX_CITATION_TEXT`] texts; at most [`MAX_CITATIONS`] an agent message, together [`CITATIONS_LEN`] (`agents-ui-reference-gaps`) | [`CITED_EVENT`] |
 //! | `Queue` | a [`MAX_PROMPT`] prompt, a held slot's [`FIELD_LIMIT`] stop name, its attachments | [`QUEUE_EVENT`] |
@@ -36,7 +39,7 @@
 //! | `Turn` | a failure message or stop name | 2T + F |
 //! | `Agent` | `LoginRequired`'s message and `MAX_LOGIN_METHODS_LEN` of methods, or `refuse`'s 6T | 2T + `MAX_LOGIN_METHODS_LEN` + F |
 //! | `Conversation` | a [`MAX_SESSION_ID`] id, the directory the agent was started in (at most 96 KiB as UTF-8), a 256-character title, the usage's two integers and `retitle`, and its details: two maps of at most [`DETAILS_LIMIT`] encoded, a [`MAX_UPDATED_AT`] time, a cost of a number and a [`MAX_CURRENCY`] code, a count (`agents-session-info`) | [`CONVERSATION_EVENT`] |
-//! | `Commands`, `Options` | the whole list, kept within T encoded | T + F |
+//! | `Commands`, `Options` | the whole list, kept within T encoded, a command's skill path and a choice's efforts (at most `MAX_CHOICES` values of [`FIELD_LIMIT`]) included | T + F |
 //! | `Plan` | a [`MAX_PLAN_ID`] id and [`MAX_PLAN_ITEMS`] items of a [`PLAN_ITEM_TEXT`] text and two [`MAX_PLAN_NAME`] names, or a [`PLAN_TEXT`] text and a [`MAX_PATH`] path (`agents-plans`) | [`PLAN_EVENT`] |
 //! | `PlanRemoved` | a [`MAX_PLAN_ID`] id | 2 × [`MAX_PLAN_ID`] + F |
 //! | `Trimmed`, `Window` | two integers | F |
@@ -49,8 +52,9 @@
 //! down to [`LOG_TRIM_TO`], which it reaches when the newest entry alone is
 //! within it: a text entry holds at most [`ENTRY_LIMIT`] (the reducer
 //! starts a new one past it), and an agent message at most
-//! [`MAX_CITATIONS`] citations besides, so the largest entry,
-//! [`LARGEST_ENTRY`], is.
+//! [`MAX_CITATIONS`] citations besides, a compaction its fields
+//! ([`COMPACTION_FIELDS`]) besides its summary of at most `ENTRY_LIMIT`,
+//! so the largest entry, [`LARGEST_ENTRY`], is.
 //! A stored log (its replay and the tools map) is at most twice its
 //! measure, since the measure counts `ENTRY_FRAMING` an entry; the rest of
 //! the state is the partial line, the login methods, the open outputs,
@@ -67,6 +71,7 @@
 //! (`acp::reduce`); the login methods' bounds (`acp::forms`);
 //! `MAX_PENDING_PERMISSIONS` (`acp::rpc`); `MAX_ID_LEN` (`acp::envelope`);
 //! `MAX_LINE` (`acp::lines`); `MAX_DIFF_LINES` (`acp::diff`);
+//! `MAX_PATCH` (`acp::patch`, which a line's `MAX_LINE` already bounds);
 //! `plain::MAX_STRING`; and the frame, envelopes, checkpoint and tails
 //! (`brindle-remote-protocol`). A new field an agent fills gets a bound
 //! here or beside its decoder, a row above, and a generator in this
@@ -117,6 +122,10 @@ pub const ENTRY_LIMIT: usize = 1024 * 1024;
 /// The most every other string field keeps, cut at a character boundary:
 /// titles, call ids, commands, notices, messages, a stop reason's name.
 pub const FIELD_LIMIT: usize = TEXT_CHUNK;
+
+/// The longest predicted prompt kept, cut at a character boundary (OpenSpec
+/// change `agents-air-extensions`, decision 8).
+pub const MAX_SUGGESTION: usize = 4 * 1024;
 
 /// The longest cited link's URI kept, cut at a character boundary (OpenSpec
 /// change `agents-ui-reference-gaps`, decision 3): a path's bound, so an
@@ -223,13 +232,38 @@ pub const STATE_SLACK: usize = 3 * 1024 * 1024;
 /// An event's tag, id and field names, at most.
 const EVENT_FIELDS: usize = 128;
 
+/// The most a tool call's AIR hint encodes to (`agents-air-extensions`,
+/// decision 9): an MCP call's server and tool, the largest of the three,
+/// each a [`FIELD_LIMIT`] field escaped (a command's title is one, a
+/// skill's name one and its path a [`MAX_PATH`]).
+pub const HINT_LEN: usize = 2 * 2 * FIELD_LIMIT + 64;
+
 /// The most a tool entry's header event (`Added` without content, or
 /// `ToolChanged`) encodes to.
 pub const TOOL_HEADER_EVENT: usize = 2 * FIELD_LIMIT
     + 2 * FIELD_LIMIT
     + MAX_LOCATIONS * (2 * MAX_PATH + 40)
     + 2 * 2 * RAW_LIMIT
+    + HINT_LEN
     + EVENT_FIELDS;
+
+/// The most a failure's `Added` or `Revised` encodes to
+/// (`agents-air-extensions`, decision 7): its incident, title, details
+/// and reason, each a [`FIELD_LIMIT`] field escaped, a revision, its
+/// category and severity, and three actions.
+pub const FAILURE_EVENT: usize = 4 * 2 * FIELD_LIMIT + 3 * 16 + 96 + EVENT_FIELDS;
+
+/// A compaction entry's fields besides its summary (decision 11): its id,
+/// error and two `Other` names (status and trigger), each a
+/// [`FIELD_LIMIT`] field escaped, and three counts with their names.
+pub const COMPACTION_FIELDS: usize = 4 * 2 * FIELD_LIMIT + 3 * 40 + 128;
+
+/// The most a compaction's `Added` (with one `chunks` piece of its
+/// summary) or `Compacted` encodes to.
+pub const COMPACTION_EVENT: usize = 2 * TEXT_CHUNK + COMPACTION_FIELDS + EVENT_FIELDS;
+
+/// The most a `Suggested` encodes to (decision 8).
+pub const SUGGESTED_EVENT: usize = 2 * MAX_SUGGESTION + EVENT_FIELDS;
 
 /// The largest one tool item measures (`ToolItem::wire_len`): an output's
 /// text, command, directory and exit.
@@ -239,10 +273,14 @@ pub const LARGEST_ITEM: usize = ITEM_LIMIT + FIELD_LIMIT + MAX_PATH + SIGNAL_RES
 /// of `wire_len` or one item alone, escaped, with each item's own fields.
 pub const TOOL_ITEMS_EVENT: usize = 2 * LARGEST_ITEM + MAX_ITEMS * 192 + EVENT_FIELDS;
 
-/// The most a permission's `Added` encodes to.
+/// The most a permission's `Added` encodes to: its call, title and AIR
+/// description, its options, and (in a replay) the option chosen.
 pub const PERMISSION_EVENT: usize = 2 * FIELD_LIMIT
     + 2 * FIELD_LIMIT
+    + 2 * FIELD_LIMIT
     + MAX_PERMISSION_OPTIONS * (2 * MAX_PERMISSION_ID + 2 * MAX_PERMISSION_NAME + 48)
+    + 2 * MAX_PERMISSION_ID
+    + 48
     + EVENT_FIELDS;
 
 /// The most a prompt's attachments encode to (OpenSpec change
@@ -273,9 +311,12 @@ pub const QUEUE_EVENT: usize = 2 * MAX_PROMPT + 2 * FIELD_LIMIT + ATTACHMENTS_LE
 pub const PROMPT_ADDED_EVENT: usize = 2 * TEXT_CHUNK + ATTACHMENTS_LEN + EVENT_FIELDS;
 
 /// The largest entry the log can hold, measured: a text entry of
-/// [`ENTRY_LIMIT`], escaped, an agent message's citations, with its framing
-/// and its fields.
-pub const LARGEST_ENTRY: usize = 2 * ENTRY_LIMIT + CITATIONS_LEN + ENTRY_FRAMING + 64;
+/// [`ENTRY_LIMIT`], escaped, an agent message's citations or a
+/// compaction's fields, with its framing and its fields.
+pub const LARGEST_ENTRY: usize = 2 * ENTRY_LIMIT
+    + if CITATIONS_LEN > COMPACTION_FIELDS { CITATIONS_LEN } else { COMPACTION_FIELDS }
+    + ENTRY_FRAMING
+    + 64;
 
 /// The longest plan id kept (OpenSpec change `agents-plans`, decision 12):
 /// a dismissal names it, so a longer one (or one holding a control
@@ -331,6 +372,9 @@ const _: () = assert!(PROMPT_ADDED_EVENT <= MAX_EVENT);
 const _: () = assert!(CONVERSATION_EVENT <= MAX_EVENT);
 const _: () = assert!(PLAN_EVENT <= MAX_EVENT);
 const _: () = assert!(CITED_EVENT <= MAX_EVENT);
+const _: () = assert!(FAILURE_EVENT <= MAX_EVENT);
+const _: () = assert!(COMPACTION_EVENT <= MAX_EVENT);
+const _: () = assert!(SUGGESTED_EVENT <= MAX_EVENT);
 // A plan at its bounds is one event, so `PLANS_LIMIT` holds several.
 const _: () = assert!(4 * PLAN_EVENT <= PLANS_LIMIT);
 // A prompt at every bound is one line under 13 MiB (`agents-prompt-images`,
@@ -356,7 +400,8 @@ mod tests {
         EntryId, Event, Exit, HoldReason, ItemStatus, Location, LoginKind, LoginMethod, NoticeLevel,
         Output, PAGE_BYTES, Cost, Plan, PlanBody, PlanItem, Priority, SessionDetails,
         PermissionKind, PermissionOption, PermissionOutcome, Slot, StopReason, ToolItem, ToolKind,
-        ToolStatus, Transcript, TurnState,
+        ToolStatus, Transcript, TurnState, CompactionFacts, CompactionStatus, CompactionTrigger,
+        Failure, FailureAction, FailureCategory, Severity, ToolHint,
     };
 
     use super::super::checkpoint;
@@ -407,6 +452,67 @@ mod tests {
         }
     }
 
+    /// The largest tool hint: an MCP call's two fields at their bound.
+    fn largest_hint() -> ToolHint {
+        ToolHint::Mcp {
+            server: quotes(FIELD_LIMIT),
+            tool: quotes(FIELD_LIMIT),
+        }
+    }
+
+    /// A failure with every field at its bound (`agents-air-extensions`).
+    fn largest_failure() -> Failure {
+        Failure {
+            incident: quotes(FIELD_LIMIT),
+            revision: u64::MAX,
+            category: FailureCategory::Connection,
+            severity: Severity::Warning,
+            title: quotes(FIELD_LIMIT),
+            details: Some(quotes(FIELD_LIMIT)),
+            reason: Some(quotes(FIELD_LIMIT)),
+            actions: vec![FailureAction::NewSession, FailureAction::Retry, FailureAction::Login],
+        }
+    }
+
+    /// A compaction's facts at their bounds.
+    fn largest_facts() -> CompactionFacts {
+        CompactionFacts {
+            trigger: Some(CompactionTrigger::Other { name: quotes(FIELD_LIMIT) }),
+            before: Some(u64::MAX),
+            after: Some(u64::MAX),
+            took_ms: Some(u64::MAX),
+        }
+    }
+
+    /// A compaction entry with every field at its bound and `summary`.
+    fn largest_compaction(summary: String) -> Entry {
+        Entry::Compaction {
+            compaction: quotes(FIELD_LIMIT),
+            status: CompactionStatus::Other { name: quotes(FIELD_LIMIT) },
+            facts: largest_facts(),
+            error: Some(quotes(FIELD_LIMIT)),
+            summary,
+        }
+    }
+
+    /// A compaction whose summary reached `ENTRY_LIMIT`, escaping to twice
+    /// its bytes, measures within `LARGEST_ENTRY` and replays in events
+    /// that fit.
+    #[test]
+    fn a_compaction_at_its_bounds_is_within_the_largest_entry() {
+        let mut log = Transcript::new();
+        let id = log.next_id();
+        log.apply(&Event::Added { id, entry: largest_compaction(String::new()) }).expect("an entry");
+        for _ in 0..ENTRY_LIMIT / TEXT_CHUNK {
+            log.apply(&Event::Appended { id, text: quotes(TEXT_CHUNK) }).expect("a piece");
+        }
+        assert!(log.encoded_len() <= LARGEST_ENTRY, "{} measured", log.encoded_len());
+        for event in log.replay() {
+            assert_fits("a compaction's replay", &event);
+            assert!(event.encoded_len() <= COMPACTION_EVENT, "{} bytes", event.encoded_len());
+        }
+    }
+
     fn assert_fits(name: &str, event: &Event) {
         let len = event.encoded_len();
         assert!(len <= MAX_EVENT, "{name}: {len} bytes");
@@ -452,6 +558,7 @@ mod tests {
             locations: locations.clone(),
             input: Some(quotes(RAW_LIMIT)),
             result: Some(quotes(RAW_LIMIT)),
+            hint: Some(largest_hint()),
         };
         let output = ToolItem::Output(Output {
             command: Some(field.clone()),
@@ -500,6 +607,7 @@ mod tests {
                 input: Some(Some(quotes(RAW_LIMIT))),
                 result: Some(Some(quotes(RAW_LIMIT))),
                 more: Some(u32::MAX),
+                hint: Some(largest_hint()),
             }),
             ("one output", Event::ToolItems { id, from: u32::MAX, items: vec![output] }),
             ("small items", Event::ToolItems { id, from: u32::MAX, items: small }),
@@ -514,6 +622,7 @@ mod tests {
                 entry: Entry::Permission {
                     call: Some(field.clone()),
                     title: field.clone(),
+                    description: Some(field.clone()),
                     options,
                     outcome: Some(PermissionOutcome::Selected { option: quotes(MAX_PERMISSION_ID) }),
                 },
@@ -566,6 +675,32 @@ mod tests {
         for (name, event) in &events {
             assert_fits(name, event);
         }
+        // AIR's entries and events (`agents-air-extensions`), each within
+        // its row.
+        let failure = largest_failure();
+        let compaction = largest_compaction(text.clone());
+        let compacted = Event::Compacted {
+            id,
+            status: CompactionStatus::Other { name: field.clone() },
+            facts: largest_facts(),
+            error: Some(field.clone()),
+            clear_summary: true,
+        };
+        let air: [(&str, Event, usize); 5] = [
+            ("failure", Event::Added { id, entry: Entry::Failure(failure.clone()) }, FAILURE_EVENT),
+            ("revised", Event::Revised { id, failure }, FAILURE_EVENT),
+            ("compaction", Event::Added { id, entry: compaction }, COMPACTION_EVENT),
+            ("compacted", compacted, COMPACTION_EVENT),
+            ("suggested", Event::Suggested { text: Some(quotes(MAX_SUGGESTION)) }, SUGGESTED_EVENT),
+        ];
+        for (name, event, row) in &air {
+            assert_fits(name, event);
+            assert!(event.encoded_len() <= *row, "{name}: {} bytes", event.encoded_len());
+        }
+        for (name, event) in [("tool", &events[3].1), ("tool changed", &events[4].1)] {
+            assert!(event.encoded_len() <= TOOL_HEADER_EVENT, "{name}: {} bytes", event.encoded_len());
+        }
+        assert!(events[8].1.encoded_len() <= PERMISSION_EVENT, "permission");
         // The largest plans (`agents-plans` decision 12): a checklist at
         // every bound and a Markdown text at its own, each one event.
         let name = || quotes(MAX_PLAN_NAME);
@@ -716,10 +851,12 @@ mod tests {
                 locations: Vec::new(),
                 input: None,
                 result: None,
+                hint: None,
             },
             Entry::Permission {
                 call: None,
                 title: String::new(),
+                description: None,
                 options: Vec::new(),
                 outcome: Some(PermissionOutcome::Cancelled),
             },
@@ -744,7 +881,9 @@ mod tests {
                         | Entry::Agent { .. }
                         | Entry::Thought { .. } | Entry::Relayed { .. }
                         | Entry::Permission { .. }
-                        | Entry::Notice { .. } => 0,
+                        | Entry::Notice { .. }
+                        | Entry::Failure(_)
+                        | Entry::Compaction { .. } => 0,
                     })
                     .sum::<usize>();
             assert!(stored <= 2 * log.encoded_len(), "{entry:?}: {stored} stored, {} measured", log.encoded_len());
@@ -895,9 +1034,15 @@ mod tests {
         }
     }
 
-    fn adversarial(rng: &mut XorShift, prompt: Option<u64>, asked: &mut u64) -> Move {
+    /// With `air`, one move in three is one of AIR's records, and a
+    /// prompt's answer may carry a failure record
+    /// (`agents-air-extensions`); without, the moves are as they were.
+    fn adversarial(rng: &mut XorShift, prompt: Option<u64>, asked: &mut u64, air: bool) -> Move {
         rng.1 = rng.below(8) == 0;
         let call = format!("c{}", rng.below(8));
+        if air && rng.below(3) == 0 {
+            return air_move(rng, &call, asked);
+        }
         match rng.below(14) {
             0..=2 => {
                 let kind = ["agent_message_chunk", "agent_thought_chunk", "user_message_chunk"][rng.below(3)];
@@ -954,7 +1099,12 @@ mod tests {
             8 | 9 => match prompt {
                 Some(id) => {
                     let stop = if rng.below(2) == 0 { "end_turn".to_owned() } else { "z".repeat(rng.size(100 * 1024)) };
-                    Move::Answer(json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": stop}}))
+                    let mut result = json!({"stopReason": stop});
+                    // AIR's failure record on the answer.
+                    if air && rng.below(3) == 0 {
+                        result["_meta"] = air_keys(json!({"sessionFailure": failure_record(rng)}));
+                    }
+                    Move::Answer(json!({"jsonrpc": "2.0", "id": id, "result": result}))
                 }
                 None => Move::Prompt(rng.upto(MAX_PROMPT / 2)),
             },
@@ -989,6 +1139,93 @@ mod tests {
         }
     }
 
+    /// `value`'s keys in the AIR namespace.
+    fn air_keys(value: Value) -> Value {
+        let mut air = json!({"version": 1});
+        if let (Some(air), Value::Object(keys)) = (air.as_object_mut(), value) {
+            air.extend(keys);
+        }
+        json!({"jetbrains": {"air": air}})
+    }
+
+    /// One of `names`, or now and then a name Brindle doesn't know of up
+    /// to `large` bytes.
+    fn one_of(rng: &mut XorShift, names: &[&str], large: usize) -> String {
+        match rng.below(names.len() + 1) {
+            at if at < names.len() => names[at].to_owned(),
+            _ => rng.sized(large),
+        }
+    }
+
+    /// A `sessionFailure` record of one of a few incidents, its texts at
+    /// any size (`agents-air-extensions` decision 7).
+    fn failure_record(rng: &mut XorShift) -> Value {
+        let incident = if rng.below(8) == 0 { rng.sized(128 * 1024) } else { format!("i{}", rng.below(4)) };
+        let category = one_of(rng, &["service", "limit", "request", "connection"], 64 * 1024);
+        let severity = ["warning", "error"][rng.below(2)];
+        let actions = &["retry", "login", "new_session", "retry", "other"][..rng.below(6)];
+        json!({"id": incident, "revision": rng.below(6) + 1, "category": category, "severity": severity,
+            "title": rng.sized(128 * 1024), "details": rng.sized(128 * 1024), "reason": rng.sized(128 * 1024),
+            "actions": actions})
+    }
+
+    /// One of AIR's records (`agents-air-extensions` task 2.3's leftover):
+    /// a failure, a compaction update or chunk, a predicted prompt in
+    /// either form, a tool call's hint, a permission's presentation.
+    fn air_move(rng: &mut XorShift, call: &str, asked: &mut u64) -> Move {
+        let compaction = if rng.below(8) == 0 { rng.sized(128 * 1024) } else { format!("k{}", rng.below(3)) };
+        let sent = match rng.below(7) {
+            0 => json!({"sessionUpdate": "session_info_update", "_meta": air_keys(json!({"sessionFailure": failure_record(rng)}))}),
+            1 => {
+                let blocks: Vec<Value> =
+                    (0..rng.count(5)).map(|_| json!({"type": "text", "text": rng.sized(512 * 1024)})).collect();
+                let status = one_of(rng, &["in_progress", "completed", "failed", "cancelled"], 64 * 1024);
+                let trigger = one_of(rng, &["manual", "automatic"], 128 * 1024);
+                let mut update = json!({"sessionUpdate": "compaction_update", "compactionId": compaction,
+                    "status": status,
+                    "_meta": air_keys(json!({"contextCompaction": {"version": 1,
+                        "trigger": trigger,
+                        "preTokens": rng.below(1 << 20), "postTokens": rng.below(1 << 20), "durationMs": rng.below(1 << 20)}}))});
+                if rng.below(2) == 0 {
+                    update["summary"] = Value::Array(blocks);
+                }
+                if rng.below(3) == 0 {
+                    update["error"] = json!(rng.sized(128 * 1024));
+                }
+                update
+            }
+            2 => json!({"sessionUpdate": "compaction_summary_chunk", "compactionId": compaction,
+                "content": {"type": "text", "text": rng.sized(2 * 1024 * 1024)}}),
+            3 => {
+                let suggestions: Vec<Value> = (0..rng.count(5))
+                    .map(|_| json!({"prompt": [{"type": "text", "text": rng.sized(64 * 1024)}, {"type": "text", "text": rng.upto(64)}]}))
+                    .collect();
+                json!({"sessionUpdate": "prompt_suggestions_update", "suggestions": suggestions})
+            }
+            4 => json!({"sessionUpdate": "session_info_update",
+                "_meta": {"promptSuggestions": {"suggestions": [{"text": rng.sized(64 * 1024)}]}}}),
+            5 => {
+                let hint = match rng.below(3) {
+                    0 => json!({"commandTitle": rng.sized(128 * 1024)}),
+                    1 => json!({"mcp": {"server": rng.sized(128 * 1024), "tool": rng.sized(128 * 1024)}}),
+                    _ => json!({"skill": {"name": rng.sized(128 * 1024), "path": rng.sized(64 * 1024)}}),
+                };
+                let kind = ["tool_call", "tool_call_update"][rng.below(2)];
+                json!({"sessionUpdate": kind, "toolCallId": call, "title": rng.sized(128 * 1024), "_meta": air_keys(hint)})
+            }
+            _ => {
+                *asked += 1;
+                return Move::Line(line(json!({"jsonrpc": "2.0", "id": format!("p{asked}"),
+                    "method": "session/request_permission",
+                    "params": {"sessionId": "s1", "toolCall": {"toolCallId": call, "title": rng.sized(100 * 1024)},
+                        "options": [{"optionId": "a", "name": rng.sized(64 * 1024), "kind": "allow_once"}],
+                        "_meta": air_keys(json!({"permission": {"version": 1, "title": rng.sized(128 * 1024),
+                            "description": rng.sized(128 * 1024)}}))}})));
+            }
+        };
+        Move::Line(update(sent))
+    }
+
     /// The tool entry an event may change.
     fn touched(event: &Event) -> Option<EntryId> {
         match event {
@@ -1007,7 +1244,10 @@ mod tests {
             | Event::Commands { .. }
             | Event::Options { .. }
             | Event::Plan { .. }
-            | Event::PlanRemoved { .. } => None,
+            | Event::PlanRemoved { .. }
+            | Event::Revised { .. }
+            | Event::Compacted { .. }
+            | Event::Suggested { .. } => None,
         }
     }
 
@@ -1041,6 +1281,33 @@ mod tests {
     /// it ends the session.
     #[test]
     fn every_event_fits_a_frame_over_adversarial_agent_output() {
+        let kinds = adversarial_run(0xeb_0005_2000, STEPS, false);
+        for kind in ["trimmed", "tool_items", "tool_output", "answered", "turn", "queue", "plan", "plan_removed"] {
+            assert!(kinds.get(kind).is_some_and(|n| *n > 0), "no {kind} event in {kinds:?}");
+        }
+    }
+
+    /// How many steps [`every_air_event_fits_a_frame_over_adversarial_agent_output`]
+    /// takes: fewer, as the run above already reaches every other kind.
+    const AIR_STEPS: usize = 160;
+
+    /// The same property with AIR's records among the moves
+    /// (`agents-air-extensions` task 2.3's leftover): failures on a
+    /// session info update and on a prompt's answer, compaction updates
+    /// and chunks, predicted prompts in both forms, tool call hints and a
+    /// permission's presentation, at every size.
+    #[test]
+    fn every_air_event_fits_a_frame_over_adversarial_agent_output() {
+        let kinds = adversarial_run(0x5eed_0a1e_0003, AIR_STEPS, true);
+        for kind in ["added", "revised", "compacted", "suggested", "tool_changed", "answered"] {
+            assert!(kinds.get(kind).is_some_and(|n| *n > 0), "no {kind} event in {kinds:?}");
+        }
+    }
+
+    /// [`STEPS`]-like seeded steps from `seed`, checked as
+    /// [`every_event_fits_a_frame_over_adversarial_agent_output`] says;
+    /// the events by kind.
+    fn adversarial_run(seed: u64, steps: usize, air: bool) -> std::collections::BTreeMap<&'static str, usize> {
         let now = Instant::now();
         let mut s = AgentSession::new("/w".into(), "0.3.0".into());
         assert!(s.offer_terminals(Some(&BTreeMap::from([("HOME".to_owned(), "/h".to_owned())]))));
@@ -1052,13 +1319,13 @@ mod tests {
             now,
         );
         step(&mut s, Input::Stdout(&line(json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "s1"}}))), now);
-        let mut rng = XorShift(0xeb_0005_2000, false);
+        let mut rng = XorShift(seed, false);
         let mut prompt: Option<u64> = None;
         let mut asked = 0;
         // Events by kind, to show the run reached what it is for.
         let mut kinds = std::collections::BTreeMap::<&str, usize>::new();
-        for at in 0..STEPS {
-            let out = match adversarial(&mut rng, prompt, &mut asked) {
+        for at in 0..steps {
+            let out = match adversarial(&mut rng, prompt, &mut asked, air) {
                 Move::Line(bytes) => step(&mut s, Input::Stdout(&bytes), now),
                 Move::Answer(answer) => {
                     prompt = None;
@@ -1077,7 +1344,9 @@ mod tests {
                         | Entry::Thought { .. } | Entry::Relayed { .. }
                         | Entry::Tool { .. }
                         | Entry::Permission { .. }
-                        | Entry::Notice { .. } => None,
+                        | Entry::Notice { .. }
+                        | Entry::Failure(_)
+                        | Entry::Compaction { .. } => None,
                     });
                     let command = match (waiting, s.transcript().slot()) {
                         (Some((entry, option)), _) => Command::Answer { entry, option },
@@ -1158,8 +1427,6 @@ mod tests {
                 assert!(checkpoint::encode(&s).is_ok(), "step {at}");
             }
         }
-        for kind in ["trimmed", "tool_items", "tool_output", "answered", "turn", "queue", "plan", "plan_removed"] {
-            assert!(kinds.get(kind).is_some_and(|n| *n > 0), "no {kind} event in {kinds:?}");
-        }
+        kinds
     }
 }

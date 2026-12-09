@@ -31,10 +31,12 @@
 //!
 //! Each is a whole pure module (`fcis` R2, R3; `PURE_MODULES`).
 
+pub mod air;
 pub mod base64;
 pub mod checkpoint;
 pub mod dialect;
 pub mod diff;
+pub mod patch;
 pub mod envelope;
 pub mod forms;
 pub mod limits;

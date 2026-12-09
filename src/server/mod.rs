@@ -167,8 +167,12 @@ impl AgentLink {
 
     /// Ends a choosing agent's wait (`AGENT_CHOOSE`): continues
     /// `conversation`, or starts a new one; as [`AgentLink::prompt`].
-    pub fn choose(&self, conversation: Option<String>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
-        self.0.choose(conversation)
+    pub fn choose(
+        &self,
+        conversation: Option<String>,
+        suggestions: crate::config::Suggestions,
+    ) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        self.0.choose(conversation, suggestions)
     }
 
     /// Sets session option `option` to `value` (`AGENT_SET_OPTION`,
@@ -190,6 +194,12 @@ impl AgentLink {
     /// [`AgentLink::prompt`]: the plan goes with the change removing it.
     pub fn dismiss_plan(&self, plan: Option<&str>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         self.0.dismiss_plan(plan)
+    }
+
+    /// Sends user entry `entry` again as a new prompt (`AGENT_RETRY`,
+    /// OpenSpec change `agents-air-extensions`), as [`AgentLink::prompt`].
+    pub fn retry(&self, entry: u64) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        self.0.retry(entry)
     }
 
     /// Cancels the running turn, or the agent's login, or says why it
@@ -279,7 +289,11 @@ impl AgentLink {
         match *self {}
     }
 
-    pub fn choose(&self, _conversation: Option<String>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+    pub fn choose(
+        &self,
+        _conversation: Option<String>,
+        _suggestions: crate::config::Suggestions,
+    ) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         match *self {}
     }
 
@@ -292,6 +306,10 @@ impl AgentLink {
     }
 
     pub fn dismiss_plan(&self, _plan: Option<&str>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        match *self {}
+    }
+
+    pub fn retry(&self, _entry: u64) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         match *self {}
     }
 

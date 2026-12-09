@@ -4,14 +4,15 @@
 //! message into these and encodes each [`Request`] as that version's line.
 //! Plain data, with no ACP method or field name in it.
 
-use brindle_remote_protocol::client::OptionValue;
+use brindle_remote_protocol::client::{OptionValue, Suggestions};
 use brindle_remote_protocol::serde_json::{Map, Number, Value};
 use brindle_transcript::{
-    ContextUsage, Continuation, Exit, ImageType, Location, LoginMethod, PermissionKind, Plan,
-    SessionOption,
-    SlashCommand, ToolKind, ToolStatus,
+    CompactionFacts, CompactionStatus, ContextUsage, Continuation, Exit, Failure as FailureRecord,
+    ImageType, Location, LoginMethod, PermissionKind, Plan, SessionOption, SlashCommand, StopReason,
+    ToolHint, ToolKind, ToolStatus,
 };
 
+use super::air::{AirRecord, Presentation};
 use super::envelope::Id;
 
 /// What an agent's error answer means to the core, whatever its version's
@@ -329,8 +330,51 @@ pub enum Update {
     /// v1's `plan`, `plan_update` and `plan_removed` (OpenSpec change
     /// `agents-plans`, decision 2).
     Plan(PlanChange),
+    /// `compaction_update` (OpenSpec change `agents-air-extensions`,
+    /// decision 11).
+    Compaction(CompactionForm),
+    /// `compaction_summary_chunk`: one block appended to compaction
+    /// `compaction`'s summary.
+    CompactionChunk { compaction: String, content: Content },
+    /// The agent's predicted next prompt (`agents-air-extensions`, decision
+    /// 8), in the form `from` names: the first suggestion that isn't blank,
+    /// cut at `MAX_SUGGESTION`; `None` clears.
+    Suggested {
+        text: Option<String>,
+        from: SuggestionForm,
+    },
     /// Any other kind, known or not.
     Ignored { kind: String },
+}
+
+/// Which form a predicted prompt came in (`agents-air-extensions`,
+/// decision 8): ACP's own update, preferred once seen, or AIR's `_meta`
+/// key on a session info update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SuggestionForm {
+    Standard,
+    Meta,
+}
+
+/// What a compaction update says (`agents-air-extensions`, decision 11):
+/// its id and status, its summary (replaced whole when set, cleared by
+/// `Clear`), its error, and the facts of AIR's `contextCompaction` record.
+/// Not yet bounded or cleaned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactionForm {
+    pub compaction: String,
+    pub status: CompactionStatus,
+    pub summary: Patch<Vec<Content>>,
+    pub error: Patch<String>,
+    pub facts: AirRecord<CompactionFacts>,
+}
+
+/// A prompt's answer (`agents-air-extensions`, decision 7): its stop
+/// reason, and the AIR failure record it carries, if any.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answered {
+    pub stop: StopReason,
+    pub failure: AirRecord<FailureRecord>,
 }
 
 /// What an update says of one of the agent's plans.
@@ -356,8 +400,15 @@ pub struct InfoUpdate {
     pub updated_at: Patch<String>,
     /// Every other key the update has, its `_meta` included, as sent; and
     /// a typed key whose value isn't that type, so nothing the agent said
-    /// is lost (`agents-session-info` decision 14).
+    /// is lost (`agents-session-info` decision 14). The AIR keys read
+    /// below are taken out of it (`agents-air-extensions`, decision 12).
     pub rest: Map<String, Value>,
+    /// AIR's failure record (`agents-air-extensions`, decision 7).
+    pub failure: AirRecord<FailureRecord>,
+    /// AIR's end of a load's replay (decision 10).
+    pub replay_end: AirRecord<()>,
+    /// AIR's predicted prompt (decision 8): `Read(None)` clears.
+    pub suggestion: AirRecord<Option<String>>,
 }
 
 /// What a `usage_update` says.
@@ -480,6 +531,9 @@ pub struct ToolDetail {
     pub result: Patch<String>,
     /// Output for the call's terminals, in the order sent.
     pub outputs: Vec<OutputForm>,
+    /// AIR's hint (`agents-air-extensions`, decision 9), when one was read:
+    /// none keeps the call's (A2). Not yet bounded or cleaned.
+    pub hint: Option<ToolHint>,
 }
 
 impl Default for ToolDetail {
@@ -492,6 +546,7 @@ impl Default for ToolDetail {
             input: Patch::Keep,
             result: Patch::Keep,
             outputs: Vec::new(),
+            hint: None,
         }
     }
 }
@@ -508,6 +563,13 @@ pub enum ToolItemForm {
         old: Option<String>,
         new: String,
     },
+    /// A file's change as a Git patch (AIR's `diffPatch`;
+    /// `agents-air-extensions`, decision 5), at most `MAX_PATCH`.
+    Patched { path: String, patch: String },
+    /// A file's change Brindle couldn't read: a patch record of another
+    /// version or shape, or one past `MAX_PATCH`. Never its placeholder
+    /// texts.
+    Unavailable { path: String },
     /// A terminal's output, by the agent's terminal id.
     Terminal { terminal: String },
     /// An item of a kind Brindle doesn't show, by its type.
@@ -554,6 +616,8 @@ pub struct PermissionRequest {
     pub call: Option<ToolChange>,
     /// The options that are well-formed, in the agent's order.
     pub options: Vec<RequestedOption>,
+    /// AIR's presentation record (`agents-air-extensions`, decision 6).
+    pub presentation: AirRecord<Presentation>,
 }
 
 /// One option a permission request offers.
@@ -667,20 +731,24 @@ pub enum Request<'a> {
     /// when there are any: the session's attachments directory, for an
     /// agent that offers them (OpenSpec change `agents-prompt-context`,
     /// decision 6).
+    /// With [`Suggestions::Off`], the agent is asked not to predict the
+    /// next prompt (`agents-air-extensions`, decision 8).
     NewSession {
         id: u64,
         cwd: &'a str,
         directories: &'a [String],
+        suggestions: Suggestions,
     },
     /// Continues conversation `session` in `cwd` (its own directory), with
-    /// no MCP servers, as [`Continued`] says, and `directories` as
-    /// [`Request::NewSession`] has them.
+    /// no MCP servers, as [`Continued`] says, and `directories` and
+    /// `suggestions` as [`Request::NewSession`] has them.
     Continue {
         id: u64,
         how: Continued,
         session: &'a str,
         cwd: &'a str,
         directories: &'a [String],
+        suggestions: Suggestions,
     },
     /// A prompt for conversation `session`: its parts in order, the user's
     /// text first (`agents-prompt-context`, decision 6).
