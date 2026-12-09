@@ -2300,17 +2300,32 @@ impl Gallery {
                             // Breadcrumbs: an agent zone's directory alone, a
                             // link back and the current page, and a deep
                             // trail with an ellipsis.
-                            .child(Breadcrumb::new([BreadcrumbItem::page("~/src/api")]))
-                            .child(Breadcrumb::new([
-                                BreadcrumbItem::link("~/src/api", |_, _| {}),
-                                BreadcrumbItem::page("code-reviewer"),
-                            ]))
-                            .child(Breadcrumb::new([
-                                BreadcrumbItem::link("~/src/api", |_, _| {}),
-                                BreadcrumbItem::Ellipsis,
-                                BreadcrumbItem::link("code-reviewer", |_, _| {}),
-                                BreadcrumbItem::page("security-review"),
-                            ]))
+                            // Straight in a flex column, as a zone's dock
+                            // places one: each trail's bounds by its place.
+                            .child({
+                                let records = self.records.clone();
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_3()
+                                    .child(Breadcrumb::new([BreadcrumbItem::page("~/src/api")]))
+                                    .child(Breadcrumb::new([
+                                        BreadcrumbItem::link("~/src/api", |_, _| {}),
+                                        BreadcrumbItem::page("code-reviewer"),
+                                    ]))
+                                    .child(Breadcrumb::new([
+                                        BreadcrumbItem::link("~/src/api", |_, _| {}),
+                                        BreadcrumbItem::Ellipsis,
+                                        BreadcrumbItem::link("code-reviewer", |_, _| {}),
+                                        BreadcrumbItem::page("security-review"),
+                                    ]))
+                                    .on_children_prepainted(move |bounds, _, _| {
+                                        let mut records = records.borrow_mut();
+                                        for (name, bounds) in ["breadcrumb:alone", "breadcrumb:link", "breadcrumb:deep"].into_iter().zip(bounds) {
+                                            records.insert(name.to_string(), bounds);
+                                        }
+                                    })
+                            })
                             .child(
                                 Item::new()
                                     .variant(ItemVariant::Muted)
@@ -3946,6 +3961,8 @@ mod check {
         c.run_check("message-parts-line-up", check).await;
         let check = code_block_label_one_line(&mut c).await;
         c.run_check("code-block-label-one-line", check).await;
+        let check = breadcrumbs_one_line(&mut c).await;
+        c.run_check("breadcrumbs-short-trails-one-line", check).await;
         let check = prompt_reason_wraps(&mut c).await;
         c.run_check("prompt-reason-wraps", check).await;
 
@@ -6913,6 +6930,17 @@ mod check {
     /// block of the same code with no label beside them (whose header is the
     /// copy button's row), so each label is one line; the long one stays in
     /// its column.
+    /// Short trails in a 380px column: each draws on one line, its items
+    /// side by side at their text's width, none squeezed to wrap.
+    async fn breadcrumbs_one_line(c: &mut Checker) -> Check {
+        for name in ["breadcrumb:alone", "breadcrumb:link", "breadcrumb:deep"] {
+            c.reveal(name).await?;
+            let trail = c.recorded(name)?;
+            ensure!(trail.size.height < px(28.), "{name} is {trail:?}: its items wrapped");
+        }
+        Ok(())
+    }
+
     async fn code_block_label_one_line(c: &mut Checker) -> Check {
         let rust = c.recorded("label:rust")?;
         let none = c.recorded("label:none")?;
