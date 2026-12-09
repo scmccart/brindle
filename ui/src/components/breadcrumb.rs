@@ -105,10 +105,12 @@ impl RenderOnce for Breadcrumb {
             };
             children.push(cell.child(content).into_any_element());
         }
+        // `Breadcrumb` is a `nav`, a block around the list: GPUI's flex
+        // column sizes a flex-wrap row of `min-w-0` items placed straight in
+        // it at their min-content, squeezing every item to a letter a line.
         // `BreadcrumbList`: `flex flex-wrap items-center wrap-break-word
         // gap-1.5 text-sm text-muted-foreground`.
-        div()
-            .debug_selector(|| "breadcrumb".into())
+        let list = div()
             .flex()
             .flex_wrap()
             .items_center()
@@ -116,7 +118,8 @@ impl RenderOnce for Breadcrumb {
             .min_w_0()
             .text_size(rems(0.875))
             .text_color(muted)
-            .children(children)
+            .children(children);
+        div().debug_selector(|| "breadcrumb".into()).min_w_0().child(list)
     }
 }
 
