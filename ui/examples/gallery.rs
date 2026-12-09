@@ -317,6 +317,20 @@ fn command_groups() -> Vec<CommandGroup> {
     ]
 }
 
+/// The family the gallery draws code in: the first installed of the
+/// monospace families Brindle falls back to (`resolve_family` in the app's
+/// `settings.rs`), else any installed family named "mono". The generic
+/// `monospace` is the last resort: fontconfig resolves it, but DirectWrite
+/// has no such family and GPUI panics on it.
+fn code_family(installed: &[String]) -> String {
+    ["DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", "Ubuntu Mono", "Cascadia Mono", "Consolas"]
+        .into_iter()
+        .find_map(|want| installed.iter().find(|have| have.eq_ignore_ascii_case(want)))
+        .or_else(|| installed.iter().find(|name| name.to_lowercase().contains("mono")))
+        .cloned()
+        .unwrap_or_else(|| "monospace".into())
+}
+
 /// The shells the gallery's select offers: `zsh` is disabled.
 fn shells() -> Vec<SelectOption> {
     vec!["bash".into(), "fish".into(), "foot".into(), SelectOption::new("zsh").disabled(true), "nu".into()]
@@ -523,6 +537,8 @@ fn label(text: impl Into<SharedString>, cx: &App) -> Div {
 /// so Tab and shift-Tab move through them as on a web page.
 pub struct Gallery {
     focus: FocusHandle,
+    /// The family code is drawn in: [`code_family`] of the installed ones.
+    code_font: SharedString,
     dark: bool,
     handles: HashMap<String, FocusHandle>,
     clicks: Counts,
@@ -813,6 +829,7 @@ impl Gallery {
     }
 
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let code_font: SharedString = code_family(&cx.text_system().all_font_names()).into();
         let handles: HashMap<String, FocusHandle> =
             Self::handle_names().into_iter().map(|name| (name, cx.focus_handle())).collect();
         let context_menu = cx.new(|_| ContextMenu::new());
@@ -1047,6 +1064,7 @@ impl Gallery {
         ];
         Self {
             focus,
+            code_font,
             dark: false,
             handles,
             clicks: Counts::default(),
@@ -2414,7 +2432,7 @@ impl Gallery {
         let weak = cx.weak_entity();
         let (on_link, on_copy, on_block_copy) = (log(&weak), log(&weak), log(&weak));
         let response = Response::new("demo-response", self.response.iter().cloned())
-            .code_font("monospace")
+            .code_font(self.code_font.clone())
             .link_modifiers(gpui::Modifiers::control())
             .on_link(move |link, modifiers, _, cx| {
                 let held = if modifiers.control { "ctrl" } else { "plain" };
@@ -2425,7 +2443,7 @@ impl Gallery {
             "demo-code-block",
             Code::new(Some("sh".into()), "cargo run -p brindle-ui --example gallery\n".into()),
         )
-        .font("monospace")
+        .font(self.code_font.clone())
         .on_copy(move |text, _, cx| on_block_copy(format!("copy:{text}"), cx));
         div()
             .flex()
@@ -2467,7 +2485,7 @@ impl Gallery {
     fn layout_section(&self, cx: &mut Context<Self>) -> Div {
         let records = &self.records;
         let code = |label: Option<&str>| Code::new(label.map(|l| l.to_string().into()), "let x = 1;\n".into());
-        let block = |id: &'static str, label: Option<&str>| CodeBlock::new(id, code(label)).font("monospace");
+        let block = |id: &'static str, label: Option<&str>| CodeBlock::new(id, code(label)).font(self.code_font.clone());
         let parts = div()
             .w(px(LAYOUT_ROW))
             .flex()
@@ -2498,7 +2516,7 @@ impl Gallery {
                 div().w(px(LAYOUT_ROW)).flex().flex_col().children([("rust", Some("rust")), ("none", None)].map(
                     |(name, label)| {
                         let response = Response::new(("layout-response", name.len()), [Arc::new(RichBlock::Code(code(label)))])
-                            .code_font("monospace");
+                            .code_font(self.code_font.clone());
                         Message::new(("layout-code", name.len()), MessageFrom::Assistant)
                             .child(recorded(response, &format!("label:{name}"), records))
                     },
