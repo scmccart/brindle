@@ -41,6 +41,7 @@ use brindle_ui::{
 };
 use brindle_ui::{CodeLine, CodeLineVariant, ContextLimit, ContextUsage, ContextValues, Diff, Empty, Progress, RadioGroup, RadioItem};
 use brindle_ui::{Attachment, AttachmentSize, AttachmentState, Sheet};
+use brindle_ui::{Breadcrumb, BreadcrumbItem};
 use brindle_ui::suggestion::{Suggestion, Suggestions};
 use brindle_ui::{
     Code, CodeBlock, ColumnAlign, HeadingLevel, Inline, InlineLink, ListItem, ListKind, Piece as TablePiece, Response, RichBlock,
@@ -2234,6 +2235,20 @@ impl Gallery {
                             .child(
                                 Alert::untitled().icon(Icon::Info).description("Reconnecting to the terminal server…"),
                             )
+                            // Breadcrumbs: an agent zone's directory alone, a
+                            // link back and the current page, and a deep
+                            // trail with an ellipsis.
+                            .child(Breadcrumb::new([BreadcrumbItem::page("~/src/api")]))
+                            .child(Breadcrumb::new([
+                                BreadcrumbItem::link("~/src/api", |_, _| {}),
+                                BreadcrumbItem::page("code-reviewer"),
+                            ]))
+                            .child(Breadcrumb::new([
+                                BreadcrumbItem::link("~/src/api", |_, _| {}),
+                                BreadcrumbItem::Ellipsis,
+                                BreadcrumbItem::link("code-reviewer", |_, _| {}),
+                                BreadcrumbItem::page("security-review"),
+                            ]))
                             .child(
                                 Item::new()
                                     .variant(ItemVariant::Muted)

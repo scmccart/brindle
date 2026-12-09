@@ -519,6 +519,14 @@ rule, not a convenience.
     text centred with a border line each side). Its `.icon`,
     `.destructive` tone and `.on_press` link-style text are Brindle
     additions (G4). No focus.
+  - `Breadcrumb` (`components/breadcrumb.rs`, shadcn's Breadcrumb): a
+    wrapping trail of muted `text-sm` items, `BreadcrumbItem::Page` (the
+    current page, in the foreground colour), `Link` (muted, the foreground
+    under the pointer; a press asks the owner and takes no focus) or
+    `Ellipsis` (`ellipsis` in a `size-5` box), a `chevron-right` at
+    `size-3.5` drawn by the list between each pair. Its gap is `gap-1.5`
+    at every width, and a press has no `href` (see the deviations). The
+    owner composes a tooltip around it. No focus.
   - `Spinner` (`components/spinner.rs`, shadcn's Spinner): a small spinner, lucide
     `loader-circle` turned a twelfth of a turn per `step` (of
     `SPINNER_STEPS`), at `rems(0.5)` by default. It asks for no animation
@@ -780,6 +788,17 @@ field; the editing is `TextInput`'s):
   bindings, moved into the crate unchanged; the ctrl-shift keys match the
   terminal's own (ctrl-shift-a is the terminal's select-all).
 - **No disabled state.** `Input` has no `disabled`. A missing feature.
+
+Breadcrumb:
+
+- **`gap-1.5` at every width.** shadcn's list widens to `sm:gap-2.5`.
+  Reason: that is a viewport breakpoint, and a zone isn't a viewport.
+- **The list places the separators**, one between each pair, rather than
+  the owner placing `BreadcrumbSeparator`s. The drawn result is the
+  reference's. Reason: the component composes its items, one rule and no
+  owner mistakes.
+- **A link's press asks the owner** and takes no focus, rather than
+  following an `href`. Reason: an app has no URLs to follow.
 
 Dialog:
 
@@ -1241,6 +1260,12 @@ forces it), an *approved gap* (naming the change and gap id), or a
   menu holding `On` and `Off` under a `DropdownMenuLabel`. It reverses G17
   (an outline `Toggle`, pressed while on), which didn't read as on; `Toggle`
   stays for other uses.
+- **G23, a breadcrumb row in the dock above the prompt input**
+  (`agents-zone-breadcrumb`, approved by the user 2026-12-08): shadcn and
+  AI Elements have no slot above the prompt input's group, so an agent
+  zone's dock holds a row of its own there, with nothing but the dock's
+  spacing, a `Breadcrumb` of the zone's directory at its start and its end
+  left free (for the background-work list of subagents).
 
 *Defects* (to be fixed by `agents-ui-ai-elements`, its task named):
 

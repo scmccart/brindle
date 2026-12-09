@@ -31,7 +31,7 @@ use gpui::{
 use brindle_ui::{
     Alert as UiAlert, AlertAction, AlertVariant, BubblePart, Button, ButtonSize, ButtonVariant, Confirmation, ConfirmationAction,
     ConfirmationState, ConfirmationTone, FocusScope, FocusStops, Icon, ItemKey, Marker, MarkerVariant, Message, MessageFrom,
-    MessageScroller, PageDirection, PromptAction, PromptFocus, PromptInput, PromptPlace, PromptInputEvent, PromptStatus as UiStatus, Queued,
+    MessageScroller, PageDirection, PromptAction, PromptFocus, PromptInput, PromptInputEvent, PromptStatus as UiStatus, Queued,
     Reasoning, Resend as UiResend, Response, RichBlock, TextAreaEvent, Tool, TooltipFor as _, TraceContent, TraceIcon,
     TraceText, RadioGroup, RadioItem, radio_focused,
 };
@@ -42,6 +42,7 @@ use brindle_ui::{
 
 use crate::agent::commands::{Completion, CompletionKey, ItemKind, MenuRow, OptionItem, Pick, ValueTone};
 use brindle_ui::MenuEntry;
+use brindle_ui::{Breadcrumb, BreadcrumbItem};
 use brindle_ui::{CitationKey, Code, CodeBlock, CodeBlockSize, Diff, HoverCardState, Sheet};
 use brindle_ui::{
     Attachment as UiAttachment, AttachmentSize, ChatInset, ChatSurface, Empty, FieldError, PartSpace, chat_inset, drop_frame,
@@ -664,16 +665,17 @@ fn measure_of(font_size_override: Option<f32>, cx: &App) -> Measure {
     }
 }
 
-/// The zone's directory as the prompt's bottom addon says it (OpenSpec
-/// change `agents-directory-picker` decision 16).
-fn place_of(agent: &Agent) -> Option<PromptPlace> {
+/// The zone's directory as the breadcrumb's root says it, and its full
+/// path for the tooltip (OpenSpec change `agents-zone-breadcrumb`; the
+/// label's rules are `agents-directory-picker` decision 16's).
+fn crumb_root_of(agent: &Agent) -> Option<(SharedString, SharedString)> {
     let dir = agent.directory()?.to_string_lossy().into_owned();
     let host = agent.host();
     let style = host.path_style(crate::terminal::process::LOCAL_PATH_STYLE);
     let home = dirs::home_dir().filter(|_| host.is_local()).map(|home| home.to_string_lossy().into_owned());
     let remote = (!host.is_local()).then(|| host.name());
     let text = crate::agent::directory::directory_label(&dir, home.as_deref(), remote.as_deref(), style);
-    Some(PromptPlace { text: text.into(), full: dir.into() })
+    Some((text.into(), dir.into()))
 }
 
 /// An agent zone's view.
@@ -700,6 +702,9 @@ pub struct AgentView {
     suggestion_focus: FocusHandle,
     /// The predicted prompt the button shows, as the model last gave it.
     suggestion: Option<SharedString>,
+    /// The breadcrumb's root, the zone's directory, as last drawn: its
+    /// label and full path (OpenSpec change `agents-zone-breadcrumb`).
+    crumb_root: Option<(SharedString, SharedString)>,
     /// The login row as the model last gave it.
     login: LoginRow,
     /// The login questionnaire's chosen method, by id (`types R3`; G1 of
@@ -871,6 +876,7 @@ impl AgentView {
             failures: Vec::new(),
             suggestion_focus: cx.focus_handle(),
             suggestion: None,
+            crumb_root: None,
             login: LoginRow::None,
             login_choice: None,
             login_group: cx.focus_handle(),
@@ -1411,15 +1417,15 @@ impl AgentView {
         let now = EpochSeconds(clock.as_secs());
         let next_change = agent.model().limits_note(now).and_then(|view| view.next_change);
         let context = agent.model().context(now).map(context_values_of);
-        let place = place_of(agent);
+        let crumb_root = crumb_root_of(agent);
         let wanted = agent.model().drawn_images();
         let pictures = &self.pictures;
         let attachments = attachment_items(agent.model().attachments(), |bytes| pictures.get(bytes));
         for bytes in self.pictures.keep(&wanted) {
             self.build_picture(bytes, cx);
         }
+        self.crumb_root = crumb_root;
         self.prompt.update(cx, |prompt, cx| {
-            prompt.set_place(place, cx);
             prompt.set_status(state.status, cx);
             prompt.set_queued(state.queued, cx);
             prompt.set_attachments(attachments, cx);
@@ -1539,6 +1545,22 @@ impl AgentView {
     /// The predicted prompt's row above the prompt input while it shows:
     /// one button labelled with the prediction on one line
     /// ([`model::suggestion_label`]), a stop asking the agent to send it.
+    /// The dock's breadcrumb row: the zone's directory as the trail's
+    /// current page, its full path the tooltip, the row's end left free
+    /// (OpenSpec change `agents-zone-breadcrumb`, decision 3).
+    fn trail(&self) -> Option<gpui::Div> {
+        let (label, full) = self.crumb_root.clone()?;
+        Some(
+            div().debug_selector(|| "agent-trail".into()).flex().items_center().justify_between().min_w_0().child(
+                div()
+                    .id("agent-trail-root")
+                    .min_w_0()
+                    .tooltip_for(full, None)
+                    .child(Breadcrumb::new([BreadcrumbItem::page(label)])),
+            ),
+        )
+    }
+
     fn suggestion_row(&self, view: WeakEntity<Self>) -> Option<brindle_ui::suggestion::Suggestions> {
         let text = self.suggestion.as_ref()?;
         Some(
@@ -2558,6 +2580,7 @@ impl Render for AgentView {
         let login = self.login_row(cx.weak_entity(), cx);
         let plans = self.plans(cx.weak_entity(), cx);
         let suggestion = self.suggestion_row(cx.weak_entity());
+        let trail = self.trail();
         let family = Settings::get(cx).ui_font_family();
         let conversation = match self.choosing_screen(cx.weak_entity(), cx) {
             Some(screen) => screen.into_any_element(),
@@ -2664,6 +2687,9 @@ impl Render for AgentView {
                             // The predicted prompt above the input (AI
                             // Elements' Suggestion, decision 8).
                             .children(suggestion)
+                            // The breadcrumb, directly above the input
+                            // (gap G23 of `agents-zone-breadcrumb`).
+                            .children(trail)
                             // Files hovering over the zone highlight the
                             // prompt input they would join.
                             .child(

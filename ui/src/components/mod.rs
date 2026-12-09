@@ -38,6 +38,7 @@
 pub mod alert;
 pub mod attachment;
 pub mod badge;
+pub mod breadcrumb;
 pub mod button;
 pub mod card;
 pub mod checkbox;
@@ -99,6 +100,7 @@ use crate::style::ring_geometry;
 
 pub use alert::{Alert, AlertAction, AlertStyle, AlertVariant, alert_style};
 pub use attachment::{Attachment, AttachmentSize, AttachmentState};
+pub use breadcrumb::{Breadcrumb, BreadcrumbItem};
 pub use badge::{Badge, BadgeContent, TITLE_KEEPS, kept_title};
 pub use confirmation::{
     Confirmation, ConfirmationAction, ConfirmationFrame, ConfirmationState, ConfirmationTone, confirmation_frame,
@@ -147,7 +149,7 @@ pub use message::{
 pub use message_scroller::{Follow, MessageScroller, PageDirection, PageScroll, page_scroll};
 pub use prompt_input::{
     ADD, AttachmentItem, FOOTER_OFF, FOOTER_ON, FooterItem, FooterTone, PromptAction, PromptFocus, PromptInput, PromptInputEvent, PromptRequest,
-    PromptStatus, Place as PromptPlace, Queued, Resend,
+    PromptStatus, Queued, Resend,
     Suggestion, SuggestionKey, SuggestionLine, Suggestions, button_request, enter_submits, suggestion_lines,
     escape_stops, first_line, is_blank,
 };

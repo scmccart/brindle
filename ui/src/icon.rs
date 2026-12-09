@@ -87,6 +87,9 @@ pub enum Icon {
     /// A tool call's sheet trigger (OpenSpec change
     /// `agents-ui-reference-gaps`).
     ChevronRight,
+    /// A breadcrumb's collapsed items (OpenSpec change
+    /// `agents-zone-breadcrumb`, the reference's `MoreHorizontalIcon`).
+    Ellipsis,
     /// A relayed text's marker.
     CornerDownRight,
     /// An MCP tool's and a skill's lines (OpenSpec change
@@ -136,6 +139,13 @@ const CHECK: &[Stroke] = &[Stroke::Polyline(&[p(20., 6.), p(9., 17.), p(4., 12.)
 const CHEVRON_DOWN: &[Stroke] = &[Stroke::Polyline(&[p(6., 9.), p(12., 15.), p(18., 9.)])];
 // lucide `chevron-right`: m9 18 6-6-6-6
 const CHEVRON_RIGHT: &[Stroke] = &[Stroke::Polyline(&[p(9., 18.), p(15., 12.), p(9., 6.)])];
+// lucide `ellipsis`: circle cx=12 cy=12 r=1, circle cx=19 cy=12 r=1, circle
+// cx=5 cy=12 r=1 (their strokes fill the dots)
+const ELLIPSIS: &[Stroke] = &[
+    Stroke::Circle { center: p(12., 12.), radius: 1. / GRID },
+    Stroke::Circle { center: p(19., 12.), radius: 1. / GRID },
+    Stroke::Circle { center: p(5., 12.), radius: 1. / GRID },
+];
 // lucide `corner-down-right`: m15 10 5 5-5 5, M4 4v7a4 4 0 0 0 4 4h12
 // (the quarter arc about (8, 11) in steps of 22.5°)
 const CORNER_DOWN_RIGHT: &[Stroke] = &[
@@ -520,7 +530,7 @@ const SPARKLES: &[Stroke] = &[
 ];
 
 impl Icon {
-    pub const ALL: [Icon; 42] = [
+    pub const ALL: [Icon; 43] = [
         Icon::Check,
         Icon::ChevronDown,
         Icon::ChevronUp,
@@ -560,6 +570,7 @@ impl Icon {
         Icon::ShieldX,
         Icon::Route,
         Icon::ChevronRight,
+        Icon::Ellipsis,
         Icon::CornerDownRight,
         Icon::Plug,
         Icon::Sparkles,
@@ -606,6 +617,7 @@ impl Icon {
             Icon::ShieldX => SHIELD_X,
             Icon::Route => ROUTE,
             Icon::ChevronRight => CHEVRON_RIGHT,
+            Icon::Ellipsis => ELLIPSIS,
             Icon::CornerDownRight => CORNER_DOWN_RIGHT,
             Icon::Plug => PLUG,
             Icon::Sparkles => SPARKLES,
