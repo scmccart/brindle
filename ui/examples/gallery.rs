@@ -6860,7 +6860,9 @@ mod check {
         let middle = c.recorded("table-piece:middle")?;
         let last = c.recorded("table-piece:last")?;
         for (above, below) in [(first, middle), (middle, last)] {
-            ensure!((below.top() - above.bottom()).abs() <= HALF, "a gap between pieces: {above:?} {below:?}");
+            // Snapped where the reveal leaves them, two pieces can meet a
+            // pixel apart.
+            ensure!((below.top() - above.bottom()).abs() <= SNAPPED, "a gap between pieces: {above:?} {below:?}");
             ensure!((below.left() - above.left()).abs() <= HALF, "the pieces' edges differ: {above:?} {below:?}");
             ensure!((below.size.width - above.size.width).abs() <= HALF, "the pieces' widths differ: {above:?} {below:?}");
         }
