@@ -1,6 +1,7 @@
 # Proposal
 
 **Depends on:** `agents-air-extensions` (Brindle declares `_meta.jetbrains.air` and reads its capabilities), `agents-session-list` and `agents-session-title`, archived.
+**Coordinates with:** `agents-clear-rename`, which adds `/rename` for the conversation a zone shows (through `session/set_title`, as Rename Tab does) and `/clear`. This change keeps `_session/rename` of a listed conversation from the conversations palette.
 **Next:** nothing depends on it.
 
 **Status: proposal stage (2026-12-06).** Split from the user's request to implement claude-agent-acp's AIR extensions. The user chose to build the display extensions first (`agents-air-extensions`) and keep this group as a proposal. It has no design, specs or tasks yet.
