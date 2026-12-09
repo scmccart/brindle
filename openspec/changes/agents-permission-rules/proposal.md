@@ -35,17 +35,19 @@ An agent asks before each command or edit it isn't sure about, and most of those
 7. **The first version includes "Always allow in Brindle…"** on permission prompts. It opens a rule editor holding a jq rule filled in from the request (its kind, and its command or path), which the user can edit and save to the profile's list or the global one. The editor and the indicator from decision 6 follow `design-system.md`: they start from a shadcn/ui counterpart, such as a dialog with a code input and a select for the list, and a part with no counterpart is a gap the user answers before it is built.
 8. **Fixed limits:** about 256 rules per list, 4 KiB per expression, and a budget for matching each request (steps, or about 10 ms). A rule that goes over the budget counts as no match, so the request is shown to the user, and a notice names the rule.
 
-Questions these decisions raise, for the design:
-1. **Vetting `jaq`.** Which `jaq` crates and version to take (`jaq-core`, `jaq-std`, `jaq-json`), what they add to `Cargo.lock`, and whether any of them would move a crate pinned there. Also how to enforce the step or time budget, since `jaq` evaluates lazily and has no built-in step limit (count the outputs taken, or run under a deadline the reducer checks).
-2. **Live reload and a rule in flight.** What happens to a request that is pending when new rules arrive: whether it is matched again (and answered if it now matches) or left for the user.
-3. **The request's JSON.** Its exact field names and shape, which become a user-facing format once rules are written against them, and so must be specified and kept stable.
-4. **Saving from the editor.** Writing a rule into `settings.toml` without losing the user's comments and layout, and which file a profile's list is written to when profiles come from more than one file.
-5. **Where the pause lives.** Whether the per-conversation pause is held by the terminal server, so it survives a detach and reattach, or by the zone alone.
+**Decided (user, 2026-12-08), on the questions those decisions raised:**
+9. **A reload applies to later requests only.** New rules are not matched against requests already pending; those stay with the user.
+10. **The request's JSON is a versioned, documented format.** It holds `kind`, `title`, `rawInput`, `locations`, `options`, `profile`, `cwd` and `host`. It only gains fields: renaming or removing one needs an announced version bump.
+11. **"Always allow in Brindle…" lets the user choose where to save:** the profile's entry or the global list. The rule is written through `config_edit`, which keeps the file's comments and layout.
+12. **The terminal server holds the per-conversation pause,** so it survives a detach and reattach, and every attached window shows the same state.
+
+Still open, for the design:
+1. **Vetting `jaq`.** Which `jaq` crates and version to take (`jaq-core`, `jaq-std`, `jaq-json`), what they add to `Cargo.lock`, and whether any of them would move a crate pinned there. Also how to enforce the budget from decision 8, since `jaq` evaluates lazily and has no step limit of its own: count the outputs taken, or run under a deadline the reducer checks.
 
 ## Capabilities
 
 ### Modified Capabilities
-- `agent-sessions`: the server answers a request a rule decided, and records the rule. "Permission requests wait for the client's choice" gains that exception, and the server takes new rules for running sessions.
+- `agent-sessions`: the server answers a request a rule decided, and records the rule. "Permission requests wait for the client's choice" gains that exception, and the server takes new rules for running sessions and holds each conversation's pause.
 - `agent-zones`: "Nothing is answered for the user" gains an exception for the rules the user wrote. The tool call's line names the rule that decided it, and the zone gets the pause switch, the indicator and "Always allow in Brindle…".
 - `profiles` and `configuration`: the global and per-profile rule lists, their limits and their config errors.
 - `terminal-server`: the client protocol version that carries rules in `SPAWN_AGENT`, and the message that replaces them.
