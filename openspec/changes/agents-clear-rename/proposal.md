@@ -4,7 +4,7 @@
 **Coordinates with:** `agents-air-session-management` (proposal stage). Nothing moves out of it: its rename is AIR's `_session/rename` of a *listed* conversation from the conversations palette; this change renames the conversation the zone *shows*. That proposal says so. `agents-acp-v2` maps v2's session creation and close onto the same clear.
 **Next:** nothing depends on it.
 
-**Status: designed; the user's answers recorded (2026-12-08).** From the user's dogfooding notes: "We need /clear and /rename commands in brindle."
+**Status: designed; the user's answers and follow-ups recorded (2026-12-08).** From the user's dogfooding notes: "We need /clear and /rename commands in brindle."
 
 ## Why
 
@@ -12,7 +12,7 @@ Starting over in an agent zone today means closing it and opening the profile ag
 
 ## What Changes
 
-- **`/clear`** (also `/brindle:clear`), a zone command: the terminal server asks the **running** agent for a new ACP session (`session/new`, in the conversation's directory), sets the old session's current option values on it (mode, model and the rest), and switches the agent session to it. The zone's entries, plans, queue and usage are cut from the log, which then holds only the new conversation; the Brindle session, its zone and its holder stay the same, so reattach and restore need nothing new. The old ACP session is closed with `session/close` when the agent advertises it, else left to the agent; it stays in the agent's store and is listed under Agent Conversations… by agents that list. A working or blocked agent asks first; confirming cancels the turn, then clears. If the agent refuses the new session, the old conversation stays, with a notice.
+- **`/clear`** (also `/brindle:clear`), a zone command: the terminal server asks the **running** agent for a new ACP session (`session/new`, in the conversation's directory), sets the old session's current option values on it (mode, model and the rest), and switches the agent session to it. The zone's entries, plans, queue and usage are cut from the log, which then holds only the new conversation; the Brindle session, its zone and its holder stay the same, so reattach and restore need nothing new. The old ACP session is closed with `session/close` when the agent advertises it, else left to the agent; it stays in the agent's store and is listed under Agent Conversations… by agents that list. A working or blocked agent asks first; confirming cancels the turn, then clears. If the agent refuses a second session, Brindle falls back to restarting the agent's process (same profile, host and directory, the options carried), with a notice saying why; if that restart fails, the old conversation stays in the zone, ready to continue.
 - **Client protocol:** a new client request `AGENT_CLEAR` and a new transcript event `cleared`, negotiated by a `clear` flag in `WELCOME` (protocol 4, amended in place before it ships, as the agent series does; design decision 2). Transcript tests and fuzzing cover both.
 - **`/rename TITLE`** (also `/brindle:rename`), a zone command offered only where it can rename the agent's conversation:
   - an agent that takes a title: the server sends `session/set_title`, as Rename Tab does, with no turn;
@@ -32,7 +32,7 @@ None.
 ### Modified Capabilities
 
 - `agent-zones`: zone commands gain `/clear` and `/rename` and may take text; when `/rename` is offered; clearing and renaming from the zone.
-- `agent-sessions`: a client clears an agent session's conversation (a new ACP session on the running agent, the old one closed or left, the log cut, the options carried), its refusals, its survival of core restarts, and the new event's form.
+- `agent-sessions`: a client clears an agent session's conversation (a new ACP session on the running agent, the old one closed or left, the log cut, the options carried, a restart when the agent refuses a second session), its refusals, its survival of core restarts, and the new event's form.
 
 ## Impact
 

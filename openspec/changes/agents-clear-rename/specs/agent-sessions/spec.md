@@ -22,9 +22,9 @@ When the new session is ready, the server SHALL cut every entry, plan, queued an
 - **WHEN** a conversation was cleared and a client attaches
 - **THEN** the replay holds only the new conversation's entries
 
-#### Scenario: Nothing cut on a refusal
-- **WHEN** the agent answers the new `session/new` with an error
-- **THEN** the log keeps the old conversation, the agent session stays in the old ACP session, and the log gets a warning notice with the agent's message
+#### Scenario: Nothing cut before the new session
+- **WHEN** a clear's `session/new` is sent and not yet answered
+- **THEN** the log still holds the old conversation
 
 ### Requirement: The old session is closed when the agent can
 After a clear, the server SHALL send `session/close` for the old ACP session when the agent advertised `sessionCapabilities.close`, and otherwise leave it. An error answer SHALL change nothing.
@@ -36,6 +36,24 @@ After a clear, the server SHALL send `session/close` for the old ACP session whe
 #### Scenario: Not advertised
 - **WHEN** the agent didn't advertise it
 - **THEN** the agent receives no `session/close`
+
+### Requirement: An agent that refuses a second session is restarted for a clear
+When the agent answers a clear's `session/new` with an error other than a login demand, the server SHALL add a notice that the agent couldn't start a second conversation, with its message, and that it was restarted; end the agent; and start it again with the same command, environment, host and directory, in a new conversation with the old session's option values, which then replaces the old one in the log as a clear does.
+
+#### Scenario: Restarted
+- **WHEN** a fake ACP agent answers a clear's `session/new` with an error
+- **THEN** the log gets the notice with the agent's message, a new agent process receives `initialize`, `session/new` in the same directory and the carried mode, and the client then receives the cleared event and the new conversation
+
+#### Scenario: The old conversation stays listable
+- **WHEN** a clear restarted the agent, and a client lists the agent's conversations
+- **THEN** the old conversation is listed
+
+### Requirement: A failed restart for a clear keeps the old conversation
+When the agent started again for a clear fails to start or to give a new session, the server SHALL leave the log holding the old conversation, end the session as a failed start does, and keep the old conversation continuable.
+
+#### Scenario: The restart fails
+- **WHEN** the agent started again for a clear refuses `initialize`
+- **THEN** the log still holds the old conversation, the session is in the failed state with the start's notice, and a client's restart continues the old conversation
 
 ### Requirement: A clear during a turn cancels it first
 A clear asked for while a turn runs or a permission request waits SHALL cancel the turn as a client's cancel does, and send `session/new` once the agent has answered the prompt.

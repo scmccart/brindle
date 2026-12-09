@@ -67,9 +67,13 @@ A prompt that is a zone command alone on its line, after any whitespace, SHALL b
 - **WHEN** a tab has a terminal zone and an agent zone, and the user sends `/clear` in the agent zone
 - **THEN** the agent zone keeps its place and focus, and the terminal zone is unchanged
 
-#### Scenario: The agent refuses
+#### Scenario: The agent can't start a second session
 - **WHEN** the agent answers the new session's request with an error, and the user had sent `/clear`
-- **THEN** the zone still shows the old conversation, with a notice that the agent didn't start a new one and its message
+- **THEN** the zone shows a notice that the agent couldn't start a second conversation and was restarted, then the new conversation alone, with the same directory and options
+
+#### Scenario: The restart fails
+- **WHEN** the agent started again for that clear fails to start
+- **THEN** the zone shows the old conversation, says the agent failed to start, and offers Continue conversation, which continues the old conversation
 
 ### Requirement: When /clear is available
 `/clear` SHALL be listed and carried out only while the prompt input takes text, the zone's terminal server can clear a conversation, and no clear is under way. Otherwise a typed `/clear` SHALL be refused with the reason beside the prompt input, the text kept, and SHALL NOT be sent to the agent.
