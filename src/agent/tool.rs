@@ -360,11 +360,31 @@ fn detail_cut(entry: &Entry, cut: Option<usize>) -> Vec<DetailPart> {
     if content.is_empty() {
         for (which, value) in [(Raw::Input, input), (Raw::Result, result)] {
             if let Some(text) = value {
-                parts.push(DetailPart::Raw { which, code: Code::new(Some(which.word().into()), text.clone()) });
+                parts.push(DetailPart::Raw { which, code: Code::new(Some(which.word().into()), readable_raw(text)) });
             }
         }
     }
     parts
+}
+
+/// A raw value as its sheet shows it: a JSON object whose every value is a
+/// string (a web search's `query`, a fetch's `url` and `prompt`) as
+/// `key: value` lines, each string as written rather than with JSON's
+/// escapes (`\"`, `\n`), keys in the order the server wrote them; anything
+/// else (another JSON value, one cut at its bound, plain text) as held.
+fn readable_raw(text: &str) -> String {
+    let Ok(serde_json::Value::Object(fields)) = serde_json::from_str::<serde_json::Value>(text) else {
+        return text.to_string();
+    };
+    if fields.is_empty() {
+        return text.to_string();
+    }
+    let mut lines = Vec::with_capacity(fields.len());
+    for (key, value) in &fields {
+        let serde_json::Value::String(value) = value else { return text.to_string() };
+        lines.push(format!("{key}: {value}"));
+    }
+    lines.join("\n")
 }
 
 /// A diff's rows with their line numbers, hunk by hunk: one number a line,
@@ -793,6 +813,41 @@ mod tests {
         assert_eq!(parts[2], DetailPart::Raw { which: Raw::Result, code: Code::new(Some("result".into()), "done".into()) });
         assert!(detail(&tool(Vec::new())).is_empty());
         assert!(detail(&Entry::agent("x")).is_empty());
+    }
+
+    /// claude-agent-acp 0.115.1's WebSearch raw input while the search
+    /// runs (no content yet): a query of quoted phrases reads as typed,
+    /// not with JSON's `\"` escapes.
+    #[test]
+    fn a_raw_object_of_strings_reads_without_escapes() {
+        let search = serde_json::to_string_pretty(&serde_json::json!({
+            "query": "\"_meta\" \"jetbrains.air\" ACP agent \\ path\ttab",
+        }))
+        .unwrap();
+        let fetch = serde_json::to_string_pretty(&serde_json::json!({
+            "url": "https://example.com/a?b=1&c=2",
+            "prompt": "Find \"x\"\nthen y",
+        }))
+        .unwrap();
+        let shown = |text: &str| {
+            let entry = with(tool(Vec::new()), |e| {
+                if let Entry::Tool { kind, input, .. } = e {
+                    *kind = ToolKind::Fetch;
+                    *input = Some(text.into());
+                }
+            });
+            match &detail(&entry)[..] {
+                [DetailPart::Raw { which: Raw::Input, code }] => code.copy_text(),
+                parts => panic!("{parts:?}"),
+            }
+        };
+        assert_eq!(shown(&search), "query: \"_meta\" \"jetbrains.air\" ACP agent \\ path\ttab");
+        assert_eq!(shown(&fetch), "url: https://example.com/a?b=1&c=2\nprompt: Find \"x\"\nthen y");
+        // Anything else stays as the agent's JSON: a value that isn't a
+        // string, an array, a value cut at its bound, plain text.
+        for kept in ["{\"patch\":1}", "{\"q\": \"a\", \"n\": null}", "[\"a\"]", "{\"query\": \"cut\u{2026}", "done", "{}"] {
+            assert_eq!(shown(kept), kept);
+        }
     }
 
     /// OpenSpec change `agents-markdown-long-blocks`, decision 7: the view
