@@ -74,23 +74,11 @@ While a working turn's newest thing is a run of steps, the working row SHALL be 
 - **THEN** the group's summary line reads `Waiting for approval`, and it reads `Working…` again once the request is answered and the turn goes on
 
 ### Requirement: A tool call line's trailing parts
-A tool call line's summary and its sign that it opens SHALL follow its title, and SHALL show only while the pointer is over the line or its call shows in the zone's sheet; a failed line's summary SHALL always show. The title SHALL be cut the same whether they show or not.
+A tool call line's summary and its sign that it opens SHALL follow its title at the line's gap, not the line's far end, and SHALL always show.
 
-#### Scenario: Under the pointer
-- **WHEN** a tool call holds a file change with 12 added and 3 removed lines, and the pointer rests on its line
-- **THEN** its line shows `+12 −3` just after its title, and that it opens in a sheet
-
-#### Scenario: Away from the pointer
-- **WHEN** the pointer leaves that line, and no sheet shows its call
-- **THEN** the line shows its icon and title alone, the title cut as before
-
-#### Scenario: Its call in the sheet
-- **WHEN** that call's sheet is open and the pointer is elsewhere
-- **THEN** its line shows `+12 −3`
-
-#### Scenario: A failed command
-- **WHEN** a tool call's command output ends with exit status 1, the call completes, and the pointer is elsewhere
-- **THEN** its line shows `exit 1`, in the destructive colour
+#### Scenario: A short title in a wide zone
+- **WHEN** a tool call titled `Read main.rs` holds a file change with 12 added and 3 removed lines, in a zone 1000 pixels wide
+- **THEN** its line shows `+12 −3` just after its title, then that it opens in a sheet, far from the zone's end
 
 ### Requirement: A sheet opens at its start
 A tool call's, a relayed text's or a compaction's sheet SHALL open scrolled to its start, however it was opened, and showing another call's sheet in its place SHALL start that one at its start too. While there is more below the view, the sheet SHALL show its scroll button. Output that arrives SHALL NOT move the view until the user has scrolled the sheet to its end.
@@ -131,29 +119,6 @@ While an agent zone's turn is working, its conversation SHALL show a muted statu
 #### Scenario: Gone at the end
 - **WHEN** the agent ends the turn
 - **THEN** the conversation has no working row, and no summary line reads `Working…`
-
-### Requirement: Tool call rows
-A tool call SHALL be one line: an icon for its kind, its title cut to one line, and a summary, with no border or status badge. A title holding line breaks SHALL read as one line, each run of breaks a space. The summary SHALL give the lines added and removed over the call's file changes, and the exit status or signal of its last command output that has one. An update SHALL change the line in place. A line whose call has a detail SHALL show that it opens a sheet.
-
-#### Scenario: Updated in place
-- **WHEN** the agent reports tool call `call_1` titled `Read main.rs` as pending, then as completed
-- **THEN** the conversation has one line for `call_1`, which shows completed
-
-#### Scenario: A diff's summary
-- **WHEN** a tool call holds a file change with 12 added and 3 removed lines, and the pointer rests on its line
-- **THEN** its line shows `+12 −3`, and that it opens in a sheet
-
-#### Scenario: A command's exit
-- **WHEN** a tool call's command output ends with exit status 1 and the call completes
-- **THEN** its line shows `exit 1`, in the destructive colour
-
-#### Scenario: Nothing to open
-- **WHEN** a tool call has no content, no locations, no raw input or result, and a title of one line
-- **THEN** its line shows no sign that it opens, even under the pointer
-
-#### Scenario: A command of several lines
-- **WHEN** the agent reports an `execute` tool call whose title is an 11-line command holding a here-string
-- **THEN** its line is one line high, showing the command's lines joined by spaces and cut with an ellipsis at the line's width, and it opens in a sheet
 
 ### Requirement: Command output in the conversation
 Command output SHALL be shown as a block in the terminal's font family, labelled with its command line when there is one, with its exit status or signal once known, in its tool call's sheet. While the sheet shows it and its content is at its end, new output SHALL stay in view as it arrives.

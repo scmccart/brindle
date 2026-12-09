@@ -15,7 +15,7 @@ See proposal.md for why. Today:
 **Goals:**
 - Group a turn's steps as the pinned Chain of Thought, built from the Trace parts Brindle already has.
 - Fold the working indicator into the running group's summary line.
-- Put the trace line's trailing parts where the reference puts them, and hide a tool line's until hover.
+- Put the trace line's trailing parts where the reference puts them.
 - Open the zone's scrolling sheets at their start.
 
 **Non-Goals:**
@@ -28,7 +28,7 @@ See proposal.md for why. Today:
 
 ### 1. A run of steps is a pure function of the entries
 
-`step_runs(entries, turn) -> Vec<StepRun>` in a new `src/agent/model/steps.rs`: each run is the ordered entry ids of consecutive step entries (tool call, thought, relayed text, permission request) of one turn, cut by any other entry (agent message, user message, notice, failure, compaction) and by the turn's end. A `StepRun` carries its `key` (its first entry's id), its members, and `RunState`, a closed enum: `Live` (newest thing of a working turn), `Waiting` (live, a member request pending), `Stopping` (live, a cancel under way) or `Done { steps, failed, added, removed }`. It also decides `grouped`: a run of two or more, or any live run; a done run of one is drawn bare. Unit-tested in the same file (`fcis R1`, `R2`).
+`step_runs(entries, turn) -> Vec<StepRun>` in a new `src/agent/model/steps.rs`: each run is the ordered entry ids of consecutive step entries (tool call, thought, relayed text, permission request) of one turn, cut by any other entry (agent message, user message, notice, failure, compaction) and by the turn's end. A `StepRun` carries its `key` (its first entry's id), its members, and `RunState`, a closed enum: `Live` (newest thing of a working turn), `Waiting` (live, a member request pending), `Stopping` (live, a cancel under way) or `Done { steps, failed, added, removed }`. It also decides `grouped`: a run of two or more, or any live run; a done run of one is drawn bare, with no `Took 1 step` line (decided, user, 2026-12-08). Unit-tested in the same file (`fcis R1`, `R2`).
 
 Alternatives: grouping in the view (rejected, `fcis R1`); grouping on the wire or in the terminal server's reducer (rejected: it's presentation, and every attached window would have to agree on open state).
 
@@ -63,13 +63,11 @@ Splitting the content over insets is a constraint: the conversation is a virtual
 
 ### 6. Trailing parts follow the title
 
-`TraceLine` drops `flex_1` from its title wrapper and its trigger; the line is `max_w_full`, `min_w_0`, the title `min_w_0` and truncating, parts at `gap_2`. This fixes every trace line (plan steps, reasoning, relayed lines) at once, as the reference does. The user's "set padding" is the reference's `gap-2` (0.5 rem).
+`TraceLine` drops `flex_1` from its title wrapper and its trigger; the line is `max_w_full`, `min_w_0`, the title `min_w_0` and truncating, parts at `gap_2`. This fixes every trace line (plan steps, reasoning, relayed lines) at once, as the reference does. The user's "set padding" is the reference's `gap-2` (0.5 rem) (decided, user, 2026-12-08).
 
-### 7. Hover reveal on `Tool`
+### 7. Trailing parts always show
 
-`Tool::reveal_on_hover(shown: bool)`: the line gets a gpui `group`, and its description and chevron get `invisible()` with a `group_hover` back to visible, unless `shown` or the status is `Error`. `visibility` hides without removing layout, so the title is cut the same with the parts shown or hidden. The app passes `shown` for the call the zone's sheet shows. A Brindle addition: the reference shows trailing parts always (gap **G23**, to approve; requested by the user on 2026-12-08). Permission requests (`Confirmation`) are unaffected: their buttons always show.
-
-Alternatives: `opacity(0.)` (rejected: `design R5` bars opacity in views, and in the component it's the same as visibility with worse semantics); removing the parts (rejected: the title would reflow under the pointer).
+A tool line's summary and `chevron-right` always show, right after its title (decision 6), as the reference's Tool does. Decided (user, 2026-12-08): the hover-only reveal first proposed (gap G23) was dropped in favour of following shadcn, so `Tool` gains no option and no Brindle addition.
 
 ### 8. Sheets reset at their start
 
@@ -86,7 +84,7 @@ Alternatives: `opacity(0.)` (rejected: `design R5` bars opacity in views, and in
 | `step_runs`, `RunState`, summary words | pure functions | `brindle` (`src/agent/model/steps.rs`) |
 | open state, `Steps` blocks, insets, splices | GPUI-free model | `brindle` (`ChatModel`) |
 | toggle action, sheet reset, drawing | shell / view | `brindle` (`src/agent/view.rs`, `src/actions.rs`) |
-| `ChainOfThought`, `StepInset`, `Tool::reveal_on_hover`, `TraceLine` gap, `reset_at_start` | components | `brindle-ui` |
+| `ChainOfThought`, `StepInset`, `TraceLine` gap, `reset_at_start` | components | `brindle-ui` |
 
 Rules relied on: `fcis R1`, `R2`, `R5`; `design R1`–`R3`, `R5`, `R6`, `R8`; `types` (closed `RunState`, `Inset`); `process R13` (nothing new on the UI thread beyond a pass over held entries, done when entries change, not in `render`).
 
@@ -98,13 +96,12 @@ Rules relied on: `fcis R1`, `R2`, `R5`; `design R1`–`R3`, `R5`, `R6`, `R8`; `t
 | Steps under it | Trace `TraceCollapsibleContent` + `Trace`, https://ui.shadcn.com/docs/components/radix/trace | content split into one inset per list item | constraint: virtualized `MessageScroller` (gpui `list`) items can't share a parent |
 | Running summary | Trace status `running`, shimmer; Spinner in the icon slot as the AI SDK recipe's running state | none | — |
 | Tool line trailing parts at `gap-2` | Trace `TraceLine` `w-fit`, `TraceTitle` `truncate` | none (today's far-end placement is a defect) | — |
-| Tool line parts on hover | Tool, https://ui.shadcn.com/docs/ai-elements/radix/tool | hidden until hover, kept for error lines and the call in the sheet | gap to approve: **G23** (user asked 2026-12-08) |
+| Tool line parts always shown | Tool, https://ui.shadcn.com/docs/ai-elements/radix/tool | none | — |
 | Sheet at its start | Sheet + Message Scroller | none: the reference sheet scrolls from its top | — |
 
 ## Risks / Trade-offs
 
-- [Hiding a line's summary hides information a reader scanning a finished turn used] → errors stay shown, groups summarise counts and diff totals, and the sheet's line shows its parts.
-- [Pointer-only reveal] → no keyboard user lost anything that isn't in the sheet (Previous/Next Tool Call), the dump, or a failed line; noted as a manual check.
+- [A closed group hides its lines' summaries from a reader scanning a finished turn] → the summary line gives the step count, failures and diff totals.
 - [A user's choice keyed by a run's first entry is lost when an earlier page loads and the run grows backwards] → rare (a run spanning a page boundary); the group falls back to closed.
 - [Splicing members out on close could move the view] → splices go through the same path as thoughts and answered requests, which keep rows in view still.
 - [View tests and e2e cases that look for a tool line's bounds after the turn ends] → updated in this change; dump-based waits are unaffected (decision 9).

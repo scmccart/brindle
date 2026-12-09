@@ -27,21 +27,6 @@ A trace line's description and trailing icon SHALL follow its title at the line'
 - **WHEN** a trace line titled `Read main.rs` with the description `+12 −3` is drawn in a row 1000 pixels wide
 - **THEN** the description starts the line's gap after the title's end, far from the row's end
 
-### Requirement: Tool rows revealed on hover
-When its owner asks a tool row to reveal on hover, its summary and `chevron-right` SHALL show only while the pointer is over the row or the owner marks it shown, and always when its status is error. They SHALL keep their room while hidden, so the title is cut the same.
-
-#### Scenario: Revealed on hover
-- **WHEN** a tool row that reveals on hover, with the summary `+12 −3` and a sheet to open, has the pointer moved onto it and then away
-- **THEN** the summary and `chevron-right` show while the pointer is over it and are hidden after, and the title's bounds don't change
-
-#### Scenario: A failed row
-- **WHEN** a tool row that reveals on hover has the error status and the summary `exit 1`
-- **THEN** `exit 1` shows with the pointer away from it
-
-#### Scenario: Marked shown
-- **WHEN** the owner marks a tool row that reveals on hover as shown
-- **THEN** its summary shows with the pointer away from it
-
 ### Requirement: A message scroller reset to its start
 An owner SHALL be able to reset a message scroller to its start: its first item's top at the view's top, scrolled away from its end (showing the scroll button) unless all its items fit, so items that grow or are added don't move the items in view until it is scrolled to its end.
 

@@ -1,10 +1,10 @@
 # Tasks
 
-The reference is pinned at shadcn-ui/ui `c1ead5c92572ce6e95dc7bb3221feaf2b3aa59a7`, Radix base, Vega style: read Chain of Thought, Trace and Tool there. The repo is not rustfmt-formatted: never run `cargo fmt`. Gap G23 (tool line parts on hover) waits on the user's answer: group 0 comes first.
+The reference is pinned at shadcn-ui/ui `c1ead5c92572ce6e95dc7bb3221feaf2b3aa59a7`, Radix base, Vega style: read Chain of Thought, Trace and Tool there. The repo is not rustfmt-formatted: never run `cargo fmt`. The user's answers of 2026-12-08 are in design.md (decisions 1, 6 and 7): nothing waits on an answer.
 
 ## 0. The user's answers
 
-- [ ] 0.1 Record the user's answer on G23 (hide a tool line's summary and chevron until hover, kept for error lines and the call in the sheet) and on one-step runs drawn bare, with the date, in design.md's decisions 1 and 7, and update the specs and tasks below if either answer changes them; verify `openspec validate agents-tool-steps --strict` passes.
+- [x] 0.1 Record the user's answers (2026-12-08) in design.md: trailing parts always show, right after the title, with no hover reveal and no gap G23 (decision 7); a finished run of one step drawn bare (decision 1); the reference's `gap-2` (decision 6); verify `openspec validate agents-tool-steps --strict` passes.
 
 ## 1. Pure rules
 
@@ -14,10 +14,9 @@ The reference is pinned at shadcn-ui/ui `c1ead5c92572ce6e95dc7bb3221feaf2b3aa59a
 ## 2. Brindle-ui
 
 - [ ] 2.1 `TraceLine`: drop `flex_1` from the title wrapper and the trigger so the line is as wide as its parts up to the row (`.cn-trace-line` `w-fit max-w-full`, `.cn-trace-title` `min-w-0 truncate`, `gap-2`); verify a new test that a description on a short title in a 1000 px row starts `gap_2` after the title, and the existing trace and tool tests (long title cut, description whole) still pass.
-- [ ] 2.2 `Tool::reveal_on_hover(shown)`: a gpui group on the line, description and chevron `invisible()` with a `group_hover` back to visible unless `shown` or the status is `Error`; mark `//! Brindle addition (G23): …` in `tool.rs` and list it in `ui/README.md`'s "Brindle additions"; verify a GPUI test window test that the parts are hidden away from the pointer, shown after `simulate_mouse_move` onto the line, the title's bounds unchanged either way, and an error line's description shown with the pointer away; and `brindle_additions_are_listed` passes.
-- [ ] 2.3 `ChainOfThought` and `StepInset` in a new `ui/src/components/chain_of_thought.rs` (`//! Follows: https://ui.shadcn.com/docs/ai-elements/radix/chain-of-thought`): the summary line as a collapsible `TraceLine` (spinner icon while running), the inset as `.cn-trace-collapsible-content-inner` split per item (`first`/`last` margins, consecutive borders meeting); list both in `ui/README.md`, "AI elements", with the split as a constraint; verify GPUI tests that a press asks the owner to flip it and moves no focus, and that three consecutive insets' border lines meet; and `ui_components_name_their_counterpart` passes.
-- [ ] 2.4 `MessageScroller::reset_at_start(count)` (offset zero, `Follow::Away`); verify a test for the spec's "Reset to its start" scenario (first item at the top, scroll button shown, view unmoved when the last item grows) and that scrolling to the end then follows.
-- [ ] 2.5 Add a chain of thought (running, done, closed) and a hover-revealing tool line to `ui/examples/gallery.rs`; verify `cargo build -p brindle-ui --examples`, and ask the user before running the gallery's `-- --check` (it opens a window).
+- [ ] 2.2 `ChainOfThought` and `StepInset` in a new `ui/src/components/chain_of_thought.rs` (`//! Follows: https://ui.shadcn.com/docs/ai-elements/radix/chain-of-thought`): the summary line as a collapsible `TraceLine` (spinner icon while running), the inset as `.cn-trace-collapsible-content-inner` split per item (`first`/`last` margins, consecutive borders meeting); list both in `ui/README.md`, "AI elements", with the split as a constraint; verify GPUI tests that a press asks the owner to flip it and moves no focus, and that three consecutive insets' border lines meet; and `ui_components_name_their_counterpart` passes.
+- [ ] 2.3 `MessageScroller::reset_at_start(count)` (offset zero, `Follow::Away`); verify a test for the spec's "Reset to its start" scenario (first item at the top, scroll button shown, view unmoved when the last item grows) and that scrolling to the end then follows.
+- [ ] 2.4 Add a chain of thought (running, done, closed) and a tool line with a summary and a sheet to `ui/examples/gallery.rs`; verify `cargo build -p brindle-ui --examples`, and ask the user before running the gallery's `-- --check` (it opens a window).
 
 ## 3. The chat model
 
@@ -30,15 +29,14 @@ The reference is pinned at shadcn-ui/ui `c1ead5c92572ce6e95dc7bb3221feaf2b3aa59a
 ## 4. The view and actions
 
 - [ ] 4.1 Draw `BlockBody::Steps` as `ChainOfThought` and inset members with `StepInset` in `src/agent/view.rs`, a press toggling the group; the live summary on the motion clock; verify view tests in `src/agent/view/tests.rs` for "Grouped while working", "Closed by the reply" and "A pending request stays in view" (the request's buttons drawn and focusable while the user had closed the group), and that `agent_views_compose_only` passes.
-- [ ] 4.2 Tool lines `reveal_on_hover(shown)`, `shown` for the call the zone's sheet shows; verify a view test that the open call's summary shows with the pointer away and another call's doesn't.
-- [ ] 4.3 `toggle_agent_steps` in `src/actions.rs` ("Toggle Agent Steps"), handled by `AgentView`, listed only while an agent zone is active; document it in README's agent section beside Toggle Agent Thoughts; verify a `Workspace` test that the palette lists it in an agent zone and not a terminal zone, and a view test that it opens three closed groups.
-- [ ] 4.4 `sync_sheet` calls `reset_at_start` when the sheet's subject changes; verify view tests for "A long file change" (first lines in view, scroll button), "Stepping keeps the start" and "Opened while running" (output appended doesn't move the view until scrolled to the end).
-- [ ] 4.5 Update `docs/code-map.md`'s agent entries (step groups, the working row's place, sheets at their start) and README's agent section; verify the descriptions match the specs.
+- [ ] 4.2 `toggle_agent_steps` in `src/actions.rs` ("Toggle Agent Steps"), handled by `AgentView`, listed only while an agent zone is active; document it in README's agent section beside Toggle Agent Thoughts; verify a `Workspace` test that the palette lists it in an agent zone and not a terminal zone, and a view test that it opens three closed groups.
+- [ ] 4.3 `sync_sheet` calls `reset_at_start` when the sheet's subject changes; verify view tests for "A long file change" (first lines in view, scroll button), "Stepping keeps the start" and "Opened while running" (output appended doesn't move the view until scrolled to the end).
+- [ ] 4.4 Update `docs/code-map.md`'s agent entries (step groups, the working row's place, sheets at their start) and README's agent section; verify the descriptions match the specs.
 
 ## 5. Integration
 
 - [ ] 5.1 Update the agent e2e cases (`tests/e2e/cases/agent.rs`) whose waits or dumps assume a tool line after the turn ends or a working row at the end, and add a case that a turn of two tool calls and a reply dumps a `--- steps … open=false` line; verify `BRINDLE_E2E=1 cargo test --test e2e agent` on a debug build under `scripts/with-xvfb`.
-- [ ] 5.2 Add manual checks to `docs/manual-checks/agents.md`: hovering a tool line shows its summary just after its title, moving away hides it without the title moving, and a sheet opened on a long diff starts at its top; verify the entries name the steps and what to see.
+- [ ] 5.2 Add manual checks to `docs/manual-checks/agents.md`: a tool line's summary sits just after its title in a wide zone, and a sheet opened on a long diff starts at its top; verify the entries name the steps and what to see.
 - [ ] 5.3 Run `cargo test --workspace` and `cargo clippy --locked --workspace --all-targets -- -D warnings`; verify both pass.
 
 ## Workflow follow-up
