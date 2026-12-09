@@ -4,136 +4,157 @@
 
 See proposal.md for why. Facts this design rests on, from `main` at a8ebf44e (2026-12-08):
 
-- **Zone commands** (`agents-exit-command`): `src/agent/commands.rs` has `ZoneCommand { Exit }` with `ALL`, `name`, `long` (`brindle:exit`) and `description`; `CommandBy::Zone(..)` marks a completion row as Brindle's; `local_command` checks zone commands first (decision 3 of that change: Brindle's wins over an agent's command of the same name, whose row is hidden); `Local::{Zone(cmd), TakesNothing { command }}`; `ChatModel::submit` gives `Submit::Zone(cmd)`, enter on a fully typed row `KeyOutcome::Zone(cmd)`; `Agent` (`src/agent/mod.rs` ~1237) maps `ZoneCommand::Exit` to `AgentAsk::Close`, which `ZoneTreeView` turns into `request_close_zone`. That change's design said "every zone command takes nothing after its name today… the first command that takes one brings [an argument type]".
-- **What the agents offer** (`remote-agent/tests/fixtures/acp/`, the latest captures): `rename` is offered by Claude (claude-agent-acp 0.112/0.113, Claude Code's own `/rename`), Codex (codex-acp 2.12.1/2.13, handled in the adapter by renaming the thread, with a `new name` hint) and Copilot (1.0.117+). No captured agent offers `clear`: claude-agent-acp hides Claude Code's built-in `/clear` (`HIDDEN_BUILT_IN_COMMANDS` in `src/claude-code-commands.ts`: "Starts a new Claude Code session… so the ACP session ID no longer names the conversation (#705). A client opens a new session instead."), but a typed `/clear` still reaches Claude Code. codex-acp has a `ThreadStartSource` of `clear` internally and no command.
-- **Renaming today** (`agents-session-info` decision 8): `Workspace::rename_tab_at(tab)` opens the rename prompt; its submit sets the tab's manual title (`Tab::set_manual_title`) and, when there is one, calls `ZoneTreeView::retitle_active(title)` → `Agent::retitle` → `Requests::set_title` when `ChatModel::retitle` says the agent is ready, takes a title (`sessionCapabilities.title`, which Claude 0.112+ and Codex 2.12+ advertise; Copilot and Antigravity don't) and the title differs. A refusal is `Replied::TitleRefused` on the notice line. Captures show Claude and Codex take `session/set_title`, echo it in `session_info_update` and list the conversation under it.
-- **Replacing a zone's agent** (`agents-session-list` decision 5): `ZoneTreeView::replace_agent(id, agent)` closes the old content (`CLOSE` → hang-up) and inserts the new `Agent` in the same zone, keeping profile, host, theme, font size and focus.
-- **Starting in a known directory** (`agents-directory-picker`): `NewAgent::Chosen { profile, host, dir }` starts there or not at all. `AgentSpawnRequest.options` carries starting values (`agents-option-defaults`); `spawn::continuing` sends none.
-- **Closing asks when busy**: `close::close_plan` (pure) → `ClosePlan::{Now, Ask(busy)}`; `Workspace` opens the confirmation for a `CloseTarget::{Zone, Tab}`, Cancel focused.
+- **Zone commands** (`agents-exit-command`): `src/agent/commands.rs` has `ZoneCommand { Exit }` with `ALL`, `name`, `long` (`brindle:exit`) and `description`; `CommandBy::Zone(..)` marks a completion row as Brindle's; `local_command` checks zone commands first (that change's decision 3: Brindle's wins over an agent's command of the same name, whose row is hidden); `Local::{Zone(cmd), TakesNothing { command }}`; `ChatModel::submit` gives `Submit::Zone(cmd)`, enter on a fully typed row `KeyOutcome::Zone(cmd)`; `Agent` maps `ZoneCommand::Exit` to `AgentAsk::Close`. That design said "the first command that takes [an argument] brings" its type.
+- **What the agents offer** (`remote-agent/tests/fixtures/acp/`, the latest captures): `rename` is offered by Claude (claude-agent-acp 0.112/0.113), Codex (codex-acp 2.12.1/2.13, handled in the adapter by renaming the thread, hint `new name`) and Copilot (1.0.117+). No captured agent offers `clear`: claude-agent-acp hides Claude Code's built-in `/clear` (`HIDDEN_BUILT_IN_COMMANDS`: it "starts a new Claude Code session… so the ACP session ID no longer names the conversation (#705). A client opens a new session instead."), but a typed `/clear` still reaches Claude Code.
+- **Titles** (`agents-session-info`): `AGENT_SET_TITLE` asks a ready agent whose conversation has `retitle` (`sessionCapabilities.title`: Claude 0.112+ and Codex 2.12+ advertise it; Copilot and Antigravity don't) to store a title through `session/set_title`. Rename Tab sets the tab's manual title and sends it to the active agent zone (`Workspace::rename_tab_at`, `ZoneTreeView::retitle_active`, `Agent::retitle`).
+- **The reducer** (`remote-agent/src/acp/reduce/lifecycle.rs`): `Phase::{Spawning, Initializing, Creating { greeting }, Resuming, Loading, Applying { session, greeting, option, value, applied }, Ready { session }, Choosing { greeting }, LoginRequired, LoggingIn, Restarting, Refused, Broken, Exited, Lost}`. `Choosing` already sends `session/new` to an initialized, running agent when a client chooses a new conversation; `Applying` sets a new conversation's starting values (`Applied::Starting`) or a continued one's kept values (`Applied::Restoring`) before `Ready`. Cancelling a turn sends `session/cancel`, answers pending permissions `cancelled` and holds a waiting prompt.
+- **ACP's `session/close`**: every current agent captured advertises `sessionCapabilities.close: {}` (Claude, Codex, Copilot, Antigravity; schema crate 1.22.0's `CloseSessionRequest`: the agent cancels ongoing work and frees the session). The server never sends it today.
+- **The transcript** (`transcript/src/event.rs`): `Conversation` (id, cwd, continuation, title, usage, retitle, details) is replaced whole by a later one; `Trimmed { through, dropped }` drops entries; `Window` marks a page's fetchable earlier entries; `Commands`, `Options`, `Plan`, `PlanRemoved`, `Queue`. Every event is checkpointed as part of the log (`agents-session-recovery`, "Checkpoints append what changed").
+- **Protocol 4 hasn't shipped.** The last release, v0.3.0 (2026-11-04), predates agent sessions; the agent series amends protocol 4 in place (decided 2026-11-25), as `agents-session-info`, `agents-plans`, `agents-directory-picker` and `agents-air-extensions` did. `agent-sessions`' "Transcript event forms are fixed for each protocol version" freezes protocol 4's kinds once a release ships it. A core and a Brindle on another machine (a remote endpoint) can be different builds, which is why `find_dirs` is a `WELCOME` flag.
 
 ## Goals / Non-Goals
 
 **Goals:**
-- `/clear` and `/rename` are zone commands like `/exit`: the same precedence, long names, badge, dump marks, and the same "never a prompt" rule.
-- `/rename` is the tab rename, not a second naming path: one place sets a manual title and tells the agent.
-- `/clear` reuses `replace_agent` and the close confirmation: no new way to end or start a session.
-- No server, wire, transcript, checkpoint, config or state-file change.
+- `/clear` keeps the agent process: no new start, no login, no directory question, the same Brindle session, holder and zone.
+- The old conversation is closed the way ACP says when the agent can, and is never lost from the agent's own store.
+- `/rename` is offered only where it renames the agent's conversation, and never as a tab-only rename.
+- `/clear` and `/rename` are zone commands like `/exit`: the same precedence, long names, badge, dump marks and "never sent as typed" rule.
 
-**Non-Goals:** reusing the running agent process for the new conversation (a second `session/new` on the same ACP connection; decision 3); `/new` or `/reset` aliases; `/clear` or `/rename` in a zone whose input is read-only (an exited or lost agent; as `/exit`, `agents-exit-command` question 3); renaming a listed conversation from the palette (`agents-air-session-management`'s `_session/rename`); a Brindle-only conversation title kept by the server for agents that can't take one.
+**Non-Goals:** `/new` or `/reset` aliases; `/clear` or `/rename` in a zone whose input is read-only (an exited or lost agent; as `/exit`, `agents-exit-command` question 3); keeping the old conversation's entries reachable in Brindle's log; renaming a listed conversation from the palette (`agents-air-session-management`); a Brindle-only conversation title.
 
 ## Layer map
 
 | Part | Kind | Crate and module |
 | --- | --- | --- |
-| `ZoneCommand::{Clear, Rename}`, `ZoneCommand::takes(self) -> Takes`, `ZoneRun`; `local_command`, `completion`, `completion_key` for them; the hint `<title>` | pure | `brindle`, `src/agent/commands.rs` |
-| `Submit::Zone(ZoneRun)`, `KeyOutcome::Zone(ZoneRun)`, `Why::TakesNothing { command }` | GPUI-free model | `src/agent/model/{prompt, options}.rs` |
-| `clear_request(profile, host, conversation, options) -> NewAgent` (the profile, host, directory and starting values a clear starts with) | pure | `src/agent/spawn.rs` |
-| `ClosePlan` reused; `ConfirmFor::{Close, Clear}` on the confirmation's text | pure | `src/agent/close.rs` |
-| `Agent` mapping `ZoneRun` to `AgentAsk::{Close, Clear, Rename(Option<String>)}` | shell (entity) | `src/agent/mod.rs` |
-| `ZoneTreeView`: `request_clear_zone` (plan, ask or start the new agent and `replace_agent`); forwarding `Rename` to the window | shell (entity) | `src/zone_view.rs` |
-| `Workspace`: `CloseTarget::Clear { tab, zone }`, `rename_zone_tab(tab, Some(title) | None)`, the notice | shell (entity) | `src/workspace.rs` |
+| `MSG_AGENT_CLEAR` (69), its request and answers; `Welcome::clear` | pure, shared contract (codec) | `brindle-remote-protocol`, `src/client.rs` |
+| `Event::Cleared { through }`, its fold, replay and page; fixtures; `fuzz.rs` | pure, shared contract | `brindle-transcript`, `transcript/src/event.rs` |
+| The clear in the reducer: `Command::Clear`, `Phase::Ready`'s pending clear, `Phase::Creating { clearing }`, `Applied::Clearing`, the cut, `Refused::Clear*` | pure | `brindle-remote-agent`, `src/acp/reduce/{lifecycle, options, turn}.rs` |
+| `session/close` and `sessionCapabilities.close` (v1) | pure | `src/acp/v1/{encode, decode}.rs`, `acp/forms.rs` |
+| The checkpoint's pending clear | pure | `src/acp/checkpoint/state.rs` |
+| `AGENT_CLEAR` handled by the core, the answer on the client's connection | shell (core loop handler) | `remote-agent/src/server/core/…` (the agent request handlers) |
+| `ZoneCommand::{Clear, Rename}`, `Takes`, `ZoneRun`, `rename_route(conversation, commands) -> Option<RenameRoute>`, availability in `completion` and `local_command` | pure | `brindle`, `src/agent/commands.rs` |
+| `Submit::Zone(ZoneRun)`, `KeyOutcome::Zone(ZoneRun)`, `Why::{TakesNothing, NoRename, NoClear}` | GPUI-free model | `src/agent/model/{prompt, options}.rs` |
+| `Requests::clear`, `AgentLink::clear`, `Session::clear`, `Sent::Clear`, `Replied::ClearRefused` | shell | `src/agent/mod.rs`, `src/remote/`, `src/remote/local/{session, connection}.rs` |
+| The clear confirmation, the tab's manual title, the "Rename conversation" prompt | shell (entities) | `src/zone_view.rs`, `src/workspace.rs` |
 
-No crate reference, dependency list or platform seam changes (`ports R1`, `R3`, `R4`). Every decision (what a submit is, what a clear starts, whether to ask) is a pure function with unit tests in its file (`fcis R1`–`R3`).
+ACP is still decoded only in `acp/` (`ports R3`); wire envelopes stay in `src/server/client` (`types R9`). No crate reference or platform seam changes (`ports R1`, `R3`, `R4`). Every decision (what a submit is, which rename route, what the reducer does next, what the cut drops) is a pure function with unit tests in its file (`fcis R1`–`R3`).
 
 ## Decisions
 
-### 1. Zone commands may take text (`types R1`, `R2`, `R6`)
+### 1. `/clear` is a new ACP session on the same agent (the user, 2026-12-08)
+
+The server, not the client, starts the new conversation: the agent process, its ACP connection, its holder and the Brindle session stay; only the ACP session changes. The reducer already knows how to send `session/new` to a running agent (`Choosing`) and to set values before `Ready` (`Applying`), so a clear is a path through existing phases, not a new kind of start.
+
+*Rejected:* a new agent process for the zone (`replace_agent` with a fresh spawn), the previous design: slower (the agent's start, Claude's seconds), and it ends whatever the process held (MCP servers, background shells). *Rejected:* a second Brindle session sharing the process: one process per session is how holders, checkpoints and close policies are built.
+
+### 2. The wire: `AGENT_CLEAR` and `cleared` (`process R4`–`R6`)
+
+- **Request:** `AGENT_CLEAR { session }` → `OK` (the clear is under way; what follows arrives as transcript events) or `ERROR` with the reason (decision 6). Only the client that has the session attached may send it, as `AGENT_RETRY`.
+- **Event:** `Event::Cleared { through: EntryId }`: every entry up to and including `through` belongs to a conversation that was cleared. Folding it drops those entries, the trimmed count, the plans, the queue and a held prompt, and leaves `Conversation`, `Commands` and `Options` to the events that follow it. A replay after a clear starts after the cut, so it carries no `Cleared`; a page never reaches before it (`Window.earlier` counts only kept entries after the cut). Its encoding: `{"kind":"cleared","through":N}`.
+- **Why not `Trimmed`:** `Trimmed` means "the log was too long" and the zone says earlier entries were dropped; a cleared conversation must leave the zone empty, its plans and queue gone, with no such line. One new kind is clearer than a changed meaning of an old one (`process R5`).
+- **Version.** Protocol 4 hasn't shipped, so per `process R5` ("a format that has shipped is frozen") and the series' decision of 2026-11-25 the request and the event amend protocol 4 in place. `WELCOME` gains `clear: bool` (set only on a connection that negotiated 4), and a client sends `AGENT_CLEAR` and offers `/clear` only to a core that set it, so a Brindle meeting an older core build on a remote endpoint never offers a clear it would refuse. A protocol 4 client of an older build attached to the same session meanwhile can't decode `cleared` (`Event::from_value` refuses an unknown kind), so its zone says it can no longer show the session ("A session Brindle can no longer show") until it is updated (risk below). If the user wants a protocol 5 instead (question 1), the request and event are sent only on connections that negotiated 5, `PROTOCOLS` becomes 1..=5, and nothing else in this design changes.
+- **Tests:** `transcript/tests/events.rs` with `cleared.json`; the fold and replay property tests with clears among other events; `remote-protocol`'s `AGENT_CLEAR` and `WELCOME` with and without `clear` byte for byte; both decoders fuzzed.
+
+### 3. The reducer's path (`acp/reduce`; `fcis R1`–`R3`, `railway R5`)
+
+- **From `Ready { session }`, no turn:** `Command::Clear` sends `session/new { cwd: conversation.cwd, mcpServers: [] }` (as `Choosing` does) and moves to `Creating { greeting, clearing: Some(Clearing { old: session, values }) }`, where `values` are the old session's current option values (the user, 2026-12-08: mode, model and the rest carry over). `AgentState` stays `Ready`-like for clients except that prompts sent meanwhile are queued, as "Prompts while the agent starts" queues them.
+- **During a turn or a pending permission:** the client has already confirmed (decision 8). `Command::Clear` cancels the turn as `AGENT_CANCEL` does (holding a waiting prompt, answering permissions `cancelled`), records `pending_clear` on `Ready`, and sends `session/new` once the prompt's answer ends the turn. A second clear meanwhile is refused (`ClearBusy`).
+- **On `session/new`'s answer:** the new session id; then `Applying { applied: Applied::Clearing, … }` sets each carried value the new session offers, in `agents-option-restore`'s order, with its notices for a value no longer offered; with none to set, straight on. Then, in one step: the log is cut (`Event::Cleared { through: last }`, then `Event::Conversation` for the new session, untitled, with the old `retitle`), `Phase::Ready { session: new }`, and `session/close { sessionId: old }` sent when `initialize` advertised `sessionCapabilities.close`. Its answer is logged and otherwise ignored: an error leaves the old session to the agent, as an agent without `close` does.
+- **The cut keeps nothing of the old conversation** in Brindle's log: entries, attachments' kept text (released as trimmed entries' is), plans, usage. The agent's own store keeps the conversation; agents that list conversations list it.
+- **On an error answer to `session/new`:** nothing is cut; the phase returns to `Ready { session: old }`, and a warning notice says the agent didn't start a new conversation, with its message. A `-32000` (login needed) goes to `LoginRequired` with `AfterLogin::Clear`, as a start's does, and a login carries the clear on.
+- **Agents that can't open a second session:** ACP v1 lets a client create several sessions on one connection, and every captured agent answers `session/new` from `Choosing` after `initialize`; none is known to refuse a second. An agent that does refuses with an error, which is the case above: the old conversation stays and the notice says why. There is no fallback to a new process (question 2). Capture request 1 checks each agent.
+
+### 4. Restarts, crashes and upgrades (`process R1`–`R3`, `R12`)
+
+- **The checkpoint** gains the optional `clearing` (the old session id and the values) on `Creating`, `Applying` and `Ready`'s `pending_clear`, format 1 amended, left out when absent so older checkpoints decode unchanged. The cut is an ordinary appended event.
+- **A core restart mid-clear:** adoption with `session/new` out is today's adoption of `Creating` (the request's id is checkpointed; a late answer is an unknown id and ignored). Because nothing is cut before the new session is ready, the worst case is a zone that still shows the old conversation with a notice that the clear didn't finish; `/clear` can be sent again. A restart after the cut finds the new session in `Ready`, the old one perhaps not closed: it is left, as for an agent without `close`.
+- **Brindle crash or quit:** the session, zone and layout are unchanged by a clear, so restore and reattach need nothing new; the replay starts at the cut with the new conversation.
+- **Upgrade:** the new core adopts the checkpoint with its `clearing`; an older core never received a clear (`WELCOME` had no `clear`).
+
+### 5. Zone commands that take text (`types R1`, `R2`, `R6`)
 
 ```rust
 pub enum ZoneCommand { Exit, Clear, Rename }
 pub enum Takes { Nothing, Line }            // ZoneCommand::takes
 pub enum ZoneRun { Exit, Clear, Rename(Option<String>) }
-pub enum Local { …, Zone(ZoneRun), TakesNothing { command: ZoneCommand } }
+pub enum RenameRoute { Title, AgentCommand }  // rename_route
+pub enum Local { …, Zone(ZoneRun), TakesNothing { command: ZoneCommand }, Unavailable { command: ZoneCommand } }
 ```
 
-- `local_command` reads the command's line: for `Takes::Nothing` the rules stand (`/clear all` is `TakesNothing`, the text kept); for `Takes::Line` the rest of the line, trimmed, is the argument, `None` when blank. More lines after the command's line still make it a prompt.
-- `ZoneRun` is what the model hands the entity, so an argument can only reach a command that takes one: `Exit` and `Clear` carry nothing, and no code path can give `/exit` a title (`types R6`).
-- Completion lists `/clear` ("Start a new conversation in this zone") and `/rename` ("Rename this conversation", hint `<title>`). Enter on a fully typed `/clear` row runs it, as `/exit`; enter on `/rename` writes `/rename ` (it takes text), so the user types the title and enters again. A typed `/rename Build` then submits normally.
-- *Rejected:* a `String` argument on every command (`/exit` would have to ignore one); parsing the title in the entity (a decision in the shell, `fcis R1`).
+- `local_command` reads the command's line: `Takes::Nothing` as before (`/clear all` is `TakesNothing`, the text kept); `Takes::Line` the rest of the line, trimmed, `None` when blank. More lines after the command's line make it a prompt.
+- `ZoneRun` is what the model hands the entity, so a title can only reach `Rename` (`types R6`).
+- Completion lists `/clear` ("Start a new conversation with this agent") and `/rename` ("Rename this conversation", hint `<title>`) when available (decisions 6, 7). Enter on a fully typed `/clear` runs it; enter on `/rename` writes `/rename ` for the title.
 
-### 2. Precedence: Brindle's wins, as `/exit`'s does (`agents-exit-command` decision 3)
+### 6. When `/clear` is offered
 
-Claude, Codex and Copilot all offer `rename`; their rows are hidden, and `/rename` is Brindle's. Why: Brindle's rename names the tab and, for agents that take a title (Claude and Codex, the ones most used), sends `session/set_title`, which their adapters handle the same way their own `/rename` does (Codex's `/rename` and `set_title` both reach `renameSession`), without spending a turn; the agent's would rename its record but not the tab. Copilot, which offers `rename` and doesn't take a title, loses its own rename of its record: the tab is named, the Copilot list isn't (risk below; flag 2). No agent offers `clear`, and Claude's hidden one must never be sent (it breaks the ACP session's mapping), so Brindle's `/clear` also keeps a typed `/clear` from reaching Claude Code.
+While the prompt input takes text (a ready agent, a running turn, a pending permission), the core's `WELCOME` has `clear`, and no clear is under way. Otherwise it isn't listed; a typed `/clear` is Brindle's and refused with the reason beside the input ("this server can't clear a conversation", "a clear is under way"), never sent to the agent, since Claude's would break the session. `/brindle:clear` likewise.
 
-### 3. `/clear` starts a new agent in the zone (`fcis R1`, `process R13`)
+### 7. `/rename`: routes and availability (the user, 2026-12-08)
 
-- The entity emits `AgentAsk::Clear`. `ZoneTreeView::request_clear_zone(id)` asks `close_plan` for that zone alone: `Now` starts at once; `Ask(busy)` emits `ClearZoneAsk`, and `Workspace` opens the close confirmation with `CloseTarget::Clear { tab, zone }` (decision 4); its confirm calls back into `start_clear`.
-- `start_clear` builds the request with `spawn::clear_request(profile, host, conversation, options)` (pure): the zone's profile (`continuing_profile`: refused with a notice when it is gone or no longer an agent profile), the zone's host, the conversation's `cwd` as `NewAgent::Chosen`'s `dir` (no directory palette: the zone already has one; a zone whose agent never got a conversation uses the directory it was started with), and the session's current option values as starting values (`OptionValue` per option id; values the profile's `options` name are overridden, others added). It makes the new `Agent` with `self.starts.agent(..)` and calls `replace_agent(id, agent)`, which closes the old session (`CLOSE`, the hang-up every close does) and keeps place, look and focus.
-- **The old conversation** stays in the agent's own store, as after Close Zone, so it is listed under Agent Conversations… by an agent that lists. When the old session's agent advertised listing, `Workspace` shows a transient notice: "Started a new conversation. The earlier one is under Agent Conversations…". The draft, a queued prompt and a held prompt go with the old session, as on close.
-- **The tab's manual title is cleared** when the zone is its tab's active zone (decision 6).
-- *Rejected:* a second `session/new` on the running agent (fast, and the agent process is warm), because Brindle's session is one agent process with one ACP session and one log (`agent-sessions`' "The transcript names the agent's conversation"): a second conversation in the same server session would need a new wire message, a log cut or a new server session id for the same process, and checkpoint rules for both. Starting a new agent costs the agent's start (seconds for Claude) and shows the startup indicator, which the startup indicator already makes legible. A later change can make the server reuse the process behind the same `SPAWN_AGENT` (flag 1).
-- *Rejected:* the profile's own starting values instead of the session's current ones: Claude Code's `/clear` keeps the model and permission mode, and so would a user who just switched to plan mode (flag 3).
+- `rename_route(conversation, agent_commands) -> Option<RenameRoute>` (pure): `Title` when the conversation has `retitle`; else `AgentCommand` when the agent's commands include one named `rename`; else `None`.
+- **`Title`:** the tab takes `TITLE` as its manual title and `Agent::retitle` sends `AGENT_SET_TITLE`, the path Rename Tab uses (factored into one `Workspace::apply_tab_title`). No turn; it works during one.
+- **`AgentCommand`** (Copilot): the tab takes `TITLE`, and Brindle sends the prompt `/rename TITLE` to the agent through `Requests::prompt`, exactly as if typed as the agent's own command. It costs a turn, shows as a user message and the agent's reply in the conversation, and the agent's own list is renamed by the agent. During a turn it is queued as any prompt; with the queue full it is refused as a prompt is, the text kept. When the agent's own title follows in `session_info_update`, the zone's title takes it.
+- **`None`:** `/rename` isn't listed; `/rename …` is then not Brindle's, and is sent to the agent as the text it is, as any slash text the agent doesn't offer; `/brindle:rename` is refused with "this agent can't rename its conversation". Rename Tab stays as it is. No Brindle-only fallback (the user: "it won't meet expectations").
+- **`/rename` alone** opens a prompt labelled "Rename conversation", holding the conversation's title (else the zone's), whose submit does what `/rename TITLE` does.
+- **Precedence:** Brindle's `/rename` wins whenever it is offered, so Claude's, Codex's and Copilot's rows are hidden; for Copilot, Brindle's sends Copilot's command, so nothing is lost. Claude and Codex go by `Title` (no turn).
 
-### 4. A busy agent asks first
+### 8. The client side of `/clear`
 
-`/clear` while working or blocked would cancel the turn, so it asks as `/exit` does, with the same dialog and Cancel focused. The text differs: `ConfirmFor::Clear` gives "Clear the conversation?" and "Claude is working. Clearing stops it and starts a new conversation." (the busy lines as for a close), the confirm button "Clear". The draft is emptied before asking, as for `/exit`. This is the close confirmation with a different target, not a new dialog (`design R1`).
+- The entity sends `Requests::clear` (`Sent::Clear`) when the agent is idle. While it works or waits for permission it emits `AgentAsk::ConfirmClear`; `Workspace` opens the close confirmation with `CloseTarget::Clear { tab, zone }`: "Clear the conversation?", "Claude is working. Clearing stops it and starts a new conversation.", Cancel focused, action "Clear". Confirming sends the request. The draft is emptied first, as for `/exit`.
+- A refusal (`Replied::ClearRefused`) shows on the window's notice line.
+- When the clear lands (`Cleared` folded), the tab's manual title is cleared if the zone is its tab's active zone (the user, 2026-12-08), and when the agent lists conversations the notice line says "Started a new conversation. The earlier one is under Agent Conversations…".
+- The zone shows the agent as starting (the startup indicator's "starting a new conversation" step) between the `OK` and the cut.
 
-### 5. `/rename` is the tab rename (`fcis R9`)
-
-- The entity emits `AgentAsk::Rename(title)`; `ZoneTreeView` forwards it as `ZoneEvent::RenameTab(title)` with its tab; `Workspace::rename_zone_tab(tab, title)`:
-  - `Some(title)`: the submit path `rename_tab_at`'s prompt uses today, factored into `apply_tab_title(tab, text)`: `set_manual_title`, then `retitle_active`. The zone typing is the tab's active zone, so it is the one told.
-  - `None`: `rename_tab_at(tab)`, the prompt opening with the tab's title.
-- So `/rename` and Rename Tab can't disagree: the same rule decides whether the agent is told, and the same refusal shows on the notice line. An agent that can't take a title gets nothing, and the name lives in the tab's manual title, which the state file keeps (the Brindle-local fallback).
-- It works during a turn: `set_title` doesn't wait for the turn (the server refuses only an unanswered earlier rename).
-- *Rejected:* a Brindle-local conversation title kept by the server for agents that can't take one (a new client request and a field on `Conversation` marked as Brindle's, which every client would see): more than the request needs today; the tab's manual title already survives restarts. Flag 4.
-- *Rejected:* renaming the conversation without touching the tab's manual title: a tab with a manual title from before wouldn't change, and `/rename` would look broken.
-
-### 6. `/clear` and the manual title
-
-A manual title named the cleared conversation (often through `/rename`), so `/clear` clears it when the zone is the tab's active zone, and the tab reads the new zone's title (the profile's name until the agent names it). A tab with several zones whose active zone isn't the cleared one keeps its title. Flag 5.
-
-### 7. Design system
+### 9. Design system
 
 | Part | Follows (pinned reference, `ui/README.md`) | Differences |
 | --- | --- | --- |
 | `/clear` and `/rename` rows | shadcn `Command` item (https://ui.shadcn.com/docs/components/command), as `/exit`'s | The `Brindle` badge: approved Brindle addition (`agents-exit-command` decision 8) |
 | Clear confirmation | shadcn `AlertDialog` (https://ui.shadcn.com/docs/components/alert-dialog), the close confirmation's | None: title, body and action text only |
-| Rename prompt | the existing rename prompt | None |
-| The notice after a clear | the existing transient notice line | None |
+| "Rename conversation" prompt | the existing rename prompt | None: its label |
+| The forwarded `/rename` | the conversation's user message and agent message | None |
+| The notices | the transient notice line; the conversation's notice | None |
 
 No gap to approve.
 
-### 8. The dump (`testing R2`)
+### 10. The dump (`testing R2`)
 
-Rows show as `/clear    Start a new conversation in this zone  (Brindle)` and `/rename  <title>  Rename this conversation  (Brindle)`. A refused `/clear all` is `--- prompt … refusal="/clear takes nothing after it"`. A clear is seen through the existing lines (the zone's new session in `--- zones`, `--- agent` starting, `--- config` for the notice) and the confirmation as `--- confirm clear target=zone:ID busy=ID:working`.
+Rows show as `/clear    Start a new conversation with this agent  (Brindle)` and `/rename  <title>  Rename this conversation  (Brindle)`. Refusals show in `--- prompt … refusal="…"`. The confirmation is `--- confirm clear target=zone:ID busy=ID:working`. A clear shows through `--- conversation` (the new id) and the entries.
 
-### 9. Failures (`railway R5`, `R6`)
+### 11. Tests (`testing R1`, `R6`, `R13`)
 
-- The zone's profile is gone or is a terminal profile now: nothing ends; the notice line says the profile can't be started (`continuing_profile`'s rule).
-- The conversation's directory is gone: `NewAgent::Chosen`'s existing failure ("A chosen directory that is gone when the agent starts"), shown in the zone.
-- The new agent fails to start: the zone shows it as any start's failure; the old session has ended (as after Close Zone and a new zone).
-- A rename refused or unsent: as today (decision 5).
+- **Transcript and protocol:** decision 2's list.
+- **Reducer (unit, `acp/reduce`):** clear from idle (`session/new` in the cwd, values set, `Cleared`, new `Conversation`, `session/close` only when advertised); during a turn (cancel first, then new); an error answer (no cut, notice); `-32000` (login, then clear); a second clear refused; a value no longer offered (notice); a clear in every other phase refused by name. Replay tests over a scripted capture.
+- **Checkpoint:** round trip with `clearing` in each phase; adoption mid-clear.
+- **Real roles** (`remote-agent/tests/agents.rs`, fake ACP agent): `AGENT_CLEAR` reaches a second `session/new` on the same process (same pid), then `session/close`; `LIST` shows the new conversation; a SIGKILLed core mid-clear leaves the old conversation and a notice.
+- **Client unit and model:** `local_command` and `completion` for both commands, availability (`WELCOME` without `clear`; each rename route), `rename_route`; `submit` results; refusals.
+- **Entity, zone tree, Workspace (GPUI test windows):** idle clear sends `Call::Clear`; busy opens the confirmation; `Cleared` clears the manual title; `/rename` by `Title` (manual title and `set_title`), by `AgentCommand` (a prompt `/rename Build`), unavailable (sent as text); `/rename` alone opens the prompt.
+- **E2E** (`tests/e2e/cases/agent_clear_rename.rs`, `needs_fake_agent()`, debug build): `agent-clear-idle`, `agent-clear-busy`, `agent-clear-options`, `agent-clear-refused` (the fake agent refuses the second `session/new`), `agent-rename-title`, `agent-rename-command` (the fake agent without the title capability, offering `rename`), `agent-rename-none`.
+- **Manual:** Claude, Codex, Copilot, Antigravity: `/clear` keeps the process, the old conversation is listed; `/rename` in each agent's own list.
 
-### 10. Versions, restarts, crashes and upgrades (`process R1`–`R6`, `R12`, `R15`)
+### Capture requests
 
-Nothing new crosses the wire or is stored: the server sees `CLOSE`, `SPAWN_AGENT` (with starting values, which `agents-option-defaults` already carries) and `AGENT_SET_TITLE` (`agents-session-info`). A Brindle crash between the `CLOSE` and the `SPAWN_AGENT` leaves what a crash after Close Zone leaves. An older Brindle sends `/clear` and `/rename` to the agent as prompts, as today.
-
-### 11. Tests (`testing R1`, `R13`)
-
-- **Unit (`commands.rs`):** `local_command` for `/clear`, `/brindle:clear`, `/clear all` (`TakesNothing`), `/rename Build` (`Rename(Some("Build"))`), `/rename   ` (`Rename(None)`), `/rename a b` (`Some("a b")`), `/rename` with a second line (`None`, a prompt), an agent `rename` and `clear` (still Brindle's); `completion` listing both, hiding the agent's `rename`, the hint; `completion_key` running a typed `/clear` and accepting `/rename`.
-- **Unit (`spawn.rs`):** `clear_request` takes the conversation's directory, the zone's host and the session's values over the profile's; no conversation uses the start's directory.
-- **Model:** `submit` → `Submit::Zone(ZoneRun::Rename(..))` while ready and streaming; `Clear` while streaming; `Nothing(TakesNothing)` for `/clear all`.
-- **Entity and zone tree:** `AgentAsk::Clear` on an idle zone replaces its agent (old `Call::Close`, a new spawn with the values and directory) and keeps focus; on a working one emits `ClearZoneAsk`; `AgentAsk::Rename(Some)` reaches the tab's manual title and `set_title`.
-- **E2E (`tests/e2e/cases/agent_clear_rename.rs`, `needs_fake_agent()`):** `agent-clear-idle` (one exchange, `/clear`: no earlier messages, a new session listed, the old one gone, the next prompt reaches a new `session/new`), `agent-clear-busy` (held turn: `confirm clear`, escape keeps it, confirm clears), `agent-clear-options` (mode changed, then `/clear`: the new `session/new` is followed by the mode set), `agent-rename` (`/rename Build`: the fake agent logs `session/set_title`, tab reads `Build`, no prompt; an agent without the capability: tab only), `agent-rename-prompt` (`/rename` alone opens the prompt holding the title).
-- **Manual:** Claude and Codex: `/clear` then Agent Conversations… lists the old conversation; `/rename` shows in each agent's own list.
+1. Claude, Codex, Copilot and Antigravity: `initialize`, `session/new`, a prompt, a second `session/new` on the same connection, a prompt in it, `session/close` of the first, then `session/list`. Record each answer, whether the first session's updates stop, and whether the first conversation is listed.
+2. Copilot: `/rename Build` as a prompt: its reply, any `session_info_update`, and `session/list` after.
 
 ## Risks / Trade-offs
 
-- [Copilot's own `/rename` is hidden and Copilot doesn't take a title] → its tab is named and its own list isn't; flag 2's alternative sends Copilot's command instead.
-- [`/clear` restarts the agent process, slower than Claude Code's own] → the startup indicator shows it; flag 1.
-- [An agent with no session list makes the cleared conversation unreachable from Brindle] → the same as Close Zone today; no notice claims otherwise.
-- [A future agent offers a `clear` that is safe] → Brindle's still wins; the server keeps the agent's list, and the precedence is one rule in `commands.rs`.
+- [An older client build attached to the same session can no longer show it after a clear] → only when two Brindle builds share one server's session, before protocol 4 ships; question 1's protocol 5 would avoid it, since the core would send `cleared` only to clients that negotiated 5 (and could cut the log for older ones by reattaching them).
+- [The old ACP session is left in an agent without `close`] → the agent holds it until its process ends; every captured agent advertises `close`.
+- [The forwarded `/rename` costs a turn on Copilot] → it is the agent's own command, which is what typing it does today; Claude and Codex take a title without one.
+- [A clear during a turn cancels work] → it asks first.
+- [A future agent offers a safe `clear`] → Brindle's still wins; the precedence is one rule in `commands.rs`.
 
 ## Migration Plan
 
-Nothing to migrate. Before this change `/clear` and `/rename` reached the agent as prompts.
+Nothing to migrate. Before this change `/clear` and `/rename` reached the agent as prompts. Checkpoints from before decode with no clear.
 
 ## Open Questions
 
-Choices made as recommended, for the user to confirm (none changes the specs' shape):
+The user settled the five earlier questions on 2026-12-08: `/clear` uses the same agent process; `/rename` forwards to an agent's own `rename` command when the agent can't take a title; `/clear` keeps the session's options; no Brindle-only rename (`/rename` isn't offered where it can't rename the agent's conversation); `/clear` resets a manual tab title.
 
-1. **`/clear` starts a new agent process** rather than a second ACP session on the running one (decision 3). Recommended for now; a server-side reuse can come later behind the same request.
-2. **Brindle's `/rename` hides the agent's**, Copilot's included (decision 2). Alternative: when the agent doesn't take a title but offers `rename`, send the agent `/rename TITLE` as a prompt as well.
-3. **The session's current option values carry over** to the cleared conversation (decision 3). Alternative: the profile's starting values, as a new zone.
-4. **No Brindle-only conversation title** for agents that can't take one; the tab's manual title is the fallback (decision 5).
-5. **`/clear` clears the tab's manual title** when the zone is the tab's active zone (decision 6).
+New questions this design raises (designed as recommended):
+
+1. **Protocol 4 in place or protocol 5.** Recommended: amend unshipped protocol 4 with a `WELCOME` flag, as the series does (decision 2). Protocol 5 costs a version for every later agent change until release.
+2. **An agent that refuses a second session:** recommended, the old conversation stays with a notice, no fallback; the alternative restarts the agent's process for a clear (the previous design), which needs no wire change for that path.
+3. **The old session's entries:** recommended, cut from Brindle's log entirely; the alternative keeps them fetchable above a "conversation cleared" line.
