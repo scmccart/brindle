@@ -22,8 +22,8 @@ The user's profiles run four agents: Claude (claude-agent-acp), Codex (codex-acp
 | Agent | Remote control in the ACP session | Outside the session | Structured state |
 | --- | --- | --- | --- |
 | Claude (claude-agent-acp) | Adapter-served `/remote-control [name \| off]`, advertised in `available_commands_update`; replies with the session URL | `claude --remote-control`; `remoteControlAtStartup` setting (startup auto-connect, reported as a notice) | None |
-| Copilot (`copilot --acp`, CLI 1.0.122) | Advertises `remote` ("Show remote status or toggle remote control from GitHub web and mobile"); unverified whether it toggles over ACP and what it replies | `copilot --remote-control` (connect at startup), `--connect [sessionId]` | None (config options are `mode` and `allow_all`) |
-| agy (`agy acp`, 1.5.20) | None: no remote command advertised; config options `model`, `thought_level`, `mode`; no flag in `agy acp --help` | Top-level `agy --remote-control`; machine-level `agy remote-control` daemon (`start`, `status`, `stop`) | None in the session (`status` on the daemon) |
+| Copilot (`copilot --acp`, CLI 1.0.122) | Advertises `remote` ("Show remote status or toggle remote control from GitHub web and mobile"); handled over ACP: `/remote` replies with status, `/remote on` toggles; plain-text replies, policy refusal as text | `copilot --remote-control` (connect at startup), `--connect [sessionId]` | None (config options are `mode` and `allow_all`) |
+| agy (`agy acp`, 1.5.20) — out of scope (decided) | None: no remote command advertised; config options `model`, `thought_level`, `mode`; no flag in `agy acp --help` | Top-level `agy --remote-control`; machine-level `agy remote-control` daemon (`start`, `status`, `stop`) | None in the session (`status` on the daemon) |
 | Codex (codex-acp) | None | Codex desktop app only (macOS; Settings > Connections) | None |
 
 Copilot and agy were probed locally on 2026-12-08 (`initialize` and `session/new` over stdio, and their `--help`).
@@ -56,14 +56,16 @@ Copilot and agy were probed locally on 2026-12-08 (`initialize` and `session/new
 - Remote control of a CLI session from GitHub web, mobile and VS Code is generally available. For Copilot Business and Enterprise, an admin must enable the policy.
 - `copilot --acp` advertises a `remote` command in `available_commands_update`. Its interactive help reads "/remote — Show remote status or toggle remote control from GitHub web and mobile".
 - The CLI also takes `--remote-control` ("Create a remote connection for the CLI session on start up") and `--connect [sessionId]`.
-- Not verified:
-  - whether `/remote` sent as an ACP prompt really toggles;
-  - which arguments it takes (`on`, `off`, none);
-  - what text it returns.
+- Probed over ACP on 2026-12-08 (`copilot --acp --model auto`, 1.0.122, commands sent as plain `session/prompt` text, on an account whose organisation policy is off):
+  - `/remote` replied with one `agent_message_chunk`, "Remote control is disabled for this session.", then `end_turn`;
+  - `/remote on` replied "Remote sessions are not enabled. Contact your organization administrator to enable remote sessions.", then `end_turn`.
+- So the agent handles the command over ACP, both as a status query (no argument) and as a toggle (`on`). Its replies are plain text, and the policy refusal is a text reply, not an error.
+- Still unconfirmed until tested on an account with the policy on: the success reply (its link text) and the wording of `/remote off`.
 
 **Antigravity CLI (`agy`)**:
 - `agy acp` advertises no remote command (its commands include `goal`, `compact`, `schedule`, `browser` and `plan`), and its config options are `model`, `thought_level` and `mode`. `agy acp --help` has no remote flag.
-- agy has a top-level `--remote-control` start-up flag and a `remote-control` subcommand that runs a daemon (`start`, `status`, `stop`). That works at the machine level, outside the ACP session, so Brindle can't drive it from a session. At most it could be a profile-level or machine-level control.
+- agy has a top-level `--remote-control` start-up flag and a `remote-control` subcommand that runs a daemon (`start`, `status`, `stop`). That works at the machine level, outside the ACP session, so Brindle can't drive it from a session.
+- **Decided (user, 2026-12-08):** Brindle doesn't drive agy's machine-wide remote-control daemon. That's left to the user, and agy is out of this change's scope.
 
 **Codex** (https://developers.openai.com/codex/remote-connections.md, https://developers.openai.com/codex/app/mobile, https://openai.com/index/work-with-codex-from-anywhere/):
 - Codex's phone control runs through the Codex desktop app on the host: macOS today, with Windows "coming soon". It's set up under Settings > Connections.
@@ -71,7 +73,7 @@ Copilot and agy were probed locally on 2026-12-08 (`initialize` and `session/new
 
 ## Candidate mechanisms
 
-1. **A known remote-control command per agent, surfaced as a toggle (recommended first step).** Brindle keeps a small table of known remote-control commands: Claude's `remote-control [name | off]` and Copilot's `remote [on | off]` (arguments to confirm).
+1. **A known remote-control command per agent, surfaced as a toggle (recommended first step).** Brindle keeps a small table of known remote-control commands: Claude's `remote-control [name | off]` and Copilot's `remote [on | off]` (no argument asks for status; `off` unconfirmed).
    - When an agent advertises one of them in `available_commands_update`, the zone offers a remote-control toggle (menu item or toolbar toggle).
    - The toggle sends the agent's command as a prompt and shows any URL in the reply as a link with a copy action.
    - It works with today's agents and ACP v1, with no wire change between agent and server.
@@ -86,7 +88,7 @@ Copilot and agy were probed locally on 2026-12-08 (`initialize` and `session/new
    - No agent advertises one today, so it needs upstream changes.
    - ACP config options are select-only in v1; booleans are the `agents-option-flags` question.
 3. **Per-profile launch setting.** A profile key that starts the agent with remote control on: Claude Code's `--remote-control` or `remoteControlAtStartup`, Copilot's `--remote-control`, or agy's `--remote-control`.
-   - It's cheap, and it's the only route for agy, whose ACP session offers nothing.
+   - It's cheap, and it would have been the only route for agy, which is now out of scope.
    - It's start-up only, with no toggle during a session.
    - It depends on each agent honouring the flag in ACP mode. That's unverified for Copilot and agy, and unreliable under SDK hosts for Claude.
    - The flag differs per agent.
@@ -101,7 +103,7 @@ Copilot and agy were probed locally on 2026-12-08 (`initialize` and `session/new
 The likely shape is option 1 now, for Claude and Copilot:
 - The control is written against a small "remote access" model: whether it's offered, on/off/unknown, and the link. A structured mechanism (option 2 or 4) can then replace the command underneath without changing the zone.
 - Brindle also asks upstream for a structured signal.
-- agy is an open question (question 9). Codex is left out until it exposes something a client can drive.
+- agy is out of scope by the user's decision (question 9). Codex is left out until it exposes something a client can drive.
 
 ## What Changes (to design)
 
@@ -119,12 +121,12 @@ The likely shape is option 1 now, for Claude and Copilot:
 6. **Start-up default:** whether a profile can start with remote control on (option 3), given the agents' own settings may already do it.
 7. **Security:** the session URL hands control of a local agent to the person's vendor account. Does Brindle confirm before turning it on, and does it keep the link out of logs and checkpoints?
 8. **Codex:** confirm nothing in codex-acp or app-server exposes the desktop app's remote connections before leaving it out.
-9. **agy's daemon:** agy's remote control is a machine-level daemon (`agy remote-control start | status | stop`) plus a `--remote-control` start-up flag, outside the ACP session. Does Brindle offer it at all? If so, is it a profile launch flag (option 3), or a machine-level control that runs the daemon's subcommands? On a remote endpoint, that control would run them on that machine. Or is it left to the user's own terminal?
-10. **Copilot's `/remote` over ACP:** before the design, confirm:
-    - that the command toggles when sent as an ACP prompt;
-    - which arguments it takes;
-    - what it returns (status text, URL);
-    - how it answers when the admin policy is off.
+9. **agy's daemon — decided (user, 2026-12-08):** Brindle doesn't drive agy's machine-wide remote-control daemon (`agy remote-control start | status | stop`) or its `--remote-control` flag. That's left to the user, and agy is out of scope.
+10. **Copilot's `/remote` over ACP — partly answered (probe, 2026-12-08):**
+    - The command is handled as an ACP prompt: `/remote` reports status ("Remote control is disabled for this session."), and `/remote on` toggles.
+    - Replies are plain `agent_message_chunk` text ending the turn with `end_turn`.
+    - With the organisation policy off, `/remote on` answers in text ("Remote sessions are not enabled. Contact your organization administrator to enable remote sessions."), not with an error.
+    - Still open, to test on an account with the policy on: the success reply and the link text Brindle would parse, and the wording of `/remote off`.
 
 ## Capabilities
 
