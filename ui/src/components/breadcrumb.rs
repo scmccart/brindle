@@ -80,10 +80,16 @@ impl RenderOnce for Breadcrumb {
             // `inline-flex items-center gap-1.5`.
             let cell = div().debug_selector(move || selector.clone()).flex().items_center().gap_1p5().min_w_0();
             let content = match item {
-                BreadcrumbItem::Page(text) => div().min_w_0().text_color(foreground).child(text).into_any_element(),
+                // An item's text is one line with an ellipsis, not shadcn's
+                // `wrap-break-word` (user, 2026-12-09): GPUI keeps one text
+                // layout per element, and wrapping `min-w-0` text measured
+                // at no width in some hosts keeps those lines, a letter a
+                // line in a right-sized box. Unwrapped text has one layout.
+                BreadcrumbItem::Page(text) => div().min_w_0().truncate().text_color(foreground).child(text).into_any_element(),
                 BreadcrumbItem::Link(text, on_press) => div()
                     .id(("breadcrumb-link", ix))
                     .min_w_0()
+                    .truncate()
                     .cursor_pointer()
                     .hover(move |s| s.text_color(foreground))
                     // A press asks the owner and takes no focus.
@@ -108,8 +114,8 @@ impl RenderOnce for Breadcrumb {
         // `Breadcrumb` is a `nav`, a block around the list: GPUI's flex
         // column sizes a flex-wrap row of `min-w-0` items placed straight in
         // it at their min-content, squeezing every item to a letter a line.
-        // `BreadcrumbList`: `flex flex-wrap items-center wrap-break-word
-        // gap-1.5 text-sm text-muted-foreground`.
+        // `BreadcrumbList`: `flex flex-wrap items-center gap-1.5 text-sm
+        // text-muted-foreground`, whole items wrapping onto lines.
         let list = div()
             .flex()
             .flex_wrap()

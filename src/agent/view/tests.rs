@@ -2553,10 +2553,11 @@ fn the_breadcrumb_stays_put_while_the_conversation_scrolls() {
 }
 
 /// `agents-zone-breadcrumb`'s "Narrowed while following the end": narrowed
-/// until the directory wraps onto a second line, the conversation keeps its
-/// last item whole above the dock.
+/// until the directory doesn't fit, the crumb stays one line ending inside
+/// its row (truncated, user 2026-12-09), and the conversation keeps its last
+/// item whole above the dock.
 #[test]
-fn a_wrapped_breadcrumb_keeps_the_conversations_end_in_view() {
+fn a_truncated_breadcrumb_keeps_the_conversations_end_in_view() {
     let (mut f, _) = in_home_dir(&["src", "customer-portal-billing-and-invoices"]);
     let mut events = vec![ready()];
     events.extend((1..=12).map(|n| added(n, crate::agent::test_support::agent(&format!("Reply {n}")))));
@@ -2568,7 +2569,8 @@ fn a_wrapped_breadcrumb_keeps_the_conversations_end_in_view() {
     f.settle();
     let trail = bounds_of(&mut f, "agent-trail");
     let item = bounds_of(&mut f, "breadcrumb-item-0");
-    assert!(trail.size.height > line * 1.5, "wrapped: {trail:?} against one line of {line:?}, the item {item:?}");
+    assert!(trail.size.height < line * 1.5, "one line: {trail:?} against one line of {line:?}, the item {item:?}");
+    assert!(item.right() <= trail.right() + px(0.5), "the crumb {item:?} ends inside the row {trail:?}");
     let last = bounds_of(&mut f, "agent-part 12-0");
     assert!(last.bottom() <= trail.top(), "the end in view: {last:?} above {trail:?}");
 }

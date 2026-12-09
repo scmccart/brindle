@@ -532,12 +532,14 @@ rule, not a convenience.
     `.destructive` tone and `.on_press` link-style text are Brindle
     additions (G4). No focus.
   - `Breadcrumb` (`components/breadcrumb.rs`, shadcn's Breadcrumb): a
-    wrapping trail of muted `text-sm` items, `BreadcrumbItem::Page` (the
+    trail of muted `text-sm` items on wrapping lines, each item's text one
+    line ending in an ellipsis when it doesn't fit, `BreadcrumbItem::Page` (the
     current page, in the foreground colour), `Link` (muted, the foreground
     under the pointer; a press asks the owner and takes no focus) or
     `Ellipsis` (`ellipsis` in a `size-5` box), a `chevron-right` at
     `size-3.5` drawn by the list between each pair. Its gap is `gap-1.5`
-    at every width, and a press has no `href` (see the deviations). The
+    at every width, a press has no `href`, and an item's text truncates
+    rather than wrapping (see the deviations). The
     owner composes a tooltip around it. No focus.
   - `Spinner` (`components/spinner.rs`, shadcn's Spinner): a small spinner, lucide
     `loader-circle` turned a twelfth of a turn per `step` (of
@@ -807,6 +809,13 @@ Breadcrumb:
 
 - **`gap-1.5` at every width.** shadcn's list widens to `sm:gap-2.5`.
   Reason: that is a viewport breakpoint, and a zone isn't a viewport.
+- **An item's text truncates** (`min-w-0 truncate`: one line, an
+  ellipsis), where shadcn's list is `wrap-break-word`; the items still
+  wrap onto lines as whole items (`flex-wrap`). Reason: GPUI keeps one
+  text layout per element, and a wrapping `min-w-0` item can be measured
+  at no width in some hosts (a fixed column in a flex row) and keep those
+  lines, painting a letter a line inside a right-sized box; text that
+  doesn't wrap has one layout. Chosen by the user, 2026-12-09.
 - **The list places the separators**, one between each pair, rather than
   the owner placing `BreadcrumbSeparator`s. The drawn result is the
   reference's. Reason: the component composes its items, one rule and no
