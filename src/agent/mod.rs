@@ -1579,6 +1579,18 @@ impl Agent {
         self.splices(splices, cx);
     }
 
+    /// A step group's summary pressed (OpenSpec change `agents-tool-steps`).
+    pub fn toggle_step_group(&mut self, key: EntryId, cx: &mut Context<Self>) {
+        let splices = self.model.toggle_step_group(key);
+        self.splices(splices, cx);
+    }
+
+    /// `toggle_agent_steps`.
+    pub fn toggle_steps(&mut self, cx: &mut Context<Self>) {
+        let splices = self.model.toggle_steps();
+        self.splices(splices, cx);
+    }
+
     /// `agent_previous_tool_call` and `agent_next_tool_call` (OpenSpec
     /// change `agents-ui-reference-gaps`, decision 5): whether a tool
     /// call's sheet shows now.

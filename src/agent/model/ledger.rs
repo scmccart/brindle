@@ -571,6 +571,8 @@ mod tests {
         assert!(!zone.model.thought_open(EntryId(2)), "closed by hand");
         zone.feed(&[added(3, in_progress("c1", vec![diff_item("/p/a.rs")])), tool_completed(3)]);
         zone.feed(&[turn(TurnState::Ended { stop: StopReason::EndTurn })]);
+        // The thought and the call's step group, opened (`agents-tool-steps`).
+        zone.model.toggle_steps();
         assert_eq!(row(&zone.model, 3).0, RowState::Closed);
         assert!(zone.model.open_sheet(ZoneSheet::Tool { entry: EntryId(3) }), "its sheet opened");
 

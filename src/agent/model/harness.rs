@@ -190,7 +190,9 @@ pub(super) fn texts(model: &ChatModel) -> Vec<String> {
             BlockBody::Thought { blocks, .. } => {
                 blocks.iter().map(|block| markdown::shown_text(block)).collect::<Vec<_>>().join("\n\n")
             }
-            BlockBody::Tool { title, .. } | BlockBody::Permission { title, .. } => title.to_string(),
+            BlockBody::Tool { title, .. } | BlockBody::Permission { title, .. } | BlockBody::Steps { title, .. } => {
+                title.to_string()
+            }
             BlockBody::Attached { attachment, state, .. } => format!("{attachment:?} {}", state.name()),
         })
         .collect()
@@ -390,8 +392,9 @@ pub(super) fn parts_of(model: &ChatModel, id: u64) -> Vec<Part> {
 /// whole would draw, and its cache holds exactly the agent messages and
 /// thoughts, each rendered from its whole text.
 pub(super) fn in_step(model: &ChatModel) {
+    // As drawn whole, in the step groups the model holds.
     let expected: Vec<Block> =
-        model.entries.iter().flat_map(|(id, entry)| drawn(*id, entry, model.thought_open(*id))).collect();
+        model.entries.iter().flat_map(|(id, entry)| model.draw_entry(*id, entry, model.thought_open(*id))).collect();
     assert_eq!(model.blocks, expected);
     let markdown: Vec<EntryId> = model
         .entries
@@ -448,11 +451,27 @@ pub(super) fn hidden(model: &ChatModel, id: u64) -> bool {
     model.entry_blocks(EntryId(id)).is_empty()
 }
 
+/// Entry `id`'s own first block's body, past a step group's summary
+/// (`agents-tool-steps`).
+pub(super) fn own(model: &ChatModel, id: u64) -> &BlockBody {
+    model.blocks()[model.entry_blocks(EntryId(id))]
+        .iter()
+        .map(|block| &block.body)
+        .find(|body| !matches!(body, BlockBody::Steps { .. }))
+        .unwrap_or_else(|| panic!("entry {id} draws nothing: {:?}", model.blocks()))
+}
+
 /// The drawn state of tool entry `id`'s row, and its count of blocks.
 pub(super) fn row(model: &ChatModel, id: u64) -> (RowState, usize) {
-    let range = model.entry_blocks(EntryId(id));
-    let BlockBody::Tool { state, .. } = &model.blocks()[range.start].body else { panic!("{:?}", model.blocks()) };
-    (*state, range.len())
+    // Past a step group's summary (`agents-tool-steps`).
+    let blocks: Vec<&Block> = model.blocks()[model.entry_blocks(EntryId(id))]
+        .iter()
+        .filter(|block| !matches!(block.body, BlockBody::Steps { .. }))
+        .collect();
+    let BlockBody::Tool { state, .. } = &blocks.first().unwrap_or_else(|| panic!("{:?}", model.blocks())).body else {
+        panic!("{:?}", model.blocks())
+    };
+    (*state, blocks.len())
 }
 
 pub(super) fn in_progress(call: &str, content: Vec<ToolItem>) -> Entry {

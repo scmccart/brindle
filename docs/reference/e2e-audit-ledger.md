@@ -71,6 +71,17 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 5210cc2fa630
 
+### agent-steps
+- Asserts: a turn of two tool calls (one failed) and a reply dumps a closed `--- steps` line titled `Took 2 steps, 1 failed` before the first call's entry, both calls still listed.
+- Verdict: KEEP
+- Why: The step group's open state and title come from the turn's end and the reply reaching the zone through Brindle's client from a real agent process; the model's unit tests (`blocks.rs` `step_groups`) hold the grouping itself. New with `agents-tool-steps`, not yet judged by an audit.
+- Lower tier: none
+- Harness: n/a
+- Join held by: n/a
+- Holds the join for: n/a
+- Confidence: medium
+- Hash: 2648058083dd
+
 ### agent-tool-diff
 - Asserts: a running call's sheet (opened by `--action agent_previous_tool_call`) dumps its diff item, hunk and summary and draws the added and removed lines in the zone set's diff colours.
 - Verdict: KEEP

@@ -487,26 +487,35 @@ pub fn output_parts(item: usize, output: &Output, cut: Option<usize>) -> Vec<Det
 /// with neither.
 pub fn summary(entry: &Entry) -> Option<SharedString> {
     let Entry::Tool { content, .. } = entry else { return None };
-    let (mut added, mut removed, mut diffs) = (0usize, 0usize, false);
-    let mut exit = None;
-    for item in content {
-        match item {
-            ToolItem::Diff(change) => {
-                diffs = true;
-                for line in change.hunks.iter().flat_map(|hunk| &hunk.lines) {
-                    match line {
-                        DiffLine::Added(_) => added += 1,
-                        DiffLine::Removed(_) => removed += 1,
-                        DiffLine::Context(_) => {}
-                    }
-                }
+    let exit = content.iter().rev().find_map(|item| match item {
+        ToolItem::Output(Output { exit: Some(ended), .. }) => Some(exit_word(ended)),
+        ToolItem::Output(_) | ToolItem::Diff(_) | ToolItem::Text { .. } => None,
+    });
+    let diffs = diff_counts(entry).map(|(added, removed)| format!("+{added} \u{2212}{removed}"));
+    let words: Vec<String> = diffs.into_iter().chain(exit).collect();
+    (!words.is_empty()).then(|| words.join(" · ").into())
+}
+
+/// A tool call's file changes' lines added and removed, summed over its
+/// diffs; `None` when it has no diff (OpenSpec change `agents-tool-steps`
+/// sums these over a step group).
+pub fn diff_counts(entry: &Entry) -> Option<(usize, usize)> {
+    let Entry::Tool { content, .. } = entry else { return None };
+    let mut counts: Option<(usize, usize)> = None;
+    for change in content.iter().filter_map(|item| match item {
+        ToolItem::Diff(change) => Some(change),
+        ToolItem::Output(_) | ToolItem::Text { .. } => None,
+    }) {
+        let (added, removed) = counts.get_or_insert((0, 0));
+        for line in change.hunks.iter().flat_map(|hunk| &hunk.lines) {
+            match line {
+                DiffLine::Added(_) => *added += 1,
+                DiffLine::Removed(_) => *removed += 1,
+                DiffLine::Context(_) => {}
             }
-            ToolItem::Output(Output { exit: Some(ended), .. }) => exit = Some(exit_word(ended)),
-            ToolItem::Output(_) | ToolItem::Text { .. } => {}
         }
     }
-    let words: Vec<String> = diffs.then(|| format!("+{added} \u{2212}{removed}")).into_iter().chain(exit).collect();
-    (!words.is_empty()).then(|| words.join(" · ").into())
+    counts
 }
 
 /// Whether a tool call's last command that ended failed: a non-zero exit

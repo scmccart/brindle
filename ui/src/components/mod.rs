@@ -41,6 +41,7 @@ pub mod badge;
 pub mod breadcrumb;
 pub mod button;
 pub mod card;
+pub mod chain_of_thought;
 pub mod checkbox;
 pub mod code_block;
 pub mod combobox;
@@ -108,6 +109,7 @@ pub use confirmation::{
 pub use shimmer::Shimmer;
 pub use spinner::{SPINNER_STEPS, Spinner};
 pub use reasoning::{Reasoning, THINKING, THOUGHT};
+pub use chain_of_thought::{ChainOfThought, StepInset};
 pub use response::{
     Code, ColumnAlign, HeadingLevel, CitationKey, Inline, InlineCitation, InlineError, InlineLink, ListItem, ListKind, Piece, PieceEdges, Response,
     RichBlock, RunBase, RunStyle, Span, Table, Task, holds_modifiers, list_marker, spans, text_runs, tooltip_at,

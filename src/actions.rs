@@ -158,6 +158,9 @@ actions!(
         CopyLastCodeBlock,
         /// Opens every thought when one is closed, else closes them all.
         ToggleAgentThoughts,
+        /// Opens every step group when one is closed, else closes them all
+        /// (OpenSpec change `agents-tool-steps`).
+        ToggleAgentSteps,
         /// Opens the newest tool call with a detail in the zone's sheet, or,
         /// with one open, the call before it (OpenSpec change
         /// `agents-ui-reference-gaps`, decision 5).
@@ -272,6 +275,7 @@ const ACTIONS: &[(&str, Option<&str>, ActionBuilder)] = &[
     ("copy_last_agent_message", Some("Copy Last Agent Message"), || Box::new(CopyLastAgentMessage)),
     ("copy_last_code_block", Some("Copy Last Code Block"), || Box::new(CopyLastCodeBlock)),
     ("toggle_agent_thoughts", Some("Toggle Agent Thoughts"), || Box::new(ToggleAgentThoughts)),
+    ("toggle_agent_steps", Some("Toggle Agent Steps"), || Box::new(ToggleAgentSteps)),
     ("agent_previous_tool_call", Some("Previous Tool Call"), || Box::new(AgentPreviousToolCall)),
     ("agent_next_tool_call", Some("Next Tool Call"), || Box::new(AgentNextToolCall)),
     ("toggle_detail_notices", Some("Toggle Detail Notices"), || Box::new(ToggleDetailNotices)),
@@ -1290,6 +1294,7 @@ mod tests {
             "Copy Last Agent Message",
             "Copy Last Code Block",
             "Toggle Agent Thoughts",
+            "Toggle Agent Steps",
             "Previous Tool Call",
             "Next Tool Call",
             "Scroll Agent to Bottom",

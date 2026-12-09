@@ -497,7 +497,13 @@ impl ChatModel {
         }
         out.push_str(&self.list_lines(now));
         out.push_str(&plan_lines(&self.plans));
+        // Each step group before its first entry (OpenSpec change
+        // `agents-tool-steps`, decision 9), every entry still listed.
+        let mut groups = self.step_groups().peekable();
         for (id, entry) in self.entries.iter().filter(|(_, entry)| !self.notice_hidden(entry)) {
+            while let Some((key, open, title)) = groups.next_if(|(key, _, _)| key <= id) {
+                out.push_str(&format!("--- steps key={key} open={open} title={:?}\n", title.as_ref()));
+            }
             out.push_str(&format!("--- entry {id} {}\n", self.entry_line(*id, entry)));
             if let Entry::Failure(failure) = entry
                 && let Some(details) = &failure.details
@@ -798,7 +804,7 @@ impl ChatModel {
                 };
                 // The parts of its tool call's detail shown with it, only
                 // when there are some (decision 12).
-                let shown = match self.blocks.get(self.entry_blocks(id).start).map(|block| &block.body) {
+                let shown = match self.own_block(id).map(|(_, body)| body) {
                     Some(BlockBody::Permission { detail, .. }) if !detail.is_empty() => format!(" detail={}", detail.len()),
                     Some(_) | None => String::new(),
                 };
@@ -949,6 +955,7 @@ mod tests {
 --- entry 1 user \"hi\"
 --- entry 2 agent \"Hello!\"
 --- block entry=2 part=0 kind=paragraph \"Hello!\"
+--- steps key=3 open=true title=\"Took 3 steps\"
 --- entry 3 thought open=false \"Considering\"
 --- block entry=3 part=0 kind=paragraph \"Considering\"
 --- entry 4 tool call=\"call_1\" kind=read status=completed open=none items=0 \"Read main.rs\"
