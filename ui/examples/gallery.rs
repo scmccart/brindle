@@ -6550,12 +6550,15 @@ mod check {
     }
 
     /// The spec's "Prompt input attachments", "Tab skips them": the
-    /// gallery's prompt shows two attachments, and the window's focus
+    /// gallery's prompt shows its three attachments (a command's output, a
+    /// file and a pasted image with its picture), and the window's focus
     /// stops are the same with them as without.
     async fn prompt_attachments_add_no_stops(c: &mut Checker) -> Check {
         use brindle_ui::FocusStops as _;
         let (shown, with) = c.with(|gallery, _, cx| (gallery.prompt.read(cx).attachments().to_vec(), gallery.stops(cx)))?;
-        ensure!(shown.len() == 2, "the prompt shows {} attachments, not 2", shown.len());
+        ensure!(shown.len() == 3, "the prompt shows {} attachments, not 3", shown.len());
+        let pictures = shown.iter().filter(|item| item.picture.is_some()).count();
+        ensure!(pictures == 1, "the prompt's attachments carry {pictures} pictures, not the pasted image's one");
         let restore = shown.clone();
         c.with(|gallery, _, cx| gallery.prompt.update(cx, |prompt, cx| prompt.set_attachments(Vec::new(), cx)))?;
         c.tick().await;
@@ -6840,8 +6843,9 @@ mod check {
         let short = c.recorded("parts:short")?;
         let long = c.recorded("parts:long")?;
         let user = c.recorded("parts:user")?;
-        // Inside the agent's 1px border and px-4 padding on each side.
-        let inside = px(super::LAYOUT_ROW - 2. * (1. + 16.));
+        // An agent's ghost bubble has no border and no padding: its text
+        // is as wide as the row.
+        let inside = px(super::LAYOUT_ROW);
         ensure!((short.size.width - inside).abs() <= HALF, "the short part is {short:?}, not the row's width");
         ensure!(
             (short.left() - long.left()).abs() <= HALF && (short.right() - long.right()).abs() <= HALF,
@@ -6849,7 +6853,11 @@ mod check {
         );
         ensure!(long.size.height > short.size.height, "the long part ({long:?}) didn't wrap");
         ensure!(user.size.width < px(super::LAYOUT_ROW / 2.), "the person's ok is {user:?}, wider than half the row");
-        ensure!(user.right() > short.right(), "the person's ok ({user:?}) isn't at the row's end ({short:?})");
+        // The person's muted bubble pads its text px-3, at the row's end.
+        ensure!(
+            (user.right() - (short.right() - px(12.))).abs() <= HALF,
+            "the person's ok ({user:?}) isn't at the row's end ({short:?}) inside its bubble's px-3"
+        );
         Ok(())
     }
 
