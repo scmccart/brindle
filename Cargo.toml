@@ -105,8 +105,15 @@ name = "perf"
 path = "tests/perf/main.rs"
 harness = false
 
+# Line tables keep backtraces' file:line, and leaving out full debug info,
+# most of it the dependencies', keeps each worktree's target/ smaller.
+# For a debugger session: CARGO_PROFILE_DEV_DEBUG=true.
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.dev.package."*"]
 opt-level = 2
+debug = false
 
 [profile.release]
 strip = true
