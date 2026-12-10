@@ -577,7 +577,8 @@ const ENDED: &str = "turn=ended:end_turn";
 
 /// The agent's commands an agent zone's palette lists and a terminal's
 /// doesn't.
-const AGENT_COMMANDS: [&str; 4] = ["Stop Agent Turn", "Copy Last Agent Message", "Copy Last Code Block", "Scroll Agent to Bottom"];
+const AGENT_COMMANDS: [&str; 5] =
+    ["Stop Agent Turn", "Copy Last Agent Message", "Copy Last Code Block", "Toggle Agent Steps", "Scroll Agent to Bottom"];
 
 /// `agent-palette-commands`: the command palette in a ready agent zone
 /// lists the agent's commands, Split Agent Right, Split Terminal Right and

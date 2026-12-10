@@ -2,6 +2,7 @@
 //! makes, the tool rows and their details, the thoughts' openness, and the
 //! copy actions' text.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -19,7 +20,10 @@ use super::attach::AttachedState;
 use super::failure::ShownAction;
 use super::facts::Rows;
 use super::startup::{Step, StepState};
-use super::{BLOCK_LIMIT, ChatModel, Due, running};
+use super::steps::{self, Live, Role, SummaryTone};
+use super::attention::WorkingRow;
+use super::phase::SessionLife;
+use super::{AgentPhase, AgentState, BLOCK_LIMIT, ChatModel, Due, TurnState, running};
 
 /// One of a permission request's buttons, keyed by its entry and `id`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,6 +105,11 @@ pub enum BlockBody {
     /// (OpenSpec change `agents-prompt-context`, decision 9): a link by its
     /// path, a kept text as a row in `state`.
     Attached { index: usize, attachment: Attachment, state: AttachedState },
+    /// A step group's summary line (OpenSpec change `agents-tool-steps`,
+    /// decisions 2 to 4), drawn before its first step: its words
+    /// ([`super::steps::summary`]), how it is drawn, whether the group is
+    /// open, and the group's key (its first entry), which a press toggles.
+    Steps { title: SharedString, description: Option<SharedString>, tone: SummaryTone, open: bool, key: EntryId },
 }
 
 /// Rendered Markdown, shared between the cache and the blocks.
@@ -279,6 +288,36 @@ pub struct Block {
     pub start: usize,
     pub last: bool,
     pub body: BlockBody,
+    /// Where it sits in a step group (OpenSpec change `agents-tool-steps`,
+    /// decision 5).
+    pub inset: Inset,
+}
+
+/// Where a block sits in a step group (OpenSpec change `agents-tool-steps`,
+/// decision 5): outside one, or one of an open group's steps, its first
+/// and last set apart from the summary above and what follows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Inset {
+    #[default]
+    None,
+    Step { first: bool, last: bool },
+}
+
+/// How a step of a grouped run is drawn: the group's summary when it is
+/// the group's first drawn step, whether the group is open, and its inset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct StepDraw {
+    summary: Option<BlockBody>,
+    open: bool,
+    inset: Inset,
+}
+
+/// The step groups as they are now ([`ChatModel::step_draws`]).
+#[derive(Debug, Default)]
+struct StepsNow {
+    draws: BTreeMap<EntryId, StepDraw>,
+    heads: BTreeMap<EntryId, (bool, SharedString)>,
+    live: bool,
 }
 
 /// A change to the conversation's list, as the view's list state takes
@@ -387,6 +426,7 @@ pub(super) fn user_blocks(id: EntryId, text: &str, part: usize, from: usize) -> 
             start: range.start,
             last: i + 1 == count,
             body: BlockBody::UserText { text: text.get(range).unwrap_or_default().to_string().into() },
+            inset: Inset::None,
         })
         .collect()
 }
@@ -396,7 +436,7 @@ pub(super) fn user_blocks(id: EntryId, text: &str, part: usize, from: usize) -> 
 /// one; a thought holds its `rendered` blocks and is drawn open when
 /// `thought_open`.
 pub(super) fn blocks_of(id: EntryId, entry: &Entry, rendered: &[Part], thought_open: bool, draw: ToolDraw) -> Vec<Block> {
-    let one = |body| vec![Block { entry: id, part: 0, start: 0, last: true, body }];
+    let one = |body| vec![Block { entry: id, part: 0, start: 0, last: true, body, inset: Inset::None }];
     match entry {
         Entry::User { text, attachments } if attachments.is_empty() => user_blocks(id, text, 0, 0),
         // The bubble ends with its last attachment.
@@ -418,6 +458,7 @@ pub(super) fn blocks_of(id: EntryId, entry: &Entry, rendered: &[Part], thought_o
                     attachment: attachment.clone(),
                     state: draw.rows.get(index).cloned().unwrap_or(AttachedState::Closed),
                 },
+                inset: Inset::None,
             }));
             blocks
         }
@@ -430,6 +471,7 @@ pub(super) fn blocks_of(id: EntryId, entry: &Entry, rendered: &[Part], thought_o
                 start: part.range.start,
                 last: i + 1 == rendered.len(),
                 body: BlockBody::AgentPart { block: part.block.clone(), continues: part.continues },
+                inset: Inset::None,
             })
             .collect(),
         Entry::Relayed { text } => one(BlockBody::Relayed { line: relayed_line(text).into(), after: draw.after }),
@@ -526,8 +568,10 @@ impl ChatModel {
     /// The items after the blocks as they should be now: the working row,
     /// or the startup block's steps.
     pub fn tail_now(&self) -> Vec<TailItem> {
+        // A live step group's summary stands for the working row (OpenSpec
+        // change `agents-tool-steps`, decision 3).
         if self.working_row().is_some() {
-            return vec![TailItem::Working];
+            return if self.steps_live { Vec::new() } else { vec![TailItem::Working] };
         }
         self.startup_steps().iter().map(|row| TailItem::Step(row.step, row.state)).collect()
     }
@@ -689,8 +733,12 @@ impl ChatModel {
             .into_iter()
             .filter_map(|id| self.held(id).map(|entry| (id, entry)))
             .filter(|(id, entry)| {
-                let range = self.entry_blocks(*id);
-                let drawn = self.blocks.get(range.start).filter(|block| block.entry == *id).map(|block| &block.body);
+                // A closed step group's steps draw nothing whatever their
+                // state; opening the group draws them as they are.
+                if self.steps.get(id).is_some_and(|step| !step.open) {
+                    return false;
+                }
+                let drawn = self.own_block(*id).map(|(_, body)| body);
                 let place = self.place(*id, entry);
                 if drawn.is_none() != matches!(place, Place::Hidden { .. }) {
                     // Hidden and drawn, or shown and not (decision 2).
@@ -841,7 +889,160 @@ impl ChatModel {
             return Vec::new();
         }
         let draw = self.tool_draw(id, entry);
-        blocks_of(id, entry, self.rendered.get(&id).map_or(&[][..], Vec::as_slice), thought_open, draw)
+        let mut blocks = blocks_of(id, entry, self.rendered.get(&id).map_or(&[][..], Vec::as_slice), thought_open, draw);
+        // A grouped step (OpenSpec change `agents-tool-steps`, decision 2):
+        // the group's summary before its first step, no blocks while the
+        // group is closed, else inset.
+        let Some(step) = self.steps.get(&id) else { return blocks };
+        if step.open {
+            for block in &mut blocks {
+                block.inset = step.inset;
+            }
+        } else {
+            blocks.clear();
+        }
+        let summary =
+            step.summary.clone().map(|body| Block { entry: id, part: 0, start: 0, last: true, body, inset: Inset::None });
+        summary.into_iter().chain(blocks).collect()
+    }
+
+    /// Entry `id`'s own first block, past the step group's summary it may
+    /// draw first, and its index.
+    pub(super) fn own_block(&self, id: EntryId) -> Option<(usize, &BlockBody)> {
+        let range = self.entry_blocks(id);
+        let start = range.start;
+        self.blocks[range]
+            .iter()
+            .enumerate()
+            .find(|(_, block)| !matches!(block.body, BlockBody::Steps { .. }))
+            .map(|(index, block)| (start + index, &block.body))
+    }
+
+    /// What entry `id` is to a run of steps (OpenSpec change
+    /// `agents-tool-steps`, decision 1): a tool call, permission request,
+    /// thought or relayed text is a step, drawn unless its place is hidden,
+    /// pending while a request waits; a notice the transcript level hides
+    /// is passed over; anything else ends a run.
+    fn step_role(&self, id: EntryId, entry: &Entry) -> Role {
+        match entry {
+            Entry::Tool { .. } | Entry::Permission { .. } => Role::Step {
+                drawn: !matches!(self.place(id, entry), Place::Hidden { .. }),
+                pending: self.facts.pending.contains_key(&id),
+            },
+            Entry::Thought { .. } | Entry::Relayed { .. } => Role::Step { drawn: true, pending: false },
+            Entry::Notice { .. } if self.notice_hidden(entry) => Role::Skip,
+            Entry::User { .. } | Entry::Agent { .. } | Entry::Notice { .. } | Entry::Failure(_) | Entry::Compaction { .. } => {
+                Role::Cut
+            }
+        }
+    }
+
+    /// What the turn is doing for the newest run (decision 3): working or
+    /// stopping while the working row shows, working while a request
+    /// blocks it, else over.
+    fn steps_turn(&self) -> Live {
+        match self.working_row() {
+            Some(WorkingRow::Working) => Live::Working,
+            Some(WorkingRow::Stopping) => Live::Stopping,
+            None => {
+                let ready = matches!(self.phase, AgentPhase::Live(AgentState::Ready { .. })) && self.life == SessionLife::Open;
+                if ready && matches!(self.turn, TurnState::Blocked) { Live::Working } else { Live::Over }
+            }
+        }
+    }
+
+    /// How each grouped step is drawn now, the groups' heads, and whether
+    /// the newest group is live.
+    fn step_draws(&self) -> StepsNow {
+        let runs = steps::step_runs(&self.entries, |id, entry| self.step_role(id, entry), self.steps_turn());
+        let mut now = StepsNow::default();
+        for run in runs.iter().filter(|run| run.grouped()) {
+            // AI Elements' `open ?? running`, held open while a request in
+            // it waits.
+            let open = run.pending || self.steps_toggled.get(&run.key).copied().unwrap_or(run.state.live());
+            now.live |= run.state.live();
+            let (title, description, tone) = steps::summary(run.state);
+            let title: SharedString = title.into();
+            now.heads.insert(run.key, (open, title.clone()));
+            let body = BlockBody::Steps { title, description: description.map(Into::into), tone, open, key: run.key };
+            let (first, last) = (run.drawn.first(), run.drawn.last());
+            for id in &run.members {
+                let host = Some(id) == first;
+                let inset = Inset::Step { first: host, last: Some(id) == last };
+                now.draws.insert(*id, StepDraw { summary: host.then(|| body.clone()), open, inset });
+            }
+        }
+        now
+    }
+
+    /// Takes the groups as they are now, for a draw of every entry.
+    pub(super) fn take_steps(&mut self) {
+        let now = self.step_draws();
+        self.steps = now.draws;
+        self.step_heads = now.heads;
+        self.steps_live = now.live;
+    }
+
+    /// Redraws each step whose group's drawing changed: a run grown, cut or
+    /// over, opened or closed (OpenSpec change `agents-tool-steps`,
+    /// decision 2).
+    pub(super) fn refresh_steps(&mut self) -> Vec<Splice> {
+        self.refresh_steps_but(&BTreeSet::new())
+    }
+
+    /// As [`Self::refresh_steps`], leaving `undrawn` (entries not drawn
+    /// yet, which are drawn as the groups now say) alone.
+    pub(super) fn refresh_steps_but(&mut self, undrawn: &BTreeSet<EntryId>) -> Vec<Splice> {
+        let mut now = self.step_draws();
+        // An entry a settled draw left waits for the next whole one, drawn
+        // as it was: its group's change is found then.
+        for id in self.left_undrawn() {
+            match self.steps.get(&id) {
+                Some(old) => now.draws.insert(id, old.clone()),
+                None => now.draws.remove(&id),
+            };
+        }
+        let changed: BTreeSet<EntryId> = self
+            .steps
+            .iter()
+            .filter(|(id, draw)| now.draws.get(id) != Some(draw))
+            .chain(now.draws.iter().filter(|(id, draw)| self.steps.get(id) != Some(draw)))
+            .map(|(id, _)| *id)
+            .filter(|id| !undrawn.contains(id))
+            .collect();
+        self.steps = now.draws;
+        self.step_heads = now.heads;
+        self.steps_live = now.live;
+        changed.into_iter().filter_map(|id| self.redraw(id)).collect()
+    }
+
+    /// The step groups: each one's key, whether it is open, and its
+    /// summary's title, in order.
+    pub fn step_groups(&self) -> impl Iterator<Item = (EntryId, bool, &SharedString)> {
+        self.step_heads.iter().map(|(key, (open, title))| (*key, *open, title))
+    }
+
+    /// A step group's summary pressed: opens or closes group `key`.
+    pub fn toggle_step_group(&mut self, key: EntryId) -> Vec<Splice> {
+        let mut splices = self.draw(Due::All);
+        if let Some((open, _)) = self.step_heads.get(&key) {
+            self.steps_toggled.insert(key, !open);
+            splices.extend(self.refresh_steps());
+        }
+        splices
+    }
+
+    /// `toggle_agent_steps`: opens every step group when one is closed,
+    /// else closes them all.
+    pub fn toggle_steps(&mut self) -> Vec<Splice> {
+        let mut splices = self.draw(Due::All);
+        let open = self.step_heads.values().any(|(open, _)| !open);
+        let keys: Vec<EntryId> = self.step_heads.keys().copied().collect();
+        for key in keys {
+            self.steps_toggled.insert(key, open);
+        }
+        splices.extend(self.refresh_steps());
+        splices
     }
 
     /// The blocks of entry `id`.
@@ -877,14 +1078,13 @@ impl ChatModel {
     /// when that isn't how it is drawn.
     fn redraw_thought(&mut self, id: EntryId) -> Option<Splice> {
         let open = self.thought_open(id);
-        let range = self.entry_blocks(id);
-        let block = self.blocks.get_mut(range.start).filter(|_| range.len() == 1)?;
-        let BlockBody::Thought { open: drawn, .. } = &mut block.body else { return None };
+        let (at, _) = self.own_block(id)?;
+        let BlockBody::Thought { open: drawn, .. } = &mut self.blocks[at].body else { return None };
         if *drawn == open {
             return None;
         }
         *drawn = open;
-        Some(Splice { range, count: 1 })
+        Some(Splice { range: at..at + 1, count: 1 })
     }
 
     /// The thought trigger: opens or closes thought `id`.
@@ -918,10 +1118,9 @@ impl ChatModel {
         if !self.facts.pending.contains_key(&entry) {
             return None;
         }
-        let range = self.entry_blocks(entry);
-        let block = self.blocks.get(range.start).filter(|_| !range.is_empty())?;
-        match &block.body {
-            BlockBody::Permission { outcome: None, .. } => Some(range.start),
+        let (at, body) = self.own_block(entry)?;
+        match body {
+            BlockBody::Permission { outcome: None, .. } => Some(at),
             BlockBody::Permission { outcome: Some(_), .. }
             | BlockBody::UserText { .. }
             | BlockBody::AgentPart { .. }
@@ -931,7 +1130,8 @@ impl ChatModel {
             | BlockBody::Failure { .. }
             | BlockBody::Compaction { .. }
             | BlockBody::Relayed { .. }
-            | BlockBody::Attached { .. } => None,
+            | BlockBody::Attached { .. }
+            | BlockBody::Steps { .. } => None,
         }
     }
 
@@ -1017,7 +1217,8 @@ impl ChatModel {
                 | BlockBody::AgentPart { .. }
                 | BlockBody::Thought { .. }
                 | BlockBody::Tool { .. }
-                | BlockBody::Notice { .. } => {}
+                | BlockBody::Notice { .. }
+                | BlockBody::Steps { .. } => {}
             }
         }
         held
@@ -1147,6 +1348,9 @@ mod tests {
         let mut zone = Zone::ready();
         let tool = Entry::tool("c".into(), "Run rm".into(), ToolKind::Execute, ToolStatus::Failed);
         zone.feed(&[added(1, user("hi")), added(2, tool), added(3, relayed("no"))]);
+        // The call and the text are a step group, closed once done
+        // (`agents-tool-steps`).
+        zone.model.toggle_steps();
         let last = zone.model.blocks().last().expect("blocks");
         assert_eq!(last.body, BlockBody::Relayed { line: "no".into(), after: Some(EntryId(2)) });
     }
@@ -1185,20 +1389,21 @@ mod tests {
     /// turn runs, closed once another follows, unless the user toggled it.
     #[test]
     fn thoughts_open_while_latest_and_streaming() {
+        let open = |zone: &Zone, id: u64| matches!(own(&zone.model, id), BlockBody::Thought { open: true, .. });
         let mut zone = Zone::ready();
         zone.feed(&[turn(TurnState::Working), added(1, thought("hmm"))]);
-        assert!(matches!(zone.model.blocks()[0].body, BlockBody::Thought { open: true, .. }));
+        assert!(open(&zone, 1));
         let absorbed = zone.feed(&[added(2, agent("answer"))]);
-        assert!(matches!(zone.model.blocks()[0].body, BlockBody::Thought { open: false, .. }));
-        assert!(absorbed.splices.contains(&Splice { range: 0..1, count: 1 }));
+        assert!(!open(&zone, 1));
+        assert!(!absorbed.splices.is_empty());
 
         assert_eq!(zone.model.toggle_thought(EntryId(1)), [Splice { range: 0..1, count: 1 }]);
-        assert!(matches!(zone.model.blocks()[0].body, BlockBody::Thought { open: true, .. }));
+        assert!(open(&zone, 1));
         zone.feed(&[added(3, thought("more"))]);
-        assert!(matches!(zone.model.blocks()[2].body, BlockBody::Thought { open: true, .. }));
+        assert!(open(&zone, 3));
         zone.feed(&[turn(TurnState::Ended { stop: StopReason::EndTurn })]);
-        assert!(matches!(zone.model.blocks()[2].body, BlockBody::Thought { open: false, .. }), "closed once the turn ends");
-        assert!(matches!(zone.model.blocks()[0].body, BlockBody::Thought { open: true, .. }), "toggled stays");
+        assert!(!open(&zone, 3), "closed once the turn ends");
+        assert!(open(&zone, 1), "toggled stays");
 
         assert_eq!(zone.model.toggle_thoughts().len(), 1, "one was closed: all open");
         assert_eq!(zone.model.toggle_thoughts().len(), 2, "all open: all close");
@@ -1272,12 +1477,18 @@ mod tests {
         assert_eq!(zone.model.item_count(), 2, "the block and the row");
         let tool = Entry::tool("c1".into(), "Read main.rs".into(), ToolKind::Read, ToolStatus::InProgress);
         let absorbed = zone.feed(&[added(2, tool)]);
-        assert_eq!(absorbed.splices, [Splice { range: 1..1, count: 1 }], "the row stays after the blocks");
+        // The call's live step group stands for the row (`agents-tool-steps`
+        // decision 3): its summary and line, then the row's removal.
+        assert_eq!(absorbed.splices, [Splice { range: 1..1, count: 2 }, Splice { range: 3..4, count: 0 }]);
         assert_eq!(zone.model.working_row(), Some(WorkingRow::Working), "the row keeps its words (agents-ui-reference-gaps decision 4)");
         assert_eq!(zone.model.item_count(), 3);
+        let absorbed = zone.feed(&[added(3, agent("Done."))]);
+        // The call's group, over, is drawn bare (a run of one).
+        assert_eq!(absorbed.splices.last(), Some(&Splice { range: 3..3, count: 1 }), "the row comes back after the reply");
+        assert_eq!(texts(&zone.model), ["hi", "Read main.rs", "Done."]);
         let absorbed = zone.model.ended();
-        assert_eq!(absorbed.splices, [Splice { range: 2..3, count: 0 }], "the row goes from after the blocks");
-        assert_eq!(zone.model.item_count(), 2);
+        assert_eq!(absorbed.splices, [Splice { range: 3..4, count: 0 }], "the row goes from after the blocks");
+        assert_eq!(zone.model.item_count(), 3);
     }
 
     /// The copy actions read the zone's own copy.
@@ -1382,8 +1593,11 @@ mod tests {
         let mut zone = Zone::ready();
         zone.feed(&[turn(TurnState::Working), added(1, thought("Plan:\n\n- a"))]);
         let absorbed = zone.feed(&[appended(1, "\n- b\n\nDone.")]);
-        assert_eq!(absorbed.splices, [Splice { range: 0..1, count: 1 }]);
-        let [Block { body: BlockBody::Thought { blocks, open: true }, .. }] = zone.model.blocks() else {
+        // After its live step group's summary (`agents-tool-steps`).
+        assert_eq!(absorbed.splices, [Splice { range: 1..2, count: 1 }]);
+        let [Block { body: BlockBody::Steps { .. }, .. }, Block { body: BlockBody::Thought { blocks, open: true }, .. }] =
+            zone.model.blocks()
+        else {
             panic!("{:?}", zone.model.blocks())
         };
         let kinds: Vec<String> = blocks.iter().map(|block| markdown::kind_word(block)).collect();
@@ -1540,14 +1754,13 @@ mod tests {
 
     /// The detail parts permission `id` shows.
     fn shown_with(model: &ChatModel, id: u64) -> usize {
-        let range = model.entry_blocks(EntryId(id));
-        let BlockBody::Permission { detail, .. } = &model.blocks()[range.start].body else { panic!() };
+        let BlockBody::Permission { detail, .. } = own(model, id) else { panic!() };
         detail.len()
     }
 
     /// Tool entry `id`'s line's answer words.
     fn answer_on(model: &ChatModel, id: u64) -> Option<String> {
-        let BlockBody::Tool { answer, .. } = &model.blocks()[model.entry_blocks(EntryId(id)).start].body else { panic!() };
+        let BlockBody::Tool { answer, .. } = own(model, id) else { panic!() };
         answer.as_ref().map(ToString::to_string)
     }
 
@@ -1590,9 +1803,11 @@ mod tests {
         let mut zone = Zone::ready();
         zone.feed(&[added(1, user("go")), turn(TurnState::Working)]);
         let absorbed = zone.feed(&[added(2, in_progress("c1", vec![diff_item("/p/main.rs")]))]);
-        assert_eq!(absorbed.splices, [Splice { range: 1..1, count: 1 }], "the line alone");
+        // The line, after its live step group's summary (`agents-tool-steps`),
+        // which stands for the working row.
+        assert_eq!(absorbed.splices, [Splice { range: 1..1, count: 2 }, Splice { range: 3..4, count: 0 }], "the line");
         assert_eq!(row(&zone.model, 2), (RowState::Closed, 1));
-        let BlockBody::Tool { summary, .. } = &zone.model.blocks()[1].body else { panic!() };
+        let BlockBody::Tool { summary, .. } = own(&zone.model, 2) else { panic!() };
         assert_eq!(*summary, Some("+1 \u{2212}1".into()));
         let sheet = zone.model.tool_sheet(EntryId(2)).expect("a call's sheet");
         assert_eq!((sheet.title.as_ref(), sheet.command), ("Edit c1", false));
@@ -1609,7 +1824,7 @@ mod tests {
         });
 
         let absorbed = zone.feed(&[tool_completed(2)]);
-        assert_eq!(absorbed.splices, [Splice { range: 1..2, count: 1 }], "its status");
+        assert_eq!(absorbed.splices, [Splice { range: 2..3, count: 1 }], "its status");
         assert_eq!(row(&zone.model, 2), (RowState::Closed, 1));
         // Nothing to open: none, and no sheet.
         zone.feed(&[added(3, in_progress("c4", Vec::new()))]);
@@ -1702,14 +1917,14 @@ mod tests {
         };
         assert_eq!(code.copy_text().lines().count(), 61, "the whole output");
         let absorbed = zone.feed(&[out(2, 1, "", Some(Exit::Code { code: 1 }))]);
-        assert_eq!(absorbed.splices, [Splice { range: 1..2, count: 1 }]);
-        let BlockBody::Tool { summary, .. } = &zone.model.blocks()[1].body else { panic!() };
+        assert_eq!(absorbed.splices, [Splice { range: 2..3, count: 1 }], "after its group's summary");
+        let BlockBody::Tool { summary, .. } = own(&zone.model, 2) else { panic!() };
         assert_eq!(*summary, Some("+1 \u{2212}1 · exit 1".into()));
         assert_drawn_afresh(&zone.model);
 
         // The list replaced from item 1: the line's summary loses the exit.
         let absorbed = zone.feed(&[items(2, 1, vec![ToolItem::Text { text: "**done**".into(), cut: false }])]);
-        assert_eq!(absorbed.splices, [Splice { range: 1..2, count: 1 }]);
+        assert_eq!(absorbed.splices, [Splice { range: 2..3, count: 1 }]);
         // Replaced again with the summary unchanged: nothing.
         let absorbed = zone.feed(&[items(2, 1, vec![ToolItem::Text { text: "**more**".into(), cut: false }])]);
         assert_eq!(absorbed.splices, []);
@@ -1740,7 +1955,7 @@ mod tests {
             zone.feed(&[turn(TurnState::Blocked), added(3, named_permission("c1"))]);
             assert!(hidden(&zone.model, 2));
             assert_eq!(shown_with(&zone.model, 3), 1);
-            let BlockBody::Permission { call, .. } = &zone.model.blocks()[zone.model.entry_blocks(EntryId(3)).start].body
+            let BlockBody::Permission { call, .. } = own(&zone.model, 3)
             else {
                 panic!()
             };
@@ -1761,7 +1976,7 @@ mod tests {
             ]);
             assert!(hidden(&zone.model, 3), "answered: the call's line carries it");
             assert_eq!(row(&zone.model, 2), (RowState::Closed, 1));
-            let BlockBody::Tool { answer, .. } = &zone.model.blocks()[zone.model.entry_blocks(EntryId(2)).start].body
+            let BlockBody::Tool { answer, .. } = own(&zone.model, 2)
             else {
                 panic!()
             };
@@ -1915,10 +2130,10 @@ mod tests {
     fn a_review_rows_summary_is_its_reviews_words() {
         let mut zone = Zone::ready();
         guardian_review(&mut zone);
-        let BlockBody::Tool { summary, review, .. } = &zone.model.blocks()[1].body else { panic!() };
+        let BlockBody::Tool { summary, review, .. } = own(&zone.model, 2) else { panic!() };
         assert_eq!((summary.clone(), *review), (Some("in review".into()), true));
         zone.feed(&[review_done()]);
-        let BlockBody::Tool { summary, review, .. } = &zone.model.blocks()[1].body else { panic!() };
+        let BlockBody::Tool { summary, review, .. } = own(&zone.model, 2) else { panic!() };
         assert_eq!((summary.clone(), *review), (Some("approved \u{b7} risk low".into()), true));
         assert_drawn_afresh(&zone.model);
 
@@ -2148,8 +2363,7 @@ mod air {
             outcome,
         };
         zone.feed(&[added(1, user("go")), turn(TurnState::Working), added(2, call), added(3, request)]);
-        let BlockBody::Permission { title, description, .. } = zone.model.blocks()[zone.model.entry_blocks(EntryId(3)).start].body.clone()
-        else {
+        let BlockBody::Permission { title, description, .. } = own(&zone.model, 3).clone() else {
             panic!("{:?}", zone.model.blocks())
         };
         assert_eq!(title.as_ref(), "npm test");
@@ -2175,7 +2389,9 @@ mod air {
 
         let mut zone = Zone::ready();
         zone.feed(&[added(1, described), added(2, plain), turn(TurnState::Ended { stop: StopReason::EndTurn })]);
-        let line = |id: u64| match &zone.model.blocks()[zone.model.entry_blocks(EntryId(id)).start].body {
+        // The two calls' step group, opened (`agents-tool-steps`).
+        zone.model.toggle_steps();
+        let line = |id: u64| match own(&zone.model, id) {
             BlockBody::Tool { title, summary, .. } => (title.to_string(), summary.as_ref().map(ToString::to_string)),
             other => panic!("{other:?}"),
         };
@@ -2183,5 +2399,168 @@ mod air {
         assert_eq!(line(2), ("cargo build".to_string(), Some("exit 0".to_string())));
         let sheet = zone.model.tool_sheet(EntryId(1)).expect("its sheet");
         assert_eq!((sheet.title.as_ref(), sheet.command), ("cargo test", true), "the sheet is headed by the command");
+    }
+}
+
+/// OpenSpec change `agents-tool-steps` sections 3 and 4: step groups in the
+/// zone's blocks.
+#[cfg(test)]
+mod step_groups {
+    use crate::agent::transcript::{StopReason, ToolKind, ToolStatus};
+
+    use super::super::harness::*;
+    use super::super::*;
+    use super::*;
+
+    fn read(call: &str) -> Entry {
+        Entry::tool(call.into(), format!("Read {call}"), ToolKind::Read, ToolStatus::Completed)
+    }
+
+    /// Each block as `ENTRY WHAT`: `steps:TITLE:open|closed`, or the
+    /// entry's own kind, with `+` for a step's inset (`<` first, `>` last).
+    fn shape(model: &ChatModel) -> Vec<String> {
+        model
+            .blocks()
+            .iter()
+            .map(|block| {
+                let what = match &block.body {
+                    BlockBody::Steps { title, open, .. } => format!("steps:{title}:{}", if *open { "open" } else { "closed" }),
+                    BlockBody::UserText { .. } => "user".into(),
+                    BlockBody::AgentPart { .. } => "agent".into(),
+                    BlockBody::Thought { .. } => "thought".into(),
+                    BlockBody::Tool { .. } => "tool".into(),
+                    BlockBody::Permission { .. } => "permission".into(),
+                    BlockBody::Relayed { .. } => "relayed".into(),
+                    BlockBody::Notice { .. } => "notice".into(),
+                    BlockBody::Failure { .. } => "failure".into(),
+                    BlockBody::Compaction { .. } => "compaction".into(),
+                    BlockBody::Attached { .. } => "attached".into(),
+                };
+                let inset = match block.inset {
+                    Inset::None => String::new(),
+                    Inset::Step { first, last } => format!("+{}{}", if first { "<" } else { "" }, if last { ">" } else { "" }),
+                };
+                format!("{} {what}{inset}", block.entry.0)
+            })
+            .collect()
+    }
+
+    /// Task 3.1 and the spec's "Grouped while working" and "Closed by the
+    /// reply": a working turn's newest run is open under its summary, which
+    /// stands for the working row; the reply closes it, its steps drawing
+    /// nothing, and the row comes back.
+    #[test]
+    fn a_run_is_grouped_while_working_and_closed_by_the_reply() {
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, user("go")), turn(TurnState::Working), added(2, read("a")), added(3, read("b"))]);
+        assert_eq!(shape(&zone.model), ["1 user", "2 steps:Working\u{2026}:open", "2 tool+<", "3 tool+>"]);
+        assert_eq!(zone.model.tail_now(), [], "the summary stands for the working row");
+        assert_drawn_afresh(&zone.model);
+        zone.feed(&[added(4, agent("Found it."))]);
+        assert_eq!(shape(&zone.model), ["1 user", "2 steps:Took 2 steps:closed", "4 agent"]);
+        assert_eq!(zone.model.tail_now(), [TailItem::Working], "the row is back after the reply");
+        assert_drawn_afresh(&zone.model);
+        // Task 3.5: the dump's line before the group, every entry listed.
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        assert!(dump.contains("--- steps key=2 open=false title=\"Took 2 steps\"\n--- entry 2 tool"), "{dump}");
+        assert!(dump.contains("--- entry 3 tool"), "{dump}");
+    }
+
+    /// Task 3.1: a finished run of one is drawn bare; a live one grouped.
+    #[test]
+    fn a_finished_run_of_one_is_bare() {
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, user("go")), turn(TurnState::Working), added(2, read("a"))]);
+        assert_eq!(shape(&zone.model), ["1 user", "2 steps:Working\u{2026}:open", "2 tool+<>"]);
+        zone.feed(&[turn(TurnState::Ended { stop: StopReason::EndTurn })]);
+        assert_eq!(shape(&zone.model), ["1 user", "2 tool"]);
+        assert_drawn_afresh(&zone.model);
+    }
+
+    /// Task 3.2: a press opens a closed group and closes an open one; the
+    /// person's choice holds as the run grows.
+    #[test]
+    fn a_group_opens_and_closes_on_a_press() {
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, user("go")), added(2, read("a")), added(3, read("b")), added(4, agent("ok"))]);
+        assert_eq!(shape(&zone.model), ["1 user", "2 steps:Took 2 steps:closed", "4 agent"]);
+        assert!(!zone.model.toggle_step_group(EntryId(2)).is_empty());
+        assert_eq!(shape(&zone.model), ["1 user", "2 steps:Took 2 steps:open", "2 tool+<", "3 tool+>", "4 agent"]);
+        assert_drawn_afresh(&zone.model);
+        zone.model.toggle_step_group(EntryId(2));
+        assert_eq!(shape(&zone.model), ["1 user", "2 steps:Took 2 steps:closed", "4 agent"]);
+        // A live group the person closed stays closed as it grows.
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, user("go")), turn(TurnState::Working), added(2, read("a"))]);
+        zone.model.toggle_step_group(EntryId(2));
+        zone.feed(&[added(3, read("b"))]);
+        assert_eq!(shape(&zone.model), ["1 user", "2 steps:Working\u{2026}:closed"]);
+        assert_drawn_afresh(&zone.model);
+    }
+
+    /// Task 4.2's model half: Toggle Agent Steps opens every group when one
+    /// is closed, then closes them all.
+    #[test]
+    fn toggle_steps_opens_every_closed_group() {
+        let mut zone = Zone::ready();
+        for n in 0..3 {
+            let at = n * 4 + 1;
+            zone.feed(&[added(at, user("go")), added(at + 1, read("a")), added(at + 2, read("b")), added(at + 3, agent("ok"))]);
+        }
+        assert_eq!(zone.model.step_groups().filter(|(_, open, _)| !open).count(), 3);
+        zone.model.toggle_step_group(EntryId(2));
+        zone.model.toggle_steps();
+        assert!(zone.model.step_groups().all(|(_, open, _)| open), "one was closed: all open");
+        assert_eq!(zone.model.blocks().iter().filter(|block| matches!(block.body, BlockBody::Tool { .. })).count(), 6);
+        zone.model.toggle_steps();
+        assert!(zone.model.step_groups().all(|(_, open, _)| !open));
+        assert_drawn_afresh(&zone.model);
+    }
+
+    /// Task 3.2 and the spec's "A pending request stays in view": a group
+    /// with a pending request is open whatever the person chose, its
+    /// summary waiting; its buttons' block is found.
+    #[test]
+    fn a_pending_request_holds_its_group_open() {
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, user("go")), turn(TurnState::Working), added(2, read("a"))]);
+        zone.model.toggle_step_group(EntryId(2));
+        zone.feed(&[turn(TurnState::Blocked), added(3, permission("Run cargo test?"))]);
+        assert_eq!(shape(&zone.model), ["1 user", "2 steps:Waiting for approval:open", "2 tool+<", "3 permission+>"]);
+        let block = zone.model.permission_block(EntryId(3)).expect("its buttons are drawn");
+        assert!(matches!(zone.model.blocks()[block].body, BlockBody::Permission { outcome: None, .. }));
+        zone.model.toggle_step_group(EntryId(2));
+        assert_eq!(zone.model.permission_block(EntryId(3)), Some(block), "a press doesn't close it");
+        assert_drawn_afresh(&zone.model);
+    }
+
+    /// Task 3.3: stopping, the summary says so, standing for the row.
+    #[test]
+    fn a_cancel_makes_the_summary_stopping() {
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, user("go")), turn(TurnState::Working), added(2, read("a")), turn(TurnState::Cancelling)]);
+        assert_eq!(shape(&zone.model), ["1 user", "2 steps:Stopping\u{2026}:open", "2 tool+<>"]);
+        assert_eq!(zone.model.tail_now(), []);
+    }
+
+    /// Task 3.4: Previous Tool Call opens the calls of a closed group.
+    #[test]
+    fn stepping_finds_a_call_in_a_closed_group() {
+        use crate::agent::transcript::ToolItem;
+        let with_detail = |call: &str| {
+            let mut entry = read(call);
+            if let Entry::Tool { content, .. } = &mut entry {
+                content.push(ToolItem::Text { text: "x".into(), cut: false });
+            }
+            entry
+        };
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, user("go")), added(2, with_detail("a")), added(3, with_detail("b")), added(4, agent("ok"))]);
+        assert!(zone.model.step_groups().all(|(_, open, _)| !open));
+        assert!(zone.model.step_tool_sheet(Direction::Previous));
+        assert_eq!(zone.model.sheet(), ZoneSheet::Tool { entry: EntryId(3) });
+        assert!(zone.model.step_tool_sheet(Direction::Previous));
+        assert_eq!(zone.model.sheet(), ZoneSheet::Tool { entry: EntryId(2) });
+        assert!(zone.model.tool_sheet(EntryId(2)).is_some());
     }
 }

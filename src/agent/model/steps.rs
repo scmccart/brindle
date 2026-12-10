@@ -1,0 +1,364 @@
+//! Step groups (OpenSpec change `agents-tool-steps`, decisions 1 and 4):
+//! the runs of consecutive steps of a turn, drawn as AI Elements' Chain of
+//! Thought, and their summary line's words. Pure: the model says what each
+//! entry is to a run, and whether the turn is live; nothing here reads the
+//! clock or the zone.
+
+use crate::agent::tool;
+use crate::agent::transcript::{Entry, EntryId, ToolStatus};
+
+/// What an entry is to a run of steps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Role {
+    /// A step: a tool call, a thought, a relayed text or a permission
+    /// request. `drawn` when it has a line of its own (a call a pending
+    /// request stands in for, and an answered request whose call carries
+    /// its answer, have none); `pending` for a request not yet answered.
+    Step { drawn: bool, pending: bool },
+    /// Any other entry: it ends a run.
+    Cut,
+    /// An entry that draws nothing and isn't a step (a notice the
+    /// transcript level hides): runs go on through it.
+    Skip,
+}
+
+/// What the turn is doing, for the newest run: over, working (or waiting
+/// on a permission), or stopping.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Live {
+    Over,
+    Working,
+    Stopping,
+}
+
+/// A run's state (decision 1): the newest thing of a working turn
+/// (`Live`), the same with a request in it pending (`Waiting`) or a cancel
+/// under way (`Stopping`), or over (`Done`), with its drawn steps, its
+/// failed tool calls and its file changes' lines summed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunState {
+    Live,
+    Waiting,
+    Stopping,
+    Done { steps: usize, failed: usize, added: usize, removed: usize },
+}
+
+impl RunState {
+    /// Whether the run is the newest thing of a working turn.
+    pub fn live(self) -> bool {
+        match self {
+            Self::Live | Self::Waiting | Self::Stopping => true,
+            Self::Done { .. } => false,
+        }
+    }
+}
+
+/// One run of consecutive steps of a turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct StepRun {
+    /// Its first entry's id: what a user's choice to open or close it is
+    /// kept by.
+    pub key: EntryId,
+    /// Its steps, in order.
+    pub members: Vec<EntryId>,
+    /// Its steps that have a line of their own, in order.
+    pub drawn: Vec<EntryId>,
+    /// A request in it is pending.
+    pub pending: bool,
+    pub state: RunState,
+}
+
+impl StepRun {
+    /// Drawn as a group: two or more lines, or any live run with a line
+    /// (decided, user, 2026-12-08: a finished run of one is drawn bare).
+    pub fn grouped(&self) -> bool {
+        self.drawn.len() >= 2 || (self.state.live() && !self.drawn.is_empty())
+    }
+}
+
+/// A tool call's file changes' lines added and removed.
+fn changed_lines(entry: &Entry) -> (usize, usize) {
+    tool::diff_counts(entry).unwrap_or((0, 0))
+}
+
+/// Whether a tool call failed, as its line shows it: a failed status, or
+/// a command that ended failed ([`tool::trace_status`]'s test).
+fn failed(entry: &Entry) -> bool {
+    match entry {
+        Entry::Tool { status: ToolStatus::Failed, .. } => true,
+        Entry::Tool { .. } => tool::last_exit_failed(entry),
+        Entry::User { .. }
+        | Entry::Agent { .. }
+        | Entry::Thought { .. }
+        | Entry::Relayed { .. }
+        | Entry::Permission { .. }
+        | Entry::Notice { .. }
+        | Entry::Failure(_)
+        | Entry::Compaction { .. } => false,
+    }
+}
+
+/// The runs of `entries` (decision 1), each entry's [`Role`] as `role`
+/// says: consecutive steps, cut by any other entry. The newest run is live
+/// when nothing but skipped entries follows it and `live` says the turn
+/// works; every other run is over.
+pub(super) fn step_runs(entries: &[(EntryId, Entry)], role: impl Fn(EntryId, &Entry) -> Role, live: Live) -> Vec<StepRun> {
+    let mut runs = Vec::new();
+    let mut open: Option<StepRun> = None;
+    for (id, entry) in entries {
+        match role(*id, entry) {
+            Role::Skip => {}
+            Role::Cut => runs.extend(open.take()),
+            Role::Step { drawn, pending } => {
+                let run = open.get_or_insert_with(|| StepRun {
+                    key: *id,
+                    members: Vec::new(),
+                    drawn: Vec::new(),
+                    pending: false,
+                    state: RunState::Done { steps: 0, failed: 0, added: 0, removed: 0 },
+                });
+                run.members.push(*id);
+                if drawn {
+                    run.drawn.push(*id);
+                }
+                run.pending |= pending;
+            }
+        }
+    }
+    let newest = open.take();
+    let at = runs.len();
+    runs.extend(newest);
+    for (index, run) in runs.iter_mut().enumerate() {
+        let newest = index == at;
+        run.state = match (newest, live) {
+            (true, Live::Working) if run.pending => RunState::Waiting,
+            (true, Live::Stopping) if run.pending => RunState::Waiting,
+            (true, Live::Working) => RunState::Live,
+            (true, Live::Stopping) => RunState::Stopping,
+            (true, Live::Over) | (false, _) => {
+                let tools = run
+                    .members
+                    .iter()
+                    .filter_map(|id| entries.binary_search_by_key(id, |(own, _)| *own).ok())
+                    .map(|index| &entries[index].1);
+                let (mut failures, mut added, mut removed) = (0, 0, 0);
+                for entry in tools {
+                    failures += usize::from(failed(entry));
+                    let (a, r) = changed_lines(entry);
+                    added += a;
+                    removed += r;
+                }
+                RunState::Done { steps: run.drawn.len(), failed: failures, added, removed }
+            }
+        };
+    }
+    runs
+}
+
+/// How a run's summary line is drawn: running (a spinner and shimmer),
+/// waiting on a request, done, or done with a failure (destructive).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SummaryTone {
+    Running,
+    Waiting,
+    Done,
+    Failed,
+}
+
+/// A run's summary line (decisions 3 and 4): the working row's words while
+/// live (`Working…`, `Stopping…`, `Waiting for approval`); once over `Took N
+/// steps`, `, M failed` after it when M of its tool calls failed, with its
+/// file changes' `+a −r` as the description when there are any.
+pub(super) fn summary(state: RunState) -> (String, Option<String>, SummaryTone) {
+    match state {
+        RunState::Live => ("Working\u{2026}".into(), None, SummaryTone::Running),
+        RunState::Stopping => ("Stopping\u{2026}".into(), None, SummaryTone::Running),
+        RunState::Waiting => ("Waiting for approval".into(), None, SummaryTone::Waiting),
+        RunState::Done { steps, failed, added, removed } => {
+            let mut title = format!("Took {steps} {}", if steps == 1 { "step" } else { "steps" });
+            if failed > 0 {
+                title.push_str(&format!(", {failed} failed"));
+            }
+            let description = (added > 0 || removed > 0).then(|| format!("+{added} \u{2212}{removed}"));
+            (title, description, if failed > 0 { SummaryTone::Failed } else { SummaryTone::Done })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::transcript::{DiffLine, Exit, FileChange, FileOp, Hunk, Output, ToolItem, ToolKind};
+
+    fn tool(status: ToolStatus) -> Entry {
+        Entry::tool("c".into(), "Read main.rs".into(), ToolKind::Read, status)
+    }
+
+    fn with(entry: Entry, items: Vec<ToolItem>) -> Entry {
+        match entry {
+            Entry::Tool { call, title, kind, status, more, locations, input, result, hint, .. } => {
+                Entry::Tool { call, title, kind, status, content: items, more, locations, input, result, hint }
+            }
+            other => other,
+        }
+    }
+
+    fn exit(code: i32) -> ToolItem {
+        ToolItem::Output(Output { exit: Some(Exit::Code { code }), ..Output::default() })
+    }
+
+    fn diff(added: usize, removed: usize) -> ToolItem {
+        let mut lines: Vec<DiffLine> = (0..added).map(|_| DiffLine::Added("a".into())).collect();
+        lines.extend((0..removed).map(|_| DiffLine::Removed("r".into())));
+        ToolItem::Diff(FileChange {
+            op: FileOp::Modify,
+            path: "main.rs".into(),
+            hunks: vec![Hunk { old_start: 1, new_start: 1, lines }],
+            omitted: 0,
+        })
+    }
+
+    fn log(entries: Vec<Entry>) -> Vec<(EntryId, Entry)> {
+        entries.into_iter().enumerate().map(|(i, entry)| (EntryId(i as u64 + 1), entry)).collect()
+    }
+
+    /// Each entry's role as the zone gives it with nothing hidden: a
+    /// pending request a step of its own, the rest by kind.
+    fn plain(_: EntryId, entry: &Entry) -> Role {
+        match entry {
+            Entry::Tool { .. } | Entry::Thought { .. } | Entry::Relayed { .. } => Role::Step { drawn: true, pending: false },
+            Entry::Permission { outcome, .. } => Role::Step { drawn: true, pending: outcome.is_none() },
+            Entry::User { .. } | Entry::Agent { .. } | Entry::Notice { .. } | Entry::Failure(_) | Entry::Compaction { .. } => {
+                Role::Cut
+            }
+        }
+    }
+
+    fn members(runs: &[StepRun]) -> Vec<Vec<u64>> {
+        runs.iter().map(|run| run.members.iter().map(|id| id.0).collect()).collect()
+    }
+
+    fn notice(text: &str) -> Entry {
+        use crate::agent::transcript::{NoticeLevel, NoticeWeight};
+        Entry::Notice { level: NoticeLevel::Info, weight: NoticeWeight::Normal, text: text.into() }
+    }
+
+    fn user(text: &str) -> Entry {
+        Entry::user(text)
+    }
+
+    fn agent(text: &str) -> Entry {
+        Entry::agent(text)
+    }
+
+    fn thought() -> Entry {
+        Entry::Thought { text: "hmm".into() }
+    }
+
+    /// Task 1.1: a run is cut by an agent message, a notice and a user
+    /// message; text between steps gives two runs.
+    #[test]
+    fn runs_are_cut_by_other_entries() {
+        let entries = log(vec![
+            user("go"),
+            tool(ToolStatus::Completed),
+            tool(ToolStatus::Completed),
+            agent("Found it."),
+            tool(ToolStatus::Completed),
+            notice("note"),
+            thought(),
+            tool(ToolStatus::Completed),
+            user("again"),
+            tool(ToolStatus::Completed),
+        ]);
+        let runs = step_runs(&entries, plain, Live::Over);
+        assert_eq!(members(&runs), [vec![2, 3], vec![5], vec![7, 8], vec![10]]);
+        assert_eq!(runs[0].key, EntryId(2));
+        assert!(runs[0].grouped());
+        assert!(!runs[1].grouped(), "a done run of one is drawn bare");
+        assert!(!runs[3].grouped());
+    }
+
+    /// A notice the transcript level hides doesn't cut a run.
+    #[test]
+    fn a_hidden_notice_doesnt_cut_a_run() {
+        let entries = log(vec![tool(ToolStatus::Completed), notice("note"), tool(ToolStatus::Completed)]);
+        let role = |id: EntryId, entry: &Entry| if id == EntryId(2) { Role::Skip } else { plain(id, entry) };
+        assert_eq!(members(&step_runs(&entries, role, Live::Over)), [vec![1, 3]]);
+    }
+
+    /// Task 1.1: the newest run of a working turn is live, grouped even
+    /// alone; a run the turn's end leaves is done; one with text after it
+    /// is done while the turn works.
+    #[test]
+    fn the_newest_run_of_a_working_turn_is_live() {
+        let entries = log(vec![user("go"), tool(ToolStatus::InProgress)]);
+        let runs = step_runs(&entries, plain, Live::Working);
+        assert_eq!(runs[0].state, RunState::Live);
+        assert!(runs[0].grouped(), "a live run of one is grouped");
+        let runs = step_runs(&entries, plain, Live::Over);
+        assert!(matches!(runs[0].state, RunState::Done { steps: 1, .. }));
+        assert!(!runs[0].grouped());
+        let entries = log(vec![user("go"), tool(ToolStatus::Completed), tool(ToolStatus::Completed), agent("All")]);
+        let runs = step_runs(&entries, plain, Live::Working);
+        assert!(matches!(runs[0].state, RunState::Done { steps: 2, .. }), "the reply streams");
+        // A skipped entry after the newest run leaves it live.
+        let entries = log(vec![tool(ToolStatus::Completed), notice("hidden")]);
+        let role = |id: EntryId, entry: &Entry| if id == EntryId(2) { Role::Skip } else { plain(id, entry) };
+        assert_eq!(step_runs(&entries, role, Live::Working)[0].state, RunState::Live);
+    }
+
+    /// Task 1.1: a pending request makes the live run `Waiting`, a cancel
+    /// `Stopping`.
+    #[test]
+    fn a_pending_request_waits_and_a_cancel_stops() {
+        let request = Entry::Permission { call: None, title: "Run?".into(), description: None, options: Vec::new(), outcome: None };
+        let entries = log(vec![tool(ToolStatus::InProgress), request]);
+        let runs = step_runs(&entries, plain, Live::Working);
+        assert_eq!(runs[0].state, RunState::Waiting);
+        assert!(runs[0].pending);
+        let entries = log(vec![tool(ToolStatus::InProgress)]);
+        assert_eq!(step_runs(&entries, plain, Live::Stopping)[0].state, RunState::Stopping);
+    }
+
+    /// A step with no line of its own (a call a pending request stands in
+    /// for) is a member but no drawn step.
+    #[test]
+    fn a_step_with_no_line_isnt_counted() {
+        let entries = log(vec![tool(ToolStatus::Completed), tool(ToolStatus::Completed), agent("ok")]);
+        let role = |id: EntryId, entry: &Entry| match id {
+            EntryId(1) => Role::Step { drawn: false, pending: false },
+            _ => plain(id, entry),
+        };
+        let runs = step_runs(&entries, role, Live::Over);
+        assert_eq!(runs[0].members.len(), 2);
+        assert_eq!(runs[0].drawn, [EntryId(2)]);
+        assert!(!runs[0].grouped());
+        assert!(matches!(runs[0].state, RunState::Done { steps: 1, .. }));
+    }
+
+    /// Task 1.2: the words with no failure, a failed status, a failed
+    /// exit, and file changes summed across two calls.
+    #[test]
+    fn the_summary_words() {
+        let done = |entries: Vec<Entry>| step_runs(&log(entries), plain, Live::Over)[0].state;
+        let state = done(vec![tool(ToolStatus::Completed), tool(ToolStatus::Completed)]);
+        assert_eq!(summary(state), ("Took 2 steps".into(), None, SummaryTone::Done));
+        let state = done(vec![tool(ToolStatus::Completed), tool(ToolStatus::Failed), tool(ToolStatus::Completed)]);
+        assert_eq!(summary(state), ("Took 3 steps, 1 failed".into(), None, SummaryTone::Failed));
+        let state = done(vec![
+            tool(ToolStatus::Completed),
+            with(tool(ToolStatus::Completed), vec![exit(1)]),
+            with(tool(ToolStatus::Completed), vec![exit(0)]),
+        ]);
+        assert_eq!(summary(state), ("Took 3 steps, 1 failed".into(), None, SummaryTone::Failed));
+        let state = done(vec![
+            with(tool(ToolStatus::Completed), vec![diff(12, 3)]),
+            with(tool(ToolStatus::Completed), vec![diff(4, 1)]),
+        ]);
+        assert_eq!(summary(state), ("Took 2 steps".into(), Some("+16 \u{2212}4".into()), SummaryTone::Done));
+        assert_eq!(summary(RunState::Live).0, "Working\u{2026}");
+        assert_eq!(summary(RunState::Stopping).0, "Stopping\u{2026}");
+        assert_eq!(summary(RunState::Waiting), ("Waiting for approval".into(), None, SummaryTone::Waiting));
+    }
+}

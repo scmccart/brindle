@@ -864,11 +864,19 @@ a launch beside a running Brindle is handed to it. From `brindle --help`:
 An agent zone shows the conversation, newest at the bottom, with the prompt
 input under it. Tool calls show as rows with their status, a permission
 request as buttons for its options, and the agent's thoughts as closed
-blocks that Toggle Agent Thoughts opens. A tool call is one line; a click
+blocks that Toggle Agent Thoughts opens. A run of two or more tool calls,
+thoughts and permission requests is grouped under one summary line: while
+the turn works it reads `Working…` (standing for the working row) with the
+steps open under it, and once the reply follows it closes to `Took 3 steps`,
+`, 1 failed` when a call failed, with the lines its file changes added and
+removed (`+16 −4`); a click on the summary opens or closes the group, Toggle
+Agent Steps opens or closes them all, and a group with a permission request
+waiting stays open. A tool call is one line; a click
 on it opens a sheet beside the conversation with what the agent sent with
 it, whole: the diffs of the files it edits (added lines green, removed
-red), a command's output as it runs (the sheet following its end while you
-are at the end) and how it ended, its text, and the files it works on. A
+red), a command's output as it runs and how it ended, its text, and the
+files it works on. The sheet opens at the top of what it shows, the scroll
+button taking it to the end, which it then follows. A
 title of several lines (a long command) shows whole, with a copy button, at
 the top of the sheet. Previous Tool Call opens the newest call's sheet, and
 with a sheet open Previous Tool Call and Next Tool Call step to the call
@@ -928,10 +936,11 @@ is stopped, fails or ends for a limit holds the waiting prompt instead (the
 row says why), which you can send again or discard. Commands in the palette
 while an agent zone has focus: Send Prompt, Stop Agent Turn, Remove Queued
 Prompt, Send Held Prompt Again, Copy Queued Prompt, Copy Last Agent Message,
-Copy Last Code Block, Toggle Agent Thoughts, Previous Tool Call, Next Tool
-Call and Scroll Agent to Bottom (the actions `agent_submit`, `agent_cancel`,
-`agent_unqueue`, `agent_resend`, `copy_queued_prompt`,
-`copy_last_agent_message`, `copy_last_code_block`, `toggle_agent_thoughts`,
+Copy Last Code Block, Toggle Agent Thoughts, Toggle Agent Steps, Previous
+Tool Call, Next Tool Call and Scroll Agent to Bottom (the actions
+`agent_submit`, `agent_cancel`, `agent_unqueue`, `agent_resend`,
+`copy_queued_prompt`, `copy_last_agent_message`, `copy_last_code_block`,
+`toggle_agent_thoughts`, `toggle_agent_steps`,
 `agent_previous_tool_call`, `agent_next_tool_call`, `toggle_detail_notices`,
 `agent_scroll_to_bottom`; the tool call ones have no default key),
 with the zone and tab commands; the terminal's commands aren't listed there.

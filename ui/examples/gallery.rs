@@ -41,6 +41,7 @@ use brindle_ui::{
 };
 use brindle_ui::{CodeLine, CodeLineVariant, ContextLimit, ContextUsage, ContextValues, Diff, Empty, Progress, RadioGroup, RadioItem};
 use brindle_ui::{Attachment, AttachmentSize, AttachmentState, Sheet};
+use brindle_ui::{ChainOfThought, StepInset};
 use brindle_ui::{Breadcrumb, BreadcrumbItem};
 use brindle_ui::suggestion::{Suggestion, Suggestions};
 use brindle_ui::{
@@ -2229,6 +2230,49 @@ impl Gallery {
                             .flex_col()
                             .gap_3()
                             .child(thought)
+                            // Chains of thought (`agents-tool-steps`):
+                            // running and open, done and open, and closed
+                            // with a failed step.
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        ChainOfThought::new("demo-steps-running", "Working\u{2026}", true)
+                                            .running(self.motion_step % SPINNER_STEPS, (self.motion_step % 40) as f32),
+                                    )
+                                    .child(StepInset::new(true, false).child(Tool::new(
+                                        TraceIcon::Icon(Icon::FileText),
+                                        "Read build-windows.yml",
+                                        TraceStatus::Plain,
+                                    )))
+                                    .child(StepInset::new(false, true).child(Tool::new(
+                                        TraceIcon::Icon(Icon::Search),
+                                        "Search for fxc.exe",
+                                        TraceStatus::Running,
+                                    ))),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(ChainOfThought::new("demo-steps-done", "Took 3 steps", true).description("+16 \u{2212}4"))
+                                    .child(StepInset::new(true, false).child(Tool::new(
+                                        TraceIcon::Icon(Icon::FileText),
+                                        "Read build-windows.yml",
+                                        TraceStatus::Plain,
+                                    )))
+                                    .child(StepInset::new(false, false).child(
+                                        Tool::new(TraceIcon::Icon(Icon::Pencil), "Edit build-windows.yml", TraceStatus::Plain)
+                                            .summary("+16 \u{2212}4"),
+                                    ))
+                                    .child(StepInset::new(false, true).child(Tool::new(
+                                        TraceIcon::Icon(Icon::Terminal),
+                                        "cargo build",
+                                        TraceStatus::Plain,
+                                    ))),
+                            )
+                            .child(ChainOfThought::new("demo-steps-closed", "Took 2 steps, 1 failed", false).failed(true))
                             .children(plan)
                             .child(Tool::new(TraceIcon::Icon(Icon::Search), "Search for fxc.exe", TraceStatus::Pending))
                             .child(Tool::new(TraceIcon::Icon(Icon::Globe), "Fetch the Windows SDK release notes", TraceStatus::Running))
@@ -6833,7 +6877,9 @@ mod check {
         let middle = c.recorded("table-piece:middle")?;
         let last = c.recorded("table-piece:last")?;
         for (above, below) in [(first, middle), (middle, last)] {
-            ensure!((below.top() - above.bottom()).abs() <= HALF, "a gap between pieces: {above:?} {below:?}");
+            // Snapped where the reveal leaves them, two pieces can meet a
+            // pixel apart.
+            ensure!((below.top() - above.bottom()).abs() <= SNAPPED, "a gap between pieces: {above:?} {below:?}");
             ensure!((below.left() - above.left()).abs() <= HALF, "the pieces' edges differ: {above:?} {below:?}");
             ensure!((below.size.width - above.size.width).abs() <= HALF, "the pieces' widths differ: {above:?} {below:?}");
         }

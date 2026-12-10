@@ -207,12 +207,12 @@ impl RenderOnce for TraceLine {
         };
         let title = match (self.status, self.shimmer) {
             (TraceStatus::Running, Some(position)) => div()
-                .flex_1()
+                .flex_initial()
                 .min_w_0()
                 .child(Shimmer::new(crate::one_line(self.title)).position(position))
                 .into_any_element(),
             _ if self.struck => div()
-                .flex_1()
+                .flex_initial()
                 .min_w_0()
                 .overflow_hidden()
                 .whitespace_nowrap()
@@ -221,11 +221,11 @@ impl RenderOnce for TraceLine {
                 .text_color(colors.title)
                 .child(StyledText::new(crate::one_line(self.title)))
                 .into_any_element(),
-            _ => trigger_label(self.title).text_color(colors.title).into_any_element(),
+            _ => trigger_label(self.title).flex_initial().text_color(colors.title).into_any_element(),
         };
         let title = div()
             .debug_selector(|| "trace-title".into())
-            .flex_1()
+            .flex_initial()
             .min_w_0()
             .flex()
             .when_some(self.font, |d, family| d.font_family(family))
@@ -260,11 +260,13 @@ impl RenderOnce for TraceLine {
             (None, None) => None,
         };
         let foreground = t.foreground;
-        // flex items-center gap-2 py-1 text-sm.
+        // flex w-fit max-w-full items-center gap-2 py-1 text-sm: the
+        // description and chevron right after the title (OpenSpec change
+        // `agents-tool-steps`, decision 6).
         let trigger = div()
             .debug_selector(|| "trace-line".into())
             .flex()
-            .flex_1()
+            .flex_initial()
             .min_w_0()
             .items_center()
             .gap_2()
@@ -440,6 +442,15 @@ mod tests {
         assert_eq!(description.size, wide_description.size, "the description stays whole");
         assert!(title.size.width < wide_title.size.width);
         assert!(title.right() <= description.left());
+    }
+
+    /// OpenSpec change `agents-tool-steps` 2.1: a short title's trailing
+    /// parts sit right after it (`gap-2`), not at the row's far end.
+    #[test]
+    fn the_description_follows_a_short_title() {
+        let (title, description) = measure(1000., "Read main.rs");
+        assert!(title.size.width < px(200.), "the title is as wide as its text: {:?}", title.size);
+        assert_eq!(description.left() - title.right(), px(8.), "gap-2 at a 16 px rem");
     }
 
     /// The spec's "A title of several lines": one line high.

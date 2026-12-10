@@ -500,6 +500,19 @@ impl MessageScroller {
         cx.notify();
     }
 
+    /// As [`Self::reset`], but showing the list's start, away from its end
+    /// (OpenSpec change `agents-tool-steps`, decision 8): a sheet opens at
+    /// the top of what it shows, the scroll button taking it to the end.
+    pub fn reset_at_start(&mut self, count: usize, cx: &mut Context<Self>) {
+        self.state.reset(self.list_ix(count));
+        self.state.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) });
+        self.follow = Follow::Away;
+        self.top_in_view = false;
+        self.anchor = None;
+        self.revealing = None;
+        cx.notify();
+    }
+
     /// The owner's items (the top row isn't one).
     pub fn item_count(&self) -> usize {
         self.state.item_count() - usize::from(self.top_shown)
@@ -958,6 +971,30 @@ mod tests {
         redraw(&scroller, cx);
         assert_eq!(scroller.read_with(cx, |s, _| s.follow()), Follow::AtEnd);
         assert_eq!(item_bounds(&scroller, 20, cx).map(|b| f32::from(b.bottom())), Some(300.));
+    }
+
+    /// OpenSpec change `agents-tool-steps` 2.3: reset at its start, the
+    /// first item is at the top, the scroll button shows, and the last item
+    /// growing moves nothing in view; scrolled to the end, it follows.
+    #[test]
+    fn a_reset_at_the_start_shows_the_first_item() {
+        let heights = Rc::new(RefCell::new(vec![50.; 20]));
+        let (scroller, cx) = host(heights.clone());
+        cx.update(|_, cx| scroller.update(cx, |s, cx| s.reset_at_start(20, cx)));
+        redraw(&scroller, cx);
+        assert_eq!(item_bounds(&scroller, 0, cx).map(|b| f32::from(b.top())), Some(0.));
+        assert_eq!(scroller.read_with(cx, |s, _| s.follow()), Follow::Away, "the scroll button shows");
+        heights.borrow_mut()[19] = 400.;
+        cx.update(|_, cx| scroller.update(cx, |s, cx| s.splice(19..20, 1, cx)));
+        redraw(&scroller, cx);
+        assert_eq!(item_bounds(&scroller, 0, cx).map(|b| f32::from(b.top())), Some(0.), "unmoved");
+        cx.update(|_, cx| scroller.update(cx, |s, cx| s.scroll_to_end(cx)));
+        redraw(&scroller, cx);
+        assert_eq!(scroller.read_with(cx, |s, _| s.follow()), Follow::AtEnd);
+        heights.borrow_mut()[19] = 500.;
+        cx.update(|_, cx| scroller.update(cx, |s, cx| s.splice(19..20, 1, cx)));
+        redraw(&scroller, cx);
+        assert_eq!(item_bounds(&scroller, 19, cx).map(|b| f32::from(b.bottom())), Some(300.), "it follows");
     }
 
     /// Page up leaves the end and page down comes back to it.

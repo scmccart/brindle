@@ -409,17 +409,21 @@ mod tests {
         assert_eq!(fed(&mut zone, &[added(1, user("hi")), turn(TurnState::Working)]), (Some(WorkingRow::Working), Some(true)));
         assert_eq!(WorkingRow::Working.text(), "Working…");
         // A call running or pending leaves the row's words as they were
-        // (`agents-ui-reference-gaps` decision 4).
+        // (`agents-ui-reference-gaps` decision 4), but the list's row goes:
+        // the live step group's summary stands for it (`agents-tool-steps`
+        // decision 3).
         let row = fed(&mut zone, &[tool(2, "c1", "Read main.rs", ToolStatus::InProgress)]);
-        assert_eq!(row, (Some(WorkingRow::Working), None), "a call in progress");
+        assert_eq!(row, (Some(WorkingRow::Working), Some(false)), "a call in progress");
         zone.feed(&[tool(3, "c2", "Edit", ToolStatus::Pending)]);
         assert_eq!(zone.model.working_row(), Some(WorkingRow::Working), "a pending call");
         assert_eq!(fed(&mut zone, &[tool_completed(2)]).0, Some(WorkingRow::Working), "a completed call");
-        assert_eq!(fed(&mut zone, &[turn(TurnState::Blocked)]), (None, Some(false)), "a permission waits");
-        let row = fed(&mut zone, &[turn(TurnState::Working)]);
-        assert_eq!(row, (Some(WorkingRow::Working), Some(true)));
-        assert_eq!(fed(&mut zone, &[turn(TurnState::Cancelling)]), (Some(WorkingRow::Stopping), None));
+        assert_eq!(fed(&mut zone, &[turn(TurnState::Blocked)]).0, None, "a permission waits");
+        assert_eq!(fed(&mut zone, &[turn(TurnState::Working)]).0, Some(WorkingRow::Working));
+        assert_eq!(fed(&mut zone, &[turn(TurnState::Cancelling)]).0, Some(WorkingRow::Stopping));
         assert_eq!(WorkingRow::Stopping.text(), "Stopping…");
+        // The reply streams: the row comes back after it.
+        let row = fed(&mut zone, &[added(4, agent("Done."))]);
+        assert_eq!(row, (Some(WorkingRow::Stopping), Some(true)), "the reply");
         let row = fed(&mut zone, &[turn(TurnState::Ended { stop: StopReason::Cancelled })]);
         assert_eq!(row, (None, Some(false)), "the turn ended");
         assert_eq!(fed(&mut zone, &[turn(TurnState::Ended { stop: StopReason::EndTurn })]), (None, None), "unchanged");

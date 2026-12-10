@@ -42,7 +42,7 @@ use brindle_ui::{
 
 use crate::agent::commands::{Completion, CompletionKey, ItemKind, MenuRow, OptionItem, Pick, ValueTone};
 use brindle_ui::MenuEntry;
-use brindle_ui::{Breadcrumb, BreadcrumbItem};
+use brindle_ui::{Breadcrumb, BreadcrumbItem, ChainOfThought, StepInset};
 use brindle_ui::{CitationKey, Code, CodeBlock, CodeBlockSize, Diff, HoverCardState, Sheet};
 use brindle_ui::{
     Attachment as UiAttachment, AttachmentSize, ChatInset, ChatSurface, Empty, FieldError, PartSpace, chat_inset, drop_frame,
@@ -50,13 +50,13 @@ use brindle_ui::{
 
 use crate::actions::{
     AgentAttachFile, AgentCancel, AgentClearAttachments, AgentPasteImage, AgentContinue, AgentConversations, AgentNextMode, AgentOptions, AgentResend, AgentScrollToBottom, AgentSubmit, AgentUnqueue, CopyLastAgentMessage, CopyLastCodeBlock,
-    CopyQueuedPrompt, ScrollPageDown, ScrollPageUp, ScrollToBottom, ToggleAgentThoughts, ToggleDetailNotices,
+    CopyQueuedPrompt, ScrollPageDown, ScrollPageUp, ScrollToBottom, ToggleAgentSteps, ToggleAgentThoughts, ToggleDetailNotices,
     AgentDismissPlan, ToggleAgentPlan, AgentNextToolCall, AgentPreviousToolCall,
 };
 use brindle_ui::{Plan as UiPlan, PlanItem as UiPlanItem};
 use crate::agent::login::MethodOffer;
 use crate::agent::markdown::{LinkAction, link_action};
-use crate::agent::model::{ZoneSheet, CompactionTone, ShownAction,
+use crate::agent::model::{ZoneSheet, CompactionTone, Inset, ShownAction, SummaryTone,
     self as model, AgentPhase, Attached, Block, BlockBody, Draft, DraftKey, ChatModel, Earlier, LoginRow, MethodChoice, NoOffer, Offer, PlanParts, PromptStatus,
     QueueRow, Resend, ShownPart, AttachedState, TailItem, UsageLevel, ContextShown, WorkingRow, ZoneChoice, EpochSeconds,
 };
@@ -127,6 +127,11 @@ pub fn link_step(target: &str, action: LinkAction) -> LinkStep {
 /// draw one bubble, so only its outer edges are padded; every other block
 /// is padded on both.
 pub fn item_padding(block: &Block) -> (bool, bool) {
+    // A step of an open group: its inset sets it apart (OpenSpec change
+    // `agents-tool-steps`, decision 5), so its border meets the next's.
+    if let Inset::Step { .. } = block.inset {
+        return (false, false);
+    }
     match &block.body {
         BlockBody::UserText { .. } | BlockBody::AgentPart { .. } | BlockBody::Attached { .. } => {
             let edges = bubble_part(block.part, block.last).edges();
@@ -139,6 +144,8 @@ pub fn item_padding(block: &Block) -> (bool, bool) {
         | BlockBody::Failure { .. }
         | BlockBody::Relayed { .. }
         | BlockBody::Compaction { .. } => (true, true),
+        // An open group's first step's inset sets it apart from its summary.
+        BlockBody::Steps { open, .. } => (true, !open),
     }
 }
 
@@ -596,7 +603,8 @@ pub fn part_gap(block: &Block) -> PartGap {
         | BlockBody::Relayed { .. }
         | BlockBody::Notice { .. }
         | BlockBody::Failure { .. }
-        | BlockBody::Compaction { .. } => PartGap::Block,
+        | BlockBody::Compaction { .. }
+        | BlockBody::Steps { .. } => PartGap::Block,
     }
 }
 
@@ -1044,7 +1052,10 @@ impl AgentView {
             self.sheet_for = sheet;
             self.sheet_items = items;
             let count = self.sheet_items.len();
-            self.sheet_scroller.update(cx, |scroller, cx| scroller.reset(count, cx));
+            // A sheet opens at the top of what it shows, a running call's
+            // output growing below (OpenSpec change `agents-tool-steps`,
+            // decision 8).
+            self.sheet_scroller.update(cx, |scroller, cx| scroller.reset_at_start(count, cx));
         } else if items != self.sheet_items {
             let from = self.sheet_items.iter().zip(&items).take_while(|(old, new)| old == new).count();
             let (old, new) = (self.sheet_items.len(), items.len());
@@ -1755,6 +1766,11 @@ impl AgentView {
         self.agent.update(cx, |agent, cx| agent.toggle_thoughts(cx));
     }
 
+    /// `toggle_agent_steps` (OpenSpec change `agents-tool-steps`).
+    fn toggle_steps(&mut self, _: &ToggleAgentSteps, _: &mut Window, cx: &mut Context<Self>) {
+        self.agent.update(cx, |agent, cx| agent.toggle_steps(cx));
+    }
+
     fn toggle_detail_notices(&mut self, _: &ToggleDetailNotices, _: &mut Window, cx: &mut Context<Self>) {
         self.agent.update(cx, |agent, cx| agent.toggle_detail_notices(cx));
     }
@@ -1999,6 +2015,11 @@ fn render_block(view: &WeakEntity<AgentView>, ix: usize, cx: &mut App) -> gpui::
         ),
     );
     let (top, bottom) = item_padding(&block);
+    // An open step group's steps, each inset on its own (decision 5).
+    let body = match block.inset {
+        Inset::Step { first, last } => StepInset::new(first, last).child(body).into_any_element(),
+        Inset::None => body,
+    };
     chat_inset(ChatInset::Item { top, bottom }).child(body).into_any_element()
 }
 
@@ -2313,6 +2334,27 @@ fn block_element(
                 })
                 .into_any_element()
         }
+        // A run of steps' summary (OpenSpec change `agents-tool-steps`): AI
+        // Elements' Chain of Thought, running on the motion clock while it
+        // stands for the working row; a press opens or closes the group.
+        BlockBody::Steps { title, description, tone, open, key } => {
+            let key = *key;
+            let summary = ChainOfThought::new(id("steps"), title.clone(), *open)
+                .when_some(description.clone(), |summary, description| summary.description(description))
+                .on_toggle(move |_, _, cx| {
+                    view.update(cx, |view, cx| view.agent.update(cx, |agent, cx| agent.toggle_step_group(key, cx))).ok();
+                });
+            match tone {
+                SummaryTone::Running => {
+                    let (step, position) = motion.running(title);
+                    summary.running(step, position)
+                }
+                SummaryTone::Waiting => summary.waiting(),
+                SummaryTone::Failed => summary.failed(true),
+                SummaryTone::Done => summary,
+            }
+            .into_any_element()
+        }
         BlockBody::Notice { level, text } => {
             let (icon, destructive) = notice_marker(*level);
             Marker::new(text.clone())
@@ -2625,6 +2667,7 @@ impl Render for AgentView {
             .on_action(cx.listener(Self::copy_last))
             .on_action(cx.listener(Self::copy_last_code))
             .on_action(cx.listener(Self::toggle_thoughts))
+            .on_action(cx.listener(Self::toggle_steps))
             .on_action(cx.listener(Self::previous_tool_call))
             .on_action(cx.listener(Self::next_tool_call))
             .on_action(cx.listener(Self::toggle_detail_notices))

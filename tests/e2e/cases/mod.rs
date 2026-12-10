@@ -150,6 +150,7 @@ fn unix() -> Vec<Case> {
         display("agent-permission-style", agent::permission_style).needs_fake_agent(),
         display("agent-ai-elements", agent::ai_elements).needs_fake_agent(),
         display("agent-relayed", agent::relayed).needs_fake_agent(),
+        display("agent-steps", agent::steps).needs_fake_agent(),
         display("agent-citation", agent::citation).needs_fake_agent(),
         display("agent-tool-diff", agent::tool_diff).needs_fake_agent(),
         display("agent-tool-theme", agent::tool_theme).needs_fake_agent(),

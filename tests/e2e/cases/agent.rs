@@ -650,6 +650,39 @@ pub fn relayed(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
+/// Two tool calls and the reply after them are a step group closed by the
+/// reply (OpenSpec change `agents-tool-steps`, task 5.1): the dump's
+/// `--- steps` line comes before the first call's entry, closed and
+/// summed, and both calls are still listed.
+pub fn steps(ctx: &Ctx) -> Result<Outcome> {
+    let profile = Script::ready(&ctx.dir.join("steps.jsonl"))
+        .step("expect session/prompt")
+        .step(update(r#"{"sessionUpdate":"tool_call","toolCallId":"c1","title":"Read main.rs","kind":"read","status":"completed"}"#))
+        .step(update(r#"{"sessionUpdate":"tool_call","toolCallId":"c2","title":"Run ls","kind":"execute","status":"failed"}"#))
+        .step(says("Done."))
+        .step(stop("end_turn"))
+        .profile(ctx, "steps")?;
+    let out = Run::new(ctx, "run")
+        .config(&profile)
+        .agent("Fake")
+        .first_prompt("go")
+        .wait_for(ENDED)
+        .dump_when("steps key=")
+        .dump_at(6.0)
+        .run()?;
+    waited(&out)?;
+    let lines = &out.dump.agent;
+    let at = lines.iter().position(|line| line.contains("steps key=")).ok_or_else(|| format!("no steps line in {lines:?}"))?;
+    ensure!(
+        lines[at].ends_with("steps key=2 open=false title=\"Took 2 steps, 1 failed\""),
+        "the group's line: {:?}",
+        lines[at]
+    );
+    ensure!(lines.get(at + 1).is_some_and(|line| line.contains("entry 2 tool")), "the first call follows it: {lines:?}");
+    ensure!(lines.iter().any(|line| line.contains("entry 3 tool")), "the second call is listed: {lines:?}");
+    Ok(Outcome::Pass)
+}
+
 /// A `resource_link` in an agent's message is a citation (OpenSpec change
 /// `agents-ui-reference-gaps`, decision 3): it dumps as a `--- citation`
 /// line labelled by its host, acting as a link, and the message's text

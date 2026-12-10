@@ -457,6 +457,18 @@ rule, not a convenience.
     `.running(step, position)` draws a spinner and `Thinking` shimmering,
     otherwise `circle-check` and `Thought`; the owner holds `open` and
     flips it from `on_toggle`.
+  - `ChainOfThought` and `StepInset` (`components/chain_of_thought.rs`,
+    AI Elements' Chain of Thought): the summary `TraceLine` of a run of
+    steps, collapsible, its icon a spinner with its title shimmering while
+    `.running(step, position)`, `circle-alert` in `destructive` when
+    `.failed`, `circle-dot` while `.waiting`, else `circle-check`, an
+    optional muted `.description` (`+16 −4`); the owner holds `open` and
+    flips it from `on_toggle`, and a press moves no focus. `StepInset`
+    is the open content's inset (`mt-2 mb-1 ml-[calc(--spacing(2)-1px)]
+    border-l pr-1 pl-4`) round one step. Constraint: in a virtualized
+    list each step is an item of its own, so each is wrapped in its own
+    `StepInset` (`first` takes `mt-2`, `last` `mb-1`, outside the border),
+    and consecutive insets' borders meet into one line.
   - `Tool`: a `TraceLine` for one tool call: the owner's icon
     (`TraceIcon`), the title on one line (`one_line`) cut with an
     ellipsis, an optional `.summary` as its description, kept whole, and a
@@ -543,6 +555,8 @@ rule, not a convenience.
     with an ellipsis, a muted description kept whole, and a
     `TraceStatus` (`Plain`, `Running` with a shimmering title, `Pending`
     at half strength, `Error` in `destructive`; `trace_colors` decides).
+    The title is as wide as its text (shrinking to fit) and the
+    description, chevron and `action`s follow it at `gap-2`, always shown.
     With an `open` state it is a collapsible's trigger: a chevron, a press
     asks the owner to flip it, and `action`s sit beside it, outside the
     part a press flips. `TraceContent` is the open content (indented after
@@ -1357,6 +1371,8 @@ the additions listed for it.
   `DropdownMenuShortcut`'s place and look, the highlight's foreground
   while highlighted (a recommended model or effort's `Recommended`,
   `agents-air-extensions`).
+- `ChainOfThought::waiting` (agents-tool-steps): a run held on the
+  person's answer, drawn with `circle-dot` and no motion.
 - `FooterTone::Destructive` (G22): a footer select's value
   (`FooterItem::Select`'s `tone`) in the destructive colour, its label
   muted (an agent's full access mode, `agents-air-extensions`).
