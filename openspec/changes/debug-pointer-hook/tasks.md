@@ -53,7 +53,7 @@ The saved WIP patch (`~/.cache/claude-tasks/brindle/agents-markdown/section-5a-w
 
 ## 8. Follow-up
 
-- [ ] 8.1 Write the proposal-only OpenSpec change `debug-scroll-hook`: a `--scroll` step sending `PlatformInput::Scroll` through the same runner, at a cell or an element, and which wheel checks on the manual list it would move. Verify `openspec validate debug-scroll-hook --strict` passes.
+- [x] 8.1 Write the proposal-only OpenSpec change `debug-scroll-hook`: a `--scroll` step sending `PlatformInput::Scroll` through the same runner, at a cell or an element, and which wheel checks on the manual list it would move. Verify `openspec validate debug-scroll-hook --strict` passes.
 
 ## Workflow follow-up
 
