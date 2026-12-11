@@ -676,6 +676,7 @@ impl Session {
                     }
                     .keeping(super::kept::spawn_store(spawn))
                     .offering(spawn.terminals.then_some(&spawn.env))
+                    .reading(&spawn.env)
                     .suggesting(spawn.suggestions),
                 )),
                 0,

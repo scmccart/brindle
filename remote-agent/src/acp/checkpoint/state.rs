@@ -6,8 +6,10 @@ use brindle_remote_protocol::client::{StartingOption, Suggestions};
 use brindle_remote_protocol::serde_json::{self, Map, Value, json};
 use brindle_transcript::{
     Attachment, Continuation, Conversation, Entry, EntryId, Event, ITEM_LIMIT, LoginMethod,
-    MAX_OPTIONS, Plan, ReplayRef, TEXT_CHUNK, ToolItem, Transcript,
+    MAX_OPTIONS, MAX_PATH, Plan, ReplayRef, TEXT_CHUNK, ToolItem, Transcript,
 };
+
+use crate::agent_files::Source;
 
 use crate::acp::dialect::{Dialect, Unsupported};
 use crate::acp::envelope::Id;
@@ -210,6 +212,22 @@ pub(super) fn write_state(
     }
     if session.pending_clear {
         state.value("pending_clear", &json!(true))?;
+    }
+    // Whose files beside the agent are read, and where each source keeps
+    // them (OpenSpec change `agents-usage-codex`, decision 7): small, so
+    // whole in every record, each left out when unset, so a state written
+    // before reads as an agent whose files aren't read, from the core's
+    // own home. `files_home` is a map by source, so another source joins
+    // it, written once resolved even when empty (no source has a home).
+    if let Some(source) = session.files_source {
+        state.value("files_source", &source.key().into())?;
+    }
+    if let Some(files_home) = &session.files_home {
+        let homes: Map<String, Value> = files_home
+            .iter()
+            .map(|(source, home)| (source.key().to_owned(), Value::from(home.as_str())))
+            .collect();
+        state.value("files_home", &Value::Object(homes))?;
     }
     // Left out when on (`agents-air-extensions`, decision 8).
     if session.suggestions == Suggestions::Off {
@@ -845,6 +863,7 @@ pub(super) fn restore(
     };
     let (lists, chose, closes) = (flag("lists")?, flag("chose")?, flag("closes")?);
     let pending_clear = flag("pending_clear")?;
+    let (files_source, files_home) = restore_files(state)?;
     let suggestions = if flag("suggestions_off")? { Suggestions::Off } else { Suggestions::On };
     let mut keys = BTreeMap::new();
     if let Some(stored) = state.get("option_keys") {
@@ -1023,7 +1042,42 @@ pub(super) fn restore(
         restoring,
         terminals,
         dismissed,
+        files_source,
+        files_home,
+        files_omitted: BTreeMap::new(),
     })
+}
+
+/// The state's `files_source` and `files_home` (OpenSpec change
+/// `agents-usage-codex`, decision 7): `files_source` absent, none;
+/// `files_home` absent, unresolved (a state written before this change),
+/// and present, resolved, a source missing from it having none. A source
+/// this build doesn't know (a newer core's) is read as none, and its home
+/// skipped, so a downgrade adopts the session reading nothing of it; a
+/// value of the wrong type, or a home past `MAX_PATH`, is refused.
+#[allow(clippy::type_complexity)]
+fn restore_files(
+    state: &Map<String, Value>,
+) -> Result<(Option<Source>, Option<BTreeMap<Source, String>>), Unreadable> {
+    let files_source = match state.get("files_source") {
+        None => None,
+        Some(Value::String(key)) => Source::from_key(key),
+        Some(_) => return Err(Unreadable::Field { name: "files_source" }),
+    };
+    let Some(homes) = state.get("files_home") else {
+        return Ok((files_source, None));
+    };
+    let mut files_home = BTreeMap::new();
+    for (key, home) in object(homes, "files_home")? {
+        let home = home
+            .as_str()
+            .filter(|home| home.len() <= MAX_PATH)
+            .ok_or(Unreadable::Field { name: "files_home" })?;
+        if let Some(source) = Source::from_key(key) {
+            files_home.insert(source, home.to_owned());
+        }
+    }
+    Ok((files_source, Some(files_home)))
 }
 
 /// Kept option values as the state's array (`agents-option-restore`).
@@ -1374,7 +1428,7 @@ mod tests {
     use brindle_remote_protocol::serde_json::{self, json};
     use brindle_transcript::{AgentState, Exit, HoldReason, Slot, StartStage};
 
-    use crate::acp::reduce::{BAD_RUN_QUIET, Command, Input, step};
+    use crate::acp::reduce::{BAD_RUN_QUIET, Command, FilesHome, Input, step};
 
     use super::super::harness::*;
     use super::super::*;
@@ -2987,5 +3041,69 @@ mod tests {
         let mut state = good;
         state["phase"].as_object_mut().map(|phase| phase.remove("restoring"));
         refused(&state, "restoring");
+    }
+
+    /// A Codex agent ready, its files read from `/home/u/.codex/sessions`
+    /// (`agents-usage-codex`, decision 7).
+    fn codex_agent() -> Agent {
+        let mut agent = Agent::new();
+        agent.s.set_files_home([(Source::Codex, "/home/u/.codex/sessions".to_owned())].into());
+        agent.step(Input::Spawned);
+        agent.feed(&result(1, json!({"protocolVersion": 1,
+            "agentInfo": {"name": "@agentclientprotocol/codex-acp", "title": "Codex", "version": "2.13.0"}})));
+        agent.feed(&result(2, json!({"sessionId": "s1"})));
+        agent
+    }
+
+    #[test]
+    fn whose_files_are_read_and_where_round_trip() {
+        let agent = codex_agent();
+        let (state, _) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        assert_eq!(state["files_source"], json!("codex"));
+        assert_eq!(state["files_home"], json!({"codex": "/home/u/.codex/sessions"}));
+        let back = agent.round_trip();
+        assert_eq!(back, agent.s);
+        assert_eq!(back.files_home(Source::Codex), FilesHome::Resolved(Some("/home/u/.codex/sessions")));
+        // Left out when unset, so a state written before reads as an agent
+        // whose files aren't read, from the core's own home.
+        let ready = Agent::ready();
+        let (state, _) = state_of(&encode(&ready.s).expect("it fits").bytes);
+        assert!(state.get("files_source").is_none() && state.get("files_home").is_none());
+        assert_eq!(ready.round_trip(), ready.s);
+        assert_eq!(ready.round_trip().files_home(Source::Codex), FilesHome::Unresolved);
+        // Resolved to none (a relative `CODEX_HOME`): kept as such, so a
+        // new core reads nothing rather than its own home.
+        let mut none = codex_agent();
+        none.s.set_files_home(BTreeMap::new());
+        let (state, _) = state_of(&encode(&none.s).expect("it fits").bytes);
+        assert_eq!(state["files_home"], json!({}));
+        assert_eq!(none.round_trip().files_home(Source::Codex), FilesHome::Resolved(None));
+    }
+
+    #[test]
+    fn a_source_a_newer_core_wrote_reads_as_none_and_a_bad_one_doesnt_read() {
+        let agent = codex_agent();
+        let (good, partial) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        let mut state = good.clone();
+        state["files_source"] = json!("copilot");
+        state["files_home"] = json!({"codex": "/c", "copilot": "/p"});
+        let decoded = decode(&rebuild(&state, &partial), agent.now).expect("it reads");
+        assert_eq!(decoded.files_source, None);
+        assert_eq!(decoded.files_home, Some([(Source::Codex, "/c".to_owned())].into()));
+        let refused = |state: &Value, name: &'static str| {
+            assert_eq!(decode(&rebuild(state, &partial), agent.now), Err(Unreadable::Field { name }), "{name}");
+        };
+        let mut state = good.clone();
+        state["files_source"] = json!(7);
+        refused(&state, "files_source");
+        let mut state = good.clone();
+        state["files_home"] = json!(["/c"]);
+        refused(&state, "files_home");
+        let mut state = good.clone();
+        state["files_home"] = json!({"codex": 7});
+        refused(&state, "files_home");
+        let mut state = good;
+        state["files_home"] = json!({"codex": "x".repeat(MAX_PATH + 1)});
+        refused(&state, "files_home");
     }
 }
