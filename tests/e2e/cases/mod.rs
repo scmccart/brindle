@@ -16,6 +16,7 @@ mod attach;
 mod cards;
 mod clipboard;
 mod dump;
+mod icon;
 mod images;
 mod instance;
 mod links;
@@ -116,6 +117,11 @@ fn unix() -> Vec<Case> {
         display("palette-fits-window", palette::fits_window),
         display("reload-theme-attached", reload::theme_attached),
         display("reload-config-findings", reload::config_findings),
+        Case::headless("app-icon-install", icon::install),
+        display("app-icon-follows-config", icon::follows_config),
+        display("app-icon-not-installed", icon::not_installed),
+        display("app-icon-preview", icon::preview),
+        display("app-icon-shipped", icon::shipped_icon),
         display("zones-restore", zones::restore),
         display("zones-header-colors", zones::header_colors),
         display("zones-mixed-restore", mixed::mixed_restore).needs_fake_agent(),
