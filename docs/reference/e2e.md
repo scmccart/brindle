@@ -78,6 +78,10 @@ What it can't show, so those cases stay in e2e: pixels (nothing is rasterized an
 - `BRINDLE_E2E_DISPLAY` picks the X display (default `:0`).
 - `BRINDLE_REMOTE_E2E_REQUIRED=1`, `BRINDLE_E2E_SWITCHES_REQUIRED=1`, `BRINDLE_FAKE_ACP_AGENT`: below.
 
+## Pointer steps
+
+A case presses through Brindle's pointer steps (`docs/reference/debug-hooks.md`; OpenSpec change `debug-pointer-hook`), never OS input. `Run::hover`, `press`, `release`, `click`, `right_click` and `double_click` take either position form, a cell (`ctrl-3,0`) or an element (`@tab:1`); `Run::hover_element`, `click_element`, `right_click_element`, `double_click_element`, `press_element` and `release_element` add the `@` after any modifiers (`click_element("ctrl-link:2.0.0")` is `--click ctrl-@link:2.0.0`, through `element_pos`). A run with an element step gets `--- hit` lines in its dump: `Dump::hit(NAME)` is the named element's rectangle when it shows. A pointer step that pressed nothing fails the run, naming it and the dump file (`pointer_miss_failure`), unless the run called `Run::expect_miss()`; the case then reads `Dump::pointer_misses()` (`(POS, reason)` pairs). The parsers and `element_pos` are checked by the self-test's `pointer steps`.
+
 ## Waits
 
 Every wait a case makes goes through `tests/e2e/wait.rs`'s `Scale` (`ctx.scale()`, `Copy` so a `call_at` closure can carry it: `secs`, `poll`, `eventually`, `observe_for`), so its limit stretches with `BRINDLE_E2E_SLOW` and a passing run never reaches it; a delay in a pane's shell waits for a file the case creates (`Gate` in `cases/mod.rs`) rather than sleeping. An offset measured against one of Brindle's own unscaled limits isn't a test delay: it is written unscaled, through `Run::dump_after_last_step`, with the limit named beside it. `Scale::poll` and `eventually`, a run's wait for Brindle's exit, the capture's window waits and the server stop's wait for its roles check at once, then after 10 ms, doubling to every 100 ms (`common::Backoff`); `observe_for` samples every 100 ms for its whole window.

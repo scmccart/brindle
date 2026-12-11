@@ -197,6 +197,9 @@ pub struct Run<'a> {
     expect_exit: bool,
     /// A timeline call kills Brindle, so it prints no dump.
     expect_killed: bool,
+    /// A pointer step may press nothing (`--- pointer-step missed`):
+    /// without it, a miss fails the run ([`Run::expect_miss`]).
+    expect_miss: bool,
     steps: Vec<String>,
     env: Vec<(String, String)>,
     timeline: Vec<(f64, Event)>,
@@ -243,6 +246,23 @@ pub enum Stdin {
 /// The case server's sessions as `brindle-remote list` prints them
 /// (`id<TAB>pid<TAB>attached|detached<TAB>…`), as `(id, attached)`. Empty
 /// while no core runs: `list` never starts one.
+/// An element step's position: `@` put after the modifiers of
+/// `[MODS-]NAME[+FX,FY]` (`ctrl-link:2.0.0` is `ctrl-@link:2.0.0`). A
+/// modifier is a leading word from Brindle's list followed by `-`.
+pub fn element_pos(name: &str) -> String {
+    let mut mods = String::new();
+    let mut rest = name;
+    while let Some((word, after)) = rest.split_once('-') {
+        if !matches!(word, "ctrl" | "control" | "shift" | "alt" | "super" | "platform") {
+            break;
+        }
+        mods.push_str(word);
+        mods.push('-');
+        rest = after;
+    }
+    format!("{mods}@{rest}")
+}
+
 pub fn listed_sessions(ctx: &Ctx) -> Result<Vec<(String, bool)>> {
     let out = Command::new(&ctx.helper)
         .arg("list")
@@ -335,6 +355,7 @@ impl<'a> Run<'a> {
             extra_config: String::new(),
             expect_exit: false,
             expect_killed: false,
+            expect_miss: false,
             steps: Vec::new(),
             env: Vec::new(),
             timeline: Vec::new(),
@@ -473,6 +494,65 @@ impl<'a> Run<'a> {
     /// through the window's dispatch (`--release`).
     pub fn release(mut self, pos: &str) -> Self {
         self.steps.extend(["--release".to_string(), pos.to_string()]);
+        self
+    }
+
+    /// Presses and releases the left button on `pos`, a cell or `@NAME`
+    /// (`--click`).
+    pub fn click(mut self, pos: &str) -> Self {
+        self.steps.extend(["--click".to_string(), pos.to_string()]);
+        self
+    }
+
+    /// Presses and releases the right button on `pos` (`--right-click`).
+    pub fn right_click(mut self, pos: &str) -> Self {
+        self.steps.extend(["--right-click".to_string(), pos.to_string()]);
+        self
+    }
+
+    /// Clicks the left button on `pos` twice, the second with a click
+    /// count of 2 (`--double-click`).
+    pub fn double_click(mut self, pos: &str) -> Self {
+        self.steps.extend(["--double-click".to_string(), pos.to_string()]);
+        self
+    }
+
+    /// [`Run::hover`] on the element named `name` (`[MODS-]NAME[+FX,FY]`
+    /// becomes `[MODS-]@NAME[+FX,FY]`; `ctrl-link:2.0.0`).
+    pub fn hover_element(self, name: &str) -> Self {
+        self.hover(&element_pos(name))
+    }
+
+    /// [`Run::click`] on the element named `name`.
+    pub fn click_element(self, name: &str) -> Self {
+        self.click(&element_pos(name))
+    }
+
+    /// [`Run::right_click`] on the element named `name`.
+    pub fn right_click_element(self, name: &str) -> Self {
+        self.right_click(&element_pos(name))
+    }
+
+    /// [`Run::double_click`] on the element named `name`.
+    pub fn double_click_element(self, name: &str) -> Self {
+        self.double_click(&element_pos(name))
+    }
+
+    /// [`Run::press`] on the element named `name`.
+    pub fn press_element(self, name: &str) -> Self {
+        self.press(&element_pos(name))
+    }
+
+    /// [`Run::release`] on the element named `name`.
+    pub fn release_element(self, name: &str) -> Self {
+        self.release(&element_pos(name))
+    }
+
+    /// The run expects a pointer step to press nothing: its dump's
+    /// `--- pointer-step missed` lines don't fail it (the case checks them
+    /// through [`Dump::pointer_misses`]).
+    pub fn expect_miss(mut self) -> Self {
+        self.expect_miss = true;
         self
     }
 
@@ -820,6 +900,9 @@ impl<'a> Run<'a> {
         if let Some(why) = dump_when_failure(&dump, dump_secs, self.label) {
             return Err(why);
         }
+        if let Some(why) = pointer_miss_failure(&dump, self.expect_miss, self.label) {
+            return Err(why);
+        }
         if self.expect_killed {
             ensure!(!status.success(), "Brindle exited by itself ({status}); see {}.log", self.label);
             return Ok(Output { dump, image });
@@ -836,6 +919,16 @@ impl<'a> Run<'a> {
         ensure!(dump.size.is_some() || !dump.agent.is_empty(), "no screen or agent zone in the dump; see {}.log", self.label);
         Ok(Output { dump, image })
     }
+}
+
+/// Why a run whose pointer step pressed nothing fails, naming the steps and
+/// the dump file; `None` with no miss, or when the run expects one
+/// ([`Run::expect_miss`]).
+pub fn pointer_miss_failure(dump: &Dump, expected: bool, label: &str) -> Option<String> {
+    (!expected && !dump.pointer_misses.is_empty()).then(|| {
+        let misses: Vec<String> = dump.pointer_misses.iter().map(|(pos, reason)| format!("{pos} ({reason})")).collect();
+        format!("a pointer step pressed nothing: {}; see {label}.dump", misses.join(", "))
+    })
 }
 
 /// Why a run whose `--dump-when` texts didn't show by the deadline
@@ -1016,6 +1109,12 @@ pub struct Dump {
     /// The steps not started when the dump was taken (`--- steps unstarted
     /// N`; none when every step started).
     pub steps_unstarted: usize,
+    /// The named elements of the last frame, in a run with an element step
+    /// (`--- hit NAME rect=X,Y,W,H[ hidden]`): name, rectangle, hidden.
+    pub hits: Vec<(String, Rect, bool)>,
+    /// The pointer steps that pressed nothing (`--- pointer-step missed
+    /// "POS" reason=WORD`): the step's position and the reason.
+    pub pointer_misses: Vec<(String, String)>,
     /// The `--dump-when` texts that didn't show by the deadline
     /// (`--- dump-when timeout "TEXT"`).
     pub dump_when_timeouts: Vec<String>,
@@ -1057,7 +1156,45 @@ fn parse_input(rest: &str) -> Option<Input> {
     Some(Input { text, cursor: cursor.parse().ok()?, selection: (start.parse().ok()?, end.parse().ok()?) })
 }
 
+/// A named element's painted rectangle, in logical window pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rect {
+    pub x: i64,
+    pub y: i64,
+    pub w: i64,
+    pub h: i64,
+}
+
+/// `tab:0 rect=0,0,120,34[ hidden]`
+fn parse_hit(rest: &str) -> Option<(String, Rect, bool)> {
+    let (name, rect) = rest.rsplit_once(" rect=")?;
+    let (rect, hidden) = match rect.strip_suffix(" hidden") {
+        Some(rect) => (rect, true),
+        None => (rect, false),
+    };
+    let numbers: Vec<i64> = rect.split(',').map(str::parse).collect::<std::result::Result<_, _>>().ok()?;
+    let [x, y, w, h] = numbers[..] else { return None };
+    Some((name.to_string(), Rect { x, y, w, h }, hidden))
+}
+
+/// `"@confirm:cancel" reason=absent`
+fn parse_miss(rest: &str) -> Option<(String, String)> {
+    let (pos, reason) = rest.rsplit_once(" reason=")?;
+    Some((unquote(pos)?, reason.to_string()))
+}
+
 impl Dump {
+    /// The rectangle of the element named `name` in the last frame, when
+    /// it was painted and shows.
+    pub fn hit(&self, name: &str) -> Option<Rect> {
+        self.hits.iter().find(|(hit, _, hidden)| hit == name && !hidden).map(|(_, rect, _)| *rect)
+    }
+
+    /// The pointer steps that pressed nothing, as `(POS, reason)`.
+    pub fn pointer_misses(&self) -> &[(String, String)] {
+        &self.pointer_misses
+    }
+
     pub fn parse(text: &str) -> Dump {
         let mut dump = Dump::default();
         let mut screen = Vec::new();
@@ -1107,6 +1244,12 @@ impl Dump {
                 in_screen = false;
             } else if let Some(rest) = line.strip_prefix("--- steps unstarted ") {
                 dump.steps_unstarted = rest.parse().unwrap_or(usize::MAX);
+                in_screen = false;
+            } else if let Some(rest) = line.strip_prefix("--- hit ") {
+                dump.hits.extend(parse_hit(rest));
+                in_screen = false;
+            } else if let Some(rest) = line.strip_prefix("--- pointer-step missed ") {
+                dump.pointer_misses.extend(parse_miss(rest));
                 in_screen = false;
             } else if let Some(rest) = line.strip_prefix("--- status ") {
                 dump.status.push(rest.to_string());
@@ -1474,6 +1617,53 @@ pub fn self_test_list() -> Result {
     ensure!(panic_message(&*Box::new("boom") as &(dyn std::any::Any + Send)) == "boom", "a str payload");
     ensure!(panic_message(&*Box::new(String::from("bang")) as &(dyn std::any::Any + Send)) == "bang", "a String payload");
     ensure!(panic_message(&*Box::new(7_u8) as &(dyn std::any::Any + Send)).contains("isn't text"), "another payload");
+    Ok(())
+}
+
+/// The pointer helpers' arguments, and the `--- hit` and miss lines'
+/// parsers (`debug-pointer-hook`, task 6.1).
+pub fn self_test_pointer() -> Result {
+    for (name, pos) in [
+        ("tab:0", "@tab:0"),
+        ("ctrl-link:2.0.0", "ctrl-@link:2.0.0"),
+        ("ctrl-shift-2/stop", "ctrl-shift-@2/stop"),
+        ("new-tab", "@new-tab"),
+        ("shift-new-tab", "shift-@new-tab"),
+        ("backdrop+0.02,0.02", "@backdrop+0.02,0.02"),
+        ("settings-row:my-shell", "@settings-row:my-shell"),
+    ] {
+        ensure!(element_pos(name) == pos, "element_pos({name:?}) = {:?}, not {pos:?}", element_pos(name));
+    }
+    let dump = Dump::parse(
+        "--- tab 1 \"bash\" (active)\n--- screen 2x1 mode TermMode(SHOW_CURSOR)\nhi\n\
+         --- hit 2/stop rect=10,21,30,40\n--- hit entry:3 rect=0,-5,10,0 hidden\n--- hit tab:0 rect=0,0,100,20\n\
+         --- motion stopped\n--- focus terminal modality=pointer\n--- wait-for timeout \"x\"\n\
+         --- pointer-step missed \"@confirm:cancel\" reason=absent\n\
+         --- pointer-step missed \"ctrl-@settings-row:a \\\"b\\\"\" reason=ambiguous\n--- steps unstarted 1\n",
+    );
+    ensure!(dump.screen == ["hi"], "the hit lines end the screen: {:?}", dump.screen);
+    ensure!(dump.hit("2/stop") == Some(Rect { x: 10, y: 21, w: 30, h: 40 }), "hits {:?}", dump.hits);
+    ensure!(dump.hit("tab:0") == Some(Rect { x: 0, y: 0, w: 100, h: 20 }), "hits {:?}", dump.hits);
+    ensure!(dump.hit("entry:3").is_none() && dump.hits.len() == 3, "a hidden hit isn't one: {:?}", dump.hits);
+    ensure!(dump.hits[1] == ("entry:3".to_string(), Rect { x: 0, y: -5, w: 10, h: 0 }, true), "hits {:?}", dump.hits);
+    ensure!(
+        dump.pointer_misses()
+            == [
+                ("@confirm:cancel".to_string(), "absent".to_string()),
+                ("ctrl-@settings-row:a \"b\"".to_string(), "ambiguous".to_string())
+            ],
+        "misses {:?}",
+        dump.pointer_misses()
+    );
+    ensure!(dump.wait_timeouts == ["x"] && dump.steps_unstarted == 1, "the lines around them still parse");
+    ensure!(pointer_miss_failure(&dump, true, "run").is_none(), "an expected miss passes");
+    let why = pointer_miss_failure(&dump, false, "run").unwrap_or_default();
+    ensure!(why.contains("@confirm:cancel (absent)") && why.contains("run.dump"), "{why}");
+    let clean = Dump::parse("--- screen 2x1 mode TermMode(SHOW_CURSOR)\nhi\n--- focus terminal modality=keyboard\n");
+    ensure!(clean.hits.is_empty() && pointer_miss_failure(&clean, false, "run").is_none(), "no hits, no misses");
+    // In a menu, a hit line isn't one of its rows.
+    let menu = Dump::parse("--- menu items=A|B highlighted=0\nA\nB\n--- hit menu-item:0 rect=1,2,3,4\n--- focus menu modality=pointer\n");
+    ensure!(menu.menu.len() == 3 && menu.hit("menu-item:0").is_some(), "menu {:?} hits {:?}", menu.menu, menu.hits);
     Ok(())
 }
 

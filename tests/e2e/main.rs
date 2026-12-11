@@ -397,6 +397,7 @@ fn self_test() -> i32 {
         ("scaled waits", wait::self_test),
         ("dump after the last step", brindle::self_test_dump_after_last_step),
         ("dump parsing", brindle::self_test_dump),
+        ("pointer steps", brindle::self_test_pointer),
         ("ready-paced runs", brindle::self_test_ready),
         ("session listing", brindle::self_test_list),
         ("cell rectangles", capture::self_test),
