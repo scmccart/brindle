@@ -45,7 +45,7 @@ Each task puts its decisions in a pure function in the module named, with unit t
 - [x] 4.1 Run `cargo test --workspace` and `cargo clippy --locked --workspace --all-targets -- -D warnings`; verify both pass, and that `cargo test -p brindle --test architecture` passes with the new checks.
 - [x] 4.2 Run `scripts/with-xvfb cargo run -p brindle-ui --example gallery -- --check` (a private display, so no window on the desktop and no asking; on a desktop, ask first) and verify every check reports `ok`, so the id and constructor changes broke no pointer or key behaviour.
 - [x] 4.3 Propose the follow-ups as proposal-only OpenSpec changes, each with a `proposal.md` only (and `skip_specs: true` in its `.openspec.yaml` until its specs are written): `terminal-screen-text`, `agent-response-semantics` and `ui-alert-dialog`. Verify `openspec validate <name>` accepts each.
-- [ ] 4.4 Hand the user the manual check sheet (`docs/manual-checks/accessibility.md`) with `scripts/run-throwaway.sh` and `scripts/run-throwaway.ps1`, and list it in the PR body (`testing R16`).
+- [x] 4.4 Hand the user the manual check sheet (`docs/manual-checks/accessibility.md`) with `scripts/run-throwaway.sh` and `scripts/run-throwaway.ps1`, and list it in the PR body (`testing R16`).
 
 ## Workflow follow-up
 
