@@ -78,6 +78,7 @@ Every line of production code in these is pure. `the_pure_modules_read_nothing_a
 | `src/tab_note.rs` | terminal notice-line formatting (`line`, stripping C0/C1 controls) and repeat suppression (`NoteGate`) |
 | `src/session_env/mod.rs` | child and merged session environments (`child_env`, `merged_env`, `merge_environment`) for terminals, agents, and relay spawns |
 | `src/zone_feed/events.rs` | the shared event gate (`EventGate`, `EVENT_MARKS`), admitting, merging, and dropping side events at high/low marks |
+| `src/pointer_hook.rs` | the pointer debug steps as data: parsing a step's cell or element name (`HitName`, closed and worded as the dump words things), where a name resolves among a frame's records (`resolve`, `Miss`), the input events a step is dispatched as (`plan`, `input`, `Held`), the checks on held presses (`check_holds`), and the dump's `--- hit` and miss lines |
 | `src/terminal/{keys,mouse}.rs` | xterm key and mouse encodings |
 | `src/terminal/pointer.rs` | the platform pointer each OSC 22 shape shows as, and which pointer the grid shows (link, selection, program, Brindle's own) |
 | `src/terminal/cmdline.rs` | the Windows default program, the Unix and Windows editor commands, the Unix default program, and the terminal title rules (`program_title`, `terminal_automatic_title`) |

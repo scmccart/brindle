@@ -20,6 +20,7 @@ use gpui::{
 use crate::actions::*;
 use crate::find_bar::{FindBar, LastFind};
 use crate::latency::Latency;
+use crate::pointer_hook::{PointerAction, PointerStep, PointerTarget};
 use crate::terminal::feedback::{FeedbackKind, FeedbackSlot, Phase};
 use crate::terminal::mouse::{self, Button};
 use crate::links;
@@ -97,68 +98,6 @@ impl GridLayout {
         } else {
             std::cmp::Ordering::Equal
         }
-    }
-}
-
-/// What a pointer step does at its cell.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PointerAction {
-    /// `--hover`: move over the cell.
-    Hover,
-    /// `--click` and `--right-click`: press and release a button.
-    Click(PointerButton),
-    /// `--press`: press the left button and hold it, so a `--hover` drags
-    /// until a `--release`.
-    Press,
-    /// `--release`: release the held left button over the cell, with no
-    /// move first.
-    Release,
-}
-
-/// The button of a clicking pointer step.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PointerButton {
-    Left,
-    Right,
-}
-
-impl PointerButton {
-    fn gpui(self) -> gpui::MouseButton {
-        match self {
-            PointerButton::Left => gpui::MouseButton::Left,
-            PointerButton::Right => gpui::MouseButton::Right,
-        }
-    }
-}
-
-/// A `--hover`, `--click`, `--right-click`, `--press` or `--release` debug
-/// step: `[mods-]COL,ROW`, zero-based cells of the active terminal, e.g.
-/// `ctrl-3,0` or `ctrl-shift-10,2`.
-#[derive(Clone, Debug, PartialEq)]
-pub struct PointerStep {
-    pub modifiers: Modifiers,
-    pub col: usize,
-    pub row: usize,
-    pub action: PointerAction,
-}
-
-impl PointerStep {
-    pub fn parse(text: &str, action: PointerAction) -> Result<PointerStep, String> {
-        let mut parts: Vec<&str> = text.split('-').collect();
-        let position = parts.pop().unwrap_or_default();
-        let mut modifiers = Modifiers::default();
-        for part in parts {
-            match part {
-                "ctrl" | "control" => modifiers.control = true,
-                "shift" => modifiers.shift = true,
-                "alt" => modifiers.alt = true,
-                "super" | "platform" => modifiers.platform = true,
-                other => return Err(format!("unknown modifier {other:?} in {text:?}")),
-            }
-        }
-        let (col, row) = position.split_once(',').ok_or_else(|| format!("expected COL,ROW in {text:?}"))?;
-        let number = |s: &str| s.trim().parse::<usize>().map_err(|_| format!("bad cell {s:?} in {text:?}"));
-        Ok(PointerStep { modifiers, col: number(col)?, row: number(row)?, action })
     }
 }
 
@@ -708,7 +647,8 @@ impl TerminalView {
             log::error!("--hover/--click/--right-click/--press/--release: the terminal hasn't been painted yet");
             return;
         };
-        let position = layout.cell_center(step.col, step.row);
+        let PointerTarget::Cell { col, row } = step.target else { return };
+        let position = layout.cell_center(col, row);
         let modifiers = step.modifiers;
         let left = gpui::MouseButton::Left;
         let down = |button| MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
@@ -719,6 +659,7 @@ impl TerminalView {
                 let pressed_button = self.mouse.debug_held.then_some(left);
                 self.mouse_move(&MouseMoveEvent { position, pressed_button, modifiers }, window, cx);
             }
+            PointerAction::DoubleClick => {}
             PointerAction::Click(which) => {
                 self.mouse_move(&MouseMoveEvent { position, pressed_button: None, modifiers }, window, cx);
                 self.mouse_down(&down(which.gpui()), window, cx);
@@ -1006,30 +947,6 @@ mod tests {
     }
 
     use gpui::{point, px};
-
-    #[test]
-    fn pointer_steps() {
-        let left = PointerAction::Click(PointerButton::Left);
-        let right = PointerAction::Click(PointerButton::Right);
-        let step = PointerStep::parse("ctrl-3,0", left).unwrap();
-        assert_eq!((step.col, step.row, step.action), (3, 0, left));
-        assert!(step.modifiers.control && !step.modifiers.shift && !step.modifiers.alt);
-        let step = PointerStep::parse("ctrl-shift-10,2", PointerAction::Hover).unwrap();
-        assert!(step.modifiers.control && step.modifiers.shift);
-        assert_eq!((step.col, step.row, step.action), (10, 2, PointerAction::Hover));
-        assert_eq!(PointerStep::parse("4,5", PointerAction::Hover).unwrap().modifiers, Modifiers::default());
-        // A right click keeps its modifiers.
-        let step = PointerStep::parse("shift-5,2", right).unwrap();
-        assert!(step.modifiers.shift && !step.modifiers.control);
-        assert_eq!((step.col, step.row, step.action), (5, 2, right));
-        for action in [PointerAction::Hover, left, right] {
-            assert!(PointerStep::parse("hyper-1,1", action).is_err());
-            assert!(PointerStep::parse("ctrl-1", action).is_err());
-            assert!(PointerStep::parse("ctrl-a,1", action).is_err());
-            assert!(PointerStep::parse("3", action).is_err());
-            assert!(PointerStep::parse("", action).is_err());
-        }
-    }
 
     #[test]
     fn grid_contains_and_centres() {

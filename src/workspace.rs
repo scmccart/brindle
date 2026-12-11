@@ -67,7 +67,8 @@ use crate::terminal::context::Badge;
 use crate::terminal::progress::Progress;
 use crate::terminal::status::State;
 use crate::terminal::{Request99, Terminal, TerminalEvent};
-use crate::terminal_view::{GridLayout, LinkFailed, PointerStep, SendOutput, TerminalView};
+use crate::pointer_hook::PointerStep;
+use crate::terminal_view::{GridLayout, LinkFailed, SendOutput, TerminalView};
 use crate::theme::Theme;
 use crate::zone_view::{
     AttachFileAsk, CloseZoneAsk, ConversationsAsk, DirectoryAsk, NewAgent, NewTerminal, OptionsAsk, SplitAsk, SplitAxis, SplitRefused, SplitWith, Starts, ZONE_GAP, ZoneId, ZoneMenuRequest, ZoneSpec, ZoneStart,

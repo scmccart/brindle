@@ -25,6 +25,7 @@ mod motion;
 mod notify;
 mod palette_rows;
 mod picker;
+mod pointer_hook;
 mod primary;
 mod queue_marks;
 mod reattach;
@@ -65,7 +66,7 @@ use crate::reattach::Listing;
 use brindle_remote_protocol::client::SessionInfo;
 use crate::server::hosts::Hosts;
 use crate::settings::Settings;
-use crate::terminal_view::{PointerAction, PointerButton};
+use crate::pointer_hook::{PointerAction, PointerButton, PointerStep, PointerTarget};
 use crate::session::{PendingWrite, SessionStore, WindowState};
 use crate::workspace::{Launch, LaunchRequest, LaunchWith, Workspace};
 
@@ -181,7 +182,7 @@ enum Step {
     /// the arguments were parsed.
     Action(String),
     /// `--hover` / `--click` / `--right-click` / `--press` / `--release`.
-    Pointer(terminal_view::PointerStep),
+    Pointer(PointerStep),
     Find(String),
     /// `--wait-for` (the active zone's screen must show the text) or
     /// `--wait-for-dump` (the dump must): the text that must show before the
@@ -1043,7 +1044,7 @@ fn parse_args_from(mut it: impl Iterator<Item = String>, home: Option<&Path>) ->
                     "--release" => PointerAction::Release,
                     _ => PointerAction::Hover,
                 };
-                let step = terminal_view::PointerStep::parse(&pos, action).map_err(|why| format!("{arg}: {why}"))?;
+                let step = PointerStep::parse(&pos, action).map_err(|why| format!("{arg}: {why}"))?;
                 args.steps.push(Step::Pointer(step));
             }
             "--find" => args.steps.push(Step::Find(value_of(it, &arg, "text to find")?)),
@@ -2879,14 +2880,14 @@ mod tests {
         }
         let args = parse(&["--click", "ctrl-3,1"]);
         let [Step::Pointer(step)] = &args.steps[..] else { panic!("{:?}", args.steps) };
-        assert_eq!((step.col, step.row, step.action, step.modifiers.control), (3, 1, PointerAction::Click(PointerButton::Left), true));
+        assert_eq!((&step.target, step.action, step.modifiers.control), (&PointerTarget::Cell { col: 3, row: 1 }, PointerAction::Click(PointerButton::Left), true));
         let args = parse(&["--right-click", "shift-5,2"]);
         let [Step::Pointer(step)] = &args.steps[..] else { panic!("{:?}", args.steps) };
-        assert_eq!((step.col, step.row, step.action, step.modifiers.shift), (5, 2, PointerAction::Click(PointerButton::Right), true));
+        assert_eq!((&step.target, step.action, step.modifiers.shift), (&PointerTarget::Cell { col: 5, row: 2 }, PointerAction::Click(PointerButton::Right), true));
         let args = parse(&["--press", "0,0", "--release", "alt-4,1"]);
         let [Step::Pointer(press), Step::Pointer(release)] = &args.steps[..] else { panic!("{:?}", args.steps) };
-        assert_eq!((press.col, press.row, press.action), (0, 0, PointerAction::Press));
-        assert_eq!((release.col, release.row, release.action, release.modifiers.alt), (4, 1, PointerAction::Release, true));
+        assert_eq!((&press.target, press.action), (&PointerTarget::Cell { col: 0, row: 0 }, PointerAction::Press));
+        assert_eq!((&release.target, release.action, release.modifiers.alt), (&PointerTarget::Cell { col: 4, row: 1 }, PointerAction::Release, true));
     }
 
     #[test]
