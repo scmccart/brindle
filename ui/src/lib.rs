@@ -22,6 +22,8 @@ pub mod text_input;
 pub mod theme;
 #[cfg(test)]
 pub(crate) mod test_support;
+#[cfg(test)]
+mod truncation_tests;
 
 pub use actions::*;
 pub use components::*;
