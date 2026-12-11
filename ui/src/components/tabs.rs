@@ -67,6 +67,7 @@ use crate::components::badge::{Badge, TitleText, title_and_badge};
 use crate::components::{DISABLED_OPACITY, EdgeBar, FocusRing};
 use crate::icon::{Icon, LEGIBLE_ICON_STROKE};
 use crate::primitives::focus_visible::{Modality, modality, set_modality, shows_ring};
+use crate::primitives::hit_targets::HitTargetExt;
 use crate::primitives::nav::ListNav;
 use crate::style::{
     ButtonSize, ButtonVariant, TAB_DRAG_MAX_WIDTH, TAB_LINE_WIDTH, TabColors, TabWidth, tab_drag_style, tab_list_style,
@@ -180,6 +181,15 @@ pub struct TabMove {
 pub struct TabContextMenu {
     pub index: usize,
     pub event: MouseDownEvent,
+}
+
+/// A part of a tab list the owner can name as a hit target
+/// ([`TabList::hit_targets`]): a trigger's face, or its close button, by
+/// the trigger's place in the list from 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabPart {
+    Face(usize),
+    Close(usize),
 }
 
 /// What a press of `button` on a trigger asks of its owner.
@@ -379,6 +389,7 @@ type CloseHandler = Rc<dyn Fn(&usize, &mut Window, &mut App) + 'static>;
 type MoveHandler = Rc<dyn Fn(&TabMove, &mut Window, &mut App) + 'static>;
 type MenuHandler = Rc<dyn Fn(&TabContextMenu, &mut Window, &mut App) + 'static>;
 type BoundsHandler = Box<dyn Fn(&[Bounds<Pixels>], &mut Window, &mut App) + 'static>;
+type PartNamer = Rc<dyn Fn(TabPart) -> SharedString + 'static>;
 
 /// A tab list. Build it with [`TabList::new`], give it its triggers, the
 /// active index and the handlers, refine its layout through `Styled`, and
@@ -395,6 +406,7 @@ pub struct TabList {
     on_move: Option<MoveHandler>,
     on_context_menu: Option<MenuHandler>,
     on_bounds: Option<BoundsHandler>,
+    hit_targets: Option<PartNamer>,
     style: StyleRefinement,
 }
 
@@ -413,8 +425,18 @@ impl TabList {
             on_move: None,
             on_context_menu: None,
             on_bounds: None,
+            hit_targets: None,
             style: StyleRefinement::default(),
         }
+    }
+
+    /// Names each trigger's face and close button as hit targets
+    /// (`primitives::hit_targets`, test instrumentation: nothing drawn
+    /// changes). A close button is recorded only while it is shown.
+    /// Without it, no part is recorded.
+    pub fn hit_targets(mut self, name: impl Fn(TabPart) -> SharedString + 'static) -> Self {
+        self.hit_targets = Some(Rc::new(name));
+        self
     }
 
     /// The index of the active trigger.
@@ -510,6 +532,14 @@ struct ListContext {
     on_close: Option<CloseHandler>,
     on_move: Option<MoveHandler>,
     on_context_menu: Option<MenuHandler>,
+    hit_targets: Option<PartNamer>,
+}
+
+impl ListContext {
+    /// The owner's name for `part`, if it names the list's parts.
+    fn name(&self, part: TabPart) -> Option<SharedString> {
+        self.hit_targets.as_ref().map(|name| name(part))
+    }
 }
 
 /// The group a trigger's close button looks to for the hover that shows it.
@@ -533,6 +563,7 @@ impl RenderOnce for TabList {
             on_close: self.on_close,
             on_move: self.on_move,
             on_context_menu: self.on_context_menu,
+            hit_targets: self.hit_targets,
         };
         let enabled: Rc<[bool]> = self.triggers.iter().map(|trigger| !trigger.disabled).collect();
         let triggers: Vec<AnyElement> = self
@@ -629,7 +660,8 @@ fn render_trigger(trigger: TabTrigger, ix: usize, list: &ListContext, window: &m
                 window.prevent_default();
                 cx.stop_propagation();
             })
-            .child(button)
+            // Inside the hidden wrapper, so it is recorded only while shown.
+            .child(button.maybe_hit_target(list.name(TabPart::Close(ix))))
     });
 
     let id = trigger.id.clone();
@@ -727,7 +759,7 @@ fn render_trigger(trigger: TabTrigger, ix: usize, list: &ListContext, window: &m
             });
     }
     let element = attach(element, trigger.tooltip.filter(|_| !disabled), cx.scoped_theme());
-    element.focus_ring(ring_shown, style.ring, window).into_any_element()
+    element.focus_ring(ring_shown, style.ring, window).maybe_hit_target(list.name(TabPart::Face(ix)))
 }
 
 /// The drag-over style that marks where a dropped trigger lands: a primary
@@ -811,6 +843,79 @@ mod tests {
     use super::*;
 
     const ALL: fn(usize) -> bool = |_| true;
+
+    /// Three closable triggers, the second active, their parts named or
+    /// not; what the list was asked, and where it laid its triggers out.
+    struct Named {
+        named: bool,
+        asked: Rc<std::cell::RefCell<Vec<String>>>,
+        faces: Rc<std::cell::RefCell<Vec<Bounds<Pixels>>>>,
+    }
+
+    impl Render for Named {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            crate::primitives::hit_targets::clear_hit_targets(window, cx);
+            let (activated, closed, faces) = (self.asked.clone(), self.asked.clone(), self.faces.clone());
+            let list = TabList::new("tabs")
+                .active(1)
+                .children((0..3usize).map(|ix| TabTrigger::new(("tab", ix), format!("Tab {ix}")).closable(true)))
+                .on_activate(move |event, _, _| activated.borrow_mut().push(format!("activate {}", event.index)))
+                .on_close(move |ix, _, _| closed.borrow_mut().push(format!("close {ix}")))
+                .on_trigger_bounds(move |bounds, _, _| *faces.borrow_mut() = bounds.to_vec());
+            let list = if self.named {
+                list.hit_targets(|part| match part {
+                    TabPart::Face(ix) => format!("tab:{ix}").into(),
+                    TabPart::Close(ix) => format!("tab-close:{ix}").into(),
+                })
+            } else {
+                list
+            };
+            div().w(px(600.)).child(list)
+        }
+    }
+
+    /// The spec's "Unnamed parts", and each face and the shown close button
+    /// recorded under the owner's names where a press reaches them.
+    #[test]
+    fn the_owner_names_each_face_and_the_shown_close_button() {
+        use crate::primitives::hit_targets::{HitRecord, enable_hit_targets, hit_targets};
+        let asked: Rc<std::cell::RefCell<Vec<String>>> = Rc::default();
+        let faces: Rc<std::cell::RefCell<Vec<Bounds<Pixels>>>> = Rc::default();
+        for named in [false, true] {
+            let mut app = crate::test_support::app();
+            app.update(enable_hit_targets);
+            let (held, laid) = (asked.clone(), faces.clone());
+            let (_, cx) = app.add_window_view(move |_, _| Named { named, asked: held, faces: laid });
+            cx.run_until_parked();
+            let records: Vec<HitRecord> = cx.update(|window, cx| hit_targets(window, cx));
+            if named {
+                check_named(records, &asked, &faces, cx);
+            } else {
+                assert!(records.is_empty(), "{records:?}");
+            }
+        }
+    }
+
+    fn check_named(
+        records: Vec<crate::primitives::hit_targets::HitRecord>,
+        asked: &std::cell::RefCell<Vec<String>>,
+        faces: &std::cell::RefCell<Vec<Bounds<Pixels>>>,
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        let names: Vec<&str> = records.iter().map(|r| r.name.as_ref()).collect();
+        // The hidden close buttons of the inactive triggers aren't drawn.
+        assert_eq!(names.iter().filter(|n| n.starts_with("tab-close:")).copied().collect::<Vec<_>>(), ["tab-close:1"]);
+        let faces = faces.borrow().clone();
+        for (ix, face) in faces.iter().enumerate() {
+            let record = records.iter().find(|r| r.name.as_ref() == format!("tab:{ix}")).expect("recorded");
+            assert_eq!(record.bounds, *face);
+        }
+        let at = |name: &str| records.iter().find(|r| r.name.as_ref() == name).expect("recorded").bounds.center();
+        cx.simulate_click(at("tab:2"), Modifiers::none());
+        cx.simulate_click(at("tab-close:1"), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(asked.borrow().as_slice(), ["activate 2", "close 1"]);
+    }
 
     #[test]
     fn one_line_turns_each_run_of_line_breaks_into_one_space_and_keeps_a_text_without_one() {

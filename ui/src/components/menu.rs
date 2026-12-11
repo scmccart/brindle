@@ -46,6 +46,7 @@
 //! [`Select`]: crate::components::select::Select
 //! [`DRAG_THRESHOLD`]: crate::components::select::DRAG_THRESHOLD
 
+use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
@@ -62,6 +63,7 @@ use crate::components::select::{MenuRelease, ReleaseOver, TypedKey, moved_off, t
 use crate::components::{DISABLED_OPACITY, ItemKey};
 use crate::primitives::focus_scope::FocusStops;
 use crate::primitives::focus_visible::{Modality, set_modality};
+use crate::primitives::hit_targets::HitTargetExt;
 use crate::primitives::nav::{ListNav, Typeahead};
 use crate::primitives::overlay::{Overlay, OverlayKind};
 use crate::primitives::placement::{Align, Anchored, EDGE_MARGIN, SIDE_OFFSET, Side, available_height};
@@ -444,7 +446,15 @@ pub struct Menu {
     pub(crate) anchor: MenuAnchor,
     /// The press that opened the menu, until its release.
     press: Option<MenuPress>,
+    /// How the owner names the items as hit targets.
+    targets: Option<MenuTargets>,
 }
+
+/// How an owner names a menu's items as hit targets
+/// (`primitives::hit_targets`, test instrumentation: nothing drawn
+/// changes): by the item's index among the entries, separators and labels
+/// counted, as [`Menu::highlighted`] counts.
+pub type MenuTargets = Rc<dyn Fn(usize) -> SharedString + 'static>;
 
 impl EventEmitter<MenuEvent> for Menu {}
 impl EventEmitter<DismissEvent> for Menu {}
@@ -476,7 +486,19 @@ impl Menu {
         cx: &mut Context<Self>,
     ) -> Self {
         let nav = MenuNav::new(entries.len());
-        Self { entries, nav, focus: cx.focus_handle(), scroll: ScrollHandle::new(), anchor, press }
+        Self { entries, nav, focus: cx.focus_handle(), scroll: ScrollHandle::new(), anchor, press, targets: None }
+    }
+
+    /// Records each item, as a hit target, under the name `name` gives its
+    /// index ([`MenuTargets`]); separators and labels aren't recorded.
+    /// Without it, nothing is.
+    pub fn set_hit_targets(&mut self, name: impl Fn(usize) -> SharedString + 'static) {
+        self.targets = Some(Rc::new(name));
+    }
+
+    /// The same, for an opener passing its owner's namer on.
+    pub(crate) fn set_hit_targets_shared(&mut self, targets: Option<MenuTargets>) {
+        self.targets = targets;
     }
 
     pub fn entries(&self) -> &[MenuEntry] {
@@ -708,7 +730,8 @@ impl Render for Menu {
                     .whitespace_nowrap()
                     .child(label.clone())
                     .into_any_element(),
-                MenuEntry::Item(item) => item_row(item, highlight == Some(ix), &style).into_any_element(),
+                MenuEntry::Item(item) => item_row(item, highlight == Some(ix), &style)
+                    .maybe_hit_target(self.targets.as_ref().map(|name| name(ix))),
             })
             .collect();
 
@@ -1061,5 +1084,55 @@ mod tests {
         assert_eq!((dropdown.side, dropdown.offset), (Side::Bottom, SIDE_OFFSET));
         // Below: 700 - 8 - (136 + 4); above: 100 - 4 - 8.
         assert_eq!(dropdown.max_height(viewport), px(552.));
+    }
+
+    /// An owner keeping its own slot for a menu, as an app's window menu.
+    struct Owner {
+        slot: Overlay<Menu>,
+    }
+
+    impl Render for Owner {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            crate::primitives::hit_targets::clear_hit_targets(window, cx);
+            div().size_full().children(render_menu(&self.slot, window, cx))
+        }
+    }
+
+    /// A menu the owner names records its items (not its separator) under
+    /// the names of their indices among the entries; one it doesn't name
+    /// records nothing.
+    #[test]
+    fn a_named_menu_records_its_items_by_entry_index() {
+        use crate::primitives::hit_targets::{enable_hit_targets, hit_targets};
+        for named in [true, false] {
+            let mut app = crate::test_support::app();
+            app.update(enable_hit_targets);
+            let (owner, cx) = app.add_window_view(|_, _| Owner { slot: menu_overlay() });
+            cx.update(|window, cx| {
+                owner.update(cx, |owner, cx| {
+                    let menu = gpui::AppContext::new(cx, |cx| {
+                        let mut menu = Menu::new(tab_menu(), MenuAnchor::at(point(px(10.), px(10.))), None, cx);
+                        if named {
+                            menu.set_hit_targets(|ix| format!("item {ix}").into());
+                        }
+                        menu
+                    });
+                    owner.slot.open(menu, |owner: &mut Owner| &mut owner.slot, window, cx);
+                })
+            });
+            cx.run_until_parked();
+            let records = cx.update(|window, cx| hit_targets(window, cx));
+            let names: Vec<&str> = records.iter().map(|r| r.name.as_ref()).collect();
+            let menu = cx.update(|_, cx| owner.read(cx).slot.view().cloned()).expect("open");
+            if named {
+                assert_eq!(names, ["item 0", "item 1", "item 2", "item 4"]);
+                // Each record is where the menu says its entry is.
+                for (record, ix) in records.iter().zip([0, 1, 2, 4]) {
+                    assert_eq!(Some(record.bounds), cx.update(|_, cx| menu.read(cx).entry_bounds(ix)));
+                }
+            } else {
+                assert!(names.is_empty(), "{names:?}");
+            }
+        }
     }
 }

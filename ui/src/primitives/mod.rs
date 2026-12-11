@@ -23,7 +23,7 @@ pub use hit_targets::{
 pub use layer::{LayerEntry, LayerId, LayerStack};
 pub use nav::{ListNav, TYPEAHEAD_TIMEOUT, Typeahead, typeahead_find, typeahead_find_labelled};
 pub use overlay::{
-    DismissTarget, ENTER_DURATION, Overlay, OverlayKind, deferred_priority, dismiss_on_request, dismiss_target,
+    BACKDROP_TARGET, DismissTarget, ENTER_DURATION, Overlay, OverlayKind, deferred_priority, dismiss_on_request, dismiss_target,
     enter_animation_id, initial_focus, restore_focus, wrap_in_deferred,
 };
 pub use theme_scope::ThemeScope;

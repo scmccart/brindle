@@ -36,6 +36,8 @@
 //!
 //! [`filter`]: crate::filter::filter
 
+use std::rc::Rc;
+
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement,
     IntoElement, ListAlignment, ListSizingBehavior, ListState, MouseButton, MouseMoveEvent, ParentElement, Pixels,
@@ -48,6 +50,7 @@ use crate::components::{DISABLED_OPACITY, ItemKey, inert_press};
 use crate::filter::filter;
 use crate::icon::Icon;
 use crate::primitives::focus_visible::{Modality, set_modality};
+use crate::primitives::hit_targets::HitTargetExt;
 use crate::primitives::nav::ListNav;
 use crate::style::{
     COMMAND_LIST_MAX_HEIGHT, COMMAND_SEPARATOR_HEIGHT, MUTED_ICON_OPACITY, command_row_insets, command_style,
@@ -388,8 +391,16 @@ pub struct Command {
     /// is after the next paint of a replaced list.
     reveal_pending: Option<usize>,
     empty_message: SharedString,
+    /// How the owner names the item rows as hit targets.
+    targets: Option<CommandTargets>,
     _filter_changes: Subscription,
 }
+
+/// How an owner names a command list's item rows as hit targets
+/// (`primitives::hit_targets`, test instrumentation: nothing drawn
+/// changes): by the item's rank among the matches, as the highlight counts
+/// ([`CommandRows::highlight`]), headings and separators not counted.
+pub type CommandTargets = Rc<dyn Fn(usize) -> SharedString + 'static>;
 
 impl EventEmitter<CommandEvent> for Command {}
 
@@ -405,7 +416,23 @@ impl Command {
         let subscription = cx.subscribe(&filter, |this, _, _: &TextInputEvent, cx| this.refilter(cx));
         let rows = CommandRows::build(&groups, "", None);
         let list = ListState::new(rows.len(), ListAlignment::Top, LIST_OVERDRAW).measure_all();
-        Self { groups, filter, rows, list, reveal_pending: None, empty_message: EMPTY_MESSAGE.into(), _filter_changes: subscription }
+        Self {
+            groups,
+            filter,
+            rows,
+            list,
+            reveal_pending: None,
+            empty_message: EMPTY_MESSAGE.into(),
+            targets: None,
+            _filter_changes: subscription,
+        }
+    }
+
+    /// Records each item row drawn, as a hit target, under the name `name`
+    /// gives its rank among the matches ([`CommandTargets`]). Without it,
+    /// no row is recorded.
+    pub fn set_hit_targets(&mut self, name: impl Fn(usize) -> SharedString + 'static) {
+        self.targets = Some(Rc::new(name));
     }
 
     /// The filter input's placeholder.
@@ -655,7 +682,7 @@ impl Command {
                     }))
                     // The combobox's `<Check className="ml-auto" />`.
                     .when(checked, |d| d.child(div().flex_none().ml_auto().child(Icon::Check.size(rems(1.)))))
-                    .into_any_element()
+                    .maybe_hit_target(self.targets.as_ref().map(|name| name(rank)))
             }
         }
     }
@@ -758,6 +785,55 @@ mod tests {
             CommandGroup::new("Panes", ["Split Right", "Split Down"]),
             CommandGroup::unnamed(["Reload Config"]),
         ]
+    }
+
+    /// A window drawing a command list, its owner clearing the records.
+    struct Host {
+        command: Entity<Command>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            crate::primitives::hit_targets::clear_hit_targets(window, cx);
+            div().w(px(400.)).child(self.command.clone())
+        }
+    }
+
+    /// Each item row drawn is recorded under the owner's name for its rank
+    /// among the matches (what the highlight counts), headings not
+    /// counted; a pointer over a record highlights that rank. A list its
+    /// owner doesn't name records nothing.
+    #[test]
+    fn item_rows_are_named_by_their_rank_among_the_matches() {
+        use crate::primitives::hit_targets::{enable_hit_targets, hit_targets};
+        for named in [true, false] {
+            let mut app = crate::test_support::app();
+            app.update(enable_hit_targets);
+            let command = app.new(|cx| {
+                let mut command = Command::new(groups(), cx);
+                if named {
+                    command.set_hit_targets(|rank| format!("palette-row:{rank}").into());
+                }
+                // Split Right and Split Down: items 2 and 3, ranks 0 and 1.
+                command.set_query("split", cx);
+                command
+            });
+            let held = command.clone();
+            let (_, cx) = app.add_window_view(move |_, _| Host { command: held });
+            cx.run_until_parked();
+            let records = cx.update(|window, cx| hit_targets(window, cx));
+            if !named {
+                assert!(records.is_empty(), "{records:?}");
+                continue;
+            }
+            let names: Vec<&str> = records.iter().map(|r| r.name.as_ref()).collect();
+            assert_eq!(names, ["palette-row:0", "palette-row:1"]);
+            assert_eq!(cx.update(|_, cx| command.read(cx).rows().highlight()), Some(0));
+            cx.simulate_mouse_move(records[1].bounds.center(), None, gpui::Modifiers::none());
+            cx.run_until_parked();
+            let highlight = cx.update(|_, cx| (command.read(cx).rows().highlight(), command.read(cx).highlighted()));
+            assert_eq!(highlight, (Some(1), Some(3)));
+        }
     }
 
     /// The spec's scenario: `spr` leaves `Split Right` alone, highlighted.

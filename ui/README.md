@@ -1336,6 +1336,38 @@ relying on them:
   `input` border) has unit tests of its colours but hasn't been looked at in
   a capture; only the light tokens have.
 
+## Test instrumentation
+
+The hit-target namers let an owner name the parts of a component it can't
+reach, so a test hook can press them by name (`primitives::hit_targets`,
+OpenSpec change `debug-pointer-hook`). Each takes a function of a closed
+enum of the component's own parts, or of an index, and returns a plain
+string; without one nothing is recorded, and with recording off (no
+`enable_hit_targets`) nothing is either:
+
+- `CodeBlock::hit_target(name)`: the copy button.
+- `Response::hit_targets(|ResponseTarget| …)`: `CopyCode`, `Link` and
+  `Citation`, each `{ block, index }`, the response's top-level block and
+  the K-th of its kind in it from 0 in document order, nested ones
+  included. A link or citation is recorded as its first character's box.
+- `TabList::hit_targets(|TabPart| …)`: `Face(ix)` and `Close(ix)` by the
+  trigger's place; a close button only while it shows.
+- `Menu::set_hit_targets(|ix| …)` and `DropdownMenu::set_hit_targets`:
+  each item by its index among the entries, separators and labels counted,
+  as `Menu::highlighted` counts.
+- `Command::set_hit_targets(|rank| …)`: each item row drawn by its rank
+  among the matches, as `CommandRows::highlight` counts.
+- `PromptInput::hit_targets(|PromptTarget| …)`: `Text`, `Add`, `Submit`
+  (`Stop` while streaming), `Option(key)` for a footer item, the queue
+  row's `Remove`, `SendAgain` and `Discard`, and `Action(key)` for a reason
+  line's action.
+- A modal overlay records its backdrop as `backdrop` (`BACKDROP_TARGET`),
+  the window's bounds: the crate's one name of its own.
+
+They draw nothing and change no anatomy, size, variant or state, like
+gpui's `debug_selector`, so they are not Brindle additions (`design R8`;
+the change's design, Open Question 1).
+
 ## Brindle additions
 
 A variant, part or option a component has that its counterpart at the

@@ -112,7 +112,7 @@ pub use reasoning::{Reasoning, THINKING, THOUGHT};
 pub use chain_of_thought::{ChainOfThought, StepInset};
 pub use response::{
     Code, ColumnAlign, HeadingLevel, CitationKey, Inline, InlineCitation, InlineError, InlineLink, ListItem, ListKind, Piece, PieceEdges, Response,
-    RichBlock, RunBase, RunStyle, Span, Table, Task, holds_modifiers, list_marker, spans, text_runs, tooltip_at,
+    ResponseTarget, RichBlock, RunBase, RunStyle, Span, Table, Task, holds_modifiers, list_marker, spans, text_runs, tooltip_at,
 };
 pub use scroll_bar::{ScrollBar, ScrollBarEvent, ScrollMetrics, Thumb, dragged_offset, thumb_of};
 pub use code_block::{
@@ -126,7 +126,9 @@ pub use checkbox::{Checkbox, toggle_request, toggles};
 pub use combobox::{
     Combobox, ComboboxEvent, TriggerKey, checked_groups, key_at, option_at, panel_width, trigger_key,
 };
-pub use command::{Command, CommandEvent, CommandGroup, CommandItem, CommandRow, CommandRows, Scroll, item_keyed};
+pub use command::{
+    Command, CommandEvent, CommandGroup, CommandItem, CommandRow, CommandRows, CommandTargets, Scroll, item_keyed,
+};
 pub use context_menu::{ContextMenu, ContextMenuTarget};
 pub use dialog::{Dialog, dialog_width};
 pub use diff::{COPY_DIFF, Diff};
@@ -142,7 +144,7 @@ pub use item::{Item, ItemMedia, ItemSize, ItemVariant};
 pub use kbd::{Kbd, KbdStyle, kbd_style, keycaps};
 pub use marker::{Marker, MarkerVariant};
 pub use menu::{
-    Menu, MenuAnchor, MenuEntry, MenuEvent, MenuItem, MenuJump, MenuNav, MenuPress, chosen, entry_keyed, menu_item_release,
+    Menu, MenuAnchor, MenuEntry, MenuEvent, MenuItem, MenuJump, MenuNav, MenuPress, MenuTargets, chosen, entry_keyed, menu_item_release,
     menu_overlay, page_key, release_over, render_menu,
 };
 pub use message::{
@@ -151,7 +153,7 @@ pub use message::{
 pub use message_scroller::{Follow, MessageScroller, PageDirection, PageScroll, page_scroll};
 pub use prompt_input::{
     ADD, AttachmentItem, FOOTER_OFF, FOOTER_ON, FooterItem, FooterTone, PromptAction, PromptFocus, PromptInput, PromptInputEvent, PromptRequest,
-    PromptStatus, Queued, Resend,
+    PromptStatus, PromptTarget, Queued, Resend,
     Suggestion, SuggestionKey, SuggestionLine, Suggestions, button_request, enter_submits, suggestion_lines,
     escape_stops, first_line, is_blank,
 };
@@ -166,7 +168,7 @@ pub use separator::{Separator, SeparatorStyle, separator_style};
 pub use sheet::{CLOSE_SHEET, SHEET_CONTEXT, Sheet};
 pub use switch::Switch;
 pub use tabs::{
-    Closes, DraggedTab, DropSide, TabActivate, TabContextMenu, TabKey, TabList, TabMove, TabTrigger, TriggerPress,
+    Closes, DraggedTab, DropSide, TabActivate, TabContextMenu, TabKey, TabList, TabMove, TabPart, TabTrigger, TriggerPress,
     drop_side, drop_target,
     one_line, tab_key, tab_target, trigger_label, trigger_press,
 };

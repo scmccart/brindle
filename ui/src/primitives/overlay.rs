@@ -53,6 +53,7 @@ use gpui::{
 use crate::actions::Dismiss;
 use crate::primitives::focus_scope::{FocusScope, FocusStops};
 use crate::primitives::focus_visible::{Modality, set_modality};
+use crate::primitives::hit_targets::hit_target;
 use crate::primitives::layer::{self, LayerId, LayerStack};
 use crate::primitives::theme_scope::ThemeScope;
 use crate::theme::Tokens;
@@ -62,6 +63,10 @@ use crate::theme::Tokens;
 fn backdrop() -> Hsla {
     hsla(0., 0., 0., 0.5)
 }
+
+/// The name a modal layer's backdrop is recorded under as a hit target
+/// (`primitives::hit_targets`), while recording is on: the whole window.
+pub const BACKDROP_TARGET: &str = "backdrop";
 
 /// How long an opening overlay takes to fade in (design.md's Animation:
 /// shadcn's `fade-in-0`, at 150 ms).
@@ -331,10 +336,13 @@ impl<V: ManagedView + FocusStops> Overlay<V> {
             OverlayKind::Modal => {
                 let size = window.viewport_size();
                 // Absolute at the window's origin, so the backdrop covers the
-                // window from wherever in the tree it is rendered.
+                // window from wherever in the tree it is rendered. Recorded
+                // as the `backdrop` hit target: a press there, outside the
+                // panel, is an outside press.
                 anchored()
                     .position(Point::default())
-                    .child(
+                    .child(hit_target(
+                        BACKDROP_TARGET,
                         div()
                             .w(size.width)
                             .h(size.height)
@@ -345,7 +353,7 @@ impl<V: ManagedView + FocusStops> Overlay<V> {
                             .justify_center()
                             .child(panel)
                             .with_animation(enter_id, enter, |backdrop, delta| backdrop.opacity(delta)),
-                    )
+                    ))
                     .into_any_element()
             }
             OverlayKind::NonModal { blocks_outside } => {
@@ -730,5 +738,43 @@ mod tests {
         assert_eq!(restore_focus(Some(&7), gone), None);
         // Nothing had focus when the overlay opened.
         assert_eq!(restore_focus(None, alive), None);
+    }
+
+    /// A modal slot, its owner clearing the window's records as it renders.
+    struct ModalOwner {
+        slot: Overlay<Panel>,
+    }
+
+    impl gpui::Render for ModalOwner {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            crate::primitives::hit_targets::clear_hit_targets(window, cx);
+            div().size_full().children(self.slot.render(window, cx))
+        }
+    }
+
+    /// The records of a window whose modal slot is open, with recording on
+    /// or off, and the window's viewport.
+    fn modal_records(record: bool) -> (Vec<crate::primitives::hit_targets::HitRecord>, gpui::Size<gpui::Pixels>) {
+        let mut app = test_support::app();
+        if record {
+            app.update(crate::primitives::hit_targets::enable_hit_targets);
+        }
+        let (owner, cx) = app.add_window_view(|_, _| ModalOwner { slot: Overlay::modal() });
+        let view = cx.new(|cx| Panel { name: "modal", readings: Readings::default(), focus: cx.focus_handle() });
+        cx.update(|window, cx| owner.update(cx, |o, cx| o.slot.open(view, |o: &mut ModalOwner| &mut o.slot, window, cx)));
+        cx.run_until_parked();
+        cx.update(|window, cx| (crate::primitives::hit_targets::hit_targets(window, cx), window.viewport_size()))
+    }
+
+    /// The spec's "An open dialog's backdrop": a modal overlay records its
+    /// backdrop, the whole window, as `backdrop`, and nothing while
+    /// recording is off.
+    #[test]
+    fn a_modal_overlay_records_its_backdrop_over_the_window() {
+        let (records, viewport) = modal_records(true);
+        let backdrop = records.iter().find(|r| r.name.as_ref() == BACKDROP_TARGET).expect("recorded");
+        assert_eq!(backdrop.bounds, gpui::Bounds::new(Point::default(), viewport));
+        assert!(!backdrop.hidden);
+        assert!(modal_records(false).0.is_empty());
     }
 }
