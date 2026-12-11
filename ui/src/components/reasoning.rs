@@ -18,7 +18,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ElementId, IntoElement, ParentElement, RenderOnce, Styled, Window, div, prelude::FluentBuilder,
+    AnyElement, App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div,
+    prelude::FluentBuilder,
 };
 
 use crate::components::trace::{TraceContent, TraceIcon, TraceLine, TraceStatus};
@@ -39,12 +40,21 @@ pub struct Reasoning {
     running: Option<(u32, f32)>,
     on_toggle: Option<OnToggle>,
     children: Vec<AnyElement>,
+    line_target: Option<SharedString>,
 }
 
 impl Reasoning {
     /// `id` is unique among the blocks of one list; `open` is the owner's.
     pub fn new(id: impl Into<ElementId>, open: bool) -> Self {
-        Self { id: id.into(), open, running: None, on_toggle: None, children: Vec::new() }
+        Self { id: id.into(), open, running: None, on_toggle: None, children: Vec::new(), line_target: None }
+    }
+
+    /// Records the line (the trigger) as a hit target under `name`
+    /// (`primitives::hit_targets`, test instrumentation: nothing drawn
+    /// changes). Without it, nothing is.
+    pub fn hit_target(mut self, name: impl Into<SharedString>) -> Self {
+        self.line_target = Some(name.into());
+        self
     }
 
     /// Running, with the spinner's step and the shimmer's position from
@@ -86,7 +96,7 @@ impl RenderOnce for Reasoning {
             .flex_col()
             .w_full()
             .min_w_0()
-            .child(line)
+            .child(line.maybe_hit_target(self.line_target))
             .when(open, |d| d.child(TraceContent::new().children(self.children)))
     }
 }

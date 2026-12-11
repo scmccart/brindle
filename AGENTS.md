@@ -33,7 +33,7 @@ cargo test -p brindle-remote-agent --bin brindle-fake-acp-agent # the scripted t
 ## Verifying GUI behaviour
 
 - **Never inject synthetic input (XTest, xdotool)** on the user's desktop: it goes to their focused window, not Brindle. Opening a window can also steal focus while the user is typing, so ask before GUI runs on Linux `:0` or a Windows desktop unless they've said they're away. Runs under `scripts/with-xvfb` open no windows on the desktop and need no asking.
-- Use Brindle's debug hooks instead (`--send`, `--action`, `--key`, `--wait-for`, `--wait-for-dump`, `--dump-screen-after`, `--dump-when`, `BRINDLE_NOTIFY_LOG`): [`docs/reference/debug-hooks.md`](docs/reference/debug-hooks.md) has every option and the full dump format.
+- Use Brindle's debug hooks instead (`--send`, `--action`, `--key`, the pointer steps `--hover`, `--click`, `--double-click`, `--press` and `--release` on a cell or a named element `@NAME`, `--wait-for`, `--wait-for-dump`, `--dump-screen-after`, `--dump-when`, `BRINDLE_NOTIFY_LOG`): [`docs/reference/debug-hooks.md`](docs/reference/debug-hooks.md) has every option and the full dump format.
 - A GUI check that should repeat is never a one-off script: it is a view or `Workspace` test in a GPUI test window when such a window can show the behaviour (focus, keys, menus, palettes, the model behind what is drawn), and an e2e case when only the launched app shows it (`testing R13`). What no test or case can reach (real keys, a real pointer, IME, other applications) goes on the manual list, [`docs/manual-checks/README.md`](docs/manual-checks/README.md), handed to the user with `scripts/run-throwaway.sh` or `.ps1`.
 
 ## Windows

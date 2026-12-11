@@ -63,15 +63,16 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, AvailableSpace, CursorStyle, DispatchPhase, ElementId, Font, FontStyle, FontWeight, HitboxBehavior, Hsla,
+    AnyElement, App, AvailableSpace, Bounds, CursorStyle, DispatchPhase, ElementId, Font, FontStyle, FontWeight, HitboxBehavior, Hsla,
     InteractiveElement, InteractiveText, IntoElement, Modifiers, MouseMoveEvent, ParentElement, Pixels, RenderOnce, SharedString,
     StatefulInteractiveElement, StrikethroughStyle, StyledText, Styled, TextAlign, TextLayout, TextRun, UnderlineStyle, Window, canvas, div,
-    point, prelude::FluentBuilder, px, rems,
+    point, prelude::FluentBuilder, px, rems, size,
 };
 
 use crate::components::code_block::{CodeBlock, OnCopy};
 use crate::components::tooltip::Tooltip;
 use crate::icon::Icon;
+use crate::primitives::hit_targets::{hit_targets_enabled, record_hit_target};
 use crate::style::{CHECKBOX_RADIUS, CHECKBOX_TICK_SIZE, checkbox_style, popover_style};
 use crate::theme::{ActiveTheme, Tokens};
 
@@ -604,6 +605,24 @@ fn text_align(align: ColumnAlign) -> TextAlign {
 /// What the owner is told of a press released on the same link.
 type OnLink = Rc<dyn Fn(&InlineLink, Modifiers, &mut Window, &mut App) + 'static>;
 
+/// A pressable part of a response, for the owner to name as a hit target
+/// ([`Response::hit_targets`]): in the response's top-level block `block`,
+/// the `index`-th code block's copy button, link or citation, counted from
+/// 0 in document order with nested ones included (each text's links in
+/// [`Inline::links`]'s order, its citations in [`Inline::citations`]'s).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ResponseTarget {
+    CopyCode { block: usize, index: usize },
+    /// Recorded as the box of the link's first character, so its centre
+    /// lies over the link.
+    Link { block: usize, index: usize },
+    /// Recorded as the box of the citation's first character, as a link.
+    Citation { block: usize, index: usize },
+}
+
+/// How the owner names a response's parts.
+type NameTarget = Rc<dyn Fn(ResponseTarget) -> SharedString + 'static>;
+
 /// A response: rich-text blocks the owner gives as plain data. See the
 /// module doc.
 #[derive(IntoElement)]
@@ -617,6 +636,7 @@ pub struct Response {
     on_citation: Option<OnCitation>,
     on_citation_hover: Option<OnCitationHover>,
     open_citation: Option<CitationKey>,
+    hit_targets: Option<NameTarget>,
 }
 
 impl Response {
@@ -632,7 +652,17 @@ impl Response {
             on_citation: None,
             on_citation_hover: None,
             open_citation: None,
+            hit_targets: None,
         }
+    }
+
+    /// Names the code blocks' copy buttons, the links and the citations as
+    /// hit targets ([`ResponseTarget`]; `primitives::hit_targets`, test
+    /// instrumentation: nothing drawn changes). Without it, none is
+    /// recorded.
+    pub fn hit_targets(mut self, name: impl Fn(ResponseTarget) -> SharedString + 'static) -> Self {
+        self.hit_targets = Some(Rc::new(name));
+        self
     }
 
     /// Called on a press and release on the same citation, with it and the
@@ -707,6 +737,14 @@ struct Draw<'a> {
     open_citation: Option<CitationKey>,
     /// Numbers the texts and code blocks, for their element ids.
     next: usize,
+    /// The owner's names for the parts, while recording is on.
+    name_target: Option<NameTarget>,
+    /// The top-level block being drawn, and how many of its code blocks,
+    /// links and citations came before, for [`ResponseTarget`]s.
+    top: usize,
+    codes: usize,
+    links: usize,
+    cites: usize,
 }
 
 impl Draw<'_> {
@@ -724,9 +762,13 @@ impl Draw<'_> {
             }
             RichBlock::Code(code) => {
                 let n = self.number();
+                let index = self.codes;
+                self.codes += 1;
+                let name = self.name_target.as_ref().map(|name| name(ResponseTarget::CopyCode { block: self.top, index }));
                 CodeBlock::new(("response-code", n), code.clone())
                     .when_some(self.code_family.clone(), |block, family| block.font(family))
                     .on_copy_shared(self.on_copy.clone())
+                    .hit_target_shared(name)
                     .into_any_element()
             }
             RichBlock::List { kind, items } => self.list(*kind, items),
@@ -854,11 +896,15 @@ impl Draw<'_> {
         let base = RunBase { font: self.base.clone(), color: self.color, bold, code_family: self.code_family.clone() };
         let styled = StyledText::new(inline.text().clone()).with_runs(text_runs(inline, &base, self.t));
         let wrapper = div().debug_selector(move || format!("response-text {n}")).w_full().min_w_0();
+        let targets = self.part_targets(inline, &styled);
         let has_tooltip = inline.links().iter().any(|link| link.tooltip.is_some());
         let citations: Rc<[InlineCitation]> = inline.citations().into();
         let cites = !citations.is_empty() && (self.on_citation.is_some() || self.on_citation_hover.is_some());
         if !cites && (inline.links().is_empty() || (self.on_link.is_none() && !has_tooltip)) {
-            return wrapper.child(styled).into_any_element();
+            return wrapper
+                .child(styled)
+                .when_some(targets, |d, targets| d.relative().child(targets))
+                .into_any_element();
         }
         let layout = styled.layout().clone();
         let links: Rc<[InlineLink]> = inline.links().into();
@@ -924,14 +970,65 @@ impl Draw<'_> {
                 .child(text)
                 .children(card)
                 .when(guarded, |d| d.child(pointer_guard(self.armed, self.link_modifiers)))
+                .children(targets)
                 .into_any_element();
         }
         wrapper
             .relative()
             .child(text)
             .when(guarded, |d| d.child(pointer_guard(self.armed, self.link_modifiers)))
+            .children(targets)
             .into_any_element()
     }
+
+    /// The recorder of `inline`'s links and citations, under the owner's
+    /// names, when it names them and the text has any; it counts them
+    /// either way.
+    fn part_targets(&mut self, inline: &Inline, styled: &StyledText) -> Option<impl IntoElement + use<>> {
+        let (links, cites) = (self.links, self.cites);
+        self.links += inline.links().len();
+        self.cites += inline.citations().len();
+        let name = self.name_target.as_ref()?;
+        let first_char = |range: &Range<usize>| {
+            let width = inline.text().get(range.start..).and_then(|rest| rest.chars().next()).map_or(0, char::len_utf8);
+            range.start..range.start + width
+        };
+        let block = self.top;
+        let link_names = inline.links().iter().enumerate().map(|(k, link)| {
+            (first_char(&link.range), name(ResponseTarget::Link { block, index: links + k }))
+        });
+        let cite_names = inline.citations().iter().enumerate().map(|(k, citation)| {
+            (first_char(&citation.range), name(ResponseTarget::Citation { block, index: cites + k }))
+        });
+        let firsts: Vec<(Range<usize>, SharedString)> = link_names.chain(cite_names).collect();
+        (!firsts.is_empty()).then(|| first_char_targets(styled.layout().clone(), firsts))
+    }
+}
+
+/// Over a text: records each range of `firsts` (a link's or citation's
+/// first character) under its name, from the text's layout as it paints,
+/// one line tall. It takes no pointer and draws nothing.
+fn first_char_targets(layout: TextLayout, firsts: Vec<(Range<usize>, SharedString)>) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |_, _, window, cx| {
+            let line_height = layout.line_height();
+            for (first, name) in &firsts {
+                let Some(start) = layout.position_for_index(first.start) else { continue };
+                // The next character's start, when it is on the same line;
+                // a sliver at the start otherwise.
+                let width = layout
+                    .position_for_index(first.end)
+                    .filter(|end| end.y == start.y && end.x > start.x)
+                    .map_or(px(1.), |end| end.x - start.x);
+                record_hit_target(name, Bounds::new(start, size(width, line_height)), window, cx);
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
 /// A citation's place in a response: the text that holds it, counted in
@@ -1044,8 +1141,22 @@ impl RenderOnce for Response {
             on_citation_hover: self.on_citation_hover,
             open_citation: self.open_citation,
             next: 0,
+            // Nothing to name while nothing is recorded.
+            name_target: self.hit_targets.filter(|_| hit_targets_enabled(cx)),
+            top: 0,
+            codes: 0,
+            links: 0,
+            cites: 0,
         };
-        let blocks: Vec<AnyElement> = self.blocks.iter().map(|block| draw.block(block)).collect();
+        let blocks: Vec<AnyElement> = self
+            .blocks
+            .iter()
+            .enumerate()
+            .map(|(top, block)| {
+                (draw.top, draw.codes, draw.links, draw.cites) = (top, 0, 0, 0);
+                draw.block(block)
+            })
+            .collect();
         div().id(self.id).flex().flex_col().gap_3().w_full().min_w_0().children(blocks)
     }
 }
@@ -1449,6 +1560,90 @@ mod tests {
     }
 
     const LINKED: &str = "go to docs or home";
+
+    /// A response naming its parts `KIND:B.K`, telling its log of presses
+    /// on links and citations.
+    struct Named {
+        blocks: Vec<Arc<RichBlock>>,
+        log: Log,
+    }
+
+    impl Render for Named {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            crate::primitives::hit_targets::clear_hit_targets(window, cx);
+            let (links, cites) = (self.log.clone(), self.log.clone());
+            div().w(px(400.)).child(
+                Response::new("response", self.blocks.iter().cloned())
+                    .link_modifiers(Modifiers::control())
+                    .on_link(move |link, modifiers, _, _| links.borrow_mut().push((link.target.clone(), modifiers)))
+                    .on_citation(move |citation, modifiers, _, _| cites.borrow_mut().push((citation.target.clone(), modifiers)))
+                    .hit_targets(|target| match target {
+                        ResponseTarget::CopyCode { block, index } => format!("copy-code:{block}.{index}").into(),
+                        ResponseTarget::Link { block, index } => format!("link:{block}.{index}").into(),
+                        ResponseTarget::Citation { block, index } => format!("citation:{block}.{index}").into(),
+                    }),
+            )
+        }
+    }
+
+    /// The spec's "A link in a response": the copy buttons, links and
+    /// citations are recorded under the owner's names, counted per
+    /// top-level block in document order, nested ones included; a link's
+    /// recorded centre lies over its first character, and a ctrl press
+    /// there (or on a citation's) reaches the owner's handler for it.
+    #[test]
+    fn a_response_names_its_copy_buttons_links_and_citations() {
+        let app: &'static mut TestAppContext = Box::leak(Box::new(test_support::app()));
+        app.update(crate::primitives::hit_targets::enable_hit_targets);
+        let log: Log = Rc::default();
+        let held = log.clone();
+        let code = || Arc::new(RichBlock::Code(Code::new(None, "x\n".into())));
+        let cited = paragraph(Inline::plain("See").cite("ref", "https://ref".into(), None, None));
+        let quote = Arc::new(RichBlock::Quote(vec![(*code()).clone(), (*linked()).clone()]));
+        let blocks = vec![linked(), code(), quote, cited];
+        let (_, cx) = app.add_window_view(move |_, _| Named { blocks, log: held });
+        cx.run_until_parked();
+        let records = cx.update(|window, cx| crate::primitives::hit_targets::hit_targets(window, cx));
+        let mut names: Vec<&str> = records.iter().map(|r| r.name.as_ref()).collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            ["citation:3.0", "copy-code:1.0", "copy-code:2.0", "link:0.0", "link:0.1", "link:2.0", "link:2.1"]
+        );
+        assert!(records.iter().all(|r| !r.hidden), "{records:?}");
+        let at = |name: &str| records.iter().find(|r| r.name.as_ref() == name).expect("recorded").bounds.center();
+        // `docs` starts at byte 6, `home` at 14: the middle of each first
+        // character.
+        let (docs, home) = (at("link:0.0"), at("link:0.1"));
+        for (centre, start) in [(docs, 6), (home, 14)] {
+            let first = over(cx, "response-text 0", LINKED, start);
+            assert!((centre.x - first.x).abs() < px(0.5), "{centre:?} {first:?}");
+            let text = cx.debug_bounds("response-text 0").expect("drawn");
+            assert!(text.contains(&centre), "{centre:?} {text:?}");
+        }
+        cx.simulate_click(home, Modifiers::control());
+        cx.run_until_parked();
+        cx.simulate_click(docs, Modifiers::control());
+        cx.run_until_parked();
+        cx.simulate_click(at("citation:3.0"), Modifiers::control());
+        cx.run_until_parked();
+        let targets: Vec<SharedString> = log.borrow().iter().map(|(target, _)| target.clone()).collect();
+        assert_eq!(targets, ["https://home", "https://docs", "https://ref"]);
+    }
+
+    /// The spec's "Unnamed parts": a response its owner doesn't name
+    /// records nothing, recording on.
+    #[test]
+    fn an_unnamed_response_records_nothing() {
+        let app: &'static mut TestAppContext = Box::leak(Box::new(test_support::app()));
+        app.update(crate::primitives::hit_targets::enable_hit_targets);
+        let code = Arc::new(RichBlock::Code(Code::new(None, "x\n".into())));
+        let blocks = vec![linked(), code];
+        let (_, cx) = app.add_window_view(move |_, _| Host { blocks, log: Rc::default(), scope: None });
+        cx.run_until_parked();
+        let records = cx.update(|window, cx| crate::primitives::hit_targets::hit_targets(window, cx));
+        assert!(records.is_empty(), "{records:?}");
+    }
 
     /// The spec's "Press on a link": a press and release on it with ctrl
     /// held tells the owner which link, with ctrl; a plain one tells it too,

@@ -28,9 +28,17 @@ use gpui::{
 };
 
 use brindle_ui::{
-    ActiveTheme as _, Button, ButtonSize, ButtonVariant, Combobox, Dialog, Dismiss, FocusRing as _, FocusStops, Icon,
-    Input, Select, TextInput, TextInputEvent, Tokens, TooltipFor as _,
+    ActiveTheme as _, Button, ButtonSize, ButtonVariant, Combobox, Dialog, Dismiss, FocusRing as _, FocusStops, HitTarget,
+    HitTargetExt as _, Icon, Input, Select, TextInput, TextInputEvent, Tokens, TooltipFor as _,
 };
+use crate::pointer_hook::HitName;
+
+/// A control's pointer-step name, `settings-field:LABEL`, LABEL as the
+/// dump's focus line words it (`focused_static_label`,
+/// `focused_option_label`).
+fn field_name(label: &str) -> SharedString {
+    HitName::SettingsField(label.to_string()).to_string().into()
+}
 
 use crate::actions::{
     SettingsConfirm, SettingsDelete, SettingsDown, SettingsEdit, SettingsFirst, SettingsLast, SettingsNew, SettingsUp,
@@ -1147,12 +1155,22 @@ impl SettingsDialog {
         div().children(self.choice_select(field))
     }
 
-    /// Scrolls an editor's focused field into view when focus moved, by
-    /// Tab, a click or the keys.
+    /// Scrolls an editor's focused field into view when focus moved by Tab
+    /// or the keys. Not when a press moved it: what was pressed is under
+    /// the pointer, and scrolling to its row (the option rows, Add option
+    /// and their note are one) would move it from under the pointer between
+    /// the press and the release, which then clicks nothing.
     fn follow_focus(&mut self, window: &Window, cx: &App) {
         let focused = window.focused(cx);
         if focused == self.scrolled_to {
             return;
+        }
+        match brindle_ui::modality(window, cx) {
+            brindle_ui::Modality::Pointer => {
+                self.scrolled_to = focused;
+                return;
+            }
+            brindle_ui::Modality::Keyboard => {}
         }
         // The name sits above the scrolling color rows.
         if let Some((FieldId::Color(ix), _)) = self.fields.iter().find(|(_, f)| f.read(cx).is_focused(window)) {
@@ -1362,7 +1380,7 @@ impl SettingsDialog {
     /// keyboard. A press in it focuses it, as a pointer press on a control
     /// does. The ring is on this frame, not on the scrolling list inside,
     /// which would clip it.
-    fn list_frame(&self, list: impl IntoElement, window: &Window, cx: &App) -> gpui::Div {
+    fn list_frame(&self, list: impl IntoElement, window: &Window, cx: &App) -> HitTarget {
         let ring = brindle_ui::focus_ring(&cx.ui_theme());
         let shown = brindle_ui::shows_ring(self.list_handle.is_focused(window), brindle_ui::modality(window, cx), false);
         let handle = self.list_handle.clone();
@@ -1378,6 +1396,7 @@ impl SettingsDialog {
             .rounded_md()
             .focus_ring(shown, ring, window)
             .child(list)
+            .hit_target(field_name("list"))
     }
 
     /// A footer button: small, focusable through its own handle, disabled
@@ -1389,13 +1408,14 @@ impl SettingsDialog {
         variant: ButtonVariant,
         cx: &mut Context<Self>,
         on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-    ) -> Button {
+    ) -> HitTarget {
         Button::new(b.id(), label)
             .variant(variant)
             .size(ButtonSize::Sm)
             .disabled(!self.model.enabled(b))
             .focus(&self.button_handle(b))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| on_click(this, window, cx)))
+            .hit_target(field_name(b.label()))
     }
 
     fn swatch(color: Option<Color>, size: f32, t: &Tokens) -> impl IntoElement {
@@ -1477,6 +1497,7 @@ impl SettingsDialog {
                 )
             })
             .when(active, |d| d.child(div().flex_none().text_xs().text_color(t.primary).child("● active")))
+            .hit_target(HitName::SettingsRow(entry.name.clone()).to_string())
         })
         .collect::<Vec<_>>();
 
@@ -1554,6 +1575,7 @@ impl SettingsDialog {
             .flex_1()
             .min_w_0()
             .children(self.theme_input(field).map(|input| Input::new(input).invalid(invalid)))
+            .maybe_hit_target(themes::field_label(field).map(field_name))
     }
 
     fn render_editor(&self, editor: &Editor, cx: &mut Context<Self>) -> AnyElement {
@@ -1679,6 +1701,7 @@ impl Render for SettingsDialog {
                 }))
                 .focus_ring(ring_shown && section == current, ring, window)
                 .child(section.label())
+                .hit_target(HitName::SettingsSection(section.label().to_string()).to_string())
         });
         let sections_handle = self.sections_handle.clone();
         div()
@@ -1713,6 +1736,7 @@ impl Render for SettingsDialog {
                     .p_4()
                     .gap_3()
                     .close_focus(&self.close_handle)
+                    .close_hit_target(field_name("close"))
                     .on_close(cx.listener(|this, _: &ClickEvent, window, cx| this.request_close(window, cx)))
                     .child(
                 div()
@@ -1736,7 +1760,8 @@ impl Render for SettingsDialog {
                             .gap_1()
                             .border_r_1()
                             .border_color(t.border)
-                            .children(sections),
+                            .children(sections)
+                            .hit_target(field_name("sections")),
                     )
                     .child(
                         div()

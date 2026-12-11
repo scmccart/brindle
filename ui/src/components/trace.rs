@@ -36,6 +36,7 @@ use gpui::{
 use crate::components::shimmer::Shimmer;
 use crate::components::spinner::Spinner;
 use crate::components::{DISABLED_OPACITY, accepts_click, trigger_label};
+use crate::primitives::hit_targets::HitTargetExt as _;
 use crate::icon::{Icon, IconElement};
 use crate::theme::{ActiveTheme, Tokens};
 
@@ -103,6 +104,7 @@ pub struct TraceLine {
     on_toggle: Option<OnToggle>,
     on_sheet: Option<OnOpen>,
     actions: Vec<AnyElement>,
+    trigger_target: Option<SharedString>,
 }
 
 impl TraceLine {
@@ -121,6 +123,7 @@ impl TraceLine {
             on_toggle: None,
             on_sheet: None,
             actions: Vec::new(),
+            trigger_target: None,
         }
     }
 
@@ -193,6 +196,20 @@ impl TraceLine {
     /// An action beside the line, outside the part a press flips.
     pub fn action(mut self, action: impl IntoElement) -> Self {
         self.actions.push(action.into_any_element());
+        self
+    }
+
+    /// Records the part a press acts on (the icon, title, description and
+    /// chevron, not the row's empty end or its actions) as a hit target
+    /// under `name` (`primitives::hit_targets`, test instrumentation:
+    /// nothing drawn changes). Without it, nothing is.
+    pub fn hit_target(self, name: impl Into<SharedString>) -> Self {
+        self.maybe_hit_target(Some(name.into()))
+    }
+
+    /// The same, for an owner passing its own optional name on.
+    pub(crate) fn maybe_hit_target(mut self, name: Option<SharedString>) -> Self {
+        self.trigger_target = name;
         self
     }
 }
@@ -312,7 +329,7 @@ impl RenderOnce for TraceLine {
             .gap_1()
             .w_full()
             .min_w_0()
-            .child(trigger)
+            .child(trigger.maybe_hit_target(self.trigger_target))
             .children(self.actions.into_iter().map(|action| div().flex_none().child(action)))
     }
 }

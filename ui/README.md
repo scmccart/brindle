@@ -81,8 +81,17 @@ rule, not a convenience.
     decides whether a focused control shows its ring. Only the keystroke
     observer that `brindle_ui::init` registers sets it back to keyboard
     after a pointer press, so an app that skips `init` loses its rings
-    after the first click. `FocusRing` draws the ring, for an app's own
+    after the first click. A modifier pressed and let go alone (the ctrl
+    of a ctrl-click) doesn't count. `FocusRing` draws the ring, for an app's own
     focusable element too.
+  - `hit_targets`: the bounds a window's named elements were painted at in
+    its last frame, for a test hook that presses an element by name. Off
+    until the app calls `enable_hit_targets`; `.hit_target(name)` wraps an
+    element (adding no layout node), `hit_scope(prefix, …)` records the
+    names inside it as `PREFIX/NAME`, and the owner calls
+    `clear_hit_targets` as its root renders. Records rely on every view
+    repainting each frame, so a `cached` view would lose its children's.
+    See "Test instrumentation" for the components' namers.
 - **Components** (`components/`), in two kinds:
   - stateless `RenderOnce` builders, controlled by their owner: `Button`
     (variants default, destructive, outline, secondary, ghost, link; sizes
@@ -1327,6 +1336,49 @@ relying on them:
 - The tabs' dark look (shadcn's active pill on `input` at 30% with an
   `input` border) has unit tests of its colours but hasn't been looked at in
   a capture; only the light tokens have.
+
+## Test instrumentation
+
+The hit-target namers let an owner name the parts of a component it can't
+reach, so a test hook can press them by name (`primitives::hit_targets`,
+OpenSpec change `debug-pointer-hook`). Each takes a function of a closed
+enum of the component's own parts, or of an index, and returns a plain
+string; without one nothing is recorded, and with recording off (no
+`enable_hit_targets`) nothing is either:
+
+- `CodeBlock::hit_target(name)`: the copy button.
+- `Response::hit_targets(|ResponseTarget| …)`: `CopyCode`, `Link` and
+  `Citation`, each `{ block, index }`, the response's top-level block and
+  the K-th of its kind in it from 0 in document order, nested ones
+  included. A link or citation is recorded as its first character's box.
+- `TabList::hit_targets(|TabPart| …)`: `Face(ix)` and `Close(ix)` by the
+  trigger's place; a close button only while it shows.
+- `Menu::set_hit_targets(|ix| …)` and `DropdownMenu::set_hit_targets`:
+  each item by its index among the entries, separators and labels counted,
+  as `Menu::highlighted` counts.
+- `Command::set_hit_targets(|rank| …)`: each item row drawn by its rank
+  among the matches, as `CommandRows::highlight` counts.
+- `PromptInput::hit_targets(|PromptTarget| …)`: `Text`, `Add`, `Submit`
+  (`Stop` while streaming), `Option(key)` for a footer item, the queue
+  row's `Remove`, `SendAgain` and `Discard`, and `Action(key)` for a reason
+  line's action.
+- `Confirmation::hit_targets(|key| …)` and `Alert::hit_targets(|key| …)`:
+  each action's button, by the action's key.
+- `RadioGroup::hit_targets(|value| …)`: each row, by its value.
+- `TraceLine::hit_target(name)`, and `Tool::hit_target` and
+  `ChainOfThought::hit_target`, which pass it on: the part a press acts on
+  (icon, title, description and chevron), not the row's empty end.
+  `Reasoning::hit_target(name)` names its line the same way.
+- `Sheet::close_hit_target(name)` and `Dialog::close_hit_target(name)`:
+  the close button.
+- `MessageScroller::set_end_hit_target(name)`: the scroll-to-end button,
+  while it shows.
+- A modal overlay records its backdrop as `backdrop` (`BACKDROP_TARGET`),
+  the window's bounds: the crate's one name of its own.
+
+They draw nothing and change no anatomy, size, variant or state, like
+gpui's `debug_selector`, so they are not Brindle additions (`design R8`;
+the change's design, Open Question 1).
 
 ## Brindle additions
 

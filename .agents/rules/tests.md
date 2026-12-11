@@ -11,7 +11,7 @@ description: "Rules for e2e, perf, real-process, and architecture tests."
 
 You are editing a test harness or its cases. Read `docs/architecture/testing-architecture.md` before adding a kind of test, fixing a flake, or changing a harness. How the suites work today is in `docs/reference/e2e.md` (the e2e harness, its variables, the remote and agent cases, the fake ACP agent, the Docker transport test), `docs/reference/perf.md` and `docs/reference/debug-hooks.md` (the hooks and the dump format the cases parse); keep them in step with a harness change. The CI jobs that run the suites are in `docs/reference/ci.md`.
 
-- Drive Brindle through its debug hooks (`--send`, `--action`, `--key`, `--wait-for`, `--dump-screen-after`), never synthetic OS input (`testing R2`).
+- Drive Brindle through its debug hooks (`--send`, `--action`, `--key`, the pointer steps on a cell or a named element `@NAME`, `--wait-for`, `--dump-screen-after`), never synthetic OS input (`testing R2`).
 - Every case is hermetic: its own config, state and server directories, artifacts kept, processes cleaned up; never the user's config, session or server (`testing R4`). Every Brindle a case launches goes through `tests/common/server.rs`'s `isolate`, with the case's own variables after it.
 - A case that sets a fault switch declares it (`Case::needs`); `Run::env` refuses an undeclared `BRINDLE_TEST_*` variable. An agent case gates the fake agent's steps on files the case creates, never on time.
 - Windows on the user's desktop need asking first; headless runs use `scripts/with-xvfb` (`testing R5`).

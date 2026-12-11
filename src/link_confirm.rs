@@ -13,7 +13,9 @@ use gpui::{
     ParentElement as _, Render, SharedString, Styled as _, Window, div,
 };
 
-use brindle_ui::{ActiveTheme as _, Button, ButtonVariant, Dialog, FocusStops};
+use brindle_ui::{ActiveTheme as _, Button, ButtonVariant, Dialog, FocusStops, HitTargetExt as _};
+
+use crate::pointer_hook::HitName;
 
 use crate::settings::Settings;
 
@@ -129,13 +131,15 @@ impl Render for LinkConfirm {
                     Button::new("link-confirm-cancel", "Cancel")
                         .variant(ButtonVariant::Outline)
                         .focus(&self.cancel)
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
+                        .hit_target(HitName::ConfirmCancel.to_string()),
                 )
                 .footer(
                     Button::new("link-confirm-open", "Open")
                         .variant(ButtonVariant::Default)
                         .focus(&self.open)
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenLink))),
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenLink)))
+                        .hit_target(HitName::ConfirmOpen.to_string()),
                 ),
         )
     }

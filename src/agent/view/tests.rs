@@ -114,6 +114,67 @@ impl Fixture {
     fn calls(&self) -> Vec<Call> {
         self.zone.take_calls()
     }
+
+    /// Records the view's named elements from now on, as `main` does for a
+    /// run with an `@` step (`brindle_ui::enable_hit_targets`), and draws a
+    /// frame that records them. The view is the window's root here, with no
+    /// `Workspace` to clear the window's records as it renders, so the
+    /// fixture clears them before the one frame it draws.
+    fn record_hits(&mut self) {
+        self.cx.update(|window, cx| {
+            brindle_ui::enable_hit_targets(cx);
+            brindle_ui::clear_hit_targets(window, cx);
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    /// The names the frame drawn now records, in the order they painted.
+    fn hit_names(&mut self) -> Vec<String> {
+        self.record_hits();
+        self.cx.update(|window, cx| brindle_ui::hit_targets(window, cx).iter().map(|record| record.name.to_string()).collect())
+    }
+
+    /// Where a pointer step naming `name` (without the `@`) presses in a
+    /// frame drawn now: resolved as the runner resolves it
+    /// (`pointer_hook::resolve`), with no zone active (the view stands
+    /// alone, so its names take no zone).
+    fn hit(&mut self, name: &str) -> Result<gpui::Point<Pixels>, crate::pointer_hook::Miss> {
+        use crate::pointer_hook::{PointerAction, PointerStep, Recorded, resolve};
+        let step = PointerStep::parse(&format!("@{name}"), PointerAction::Hover).unwrap_or_else(|why| panic!("@{name}: {why}"));
+        self.record_hits();
+        self.cx.update(|window, cx| {
+            let records: Vec<Recorded> = brindle_ui::hit_targets(window, cx)
+                .iter()
+                .filter_map(|record| Recorded::new(&record.name, record.bounds, record.hidden))
+                .collect();
+            resolve(&records, &step.target, None, None)
+        })
+    }
+
+    /// [`Fixture::hit`], or a panic naming the miss and the frame's names.
+    fn hit_or_panic(&mut self, name: &str) -> gpui::Point<Pixels> {
+        match self.hit(name) {
+            Ok(at) => at,
+            Err(miss) => panic!("@{name} missed ({}); recorded: {:?}", miss.word(), self.hit_names()),
+        }
+    }
+
+    /// A `--hover @NAME` step: the pointer moves over the element.
+    fn hover(&mut self, name: &str) {
+        let at = self.hit_or_panic(name);
+        self.cx.simulate_mouse_move(at, None, Modifiers::none());
+        self.settle();
+    }
+
+    /// A `--click @NAME` step: a move to the element, then a press and
+    /// release of the left button there.
+    fn press(&mut self, name: &str) {
+        let at = self.hit_or_panic(name);
+        self.cx.simulate_mouse_move(at, None, Modifiers::none());
+        self.cx.simulate_mouse_down(at, gpui::MouseButton::Left, Modifiers::none());
+        self.cx.simulate_mouse_up(at, gpui::MouseButton::Left, Modifiers::none());
+        self.settle();
+    }
 }
 
 fn working() -> Event {
@@ -387,6 +448,51 @@ fn the_focus_line_names_each_stop() {
         names.push(f.cx.update(|window, cx| view.read(cx).focused_stop(window, cx)).unwrap_or_default());
     }
     assert_eq!(names, ["queued:send-again", "queued:discard", "prompt"]);
+}
+
+/// `debug-pointer-hook` task 4.2: each stop word the focus line prints is
+/// the name a pointer step presses that stop by: it parses as that stop
+/// (`HitName::Agent(AgentHit::Stop(_))`), for the stops this zone's tab
+/// walk reaches and for every kind of stop the line can name.
+#[test]
+fn every_focus_line_word_parses_as_its_stops_name() {
+    use crate::pointer_hook::{AgentHit, AgentStop, FailureWord, HitName};
+    let parses_as_a_stop = |word: &str| match word.parse::<HitName>() {
+        Ok(HitName::Agent(AgentHit::Stop(stop))) => stop.to_string() == word,
+        Ok(_) | Err(_) => false,
+    };
+    let mut f = Fixture::new();
+    f.feed(&[ready(), added(1, user("hi")), working(), slot(waiting()), added(2, permission())]);
+    for _ in 0..5 {
+        let view = f.view.clone();
+        let word = f.cx.update(|window, cx| view.read(cx).focused_stop(window, cx)).expect("a stop has focus");
+        assert!(parses_as_a_stop(&word), "{word:?} isn't a stop's name");
+        f.cx.simulate_keystrokes("tab");
+    }
+    let every = [
+        AgentStop::Prompt,
+        AgentStop::Continue,
+        AgentStop::Conversations,
+        AgentStop::New,
+        AgentStop::QueuedRemove,
+        AgentStop::QueuedSendAgain,
+        AgentStop::QueuedDiscard,
+        AgentStop::Login("agent-login".into()),
+        AgentStop::LoginGroup,
+        AgentStop::LoginSubmit,
+        AgentStop::LoginCancel,
+        AgentStop::Permission(2, "allow-once".into()),
+        AgentStop::Failure(3, FailureWord::Retry),
+        AgentStop::Failure(3, FailureWord::NewConversation),
+        AgentStop::Suggestion,
+        AgentStop::Sheet,
+        AgentStop::SheetClose,
+        AgentStop::Attachment(1, 0),
+        AgentStop::Stop,
+    ];
+    for stop in every {
+        assert!(parses_as_a_stop(&stop.to_string()), "{stop} isn't a stop's name");
+    }
 }
 
 /// Enter during a turn with the slot empty sends (the server queues it);
@@ -3395,4 +3501,221 @@ fn a_calls_sheet_opens_at_its_start() {
     f.settle();
     assert_eq!(zone_sheet(&mut f), ZoneSheet::Tool { entry: EntryId(2) });
     assert!(sheet_at_start(&mut f), "the next call opens at its start");
+}
+
+// ---- presses by name (`debug-pointer-hook`, task 5.1) ----
+//
+// Each presses where the frame recorded the name a pointer step gives
+// (`--click @NAME`), through the fixture's `press`: the manual checks'
+// presses, in a test window.
+
+/// `@permission:N:allow-once` answers the permission with that option, and
+/// on another, `@permission:N:reject-once` (its `Reject`) with that.
+#[test]
+fn a_press_on_a_permissions_buttons_answers_it() {
+    let mut f = Fixture::new();
+    f.feed(&[ready(), added(1, user("hi")), working(), added(2, permission())]);
+    f.press("permission:2:allow-once");
+    assert_eq!(f.calls(), [Call::Answer(2, Some("allow-once".into()))]);
+    f.feed(&[
+        Event::Answered { id: EntryId(2), outcome: PermissionOutcome::Selected { option: "allow-once".into() } },
+        added(3, permission()),
+    ]);
+    assert_eq!(f.hit("permission:2:reject-once"), Err(crate::pointer_hook::Miss::Absent), "an answered permission's buttons");
+    f.press("permission:3:reject-once");
+    assert_eq!(f.calls(), [Call::Answer(3, Some("reject-once".into()))]);
+}
+
+/// `@stop` cancels the working turn; with the turn over, there is none to
+/// press.
+#[test]
+fn a_press_on_stop_cancels_the_working_turn() {
+    let mut f = Fixture::new();
+    f.feed(&[ready(), added(1, user("hi")), working()]);
+    f.press("stop");
+    assert_eq!(f.calls(), [Call::Cancel]);
+    f.feed(&[ended(StopReason::Cancelled)]);
+    assert_eq!(f.hit("stop"), Err(crate::pointer_hook::Miss::Absent), "no turn, no stop button");
+}
+
+/// The queue row's buttons: `@queued:remove` takes a waiting text back;
+/// once held with no turn, `@queued:send-again` sends it again and
+/// `@queued:discard` drops it.
+#[test]
+fn presses_on_the_queue_rows_buttons_remove_send_again_and_discard() {
+    let mut f = Fixture::new();
+    f.feed(&[ready(), added(1, user("hi")), working(), slot(waiting())]);
+    f.press("queued:remove");
+    assert_eq!(f.calls(), [Call::Unqueue]);
+    f.feed(&[ended(StopReason::Cancelled), slot(held())]);
+    f.press("queued:send-again");
+    assert_eq!(f.calls(), [Call::Resend]);
+    f.press("queued:discard");
+    assert_eq!(f.calls(), [Call::Unqueue], "discard asks the server to drop it");
+}
+
+/// `@thought:N` opens a thought, and a second press closes it.
+#[test]
+fn a_press_on_a_thoughts_trigger_opens_and_closes_it() {
+    let mut f = Fixture::new();
+    f.feed(&[
+        ready(),
+        added(1, user("hi")),
+        added(2, Entry::Thought { text: "hmm".into() }),
+        added(3, crate::agent::test_support::agent("Hello!")),
+        ended(StopReason::EndTurn),
+    ]);
+    let open = |f: &mut Fixture| {
+        f.zone.agent.read_with(f.cx, |agent, _| {
+            agent.model().blocks().iter().any(|b| matches!(b.body, BlockBody::Thought { open: true, .. }))
+        })
+    };
+    assert!(!open(&mut f));
+    f.press("thought:2");
+    assert!(open(&mut f), "the press opened it");
+    f.press("thought:2");
+    assert!(!open(&mut f), "the second closed it");
+}
+
+/// A message's copy button is in its footer with the pointer elsewhere
+/// (`Message`'s "Actions in the footer", which replaced the hover-only
+/// button), and still after a `--hover @entry:N`; its press puts the
+/// message's Markdown source on the clipboard, and focus stays in the
+/// prompt.
+#[test]
+fn a_press_on_a_messages_copy_button_copies_its_source() {
+    let answer = "First:\n\n```sh\necho one\n```\n";
+    let mut f = Fixture::new();
+    f.feed(&[ready(), added(1, user("hi")), added(2, crate::agent::test_support::agent(answer)), ended(StopReason::EndTurn)]);
+    assert!(f.hit("copy-message:2").is_ok(), "the button with the pointer elsewhere");
+    f.hover("entry:2");
+    assert!(f.hit("copy-message:2").is_ok(), "the button with the pointer over its entry");
+    f.cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
+    f.press("copy-message:2");
+    assert_eq!(f.cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some(answer), "the source");
+    assert_eq!(f.focused(), Some(f.prompt_handle()), "focus stayed in the prompt");
+}
+
+/// `@continue` on an exited agent that can continue sends the restart,
+/// and focus is on the prompt.
+#[test]
+fn a_press_on_continue_restarts_the_agent_with_focus_on_the_prompt() {
+    let mut f = ended_view(Continuation::Resume, Some(FAKE_PROFILE));
+    f.press("continue");
+    assert!(matches!(f.calls().as_slice(), [Call::Restart(_)]), "the restart");
+    assert_eq!(action(&mut f), None, "starting, nothing to continue");
+    assert_eq!(f.focused(), Some(f.prompt_handle()), "focus on the prompt");
+}
+
+/// The choosing screen's buttons: `@conversations` asks for the
+/// conversations palette, and `@new` chooses a new conversation.
+#[test]
+fn presses_on_the_choosing_screens_buttons_list_or_start_a_conversation() {
+    let mut f = Fixture::new();
+    let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+    let (agent, seen) = (f.zone.agent.clone(), asked.clone());
+    let _asks = f.cx.update(|_, cx| {
+        cx.subscribe(&agent, move |_, ask: &crate::agent::AgentAsk, _| {
+            if matches!(ask, crate::agent::AgentAsk::Conversations) {
+                seen.set(seen.get() + 1);
+            }
+        })
+    });
+    f.feed(&[Event::Agent { state: AgentState::Choosing { message: None } }]);
+    f.press("conversations");
+    assert_eq!(asked.get(), 1, "Conversations… opens the conversations palette");
+    assert!(f.calls().is_empty());
+    f.press("new");
+    assert_eq!(f.calls(), [Call::Choose(None)], "New conversation");
+}
+
+/// A stopped zone's reason line by presses: `@conversations` asks for the
+/// conversations palette, and `@new` starts a new conversation in the
+/// zone, closing the old session and forgetting its conversation.
+#[test]
+fn presses_on_a_stopped_zones_buttons_list_or_start_a_conversation() {
+    let mut f = ended_view(Continuation::Resume, Some(FAKE_PROFILE));
+    let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+    let (agent, seen) = (f.zone.agent.clone(), asked.clone());
+    let _asks = f.cx.update(|_, cx| {
+        cx.subscribe(&agent, move |_, ask: &crate::agent::AgentAsk, _| {
+            if matches!(ask, crate::agent::AgentAsk::Conversations) {
+                seen.set(seen.get() + 1);
+            }
+        })
+    });
+    f.press("conversations");
+    assert_eq!(asked.get(), 1, "Conversations… opens the conversations palette");
+    assert!(f.calls().is_empty());
+    f.press("new");
+    assert_eq!(f.calls(), [Call::Close], "the old session closed for the new one");
+    let forgotten = f.zone.agent.read_with(f.cx, |agent, _| agent.model().conversation().is_none());
+    assert!(forgotten, "the old conversation is the zone's still");
+}
+
+/// The login row by presses (the keys' `the_login_questionnaire_…`): a
+/// withheld method's row chooses nothing, a usable one's chooses it and
+/// makes `Log in` pressable, `@login:submit` logs in with it, and while
+/// that runs `@login:cancel` cancels it.
+#[test]
+fn presses_on_the_login_row_choose_log_in_and_cancel() {
+    use crate::agent::transcript::{LoginKind, LoginMethod};
+    let config = "[[profiles]]\nname = \"Fake\"\ntype = \"agent\"\ncommand = \"cmd\"\nargs = [\"/c\", \"fake-acp\", \"--acp\"]\n";
+    let mut f = Fixture::of_profile(config, "Fake");
+    let withheld = LoginMethod {
+        id: "cli-login".into(),
+        name: "Log in from the terminal".into(),
+        description: None,
+        kind: LoginKind::Terminal { args: vec!["login".into()], env: Default::default() },
+    };
+    let mut methods = login_methods();
+    methods.push(withheld);
+    f.feed(&[Event::Agent { state: AgentState::LoginRequired { message: "log in".into(), methods } }]);
+    let choice = |f: &mut Fixture| f.view.read_with(f.cx, |view, _| view.login_choice().map(|id| id.to_string()));
+    f.press("login:cli-login");
+    assert_eq!(choice(&mut f), None, "a withheld method is never chosen");
+    f.press("login:submit");
+    assert!(f.calls().is_empty(), "Log in with nothing chosen");
+    f.press("login:api-key");
+    assert_eq!(choice(&mut f).as_deref(), Some("api-key"));
+    f.press("login:submit");
+    assert_eq!(f.calls(), [Call::Login("api-key".into())]);
+    f.zone.sink.reply(1, Ok(()));
+    f.feed(&[Event::Agent { state: AgentState::LoggingIn { method: "api-key".into(), name: "API Key".into() } }]);
+    f.press("login:cancel");
+    assert_eq!(f.calls(), [Call::Cancel]);
+}
+
+/// A press on an `@` word's file row (the prompt input's suggestion rows
+/// have no name of their own, so it presses the row where the frame drew
+/// it) attaches the file as a link and takes the word out, and the prompt
+/// keeps focus.
+#[test]
+fn a_press_on_a_mentions_file_row_attaches_it_and_keeps_the_prompt_focused() {
+    use crate::agent::model::Draft;
+    use crate::server::agent::FoundFiles;
+    let mut f = Fixture::new();
+    f.feed(&[ready()]);
+    f.cx.simulate_input("fix @ma");
+    f.settle();
+    // The `@` searched at once, and the word typed after it waits for
+    // that answer.
+    assert_eq!(f.calls(), [Call::FindFiles("".into())]);
+    let found = |query: &str| FoundFiles {
+        query: query.into(),
+        paths: vec!["src/main.rs".into(), "docs/main.md".into()],
+        partial: false,
+    };
+    f.zone.sink.files(1, found(""));
+    f.settle();
+    assert_eq!(f.calls(), [Call::FindFiles("ma".into())]);
+    f.zone.sink.files(2, found("ma"));
+    f.settle();
+    let row = f.cx.debug_bounds("prompt-suggestion-1").expect("the second file's row");
+    f.cx.simulate_mouse_move(row.center(), None, Modifiers::none());
+    f.cx.simulate_click(row.center(), Modifiers::none());
+    f.settle();
+    f.zone.agent.read_with(f.cx, |agent, _| assert_eq!(agent.model().drafts(), [Draft::link("docs/main.md")]));
+    assert_eq!(f.draft(), "fix ", "the word went");
+    assert_eq!(f.focused(), Some(f.prompt_handle()), "the prompt kept focus");
 }

@@ -68,6 +68,7 @@ use crate::components::{
     Attachment, AttachmentSize, InputGroupTextarea, Item, ItemSize, ItemVariant, Tooltip, TooltipFor, trigger_label,
 };
 use crate::icon::Icon;
+use crate::primitives::hit_targets::HitTargetExt;
 use crate::style::{ButtonSize, ButtonVariant};
 use crate::text_area::{TextArea, TextAreaEvent};
 use crate::theme::ActiveTheme;
@@ -101,6 +102,30 @@ pub enum PromptFocus {
     /// The stop button.
     Stop,
     /// The reason line's action with this key.
+    Action(SharedString),
+}
+
+/// A part of a [`PromptInput`] the owner can name as a hit target
+/// ([`PromptInput::hit_targets`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PromptTarget {
+    /// The text area.
+    Text,
+    /// The add button.
+    Add,
+    /// The submit button while it isn't the stop button.
+    Submit,
+    /// The submit button while a turn runs: the stop button.
+    Stop,
+    /// The footer item with this key ([`FooterItem::key`]).
+    Option(SharedString),
+    /// A waiting text's remove button.
+    Remove,
+    /// A held text's send-again button.
+    SendAgain,
+    /// A held text's discard button.
+    Discard,
+    /// The reason line's action with this key ([`PromptAction::key`]).
     Action(SharedString),
 }
 
@@ -433,6 +458,8 @@ pub struct PromptInput {
     _changed: Subscription,
     _added: Subscription,
     footer_menus: Vec<FooterMenu>,
+    /// How the owner names the parts as hit targets.
+    hit_targets: Option<Rc<dyn Fn(PromptTarget) -> SharedString + 'static>>,
 }
 
 impl EventEmitter<PromptInputEvent> for PromptInput {}
@@ -495,7 +522,22 @@ impl PromptInput {
             _changed: changed,
             _added: added,
             footer_menus: Vec::new(),
+            hit_targets: None,
         }
+    }
+
+    /// Names the text area and the buttons as hit targets
+    /// ([`PromptTarget`]; `primitives::hit_targets`, test instrumentation:
+    /// nothing drawn changes), each recorded while it is drawn. Without it,
+    /// none is recorded.
+    pub fn hit_targets(mut self, name: impl Fn(PromptTarget) -> SharedString + 'static) -> Self {
+        self.hit_targets = Some(Rc::new(name));
+        self
+    }
+
+    /// `element`, recorded as `target` when the owner names the parts.
+    fn named(&self, target: PromptTarget, element: impl IntoElement) -> gpui::AnyElement {
+        element.maybe_hit_target(self.hit_targets.as_ref().map(|name| name(target)))
     }
 
     /// The text area: its text, placeholder, row limit and `Changed`.
@@ -967,7 +1009,9 @@ impl PromptInput {
         fn id_of(selector: &SharedString) -> gpui::ElementId {
             gpui::ElementId::Name(selector.clone())
         }
-        let mut children: Vec<gpui::AnyElement> = vec![self.add_menu.clone().into_any_element()];
+        // The dropdown's root is its trigger's size: its open menu is out of
+        // flow.
+        let mut children: Vec<gpui::AnyElement> = vec![self.named(PromptTarget::Add, self.add_menu.clone())];
         let items = div().debug_selector(|| "prompt-footer".into()).ml_auto().flex().flex_wrap().items_center().gap_1();
         let items = items.children(self.footer.iter().enumerate().map(|(ix, item)| {
             let key = item.key().clone();
@@ -981,14 +1025,15 @@ impl PromptInput {
                     .variant(ButtonVariant::Outline)
                     .size(ButtonSize::Sm)
             };
+            let target = PromptTarget::Option(key.clone());
             // A pending item is drawn disabled and asks nothing.
             if item.pending() {
                 let control = button(id_of(&selector)).disabled(true);
-                return div().debug_selector(move || selector.to_string()).child(control).into_any_element();
+                return self.named(target, div().debug_selector(move || selector.to_string()).child(control));
             }
             // With choices: its dropdown takes the press itself.
             if let Some(menu) = self.footer_menu(&key) {
-                return div().debug_selector(move || selector.to_string()).child(menu.clone()).into_any_element();
+                return self.named(target, div().debug_selector(move || selector.to_string()).child(menu.clone()));
             }
             let press = cx.listener(move |_, _: &gpui::MouseDownEvent, window, cx| {
                 // The text area keeps focus: the press is the owner's.
@@ -997,11 +1042,10 @@ impl PromptInput {
                 cx.stop_propagation();
             });
             let control = button(id_of(&selector));
-            div()
-                .debug_selector(move || selector.to_string())
-                .on_mouse_down(gpui::MouseButton::Left, press)
-                .child(control)
-                .into_any_element()
+            self.named(
+                target,
+                div().debug_selector(move || selector.to_string()).on_mouse_down(gpui::MouseButton::Left, press).child(control),
+            )
         }));
         children.push(items.into_any_element());
         if let Some(values) = self.context.clone() {
@@ -1050,12 +1094,12 @@ impl PromptInput {
         };
         let wrapper = div().debug_selector(|| "prompt-submit".into()).flex_none();
         match self.status {
-            PromptStatus::Submitted => wrapper
-                .child(button.with_animation("prompt-spinner", Animation::new(SPIN).repeat(), |b, turn| b.icon_turn(turn)))
-                .into_any_element(),
-            PromptStatus::Ready | PromptStatus::Streaming | PromptStatus::Disabled => {
-                wrapper.child(button).into_any_element()
-            }
+            PromptStatus::Submitted => self.named(
+                PromptTarget::Submit,
+                wrapper.child(button.with_animation("prompt-spinner", Animation::new(SPIN).repeat(), |b, turn| b.icon_turn(turn))),
+            ),
+            PromptStatus::Streaming => self.named(PromptTarget::Stop, wrapper.child(button)),
+            PromptStatus::Ready | PromptStatus::Disabled => self.named(PromptTarget::Submit, wrapper.child(button)),
         }
     }
 
@@ -1065,17 +1109,15 @@ impl PromptInput {
         };
         let emit = |event: PromptInputEvent| cx.listener(move |_, _, _, cx| cx.emit(event.clone()));
         let buttons: Vec<gpui::AnyElement> = match queued {
-            Queued::Waiting { .. } => vec![
-                div()
-                    .debug_selector(|| "prompt-queue-remove".into())
-                    .child(
-                        row_button("prompt-queue-remove", Icon::X)
-                            .focus(&self.remove_handle)
-                            .tooltip_for("Remove queued prompt", None)
-                            .on_click(emit(PromptInputEvent::RemoveQueued)),
-                    )
-                    .into_any_element(),
-            ],
+            Queued::Waiting { .. } => vec![self.named(
+                PromptTarget::Remove,
+                div().debug_selector(|| "prompt-queue-remove".into()).child(
+                    row_button("prompt-queue-remove", Icon::X)
+                        .focus(&self.remove_handle)
+                        .tooltip_for("Remove queued prompt", None)
+                        .on_click(emit(PromptInputEvent::RemoveQueued)),
+                ),
+            )],
             Queued::Held { resend, .. } => {
                 let resend_button = row_button("prompt-queue-resend", Icon::Send);
                 let resend = match resend {
@@ -1100,16 +1142,16 @@ impl PromptInput {
                     }
                 };
                 vec![
-                    resend.debug_selector(|| "prompt-queue-resend".into()).into_any_element(),
-                    div()
-                        .debug_selector(|| "prompt-queue-discard".into())
-                        .child(
+                    self.named(PromptTarget::SendAgain, resend.debug_selector(|| "prompt-queue-resend".into())),
+                    self.named(
+                        PromptTarget::Discard,
+                        div().debug_selector(|| "prompt-queue-discard".into()).child(
                             row_button("prompt-queue-discard", Icon::X)
                                 .focus(&self.discard_handle)
                                 .tooltip_for("Discard", None)
                                 .on_click(emit(PromptInputEvent::RemoveQueued)),
-                        )
-                        .into_any_element(),
+                        ),
+                    ),
                 ]
             }
         };
@@ -1178,7 +1220,8 @@ impl Render for PromptInput {
                 let handle = self.action_handle(&action.key)?.clone();
                 let id: SharedString = if ix == 0 { "prompt-action".into() } else { format!("prompt-action-{ix}").into() };
                 let key = action.key.clone();
-                Some(
+                Some(self.named(
+                    PromptTarget::Action(action.key.clone()),
                     div().debug_selector({
                         let id = id.clone();
                         move || id.to_string()
@@ -1191,7 +1234,7 @@ impl Render for PromptInput {
                             .focus(&handle)
                             .on_click(cx.listener(move |_, _, _, cx| cx.emit(PromptInputEvent::Action(key.clone())))),
                     ),
-                )
+                ))
             })
             .collect();
         let suggestions = self.suggestions.clone().map(|suggestions| self.suggestion_list(&suggestions, cx));
@@ -1224,6 +1267,18 @@ impl Render for PromptInput {
                 .children(action)
         });
         let disabled = self.status == PromptStatus::Disabled;
+        let area = div()
+            .debug_selector(|| "prompt-area".into())
+            .key_context(context)
+            .on_action(cx.listener(Self::on_submit))
+            .on_action(cx.listener(Self::on_stop))
+            .on_action(cx.listener(|this, _: &PromptSuggestionUp, _, cx| this.suggestion_key(SuggestionKey::Up, cx)))
+            .on_action(cx.listener(|this, _: &PromptSuggestionDown, _, cx| this.suggestion_key(SuggestionKey::Down, cx)))
+            .on_action(cx.listener(|this, _: &PromptSuggestionEnter, _, cx| this.suggestion_key(SuggestionKey::Enter, cx)))
+            .on_action(cx.listener(|this, _: &PromptSuggestionTab, _, cx| this.suggestion_key(SuggestionKey::Tab, cx)))
+            .on_action(cx.listener(|this, _: &PromptSuggestionEscape, _, cx| this.suggestion_key(SuggestionKey::Escape, cx)))
+            .child(InputGroupTextarea::new(&self.area));
+        let area = self.named(PromptTarget::Text, area);
         div()
             .flex()
             .flex_col()
@@ -1242,27 +1297,7 @@ impl Render for PromptInput {
                     .children(attachments.map(|row| InputGroupAddon::new(InputGroupAlign::BlockStart).child(row)))
                     // The context wraps the text area alone, so the row's
                     // and the toolbar's buttons keep their own enter.
-                    .child(
-                div()
-                    .debug_selector(|| "prompt-area".into())
-                    .key_context(context)
-                    .on_action(cx.listener(Self::on_submit))
-                    .on_action(cx.listener(Self::on_stop))
-                    .on_action(cx.listener(|this, _: &PromptSuggestionUp, _, cx| this.suggestion_key(SuggestionKey::Up, cx)))
-                    .on_action(
-                        cx.listener(|this, _: &PromptSuggestionDown, _, cx| this.suggestion_key(SuggestionKey::Down, cx)),
-                    )
-                    .on_action(
-                        cx.listener(|this, _: &PromptSuggestionEnter, _, cx| this.suggestion_key(SuggestionKey::Enter, cx)),
-                    )
-                    .on_action(cx.listener(|this, _: &PromptSuggestionTab, _, cx| this.suggestion_key(SuggestionKey::Tab, cx)))
-                    .on_action(
-                        cx.listener(|this, _: &PromptSuggestionEscape, _, cx| {
-                            this.suggestion_key(SuggestionKey::Escape, cx)
-                        }),
-                    )
-                    .child(InputGroupTextarea::new(&self.area)),
-                    )
+                    .child(area)
                     .child(
                         InputGroupAddon::new(InputGroupAlign::BlockEnd)
                             .child(
@@ -2099,5 +2134,129 @@ mod tests {
         assert!(bounds("prompt-submit", cx).is_some());
         assert_eq!(input.read_with(cx, |input, cx| input.text(cx).to_string()), "again");
         assert_eq!(input.read_with(cx, |input, _| input.reason().cloned()), Some("a prompt is already queued".into()));
+    }
+
+    /// A window drawing an input, its owner clearing the records.
+    struct Recorded {
+        input: Entity<PromptInput>,
+    }
+
+    impl Render for Recorded {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            crate::primitives::hit_targets::clear_hit_targets(window, cx);
+            div().w(px(600.)).p(px(10.)).child(self.input.clone())
+        }
+    }
+
+    /// The owner's word for each part.
+    fn target_name(target: PromptTarget) -> SharedString {
+        match target {
+            PromptTarget::Text => "prompt".into(),
+            PromptTarget::Add => "prompt-add".into(),
+            PromptTarget::Submit => "submit".into(),
+            PromptTarget::Stop => "stop".into(),
+            PromptTarget::Option(key) => format!("option:{key}").into(),
+            PromptTarget::Remove => "queued:remove".into(),
+            PromptTarget::SendAgain => "queued:send-again".into(),
+            PromptTarget::Discard => "queued:discard".into(),
+            PromptTarget::Action(key) => format!("action:{key}").into(),
+        }
+    }
+
+    /// An input, named or not, with recording on: a footer select with no
+    /// choices, an on/off item and an action.
+    fn recorded(named: bool) -> (Entity<PromptInput>, Events, &'static mut VisualTestContext) {
+        let app: &'static mut gpui::TestAppContext = Box::leak(Box::new(test_support::app()));
+        app.update(crate::primitives::hit_targets::enable_hit_targets);
+        let events = Events::default();
+        let sink = events.clone();
+        let input = app.new(|cx| {
+            let input = PromptInput::new(cx);
+            let mut input = if named { input.hit_targets(target_name) } else { input };
+            let model = FooterItem::Select {
+                key: "model".into(),
+                label: "Model".into(),
+                value: "Sonnet".into(),
+                choices: Vec::new(),
+                pending: false,
+                tone: FooterTone::Default,
+            };
+            let ultra = FooterItem::OnOff { key: "ultra".into(), label: "Ultracode".into(), on: false, pending: false };
+            input.set_footer(vec![model, ultra], cx);
+            input.set_actions(vec![PromptAction { key: "continue".into(), label: "Continue".into() }], cx);
+            input.set_queued(Some(Queued::Waiting { text: "next".into() }), cx);
+            input
+        });
+        app.update(|cx| cx.subscribe(&input, move |_, event: &PromptInputEvent, _| sink.borrow_mut().push(event.clone())).detach());
+        let held = input.clone();
+        let (_, cx) = app.add_window_view(move |_, _| Recorded { input: held });
+        cx.run_until_parked();
+        (input, events, cx)
+    }
+
+    fn records(cx: &mut VisualTestContext) -> Vec<crate::primitives::hit_targets::HitRecord> {
+        cx.update(|window, cx| crate::primitives::hit_targets::hit_targets(window, cx))
+    }
+
+    fn names(cx: &mut VisualTestContext) -> Vec<String> {
+        let mut names: Vec<String> = records(cx).iter().map(|r| r.name.to_string()).collect();
+        names.sort_unstable();
+        names
+    }
+
+    /// The text area and each button drawn are recorded under the owner's
+    /// names, where they are drawn (the submit button as `Stop` while a
+    /// turn runs), and a press at a record reaches its button.
+    #[test]
+    fn the_owner_names_the_text_area_and_the_buttons() {
+        let (input, events, cx) = recorded(true);
+        assert_eq!(
+            names(cx),
+            ["action:continue", "option:model", "option:ultra", "prompt", "prompt-add", "queued:remove", "submit"]
+        );
+        let all = records(cx);
+        let at = |name: &str| all.iter().find(|r| r.name.as_ref() == name).expect("recorded").bounds;
+        for (name, selector) in [
+            ("prompt", "prompt-area"),
+            ("submit", "prompt-submit"),
+            ("queued:remove", "prompt-queue-remove"),
+            ("action:continue", "prompt-action"),
+            ("option:model", "prompt-footer-0"),
+            ("option:ultra", "prompt-footer-1"),
+        ] {
+            assert_eq!(Some(at(name)), bounds(selector, cx), "{name}");
+        }
+        let add = bounds("prompt-add", cx).expect("drawn");
+        assert!(at("prompt-add").contains(&add.center()), "{add:?}");
+        cx.simulate_click(at("option:model").center(), Modifiers::none());
+        cx.simulate_click(at("action:continue").center(), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(
+            take(&events),
+            [PromptInputEvent::Footer("model".into()), PromptInputEvent::Action("continue".into())]
+        );
+        // While a turn runs with a held text: stop, send again and discard.
+        update(&input, cx, |input, cx| {
+            input.set_status(PromptStatus::Streaming, cx);
+            let held = Queued::Held { text: "next".into(), reason: "stopped".into(), resend: Resend::Available };
+            input.set_queued(Some(held), cx);
+        });
+        let names = names(cx);
+        for name in ["stop", "queued:send-again", "queued:discard"] {
+            assert!(names.iter().any(|n| n == name), "{name} in {names:?}");
+        }
+        assert!(!names.iter().any(|n| n == "submit" || n == "queued:remove"), "{names:?}");
+        let all = records(cx);
+        let stop = all.iter().find(|r| r.name.as_ref() == "stop").expect("recorded").bounds.center();
+        cx.simulate_click(stop, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(take(&events), [PromptInputEvent::Stop]);
+    }
+
+    /// The spec's "Unnamed parts", for the prompt input.
+    #[test]
+    fn an_unnamed_input_records_nothing() {
+        let (_, _, cx) = recorded(false);
+        assert!(records(cx).is_empty());
     }
 }

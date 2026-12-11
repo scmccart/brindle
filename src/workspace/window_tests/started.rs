@@ -340,6 +340,64 @@ fn a_closed_or_ended_zone_leaves_its_sibling_and_a_closed_split_tab_leaves_the_o
     assert!(s.screen().contains("second-tab"), "the tab left: {:?}", s.screen());
 }
 
+/// `@zone-close:2` (`debug-pointer-hook`, task 4.1): a press on zone 2's
+/// close button, where the frame recorded it, closes that idle zone and
+/// leaves zone 1 alone, with no zones line; the zones' other names were
+/// recorded beside it, outside any zone's scope.
+#[test]
+fn a_press_on_a_zones_close_button_closes_the_idle_zone() {
+    let mut s = Started::new(SHELL);
+    s.output(0, b"kept-zone1\r\n");
+    s.action("split_zone_right");
+    assert_eq!(s.zones().as_deref(), Some("count=2 active=2"));
+    s.w.record_hits();
+    let names = s.w.hit_names();
+    for name in ["zone:1", "zone:2", "zone-header:2", "zone-split-right:2", "zone-split-down:2", "zone-close:1"] {
+        assert!(names.iter().any(|n| n == name), "no --- hit {name}: {names:?}");
+    }
+    s.w.press("zone-close:2");
+    assert_eq!((s.w.tabs(), s.zones()), ((1, Some(0)), None), "after @zone-close:2");
+    assert!(s.screen().contains("kept-zone1"), "zone 1's screen: {:?}", s.screen());
+}
+
+/// `@profile-menu`, then `@menu-item:1` (task 4.1): the press on `⌄` opens
+/// the profile menu, and a press on its second item opens a tab of that
+/// profile, `Other`, active.
+#[test]
+fn a_press_on_the_profile_menu_then_an_item_opens_its_profiles_tab() {
+    let mut s = Started::new(STARTS);
+    s.starts.take_terminals();
+    s.w.press("profile-menu");
+    let (header, _) = s.w.block("menu").expect("the press on ⌄ opened the profile menu");
+    assert!(header.starts_with("items=Shell|Other|-|Settings "), "menu {header:?}");
+    s.w.press("menu-item:1");
+    s.keep_sinks();
+    assert_eq!(s.w.block("menu"), None, "the menu is open after its item's press");
+    assert_eq!(s.w.tabs(), (2, Some(1)), "after @menu-item:1");
+    let started: Vec<String> = s.starts.take_terminals().iter().map(|start| start.profile.name.to_string()).collect();
+    assert_eq!(started, ["Other"], "the starts");
+}
+
+/// `--press @profile-menu`, `--hover @menu-item:1`, `--release
+/// @menu-item:1` (`debug-pointer-hook`, task 5.4): the press opens the
+/// profile menu, and the drag onto `Other` and its release there choose
+/// it, one gesture: the menu closes and `Other`'s tab opens, active.
+#[test]
+fn a_press_on_the_profile_menu_dragged_onto_an_item_and_released_opens_its_profiles_tab() {
+    let mut s = Started::new(STARTS);
+    s.starts.take_terminals();
+    s.w.hold("profile-menu");
+    assert!(s.w.block("menu").is_some(), "the press on ⌄ opened no menu");
+    s.w.drag_to("menu-item:1");
+    assert!(s.w.block("menu").is_some(), "the drag closed the menu");
+    s.w.release("menu-item:1");
+    s.keep_sinks();
+    assert_eq!(s.w.block("menu"), None, "the menu is open after the release");
+    assert_eq!(s.w.tabs(), (2, Some(1)), "after the release on @menu-item:1");
+    let started: Vec<String> = s.starts.take_terminals().iter().map(|start| start.profile.name.to_string()).collect();
+    assert_eq!(started, ["Other"], "the starts");
+}
+
 /// A zone menu's items in a config with no agent profile (the spec's "No
 /// agent profile": the agent splits are disabled).
 const ZONE_MENU: &str = "items=Split Terminal Right|Split Terminal Down|[Split Agent Right]|[Split Agent Down]\

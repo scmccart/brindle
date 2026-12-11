@@ -1314,6 +1314,9 @@ fn held_when(tag: &str, ending: &[String], finish: impl FnOnce(&mut TestClient, 
     assert_eq!(*log.slot(), hold, "a new prompt leaves the held one held");
     let sent = prompts(&record);
     assert_eq!(sent, ["one", "three"]);
+    // A cancel the core took is answered by nothing: no `ERROR` naming
+    // the session, which the client would show beside the prompt.
+    assert_eq!(client.unrequested_errors(id), Vec::<String>::new());
 }
 
 #[test]

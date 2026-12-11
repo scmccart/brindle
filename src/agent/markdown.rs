@@ -1114,6 +1114,50 @@ pub fn last_code(block: &RichBlock) -> Option<&Code> {
     }
 }
 
+/// How many code blocks `block` holds, at any depth.
+pub fn code_count(block: &RichBlock) -> usize {
+    match block {
+        RichBlock::Code(_) => 1,
+        RichBlock::List { items, .. } => items.iter().flat_map(|item| &item.blocks).map(code_count).sum(),
+        RichBlock::Quote(blocks) => blocks.iter().map(code_count).sum(),
+        RichBlock::Paragraph(_) | RichBlock::Heading { .. } | RichBlock::Table(_) | RichBlock::Rule => 0,
+    }
+}
+
+/// Where a rendered part sits in the dump's numbering (`--- block`, `---
+/// link` and `--- citation` lines' `part=P`, and a pointer step's
+/// `N.P.K`): its group, the parts of a long table or list being one group
+/// as the dump prints them, and how many code blocks, links and citations
+/// the group's earlier parts hold, which its own are counted on from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PartPlace {
+    pub group: usize,
+    pub codes: usize,
+    pub links: usize,
+    pub citations: usize,
+}
+
+/// Each of `parts`' places, in order.
+pub fn part_places(parts: &[Part]) -> Vec<PartPlace> {
+    let mut places: Vec<PartPlace> = Vec::with_capacity(parts.len());
+    let mut before: Option<(&Part, PartPlace)> = None;
+    for part in parts {
+        let place = match before {
+            Some((last, place)) if part.continues => PartPlace {
+                group: place.group,
+                codes: place.codes + code_count(&last.block),
+                links: place.links + block_links(&last.block).len(),
+                citations: place.citations + block_citations(&last.block).len(),
+            },
+            Some((_, place)) => PartPlace { group: place.group + 1, ..PartPlace::default() },
+            None => PartPlace::default(),
+        };
+        places.push(place);
+        before = Some((part, place));
+    }
+    places
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1864,5 +1908,24 @@ mod tests {
             .flat_map(|part| block_links(&part.block).into_iter().map(|(link, _)| link.target.to_string()).collect::<Vec<_>>())
             .collect();
         assert_eq!(targets, ["https://h.example", "https://r.example"]);
+    }
+
+    /// `debug-pointer-hook`: a part's place is its group as the dump
+    /// numbers `part=P` (a long list's parts one group), and its items are
+    /// counted on from the group's earlier parts'.
+    #[test]
+    fn a_long_lists_later_parts_count_their_items_on_from_its_first() {
+        let mut source = String::from("See [a](https://a.example).\n\n");
+        for n in 0..60 {
+            source.push_str(&format!("- [l{n}](https://l.example/{n})\n"));
+        }
+        source.push_str("\n```\ncode\n```\n");
+        let parts = render(&source);
+        assert_eq!(parts.iter().map(|part| part.continues).collect::<Vec<_>>(), [false, false, true, false]);
+        let places = part_places(&parts);
+        let place = |group, codes, links| PartPlace { group, codes, links, citations: 0 };
+        assert_eq!(places, [place(0, 0, 0), place(1, 0, 0), place(1, 0, LIST_ITEMS), place(2, 0, 0)]);
+        assert_eq!(code_count(&parts[3].block), 1);
+        assert!(part_places(&[]).is_empty());
     }
 }

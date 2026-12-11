@@ -8,8 +8,10 @@ use std::rc::Rc;
 
 use brindle_ui::{
     ActiveTheme as _, Button, ButtonSize, ButtonVariant, Card, CardColors, CardHeader, ContextMenuTarget as _, EdgeBar,
-    Icon, Modality, Spinner, ThemeScope, Tokens, Tooltip, TooltipFor as _, modality, shows_ring,
+    HitTargetExt as _, Icon, Modality, Spinner, ThemeScope, Tokens, Tooltip, TooltipFor as _, hit_scope, modality,
+    record_hit_target, shows_ring,
 };
+use crate::pointer_hook::HitName;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Action, AnyElement, App, AppContext as _, Bounds, Context, CursorStyle, Entity, EventEmitter, FocusHandle,
@@ -1843,9 +1845,13 @@ impl ZoneTreeView {
                         this.focus_zone(id, window, cx);
                     }
                 }))
-                .child(zone.content.element())
+                // An agent zone's names are recorded in its zone's scope,
+                // so a step can qualify them (`2/stop`).
+                .child(hit_scope(id.0.to_string(), zone.content.element()))
                 .into_any_element(),
         };
+        // Outside the agent zone's scope: a zone's own names take no zone.
+        let view = view.hit_target(HitName::Zone(id).to_string());
         // The gap round the cards is the strip's colour (the chrome
         // background), so the corner cutouts match it. An agent zone is
         // drawn, header and all, in its theme's zone tokens, keeping the
@@ -1966,16 +1972,19 @@ impl ZoneTreeView {
             .on_context_menu(cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                 this.open_menu(id, event.position, Some(event.clone()), window, cx);
             }))
-            .action(inert("zone-split-right-press", split_right))
-            .action(inert("zone-split-down-press", split_down))
-            .action(inert("zone-close-press", close));
+            .action(inert("zone-split-right-press", split_right).hit_target(HitName::ZoneSplitRight(id).to_string()))
+            .action(inert("zone-split-down-press", split_down).hit_target(HitName::ZoneSplitDown(id).to_string()))
+            .action(inert("zone-close-press", close).hit_target(HitName::ZoneClose(id).to_string()));
 
         let laid_out = self.laid_out.clone();
         scoped(
             card.header(header)
                 .ring(ring)
-                .on_header_bounds(move |bounds, _, _| {
+                // The header can't be wrapped (the card lays it out), so its
+                // painted bounds are recorded as they are laid out.
+                .on_header_bounds(move |bounds, window, cx| {
                     laid_out.borrow_mut().headers.insert(id, bounds);
+                    record_hit_target(&HitName::ZoneHeader(id).to_string(), bounds, window, cx);
                 })
                 .child(view)
                 .into_any_element(),
@@ -2980,6 +2989,40 @@ mod tests {
         settle(tab.cx);
     }
 
+    /// Where a pointer step naming `name` (without the `@`) presses in a
+    /// frame drawn now, resolved as the runner resolves it
+    /// (`pointer_hook::resolve`) in the tab's active zone. The tree is the
+    /// window's root here, with no `Workspace` to clear the records as it
+    /// renders, so this clears them before the one frame it draws.
+    fn named(tab: &mut Tab, name: &str) -> gpui::Point<Pixels> {
+        use crate::pointer_hook::{PointerAction, PointerStep, Recorded, resolve};
+        let step = PointerStep::parse(&format!("@{name}"), PointerAction::Hover).unwrap_or_else(|why| panic!("@{name}: {why}"));
+        let tree = tab.view.clone();
+        tab.cx.update(|window, cx| {
+            brindle_ui::enable_hit_targets(cx);
+            brindle_ui::clear_hit_targets(window, cx);
+            window.draw(cx).clear(cx);
+            let recorded = brindle_ui::hit_targets(window, cx);
+            let records: Vec<Recorded> =
+                recorded.iter().filter_map(|record| Recorded::new(&record.name, record.bounds, record.hidden)).collect();
+            let active = tree.read(cx).active;
+            resolve(&records, &step.target, Some(active), None).unwrap_or_else(|miss| {
+                let names: Vec<&str> = recorded.iter().map(|record| record.name.as_ref()).collect();
+                panic!("@{name} missed ({}); recorded: {names:?}", miss.word())
+            })
+        })
+    }
+
+    /// A `--click @NAME` step: a move to the element, then a press and
+    /// release of the left button there.
+    fn press(tab: &mut Tab, name: &str) {
+        let at = named(tab, name);
+        tab.cx.simulate_mouse_move(at, None, Modifiers::none());
+        tab.cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        tab.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        settle(tab.cx);
+    }
+
     fn type_text(tab: &mut Tab, text: &str) {
         tab.cx.simulate_input(text);
         settle(tab.cx);
@@ -3097,6 +3140,109 @@ mod tests {
         tab.cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
         tab.cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
         settle(tab.cx);
+        assert_eq!(stop(&mut tab, &view).as_deref(), Some("prompt"));
+    }
+
+    // `debug-pointer-hook`, task 5.2: the same presses by the names a
+    // pointer step gives them (`--click @NAME`), each leaving focus where
+    // the press rule puts it.
+
+    /// `@entry:2+0.5,0.3`, on its text (the entry's centre is below the
+    /// text's one line, by its footer): the prompt keeps focus and takes
+    /// the typing.
+    #[test]
+    fn a_named_press_on_a_messages_text_keeps_the_prompt_focused() {
+        let mut app = crate::agent::test_support::app();
+        let (_zone, mut tab, view) = agent_tab(&mut app, &conversation());
+        let text = tab.cx.debug_bounds("agent-message-content").expect("drawn");
+        let entry = named(&mut tab, "entry:2");
+        let at = named(&mut tab, "entry:2+0.5,0.3");
+        assert!(text.contains(&at), "@entry:2+0.5,0.3 at {at:?} is past the text {text:?} (entry at {entry:?})");
+        press(&mut tab, "entry:2+0.5,0.3");
+        assert_eq!(stop(&mut tab, &view).as_deref(), Some("prompt"));
+        type_text(&mut tab, "more");
+        assert_eq!(draft(&mut tab, &view), "more", "typing reaches the draft");
+    }
+
+    /// `@thought:3` opens the thought, and the prompt keeps focus.
+    #[test]
+    fn a_named_press_on_a_thoughts_trigger_opens_it_and_keeps_the_prompt_focused() {
+        let mut app = crate::agent::test_support::app();
+        let mut events = conversation();
+        events.push(added(3, Entry::Thought { text: "hmm".into() }));
+        let (zone, mut tab, view) = agent_tab(&mut app, &events);
+        press(&mut tab, "thought:3");
+        let open = zone.agent.read_with(tab.cx, |agent, _| {
+            agent.model().blocks().iter().any(|b| matches!(b.body, crate::agent::model::BlockBody::Thought { open: true, .. }))
+        });
+        assert!(open, "the press opened it");
+        assert_eq!(stop(&mut tab, &view).as_deref(), Some("prompt"));
+    }
+
+    /// `@tool:3` opens the call's sheet, which takes focus (as the line's
+    /// press does, `agents-ui-reference-gaps` decision 5), and escape gives
+    /// it back to the prompt.
+    #[test]
+    fn a_named_press_on_a_tool_line_opens_its_sheet_and_escape_returns_to_the_prompt() {
+        use crate::agent::transcript::{ToolKind, ToolStatus};
+        let mut app = crate::agent::test_support::app();
+        let mut tool = Entry::tool("c1".into(), "Run".into(), ToolKind::Execute, ToolStatus::Completed);
+        if let Entry::Tool { input, .. } = &mut tool {
+            *input = Some("ls".into());
+        }
+        let mut events = conversation();
+        events.push(added(3, tool));
+        let (zone, mut tab, view) = agent_tab(&mut app, &events);
+        press(&mut tab, "tool:3");
+        let sheet = zone.agent.read_with(tab.cx, |agent, _| agent.model().sheet());
+        assert_eq!(sheet, crate::agent::model::ZoneSheet::Tool { entry: crate::agent::transcript::EntryId(3) });
+        assert_eq!(stop(&mut tab, &view).as_deref(), Some("sheet"));
+        tab.cx.simulate_keystrokes("escape");
+        settle(tab.cx);
+        assert_eq!(stop(&mut tab, &view).as_deref(), Some("prompt"));
+    }
+
+    /// `@earlier`, the Earlier row of a conversation whose first page left
+    /// entries out: the prompt keeps focus.
+    #[test]
+    fn a_named_press_on_the_earlier_row_keeps_the_prompt_focused() {
+        use crate::agent::transcript::{PAGE_BYTES, StopReason, Transcript};
+        let mut app = crate::agent::test_support::app();
+        let (mut zone, mut tab, view) = agent_tab(&mut app, &[]);
+        let mut server = Transcript::new();
+        let mut events = vec![ready(), added(1, user("go"))];
+        for n in 0..40u64 {
+            events.push(added(n + 2, Entry::Thought { text: format!("{n} {}", "x".repeat(100 * 1024)) }));
+        }
+        events.push(Event::Turn { state: TurnState::Ended { stop: StopReason::EndTurn } });
+        for event in &events {
+            server.apply(event).unwrap();
+        }
+        zone.sink.replay(true);
+        zone.sink.transcript(server.page(PAGE_BYTES).iter().map(Event::to_value).collect()).unwrap();
+        zone.sink.replay(false);
+        settle(tab.cx);
+        press(&mut tab, "earlier");
+        assert_eq!(stop(&mut tab, &view).as_deref(), Some("prompt"));
+    }
+
+    /// `@scroll-to-bottom`, shown once shift-pageup left the end of a long
+    /// conversation: back at the end, and the prompt keeps focus.
+    #[test]
+    fn a_named_press_on_scroll_to_bottom_returns_to_the_end_and_keeps_the_prompt_focused() {
+        let mut app = crate::agent::test_support::app();
+        let mut events = vec![ready(), added(1, user("go"))];
+        for n in 0..20u64 {
+            events.push(added(n + 2, agent_entry(&format!("{n} {}", "word ".repeat(600)))));
+        }
+        let (_zone, mut tab, view) = agent_tab(&mut app, &events);
+        let follow = |tab: &mut Tab| view.read_with(tab.cx, |view, cx| view.scroller().read(cx).follow());
+        assert_eq!(follow(&mut tab), brindle_ui::Follow::AtEnd);
+        tab.cx.simulate_keystrokes("shift-pageup");
+        settle(tab.cx);
+        assert_eq!(follow(&mut tab), brindle_ui::Follow::Away, "shift-pageup left the end");
+        press(&mut tab, "scroll-to-bottom");
+        assert_eq!(follow(&mut tab), brindle_ui::Follow::AtEnd, "back at the end");
         assert_eq!(stop(&mut tab, &view).as_deref(), Some("prompt"));
     }
 

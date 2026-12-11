@@ -18,7 +18,7 @@ use crate::capture::Cells;
 use crate::{Ctx, Outcome, Result, ensure};
 
 /// A shell script in the case directory.
-fn script(ctx: &Ctx, name: &str, body: &str) -> Result<PathBuf> {
+pub(super) fn script(ctx: &Ctx, name: &str, body: &str) -> Result<PathBuf> {
     let path = ctx.dir.join(name);
     std::fs::write(&path, format!("#!/bin/sh\n{body}")).map_err(|e| e.to_string())?;
     #[cfg(unix)]

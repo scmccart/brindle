@@ -25,6 +25,7 @@ mod motion;
 mod notify;
 mod palette_rows;
 mod picker;
+mod pointer_hook;
 mod primary;
 mod queue_marks;
 mod reattach;
@@ -65,7 +66,7 @@ use crate::reattach::Listing;
 use brindle_remote_protocol::client::SessionInfo;
 use crate::server::hosts::Hosts;
 use crate::settings::Settings;
-use crate::terminal_view::{PointerAction, PointerButton};
+use crate::pointer_hook::{PointerAction, PointerButton, PointerStep, PointerTarget};
 use crate::session::{PendingWrite, SessionStore, WindowState};
 use crate::workspace::{Launch, LaunchRequest, LaunchWith, Workspace};
 
@@ -136,14 +137,17 @@ DEBUGGING:
                                  app's own key dispatch; in-process, not OS input
         --modality <M>           Count focus as moved by the pointer or the keyboard
                                  from now on, which decides whether focus rings show
-        --hover [MODS-]COL,ROW   Move the mouse over a cell of the active terminal
-                                 (e.g. ctrl-3,0); in-process, not OS input
-        --click [MODS-]COL,ROW   Left-click that cell (e.g. ctrl-3,0 opens a link)
-        --right-click [MODS-]COL,ROW
-                                 Right-click that cell (e.g. shift-5,1)
-        --press [MODS-]COL,ROW   Press the left button on that cell and hold it, so
-                                 a --hover drags
-        --release [MODS-]COL,ROW Release the held left button over that cell
+        --hover <POS>            Move the mouse to POS: a cell of the active terminal,
+                                 [MODS-]COL,ROW (e.g. ctrl-3,0), or an element painted
+                                 in the window, [MODS-]@NAME[+FX,FY] (e.g. @tab:1,
+                                 ctrl-@link:2.0.0, @backdrop+0.02,0.02); through the
+                                 window's own dispatch, in-process, not OS input
+        --click <POS>            Left-click POS (e.g. ctrl-3,0 opens a link)
+        --right-click <POS>      Right-click POS (e.g. shift-5,1)
+        --double-click <POS>     Double-click POS with the left button
+        --press <POS>            Press the left button on POS and hold it, so a
+                                 --hover drags
+        --release <POS>          Release the held left button over POS
         --find <TEXT>            Open the find bar on the active terminal and search for TEXT
         --wait-for <TEXT>        Hold the later steps until the active terminal shows
                                  TEXT (\\n = a line break), for at most 30 step
@@ -180,8 +184,10 @@ enum Step {
     /// `--action`: an action's name, checked against the action table when
     /// the arguments were parsed.
     Action(String),
-    /// `--hover` / `--click` / `--right-click` / `--press` / `--release`.
-    Pointer(terminal_view::PointerStep),
+    /// `--hover` / `--click` / `--right-click` / `--double-click` /
+    /// `--press` / `--release`: a cell or a named element, pressed through
+    /// the window's own dispatch ([`pointer_step`]).
+    Pointer(PointerStep),
     Find(String),
     /// `--wait-for` (the active zone's screen must show the text) or
     /// `--wait-for-dump` (the dump must): the text that must show before the
@@ -454,6 +460,9 @@ struct WaitLog {
 struct Waits {
     next: u64,
     entries: Vec<(u64, WaitTarget, String, WaitState)>,
+    /// The pointer steps that pressed nothing, as their dump lines
+    /// (`pointer_hook::miss_line`), in order.
+    misses: Vec<String>,
     /// The steps not started yet: a dump taken before the last step ran
     /// says so rather than showing a state the steps never reached.
     unstarted: usize,
@@ -482,6 +491,12 @@ impl WaitLog {
 
     fn clear(&self, id: u64) {
         self.lock().entries.retain(|(i, ..)| *i != id);
+    }
+
+    /// A pointer step pressed nothing: the dump says so after the wait
+    /// lines.
+    fn miss(&self, step: &PointerStep, miss: pointer_hook::Miss) {
+        self.lock().misses.push(pointer_hook::miss_line(&step.pos, miss));
     }
 
     /// The run has `count` steps, none started.
@@ -520,6 +535,7 @@ impl WaitLog {
                 format!("--- {} {state} {text:?}\n", target.option())
             })
             .collect();
+        lines.extend(waits.misses.iter().map(String::as_str));
         if waits.unstarted > 0 {
             lines += &format!("--- steps unstarted {}\n", waits.unstarted);
         }
@@ -794,6 +810,26 @@ impl Args {
         !self.steps.is_empty() || self.dump.is_some() || self.latency_log.is_some() || self.latency_bench.is_some()
     }
 
+    /// The pointer steps, in order.
+    fn pointer_steps(&self) -> impl Iterator<Item = &PointerStep> {
+        self.steps.iter().filter_map(|step| match step {
+            Step::Pointer(pointer) => Some(pointer),
+            Step::Send(_)
+            | Step::Action(_)
+            | Step::Find(_)
+            | Step::Wait(..)
+            | Step::Key(_)
+            | Step::Modality(_)
+            | Step::AttachFile(_) => None,
+        })
+    }
+
+    /// Whether a pointer step names a window element (`@NAME`), which needs
+    /// the hit-target registry recording from the first frame.
+    fn has_element_steps(&self) -> bool {
+        self.pointer_steps().any(PointerStep::names_element)
+    }
+
     /// This launch as a request to the running Brindle, made where the
     /// launch runs (`here`) with the launcher's activation `token`.
     fn instance_request(&self, here: Option<PathBuf>, token: Option<String>) -> instance::Request {
@@ -1034,16 +1070,17 @@ fn parse_args_from(mut it: impl Iterator<Item = String>, home: Option<&Path>) ->
                 }
                 args.steps.push(Step::Action(name));
             }
-            "--hover" | "--click" | "--right-click" | "--press" | "--release" => {
-                let pos = value_of(it, &arg, "a cell, [MODS-]COL,ROW")?;
+            "--hover" | "--click" | "--right-click" | "--double-click" | "--press" | "--release" => {
+                let pos = value_of(it, &arg, "a cell, [MODS-]COL,ROW, or an element, [MODS-]@NAME[+FX,FY]")?;
                 let action = match arg.as_str() {
                     "--click" => PointerAction::Click(PointerButton::Left),
                     "--right-click" => PointerAction::Click(PointerButton::Right),
+                    "--double-click" => PointerAction::DoubleClick,
                     "--press" => PointerAction::Press,
                     "--release" => PointerAction::Release,
                     _ => PointerAction::Hover,
                 };
-                let step = terminal_view::PointerStep::parse(&pos, action).map_err(|why| format!("{arg}: {why}"))?;
+                let step = PointerStep::parse(&pos, action).map_err(|why| format!("{arg}: {why}"))?;
                 args.steps.push(Step::Pointer(step));
             }
             "--find" => args.steps.push(Step::Find(value_of(it, &arg, "text to find")?)),
@@ -1119,7 +1156,8 @@ fn parse_args_from(mut it: impl Iterator<Item = String>, home: Option<&Path>) ->
         (None, None) => Asked::Window,
     };
     args.dump = dump_trigger(dump_after, dump_when, args.latency_bench.is_some())?;
-    args.desktop = desktop::request(install_desktop, uninstall_desktop, prefix).map_err(str::to_string)?;
+    pointer_hook::check_holds(&args.pointer_steps().cloned().collect::<Vec<_>>())?;
+    args.desktop =desktop::request(install_desktop, uninstall_desktop, prefix).map_err(str::to_string)?;
     Ok(Parsed::Run(Box::new(args)))
 }
 
@@ -2084,6 +2122,11 @@ fn main() {
         // brindle-ui's keystroke observer: a key sets keyboard modality, so
         // focus rings come back after a click had hidden them.
         brindle_ui::init(cx);
+        // A run that presses a window element by name records the named
+        // elements' painted bounds from the first frame (`debug-pointer-hook`).
+        if args.has_element_steps() {
+            brindle_ui::enable_hit_targets(cx);
+        }
         // RUST_LOG=brindle=debug shows every keystroke and what it ran.
         cx.observe_keystrokes(|e, _, _| {
             let action = e.action.as_ref().map(|a| a.name()).unwrap_or("no action");
@@ -2232,6 +2275,9 @@ fn run_debug_steps(window: gpui::WindowHandle<Workspace>, args: &Args, cx: &mut 
     let deadline = dump.as_ref().map_or(Duration::ZERO, DumpTrigger::deadline);
     cx.spawn(async move |cx| {
         let mut previous: Option<&Step> = None;
+        // What the pointer steps hold between them: a pressed button and
+        // modifier keys.
+        let mut held = pointer_hook::Held::default();
         for (index, step) in steps.iter().enumerate() {
             let delay = step_delay(pacing, previous, step, interval);
             if !delay.is_zero() {
@@ -2258,6 +2304,10 @@ fn run_debug_steps(window: gpui::WindowHandle<Workspace>, args: &Args, cx: &mut 
                 .ok();
                 continue;
             }
+            if let Step::Pointer(pointer) = step {
+                pointer_step(window, pointer, &mut held, &step_waits, cx).await;
+                continue;
+            }
             if let Step::Action(name) = step {
                 // Not inside the workspace's update either: the draw
                 // renders the workspace, which that update leases.
@@ -2269,10 +2319,9 @@ fn run_debug_steps(window: gpui::WindowHandle<Workspace>, args: &Args, cx: &mut 
                 .update(cx, |ws, window, cx| match step {
                     Step::Send(text) => ws.send_to_active(text.as_bytes(), window, cx),
                     Step::Find(text) => ws.find_in_active(text, window, cx),
-                    Step::Pointer(step) => ws.debug_pointer(step, window, cx),
                     Step::Modality(modality) => brindle_ui::set_modality(window, *modality, cx),
                     Step::AttachFile(path) => ws.attach_file_to_active(path, cx),
-                    Step::Wait(..) | Step::Key(_) | Step::Action(_) => {}
+                    Step::Wait(..) | Step::Key(_) | Step::Action(_) | Step::Pointer(_) => {}
                 })
                 .ok();
         }
@@ -2377,6 +2426,86 @@ fn warn_stale(window: gpui::WindowHandle<Workspace>, expected: &[Expected<'_>], 
             }
         })
         .ok();
+}
+
+/// A pointer step (`--hover`, `--click`, …), through the window's own input
+/// dispatch and hit-testing, as real pointer input is, outside the
+/// workspace's update since the listeners update it themselves
+/// (`debug-pointer-hook`, decisions 1 to 3). A first draw makes the frame
+/// the step is resolved in: its named elements' records, the active zone
+/// and the active terminal's grid. Then each planned event is one update
+/// that draws (so a link sees the frame after its press before the
+/// release) and dispatches, with a yield between events so the work a
+/// press queued runs before the release, as it does between real events.
+/// A step that resolves to nothing presses nothing and says why in the
+/// dump.
+async fn pointer_step(
+    window: gpui::WindowHandle<Workspace>,
+    step: &PointerStep,
+    held: &mut pointer_hook::Held,
+    waits: &WaitLog,
+    cx: &mut gpui::AsyncApp,
+) {
+    let cell = match step.target {
+        PointerTarget::Cell { col, row } => Some((col, row)),
+        PointerTarget::Element { .. } => None,
+    };
+    let resolved = cx.update_window(window.into(), |root, win, cx| {
+        draw_for_dispatch(win, cx);
+        let records: Vec<pointer_hook::Recorded> = brindle_ui::hit_targets(win, cx)
+            .iter()
+            .filter_map(|record| pointer_hook::Recorded::new(&record.name, record.bounds, record.hidden))
+            .collect();
+        // The root view, not `window.read`: the window is leased to this
+        // update, so its handle reads nothing.
+        let (zone, point) =
+            root.downcast::<Workspace>().map(|ws| ws.read(cx).pointer_context(cell, cx)).unwrap_or_default();
+        pointer_hook::resolve(&records, &step.target, zone, point)
+    });
+    let position = match resolved {
+        Ok(Ok(position)) => position,
+        Ok(Err(miss)) => {
+            log::warn!("{} {}: pressed nothing ({})", step.action.option(), step.pos, miss.word());
+            waits.miss(step, miss);
+            return;
+        }
+        // A closed window has nothing to press.
+        Err(_) => return,
+    };
+    for (index, event) in pointer_hook::plan(step.action, step.modifiers, held).iter().enumerate() {
+        if index > 0 {
+            YieldNow::default().await;
+        }
+        let input = pointer_hook::input(event, position, held);
+        let dispatched = cx.update_window(window.into(), move |_, win, cx| {
+            draw_for_dispatch(win, cx);
+            win.dispatch_event(input, cx);
+        });
+        if dispatched.is_err() {
+            return;
+        }
+        held.apply(event);
+    }
+}
+
+/// Gives way to the foreground executor once: what a spawned task or a
+/// deferred effect queued runs before the next event.
+#[derive(Default)]
+struct YieldNow {
+    yielded: bool,
+}
+
+impl std::future::Future for YieldNow {
+    type Output = ();
+
+    fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+        if self.yielded {
+            return std::task::Poll::Ready(());
+        }
+        self.yielded = true;
+        cx.waker().wake_by_ref();
+        std::task::Poll::Pending
+    }
 }
 
 /// An `--action` step: [`draw_for_dispatch`], then the action.
@@ -2542,6 +2671,7 @@ mod tests {
             "--right-click",
             "--press",
             "--release",
+            "--double-click",
             "--dump-screen-after",
             "--latency-log",
             "--prefix",
@@ -2872,21 +3002,44 @@ mod tests {
             ("--right-click", "hyper-3,0"),
             ("--press", "3"),
             ("--release", "a,b"),
+            ("--double-click", "3"),
+            ("--click", "@copy-mesage:1"),
+            ("--click", "@tab:0+2,0"),
+            ("--hover", "@tab:0+0.5"),
+            ("--double-click", "hyper-@tab:0"),
+            ("--right-click", "@"),
+            ("--press", "@2/tab:0"),
         ]
         {
             let why = refused(&[option, position]);
             assert!(why.starts_with(&format!("{option}: ")), "{option} {position}: {why}");
         }
+        assert!(refused(&["--click", "@copy-mesage:1"]).contains("copy-mesage"));
+        assert!(refused(&["--click", "@tab:0+2,0"]).contains("\"2\""));
+        assert!(refused(&["--double-click", "hyper-@tab:0"]).contains("hyper"));
+        // Holds are checked once every option is read, naming the step.
+        let why = refused(&["--release", "@tab:0"]);
+        assert!(why.contains("--release @tab:0"), "{why}");
+        let why = refused(&["--press", "0,0", "--press", "@tab:1"]);
+        assert!(why.contains("--press @tab:1"), "{why}");
+        assert!(parse(&["--press", "0,0", "--hover", "@tab:1", "--release", "@tab:1"]).has_element_steps());
+        assert!(!parse(&["--press", "0,0", "--hover", "4,1", "--release", "4,1"]).has_element_steps());
+        assert!(!parse(&["--send", "x"]).has_element_steps());
+        let args = parse(&["--double-click", "ctrl-@2/stop+0,1", "--hover", "@settings-row:my shell"]);
+        let [Step::Pointer(double), Step::Pointer(hover)] = &args.steps[..] else { panic!("{:?}", args.steps) };
+        assert_eq!((double.action, double.modifiers.control, double.pos.as_str()), (PointerAction::DoubleClick, true, "ctrl-@2/stop+0,1"));
+        assert!(matches!(&double.target, PointerTarget::Element { zone: Some(ids::ZoneId(2)), .. }), "{double:?}");
+        assert!(matches!(&hover.target, PointerTarget::Element { name: pointer_hook::HitName::SettingsRow(row), .. } if row == "my shell"));
         let args = parse(&["--click", "ctrl-3,1"]);
         let [Step::Pointer(step)] = &args.steps[..] else { panic!("{:?}", args.steps) };
-        assert_eq!((step.col, step.row, step.action, step.modifiers.control), (3, 1, PointerAction::Click(PointerButton::Left), true));
+        assert_eq!((&step.target, step.action, step.modifiers.control), (&PointerTarget::Cell { col: 3, row: 1 }, PointerAction::Click(PointerButton::Left), true));
         let args = parse(&["--right-click", "shift-5,2"]);
         let [Step::Pointer(step)] = &args.steps[..] else { panic!("{:?}", args.steps) };
-        assert_eq!((step.col, step.row, step.action, step.modifiers.shift), (5, 2, PointerAction::Click(PointerButton::Right), true));
+        assert_eq!((&step.target, step.action, step.modifiers.shift), (&PointerTarget::Cell { col: 5, row: 2 }, PointerAction::Click(PointerButton::Right), true));
         let args = parse(&["--press", "0,0", "--release", "alt-4,1"]);
         let [Step::Pointer(press), Step::Pointer(release)] = &args.steps[..] else { panic!("{:?}", args.steps) };
-        assert_eq!((press.col, press.row, press.action), (0, 0, PointerAction::Press));
-        assert_eq!((release.col, release.row, release.action, release.modifiers.alt), (4, 1, PointerAction::Release, true));
+        assert_eq!((&press.target, press.action), (&PointerTarget::Cell { col: 0, row: 0 }, PointerAction::Press));
+        assert_eq!((&release.target, release.action, release.modifiers.alt), (&PointerTarget::Cell { col: 4, row: 1 }, PointerAction::Release, true));
     }
 
     #[test]
@@ -2952,6 +3105,8 @@ mod tests {
             &["--dump-screen-after", "2"],
             &["--latency-bench", "5"],
             &["--modality", "pointer"],
+            &["--hover", "@tab:0"],
+            &["--double-click", "1,0"],
         ] {
             assert!(parse(args).is_debug_run(), "{args:?}");
         }
@@ -3001,6 +3156,27 @@ mod tests {
         assert!(third != first && third != second);
         waits.set(third, WaitState::TimedOut);
         assert_eq!(waits.describe(), "--- wait-for timeout \"three\"\n");
+    }
+
+    /// A pointer step that pressed nothing is a line after the wait lines
+    /// and before the steps left (`debug-pointer-hook`, decision 6).
+    #[test]
+    fn the_pointer_misses_follow_the_wait_lines() {
+        let waits = WaitLog::default();
+        waits.plan(4);
+        waits.start_step();
+        waits.begin(WaitTarget::Screen, "x");
+        let step = PointerStep::parse("@confirm:cancel", PointerAction::Click(PointerButton::Left)).expect("parses");
+        waits.miss(&step, pointer_hook::Miss::Absent);
+        let cell = PointerStep::parse("3,1", PointerAction::Hover).expect("parses");
+        waits.miss(&cell, pointer_hook::Miss::NoTerminal);
+        assert_eq!(
+            waits.describe(),
+            "--- wait-for pending \"x\"\n\
+             --- pointer-step missed \"@confirm:cancel\" reason=absent\n\
+             --- pointer-step missed \"3,1\" reason=no-terminal\n\
+             --- steps unstarted 3\n"
+        );
     }
 
     /// A dump taken before the last steps started says how many are left,

@@ -13,7 +13,9 @@ use gpui::{
     ParentElement as _, Render, Styled as _, Window, div,
 };
 
-use brindle_ui::{Button, ButtonVariant, Dialog, FocusStops};
+use brindle_ui::{Button, ButtonVariant, Dialog, FocusStops, HitTargetExt as _};
+
+use crate::pointer_hook::HitName;
 
 use crate::agent::close::CloseText;
 
@@ -98,13 +100,15 @@ impl Render for CloseConfirm {
                     Button::new("close-confirm-cancel", "Cancel")
                         .variant(ButtonVariant::Outline)
                         .focus(&self.cancel)
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
+                        .hit_target(HitName::ConfirmCancel.to_string()),
                 )
                 .footer(
                     Button::new("close-confirm-close", "Close")
                         .variant(ButtonVariant::Destructive)
                         .focus(&self.close)
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(Confirmed))),
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(Confirmed)))
+                        .hit_target(HitName::ConfirmClose.to_string()),
                 ),
         )
     }

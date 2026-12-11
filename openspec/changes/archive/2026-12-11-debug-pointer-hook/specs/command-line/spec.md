@@ -50,8 +50,8 @@ An agent zone's controls SHALL be named by the words its focus stops print on th
 - **WHEN** an agent zone's turn is working, and Brindle runs with `--click @stop`
 - **THEN** the turn ends as cancelled, as it does on escape
 
-#### Scenario: A copy button shown on hover
-- **WHEN** an agent zone shows agent message 2, and Brindle runs with `--hover @entry:2 --click @copy-message:2 --action text_input_paste --dump-screen-after 4`
+#### Scenario: A message's copy button
+- **WHEN** an agent zone shows agent message 2, and Brindle runs with `--click @copy-message:2 --action text_input_paste --dump-screen-after 4`
 - **THEN** the dump's `--- input` line holds message 2's Markdown source
 
 ### Requirement: Agent zone entry names

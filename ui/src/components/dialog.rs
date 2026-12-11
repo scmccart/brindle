@@ -69,6 +69,7 @@ use gpui::{
 use crate::components::{ACTIVATION_KEYS, ClickHandler, FocusRing, activates};
 use crate::icon::Icon;
 use crate::primitives::focus_visible::{focus_from_pointer, modality, shows_ring};
+use crate::primitives::hit_targets::HitTargetExt;
 use crate::style::{
     DIALOG_CLOSE_OPACITY, DIALOG_CLOSE_RADIUS, DIALOG_EDGE_GAP, DIALOG_MAX_WIDTH, dialog_style, focus_ring,
 };
@@ -84,6 +85,7 @@ pub struct Dialog {
     footer: Vec<AnyElement>,
     on_close: Option<ClickHandler>,
     close_focus: Option<FocusHandle>,
+    close_target: Option<SharedString>,
     style: StyleRefinement,
 }
 
@@ -122,6 +124,14 @@ impl Dialog {
     /// take focus, so it is for the pointer only.
     pub fn close_focus(mut self, handle: &FocusHandle) -> Self {
         self.close_focus = Some(handle.clone());
+        self
+    }
+
+    /// Records the close `X` as a hit target under `name`
+    /// (`primitives::hit_targets`, test instrumentation: nothing drawn
+    /// changes). Without it, nothing is.
+    pub fn close_hit_target(mut self, name: impl Into<SharedString>) -> Self {
+        self.close_target = Some(name.into());
         self
     }
 }
@@ -219,7 +229,7 @@ impl RenderOnce for Dialog {
                     d.track_focus(&handle)
                         .on_mouse_down(MouseButton::Left, move |_, window, cx| focus_from_pointer(&handle, window, cx))
                 });
-            activates(close, &ACTIVATION_KEYS, on_close).child(Icon::X.size(rems(1.)))
+            activates(close, &ACTIVATION_KEYS, on_close).child(Icon::X.size(rems(1.))).maybe_hit_target(self.close_target)
         });
 
         // DialogContent: grid gap-4 rounded-lg border p-6 shadow-lg, in the

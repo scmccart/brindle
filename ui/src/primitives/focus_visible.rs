@@ -100,9 +100,26 @@ impl Observers for App {
     }
 }
 
-/// Registers the keystroke observer that sets `Keyboard`.
+/// Registers the keystroke observer that sets `Keyboard`, for every
+/// keystroke but a lone modifier's ([`is_lone_modifier`]).
 pub(crate) fn register(observers: &mut impl Observers) -> Subscription {
-    observers.observe_keystrokes(|_, window, cx| set_modality(window, Modality::Keyboard, cx))
+    observers.observe_keystrokes(|event, window, cx| {
+        if !is_lone_modifier(&event.keystroke) {
+            set_modality(window, Modality::Keyboard, cx);
+        }
+    })
+}
+
+/// Whether `keystroke` is a modifier pressed and let go with no other key,
+/// which gpui reports as a keystroke of its own (`control`, `shift`, …)
+/// when the modifier is released. It moves no focus, and it ends every
+/// ctrl-click on a link, so counting it would put the ring on what the
+/// click had just focused (the link confirmation's Cancel). The web's
+/// focus-visible heuristic ignores modifier keys the same way.
+fn is_lone_modifier(keystroke: &gpui::Keystroke) -> bool {
+    keystroke.key_char.is_none()
+        && keystroke.modifiers == gpui::Modifiers::default()
+        && matches!(keystroke.key.as_str(), "shift" | "control" | "alt" | "platform" | "function")
 }
 
 /// Registers the crate's observers in the app. Calling it again replaces
@@ -129,6 +146,26 @@ mod tests {
         assert!(!shows_ring(false, Modality::Keyboard, false));
         assert!(!shows_ring(false, Modality::Keyboard, true));
         assert!(!shows_ring(false, Modality::Pointer, true));
+    }
+
+    /// A modifier tapped alone (as gpui reports a ctrl let go after a
+    /// ctrl-click) leaves the modality; a key, with or without modifiers,
+    /// and a modifier's name typed as a character don't count as one.
+    #[test]
+    fn a_lone_modifier_is_no_keyboard_navigation() {
+        fn key(text: &'static str) -> gpui::Keystroke {
+            gpui::Keystroke::parse(text).unwrap()
+        }
+        // As gpui builds it when the modifier is let go.
+        let tapped = |key: &str| gpui::Keystroke { key: key.into(), key_char: None, modifiers: gpui::Modifiers::default() };
+        for lone in ["control", "shift", "alt", "platform", "function"] {
+            assert!(is_lone_modifier(&tapped(lone)), "{lone}");
+        }
+        for other in ["tab", "ctrl-tab", "shift-tab", "enter", "ctrl-c", "a"] {
+            assert!(!is_lone_modifier(&key(other)), "{other}");
+        }
+        let typed = gpui::Keystroke { key: "shift".into(), key_char: Some("shift".into()), modifiers: gpui::Modifiers::default() };
+        assert!(!is_lone_modifier(&typed), "text typed");
     }
 
     #[test]

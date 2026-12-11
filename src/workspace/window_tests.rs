@@ -306,6 +306,123 @@ impl Window {
         self.settle();
     }
 
+    /// Records the window's named elements from now on, as `main` does for
+    /// a run with an `@` step (`brindle_ui::enable_hit_targets`), and draws
+    /// a frame that records them.
+    fn record_hits(&mut self) {
+        self.cx.update(|window, cx| {
+            brindle_ui::enable_hit_targets(cx);
+            window.refresh();
+        });
+        self.settle();
+    }
+
+    /// Where a pointer step naming `name` (`[ZONE/]NAME[+FX,FY]`, without
+    /// the `@`) presses in a frame drawn now: resolved as the runner
+    /// resolves it (`pointer_hook::resolve`), from the frame's records
+    /// and the active zone.
+    fn hit(&mut self, name: &str) -> Result<Point<Pixels>, pointer_hook::Miss> {
+        let step = pointer_hook::PointerStep::parse(&format!("@{name}"), pointer_hook::PointerAction::Hover)
+            .unwrap_or_else(|why| panic!("@{name}: {why}"));
+        self.record_hits();
+        let ws = self.ws.clone();
+        self.cx.update(|window, cx| {
+            let records: Vec<pointer_hook::Recorded> = brindle_ui::hit_targets(window, cx)
+                .iter()
+                .filter_map(|record| pointer_hook::Recorded::new(&record.name, record.bounds, record.hidden))
+                .collect();
+            let (zone, point) = ws.read(cx).pointer_context(None, cx);
+            pointer_hook::resolve(&records, &step.target, zone, point)
+        })
+    }
+
+    /// [`Window::hit`], or a panic naming the miss and the frame's
+    /// records.
+    fn hit_or_panic(&mut self, name: &str) -> Point<Pixels> {
+        match self.hit(name) {
+            Ok(at) => at,
+            Err(miss) => {
+                let names: Vec<String> =
+                    self.cx.update(|window, cx| brindle_ui::hit_targets(window, cx).iter().map(|r| r.name.to_string()).collect());
+                panic!("@{name} missed ({}); recorded: {names:?}", miss.word())
+            }
+        }
+    }
+
+    /// A `--hover @NAME` step: the pointer moves over the element.
+    fn hover(&mut self, name: &str) {
+        let at = self.hit_or_panic(name);
+        self.cx.simulate_mouse_move(at, None, Modifiers::none());
+        self.settle();
+    }
+
+    /// A `--click @NAME` step: a move to the element, then a press and
+    /// release of the left button there.
+    fn press(&mut self, name: &str) {
+        self.click_named(name, MouseButton::Left);
+    }
+
+    /// A `--right-click @NAME` step.
+    fn right_click(&mut self, name: &str) {
+        self.click_named(name, MouseButton::Right);
+    }
+
+    fn click_named(&mut self, name: &str, button: MouseButton) {
+        let at = self.hit_or_panic(name);
+        self.cx.simulate_mouse_move(at, None, Modifiers::none());
+        self.cx.simulate_mouse_down(at, button, Modifiers::none());
+        self.cx.simulate_mouse_up(at, button, Modifiers::none());
+        self.settle();
+    }
+
+    /// A `--double-click @NAME` step: a click, then a second press and
+    /// release with a click count of 2.
+    fn double_click(&mut self, name: &str) {
+        let at = self.hit_or_panic(name);
+        self.cx.simulate_mouse_move(at, None, Modifiers::none());
+        self.cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        self.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        let modifiers = Modifiers::none();
+        self.cx.simulate_event(gpui::MouseDownEvent { button: MouseButton::Left, position: at, modifiers, click_count: 2, first_mouse: false });
+        self.cx.simulate_event(gpui::MouseUpEvent { button: MouseButton::Left, position: at, modifiers, click_count: 2 });
+        self.settle();
+    }
+
+    /// A `--press @NAME` step: a move to the element, then the left button
+    /// held down there.
+    fn hold(&mut self, name: &str) {
+        let at = self.hit_or_panic(name);
+        self.cx.simulate_mouse_move(at, None, Modifiers::none());
+        self.cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        self.settle();
+    }
+
+    /// A `--hover @NAME` step while a `--press` holds the button: a drag
+    /// onto the element.
+    fn drag_to(&mut self, name: &str) {
+        let at = self.hit_or_panic(name);
+        self.cx.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
+        self.settle();
+    }
+
+    /// A `--release @NAME` step: a move there with the button held, and
+    /// its release there.
+    fn release(&mut self, name: &str) {
+        let at = self.hit_or_panic(name);
+        self.cx.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
+        self.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        self.settle();
+    }
+
+    /// The dump's `--- hit NAME` lines' names, in the dump's order.
+    fn hit_names(&mut self) -> Vec<String> {
+        self.dump()
+            .lines()
+            .filter_map(|line| line.strip_prefix("--- hit "))
+            .map(|rest| rest.split(" rect=").next().unwrap_or(rest).to_string())
+            .collect()
+    }
+
     /// The kind of the label the active terminal's last mouse copy or paste
     /// showed, read without the clock the label fades by.
     fn feedback(&mut self) -> Option<crate::terminal::feedback::FeedbackKind> {
@@ -772,6 +889,65 @@ fn a_right_click_on_a_background_tab_opens_its_menu_without_activating_it() {
     assert_eq!(w.tabs(), (2, Some(1)), "after the right-click");
     let (header, _) = w.block("menu").expect("no menu open after the right-click");
     assert_eq!(header, "items=Rename Tab|[Move Tab Left]|Move Tab Right|-|Close Tab highlighted=none", "not the first tab's menu");
+}
+
+// ---- named elements (`debug-pointer-hook`, tasks 3.3 and 4.1) ----
+
+/// Task 3.3: a dump with recording off (a run with no `@` step) has no
+/// `--- hit` line; with it on, the strip's tab lines each have a `--- hit
+/// tab:N` line, numbered by place from 0, before `--- motion`, and the
+/// strip's buttons theirs.
+#[test]
+fn the_dump_has_hit_lines_only_while_recording_and_before_motion() {
+    let mut w = Window::with_tabs(SHELL, 2);
+    let dump = w.dump();
+    assert!(!dump.contains("--- hit "), "hit lines with recording off:\n{dump}");
+    w.record_hits();
+    let dump = w.dump();
+    let at = |line: &str| dump.lines().position(|l| l.starts_with(line)).unwrap_or_else(|| panic!("no {line:?} in:\n{dump}"));
+    let tab_lines = dump.lines().filter(|line| line.starts_with("--- tab ")).count();
+    assert_eq!(tab_lines, 2, "{dump}");
+    for n in 0..tab_lines {
+        assert!(at(&format!("--- hit tab:{n} rect=")) < at("--- motion"), "tab {n}'s hit line after motion:\n{dump}");
+    }
+    let names = w.hit_names();
+    for name in ["new-tab", "profile-menu", "tab:0", "tab:1"] {
+        assert!(names.iter().any(|n| n == name), "no --- hit {name}: {names:?}");
+    }
+    let mut sorted = names.clone();
+    sorted.sort();
+    assert_eq!(names, sorted, "the hit lines are sorted");
+}
+
+/// `@tab:0` (task 4.1): with the second of two tabs active, a press on the
+/// first tab's face activates it.
+#[test]
+fn a_press_on_a_tabs_face_activates_it() {
+    let mut w = Window::with_tabs(SHELL, 2);
+    assert_eq!(w.tabs(), (2, Some(1)), "before the press");
+    w.press("tab:0");
+    assert_eq!(w.tabs(), (2, Some(0)), "after @tab:0");
+}
+
+/// `@profile-menu` (`debug-pointer-hook`, task 5.4): a press on `⌄` opens
+/// the profile menu and a second press closes it; then a press on its
+/// Settings item (`@menu-item:N`, N as the menu line counts it) opens the
+/// settings dialog.
+#[test]
+fn presses_on_the_profile_menu_open_and_close_it_and_its_settings_item_opens_the_dialog() {
+    let mut w = Window::with_tabs(SHELL, 1);
+    w.press("profile-menu");
+    let (header, _) = w.block("menu").expect("the press on ⌄ opened the profile menu");
+    w.press("profile-menu");
+    assert_eq!(w.block("menu"), None, "the second press left the menu open");
+    assert_eq!(w.line("settings"), None);
+
+    w.press("profile-menu");
+    let items = header.split(' ').next().and_then(|items| items.strip_prefix("items=")).expect("the menu's items");
+    let settings = items.split('|').position(|item| item == "Settings").unwrap_or_else(|| panic!("no Settings item: {header}"));
+    w.press(&format!("menu-item:{settings}"));
+    assert_eq!(w.block("menu"), None, "the menu stayed open");
+    assert!(w.line("settings").is_some(), "@menu-item:{settings} opened no settings dialog: {}", w.dump());
 }
 
 // ---- right-click paste (e2e `clipboard-right-click-*`) ----

@@ -168,6 +168,9 @@ impl Palette {
         let command = cx.new(|cx| {
             let mut command = Command::new(command_groups(&groups), cx).with_placeholder(placeholder, cx);
             command.set_empty_message(empty, cx);
+            // A pointer step's `@palette-row:N`, by the rank among the
+            // matches the dump's `highlighted=N` counts.
+            command.set_hit_targets(|rank| crate::pointer_hook::HitName::PaletteRow(rank).to_string().into());
             command
         });
         let subscription = cx.subscribe(&command, |_, _, event: &CommandEvent, cx| match *event {

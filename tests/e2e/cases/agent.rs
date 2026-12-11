@@ -1637,3 +1637,221 @@ pub fn notices_hidden(ctx: &Ctx) -> Result<Outcome> {
     );
     Ok(Outcome::Pass)
 }
+
+/// `agent-pointer-copy`'s answer: two code blocks, parts 1 and 3 of entry 2.
+const TWO_BLOCKS: &str = "Two blocks:\n\n```sh\necho one\n```\n\nand\n\n```sh\necho two\n```\n";
+
+/// The copy buttons by a press, through the system clipboard (OpenSpec
+/// change `debug-pointer-hook`, task 6.3): after an answer with two code
+/// blocks, `@copy-code:2.1.0` then `text_input_paste` puts the first
+/// block's code in the prompt, exactly; `@copy-message:2`, the button in
+/// the message's footer, then a paste puts the message's Markdown source
+/// there. Brindle writes the clipboard and reads it back itself, so no
+/// other program (`xclip`) is needed. (That each press writes the test
+/// clipboard is `agent::view`'s tests'.)
+pub fn pointer_copy(ctx: &Ctx) -> Result<Outcome> {
+    let profile = answering(ctx, "copy", TWO_BLOCKS)?;
+    let answered = |label| Run::new(ctx, label).config(&profile).agent("Fake").first_prompt("hi").wait_for(ENDED);
+    // The first block's code as its part holds it, line end included.
+    let code = "echo one\n";
+    // A `--dump-when` text reads `\n` as a line break, so it names the
+    // pasted text's first line; the whole is checked after.
+    for (label, button, want, first) in
+        [("code", "copy-code:2.1.0", code, "echo one"), ("message", "copy-message:2", TWO_BLOCKS, "Two blocks:")]
+    {
+        let out = answered(label)
+            .click_element(button)
+            .action("text_input_paste")
+            .dump_when(&format!("--- input text=\"{first}"))
+            .dump_at(6.0)
+            .run()?;
+        waited(&out)?;
+        let blocks = out.dump.agent_blocks(2);
+        ensure!(
+            blocks.get(1) == Some(&part(1, "code:sh", code).as_str()) && blocks.get(3) == Some(&part(3, "code:sh", "echo two\n").as_str()),
+            "{label}: entry 2's parts, the blocks 1 and 3: {blocks:?}"
+        );
+        let input = out.dump.input.as_ref().map(|input| input.text.as_str());
+        ensure!(input == Some(want), "{label}: the prompt after {button} and a paste: {input:?}");
+        ensure!(out.dump.focus_stop.as_deref() == Some("prompt"), "{label}: focus {:?} {:?}", out.dump.focus, out.dump.focus_stop);
+    }
+    Ok(Outcome::Pass)
+}
+
+/// The link targets an opener program recorded, one line each, once it has
+/// recorded `count` (each open runs it on Brindle's opener thread, which may
+/// finish after Brindle's dump).
+fn opened(ctx: &Ctx, record: &Path, count: usize) -> Result<Vec<String>> {
+    let read = || std::fs::read_to_string(record).unwrap_or_default().lines().map(str::to_string).collect::<Vec<_>>();
+    let what = format!("{count} links recorded in {}", record.display());
+    ctx.scale().poll(5.0, &what, || Ok((read().len() >= count).then_some(()))).map_err(|why| format!("{why}: {:?}", read()))?;
+    Ok(read())
+}
+
+/// Links in a message by a press (task 6.4), with `BRINDLE_LINK_OPENER`
+/// naming a script that records what it is given: a plain press on an
+/// `https` link opens nothing and a ctrl-press opens it; a ctrl-press on
+/// `<mailto:dev@example.com>` asks first, `--- confirm link` with focus on
+/// its Cancel by the pointer; `@confirm:cancel`, a press on the backdrop
+/// and enter (on the focused Cancel) each close it with nothing opened,
+/// focus back on the prompt; `@confirm:open` opens it. The opener's record
+/// then holds the two links once each, in order.
+pub fn pointer_links(ctx: &Ctx) -> Result<Outcome> {
+    let record = ctx.dir.join("opened.txt");
+    let opener = super::links::script(ctx, "opener", &format!("printf '%s\\n' \"$1\" >> '{}'\n", record.display()))?;
+    let profile = answering(ctx, "links", "See [the page](https://example.com/page) or write to <mailto:dev@example.com>.")?;
+    let back = "--- focus agent stop=prompt";
+    fn ask(run: Run<'_>) -> Run<'_> {
+        run.click_element("ctrl-link:2.0.1")
+            .wait_for_dump("--- confirm link \"mailto:dev@example.com\"")
+            .wait_for_dump("--- focus confirm stop=cancel modality=pointer")
+    }
+    let mut run = Run::new(ctx, "run")
+        .config(&profile)
+        .env("BRINDLE_LINK_OPENER", &opener.display().to_string())
+        .agent("Fake")
+        .first_prompt("hi")
+        .wait_for(ENDED)
+        .click_element("link:2.0.0")
+        .click_element("ctrl-link:2.0.0");
+    run = ask(run).click_element("confirm:cancel").wait_for_dump(back);
+    run = ask(run).click_element("backdrop+0.02,0.02").wait_for_dump(back);
+    run = ask(run).key("enter").wait_for_dump(back);
+    let out = ask(run).click_element("confirm:open").dump_when(back).dump_at(20.0).run()?;
+    waited(&out)?;
+    ensure!(
+        out.dump.agent_links(2).len() == 2,
+        "entry 2's links (link:2.0.0 the page, link:2.0.1 the address): {:?}",
+        out.dump.agent_links(2)
+    );
+    ensure!(out.dump.confirm.is_none(), "the confirmation is still open: {:?}", out.dump.confirm);
+    let opened = opened(ctx, &record, 2)?;
+    ensure!(
+        opened == ["https://example.com/page", "mailto:dev@example.com"],
+        "the plain press, the cancels, the backdrop or enter opened something, or a link went twice: {opened:?}"
+    );
+    Ok(Outcome::Pass)
+}
+
+/// `windows-agent-pointer` (task 6.6), registered by `win.rs`: the pointer
+/// steps in an agent zone on Windows, its clipboard and its window. The
+/// answer's code block's copy press, then a paste, puts the code in the
+/// prompt; a ctrl-press on its `mailto:` link asks, `--- confirm link` with
+/// focus on Cancel by the pointer, and `@confirm:cancel` closes it with
+/// focus back on the prompt; the pasted code sent as the next prompt has
+/// the agent ask, and `@permission:5:allow-once` answers it. The opener is
+/// a program that doesn't exist, so a link opened by mistake fails on the
+/// config line rather than reaching the desktop's mail program.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(super) fn pointer_windows(ctx: &Ctx) -> Result<Outcome> {
+    let received = ctx.dir.join("pointer.jsonl");
+    let profile = Script::ready(&received)
+        .step("expect session/prompt")
+        .step(says("Run:\n\n```sh\necho one\n```\n\nMail <mailto:dev@example.com>.\n"))
+        .step(stop("end_turn"))
+        .step("expect session/prompt")
+        .step(ask("p1"))
+        .step(r#"expect-response "p1""#)
+        .step(says("Done."))
+        .step(stop("end_turn"))
+        .profile(ctx, "pointer")?;
+    let opener = ctx.dir.join("no-opener.exe");
+    let out = Run::new(ctx, "run")
+        .config(&profile)
+        .env("BRINDLE_LINK_OPENER", &opener.display().to_string())
+        .agent("Fake")
+        .first_prompt("hi")
+        .wait_for(ENDED)
+        .click_element("copy-code:2.1.0")
+        .action("text_input_paste")
+        .wait_for_dump("--- input text=\"echo one")
+        .click_element("ctrl-link:2.2.0")
+        .wait_for_dump("--- confirm link \"mailto:dev@example.com\"")
+        .wait_for_dump("--- focus confirm stop=cancel modality=pointer")
+        .click_element("confirm:cancel")
+        .wait_for_dump("--- focus agent stop=prompt")
+        .key("enter")
+        .wait_for("outcome=pending")
+        .click_element("permission:5:allow-once")
+        .dump_when("outcome=selected:allow-once")
+        .dump_at(30.0)
+        .run()?;
+    waited(&out)?;
+    ensure!(out.dump.confirm.is_none(), "the confirmation is still open: {:?}", out.dump.confirm);
+    ensure!(out.dump.config.is_none(), "a link went to the opener: {:?}", out.dump.config);
+    let sent = prompts_sent(&received)?;
+    // The code as its block holds it, its line end as the clipboard gave it back.
+    let [first, pasted] = sent.as_slice() else { return Err(format!("prompts sent: {sent:?}")) };
+    ensure!(first == "hi" && pasted.trim_end_matches(['\r', '\n']) == "echo one", "prompts sent: {sent:?}");
+    Ok(Outcome::Pass)
+}
+
+/// `agent-pointer-turn`'s agent, in both zones (a split of an agent zone
+/// runs the zone's own profile): it asks to write a file, then works until
+/// it is cancelled, answers the cancel and stays running. Both agents
+/// record into `turn.jsonl`, which the case doesn't read.
+fn asks_then_works(ctx: &Ctx) -> Result<String> {
+    Script::ready(&ctx.dir.join("turn.jsonl"))
+        .step("expect session/prompt")
+        .step(ask("p1"))
+        .step(r#"expect-response "p1""#)
+        .step(says("working"))
+        .step("expect session/cancel")
+        .step(stop("cancelled"))
+        .step(format!("wait-file {}", gate(ctx, "never").display()))
+        .profile(ctx, "turn")
+}
+
+/// A turn's controls by a press with two agent zones (task 6.5): the first
+/// zone's request answered by `@permission:3:allow-once`, then the split's
+/// by `@2/permission:3:allow-once` (`outcome=selected:allow-once`), so both
+/// work; `@1/stop` cancels the first zone's turn while the second's works
+/// on, and `@stop`, the only stop painted then, cancels the second's. No
+/// refusal shows beside a prompt after its cancel.
+pub fn pointer_turn(ctx: &Ctx) -> Result<Outcome> {
+    let profile = asks_then_works(ctx)?;
+    let out = Run::new(ctx, "run")
+        .config(&profile)
+        .agent("Fake")
+        .first_prompt("one")
+        .wait_for("outcome=pending")
+        .click_element("permission:3:allow-once")
+        .wait_for("working")
+        .action("split_agent_right")
+        .wait_for("conversation entries=0")
+        .send("two")
+        .key("enter")
+        .wait_for("outcome=pending")
+        .click_element("2/permission:3:allow-once")
+        .wait_for("agent \"working\"")
+        .wait_for_dump("--- spinner zone=2\n--- spinner zone=1")
+        .click_element("1/stop")
+        .wait_for("turn=ended:cancelled")
+        .wait_for_dump("--- spinner zone=2")
+        .click_element("stop")
+        .wait_for_dump("--- zones count=2 active=2")
+        .wait_for("turn=ended:cancelled")
+        .action("focus_zone_left")
+        .dump_at(24.0)
+        .run()?;
+    // The waits are the checks of the states on the way, which don't stay
+    // (both spinning, then the second alone), so the run keeps the fixed
+    // schedule. The press on the second zone's stop made it active, and
+    // its turn ended cancelled; the dump is the first zone's again.
+    waited(&out)?;
+    ensure!(out.dump.zones.as_deref() == Some("count=2 active=1"), "zones: {:?}", out.dump.zones);
+    ensure!(out.dump.agent_field("turn") == Some("ended:cancelled"), "the first zone's turn: {:?}", out.dump.agent);
+    ensure!(out.dump.spinners.is_empty(), "still working: {:?}", out.dump.spinners);
+    // The core once answered every cancel with an `ERROR`, which the zone
+    // showed beside its prompt.
+    ensure!(
+        !out.dump.agent.iter().any(|line| line.contains("refusal=")),
+        "a refusal beside the prompt after the cancel: {:?}",
+        out.dump.agent
+    );
+    let record = ctx.dir.join("turn.jsonl");
+    let sent = std::fs::read_to_string(&record).map_err(|e| format!("reading {}: {e}", record.display()))?;
+    let cancels = sent.lines().filter(|line| line.contains("\"session/cancel\"")).count();
+    ensure!(cancels == 2, "the agents were sent {cancels} cancels, want one each:\n{sent}");
+    Ok(Outcome::Pass)
+}

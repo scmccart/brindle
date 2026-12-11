@@ -47,6 +47,7 @@ use crate::components::response::Code;
 use crate::components::tooltip::TooltipFor;
 use crate::components::{Button, trigger_label};
 use crate::icon::Icon;
+use crate::primitives::hit_targets::HitTargetExt;
 use crate::style::{ButtonSize, ButtonVariant};
 use crate::theme::{ActiveTheme, Tokens};
 
@@ -163,6 +164,7 @@ pub struct CodeBlock {
     copy_tooltip: &'static str,
     show_all: Option<OnShowAll>,
     joined: (bool, bool),
+    copy_target: Option<SharedString>,
 }
 
 impl CodeBlock {
@@ -190,7 +192,22 @@ impl CodeBlock {
             copy_tooltip: COPY_CODE,
             show_all: None,
             joined: (false, false),
+            copy_target: None,
         }
+    }
+
+    /// The name the copy button is recorded under as a hit target
+    /// (`primitives::hit_targets`, test instrumentation: nothing drawn
+    /// changes). Without it, the button isn't recorded.
+    pub fn hit_target(mut self, name: impl Into<SharedString>) -> Self {
+        self.copy_target = Some(name.into());
+        self
+    }
+
+    /// The same, for a response passing its owner's name on.
+    pub(crate) fn hit_target_shared(mut self, name: Option<SharedString>) -> Self {
+        self.copy_target = name;
+        self
     }
 
     /// The header's title.
@@ -319,7 +336,7 @@ impl RenderOnce for CodeBlock {
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(t.foreground),
                 )
-                .child(pointer_only("code-block-copy", copy))
+                .child(pointer_only("code-block-copy", copy.maybe_hit_target(self.copy_target)))
         });
         let footer = self.show_all.map(|on_show_all| {
             let button = Button::new("show-all", SHOW_ALL)
@@ -549,6 +566,40 @@ mod tests {
         // The code sits under the header and over the footer, in the frame.
         let code = cx.debug_bounds("code-block-code").expect("drawn");
         assert!(code.top() >= button.bottom() && code.bottom() <= show.top(), "{code:?} {button:?} {show:?}");
+    }
+
+    /// A block whose copy button is named, or not.
+    struct Named(Option<&'static str>);
+
+    impl Render for Named {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            crate::primitives::hit_targets::clear_hit_targets(window, cx);
+            let block = CodeBlock::new("code", Code::new(Some("rust".into()), "fn main() {}\n".into()));
+            div().w(px(400.)).child(match self.0 {
+                Some(name) => block.hit_target(name),
+                None => block,
+            })
+        }
+    }
+
+    /// The copy button is recorded under the owner's name, at the bounds
+    /// it was painted at, and not at all without one.
+    #[test]
+    fn the_copy_button_is_recorded_under_the_owners_name() {
+        use crate::primitives::hit_targets::{enable_hit_targets, hit_targets};
+        let draw = |name| {
+            let mut app = test_support::app();
+            app.update(enable_hit_targets);
+            let (_, cx) = app.add_window_view(move |_, _| Named(name));
+            cx.run_until_parked();
+            (cx.update(|window, cx| hit_targets(window, cx)), cx.debug_bounds("code-block-copy").expect("drawn"))
+        };
+        let (records, button) = draw(Some("copy-code:1.0.0"));
+        assert_eq!(records.len(), 1, "{records:?}");
+        assert_eq!((records[0].name.as_ref(), records[0].bounds), ("copy-code:1.0.0", button));
+        let (records, unnamed) = draw(None);
+        assert!(records.is_empty(), "{records:?}");
+        assert_eq!(unnamed, button, "naming moved the button");
     }
 
     fn lines() -> Vec<CodeLine> {

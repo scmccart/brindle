@@ -202,7 +202,7 @@ use gpui::{
 };
 
 use super::SettingsDialog;
-use brindle_ui::{ActiveTheme as _, ButtonVariant, FIELD_HEIGHT, Switch};
+use brindle_ui::{ActiveTheme as _, ButtonVariant, FIELD_HEIGHT, HitTargetExt as _, Switch};
 
 impl SettingsDialog {
     fn clipboard_handle(&self, field: ClipboardField) -> Option<&FocusHandle> {
@@ -269,7 +269,7 @@ impl SettingsDialog {
                         .gap_2()
                         .min_h(FIELD_HEIGHT)
                         .child(label)
-                        .child(switch)
+                        .child(switch.hit_target(super::field_name(field.label())))
                         .children(
                             field.hint().map(|hint| div().flex_1().min_w_0().text_xs().text_color(muted).child(hint)),
                         ),

@@ -25,13 +25,15 @@
 //! On closing, focus goes back to what had it when the menu opened (the
 //! trigger, when it has a focus handle and was pressed or keyed).
 
+use std::rc::Rc;
+
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, Entity, EventEmitter, InteractiveElement, IntoElement, KeyDownEvent, Modifiers,
-    MouseButton, MouseDownEvent, ParentElement, Pixels, Render, Styled, Subscription, Window, div,
+    MouseButton, MouseDownEvent, ParentElement, Pixels, Render, SharedString, Styled, Subscription, Window, div,
 };
 
 use crate::components::menu::{
-    Menu, MenuAnchor, MenuEntry, MenuEvent, MenuPress, forward_selection, menu_overlay, render_menu,
+    Menu, MenuAnchor, MenuEntry, MenuEvent, MenuPress, MenuTargets, forward_selection, menu_overlay, render_menu,
 };
 use crate::components::popover::follows_trigger;
 use crate::components::{ACTIVATION_KEYS, key_activation};
@@ -58,6 +60,7 @@ pub struct DropdownMenu {
     /// The trigger's bounds, in window coordinates, from the last frame.
     bounds: Option<Bounds<Pixels>>,
     disabled: bool,
+    targets: Option<MenuTargets>,
     _selection: Option<Subscription>,
 }
 
@@ -76,8 +79,16 @@ impl DropdownMenu {
             overlay: menu_overlay(),
             bounds: None,
             disabled: false,
+            targets: None,
             _selection: None,
         }
+    }
+
+    /// Names the items of each menu it opens as hit targets, by their
+    /// index among the entries, separators counted, as the open menu's
+    /// [`Menu::highlighted`] counts ([`Menu::set_hit_targets`]).
+    pub fn set_hit_targets(&mut self, name: impl Fn(usize) -> SharedString + 'static) {
+        self.targets = Some(Rc::new(name));
     }
 
     pub fn is_disabled(&self) -> bool {
@@ -133,7 +144,12 @@ impl DropdownMenu {
         }
         let anchor = MenuAnchor::below(self.bounds.unwrap_or_default());
         let entries = self.entries.clone();
-        let menu = cx.new(|cx| Menu::new(entries, anchor, press, cx));
+        let targets = self.targets.clone();
+        let menu = cx.new(|cx| {
+            let mut menu = Menu::new(entries, anchor, press, cx);
+            menu.set_hit_targets_shared(targets);
+            menu
+        });
         self._selection = Some(forward_selection(&menu, |this: &mut Self| &mut this.overlay, window, cx));
         self.overlay.open(menu, |this: &mut Self| &mut this.overlay, window, cx);
     }
@@ -215,6 +231,69 @@ impl Render for DropdownMenu {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::components::menu::MenuItem;
+    use crate::primitives::hit_targets::{HitRecord, enable_hit_targets, hit_targets};
+
+    /// A window holding a dropdown, its owner clearing the records.
+    struct Host {
+        dropdown: Entity<DropdownMenu>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            crate::primitives::hit_targets::clear_hit_targets(window, cx);
+            div().size_full().child(self.dropdown.clone())
+        }
+    }
+
+    /// Opens a dropdown of two items, a separator and a third item, its
+    /// items named by `named`, and returns the records and the dropdown.
+    fn open_named(named: bool, cx: &mut gpui::TestAppContext) -> (Vec<HitRecord>, Entity<DropdownMenu>, &mut gpui::VisualTestContext) {
+        cx.update(enable_hit_targets);
+        let dropdown = cx.new(|_| {
+            let entries: Vec<MenuEntry> = vec![
+                MenuItem::new("bash").into(),
+                MenuItem::new("fish").into(),
+                MenuEntry::Separator,
+                MenuItem::new("Settings…").into(),
+            ];
+            let mut dropdown = DropdownMenu::new(|_, _, _| div().w(gpui::px(40.)).h(gpui::px(20.)).child("⌄"), entries);
+            if named {
+                dropdown.set_hit_targets(|ix| format!("menu-item:{ix}").into());
+            }
+            dropdown
+        });
+        let held = dropdown.clone();
+        let (_, cx) = cx.add_window_view(move |_, _| Host { dropdown: held });
+        cx.run_until_parked();
+        cx.update(|window, cx| dropdown.update(cx, |dropdown, cx| dropdown.open(window, cx)));
+        cx.run_until_parked();
+        (cx.update(|window, cx| hit_targets(window, cx)), dropdown, cx)
+    }
+
+    /// Each item of the open menu is recorded under the owner's name for
+    /// its index, separators counted as the highlight counts them, and a
+    /// pointer over a record highlights that index.
+    #[test]
+    fn the_open_menus_items_are_named_by_their_highlight_index() {
+        let mut app = crate::test_support::app();
+        let (records, dropdown, cx) = open_named(true, &mut app);
+        let names: Vec<&str> = records.iter().map(|r| r.name.as_ref()).collect();
+        assert_eq!(names, ["menu-item:0", "menu-item:1", "menu-item:3"]);
+        let settings = records[2].bounds.center();
+        cx.simulate_mouse_move(settings, None, Modifiers::none());
+        cx.run_until_parked();
+        let highlighted = cx.update(|_, cx| dropdown.read(cx).menu().and_then(|menu| menu.read(cx).highlighted()));
+        assert_eq!(highlighted, Some(3));
+    }
+
+    #[test]
+    fn an_unnamed_menu_records_nothing() {
+        let mut app = crate::test_support::app();
+        let (records, dropdown, cx) = open_named(false, &mut app);
+        assert!(cx.update(|_, cx| dropdown.read(cx).is_open()));
+        assert!(records.is_empty(), "{records:?}");
+    }
 
     /// What a key on a focused, closed trigger does, the way gpui gets
     /// there: the crate's bindings in `contexts` must not take it (a key

@@ -95,19 +95,28 @@ fn run(config: &str, args: &[&str]) -> Ran {
 
 /// `cli-usage-errors`: a removed flat option (`-p work`, `-e htop`), `agent`
 /// with no agent profile, a bare word, `--attach` with a subcommand, an
-/// unknown profile, a bad `--right-click`, a misspelled `--action`, a
+/// unknown profile, a bad `--right-click`, a bad element step or hold
+/// (`debug-pointer-hook`), a misspelled `--action`, a
 /// `--dump-screen-after` that isn't a number, and `--dump-when` alone or
 /// with `--latency-bench` each exit 2 naming the fault, before any window.
 #[test]
 fn usage_errors_exit_2_naming_the_fault() {
-    let cases: [(&[&str], &str); 11] = [
+    let cases: [(&[&str], &str); 17] = [
         (&["-p", "work"], "brindle terminal work"),
         (&["-e", "htop"], "brindle terminal -e htop"),
         (&["agent"], "the config has no agent profile"),
         (&["work"], "brindle terminal work"),
         (&["terminal", "Work", "--attach", "7"], "--attach"),
         (&["terminal", "wrk"], "no profile is named \"wrk\" (the profiles are: Shell)"),
-        (&["--right-click", "3", "--dump-screen-after", "30"], "--right-click: expected COL,ROW in \"3\""),
+        (&["--right-click", "3", "--dump-screen-after", "30"], "--right-click: expected COL,ROW or @NAME in \"3\""),
+        // `debug-pointer-hook`: an element step's name, fractions,
+        // modifiers and holds.
+        (&["--click", "@copy-mesage:1", "--dump-screen-after", "30"], "copy-mesage"),
+        (&["--click", "@tab:0+2,0", "--dump-screen-after", "30"], "--click: \"2\""),
+        (&["--hover", "@tab:0+0.5", "--dump-screen-after", "30"], "--hover: "),
+        (&["--double-click", "hyper-@tab:0", "--dump-screen-after", "30"], "--double-click: unknown modifier \"hyper\""),
+        (&["--release", "@tab:0", "--dump-screen-after", "30"], "--release @tab:0: no --press is held"),
+        (&["--press", "0,0", "--press", "@tab:1", "--dump-screen-after", "30"], "--press @tab:1: another --press"),
         (&["--action", "split_zone_rihgt", "--dump-screen-after", "30"], "\"split_zone_rihgt\""),
         (&["--dump-screen-after", "soon"], "--dump-screen-after needs"),
         // `e2e-wait-backoff`: a condition with no deadline, and one that

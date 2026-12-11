@@ -25,6 +25,7 @@ mod multi_window;
 mod restore;
 mod notify;
 mod palette;
+mod pointer;
 mod progress;
 mod context;
 mod remote;
@@ -90,6 +91,7 @@ fn unix() -> Vec<Case> {
         display("clipboard-image-pastes-nothing", clipboard::image_pastes_nothing),
         display("clipboard-multiline-line-ends", clipboard::multiline_line_ends),
         display("links-local-click", links::local_click),
+        display("pointer-element", pointer::element),
         display("restore-local-tabs", restore::local_tabs),
         display("restore-no-state-dir", restore::no_state_dir),
         display("restore-forget-on-exit", restore::forget_on_exit),
@@ -167,6 +169,9 @@ fn unix() -> Vec<Case> {
         display("agent-continue-not-restored", agent::continue_not_restored).needs_fake_agent(),
         display("agent-plan-dismiss", agent_plans::dismiss).needs_fake_agent(),
         display("agent-notices-hidden", agent::notices_hidden).needs_fake_agent(),
+        display("agent-pointer-copy", agent::pointer_copy).needs_fake_agent(),
+        display("agent-pointer-links", agent::pointer_links).needs_fake_agent(),
+        display("agent-pointer-turn", agent::pointer_turn).needs_fake_agent(),
         display("agent-settings-profile-new", agent_settings::new_profile).needs_fake_agent(),
         display("agent-settings-profile-zones", agent_settings::zones).needs_fake_agent(),
         display("agent-directory-palette", agent_directory::palette).needs_fake_agent(),

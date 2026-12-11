@@ -53,6 +53,10 @@ pub fn all() -> Vec<Case> {
         // `initialize` is queued, then sent once it is ready
         // (`agents-fast-start`).
         display("windows-agent-type-while-starting", agent_type_while_starting).needs_fake_agent(),
+        // The pointer steps in an agent zone: a code block's copy press
+        // pasted, a link's confirmation, a permission's option
+        // (`debug-pointer-hook`, task 6.6).
+        display("windows-agent-pointer", super::agent::pointer_windows).needs_fake_agent(),
         // A PNG attached as if dropped, uploaded through the pipe and sent
         // as image content (`agents-prompt-images`).
         // A diff and its permission detail through the holder on Windows.
