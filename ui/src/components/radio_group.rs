@@ -257,7 +257,7 @@ mod tests {
             move |_, cx| Host { focus: cx.focus_handle(), chosen: None, log }
         });
         let focus = host.read_with(cx, |host, _| host.focus.clone());
-        cx.update(|window, _| window.focus(&focus));
+        cx.update(|window, cx| window.focus(&focus, cx));
         cx.run_until_parked();
         assert!(cx.debug_bounds("radio-indicator").is_none(), "nothing chosen at first");
         cx.simulate_keystrokes("down");

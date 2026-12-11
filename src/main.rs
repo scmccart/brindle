@@ -53,7 +53,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{
-    App, AppContext as _, Application, BorrowAppContext as _, Bounds, Global, Keystroke, WindowBackgroundAppearance,
+    App, AppContext as _, BorrowAppContext as _, Bounds, Global, Keystroke, WindowBackgroundAppearance,
     WindowBounds, WindowDecorations, WindowOptions, px, size,
 };
 
@@ -1054,7 +1054,7 @@ fn parse_args_from(mut it: impl Iterator<Item = String>, home: Option<&Path>) ->
             "--dump-when" => dump_when.push(unescape(&value_of(it, &arg, "text the dump must show")?)),
             "--key" => {
                 let key = value_of(it, &arg, "a keystroke (e.g. shift-tab)")?;
-                let keystroke = Keystroke::parse(&key).map_err(|why| format!("{arg}: {why}"))?;
+                let keystroke = Keystroke::parse_with_os(&key, actions::host_os()).map_err(|why| format!("{arg}: {why}"))?;
                 args.steps.push(Step::Key(keystroke));
             }
             "--attach-file" => {
@@ -1254,8 +1254,14 @@ fn unescape(s: &str) -> String {
 }
 
 /// Opens Brindle's window on what `launch` asks for. `origin` is this
-/// Brindle's id in its tabs' layouts ([`layout::origin_id`]).
-pub fn open_window(launch: Launch, origin: gpui::SharedString, cx: &mut App) -> Option<gpui::WindowHandle<Workspace>> {
+/// Brindle's id in its tabs' layouts ([`layout::origin_id`]). gpui opens
+/// windows asynchronously: the task ends with the window, or `None` when it
+/// failed to open (logged).
+pub fn open_window(
+    launch: Launch,
+    origin: gpui::SharedString,
+    cx: &mut App,
+) -> gpui::Task<Option<gpui::WindowHandle<Workspace>>> {
     let (mut width, mut height, mut maximized) = (1000.0, 660.0, false);
     if let Launch::Restore(state) = &launch {
         width = state.width.unwrap_or(width).max(session::MIN_SIZE.0);
@@ -1278,16 +1284,17 @@ pub fn open_window(launch: Launch, origin: gpui::SharedString, cx: &mut App) -> 
     };
     // Zones start their agents on the terminal server.
     let starts = zone_view::Starts::Server;
-    match cx.open_window(options, |window, cx| cx.new(|cx| Workspace::new(launch, origin, starts, window, cx))) {
+    let opening = cx.open_window(options, |window, cx| cx.new(|cx| Workspace::new(launch, origin, starts, window, cx)));
+    cx.spawn(async move |cx| match opening.await {
         Ok(handle) => {
-            cx.activate(true);
+            cx.update(|cx| cx.activate(true));
             Some(handle)
         }
         Err(err) => {
             log::error!("failed to open window: {err:#}");
             None
         }
-    }
+    })
 }
 
 /// The queue of config reloads ([`request_config_reload`]), which one
@@ -1323,15 +1330,13 @@ fn start_config_reloads(cx: &mut App) {
     cx.spawn(async move |cx| {
         while let Some(first) = queued.next().await {
             let mut batch = vec![first];
-            while let Ok(Some(more)) = queued.try_next() {
+            while let Ok(more) = queued.try_recv() {
                 batch.push(more);
             }
             let renames = merge_renames(batch);
             let path = path.clone();
             let (config, report) = cx.background_executor().spawn(async move { Config::load_or_default(&path) }).await;
-            if cx.update(|cx| apply_config(config, report, &renames, cx)).is_err() {
-                break;
-            }
+            cx.update(|cx| apply_config(config, report, &renames, cx));
         }
     })
     .detach();
@@ -1385,18 +1390,15 @@ fn watch_hosts(cx: &mut App) {
             while let Some(report) = reports.next().await {
                 // What has come meanwhile, applied in one update.
                 let mut batch = vec![report];
-                while let Ok(Some(report)) = reports.try_next() {
+                while let Ok(report) = reports.try_recv() {
                     batch.push(report);
                 }
-                let applied = cx.update(|cx| {
+                cx.update(|cx| {
                     let changed = cx.update_global(|hosts: &mut Hosts, _| hosts.apply_all(batch));
                     if changed {
                         hosts_changed(cx);
                     }
                 });
-                if applied.is_err() {
-                    break;
-                }
             }
         })
         .detach();
@@ -1443,9 +1445,7 @@ fn watch_config(cx: &mut App) {
             if now != last {
                 last = now;
                 log::info!("config changed, reloading");
-                if cx.update(|cx| request_config_reload(Vec::new(), cx)).is_err() {
-                    break;
-                }
+                cx.update(|cx| request_config_reload(Vec::new(), cx));
             }
         }
     })
@@ -1848,26 +1848,21 @@ fn record_session(state_dir: Option<PathBuf>, cx: &mut App) {
             ticks = ticks.wrapping_add(1);
             // Each window's tabs keep their sessions' layouts current on
             // the same tick: a throttle, changes only (`send_layouts`).
-            let sent = cx.update(|cx| {
+            cx.update(|cx| {
                 for window in cx.windows() {
                     if let Some(window) = window.downcast::<Workspace>() {
                         window.read_with(cx, |ws, cx| ws.send_layouts(cx)).ok();
                     }
                 }
             });
-            if sent.is_err() {
-                break;
-            }
             let Some(ticking) = &ticking else { continue };
-            let Ok(text) = cx.update(|cx| pending(ticking, cx, SessionStore::pending_write)) else { break };
+            let text = cx.update(|cx| pending(ticking, cx, SessionStore::pending_write));
             if let Some(text) = text {
                 let (file, ticket) = (ticking.clone(), ticking.ticket());
                 cx.background_executor().spawn(async move { write(&file, &text, ticket) }).detach();
             }
             if let Some(recent_file) = recent_ticking.as_ref().filter(|_| ticks.is_multiple_of(2)) {
-                let Ok(text) = cx.update(|cx| cx.update_global(|store: &mut session::RecentStore, _| store.pending_write())) else {
-                    break;
-                };
+                let text = cx.update(|cx| cx.update_global(|store: &mut session::RecentStore, _| store.pending_write()));
                 // Every other tick (2 s), and only a change.
                 if let Some(text) = text {
                     let (file, ticket) = (recent_file.clone(), recent_file.ticket());
@@ -2072,7 +2067,7 @@ fn main() {
     #[cfg(windows)]
     win::set_app_id();
 
-    Application::new().run(move |cx: &mut App| {
+    gpui_platform::application().run(move |cx: &mut App| {
         // This Brindle's id in its tabs' layouts, made once: its pid and
         // when it started.
         let since_epoch = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
@@ -2092,7 +2087,7 @@ fn main() {
         // RUST_LOG=brindle=debug shows every keystroke and what it ran.
         cx.observe_keystrokes(|e, _, _| {
             let action = e.action.as_ref().map(|a| a.name()).unwrap_or("no action");
-            log::debug!("keystroke {} -> {action}", e.keystroke.unparse());
+            log::debug!("keystroke {} -> {action}", e.keystroke.unparse(actions::host_os()));
         })
         .detach();
         if args.latency_log.is_some() || args.latency_bench.is_some() {
@@ -2116,14 +2111,14 @@ fn main() {
         // a reload couldn't update; the worker applies it after that.
         start_config_reloads(cx);
         cx.on_action(|_: &ReloadConfig, cx| request_config_reload(Vec::new(), cx));
-        cx.on_window_closed(|cx| {
+        cx.on_window_closed(|cx, _| {
             let live: Vec<u64> = cx.windows().iter().map(|w| w.window_id().as_u64()).collect();
             cx.update_global(|store: &mut SessionStore, _| store.prune(&live));
             if live.is_empty() {
                 // Not inside the close: when the window manager closed the
                 // window, GPUI's X11 client is still borrowed here, and
                 // quitting needs it.
-                cx.spawn(async |cx| cx.update(|cx| cx.quit()).ok()).detach();
+                cx.spawn(async |cx| cx.update(|cx| cx.quit())).detach();
             }
         })
         .detach();
@@ -2165,16 +2160,19 @@ fn main() {
                 }
             };
             let answered = started.elapsed();
-            cx.update(|cx| {
+            let (opening, then) = cx.update(|cx| {
                 let startup = startup_launch(&reads.listing, reads.recorded, restoring, asked, profile);
                 cx.set_global(reattach::Detached::new(startup.detached));
                 if let (Launch::Restore(state), Some(dir)) = (&startup.first, &restore_from) {
                     log::info!("restoring {} tab(s) from {}", state.tabs.len(), session::state_path(dir).display());
                 }
-                let Some(window) = open_window(startup.first, origin, cx) else {
-                    cx.quit();
-                    return;
-                };
+                (open_window(startup.first, origin, cx), startup.then)
+            });
+            let Some(window) = opening.await else {
+                cx.update(|cx| cx.quit());
+                return;
+            };
+            cx.update(|cx| {
                 // Raises with an activation token need an attachment to the
                 // display, made off the UI thread from now on.
                 window.update(cx, |_, window, cx| notify::activation::prepare(window, cx)).ok();
@@ -2187,7 +2185,7 @@ fn main() {
                     log::info!("attaching {} detached session(s)", rest.len());
                     window.update(cx, |ws, window, cx| ws.attach_detached(rest, window, cx)).ok();
                 }
-                if let Some(request) = startup.then {
+                if let Some(request) = then {
                     window.update(cx, |ws, window, cx| ws.open(request, window, cx)).ok();
                 }
                 if restoring {
@@ -2197,8 +2195,7 @@ fn main() {
                 record_session(state_dir.clone(), cx);
                 take_launches(window, requests, cx);
                 run_debug_steps(window, &args, cx);
-            })
-            .ok();
+            });
         })
         .detach();
     });
@@ -2285,8 +2282,7 @@ fn run_debug_steps(window: gpui::WindowHandle<Workspace>, args: &Args, cx: &mut 
                 console_output();
                 print!("{}", Latency::summary(cx));
                 cx.quit();
-            })
-            .ok();
+            });
         }
         if !dump_texts.is_empty() {
             dump_when_ready(window, &dump_texts, (opened, deadline), &step_waits, &ready_dumped, cx).await;
@@ -2314,7 +2310,7 @@ fn run_debug_steps(window: gpui::WindowHandle<Workspace>, args: &Args, cx: &mut 
                 Pacing::Ready => log::info!("{}", dump_when_note(opened.elapsed(), deadline, DumpCause::Deadline)),
                 Pacing::Fixed => {}
             }
-            cx.update(|cx| cx.quit()).ok();
+            cx.update(|cx| cx.quit());
         })
         .detach();
     }
@@ -2351,7 +2347,7 @@ async fn dump_when_ready(
         match printed {
             Ok(true) => {
                 log::info!("{}", dump_when_note(opened.elapsed(), deadline, DumpCause::Matched));
-                cx.update(|cx| cx.quit()).ok();
+                cx.update(|cx| cx.quit());
                 return;
             }
             Ok(false) => {
@@ -2398,7 +2394,7 @@ fn dispatch_step_action(window: &mut gpui::Window, action: Box<dyn gpui::Action>
 /// makes the tree match the state the step acts on; the platform presents
 /// the frame on its next refresh.
 fn draw_for_dispatch(window: &mut gpui::Window, cx: &mut App) {
-    window.draw(cx).clear();
+    window.draw(cx).clear(cx);
 }
 
 /// `--wait-for` and `--wait-for-dump`: checks `target` until it shows
@@ -2459,17 +2455,17 @@ async fn latency_bench_run(window: gpui::WindowHandle<Workspace>, samples: usize
     let mut i = 0;
     while i < WARMUP + samples {
         if i == WARMUP {
-            cx.update(Latency::reset).ok();
+            cx.update(Latency::reset);
         }
         let key = if i % 2 == 0 { "x" } else { "backspace" };
         let keystroke = gpui::Keystroke::parse(key).expect("valid keystroke");
-        let Ok(before) = cx.update(|cx| Latency::started(cx)) else { return };
+        let before = cx.update(|cx| Latency::started(cx));
         // Not `window.update`: that holds the Workspace, and a key handled
         // by the Workspace itself would then panic.
         if cx.update_window(window.into(), |_, window, cx| window.dispatch_keystroke(keystroke, cx)).is_err() {
             return;
         }
-        if cx.update(|cx| Latency::started(cx)).ok() == Some(before) {
+        if cx.update(|cx| Latency::started(cx)) == before {
             // No terminal took it: the tab isn't ready yet.
             waiting_for_tab += 1;
             if waiting_for_tab > 50 {
@@ -2482,9 +2478,9 @@ async fn latency_bench_run(window: gpui::WindowHandle<Workspace>, samples: usize
         loop {
             cx.background_executor().timer(Duration::from_millis(1)).await;
             match cx.update(Latency::poll) {
-                Ok(Some((_, true))) => break,
-                Ok(Some(_)) => {}
-                _ => return,
+                Some((_, true)) => break,
+                Some(_) => {}
+                None => return,
             }
         }
         cx.background_executor().timer(gap()).await;
@@ -3235,7 +3231,7 @@ mod tests {
             .steps
             .iter()
             .map(|s| match s {
-                Step::Key(keystroke) => format!("Key({})", keystroke.unparse()),
+                Step::Key(keystroke) => format!("Key({})", keystroke.unparse(actions::host_os())),
                 other => format!("{other:?}"),
             })
             .collect();
@@ -3754,7 +3750,7 @@ mod tests {
                 cx.notify();
                 tab
             });
-            window.focus(&tab);
+            window.focus(&tab, cx);
             dispatch_step_action(window, Box::new(Hit), cx);
         });
         cx.run_until_parked();

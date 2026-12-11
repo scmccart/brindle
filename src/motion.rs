@@ -116,7 +116,7 @@ impl Motion {
                             }
                             !wanted.is_empty()
                         });
-                        if !matches!(ticked, Ok(true)) {
+                        if !ticked {
                             break;
                         }
                     }

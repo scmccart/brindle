@@ -248,7 +248,7 @@ mod tests {
             bindings
                 .iter()
                 .filter(|b| b.predicate().is_some_and(|p| p.to_string() == "TextArea"))
-                .find(|b| b.keystrokes().iter().map(|k| k.unparse()).eq([keys.to_string()]))
+                .find(|b| b.keystrokes().iter().map(|k| k.unparse(gpui::OperatingSystem::Linux)).eq([keys.to_string()]))
                 .map(|b| b.action().name())
         };
         assert_eq!(named("home"), Some("brindle_ui::TextAreaLineStart"));
@@ -296,7 +296,7 @@ mod tests {
             let focus = KeyContext::parse("UiFocusScope").unwrap();
             vec![focus, prompt, KeyContext::parse("TextArea").unwrap()]
         };
-        let names = |key: &str, suggesting: bool| -> Vec<String> {
+        let names = |key: &'static str, suggesting: bool| -> Vec<String> {
             let press = Keystroke::parse(key).unwrap();
             let (bindings, _) = keymap.bindings_for_input(&[press], &stack(suggesting));
             bindings.iter().map(|b| b.action().name().to_string()).collect()

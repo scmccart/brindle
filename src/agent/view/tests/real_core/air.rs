@@ -67,7 +67,7 @@ fn menu_labels(real: &mut Real, id: &str) -> Vec<(String, Option<String>)> {
 
 /// Focuses `handle` in the zone's window, and lets the zone take it.
 fn focus(real: &mut Real, handle: &FocusHandle) {
-    real.cx.update(|window, _| window.focus(handle));
+    real.cx.update(|window, cx| window.focus(handle, cx));
     settle(real.cx);
 }
 

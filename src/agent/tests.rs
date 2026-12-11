@@ -6,7 +6,7 @@ use crate::agent::model::{AgentPhase, NoOffer, NotSent, UNSENT};
 use crate::agent::transcript::{AgentState, Continuation, Entry, Event, NoticeLevel, Slot, TurnState};
 
 fn drained<T>(rx: &mut futures::channel::mpsc::UnboundedReceiver<T>) -> Vec<T> {
-    std::iter::from_fn(|| rx.try_next().ok().flatten()).collect()
+    std::iter::from_fn(|| rx.try_recv().ok()).collect()
 }
 
 /// `agents-exit-command` 4.1: `/exit` empties the draft and asks the window

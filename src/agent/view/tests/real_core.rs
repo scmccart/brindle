@@ -322,7 +322,7 @@ impl Real {
         let (view, cx) = app.add_window_view(|window, cx| AgentView::new(zone, Theme::default(), None, window, cx));
         let cx: &'static mut VisualTestContext = Box::leak(Box::new(cx.clone()));
         let handle = view.read_with(cx, |view, cx| view.focus_handle(cx));
-        cx.update(|window, _| window.focus(&handle));
+        cx.update(|window, cx| window.focus(&handle, cx));
         cx.run_until_parked();
         (view, cx)
     }

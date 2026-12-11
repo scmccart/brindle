@@ -12,7 +12,8 @@
 # the same everywhere), and runs the command under a private session bus.
 # Nothing opens on the desktop.
 #
-# Needs: xvfb x11-utils openbox mesa-vulkan-drivers dbus
+# Needs: xvfb x11-utils openbox mesa-vulkan-drivers dbus, and for the case
+# that draws through GL, libegl1 libegl-mesa0 libgl1-mesa-dri
 #
 # A cargo packaged as a snap can't run under it: snap tracks its processes
 # through the user's session bus, which the private bus replaces. Install

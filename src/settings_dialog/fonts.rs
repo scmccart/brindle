@@ -458,8 +458,7 @@ pub fn monospace_families(names: &[String], cx: &mut gpui::App) -> Option<Arc<Ha
             .background_executor()
             .spawn(async move { names.into_iter().filter(|name| is_monospace(&text_system, name)).collect() })
             .await;
-        cx.update(|cx| cx.update_global::<MonospaceProbe, _>(|probe, _| probe.families = Some(Arc::new(families))))
-            .ok();
+        cx.update(|cx| cx.update_global::<MonospaceProbe, _>(|probe, _| probe.families = Some(Arc::new(families))));
     })
     .detach();
     None

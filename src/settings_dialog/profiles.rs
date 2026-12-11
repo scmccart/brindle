@@ -1654,14 +1654,14 @@ impl SettingsDialog {
         self.edit_profile(window, cx, |editor| added = editor.add_option());
         let key = added.and_then(|id| self.profile_options.iter().find(|o| o.id == id)).map(|o| o.key.focus_handle(cx));
         if let Some(key) = key {
-            window.focus(&key);
+            window.focus(&key, cx);
         }
     }
 
     fn remove_option(&mut self, id: OptionRowId, window: &mut Window, cx: &mut Context<Self>) {
         self.edit_profile(window, cx, |editor| editor.remove_option(id));
         // Focus would be left on a dropped control.
-        window.focus(&self.add_option_handle);
+        window.focus(&self.add_option_handle, cx);
     }
 
     fn profile_input(&self, field: Field) -> Option<&Entity<TextInput>> {
@@ -2147,7 +2147,7 @@ impl SettingsDialog {
                     // The note is the switch's label: a click on it toggles too.
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        window.focus(&this.terminals_handle);
+                        window.focus(&this.terminals_handle, cx);
                         toggle(this, window, cx)
                     }))
                     .child("Let the agent have commands run on its host as you, outside its own sandbox"),
@@ -2180,7 +2180,7 @@ impl SettingsDialog {
                     // The note is the switch's label: a click on it toggles too.
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        window.focus(&this.connect_handle);
+                        window.focus(&this.connect_handle, cx);
                         toggle(this, window, cx)
                     }))
                     .child("Connect when Brindle starts, not on first use"),
@@ -2217,7 +2217,7 @@ impl SettingsDialog {
                     // The note is the checkbox's label: a click on it toggles too.
                     .when(!locked, |d| {
                         d.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
-                            window.focus(&this.default_handle);
+                            window.focus(&this.default_handle, cx);
                             toggle(this, window, cx)
                         }))
                     })

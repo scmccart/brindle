@@ -704,12 +704,32 @@ pub(crate) fn default_bindings() -> Vec<KeyBinding> {
     ];
     // The text inputs' keys, in the `TextInput` context.
     bindings.extend(brindle_ui::default_bindings());
-    for n in 1..=9 {
+    // gpui builds default bindings from static text only.
+    const ALT: [&str; 9] = ["alt-1", "alt-2", "alt-3", "alt-4", "alt-5", "alt-6", "alt-7", "alt-8", "alt-9"];
+    const CTRL_ALT: [&str; 9] = [
+        "ctrl-alt-1", "ctrl-alt-2", "ctrl-alt-3", "ctrl-alt-4", "ctrl-alt-5", "ctrl-alt-6", "ctrl-alt-7", "ctrl-alt-8",
+        "ctrl-alt-9",
+    ];
+    for (n, (alt, ctrl_alt)) in (1..=9).zip(ALT.into_iter().zip(CTRL_ALT)) {
         let target = if n == 9 { TabTarget::Last } else { TabTarget::Nth(n - 1) };
-        bindings.push(KeyBinding::new(&format!("alt-{n}"), ActivateTab(target), w));
-        bindings.push(KeyBinding::new(&format!("ctrl-alt-{n}"), NewTabWithProfile(n - 1), w));
+        bindings.push(KeyBinding::new(alt, ActivateTab(target), w));
+        bindings.push(KeyBinding::new(ctrl_alt, NewTabWithProfile(n - 1), w));
     }
     bindings
+}
+
+/// The operating system whose conventions keys are read and printed in:
+/// gpui names the platform modifier `super-` on Linux and `win-` on
+/// Windows, and resolves `secondary-` by it. The same answer as the app's
+/// `platform_info`, for code that has no `App` (argument parsing, logs).
+pub(crate) fn host_os() -> gpui::OperatingSystem {
+    match std::env::consts::OS {
+        "windows" => gpui::OperatingSystem::Windows,
+        "linux" => gpui::OperatingSystem::Linux,
+        "freebsd" => gpui::OperatingSystem::FreeBsd,
+        "macos" => gpui::OperatingSystem::Mac,
+        _ => gpui::OperatingSystem::Unknown,
+    }
 }
 
 /// Binds the default keys, then the config's `[keybindings]` over them, and
@@ -724,7 +744,7 @@ pub fn bind_keys(cx: &mut App) -> Vec<ConfigFinding> {
         .iter()
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
-    let (bindings, findings) = user_bindings(&user);
+    let (bindings, findings) = user_bindings(&user, cx);
     cx.bind_keys(bindings);
     findings
 }
@@ -732,8 +752,9 @@ pub fn bind_keys(cx: &mut App) -> Vec<ConfigFinding> {
 /// The bindings for the config's `(keys, action name)` pairs, in the
 /// innermost context so they beat the defaults, and a finding for each pair
 /// that can't be bound. Binding a key to `none` is a binding (it frees the
-/// key for the program), not a finding.
-pub fn user_bindings(user: &[(String, String)]) -> (Vec<KeyBinding>, Vec<ConfigFinding>) {
+/// key for the program), not a finding. `cx` gives the keyboard layout and
+/// the operating system the keys are read in.
+pub fn user_bindings(user: &[(String, String)], cx: &App) -> (Vec<KeyBinding>, Vec<ConfigFinding>) {
     let mut bindings = Vec::new();
     let mut findings = Vec::new();
     for (keys, name) in user {
@@ -742,7 +763,7 @@ pub fn user_bindings(user: &[(String, String)]) -> (Vec<KeyBinding>, Vec<ConfigF
             continue;
         };
         let context = gpui::KeyBindingContextPredicate::parse("Terminal").unwrap();
-        match KeyBinding::load(keys, action, Some(context.into()), false, None, &gpui::DummyKeyboardMapper) {
+        match KeyBinding::load(keys, action, Some(context.into()), false, None, cx) {
             Ok(binding) => bindings.push(binding),
             Err(err) => findings.push(ConfigFinding::InvalidKeys { keys: keys.clone(), error: err.to_string() }),
         }
@@ -759,7 +780,7 @@ pub(crate) fn shortcut(action: &dyn Action, focus: &FocusHandle, window: &Window
 /// A binding's keystrokes as the keymap prints them (`ctrl-alt-1`), with a
 /// space between strokes.
 pub(crate) fn keys_text(binding: &KeyBinding) -> SharedString {
-    binding.keystrokes().iter().map(|k| k.unparse()).collect::<Vec<_>>().join(" ").into()
+    binding.keystrokes().iter().map(|k| k.unparse(host_os())).collect::<Vec<_>>().join(" ").into()
 }
 
 #[cfg(test)]
@@ -768,6 +789,11 @@ mod tests {
 
     fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
         list.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect()
+    }
+
+    /// [`user_bindings`] for `list`, in a test app.
+    fn bound(list: &[(&str, &str)]) -> (Vec<KeyBinding>, Vec<ConfigFinding>) {
+        gpui::TestAppContext::single().update(|cx| user_bindings(&pairs(list), cx))
     }
 
     /// A zone's facts in a config with profiles of both kinds.
@@ -939,7 +965,7 @@ mod tests {
         for (old, new) in [("split_zone_right", &SplitTerminalRight as &dyn Action), ("split_zone_down", &SplitTerminalDown)] {
             assert!(action_by_name(old).is_some_and(|a| a.partial_eq(new)), "{old}");
             assert!(!action_names().any(|n| n == old), "{old} is listed");
-            let (bindings, findings) = user_bindings(&pairs(&[("ctrl-shift-y", old)]));
+            let (bindings, findings) = bound(&[("ctrl-shift-y", old)]);
             assert!(findings.is_empty(), "{findings:?}");
             assert!(bindings[0].action().partial_eq(new), "{old} binds the terminal split");
         }
@@ -971,7 +997,7 @@ mod tests {
     #[test]
     fn an_unknown_action_is_a_finding() {
         let (bindings, findings) =
-            user_bindings(&pairs(&[("ctrl-shift-y", "split_zone_rihgt"), ("ctrl-shift-u", "split_zone_right")]));
+            bound(&[("ctrl-shift-y", "split_zone_rihgt"), ("ctrl-shift-u", "split_zone_right")]);
         assert_eq!(bindings.len(), 1);
         assert_eq!(
             findings,
@@ -983,11 +1009,11 @@ mod tests {
     /// `toggle_agent_tool_details` is named as unknown; the new actions bind.
     #[test]
     fn a_binding_to_toggle_tool_details_is_unknown() {
-        let (bindings, findings) = user_bindings(&pairs(&[
+        let (bindings, findings) = bound(&[
             ("ctrl-shift-y", "toggle_agent_tool_details"),
             ("ctrl-alt-up", "agent_previous_tool_call"),
             ("ctrl-alt-down", "agent_next_tool_call"),
-        ]));
+        ]);
         assert_eq!(bindings.len(), 2);
         assert_eq!(
             findings,
@@ -997,7 +1023,7 @@ mod tests {
 
     #[test]
     fn invalid_keys_are_a_finding() {
-        let (bindings, findings) = user_bindings(&pairs(&[("ctrl-a-b", "split_zone_right")]));
+        let (bindings, findings) = bound(&[("ctrl-a-b", "split_zone_right")]);
         assert!(bindings.is_empty());
         assert!(
             matches!(findings.as_slice(), [ConfigFinding::InvalidKeys { keys, .. }] if keys == "ctrl-a-b"),
@@ -1007,7 +1033,7 @@ mod tests {
 
     #[test]
     fn none_unbinds_and_is_not_a_finding() {
-        let (bindings, findings) = user_bindings(&pairs(&[("ctrl-shift-t", "none")]));
+        let (bindings, findings) = bound(&[("ctrl-shift-t", "none")]);
         assert!(findings.is_empty(), "{findings:?}");
         assert_eq!(bindings.len(), 1);
         assert!(bindings[0].action().partial_eq(&NoAction));
@@ -1099,7 +1125,7 @@ mod tests {
         let target = |keys: &str| {
             bindings
                 .iter()
-                .filter(|b| b.keystrokes().iter().map(|k| k.unparse()).eq([keys.to_string()]))
+                .filter(|b| b.keystrokes().iter().map(|k| k.unparse(host_os())).eq([keys.to_string()]))
                 .find_map(|b| b.action().as_any().downcast_ref::<ActivateTab>().cloned())
         };
         for n in 1..=8 {
@@ -1211,7 +1237,7 @@ mod tests {
             let (bindings, pending) = keymap.bindings_for_input(std::slice::from_ref(press), zone_ctx);
             assert!(!pending);
             let first = bindings[0].action();
-            assert!(first.partial_eq(*expected), "{press} in {zone_ctx:?}: {}", first.name());
+            assert!(first.partial_eq(*expected), "{} in {zone_ctx:?}: {}", press.unparse(host_os()), first.name());
         }
     }
 
@@ -1365,7 +1391,7 @@ mod tests {
             .map(|c| KeyContext::parse(c).unwrap())
             .collect();
         let first = |key: &str| {
-            let (bindings, pending) = keymap.bindings_for_input(&[Keystroke::parse(key).unwrap()], &contexts);
+            let (bindings, pending) = keymap.bindings_for_input(&[Keystroke::parse_with_os(key, host_os()).unwrap()], &contexts);
             assert!(!pending, "{key}");
             bindings.first().map(|b| b.action().name())
         };
@@ -1393,7 +1419,7 @@ mod tests {
                 .collect()
         };
         let first = |key: &str, contexts: &[KeyContext]| {
-            let (bindings, _) = keymap.bindings_for_input(&[Keystroke::parse(key).unwrap()], contexts);
+            let (bindings, _) = keymap.bindings_for_input(&[Keystroke::parse_with_os(key, host_os()).unwrap()], contexts);
             bindings.first().map(|b| b.action().name())
         };
         let list = stack(&["SettingsList"]);
@@ -1440,7 +1466,7 @@ mod tests {
         let list = stack(&["UiCommand", "UiList", "TextInput"]);
         let prompt = stack(&["TextInput"]);
         let first = |key: &str, contexts: &[KeyContext]| -> Box<dyn Action> {
-            let (bindings, pending) = keymap.bindings_for_input(&[Keystroke::parse(key).unwrap()], contexts);
+            let (bindings, pending) = keymap.bindings_for_input(&[Keystroke::parse_with_os(key, host_os()).unwrap()], contexts);
             assert!(!pending, "{key}");
             bindings.first().unwrap_or_else(|| panic!("{key} is unbound")).action().boxed_clone()
         };

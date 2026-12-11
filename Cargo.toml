@@ -12,13 +12,14 @@ members = [".", "remote-agent", "remote-protocol", "term-core", "transcript", "u
 default-members = [".", "remote-agent", "remote-protocol", "term-core", "transcript", "ui"]
 
 [dependencies]
-gpui = "0.2.2"
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
 alacritty_terminal = "0.26.0"
 anyhow = "1"
 base64 = "0.22"
 dirs = "5"
 # Resolving brindle.exe through a WinGet link without the `\\?\` prefix
-# (`server::exe_paths`); already in the lockfile through gpui_util.
+# (`server::exe_paths`); already in the lockfile through gpui_platform_windows.
 dunce = "1"
 getrandom = "0.3"
 env_logger = "0.11"
@@ -50,10 +51,13 @@ libc = "0.2"
 zbus = { version = "5.12", default-features = false, features = ["async-io"] }
 wayland-client = "0.31"
 wayland-backend = { version = "0.3", features = ["client_system", "dlopen"] }
-wayland-protocols = { version = "0.31.2", features = ["client", "staging"] }
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+# Not used directly: gpui's font-kit links fontconfig at build time unless
+# this feature is on, and Brindle loads fontconfig at run time (README).
+yeslogic-fontconfig-sys = { version = "6.0", features = ["dlopen"] }
 
 # The terminal server's pipes, process snapshots, shortcuts and toasts. GPUI
-# already builds this version, so only the features below are new.
+# 0.3 builds 0.62, so this version is built beside it.
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = [
   "Data_Xml_Dom",
@@ -83,7 +87,7 @@ windows = { version = "0.61", features = [
 # `TestAppContext` for the agent zone's entity and view tests: gpui's own
 # feature, already in the lockfile through brindle-ui's tests.
 [dev-dependencies]
-gpui = { version = "0.2.2", features = ["test-support"] }
+gpui = { version = "0.3.0", features = ["test-support"] }
 
 # Window captures for the end-to-end suite; the version GPUI already uses.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
@@ -111,6 +115,8 @@ harness = false
 [profile.dev]
 debug = "line-tables-only"
 
+# Dependencies are optimized: wgpu and the text stack are too slow to use
+# unoptimized.
 [profile.dev.package."*"]
 opt-level = 2
 debug = false
@@ -118,3 +124,14 @@ debug = false
 [profile.release]
 strip = true
 lto = "thin"
+
+# The fixes gpui's README ("Optional Dependency Patches") lists for Linux,
+# each pinned to the commit it names. `ports R3` allows exactly these two;
+# each goes when the README drops it.
+[patch.crates-io]
+# Caps idle callbacks at about 10 ms per event-loop dispatch, so a flood of
+# them can't starve input and display events.
+calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee14c40066d64777e2a36b6ffcc22590" }
+# Returns an error instead of panicking when an EGL call fails but
+# eglGetError reports EGL_SUCCESS, which some drivers do.
+khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42214b36347b108fd9630ca6254b96dde59e04fe" }

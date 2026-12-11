@@ -1802,7 +1802,7 @@ impl Workspace {
     /// Focuses the active tab's terminal (the tab's own focus handle).
     fn focus_active_tab(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(tab) = self.active_tab() {
-            window.focus(&tab.focus_handle(cx));
+            window.focus(&tab.focus_handle(cx), cx);
         }
     }
 
@@ -1828,7 +1828,7 @@ impl Workspace {
         if self.has_overlay(cx) || self.tabs.is_empty() {
             return;
         }
-        window.focus(&self.strip_focus);
+        window.focus(&self.strip_focus, cx);
         cx.notify();
     }
 
@@ -1991,7 +1991,7 @@ impl Workspace {
         // escape, the backdrop).
         let dismissed = cx.subscribe_in(&dialog, window, |this, _, _: &gpui::DismissEvent, window, cx| {
             if let Overlay::LinkConfirm { back, .. } = std::mem::replace(&mut this.overlay, Overlay::Closed) {
-                window.focus(&back);
+                window.focus(&back, cx);
             }
             cx.notify();
         });
@@ -2010,7 +2010,7 @@ impl Workspace {
         };
         self.link_confirm.close(window, cx);
         self._confirm_subscriptions.clear();
-        window.focus(&back);
+        window.focus(&back, cx);
         let failed = links::open_reporting(&uri, Settings::get(cx).link_opener());
         cx.spawn(async move |this, cx| {
             if let Some(text) = failed.await {
@@ -2250,7 +2250,7 @@ impl Workspace {
         }
         let Some(tab_focus) = self.active_tab().map(|t| t.focus_handle(cx)) else { return };
         // Snapshot what the tab can do while it still has focus.
-        window.focus(&tab_focus);
+        window.focus(&tab_focus, cx);
         let types: std::collections::HashSet<std::any::TypeId> =
             window.available_actions(cx).iter().map(|a| a.as_any().type_id()).collect();
         // The palette lists what the tab can run: GPUI's answer, applied.
@@ -2408,7 +2408,7 @@ impl Workspace {
                 let action = actions.get(ix).map(|action| action.boxed_clone());
                 let tab_focus = tab_focus.clone();
                 self.close_overlay(window, cx);
-                window.focus(&tab_focus);
+                window.focus(&tab_focus, cx);
                 cx.notify();
                 if let Some(action) = action {
                     window.dispatch_action(action, cx);
@@ -2701,7 +2701,7 @@ impl Workspace {
     fn dismiss_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_overlay(window, cx);
         if let Some(tab) = self.active_tab() {
-            window.focus(&tab.focus_handle(cx));
+            window.focus(&tab.focus_handle(cx), cx);
         }
         cx.notify();
     }
@@ -3197,7 +3197,7 @@ impl Workspace {
                     recorded.extend_from_slice(bounds);
                 }
             })
-            .flex_shrink()
+            .flex_shrink_1()
             .min_w_0()
             .overflow_hidden()
             // No pill behind the faces, and a little room between them; the
@@ -3329,7 +3329,7 @@ impl Workspace {
             .child(
                 div()
                     .flex()
-                    .flex_shrink()
+                    .flex_shrink_1()
                     .min_w_0()
                     .items_end()
                     // Enter and escape while the strip has focus go back to
@@ -3899,6 +3899,7 @@ impl Render for Workspace {
                             blur_radius: inset / 2.,
                             spread_radius: px(0.),
                             offset: point(px(0.0), px(0.0)),
+                            inset: false,
                         }])
                     })
             })

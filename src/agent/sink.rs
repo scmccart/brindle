@@ -431,7 +431,7 @@ mod tests {
     use crate::agent::transcript::{Entry, EntryId, Event};
 
     fn taken(feed: &mut Feed) -> Vec<AgentEvent> {
-        let events: Vec<AgentEvent> = std::iter::from_fn(|| feed.events.try_next().ok().flatten()).collect();
+        let events: Vec<AgentEvent> = std::iter::from_fn(|| feed.events.try_recv().ok()).collect();
         feed.took(&events);
         events
     }

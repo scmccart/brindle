@@ -169,5 +169,5 @@ Run the throwaway as in Setup, with Codex or Copilot. Check each in brindle-ligh
 
 ## Not yet testable
 
-- **Pointer presses in tests.** These checks could be automated with an in-process pointer hook. That's blocked by gpui 0.2.2 and recorded as the proposal-only change `debug-pointer-hook`.
+- **Pointer presses in tests.** These checks could be automated with an in-process pointer hook, recorded as the proposal-only change `debug-pointer-hook`. gpui 0.2.2 blocked it; 0.3.0 makes `DispatchEventResult` public, which unblocks its preferred route.
 - **The newer designs.** They are designs only, not built yet: tool content, commands, prompt context and images, and plans.

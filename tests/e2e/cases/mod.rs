@@ -29,6 +29,7 @@ mod progress;
 mod context;
 mod remote;
 mod reload;
+mod renderer;
 mod search;
 mod settings;
 mod shell;
@@ -54,6 +55,7 @@ fn unix() -> Vec<Case> {
     let (display, needing) = (Case::display, Case::needing);
     vec![
         display("dump-grid-geometry", dump::grid_geometry),
+        display("renderer-gl-without-vulkan", renderer::gl_without_vulkan),
         display("dump-when-early", dump::dump_when_early),
         display("dump-when-after-steps", dump::dump_when_after_steps),
         display("dump-when-timeout", dump::dump_when_timeout),

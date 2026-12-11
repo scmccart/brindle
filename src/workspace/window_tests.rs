@@ -213,7 +213,7 @@ impl Window {
     /// Gives focus to the active tab's terminal, as a launch does.
     fn focus_terminal(&mut self) {
         let handle = self.ws.read_with(self.cx, |ws, cx| ws.active_tab().expect("a tab").focus_handle(cx));
-        self.cx.update(|window, _| window.focus(&handle));
+        self.cx.update(|window, cx| window.focus(&handle, cx));
         self.settle();
     }
 

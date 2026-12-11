@@ -1359,7 +1359,7 @@ mod tests {
         });
         let (input, events) = host.read_with(cx, |host, _| (host.input.clone(), host.events.clone()));
         let cx: &'static mut VisualTestContext = Box::leak(Box::new(cx.clone()));
-        cx.update(|window, cx| input.read(cx).focus_handle(cx).focus(window));
+        cx.update(|window, cx| input.read(cx).focus_handle(cx).focus(window, cx));
         cx.run_until_parked();
         (host, input, events, cx)
     }
@@ -1392,7 +1392,7 @@ mod tests {
         update(&input, cx, |input, cx| input.set_status(PromptStatus::Streaming, cx));
         click("prompt-submit", cx);
         assert_eq!(take(&events), [PromptInputEvent::Stop]);
-        cx.update(|window, cx| input.read(cx).focus_handle(cx).focus(window));
+        cx.update(|window, cx| input.read(cx).focus_handle(cx).focus(window, cx));
         cx.simulate_keystrokes("escape");
         assert_eq!(take(&events), [PromptInputEvent::Stop]);
         // While streaming, enter still submits (the owner queues it).
@@ -1400,13 +1400,13 @@ mod tests {
         assert_eq!(take(&events), [PromptInputEvent::Submit("hello".into())]);
         // The stop button is a stop, and takes enter itself.
         let stop = input.read_with(cx, |input, _| input.stop_button()).expect("streaming");
-        cx.update(|window, _| stop.focus(window));
+        cx.update(|window, cx| stop.focus(window, cx));
         cx.run_until_parked();
         cx.simulate_keystrokes("enter");
         assert_eq!(take(&events), [PromptInputEvent::Stop]);
         update(&input, cx, |input, cx| input.set_status(PromptStatus::Ready, cx));
         assert!(input.read_with(cx, |input, _| input.stop_button()).is_none());
-        cx.update(|window, cx| input.read(cx).focus_handle(cx).focus(window));
+        cx.update(|window, cx| input.read(cx).focus_handle(cx).focus(window, cx));
         cx.simulate_keystrokes("escape");
         assert!(take(&events).is_empty());
         assert_eq!(host.read_with(cx, |host, _| host.escapes), 1);
@@ -1428,7 +1428,7 @@ mod tests {
         cx.simulate_input("go");
         click("prompt-submit", cx);
         assert_eq!(take(&events), [PromptInputEvent::Submit("  go".into())]);
-        cx.update(|window, cx| input.read(cx).focus_handle(cx).focus(window));
+        cx.update(|window, cx| input.read(cx).focus_handle(cx).focus(window, cx));
         cx.simulate_keystrokes("enter");
         assert_eq!(take(&events), [PromptInputEvent::Submit("  go".into())]);
         // Submitted and disabled ask nothing either.
@@ -1439,7 +1439,7 @@ mod tests {
             assert!(take(&events).is_empty(), "{status:?}");
         }
         // Disabled, the text is read-only.
-        cx.update(|window, cx| input.read(cx).focus_handle(cx).focus(window));
+        cx.update(|window, cx| input.read(cx).focus_handle(cx).focus(window, cx));
         cx.simulate_input("x");
         assert_eq!(input.read_with(cx, |input, cx| input.text(cx).to_string()), "  go");
     }
@@ -1473,7 +1473,7 @@ mod tests {
         assert_eq!(take(&events), [PromptInputEvent::RemoveQueued]);
         let stops = input.read_with(cx, |input, _| input.row_stops());
         assert_eq!(stops.len(), 1);
-        cx.update(|window, _| stops[0].focus(window));
+        cx.update(|window, cx| stops[0].focus(window, cx));
         cx.run_until_parked();
         cx.simulate_keystrokes("space");
         cx.simulate_keystrokes("enter");
@@ -1563,7 +1563,7 @@ mod tests {
         let stops = input.read_with(cx, |input, _| input.row_stops());
         assert_eq!(stops.len(), 2);
         for stop in &stops {
-            cx.update(|window, _| stop.focus(window));
+            cx.update(|window, cx| stop.focus(window, cx));
             cx.run_until_parked();
             cx.simulate_keystrokes("space");
         }
@@ -1597,7 +1597,7 @@ mod tests {
         let continuing = || PromptInputEvent::Action("Continue conversation".into());
         assert_eq!(take(&events), [continuing()]);
         let stop = input.read_with(cx, |input, _| input.action_stop()).expect("a stop");
-        cx.update(|window, _| stop.focus(window));
+        cx.update(|window, cx| stop.focus(window, cx));
         cx.run_until_parked();
         assert_eq!(
             cx.update(|window, cx| input.read(cx).focused(window, cx)),
@@ -1629,7 +1629,7 @@ mod tests {
         assert_eq!(take(&events), [PromptInputEvent::Action("new".into())]);
         let stops = input.read_with(cx, |input, _| input.action_stops());
         assert_eq!(stops.len(), 3);
-        cx.update(|window, _| stops[1].focus(window));
+        cx.update(|window, cx| stops[1].focus(window, cx));
         cx.run_until_parked();
         update(&input, cx, |input, cx| input.set_actions(vec![action("list", "List…"), action("new", "New")], cx));
         assert_eq!(input.read_with(cx, |input, _| input.action_stops()), stops[1..].to_vec());
@@ -1875,7 +1875,7 @@ mod tests {
         cx.simulate_keystrokes("enter");
         assert!(take(&events).is_empty(), "the composition's");
         update(&input, cx, |input, cx| input.set_suggestions(None, cx));
-        cx.update(|window, cx| input.read(cx).focus_handle(cx).focus(window));
+        cx.update(|window, cx| input.read(cx).focus_handle(cx).focus(window, cx));
         cx.simulate_keystrokes("escape");
         assert_eq!(take(&events), [PromptInputEvent::Stop], "escape stops again");
     }
@@ -2070,7 +2070,10 @@ mod tests {
         let focused = cx.update(|window, cx| input.read(cx).focused(window, cx));
         assert_eq!(focused, Some(PromptFocus::Text), "the press takes no focus");
         assert_eq!(input.read_with(cx, |input, _| (input.row_stops(), input.action_stops())), stops, "no new stops");
-        // Over it since the open delay ago: the timer opens it.
+        // Over it since the open delay ago: the timer opens it. gpui 0.3
+        // hovers the trigger from the press's position, so the pointer
+        // leaves it first and comes back as of then.
+        update(&input, cx, |input, cx| input.hover_context(false, Instant::now(), cx));
         update(&input, cx, |input, cx| input.hover_context(true, Instant::now() - HOVER_OPEN_DELAY, cx));
         cx.executor().advance_clock(Duration::from_millis(1));
         cx.run_until_parked();

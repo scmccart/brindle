@@ -106,11 +106,11 @@ pub fn toggles(keys: &[KeyboardButton], key: Option<KeyboardButton>) -> bool {
     key.is_none_or(|key| keys.contains(&key))
 }
 
-/// The key behind a click, `None` for a mouse click.
+/// The key behind a click, `None` for a mouse or touch click.
 pub(crate) fn click_key(event: &ClickEvent) -> Option<KeyboardButton> {
     match event {
         ClickEvent::Keyboard(click) => Some(click.button),
-        ClickEvent::Mouse(_) => None,
+        ClickEvent::Mouse(_) | ClickEvent::Touch(_) => None,
     }
 }
 

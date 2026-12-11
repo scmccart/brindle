@@ -188,7 +188,7 @@ flowchart LR
         Agent transcript events and their fold`"]:::lib
     end
 
-    gpui["`**gpui 0.2.2**`"]:::external
+    gpui["`**gpui 0.3.0**`"]:::external
     alacritty["`**alacritty_terminal 0.26**`"]:::external
     serde["`**serde, serde_json**`"]:::external
     acp["`**agent-client-protocol-schema**

@@ -1,6 +1,6 @@
 # brindle-ui
 
-Brindle's shared UI components on GPUI 0.2.2, modelled on
+Brindle's shared UI components on GPUI 0.3.0, modelled on
 [shadcn/ui](https://ui.shadcn.com): design tokens, overlay primitives, a
 component set and the single-line `TextInput`. Brindle's own surfaces (the
 settings dialog, the palettes, the find bar) are rebuilt on it in later
@@ -154,7 +154,8 @@ rule, not a convenience.
       (`TabWidth::new(min, max)`) lets triggers shrink to the minimum and
       grow with their label to the maximum, cutting it with an ellipsis
       (`trigger_label`, public for other one-line labels in a flex row,
-      since gpui 0.2.2's `truncate` cuts nothing in a flex item).
+      since gpui 0.2.2's `truncate` cut nothing in a flex item; 0.3.0 measures
+      it right, and moving back to `truncate` waits on a layout test).
       With `on_move`, a trigger dragged onto another of the same list
       (`DraggedTab`, carrying the trigger's id and previewed as a pill with
       its label) asks to move there, and a 2px primary bar marks the side it
@@ -728,17 +729,17 @@ Everywhere:
   opener on release and open the overlay again. A held key activates once.
 - **The focus ring is a 3px band drawn just outside the control**, not a
   box shadow. It looks the same as shadcn's `ring-[3px] ring-ring/50`.
-  Reason: gpui 0.2.2's Blade and DirectX shadow shaders draw nothing for a
-  shadow with no blur, and a gpui shadow also fills the area under the
+  Reason: gpui 0.2.2's Blade and DirectX shadow shaders drew nothing for a
+  shadow with no blur (0.3.0's do), and a gpui shadow still fills the area under the
   control, so it would tint transparent controls.
 - **Only opening animates.** Overlays fade in over 150 ms, with no zoom or
   slide and no exit animation. Hover, focus and a switch's thumb change at
-  once, with no CSS-style transitions. Reason: gpui 0.2.2 can't transform a
-  `div` and has no transitions.
+  once, with no CSS-style transitions. Reason: gpui 0.3.0 can't transform a
+  `div`, and its springs (`Animation::with_spring`) aren't adopted yet.
 - **No accessibility tree.** There are no roles or `aria-*` states, so a
-  screen reader sees none of these semantics. Reason: gpui 0.2.2 has no
-  accessibility API (its source has no accesskit or other accessibility
-  support).
+  screen reader sees none of these semantics. Reason: gpui 0.2.2 had no
+  accessibility API; 0.3.0's AccessKit tree (`role`, `aria_*` on `div`)
+  isn't adopted yet.
 - **No responsive breakpoints.** Layouts are always shadcn's `sm:` ones, for
   example a dialog's footer is always a row. Reason: these are desktop
   windows.
@@ -764,8 +765,9 @@ crate's look):
   (`TOOLTIP_SHOW_DELAY`), with no skip-delay when the pointer moves from
   one trigger to the next. shadcn's `TooltipProvider` sets
   `delayDuration={0}` (Radix's default is 700 ms) and Radix skips the delay
-  for 300 ms after a tooltip closed. Reason: gpui 0.2.2 doesn't expose the
-  delay or the shown tooltip's state.
+  for 300 ms after a tooltip closed. Reason: gpui 0.2.2 didn't expose the
+  delay (0.3.0's `tooltip_show_delay` isn't adopted yet), and 0.3.0 still
+  keeps the shown tooltip's state private.
 - **Placed at the pointer, not beside the trigger.** gpui puts the tooltip
   1px below and right of the pointer where it rested, flipped to the other
   side of the pointer at the window's edges. Radix centres it on a side of
@@ -773,7 +775,7 @@ crate's look):
   Reason: gpui places tooltips itself and gives the view no anchor.
 - **No arrow.** shadcn draws `TooltipPrimitive.Arrow`. Reason: the
   placement is the pointer's, not a side of the trigger, so an arrow would
-  point at nothing in particular, and gpui 0.2.2 can't rotate a `div`.
+  point at nothing in particular, and gpui 0.3.0 can't rotate a `div`.
 - **Hover only: focusing the trigger from the keyboard shows nothing.**
   Radix opens a tooltip on keyboard focus too. Reason: gpui's tooltip
   follows the pointer alone.
@@ -884,7 +886,8 @@ Select:
   non-modal layer, the menu renders inline in that layer's view
   (`Overlay`'s nesting rule), so what the popover paints after the select
   sits above the menu's pointer-blocking cover and still takes presses.
-  Reason: gpui 0.2.2 forbids a deferred draw inside another.
+  Reason: gpui 0.2.2 forbade a deferred draw inside another (0.3.0 allows
+  one; not adopted yet).
 - **The menu is always placed like a popover**: below the trigger,
   start-aligned, at least as wide as it, at most 24rem high (`max-h-96`),
   scrolled past that with a scrollbar, and flipped above when it doesn't
@@ -897,7 +900,7 @@ Select:
 - **Any primary press opens the menu**, with ctrl held too, and on the press
   for every pointer (`Select::mouse_down`). Radix opens on the press only for
   a mouse without ctrl, and opens on the release for touch and pen. Reason:
-  gpui 0.2.2's mouse events carry no pointer type, and Radix's ctrl rule is
+  gpui 0.3.0's mouse events carry no pointer type on Linux and Windows, and Radix's ctrl rule is
   for macOS, where ctrl-click is a context-menu click; Linux and Windows have
   no such click.
 - **Typeahead on the closed trigger changes the value at once**, one
@@ -1136,7 +1139,7 @@ content below it. The differences, mostly what a terminal pane needs:
 
 - **Rounded corners are painted over the content**, not clipped. shadcn's
   card relies on CSS rounding and `overflow` (or on its padding keeping the
-  content off the corners). Reason: gpui 0.2.2 clips to rectangles only,
+  content off the corners). Reason: gpui 0.3.0 clips to rectangles only,
   and a terminal paints a square background to its box with less padding
   than the radius, so the card paints the area outside its rounded edge in
   the owner's `surround` colour above the content and below the border.
@@ -1220,7 +1223,8 @@ forces it), an *approved gap* (naming the change and gap id), or a
   items that changed, so a growing last item moves nothing above it.
 - **Spinner and Shimmer step from the owner's clock** (shadcn's `Spinner`
   and AI Elements' `Shimmer` animate in CSS): gpui 0.2.2's repeating
-  animation asks for a frame per display frame, and with no view caching
+  animation asked for a frame per display frame (0.3.0's `with_steps` and
+  `with_max_fps` aren't adopted yet), and with no view caching
   each is a whole-window render, so the owner steps them 10 times a
   second and only while they show.
 - **Alert's title wraps** (shadcn clamps it to one line): an app's titles
@@ -1231,7 +1235,7 @@ forces it), an *approved gap* (naming the change and gap id), or a
   would cover the title. It sits at the same place, and the text wraps
   before it.
 - **No scroll fade** (Suggestion's row has `scroll-fade-x`, its ends
-  fading out): gpui 0.2.2 has no mask over a scrolled child, and a
+  fading out): gpui 0.3.0 has no mask over a scrolled child, and a
   gradient laid over the ends would need the colour beneath the row,
   which the component doesn't know, so the row's ends are cut straight, and its scroll bar is hidden as the
   reference's `scrollbar-none` hides it.
@@ -1241,7 +1245,8 @@ forces it), an *approved gap* (naming the change and gap id), or a
   **no HTML** and **loads no images** (the owner hands an image over as a
   muted text with a link).
 - **Table columns are equal-width** (a browser sizes them to their
-  content), and cells wrap; gpui 0.2.2 has no table layout.
+  content), and cells wrap; gpui 0.3.0 has no table layout (its grid sizes
+  columns to content, not adopted yet).
 - **A trace line's in-progress plan step is lucide `circle-dot`**, a still
   shape: icons are strokes, and the owner's clock moves only spinners and
   shimmers.
@@ -1379,8 +1384,11 @@ the additions listed for it.
 
 ## Notes for component authors
 
-Two quirks of gpui 0.2.2's text measure, which keeps a text's first
-measure for any later measure without a wrap width in the same layout:
+Two quirks of gpui 0.2.2's text measure, which kept a text's first
+measure for any later measure without a wrap width in the same layout.
+0.3.0 reuses a measure only for the same wrap and truncation widths, so
+these may no longer bite; the workarounds stay until a layout test shows
+they can go:
 
 - **Ellipsis pitfall:** `truncate()`/`text_ellipsis` on a flex item cuts
   nothing (the text keeps its first, natural-width measure). A one-line
@@ -1434,7 +1442,7 @@ let view = cx.new(|cx| RenameDialog::new(cx));
 self.rename.open(view, |owner| &mut owner.rename, window, cx);
 
 // Rendering. A modal overlay is the LAST child of the window's root: gpui
-// 0.2.2 refuses a deferred draw inside another, so modal layers are never
+// 0.2.2 refused a deferred draw inside another (0.3.0 allows it), so modal layers are never
 // deferred, and tree order is their z-order. Its backdrop is absolute at
 // the window's origin and blocks what is beneath.
 div()

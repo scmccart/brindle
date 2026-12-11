@@ -156,7 +156,7 @@ mod tests {
     use super::*;
 
     fn ks(s: &str) -> Keystroke {
-        let mut ks = Keystroke::parse(s).unwrap();
+        let mut ks = Keystroke::parse_with_os(s, gpui::OperatingSystem::Linux).unwrap();
         // Mirror what the Linux platform layer produces for plain letters.
         if ks.key.chars().count() == 1 && !ks.modifiers.control {
             let c = if ks.modifiers.shift { ks.key.to_uppercase() } else { ks.key.clone() };

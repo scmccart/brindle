@@ -237,7 +237,7 @@ impl<V: ManagedView + FocusStops> Overlay<V> {
             let v = view.read(cx);
             initial_focus(v.initial_focus(cx), &v.stops(cx), own)
         };
-        window.focus(&target);
+        window.focus(&target, cx);
         let subscription = cx.subscribe_in(&view, window, move |owner, view, _: &DismissEvent, window, cx| {
             let overlay = slot(owner);
             if overlay.view() == Some(view) {
@@ -257,7 +257,7 @@ impl<V: ManagedView + FocusStops> Overlay<V> {
         let Some(open) = self.open.take() else { return };
         layer::remove(window, open.layer, cx);
         if let Some(handle) = restore_focus(open.restore.as_ref(), WeakFocusHandle::upgrade) {
-            window.focus(&handle);
+            window.focus(&handle, cx);
         }
     }
 

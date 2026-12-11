@@ -100,7 +100,7 @@ impl<V: FocusStops + Focusable + 'static> FocusScope<V> {
             "the focused handle {focused:?} in a focus scope isn't one of its stops: list it in FocusStops::stops",
         );
         if let Some(ix) = cycle(stops.len(), current, direction) {
-            window.focus(&stops[ix]);
+            window.focus(&stops[ix], cx);
             if let Some(on_step) = on_step {
                 on_step(&stops[ix], window, cx);
             }
@@ -217,7 +217,7 @@ mod tests {
         let (view, cx) = app.add_window_view(move |_, cx| Stops { a: cx.focus_handle(), b: cx.focus_handle(), seen: told });
         let cx: &mut VisualTestContext = cx;
         let (a, b) = view.read_with(cx, |view, _| (view.a.clone(), view.b.clone()));
-        cx.update(|window, _| window.focus(&a));
+        cx.update(|window, cx| window.focus(&a, cx));
         cx.run_until_parked();
         cx.simulate_keystrokes("tab");
         assert_eq!(seen.borrow().as_slice(), std::slice::from_ref(&b));

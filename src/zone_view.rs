@@ -1537,7 +1537,7 @@ impl ZoneTreeView {
         self.refresh_zone_title(new_id, cx);
         self.active = new_id;
         let focus = self.focus_handle(cx);
-        window.focus(&focus);
+        window.focus(&focus, cx);
         cx.emit(TerminalEvent::TitleChanged);
         cx.notify();
         true
@@ -1657,7 +1657,7 @@ impl ZoneTreeView {
             }
         }
         let focus = self.focus_handle(cx);
-        window.focus(&focus);
+        window.focus(&focus, cx);
         cx.emit(TerminalEvent::TitleChanged);
         cx.emit(TerminalEvent::Status(None));
         cx.notify();
@@ -1679,7 +1679,7 @@ impl ZoneTreeView {
         let changed = self.active != id;
         self.active = id;
         let focus = self.focus_handle(cx);
-        window.focus(&focus);
+        window.focus(&focus, cx);
         if changed {
             cx.emit(TerminalEvent::TitleChanged);
         }
@@ -2962,7 +2962,7 @@ mod tests {
         let view = tab.view.read_with(tab.cx, |view, _| view.active_content().and_then(ZoneContent::agent_view).cloned());
         let view = view.expect("an agent zone");
         let prompt = view.read_with(tab.cx, |view, cx| view.focus_handle(cx));
-        tab.cx.update(|window, _| window.focus(&prompt));
+        tab.cx.update(|window, cx| window.focus(&prompt, cx));
         settle(tab.cx);
         (zone, tab, view)
     }
@@ -3107,7 +3107,7 @@ mod tests {
         events.extend([Event::Turn { state: TurnState::Working }, added(3, request())]);
         let (_zone, mut tab, view) = agent_tab(&mut app, &events);
         let reject = view.read_with(tab.cx, |view, _| view.permission_handle(crate::agent::transcript::EntryId(3), "reject-once").cloned());
-        tab.cx.update(|window, _| window.focus(&reject.expect("pending")));
+        tab.cx.update(|window, cx| window.focus(&reject.expect("pending"), cx));
         settle(tab.cx);
         assert_eq!(stop(&mut tab, &view).as_deref(), Some("permission:3:reject-once"));
         click(&mut tab, "agent-message-content");

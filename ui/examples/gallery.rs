@@ -50,7 +50,7 @@ use brindle_ui::{
 };
 use std::sync::Arc;
 use gpui::{
-    App, Application, Bounds, ClickEvent, Context, DismissEvent, Div, ElementId, Entity, EventEmitter, FocusHandle,
+    App, Bounds, ClickEvent, Context, DismissEvent, Div, ElementId, Entity, EventEmitter, FocusHandle,
     Focusable, Hsla,
     MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Subscription, TitlebarOptions, Window, WindowBounds,
     WindowOptions, div, prelude::*, px, rems, rgb, size,
@@ -153,14 +153,6 @@ impl ScopeProbe {
     }
 }
 
-impl IntoElement for ScopeProbe {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl gpui::Element for ScopeProbe {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -248,50 +240,50 @@ fn main() {
     // window to post messages to.
     let title: SharedString =
         if check { format!("brindle-ui gallery --check {}", std::process::id()).into() } else { "brindle-ui gallery".into() };
-    Application::new().run(move |cx: &mut App| {
+    gpui_platform::application().run(move |cx: &mut App| {
         brindle_ui::init(cx);
         cx.bind_keys(brindle_ui::default_bindings());
         UiTheme::set(Tokens::neutral_light(), cx);
         let bounds = Bounds::centered(None, WINDOW_SIZE, cx);
-        let window = cx
-            .open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: Some(TitlebarOptions { title: Some(title.clone()), ..Default::default() }),
-                    window_min_size: Some(WINDOW_SIZE),
-                    ..Default::default()
-                },
-                |window, cx| cx.new(|cx| Gallery::new(window, cx)),
-            )
-            .expect("the gallery window opens");
-        cx.on_window_closed(|cx| {
+        let opening = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions { title: Some(title.clone()), ..Default::default() }),
+                window_min_size: Some(WINDOW_SIZE),
+                ..Default::default()
+            },
+            |window, cx| cx.new(|cx| Gallery::new(window, cx)),
+        );
+        cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 // Not inside the close: the platform's window state is still
                 // borrowed there (as in Brindle's main).
-                cx.spawn(async |cx| cx.update(|cx| cx.quit()).ok()).detach();
+                cx.spawn(async |cx| cx.update(|cx| cx.quit())).detach();
             }
         })
         .detach();
         cx.activate(true);
-        if check {
-            cx.spawn(async move |cx| check::run(window, title, cx.clone()).await).detach();
-        } else {
+        // Windows open asynchronously: the rest waits for this one.
+        cx.spawn(async move |cx| {
+            let window = opening.await.expect("the gallery window opens");
+            if check {
+                check::run(window, title, cx.clone()).await;
+                return;
+            }
             // The loader and the shimmer move at 10 steps a second, as in
             // Brindle; the checks keep them still.
-            cx.spawn(async move |cx| {
-                loop {
-                    cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
-                    let stepped = window.update(cx, |gallery, _, cx| {
-                        gallery.motion_step = gallery.motion_step.wrapping_add(1);
-                        cx.notify();
-                    });
-                    if stepped.is_err() {
-                        break;
-                    }
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+                let stepped = window.update(cx, |gallery, _, cx| {
+                    gallery.motion_step = gallery.motion_step.wrapping_add(1);
+                    cx.notify();
+                });
+                if stepped.is_err() {
+                    break;
                 }
-            })
-            .detach();
-        }
+            }
+        })
+        .detach();
     });
 }
 
@@ -988,7 +980,7 @@ impl Gallery {
         // Focus starts on the gallery itself, inside its focus scope, so the
         // first Tab reaches the first control.
         let focus = cx.focus_handle();
-        window.focus(&focus);
+        window.focus(&focus, cx);
         let subscriptions = vec![
             // The changes are logged by the option's index now, which the
             // checks compare.
@@ -3360,7 +3352,8 @@ mod check {
         /// A key press, through gpui's own key dispatch (bindings, key
         /// listeners, then the input handler for a character), then a frame.
         async fn key(&mut self, key: &str) -> Result<(), Failure> {
-            let keystroke = Keystroke::parse(key).map_err(|err| Failure::Fail(format!("bad keystroke {key:?}: {err:?}")))?;
+            let os = self.cx.update(|cx| cx.platform_info().os);
+            let keystroke = Keystroke::parse_with_os(key, os).map_err(|err| Failure::Fail(format!("bad keystroke {key:?}: {err:?}")))?;
             self.dispatch(|window, cx| {
                 window.dispatch_keystroke(keystroke, cx);
             })?;
@@ -3491,14 +3484,14 @@ mod check {
 
         /// Focuses the control called `name`, as Tab would land on it.
         async fn focus(&mut self, name: &str) -> Result<(), Failure> {
-            self.with(|gallery, window, _| window.focus(&gallery.handle(name)))?;
+            self.with(|gallery, window, cx| window.focus(&gallery.handle(name), cx))?;
             self.tick().await;
             Ok(())
         }
 
         async fn focus_handle(&mut self, handle: &FocusHandle) -> Result<(), Failure> {
             let handle = handle.clone();
-            self.with(move |_, window, _| window.focus(&handle))?;
+            self.with(move |_, window, cx| window.focus(&handle, cx))?;
             self.tick().await;
             Ok(())
         }
@@ -3647,7 +3640,7 @@ mod check {
                 gallery.reset_ai(cx);
                 gallery.scroll.set_offset(point(px(0.), px(0.)));
                 // Back to the gallery itself, as a page's body.
-                window.focus(&gallery.focus);
+                window.focus(&gallery.focus, cx);
                 window.refresh();
             })?;
             self.tick().await;
@@ -4236,7 +4229,7 @@ mod check {
             let focused = c.with(|_, window, cx| window.focused(cx).map(|handle| format!("{handle:?}")))?;
             fail!("a press on the text input at {:?} in {frame:?} didn't focus it (focused: {focused:?})", frame.center());
         }
-        c.with(|_, window, _| window.blur())?;
+        c.with(|_, window, cx| window.blur(cx))?;
         c.tick().await;
         // Then in the frame's right padding, past the text input.
         let at = point(frame.right() - px(6.), frame.center().y);

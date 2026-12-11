@@ -534,7 +534,7 @@ mod tests {
             shown: asked,
         });
         let elsewhere = cx.update(|_, cx| host.read(cx).elsewhere.clone());
-        cx.update(|window, _| window.focus(&elsewhere));
+        cx.update(|window, cx| window.focus(&elsewhere, cx));
         cx.run_until_parked();
         let button = cx.debug_bounds("code-block-copy").expect("drawn");
         cx.simulate_click(button.center(), Modifiers::none());

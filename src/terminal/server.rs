@@ -317,7 +317,7 @@ mod tests {
     /// What the terminal's event task takes, by kind, in order; the gate
     /// learns it was taken, as the task's chunks tell it.
     fn kinds(sink: &Sink, rx: &mut UnboundedReceiver<ChannelEvent>) -> Vec<&'static str> {
-        let taken: Vec<ChannelEvent> = std::iter::from_fn(|| rx.try_next().ok().flatten()).collect();
+        let taken: Vec<ChannelEvent> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
         sink.listener.gate.lock().took(taken.iter().map(events::kind_of));
         taken
             .iter()
@@ -371,7 +371,7 @@ mod tests {
 
     /// The pointer ops a chunk holds, each with the screen it was tagged.
     fn pointer_ops(rx: &mut UnboundedReceiver<ChannelEvent>) -> Vec<(Screen, String)> {
-        std::iter::from_fn(|| rx.try_next().ok().flatten())
+        std::iter::from_fn(|| rx.try_recv().ok())
             .filter_map(|event| match event {
                 ChannelEvent::Pointer(screen, op) => Some((screen, format!("{op:?}"))),
                 _ => None,

@@ -2323,7 +2323,7 @@ mod tests {
         listener.send_event(AlacEvent::Wakeup);
         listener.send_event(AlacEvent::Title("two".into()));
         listener.send(ChannelEvent::Replay(true));
-        let queued: Vec<ChannelEvent> = std::iter::from_fn(|| rx.try_next().ok().flatten()).collect();
+        let queued: Vec<ChannelEvent> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
         assert!(matches!(
             queued[..],
             [

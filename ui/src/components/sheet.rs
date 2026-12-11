@@ -280,7 +280,7 @@ mod tests {
         app.update(|cx| cx.bind_keys(crate::actions::default_bindings()));
         let (host, cx, closed) = host(&mut app);
         let panel = cx.update(|_, cx| host.read(cx).panel.clone());
-        cx.update(|window, _| window.focus(&panel));
+        cx.update(|window, cx| window.focus(&panel, cx));
         cx.run_until_parked();
         cx.simulate_keystrokes("escape");
         assert_eq!(closed.get(), 1);

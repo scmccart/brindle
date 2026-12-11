@@ -9,7 +9,7 @@
 
 use std::fs::OpenOptions;
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::thread;
 
@@ -98,7 +98,16 @@ fn log_file() -> Result<PathBuf, String> {
         Some(dir) => PathBuf::from(dir),
         None => {
             let exe = std::env::current_exe().map_err(|error| format!("no test executable: {error}"))?;
-            let target = exe.ancestors().nth(3).ok_or_else(|| format!("{} is not in target/<profile>/deps", exe.display()))?;
+            // `target/<profile>/deps/<exe>` before Rust 1.100, and
+            // `target/<profile>/build/<package>/<hash>/out/<exe>` from 1.100 on.
+            let profile = match exe.parent() {
+                Some(dir) if dir.ends_with("deps") => dir.parent(),
+                Some(dir) if dir.ends_with("out") => dir.ancestors().nth(3).filter(|build| build.ends_with("build")).and_then(Path::parent),
+                Some(_) | None => None,
+            };
+            let target = profile
+                .and_then(Path::parent)
+                .ok_or_else(|| format!("{} is not in target/<profile>/deps or target/<profile>/build", exe.display()))?;
             target.join("tmp")
         }
     };

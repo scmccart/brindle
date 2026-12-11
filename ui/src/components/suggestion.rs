@@ -150,7 +150,7 @@ mod tests {
         cx.simulate_click(button.center(), gpui::Modifiers::none());
         assert_eq!(*asked.borrow(), [ItemKey::from("next")]);
         let handle = host.read_with(cx, |host, _| host.handle.clone());
-        cx.update(|window, _| handle.focus(window));
+        cx.update(|window, cx| handle.focus(window, cx));
         cx.run_until_parked();
         cx.simulate_keystrokes("enter");
         assert_eq!(*asked.borrow(), [ItemKey::from("next"), ItemKey::from("next")]);

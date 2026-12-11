@@ -642,7 +642,7 @@ impl Icon {
         origin: Point<Pixels>,
         side: Pixels,
         min_stroke: Option<Pixels>,
-    ) -> Result<Path<Pixels>, PathError> {
+    ) -> Result<Path, PathError> {
         self.turned_path(origin, side, min_stroke, 0.)
     }
 
@@ -654,7 +654,7 @@ impl Icon {
         side: Pixels,
         min_stroke: Option<Pixels>,
         turns: f32,
-    ) -> Result<Path<Pixels>, PathError> {
+    ) -> Result<Path, PathError> {
         let at = |unit: (f32, f32)| -> Point<Pixels> {
             let (x, y) = turn_point(unit, turns);
             origin + point(side * x, side * y)

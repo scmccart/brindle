@@ -181,7 +181,7 @@ mod tests {
             let host = cx.weak_entity();
             let focus = cx.focus_handle();
             if window.focused(cx).is_none() {
-                focus.focus(window);
+                focus.focus(window, cx);
             }
             div().w(px(400.)).track_focus(&focus).child(
                 ChainOfThought::new("steps", "Took 3 steps", self.open).description("+4 \u{2212}1").on_toggle(
@@ -223,14 +223,18 @@ mod tests {
     impl Render for Insets {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let step = |first, last| StepInset::new(first, last).child(div().h(px(20.)).w_full());
-            div()
-                .debug_selector(|| "column".into())
-                .w(px(300.))
-                .flex()
-                .flex_col()
-                .child(step(true, false))
-                .child(step(false, false))
-                .child(step(false, true))
+            // gpui 0.3 stretches a window's root to the window, so the
+            // column sits in a root of its own to keep its content height.
+            div().child(
+                div()
+                    .debug_selector(|| "column".into())
+                    .w(px(300.))
+                    .flex()
+                    .flex_col()
+                    .child(step(true, false))
+                    .child(step(false, false))
+                    .child(step(false, true)),
+            )
         }
     }
 

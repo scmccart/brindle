@@ -1087,7 +1087,7 @@ impl SettingsDialog {
         };
         match focus_target(placed_for, view, facts) {
             FocusMove::Stay => {}
-            FocusMove::Default => window.focus(&self.default_focus(cx)),
+            FocusMove::Default => window.focus(&self.default_focus(cx), cx),
         }
     }
 
@@ -1580,7 +1580,7 @@ impl SettingsDialog {
                         {
                             input.update(cx, |input, cx| input.set_text("", cx));
                             // Clear is disabled now: focus its field.
-                            window.focus(&input.focus_handle(cx));
+                            window.focus(&input.focus_handle(cx), cx);
                         }
                         this.changed(window, cx);
                     }))
@@ -1867,7 +1867,7 @@ background = "nope"
         /// view runs them.
         fn key(&self, model: &mut Model, keys: &str) {
             for k in keys.split(' ') {
-                let op = model.list_key(&Keystroke::parse(k).unwrap());
+                let op = model.list_key(&Keystroke::parse_with_os(k, crate::actions::host_os()).unwrap());
                 match op.unwrap_or_else(|| panic!("{k} not handled")) {
                     ListOp::New => model.start_new(),
                     ListOp::Edit => model.start_edit(),
@@ -2044,7 +2044,7 @@ background = "nope"
     fn list_keys_per_view() {
         let f = File::new(&two_profiles());
         let mut model = f.opened("mine");
-        let key = |model: &Model, k: &str| model.list_key(&Keystroke::parse(k).unwrap());
+        let key = |model: &Model, k: &str| model.list_key(&Keystroke::parse_with_os(k, crate::actions::host_os()).unwrap());
         assert_eq!(key(&model, "n"), Some(ListOp::New));
         assert_eq!(key(&model, "e"), Some(ListOp::Edit));
         assert_eq!(key(&model, "c"), Some(ListOp::Duplicate));

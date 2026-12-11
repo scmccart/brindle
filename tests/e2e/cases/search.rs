@@ -66,8 +66,8 @@ pub fn local(ctx: &Ctx) -> Result<Outcome> {
     mostly(image, "other match", cells.rect(0, row - 1, 6, 1), theme::SEARCH_MATCH_BG)?;
     // line-50, one row down, is not.
     let below = cells.rect(0, row + 1, 6, 1);
-    image.expect_none("non-match", below, theme::SEARCH_MATCH_BG)?;
-    image.expect_none("non-match", below, theme::SEARCH_FOCUSED_BG)?;
+    image.expect_no_fill("non-match", below, cells.cell_px(), theme::SEARCH_MATCH_BG)?;
+    image.expect_no_fill("non-match", below, cells.cell_px(), theme::SEARCH_FOCUSED_BG)?;
     Ok(Outcome::Pass)
 }
 
@@ -260,9 +260,10 @@ pub fn close_restores(ctx: &Ctx) -> Result<Outcome> {
     );
     let image = image(&out)?;
     let (cols, rows) = dump.size.ok_or("no size")?;
-    let all = local_cells(&out)?.rect(0, 0, cols, rows);
-    image.expect_none("after close", all, theme::SEARCH_MATCH_BG)?;
-    image.expect_none("after close", all, theme::SEARCH_FOCUSED_BG)?;
+    let cells = local_cells(&out)?;
+    let all = cells.rect(0, 0, cols, rows);
+    image.expect_no_fill("after close", all, cells.cell_px(), theme::SEARCH_MATCH_BG)?;
+    image.expect_no_fill("after close", all, cells.cell_px(), theme::SEARCH_FOCUSED_BG)?;
     Ok(Outcome::Pass)
 }
 
@@ -292,7 +293,7 @@ pub fn zones(ctx: &Ctx) -> Result<Outcome> {
     // The right zone printed the same, so its needle is on the same row.
     let line = cells.rect(0, row, cols, 1);
     let right = PxRect { x0: line.x1, x1: image.width, ..line };
-    image.expect_none("the right zone's needle", right, theme::SEARCH_FOCUSED_BG)?;
-    image.expect_none("the right zone's needle", right, theme::SEARCH_MATCH_BG)?;
+    image.expect_no_fill("the right zone's needle", right, cells.cell_px(), theme::SEARCH_FOCUSED_BG)?;
+    image.expect_no_fill("the right zone's needle", right, cells.cell_px(), theme::SEARCH_MATCH_BG)?;
     Ok(Outcome::Pass)
 }

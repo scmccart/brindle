@@ -283,7 +283,7 @@ jobs:
           sudo apt-get update
           # shellcheck disable=SC2086 # a list of packages
           sudo apt-get install -y --no-install-recommends $BUILD_PACKAGES \
-            xvfb x11-utils openbox mesa-vulkan-drivers libvulkan1 fonts-dejavu-core dbus less
+            xvfb x11-utils openbox mesa-vulkan-drivers libvulkan1 libegl1 libegl-mesa0 libgl1-mesa-dri fonts-dejavu-core dbus less
       - uses: actions/download-artifact@v8
         with:
           name: e2e-build-linux
@@ -404,9 +404,10 @@ jobs:
           sudo apt-get update
           # zsh and fish: the shell-script-line cases, which skip without them.
           # xclip: the clipboard cases' other application.
+          # libegl1, libegl-mesa0, libgl1-mesa-dri: renderer-gl-without-vulkan's GL.
           # shellcheck disable=SC2086 # a list of packages
           sudo apt-get install -y --no-install-recommends $BUILD_PACKAGES \
-            xvfb x11-utils xclip openbox mesa-vulkan-drivers libvulkan1 fonts-dejavu-core dbus less zsh fish
+            xvfb x11-utils xclip openbox mesa-vulkan-drivers libvulkan1 libegl1 libegl-mesa0 libgl1-mesa-dri fonts-dejavu-core dbus less zsh fish
       - uses: actions/download-artifact@v8
         with:
           name: e2e-build-linux

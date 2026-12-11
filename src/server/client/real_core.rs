@@ -156,12 +156,15 @@ impl Helpers {
 }
 
 /// The profile directory (`target/<profile>/`) of the test executable
-/// `exe`: cargo puts a unit test's executable in its `deps`.
+/// `exe`: cargo puts a unit test's executable in its `deps` before Rust
+/// 1.100, and in `build/<package>/<hash>/out` from 1.100 on.
 fn profile_dir(exe: &Path) -> Option<&Path> {
     let dir = exe.parent()?;
-    match dir.file_name() {
-        Some(name) if name == "deps" => dir.parent(),
-        Some(_) | None => Some(dir),
+    let build = dir.ancestors().nth(3).filter(|build| build.file_name().is_some_and(|name| name == "build"));
+    match (dir.file_name(), build) {
+        (Some(name), _) if name == "deps" => dir.parent(),
+        (Some(name), Some(build)) if name == "out" => build.parent(),
+        (Some(_) | None, _) => Some(dir),
     }
 }
 
@@ -228,12 +231,21 @@ fn current(built: &Path) -> Result<(), String> {
 /// `built` was uplifted from ([`uplifted_from`]); else what was searched,
 /// for a skip's reason.
 fn rustc_dep_info(built: &Path) -> Result<PathBuf, String> {
-    let deps = built.parent().map(|dir| dir.join("deps")).ok_or_else(|| format!("{} has no directory", built.display()))?;
+    let profile = built.parent().ok_or_else(|| format!("{} has no directory", built.display()))?;
+    let deps = profile.join("deps");
     let stem = built.file_stem().and_then(|stem| stem.to_str()).ok_or_else(|| format!("{} has no name", built.display()))?;
     let prefix = dep_info_prefix(stem);
-    let entries = std::fs::read_dir(&deps).map_err(|error| format!("reading {}: {error}", deps.display()))?;
-    let candidates: Vec<(PathBuf, Option<Shape>)> = entries
-        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+    // Rustc's files are in `deps` before Rust 1.100, and in
+    // `build/<package>/<hash>/out` from 1.100 on.
+    let read = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().filter_map(|entry| entry.ok().map(|entry| entry.path()));
+    let outs: Vec<PathBuf> = read(&profile.join("build")).flat_map(|package| read(&package)).map(|hash| hash.join("out")).collect();
+    let dirs: Vec<&Path> = std::iter::once(deps.as_path()).chain(outs.iter().map(PathBuf::as_path)).collect();
+    if !deps.is_dir() && outs.is_empty() {
+        return Err(format!("{} has neither deps nor build", profile.display()));
+    }
+    let candidates: Vec<(PathBuf, Option<Shape>)> = dirs
+        .iter()
+        .flat_map(|dir| read(dir))
         .filter(|info| info.file_name().and_then(|name| name.to_str()).is_some_and(|name| is_dep_info(name, &prefix)))
         .map(|info| {
             let binary = binary_of(&info, std::env::consts::EXE_EXTENSION);
@@ -244,7 +256,7 @@ fn rustc_dep_info(built: &Path) -> Result<PathBuf, String> {
     uplifted_from(built_shape, &candidates).map(Path::to_path_buf).ok_or_else(|| {
         let binaries = candidates.iter().filter(|(_, binary)| binary.is_some()).count();
         format!(
-            "none of the {} files {prefix}<hash>.d in {} ({binaries} with their binary) is for a binary of {} bytes, as {} is",
+            "none of the {} files {prefix}<hash>.d in {} or its build outputs ({binaries} with their binary) is for a binary of {} bytes, as {} is",
             candidates.len(),
             deps.display(),
             built_shape.0,
@@ -792,6 +804,9 @@ mod tests {
     fn a_unit_tests_helpers_are_in_the_directory_above_its_deps() {
         let exe = Path::new("target").join("debug").join("deps").join("brindle-0123");
         assert_eq!(profile_dir(&exe), Some(Path::new("target").join("debug").as_path()));
+        // Rust 1.100's layout: `build/<package>/<hash>/out`.
+        let exe = Path::new("target/debug/build/brindle/0123/out/brindle-0123");
+        assert_eq!(profile_dir(exe), Some(Path::new("target").join("debug").as_path()));
         // An executable outside `deps` (an integration test's runner, say).
         let exe = Path::new("target").join("release").join("brindle");
         assert_eq!(profile_dir(&exe), Some(Path::new("target").join("release").as_path()));
@@ -884,7 +899,7 @@ mod tests {
         };
         for built in [&helpers.server, &helpers.fake_agent] {
             let info = rustc_dep_info(built).unwrap_or_else(|searched| panic!("no dep-info in deps for {}: {searched}", built.display()));
-            assert!(info.parent().is_some_and(|dir| dir.ends_with("deps")), "{}", info.display());
+            assert!(info.parent().is_some_and(|dir| dir.ends_with("deps") || dir.ends_with("out")), "{}", info.display());
         }
     }
 

@@ -1807,7 +1807,7 @@ mod tests {
             // to the feed before it folds what the core sent after it, so
             // every event before the state seen is in the feed by now.
             let shown = done(feed.shared.lock().transcript());
-            while let Ok(Some(event)) = feed.events.try_next() {
+            while let Ok(event) = feed.events.try_recv() {
                 feed.took([&event]);
                 if event != AgentEvent::Changed {
                     life.push(event);
@@ -1821,7 +1821,7 @@ mod tests {
     /// The next life event (`Changed` skipped).
     fn next_life(feed: &mut Feed) -> AgentEvent {
         until("an agent life event", Duration::from_secs(10), || {
-            while let Ok(Some(event)) = feed.events.try_next() {
+            while let Ok(event) = feed.events.try_recv() {
                 feed.took([&event]);
                 if event != AgentEvent::Changed {
                     return Some(event);
@@ -2434,10 +2434,10 @@ mod tests {
         let req = session.prompt("again").unwrap();
         let mut heard = Vec::new();
         let why = until("the session broken", Duration::from_secs(10), || {
-            match feed.events.try_next() {
-                Ok(Some(AgentEvent::Broken(why))) => return Some(why),
-                Ok(Some(event)) => heard.push(event),
-                Ok(None) | Err(_) => {}
+            match feed.events.try_recv() {
+                Ok(AgentEvent::Broken(why)) => return Some(why),
+                Ok(event) => heard.push(event),
+                Err(_) => {}
             }
             None
         });
@@ -2642,7 +2642,7 @@ mod tests {
         assert!(matches!(recv(&core), ToCore::AgentFetch(_)));
         // When the reply comes, the whole page is folded in front.
         let reply = until("the fetch's reply", Duration::from_secs(10), || {
-            while let Ok(Some(event)) = feed.events.try_next() {
+            while let Ok(event) = feed.events.try_recv() {
                 feed.took([&event]);
                 if let AgentEvent::Reply { request, outcome } = event {
                     return Some((request, outcome, says(feed.shared.lock().transcript())));
@@ -2690,7 +2690,7 @@ mod tests {
         // The core goes after reading the next message, never answering it.
         session.prompt("unanswered").unwrap();
         until("the link down", Duration::from_secs(10), || {
-            while let Ok(Some(event)) = feed.events.try_next() {
+            while let Ok(event) = feed.events.try_recv() {
                 feed.took([&event]);
                 if event == AgentEvent::LinkDown {
                     return Some(());
@@ -2700,7 +2700,7 @@ mod tests {
         });
         assert_eq!(session.fetch(1, 1024), Err(NotSent::LinkDown), "the session is still shown");
         // The old synthetic reply was queued before `fetch` returned.
-        let after: Vec<AgentEvent> = std::iter::from_fn(|| feed.events.try_next().ok().flatten())
+        let after: Vec<AgentEvent> = std::iter::from_fn(|| feed.events.try_recv().ok())
             .filter(|event| matches!(event, AgentEvent::Reply { .. }))
             .collect();
         assert_eq!(after, [], "no reply follows");
