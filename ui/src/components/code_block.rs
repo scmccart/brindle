@@ -45,7 +45,7 @@ use gpui::{
 
 use crate::components::response::Code;
 use crate::components::tooltip::TooltipFor;
-use crate::components::{Button, trigger_label};
+use crate::components::{Button, one_line};
 use crate::icon::Icon;
 use crate::primitives::hit_targets::HitTargetExt;
 use crate::style::{ButtonSize, ButtonVariant};
@@ -326,12 +326,15 @@ impl RenderOnce for CodeBlock {
                         div().debug_selector(|| "code-block-lead".into()).flex_none().text_color(t.muted_foreground).child(lead),
                     )
                 })
-                // One line, cut with an ellipsis when it doesn't fit beside
-                // the button: its width comes from the row, never from its
-                // own measure, which gpui 0.2.2 can keep from a narrower pass
-                // (the wrapping text pitfall).
+                // One line filling the row beside the button, so the button
+                // sits at the header's end; cut with an ellipsis when the
+                // label doesn't fit.
                 .child(
-                    trigger_label(self.title.unwrap_or_default())
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(one_line(self.title.unwrap_or_default()))
                         .debug_selector(|| "code-block-label".into())
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(t.foreground),

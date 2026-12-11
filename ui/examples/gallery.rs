@@ -429,7 +429,9 @@ pub struct TabsDemo {
 ///   leading icon, the tokens' colours) and a build with a status dot and
 ///   a bell before its label, a progress bar 40% along its bottom edge and
 ///   a yellow warning-icon badge ("Running as root");
-/// - `crowded`: six sessions in a list too narrow for them.
+/// - `crowded`: six sessions in a list too narrow for them;
+/// - `long`: the strip's long nvim title alone in a list of its own, which
+///   is as wide as the trigger's maximum and the list's padding.
 fn initial_tabs() -> HashMap<&'static str, TabsDemo> {
     let labelled = |labels: &[&'static str]| -> Vec<DemoTab> {
         labels.iter().enumerate().map(|(id, label)| DemoTab::new(id, *label)).collect()
@@ -450,11 +452,13 @@ fn initial_tabs() -> HashMap<&'static str, TabsDemo> {
         },
     ];
     let crowded = (0..6).map(|n| DemoTab::new(n, format!("Session {}", n + 1))).collect();
+    let long = vec![DemoTab::new(0, "nvim ~/src/brindle/ui/src/components/tabs.rs")];
     HashMap::from([
         ("default", TabsDemo { tabs: pill, active: 1 }),
         ("plain", TabsDemo { tabs: plain, active: 1 }),
         ("strip", TabsDemo { tabs: strip, active: 0 }),
         ("crowded", TabsDemo { tabs: crowded, active: 0 }),
+        ("long", TabsDemo { tabs: long, active: 0 }),
     ])
 }
 
@@ -1754,7 +1758,7 @@ impl Gallery {
     /// `tab:NAME:IX`.
     fn tab_list(&self, name: &'static str, cx: &mut Context<Self>) -> TabList {
         let demo = self.tabs_demo(name);
-        let closable = matches!(name, "strip" | "crowded");
+        let closable = matches!(name, "strip" | "crowded" | "long");
         let primary = cx.ui_theme().primary;
         let triggers: Vec<TabTrigger> = demo
             .tabs
@@ -1843,6 +1847,7 @@ impl Gallery {
         let plain = self.tab_list("plain", cx).focus(&self.handle("tabs-plain"));
         let strip = self.tab_list("strip", cx).focus(&self.handle("tabs-strip"));
         let crowded = self.tab_list("crowded", cx);
+        let long = self.tab_list("long", cx);
         let row = |name: &'static str| div().flex().items_center().gap_3().child(label(name, cx));
         div()
             .flex()
@@ -1876,6 +1881,7 @@ impl Gallery {
                         .child(crowded),
                 ),
             )
+            .child(row("Long").child(recorded(long, "tabs:long", &self.records)))
     }
 
     /// Cards: the default look with a header; the owner's colours (a
@@ -3973,6 +3979,8 @@ mod check {
         c.run_check("text-paints-inside-its-box", check).await;
         let check = prompt_reason_wraps(&mut c).await;
         c.run_check("prompt-reason-wraps", check).await;
+        let check = tab_trigger_long_label_at_maximum_width(&mut c).await;
+        c.run_check("tab-trigger-long-label-at-maximum-width", check).await;
 
         println!("--- {} ok, {} skipped, {} failed", c.ok, c.skipped, c.failed);
         let _ = std::io::stdout().flush();
@@ -6995,6 +7003,21 @@ mod check {
             "the reason's input is {long:?}, more than a line ({line:?}) taller than a one-letter reason's ({short:?})"
         );
         ensure!(long.size.width <= px(super::LAYOUT_NARROW) + HALF, "the reason pushed its input to {long:?}");
+        Ok(())
+    }
+
+    /// The spec's "Label longer than the maximum", in real fonts: the long
+    /// nvim title's trigger, alone in its list, holds the list at exactly
+    /// the 15rem maximum and the list's padding on each side.
+    async fn tab_trigger_long_label_at_maximum_width(c: &mut Checker) -> Check {
+        let rem = c.with(|_, window, _| f32::from(window.rem_size()))?;
+        let padding = brindle_ui::style::TAB_LIST_PADDING * 2.;
+        let expected = px(super::demo_tab_width().max().0 * rem) + padding;
+        let list = c.recorded("tabs:long")?;
+        ensure!(
+            (list.size.width - expected).abs() <= HALF,
+            "the long title's list is {list:?}, not the {expected:?} of the maximum and the padding"
+        );
         Ok(())
     }
 }

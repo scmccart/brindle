@@ -173,7 +173,7 @@ pub use tabs::{
     Closes, DraggedTab, DropSide, TabActivate, TabContextMenu, TabKey, TabList, TabMenuVia, TabMove, TabPart, TabTrigger, TriggerPress,
     close_name, tab_list_semantics, tab_semantics,
     drop_side, drop_target,
-    one_line, tab_key, tab_target, trigger_label, trigger_press,
+    one_line, tab_key, tab_target, trigger_press,
 };
 pub use textarea::Textarea;
 pub use toggle::Toggle;

@@ -1980,7 +1980,7 @@ impl ZoneTreeView {
             .on_click(cx.listener(move |this, _, window, cx| this.request_close_zone(id, window, cx)));
 
         // The title in the terminal's foreground on the active zone, muted
-        // on the others (`trigger_label` cuts it, as `truncate` can't).
+        // on the others; the card header cuts it with an ellipsis.
         let mut header = CardHeader::new(("zone-header", id.0 as usize));
         if let Some(status_mark) = status_mark {
             header = header.leading(status_mark);

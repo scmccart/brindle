@@ -65,7 +65,7 @@ use crate::actions::{
 use crate::components::menu::{MenuEntry, MenuEvent, MenuItem};
 use crate::components::{
     Badge, Button, ContextUsage, ContextValues, DropdownMenu, DropdownTrigger,HoverCardState, InputGroup, InputGroupAddon, InputGroupAlign, InputGroupText,
-    Attachment, AttachmentSize, InputGroupTextarea, Item, ItemSize, ItemVariant, Tooltip, TooltipFor, trigger_label,
+    Attachment, AttachmentSize, InputGroupTextarea, Item, ItemSize, ItemVariant, Tooltip, TooltipFor, one_line,
 };
 use crate::icon::Icon;
 use crate::primitives::hit_targets::HitTargetExt;
@@ -707,7 +707,7 @@ impl PromptInput {
                 Some(at) => kept.swap_remove(at),
                 None => {
                     let label = Rc::new(RefCell::new((item.label().clone(), item.value(), item.tone())));
-                    let (trigger_label, key) = (label.clone(), item.key().clone());
+                    let (label_cell, key) = (label.clone(), item.key().clone());
                     let id = gpui::ElementId::Name(format!("prompt-footer-menu-{key}").into());
                     // An outline `sm` Model Selector button with no stop
                     // (G9): the menu is for a pointer; the owner's actions
@@ -715,7 +715,7 @@ impl PromptInput {
                     let menu = cx.new(|_| {
                         DropdownMenu::new(
                             move |trigger: &DropdownTrigger, _: &mut Window, _: &mut App| {
-                                let (label, value, tone) = trigger_label.borrow().clone();
+                                let (label, value, tone) = label_cell.borrow().clone();
                                 Button::new(id.clone(), value)
                                     .dropdown(trigger)
                                     .destructive_label(tone == FooterTone::Destructive)
@@ -958,7 +958,7 @@ impl PromptInput {
                             .text_size(rems(0.75))
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(muted)
-                            .child(trigger_label(heading))
+                            .child(div().min_w_0().truncate().child(one_line(heading)))
                             .into_any_element();
                     }
                 };
@@ -978,13 +978,28 @@ impl PromptInput {
                     .rounded(radius)
                     .cursor_pointer()
                     .when(highlighted, |d| d.bg(accent).text_color(accent_fg))
-                    .child(trigger_label(row.label.clone()).flex_initial())
-                    .when_some(row.hint.clone(), |d, hint| d.child(trigger_label(hint).flex_initial().text_color(muted)))
+                    .child(div().flex_initial().min_w_0().truncate().child(one_line(row.label.clone())))
+                    .when_some(row.hint.clone(), |d, hint| {
+                        d.child(div().flex_initial().min_w_0().truncate().text_color(muted).child(one_line(hint)))
+                    })
                     .when_some(row.description.clone(), |d, description| {
-                        d.child(trigger_label(description).min_w(rems(3.)).text_color(muted))
+                        d.child(
+                            div()
+                                .debug_selector(|| "prompt-suggestion-description".into())
+                                .flex_1()
+                                .min_w(rems(3.))
+                                .truncate()
+                                .text_color(muted)
+                                .child(one_line(description)),
+                        )
                     })
                     .when_some(row.badge.clone(), |d, badge| {
-                        d.child(div().flex_none().child(Badge::new(badge, muted).element(cx)))
+                        d.child(
+                            div()
+                                .debug_selector(|| "prompt-suggestion-badge".into())
+                                .flex_none()
+                                .child(Badge::new(badge, muted).element(cx)),
+                        )
                     })
                     .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |_, _, window, cx| {
                         // The text area keeps focus: the press is the owner's.
@@ -1795,6 +1810,35 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(bounds("prompt-reason", cx), Some(expected));
+    }
+
+    /// OpenSpec change `ui-truncate-labels` 2.4: in a 240px input, a row
+    /// whose label, hint and description are each too long is as high as
+    /// a short row (one line), its badge whole at its end inside the row,
+    /// and its description at least 3rem wide.
+    #[test]
+    fn a_suggestion_row_too_long_for_a_narrow_input_is_one_line() {
+        let (host, cx) = sized(240.);
+        let input = host.read_with(cx, |host, _| host.input.clone());
+        let long = Suggestion {
+            key: "long".into(),
+            label: "/a-command-with-a-name-much-too-long-for-the-row".into(),
+            hint: Some("<an argument hint that is also far too long>".into()),
+            description: Some("a description of the command\nthat runs on and on past the row's end".into()),
+            badge: Some("skill".into()),
+        };
+        let short = Suggestion { key: "x".into(), label: "/x".into(), hint: None, description: None, badge: None };
+        let rows = Suggestions { rows: vec![long, short], highlighted: 0, headings: Vec::new() };
+        update(&input, cx, |input, cx| input.set_suggestions(Some(rows), cx));
+        let row = bounds("prompt-suggestion-0", cx).expect("drawn");
+        let one = bounds("prompt-suggestion-1", cx).expect("drawn");
+        let badge = bounds("prompt-suggestion-badge", cx).expect("drawn");
+        let description = bounds("prompt-suggestion-description", cx).expect("drawn");
+        assert_eq!(row.size.height, one.size.height, "one line: {row:?}, a short row {one:?}");
+        assert!(row.right() <= px(240.), "{row:?}");
+        assert!(badge.right() <= row.right() && badge.left() >= description.right(), "{badge:?} at the end of {row:?}");
+        assert!(badge.size.width >= px("skill".len() as f32 * 0.6 * 12.), "the badge whole: {badge:?}");
+        assert!(description.size.width >= px(3. * 16.), "{description:?}");
     }
 
     fn suggestions(highlighted: usize) -> Suggestions {

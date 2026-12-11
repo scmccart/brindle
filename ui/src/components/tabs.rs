@@ -296,10 +296,9 @@ impl Render for DraggedTab {
             .text_size(gpui::rems(0.875))
             // A root of its own: it doesn't inherit the app's family.
             .font_family(cx.ui_font())
-            // gpui lays the dragged view out at its min-content size, where
-            // wrapping text would break at every word: the label's unwrapped
-            // copy sizes it and the cut text is laid over it.
-            .child(trigger_label(self.label.clone()))
+            // gpui lays the dragged view out at its min-content size: the
+            // unwrapped label sizes it, up to the maximum, where it is cut.
+            .child(div().flex_1().min_w_0().truncate().child(one_line(self.label.clone())))
     }
 }
 
@@ -872,15 +871,6 @@ fn drop_bar(mut style: StyleRefinement, side: Option<DropSide>, color: Hsla) -> 
     style
 }
 
-/// One line of text cut by an ellipsis at the width layout gives it.
-/// gpui's `truncate()` (no wrapping) cuts nothing in a flex item: its text
-/// is measured first at its natural width, and without a wrap width that
-/// first measure is kept. A one-line clamp wraps at the width it's given,
-/// so the text is measured again there and cut with the ellipsis.
-fn one_line_ellipsis<E: Styled>(element: E) -> E {
-    element.whitespace_normal().line_clamp(1).text_ellipsis()
-}
-
 /// `text` as one line: each run of line breaks (`\r`, `\n`, or both) a
 /// single space. A text with none comes back as it is, without a copy.
 ///
@@ -908,27 +898,6 @@ pub fn one_line(text: SharedString) -> SharedString {
         }
     }
     out.into()
-}
-
-/// A trigger's label: as wide as the whole text when there is room, and
-/// cut with an ellipsis when there isn't. An invisible unwrapped copy sizes
-/// it, so a long label holds its trigger at exactly the maximum width; the
-/// cut text alone would measure a few pixels short of it (the ellipsis
-/// replaces whole glyphs), and the trigger would change width as its text
-/// did. The text shown is laid over that copy at the label's final width.
-///
-/// Public for other one-line labels in a flex row that must give way to
-/// what is beside them (an app's pane header title, say): give the result
-/// the colour and size, and it takes the room left.
-pub fn trigger_label(text: SharedString) -> gpui::Div {
-    let text = one_line(text);
-    div()
-        .relative()
-        .flex_1()
-        .min_w_0()
-        .overflow_hidden()
-        .child(div().invisible().whitespace_nowrap().child(text.clone()))
-        .child(div().absolute().inset_0().child(text).map(one_line_ellipsis))
 }
 
 #[cfg(test)]
@@ -1208,6 +1177,52 @@ mod tests {
         assert!(list.on_context_menu.is_none());
         let list = list.on_context_menu(|_, _, _| {});
         assert!(list.on_context_menu.is_some());
+    }
+
+    /// A list of triggers between 5rem and 15rem wide, the first labelled
+    /// `label`, in a row with room for more; where it laid them out.
+    struct Long {
+        label: &'static str,
+        faces: Rc<std::cell::RefCell<Vec<Bounds<Pixels>>>>,
+    }
+
+    impl Render for Long {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let faces = self.faces.clone();
+            let list = TabList::new("tabs")
+                .trigger_width(crate::style::TabWidth::new(gpui::rems(5.), gpui::rems(15.)))
+                .child(TabTrigger::new(("tab", 0usize), self.label))
+                .child(TabTrigger::new(("tab", 1usize), "bash"))
+                .on_trigger_bounds(move |bounds, _, _| *faces.borrow_mut() = bounds.to_vec());
+            div().w(px(1200.)).child(list)
+        }
+    }
+
+    /// The spec's "Label longer than the maximum" and "Another long
+    /// label": a trigger whose label is too long is exactly its maximum
+    /// width (15rem, 240px), whatever the label, and a short label's
+    /// trigger is narrower.
+    #[test]
+    fn a_trigger_with_a_long_label_is_exactly_its_maximum_width() {
+        let faces: Rc<std::cell::RefCell<Vec<Bounds<Pixels>>>> = Rc::default();
+        let mut app = crate::test_support::app();
+        let laid = faces.clone();
+        let (view, cx) = app.add_window_view(move |_, _| Long {
+            label: "a tab title much longer than any trigger could show whole",
+            faces: laid,
+        });
+        cx.run_until_parked();
+        let width = |faces: &std::cell::RefCell<Vec<Bounds<Pixels>>>, ix: usize| faces.borrow()[ix].size.width;
+        assert_eq!(width(&faces, 0), px(240.));
+        assert!(width(&faces, 1) < px(240.), "{:?}", faces.borrow());
+        cx.update(|_, cx| {
+            view.update(cx, |long, cx| {
+                long.label = "another-long-label-with-no-spaces-in-it-at-all-000";
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(width(&faces, 0), px(240.));
     }
 
     #[test]
