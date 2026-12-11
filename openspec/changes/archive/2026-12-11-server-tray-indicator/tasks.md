@@ -37,11 +37,11 @@ Before starting, check that the user has settled design.md's open questions; the
 
 - [x] 6.1 Add `tests/e2e/cases/tray.rs` under `scripts/with-xvfb` with `BRINDLE_TRAY_LOG`: `tray-quit-shows-sessions`, `tray-relaunch-hides`, `tray-agent-waiting` (the fake ACP agent blocked on a permission), `tray-brindle-killed`, `tray-last-session-ends` (no core afterwards), `tray-server-stopped`, `tray-core-restart` (no `hidden` line while the core restarts), `tray-off`, `tray-turned-off-live` and `tray-one-process`; verify each passes, with every wait through `Scale` and gated on files, not sleeps (`testing R9`).
 - [x] 6.2 Add `windows-tray-quit-shows-sessions` and `windows-tray-process-tree` (`taskkill /T /F` on Brindle) to `tests/e2e/cases/win.rs`, the copy under the case's `BRINDLE_SERVER_DIR`, and add `windows-tray-` to `windows-e2e-archive`'s filters so the packaged zip's copy is exercised; verify both pass on a Windows 11 desktop (asking first) and in CI. (CI's elevated runners check the elevated path, no tray; the tray itself is checked unelevated, on brindle-windows: both pass)
-- [ ] 6.3 Run `cargo test --workspace`, the clippy command from `CLAUDE.md`, both harness self-tests and the e2e suite under `scripts/with-xvfb`, and `openspec validate server-tray-indicator --strict`.
+- [x] 6.3 Run `cargo test --workspace`, the clippy command from `CLAUDE.md`, both harness self-tests and the e2e suite under `scripts/with-xvfb`, and `openspec validate server-tray-indicator --strict`.
 
 ## 7. Manual checks
 
-- [ ] 7.1 Add the checks below to `CLAUDE.md`'s manual list and hand them to the user with `scripts/run-throwaway.sh` and `run-throwaway.ps1` (whose private server gets a tray of its own, gone once the script stops the server):
+- [x] 7.1 Add the checks below to `CLAUDE.md`'s manual list and hand them to the user with `scripts/run-throwaway.sh` and `run-throwaway.ps1` (whose private server gets a tray of its own, gone once the script stops the server):
   - Windows 11, light and dark taskbar: the glyph after a quit with local tabs, switching theme while it shows, the overflow and pinning it, the pin kept after an upgrade; a left click opening Brindle with the sessions; a right click's menu, a session's item attaching it, the destructive submenu (both forms) and dismissing it; Explorer restarted from Task Manager bringing the icon back; a failure balloon; WinGet upgrading Brindle while the icon shows.
   - KDE Plasma: the item, its tooltip, the attention look while an agent waits, its menu and each action, the item's colour in a light and a dark Plasma theme, with and without `--install-desktop`.
   - GNOME with the AppIndicator extension: the same; without it: the notification, its click opening Brindle, and its withdrawal on relaunch.
