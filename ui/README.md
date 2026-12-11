@@ -83,6 +83,14 @@ rule, not a convenience.
     after a pointer press, so an app that skips `init` loses its rings
     after the first click. `FocusRing` draws the ring, for an app's own
     focusable element too.
+  - `hit_targets`: the bounds a window's named elements were painted at in
+    its last frame, for a test hook that presses an element by name. Off
+    until the app calls `enable_hit_targets`; `.hit_target(name)` wraps an
+    element (adding no layout node), `hit_scope(prefix, …)` records the
+    names inside it as `PREFIX/NAME`, and the owner calls
+    `clear_hit_targets` as its root renders. Records rely on every view
+    repainting each frame, so a `cached` view would lose its children's.
+    See "Test instrumentation" for the components' namers.
 - **Components** (`components/`), in two kinds:
   - stateless `RenderOnce` builders, controlled by their owner: `Button`
     (variants default, destructive, outline, secondary, ghost, link; sizes
