@@ -1859,8 +1859,14 @@ pub enum Event {
     /// queue slot, the predicted prompt and the turn's state (back to
     /// idle). The conversation, commands and options are left to the
     /// events that follow. A replay of a cleared log starts with it, so a
-    /// fresh copy numbers the next entry as the log does.
-    Cleared { through: EntryId },
+    /// fresh copy numbers the next entry as the log does. `listed`: the
+    /// agent lists its conversations, so the one cleared is among them;
+    /// left out when false, and false in a replay's.
+    Cleared {
+        through: EntryId,
+        #[serde(default, skip_serializing_if = "is_false")]
+        listed: bool,
+    },
     /// Only in a page ([`Transcript::page`]), after any `Trimmed` and
     /// before the first `Added`, never live: the entries from `from` on
     /// follow, and `earlier` kept entries before `from` exist on the server

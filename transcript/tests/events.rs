@@ -1421,7 +1421,7 @@ fn fixtures() -> Vec<(&'static str, Event)> {
         ("suggested-cleared", Event::Suggested { text: None }),
         // Added by `agents-clear-rename`, within protocol 4 before it
         // shipped (its design decision 2).
-        ("cleared", Event::Cleared { through: id(12) }),
+        ("cleared", Event::Cleared { through: id(12), listed: false }),
         // The optional fields (decisions 4, 6 and 9).
         (
             "added-permission-description",

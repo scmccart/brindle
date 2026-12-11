@@ -433,6 +433,18 @@ impl Session {
         self.running(|running| running.restart(request))
     }
 
+    /// Starts a new conversation with the running agent (`AGENT_CLEAR`,
+    /// OpenSpec change `agents-clear-rename`), as [`Session::prompt`]; sent
+    /// only to a core whose `WELCOME` offered it.
+    pub fn clear(&self, restart: Option<AgentRestartRequest>) -> Result<RequestId, NotSent> {
+        self.running(|running| running.clear(restart))
+    }
+
+    /// Whether the session's core takes `AGENT_CLEAR`; false until it runs.
+    pub fn offers_clear(&self) -> bool {
+        self.running(|running| Ok(running.offers_clear())).unwrap_or(false)
+    }
+
     /// Logs the agent in with its login method `method` (`AGENT_LOGIN`), as
     /// [`Session::prompt`]; [`Session::cancel`] cancels the login.
     pub fn login(&self, method: &str) -> Result<RequestId, NotSent> {

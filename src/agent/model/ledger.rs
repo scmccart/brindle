@@ -8,6 +8,7 @@ use crate::agent::transcript::{AgentState, Entry, EntryId, Slot, Window};
 use super::{ChatModel, LINK_DOWN, NotSent, ReplyError, RequestId};
 use super::attach::{Draft, SendStep, same_attachments};
 use super::choosing::{LaunchChoice, ListDone, ListFor};
+use super::options::ClearProgress;
 use super::paging::Paging;
 use super::phase::AgentPhase;
 use super::prompt::{Early, Origin, UNSENT, holds_again};
@@ -137,6 +138,10 @@ pub enum Sent {
     /// `AGENT_RETRY` from a failure's Retry (decision 7): a refusal is
     /// shown beside the input, as a prompt's is.
     Retry,
+    /// `AGENT_CLEAR` (OpenSpec change `agents-clear-rename`): a clear is
+    /// under way from its sending; a refusal, or one that couldn't go,
+    /// goes to the window's notice line.
+    Clear,
 }
 
 /// What a reply does to the prompt input.
@@ -160,6 +165,9 @@ pub enum Replied {
     /// A dismissal was refused or couldn't go (OpenSpec change
     /// `agents-plans`): this text goes to the window's notice line.
     PlanRefused(String),
+    /// A clear was refused or couldn't go (OpenSpec change
+    /// `agents-clear-rename`): this text goes to the window's notice line.
+    ClearRefused(String),
     /// The input is left as it is.
     Nothing,
 }
@@ -224,6 +232,10 @@ impl ChatModel {
 
     /// A request went out as `request`.
     pub fn sent(&mut self, request: RequestId, sent: Sent) {
+        if sent == Sent::Clear {
+            self.clear = ClearProgress::Asked;
+            self.refresh_completion();
+        }
         self.pending.insert(request, sent);
     }
 
@@ -292,6 +304,7 @@ impl ChatModel {
             Sent::SetTitle => Replied::Nothing,
             // The plan stays, and the notice line says why.
             Sent::DismissPlan => Replied::PlanRefused(format!("{PLAN_NOT_DISMISSED}: {text}")),
+            Sent::Clear => self.answered(sent, Err(ReplyError::Failed(text.into()))),
             Sent::Prompt(_)
             | Sent::FirstPrompt(_)
             | Sent::Resend
@@ -342,6 +355,12 @@ impl ChatModel {
             | Sent::DismissPlan
             | Sent::Suggested(_)
             | Sent::Retry => Replied::Nothing,
+            // Nothing is under way: `/clear` can be sent again once the
+            // session runs.
+            Sent::Clear => {
+                self.clear = ClearProgress::None;
+                Replied::Nothing
+            }
             // The send ends, refusing nothing: the draft stays to send
             // again once the session runs.
             Sent::Upload => {
@@ -530,6 +549,18 @@ impl ChatModel {
             (Sent::Suggested(_) | Sent::Retry, Err(why)) => {
                 self.refusal = Some(why);
                 Replied::Nothing
+            }
+            // The clear is the server's now; it ends with the cut, or the
+            // agent's next settled state.
+            (Sent::Clear, Ok(())) => {
+                self.clear = ClearProgress::Accepted;
+                self.refresh_completion();
+                Replied::Nothing
+            }
+            (Sent::Clear, Err(why)) => {
+                self.clear = ClearProgress::None;
+                self.refresh_completion();
+                Replied::ClearRefused(format!("the conversation wasn't cleared: {}", without_session(&why)))
             }
         }
     }

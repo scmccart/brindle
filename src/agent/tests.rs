@@ -30,6 +30,107 @@ fn exit_asks_to_close_the_zone_and_sends_nothing() {
     assert!(zone.take_calls().is_empty());
 }
 
+/// `agents-clear-rename` 5.2: `/clear` in an idle zone empties the draft and
+/// sends `AGENT_CLEAR` with the profile's restart at once; a busy one asks
+/// the window first and sends nothing. A refusal goes to the notice line,
+/// and a core without `WELCOME.clear` doesn't offer it.
+#[test]
+fn clear_sends_at_once_when_idle_and_asks_the_window_when_busy() {
+    let mut cx = app();
+    set_config(FAKE_PROFILE, &mut cx);
+    let mut zone = Zone::new(None, &mut cx);
+    let mut updates = cx.events::<AgentUpdate, _>(&zone.agent);
+    let mut asks = cx.events::<AgentAsk, _>(&zone.agent);
+    let mut refused = cx.events::<OptionRefused, _>(&zone.agent);
+    zone.feed(&[ready()]);
+    settle(&cx);
+    // Without the core's flag, `/clear` is the agent's text.
+    zone.agent.update(&mut cx, |agent, cx| agent.prompt("/brindle:clear", false, cx));
+    assert!(zone.take_calls().is_empty());
+    assert_eq!(
+        zone.agent.read_with(&cx, |agent, _| agent.model().refusal().map(str::to_string)).as_deref(),
+        Some("this server can't clear a conversation")
+    );
+    zone.clears.set(true);
+    zone.agent.update(&mut cx, |agent, cx| agent.prompt("/clear", false, cx));
+    assert_eq!(drained(&mut updates), [AgentUpdate::ClearDraft]);
+    assert!(drained(&mut asks).is_empty());
+    let calls = zone.take_calls();
+    let [Call::Clear(Some(restart))] = calls.as_slice() else { panic!("one clear with the restart: {calls:?}") };
+    assert_eq!(restart.command, "fake-acp");
+    zone.agent.read_with(&cx, |agent, _| assert!(agent.model().clearing(), "a clear is under way"));
+    zone.sink.reply(zone.last_request(), Err("session 7: a clear is under way".into()));
+    settle(&cx);
+    assert_eq!(drained(&mut refused), [OptionRefused("the conversation wasn't cleared: a clear is under way".into())]);
+    zone.agent.read_with(&cx, |agent, _| assert!(!agent.model().clearing()));
+
+    // Busy: the window asks, and nothing goes yet.
+    zone.feed(&[added(1, user("go")), Event::Turn { state: TurnState::Working }]);
+    settle(&cx);
+    drained(&mut updates);
+    zone.agent.update(&mut cx, |agent, cx| agent.prompt("/clear", false, cx));
+    assert_eq!(drained(&mut updates), [AgentUpdate::ClearDraft]);
+    assert_eq!(drained(&mut asks), [AgentAsk::ConfirmClear]);
+    assert!(zone.take_calls().is_empty());
+    // Confirmed: the window clears.
+    zone.agent.update(&mut cx, |agent, cx| agent.clear(cx));
+    assert!(matches!(zone.take_calls().as_slice(), [Call::Clear(Some(_))]));
+}
+
+/// `agents-clear-rename` 5.2: a live clear asks the window to drop the
+/// tab's manual title, saying whether the agent lists the earlier
+/// conversation; a replayed one says nothing.
+#[test]
+fn a_live_clear_tells_the_window() {
+    let mut cx = app();
+    let mut zone = Zone::new(None, &mut cx);
+    let mut asks = cx.events::<AgentAsk, _>(&zone.agent);
+    zone.feed(&[ready(), added(1, user("hi"))]);
+    settle(&cx);
+    zone.feed(&[Event::Cleared { through: crate::agent::transcript::EntryId(1), listed: true }, ready()]);
+    settle(&cx);
+    assert_eq!(drained(&mut asks), [AgentAsk::Cleared { listed: true }]);
+    zone.feed(&[Event::Cleared { through: crate::agent::transcript::EntryId(1), listed: false }]);
+    settle(&cx);
+    assert_eq!(drained(&mut asks), [AgentAsk::Cleared { listed: false }]);
+}
+
+/// `agents-clear-rename` 5.2: `/rename TITLE` through the conversation's
+/// title only asks the window to retitle the tab; through the agent's own
+/// command it also sends the prompt `/rename TITLE`; `/rename` alone asks
+/// for the title, holding the conversation's.
+#[test]
+fn rename_goes_by_the_title_or_the_agents_command() {
+    let mut cx = app();
+    let mut zone = Zone::new(None, &mut cx);
+    let mut asks = cx.events::<AgentAsk, _>(&zone.agent);
+    let titled = Conversation {
+        id: "sess-1".into(),
+        cwd: "/home/u/src".into(),
+        continuation: Continuation::Resume,
+        title: Some("Old".into()),
+        usage: None,
+        retitle: true,
+        details: Default::default(),
+    };
+    zone.feed(&[Event::Conversation { conversation: titled.clone() }, ready()]);
+    settle(&cx);
+    zone.agent.update(&mut cx, |agent, cx| agent.prompt("/rename   Fix the build  ", false, cx));
+    assert_eq!(drained(&mut asks), [AgentAsk::Rename("Fix the build".into())]);
+    assert!(zone.take_calls().is_empty(), "the tab's title renames it");
+    zone.agent.update(&mut cx, |agent, cx| agent.prompt("/rename", false, cx));
+    assert_eq!(drained(&mut asks), [AgentAsk::RenamePrompt { initial: "Old".into() }]);
+
+    // An agent that renames by its own command.
+    let untitled = Conversation { retitle: false, ..titled };
+    let rename = crate::agent::transcript::SlashCommand { name: "rename".into(), description: String::new(), hint: None, skill: None };
+    zone.feed(&[Event::Conversation { conversation: untitled }, Event::Commands { commands: vec![rename] }]);
+    settle(&cx);
+    zone.agent.update(&mut cx, |agent, cx| agent.prompt("/rename Build", false, cx));
+    assert_eq!(drained(&mut asks), [AgentAsk::Rename("Build".into())]);
+    assert_eq!(zone.take_calls(), [Call::Prompt("/rename Build".into())]);
+}
+
 /// Events fed through the sink reach the model, in order; the entity says
 /// what changed (splices, the status with its notice, the title) and the
 /// first prompt goes once, on the first live `Ready`.

@@ -664,7 +664,7 @@ mod tests {
                 },
             }),
             ("trimmed", Event::Trimmed { through: id, dropped: u64::MAX }),
-            ("cleared", Event::Cleared { through: id }),
+            ("cleared", Event::Cleared { through: id, listed: true }),
             ("window", Event::Window { from: id, earlier: u64::MAX }),
             ("prompt", Event::Added {
                 id,

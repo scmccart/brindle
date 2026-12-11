@@ -7,6 +7,8 @@
 //! only draws the words and reports the choice. Escape and a press on the
 //! backdrop cancel through the overlay's `Dismiss`, as Cancel does; Close
 //! emits [`Confirmed`], and the workspace then closes what was asked.
+//! `/clear` in a busy agent zone asks with the same dialog, its action
+//! Clear (OpenSpec change `agents-clear-rename`, decision 8).
 
 use gpui::{
     App, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
@@ -104,7 +106,7 @@ impl Render for CloseConfirm {
                         .hit_target(HitName::ConfirmCancel.to_string()),
                 )
                 .footer(
-                    Button::new("close-confirm-close", "Close")
+                    Button::new("close-confirm-close", self.text.action)
                         .variant(ButtonVariant::Destructive)
                         .focus(&self.close)
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(Confirmed)))

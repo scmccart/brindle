@@ -655,7 +655,7 @@ fn suggested(rng: &mut XorShift) -> Event {
 fn event(rng: &mut XorShift, near: u64) -> Event {
     let id = EntryId(near.saturating_sub(3) + rng.below(6) as u64);
     match rng.below(22) {
-        20 => Event::Cleared { through: id },
+        20 => Event::Cleared { through: id, listed: rng.chance(2) },
         17 => {
             let revision = rng.below(5) as u64;
             Event::Revised {
@@ -1322,6 +1322,7 @@ fn live_events_after_a_page_keep_the_copy_equal_to_the_servers_suffix() {
             let event = if rng.chance(16) {
                 let event = Event::Cleared {
                     through: EntryId(log.next_id().0.saturating_sub(1)),
+                    listed: rng.chance(2),
                 };
                 assert_eq!(log.apply(&event), Ok(()));
                 Some(event)

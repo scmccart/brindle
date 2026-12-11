@@ -244,7 +244,7 @@ impl Transcript {
         emit: &mut dyn FnMut(Event) -> Result<(), E>,
     ) -> Result<(), E> {
         if let Some(through) = self.cleared {
-            emit(Event::Cleared { through })?;
+            emit(Event::Cleared { through, listed: false })?;
         }
         if let Some(trim) = self.trimmed {
             emit(Event::Trimmed {
@@ -1108,12 +1108,12 @@ mod tests {
     #[test]
     fn a_page_after_a_clear_counts_only_the_entries_after_the_cut() {
         let mut server = long(8, 10);
-        server.apply(&Event::Cleared { through: EntryId(8) }).unwrap();
+        server.apply(&Event::Cleared { through: EntryId(8), listed: true }).unwrap();
         for id in 9..=14 {
             server.apply(&added(id, agent(&"y".repeat(10)))).unwrap();
         }
         let page = server.page(1);
-        assert_eq!(page.first(), Some(&Event::Cleared { through: EntryId(8) }));
+        assert_eq!(page.first(), Some(&Event::Cleared { through: EntryId(8), listed: false }), "a replay's says nothing of a list");
         assert_eq!(page.get(1), Some(&window(14, 5)));
         let mut copy = fold(&page).unwrap();
         assert_eq!(copy.window(), Some(Window { from: EntryId(14), earlier: 5 }));
@@ -1129,7 +1129,7 @@ mod tests {
             Err(FoldError::PageTrimmed { first: EntryId(1), through: EntryId(8) })
         );
         // A clear on a paged copy takes the window with the entries.
-        paged.apply(&Event::Cleared { through: EntryId(14) }).unwrap();
+        paged.apply(&Event::Cleared { through: EntryId(14), listed: false }).unwrap();
         assert_eq!(paged.window(), None);
         assert_eq!(paged.entries().count(), 0);
     }

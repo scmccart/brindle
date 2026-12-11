@@ -316,6 +316,7 @@ impl ChatModel {
     /// the rest with the next [`draw`](Self::draw).
     pub fn absorb(&mut self, taken: ChangeCopy) -> Absorbed {
         let before = self.before();
+        let offers = self.zone_offers();
         let ChangeCopy { changes, entries, session, slot, window, lists, plans, suggestion } = taken;
         if let Some(suggestion) = suggestion {
             self.suggestion = suggestion;
@@ -376,6 +377,11 @@ impl ChatModel {
                 self.seen = false;
             }
             self.activity = activity;
+            // A clear the server took ends when the agent settles again,
+            // whether or not it cut (`agents-clear-rename`).
+            if self.clear == super::options::ClearProgress::Accepted && super::options::settles_clear(&self.phase, &agent) {
+                self.clear = super::options::ClearProgress::None;
+            }
             match &self.phase {
                 AgentPhase::Connecting | AgentPhase::Live(_) => self.phase = AgentPhase::Live(agent),
                 AgentPhase::NotStarted(_) | AgentPhase::Lost { .. } | AgentPhase::Broken { .. } => {}
@@ -386,6 +392,14 @@ impl ChatModel {
             if let Some(conversation) = conversation {
                 self.conversation = Some(conversation);
             }
+        }
+        // The cut ends a clear; so does a replay, which says where the
+        // session is now. `/rename`'s route follows the conversation.
+        if changes.cleared.is_some() || (changes.reset && self.clear == super::options::ClearProgress::Accepted) {
+            self.clear = super::options::ClearProgress::None;
+        }
+        if self.zone_offers() != offers {
+            self.refresh_completion();
         }
         if self.facts.last_user != last_user {
             self.undrawn.rows.extend(self.facts.unfinished.iter().copied());
@@ -410,7 +424,7 @@ impl ChatModel {
         // lost with the link was taken (decision 5).
         let replied =
             if changes.reset { self.uncertain.take().map(|uncertain| self.settle_uncertain(uncertain, None)) } else { None };
-        Absorbed { replied, plans_changed, ..self.finish(before, splices, changes.status_from) }
+        Absorbed { replied, plans_changed, cleared: changes.cleared, ..self.finish(before, splices, changes.status_from) }
     }
 
     /// Drops the entries through `through` and everything kept for them;

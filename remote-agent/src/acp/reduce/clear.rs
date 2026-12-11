@@ -203,7 +203,7 @@ impl Step<'_> {
         let next = self.s.transcript.next_id();
         if next > EntryId::FIRST {
             let through = EntryId(next.0 - 1);
-            self.emit(Event::Cleared { through });
+            self.emit(Event::Cleared { through, listed: self.s.lists });
             self.s.process.book.forget_through(through);
         }
         if let Some(notice) = clearing.notice {

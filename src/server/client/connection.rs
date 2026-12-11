@@ -604,17 +604,20 @@ struct Negotiated {
     /// `WELCOME.find_dirs`: the core takes `FIND_DIRS` (OpenSpec change
     /// `agents-directory-picker`).
     find_dirs: bool,
+    /// `WELCOME.clear`: the core takes `AGENT_CLEAR` (OpenSpec change
+    /// `agents-clear-rename`).
+    clear: bool,
 }
 
 impl Negotiated {
     fn of(welcome: &client::Welcome) -> Self {
-        Self { protocol: welcome.protocol, find_files: welcome.find_files, find_dirs: welcome.find_dirs }
+        Self { protocol: welcome.protocol, find_files: welcome.find_files, find_dirs: welcome.find_dirs, clear: welcome.clear }
     }
 
     /// A link on `protocol` that offers no optional request.
     #[cfg(test)]
     fn on(protocol: u32) -> Self {
-        Self { protocol, find_files: false, find_dirs: false }
+        Self { protocol, find_files: false, find_dirs: false, clear: false }
     }
 
     /// Whether the core takes `SET_LAYOUT`, which client protocol 3 added.
@@ -3433,6 +3436,50 @@ impl Running {
         self.agent_request(|req| ToCore::AgentRestart(AgentRestart { req, session, command, args, env, terminals, suggestions }))
     }
 
+    /// Starts a new conversation with the running agent (`AGENT_CLEAR`,
+    /// OpenSpec change `agents-clear-rename`), carrying `restart`, what the
+    /// core starts should the agent refuse a second conversation (none:
+    /// the core can't): `OK` once the core took it, then the clear as
+    /// transcript events. Only on a link whose `WELCOME` offered it
+    /// ([`NotSent::NotOffered`] otherwise), and never held for the next
+    /// link ([`NotSent::LinkDown`], [`Carry::Never`]): whether to clear is
+    /// the person's, asked again.
+    pub fn clear(&self, restart: Option<AgentRestartRequest>) -> Result<RequestId, NotSent> {
+        let session = self.id;
+        let mut state = self.conn.state.lock();
+        let sink = state.shown(self.id, self.key.as_ref()).ok_or(NotSent::Gone)?.sink.clone();
+        match state.link {
+            LinkPhase::Up(Negotiated { clear: true, .. }) => {}
+            LinkPhase::Up(Negotiated { clear: false, .. }) => return Err(NotSent::NotOffered),
+            LinkPhase::NeverUp | LinkPhase::Down(_) => return Err(NotSent::LinkDown),
+        }
+        let req = self.conn.req();
+        state.requests.insert(req, Pending::queued(Waiting::Agent { req, session, sink, carry: Carry::Never }));
+        let clear = match restart {
+            Some(AgentRestartRequest { command, args, env, terminals, suggestions }) => client::AgentClear {
+                req,
+                session,
+                command,
+                args,
+                env,
+                terminals,
+                suggestions: wire_suggestions(suggestions),
+            },
+            None => client::AgentClear { req, session, ..client::AgentClear::default() },
+        };
+        self.conn.send(ToCore::AgentClear(clear));
+        Ok(req)
+    }
+
+    /// Whether the session's core takes `AGENT_CLEAR`, as the link that is
+    /// up, or was last, said.
+    pub fn offers_clear(&self) -> bool {
+        match self.conn.state.lock().link {
+            LinkPhase::Up(Negotiated { clear, .. }) | LinkPhase::Down(Negotiated { clear, .. }) => clear,
+            LinkPhase::NeverUp => false,
+        }
+    }
+
     /// Logs the agent in with its login method `method` (`AGENT_LOGIN`):
     /// `OK` once the agent was asked, then the login's states as
     /// transcript events. `AGENT_CANCEL` cancels it ([`Running::cancel`]).
@@ -4508,7 +4555,7 @@ mod tests {
         assert_eq!(running.find_files("ma"), Err(NotSent::NotOffered));
         assert!(connection.state.lock().requests.is_empty(), "nothing waits");
 
-        connection.state.lock().link = LinkPhase::Up(Negotiated { protocol: 4, find_files: true, find_dirs: false });
+        connection.state.lock().link = LinkPhase::Up(Negotiated { protocol: 4, find_files: true, find_dirs: false, clear: false });
         let req = running.find_files("ma").expect("offered");
         let ToCore::AgentFindFiles(find) = far.next() else { panic!("not AGENT_FIND_FILES") };
         assert_eq!((find.req, find.session, find.query.as_str()), (req, running.id(), "ma"));
@@ -4521,7 +4568,7 @@ mod tests {
             format!("reply {refused} Err(Failed(\"session 11: too many file searches are running\"))")
         );
 
-        connection.state.lock().link = LinkPhase::Down(Negotiated { protocol: 4, find_files: true, find_dirs: false });
+        connection.state.lock().link = LinkPhase::Down(Negotiated { protocol: 4, find_files: true, find_dirs: false, clear: false });
         assert_eq!(running.find_files("ma"), Err(NotSent::LinkDown), "never held for the next link");
     }
 
@@ -4560,7 +4607,7 @@ mod tests {
         );
         assert!(connection.state.lock().requests.is_empty(), "nothing waits");
 
-        connection.state.lock().link = LinkPhase::Up(Negotiated { protocol: 4, find_files: false, find_dirs: true });
+        connection.state.lock().link = LinkPhase::Up(Negotiated { protocol: 4, find_files: false, find_dirs: true, clear: false });
         let answered = connection.find_dirs_within(vec!["/a".into(), "/b".into()], None, limit).unwrap();
         assert_eq!(answered.checked, [Some("/a".to_string()), Some("/b".to_string())]);
         let find = loop {
@@ -4573,7 +4620,7 @@ mod tests {
         assert!(connection.state.lock().requests.is_empty(), "answered");
 
         // The link came up while the first lookup waited, with the fake core's `WELCOME`.
-        connection.state.lock().link = LinkPhase::Up(Negotiated { protocol: 4, find_files: false, find_dirs: true });
+        connection.state.lock().link = LinkPhase::Up(Negotiated { protocol: 4, find_files: false, find_dirs: true, clear: false });
         let refused = connection.find_dirs_within(Vec::new(), Some("/bad".into()), limit);
         assert_eq!(refused, Err(DirsError::Failed("/bad isn't an absolute path".into())));
     }
@@ -4590,7 +4637,7 @@ mod tests {
             find_dirs: false,
             clear: false,
         };
-        assert_eq!(Negotiated::of(&welcome(true)), Negotiated { protocol: 4, find_files: true, find_dirs: false });
+        assert_eq!(Negotiated::of(&welcome(true)), Negotiated { protocol: 4, find_files: true, find_dirs: false, clear: false });
         assert_eq!(Negotiated::of(&welcome(false)), Negotiated::on(4));
     }
 

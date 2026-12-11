@@ -371,7 +371,7 @@ impl Transcript {
                 self.conversation = Some(conversation.clone());
             }
             Event::Trimmed { through, dropped } => self.trim(*through, *dropped)?,
-            Event::Cleared { through } => self.clear(*through)?,
+            Event::Cleared { through, .. } => self.clear(*through)?,
             Event::Commands { commands } => self.commands.clone_from(commands),
             Event::Options { options } => self.options.clone_from(options),
             Event::Plan { plan } => match self.plans.iter_mut().find(|held| held.id == plan.id) {
@@ -1113,14 +1113,14 @@ mod tests {
                 },
             ),
             (
-                Event::Cleared { through: EntryId(5) },
+                Event::Cleared { through: EntryId(5), listed: false },
                 FoldError::ClearPastEnd {
                     through: EntryId(5),
                     next: EntryId(5),
                 },
             ),
             (
-                Event::Cleared { through: EntryId(0) },
+                Event::Cleared { through: EntryId(0), listed: false },
                 FoldError::ClearBehind {
                     through: EntryId(0),
                     gone: EntryId(1),
@@ -1909,7 +1909,7 @@ mod tests {
             Event::Commands { commands: vec![SlashCommand { name: "web".into(), description: String::new(), hint: None, skill: None }] },
         ])
         .unwrap();
-        transcript.apply(&Event::Cleared { through: EntryId(3) }).unwrap();
+        transcript.apply(&Event::Cleared { through: EntryId(3), listed: false }).unwrap();
         assert_eq!(transcript.entries().count(), 0);
         assert_eq!(transcript.dropped(), 0, "the trimmed count goes with the conversation");
         assert_eq!(transcript.encoded_len(), 0);
@@ -1926,7 +1926,7 @@ mod tests {
         assert_eq!(transcript.encoded_len(), measured(&transcript));
         // A replay starts with the cut, so a fresh copy numbers on.
         let replay = transcript.replay();
-        assert_eq!(replay.first(), Some(&Event::Cleared { through: EntryId(3) }));
+        assert_eq!(replay.first(), Some(&Event::Cleared { through: EntryId(3), listed: false }));
         assert_eq!(fold(&replay).unwrap(), transcript);
         // A later trim counts only what it dropped, and can't reach back.
         transcript.apply(&added(5, agent("newer"))).unwrap();
@@ -1935,12 +1935,12 @@ mod tests {
         assert_eq!(fold(&transcript.replay()).unwrap(), transcript);
         let mut behind = transcript.clone();
         assert_eq!(
-            behind.apply(&Event::Cleared { through: EntryId(3) }),
+            behind.apply(&Event::Cleared { through: EntryId(3), listed: false }),
             Err(FoldError::ClearBehind { through: EntryId(3), gone: EntryId(4) })
         );
         // Clearing an empty conversation again is no error.
-        let mut again = fold(&[Event::Cleared { through: EntryId(3) }]).unwrap();
-        again.apply(&Event::Cleared { through: EntryId(3) }).unwrap();
+        let mut again = fold(&[Event::Cleared { through: EntryId(3), listed: false }]).unwrap();
+        again.apply(&Event::Cleared { through: EntryId(3), listed: false }).unwrap();
         assert_eq!(again.next_id(), EntryId(4));
     }
 
@@ -1954,7 +1954,7 @@ mod tests {
             let mut transcript = crate::fuzz::random_transcript(&mut rng);
             if rng.below(2) == 0 {
                 let through = EntryId(transcript.next_id().0.saturating_sub(1));
-                transcript.apply(&Event::Cleared { through }).unwrap();
+                transcript.apply(&Event::Cleared { through, listed: true }).unwrap();
             }
             seen += usize::from(transcript.cleared_through().is_some());
             assert_eq!(fold(&transcript.replay()).unwrap(), transcript);

@@ -97,6 +97,9 @@ pub enum Call {
     /// `AGENT_RETRY` of a user entry (OpenSpec change
     /// `agents-air-extensions`).
     Retry(u64),
+    /// `AGENT_CLEAR` with the restart it carries (OpenSpec change
+    /// `agents-clear-rename`).
+    Clear(Option<AgentRestartRequest>),
 }
 
 pub type Calls = Rc<RefCell<Vec<Call>>>;
@@ -109,6 +112,8 @@ pub struct FakeRequests {
     pub refuse: Rc<Cell<Option<NotSent>>>,
     /// The session's id.
     session: SessionId,
+    /// Whether the fake core takes `AGENT_CLEAR`.
+    pub clears: Rc<Cell<bool>>,
 }
 
 impl FakeRequests {
@@ -215,13 +220,21 @@ impl Requests for FakeRequests {
     fn retry(&self, entry: u64) -> Result<RequestId, NotSent> {
         self.record(Call::Retry(entry))
     }
+
+    fn clear(&self, restart: Option<AgentRestartRequest>) -> Result<RequestId, NotSent> {
+        self.record(Call::Clear(restart))
+    }
+
+    fn offers_clear(&self) -> bool {
+        self.clears.get()
+    }
 }
 
 /// A [`Connect`] that records each start and gives fake requests for a
 /// new session ([`FakeRequests`], session 8, sharing the zone's calls and
 /// its `refuse`). The fake session runs at once: its sink is told so
 /// before it is kept.
-fn fake_connect(calls: Calls, refuse: Rc<Cell<Option<NotSent>>>, starts: Starts, sinks: Sinks) -> Connect {
+fn fake_connect(calls: Calls, refuse: Rc<Cell<Option<NotSent>>>, clears: Rc<Cell<bool>>, starts: Starts, sinks: Sinks) -> Connect {
     Box::new(move |_host, start, mut sink| {
         let start = match start {
             AgentStart::Spawn(request) => Start::Spawn(Box::new(request())),
@@ -230,8 +243,13 @@ fn fake_connect(calls: Calls, refuse: Rc<Cell<Option<NotSent>>>, starts: Starts,
         starts.borrow_mut().push(start);
         sink.running();
         sinks.borrow_mut().push(sink);
-        let requests =
-            FakeRequests { calls: calls.clone(), next: Rc::new(Cell::new(101)), refuse: refuse.clone(), session: 8 };
+        let requests = FakeRequests {
+            calls: calls.clone(),
+            next: Rc::new(Cell::new(101)),
+            refuse: refuse.clone(),
+            session: 8,
+            clears: clears.clone(),
+        };
         Ok(Box::new(requests) as Box<dyn Requests>)
     })
 }
@@ -253,6 +271,8 @@ pub struct Zone {
     pub calls: Calls,
     /// What the fake requests answer instead of an id, while set.
     pub refuse: Rc<Cell<Option<NotSent>>>,
+    /// Whether the fake core takes `AGENT_CLEAR` (off until a test says).
+    pub clears: Rc<Cell<bool>>,
     pub shared: Arc<Mutex<AgentShared>>,
     /// What the zone's connect started (a continue in a new session), and
     /// the new sessions' sinks.
@@ -359,12 +379,14 @@ impl Zone {
         let shared = feed.shared.clone();
         let calls = Calls::default();
         let refuse = Rc::new(Cell::new(None));
+        let clears = Rc::new(Cell::new(false));
         let next = Rc::new(Cell::new(1));
-        let requests = FakeRequests { calls: calls.clone(), next: next.clone(), refuse: refuse.clone(), session: 7 };
+        let requests =
+            FakeRequests { calls: calls.clone(), next: next.clone(), refuse: refuse.clone(), session: 7, clears: clears.clone() };
         let (starts, sinks) = (Starts::default(), Sinks::default());
-        let connect = fake_connect(calls.clone(), refuse.clone(), starts.clone(), sinks.clone());
+        let connect = fake_connect(calls.clone(), refuse.clone(), clears.clone(), starts.clone(), sinks.clone());
         let agent = cx.new(|cx| agent(feed, requests, connect, cx));
-        Self { sink, agent, calls, refuse, shared, starts, sinks, next }
+        Self { sink, agent, calls, refuse, clears, shared, starts, sinks, next }
     }
 
     /// The id the zone's fake requests answered their last request with.
