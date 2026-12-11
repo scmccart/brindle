@@ -68,6 +68,11 @@
 //! - `record-env <path>`: write the agent's environment to the file, one
 //!   `KEY=value` line per variable, sorted by name ([`env_text`]).
 //! - `exit <code>`: exit with that status.
+//! - `once <path>` … `again`: on the script's first run (no file at
+//!   `path`) the agent creates the file and plays the steps up to `again`,
+//!   then idles; on a later run (an agent started again with the same
+//!   script, the file there) it skips to the steps after `again` (OpenSpec
+//!   change `agents-clear-rename`: a restart that refuses `initialize`).
 //! - `args <word…>`: the steps after it, up to the next `args`, are a
 //!   section played when the agent's arguments after the script are
 //!   exactly those words; the steps before the first `args` are played
@@ -155,6 +160,15 @@ pub enum Step {
     Exit {
         code: i32,
     },
+    /// The first run of the script (no file at `path`) creates the file
+    /// and plays on up to [`Step::Again`]; a later run, the file there,
+    /// skips to the steps after it (OpenSpec change `agents-clear-rename`:
+    /// an agent started again plays another part).
+    Once {
+        path: String,
+    },
+    /// Where a first run ends, and a later run's steps begin.
+    Again,
 }
 
 /// A parsed script: its sections, the first one (played with no
@@ -279,6 +293,8 @@ pub fn parse(text: &str) -> Result<Script, BadScript> {
         let step = step(word, rest).map_err(bad)?;
         match &step {
             Step::Expect { .. } => expected = true,
+            // A later run starts here, with no request yet.
+            Step::Again => expected = false,
             Step::Respond { .. } if !expected => {
                 return Err(bad(Problem::NoRequest { step: "respond" }));
             }
@@ -302,7 +318,8 @@ pub fn parse(text: &str) -> Result<Script, BadScript> {
             | Step::WaitFile { .. }
             | Step::Pace { .. }
             | Step::RecordEnv { .. }
-            | Step::Exit { .. } => {}
+            | Step::Exit { .. }
+            | Step::Once { .. } => {}
         }
         if let Some(section) = sections.last_mut() {
             section.steps.push(step);
@@ -402,6 +419,10 @@ fn step(word: &str, rest: &str) -> Result<Step, Problem> {
         "record-env" => Step::RecordEnv {
             path: needed("record-env", "a file")?,
         },
+        "once" => Step::Once {
+            path: needed("once", "a file")?,
+        },
+        "again" => Step::Again,
         "exit" => {
             let text = needed("exit", "a status")?;
             let code = text
@@ -971,6 +992,25 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    /// OpenSpec change `agents-clear-rename`: a restart plays another part.
+    #[test]
+    fn once_names_its_file_and_again_starts_a_later_runs_part_with_no_request() {
+        assert_eq!(one("once /tmp/case/ran"), Step::Once { path: "/tmp/case/ran".into() });
+        assert_eq!(one("again"), Step::Again);
+        assert_eq!(
+            problem("once").problem,
+            Problem::Missing {
+                step: "once",
+                what: "a file"
+            }
+        );
+        let script = "once /tmp/ran\nexpect initialize\nrespond {}\nagain\nexpect initialize\nrespond-error -32603 broken";
+        assert_eq!(steps(script).map(|steps| steps.len()), Ok(6));
+        // After `again` a response needs an expect of its own.
+        let bad = problem("once /tmp/ran\nexpect initialize\nagain\nrespond {}");
+        assert_eq!((bad.line, bad.problem), (4, Problem::NoRequest { step: "respond" }));
     }
 
     #[test]
