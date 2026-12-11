@@ -139,6 +139,20 @@ Rows show as `/clear    Start a new conversation with this agent  (Brindle)` and
 1. Claude, Codex, Copilot and Antigravity: `initialize`, `session/new`, a prompt, a second `session/new` on the same connection, a prompt in it, `session/close` of the first, then `session/list`. Record each answer, whether the first session's updates stop, and whether the first conversation is listed.
 2. Copilot: `/rename Build` as a prompt: its reply, any `session_info_update`, and `session/list` after.
 
+Captured 2026-12-11 on Windows by `scripts/capture-clear-rename.py`, the logs in `remote-agent/tests/fixtures/acp/` (`*-two-sessions.log`, `copilot-1.0.124-rename-command.log`):
+
+| Agent | A second `session/new` on one connection | `session/close` of the first | The first's updates after its close | The first conversation in `session/list` |
+| --- | --- | --- | --- | --- |
+| Claude (claude-agent-acp 0.117.0) | a new session, which prompts normally | `{}` | none in 5 s | listed, with its title |
+| Codex (codex-acp 2.13.0) | the same | `{}` | none | listed |
+| Copilot 1.0.123 | the same | `{}` | none | listed |
+| Antigravity 1.5.27 | the same | `{}` | none | listed |
+
+- Every agent advertises `sessionCapabilities.close` and accepts a second session: none needs the restart fallback today.
+- Antigravity's `session/list` ignores `cwd`: it listed 34 conversations, the user's from other directories among them (its `cwd`s are `/C:/…`). The log keeps the capture's two and replaces the rest with `redacted-N` entries of the same shape and `updatedAt`.
+- Copilot's `/rename Build` (1.0.124) is a command, not a turn: the reply is the text "Session renamed to: Build", one `session_info_update` with `title: "Build"`, and a `stopReason` with no usage. A session with no other turn isn't listed afterwards (`session/list` gave none for the directory).
+- The logs are scrubbed as the fixtures are: the user's name in paths is `user`, emails are `user@example.com`, and Claude's "Remote Control connected" links are `session_REDACTED`.
+
 ## Risks / Trade-offs
 
 - [An older client build attached to the same session can no longer show it after a clear] → only when two Brindle builds share one server's session, before protocol 4 ships; the user accepted this for unshipped protocol 4.
