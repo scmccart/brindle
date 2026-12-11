@@ -211,6 +211,9 @@ pub fn brindle_killed(ctx: &Ctx) -> Result<Outcome> {
 /// and any job, shows the session.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn process_tree(ctx: &Ctx) -> Result<Outcome> {
+    if let Some(outcome) = elevated_starts_none(ctx)? {
+        return Ok(outcome);
+    }
     killed(ctx, |pid| {
         let status = Command::new("taskkill")
             .args(["/T", "/F", "/PID", &pid.to_string()])
@@ -243,10 +246,38 @@ fn killed(ctx: &Ctx, end: fn(u32) -> Result) -> Result<Outcome> {
 /// the packaged zip's binary makes too.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn quit_shows_sessions_windows(ctx: &Ctx) -> Result<Outcome> {
+    if let Some(outcome) = elevated_starts_none(ctx)? {
+        return Ok(outcome);
+    }
     quit_shows_sessions(ctx)?;
     let copy = ctx.server_dir.join("tray").join("brindle.exe");
     ensure!(copy.is_file(), "no stable copy at {}", copy.display());
     Ok(Outcome::Pass)
+}
+
+/// Windows, run elevated (CI's runners, which can't start an unelevated
+/// Brindle): an elevated Brindle's server has no indicator
+/// (`tray::start::Skip::Elevated`), so a run with the tray on and a local
+/// tab left behind starts none and its stand-in writes nothing. `None`
+/// when unelevated: the case goes on to its tray.
+#[cfg(windows)]
+fn elevated_starts_none(ctx: &Ctx) -> Result<Option<Outcome>> {
+    if !crate::winproc::elevated().map_err(|e| format!("reading this process's token: {e}"))? {
+        return Ok(None);
+    }
+    let log = TrayLog::of(ctx);
+    run(ctx, "elevated", &log).dump_at(3.0).run()?;
+    let dir = ctx.server_dir.clone();
+    let mut seen = Vec::new();
+    ctx.scale().observe_for(4.0, || seen.extend(trays_in(&dir)));
+    ensure!(seen.is_empty(), "an elevated Brindle started trays: {seen:?}");
+    ensure!(!log.path.exists(), "the tray wrote {:?}", log.lines());
+    Ok(Some(Outcome::Pass))
+}
+
+#[cfg(not(windows))]
+fn elevated_starts_none(_: &Ctx) -> Result<Option<Outcome>> {
+    Ok(None)
 }
 
 /// The last background session's program exits: the tray exits
