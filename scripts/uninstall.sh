@@ -22,9 +22,11 @@ if writable "$PREFIX/bin" && writable "$PREFIX/share"; then sudo=; else sudo=sud
 if [ -x "$bin" ]; then
     $sudo "$bin" --uninstall-desktop --prefix "$PREFIX"
 else
-    # Without the binary, remove the two files it would have (see src/desktop.rs).
+    # Without the binary, remove the files it would have (see src/desktop.rs).
     $sudo rm -f "$PREFIX/share/applications/brindle.desktop" \
-        "$PREFIX/share/icons/hicolor/scalable/apps/brindle.svg"
+        "$PREFIX/share/icons/hicolor/scalable/apps/brindle.svg" \
+        "$PREFIX/share/icons/hicolor/symbolic/apps/brindle-tray-symbolic.svg" \
+        "$PREFIX/share/icons/hicolor/symbolic/apps/brindle-tray-attention-symbolic.svg"
 fi
 # The helper is brindle-remote from install.sh, brindle-remote-linux-x86_64
 # from a release.

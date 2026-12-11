@@ -1,6 +1,7 @@
 //! Registers Brindle with freedesktop launchers: `--install-desktop` writes a
-//! desktop entry and the scalable icon into the XDG data directory, and
-//! `--uninstall-desktop` removes them. On Windows they create and remove a
+//! desktop entry, the scalable icon and the background indicator's symbolic
+//! glyphs into the XDG data directory, and `--uninstall-desktop` removes
+//! them. On Windows they create and remove a
 //! per-user Start Menu shortcut instead (`start_menu` below); installing
 //! itself there is WinGet's job.
 //!
@@ -115,6 +116,14 @@ pub fn icon_path(data: &Path) -> PathBuf {
     data.join("icons/hicolor/scalable/apps").join(format!("{APP_ID}.svg"))
 }
 
+/// The background indicator's symbolic glyphs (`src/tray/start.rs`'s
+/// `GLYPHS`), each with its path under `data`, so panels recolour them as
+/// they do other symbolic icons.
+pub fn tray_icons(data: &Path) -> Vec<(PathBuf, &'static str)> {
+    let dir = data.join("icons/hicolor/symbolic/apps");
+    crate::tray::start::GLYPHS.iter().map(|(name, glyph)| (dir.join(format!("{name}.svg")), *glyph)).collect()
+}
+
 pub fn install(data: &Path, exe: &Path) -> Result<()> {
     if exe.to_str().is_none() {
         return Err(anyhow!("binary path {} is not valid UTF-8", exe.display()));
@@ -125,12 +134,17 @@ pub fn install(data: &Path, exe: &Path) -> Result<()> {
     let icon = icon_path(data);
     write_atomic(&icon, ICON)?;
     println!("installed {}", icon.display());
+    for (path, glyph) in tray_icons(data) {
+        write_atomic(&path, glyph.as_bytes())?;
+        println!("installed {}", path.display());
+    }
     refresh_caches(data);
     Ok(())
 }
 
 pub fn uninstall(data: &Path) -> Result<()> {
-    for path in [entry_path(data), icon_path(data)] {
+    let tray = tray_icons(data).into_iter().map(|(path, _)| path);
+    for path in [entry_path(data), icon_path(data)].into_iter().chain(tray) {
         match std::fs::remove_file(&path) {
             Ok(()) => println!("removed {}", path.display()),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
@@ -302,6 +316,14 @@ mod tests {
             icon_path(&data),
             Path::new("/usr/local/share/icons/hicolor/scalable/apps/brindle.svg")
         );
+        let tray: Vec<PathBuf> = tray_icons(&data).into_iter().map(|(path, _)| path).collect();
+        assert_eq!(
+            tray,
+            [
+                Path::new("/usr/local/share/icons/hicolor/symbolic/apps/brindle-tray-symbolic.svg"),
+                Path::new("/usr/local/share/icons/hicolor/symbolic/apps/brindle-tray-attention-symbolic.svg"),
+            ]
+        );
     }
 
     #[test]
@@ -318,6 +340,11 @@ mod tests {
         let entry = std::fs::read_to_string(entry_path(&data)).unwrap();
         assert!(entry.contains("Exec=/opt/brindle/bin/brindle\n"));
         assert_eq!(std::fs::read(icon_path(&data)).unwrap(), ICON);
+        let tray = tray_icons(&data);
+        assert_eq!(tray.len(), 2);
+        for (path, glyph) in &tray {
+            assert_eq!(std::fs::read_to_string(path).unwrap(), *glyph, "{}", path.display());
+        }
         // No temp files left behind.
         let leftovers = std::fs::read_dir(data.join("applications"))
             .unwrap()
@@ -328,6 +355,7 @@ mod tests {
         uninstall(&data).unwrap();
         assert!(!entry_path(&data).exists());
         assert!(!icon_path(&data).exists());
+        assert!(tray.iter().all(|(path, _)| !path.exists()));
         uninstall(&data).unwrap();
         std::fs::remove_dir_all(&data).ok();
     }
