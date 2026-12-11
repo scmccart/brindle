@@ -4,7 +4,7 @@
 
 - [ ] 1.1 `brindle-remote-protocol`: `MSG_AGENT_CLEAR` (69) with `{ session }`, answered `OK` or `ERROR`; `Welcome::clear` (optional, omitted when false, set only on protocol 4); the module docs' protocol 4 notes; transcript tests byte for byte with and without the flag; fuzz the decoder
 - [ ] 1.2 `brindle-transcript`: `Event::Cleared { through }` (`"kind":"cleared"`), its fold (entries through it, trimmed count, plans, queue and held prompt dropped), `replay` starting after the cut, `page`'s `Window.earlier` counting only kept entries; `cleared.json` fixture; replay and fold property tests with clears; `fuzz.rs`
-- [ ] 1.3 Capture requests 1 and 2 (design): Claude, Codex, Copilot, Antigravity second `session/new` and `session/close`; Copilot's `/rename` as a prompt; add the logs under `remote-agent/tests/fixtures/acp/`
+- [x] 1.3 Capture requests 1 and 2 (design): Claude, Codex, Copilot, Antigravity second `session/new` and `session/close`; Copilot's `/rename` as a prompt; add the logs under `remote-agent/tests/fixtures/acp/`
 
 ## 2. Terminal server: the reducer (pure)
 
