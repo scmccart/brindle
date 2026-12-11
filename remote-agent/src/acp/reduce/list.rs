@@ -318,7 +318,20 @@ mod tests {
             .map(|json| brindle_remote_protocol::serde_json::from_str::<brindle_remote_protocol::serde_json::Value>(json).unwrap())
             .find(|message| message["result"]["sessions"].is_array())
             .expect("the list's answer");
-        let listing = crate::acp::v1::decode::list_result(&answer["result"]).unwrap();
+        // Read here as the decoder reads it, which the reducer never names
+        // (ports R14): each entry's id, cwd, title and time.
+        let conversations = answer["result"]["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|sent| Listed {
+                id: sent["sessionId"].as_str().unwrap().into(),
+                cwd: sent["cwd"].as_str().unwrap().into(),
+                title: sent["title"].as_str().map(str::to_owned),
+                updated: sent["updatedAt"].as_str().map(str::to_owned),
+            })
+            .collect();
+        let listing = Listing { conversations, next: None, unreadable: 0 };
         assert!(listing.conversations.len() > 2, "every directory's");
         let cwd = r"C:\Users\user\AppData\Local\Temp\brindle-capture-zf6b87z3";
         let ids: Vec<String> = page(listing, cwd).conversations.into_iter().map(|listed| listed.id).collect();
