@@ -18,9 +18,10 @@
 //!   newest [`KEPT_LOGS`].
 //! - **One core at a time:** a newer `HELLO` takes the holder over from the
 //!   connected core. `WELCOME` lists the sessions, then each one's
-//!   checkpoint and tail follow. A core that is gone is dropped only once
-//!   what it had sent is handled, even when a write to it is what failed
-//!   (up to [`DEAD_CORE_READ_LIMIT`]).
+//!   checkpoint and tail follow. A core that is gone or taken over is
+//!   dropped only once what it had sent is handled, even when a write to
+//!   it is what failed (up to [`DEAD_CORE_READ_LIMIT`]); a taken-over
+//!   core's messages are handled before the new core's `WELCOME`.
 //! - **Backpressure:** from [`CORE_QUEUE_HIGH`] queued to the core until
 //!   less than [`CORE_QUEUE_LOW`] is, it doesn't read PTYs, and it doesn't
 //!   read a session the core has paused (`read_limit`), except that a
@@ -114,8 +115,9 @@ const INPUT_QUEUE_LIMIT: usize = 4 * 1024 * 1024;
 /// change `agents-prompt-images`, decision 4) is never cut. A number, not
 /// a feature: the holder still parses nothing.
 pub const PIPE_INPUT_QUEUE_LIMIT: usize = 16 * 1024 * 1024;
-/// When a write to its core fails, the holder still reads what that core
-/// had sent, up to this much, before it drops the core.
+/// When a write to its core fails, or a newer `HELLO` takes over from it,
+/// the holder still reads what that core had sent, up to this much, before
+/// it drops the core.
 pub const DEAD_CORE_READ_LIMIT: usize = 16 * 1024 * 1024;
 /// A connection must send `HELLO` within this long.
 const HELLO_LIMIT: Duration = Duration::from_secs(5);
@@ -748,12 +750,18 @@ impl<L: EventLoop> Holder<L> {
                 return;
             }
         };
-        if let Some(old) = self.core.as_ref() {
+        if let Some(old) = self.core.as_mut() {
             log!(
                 "core instance {} takes over from instance {}",
                 hello.instance,
                 old.instance
             );
+            // What the old core sent before this `HELLO` still counts, and
+            // goes into the `WELCOME` below: all of it, as in `flush_core`,
+            // since this connection has no later turn. Its close or a failed
+            // write may not have shown yet, so nothing else reads the rest.
+            let _ = old.conn.read_up_to(DEAD_CORE_READ_LIMIT);
+            self.process_core_frames();
             self.lose_core("taken over by a newer HELLO");
         }
         log!(

@@ -1043,6 +1043,99 @@ fn everything_a_core_sent_before_it_went_counts_however_much_it_was() {
     last.hang_up(1);
 }
 
+/// A core a newer `HELLO` takes over from counts with everything it had
+/// sent, however much it was: the holder reads it to the end of what its
+/// socket holds before it adopts the new core, not one turn's budget
+/// (1 MiB). Nothing else tells the holder to read the rest here: the old
+/// core is still connected, and the holder has nothing queued for it, so no
+/// write fails. Past that budget only where the system allows a send buffer
+/// that big (for root, or with a raised `net.core.wmem_max`).
+#[cfg(unix)]
+#[test]
+fn a_core_taken_over_counts_with_everything_it_had_sent() {
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+
+    /// The send buffer to ask for, as in
+    /// `everything_a_core_sent_before_it_went_counts_however_much_it_was`.
+    const BUFFER: usize = 6 * 1024 * 1024;
+    /// What is kept free of the buffer for the last message.
+    const RESERVE: usize = 64 * 1024;
+
+    let (dir, mut first, holder_pid) = holder("taken-over");
+    first.spawn(spawn(1, "cat", &[]));
+    let mut old = UnixStream::connect(&dir.holder_endpoints()[0]).unwrap();
+    let bytes = |message: ToHolder| {
+        let mut bytes = Vec::new();
+        message.encode().unwrap().write_to(&mut bytes).unwrap();
+        bytes
+    };
+    let hello = ToHolder::Hello(h1::Hello {
+        min: h1::PROTOCOLS.min,
+        max: h1::PROTOCOLS.max,
+        core_build: "old".into(),
+        instance: 2,
+    });
+    old.write_all(&bytes(hello)).unwrap();
+    assert!(first.closes(), "the holder kept its first core");
+
+    // The holder doesn't run while the old core sends all this and the new
+    // one connects and says HELLO, as on a busy machine.
+    let signal = |signal| unsafe { libc::kill(holder_pid as libc::pid_t, signal) };
+    assert_eq!(signal(libc::SIGSTOP), 0);
+    assert!(eventually(TIMEOUT, || state(holder_pid) == Some('T')));
+
+    // Messages the holder has no use for (input for a session it doesn't
+    // have), until the socket takes no more, then the last one in the room
+    // kept for it.
+    let buffer = set_send_buffer(&old, BUFFER);
+    assert!(buffer > 2 * RESERVE, "a send buffer of {buffer} bytes");
+    set_send_buffer(&old, buffer - RESERVE);
+    old.set_nonblocking(true).unwrap();
+    let filler = bytes(ToHolder::Input(h1::Data {
+        session: 99,
+        bytes: vec![b'.'; 8 * 1024],
+    }));
+    let mut sent = 0;
+    loop {
+        match old.write(&filler) {
+            Ok(written) => assert_eq!(written, filler.len(), "part of a message"),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(error) => panic!("{error}"),
+        }
+        sent += filler.len();
+    }
+    assert!(sent >= 64 * 1024, "only {sent} bytes fit");
+    let updated = h1::SessionMeta {
+        owner: "b".into(),
+        ..h1::SessionMeta::default()
+    }
+    .to_value();
+    let last_words = bytes(ToHolder::SetMeta(h1::SetMeta {
+        session: 1,
+        meta: updated.clone(),
+    }));
+    set_send_buffer(&old, buffer);
+    assert_eq!(old.write(&last_words).unwrap(), last_words.len());
+
+    let mut new = TestCore::connect_to(&dir);
+    new.send(ToHolder::Hello(h1::Hello {
+        min: h1::PROTOCOLS.min,
+        max: h1::PROTOCOLS.max,
+        core_build: "test-core".into(),
+        instance: 3,
+    }));
+    assert_eq!(signal(libc::SIGCONT), 0);
+    let adopted = new.adoption();
+    assert_eq!(
+        adopted.welcome().sessions[0].meta,
+        updated,
+        "the last of {sent} bytes"
+    );
+    new.hang_up(1);
+    drop(old);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_checkpoint_keeps_the_output_it_doesnt_cover() {
