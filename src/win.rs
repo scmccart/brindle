@@ -161,14 +161,14 @@ pub fn icon_metrics(hwnd: windows::Win32::Foundation::HWND) -> (u32, u32) {
     }
 }
 
+/// A window's small and big icons, each a size and its PNG.
+pub type SmallAndBig<'a> = ((u32, &'a [u8]), (u32, &'a [u8]));
+
 /// Gives `hwnd` its own small and big icons (`(size, PNG)` each) with
 /// `WM_SETICON`, or with `None` none, which puts the class icon (the
 /// executable's) back. The icons replaced, which only Brindle sets (GPUI
 /// sends no `WM_SETICON`), are destroyed.
-pub fn set_window_icons(
-    hwnd: windows::Win32::Foundation::HWND,
-    icons: Option<((u32, &[u8]), (u32, &[u8]))>,
-) -> windows::core::Result<()> {
+pub fn set_window_icons(hwnd: windows::Win32::Foundation::HWND, icons: Option<SmallAndBig<'_>>) -> windows::core::Result<()> {
     use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateIconFromResourceEx, DestroyIcon, HICON, ICON_BIG, ICON_SMALL, LR_DEFAULTCOLOR, SendMessageW, WM_SETICON,
