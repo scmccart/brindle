@@ -38,6 +38,7 @@ mod settings;
 mod shell;
 mod status;
 mod tabs;
+mod tray;
 mod zones;
 
 use std::sync::{Arc, Mutex};
@@ -153,6 +154,16 @@ fn unix() -> Vec<Case> {
         // Unix only: the case makes the server directory unreadable with a mode.
         #[cfg(unix)]
         display("local-server-upgrade", local_server::upgrade),
+        display("tray-quit-shows-sessions", tray::quit_shows_sessions),
+        display("tray-relaunch-hides", tray::relaunch_hides),
+        display("tray-agent-waiting", tray::agent_waiting).needs_fake_agent(),
+        display("tray-brindle-killed", tray::brindle_killed),
+        display("tray-last-session-ends", tray::last_session_ends),
+        display("tray-server-stopped", tray::server_stopped),
+        display("tray-core-restart", tray::core_restart),
+        display("tray-off", tray::off),
+        display("tray-turned-off-live", tray::turned_off_live),
+        display("tray-one-process", tray::one_process),
         display("agent-first-prompt", agent::first_prompt).needs_fake_agent(),
         display("agent-handoff", agent::handoff).needs_fake_agent(),
         display("agent-prompt-stdin", agent::prompt_stdin).needs_fake_agent(),

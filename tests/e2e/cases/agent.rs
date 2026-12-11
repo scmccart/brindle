@@ -246,7 +246,7 @@ fn update(update: &str) -> String {
 
 /// A `send` step of a permission request with the JSON-RPC id `id` about
 /// tool call `call_1`, offering `allow-once` and `reject-once`.
-fn ask(id: &str) -> String {
+pub(super) fn ask(id: &str) -> String {
     ask_about(id, "Write a file")
 }
 

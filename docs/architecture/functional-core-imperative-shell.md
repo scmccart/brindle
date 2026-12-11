@@ -87,6 +87,8 @@ Every line of production code in these is pure. `the_pure_modules_read_nothing_a
 | `src/terminal/feedback.rs` | the label a mouse copy or paste shows at the pointer: its text, whether it shows, fades or is gone at a moment, when it must next be drawn, and that a new one replaces the old |
 | `src/terminal/dir_check.rs` | whether the directory a local program last reported exists, from checks the terminal runs off the UI thread: which directory to check next, one at a time, and which answer still counts |
 | `src/notify/policy.rs` | whether to notify, the notification's text, rate limits |
+| `src/tray/model.rs` | the background indicator (OpenSpec change `server-tray-indicator`): which sessions are in the background, the counts, tooltip and menu rows it shows, what a pick from its menu does against the newest listing, the tray process's life (`step`: start grace, leaving and retaking, the unreachable bound, turned off, replaced), the Linux fallback's notifications and the test stand-in's lines |
+| `src/tray/start.rs` | whether Brindle starts a tray (`start_plan`), the Windows copy's plan, directory and set-aside names, and which glyph a taskbar theme shows |
 | `src/agent/transcript.rs` | the app's one door to `brindle-transcript` (its re-exports), and the status a live or listed agent session's activity shows |
 | `src/agent/spawn.rs` | what an agent session's start asks for: its command, directory and environment, local or remote |
 | `src/agent/close.rs` | whether closing zones asks first (a working or blocked agent among them), and the question's words |

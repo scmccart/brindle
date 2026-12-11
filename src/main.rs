@@ -43,6 +43,7 @@ mod terminal_view;
 #[cfg(test)]
 mod test_support;
 mod theme;
+mod tray;
 #[cfg(windows)]
 mod win;
 mod workspace;
@@ -2033,6 +2034,15 @@ fn session_lock(state_dir: &Path, args: &Args) -> Option<session::Lock> {
 }
 
 fn main() {
+    // The background indicator's process runs before anything else: no
+    // config, instance lock or GPUI (OpenSpec change `server-tray-indicator`).
+    let raw: Vec<String> = std::env::args_os().skip(1).map(|arg| arg.to_string_lossy().into_owned()).collect();
+    if let Some(request) = tray::request(&raw) {
+        match request {
+            Ok(request) => std::process::exit(tray::run(&request)),
+            Err(why) => usage_error(&why),
+        }
+    }
     let started = Instant::now();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("brindle=info,warn"))
         .init();

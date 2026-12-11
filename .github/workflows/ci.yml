@@ -67,17 +67,26 @@ jobs:
       # .github/actionlint.yaml.
       - name: Lint the workflows
         run: scripts/lint-workflows
-      # The Windows icons are rendered from the SVG and committed
-      # (scripts/render-icons.sh), so the SVG's last change must be in or
-      # before the .ico's.
-      - name: Check the Windows icons are rendered from the current SVG
+      # The Windows icons are rendered from the SVGs and committed
+      # (scripts/render-icons.sh), so each SVG's last change must be in or
+      # before its .ico's.
+      - name: Check the Windows icons are rendered from the current SVGs
         run: |
-          svg=$(git log -1 --format=%H -- assets/brindle.svg)
-          ico=$(git log -1 --format=%H -- assets/windows/brindle.ico)
-          if [ -z "$ico" ] || ! git merge-base --is-ancestor "$svg" "$ico"; then
-            echo "assets/brindle.svg changed after assets/windows/brindle.ico: run scripts/render-icons.sh and commit its output" >&2
-            exit 1
-          fi
+          stale=0
+          check() { # svg ico
+            svg=$(git log -1 --format=%H -- "$1")
+            ico=$(git log -1 --format=%H -- "$2")
+            if [ -z "$ico" ] || ! git merge-base --is-ancestor "$svg" "$ico"; then
+              echo "$1 changed after $2: run scripts/render-icons.sh and commit its output" >&2
+              stale=1
+            fi
+          }
+          check assets/brindle.svg assets/windows/brindle.ico
+          for theme in light dark; do
+            check assets/tray/brindle-tray.svg "assets/windows/brindle-tray-$theme.ico"
+            check assets/tray/brindle-tray-attention.svg "assets/windows/brindle-tray-$theme-attention.ico"
+          done
+          exit "$stale"
 
   test:
     runs-on: ubuntu-26.04
@@ -232,8 +241,8 @@ jobs:
         run: |
           cargo test --locked -p brindle --test e2e --no-run
           cargo build --locked --release -p brindle-remote-agent --bin brindle-fake-acp-agent
-      - name: ConPTY, PowerShell and agent cases from the zip
-        run: cargo test --locked -p brindle --test e2e -- windows-pwsh-integration windows-agent-
+      - name: ConPTY, PowerShell, agent and tray cases from the zip
+        run: cargo test --locked -p brindle --test e2e -- windows-pwsh-integration windows-agent- windows-tray-
         env:
           BRINDLE_E2E: "1"
           BRINDLE_E2E_SLOW: "2"
