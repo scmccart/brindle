@@ -18,6 +18,9 @@ size = 13.0
 [cursor]
 blink = false
 
+[server]
+tray = false
+
 [[profiles]]
 name = "Shell"
 command = "bash"

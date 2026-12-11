@@ -36,7 +36,7 @@ use std::time::Instant;
 #[cfg(windows)]
 use common::server::under;
 use common::fake_agent;
-use common::server::{Suite, check_helper, end_roles, helper, private_dir, server_processes};
+use common::server::{Suite, TRAY, check_helper, end_roles, helper, private_dir, server_processes};
 #[cfg(windows)]
 use common::winproc;
 use common::{Selection, take_shard};

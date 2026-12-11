@@ -41,6 +41,10 @@ pub fn all() -> Vec<Case> {
         display("local-server-message-box", local_server::message_box),
         display("local-server-elevated", local_server::elevated),
         display("windows-elevated-instances", elevated_instances),
+        // The background indicator from its stable copy, and outliving
+        // Brindle's process tree (`server-tray-indicator`).
+        display("windows-tray-quit-shows-sessions", super::tray::quit_shows_sessions_windows),
+        display("windows-tray-process-tree", super::tray::process_tree),
         // OpenSpec change `agents-commands`: the completion list.
         // OpenSpec change `agents-file-mentions`: an `@` word's files.
         // An agent split of a PowerShell zone by its key (`zones-mixed-tabs`).

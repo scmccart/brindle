@@ -56,6 +56,7 @@ An open overlay adds its `--- palette` or `--- settings` line (the settings dial
 
 ## Notifications and pixels
 
+- `BRINDLE_TRAY_LOG=<file>`, inherited by the background indicator Brindle starts (`brindle --tray`), makes it show nothing and append what it would show instead: `shown terminals=N agents=M attention=K tooltip="…"` followed by its menu's rows (`menu open "Open Brindle"`, `menu session id=N "label"`, `menu more N`, `menu end stop sessions=N "…"` or `menu end background sessions=N "…"`), `hidden`, `failed <text>` for a failed action, and `exit no-sessions|server-gone|turned-off|stopped|replaced` as its process exits.
 - `BRINDLE_NOTIFY_LOG=<file>` appends each desktop notification to the file (`source<TAB>title<TAB>body`) instead of sending it over D-Bus. An OSC 99 line adds tab-separated flags (`i=ID`, `replaces`, `buttons=A|B`, `silent`, `urgency=low|critical`, `expiry=never|MS`, each only when it applies), and a program's `p=close` adds `close<TAB>osc99<TAB>i=ID`; OSC 99 queries are answered with the platform sink's capabilities.
 - For pixels, run under Xwayland (`env -u WAYLAND_DISPLAY DISPLAY=:0`) and grab the window with x11rb `GetImage` (`tests/e2e/capture.rs`).
 - Latency probes live in `src/latency.rs` (`--latency-log`, `--latency-bench`); see [`perf.md`](perf.md).

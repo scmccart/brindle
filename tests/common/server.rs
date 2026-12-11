@@ -40,14 +40,25 @@ pub fn private_dir(suite: Suite, case_dir: &Path, n: usize) -> PathBuf {
     }
 }
 
+/// The role name [`roles`] gives a case's background indicator
+/// (`brindle --tray`), which Brindle starts beside the server's roles.
+pub const TRAY: &str = "tray";
+
+/// How long the stop step waits for roles to go when a background indicator
+/// is among them: it exits once no core has answered for 15 s (`GONE_LIMIT`
+/// in `src/tray/model.rs`), polling every 2 s.
+const TRAY_LIMIT: Duration = Duration::from_secs(25);
+
 /// The unit a role ran in, from its `/proc/<pid>/cgroup`, when that is one
 /// of the terminal server's own scopes (`brindle-serve-….scope`,
-/// `brindle-hold-….scope`); `None` for any other cgroup.
+/// `brindle-hold-….scope`) or the indicator's (`brindle-tray-….scope`);
+/// `None` for any other cgroup.
 pub fn scoped_unit(cgroup: &str) -> Option<&str> {
     cgroup.lines().find_map(|line| {
         let path = line.splitn(3, ':').nth(2)?;
         let unit = path.rsplit('/').next()?;
-        let role_scope = ["brindle-serve-", "brindle-hold-"].iter().any(|prefix| unit.starts_with(prefix));
+        let role_scope =
+            ["brindle-serve-", "brindle-hold-", "brindle-tray-"].iter().any(|prefix| unit.starts_with(prefix));
         (role_scope && unit.ends_with(".scope")).then_some(unit)
     })
 }
@@ -266,8 +277,9 @@ pub fn files(dir: &Path) -> Vec<PathBuf> {
 
 /// Stops the case's terminal server in `server_dir`, if one started, with
 /// `helper`, and removes the directory, keeping its logs in `case_dir`.
-/// Fails when a core or holder of the case's ran in a systemd scope, or is
-/// still running afterwards, killing it.
+/// Fails when a core, holder or background indicator of the case's ran in a
+/// systemd scope, or is still running afterwards, killing it. An indicator
+/// is given [`TRAY_LIMIT`] to notice the server is gone.
 pub fn stop(helper: &Path, server_dir: &Path, case_dir: &Path) -> Result {
     if !server_dir.exists() {
         return Ok(());
@@ -286,7 +298,8 @@ pub fn stop(helper: &Path, server_dir: &Path, case_dir: &Path) -> Result {
     // Holders hang their sessions up first (SIGHUP, then SIGKILL after 1 s).
     // A process list that can't be read fails the case: roles left running
     // would go unnoticed.
-    match roles_left(server_dir, Duration::from_secs(5)) {
+    let tray = roles(server_dir).is_ok_and(|running| running.iter().any(|(_, role)| role == TRAY));
+    match roles_left(server_dir, if tray { TRAY_LIMIT } else { Duration::from_secs(5) }) {
         Ok(left) if left.is_empty() => {}
         Ok(left) => {
             let names: Vec<String> = left.iter().map(|(pid, role)| format!("{role} {pid}")).collect();
@@ -338,6 +351,7 @@ fn scoped_roles(server_dir: &Path) -> Option<String> {
 /// console host its sessions got.
 fn save_logs(server_dir: &Path, case_dir: &Path) {
     std::fs::copy(server_dir.join("core.log"), case_dir.join("server-core.log")).ok();
+    std::fs::copy(server_dir.join("tray.log"), case_dir.join("server-tray.log")).ok();
     if cfg!(windows) {
         for log in files(server_dir) {
             let name = log.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -384,7 +398,8 @@ pub fn server_processes(dir: &Path) -> Vec<(u32, String)> {
 }
 
 /// The `serve` and `hold` processes using `dir` (their environment names
-/// it), with their roles, or why the process list couldn't be read.
+/// it), with their roles, and the background indicator (`brindle --tray`)
+/// as [`TRAY`], or why the process list couldn't be read.
 #[cfg(unix)]
 pub fn roles(dir: &Path) -> std::io::Result<Vec<(u32, String)>> {
     let wanted = format!("BRINDLE_SERVER_DIR={}", dir.display());
@@ -394,10 +409,12 @@ pub fn roles(dir: &Path) -> std::io::Result<Vec<(u32, String)>> {
         .filter_map(|entry| {
             let pid: u32 = entry.file_name().to_str()?.parse().ok()?;
             let cmdline = std::fs::read(entry.path().join("cmdline")).ok()?;
-            let role = cmdline.split(|&b| b == 0).nth(1).map(|arg| String::from_utf8_lossy(arg).into_owned())?;
-            if role != "serve" && role != "hold" {
-                return None;
-            }
+            let first = cmdline.split(|&b| b == 0).nth(1).map(|arg| String::from_utf8_lossy(arg).into_owned())?;
+            let role = match first.as_str() {
+                "serve" | "hold" => first,
+                "--tray" => TRAY.to_string(),
+                _ => return None,
+            };
             let environ = std::fs::read(entry.path().join("environ")).ok()?;
             environ.split(|&b| b == 0).any(|var| var == wanted.as_bytes()).then_some((pid, role))
         })
@@ -408,20 +425,28 @@ pub fn roles(dir: &Path) -> std::io::Result<Vec<(u32, String)>> {
 /// Windows a role runs from its build's copy of the helper under the
 /// directory's `bin`. A copy running as anything else (the `launch` that
 /// starts a role, a role whose arguments can't be read) is listed under the
-/// helper's name, so nothing from the directory goes unnoticed.
+/// helper's name, so nothing from the directory goes unnoticed. The
+/// background indicator runs from its stable copy under the directory's
+/// `tray` (`BRINDLE_SERVER_DIR` set) and is listed as [`TRAY`], its launch
+/// step too.
 #[cfg(windows)]
 pub fn roles(dir: &Path) -> std::io::Result<Vec<(u32, String)>> {
     use super::winproc;
-    let copies = dir.join("bin");
+    let (copies, tray) = (dir.join("bin"), dir.join("tray"));
     let name = helper_name();
     Ok(winproc::all()?
         .into_iter()
-        .filter(|process| process.name.eq_ignore_ascii_case(&name))
-        .filter(|process| winproc::image(process.pid).is_some_and(|image| under(&image, &copies)))
-        .map(|process| {
-            let line = winproc::command_line(process.pid);
-            let role = line.as_deref().and_then(winproc::first_argument).filter(|role| ["serve", "hold"].contains(role));
-            (process.pid, role.map_or_else(|| name.clone(), str::to_string))
+        .filter_map(|process| {
+            let image = winproc::image(process.pid)?;
+            if process.name.eq_ignore_ascii_case(&name) && under(&image, &copies) {
+                let line = winproc::command_line(process.pid);
+                let role = line.as_deref().and_then(winproc::first_argument).filter(|role| ["serve", "hold"].contains(role));
+                Some((process.pid, role.map_or_else(|| name.clone(), str::to_string)))
+            } else if process.name.eq_ignore_ascii_case("brindle.exe") && under(&image, &tray) {
+                Some((process.pid, TRAY.to_string()))
+            } else {
+                None
+            }
         })
         .collect())
 }
@@ -471,6 +496,8 @@ pub fn self_test() -> Result {
     ensure!(unit(serve).as_deref() == Some("brindle-serve-1a2b.scope"), "a serve scope: {:?}", unit(serve));
     let hold = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/brindle-hold-3c4d.scope\n";
     ensure!(unit(hold).as_deref() == Some("brindle-hold-3c4d.scope"), "a hold scope: {:?}", unit(hold));
+    let tray = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/brindle-tray-5e6f.scope";
+    ensure!(unit(tray).as_deref() == Some("brindle-tray-5e6f.scope"), "a tray scope: {:?}", unit(tray));
     for other in [
         "0::/user.slice/user-1000.slice/session-3.scope",
         "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-gnome-brindle-1234.scope",
