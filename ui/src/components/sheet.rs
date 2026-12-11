@@ -31,7 +31,9 @@ use gpui::{
 };
 
 use crate::actions::Dismiss;
+use crate::a11y::Semantic as _;
 use crate::components::Button;
+use crate::components::dialog::dialog_semantics;
 use crate::icon::Icon;
 use crate::primitives::hit_targets::HitTargetExt;
 use crate::style::{ButtonSize, ButtonVariant};
@@ -135,6 +137,8 @@ impl ParentElement for Sheet {
 impl RenderOnce for Sheet {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = cx.ui_theme();
+        // Radix's sheet is a dialog, named by its title.
+        let semantics = dialog_semantics(&self.title, self.description.as_ref());
         let (on_overlay, on_escape, on_button) = (self.on_close.clone(), self.on_close.clone(), self.on_close);
         let close = Button::icon_only("ui-sheet-close", Icon::X, CLOSE_SHEET)
             .variant(ButtonVariant::Ghost)
@@ -163,6 +167,7 @@ impl RenderOnce for Sheet {
             }));
         let panel = div()
             .id(self.id)
+            .semantics(&semantics)
             .debug_selector(|| "ui-sheet".into())
             .key_context(SHEET_CONTEXT)
             .when_some(self.focus.as_ref(), |d, handle| d.track_focus(handle))

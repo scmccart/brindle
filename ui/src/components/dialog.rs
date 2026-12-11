@@ -23,7 +23,7 @@
 //!             // since the layer's default (closing it) never sees it.
 //!             .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.confirm_discard(cx)))
 //!             .child(
-//!                 Dialog::new()
+//!                 Dialog::new("rename", "Rename tab")
 //!                     .title("Rename tab")
 //!                     .description("The name shows in the tab strip.")
 //!                     .close_focus(&self.close)
@@ -61,11 +61,12 @@
 //! [`FocusStops`]: crate::primitives::focus_scope::FocusStops
 
 use gpui::{
-    AnyElement, App, ClickEvent, FocusHandle, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    AnyElement, App, ClickEvent, ElementId, FocusHandle, FontWeight,InteractiveElement, IntoElement, MouseButton,
     ParentElement, Pixels, Refineable, RenderOnce, SharedString, Size, StyleRefinement, Styled,
     Window, div, prelude::FluentBuilder, px, relative, rems, size,
 };
 
+use crate::a11y::{Role, Semantic as _, Semantics};
 use crate::components::{ACTIVATION_KEYS, ClickHandler, FocusRing, activates};
 use crate::icon::Icon;
 use crate::primitives::focus_visible::{focus_from_pointer, modality, shows_ring};
@@ -77,8 +78,10 @@ use crate::theme::ActiveTheme;
 
 /// A dialog panel. Its children are the body; refine its layout through
 /// `Styled` (a different width, say).
-#[derive(Default, IntoElement)]
+#[derive(IntoElement)]
 pub struct Dialog {
+    id: ElementId,
+    name: SharedString,
     title: Option<SharedString>,
     description: Option<SharedString>,
     body: Vec<AnyElement>,
@@ -90,8 +93,22 @@ pub struct Dialog {
 }
 
 impl Dialog {
-    pub fn new() -> Self {
-        Self::default()
+    /// A dialog panel, its node named `name` for assistive technology: its
+    /// title, or what it asks when it has none (a palette's prompt). `id`
+    /// is its element id, which its node needs.
+    pub fn new(id: impl Into<ElementId>, name: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            title: None,
+            description: None,
+            body: Vec::new(),
+            footer: Vec::new(),
+            on_close: None,
+            close_focus: None,
+            close_target: None,
+            style: StyleRefinement::default(),
+        }
     }
 
     /// The heading, shadcn's DialogTitle.
@@ -176,8 +193,18 @@ fn fit_to_window(style: &mut StyleRefinement, owner: &StyleRefinement, room: Siz
     }
 }
 
+/// A dialog's node: Radix's `dialog`, named by its owner, its description
+/// the one it shows.
+pub fn dialog_semantics(name: &SharedString, description: Option<&SharedString>) -> Semantics {
+    Semantics::new(Role::Dialog).name(name.clone()).maybe_description(description.cloned())
+}
+
+/// The close `X`'s name.
+pub const CLOSE_DIALOG: &str = "Close";
+
 impl RenderOnce for Dialog {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let semantics = dialog_semantics(&self.name, self.description.as_ref());
         let t = &cx.ui_theme();
         let style = dialog_style(t);
         let ring_color = focus_ring(t);
@@ -214,6 +241,7 @@ impl RenderOnce for Dialog {
             let ring_shown = shows_ring(focused, modality(window, cx), false);
             let close = div()
                 .id("ui-dialog-close")
+                .semantics(&Semantics::new(Role::Button).name(CLOSE_DIALOG))
                 .absolute()
                 .top_4()
                 .right_4()
@@ -235,6 +263,8 @@ impl RenderOnce for Dialog {
         // DialogContent: grid gap-4 rounded-lg border p-6 shadow-lg, in the
         // background colour.
         let mut dialog = div()
+            .id(self.id)
+            .semantics(&semantics)
             .relative()
             .flex()
             .flex_col()
@@ -316,8 +346,16 @@ mod tests {
     }
 
     #[test]
+    fn a_dialog_is_named_by_its_owner_and_described_by_its_description() {
+        let s = dialog_semantics(&"Close tab?".into(), Some(&"It is running".into()));
+        assert_eq!((s.role, s.name.as_deref(), s.description.as_deref()), (Role::Dialog, Some("Close tab?"), Some("It is running")));
+        assert_eq!(dialog_semantics(&"Settings".into(), None).description, None);
+    }
+
+    #[test]
     fn builders_fill_the_parts() {
-        let dialog = Dialog::new().title("Rename").description("Pick a name");
+        let dialog = Dialog::new("rename", "Rename").title("Rename").description("Pick a name");
+        assert_eq!((dialog.id.clone(), dialog.name.as_ref()), (ElementId::from("rename"), "Rename"));
         assert_eq!(dialog.title.as_ref().map(|s| s.as_ref()), Some("Rename"));
         assert_eq!(dialog.description.as_ref().map(|s| s.as_ref()), Some("Pick a name"));
         // No close handler, no X.

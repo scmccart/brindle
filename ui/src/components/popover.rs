@@ -33,7 +33,7 @@
 //!
 //! impl Render for FontSize {
 //!     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-//!         div().track_focus(&self.focus).child(PopoverContent::new().child(/* … */))
+//!         div().track_focus(&self.focus).child(PopoverContent::new("note", "Note").child(/* … */))
 //!     }
 //! }
 //! ```
@@ -60,9 +60,11 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, ElementId, Entity, InteractiveElement, IntoElement, ManagedView,
-    MouseButton, MouseDownEvent, ParentElement, Pixels, Refineable, RenderOnce, StyleRefinement, Styled, Window, div,
+    MouseButton, MouseDownEvent, ParentElement, Pixels, Refineable, RenderOnce, SharedString,
+    StyleRefinement, Styled, Window, div,
 };
 
+use crate::a11y::{Role, Semantic as _, Semantics};
 use crate::primitives::focus_scope::FocusStops;
 use crate::primitives::overlay::Overlay;
 use crate::primitives::placement::{Align, Anchored, Side, anchor_trigger};
@@ -301,16 +303,26 @@ impl<V: ManagedView + FocusStops> RenderOnce for Popover<V> {
 /// shadcn's PopoverContent: the panel a popover's content view renders, in
 /// the popover colours, w-72 with p-4. Its children are the content;
 /// refine its layout through `Styled`.
-#[derive(Default, IntoElement)]
+#[derive(IntoElement)]
 pub struct PopoverContent {
+    id: ElementId,
+    name: SharedString,
     children: Vec<AnyElement>,
     style: StyleRefinement,
 }
 
 impl PopoverContent {
-    pub fn new() -> Self {
-        Self::default()
+    /// The panel, its node a dialog (Radix's popover content) named
+    /// `name` for assistive technology. `id` is its element id, which its
+    /// node needs.
+    pub fn new(id: impl Into<ElementId>, name: impl Into<SharedString>) -> Self {
+        Self { id: id.into(), name: name.into(), children: Vec::new(), style: StyleRefinement::default() }
     }
+}
+
+/// The panel's node: Radix's popover content is a `dialog`.
+pub fn popover_semantics(name: &SharedString) -> Semantics {
+    Semantics::new(Role::Dialog).name(name.clone())
 }
 
 impl ParentElement for PopoverContent {
@@ -330,6 +342,8 @@ impl RenderOnce for PopoverContent {
         let style = popover_style(&cx.ui_theme());
         // w-72 rounded-md border p-4 shadow-md
         let mut panel = div()
+            .id(self.id)
+            .semantics(&popover_semantics(&self.name))
             .w(POPOVER_WIDTH)
             .p_4()
             .rounded(style.radius)

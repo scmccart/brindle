@@ -53,7 +53,7 @@ use crate::picker::{
 use crate::settings::Zoom;
 use crate::motion::Motion;
 use brindle_ui::{
-    ActiveFont as _, ActiveTheme as _, Button, ButtonSize, ButtonVariant, ContextMenu, DropdownMenu, EdgeBar, HitTargetExt as _, Icon, ItemKey,
+    ActiveFont as _, ActiveTheme as _, Button, ButtonSize, ButtonVariant, ContextMenu, DropdownMenu, DropdownTrigger, EdgeBar, HitTargetExt as _, Icon, ItemKey,
     MenuEntry, MenuEvent, MenuItem, LEGIBLE_ICON_STROKE, Modality, Overlay as UiOverlay, Spinner, TabActivate, TabContextMenu, TabList, TabMenuVia,
     TabMove, TabPart, TabTrigger,
     TabWidth, TextInput, Tokens, Tooltip, TooltipFor as _, button_style, entry_keyed,
@@ -3724,10 +3724,11 @@ fn menu_item_name(ix: usize) -> SharedString {
 /// frame: a strip button with no `on_click` (the dropdown takes the press)
 /// and no focus handle (a press moves focus nowhere), whose tooltip names
 /// the picker's key, looked up in `focus` when it is shown.
-fn profile_menu_trigger(focus: FocusHandle) -> impl Fn(bool, &mut Window, &mut App) -> Button + 'static {
-    move |_open, _, cx| {
+fn profile_menu_trigger(focus: FocusHandle) -> impl Fn(&DropdownTrigger, &mut Window, &mut App) -> Button + 'static {
+    move |trigger, _, cx| {
         let focus = focus.clone();
         strip_button("profiles", Icon::ChevronDown, "New tab from profile…", cx.ui_theme().muted_foreground)
+            .dropdown(trigger)
             .tooltip_with(move |window, _| {
                 Tooltip::new("New tab from profile…").shortcut_opt(shortcut(&OpenProfilePicker, &focus, window))
             })

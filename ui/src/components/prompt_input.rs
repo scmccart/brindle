@@ -64,7 +64,7 @@ use crate::actions::{
 };
 use crate::components::menu::{MenuEntry, MenuEvent, MenuItem};
 use crate::components::{
-    Badge, Button, ContextUsage, ContextValues, DropdownMenu, HoverCardState, InputGroup, InputGroupAddon, InputGroupAlign, InputGroupText,
+    Badge, Button, ContextUsage, ContextValues, DropdownMenu, DropdownTrigger,HoverCardState, InputGroup, InputGroupAddon, InputGroupAlign, InputGroupText,
     Attachment, AttachmentSize, InputGroupTextarea, Item, ItemSize, ItemVariant, Tooltip, TooltipFor, trigger_label,
 };
 use crate::icon::Icon;
@@ -483,9 +483,10 @@ impl PromptInput {
         // pointer, the owner's actions do the same from the keyboard.
         let add_menu = cx.new(|_| {
             DropdownMenu::new(
-                |_, _, _| {
+                |trigger: &DropdownTrigger, _: &mut Window, _: &mut App| {
                     div().debug_selector(|| "prompt-add".into()).child(
                         Button::icon_only("prompt-add", Icon::Plus, ADD)
+                            .dropdown(trigger)
                             .variant(ButtonVariant::Outline)
                             .size(ButtonSize::IconSm)
                             .rounded_full()
@@ -703,9 +704,10 @@ impl PromptInput {
                     // do the same from the keyboard.
                     let menu = cx.new(|_| {
                         DropdownMenu::new(
-                            move |_, _, _| {
+                            move |trigger: &DropdownTrigger, _: &mut Window, _: &mut App| {
                                 let (label, value, tone) = trigger_label.borrow().clone();
                                 Button::new(id.clone(), value)
+                                    .dropdown(trigger)
                                     .destructive_label(tone == FooterTone::Destructive)
                                     .lead(label)
                                     .trailing_icon(Icon::ChevronDown)

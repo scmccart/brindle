@@ -28,7 +28,7 @@ use std::rc::Rc;
 use brindle_ui::{
     ActiveTheme, Button, ButtonSize, ButtonVariant, Card, CardColors, CardHeader, Checkbox, Combobox, ComboboxEvent, Command,
     CommandEvent, CommandGroup, CommandItem,
-    Badge, ContextMenu, ContextMenuTarget, Dialog, Dismiss, DropdownMenu, EdgeBar, FocusScope, FocusStops, Icon, Input, ItemKey, Kbd,
+    Badge, ContextMenu, ContextMenuTarget, Dialog, Dismiss, DropdownMenu, DropdownTrigger, EdgeBar, FocusScope, FocusStops, Icon, Input, ItemKey, Kbd,
     MenuEntry, MenuEvent, MenuItem, Modality, Overlay, Popover, PopoverContent, Select, SelectEvent, SelectOption,
     Separator,
     Switch, TabActivate, TabContextMenu, TabList, TabMenuVia, TabMove, TabTrigger, TabWidth, TextInput, Toggle, ToggleSize,
@@ -829,8 +829,8 @@ impl Gallery {
         // Triggers with a focus handle, for the keys, and no `on_click`:
         // the dropdown takes the press and the keys itself.
         let trigger = |id: &'static str, text: &'static str, handle: FocusHandle| {
-            move |_open: bool, _: &mut Window, _: &mut App| {
-                Button::new(id, text).variant(ButtonVariant::Outline).icon(Icon::ChevronDown).focus(&handle)
+            move |trigger: &DropdownTrigger, _: &mut Window, _: &mut App| {
+                Button::new(id, text).dropdown(trigger).variant(ButtonVariant::Outline).icon(Icon::ChevronDown).focus(&handle)
             }
         };
         let dropdown = cx.new(|_| {
@@ -2876,7 +2876,7 @@ impl Render for DemoDialog {
             // default (closing) never sees it.
             .when(self.stubborn, |d| d.on_action(cx.listener(|this, _: &Dismiss, _, cx| this.request_close(cx))))
             .child(
-                Dialog::new()
+                Dialog::new("profile-dialog", if self.stubborn { "Unsaved profile" } else { "Edit profile" })
                     .title(if self.stubborn { "Unsaved profile" } else { "Edit profile" })
                     .description("The name shows in the tab strip; the shell starts in new tabs.")
                     .close_focus(&self.close)
@@ -2963,12 +2963,12 @@ impl CommandHost {
 impl Render for CommandHost {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let panel = match self.chrome {
-            Chrome::Dialog => Dialog::new()
+            Chrome::Dialog => Dialog::new("command-dialog", "Run a command")
                 .title("Run a command")
                 .description("Type to filter; enter runs the highlighted command.")
                 .child(self.command.clone())
                 .into_any_element(),
-            Chrome::Popover => PopoverContent::new().p_0().child(self.command.clone()).into_any_element(),
+            Chrome::Popover => PopoverContent::new("command-popover", "Run a command").p_0().child(self.command.clone()).into_any_element(),
         };
         div().track_focus(&self.focus).child(panel)
     }
@@ -3023,7 +3023,7 @@ impl Render for NotePopover {
                 }
             })
             .child(
-                PopoverContent::new()
+                PopoverContent::new("note-popover", "Note")
                     .flex()
                     .flex_col()
                     .gap_3()

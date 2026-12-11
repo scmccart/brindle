@@ -109,6 +109,8 @@ struct Prompt {
 struct List {
     groups: Vec<PaletteGroup>,
     command: Entity<Command>,
+    /// The dialog's name: the filter's placeholder.
+    name: SharedString,
 }
 
 impl List {
@@ -165,6 +167,7 @@ impl Palette {
         cx: &mut Context<Self>,
     ) -> Self {
         let placeholder = placeholder.into();
+        let name = placeholder.clone();
         let command = cx.new(|cx| {
             let mut command = Command::new(command_groups(&groups), cx).with_placeholder(placeholder, cx);
             command.set_empty_message(empty, cx);
@@ -177,7 +180,7 @@ impl Palette {
             CommandEvent::Confirmed(ix) => cx.emit(PaletteEvent::Confirmed(ix)),
             CommandEvent::Cancelled => cx.emit(PaletteEvent::Dismissed),
         });
-        Self { focus: cx.focus_handle(), mode: Mode::List(List { groups, command }), completes: false, _subscription: Some(subscription) }
+        Self { focus: cx.focus_handle(), mode: Mode::List(List { groups, command, name }), completes: false, _subscription: Some(subscription) }
     }
 
     /// Tab completes the highlighted row ([`PaletteEvent::Complete`]); in
@@ -297,7 +300,7 @@ impl Palette {
     }
 
     fn render_prompt(prompt: &Prompt, cx: &mut Context<Self>) -> Dialog {
-        Dialog::new()
+        Dialog::new("palette", prompt.label.clone())
             .title(prompt.label.clone())
             .on_close(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PaletteEvent::Dismissed)))
             .child(Input::new(&prompt.input))
@@ -310,7 +313,9 @@ impl Render for Palette {
             // CommandDialog: DialogContent with overflow-hidden p-0 around
             // the command list, its header for screen readers only and no
             // close button.
-            Mode::List(list) => Dialog::new().p_0().gap_0().overflow_hidden().child(list.command.clone()),
+            // Named by its prompt, the filter's placeholder (`Run a
+            // command…`), as cmdk's dialog is by its hidden title.
+            Mode::List(list) => Dialog::new("palette", list.name.clone()).p_0().gap_0().overflow_hidden().child(list.command.clone()),
             Mode::Prompt(prompt) => Self::render_prompt(prompt, cx),
         };
         div()

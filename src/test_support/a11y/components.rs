@@ -174,6 +174,106 @@ mod checkable {
     }
 }
 
+mod overlays {
+    use super::*;
+    use brindle_ui::{Button, Dialog, PopoverContent};
+
+    /// A dialog titled `Close tab?` is a dialog node of that name holding
+    /// its buttons, its close `X` named; a popover's panel is a dialog too.
+    #[test]
+    fn a_dialog_is_named_and_holds_its_buttons() {
+        let (_, cx) = open(|_, _, _| {
+            div()
+                .child(
+                    Dialog::new("close-confirm", "Close tab?")
+                        .title("Close tab?")
+                        .on_close(|_, _, _| {})
+                        .footer(Button::new("cancel", "Cancel").on_click(|_, _, _| {}))
+                        .footer(Button::new("close", "Close tab").on_click(|_, _, _| {})),
+                )
+                .child(PopoverContent::new("note", "Note").child("text"))
+                .into_any_element()
+        });
+        let tree = A11yTree::read(cx);
+        let dialog = tree.find(Role::Dialog, "Close tab?");
+        let buttons: Vec<&str> =
+            tree.descendants_of(dialog).into_iter().filter(|node| node.is(Role::Button)).map(|node| node.name()).collect();
+        assert_eq!(buttons, ["Cancel", "Close tab", "Close"]);
+        tree.find(Role::Dialog, "Note");
+    }
+}
+
+mod menus {
+    use super::*;
+    use brindle_ui::{Button, DropdownMenu, DropdownTrigger, MenuEntry, MenuItem};
+    use gpui::AppContext as _;
+
+    fn entries() -> Vec<MenuEntry> {
+        vec![
+            MenuItem::new("bash").into(),
+            MenuItem::new("fish").checked(true).into(),
+            MenuEntry::Separator,
+            MenuItem::new("Settings…").into(),
+        ]
+    }
+
+    /// An open dropdown: its trigger reads expanded and offers expand and
+    /// collapse; the menu holds menu items, the checked one checkable and
+    /// checked; down moves the active descendant; the separator is no
+    /// node; an item keeps its node as the rows are rebuilt, its element id
+    /// its key's. (An open menu's entries can't change; each opening is a
+    /// new menu view, whose nodes are new, as a new popup's are.)
+    #[test]
+    fn an_open_menu_reads_its_items_and_highlight() {
+        let dropdown = shared(None::<gpui::Entity<DropdownMenu>>);
+        let slot = dropdown.clone();
+        let (_, cx) = open(move |_, _, cx| {
+            let menu = slot
+                .borrow_mut()
+                .get_or_insert_with(|| {
+                    cx.new(|_| {
+                        DropdownMenu::new(
+                            |trigger: &DropdownTrigger, _: &mut Window, _: &mut App| {
+                                Button::new("profiles", "Profiles").dropdown(trigger)
+                            },
+                            entries(),
+                        )
+                    })
+                })
+                .clone();
+            div().child(menu).into_any_element()
+        });
+        let menu = dropdown.borrow().clone().expect("drawn");
+        let tree = A11yTree::read(cx);
+        let trigger = tree.find(Role::Button, "Profiles");
+        assert_eq!(trigger.expanded, Some(false));
+        assert!(trigger.offers("Expand") && trigger.offers("Collapse"));
+
+        cx.update(|window, cx| menu.update(cx, |menu, cx| menu.open(window, cx)));
+        let tree = A11yTree::read(cx);
+        assert_eq!(tree.find(Role::Button, "Profiles").expanded, Some(true));
+        let list = tree.with_role(Role::Menu);
+        assert_eq!(list.len(), 1);
+        let items: Vec<String> = tree.descendants_of(list[0]).iter().map(|node| format!("{} {}", node.role, node.name())).collect();
+        assert_eq!(items, ["MenuItem bash", "MenuItemCheckBox fish", "MenuItem Settings…"]);
+        assert_eq!(tree.find(Role::MenuItemCheckBox, "fish").checked(), Some(true));
+        assert_eq!(tree.find(Role::MenuItem, "Settings…").set(), Some((3, 3)));
+        let fish_id = tree.find(Role::MenuItemCheckBox, "fish").id.clone();
+
+        cx.simulate_keystrokes("down");
+        let tree = A11yTree::read(cx);
+        assert_eq!(tree.active_descendant().map(|node| node.name().to_string()), Some("bash".into()));
+        cx.simulate_keystrokes("down");
+        let tree = A11yTree::read(cx);
+        assert_eq!(tree.active_descendant().map(|node| node.name().to_string()), Some("fish".into()));
+        // The rows were rebuilt with the highlight; each kept its node.
+        let fish = tree.find(Role::MenuItemCheckBox, "fish");
+        assert_eq!(fish.id, fish_id);
+        // Its element id is its key's, not its place's.
+        assert_eq!(fish.element_id.as_deref(), Some("Name(\"ui-menu-item-fish\")"));
+    }
+}
+
 mod tabs {
     use super::*;
     use brindle_ui::{TabList, TabTrigger};

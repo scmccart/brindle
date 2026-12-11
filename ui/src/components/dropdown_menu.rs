@@ -50,7 +50,34 @@ pub fn trigger_key_opens(key: &str, modifiers: Modifiers, is_held: bool) -> bool
         || (key == "down" && !modifiers.modified() && !is_held)
 }
 
-type TriggerBuilder = Box<dyn Fn(bool, &mut Window, &mut App) -> AnyElement + 'static>;
+/// What the trigger builder is told: whether the menu is open, and how to
+/// open or close it, for a trigger that answers assistive technology's
+/// expand and collapse requests ([`Button::dropdown`]).
+///
+/// [`Button::dropdown`]: crate::components::Button::dropdown
+#[derive(Clone)]
+pub struct DropdownTrigger {
+    pub open: bool,
+    request: OpenRequest,
+}
+
+/// Opens (`true`) or closes the menu.
+type OpenRequest = Rc<dyn Fn(bool, &mut Window, &mut App) + 'static>;
+
+impl DropdownTrigger {
+    /// Opens the menu (`true`) or closes it (`false`).
+    pub fn request(&self, open: bool, window: &mut Window, cx: &mut App) {
+        (self.request)(open, window, cx);
+    }
+
+    /// A trigger state for a builder called outside a dropdown (a test, a
+    /// gallery row): its requests do nothing.
+    pub fn inert(open: bool) -> Self {
+        Self { open, request: Rc::new(|_, _, _| {}) }
+    }
+}
+
+type TriggerBuilder = Box<dyn Fn(&DropdownTrigger, &mut Window, &mut App) -> AnyElement + 'static>;
 
 /// A dropdown menu and its trigger.
 pub struct DropdownMenu {
@@ -68,9 +95,9 @@ impl EventEmitter<MenuEvent> for DropdownMenu {}
 
 impl DropdownMenu {
     /// A dropdown of `entries` whose trigger `trigger` builds, given
-    /// whether the menu is open.
+    /// whether the menu is open and how to open it ([`DropdownTrigger`]).
     pub fn new<E: IntoElement>(
-        trigger: impl Fn(bool, &mut Window, &mut App) -> E + 'static,
+        trigger: impl Fn(&DropdownTrigger, &mut Window, &mut App) -> E + 'static,
         entries: impl IntoIterator<Item = impl Into<MenuEntry>>,
     ) -> Self {
         Self {
@@ -198,7 +225,22 @@ impl DropdownMenu {
 
 impl Render for DropdownMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let trigger = (self.trigger)(self.overlay.is_open(), window, cx);
+        let dropdown = cx.entity().downgrade();
+        let state = DropdownTrigger {
+            open: self.overlay.is_open(),
+            request: Rc::new(move |open, window, cx| {
+                dropdown
+                    .update(cx, |dropdown, cx| {
+                        set_modality(window, Modality::Keyboard, cx);
+                        match open {
+                            true => dropdown.open(window, cx),
+                            false => dropdown.close(window, cx),
+                        }
+                    })
+                    .ok();
+            }),
+        };
+        let trigger = (self.trigger)(&state, window, cx);
         // The trigger's bounds each frame, for placing the menu. Recorded
         // without a notify, since this runs while the frame is drawn; a
         // trigger that moved under an open menu moves the menu and asks for
@@ -257,7 +299,7 @@ mod tests {
                 MenuEntry::Separator,
                 MenuItem::new("Settings…").into(),
             ];
-            let mut dropdown = DropdownMenu::new(|_, _, _| div().w(gpui::px(40.)).h(gpui::px(20.)).child("⌄"), entries);
+            let mut dropdown = DropdownMenu::new(|_: &DropdownTrigger, _: &mut Window, _: &mut App| div().w(gpui::px(40.)).h(gpui::px(20.)).child("⌄"), entries);
             if named {
                 dropdown.set_hit_targets(|ix| format!("menu-item:{ix}").into());
             }

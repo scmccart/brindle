@@ -133,7 +133,7 @@ pub use command::{
 pub use context_menu::{ContextMenu, ContextMenuTarget};
 pub use dialog::{Dialog, dialog_width};
 pub use diff::{COPY_DIFF, Diff};
-pub use dropdown_menu::{DropdownMenu, trigger_key_opens};
+pub use dropdown_menu::{DropdownMenu, DropdownTrigger, trigger_key_opens};
 pub use empty::Empty;
 pub use field::FieldError;
 pub use context::{CONTEXT_TITLE, COST, ContextLimit, ContextUsage, ContextValues};

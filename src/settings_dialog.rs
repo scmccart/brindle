@@ -1729,7 +1729,7 @@ impl Render for SettingsDialog {
             .cursor(CursorStyle::Arrow)
             .text_sm()
             .child(
-                Dialog::new()
+                Dialog::new("settings-dialog", "Settings")
                     .title("Settings")
                     .w(px(760.0))
                     .h(px(460.0))

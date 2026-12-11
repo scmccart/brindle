@@ -303,7 +303,8 @@ impl Combobox {
             self.trigger.map(|bounds| bounds.size.width),
             SELECT_MENU_MIN_WIDTH.to_pixels(window.rem_size()),
         );
-        let panel = cx.new(|cx| ComboboxPanel::new(command, width, cx));
+        let name = self.search_placeholder.clone();
+        let panel = cx.new(|cx| ComboboxPanel::new(command, width, name, cx));
         self._picks = Some(cx.subscribe_in(&panel, window, |this, _, event: &PanelEvent, window, cx| {
             let PanelEvent::Picked(key) = event;
             // Close first, so focus is back on the trigger when the owner
@@ -488,6 +489,9 @@ enum PanelEvent {
 struct ComboboxPanel {
     command: Entity<Command>,
     width: Pixels,
+    /// The panel's name for assistive technology: the search's
+    /// placeholder.
+    name: SharedString,
     _events: Subscription,
 }
 
@@ -507,7 +511,7 @@ impl FocusStops for ComboboxPanel {
 }
 
 impl ComboboxPanel {
-    fn new(command: Entity<Command>, width: Pixels, cx: &mut Context<Self>) -> Self {
+    fn new(command: Entity<Command>, width: Pixels, name: SharedString, cx: &mut Context<Self>) -> Self {
         let events = cx.subscribe(&command, |_, command, event: &CommandEvent, cx| match *event {
             // The index is the command list's, valid in this update only.
             CommandEvent::Confirmed(ix) => {
@@ -519,14 +523,14 @@ impl ComboboxPanel {
             // to dismiss): close without a change.
             CommandEvent::Cancelled => cx.emit(DismissEvent),
         });
-        Self { command, width, _events: events }
+        Self { command, width, name, _events: events }
     }
 }
 
 impl Render for ComboboxPanel {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         // <PopoverContent className="w-[--trigger-width] p-0"><Command>…
-        PopoverContent::new().p_0().w(self.width).child(self.command.clone())
+        PopoverContent::new("ui-combobox-panel", self.name.clone()).p_0().w(self.width).child(self.command.clone())
     }
 }
 

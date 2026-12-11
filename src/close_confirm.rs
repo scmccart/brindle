@@ -93,7 +93,7 @@ impl Render for CloseConfirm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lines = self.text.lines.iter().map(|line| div().text_sm().child(line.clone()));
         div().track_focus(&self.focus).child(
-            Dialog::new()
+            Dialog::new("close-confirm", self.text.title.clone())
                 .title(self.text.title.clone())
                 .child(div().flex().flex_col().gap_1().children(lines))
                 .footer(
