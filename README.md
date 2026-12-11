@@ -1045,8 +1045,14 @@ never cut.
   attaches the highlighted file as a link and takes the `@` word out of the
   text, a click on a row does the same, and escape closes the list. Hidden
   files show only when what you type starts with `.`, and `.git`,
-  `node_modules`, `target` and the like are never listed; `.gitignore` isn't
-  read. An address such as `me@example.com` lists nothing, and a prompt
+  `node_modules`, `target` and the like are never listed. What the
+  project's ignore files leave out isn't listed either, as `git` and `rg`
+  would leave it out: in a git repository each directory's `.gitignore`
+  (the repository's root's too, when the agent works in a subdirectory)
+  and `.git/info/exclude`, and `.ignore` (in the agent's directory and
+  below, and in a repository up to its root), which wins over `.gitignore`. Your global excludes file isn't read, and an ignore file
+  over 256 KiB is passed over. Attach File still takes an ignored file.
+  An address such as `me@example.com` lists nothing, and a prompt
   sent with an `@` word you didn't choose from the list is sent as typed.
 - **Dropping files** on an agent zone attaches them. A file that is an
   image by its bytes (whatever its name) is attached as an image, wherever
