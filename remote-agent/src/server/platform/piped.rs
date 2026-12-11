@@ -28,7 +28,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use brindle_term_core::directory::normal_dir;
@@ -209,13 +209,36 @@ pub fn agent_dir(
     let usable = |path: &Path| absolute(path) && is_dir(path);
     let wanted = cwd
         .filter(|cwd| !cwd.is_empty())
-        .map(|cwd| expand_home(cwd, home))
+        .map(|cwd| expand_home_in(cwd, home, style))
         .filter(|wanted| usable(wanted));
     let chosen = match fallback {
         Fallback::Home => wanted.or_else(|| home.filter(|home| usable(home)).map(Path::to_path_buf)),
         Fallback::Refuse => wanted,
     };
     chosen.map(|dir| normal_dir(&dir.to_string_lossy(), style))
+}
+
+/// [`expand_home`], with `~/rest` joined by `style`'s separator rather
+/// than the host's: `Path::join` on a Windows host would put a `\` into a
+/// POSIX path, where it is part of a name. A `rest` with a root replaces
+/// `home`, as `Path::join` has it.
+fn expand_home_in(cwd: &str, home: Option<&Path>, style: PathStyle) -> PathBuf {
+    let (Some(rest), Some(home)) = (cwd.strip_prefix("~/"), home) else {
+        return expand_home(cwd, home);
+    };
+    if Path::new(rest).has_root() {
+        return home.join(rest);
+    }
+    let (separator, separators): (char, &[char]) = match style {
+        PathStyle::Posix => ('/', &['/']),
+        PathStyle::Windows => ('\\', &['\\', '/']),
+    };
+    let mut joined = home.to_string_lossy().into_owned();
+    if !joined.ends_with(separators) {
+        joined.push(separator);
+    }
+    joined.push_str(rest);
+    PathBuf::from(joined)
 }
 
 /// What [`agent_dir`] does with a directory that isn't usable (OpenSpec
@@ -396,6 +419,27 @@ mod tests {
         // A link's parent is the file system's to resolve.
         assert_eq!(agent(Some("/home/u/link/.."), home, &dirs).as_deref(), Some("/home/u/link/.."));
         assert_eq!(agent(Some("~/"), home, &dirs).as_deref(), Some("/home/u"));
+        // `~` is joined in the host's style, whatever host runs this.
+        let windows_home = |cwd: &str| {
+            agent_dir(Some(cwd), Some(Path::new(r"C:\Users\u")), Fallback::Refuse, PathStyle::Windows, |_| true, |_| true)
+        };
+        assert_eq!(windows_home("~/src/api").as_deref(), Some(r"C:\Users\u\src\api"));
+        assert_eq!(windows_home("~/").as_deref(), Some(r"C:\Users\u"));
+    }
+
+    #[test]
+    fn a_home_is_joined_by_its_styles_separator() {
+        let home = Some(Path::new("/home/u"));
+        assert_eq!(expand_home_in("~/src", home, PathStyle::Posix), PathBuf::from("/home/u/src"));
+        assert_eq!(expand_home_in("~/", home, PathStyle::Posix), PathBuf::from("/home/u/"));
+        assert_eq!(expand_home_in("~/src", Some(Path::new("/")), PathStyle::Posix), PathBuf::from("/src"));
+        assert_eq!(expand_home_in("~//etc", home, PathStyle::Posix), PathBuf::from("/etc"));
+        assert_eq!(expand_home_in("~", home, PathStyle::Posix), PathBuf::from("/home/u"));
+        assert_eq!(expand_home_in("~/src", None, PathStyle::Posix), PathBuf::from("~/src"));
+        assert_eq!(
+            expand_home_in("~/src", Some(Path::new(r"C:\Users\u")), PathStyle::Windows),
+            PathBuf::from(r"C:\Users\u\src")
+        );
     }
 
     // --- creation ----------------------------------------------------------

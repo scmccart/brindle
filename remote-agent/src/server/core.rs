@@ -672,7 +672,6 @@ impl<L: EventLoop> Core<L> {
 mod tests {
     use super::*;
     use crate::server::dir::tests::TempDir;
-    use brindle_term_core::shell_integration::PathStyle;
 
     /// A core in a fresh directory that runs, as far as its peer check is
     /// concerned, as `identity`.
@@ -1058,6 +1057,7 @@ mod tests {
 
         use brindle_remote_protocol::client as c1;
         use brindle_remote_protocol::holder::{self as h1, SessionMeta, ToHolder};
+        use brindle_term_core::shell_integration::PathStyle;
 
         const SESSION: SessionId = 1;
 
