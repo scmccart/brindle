@@ -81,7 +81,8 @@ rule, not a convenience.
     decides whether a focused control shows its ring. Only the keystroke
     observer that `brindle_ui::init` registers sets it back to keyboard
     after a pointer press, so an app that skips `init` loses its rings
-    after the first click. `FocusRing` draws the ring, for an app's own
+    after the first click. A modifier pressed and let go alone (the ctrl
+    of a ctrl-click) doesn't count. `FocusRing` draws the ring, for an app's own
     focusable element too.
   - `hit_targets`: the bounds a window's named elements were painted at in
     its last frame, for a test hook that presses an element by name. Off
