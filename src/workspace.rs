@@ -3436,6 +3436,12 @@ impl Workspace {
     }
 }
 
+/// The notice line (the config line and transient notices): a status
+/// holding the notice's text.
+pub fn notice_semantics(line: &SharedString) -> Semantics {
+    Semantics::new(Role::Status).name(line.clone())
+}
+
 /// The strip's tab list's name.
 pub const TABS: &str = "Tabs";
 
@@ -3992,6 +3998,8 @@ impl Render for Workspace {
             .when_some(config_line, |d, line| {
                 d.child(
                     div()
+                        .id("notice-line")
+                        .semantics(&notice_semantics(&line))
                         .flex()
                         .flex_none()
                         .items_center()

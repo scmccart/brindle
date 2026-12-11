@@ -594,6 +594,8 @@ pub struct TextInput {
 pub enum InputNode {
     /// The input's own element: a text input node, the focused one.
     Own,
+    /// As `Own`, a search input node (a find bar's query).
+    Search,
     /// An element of the owner's around the input, which tracks the same
     /// focus handle and carries the node (a command list's combobox, whose
     /// options must be inside the focused node to be its active
@@ -602,10 +604,16 @@ pub enum InputNode {
 }
 
 /// A single-line input's node: named by its owner, its value the text, the
-/// placeholder kept apart.
-pub fn text_input_semantics(name: Option<&SharedString>, text: &str, placeholder: &SharedString) -> Semantics {
+/// placeholder kept apart; a search input's role for [`InputNode::Search`].
+/// `None` for [`InputNode::Host`], whose owner carries the node.
+pub fn text_input_semantics(node: InputNode, name: Option<&SharedString>, text: &str, placeholder: &SharedString) -> Option<Semantics> {
+    let role = match node {
+        InputNode::Own => Role::TextInput,
+        InputNode::Search => Role::SearchInput,
+        InputNode::Host => return None,
+    };
     let placeholder = Some(placeholder.clone()).filter(|placeholder| !placeholder.is_empty());
-    Semantics::new(Role::TextInput).maybe_name(name.cloned()).text(SharedString::from(text.to_string()), placeholder)
+    Some(Semantics::new(role).maybe_name(name.cloned()).text(SharedString::from(text.to_string()), placeholder))
 }
 
 impl EventEmitter<TextInputEvent> for TextInput {}
@@ -657,6 +665,12 @@ impl TextInput {
     /// Leaves the node to the owner ([`InputNode::Host`]).
     pub fn hosted(mut self) -> Self {
         self.node = InputNode::Host;
+        self
+    }
+
+    /// Makes its node a search input ([`InputNode::Search`]).
+    pub fn search(mut self) -> Self {
+        self.node = InputNode::Search;
         self
     }
 
@@ -949,12 +963,9 @@ impl Render for TextInput {
             .on_mouse_move(cx.listener(Self::mouse_move))
             .child(TextInputElement { input: cx.entity() });
         // A fixed id: the entity's view scopes it.
-        match self.node {
-            InputNode::Own => input
-                .id("ui-text-input")
-                .semantics(&text_input_semantics(self.name.as_ref(), self.state.text(), &self.placeholder))
-                .into_any_element(),
-            InputNode::Host => input.into_any_element(),
+        match text_input_semantics(self.node, self.name.as_ref(), self.state.text(), &self.placeholder) {
+            Some(semantics) => input.id("ui-text-input").semantics(&semantics).into_any_element(),
+            None => input.into_any_element(),
         }
     }
 }
@@ -1101,6 +1112,18 @@ impl Element for TextInputElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An input's own node is a text or search input with its text and
+    /// placeholder; a hosted one has none.
+    #[test]
+    fn an_inputs_node_follows_who_carries_it() {
+        let (name, placeholder) = (SharedString::from("Find"), SharedString::from("Find"));
+        let own = text_input_semantics(InputNode::Own, Some(&name), "abc", &placeholder).expect("a node");
+        assert_eq!((own.role, own.name.as_deref()), (Role::TextInput, Some("Find")));
+        let search = text_input_semantics(InputNode::Search, Some(&name), "", &placeholder).expect("a node");
+        assert_eq!(search.role, Role::SearchInput);
+        assert_eq!(text_input_semantics(InputNode::Host, Some(&name), "", &placeholder), None);
+    }
 
     /// A state with the cursor at the `|` in `marked`.
     fn at(marked: &str) -> EditState {

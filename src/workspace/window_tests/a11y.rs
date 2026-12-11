@@ -107,6 +107,57 @@ fn a_focused_terminal_is_the_focused_named_region() {
     assert_eq!((focused.name(), focused.description.as_deref()), ("Terminal build", Some("running")));
 }
 
+/// `The find bar counts matches`: the bar is a search group named `Find`
+/// holding a search input named `Find`, its named buttons, and a status
+/// reading `3 of 12` on the third of twelve matches.
+#[test]
+fn the_find_bars_count_is_a_status() {
+    let mut w = Window::new(SHELL);
+    w.feed(b"\x1b[2J\x1b[H");
+    for _ in 0..12 {
+        w.feed(b"foo\r\n");
+    }
+    w.action("find");
+    w.send("foo");
+    w.cx.executor().advance_clock(std::time::Duration::from_millis(500));
+    w.settle();
+    let index = |w: &mut Window| {
+        let find = w.line("find").expect("a find line");
+        assert!(find.contains(" count=12 "), "{find}");
+        find.split(' ').find_map(|field| field.strip_prefix("index=")).map(str::to_string).unwrap_or_default()
+    };
+    for _ in 0..12 {
+        if index(&mut w) == "3" {
+            break;
+        }
+        w.action("find_next");
+    }
+    assert_eq!(index(&mut w), "3");
+
+    let tree = w.tree();
+    let bar = tree.find(Role::Search, "Find");
+    let inside = tree.descendants_of(bar);
+    assert!(inside.iter().any(|node| node.is(Role::SearchInput) && node.name() == "Find"), "{}", tree.outline());
+    for name in ["Match case", "Regular expression", "Next match", "Previous match", "Close find bar"] {
+        assert!(inside.iter().any(|node| node.name() == name), "no {name}: {}", tree.outline());
+    }
+    let status: Vec<&str> = inside.iter().filter(|node| node.is(Role::Status)).map(|node| node.name()).collect();
+    assert_eq!(status, ["3 of 12"]);
+}
+
+/// `A config error is shown`: a reload of a file with a finding shows the
+/// notice line, a status whose text is the line's.
+#[test]
+fn a_failed_reloads_notice_is_a_status() {
+    let mut w = Window::new(SHELL);
+    let tree = w.tree();
+    assert!(tree.with_role(Role::Status).is_empty(), "no notice yet: {}", tree.outline());
+    w.rewrite_config(&format!("theme = \"tokyonight\"\n{SHELL}"));
+    let line = w.cx.update(|_, cx| Settings::get(cx).config_line.clone()).expect("a config line");
+    let tree = A11yTree::read(w.cx);
+    tree.find(Role::Status, &line);
+}
+
 /// `Tab menu from a screen reader`: every tab offers the context-menu
 /// action, and its request opens that tab's menu, not the active one's
 /// (gpui 0.3.0 can't send the action to a test window, so the test asks

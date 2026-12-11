@@ -18,6 +18,7 @@ use gpui::{
 use crate::actions::*;
 use crate::terminal::search::{self, COUNT_CAP, Count, SearchOptions, Step, VisibleMatches};
 use crate::terminal_view::TerminalView;
+use brindle_ui::a11y::{Role, Semantic as _, Semantics};
 use brindle_ui::{
     ActiveTheme as _, Button, ButtonSize, ButtonVariant, Icon, Input, Separator, TextInput, TextInputEvent, Toggle,
     ToggleSize, Tooltip, TooltipFor as _,
@@ -96,7 +97,7 @@ impl TerminalView {
                 (search::view_bottom(&term), term.grid().display_offset())
             };
             let last = self.last_find.clone().unwrap_or_default();
-            let query = cx.new(|cx| TextInput::new(&last.query, cx).with_placeholder("Find").with_name("Find"));
+            let query = cx.new(|cx| TextInput::new(&last.query, cx).with_placeholder("Find").with_name(FIND).search());
             let changed = cx.subscribe(&query, |this, _, _: &TextInputEvent, cx| this.research(cx));
             self.find = Some(FindBar {
                 query,
@@ -395,10 +396,18 @@ impl TerminalView {
         let close = button("find-close", Icon::X, "Close find bar")
             .tooltip_with(tip("Close", Box::new(FindClose)))
             .on_click(cx.listener(|this, _, w, cx| this.close_find_bar(w, cx)));
+        // The count's status node, while it has something to say.
+        let spoken = match_count_text(bar.invalid, bar.regex.is_some(), bar.count);
+        let count = div().flex_none().text_xs().text_color(status.1).child(status.0);
+        let count = match spoken {
+            Some(spoken) => count.id("find-count").semantics(&Semantics::new(Role::Status).name(spoken)).into_any_element(),
+            None => count.into_any_element(),
+        };
 
         Some(
             div()
                 .id("find-bar")
+                .semantics(&Semantics::new(Role::Search).name(FIND))
                 .key_context("FindBar")
                 .occlude()
                 .on_mouse_down(
@@ -434,7 +443,7 @@ impl TerminalView {
                 // The field's ring marks focus; the input clips a long query
                 // and scrolls it to keep the caret in view.
                 .child(Input::new(&bar.query).invalid(bar.invalid).flex_1().min_w_0().h_8().overflow_hidden())
-                .child(div().flex_none().text_xs().text_color(status.1).child(status.0))
+                .child(count)
                 .child(Separator::vertical().h_4().mx_0p5())
                 .child(inert("find-case-press", case.into_any_element()))
                 .child(inert("find-regex-press", regex.into_any_element()))
@@ -443,5 +452,49 @@ impl TerminalView {
                 .child(inert("find-close-press", close.into_any_element()))
                 .into_any_element(),
         )
+    }
+}
+
+/// The find bar's name, and its query's.
+pub const FIND: &str = "Find";
+
+/// What the bar's count says to a screen reader: `3 of 12` for the third
+/// match of twelve, `12 matches` while none is focused, `at least` when
+/// counting stopped at the cap; `None` with no query.
+pub fn match_count_text(invalid: bool, searching: bool, count: Option<Count>) -> Option<SharedString> {
+    if invalid {
+        return Some("Invalid regex".into());
+    }
+    if !searching {
+        return None;
+    }
+    let text = match count {
+        None => "Counting".to_string(),
+        Some(Count { total: 0, .. }) => "No results".to_string(),
+        Some(Count { total, capped, index }) => {
+            let total = if capped { format!("at least {total}") } else { total.to_string() };
+            match index {
+                Some(index) => format!("{index} of {total}"),
+                None => format!("{total} matches"),
+            }
+        }
+    };
+    Some(text.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_count_reads_as_words() {
+        let count = |total, capped, index| Some(Count { total, capped, index });
+        assert_eq!(match_count_text(false, true, count(12, false, Some(3))).as_deref(), Some("3 of 12"));
+        assert_eq!(match_count_text(false, true, count(12, false, None)).as_deref(), Some("12 matches"));
+        assert_eq!(match_count_text(false, true, count(1000, true, Some(1))).as_deref(), Some("1 of at least 1000"));
+        assert_eq!(match_count_text(false, true, count(0, false, None)).as_deref(), Some("No results"));
+        assert_eq!(match_count_text(false, true, None).as_deref(), Some("Counting"));
+        assert_eq!(match_count_text(false, false, None), None);
+        assert_eq!(match_count_text(true, true, None).as_deref(), Some("Invalid regex"));
     }
 }
