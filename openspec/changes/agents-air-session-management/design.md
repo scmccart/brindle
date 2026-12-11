@@ -1,0 +1,435 @@
+# Design
+
+## Context
+
+See proposal.md for why. Written 2026-12-11 against `main` at `2ae31a54`, while the user was away: every open question is decided as recommended (decisions below) and the user-facing calls are listed again under "Open questions for the user". The decisions are also kept in `~/.cache/claude-tasks/brindle/agents-air-session-management/decisions.md`.
+
+This design rests on:
+
+- **The AIR docs**, read 2026-12-11 from both main branches:
+  - claude-agent-acp (`docs/air-extensions.md`, "Session index", "Session fork point", "Session rewind"):
+    - `sessionIndex` is declared by the client. The agent then lists `sessionIndex`, `sessionBatchGet`, `sessionArchive`, `sessionRename`, `sessionListSubscribe` and `sessionWorktrees` in its `initialize` answer's `_meta.jetbrains.air.capabilities`, on v1 and v2.
+    - `session/list` takes `_meta.jetbrains.air.list {limit, includeWorktrees, archived}`: `limit` defaults to 50, clamped to 200; `archived` is `"unarchived"` (default), `"archived"` or `"all"`. Rows are ordered by last prompt, then id. Each row's `_meta.jetbrains.air` always holds `archived`, and, when known, `lastPromptAt`, `model`, `forkedFrom`, `agentWorktree`, `state` (`running`, `idle`, `requires_action`, `error`) and `lastTurnEndedAt`, plus `cost` for a session this connection ran.
+    - `_session/rename {sessionId, title}` and `_session/archive`/`_session/unarchive {sessionId}` answer `{}`. Both work on a session that isn't loaded, are idempotent, and answer `-32002` for an unknown one. Archiving a session loaded on this connection cancels its turn and closes it. The archive state is the `[archived] ` title prefix.
+    - `sessionRewind` is declared by the client, ACP v1 only. Each `cursor_update` then carries `{fork, rewind}` capabilities, except a cursor before the newest compaction.
+    - `_session/rewind {sessionId, cursorId}` answers `{rewound: true}` or `{rewound: false, reason}`, the reason one of `busy`, `backgroundWork`, `beforeCompaction`, `providerRefused` or `persistFailed`. A cursor it doesn't hold is `-32602`; an unknown session `-32002`. No file is reverted, and the first user message has no cursor.
+    - `session/fork` takes a `cursorId` (rejecting one from a rewound part), or AIR's `fork` record naming an agent message. The fork runs once answered.
+    - `session/delete` deletes for good for a `sessionIndex` client.
+  - codex-acp (`docs/air-extensions.md`, the same sections; `docs/session-cursors.md`):
+    - The same index, with its own differences. `limit` is clamped to 100. A row's `state` is set only for a thread this adapter loaded, and adds `reviewing`. There is no `cost`.
+    - Rename of an archived thread fails (`-32600`, `data.reason: "archived"`). `session/load` and `session/resume` of an archived thread fail. Unarchive moves `updatedAt`.
+    - Rewind's reasons are `busy`, `backgroundWork` and `providerRefused`.
+    - ACP v1 clients get cursors only when they declare `clientCapabilities.session.cursors`. A cursor `before:<turnId>` sits before each turn but the first that starts with a visible user message. Live v1 cursors are anchored `after` the last entity the client holds; replayed ones `before` the user message. An end cursor `after:<turnId>` is announced too.
+    - `session/fork` takes a `cursorId` or none ("the latest history it can copy").
+- **ACP's session cursors RFD** (unstable; schema crate 1.22.0 behind `unstable_session_cursors` and `unstable_session_fork`, which Brindle doesn't enable):
+  - `cursor_update {cursorId, capabilities?, anchor?, _meta?}`. `capabilities` omitted keeps the earlier ones, `null` clears them, and an object replaces them. `anchor` is required on a cursor's first update and never changes.
+  - An anchor is `{type, <id>, position}`. `type` is one of `user_message`, `agent_message`, `agent_thought`, `session_message`, `tool_call` or `compaction`, naming a `messageId`, `toolCallId` or `compactionId`. `position` is `before` or `after`; any other value can't be placed.
+  - `session/fork {sessionId, cwd, mcpServers, cursorId?}` answers a new `sessionId`.
+- **Brindle today** (`main` at `2ae31a54`):
+  - `acp/v1/encode.rs` declares AIR `["diffPatch","sessionFailure","recommendedValue","loadReplayEnd"]`, `session.compaction` and `session.promptSuggestions`. `prompt_suggestions_update` is read by hand from the raw JSON (`agents-air-extensions` decision 8).
+  - `acp/v1/decode.rs` reads `user_message_chunk` and `agent_message_chunk` through the schema crate's `ContentChunk`, keeping only the content. Tool calls keep their `call` id, and compactions their `compaction` id.
+  - `Entry::User { text, attachments }`. `Conversation { id, cwd, continuation, title, usage, retitle, details }`. `Event::Cleared { through }` cuts a log's head (`agents-clear-rename`).
+  - `AGENT_LIST`/`AGENT_CONVERSATIONS` list one directory, at most 256 rows a reply (`agents-session-list`). The palette shows rows as `title  ago · open` (`src/agent/conversations.rs`, `PaletteRow.detail`), with "More…" as its last row.
+  - `/rename` routes (`agents-clear-rename` decision 7): `Title` through `AGENT_SET_TITLE`, or `AgentCommand`.
+  - `brindle-ui`'s `Message` has always-shown footer actions, following the reference's `MessageActions` (`ui/src/components/message.rs`).
+  - Client message numbers run to `AGENT_CLEAR` 69 and core numbers to `DIRS` 47. `WELCOME` has `find_files`, `find_dirs` and `clear`.
+- **No capture holds any of this traffic**: no `cursor_update`, no `session/fork`, no `_session/*` request, no `session/list` with the index. The fixtures in `remote-agent/tests/fixtures/acp/` cover the list without AIR (`*-list.log`) and two sessions on one connection (`*-two-sessions.log`). The capture requests below fill the gap.
+
+## Goals / Non-Goals
+
+**Goals:**
+- Rewind and fork a conversation at a user message with either adapter. Fork a whole conversation with any agent that offers `session/fork`.
+- Keep Brindle's log the agent's conversation: a rewind cuts both.
+- Say every refusal on the zone it belongs to, in words a person reads (`railway R6`).
+- Show and tidy the conversations an agent indexes (state, archived, rename) without keeping a list on the server.
+- Every decision is a pure function or a GPUI-free model with unit tests. The reducer stays pure (`fcis R1`–`R3`).
+
+**Non-Goals:**
+- `_session/list/subscribe` and `_session/batch_get` (decision 9).
+- AIR's `fork` record by agent message id (decision 5).
+- `includeWorktrees`: Brindle lists one directory (the user's rule, `agents-session-list`).
+- Deleting (`session/delete`); `sessionWriterGuard`; `sessionTranscriptText`.
+- Showing `cost`, `model`, `forkedFrom` or `agentWorktree` (decision 11).
+- ACP v2's forms: `agents-acp-v2` maps v2 cursors and fork onto the points and requests added here.
+- Rewind or fork while a turn runs.
+
+## Layer map
+
+| Part | Kind | Crate and module |
+| --- | --- | --- |
+| `Point`, `PointUse`, `Entry::User.point`, `Conversation.fork`, `Event::{Pointed, Rewound}`; fold, page, replay, encodings, fuzz | pure, shared contract | `brindle-transcript` (`event.rs`, `fold.rs`, `page.rs`, `fuzz.rs`) |
+| `AGENT_REWIND` 70, `AGENT_FORK` 71, `AGENT_ARCHIVE` 72, `AGENT_RENAME` 73, `AGENT_FORKED` 48; `AgentList.archived`, `AgentConversations.index`, `ListedConversation.{archived, state, prompted}`, `Welcome::manage`; `RowState` | codec, shared contract | `brindle-remote-protocol` (`client.rs`) |
+| The agent's AIR capabilities read from `initialize`; a list row's AIR record; `RewindAnswer` | pure, whole module | `brindle-remote-agent`, `acp/air.rs` |
+| `cursor_update`, a chunk's `messageId` (by hand from the raw JSON); `session/fork`, `_session/rewind`, `_session/archive`, `_session/unarchive`, `_session/rename`; `session/list`'s `_meta`; `sessionCapabilities.fork` | decoder and encoder | `acp/v1/decode.rs`, `acp/v1/encode.rs` |
+| `forms::{Cursor, Anchor, Listed.index}`, `Request::{Rewind, Fork, Archive, Rename}`, `Initialized.{air, forks}` | forms | `acp/forms.rs`, `acp/dialect.rs` |
+| Placing cursors; the anchors map; rewind, fork, archive and rename steps and refusals; `Purpose::{Rewind, Fork, Archive, Rename}` | pure (the reducer) | `acp/reduce/` (new `cursors.rs`, `rewind.rs`, `fork.rs`; `list.rs`, `rename.rs`), `acp/rpc.rs` |
+| Bounds of cursor ids and points | pure | `acp/limits.rs` |
+| The anchors map and a rewind out, in the checkpoint | pure | `acp/checkpoint/state.rs` |
+| The four requests' handlers, `AGENT_FORKED` on the asking client's connection | shell (core loop handler) | `remote-agent/src/server/core/` (the agent request handlers), `policy.rs` |
+| The fake agent's cursors, fork, rewind and index | test support | `remote-agent/src/fake_acp/` |
+| Which user entries show Rewind and Fork; the rewind confirmation's words; a refusal's words; the restored draft; the palette's state words, archived stage and actions; `rename_target`, `archive_plan` | pure, GPUI-free model | `brindle`: `src/agent/model/` (new `points.rs`), `src/agent/conversations.rs`, `src/agent/commands.rs` |
+| The message actions, the confirmation, the palettes, the requests | shell (entities) | `src/agent/view.rs`, `src/agent/mod.rs`, `src/workspace/conversations.rs`, `src/zone_view.rs`, `src/actions.rs`, `src/remote/` |
+| Icons `undo-2`, `git-fork` | component | `brindle-ui` (`icon.rs`), if missing |
+
+No crate reference changes (`ports R1`–`R3`). ACP names stay in `acp/v1/` and `acp/air.rs` (`ports R14`). Wire envelopes stay in `src/server/client` (`types R9`). No platform code (`ports R4`, `R5`). `acp/air.rs` is already a whole pure module; the new `acp/reduce/` files are reducer code, which is pure.
+
+## Decisions
+
+### 1. What Brindle declares
+
+`initialize` changes in two places:
+- The AIR capabilities become `["diffPatch","sessionFailure","recommendedValue","loadReplayEnd","sessionIndex","sessionRewind"]`.
+- `clientCapabilities.session` gains `"cursors": {}`.
+
+The line stays one hand-written constant with its bytes pinned by a test. `agents-air-codex` adds `planContentDelta` to the same constant, and whichever lands second rebases it.
+
+What each one changes for every Claude and Codex user, whether or not they rewind or archive:
+- **`sessionIndex`:** `session/list` answers in pages (Claude 50, Codex 50 by default) ordered by last prompt, with AIR row records. The palette's "More…" row already pages. Claude's list without the index came as one answer of up to 188 conversations (`agents-session-list` decision 15), so a user now presses More… where they scrolled before. Brindle sends `limit: 100` (decision 8), which both adapters accept.
+- **`sessionIndex` and `session/delete`:** Claude's delete now deletes for good. Brindle never sends it (decision 12).
+- **`sessionRewind` and `session.cursors`:** the agent sends `cursor_update`s. Before this change Brindle's decoder dropped an update kind it didn't know; now it reads them (decision 3).
+- Copilot and Antigravity ignore all three, as ACP requires of unknown capabilities (checked by capture R6).
+
+*Rejected:* declaring per profile or per agent (`agents-air-extensions` decision 1, the user's). *Rejected:* enabling the schema crate's `unstable_session_cursors` and `unstable_session_fork`: an unstable type that changes shape would break the build of a pinned crate. Brindle reads the few fields it needs by hand from the raw JSON, as it reads `prompt_suggestions_update`, and replaces that with the crate's types when they stabilise.
+
+### 2. Reading the agent's declaration
+
+`Initialized` gains `air: AgentAir { index: bool, archive: bool, rename: bool, rewind: bool }`. It is read by `acp/air.rs`'s `agent_capabilities(meta)` from the answer's `_meta.jetbrains.air.capabilities`, an array of strings, at namespace version 1 (`sessionIndex`, `sessionArchive`, `sessionRename`, `sessionRewind`). `Initialized` also gains `forks: bool` from `agentCapabilities.sessionCapabilities.fork`.
+
+Anything else reads as all false: no namespace, another version, or a malformed list (`railway R5`). `archive` and `rename` count only with `index`, as both docs say. Both are kept on the session beside `lists` and in its checkpoint; an older checkpoint reads them as false.
+
+`forks` reaches clients as `Conversation.fork: bool` (omitted when false), as `retitle` does. `air.index` reaches them on `AGENT_CONVERSATIONS` (decision 8). `air.rewind` is not sent: a point's own uses say what it allows.
+
+### 3. Cursors become points on user entries (`types R1`, `R6`)
+
+Brindle keeps a cursor only when it sits right before a user message. That is the one place its two actions act: "rewind to here" removes that message and what follows, and "fork from here" copies what came before it. Every other cursor (an end cursor, a cursor mid-turn, one Brindle can't place) is ignored.
+
+```rust
+// brindle-transcript
+pub struct Point { pub cursor: String, pub uses: PointUse }   // cursor ≤ FIELD_LIMIT, no control characters
+pub enum PointUse { Fork, Rewind, ForkAndRewind }              // a cursor allowing neither is no point
+Entry::User { text, attachments, point: Option<Point> }        // omitted when None
+Event::Pointed { entry: EntryId, point: Option<Point> }        // `{"kind":"pointed","entry":N,"point":{…}}`
+```
+
+`PointUse` rules out a point that allows nothing. A capabilities update that clears both removes the point (`Pointed { point: None }`).
+
+**Anchors.** The reducer keeps `anchors`, the ACP entity ids of the log's entries (`messageId` of user, agent and thought entries, read by hand from each chunk's raw JSON; a tool call's `call`; a compaction's `compaction`), as a bounded map from id to `EntryId`. It is trimmed with the log and checkpointed with the reducer state. It isn't in the transcript, since no client reads it. A chunk run keeps its first chunk's `messageId`; a later chunk with another id in the same run maps that id to the same entry.
+
+**Placement** (pure, `acp/reduce/cursors.rs`, `place(anchor, log, anchors) -> Option<EntryId>`):
+- `before` a user message whose entry the map holds → that user entry.
+- `after` any held entity E → the first user entry after E, provided no entry the map holds lies between E and it. This is the live v1 case: the agent anchors a prompt's cursor after the last entity Brindle holds, and Brindle added the prompt's user entry itself.
+- Anything else → `None`, and the cursor is ignored. That covers an unknown id, another position, `before` an entity that isn't a user message, and `after` an entity with an identified entry before the next user entry.
+
+**Updates.** A cursor's first update places it; later updates of the same `cursorId` change its uses and keep its place (ACP: the anchor never changes). The reducer keeps `cursors: map cursorId → EntryId` beside `anchors` for that, bounded the same way. When a second cursor is placed on an entry that already has a point, the newer replaces it, as codex-acp asks ("the client uses the latest"). A cursor the agent drops after a rewind is removed with its entry (decision 4).
+
+**Replays.** A muted replay's cursors are placed as they come, since the kept log holds the replayed entries (Codex anchors a replayed cursor before the user message). A cursor whose entry was trimmed from the log is ignored.
+
+**Shown** (decision 10): a user entry with a point offers Rewind when its uses include `Rewind` and the agent declared `sessionRewind` and is on ACP v1, and Fork when they include `Fork` and the conversation has `fork`.
+
+*Rejected:* keeping every cursor in the transcript with its raw anchor and placing it in the client. The client would need ACP's anchor forms, which belong to the server's ACP seam (`ports R14`).
+
+### 4. Rewind (`AGENT_REWIND`, `_session/rewind`)
+
+**Request.** `AGENT_REWIND { req, session, entry }` → `OK` once the agent has rewound (after the cut's events), or `ERROR` with why. The reply waits for the agent's answer, as `AGENT_LIST`'s does, so a refusal rides on it. Only the attached client may send it, as `AGENT_RETRY`.
+
+**Refused before sending** (`Refused`, each in words):
+- the agent isn't ready;
+- a turn runs, or a prompt waits in the slot: "stop the agent's turn first";
+- another rewind, clear or fork is out;
+- the entry has no point that allows rewind: "this message can't be rewound to";
+- the agent didn't declare `sessionRewind`.
+
+Brindle never cancels a turn to rewind (the adapters' `busy`). The action isn't offered while a turn runs (decision 10).
+
+**Sending.** `Request::Rewind { session, cursor }` writes `_session/rewind {sessionId, cursorId}` with `Purpose::Rewind { req, entry }`. The phase stays `Ready` with `rewinding: Some(entry)`. Prompts sent meanwhile are queued, as during a clear, and go out after the answer.
+
+**The answer** (`acp/air.rs`'s `rewind_answer(value) -> RewindAnswer`, pure):
+
+```rust
+enum RewindAnswer { Rewound, Refused(RewindRefusal) }
+enum RewindRefusal { Busy, BackgroundWork, BeforeCompaction, ProviderRefused, PersistFailed, Other { reason: String } }
+```
+
+`Other` keeps an unknown reason, at most `FIELD_LIMIT` long, so a newer adapter's reason is still shown. An answer that is neither shape reads as `Refused(Other { reason: "the agent's answer couldn't be read" })`, never as a rewind.
+
+- **`Rewound`** → `Event::Rewound { from: entry }`, then a notice entry: "Rewound the conversation. Files the removed turns changed weren't changed back." Folding `Rewound` drops `from` and every later entry, their points, and the anchors and cursors that name them. It keeps the plans (both adapters keep the task list), the conversation, its options and commands, and the usage (the agent's next `usage_update` corrects it). A page never reaches past the cut. A replay after it has no `rewound`, because the kept log is already cut.
+- **`Refused(r)`** → nothing is cut, and the refusal is answered on the client's request as `ERROR` with its words:
+
+  | Refusal | Words |
+  | --- | --- |
+  | `Busy` | "the agent is busy; try again once it's idle" |
+  | `BackgroundWork` | "background work is running, and rewinding would stop it" |
+  | `BeforeCompaction` | "this message is before the conversation was compacted" |
+  | `ProviderRefused` | "the agent refused to rewind; the conversation is as it was" |
+  | `PersistFailed` | "the agent couldn't save the rewind; the conversation is as it was" |
+  | `Other { reason }` | "the agent didn't rewind: REASON" |
+
+- **A JSON-RPC error** (`-32602` for a cursor the agent no longer holds, `-32002`, an internal error) → no cut. A notice in the log gives the agent's message, and the client gets `ERROR` with it. For `-32602` the point is also removed (`Pointed { point: None }`), since the agent says it no longer holds that cursor.
+- **`authRequired`** (Claude's sign-in case) → the login flow, as for a prompt.
+
+**The rewound text** (client, decision 10): when the asking zone's prompt input is empty, it gets the removed user entry's text, so the person can edit and send it again. Attachments aren't restored, because the cut drops the entry that referred to their kept files.
+
+*Rejected:* not cutting Brindle's log. The zone would show turns the agent no longer has, and a later prompt would read as following them.
+
+### 5. Fork (`AGENT_FORK`, `session/fork`)
+
+**Request.** `AGENT_FORK { req, session, entry? }`: with `entry`, before that user message; without, the whole conversation. It is refused, in words, when:
+- the agent isn't ready;
+- a turn runs, or a rewind, clear or fork is out;
+- the conversation has no `fork`;
+- `entry` has no point that allows fork.
+
+**Sending.** `session/fork {sessionId, cwd, mcpServers: [], cursorId?}`, with `Purpose::Fork { req }`.
+- With an answer whose `sessionId` is a bounded id, the server sends `session/close` for the new session on this connection (every captured agent advertises `close`, `agents-clear-rename`) so this agent stops holding it. It then answers the client `AGENT_FORKED { req, session, conversation: { id, cwd } }`.
+- An error or an unreadable answer is `ERROR` with the agent's words, or "the agent's answer couldn't be read".
+
+The source conversation is untouched: no event, no phase change.
+
+**Opening** (client). `AGENT_FORKED` opens the new conversation as a chosen conversation opens (`agents-session-list` decision 5, `open_plan`). From the zone that asked, whose agent runs, that is `Ask`: Split Right, Split Down or New Tab. The new zone continues the fork with `SPAWN_AGENT { conversation }` in a new agent process (`agents-session-recovery`). Escape at the question leaves the fork unopened, and a notice on the zone says it is under Agent Conversations….
+
+*Rejected:* AIR's `fork` record by agent message id. It places a fork after an agent message, which needs Brindle to keep and send agent message ids. Cursors give the place for both adapters with one mechanism, and are ACP's own form. *Rejected:* running the fork on the source agent's process. One process serves one Brindle session (`agents-clear-rename` decision 1), and the fork needs a zone of its own.
+
+### 6. Archive and unarchive (`AGENT_ARCHIVE`)
+
+`AGENT_ARCHIVE { req, session, conversation, archived: bool }` → `OK` once the agent answers `{}`, or `ERROR`. It is sent to the lister's session (`lister_plan`, a ready zone of the profile or a chooser), and writes `_session/archive` or `_session/unarchive {sessionId}`.
+
+It is refused when:
+- the agent's `air.archive` is false: "the agent can't archive conversations";
+- the agent isn't ready or choosing;
+- `conversation` is the session's own conversation: "close its zone first" (decision 7);
+- another archive or rename is out on the session.
+
+The agent's error is given in its words: Codex's `thread_active_writer`, `-32002`.
+
+The client never sends one for a conversation a zone shows (decision 7). Brindle sends no `session/delete`, ever (decision 12).
+
+### 7. Rename of a listed conversation (`AGENT_RENAME`), and conversations open in a zone
+
+`AGENT_RENAME { req, session, conversation, title }` writes `_session/rename {sessionId, title}` through the lister's session. The title is cleaned as `session_title` cleans one. It is refused when:
+- the agent's `air.rename` is false;
+- the title cleans to nothing;
+- `conversation` is the session's own: that goes by `AGENT_SET_TITLE`;
+- another archive or rename is out.
+
+Codex's refusal of an archived thread (`-32600`, `reason: "archived"`) is given as "an archived conversation can't be renamed". The palette never offers it on archived rows (decision 8).
+
+**Open in a zone** (pure, `rename_target(id, zones) -> RenameTarget::{Zone(ZoneId), Listed}`): a conversation a zone shows (the "open" mark's rule) is renamed through that zone, by its `/rename` route (`agents-clear-rename` decision 7). The tab's manual title and the agent's title then stay in step. `archive_plan` refuses archiving such a row: "close its zone first". Archiving through the zone's own agent would close the zone's session under it (Claude's and Codex's archive closes a loaded session).
+
+### 8. The list with the index (`AGENT_LIST`, `AGENT_CONVERSATIONS`)
+
+- **The request.** `AgentList` gains `archived: bool` (omitted when false). When the agent's `air.index` is set, `session/list` carries `_meta.jetbrains.air.list {limit: 100, archived: "unarchived" | "archived"}`. Brindle never sends `"all"` or `includeWorktrees`. An agent without the index gets today's request, and an `archived` list is refused "the agent can't list archived conversations".
+- **The reply.** `AgentConversations` gains `index: bool` (the agent serves the index; omitted when false). Each `ListedConversation` gains optional fields, each omitted when unknown:
+  - `archived: bool`, omitted when false;
+  - `state: RowState`, with `RowState { Running, Idle, NeedsInput, Reviewing, Failed }` from `running`, `idle`, `requires_action`, `reviewing` and `error`. An unknown value is left out;
+  - `prompted`, the row's `lastPromptAt` as text bounded as `updated` is.
+  - Rows are read through `acp/air.rs`'s `list_row(meta)` at namespace version 1. A row whose record can't be read keeps its standard fields.
+- **Not carried:** `cost`, `model`, `forkedFrom`, `lastTurnEndedAt` and `agentWorktree`. Nothing shows them (decision 11, `types R12`).
+- The directory filter and the 256-row bound are unchanged. The order is the agent's.
+
+### 9. No subscription, no batch get
+
+The list stays "asked for when shown, nothing kept on the server" (`agents-session-list`'s goal). Brindle has no list that stays on screen: the palette lives seconds and lists again each time it opens. A subscription would need a server-side lifetime tied to a palette, a new core message, and its loss at a core restart, for rows that change while a palette is open. *Revisit* with a sessions sidebar or a pinned list. `_session/batch_get` serves pinned rows outside a page, which Brindle doesn't have.
+
+### 10. The zone: Rewind and Fork on user messages
+
+**Which entries** (pure, `src/agent/model/points.rs`, `message_actions(entry, conversation, agent, turn) -> MessageActions { rewind: bool, fork: bool }`):
+- Rewind needs the entry's point to allow rewind, the agent to have declared `sessionRewind`, ACP v1, the agent ready, no turn running and an empty slot.
+- Fork needs the point to allow fork, the conversation's `fork`, the agent ready and no turn running.
+- When a turn runs the actions aren't drawn, rather than drawn disabled. A disabled action under every message for the length of a turn is noise.
+
+**Drawn** in the user message's footer, as the reference's `MessageActions`. Each is a `Button` `ghost` `icon-sm` with a `Tooltip`:
+- `undo-2`, tooltip "Rewind to here";
+- `git-fork`, tooltip "Fork from here".
+
+They are not keyboard stops: conversation lines and footers stay out of Tab (G9). The keyboard path is the palette actions below.
+
+**Rewind confirmation.** Pressing Rewind opens an `AlertDialog`, with Cancel focused (the close confirmation's, `CloseTarget::Rewind { tab, zone, entry }`):
+- title "Rewind the conversation?";
+- body "AGENT forgets this message and everything after it. Files it changed aren't changed back.";
+- action "Rewind".
+
+Confirming sends `AGENT_REWIND`. A refusal shows on the window's notice line. On success the conversation shows the cut and the notice, and the input gets the text (decision 4).
+
+**Fork** sends `AGENT_FORK` at once, since it changes nothing, then asks where to open (decision 5).
+
+**Palette actions** (`src/actions.rs`, listed only in an agent zone, no default keys):
+- `agent_rewind`, "Rewind Agent Conversation…": a Command palette of the zone's user messages that offer Rewind, newest first, each row the message's first line. Choosing one opens the confirmation.
+- `agent_fork`, "Fork Agent Conversation…": a first row "Whole conversation" when the conversation has `fork`, then the user messages that offer Fork. Choosing one forks.
+- Both are listed only while their action could run (`message_actions` for some entry, or `fork` for the whole).
+
+**The dump** (`testing R2`):
+- a user entry line gains ` point=rewind|fork|fork,rewind`;
+- the zone's line gains ` rewinding` while one is out;
+- the confirmation prints as `--- confirm rewind target=zone:ID entry=N`.
+
+### 11. The palette with the index (`src/agent/conversations.rs`)
+
+- **State words.** A row's detail reads `ago · STATE` after the time, as `open` does: `running`, `needs input`, `reviewing`, `failed`, nothing for idle or unknown. With both, `open` comes last. The time is `ago(prompted)`, else `ago(updated)`, since the agent orders by `prompted`. `latest_plan` (`-c`) takes the newest `prompted`, else `updated`. Cost and model aren't shown, so rows stay one quiet line. The dump has the state.
+- **Archived conversations.** When the reply's `index` is set, the list's last row (after More…) is `Archived conversations…`. Choosing it lists again with `archived: true`: the palette's title becomes "Archived AGENT conversations in DIR", and Escape goes back to the active list. Its rows are the archived ones, with their own More….
+- **Opening an archived conversation** sends `AGENT_ARCHIVE { archived: false }`, then opens it as any chosen conversation (`open_plan`), and the notice line says "Unarchived TITLE". Codex can't load an archived thread, and this keeps one rule for both adapters. A refused unarchive shows the reason and opens nothing.
+- **`Rename Agent Conversation…`** (`agent_rename_conversation`): the conversations palette in the same directory, choosing a row then asking for the title in the "Rename conversation" prompt (`agents-clear-rename`), holding the row's title. `rename_target` sends it to a zone or as `AGENT_RENAME`. Listed only where the conversations palette is, and its rows are the active ones only.
+- **`Archive Agent Conversation…`** (`agent_archive_conversation`): the same palette; choosing a row archives it at once (archive is undone by opening it from the archived list), and the notice line says "Archived TITLE. It's under Archived conversations…". Rows marked `open` are shown disabled with the detail `open · close its zone to archive`.
+- Both actions are listed only when the profile's agent served the index the last time it listed, or always when unknown. An agent without it answers with the refusal, shown in the palette's place.
+- **Per-row actions inside the conversations palette** (right-click or a key on a row: Rename…, Archive) have no counterpart in shadcn's Command. That is gap **G24**, listed for the user and not built (Design system).
+- **The dump:** a row prints its state word as drawn. `--- palette conversations` gains `archived=yes` on the archived stage and `index=yes` when the reply said so.
+
+### 12. `session/delete` is never sent
+
+There is no Delete. The user decided "No deleting" for the list (`agents-session-list`, "The user's decisions"). With `sessionIndex` declared, Claude's delete removes the transcript for good, and Codex's deletes the thread, so archive is the only removal Brindle offers. A12 is no longer reachable for Claude, and was never reached.
+
+### 13. Wire and state (`process R4`–`R6`, `R15`; `R1`–`R3`, `R12`)
+
+Client protocol 4 and its transcript are unreleased (`v0.3.0` predates them; `brindle-transcript`'s crate doc says the `agents-*` changes amend them in place). This change amends them in place:
+
+| Message or field | Number | Direction |
+| --- | ---: | --- |
+| `AGENT_REWIND { req, session, entry }` | 70 | client → core |
+| `AGENT_FORK { req, session, entry? }` | 71 | client → core |
+| `AGENT_ARCHIVE { req, session, conversation, archived }` | 72 | client → core |
+| `AGENT_RENAME { req, session, conversation, title }` | 73 | client → core |
+| `AGENT_FORKED { req, session, conversation: {id, cwd} }` | 48 | core → client |
+| `AGENT_LIST.archived`, `AGENT_CONVERSATIONS.index`, `ListedConversation.{archived, state, prompted}` | — | optional, omitted when unset |
+| `WELCOME.manage` | — | the core takes the four requests; set only on a connection that negotiated 4 |
+| transcript: `Entry::User.point`, `Conversation.fork`, events `pointed`, `rewound` | — | omitted when unset; new kinds |
+
+- **The four requests** join `policy::AgentRequest` for the by-name refusal below protocol 4. A client sends them, and offers the actions, only to a core that set `manage`, as `clear` does. So a Brindle meeting an older core build on a remote endpoint offers nothing that core would refuse.
+- **A protocol 4 client of an older build** attached to the same session can't decode `pointed` or `rewound` (`Event::from_value` refuses an unknown kind). Its zone says it can no longer show the session until it is updated: the same accepted risk as `cleared` (`agents-clear-rename` decision 2).
+- **Tests and fixtures:** each message, field and event gets a fixture written once (`remote-protocol`'s client fixtures; `transcript/tests/fixtures/v4/` `pointed.json`, `rewound.json`, `added-user-point.json`), a fuzz case, and codec or fold tests. Every existing fixture stays byte for byte, since each new field is omitted when unset.
+- **Bounds** (`acp/limits.rs`): `cursor` at `FIELD_LIMIT`; `anchors` and `cursors` at most one entry per log entry plus 64, trimmed with the log; `Pointed` and `Rewound` within `MAX_EVENT`.
+
+**The ACP side** is read leniently:
+- an unreadable `cursor_update` is ignored, never a failure of the session (`railway R5`), and a property test feeds it arbitrary JSON;
+- an AIR record of another version is ignored;
+- the agent's declaration missing reads as no index and no rewind.
+
+**A core restart** restores the log with its points, and the anchors and cursors from the checkpoint.
+- A rewind out at the restart is checkpointed as `Purpose::Rewind { entry }` without the client's request id, so the agent's late `rewound: true` still cuts the log. The cut must not be missed, or the zone would show turns the agent no longer has. The client's request fails with the connection's error, and the events reach the re-attached client.
+- A fork, archive or rename out at a restart is not checkpointed, as a list isn't (`agents-session-list` flag 4). Its id is counted (`BeforeRequest`), and its late answer is a response to no request, ignored. A fork lost this way is a new conversation under Agent Conversations…; an archive or rename the agent did shows in the next list.
+
+**A Brindle crash** re-attaches and gets the points and the cut in the page. A fork question that was open is lost, and the fork is under Agent Conversations….
+
+**An upgrade** moves the log and the checkpoint as today. An unreleased checkpoint format has no older reader to keep (the user's rule for unshipped formats).
+
+### 14. ACP v2 (`agents-acp-v2`)
+
+- Both adapters serve rewind on ACP v1 only. On v2 the agent has no `_session/rewind` and no `sessionRewind`, so `message_actions` offers no Rewind there.
+- v2 announces cursors to every client, and its `session/fork` takes a `cursorId`. `agents-acp-v2`'s decoder hands v2's `cursor_update` to the same `place` and `Request::Fork`.
+- The session index is served on v2 too, through the same `_meta`. `acp/air.rs` names no version, so v2's module calls the same readers.
+
+Nothing here waits for v2. That change's design should say so when it is written (task 7.3).
+
+### 15. Tests (`testing R1`–`R13`)
+
+- **Unit:**
+  - `place` over each anchor type and position, the live `after` case, a cursor between identified entries, an unknown id;
+  - uses replaced, cleared and kept;
+  - `rewind_answer` and each refusal's words;
+  - the agent's declaration (absent, other version, malformed);
+  - `list_row`;
+  - the reducer's rewind, fork, archive and rename steps and every refusal;
+  - `Rewound`'s fold, page and replay;
+  - the client's `message_actions`, `rename_target`, `archive_plan`, the rows' detail, `latest_plan` with `prompted`, and the restored draft.
+- **Captures:** the reducer replays every capture of the requests below; each list capture through `list_row`.
+- **Protocol:** fixtures and fuzzing as in decision 13.
+- **Real roles** (`remote-agent/tests/agents.rs`, the fake ACP agent scripting `cursor_update`, `_session/rewind` and its refusals, `session/fork`, `_session/archive`, `_session/unarchive`, `_session/rename` and the index's `session/list`):
+  - a rewind cuts and is answered;
+  - a refused rewind cuts nothing;
+  - a core SIGKILLed with a rewind out cuts on the late answer;
+  - a fork's `session/close` and `AGENT_FORKED`;
+  - archive and rename through a chooser;
+  - an archived list.
+- **Entity and Workspace (GPUI test windows):** the message actions shown and hidden; the confirmation; the restored draft; the fork question; the palettes' archived stage, rename and archive; the disabled `open` row.
+- **E2E** (`tests/e2e/cases/agent_air_sessions.rs`, `needs_fake_agent()`): `agent-rewind`, `agent-rewind-refused`, `agent-fork-message`, `agent-fork-whole`, `agent-conversations-archived`, `agent-conversations-archive-rename`.
+- **Manual** (`docs/manual-checks/README.md`): pointer presses on the message actions and their tooltips; a real Claude and Codex rewind, fork and archive.
+
+## Design system
+
+Reference URLs are at the pinned commit (`ui/README.md`, "Reference"); "follows" means no difference.
+
+| Part | Follows | Difference | Kind |
+| --- | --- | --- | --- |
+| Rewind and Fork under a user message | Message's actions (https://ui.shadcn.com/docs/ai-elements/radix/message, `MessageActions`/`MessageAction`), as `brindle-ui`'s `Message` footer: `Button variant=ghost size=icon-sm` (https://ui.shadcn.com/docs/components/radix/button) with a `Tooltip` (https://ui.shadcn.com/docs/components/radix/tooltip); lucide `undo-2`, `git-fork` | not keyboard stops | follows; constraint already approved (G9: conversation lines stay out of Tab; the palette actions are the keyboard path) |
+| Rewind confirmation | Alert Dialog (https://ui.shadcn.com/docs/components/radix/alert-dialog), the close confirmation's | title, body and action text only | follows |
+| The rewind notice | the conversation's notice entry, as today | — | follows (unchanged part) |
+| A refusal | the window's notice line, as other refusals | — | follows (unchanged part) |
+| Where a fork opens | the conversations palette's open-in question (Split Right, Split Down, New Tab), a Command (https://ui.shadcn.com/docs/components/radix/command) | — | follows (unchanged part) |
+| Rewind and Fork palettes | Command, in a dialog, as the other palettes; one item per message, its first line | — | follows |
+| A row's state word | `CommandItem`'s detail text, as `ago · open` today | one more word after ` · ` | follows (unchanged part) |
+| `Archived conversations…` and the archived stage | a Command item, as `More…`; the stage a re-listed Command with its own title | — | follows |
+| An `open` row in Archive… | a disabled Command item (`data-disabled`) with its detail | — | follows |
+| Rename prompt | the existing "Rename conversation" prompt (`agents-clear-rename`) | — | follows (unchanged part) |
+| **Per-row actions in the conversations palette** (Rename…, Archive on a row) | none: shadcn's Command items have one action, and the reference shows no menu on a Command item | proposed: a Context Menu (https://ui.shadcn.com/docs/components/radix/context-menu) on a row, opened by a right press or shift-F10, with Rename… and Archive (Unarchive on the archived stage) | **gap G24, to approve**; not built: the separate palette actions cover both until the user answers |
+
+No Brindle addition. `undo-2` and `git-fork` are lucide icons, added to `brindle-ui`'s icon set if missing.
+
+## Capture requests
+
+Real agents can't be run here. These go to the brindle-windows session, which runs them with `scripts/capture-air.py` (new scenarios, task 0.2) in throwaway directories. Each log goes to `remote-agent/tests/fixtures/acp/<agent>-<version>-air-<name>.log`.
+
+Every run uses this change's declaration: AIR capabilities plus `sessionIndex` and `sessionRewind`, and `session.cursors: {}`. Scrub as the existing logs are:
+- the user's name in paths is `user`;
+- emails are `user@example.com`;
+- Claude's "Remote Control connected" links are `session_REDACTED`;
+- conversations in a list that the capture didn't make are `redacted-N` entries of the same shape and times;
+- costs are kept.
+
+No subagent runs a real agent. claude-agent-acp ≥ 0.117 and codex-acp ≥ 2.13 unless noted.
+
+1. **R1 `cursors`** (both adapters; tasks 2.2, 3.1). `initialize` (record the whole answer: `_meta.jetbrains.air.capabilities`, `sessionCapabilities`), `session/new`, three short prompts ("Say one", "Say two", "Say three").
+   - Record every `cursor_update` (id, anchor, capabilities, `_meta`) and every chunk's `messageId`.
+   - Then end the agent, start another, and `session/load` the conversation, recording the replayed `user_message_chunk`s' `messageId`s and the cursors.
+   - Repeat once without `session.cursors` (`-nocursors`), to see whether Claude needs it.
+   - Needed: anchor forms live and replayed, whether user messages carry ids, which cursors carry `rewind`, and the end cursor.
+2. **R2 `rewind`** (both; tasks 3.2, 3.3). After R1's three prompts:
+   - `_session/rewind` at the cursor before prompt 3 while idle; record the answer, every update after it, then one more prompt and its cursors, then `session/list`;
+   - in a new conversation, send a prompt that runs about 30 seconds ("Run `ping -n 30 127.0.0.1`") and rewind mid-turn (`busy`);
+   - start a background command (Claude: ask it to run `ping -n 60 127.0.0.1` in the background; Codex: a background terminal) and rewind (`backgroundWork`);
+   - Claude only: `/compact` after two prompts, then a third, then rewind before prompt 1's successor (`beforeCompaction`);
+   - rewind with a made-up cursor id (`-32602`).
+3. **R3 `fork`** (both, and Copilot and Antigravity for the whole fork if they advertise `sessionCapabilities.fork`; tasks 3.5, 4.4).
+   - `session/fork` without a cursor, then with the cursor before prompt 2;
+   - record each answer, any updates for the new session, then `session/close` of the new session and its answer;
+   - then `session/load` of each fork in a new agent process (the replay and its cursors), then `session/list`.
+4. **R4 `index`** (both; tasks 2.3, 3.6, 3.7).
+   - `session/list` with `_meta.jetbrains.air.list {limit: 2}` and follow `nextCursor` to the end;
+   - with `{limit: 100, archived: "archived"}`;
+   - `_session/rename` of a conversation not loaded on this connection; `_session/archive` of it; the archived list; `_session/rename` of the archived one (Codex refuses); `session/load` of it in a new process (Codex refuses); `_session/unarchive`;
+   - `_session/archive` of an unknown id (`-32002`);
+   - record each `session/list` row's `_meta` whole, and the `state` of a row while another process runs it.
+5. **R5 `delete-not-sent`** (Claude, a check only): confirm from the log of R1–R4 that no `session/delete` went out. Nothing to record otherwise.
+6. **R6 `others`** (Copilot ≥ 1.0.124, Antigravity ≥ 1.5.27; task 3.8). `initialize` with this declaration, one prompt, `session/list`. Needed: that both still start, answer and list, and send no `cursor_update`.
+
+Tasks 2.2, 2.3, 3.1–3.8 and 4.4 consume these captures. Until a capture exists, each task builds from the docs' shapes, with hand-written fixtures marked `handwritten-*`, and is not checked off until its capture replays.
+
+## Risks / Trade-offs
+
+- [The AIR docs and the cursors RFD are experimental and unstable] → every record is versioned and read leniently, cursors are read by hand and ignored when unreadable, and the captures pin named adapter versions. A changed shape is a reviewable decoder change.
+- [Claude's list now pages at 50 where it came whole] → Brindle asks for 100, and "More…" pages, as it does for other agents.
+- [Live v1 cursors are anchored to "the last entity the client holds", which may not be what Brindle holds (a relayed text, a notice) or may sit after a dropped entry] → `place` places only what it can prove, and ignores the rest, so a message may lack Rewind but never gets the wrong cursor. R1 shows how often that happens.
+- [A rewind answer lost at a core restart would leave the log uncut] → the rewind is checkpointed (decision 13).
+- [Rewind doesn't revert files] → the confirmation and the notice say so; both adapters' rule.
+- [A fork costs a second agent start] → one process per session. The fork's history is copied by the agent, not replayed through Brindle.
+- [An older build's client attached to a session with points can't read `pointed`] → the accepted risk of `cleared`; protocol 4 is unreleased.
+- [Declaring `sessionRewind` and `cursors` changes the traffic of every Claude and Codex session] → R1 and R6 capture it, and every capture replays through the reducer with no fault.
+- [Archived conversations are one row away, and opening one unarchives it] → open question 5 offers the alternatives.
+
+## Migration Plan
+
+1. Capture requests R1–R6 go to the brindle-windows session. Task groups 1 and 2 can start on the docs' shapes.
+2. Task groups 1 to 7 build in order. `agents-air-codex` and this change both edit the AIR constant, and whichever lands second rebases.
+3. Nothing persisted outside the unreleased protocol and checkpoint, so a rollback is a revert. A conversation rewound, forked or archived stays so in the agent's own store, as it would after the same action in AIR.
+
+## Open questions for the user
+
+Each is decided as recommended, and the tasks follow it. An answer that differs changes only the tasks it names. **UX** marks a user-facing call.
+
+1. **UX: Where Rewind and Fork are offered** (decision 10). *Recommended:* icon buttons in every rewindable user message's footer, always shown as the reference's MessageActions are, plus the two palette actions. *Alternatives:* palette actions only; or the buttons only on the last few user messages.
+2. **UX: Rewind confirmation** (decision 10). *Recommended:* always confirm (AlertDialog, Cancel focused). *Alternative:* no confirmation, and Undo on the notice line. The agent can't undo a rewind, so an Undo button couldn't keep its promise.
+3. **UX: The rewound message back in the input** (decision 4). *Recommended:* yes, its text when the input is empty (AIR's "edit a message"); attachments aren't restored. *Alternative:* the input left alone.
+4. **UX: Where a fork opens** (decision 5). *Recommended:* the open-in question (Split Right, Split Down, New Tab), as a chosen conversation. *Alternative:* always Split Right.
+5. **UX: Archived conversations** (decision 11). *Recommended:* hidden, under a last row `Archived conversations…`; opening one unarchives it. *Alternatives:* archived rows shown inline and marked `archived`; opening without unarchiving (Codex then refuses to load).
+6. **UX: Archive and rename actions** (decision 11). *Recommended:* separate palette actions `Archive Agent Conversation…` and `Rename Agent Conversation…`, and no Unarchive action (opening unarchives). *Alternative:* gap G24's context menu on rows, which needs the user's approval before it is built (design R3).
+7. **UX: A conversation open in a zone** (decision 7). *Recommended:* it can't be archived from the palette ("close its zone first"), and renaming it goes through the zone. *Alternative:* archiving closes the zone's session and leaves the zone stopped.
+8. **UX: Row details** (decision 11). *Recommended:* the state word after the time (`running`, `needs input`, `reviewing`, `failed`); no cost or model. *Alternative:* the cost too, for Claude conversations this connection ran.
+9. **Gap G24 (design R3):** per-row actions in the conversations palette as a Context Menu on a Command item. Not built until approved.
+10. **Subscription** (decision 9). *Recommended:* none until Brindle has a list that stays on screen. *Alternative:* subscribe while the palette is open.
