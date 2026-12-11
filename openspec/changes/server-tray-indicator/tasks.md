@@ -36,7 +36,7 @@ Before starting, check that the user has settled design.md's open questions; the
 ## 6. End-to-end cases
 
 - [x] 6.1 Add `tests/e2e/cases/tray.rs` under `scripts/with-xvfb` with `BRINDLE_TRAY_LOG`: `tray-quit-shows-sessions`, `tray-relaunch-hides`, `tray-agent-waiting` (the fake ACP agent blocked on a permission), `tray-brindle-killed`, `tray-last-session-ends` (no core afterwards), `tray-server-stopped`, `tray-core-restart` (no `hidden` line while the core restarts), `tray-off`, `tray-turned-off-live` and `tray-one-process`; verify each passes, with every wait through `Scale` and gated on files, not sleeps (`testing R9`).
-- [ ] 6.2 Add `windows-tray-quit-shows-sessions` and `windows-tray-process-tree` (`taskkill /T /F` on Brindle) to `tests/e2e/cases/win.rs`, the copy under the case's `BRINDLE_SERVER_DIR`, and add `windows-tray-` to `windows-e2e-archive`'s filters so the packaged zip's copy is exercised; verify both pass on a Windows 11 desktop (asking first) and in CI.
+- [x] 6.2 Add `windows-tray-quit-shows-sessions` and `windows-tray-process-tree` (`taskkill /T /F` on Brindle) to `tests/e2e/cases/win.rs`, the copy under the case's `BRINDLE_SERVER_DIR`, and add `windows-tray-` to `windows-e2e-archive`'s filters so the packaged zip's copy is exercised; verify both pass on a Windows 11 desktop (asking first) and in CI. (CI's elevated runners check the elevated path, no tray; the tray itself is checked unelevated, on brindle-windows: both pass)
 - [ ] 6.3 Run `cargo test --workspace`, the clippy command from `CLAUDE.md`, both harness self-tests and the e2e suite under `scripts/with-xvfb`, and `openspec validate server-tray-indicator --strict`.
 
 ## 7. Manual checks
