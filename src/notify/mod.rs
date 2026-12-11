@@ -350,8 +350,11 @@ impl Global for Notifier {}
 impl Notifier {
     /// Installs the global and starts its sink: the log file's writer
     /// thread, which a quit waits for, or the platform's sink (on Linux a
-    /// D-Bus worker, which connects on first use).
-    pub fn init(cx: &mut App) {
+    /// D-Bus worker, which connects on first use). `desktop_stand_in`
+    /// (`BRINDLE_TEST_DESKTOP_DIR` is set) leaves the toasts' registered
+    /// icon alone.
+    #[cfg_attr(not(windows), allow(unused_variables))]
+    pub fn init(desktop_stand_in: bool, cx: &mut App) {
         let sink = match std::env::var_os(LOG_ENV).filter(|p| !p.is_empty()) {
             Some(path) => {
                 let writer = LogWriter::start(PathBuf::from(path));
@@ -365,7 +368,7 @@ impl Notifier {
             #[cfg(windows)]
             None => {
                 let (reply_tx, mut replies) = unbounded();
-                let commands = toast::spawn(reply_tx);
+                let commands = toast::spawn(reply_tx, desktop_stand_in);
                 cx.spawn(async move |cx| {
                     while let Some(reply) = replies.next().await {
                         cx.update(|cx| Self::on_reply(reply, cx));
@@ -677,7 +680,9 @@ fn escape_markup(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
-/// The PNG toasts show for Brindle (the AUMID's `IconUri`), written to
+/// The shipped PNG toasts show for Brindle (the AUMID's `IconUri`) where
+/// none is registered yet (a launcher refresh registers the themed one,
+/// `themed-app-icon`), written to
 /// `%LOCALAPPDATA%rindle` when the file there differs.
 #[cfg(windows)]
 fn icon_path() -> Option<PathBuf> {
