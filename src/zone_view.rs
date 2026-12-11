@@ -12,6 +12,8 @@ use brindle_ui::{
     record_hit_target, shows_ring,
 };
 use crate::pointer_hook::HitName;
+use brindle_ui::a11y::{Role, Semantic as _, Semantics};
+use gpui::Orientation;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Action, AnyElement, App, AppContext as _, Bounds, Context, CursorStyle, Entity, EventEmitter, FocusHandle,
@@ -1803,16 +1805,26 @@ impl ZoneTreeView {
             ZoneTree::Split { axis, first, second } => {
                 let first_el = self.render_tree(first, tokens, window, cx);
                 let second_el = self.render_tree(second, tokens, window, cx);
+                // The gap between the halves is the split's splitter node,
+                // keyed by the zone that starts its second half (the one
+                // split whose second half that zone leads).
+                let after = second.leaves().first().map_or(0, |zone| zone.0 as usize);
+                let splitter = div()
+                    .id(("zone-splitter", after))
+                    .semantics(&splitter_semantics(*axis))
+                    .flex_none()
+                    .when(*axis == SplitAxis::Horizontal, |d| d.w(px(ZONE_GAP)).h_full())
+                    .when(*axis == SplitAxis::Vertical, |d| d.h(px(ZONE_GAP)).w_full());
                 // Nothing here clips: the focus ring is drawn in the gap.
                 div()
                     .flex()
                     .when(*axis == SplitAxis::Horizontal, |d| d.flex_row())
                     .when(*axis == SplitAxis::Vertical, |d| d.flex_col())
-                    .gap(px(ZONE_GAP))
                     .size_full()
                     .min_w_0()
                     .min_h_0()
                     .child(div().flex_1().min_w_0().min_h_0().size_full().child(first_el))
+                    .child(splitter)
                     .child(div().flex_1().min_w_0().min_h_0().size_full().child(second_el))
                     .into_any_element()
             }
@@ -1861,6 +1873,18 @@ impl ZoneTreeView {
         let scoped = move |card: AnyElement| match scope {
             Some(set) => ThemeScope::new(set, card).into_any_element(),
             None => card,
+        };
+        // The zone's group node, named by its title, round its card.
+        let group_semantics = zone_semantics(&zone.title);
+        let scoped = move |card: AnyElement| {
+            div()
+                .id(("zone-group", id.0 as usize))
+                .semantics(&group_semantics)
+                .size_full()
+                .min_w_0()
+                .min_h_0()
+                .child(scoped(card))
+                .into_any_element()
         };
         let card = Card::new(("zone", id.0 as usize)).colors(colors).size_full().min_w_0().min_h_0();
         if self.zones.len() <= 1 {
@@ -2037,10 +2061,45 @@ impl Render for ZoneTreeView {
     }
 }
 
+/// A zone's name: its title, or `Zone` while it has none.
+pub fn zone_name(title: &str) -> SharedString {
+    match title.trim() {
+        "" => "Zone".into(),
+        title => SharedString::from(title.to_string()),
+    }
+}
+
+/// A zone's node: a group named by [`zone_name`].
+pub fn zone_semantics(title: &str) -> Semantics {
+    Semantics::new(Role::Group).name(zone_name(title))
+}
+
+/// The gap between a split's halves: a splitter across the split's axis
+/// (a side-by-side split's line runs top to bottom, so it is vertical).
+pub fn splitter_semantics(axis: SplitAxis) -> Semantics {
+    let orientation = match axis {
+        SplitAxis::Horizontal => Orientation::Vertical,
+        SplitAxis::Vertical => Orientation::Horizontal,
+    };
+    Semantics::new(Role::Splitter).orientation(orientation)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use gpui::size;
+
+    /// A zone is a group named by its title, `Zone` while it has none; a
+    /// split's gap is a splitter across its axis.
+    #[test]
+    fn zones_and_splitters_read_their_title_and_axis() {
+        let s = zone_semantics("vim");
+        assert_eq!((s.role, s.name.as_deref()), (Role::Group, Some("vim")));
+        assert_eq!(zone_name("  "), "Zone");
+        assert_eq!(splitter_semantics(SplitAxis::Horizontal).orientation, Some(Orientation::Vertical));
+        assert_eq!(splitter_semantics(SplitAxis::Vertical).orientation, Some(Orientation::Horizontal));
+        assert_eq!(splitter_semantics(SplitAxis::Vertical).role, Role::Splitter);
+    }
 
     /// A config of `profiles` (name, agent?), `default` the default's name.
     fn kinds_config(profiles: &[(&str, bool)], default: Option<&str>) -> Config {

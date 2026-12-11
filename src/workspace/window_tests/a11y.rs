@@ -58,6 +58,42 @@ fn the_tab_strip_reads_as_a_tab_list() {
     assert!(tree.try_find(Role::TabPanel, "logs").is_none(), "one panel, the active tab's");
 }
 
+/// `Zones are named groups`: a tab split side by side into `vim` and
+/// `bash` reads, in its panel, a group named `vim`, a vertical splitter
+/// and a group named `bash`; the header's buttons are named by what they
+/// do.
+#[test]
+fn a_side_by_side_split_reads_group_splitter_group() {
+    use crate::zone_view::TestStarts;
+    let starts = TestStarts::fed();
+    let toml = SHELL;
+    let default = Config::parse(toml).expect("the test config").config.default_profile_index();
+    let mut w = Window::launched(toml, Launch::Request(LaunchRequest::profile(default)), starts.starts());
+    w.action("split_zone_right");
+    let mut sinks = starts.take_sinks();
+    assert_eq!(sinks.len(), 2, "the tab's terminal and the split's");
+    w.output(&mut sinks[0], b"\x1b]2;vim\x07");
+    w.output(&mut sinks[1], b"\x1b]2;bash\x07");
+
+    let tree = w.tree();
+    let panel = tree.with_role(Role::TabPanel).into_iter().next().unwrap_or_else(|| panic!("a tab panel: {}", tree.outline()));
+    let parts: Vec<String> = tree
+        .descendants_of(panel)
+        .into_iter()
+        .filter(|node| node.is(Role::Group) || node.is(Role::Splitter))
+        .map(|node| match node.orientation.as_deref() {
+            Some(orientation) => format!("{} {orientation}", node.role),
+            None => format!("{} {}", node.role, node.name()),
+        })
+        .collect();
+    assert_eq!(parts, ["Group vim", "Splitter Vertical", "Group bash"], "{}", tree.outline());
+    let vim = tree.find(Role::Group, "vim");
+    let buttons: Vec<&str> = tree.descendants_of(vim).into_iter().filter(|node| node.is(Role::Button)).map(|node| node.name()).collect();
+    for name in ["Split right", "Split down", "Close zone"] {
+        assert!(buttons.contains(&name), "{name} among {buttons:?}");
+    }
+}
+
 /// `Tab menu from a screen reader`: every tab offers the context-menu
 /// action, and its request opens that tab's menu, not the active one's
 /// (gpui 0.3.0 can't send the action to a test window, so the test asks
