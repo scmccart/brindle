@@ -64,6 +64,7 @@ mod commands;
 mod dirs;
 mod files;
 mod finder;
+mod ignore;
 mod kept;
 mod holders;
 mod manage;
