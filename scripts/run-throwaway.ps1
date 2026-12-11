@@ -14,8 +14,10 @@
 # Windows build lacks the Linux helper.
 #
 # It makes a private directory under %TEMP% and points BRINDLE_STATE_DIR,
-# BRINDLE_SERVER_DIR and BRINDLE_CACHE_DIR (where a local agent's attached
-# text is kept) into it. So the launch doesn't hand itself to a Brindle
+# BRINDLE_SERVER_DIR, BRINDLE_CACHE_DIR (where a local agent's attached
+# text is kept) and BRINDLE_TEST_DESKTOP_DIR (in place of your Start Menu
+# folder, so the app icon never retargets your shortcut or toast icon)
+# into it. So the launch doesn't hand itself to a Brindle
 # you already have running (the single-instance lock and its named pipe are
 # keyed by the state directory), and the sessions run in their own terminal
 # server, which is stopped (and the directory removed) when Brindle exits.
@@ -181,6 +183,7 @@ $previous = @{
     State  = $env:BRINDLE_STATE_DIR
     Server = $env:BRINDLE_SERVER_DIR
     Cache  = $env:BRINDLE_CACHE_DIR
+    Desktop = $env:BRINDLE_TEST_DESKTOP_DIR
     Helper = $env:BRINDLE_SERVER_HELPER
     Remote = $env:BRINDLE_REMOTE_AGENT
 }
@@ -194,6 +197,7 @@ try {
     $env:BRINDLE_STATE_DIR = Join-Path $dir 'state'
     $env:BRINDLE_SERVER_DIR = Join-Path $dir 'server'
     $env:BRINDLE_CACHE_DIR = Join-Path $dir 'cache'
+    $env:BRINDLE_TEST_DESKTOP_DIR = Join-Path $dir 'desktop'
     if ($haveHelper) { $env:BRINDLE_SERVER_HELPER = $helper }
     if ($remoteAgent) { $env:BRINDLE_REMOTE_AGENT = $remoteAgent }
     $start = @{ FilePath = $bin; PassThru = $true }
@@ -222,6 +226,7 @@ try {
     }
     $env:BRINDLE_SERVER_DIR = $previous.Server
     $env:BRINDLE_CACHE_DIR = $previous.Cache
+    $env:BRINDLE_TEST_DESKTOP_DIR = $previous.Desktop
     $env:BRINDLE_SERVER_HELPER = $previous.Helper
     $env:BRINDLE_REMOTE_AGENT = $previous.Remote
     if ($Keep) {

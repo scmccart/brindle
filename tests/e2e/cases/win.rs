@@ -306,7 +306,13 @@ fn run_keeping(
     let state = crate::brindle::state_dir(ctx);
     isolate(
         &mut command,
-        &Isolation { config: &config, state_dir: &state, server_dir: &ctx.server_dir, display: &ctx.display },
+        &Isolation {
+            config: &config,
+            state_dir: &state,
+            server_dir: &ctx.server_dir,
+            desktop_dir: &crate::brindle::desktop_dir(ctx),
+            display: &ctx.display,
+        },
     );
     let mut child = command
         .args(args)
@@ -1048,6 +1054,7 @@ fn agent_through_cmd(ctx: &Ctx, label: &str, config: &std::path::Path, file: &st
             config,
             state_dir: &crate::brindle::state_dir(ctx),
             server_dir: &ctx.server_dir,
+            desktop_dir: &crate::brindle::desktop_dir(ctx),
             display: &ctx.display,
         },
     );
@@ -1102,6 +1109,7 @@ fn refused_without_stdin(ctx: &Ctx, label: &str, config: &std::path::Path) -> Re
             config,
             state_dir: &crate::brindle::state_dir(ctx),
             server_dir: &ctx.server_dir,
+            desktop_dir: &crate::brindle::desktop_dir(ctx),
             display: &ctx.display,
         },
     );

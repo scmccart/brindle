@@ -53,12 +53,15 @@ pub fn scoped_unit(cgroup: &str) -> Option<&str> {
 }
 
 /// What every Brindle a suite launches is given, so it never reads the
-/// user's config, session or terminal server, starts no systemd scope and
-/// opens on the case's display.
+/// user's config, session or terminal server, starts no systemd scope,
+/// never touches the user's desktop entry, Start Menu shortcut, installed
+/// icon or toast icon (`desktop_dir`, `BRINDLE_TEST_DESKTOP_DIR`, the
+/// case's `desktop`), and opens on the case's display.
 pub struct Isolation<'a> {
     pub config: &'a Path,
     pub state_dir: &'a Path,
     pub server_dir: &'a Path,
+    pub desktop_dir: &'a Path,
     pub display: &'a str,
 }
 
@@ -74,6 +77,10 @@ pub fn isolate(command: &mut Command, run: &Isolation) {
         // case's server directory, so it is the case's alone and goes
         // with it.
         .env("BRINDLE_CACHE_DIR", cache_dir(run.server_dir))
+        // The data directory and Start Menu folder (`themed-app-icon`):
+        // a run rewrites the app icon only where Brindle is installed,
+        // and never the user's.
+        .env("BRINDLE_TEST_DESKTOP_DIR", run.desktop_dir)
         .env("BRINDLE_NO_SCOPE", "1")
         .env("DISPLAY", run.display)
         .env_remove("WAYLAND_DISPLAY");
@@ -483,10 +490,21 @@ pub fn self_test() -> Result {
     // directory (`agents-prompt-context`, task 3.3).
     let mut command = Command::new("brindle");
     let server = case.join("server");
-    let run = Isolation { config: Path::new("config.toml"), state_dir: Path::new("state"), server_dir: &server, display: ":9" };
+    let desktop = case.join("desktop");
+    let run = Isolation {
+        config: Path::new("config.toml"),
+        state_dir: Path::new("state"),
+        server_dir: &server,
+        desktop_dir: &desktop,
+        display: ":9",
+    };
     isolate(&mut command, &run);
-    let cache = command.get_envs().find(|(name, _)| *name == "BRINDLE_CACHE_DIR").and_then(|(_, value)| value);
+    let given = |name: &str| command.get_envs().find(|(var, _)| *var == name).and_then(|(_, value)| value);
+    let cache = given("BRINDLE_CACHE_DIR");
     ensure!(cache == Some(server.join("cache").as_os_str()), "the cache directory given is {cache:?}");
+    // And the case's own stand-in for the desktop (`themed-app-icon`).
+    let stand_in = given("BRINDLE_TEST_DESKTOP_DIR");
+    ensure!(stand_in == Some(desktop.as_os_str()), "the desktop directory given is {stand_in:?}");
     self_test_helpers()
 }
 

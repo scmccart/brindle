@@ -331,6 +331,7 @@ impl<'a> Probes<'a> {
                 config: &dir.join("config.toml"),
                 state_dir: &dir.join("state"),
                 server_dir: &dir.join("server"),
+                desktop_dir: &dir.join("desktop"),
                 display: self.display,
             },
         );

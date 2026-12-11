@@ -764,7 +764,13 @@ impl<'a> Run<'a> {
         let state = state_dir(ctx);
         isolate(
             &mut command,
-            &Isolation { config: &config_path, state_dir: &state, server_dir: &ctx.server_dir, display: &ctx.display },
+            &Isolation {
+                config: &config_path,
+                state_dir: &state,
+                server_dir: &ctx.server_dir,
+                desktop_dir: &desktop_dir(ctx),
+                display: &ctx.display,
+            },
         );
         if !self.restore {
             // `brindle terminal PROFILE` alone restores too; these runs
@@ -969,6 +975,13 @@ impl Drop for Reaped {
 /// The session-restore state directory of every run in the case.
 pub fn state_dir(ctx: &Ctx) -> std::path::PathBuf {
     ctx.dir.join("state")
+}
+
+/// The case's stand-in for the user's data directory and Start Menu
+/// folder (`BRINDLE_TEST_DESKTOP_DIR`, `themed-app-icon`): `desktop` in its
+/// directory, which nothing creates unless the case installs there.
+pub fn desktop_dir(ctx: &Ctx) -> std::path::PathBuf {
+    ctx.dir.join("desktop")
 }
 
 /// Where the active terminal's cells are, in logical window pixels.
