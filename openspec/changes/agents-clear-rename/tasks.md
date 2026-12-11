@@ -9,15 +9,15 @@
 ## 2. Terminal server: the reducer (pure)
 
 - [x] 2.1 `acp/v1`: decode `sessionCapabilities.close` into the greeting; encode `session/close { sessionId }`; tests over every captured `initialize`
-- [ ] 2.2 `Command::Clear` from `Ready`: `session/new` in the conversation's cwd, `Phase::Creating { clearing: Some(Clearing { old, values }) }`; during a turn, cancel as `AGENT_CANCEL` does and keep `pending_clear` until the prompt's answer
-- [ ] 2.3 On the answer: `Applying { applied: Applied::Clearing }` with the carried values (restore order and notices), then one step that emits `Cleared { through }`, the new untitled `Conversation` (old `retitle`), `Ready { session: new }`, and `session/close` when advertised; its answer logged only
-- [ ] 2.4 Failures: an error answer to the clear's `session/new` falls back to a restart (the notice, hang-up, `Phase::Restarting { start: Start::Clear(..) }`, `session/new` and `Applying { Clearing }` on the new process, then the cut, no `session/close`); a failed restart leaves the log uncut, the failed or exited state, and `Start::Continue { log: Kept }` of the old conversation on Continue; `-32000` → `LoginRequired` with `AfterLogin::Clear`; `Refused::{ClearBusy, ClearNotReady}`; kept text of cut entries released as trimmed entries' is
-- [ ] 2.5 Unit tests for 2.2–2.4 (design decision 11's reducer list), and a replay test over a scripted capture with a clear
-- [ ] 2.6 Checkpoint: `clearing` on `Creating`, `Applying` and `Ready`, and `Start::Clear` in the checkpointed start, optional and omitted when absent; round trips; adoption mid-clear keeps the old conversation and adds the "clear didn't finish" notice
+- [x] 2.2 `Command::Clear` from `Ready`: `session/new` in the conversation's cwd, `Phase::Creating { clearing: Some(Clearing { old, values }) }`; during a turn, cancel as `AGENT_CANCEL` does and keep `pending_clear` until the prompt's answer
+- [x] 2.3 On the answer: `Applying { applied: Applied::Clearing }` with the carried values (restore order and notices), then one step that emits `Cleared { through }`, the new untitled `Conversation` (old `retitle`), `Ready { session: new }`, and `session/close` when advertised; its answer logged only
+- [x] 2.4 Failures: an error answer to the clear's `session/new` falls back to a restart (the notice, hang-up, `Phase::Restarting { start: Start::Clear(..) }`, `session/new` and `Applying { Clearing }` on the new process, then the cut, no `session/close`); a failed restart leaves the log uncut, the failed or exited state, and `Start::Continue { log: Kept }` of the old conversation on Continue; `-32000` → `LoginRequired` with `AfterLogin::Clear`; `Refused::{ClearBusy, ClearNotReady}`; kept text of cut entries released as trimmed entries' is
+- [x] 2.5 Unit tests for 2.2–2.4 (design decision 11's reducer list), and a replay test over a scripted capture with a clear
+- [x] 2.6 Checkpoint: `clearing` on `Creating`, `Applying` and `Ready`, and `Start::Clear` in the checkpointed start, optional and omitted when absent; round trips; adoption mid-clear keeps the old conversation and adds the "clear didn't finish" notice
 
 ## 3. Terminal server: the core and the fake agent
 
-- [ ] 3.1 The core handles `AGENT_CLEAR` (attached client only, protocol 4, refusals as `ERROR`) and sets `WELCOME.clear`
+- [x] 3.1 The core handles `AGENT_CLEAR` (attached client only, protocol 4, refusals as `ERROR`) and sets `WELCOME.clear`
 - [ ] 3.2 `brindle-fake-acp-agent`: a second `session/new` on one connection, `session/close`, a script that refuses a second session, one whose restart refuses `initialize`, and a mode that offers `rename` without the title capability
 - [ ] 3.3 Real-role tests (`remote-agent/tests/agents.rs`): clear on the same pid with `session/close`; options set again; `LIST` shows the new conversation; the restart fallback on a new pid with the old conversation listed; a failed restart continued; SIGKILLed core mid-clear
 

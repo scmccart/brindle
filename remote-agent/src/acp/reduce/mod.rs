@@ -77,6 +77,7 @@ use tools::placeholder;
 pub use attach::Store;
 
 pub mod attach;
+mod clear;
 mod compaction;
 mod failures;
 mod info;
@@ -98,6 +99,7 @@ mod turn;
 #[cfg(test)]
 mod harness;
 
+pub use clear::{Clearing, Via};
 pub use lifecycle::{Applied, Greeting, Log, Phase, Replay, ReplayEnd, Start};
 pub use restore::KeptValue;
 pub use list::ListAnswer;
@@ -247,6 +249,10 @@ pub struct AgentSession {
     /// decision 3): a clear then closes the conversation it left. Read
     /// again from each agent a start or restart spawns, checkpointed.
     pub(super) closes: bool,
+    /// A clear taken during a turn, waiting for the cancelled prompt's
+    /// answer (OpenSpec change `agents-clear-rename`, decision 3): the
+    /// turn's end opens the new conversation. Checkpointed.
+    pub(super) pending_clear: bool,
     /// The kept texts the session's prompts name, read by the core's shell
     /// before each step that may send one (decision 6); never
     /// checkpointed. One missing here is missing from the store. Kept as
@@ -322,6 +328,7 @@ impl AgentSession {
             prompts: PromptSupport::default(),
             directories: false,
             closes: false,
+            pending_clear: false,
             texts: BTreeMap::new(),
             images: BTreeMap::new(),
             starting: Vec::new(),
@@ -565,6 +572,9 @@ pub enum Command {
     /// as a new prompt (OpenSpec change `agents-air-extensions`, decision
     /// 13).
     Retry { entry: EntryId },
+    /// `AGENT_CLEAR`: a new conversation with the running agent (OpenSpec
+    /// change `agents-clear-rename`, decision 3).
+    Clear,
 }
 
 impl Command {
@@ -668,6 +678,10 @@ pub enum Refused {
     NotAPrompt { entry: EntryId },
     /// An `AGENT_RETRY` while a turn runs.
     TurnRunning,
+    /// An `AGENT_CLEAR` while a clear is under way (`agents-clear-rename`).
+    ClearBusy,
+    /// An `AGENT_CLEAR` while the agent starts or opens its conversation.
+    ClearNotReady,
 }
 
 impl fmt::Display for Refused {
@@ -747,6 +761,8 @@ impl fmt::Display for Refused {
             Self::NoSuchPlan { id: None } => f.write_str("the session has no plan"),
             Self::NotAPrompt { entry } => write!(f, "entry {entry} isn't a prompt the log holds"),
             Self::TurnRunning => f.write_str("a turn is running"),
+            Self::ClearBusy => f.write_str("a clear is under way"),
+            Self::ClearNotReady => f.write_str("the agent isn't ready to start a new conversation"),
         }
     }
 }
@@ -1213,6 +1229,22 @@ impl Step<'_> {
                 message: lost.to_owned(),
             });
             self.mark(Moment::TurnEnded);
+            self.clear_after_turn();
+        }
+        // A clear's `session/new` answer lost with the tail: the running
+        // agent goes on in the old conversation, uncut, and the clear can
+        // be sent again (`agents-clear-rename`, decision 4).
+        if let Phase::Creating {
+            greeting,
+            clearing: Some(clearing),
+        } = &self.s.phase
+            && clearing.via == Via::Session
+            && self.s.rpc.forget(Purpose::NewSession)
+        {
+            let (old, greeting) = (clearing.old.clone(), greeting.clone());
+            self.notice(NoticeLevel::Warning, NoticeWeight::Normal, clear::CLEAR_LOST.to_owned());
+            self.become_ready(old, greeting);
+            return;
         }
         // A login's answer lost with the tail: the user chooses again
         // (`agents-login` decision 4).
@@ -1630,6 +1662,7 @@ impl Step<'_> {
             Command::SetTitle { title } => self.set_title(&title),
             Command::DismissPlan { plan } => self.dismiss_plan(plan),
             Command::Retry { entry } => self.retry(entry),
+            Command::Clear => self.clear(),
         };
         self.out.reply = Some(reply);
     }

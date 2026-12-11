@@ -1092,6 +1092,14 @@ pub(super) fn offers_dir_lookup(protocol: u32) -> bool {
     protocol >= AGENT_PROTOCOL
 }
 
+/// Whether a connection that negotiated `protocol` is told the core takes
+/// `AGENT_CLEAR` (`WELCOME`'s `clear`, OpenSpec change
+/// `agents-clear-rename`, decision 2): only on [`AGENT_PROTOCOL`] and
+/// later.
+pub(super) fn offers_clear(protocol: u32) -> bool {
+    protocol >= AGENT_PROTOCOL
+}
+
 /// What [`attach_refusal`] and [`returning`] read of a session.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct SessionView<'a> {
@@ -1977,7 +1985,8 @@ mod tests {
     #[test]
     fn file_searches_are_offered_on_protocol_4_alone() {
         assert_eq!((1..=4).map(offers_file_search).collect::<Vec<_>>(), [false, false, false, true]);
-        assert_eq!((1..=4).map(offers_dir_lookup).collect::<Vec<_>>(), [false, false, false, true]);    }
+        assert_eq!((1..=4).map(offers_dir_lookup).collect::<Vec<_>>(), [false, false, false, true]);
+        assert_eq!((1..=4).map(offers_clear).collect::<Vec<_>>(), [false, false, false, true]);    }
 
     #[test]
     fn every_agent_message_is_gated_with_its_request_and_session() {

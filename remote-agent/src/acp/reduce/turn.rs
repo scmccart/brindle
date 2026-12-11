@@ -57,7 +57,10 @@ impl Step<'_> {
             Slot::Waiting { text, attachments } => Some((text.clone(), attachments.clone())),
             Slot::Empty | Slot::Held { .. } => None,
         };
-        let sends = ready && matches!(ending, Ending::Stop(StopReason::EndTurn));
+        // A clear waiting for this end keeps a waiting prompt for the new
+        // conversation (`agents-clear-rename`, decision 3).
+        let clearing = self.s.pending_clear;
+        let sends = ready && !clearing && matches!(ending, Ending::Stop(StopReason::EndTurn));
         if let Some((text, attachments)) = waiting {
             if sends {
                 self.turn(ending.state());
@@ -66,10 +69,13 @@ impl Step<'_> {
                 self.send_prompt(text, attachments);
                 return;
             }
-            self.hold_waiting(hold_reason(&ending, cancelling));
+            if !clearing {
+                self.hold_waiting(hold_reason(&ending, cancelling));
+            }
         }
         self.turn(ending.state());
         self.mark(Moment::TurnEnded);
+        self.clear_after_turn();
     }
 
     /// Sends `text` as a new turn: its user entry, the turn working, and

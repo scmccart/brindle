@@ -172,6 +172,13 @@ pub(super) struct Agent {
     /// starts this restart. Any other hang-up drops it, and so does an exit
     /// with no client to start it for.
     pub(super) login_restart: Option<LoginRestart>,
+    /// The restart the last `AGENT_CLEAR` carried (OpenSpec change
+    /// `agents-clear-rename`, decision 3): should the agent refuse a second
+    /// conversation, the reducer hangs it up for a restart, and this
+    /// becomes its [`Self::login_restart`]. Kept in memory only: after a
+    /// core restart such an exit ends the agent, its conversation
+    /// continuable.
+    pub(super) clear_restart: Option<LoginRestart>,
 }
 
 /// An `AGENT_RESTART` waiting for its agent's exit, and the directory the
@@ -284,6 +291,16 @@ impl Agent {
             stored: Stored::Unknown,
             unsaved: Vec::new(),
             login_restart: None,
+            clear_restart: None,
+        }
+    }
+
+    /// Whether its agent is hung up to start again for a clear: the
+    /// reducer's `Restarting` with a clear's start.
+    fn restarting_for_clear(&self) -> bool {
+        match &self.acp {
+            Acp::Adopting { .. } => false,
+            Acp::Running(acp) => acp.restarting_for_clear(),
         }
     }
 
@@ -528,7 +545,8 @@ fn marked(input: &Input<'_>, marker: Option<&[u8]>) -> bool {
             | Command::SetOption { .. }
             | Command::SetTitle { .. }
             | Command::DismissPlan { .. }
-            | Command::Retry { .. },
+            | Command::Retry { .. }
+            | Command::Clear,
         )
         | Input::Fault { .. }
         | Input::Terminal { .. }
@@ -563,6 +581,15 @@ impl AgentCommand {
                 entry: EntryId(answer.entry),
                 option: answer.option,
             },
+        }
+    }
+
+    /// `AGENT_CLEAR` (OpenSpec change `agents-clear-rename`).
+    pub(super) fn clear(clear: client::AgentClear) -> Self {
+        Self {
+            req: Some(clear.req),
+            session: clear.session,
+            command: Command::Clear,
         }
     }
 
@@ -832,6 +859,35 @@ impl<L: EventLoop> Core<L> {
     /// A protocol 4 client's command for an agent session it has attached:
     /// stepped, its events sent, then its reply (`OK` or an `ERROR` naming
     /// the session; none for a cancel the reducer took).
+    /// `AGENT_CLEAR` (OpenSpec change `agents-clear-rename`): from the
+    /// client that has the session attached, the restart it carries is
+    /// kept for the reducer's fallback (an agent that refuses a second
+    /// conversation), working in the conversation's directory, then the
+    /// clear is stepped as any command: `OK` once under way, else the
+    /// reducer's refusal as `ERROR`. A clear with no command keeps none, and
+    /// its fallback then ends the agent.
+    pub(super) fn client_agent_clear(&mut self, client: Token, clear: client::AgentClear) {
+        let (req, id) = (clear.req, clear.session);
+        let Some(session) = self.attached_session(client, id, Some(req)) else {
+            return;
+        };
+        let session_cwd = session.meta.cwd.clone();
+        if let Some(agent) = session.agent() {
+            let cwd = match &agent.acp {
+                Acp::Running(acp) => acp.transcript().conversation().map(|c| c.cwd.clone()),
+                Acp::Adopting { .. } => None,
+            };
+            agent.clear_restart = cwd
+                .or(session_cwd)
+                .filter(|_| !clear.command.is_empty())
+                .map(|cwd| LoginRestart {
+                    restart: clear.restart(),
+                    cwd,
+                });
+        }
+        self.client_agent_command(client, AgentCommand::clear(clear));
+    }
+
     pub(super) fn client_agent_command(&mut self, client: Token, command: AgentCommand) {
         let AgentCommand {
             req,
@@ -1018,7 +1074,7 @@ impl<L: EventLoop> Core<L> {
         // sent or discarded, entries trimmed (`agents-prompt-context`).
         let references = events
             .iter()
-            .any(|event| matches!(event, Event::Queue { .. } | Event::Trimmed { .. }));
+            .any(|event| matches!(event, Event::Queue { .. } | Event::Trimmed { .. } | Event::Cleared { .. }));
         if let Some(line) = failure_line(id, &events) {
             log!("{line}");
         }
@@ -1062,7 +1118,22 @@ impl<L: EventLoop> Core<L> {
             }
         }
         if hang_up {
+            // An agent that refused a clear's second conversation is hung
+            // up to start again with the restart the clear carried
+            // (`agents-clear-rename`, decision 3); the hang-up asked for
+            // here doesn't drop it.
+            let restart = self
+                .sessions
+                .get_mut(&id)
+                .and_then(|session| session.agent())
+                .filter(|agent| agent.restarting_for_clear())
+                .and_then(|agent| agent.clear_restart.take());
             self.hang_up(id);
+            if let Some(restart) = restart
+                && let Some(agent) = self.sessions.get_mut(&id).and_then(|session| session.agent())
+            {
+                agent.login_restart = Some(restart);
+            }
         }
         // After the checkpoint that keeps their requests (`agents-client-
         // terminals` decision 8), and after the stdin.

@@ -171,6 +171,13 @@ impl Step<'_> {
     /// the first that is sent puts the session in [`Phase::Applying`],
     /// checkpointed first. With none left, [`Self::restored`].
     pub(super) fn apply_restoring(&mut self, session: String, greeting: Greeting) {
+        self.apply_values(session, greeting, Applied::Restoring);
+    }
+
+    /// [`Self::apply_restoring`] for `applied`'s values: a continue's kept
+    /// ones, or a clear's carried ones (OpenSpec change
+    /// `agents-clear-rename`), which end by [`Self::carried`].
+    pub(super) fn apply_values(&mut self, session: String, greeting: Greeting, applied: Applied) {
         while let Some(at) = next_restoring(self.s.transcript.options(), &self.s.restoring) {
             let kept = self.s.restoring.remove(at);
             match resolve_kept(self.s.transcript.options(), &kept) {
@@ -199,13 +206,16 @@ impl Step<'_> {
                 greeting,
                 option: kept.id,
                 value: kept.value,
-                applied: Applied::Restoring,
+                applied,
             };
             self.out.stdin.extend(line);
             self.mark(Moment::BeforeRequest);
             return;
         }
-        self.restored(session, greeting);
+        match applied {
+            Applied::Clearing { close } => self.carried(session, greeting, close),
+            Applied::Starting | Applied::Restoring => self.restored(session, greeting),
+        }
     }
 
     /// The answer to a kept value set back made option `id` `value`: said
@@ -236,7 +246,7 @@ impl Step<'_> {
     /// held again comparing modes with the ones last in effect, so a mode
     /// that couldn't be set back is noticed and the values are kept; then
     /// the agent is ready.
-    fn restored(&mut self, session: String, greeting: Greeting) {
+    pub(super) fn restored(&mut self, session: String, greeting: Greeting) {
         let options = self.s.transcript.options().to_vec();
         let keys = self.s.keys.clone();
         self.replace_options(options, keys, Compare::Kept);

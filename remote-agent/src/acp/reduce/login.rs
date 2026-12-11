@@ -108,6 +108,10 @@ impl Step<'_> {
     /// decision 5).
     pub(super) fn prompt_needs_login(&mut self, error: &RpcError) {
         let message = bound(clean(&error.message));
+        if self.s.pending_clear {
+            self.s.pending_clear = false;
+            self.notice(NoticeLevel::Warning, NoticeWeight::Normal, super::clear::CLEAR_DROPPED.to_owned());
+        }
         // A prompt is out only while ready.
         let Phase::Ready { session } = &self.s.phase else {
             return self.end_turn(Ending::Failed(message));

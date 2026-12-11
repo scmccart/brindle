@@ -205,7 +205,7 @@ impl<L: EventLoop> Core<L> {
                 holder_protocols,
                 find_files: policy::offers_file_search(protocol),
                 find_dirs: policy::offers_dir_lookup(protocol),
-                clear: false,
+                clear: policy::offers_clear(protocol),
             }),
         );
         let ClientOptions {
@@ -411,11 +411,7 @@ impl<L: EventLoop> Core<L> {
             ToCore::AgentRetry(retry) => {
                 self.client_agent_command(client, AgentCommand::retry(retry))
             }
-            // Not offered yet: `WELCOME` says `clear: false`.
-            ToCore::AgentClear(clear) => self.send_client(
-                client,
-                error(Some(clear.req), Some(clear.session), "this terminal server can't clear a conversation"),
-            ),
+            ToCore::AgentClear(clear) => self.client_agent_clear(client, clear),
         }
     }
 
