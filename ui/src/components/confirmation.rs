@@ -427,7 +427,7 @@ mod tests {
         let reject_button = cx.debug_bounds("confirmation-action-1").expect("Reject shows");
         assert!(allow.right() <= reject_button.left(), "in the owner's order");
         let reject = host.read_with(cx, |host, _| host.reject.clone());
-        cx.update(|window, _| reject.focus(window));
+        cx.update(|window, cx| reject.focus(window, cx));
         cx.run_until_parked();
         cx.simulate_keystrokes("space");
         assert_eq!(*asked.borrow(), [ItemKey::from("reject")]);
@@ -445,7 +445,7 @@ mod tests {
         let outcome = cx.debug_bounds("confirmation-outcome").expect("the outcome shows");
         assert!(outcome.size.width > px(0.));
         // No buttons: space on the old handle asks nothing.
-        cx.update(|window, _| reject.focus(window));
+        cx.update(|window, cx| reject.focus(window, cx));
         cx.simulate_keystrokes("space");
         cx.simulate_click(allow.center(), gpui::Modifiers::none());
         assert_eq!(asked.borrow().len(), 2);

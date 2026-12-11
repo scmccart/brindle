@@ -13,7 +13,7 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, ContentMask, CursorStyle, Element, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, InteractiveElement, IntoElement,
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, Pixels, Point,
-    Render, ShapedLine, SharedString, Style, Styled, TextRun, UTF16Selection, UnderlineStyle, Window, div, fill,
+    Render, ShapedLine, SharedString, Style, Styled, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, div, fill,
     point, px, relative, size,
 };
 
@@ -917,14 +917,6 @@ struct Prepainted {
     caret: Option<PaintQuad>,
 }
 
-impl IntoElement for TextInputElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for TextInputElement {
     type RequestLayoutState = ();
     type PrepaintState = Prepainted;
@@ -1035,7 +1027,7 @@ impl Element for TextInputElement {
             if let Some(selection) = prepainted.selection.take() {
                 window.paint_quad(selection);
             }
-            line.paint(point(prepainted.origin_x, bounds.top()), window.line_height(), window, cx).ok();
+            line.paint(point(prepainted.origin_x, bounds.top()), window.line_height(), TextAlign::Left, None, window, cx).ok();
             if focused && let Some(caret) = prepainted.caret.take() {
                 window.paint_quad(caret);
             }

@@ -325,7 +325,7 @@ mod tests {
         assert!(retry.right() <= fresh.left(), "in the owner's order");
         assert!(retry.top() < title.bottom(), "at the alert's top");
         let handle = host.read_with(cx, |host, _| host.retry.clone());
-        cx.update(|window, _| handle.focus(window));
+        cx.update(|window, cx| handle.focus(window, cx));
         cx.run_until_parked();
         cx.simulate_keystrokes("enter");
         assert_eq!(*asked.borrow(), [ItemKey::from("retry")]);

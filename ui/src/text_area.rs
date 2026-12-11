@@ -24,7 +24,7 @@ use gpui::{
     App, AvailableSpace, Bounds, ClipboardItem, Context, ContentMask, CursorStyle, Element, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, GlobalElementId,
     InteractiveElement, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
-    ParentElement, Pixels, Point, Render, ScrollWheelEvent, SharedString, Style, Styled, TextAlign, TextRun,
+    ParentElement, Pixels, Point, Render, ScrollEvent, SharedString, Style, Styled, TextAlign, TextRun,
     UTF16Selection, UnderlineStyle, Window, WrappedLine, div, fill, point, px, relative, size,
 };
 
@@ -513,7 +513,7 @@ impl TextArea {
 
     /// A wheel over a text taller than the area scrolls its rows, leaving
     /// the cursor where it is.
-    fn scroll_wheel(&mut self, e: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn scroll_wheel(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(painted) = &self.painted else { return };
         let total = painted.wrap.rows().len();
         if total <= painted.visible {
@@ -672,7 +672,7 @@ impl Render for TextArea {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_move(cx.listener(Self::mouse_move))
-            .on_scroll_wheel(cx.listener(Self::scroll_wheel))
+            .on_scroll(cx.listener(Self::scroll_wheel))
             .child(TextAreaElement { area: cx.entity() })
     }
 }
@@ -726,14 +726,6 @@ fn shown_text(area: &TextArea, window: &Window) -> (SharedString, Vec<TextRun>) 
         })
         .collect();
     (area.state.text().to_string().into(), runs)
-}
-
-impl IntoElement for TextAreaElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 impl Element for TextAreaElement {
@@ -950,7 +942,7 @@ mod tests {
         let text = text.to_string();
         let (host, cx) = app.add_window_view(move |_, cx| Host { area: cx.new(|cx| TextArea::new(&text, cx)), owned: Vec::new() });
         let area = host.read_with(cx, |host, _| host.area.clone());
-        cx.update(|window, cx| window.focus(&area.focus_handle(cx)));
+        cx.update(|window, cx| window.focus(&area.focus_handle(cx), cx));
         cx.run_until_parked();
         // `add_window_view` keeps its context until the test ends.
         let cx: &'static mut VisualTestContext = Box::leak(Box::new(cx.clone()));
@@ -1023,7 +1015,7 @@ mod tests {
     fn unbound_enter_and_tab_insert_nothing() {
         let mut app = test_support::app();
         let (area, cx) = app.add_window_view(|_, cx| TextArea::new("ab", cx));
-        cx.update(|window, cx| window.focus(&area.focus_handle(cx)));
+        cx.update(|window, cx| window.focus(&area.focus_handle(cx), cx));
         cx.simulate_keystrokes("enter tab");
         assert_eq!(area.read_with(cx, |area, _| area.text().to_string()), "ab");
         assert!(is_unbound_key_text("\r\n") && !is_unbound_key_text("a\n"));

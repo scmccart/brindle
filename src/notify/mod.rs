@@ -368,9 +368,7 @@ impl Notifier {
                 let commands = toast::spawn(reply_tx);
                 cx.spawn(async move |cx| {
                     while let Some(reply) = replies.next().await {
-                        if cx.update(|cx| Self::on_reply(reply, cx)).is_err() {
-                            break;
-                        }
+                        cx.update(|cx| Self::on_reply(reply, cx));
                     }
                 })
                 .detach();
@@ -386,9 +384,7 @@ impl Notifier {
                 cx.background_spawn(dbus::run(command_rx, reply_tx, executor)).detach();
                 cx.spawn(async move |cx| {
                     while let Some(reply) = replies.next().await {
-                        if cx.update(|cx| Self::on_reply(reply, cx)).is_err() {
-                            break;
-                        }
+                        cx.update(|cx| Self::on_reply(reply, cx));
                     }
                 })
                 .detach();

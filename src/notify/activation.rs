@@ -62,7 +62,7 @@ pub fn prepare(window: &Window, cx: &mut App) {
     });
     cx.spawn(async move |cx| {
         let attached = attaching.await;
-        cx.update(|cx| settle(attached, cx)).ok();
+        cx.update(|cx| settle(attached, cx));
     })
     .detach();
 }

@@ -68,7 +68,7 @@ impl Fixture {
     }
 
     fn focus(&mut self, handle: &FocusHandle) {
-        self.cx.update(|window, _| window.focus(handle));
+        self.cx.update(|window, cx| window.focus(handle, cx));
         self.cx.run_until_parked();
     }
 
@@ -479,7 +479,7 @@ fn a_pasted_image_is_attached_and_pasted_text_is_typed() {
     f.cx.write_to_clipboard(ClipboardItem::new_string("no image".into()));
     f.cx.dispatch_action(crate::actions::AgentPasteImage);
     f.settle();
-    let said: Vec<AttachRefused> = std::iter::from_fn(|| refused.try_next().ok().flatten()).collect();
+    let said: Vec<AttachRefused> = std::iter::from_fn(|| refused.try_recv().ok()).collect();
     assert_eq!(said, [AttachRefused("the clipboard holds no image".into())]);
     assert_eq!(names(&mut f).len(), 2);
 }
@@ -678,7 +678,7 @@ fn render_takes_no_lock() {
     let view = f.view.clone();
     f.cx.update(|window, cx| {
         view.update(cx, |_, cx| cx.notify());
-        window.draw(cx).clear();
+        window.draw(cx).clear(cx);
     });
     drawn_tx.send(()).unwrap();
     assert!(holder.join().unwrap(), "the frame was drawn while the lock was held");

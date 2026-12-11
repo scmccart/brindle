@@ -189,7 +189,7 @@ mod tests {
         };
         let (view, cx) = app.add_window_view(host(items, pressed.clone()));
         let elsewhere = cx.update(|_, cx| view.read(cx).elsewhere.clone());
-        cx.update(|window, _| window.focus(&elsewhere));
+        cx.update(|window, cx| window.focus(&elsewhere, cx));
         cx.run_until_parked();
         let bounds = |cx: &mut gpui::VisualTestContext, name: &'static str| cx.debug_bounds(name).unwrap_or_else(|| panic!("{name}"));
         let (first, second, third) =

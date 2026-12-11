@@ -17,7 +17,7 @@ use alacritty_terminal::vte::ansi::{self, CursorShape, NamedColor, Rgb};
 use gpui::{
     App, Bounds, ContentMask, CursorStyle, DispatchPhase, Element, ElementId, ElementInputHandler,
     Entity, FontStyle, FontWeight, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId,
-    IntoElement, LayoutId, ModifiersChangedEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollWheelEvent,
+    LayoutId, ModifiersChangedEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollEvent,
     ShapedLine, SharedString, StrikethroughStyle, Style, TextRun, UnderlineStyle, Window, fill,
     outline, point, px, relative, size,
 };
@@ -93,13 +93,6 @@ pub struct TerminalElement {
 impl TerminalElement {
     pub fn new(view: Entity<TerminalView>) -> Self {
         Self { view }
-    }
-}
-
-impl IntoElement for TerminalElement {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
     }
 }
 
@@ -563,7 +556,7 @@ impl Element for TerminalElement {
                 window.paint_quad(fill(b, color));
             }
             for (origin, line) in &frame.lines {
-                line.paint(*origin, frame.line_height, window, cx).ok();
+                line.paint(*origin, frame.line_height, gpui::TextAlign::Left, None, window, cx).ok();
             }
             match frame.cursor {
                 Some((b, color, CursorShape::HollowBlock)) => {
@@ -576,7 +569,7 @@ impl Element for TerminalElement {
             }
             if let Some((origin, line, b)) = &frame.preedit {
                 window.paint_quad(fill(*b, frame.background));
-                line.paint(*origin, frame.line_height, window, cx).ok();
+                line.paint(*origin, frame.line_height, gpui::TextAlign::Left, None, window, cx).ok();
             }
             for (b, color) in &frame.marks {
                 window.paint_quad(fill(*b, *color));
@@ -613,7 +606,7 @@ impl Element for TerminalElement {
         });
         let view = self.view.clone();
         let hitbox = frame.hitbox.clone();
-        window.on_mouse_event(move |e: &ScrollWheelEvent, phase, window, cx| {
+        window.on_mouse_event(move |e: &ScrollEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble && hitbox.is_hovered(window) {
                 view.update(cx, |view, cx| view.scroll_wheel(e, window, cx));
                 cx.stop_propagation();

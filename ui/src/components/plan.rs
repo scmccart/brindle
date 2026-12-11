@@ -24,6 +24,7 @@
 //! `arrow-up` icon as its description.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, Rems, RenderOnce,
@@ -162,7 +163,7 @@ impl RenderOnce for Plan {
             line = line.on_toggle(move |open, window, cx| on_toggle(open, window, cx));
         }
         if let Some(on_dismiss) = self.on_dismiss {
-            let button = Button::icon_only(ElementId::NamedChild(Box::new(self.id.clone()), "dismiss".into()), Icon::X)
+            let button = Button::icon_only(ElementId::NamedChild(Arc::new(self.id.clone()), "dismiss".into()), Icon::X)
                 .variant(ButtonVariant::Ghost)
                 .size(ButtonSize::IconXs)
                 .tooltip_for(DISMISS_PLAN, None)
@@ -175,7 +176,7 @@ impl RenderOnce for Plan {
                     .child(button),
             );
         }
-        let content_id = ElementId::NamedChild(Box::new(self.id), "content".into());
+        let content_id = ElementId::NamedChild(Arc::new(self.id), "content".into());
         div().flex().flex_col().w_full().min_w_0().child(line).when(open, |d| {
             d.child(
                 div()

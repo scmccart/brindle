@@ -85,7 +85,7 @@ impl ZoneTreeView {
         self.refresh_zone_title(new_id, cx);
         self.active = new_id;
         let focus = self.focus_handle(cx);
-        window.focus(&focus);
+        window.focus(&focus, cx);
         cx.emit(TerminalEvent::TitleChanged);
         cx.notify();
     }

@@ -113,7 +113,6 @@ pub fn css_name(style: CursorStyle) -> &'static str {
         CursorStyle::DragLink => "alias",
         CursorStyle::DragCopy => "copy",
         CursorStyle::ContextualMenu => "context-menu",
-        CursorStyle::None => "none",
     }
 }
 
@@ -188,7 +187,6 @@ mod tests {
             CursorStyle::DragLink,
             CursorStyle::DragCopy,
             CursorStyle::ContextualMenu,
-            CursorStyle::None,
         ];
         let names: std::collections::BTreeSet<_> = all.iter().map(|&style| css_name(style)).collect();
         assert_eq!(names.len(), all.len());

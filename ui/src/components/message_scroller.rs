@@ -697,7 +697,7 @@ impl Render for MessageScroller {
         // A list at its end (bottom-aligned, no scroll top of its own) gives
         // the whole content's height as its offset: the most is the end.
         let view = f32::from(self.state.viewport_bounds().size.height);
-        let most = f32::from(self.state.max_offset_for_scrollbar().height);
+        let most = f32::from(self.state.max_offset_for_scrollbar().y);
         let offset = -f32::from(self.state.scroll_px_offset_for_scrollbar().y);
         let metrics = ScrollMetrics { view, content: view + most, offset: offset.clamp(0., most) };
         let dragged = scroller.clone();
@@ -805,7 +805,7 @@ impl MessageScroller {
             ScrollBarEvent::DragEnded => self.state.scrollbar_drag_ended(),
             ScrollBarEvent::DraggedTo { offset } => {
                 self.state.set_offset_from_scrollbar(gpui::point(px(0.), px(-offset)));
-                let most = f32::from(self.state.max_offset_for_scrollbar().height);
+                let most = f32::from(self.state.max_offset_for_scrollbar().y);
                 self.follow = if offset >= most - 0.5 { Follow::AtEnd } else { Follow::Away };
                 self.anchor = None;
                 self.revealing = None;
@@ -820,7 +820,7 @@ impl MessageScroller {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{AppContext, Entity, Modifiers, MouseButton, ScrollDelta, ScrollWheelEvent, TouchPhase, VisualTestContext, point};
+    use gpui::{AppContext, Entity, Modifiers, MouseButton, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, VisualTestContext, point};
 
     use super::*;
     use crate::test_support;
@@ -944,11 +944,12 @@ mod tests {
     fn an_item_added_while_away_leaves_the_view_alone() {
         let heights = Rc::new(RefCell::new(vec![50.; 20]));
         let (scroller, cx) = host(heights.clone());
-        cx.simulate_event(ScrollWheelEvent {
+        cx.simulate_event(ScrollEvent {
             position: point(px(200.), px(150.)),
             delta: ScrollDelta::Pixels(point(px(0.), px(120.))),
             modifiers: Modifiers::none(),
             touch_phase: TouchPhase::Moved,
+            source: ScrollSource::Pointer,
         });
         redraw(&scroller, cx);
         assert_eq!(scroller.read_with(cx, |s, _| s.follow()), Follow::Away);

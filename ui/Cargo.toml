@@ -7,10 +7,12 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [dependencies]
-gpui = "0.2.2"
+gpui = "0.3.0"
 log = "0.4"
 
 # `TestAppContext` for the components' tests; gpui's own feature, so no
 # crate the closed list doesn't name.
 [dev-dependencies]
-gpui = { version = "0.2.2", features = ["test-support"] }
+gpui = { version = "0.3.0", features = ["test-support"] }
+# The gallery example's platform (`ports R2`): dev-only.
+gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }

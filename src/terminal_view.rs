@@ -13,7 +13,7 @@ use alacritty_terminal::term::TermMode;
 use gpui::{
     App, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
     IntoElement, KeyDownEvent, Modifiers, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Point, Render, ScrollDelta, ScrollWheelEvent, Styled, Subscription,
+    ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, Styled, Subscription,
     Task, UTF16Selection, Window, div,
 };
 
@@ -348,9 +348,9 @@ impl TerminalView {
             return;
         }
         let mode = self.mode(cx);
-        log::debug!("key {} reached the terminal unbound", event.keystroke.unparse());
+        log::debug!("key {} reached the terminal unbound", event.keystroke.unparse(crate::actions::host_os()));
         if let Some(bytes) = keys::to_esc_str(&event.keystroke, mode) {
-            self.probe_latency(|| event.keystroke.unparse(), cx);
+            self.probe_latency(|| event.keystroke.unparse(crate::actions::host_os()), cx);
             self.reset_blink();
             self.terminal.update(cx, |t, cx| t.input(bytes, cx));
             cx.stop_propagation();
@@ -519,7 +519,7 @@ impl TerminalView {
         reason = "foreign enum: gpui::MouseButton, of which left, middle and right act here"
     )]
     pub fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         let Some(layout) = self.layout.get() else { return };
         let (col, line, side) = layout.cell_at(e.position);
         let mode = self.mode(cx);
@@ -665,7 +665,7 @@ impl TerminalView {
         }
     }
 
-    pub fn scroll_wheel(&mut self, e: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn scroll_wheel(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(layout) = self.layout.get() else { return };
         let lines = match e.delta {
             ScrollDelta::Pixels(delta) => f32::from(delta.y) / f32::from(layout.line_height),

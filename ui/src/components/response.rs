@@ -988,7 +988,7 @@ fn citation_card(
             let mut card = card;
             let size = card.layout_as_root(AvailableSpace::min_size(), window, cx);
             let origin = point(run.x, run.y - size.height - px(4.));
-            window.defer_draw(card, origin, 1);
+            window.defer_draw(card, origin, 1, None);
         },
         |_, _, _, _| {},
     )

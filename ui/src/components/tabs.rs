@@ -650,7 +650,7 @@ fn render_trigger(trigger: TabTrigger, ix: usize, list: &ListContext, window: &m
         .whitespace_nowrap()
         .text_color(style.foreground)
         .h_full()
-        .when_some(list.width, |d, width| d.flex_shrink().min_w(width.min()).max_w(width.max()))
+        .when_some(list.width, |d, width| d.flex_shrink_1().min_w(width.min()).max_w(width.max()))
         .when(list.width.is_none(), |d| d.flex_none())
         .when_some(style.background, |d, background| d.bg(background))
         .when_some(style.border, |d, border| d.border_1().border_color(border))
@@ -818,7 +818,8 @@ mod tests {
         assert_eq!(read("a\nb"), "a b");
         assert_eq!(read("a\r\nb\n\n\nc\rd"), "a b c d");
         assert_eq!(read("\nlead and trail\n"), " lead and trail ");
-        let plain = SharedString::from(String::from("no breaks"));
+        let plain = SharedString::from(String::from("a label with no line breaks in it"));
+        // Longer than SmolStr's 23 inline bytes, so a clone shares its heap text.
         let kept = one_line(plain.clone());
         assert!(std::ptr::eq(kept.as_ref().as_ptr(), plain.as_ref().as_ptr()), "not copied");
     }

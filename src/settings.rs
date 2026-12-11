@@ -644,7 +644,7 @@ mod tests {
     fn in_headless_app(check: impl FnOnce(&mut App) + Send + 'static) {
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
-            gpui::Application::headless().run(move |cx: &mut App| {
+            gpui_platform::headless().run(move |cx: &mut App| {
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check(cx)));
                 tx.send(outcome.map_err(|e| {
                     e.downcast_ref::<String>()

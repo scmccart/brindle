@@ -71,7 +71,7 @@ pub fn set_modality(window: &mut Window, modality: Modality, cx: &mut App) {
 /// matters.
 pub fn focus_from_pointer(handle: &FocusHandle, window: &mut Window, cx: &mut App) {
     set_modality(window, Modality::Pointer, cx);
-    window.focus(handle);
+    window.focus(handle, cx);
     window.prevent_default();
 }
 

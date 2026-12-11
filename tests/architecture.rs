@@ -1,5 +1,5 @@
 //! Architecture checks for the rules in `docs/architecture/`: the crate
-//! boundaries (closed dependency lists, no patches), the few source rules a
+//! boundaries (closed dependency lists, only the listed patches), the few source rules a
 //! text search can hold (its needles follow `use` items), `fcis R2` and
 //! `R3` for the whole pure modules, the opt-in suites' runners, `ports R4`,
 //! which keeps production code's platform `cfg`s in their seams (the
@@ -48,6 +48,27 @@ const ALLOWED: [(&str, &[&str]); 5] = [
             "similar",
             "windows",
         ],
+    ),
+];
+
+/// Dependencies a crate below the app may name in `[dev-dependencies]`
+/// only, on top of its `ALLOWED` list (ports R2, R3): `brindle-ui`'s
+/// gallery example needs a platform to open its window.
+const DEV_ONLY: [(&str, &[&str]); 1] = [("ui", &["gpui_platform"])];
+
+/// The `[patch.crates-io]` entries the root manifest must carry, and no
+/// others anywhere (ports R3): the fixes gpui's README lists, each as
+/// (crate, fork, commit). Each goes when the README drops it.
+const PATCHES: [(&str, &str, &str); 2] = [
+    (
+        "calloop",
+        "https://github.com/zed-industries/calloop",
+        "3759371fee14c40066d64777e2a36b6ffcc22590",
+    ),
+    (
+        "khronos-egl",
+        "https://github.com/zed-industries/khronos-egl",
+        "42214b36347b108fd9630ca6254b96dde59e04fe",
     ),
 ];
 
@@ -153,6 +174,26 @@ fn patched(manifest: &toml::Table) -> Vec<String> {
         .flat_map(|replace| replace.keys())
         .map(|spec| spec.split([':', '@']).next().unwrap_or(spec).to_string());
     patches.chain(replaced).collect()
+}
+
+/// A manifest's `[patch.crates-io]` entries as (package, `git`, `rev`), an
+/// absent `git` or `rev` read as "".
+fn crates_io_patches(manifest: &toml::Table) -> BTreeSet<(String, String, String)> {
+    let field = |value: &toml::Value, name: &str| {
+        value
+            .get(name)
+            .and_then(|field| field.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    manifest
+        .get("patch")
+        .and_then(|sources| sources.get("crates-io"))
+        .and_then(|source| source.as_table())
+        .into_iter()
+        .flat_map(|source| source.iter())
+        .map(|(key, value)| (package(key, value), field(value, "git"), field(value, "rev")))
+        .collect()
 }
 
 const EVERY_KIND: [&str; 3] = ["dependencies", "build-dependencies", "dev-dependencies"];
@@ -493,33 +534,72 @@ fn crates_below_the_app_name_only_their_allowed_dependencies() {
     for (dir, allowed) in ALLOWED {
         let named = dependencies(dir, &EVERY_KIND);
         assert!(!named.is_empty(), "{dir} names no dependency at all");
+        let dev_only = DEV_ONLY
+            .iter()
+            .find(|(crate_dir, _)| *crate_dir == dir)
+            .map_or(&[][..], |(_, names)| *names);
+        let built = dependencies(dir, &["dependencies", "build-dependencies"]);
         let extra: Vec<&String> = named
             .iter()
             .filter(|name| !allowed.contains(&name.as_str()))
+            .filter(|name| built.contains(*name) || !dev_only.contains(&name.as_str()))
             .collect();
         assert!(
             extra.is_empty(),
-            "{dir} may depend only on {allowed:?} (docs/architecture/ports-and-adapters.md R3), \
-             but also names {extra:?}"
+            "{dir} may depend only on {allowed:?}, and on {dev_only:?} as dev-dependencies \
+             (docs/architecture/ports-and-adapters.md R3), but also names {extra:?}"
         );
     }
 }
 
-/// ports R3: no manifest patches or replaces a crate. A patch swaps the
-/// code behind a name that the closed lists vouch for.
+/// ports R2, R3: a dev-only dependency counts against the crate when it is
+/// named outside `[dev-dependencies]`.
 #[test]
-fn no_dependency_is_patched_or_replaced() {
+fn a_dev_only_dependency_is_found_outside_dev_dependencies() {
+    let normal: toml::Table = "[dependencies]\ngpui_platform = \"0.3.0\"\n"
+        .parse()
+        .expect("a manifest");
+    let dev: toml::Table = "[dev-dependencies]\ngpui_platform = \"0.3.0\"\n"
+        .parse()
+        .expect("a manifest");
+    let built = |manifest: &toml::Table| {
+        dependency_names(manifest, None, &["dependencies", "build-dependencies"])
+    };
+    assert!(built(&normal).contains("gpui_platform"));
+    assert!(built(&dev).is_empty());
+    assert!(dependency_names(&dev, None, &EVERY_KIND).contains("gpui_platform"));
+}
+
+/// ports R3: the root manifest patches exactly the crates in `PATCHES`,
+/// from their forks at their commits, and no manifest replaces a crate or
+/// patches anything else. A patch swaps the code behind a name that the
+/// closed lists vouch for.
+#[test]
+fn only_the_listed_patches_are_applied() {
+    let expected: BTreeSet<(String, String, String)> = PATCHES
+        .iter()
+        .map(|(name, git, rev)| (name.to_string(), git.to_string(), rev.to_string()))
+        .collect();
+    let root = manifest(".");
+    assert_eq!(
+        crates_io_patches(&root),
+        expected,
+        "the root [patch.crates-io] must be exactly PATCHES, each with its `git` and `rev` \
+         (docs/architecture/ports-and-adapters.md R3)"
+    );
+    let allowed: BTreeSet<&str> = PATCHES.iter().map(|(name, _, _)| *name).collect();
     let found: Vec<String> = CRATES
         .iter()
         .flat_map(|(dir, _)| {
             patched(&manifest(dir))
                 .into_iter()
+                .filter(|name| *dir != "." || !allowed.contains(name.as_str()))
                 .map(move |name| format!("{dir}/Cargo.toml: {name}"))
         })
         .collect();
     assert!(
         found.is_empty(),
-        "a [patch] or [replace] of any crate is a change to docs/architecture/ports-and-adapters.md R3 \
+        "a [patch] or [replace] of any other crate is a change to docs/architecture/ports-and-adapters.md R3 \
          and to this test, as adding a dependency is: {found:?}"
     );
 }
@@ -586,6 +666,34 @@ gpui = { path = "../gpui" }
         .parse()
         .expect("a manifest");
     assert_eq!(patched(&plain), Vec::<String>::new());
+    assert_eq!(crates_io_patches(&plain), BTreeSet::new());
+}
+
+/// The manifest reading: a `[patch.crates-io]` entry by its package, `git`
+/// and `rev`, a missing `rev` read as "" so the pin check fails on it, and
+/// other sources left out.
+#[test]
+fn a_crates_io_patch_is_read_with_its_pin() {
+    let manifest: toml::Table = r#"
+[patch.crates-io]
+calloop = { git = "https://github.com/zed-industries/calloop", rev = "abc" }
+egl = { git = "https://example.invalid/egl", package = "khronos-egl" }
+attrs = { path = "vendor/xattr", package = "xattr" }
+
+[patch."https://github.com/zed-industries/zed"]
+gpui = { path = "../gpui" }
+"#
+    .parse()
+    .expect("a manifest");
+    let triple = |name: &str, git: &str, rev: &str| (name.to_string(), git.to_string(), rev.to_string());
+    assert_eq!(
+        crates_io_patches(&manifest),
+        BTreeSet::from([
+            triple("calloop", "https://github.com/zed-industries/calloop", "abc"),
+            triple("khronos-egl", "https://example.invalid/egl", ""),
+            triple("xattr", "", ""),
+        ])
+    );
 }
 
 /// ports R1: the positive direction, so the rule can't hold vacuously.

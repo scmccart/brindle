@@ -380,7 +380,7 @@ pub fn clipboard_of(item: Option<ClipboardItem>) -> model::Clipboard {
     let Some(item) = item else { return model::Clipboard::default() };
     let image = item.entries().iter().find_map(|entry| match entry {
         gpui::ClipboardEntry::Image(image) => Some(image.bytes.clone()),
-        gpui::ClipboardEntry::String(_) => None,
+        gpui::ClipboardEntry::String(_) | gpui::ClipboardEntry::ExternalPaths(_) => None,
     });
     model::Clipboard { text: item.text(), image }
 }
@@ -1072,7 +1072,7 @@ impl AgentView {
         self.note_return(window, cx);
         self.agent.update(cx, |agent, cx| agent.open_sheet(sheet, cx));
         if self.agent.read(cx).model().sheet() == sheet {
-            window.focus(&self.sheet_panel);
+            window.focus(&self.sheet_panel, cx);
         }
         cx.notify();
     }
@@ -1090,7 +1090,7 @@ impl AgentView {
     fn step_tool_call(&mut self, direction: model::Direction, window: &mut Window, cx: &mut Context<Self>) {
         self.note_return(window, cx);
         if self.agent.update(cx, |agent, cx| agent.step_tool_sheet(direction, cx)) {
-            window.focus(&self.sheet_panel);
+            window.focus(&self.sheet_panel, cx);
         }
         cx.notify();
     }
@@ -1111,9 +1111,9 @@ impl AgentView {
         self.row_from = Some((entry, index));
         self.agent.update(cx, |agent, cx| agent.press_row(entry, index, cx));
         if self.agent.read(cx).model().open_row() == Some((entry, index)) {
-            window.focus(&self.sheet_panel);
+            window.focus(&self.sheet_panel, cx);
         } else {
-            window.focus(&self.row_focus);
+            window.focus(&self.row_focus, cx);
         }
         cx.notify();
     }
@@ -1126,11 +1126,11 @@ impl AgentView {
         let sheet = self.agent.read(cx).model().sheet();
         if let Some((entry, index)) = self.agent.read(cx).model().open_row() {
             self.agent.update(cx, |agent, cx| agent.press_row(entry, index, cx));
-            window.focus(&self.row_focus);
+            window.focus(&self.row_focus, cx);
         } else if matches!(sheet, ZoneSheet::Relayed { .. } | ZoneSheet::Tool { .. } | ZoneSheet::Compaction { .. }) {
             self.agent.update(cx, |agent, cx| agent.close_sheet(cx));
             let back = self.sheet_return.take().unwrap_or_else(|| self.prompt.read(cx).focus_handle(cx));
-            window.focus(&back);
+            window.focus(&back, cx);
         }
         window.prevent_default();
         cx.notify();
@@ -1348,10 +1348,10 @@ impl AgentView {
                 .take()
                 .filter(|back| after.contains(back))
                 .unwrap_or_else(|| self.prompt.read(cx).focus_handle(cx));
-            window.focus(&back);
+            window.focus(&back, cx);
         } else if focused.as_ref().is_some_and(|focused| before.contains(focused) && !after.contains(focused)) {
             let prompt = self.prompt.read(cx).focus_handle(cx);
-            window.focus(&prompt);
+            window.focus(&prompt, cx);
         }
         cx.notify();
     }
@@ -1514,7 +1514,7 @@ impl AgentView {
         let block = self.agent.read(cx).model().permission_block(entry);
         if gives_back(block, &in_view) {
             let prompt = self.prompt.read(cx).focus_handle(cx);
-            window.focus(&prompt);
+            window.focus(&prompt, cx);
         }
     }
 

@@ -252,7 +252,7 @@ impl SettingsDialog {
                     // The label is the switch's: a click on it toggles too.
                     .when(editable, |d| {
                         d.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
-                            window.focus(&handle);
+                            window.focus(&handle, cx);
                             this.toggle_clipboard(field, window, cx)
                         }))
                     })

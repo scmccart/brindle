@@ -115,7 +115,7 @@ impl TerminalView {
             self.research(cx);
         }
         if let Some(bar) = &self.find {
-            window.focus(&bar.query.focus_handle(cx));
+            window.focus(&bar.query.focus_handle(cx), cx);
         }
     }
 
@@ -279,7 +279,7 @@ impl TerminalView {
             }
         }
         if had_focus {
-            window.focus(&self.focus_handle);
+            window.focus(&self.focus_handle, cx);
         }
         cx.notify();
     }
@@ -407,7 +407,7 @@ impl TerminalView {
                         if let Some(bar) = &this.find
                             && !bar.query.read(cx).is_focused(window)
                         {
-                            window.focus(&bar.query.focus_handle(cx));
+                            window.focus(&bar.query.focus_handle(cx), cx);
                         }
                         cx.stop_propagation();
                     }),

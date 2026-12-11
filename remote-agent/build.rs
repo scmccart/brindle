@@ -78,9 +78,11 @@ fn conpty() {
 }
 
 /// Copies `files` into the profile directory (`target/<profile>/`), where
-/// the exe is built. `OUT_DIR` is `target/<profile>/build/<pkg>-<hash>/out`.
+/// the exe is built. `OUT_DIR` is `target/<profile>/build/<pkg>-<hash>/out`
+/// before Rust 1.100 and `target/<profile>/build/<pkg>/<hash>/out` from
+/// 1.100 on: the profile is the parent of the nearest `build`.
 fn copy_beside_exe(out: &Path, files: &[&Path]) {
-    let Some(profile_dir) = out.ancestors().nth(3) else {
+    let Some(profile_dir) = out.ancestors().find(|dir| dir.ends_with("build")).and_then(Path::parent) else {
         return;
     };
     for file in files {

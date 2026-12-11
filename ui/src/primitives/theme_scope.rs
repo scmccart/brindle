@@ -47,14 +47,6 @@ impl ThemeScope {
     }
 }
 
-impl IntoElement for ThemeScope {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for ThemeScope {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -144,14 +136,6 @@ pub(crate) mod tests {
 
         fn record(&self, phase: Phase, cx: &App) {
             self.readings.borrow_mut().push((self.name, phase, cx.ui_theme().background));
-        }
-    }
-
-    impl IntoElement for Probe {
-        type Element = Self;
-
-        fn into_element(self) -> Self {
-            self
         }
     }
 
