@@ -300,6 +300,13 @@ fn run_keeping(
     during: During,
 ) -> Result<Ran> {
     let config = ctx.dir.join("config.toml");
+    // No background indicator, as in the generated config: only the tray
+    // cases start one, and a case's own config text rarely says so.
+    let config_text = if config_text.contains("[server]") {
+        config_text.to_string()
+    } else {
+        format!("{config_text}\n{}\n", crate::brindle::TRAY_OFF)
+    };
     std::fs::write(&config, config_text).map_err(|e| e.to_string())?;
     let log_path = ctx.dir.join(format!("{label}.log"));
     let log = std::fs::File::create(&log_path).map_err(|e| e.to_string())?;
