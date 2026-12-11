@@ -1,0 +1,165 @@
+{
+ "agentInfo": {
+  "name": "Copilot",
+  "title": "Copilot",
+  "version": "1.0.124"
+ },
+ "folder named by the ACP session id": true,
+ "/usage before quitting": "Session Usage\n\nChanges: +0 -0\nRequests: 0.21 AI Credits (22s)\nTokens: input 36.1k, output 10, cached 16.9k",
+ "/usage after the continue": "Session Usage\n\nChanges: +0 -0\nRequests: 0.23 AI Credits (49s)\nTokens: input 54.3k, output 15, cached 34.8k",
+ "first line": {
+  "keys": [
+   "data",
+   "id",
+   "parentId",
+   "timestamp",
+   "type"
+  ],
+  "data keys": [
+   "alreadyInUse",
+   "context",
+   "contextTier",
+   "copilotVersion",
+   "managedModelControls",
+   "producer",
+   "providerRouting",
+   "remoteSteerable",
+   "selectedModel",
+   "sessionId",
+   "startTime",
+   "version"
+  ]
+ },
+ "lines by type": {
+  "session.start": 1,
+  "session.permission_grants_recorded": 2,
+  "hook.start": 11,
+  "session.auto_mode_resolved": 1,
+  "session.info": 1,
+  "hook.end": 11,
+  "instruction.update": 2,
+  "user.message": 3,
+  "system.message": 1,
+  "assistant.turn_start": 3,
+  "session.tool_baseline": 1,
+  "session.usage_record": 3,
+  "assistant.message": 3,
+  "assistant.turn_end": 3,
+  "session.usage_checkpoint": 3,
+  "session.shutdown": 2,
+  "session.resume": 1
+ },
+ "session.start lines": 1,
+ "turns": [
+  {
+   "turn": 1,
+   "stopReason": "end_turn",
+   "error": null,
+   "answered - sent (ms)": 5936,
+   "last usage_record line": 14,
+   "ends at byte": 59079,
+   "reached that size, ms after the answer": -906,
+   "before the answer": true
+  },
+  {
+   "turn": 2,
+   "stopReason": "end_turn",
+   "error": null,
+   "answered - sent (ms)": 2580,
+   "last usage_record line": 26,
+   "ends at byte": 76395,
+   "reached that size, ms after the answer": -823,
+   "before the answer": true
+  },
+  {
+   "turn": 3,
+   "stopReason": "end_turn",
+   "error": null,
+   "answered - sent (ms)": 11776,
+   "last usage_record line": 43,
+   "ends at byte": 91220,
+   "reached that size, ms after the answer": -959,
+   "before the answer": true
+  }
+ ],
+ "assistant_usage_events": [
+  {
+   "turn_index": 0,
+   "model": "mai-code-2-flash",
+   "copilot_usage_model": null,
+   "request_multiplier": 1.0,
+   "total_nano_aiu": 179850000,
+   "input_tokens": 17960,
+   "output_tokens": 5,
+   "cache_read_tokens": 0,
+   "reasoning_tokens": 0
+  },
+  {
+   "turn_index": 1,
+   "model": "mai-code-2-flash",
+   "copilot_usage_model": null,
+   "request_multiplier": 1.0,
+   "total_nano_aiu": 29146000,
+   "input_tokens": 18096,
+   "output_tokens": 5,
+   "cache_read_tokens": 16896,
+   "reasoning_tokens": 0
+  },
+  {
+   "turn_index": 2,
+   "model": "mai-code-2-flash",
+   "copilot_usage_model": null,
+   "request_multiplier": 1.0,
+   "total_nano_aiu": 21290000,
+   "input_tokens": 18232,
+   "output_tokens": 5,
+   "cache_read_tokens": 17920,
+   "reasoning_tokens": 0
+  }
+ ],
+ "records' cost and model": [
+  {
+   "line": 14,
+   "model": "mai-code-2-flash",
+   "cost": 1.0
+  },
+  {
+   "line": 26,
+   "model": "mai-code-2-flash",
+   "cost": 1.0
+  },
+  {
+   "line": 43,
+   "model": "mai-code-2-flash",
+   "cost": 1.0
+  }
+ ],
+ "samples": 2809,
+ "models": {
+  "premium asked": "claude-sonnet-5.5: session/new refused it (-32603, 'Model \"claude-sonnet-5.5\" is not available.')",
+  "first": "auto (the profile's), which ran mai-code-2-flash",
+  "then /model gpt-6-luna": "Model \"gpt-6-luna\" can't be selected — only Auto mode is available on your plan.\n\nUse /model auto to continue, or upgrade your plan for access to individual models."
+ },
+ "COPILOT_HOME": {
+  "COPILOT_HOME": "<the run's directory>",
+  "session/new error": null,
+  "made under COPILOT_HOME": [
+   ".",
+   "config.json",
+   "installed-plugins",
+   "logs",
+   "logs\\process-1797000065503-51624.log",
+   "session-state",
+   "session-state\\<id>",
+   "session-state\\<id>\\checkpoints",
+   "session-state\\<id>\\checkpoints\\index.md",
+   "session-state\\<id>\\events.jsonl",
+   "session-state\\<id>\\files",
+   "session-state\\<id>\\research",
+   "session-state\\<id>\\workspace.yaml",
+   "session-store.db",
+   "settings.json.lock"
+  ],
+  "the default home has the session": false
+ }
+}

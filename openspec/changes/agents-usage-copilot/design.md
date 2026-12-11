@@ -166,6 +166,19 @@ These need a real Copilot CLI and its files. Each runs on A8 (Linux) or brindle-
 - **P2, Copilot's home** (task 2.2). On A8, with the same version: whether `COPILOT_HOME` (or `XDG_CONFIG_HOME`, or another variable Copilot's `--help` or docs name) moves `~/.copilot/session-state`; then the same on brindle-windows (`%USERPROFILE%\.copilot\…` or elsewhere). Paths only.
 - **P3, when the record lands** (decides `SETTLE` for Copilot, task 3.3). During P1's prompts, run Copilot under `scripts/acp-log-wrapper.py --log FILE`, timestamp each logged line as it lands (`tail -F FILE | ts '%.s'`, moreutils), and log `events.jsonl`'s size with `date +%s.%N` every 20 ms. Afterwards find the byte offset where each turn's last `session.usage_record` line ends, and record per turn whether the file had reached it before the `session/prompt` answer was logged, and by how many milliseconds. Times and sizes only.
 
+
+Captured 2026-12-11 on brindle-windows by `scripts/capture-copilot-usage.py` (Copilot CLI 1.0.124, Copilot Free, `copilot --acp --model auto`), in throwaway directories; the files are in `remote-agent/tests/fixtures/agent-files/copilot/`:
+
+| Request | Finding |
+| --- | --- |
+| P1, the folder | `%USERPROFILE%\.copilot\session-state\<id>\events.jsonl`, `<id>` the ACP session id. |
+| P1, the continue | `session/load` in a new agent **appended to the same file**: one `session.start`, a `session.resume`, two `session.shutdown`s. The earlier `session.usage_record` lines weren't replayed: 3 records for 3 turns. |
+| P1, the records | One `session.usage_record` per turn: `{type, data: {apiCallIdFromUsageId, usage: {accounting {sourceSessionId, sequence, usageId}, model, modelDisplayName, provider {id, kind, label}, initiator, aiCreditsStatus ("complete"), copilotUsage {tokenDetails [{batchSize, costPerBatch, tokenCount, tokenType, model}], totalNanoAiu}, cost, duration, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens, timeToFirstTokenMs, …, reasoningEffort, finishReason}}, id, timestamp, parentId}`. |
+| P1, units | `totalNanoAiu` is billionths of an AI Credit: turns 1 and 2 sum to 208,996,000 and Copilot's `/usage` said "0.21 AI Credits"; after the continue's turn (+21,290,000) it said 0.23, so `/usage` totals the whole conversation across the continue. `cost` (1.0 in each) equals `assistant_usage_events.request_multiplier` (1.0), and the rows' `total_nano_aiu` equal the records'. |
+| P1, models | No premium/included pair on the Free plan: `session/new` with `--model claude-sonnet-5.5` failed (`-32603`, "Model \"claude-sonnet-5.5\" is not available."), and `/model gpt-6-luna` answered "only Auto mode is available on your plan". All three turns ran on `auto`, which picked `mai-code-2-flash`, multiplier 1.0. A multiplier-0 record still needs a paid plan. |
+| P2, the home | On Windows, `COPILOT_HOME` set in the agent's environment moves everything (`config.json`, `logs`, `session-state\<id>\events.jsonl`, `session-store.db`); the default home got nothing, and the login still worked (it isn't kept in the home). Linux not run here; `copilot help environment` (1.0.124) says `COPILOT_HOME` (default `$HOME/.copilot`) holds settings and sessions and that `XDG_CONFIG_HOME` and `XDG_STATE_HOME` don't move them. |
+| P3, when the record lands | In all 3 turns the file had reached the end of the turn's last `session.usage_record` line **before** the `session/prompt` answer arrived: 906, 823 and 959 ms before (sampled every 20 ms). |
+
 ## Risks / Trade-offs
 
 - **[Copilot changes the record's shape or the folder]** → The scanner adds nothing for what it can't read and counts `odd`; the zone shows nothing new; the fixtures pin each version seen.
