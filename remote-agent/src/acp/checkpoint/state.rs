@@ -470,14 +470,18 @@ fn with_start(mut value: Value, start: &Start) -> Value {
 /// values carried, and whether the new conversation opens on the running
 /// agent or one started again.
 fn clearing_value(clearing: &Clearing) -> Value {
-    json!({
+    let mut value = json!({
         "old": clearing.old,
         "values": kept_value(&clearing.values),
         "via": match clearing.via {
             Via::Session => "session",
             Via::Restart => "restart",
         },
-    })
+    });
+    if let Some(notice) = &clearing.notice {
+        value["notice"] = json!(notice);
+    }
+    value
 }
 
 fn restore_clearing(value: &Value) -> Result<Clearing, Unreadable> {
@@ -489,10 +493,16 @@ fn restore_clearing(value: &Value) -> Result<Clearing, Unreadable> {
         "restart" => Via::Restart,
         _ => return Err(Unreadable::Field { name }),
     };
+    let notice = match clearing.get("notice") {
+        None => None,
+        Some(Value::String(notice)) => Some(notice.clone()),
+        Some(_) => return Err(Unreadable::Field { name }),
+    };
     Ok(Clearing {
         old: text(clearing, "old")?.to_owned(),
         values,
         via,
+        notice,
     })
 }
 
@@ -1436,6 +1446,11 @@ mod tests {
                 shown: "Plan".into(),
             }],
             via,
+            // A restart's carries its notice, to show again after the cut.
+            notice: match via {
+                Via::Session => None,
+                Via::Restart => Some("fake couldn't start a second conversation (no), so Brindle restarted it".into()),
+            },
         }
     }
 

@@ -7,7 +7,7 @@
 //!
 //! A whole pure module (`fcis` R2, R3; `PURE_MODULES`).
 
-use brindle_transcript::{Conversation, EntryId, Event, Slot};
+use brindle_transcript::{AgentState, Conversation, EntryId, Event, NoticeLevel, NoticeWeight, Slot};
 
 use crate::acp::forms::Offered;
 
@@ -25,6 +25,10 @@ pub struct Clearing {
     /// The old conversation's option values as last in effect.
     pub values: Vec<KeptValue>,
     pub via: Via,
+    /// The notice that the agent was started again for the new
+    /// conversation, shown again after the cut so the new log says why its
+    /// process is new.
+    pub notice: Option<String>,
 }
 
 /// Where a clear's `session/new` goes.
@@ -87,6 +91,13 @@ impl super::AgentSession {
             | Phase::Exited
             | Phase::Lost => false,
         }
+    }
+
+    /// Whether the agent is hung up after a start for a clear failed: its
+    /// exit then leaves the conversation it was to clear to be continued,
+    /// as an agent's own exit does, not ended as a hang-up's.
+    pub fn failed_clear(&self) -> bool {
+        matches!(self.phase, Phase::Refused) && !matches!(self.transcript.agent(), AgentState::Failed { .. })
     }
 }
 
@@ -151,6 +162,7 @@ impl Step<'_> {
             old,
             values: self.s.kept.clone(),
             via: Via::Session,
+            notice: None,
         };
         self.start(Start::Clear(clearing), greeting);
     }
@@ -193,6 +205,9 @@ impl Step<'_> {
             let through = EntryId(next.0 - 1);
             self.emit(Event::Cleared { through });
             self.s.process.book.forget_through(through);
+        }
+        if let Some(notice) = clearing.notice {
+            self.notice(NoticeLevel::Info, NoticeWeight::Normal, notice);
         }
         self.s.process.run = None;
         self.s.dismissed.clear();
@@ -519,7 +534,12 @@ mod tests {
         assert_eq!(conversation_id(&agent), Some("s9"));
         assert_eq!(*agent.s.phase(), Phase::Ready { session: "s9".into() });
         assert!(!agent.sent_methods().contains(&"session/close"));
-        assert_eq!(agent.entries(), []);
+        // The new log says why its agent is a new process.
+        assert_eq!(
+            agent.notices(),
+            ["fake couldn't start a second conversation (one session per process), so Brindle restarted it"]
+        );
+        assert_eq!(agent.entries().len(), 1);
         assert_eq!(sets_since(&agent, sent), [("model".to_owned(), json!("sonnet")), ("mode".to_owned(), json!("plan"))]);
     }
 
@@ -532,8 +552,10 @@ mod tests {
         agent.cmd(Command::Clear);
         agent.feed(&error(id_of(&agent, "session/new"), -32603, "no"));
         let id = agent.restart();
+        assert!(!agent.s.failed_clear());
         let out = agent.feed(&error(id, -32603, "broken install"));
         assert!(out.hang_up);
+        assert!(agent.s.failed_clear(), "the hang-up keeps the conversation");
         assert_eq!(
             agent.notices().last().map(String::as_str),
             Some("the agent couldn't start: broken install; the conversation wasn't cleared, and can be continued")
@@ -751,6 +773,7 @@ mod tests {
             old: "s1".into(),
             values: Vec::new(),
             via: Via::Session,
+            notice: None,
         };
         let greeting = Greeting {
             name: None,

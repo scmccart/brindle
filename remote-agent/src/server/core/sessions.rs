@@ -1589,6 +1589,28 @@ impl<L: EventLoop> Core<L> {
         self.send_holder(holder, ToHolder::Hangup(h1::SessionRef { session: id }));
     }
 
+    /// Ends a running agent whose end leaves its conversation to be
+    /// continued (OpenSpec change `agents-clear-rename`: its start for a
+    /// clear failed): the holder hangs it up, but the session isn't marked
+    /// hung up, so its exit keeps it as the agent's own exit would. Any
+    /// other life is hung up as [`Self::hang_up`] does.
+    pub(super) fn end_agent_keeping(&mut self, id: SessionId) {
+        let Some(session) = self.sessions.get(&id) else {
+            return;
+        };
+        match session.life {
+            Life::Running { .. } => {
+                let holder = session.holder;
+                self.send_holder(holder, ToHolder::Hangup(h1::SessionRef { session: id }));
+            }
+            Life::Starting { .. }
+            | Life::Restarting { .. }
+            | Life::HungUp { .. }
+            | Life::ExitedAwaitingOwner { .. }
+            | Life::AgentEnded { .. } => self.hang_up(id),
+        }
+    }
+
     /// The session loses its client at `now`, and isn't paused for it any
     /// more. A replay still waiting for that client is dropped.
     pub(super) fn detach_session(&mut self, id: SessionId, now: Instant) {

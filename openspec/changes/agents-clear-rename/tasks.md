@@ -18,8 +18,8 @@
 ## 3. Terminal server: the core and the fake agent
 
 - [x] 3.1 The core handles `AGENT_CLEAR` (attached client only, protocol 4, refusals as `ERROR`) and sets `WELCOME.clear`
-- [ ] 3.2 `brindle-fake-acp-agent`: a second `session/new` on one connection, `session/close`, a script that refuses a second session, one whose restart refuses `initialize`, and a mode that offers `rename` without the title capability
-- [ ] 3.3 Real-role tests (`remote-agent/tests/agents.rs`): clear on the same pid with `session/close`; options set again; `LIST` shows the new conversation; the restart fallback on a new pid with the old conversation listed; a failed restart continued; SIGKILLed core mid-clear
+- [x] 3.2 `brindle-fake-acp-agent`: a second `session/new` on one connection, `session/close`, a script that refuses a second session, one whose restart refuses `initialize`, and a mode that offers `rename` without the title capability
+- [x] 3.3 Real-role tests (`remote-agent/tests/agents.rs`): clear on the same pid with `session/close`; options set again; `LIST` shows the new conversation; the restart fallback on a new pid with the old conversation listed; a failed restart continued; SIGKILLed core mid-clear
 
 ## 4. Client: pure and model
 

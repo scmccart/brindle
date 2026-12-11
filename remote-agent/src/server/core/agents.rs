@@ -304,6 +304,15 @@ impl Agent {
         }
     }
 
+    /// Whether its agent is hung up after its start for a clear failed:
+    /// the reducer's [`AgentSession::failed_clear`].
+    fn failed_clear(&self) -> bool {
+        match &self.acp {
+            Acp::Adopting { .. } => false,
+            Acp::Running(acp) => acp.failed_clear(),
+        }
+    }
+
     /// Its conversation, once it isn't being adopted.
     pub(super) fn running(&mut self) -> Option<&mut AgentSession> {
         match &mut self.acp {
@@ -1128,7 +1137,18 @@ impl<L: EventLoop> Core<L> {
                 .and_then(|session| session.agent())
                 .filter(|agent| agent.restarting_for_clear())
                 .and_then(|agent| agent.clear_restart.take());
-            self.hang_up(id);
+            // One whose start for a clear failed ends as its own exit
+            // would: kept for its conversation to be continued.
+            let keeping = self
+                .sessions
+                .get_mut(&id)
+                .and_then(|session| session.agent())
+                .is_some_and(|agent| agent.failed_clear());
+            if keeping {
+                self.end_agent_keeping(id);
+            } else {
+                self.hang_up(id);
+            }
             if let Some(restart) = restart
                 && let Some(agent) = self.sessions.get_mut(&id).and_then(|session| session.agent())
             {

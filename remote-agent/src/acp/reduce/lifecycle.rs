@@ -822,14 +822,12 @@ impl Step<'_> {
                     .strip_prefix("the agent couldn't start a session: ")
                     .unwrap_or(&message)
                     .to_owned();
-                self.notice(
-                    NoticeLevel::Info,
-                    NoticeWeight::Normal,
-                    clear::restarted_notice(&name, &why),
-                );
+                let notice = clear::restarted_notice(&name, &why);
+                self.notice(NoticeLevel::Info, NoticeWeight::Normal, notice.clone());
                 self.s.phase = Phase::Restarting {
                     start: Start::Clear(Clearing {
                         via: Via::Restart,
+                        notice: Some(notice),
                         ..clearing
                     }),
                 };
