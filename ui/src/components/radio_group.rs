@@ -22,6 +22,7 @@ use gpui::{
 
 use crate::components::FocusRing;
 use crate::primitives::focus_visible::{focus_from_pointer, modality, shows_ring};
+use crate::primitives::hit_targets::HitTargetExt;
 use crate::style::focus_ring;
 use crate::theme::ActiveTheme;
 
@@ -70,12 +71,24 @@ pub struct RadioGroup {
     items: Vec<RadioItem>,
     chosen: Option<SharedString>,
     on_choose: Option<OnChoose>,
+    hit_targets: Option<KeyNamer>,
 }
+
+/// How an owner names the rows it keyed, as hit targets.
+type KeyNamer = Rc<dyn Fn(&SharedString) -> SharedString + 'static>;
 
 impl RadioGroup {
     /// A group of `items`, its one stop `focus`.
     pub fn new(id: impl Into<ElementId>, focus: &FocusHandle, items: Vec<RadioItem>) -> Self {
-        Self { id: id.into(), focus: focus.clone(), items, chosen: None, on_choose: None }
+        Self { id: id.into(), focus: focus.clone(), items, chosen: None, on_choose: None, hit_targets: None }
+    }
+
+    /// Records each row as a hit target under the name `name` gives its
+    /// key (`primitives::hit_targets`, test instrumentation: nothing drawn
+    /// changes). Without it, none is.
+    pub fn hit_targets(mut self, name: impl Fn(&SharedString) -> SharedString + 'static) -> Self {
+        self.hit_targets = Some(Rc::new(name));
+        self
     }
 
     /// The chosen row's key.
@@ -134,6 +147,7 @@ impl RenderOnce for RadioGroup {
                     )
                 });
             let (focus, on_choose, key) = (self.focus.clone(), on_choose.clone(), item.key.clone());
+            let name = self.hit_targets.as_ref().map(|name| name(&item.key));
             div()
                 .debug_selector(move || selector.to_string())
                 .flex()
@@ -152,6 +166,7 @@ impl RenderOnce for RadioGroup {
                 })
                 .child(radio)
                 .child(text)
+                .maybe_hit_target(name)
         });
         let on_key = self.on_choose;
         div()

@@ -32,6 +32,7 @@ use gpui::InteractiveElement;
 
 use crate::components::{Button, ItemKey};
 use crate::icon::Icon;
+use crate::primitives::hit_targets::HitTargetExt;
 use crate::style::{ButtonSize, ButtonVariant};
 use crate::theme::{ActiveTheme, Tokens};
 
@@ -111,8 +112,12 @@ pub struct Alert {
     variant: AlertVariant,
     actions: Vec<AlertAction>,
     on_action: Option<OnAction>,
+    hit_targets: Option<KeyNamer>,
     children: Vec<AnyElement>,
 }
+
+/// How an owner names the buttons it keyed, as hit targets.
+type KeyNamer = Rc<dyn Fn(&ItemKey) -> SharedString + 'static>;
 
 impl Alert {
     /// An alert with lucide `circle-alert`.
@@ -130,8 +135,17 @@ impl Alert {
             variant: AlertVariant::Default,
             actions: Vec::new(),
             on_action: None,
+            hit_targets: None,
             children: Vec::new(),
         }
+    }
+
+    /// Records each action's button as a hit target under the name `name`
+    /// gives its key (`primitives::hit_targets`, test instrumentation:
+    /// nothing drawn changes). Without it, none is.
+    pub fn hit_targets(mut self, name: impl Fn(&ItemKey) -> SharedString + 'static) -> Self {
+        self.hit_targets = Some(Rc::new(name));
+        self
     }
 
     /// The id its action buttons are tracked under, unique among the
@@ -180,12 +194,14 @@ impl RenderOnce for Alert {
         let t = &cx.ui_theme();
         let style = alert_style(self.variant, t);
         let on_action = self.on_action;
+        let hit_targets = self.hit_targets;
         let buttons: Vec<_> = self
             .actions
             .into_iter()
             .enumerate()
             .map(|(ix, action)| {
                 let id = ElementId::NamedInteger("alert-action".into(), ix as u64);
+                let name = hit_targets.as_ref().map(|name| name(&action.key));
                 let mut button = Button::new(id, action.label).variant(ButtonVariant::Outline).size(ButtonSize::Sm);
                 if let Some(handle) = action.focus.as_ref() {
                     button = button.focus(handle);
@@ -194,7 +210,7 @@ impl RenderOnce for Alert {
                     let key = action.key;
                     button = button.on_click(move |_, window, cx| on_action(&key, window, cx));
                 }
-                div().debug_selector(move || format!("alert-action-{ix}")).flex_none().child(button)
+                div().debug_selector(move || format!("alert-action-{ix}")).flex_none().child(button).maybe_hit_target(name)
             })
             .collect();
         // The slot at `top-2.5 right-3`: the alert's padding less 0.125rem

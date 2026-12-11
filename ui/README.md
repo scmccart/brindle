@@ -1361,6 +1361,17 @@ string; without one nothing is recorded, and with recording off (no
   (`Stop` while streaming), `Option(key)` for a footer item, the queue
   row's `Remove`, `SendAgain` and `Discard`, and `Action(key)` for a reason
   line's action.
+- `Confirmation::hit_targets(|key| …)` and `Alert::hit_targets(|key| …)`:
+  each action's button, by the action's key.
+- `RadioGroup::hit_targets(|value| …)`: each row, by its value.
+- `TraceLine::hit_target(name)`, and `Tool::hit_target` and
+  `ChainOfThought::hit_target`, which pass it on: the part a press acts on
+  (icon, title, description and chevron), not the row's empty end.
+  `Reasoning::hit_target(name)` names its line the same way.
+- `Sheet::close_hit_target(name)` and `Dialog::close_hit_target(name)`:
+  the close button.
+- `MessageScroller::set_end_hit_target(name)`: the scroll-to-end button,
+  while it shows.
 - A modal overlay records its backdrop as `backdrop` (`BACKDROP_TARGET`),
   the window's bounds: the crate's one name of its own.
 

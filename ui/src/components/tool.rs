@@ -34,11 +34,12 @@ pub struct Tool {
     summary: Option<SharedString>,
     shimmer: Option<f32>,
     on_open: Option<OnOpen>,
+    hit_target: Option<SharedString>,
 }
 
 impl Tool {
     pub fn new(icon: TraceIcon, title: impl Into<SharedString>, status: TraceStatus) -> Self {
-        Self { id: None, icon, title: title.into(), status, summary: None, shimmer: None, on_open: None }
+        Self { id: None, icon, title: title.into(), status, summary: None, shimmer: None, on_open: None, hit_target: None }
     }
 
     /// The line's id, unique among the lines of one list: a line that opens
@@ -60,6 +61,13 @@ impl Tool {
         self
     }
 
+    /// Records the part a press opens the sheet from as a hit target under
+    /// `name` ([`TraceLine::hit_target`], test instrumentation).
+    pub fn hit_target(mut self, name: impl Into<SharedString>) -> Self {
+        self.hit_target = Some(name.into());
+        self
+    }
+
     /// The line opens the call's sheet: it ends in `chevron-right`, and a
     /// primary press calls `on_open`. Without it the line doesn't open.
     pub fn opens_sheet(mut self, on_open: impl Fn(&mut Window, &mut App) + 'static) -> Self {
@@ -70,7 +78,7 @@ impl Tool {
 
 impl RenderOnce for Tool {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let mut line = TraceLine::new(self.icon, self.title).status(self.status);
+        let mut line = TraceLine::new(self.icon, self.title).status(self.status).maybe_hit_target(self.hit_target);
         if let Some(id) = self.id {
             line = line.id(id);
         }

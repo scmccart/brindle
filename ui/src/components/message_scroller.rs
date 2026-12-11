@@ -60,12 +60,13 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Bounds, Context, InteractiveElement, IntoElement, ListAlignment, ListOffset, ListState, ParentElement, Pixels,
-    Render, Styled, Window, canvas, div, list, px,
+    Render, SharedString, Styled, Window, canvas, div, list, px,
 };
 
 use crate::components::Button;
 use crate::components::scroll_bar::{ScrollBar, ScrollBarEvent, ScrollMetrics};
 use crate::icon::Icon;
+use crate::primitives::hit_targets::HitTargetExt;
 use crate::style::{ButtonSize, ButtonVariant};
 
 /// Whether a message scroller follows its end.
@@ -289,6 +290,8 @@ pub struct MessageScroller {
     /// for the next frame to measure; while it waits the owner isn't told
     /// what is in view, since the view is still moving.
     revealing: Option<usize>,
+    /// The owner's name for the scroll-to-end button, as a hit target.
+    end_target: Option<SharedString>,
 }
 
 /// How far beyond the view items are laid out ahead of a scroll.
@@ -326,7 +329,15 @@ impl MessageScroller {
             items_in_view: None,
             on_items_view: None,
             revealing: None,
+            end_target: None,
         }
+    }
+
+    /// Records the scroll-to-end button, while it shows, as a hit target
+    /// under `name` (`primitives::hit_targets`, test instrumentation:
+    /// nothing drawn changes). Without it, nothing is.
+    pub fn set_end_hit_target(&mut self, name: impl Into<SharedString>) {
+        self.end_target = Some(name.into());
     }
 
     /// Calls `on_view` with the owner's items in view (any part of them),
@@ -780,7 +791,8 @@ impl Render for MessageScroller {
                         .rounded_full()
                         .on_click(move |_, _, cx| {
                             scroller.update(cx, |this, cx| this.scroll_to_end(cx)).ok();
-                        }),
+                        })
+                        .maybe_hit_target(self.end_target.clone()),
                 )
             }));
         div()

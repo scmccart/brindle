@@ -33,6 +33,7 @@ use gpui::{
 use crate::actions::Dismiss;
 use crate::components::Button;
 use crate::icon::Icon;
+use crate::primitives::hit_targets::HitTargetExt;
 use crate::style::{ButtonSize, ButtonVariant};
 use crate::theme::ActiveTheme;
 
@@ -56,6 +57,7 @@ pub struct Sheet {
     on_close: Option<OnClose>,
     children: Vec<AnyElement>,
     scrolls_itself: bool,
+    close_target: Option<SharedString>,
 }
 
 impl Sheet {
@@ -71,7 +73,16 @@ impl Sheet {
             on_close: None,
             children: Vec::new(),
             scrolls_itself: false,
+            close_target: None,
         }
+    }
+
+    /// Records the close button as a hit target under `name`
+    /// (`primitives::hit_targets`, test instrumentation: nothing drawn
+    /// changes). Without it, nothing is.
+    pub fn close_hit_target(mut self, name: impl Into<SharedString>) -> Self {
+        self.close_target = Some(name.into());
+        self
     }
 
     /// The family the title is drawn in: the owner's monospace one, for a
@@ -190,7 +201,15 @@ impl RenderOnce for Sheet {
                     .pb_4()
                     .children(self.children),
             )
-            .child(div().debug_selector(|| "ui-sheet-close".into()).absolute().top_3().right_3().child(close));
+            .child(
+                div()
+                    .debug_selector(|| "ui-sheet-close".into())
+                    .absolute()
+                    .top_3()
+                    .right_3()
+                    .child(close)
+                    .maybe_hit_target(self.close_target),
+            );
         div()
             .debug_selector(|| "ui-sheet-overlay".into())
             .absolute()

@@ -54,12 +54,20 @@ pub struct ChainOfThought {
     open: bool,
     state: State,
     on_toggle: Option<OnToggle>,
+    hit_target: Option<SharedString>,
 }
 
 impl ChainOfThought {
     /// `id` is unique among the blocks of one list; `open` is the owner's.
     pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>, open: bool) -> Self {
-        Self { id: id.into(), title: title.into(), description: None, open, state: State::Done, on_toggle: None }
+        Self { id: id.into(), title: title.into(), description: None, open, state: State::Done, on_toggle: None, hit_target: None }
+    }
+
+    /// Records the part a press flips as a hit target under `name`
+    /// ([`TraceLine::hit_target`], test instrumentation).
+    pub fn hit_target(mut self, name: impl Into<SharedString>) -> Self {
+        self.hit_target = Some(name.into());
+        self
     }
 
     /// Words after the title, muted.
@@ -107,7 +115,7 @@ impl RenderOnce for ChainOfThought {
             State::Failed => TraceLine::new(TraceIcon::Icon(Icon::CircleAlert), self.title).status(TraceStatus::Error),
             State::Done => TraceLine::new(TraceIcon::Icon(Icon::CircleCheck), self.title),
         };
-        let mut line = line.id(self.id).open(Some(self.open));
+        let mut line = line.id(self.id).open(Some(self.open)).maybe_hit_target(self.hit_target);
         if let Some(description) = self.description {
             line = line.description(description);
         }

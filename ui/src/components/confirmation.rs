@@ -36,6 +36,7 @@ use crate::components::item::{Item, ItemSize, ItemVariant};
 use crate::components::trace::{TraceIcon, TraceLine};
 use crate::components::{Button, ItemKey};
 use crate::icon::Icon;
+use crate::primitives::hit_targets::HitTargetExt;
 use crate::style::{ButtonSize, ButtonVariant};
 use crate::theme::{ActiveTheme, Tokens};
 
@@ -166,8 +167,12 @@ pub struct Confirmation {
     icon: Icon,
     actions: Vec<ConfirmationAction>,
     on_action: Option<OnAction>,
+    hit_targets: Option<KeyNamer>,
     children: Vec<AnyElement>,
 }
+
+/// How an owner names the buttons it keyed, as hit targets.
+type KeyNamer = Rc<dyn Fn(&ItemKey) -> SharedString + 'static>;
 
 impl Confirmation {
     /// `id` is unique among the confirmations of one list.
@@ -181,8 +186,17 @@ impl Confirmation {
             icon: Icon::ShieldCheck,
             actions: Vec::new(),
             on_action: None,
+            hit_targets: None,
             children: Vec::new(),
         }
+    }
+
+    /// Records each action's button, while it is requested, as a hit
+    /// target under the name `name` gives its key (`primitives::hit_targets`,
+    /// test instrumentation: nothing drawn changes). Without it, none is.
+    pub fn hit_targets(mut self, name: impl Fn(&ItemKey) -> SharedString + 'static) -> Self {
+        self.hit_targets = Some(Rc::new(name));
+        self
     }
 
     /// How it reads while requested ([`ConfirmationTone`]); its actions
@@ -240,8 +254,10 @@ impl RenderOnce for Confirmation {
                 .into_any_element();
         }
         let on_action = self.on_action;
+        let hit_targets = self.hit_targets;
         let buttons = self.actions.into_iter().enumerate().map(|(ix, action)| {
             let id = ElementId::NamedInteger("confirmation-action".into(), ix as u64);
+            let name = hit_targets.as_ref().map(|name| name(&action.key));
             let mut button =
                 Button::new(id, action.label).variant(action.variant).size(ButtonSize::Sm).disabled(action.disabled);
             if let Some(handle) = action.focus.as_ref().filter(|_| !action.disabled) {
@@ -254,7 +270,7 @@ impl RenderOnce for Confirmation {
             div()
                 .debug_selector(move || format!("confirmation-action-{ix}"))
                 .min_w_0()
-                .child(div().debug_selector(move || format!("confirmation-button-{ix}")).child(button))
+                .child(div().debug_selector(move || format!("confirmation-button-{ix}")).child(button).maybe_hit_target(name))
         });
         let icon = confirmation_icon(&frame, self.icon);
         let color = frame.warning.then_some(t.destructive);
