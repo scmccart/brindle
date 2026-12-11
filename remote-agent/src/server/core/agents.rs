@@ -110,6 +110,7 @@ use brindle_remote_protocol::client::{self, AgentActivity, AgentInfo, Exit, Json
 use brindle_remote_protocol::holder::{self as h1, ToHolder};
 use brindle_remote_protocol::serde_json;
 use brindle_remote_protocol::{RequestId, SessionId};
+use brindle_term_core::directory::normal_dir;
 use brindle_transcript::{
     Activity, AgentState, Continuation, Conversation, EntryId, Event, Fetched,
 };
@@ -703,7 +704,16 @@ impl<L: EventLoop> Core<L> {
     /// queued for a holder that runs pipe sessions, in the absolute
     /// directory its agent will work in. One that continues a conversation
     /// works in the conversation's directory, which ACP ties it to.
-    pub(super) fn client_spawn_agent(&mut self, client: Token, spawn: client::SpawnAgent) {
+    ///
+    /// A continued conversation's directory is written in this host's
+    /// normal form first (OpenSpec change `directory-normalization`,
+    /// decision 4), so the session, its listing, `session/load` or
+    /// `session/resume` and the transcript all hold one text, whatever
+    /// spelling the client sent.
+    pub(super) fn client_spawn_agent(&mut self, client: Token, mut spawn: client::SpawnAgent) {
+        if let Some(conversation) = spawn.conversation.as_mut() {
+            conversation.cwd = normal_dir(&conversation.cwd, platform::DIRECTORY_STYLE);
+        }
         let refusal = policy::agent_spawn_refusal(&spawn.command, &spawn.options)
             .map(str::to_owned)
             .or_else(|| {

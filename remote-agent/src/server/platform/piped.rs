@@ -23,12 +23,16 @@
 //!   what remains.
 //! - **An agent session's directory** ([`agent_dir`]): absolute, as ACP's
 //!   `session/new` needs, with `~` expanded and, by [`Fallback`], the home
-//!   directory for a relative or missing one or nothing at all.
+//!   directory for a relative or missing one or nothing at all; written in
+//!   its host's normal form (`brindle_term_core::directory`).
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Instant;
+
+use brindle_term_core::directory::normal_dir;
+use brindle_term_core::shell_integration::PathStyle;
 
 use crate::conpty::cmdline::{self, Resolved};
 use crate::pty::GRACEFUL_SHUTDOWN;
@@ -189,23 +193,29 @@ pub fn batch_hint(
 /// ([`expand_home`], a PTY session's rule), when that is an absolute path
 /// and a directory here; else `home`, when it is one; else `None`, for the
 /// seam's own fallback. A relative directory, or none, is the home
-/// directory. `absolute` and `is_dir` are the platform's probes.
+/// directory. `absolute` and `is_dir` are the platform's probes, asked of
+/// the directory as written; what is chosen is written in its host's
+/// `style` ([`normal_dir`], OpenSpec change `directory-normalization`
+/// decision 4), so the agent is given one spelling whatever the client
+/// sent.
 pub fn agent_dir(
     cwd: Option<&str>,
     home: Option<&Path>,
     fallback: Fallback,
+    style: PathStyle,
     absolute: impl Fn(&Path) -> bool,
     is_dir: impl Fn(&Path) -> bool,
-) -> Option<PathBuf> {
+) -> Option<String> {
     let usable = |path: &Path| absolute(path) && is_dir(path);
     let wanted = cwd
         .filter(|cwd| !cwd.is_empty())
         .map(|cwd| expand_home(cwd, home))
         .filter(|wanted| usable(wanted));
-    match fallback {
+    let chosen = match fallback {
         Fallback::Home => wanted.or_else(|| home.filter(|home| usable(home)).map(Path::to_path_buf)),
         Fallback::Refuse => wanted,
-    }
+    };
+    chosen.map(|dir| normal_dir(&dir.to_string_lossy(), style))
 }
 
 /// What [`agent_dir`] does with a directory that isn't usable (OpenSpec
@@ -311,13 +321,28 @@ mod tests {
     // --- an agent's directory ----------------------------------------------
 
     /// Paths starting with `/` are absolute; `dirs` are the directories.
-    fn agent(cwd: Option<&str>, home: Option<&str>, dirs: &[&str]) -> Option<PathBuf> {
+    fn agent(cwd: Option<&str>, home: Option<&str>, dirs: &[&str]) -> Option<String> {
         agent_dir(
             cwd,
             home.map(Path::new),
             Fallback::Home,
+            PathStyle::Posix,
             |path| path.to_str().is_some_and(|path| path.starts_with('/')),
             |path| dirs.iter().any(|dir| Path::new(dir) == path),
+        )
+    }
+
+    /// In the Windows style on any host: a path on a drive is absolute, and
+    /// every one is a directory.
+    fn windows_agent(cwd: &str, fallback: Fallback) -> Option<String> {
+        use brindle_term_core::shell_integration::is_absolute_path;
+        agent_dir(
+            Some(cwd),
+            None,
+            fallback,
+            PathStyle::Windows,
+            |path| path.to_str().is_some_and(|path| is_absolute_path(path, PathStyle::Windows)),
+            |_| true,
         )
     }
 
@@ -325,12 +350,12 @@ mod tests {
     fn an_agents_directory_is_absolute_with_home_expanded() {
         let dirs = ["/home/u", "/home/u/src", "/srv"];
         let home = Some("/home/u");
-        assert_eq!(agent(Some("~/src"), home, &dirs), Some(PathBuf::from("/home/u/src")));
-        assert_eq!(agent(Some("~"), home, &dirs), Some(PathBuf::from("/home/u")));
-        assert_eq!(agent(Some("/srv"), home, &dirs), Some(PathBuf::from("/srv")));
+        assert_eq!(agent(Some("~/src"), home, &dirs).as_deref(), Some("/home/u/src"));
+        assert_eq!(agent(Some("~"), home, &dirs).as_deref(), Some("/home/u"));
+        assert_eq!(agent(Some("/srv"), home, &dirs).as_deref(), Some("/srv"));
         // Relative, missing, empty or not a directory here: home.
         for cwd in [Some("src"), None, Some(""), Some("/gone"), Some("~/gone")] {
-            assert_eq!(agent(cwd, home, &dirs), Some(PathBuf::from("/home/u")), "{cwd:?}");
+            assert_eq!(agent(cwd, home, &dirs).as_deref(), Some("/home/u"), "{cwd:?}");
         }
         // No usable home: the seam decides.
         assert_eq!(agent(Some("src"), None, &dirs), None);
@@ -345,15 +370,32 @@ mod tests {
                 cwd,
                 Some(Path::new("/home/u")),
                 Fallback::Refuse,
+                PathStyle::Posix,
                 |path| path.to_str().is_some_and(|path| path.starts_with('/')),
                 |path| ["/home/u", "/srv"].iter().any(|dir| Path::new(dir) == path),
             )
         };
-        assert_eq!(refuse(Some("/srv")), Some(PathBuf::from("/srv")));
-        assert_eq!(refuse(Some("~")), Some(PathBuf::from("/home/u")));
+        assert_eq!(refuse(Some("/srv")).as_deref(), Some("/srv"));
+        assert_eq!(refuse(Some("~")).as_deref(), Some("/home/u"));
         for cwd in [None, Some(""), Some("src"), Some("/gone"), Some("~/gone")] {
             assert_eq!(refuse(cwd), None, "{cwd:?}");
         }
+    }
+
+    /// OpenSpec change `directory-normalization` decision 4: the agent is
+    /// given its host's one spelling of the directory chosen.
+    #[test]
+    fn an_agents_directory_is_written_in_its_hosts_normal_form() {
+        for fallback in [Fallback::Home, Fallback::Refuse] {
+            assert_eq!(windows_agent("c:/tmp/proj/", fallback).as_deref(), Some(r"C:\tmp\proj"));
+            assert_eq!(windows_agent(r"C:\src\api\..\web\.", fallback).as_deref(), Some(r"C:\src\web"));
+        }
+        let dirs = ["/home/u", "/home/u/src/api", "/home/u/link/.."];
+        let home = Some("/home/u");
+        assert_eq!(agent(Some("/home/u//src/./api/"), home, &dirs).as_deref(), Some("/home/u/src/api"));
+        // A link's parent is the file system's to resolve.
+        assert_eq!(agent(Some("/home/u/link/.."), home, &dirs).as_deref(), Some("/home/u/link/.."));
+        assert_eq!(agent(Some("~/"), home, &dirs).as_deref(), Some("/home/u"));
     }
 
     // --- creation ----------------------------------------------------------
