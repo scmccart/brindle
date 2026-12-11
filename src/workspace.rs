@@ -74,10 +74,10 @@ use crate::terminal::{Request99, Terminal, TerminalEvent};
 use crate::terminal_view::{GridLayout, LinkFailed, SendOutput, TerminalView};
 use crate::theme::Theme;
 use crate::zone_view::{
-    AttachFileAsk, CloseZoneAsk, ConversationsAsk, DirectoryAsk, NewAgent, NewTerminal, OptionsAsk, SplitAsk, SplitAxis, SplitRefused, SplitWith, Starts, ZONE_GAP, ZoneId, ZoneMenuRequest, ZoneSpec, ZoneStart,
+    AttachFileAsk, CloseZoneAsk, ConversationAsk, ConversationsAsk, DirectoryAsk, NewAgent, NewTerminal, OptionsAsk, SplitAsk, SplitAxis, SplitRefused, SplitWith, Starts, ZONE_GAP, ZoneId, ZoneMenuRequest, ZoneSpec, ZoneStart,
     ZoneTreeView, describe_badge, ui_badge,
 };
-use crate::agent::close::{BusyAgent, ClosePlan, close_plan, close_text, describe_busy};
+use crate::agent::close::{BusyAgent, ClosePlan, clear_text, close_plan, close_text, describe_busy};
 use crate::agent::view::ConfirmLink;
 use crate::link_confirm::{self, LinkConfirm, OpenLink};
 use crate::links;
@@ -443,6 +443,10 @@ enum CloseTarget {
     Zone { tab: TabId, zone: ZoneId },
     /// A whole tab (Close Tab, the tab's ×, a middle click, its menu).
     Tab(TabId),
+    /// Not a close: `/clear` in agent zone `zone` of tab `tab` while its
+    /// agent is busy (OpenSpec change `agents-clear-rename`), which clears
+    /// the conversation once the user confirms.
+    Clear { tab: TabId, zone: ZoneId },
 }
 
 impl Overlay {
@@ -502,6 +506,11 @@ fn menu_tokens(on: MenuFor, requested: Option<Tokens>) -> Option<Tokens> {
 
 /// What `--attach-file` says in a zone that takes no attachments.
 pub const ATTACH_FILE_NO_AGENT: &str = "--attach-file: the active zone isn't an agent's, so it attaches nothing";
+
+/// What the notice line says when `/clear` started a new conversation with
+/// an agent that lists its conversations (OpenSpec change
+/// `agents-clear-rename`, decision 8).
+pub const CLEARED_LISTED: &str = "Started a new conversation. The earlier one is under Agent Conversations…";
 
 /// How long the sessions palette waits for a remote endpoint's listing
 /// before it counts the endpoint as offline.
@@ -1537,6 +1546,10 @@ impl Workspace {
                 this.send_output(tab, send, window, cx);
             }),
             cx.subscribe(view, |this, _, AttachRefused(text): &AttachRefused, cx| this.show_notice(text.clone(), cx)),
+            cx.subscribe_in(view, window, |this, view, ask: &ConversationAsk, window, cx| {
+                let Some(tab) = this.tabs.iter().find(|t| &t.zones == view).map(|t| t.id) else { return };
+                this.on_conversation_ask(tab, ask, window, cx);
+            }),
         ]
     }
 
@@ -1944,7 +1957,11 @@ impl Workspace {
     /// it was, focus going back to where it was; Close closes `target`.
     fn open_close_confirm(&mut self, target: CloseTarget, busy: Vec<BusyAgent>, window: &mut Window, cx: &mut Context<Self>) {
         self.replace_overlay(OverlayKind::CloseConfirm, window, cx);
-        let dialog = cx.new(|cx| CloseConfirm::new(close_text(&busy), cx));
+        let text = match (target, busy.as_slice()) {
+            (CloseTarget::Clear { .. }, [agent, ..]) => clear_text(agent),
+            (CloseTarget::Clear { .. } | CloseTarget::Zone { .. } | CloseTarget::Tab(_), _) => close_text(&busy),
+        };
+        let dialog = cx.new(|cx| CloseConfirm::new(text, cx));
         let confirmed = cx.subscribe_in(&dialog, window, |this, _, _: &Confirmed, window, cx| this.confirm_close(window, cx));
         // The slot closes itself on the dialog's `DismissEvent` (Cancel,
         // escape, the backdrop).
@@ -1976,6 +1993,11 @@ impl Workspace {
                     zones.update(cx, |zones, cx| zones.close_zone_by_id(zone, window, cx));
                 }
             }
+            CloseTarget::Clear { tab, zone } => {
+                if let Some(zones) = self.tab_ix(tab).map(|ix| self.tabs[ix].zones.clone()) {
+                    zones.update(cx, |zones, cx| zones.clear_zone(zone, cx));
+                }
+            }
         }
         cx.notify();
     }
@@ -1987,7 +2009,7 @@ impl Workspace {
         let Overlay::CloseConfirm { target, .. } = &self.overlay else { return };
         let there = match *target {
             CloseTarget::Tab(id) => self.tab_ix(id).is_some(),
-            CloseTarget::Zone { tab, zone } => {
+            CloseTarget::Zone { tab, zone } | CloseTarget::Clear { tab, zone } => {
                 self.tab_ix(tab).is_some_and(|ix| self.tabs[ix].zones.read(cx).has_zone(zone))
             }
         };
@@ -2090,24 +2112,62 @@ impl Workspace {
     fn rename_tab_at(&mut self, tab_id: TabId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.iter().find(|tab| tab.id == tab_id) else { return };
         let initial = tab.title.to_string();
+        self.open_title_prompt(tab_id, "Rename tab", initial, window, cx);
+    }
+
+    /// Asks for a title for tab `tab_id` in the rename prompt labelled
+    /// `label`, holding `initial`; its submit applies it ([`Self::apply_tab_title`]).
+    fn open_title_prompt(
+        &mut self,
+        tab_id: TabId,
+        label: &'static str,
+        initial: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let this = cx.entity().downgrade();
         let submit: SubmitFn = Rc::new(move |text, cx| {
-            this.update(cx, |this, cx| {
-                let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) else { return };
-                if tab.set_manual_title(&text, cx) {
+            this.update(cx, |this, cx| this.apply_tab_title(tab_id, &text, cx)).ok();
+        });
+        self.open_prompt(PromptRequest { label: label.into(), initial, submit }, window, cx);
+    }
+
+    /// Tab `tab_id` takes `text` as its manual title (blank clears it), as
+    /// Rename Tab and `/rename` give it.
+    fn apply_tab_title(&mut self, tab_id: TabId, text: &str, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) else { return };
+        if tab.set_manual_title(text, cx) {
+            cx.notify();
+        }
+        // A manual title renames the active agent's conversation too
+        // (`agents-session-info` decision 8); a cleared one sends
+        // nothing, since ACP can't unset a title.
+        if let Some(title) = tab.manual_title.clone() {
+            tab.zones.update(cx, |zones, cx| zones.retitle_active(&title, cx));
+        }
+    }
+
+    /// An agent zone's `/clear` and `/rename` (OpenSpec change
+    /// `agents-clear-rename`) in tab `tab`.
+    fn on_conversation_ask(&mut self, tab: TabId, ask: &ConversationAsk, window: &mut Window, cx: &mut Context<Self>) {
+        match ask {
+            ConversationAsk::ConfirmClear { zone, busy } => {
+                self.open_close_confirm(CloseTarget::Clear { tab, zone: *zone }, busy.clone(), window, cx);
+            }
+            ConversationAsk::Rename { zone: _, title } => self.apply_tab_title(tab, title, cx),
+            ConversationAsk::RenamePrompt { zone: _, initial } => {
+                self.open_title_prompt(tab, "Rename conversation", initial.clone(), window, cx);
+            }
+            ConversationAsk::Cleared { zone, listed } => {
+                let Some(ix) = self.tab_ix(tab) else { return };
+                if self.tabs[ix].zones.read(cx).is_active(*zone) && self.tabs[ix].set_manual_title("", cx) {
                     cx.notify();
                 }
-                // A manual title renames the active agent's conversation too
-                // (`agents-session-info` decision 8); a cleared one sends
-                // nothing, since ACP can't unset a title.
-                if let Some(title) = tab.manual_title.clone() {
-                    tab.zones.update(cx, |zones, cx| zones.retitle_active(&title, cx));
+                if *listed {
+                    self.show_notice(CLEARED_LISTED.to_string(), cx);
                 }
-            })
-            .ok();
-        });
-        let label = "Rename tab".into();
-        self.open_prompt(PromptRequest { label, initial, submit }, window, cx);
+            }
+        }
     }
 
     /// A tab dragged onto another: the tab whose trigger the move names
@@ -3057,11 +3117,12 @@ impl Workspace {
             out.push_str(&describe_menu(menu.entries(), menu.highlighted()));
         }
         if let (Overlay::CloseConfirm { target, busy }, true) = (&self.overlay, self.confirm.is_open()) {
-            let target = match *target {
-                CloseTarget::Zone { zone, .. } => format!("zone:{}", zone.0),
-                CloseTarget::Tab(id) => format!("tab:{}", self.tab_ix(id).map_or(0, |ix| ix + 1)),
+            let (what, target) = match *target {
+                CloseTarget::Zone { zone, .. } => ("close", format!("zone:{}", zone.0)),
+                CloseTarget::Tab(id) => ("close", format!("tab:{}", self.tab_ix(id).map_or(0, |ix| ix + 1))),
+                CloseTarget::Clear { zone, .. } => ("clear", format!("zone:{}", zone.0)),
             };
-            out.push_str(&format!("--- confirm close target={target} busy={}\n", describe_busy(busy)));
+            out.push_str(&format!("--- confirm {what} target={target} busy={}\n", describe_busy(busy)));
         }
         if let (Overlay::LinkConfirm { uri, .. }, true) = (&self.overlay, self.link_confirm.is_open()) {
             out.push_str(&link_confirm::describe(uri));

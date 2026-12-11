@@ -1379,6 +1379,7 @@ mod tests {
                 holder_protocols: vec![3],
                 find_files: false,
                 find_dirs: false,
+                clear: false,
             };
             ToClient::Welcome(welcome).encode().unwrap().write_to(&mut stream).unwrap();
             let mut got = Vec::new();

@@ -95,6 +95,8 @@ pub struct CloseText {
     /// One line for a single busy agent, saying what closing does; else a
     /// line per busy agent, then what closing does.
     pub lines: Vec<String>,
+    /// The destructive button's label: `Close`, or `Clear` for `/clear`.
+    pub action: &'static str,
 }
 
 /// What the dialog says for `busy` (never empty: [`ClosePlan::Ask`]).
@@ -111,7 +113,21 @@ pub fn close_text(busy: &[BusyAgent]) -> CloseText {
             .chain(["Closing the zones will interrupt them and end their sessions.".to_string()])
             .collect(),
     };
-    CloseText { title, lines }
+    CloseText { title, lines, action: "Close" }
+}
+
+/// What the dialog says for `/clear` while `agent` is busy (OpenSpec change
+/// `agents-clear-rename`, decision 8).
+pub fn clear_text(agent: &BusyAgent) -> CloseText {
+    let doing = match agent.busy {
+        AgentBusy::Working => "is working",
+        AgentBusy::Blocked => "is waiting for permission",
+    };
+    CloseText {
+        title: "Clear the conversation?".into(),
+        lines: vec![format!("{} {doing}. Clearing stops it and starts a new conversation.", agent.name)],
+        action: "Clear",
+    }
 }
 
 /// The dump's `busy=` value: `ID:working|ID:blocked`, comma-separated.
@@ -184,7 +200,21 @@ mod tests {
             CloseText {
                 title: "Close a working agent?".into(),
                 lines: vec!["Fake Agent is still working, closing the zone will interrupt it and end the session.".into()],
+                action: "Close",
             }
+        );
+        assert_eq!(
+            clear_text(&one[0]),
+            CloseText {
+                title: "Clear the conversation?".into(),
+                lines: vec!["Fake Agent is working. Clearing stops it and starts a new conversation.".into()],
+                action: "Clear",
+            }
+        );
+        let blocked = BusyAgent { zone: ZoneId(1), name: "Fake Agent".into(), busy: AgentBusy::Blocked };
+        assert_eq!(
+            clear_text(&blocked).lines,
+            ["Fake Agent is waiting for permission. Clearing stops it and starts a new conversation."]
         );
         let two = [
             BusyAgent { zone: ZoneId(1), name: "Fake Agent".into(), busy: AgentBusy::Working },

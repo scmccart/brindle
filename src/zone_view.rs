@@ -238,6 +238,24 @@ pub struct CloseZoneAsk {
     pub busy: Vec<BusyAgent>,
 }
 
+/// What an agent zone's `/clear` and `/rename` ask of the window (OpenSpec
+/// change `agents-clear-rename`), passed on from its [`AgentAsk`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConversationAsk {
+    /// `/clear` while the agent is busy: the window asks first, and clears
+    /// ([`ZoneTreeView::clear_zone`]) once the user confirms.
+    ConfirmClear { zone: ZoneId, busy: Vec<BusyAgent> },
+    /// `/rename TITLE`: the tab takes `title` as its manual title.
+    Rename { zone: ZoneId, title: String },
+    /// `/rename` alone: the window asks for the title, `initial` in the
+    /// prompt.
+    RenamePrompt { zone: ZoneId, initial: String },
+    /// The conversation was cleared: the tab drops its manual title when
+    /// `zone` is its active zone, and the notice line says where the
+    /// earlier conversation is when the agent lists them (`listed`).
+    Cleared { zone: ZoneId, listed: bool },
+}
+
 /// What a `--- zone` line says of the zone besides its place: its kind,
 /// its profile's name and the endpoint it runs on.
 pub struct ZoneLine<'a> {
@@ -765,6 +783,8 @@ impl EventEmitter<OptionRefused> for ZoneTreeView {}
 impl EventEmitter<LinkFailed> for ZoneTreeView {}
 /// An agent zone's link asks before it opens, passed on to the window.
 impl EventEmitter<ConfirmLink> for ZoneTreeView {}
+/// An agent zone's `/clear` and `/rename`, passed on to the window.
+impl EventEmitter<ConversationAsk> for ZoneTreeView {}
 
 impl ZoneTreeView {
     /// Creates a `ZoneTreeView` with a single initial zone, of `spec`, whose
@@ -889,6 +909,14 @@ impl ZoneTreeView {
                     AgentAsk::Options { option } => cx.emit(OptionsAsk { zone: id, option: option.clone() }),
                     AgentAsk::AttachFile => cx.emit(AttachFileAsk { zone: id }),
                     AgentAsk::Close => this.request_close_zone(id, window, cx),
+                    // `/clear` and `/rename` (OpenSpec change
+                    // `agents-clear-rename`).
+                    AgentAsk::ConfirmClear => this.request_clear_zone(id, cx),
+                    AgentAsk::Rename(title) => cx.emit(ConversationAsk::Rename { zone: id, title: title.clone() }),
+                    AgentAsk::RenamePrompt { initial } => {
+                        cx.emit(ConversationAsk::RenamePrompt { zone: id, initial: initial.clone() })
+                    }
+                    AgentAsk::Cleared { listed } => cx.emit(ConversationAsk::Cleared { zone: id, listed: *listed }),
                 });
                 // A set the server refused, for the notice line.
                 let refused = cx.subscribe(&agent, |_, _, refused: &OptionRefused, cx| cx.emit(refused.clone()));
@@ -1756,6 +1784,30 @@ impl ZoneTreeView {
             ClosePlan::Now => self.close_zone_by_id(target, window, cx),
             ClosePlan::Ask(busy) => cx.emit(CloseZoneAsk { zone: target, busy }),
         }
+    }
+
+    /// `/clear` in a busy agent zone `target`: the window asks first
+    /// ([`ConversationAsk::ConfirmClear`]), naming the agent as a close
+    /// would; one that went idle meanwhile clears at once.
+    fn request_clear_zone(&mut self, target: ZoneId, cx: &mut Context<Self>) {
+        let Some(closing) = self.closing_zone(target, cx) else { return };
+        match close_plan(&[closing]) {
+            ClosePlan::Now => self.clear_zone(target, cx),
+            ClosePlan::Ask(busy) => cx.emit(ConversationAsk::ConfirmClear { zone: target, busy }),
+        }
+    }
+
+    /// Clears the conversation of agent zone `id` (`/clear`, confirmed);
+    /// nothing for a zone gone or a terminal.
+    pub fn clear_zone(&mut self, id: ZoneId, cx: &mut Context<Self>) {
+        if let Some(agent) = self.agent_of(id, cx) {
+            agent.update(cx, |agent, cx| agent.clear(cx));
+        }
+    }
+
+    /// Whether `id` is the tab's active zone.
+    pub fn is_active(&self, id: ZoneId) -> bool {
+        self.active == id
     }
 
     /// What closing zone `id` would end, for [`close_plan`]: a terminal, or

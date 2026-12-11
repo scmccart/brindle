@@ -574,6 +574,15 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
             client::MSG_SPAWN_AGENT,
             format!(r#"{{"req":1,"command":"a","suggestions":{value}}}"#),
         ));
+        // Clears (`agents-clear-rename`).
+        cases.push((
+            client::MSG_AGENT_CLEAR,
+            format!(r#"{{"req":{value},"session":{value}}}"#),
+        ));
+        cases.push((
+            client::MSG_WELCOME,
+            format!(r#"{{"protocol":4,"core_version":"v","pid":1,"clear":{value}}}"#),
+        ));
         cases.push((
             client::MSG_AGENT_CHOOSE,
             format!(r#"{{"req":1,"session":1,"suggestions":{value}}}"#),

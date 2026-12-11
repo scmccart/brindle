@@ -16,7 +16,7 @@ use std::ops::Range;
 
 use brindle_ui::filter::fuzzy_match;
 
-use crate::agent::transcript::{ModeKind, OptionCategory, OptionChoice, OptionControl, SessionOption, SlashCommand};
+use crate::agent::transcript::{Conversation, ModeKind, OptionCategory, OptionChoice, OptionControl, SessionOption, SlashCommand};
 use crate::palette_rows::{PaletteGroup, PaletteRow};
 use brindle_remote_protocol::client::OptionValue;
 
@@ -25,22 +25,130 @@ use brindle_remote_protocol::client::OptionValue;
 /// agent's command whose name starts with it).
 pub const LONG_PREFIX: &str = "brindle:";
 
-/// A command of Brindle's own that acts on the zone (OpenSpec change
-/// `agents-exit-command`), typed as `/NAME` or `/brindle:NAME`. Each takes
-/// nothing after its name.
+/// A command of Brindle's own that acts on the zone (OpenSpec changes
+/// `agents-exit-command` and `agents-clear-rename`), typed as `/NAME` or
+/// `/brindle:NAME`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ZoneCommand {
     /// Closes the zone and ends its agent, as Close Zone does.
     Exit,
+    /// Starts a new conversation with the running agent.
+    Clear,
+    /// Renames the conversation, in the agent's own list too.
+    Rename,
+}
+
+/// What a zone command takes after its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Takes {
+    Nothing,
+    /// The rest of its line, trimmed.
+    Line,
+}
+
+/// A zone command to carry out, with what it took: only a rename carries a
+/// title (`types R6`), none when `/rename` came alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ZoneRun {
+    Exit,
+    Clear,
+    Rename(Option<String>),
+}
+
+/// How `/rename` renames the agent's conversation (decision 7): by
+/// `AGENT_SET_TITLE` when the conversation takes a title, else by sending
+/// the agent its own `rename` command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenameRoute {
+    Title,
+    AgentCommand,
+}
+
+/// The way `/rename` renames the conversation, when it can: by title when
+/// the conversation takes one (`retitle`), else by the agent's own command
+/// named `rename`; `None` with neither.
+pub fn rename_route(conversation: Option<&Conversation>, agent: &[SlashCommand]) -> Option<RenameRoute> {
+    if conversation.is_some_and(|conversation| conversation.retitle) {
+        Some(RenameRoute::Title)
+    } else if agent.iter().any(|command| command.name == ZoneCommand::Rename.name()) {
+        Some(RenameRoute::AgentCommand)
+    } else {
+        None
+    }
+}
+
+/// Whether `/clear` is offered (decision 6): yes, or why not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClearOffer {
+    Offered,
+    /// The core's `WELCOME` had no `clear`.
+    NotOnServer,
+    /// A clear is under way.
+    UnderWay,
+}
+
+/// Which of the zone commands that may not be offered are offered now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ZoneOffers {
+    pub clear: ClearOffer,
+    pub rename: Option<RenameRoute>,
+}
+
+impl ZoneOffers {
+    /// Neither `/clear` nor `/rename`: a server that can't clear, and a
+    /// conversation that can't be renamed.
+    pub const NONE: ZoneOffers = ZoneOffers { clear: ClearOffer::NotOnServer, rename: None };
+
+    /// Whether `command` is offered: listed, and run when typed.
+    pub fn offers(self, command: ZoneCommand) -> bool {
+        match command {
+            ZoneCommand::Exit => true,
+            ZoneCommand::Clear => self.clear == ClearOffer::Offered,
+            ZoneCommand::Rename => self.rename.is_some(),
+        }
+    }
+
+    /// Why `command`, which isn't offered, can't run.
+    fn unoffered(self, command: ZoneCommand) -> Option<Unoffered> {
+        match command {
+            ZoneCommand::Exit => None,
+            ZoneCommand::Clear => match self.clear {
+                ClearOffer::Offered => None,
+                ClearOffer::NotOnServer => Some(Unoffered::NoServerClear),
+                ClearOffer::UnderWay => Some(Unoffered::ClearUnderWay),
+            },
+            ZoneCommand::Rename => self.rename.is_none().then_some(Unoffered::NoRename),
+        }
+    }
+}
+
+/// Why a zone command typed isn't run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unoffered {
+    NoServerClear,
+    ClearUnderWay,
+    NoRename,
+}
+
+impl Unoffered {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::NoServerClear => "this server can't clear a conversation",
+            Self::ClearUnderWay => "a clear is under way",
+            Self::NoRename => "this agent can't rename its conversation",
+        }
+    }
 }
 
 impl ZoneCommand {
-    pub const ALL: [ZoneCommand; 1] = [ZoneCommand::Exit];
+    pub const ALL: [ZoneCommand; 3] = [ZoneCommand::Exit, ZoneCommand::Clear, ZoneCommand::Rename];
 
     /// The short name, after the `/`.
     pub fn name(self) -> &'static str {
         match self {
             Self::Exit => "exit",
+            Self::Clear => "clear",
+            Self::Rename => "rename",
         }
     }
 
@@ -48,12 +156,41 @@ impl ZoneCommand {
     pub fn long(self) -> &'static str {
         match self {
             Self::Exit => "brindle:exit",
+            Self::Clear => "brindle:clear",
+            Self::Rename => "brindle:rename",
         }
     }
 
     pub fn description(self) -> &'static str {
         match self {
             Self::Exit => "Close this zone and end its agent",
+            Self::Clear => "Start a new conversation with this agent",
+            Self::Rename => "Rename this conversation",
+        }
+    }
+
+    /// The input hint its row shows.
+    pub fn hint(self) -> Option<&'static str> {
+        match self {
+            Self::Exit | Self::Clear => None,
+            Self::Rename => Some("<title>"),
+        }
+    }
+
+    pub fn takes(self) -> Takes {
+        match self {
+            Self::Exit | Self::Clear => Takes::Nothing,
+            Self::Rename => Takes::Line,
+        }
+    }
+
+    /// What it runs as with `line` after it (one that takes nothing is
+    /// never given one).
+    pub fn run(self, line: Option<&str>) -> ZoneRun {
+        match self {
+            Self::Exit => ZoneRun::Exit,
+            Self::Clear => ZoneRun::Clear,
+            Self::Rename => ZoneRun::Rename(line.map(str::to_string)),
         }
     }
 
@@ -489,17 +626,26 @@ fn current_value(option: &SessionOption) -> OptionValue {
 /// The completion list for `text` with the cursor at byte `cursor`, the
 /// agent's `commands` and the session's `options`: with the cursor in the
 /// command word, the commands matching it (the agent's, then the option
-/// commands, then Brindle's zone commands, prefix matches first); after an option command and a space on
+/// commands, then Brindle's zone commands that `offers` has, prefix
+/// matches first); after an option command and a space on
 /// a one-line text, that option's choices matching the rest of the line,
 /// the current one highlighted while nothing is typed. `None` when no row
 /// matches, or the text isn't a command.
-pub fn completion(text: &str, cursor: usize, commands: &[SlashCommand], options: &[SessionOption]) -> Option<Completion> {
+pub fn completion(
+    text: &str,
+    cursor: usize,
+    commands: &[SlashCommand],
+    options: &[SessionOption],
+    offers: ZoneOffers,
+) -> Option<Completion> {
     let (slash, word_end, line_end) = command_line(text)?;
     let word = &text[slash + 1..word_end];
     if cursor > slash && cursor <= word_end {
         let long_typed = word.starts_with(LONG_PREFIX);
         // Brindle's zone commands win: an agent command of the same name
-        // can't be run by typing it, so it isn't listed.
+        // can't be run by typing it, so it isn't listed. (An agent's
+        // `rename` makes Brindle's offered, and a typed `/clear` is always
+        // Brindle's.)
         let agent = commands.iter().filter(|command| !ZoneCommand::ALL.iter().any(|zone| zone.name() == command.name)).map(|command| {
             let item = Suggestion {
                 label: format!("/{}", command.name),
@@ -531,11 +677,11 @@ pub fn completion(text: &str, cursor: usize, commands: &[SlashCommand], options:
             };
             Some((rank(word, names), item))
         });
-        let zone = ZoneCommand::ALL.into_iter().map(|command| {
+        let zone = ZoneCommand::ALL.into_iter().filter(|command| offers.offers(*command)).map(|command| {
             let shown = if long_typed { command.long() } else { command.name() };
             let item = Suggestion {
                 label: format!("/{shown}"),
-                hint: None,
+                hint: command.hint().map(str::to_string),
                 description: Some(command.description().to_string()),
                 pick: Pick::Command { name: shown.to_string(), by: CommandBy::Zone(command) },
             };
@@ -632,14 +778,15 @@ pub fn completion_key(key: CompletionKey, completion: &Completion) -> Completion
 }
 
 /// The zone command the highlighted row names when its short or long name
-/// is the word typed.
+/// is the word typed and it takes nothing: enter on `/rename` writes it
+/// and a space for the title instead.
 pub fn typed_in_full(completion: &Completion) -> Option<ZoneCommand> {
     let Some(Suggestion { pick: Pick::Command { by: CommandBy::Zone(command), .. }, .. }) =
         completion.items.get(completion.highlighted)
     else {
         return None;
     };
-    command.named(&completion.query).then_some(*command)
+    (command.named(&completion.query) && command.takes() == Takes::Nothing).then_some(*command)
 }
 
 /// The highlight moved by one, wrapping over `len` rows.
@@ -692,10 +839,13 @@ pub enum Local {
     /// Nothing matched `text` among the choices of the option named
     /// `option`: keep the text, saying so.
     NoSuchChoice { option: String, text: String },
-    /// Run zone command `command`.
-    Zone(ZoneCommand),
+    /// Run a zone command.
+    Zone(ZoneRun),
     /// A zone command with text after it: keep the text, saying so.
     TakesNothing { command: ZoneCommand },
+    /// A zone command the zone doesn't offer now: keep the text, saying
+    /// why (OpenSpec change `agents-clear-rename`).
+    Unavailable { command: ZoneCommand, why: Unoffered },
 }
 
 impl Local {
@@ -704,6 +854,7 @@ impl Local {
         match self {
             Self::NoSuchChoice { option, text } => Some(format!("{option} has no choice {text:?}")),
             Self::TakesNothing { command } => Some(format!("/{} takes nothing after it", command.name())),
+            Self::Unavailable { why, .. } => Some(why.reason().to_string()),
             Self::Set { .. } | Self::Choose { .. } | Self::Zone(_) => None,
         }
     }
@@ -711,18 +862,35 @@ impl Local {
 
 /// What submitting `text` does when it is a zone command or an option
 /// command (`None`: send it as a prompt): `/exit` alone on its line closes
-/// the zone, whatever the agent offers; a one-line command text naming an option command
+/// the zone, whatever the agent offers; `/clear` alone clears when
+/// `offers` has it, and is refused with the reason when not (it never
+/// reaches the agent); `/rename` with the rest of its line renames when
+/// `offers` has a route, and is the agent's text when not, unless typed
+/// as `/brindle:rename`; a one-line command text naming an option command
 /// (`/mode plan`, ` /brindle:model so`), whose rest picks the best
 /// matching choice; a toggle takes `on` and `off`, and flips alone; a
 /// select alone shows its choices.
-pub fn local_command(text: &str, options: &[SessionOption], agent: &[SlashCommand]) -> Option<Local> {
+pub fn local_command(text: &str, options: &[SessionOption], agent: &[SlashCommand], offers: ZoneOffers) -> Option<Local> {
     let command = command_text(text)?.trim_end();
     if command.contains('\n') {
         return None;
     }
     let (word, rest) = command[1..].split_once(char::is_whitespace).unwrap_or((&command[1..], ""));
     if let Some(zone) = ZoneCommand::ALL.into_iter().find(|zone| zone.named(word)) {
-        return Some(if rest.trim().is_empty() { Local::Zone(zone) } else { Local::TakesNothing { command: zone } });
+        let rest = rest.trim();
+        if let Some(why) = offers.unoffered(zone) {
+            // Not Brindle's then: the agent's text, as any it doesn't
+            // offer, unless the long name says it is Brindle's.
+            if why == Unoffered::NoRename && word == zone.name() {
+                return None;
+            }
+            return Some(Local::Unavailable { command: zone, why });
+        }
+        let line = (!rest.is_empty()).then_some(rest);
+        return Some(match (zone.takes(), line) {
+            (Takes::Nothing, Some(_)) => Local::TakesNothing { command: zone },
+            (Takes::Nothing, None) | (Takes::Line, _) => Local::Zone(zone.run(line)),
+        });
     }
     let (_, option) = named_option(word, options, agent)?;
     let rest = rest.trim();
@@ -942,6 +1110,17 @@ pub fn options_palette(options: &[SessionOption], option: Option<&str>) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`super::completion`] in a zone offering neither `/clear` nor
+    /// `/rename`, as before they were added.
+    fn completion(text: &str, cursor: usize, commands: &[SlashCommand], options: &[SessionOption]) -> Option<Completion> {
+        super::completion(text, cursor, commands, options, ZoneOffers::NONE)
+    }
+
+    /// [`super::local_command`] in a zone offering neither.
+    fn local_command(text: &str, options: &[SessionOption], agent: &[SlashCommand]) -> Option<Local> {
+        super::local_command(text, options, agent, ZoneOffers::NONE)
+    }
 
     fn command(name: &str, description: &str, hint: Option<&str>) -> SlashCommand {
         SlashCommand { name: name.into(), description: description.into(), hint: hint.map(Into::into), skill: None }
@@ -1258,15 +1437,104 @@ mod tests {
     fn exit_alone_on_its_line_is_a_zone_command_whatever_the_agent_offers() {
         let none: [SessionOption; 0] = [];
         for text in ["/exit", " /exit ", "/brindle:exit", "\t/exit\n"] {
-            assert_eq!(local_command(text, &none, &[]), Some(Local::Zone(ZoneCommand::Exit)), "{text:?}");
+            assert_eq!(local_command(text, &none, &[]), Some(Local::Zone(ZoneRun::Exit)), "{text:?}");
         }
         let offering = vec![command("exit", "the agent's", None)];
-        assert_eq!(local_command("/exit", &none, &offering), Some(Local::Zone(ZoneCommand::Exit)));
+        assert_eq!(local_command("/exit", &none, &offering), Some(Local::Zone(ZoneRun::Exit)));
         let refused = local_command("/exit now", &none, &[]).unwrap();
         assert_eq!(refused, Local::TakesNothing { command: ZoneCommand::Exit });
         assert_eq!(refused.reason().as_deref(), Some("/exit takes nothing after it"));
         assert_eq!(local_command("/exit\nand then", &none, &[]), None, "more lines: a prompt");
         assert_eq!(local_command("/exiting", &none, &[]), None, "another word");
+    }
+
+    // OpenSpec change `agents-clear-rename`.
+
+    const BOTH: ZoneOffers = ZoneOffers { clear: ClearOffer::Offered, rename: Some(RenameRoute::Title) };
+
+    fn titled(retitle: bool) -> Conversation {
+        Conversation {
+            id: "s1".into(),
+            cwd: "/w".into(),
+            continuation: crate::agent::transcript::Continuation::Resume,
+            title: None,
+            usage: None,
+            retitle,
+            details: Box::default(),
+        }
+    }
+
+    #[test]
+    fn rename_goes_by_title_else_by_the_agents_own_command_else_not_at_all() {
+        let renaming = vec![command("rename", "Rename the session", Some("new name"))];
+        assert_eq!(rename_route(Some(&titled(true)), &renaming), Some(RenameRoute::Title), "a title first");
+        assert_eq!(rename_route(Some(&titled(true)), &[]), Some(RenameRoute::Title));
+        assert_eq!(rename_route(Some(&titled(false)), &renaming), Some(RenameRoute::AgentCommand));
+        assert_eq!(rename_route(None, &renaming), Some(RenameRoute::AgentCommand));
+        assert_eq!(rename_route(Some(&titled(false)), &agent()), None);
+        assert_eq!(rename_route(None, &[]), None);
+    }
+
+    #[test]
+    fn clear_and_rename_are_listed_only_when_offered_with_the_agents_rows_hidden() {
+        let offering = vec![command("clear", "the agent's", None), command("rename", "the agent's", Some("new name"))];
+        let rows = |offers: ZoneOffers, text: &str| {
+            let list = super::completion(text, text.len(), &offering, &[], offers);
+            labels(&list).into_iter().map(str::to_owned).collect::<Vec<_>>()
+        };
+        assert_eq!(rows(BOTH, "/cl"), ["/clear"]);
+        assert_eq!(rows(BOTH, "/ren"), ["/rename"]);
+        assert_eq!(rows(BOTH, "/brindle:"), ["/brindle:exit", "/brindle:clear", "/brindle:rename"]);
+        // Not offered: neither Brindle's row nor the agent's.
+        for offers in [ZoneOffers::NONE, ZoneOffers { clear: ClearOffer::UnderWay, rename: None }] {
+            assert!(rows(offers, "/cl").is_empty(), "{offers:?}");
+            assert!(rows(offers, "/ren").is_empty(), "{offers:?}");
+        }
+        let list = super::completion("/", 1, &[], &[], BOTH).unwrap();
+        let text = list.lines();
+        assert!(text.contains("/clear    Start a new conversation with this agent  (Brindle)\n"), "{text}");
+        assert!(text.contains("/rename  <title>  Rename this conversation  (Brindle)\n"), "{text}");
+        // Option commands keep clear of the new names.
+        let options = [select("c", "Clear", OptionCategory::Other { name: "x".into() }, "", vec![])];
+        assert_eq!(option_commands(&options, &[])[0].name, "clear-2");
+    }
+
+    #[test]
+    fn enter_runs_a_typed_clear_and_writes_rename_for_its_title() {
+        let at = |text: &str| super::completion(text, text.len(), &[], &[], BOTH).unwrap();
+        assert_eq!(completion_key(CompletionKey::Enter, &at("/clear")), CompletionAction::Run);
+        assert_eq!(typed_in_full(&at("/brindle:clear")), Some(ZoneCommand::Clear));
+        assert_eq!(completion_key(CompletionKey::Enter, &at("/rename")), CompletionAction::Accept);
+        assert_eq!(typed_in_full(&at("/rename")), None);
+        assert_eq!(accept("/rename", &at("/rename"), 0), Some(("/rename ".to_owned(), 8)));
+    }
+
+    #[test]
+    fn a_typed_clear_is_brindles_whether_or_not_it_is_offered() {
+        let local = |text: &str, offers| super::local_command(text, &[], &[], offers);
+        assert_eq!(local("/clear", BOTH), Some(Local::Zone(ZoneRun::Clear)));
+        assert_eq!(local(" /brindle:clear ", BOTH), Some(Local::Zone(ZoneRun::Clear)));
+        let refused = local("/clear all", BOTH).unwrap();
+        assert_eq!(refused.reason().as_deref(), Some("/clear takes nothing after it"));
+        let not_here = local("/clear", ZoneOffers::NONE).unwrap();
+        assert_eq!(not_here, Local::Unavailable { command: ZoneCommand::Clear, why: Unoffered::NoServerClear });
+        assert_eq!(not_here.reason().as_deref(), Some("this server can't clear a conversation"));
+        let busy = local("/clear", ZoneOffers { clear: ClearOffer::UnderWay, ..BOTH }).unwrap();
+        assert_eq!(busy.reason().as_deref(), Some("a clear is under way"));
+        assert_eq!(local("/clear\nthen this", BOTH), None, "more lines: a prompt");
+    }
+
+    #[test]
+    fn rename_takes_the_rest_of_its_line_and_is_the_agents_text_when_not_offered() {
+        let local = |text: &str, offers| super::local_command(text, &[], &[], offers);
+        assert_eq!(local("/rename  Build fix ", BOTH), Some(Local::Zone(ZoneRun::Rename(Some("Build fix".into())))));
+        assert_eq!(local("/brindle:rename x", BOTH), Some(Local::Zone(ZoneRun::Rename(Some("x".into())))));
+        assert_eq!(local("/rename", BOTH), Some(Local::Zone(ZoneRun::Rename(None))));
+        assert_eq!(local("/rename   ", BOTH), Some(Local::Zone(ZoneRun::Rename(None))));
+        let none = ZoneOffers { rename: None, ..BOTH };
+        assert_eq!(local("/rename Build", none), None, "sent to the agent as typed");
+        let refused = local("/brindle:rename Build", none).unwrap();
+        assert_eq!(refused.reason().as_deref(), Some("this agent can't rename its conversation"));
     }
 
     #[test]

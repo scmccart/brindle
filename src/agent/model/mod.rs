@@ -138,6 +138,9 @@ pub struct Absorbed {
     pub replied: Option<Replied>,
     /// The plan block changed (OpenSpec change `agents-plans`).
     pub plans_changed: bool,
+    /// The conversation was cleared now (OpenSpec change
+    /// `agents-clear-rename`): the tab drops its manual title.
+    pub cleared: Option<crate::agent::shared::Cleared>,
 }
 
 /// How much Markdown the zone rendered (OpenSpec change
@@ -319,6 +322,11 @@ pub struct ChatModel {
     /// The zone's one sheet (OpenSpec change `agents-ui-reference-gaps`):
     /// an attachment's open row is its `Attachment`.
     sheet: ZoneSheet,
+    /// Whether the session's core takes `AGENT_CLEAR` (its `WELCOME`'s
+    /// `clear`), and how far a clear sent from here has got (OpenSpec
+    /// change `agents-clear-rename`).
+    clears: bool,
+    clear: options::ClearProgress,
     /// The agent's predicted next prompt, as the transcript last had it,
     /// and whether `[agent] prompt_suggestions` lets it show (OpenSpec
     /// change `agents-air-extensions`, decision 8).
@@ -397,6 +405,8 @@ impl ChatModel {
             sheet: ZoneSheet::Closed,
             suggestion: None,
             suggestions: crate::config::Suggestions::On,
+            clears: false,
+            clear: options::ClearProgress::None,
         }
     }
 
@@ -658,6 +668,7 @@ impl ChatModel {
             first,
             replied: None,
             plans_changed: false,
+            cleared: None,
         }
     }
 }

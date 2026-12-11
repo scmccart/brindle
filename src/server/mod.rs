@@ -142,6 +142,17 @@ impl AgentLink {
         self.0.restart(request)
     }
 
+    /// Starts a new conversation with the running agent (`AGENT_CLEAR`,
+    /// OpenSpec change `agents-clear-rename`), as [`AgentLink::prompt`].
+    pub fn clear(&self, restart: Option<AgentRestartRequest>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        self.0.clear(restart)
+    }
+
+    /// Whether the session's core takes `AGENT_CLEAR`.
+    pub fn offers_clear(&self) -> bool {
+        self.0.offers_clear()
+    }
+
     /// Logs the agent in with its login method `method` (`AGENT_LOGIN`), as
     /// [`AgentLink::prompt`].
     pub fn login(&self, method: &str) -> Result<brindle_remote_protocol::RequestId, NotSent> {
@@ -274,6 +285,14 @@ impl AgentLink {
     }
 
     pub fn restart(&self, _request: AgentRestartRequest) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        match *self {}
+    }
+
+    pub fn clear(&self, _restart: Option<AgentRestartRequest>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        match *self {}
+    }
+
+    pub fn offers_clear(&self) -> bool {
         match *self {}
     }
 

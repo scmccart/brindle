@@ -1213,6 +1213,7 @@ mod tests {
                 | Event::Agent { .. }
                 | Event::Conversation { .. }
                 | Event::Trimmed { .. }
+                | Event::Cleared { .. }
                 | Event::Commands { .. }
                 | Event::Options { .. }
                 | Event::Plan { .. }

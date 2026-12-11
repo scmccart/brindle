@@ -42,7 +42,7 @@
 //! | `Commands`, `Options` | the whole list, kept within T encoded, a command's skill path and a choice's efforts (at most `MAX_CHOICES` values of [`FIELD_LIMIT`]) included | T + F |
 //! | `Plan` | a [`MAX_PLAN_ID`] id and [`MAX_PLAN_ITEMS`] items of a [`PLAN_ITEM_TEXT`] text and two [`MAX_PLAN_NAME`] names, or a [`PLAN_TEXT`] text and a [`MAX_PATH`] path (`agents-plans`) | [`PLAN_EVENT`] |
 //! | `PlanRemoved` | a [`MAX_PLAN_ID`] id | 2 × [`MAX_PLAN_ID`] + F |
-//! | `Trimmed`, `Window` | two integers | F |
+//! | `Trimmed`, `Window`; `Cleared` (`agents-clear-rename`) | two integers; one | F |
 //!
 //! A replay sends the same events: text in `chunks` pieces, a tool entry's
 //! items grouped as the live split groups them (`item_pieces`), and the
@@ -664,6 +664,7 @@ mod tests {
                 },
             }),
             ("trimmed", Event::Trimmed { through: id, dropped: u64::MAX }),
+            ("cleared", Event::Cleared { through: id, listed: true }),
             ("window", Event::Window { from: id, earlier: u64::MAX }),
             ("prompt", Event::Added {
                 id,
@@ -1240,6 +1241,7 @@ mod tests {
             | Event::Agent { .. }
             | Event::Conversation { .. }
             | Event::Trimmed { .. }
+            | Event::Cleared { .. }
             | Event::Window { .. }
             | Event::Commands { .. }
             | Event::Options { .. }

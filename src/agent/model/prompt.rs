@@ -1,7 +1,7 @@
 //! The prompt input: what a submit does, and the launch's first prompt.
 
 use crate::FirstPrompt;
-use crate::agent::commands::{self, Local, ZoneCommand};
+use crate::agent::commands::{self, Local, RenameRoute, Unoffered, ZoneRun};
 use crate::agent::shared::StatusFrom;
 use crate::agent::transcript::{AgentState, Slot};
 use brindle_remote_protocol::client::OptionValue;
@@ -27,6 +27,12 @@ pub enum Why {
     /// A zone command with text after its name (OpenSpec change
     /// `agents-exit-command`): the text stays, with the reason.
     TakesNothing,
+    /// `/brindle:rename` where the conversation can't be renamed (OpenSpec
+    /// change `agents-clear-rename`): the text stays, with the reason.
+    NoRename,
+    /// `/clear` where the server can't clear, or while a clear is under
+    /// way: the text stays, with the reason.
+    NoClear,
 }
 
 /// The words for a prompt kept because one is already queued.
@@ -151,9 +157,10 @@ pub enum Submit {
     /// An option command alone: show option `option`'s choices, the input
     /// emptied.
     Choose { option: String },
-    /// A zone command (`/exit`, OpenSpec change `agents-exit-command`): the
-    /// input emptied, nothing sent to the agent or queued.
-    Zone(ZoneCommand),
+    /// A zone command (`/exit`, OpenSpec change `agents-exit-command`;
+    /// `/clear` and `/rename`, `agents-clear-rename`): the input emptied,
+    /// and nothing typed sent to the agent or queued.
+    Zone(ZoneRun),
     /// The session doesn't run yet (OpenSpec change `agents-fast-start`):
     /// the prompt is kept, the input holding its text as sent, and goes
     /// once it does.
@@ -237,10 +244,7 @@ impl ChatModel {
                     self.refusal = None;
                     Submit::Choose { option }
                 }
-                Local::Zone(command) => {
-                    self.refusal = None;
-                    Submit::Zone(command)
-                }
+                Local::Zone(run) => self.zone_submit(run, draft),
                 Local::NoSuchChoice { .. } => {
                     self.refusal = local.reason();
                     Submit::Nothing(Why::NoSuchChoice)
@@ -249,9 +253,59 @@ impl ChatModel {
                     self.refusal = local.reason();
                     Submit::Nothing(Why::TakesNothing)
                 }
+                Local::Unavailable { why, .. } => {
+                    self.refusal = local.reason();
+                    Submit::Nothing(match why {
+                        Unoffered::NoRename => Why::NoRename,
+                        Unoffered::NoServerClear | Unoffered::ClearUnderWay => Why::NoClear,
+                    })
+                }
             };
         }
-        let why = if composing {
+        let why = self.prompt_refusal(draft, composing);
+        match why {
+            Some(why) => {
+                if why == Why::AlreadyQueued {
+                    self.refusal = Some(ALREADY_QUEUED.into());
+                }
+                Submit::Nothing(why)
+            }
+            None => {
+                self.refusal = None;
+                // A command goes without the whitespace typed before it.
+                let text = commands::command_text(draft).unwrap_or(draft).to_string();
+                if self.prompt_status() == PromptStatus::Starting && self.handle == SessionHandle::Starting {
+                    self.early = Early::Typed(text);
+                    return Submit::Held;
+                }
+                Submit::Send(text)
+            }
+        }
+    }
+
+    /// A zone command to run: a rename by the agent's own command goes as
+    /// a prompt would, so one that couldn't is kept, as a prompt is
+    /// (OpenSpec change `agents-clear-rename`, decision 7).
+    fn zone_submit(&mut self, run: ZoneRun, draft: &str) -> Submit {
+        let forwarded = matches!(run, ZoneRun::Rename(Some(_))) && self.zone_offers().rename == Some(RenameRoute::AgentCommand);
+        let why = if forwarded { self.prompt_refusal(draft, false) } else { None };
+        match why {
+            Some(why) => {
+                if why == Why::AlreadyQueued {
+                    self.refusal = Some(ALREADY_QUEUED.into());
+                }
+                Submit::Nothing(why)
+            }
+            None => {
+                self.refusal = None;
+                Submit::Zone(run)
+            }
+        }
+    }
+
+    /// Why prompt `draft` can't be sent now, if it can't.
+    fn prompt_refusal(&self, draft: &str, composing: bool) -> Option<Why> {
+        if composing {
             Some(Why::Composing)
         } else if draft.trim().is_empty() {
             Some(Why::Blank)
@@ -273,24 +327,6 @@ impl ChatModel {
                     Slot::Waiting { .. } | Slot::Held { .. } => Some(Why::AlreadyQueued),
                 },
                 PromptStatus::Ready => None,
-            }
-        };
-        match why {
-            Some(why) => {
-                if why == Why::AlreadyQueued {
-                    self.refusal = Some(ALREADY_QUEUED.into());
-                }
-                Submit::Nothing(why)
-            }
-            None => {
-                self.refusal = None;
-                // A command goes without the whitespace typed before it.
-                let text = commands::command_text(draft).unwrap_or(draft).to_string();
-                if self.prompt_status() == PromptStatus::Starting && self.handle == SessionHandle::Starting {
-                    self.early = Early::Typed(text);
-                    return Submit::Held;
-                }
-                Submit::Send(text)
             }
         }
     }

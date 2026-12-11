@@ -16,7 +16,7 @@
 
 use std::collections::BTreeMap;
 
-use brindle_remote_protocol::client::{AgentRestart, Spawn, SpawnAgent, ToCore};
+use brindle_remote_protocol::client::{AgentClear, AgentRestart, Spawn, SpawnAgent, ToCore};
 use brindle_remote_protocol::relay::{LoginEnv, RelayHost};
 
 /// What a message starts on the endpoint, which decides its base
@@ -39,7 +39,9 @@ pub fn start_of(message: &ToCore) -> Option<Start> {
     match message {
         ToCore::Spawn(Spawn { command: None, .. }) => Some(Start::LoginShell),
         ToCore::Spawn(Spawn { command: Some(_), .. }) => Some(Start::Program),
-        ToCore::SpawnAgent(_) | ToCore::AgentRestart(_) => Some(Start::Program),
+        // A clear's restart, when the agent refuses a second conversation,
+        // runs the command it carries (`agents-clear-rename`).
+        ToCore::SpawnAgent(_) | ToCore::AgentRestart(_) | ToCore::AgentClear(_) => Some(Start::Program),
         ToCore::Hello(_)
         | ToCore::Data(_)
         | ToCore::Resize(_)
@@ -172,6 +174,10 @@ pub fn over_endpoint(message: &ToCore, endpoint: &EndpointEnv) -> Option<(ToCore
         ToCore::AgentRestart(restart) => {
             let Merged { env, fallback } = merged(endpoint, start, &restart.env);
             (ToCore::AgentRestart(AgentRestart { env, ..restart.clone() }), fallback)
+        }
+        ToCore::AgentClear(clear) => {
+            let Merged { env, fallback } = merged(endpoint, start, &clear.env);
+            (ToCore::AgentClear(AgentClear { env, ..clear.clone() }), fallback)
         }
         ToCore::Hello(_)
         | ToCore::Data(_)
@@ -324,11 +330,12 @@ mod tests {
             (ToCore::AgentLogin(AgentLogin { req: 1, session: 1, method: "m".into() }), None),
             (ToCore::AgentFetch(AgentFetch { req: 1, session: 1, before: 9, max_bytes: 1024 }), None),
             (ToCore::AgentRetry(client::AgentRetry { req: 1, session: 1, entry: 1 }), None),
+            (ToCore::AgentClear(client::AgentClear { req: 1, session: 1, ..Default::default() }), Some(Start::Program)),
         ]
     }
 
     #[test]
-    fn only_the_three_starts_start_a_program() {
+    fn only_the_starts_and_a_clear_start_a_program() {
         let endpoint = endpoint(captured());
         for (message, start) in every_message() {
             assert_eq!(start_of(&message), start, "{message:?}");

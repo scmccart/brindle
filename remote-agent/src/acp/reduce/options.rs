@@ -362,7 +362,7 @@ impl Step<'_> {
                 ..
             } => Compare::Held,
             Phase::Applying {
-                applied: Applied::Restoring,
+                applied: Applied::Restoring | Applied::Clearing { .. },
                 ..
             } => Compare::None,
             Phase::Spawning { .. }

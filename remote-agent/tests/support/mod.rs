@@ -1655,6 +1655,23 @@ impl TestClient {
         self.agent_reply(req)
     }
 
+    /// `AGENT_CLEAR` (OpenSpec change `agents-clear-rename`): a new
+    /// conversation with the running agent, carrying the fake ACP agent
+    /// playing `script` as the restart should it refuse a second one.
+    pub fn clear(&mut self, session: SessionId, script: &Path) -> Result<(), client::ErrorMessage> {
+        let req = self.take_req();
+        self.send(client::ToCore::AgentClear(client::AgentClear {
+            req,
+            session,
+            command: FAKE_AGENT.into(),
+            args: vec![script.display().to_string()],
+            env: base_env(),
+            terminals: false,
+            suggestions: client::Suggestions::On,
+        }));
+        self.agent_reply(req)
+    }
+
     /// `AGENT_RESTART` (change `agents-session-recovery`): the ended agent
     /// is started again as the fake ACP agent playing `script`.
     pub fn restart(&mut self, session: SessionId, script: &Path) -> Result<(), client::ErrorMessage> {
