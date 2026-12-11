@@ -143,7 +143,11 @@ The shortcut points at `<state>\icons\brindle.ico`, rewritten in place, not at a
 
 ## The user's decisions
 
-Open, each with a recommendation; the specs follow the recommendation.
+Settled while implementing (2026-12-11) on each recommendation, so the specs and tasks stand as written: brindle-dark keeps the shipped icon, Linux sets no `_NET_WM_ICON`, there is no config key, and Brindle doesn't edit taskbar pins.
+
+Two adaptations to gpui 0.3.0 came with them. The lockfile now has `resvg`/`usvg` 0.49.0 and `tiny-skia` 0.12.0 (not 0.45.1 and 0.11.4), so the dependency is `resvg = "0.49"`, still only `"resvg"` added to `brindle`'s list. And `src/settings.rs` sits in a lower band than the new `icon` module (`ports R15`), so `Settings::set_ui_theme` doesn't call `window_theme`: `main` observes the `UiTheme` global, which `set_ui_theme` sets for the config theme and a preview alike, and calls `window_theme` with the chrome theme; `apply_ui_theme`'s callers in `main` call `config_theme`.
+
+The options as they were put:
 
 1. **brindle-dark keeps the shipped icon** (recommended), or every theme goes through the derivation. Deriving brindle-dark too is more uniform, but its icon would differ slightly from the exe's and the archives' unless the committed SVG is re-tuned to the derivation's output and re-rendered. Choosing it changes decision 2 and the "Default theme" scenarios.
 2. **No X11 `_NET_WM_ICON`** (recommended). GNOME and KDE match the window to the entry by `WM_CLASS` and show the entry's icon anyway; it would add `x11rb` as a runtime dependency and a second X connection, for lighter window managers only. Choosing it adds a Linux arm to decision 6 and a case under Xvfb that reads the property.

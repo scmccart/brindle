@@ -14,6 +14,7 @@ mod cursor;
 mod desktop;
 mod find_bar;
 mod grid_size;
+mod icon;
 mod ids;
 mod instance;
 mod latency;
@@ -1288,6 +1289,25 @@ fn launch_state_dir() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// What `--install-desktop` and `--uninstall-desktop` write the icon from
+/// (`themed-app-icon` decision 9): the config's global theme (the default
+/// theme when there is no config file, which the install doesn't create,
+/// or a bad one, as a launch falls back), and on Windows the state
+/// directory an unelevated launch would use, for the generated icons.
+fn desktop_install(stand_in: Option<PathBuf>) -> desktop::Install {
+    let path = Config::path();
+    let theme = if path.exists() { Config::load_or_default(&path).0.theme(None) } else { theme::Theme::default() };
+    let elevated = elevation();
+    let mut env = session::StateEnv::read();
+    env.elevated = elevated.as_ref().is_ok_and(|elevated| *elevated);
+    let state_dir = session::state_dir(&env);
+    desktop::Install {
+        icon: icon::model::AppIcon::for_theme(&theme),
+        stand_in,
+        icons_dir: icon::model::shortcut_icon_dir(elevated, state_dir.as_deref()),
+    }
+}
+
 fn unescape(s: &str) -> String {
     s.replace("\\r", "\r").replace("\\n", "\n").replace("\\e", "\x1b").replace("\\t", "\t")
 }
@@ -1323,7 +1343,11 @@ pub fn open_window(
     };
     // Zones start their agents on the terminal server.
     let starts = zone_view::Starts::Server;
-    let opening = cx.open_window(options, |window, cx| cx.new(|cx| Workspace::new(launch, origin, starts, window, cx)));
+    let opening = cx.open_window(options, |window, cx| {
+        // The app icon from the start (`themed-app-icon`): Windows only.
+        icon::AppIconState::apply_to(window, cx);
+        cx.new(|cx| Workspace::new(launch, origin, starts, window, cx))
+    });
     cx.spawn(async move |cx| match opening.await {
         Ok(handle) => {
             cx.update(|cx| cx.activate(true));
@@ -1381,6 +1405,16 @@ fn start_config_reloads(cx: &mut App) {
     .detach();
 }
 
+/// The app icon after the config's theme was applied: the windows take the
+/// chrome's (unchanged during a preview, which a reload ends), the
+/// launchers the config's global theme.
+fn apply_icon_theme(cx: &mut App) {
+    let chrome = Settings::chrome_theme(cx).clone();
+    icon::AppIconState::window_theme(&chrome, cx);
+    let theme = Settings::get(cx).config.theme(None);
+    icon::AppIconState::config_theme(&theme, cx);
+}
+
 /// Binds the keys, and adds the config's keybindings that couldn't be bound
 /// to the window's config line.
 fn bind_keys(cx: &mut App) {
@@ -1399,6 +1433,7 @@ fn apply_config(config: Config, report: ConfigReport, renames: &[(String, String
     settings.zoom = zoom;
     cx.set_global(settings);
     Settings::apply_ui_theme(cx);
+    apply_icon_theme(cx);
     bind_keys(cx);
     for window in cx.windows() {
         if let Some(window) = window.downcast::<Workspace>() {
@@ -2025,10 +2060,13 @@ fn main() {
         // config.
         unsafe { std::env::set_var("BRINDLE_CONFIG", path) };
     }
+    // Tests' stand-in for the user's data directory and Start Menu folder
+    // (`themed-app-icon` decision 10), read once here and passed down.
+    let desktop_stand_in = std::env::var_os("BRINDLE_TEST_DESKTOP_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from);
     // Desktop registration needs no display, so it runs before GPUI starts.
     if let Some(request) = &args.desktop {
         console_output();
-        if let Err(err) = desktop::run(request) {
+        if let Err(err) = desktop::run(request, &desktop_install(desktop_stand_in)) {
             eprintln!("brindle: {err:#}");
             std::process::exit(1);
         }
@@ -2111,6 +2149,16 @@ fn main() {
         log::warn!("{notice}");
     }
 
+    // Where the app icon's launcher refresh looks (`themed-app-icon`): only
+    // the instance refreshes, and an elevated Brindle, or one that can't
+    // tell, leaves the launchers alone.
+    let icon_place = desktop::LauncherPlace {
+        instance: lock.is_some(),
+        elevated: elevation().unwrap_or(true),
+        stand_in: desktop_stand_in.clone(),
+        state_dir: state_dir.clone(),
+    };
+
     // Before any window: windows, shortcuts and toasts share one identity.
     #[cfg(windows)]
     win::set_app_id();
@@ -2124,8 +2172,18 @@ fn main() {
             Settings::from_platform(config, report, config_path, cx).with_notices(notices).with_link_opener(link_opener);
         cx.set_global(settings);
         cx.set_global(local_server);
+        // The app icon follows the chrome's theme, a preview's included,
+        // and its launchers the config's (`themed-app-icon`): before the
+        // first theme is applied, so it sees that one.
+        icon::AppIconState::init(icon_place, cx);
+        cx.observe_global::<brindle_ui::UiTheme>(|cx| {
+            let theme = Settings::chrome_theme(cx).clone();
+            icon::AppIconState::window_theme(&theme, cx);
+        })
+        .detach();
         Settings::apply_ui_theme(cx);
-        notify::Notifier::init(cx);
+        apply_icon_theme(cx);
+        notify::Notifier::init(desktop_stand_in.is_some(), cx);
         // The one stepped clock every spinner and shimmer follows.
         cx.set_global(motion::Motion::default());
         bind_keys(cx);

@@ -789,6 +789,7 @@ dependencies = [
  "parking_lot",
  "pulldown-cmark",
  "raw-window-handle",
+ "resvg",
  "serde",
  "serde_json",
  "sha2 0.10.9",

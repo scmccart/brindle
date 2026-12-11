@@ -85,7 +85,7 @@ The composition root is `src/main.rs`: it takes the instance lock and handles `-
     - Band 3 (Window contents): `zone_view`, `picker`, `settings_dialog`, `close_confirm`, `link_confirm`
     - Band 4 (Zone content): `agent`, `terminal_view`, `terminal_element`, `find_bar`
     - Band 5 (Sessions and state): `terminal`, `session`, `reattach`, `layout`, `zone_tree`, `actions`, `motion`, `latency`, `recent_dirs`
-    - Band 6 (Server access, shared plumbing and services): `server`, `notify`, `zone_feed`, `links`, `session_env`, `grid_size`, `tab_note`, `palette_rows`, `mark`, `ids`, `queue_marks`, `cursor`, `desktop`, `primary`, `pointer_hook`, `tray`
+    - Band 6 (Server access, shared plumbing and services): `server`, `notify`, `zone_feed`, `links`, `session_env`, `grid_size`, `tab_note`, `palette_rows`, `mark`, `ids`, `queue_marks`, `cursor`, `desktop`, `icon`, `primary`, `pointer_hook`, `tray`
     - Band 7 (Configuration, theme and low-level helpers): `config`, `config_edit`, `settings`, `theme`, `win`
   - **`brindle-remote-agent` bands (1 = top, 3 = bottom):**
     - Band 1 (Server roles and shared server plumbing): `server`

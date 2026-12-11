@@ -297,6 +297,27 @@ impl Theme {
         }
     }
 
+    /// The app icon's colours in this theme (OpenSpec change
+    /// `themed-app-icon`, decision 1): the tile from the background to the
+    /// chrome's (the `background` token), the coat from the accent mixed
+    /// 45% towards white, the accent, and the accent mixed 35% towards
+    /// black. Each coat colour is pushed towards black or white until it
+    /// has 3:1 against both tile colours (WCAG's minimum for graphics), or
+    /// as far as that goes.
+    pub fn icon_colors(&self) -> IconColors {
+        let tile = [self.background, self.chrome_background()];
+        let accent = self.accent();
+        let legible = |c: Color| legible_on_both(c, tile, 3.0);
+        IconColors {
+            tile,
+            coat: [
+                legible(accent.mix(Color::hex(0xffffff), 0.45)),
+                legible(accent),
+                legible(accent.mix(Color::hex(0x000000), 0.35)),
+            ],
+        }
+    }
+
     /// The `brindle-ui` token set for this theme: chrome background and
     /// border, the theme's foreground and accent, and its red as destructive.
     /// Every text/background pair is kept legible (4.5:1, muted 3:1). The
@@ -368,6 +389,30 @@ impl Theme {
         tokens.dark = self.is_dark();
         tokens
     }
+}
+
+/// The app icon's five colours ([`Theme::icon_colors`]): the tile's
+/// gradient from top to bottom, and the coat's (its outline, eyes and nose).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IconColors {
+    pub tile: [Color; 2],
+    pub coat: [Color; 3],
+}
+
+/// `color` as [`Color::legible_on`] makes it, against both of `bgs` at
+/// once: unchanged when it has `min` on each, else pushed in steps of 5%
+/// towards whichever of black and white reads better on both, until it
+/// does, or to that end when no step does. Pushing against one and then
+/// the other could undo the first push on a mid-grey pair.
+fn legible_on_both(color: Color, bgs: [Color; 2], min: f32) -> Color {
+    let reads = |c: Color| bgs.iter().all(|bg| c.contrast(*bg) >= min);
+    if reads(color) {
+        return color;
+    }
+    let worst = |c: Color| bgs.iter().map(|bg| c.contrast(*bg)).fold(f32::INFINITY, f32::min);
+    let (black, white) = (Color::hex(0x000000), Color::hex(0xffffff));
+    let target = if worst(black) >= worst(white) { black } else { white };
+    (1..=20).map(|i| color.mix(target, i as f32 / 20.0)).find(|c| reads(*c)).unwrap_or(target)
 }
 
 /// How far a destructive tint goes from the card towards the destructive
@@ -972,6 +1017,54 @@ mod tests {
                 let ratio = color_of(fg).contrast(color_of(bg));
                 assert!(ratio >= min, "{name} ({set} set): {label} contrast {ratio:.2} < {min}");
             }
+        }
+    }
+
+    /// The app icon (`themed-app-icon`): every built-in's coat has 3:1
+    /// against both tile colours, and no two built-ins share colours.
+    #[test]
+    fn icon_colors_are_legible_and_distinct_for_every_builtin() {
+        let mut seen = Vec::new();
+        for name in BUILTIN_THEMES {
+            let colors = builtin_theme(name).unwrap().icon_colors();
+            for coat in colors.coat {
+                for tile in colors.tile {
+                    let ratio = coat.contrast(tile);
+                    assert!(ratio >= 3.0, "{name}: coat {coat} on tile {tile} is {ratio:.2}");
+                }
+            }
+            assert!(!seen.contains(&colors), "{name} gives another built-in's icon colours");
+            seen.push(colors);
+        }
+    }
+
+    #[test]
+    fn icon_colors_come_from_the_background_and_the_accent() {
+        let colors = builtin_theme("tokyo-night").unwrap().icon_colors();
+        assert_eq!(colors.tile[0], Color::hex(0x1a1b26));
+        assert_eq!(colors.coat[1], Color::hex(0x7aa2f7));
+        let dark = builtin_theme("brindle-dark").unwrap().icon_colors();
+        assert_eq!(dark.tile, [Color::hex(0x1b1a18), Color::hex(0x121110)]);
+        assert_eq!(dark.coat[1], Color::hex(0xe6a756));
+        // A light theme's tile is light, its coat darker.
+        let light = builtin_theme("brindle-light").unwrap().icon_colors();
+        assert!(light.tile.iter().all(|tile| tile.luminance() > 0.5), "{light:?}");
+    }
+
+    /// A mid-grey background can't give 3:1 to every colour: the push ends
+    /// at black or white, and nothing panics.
+    #[test]
+    fn a_mid_grey_icon_ends_at_black_or_white() {
+        let theme = Theme {
+            background: Color::hex(0x777777),
+            accent: Some(Color::hex(0x7a7a7a)),
+            ..builtin_theme("brindle-dark").unwrap()
+        };
+        let colors = theme.icon_colors();
+        for coat in colors.coat {
+            let reached = colors.tile.iter().all(|tile| coat.contrast(*tile) >= 3.0);
+            let extreme = coat == Color::hex(0x000000) || coat == Color::hex(0xffffff);
+            assert!(reached || extreme, "{coat} neither legible nor at an end: {colors:?}");
         }
     }
 }

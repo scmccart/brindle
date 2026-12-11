@@ -39,6 +39,7 @@ use crate::agent::commands::OptionPick;
 use crate::agent::{Agent, AttachRefused, OptionRefused};
 use crate::agent::spawn::OpenedBy;
 use crate::config::{Config, Profile, ProfileKey, ProfileKind};
+use crate::icon::model::{AppIcon, LauncherIcons, WindowIconState};
 use crate::ids::TabId;
 use crate::pointer_hook;
 use crate::mark;
@@ -686,6 +687,9 @@ pub struct Workspace {
     notice_expiry: Task<()>,
     /// Receives notification click and OSC 99 close-report outcomes.
     _notify_subscription: Option<Subscription>,
+    /// Gives the window the app icon again when its scale changes (a move
+    /// to another monitor), whose sizes follow it (`themed-app-icon`).
+    _icon_scale_subscription: Subscription,
     /// How the window's zones start their agents' sessions, handed to each
     /// tab's zones for their splits ([`Starts`]).
     starts: Starts,
@@ -729,6 +733,14 @@ impl Workspace {
         // A closed window can't keep the motion clock running.
         let motion_id = cx.entity_id();
         cx.on_release(move |_, cx| Motion::want(motion_id, false, cx)).detach();
+        let mut icon_scale = window.scale_factor();
+        let icon_scale_subscription = cx.observe_window_bounds(window, move |_, window, cx| {
+            let scale = window.scale_factor();
+            if scale != icon_scale {
+                icon_scale = scale;
+                crate::icon::AppIconState::apply_to(window, cx);
+            }
+        });
         let mut this = Self {
             tabs: Vec::new(),
             strip: Tabs::default(),
@@ -760,6 +772,7 @@ impl Workspace {
             notices: Notices::default(),
             notice_expiry: Task::ready(()),
             _notify_subscription: notify_subscription,
+            _icon_scale_subscription: icon_scale_subscription,
             starts,
         };
         // A close the window manager or Windows asks for (its close button,
@@ -3062,6 +3075,9 @@ impl Workspace {
             let records = brindle_ui::hit_targets(window, cx);
             out.push_str(&pointer_hook::hit_lines(records.iter().map(|r| (r.name.as_ref(), r.bounds, r.hidden))));
         }
+        if let Some((icon, shown, launcher)) = crate::icon::AppIconState::describe(cx) {
+            out.push_str(&describe_icon(&icon, shown, &launcher));
+        }
         out.push_str(&describe_motion(Motion::running(cx)));
         out.push_str(&format!("--- focus {}\n", self.describe_focus(window, cx)));
         out
@@ -3841,6 +3857,20 @@ fn describe_tab_spinners(marks: impl IntoIterator<Item = mark::Mark>) -> String 
 }
 
 /// Whether the window's motion clock runs, for `--dump-screen-after`.
+/// The dump's `--- icon` line (`themed-app-icon`): the windows' icon, its
+/// colours when themed, what the windows got, and the config theme's
+/// launcher refresh.
+fn describe_icon(icon: &AppIcon, shown: WindowIconState, launcher: &LauncherIcons) -> String {
+    let kind = match icon {
+        AppIcon::Shipped => "kind=shipped".to_string(),
+        AppIcon::Themed(colors) => format!(
+            "kind=themed tile={},{} coat={},{},{}",
+            colors.tile[0], colors.tile[1], colors.coat[0], colors.coat[1], colors.coat[2]
+        ),
+    };
+    format!("--- icon {kind} window={} launcher={}\n", shown.name(), launcher.describe())
+}
+
 fn describe_motion(running: bool) -> String {
     format!("--- motion {}\n", if running { "running" } else { "stopped" })
 }
@@ -4736,6 +4766,41 @@ mod tests {
         assert_eq!(describe_tab_spinners([Mark::Dot(State::Done)]), "");
         assert_eq!(describe_motion(true), "--- motion running\n");
         assert_eq!(describe_motion(false), "--- motion stopped\n");
+    }
+
+    /// The dump's `--- icon` line in each form (`themed-app-icon`).
+    #[test]
+    fn the_icon_line_names_the_kind_window_and_launchers() {
+        use crate::icon::model::Skip;
+        use crate::theme::{Color, IconColors};
+        assert_eq!(
+            describe_icon(&AppIcon::Shipped, WindowIconState::NotSet, &LauncherIcons::Skipped(Skip::NotInstalled)),
+            "--- icon kind=shipped window=none launcher=skipped:not-installed\n"
+        );
+        let colors = IconColors {
+            tile: [Color::hex(0x1a1b26), Color::hex(0x111219)],
+            coat: [Color::hex(0xb5cbfa), Color::hex(0x7aa2f7), Color::hex(0x5069a0)],
+        };
+        assert_eq!(
+            describe_icon(&AppIcon::Themed(colors), WindowIconState::Themed, &LauncherIcons::Updated),
+            "--- icon kind=themed tile=#1a1b26,#111219 coat=#b5cbfa,#7aa2f7,#5069a0 window=themed launcher=updated\n"
+        );
+        for (shown, name) in [
+            (WindowIconState::Exe, "exe"),
+            (WindowIconState::Pending, "pending"),
+            (WindowIconState::Failed, "failed"),
+        ] {
+            let line = describe_icon(&AppIcon::Shipped, shown, &LauncherIcons::Pending);
+            assert_eq!(line, format!("--- icon kind=shipped window={name} launcher=pending\n"));
+        }
+        for (launcher, name) in [
+            (LauncherIcons::Unchanged, "unchanged"),
+            (LauncherIcons::Skipped(Skip::Elevated), "skipped:elevated"),
+            (LauncherIcons::Skipped(Skip::NotInstance), "skipped:not-instance"),
+            (LauncherIcons::Failed("x".into()), "failed"),
+        ] {
+            assert!(describe_icon(&AppIcon::Shipped, WindowIconState::Exe, &launcher).ends_with(&format!(" launcher={name}\n")));
+        }
     }
 
     #[test]

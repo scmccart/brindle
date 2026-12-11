@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-use crate::brindle::{Run, state_dir};
+use crate::brindle::{Run, desktop_dir, state_dir};
 use crate::common::server::{Isolation, isolate};
 use crate::{Ctx, Outcome, Result, Scale, ensure};
 
@@ -17,6 +17,7 @@ pub(super) struct Launcher {
     state: PathBuf,
     config: PathBuf,
     server_dir: PathBuf,
+    desktop: PathBuf,
     /// The case's display, so a launch that fails to hand itself over opens
     /// there, never on the user's desktop.
     display: String,
@@ -31,6 +32,7 @@ impl Launcher {
             state: state_dir(ctx),
             config: ctx.dir.join("config.toml"),
             server_dir: ctx.server_dir.clone(),
+            desktop: desktop_dir(ctx),
             display: ctx.display.clone(),
             log: ctx.dir.join("launches.log"),
             scale: ctx.scale(),
@@ -57,6 +59,7 @@ impl Launcher {
                 config: &self.config,
                 state_dir: &self.state,
                 server_dir: &self.server_dir,
+                desktop_dir: &self.desktop,
                 display: &self.display,
             },
         );

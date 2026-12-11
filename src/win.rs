@@ -81,6 +81,17 @@ pub fn register_app_id(icon: Option<&std::path::Path>) -> windows::core::Result<
     result
 }
 
+/// Whether [`APP_ID`]'s registration names an icon (`IconUri`) already:
+/// the toast thread then leaves it, which may be the themed one a launcher
+/// refresh set.
+pub fn app_id_has_icon() -> bool {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+    use windows::core::HSTRING;
+    // SAFETY: asks only whether the value is there; no buffer is passed.
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from(APP_ID_KEY), &HSTRING::from("IconUri"), RRF_RT_REG_SZ, None, None, None) }
+        .is_ok()
+}
+
 /// Removes what [`register_app_id`] wrote. A missing key is fine.
 pub fn unregister_app_id() -> windows::core::Result<()> {
     use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
@@ -132,6 +143,67 @@ pub fn hwnd(window: &gpui::Window) -> Option<windows::Win32::Foundation::HWND> {
         RawWindowHandle::Win32(win32) => Some(windows::Win32::Foundation::HWND(win32.hwnd.get() as *mut std::ffi::c_void)),
         _ => None,
     }
+}
+
+/// The system's small and big icon sizes (px) at `hwnd`'s DPI.
+pub fn icon_metrics(hwnd: windows::Win32::Foundation::HWND) -> (u32, u32) {
+    use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+    use windows::Win32::UI::WindowsAndMessaging::{SM_CXICON, SM_CXSMICON};
+    // SAFETY: reads metrics for a window this process owns; 0 (failure) is
+    // taken as 96 dpi.
+    unsafe {
+        let dpi = match GetDpiForWindow(hwnd) {
+            0 => 96,
+            dpi => dpi,
+        };
+        let metric = |index| GetSystemMetricsForDpi(index, dpi).max(1) as u32;
+        (metric(SM_CXSMICON), metric(SM_CXICON))
+    }
+}
+
+/// A window's small and big icons, each a size and its PNG.
+pub type SmallAndBig<'a> = ((u32, &'a [u8]), (u32, &'a [u8]));
+
+/// Gives `hwnd` its own small and big icons (`(size, PNG)` each) with
+/// `WM_SETICON`, or with `None` none, which puts the class icon (the
+/// executable's) back. The icons replaced, which only Brindle sets (GPUI
+/// sends no `WM_SETICON`), are destroyed.
+pub fn set_window_icons(hwnd: windows::Win32::Foundation::HWND, icons: Option<SmallAndBig<'_>>) -> windows::core::Result<()> {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateIconFromResourceEx, DestroyIcon, HICON, ICON_BIG, ICON_SMALL, LR_DEFAULTCOLOR, SendMessageW, WM_SETICON,
+    };
+    // The version `CreateIconFromResourceEx` documents for icon resources.
+    const ICON_VERSION: u32 = 0x0003_0000;
+    let make = |(px, png): (u32, &[u8])| {
+        // SAFETY: `png` is a whole PNG image, which the call copies.
+        unsafe { CreateIconFromResourceEx(png, true, ICON_VERSION, px as i32, px as i32, LR_DEFAULTCOLOR) }
+    };
+    let (small, big) = match icons {
+        Some((small, big)) => {
+            let small = make(small)?;
+            let big = match make(big) {
+                Ok(big) => big,
+                Err(err) => {
+                    // SAFETY: made just above, and given to no window.
+                    unsafe { DestroyIcon(small) }.ok();
+                    return Err(err);
+                }
+            };
+            (small, big)
+        }
+        None => (HICON::default(), HICON::default()),
+    };
+    for (which, icon) in [(ICON_SMALL, small), (ICON_BIG, big)] {
+        // SAFETY: a message to a window of this process; the icon it
+        // returns is the one Brindle set before, if any, and no longer used.
+        let previous = unsafe { SendMessageW(hwnd, WM_SETICON, Some(WPARAM(which as usize)), Some(LPARAM(icon.0 as isize))) };
+        if previous.0 != 0 {
+            // SAFETY: as above.
+            unsafe { DestroyIcon(HICON(previous.0 as *mut std::ffi::c_void)) }.ok();
+        }
+    }
+    Ok(())
 }
 
 /// Whether this process runs elevated (high integrity or above), which

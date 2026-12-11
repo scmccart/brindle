@@ -67,6 +67,8 @@ fn run_in(temp: &TempDir, config: &str, args: &[&str], stdin: Stdio) -> Ran {
         .env("BRINDLE_STATE_DIR", temp.join("state"))
         .env("BRINDLE_SERVER_DIR", temp.join("server"))
         .env("BRINDLE_CACHE_DIR", temp.join("cache"))
+        // The launchers' directories (`--install-desktop`): never the user's.
+        .env("BRINDLE_TEST_DESKTOP_DIR", temp.join("desktop"))
         .env("BRINDLE_NO_SCOPE", "1")
         // A window would need a display: none is given.
         .env_remove("DISPLAY")
@@ -249,4 +251,38 @@ fn continue_and_resume_together_are_refused() {
     let ran = run(&format!("{SHELL}{FAKE}"), &args);
     let said = ran.refusal(&args);
     assert!(said.contains("-c and -r can't be given together"), "{said}");
+}
+
+/// `app-icon-install` (OpenSpec change `themed-app-icon`), on Linux:
+/// `--install-desktop` writes the icon in the config theme's colours into
+/// the stand-in data directory (`BRINDLE_TEST_DESKTOP_DIR`), its background
+/// as the tile's top and its accent, which has 3:1 on it, as the coat's
+/// middle colour; into a `--prefix` it writes the shipped icon; and
+/// `--uninstall-desktop` removes the entry and the icon.
+#[cfg(unix)]
+#[test]
+fn install_writes_the_config_themes_icon_and_a_prefix_the_shipped_one() {
+    const THEMED: &str = "theme = \"t\"\n\n[themes.t]\nforeground = \"#c0c0c0\"\nbackground = \"#101418\"\naccent = \"#ff8800\"\n";
+    let icon = |data: &Path| data.join("icons/hicolor/scalable/apps/brindle.svg");
+    let temp = TempDir::new("cli");
+    let data = temp.join("desktop");
+    let installed = |ran: Ran, args: &[&str]| {
+        assert_eq!(ran.code, Some(0), "brindle {args:?} exited with {:?}; stderr:\n{}", ran.code, ran.stderr);
+    };
+    installed(run_in(&temp, THEMED, &["--install-desktop"], Stdio::null()), &["--install-desktop"]);
+    assert!(data.join("applications/brindle.desktop").is_file(), "no entry in {}", data.display());
+    let svg = std::fs::read_to_string(icon(&data)).unwrap();
+    for colour in ["#101418", "#ff8800"] {
+        assert!(svg.contains(&format!("stop-color=\"{colour}\"")), "{colour} isn't in the installed icon:\n{svg}");
+    }
+
+    let prefix = temp.join("prefix");
+    let args = ["--install-desktop", "--prefix", prefix.to_str().unwrap()];
+    installed(run_in(&temp, THEMED, &args, Stdio::null()), &args);
+    let shipped = include_str!("../assets/brindle.svg");
+    assert_eq!(std::fs::read_to_string(icon(&prefix.join("share"))).unwrap(), shipped, "a --prefix install isn't the shipped icon");
+
+    installed(run_in(&temp, THEMED, &["--uninstall-desktop"], Stdio::null()), &["--uninstall-desktop"]);
+    assert!(!data.join("applications/brindle.desktop").exists(), "the entry is still in {}", data.display());
+    assert!(!icon(&data).exists(), "the icon is still in {}", data.display());
 }
