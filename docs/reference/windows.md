@@ -27,6 +27,7 @@ The Windows port (OpenSpec change `port-to-windows`) builds on `x86_64-pc-window
 - The shell reads no icon through a symlink, such as WinGet's `Links\brindle.exe`, so the shortcut's icon location is the resolved exe.
 - Test processes aren't DPI-aware, so Windows scales down the window rectangles they read. Probes call `SetThreadDpiAwarenessContext(PER_MONITOR_AWARE_V2)` first to work in Brindle's physical pixels.
 - Pure helpers that read Windows paths and are tested on Linux can't use `Path` (it splits only on `/` there); see the agent's `conpty::cmdline::program_stem`.
+- A directory is compared, kept and shown through `brindle_term_core::directory` (`normal_dir`, `same_dir`, `dir_within`) in its host's `PathStyle`, never `Path` or byte equality: `C:/x`, `c:\x\` and `/C:/x` are one directory, and an agent given one spelling lists its conversations under another (OpenSpec change `directory-normalization`).
 - Commit subjects must start lowercase, so not with "Windows" or "PowerShell".
 - Every GPUI main-thread wake is a posted message, and Windows hands out `WM_PAINT` and `WM_QUIT` only when none is waiting, so a task that wakes without pause freezes the window (no paint, no quit). The event loops are paced for this (`zone_feed/pace.rs`).
 - cmd retitles the console for every command it runs, so a loop in cmd sends a title per iteration.

@@ -1340,6 +1340,63 @@ fn a_zones_agent_lists_its_conversations_and_one_started_from_a_shell_lists_none
     real.stop();
 }
 
+/// OpenSpec change `directory-normalization`, task 4.5: an agent zone
+/// started in another spelling of a directory (`<dir>/./`, with its
+/// trailing separator) keeps and shows the host's one spelling, `<dir>`,
+/// and is the zone that answers a list asked from a shell in `<dir>`; no
+/// other agent is started. Linux reads a local shell's directory from its
+/// process, as `a_split_starts_in_its_zones_directory_whichever_their_kinds`
+/// does.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_zone_started_in_another_spelling_shows_its_directory_and_lists_for_a_shell_there() {
+    let canonical = |work: &Path| std::fs::canonicalize(work).expect("the test's directory");
+    let Some(mut real) = RealAgents::in_shells(
+        "ws-normal-dir",
+        |work| {
+            let dir = canonical(work);
+            let mut zone = ready_steps(Some(&work.join("zone.jsonl")), LISTS);
+            zone.extend(["expect session/list".into(), listed(&dir, &[("c1", Some("First"))], None)]);
+            let mut other = initialized(Some(&work.join("other.jsonl")), LISTS);
+            other.extend(["expect session/list".into(), listed(&dir, &[], None)]);
+            vec![zone, other]
+        },
+        |core, scripts| {
+            format!(
+                "[[profiles]]\nname = \"Shell\"\ncommand = \"/bin/sh\"\n\n\
+                 [[profiles]]\nname = \"Fake\"\ntype = \"agent\"\ncommand = '{}'\nargs = ['{}']\ncwd = '{}/./'\n",
+                core.fake_agent().display(),
+                scripts[0].display(),
+                canonical(core.work()).display()
+            )
+        },
+    ) else {
+        return;
+    };
+    let work = real.core.work().to_path_buf();
+    let dir = canonical(&work);
+    real.starts.take_terminals();
+    real.w.launch_profile("Fake");
+    assert_one_fake_spawn(&real.starts.take_agents());
+    real.until_ready();
+    let line = real.w.agent_line();
+    assert!(line.contains(&format!(" cwd={:?}", dir.display().to_string())), "the zone's directory: {line}");
+
+    real.w.action("activate_tab_1");
+    real.w.send(&format!("cd '{}'\r", dir.display()));
+    let shell = real.w.terminal();
+    real.until("the shell went to the directory", |w| {
+        shell.read_with(w.cx, |t, _| t.working_directory()).is_some_and(|here| here == dir)
+    });
+    real.w.action("agent_continue_conversation");
+    real.until_listed_line("the zone's list", |line| line.ends_with(LISTED));
+    assert_eq!(real.w.list_rows(), ["First"]);
+    assert!(real.starts.take_agents().is_empty(), "another agent was started for the list");
+    assert_eq!(recorded(&work.join("zone.jsonl"), "session/list").len(), 1, "the zone's agent listed");
+    assert!(!work.join("other.jsonl").exists(), "another agent ran");
+    real.stop();
+}
+
 /// `agent-conversations-list`'s question: with two agent profiles,
 /// Continue a Conversation asks which, the profiles its rows, and lists
 /// nothing and starts nothing before one is chosen.
