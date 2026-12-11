@@ -3449,13 +3449,7 @@ pub fn tab_panel_semantics(title: &SharedString) -> Semantics {
 /// description: its status, a bell, its progress and its badge, in that
 /// order, or `None` when it shows none. An idle status shows nothing.
 pub fn tab_description(status: Option<State>, bell: bool, progress: Option<Progress>, badge: Option<&Badge>) -> Option<String> {
-    let status = status.and_then(|state| match state {
-        State::Working => Some("running".to_string()),
-        State::Done => Some("done".to_string()),
-        State::Error => Some("failed".to_string()),
-        State::Blocked => Some("needs attention".to_string()),
-        State::Idle => None,
-    });
+    let status = status.and_then(mark::spoken).map(str::to_string);
     let bell = bell.then(|| "bell".to_string());
     let percent = |percent: Option<crate::terminal::progress::Percent>| percent.map(|p| format!(" at {}%", p.get())).unwrap_or_default();
     let progress = progress.map(|progress| match progress {

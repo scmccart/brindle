@@ -35,9 +35,28 @@ impl Mark {
     }
 }
 
+/// What a screen reader says of a status (`ui-accessibility`): an idle
+/// program says nothing.
+pub fn spoken(state: State) -> Option<&'static str> {
+    match state {
+        State::Working => Some("running"),
+        State::Done => Some("done"),
+        State::Error => Some("failed"),
+        State::Blocked => Some("needs attention"),
+        State::Idle => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_status_is_spoken_unless_idle() {
+        assert_eq!(spoken(State::Working), Some("running"));
+        assert_eq!(spoken(State::Blocked), Some("needs attention"));
+        assert_eq!(spoken(State::Idle), None);
+    }
 
     #[test]
     fn an_agent_working_spins_and_everything_else_keeps_its_dot() {

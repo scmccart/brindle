@@ -13,11 +13,13 @@ use alacritty_terminal::term::TermMode;
 use gpui::{
     App, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
     IntoElement, KeyDownEvent, Modifiers, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, Styled, Subscription,
+    ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString, Styled, Subscription,
     Task, UTF16Selection, Window, div,
 };
 
 use crate::actions::*;
+use crate::terminal::status::State;
+use brindle_ui::a11y::{Role, Semantic as _, Semantics};
 use crate::find_bar::{FindBar, LastFind};
 use crate::latency::Latency;
 use crate::terminal::feedback::{FeedbackKind, FeedbackSlot, Phase};
@@ -140,7 +142,24 @@ pub struct TerminalView {
     window_active: bool,
     /// Cursor blink timer; only runs while this terminal has focus.
     _blink: Option<Task<()>>,
+    /// Its zone's title, for its node's name ([`terminal_name`]); its zone
+    /// sets it when the title changes, since finding it can read `/proc`.
+    pub zone_title: SharedString,
     _subscriptions: Vec<Subscription>,
+}
+
+/// A terminal's node name: `Terminal` and its zone's title.
+pub fn terminal_name(title: &str) -> SharedString {
+    match title.trim() {
+        "" => "Terminal".into(),
+        title => format!("Terminal {title}").into(),
+    }
+}
+
+/// A terminal's node: a region named by [`terminal_name`], its program's
+/// status (OSC 7501), when it has one to say, as its description.
+pub fn terminal_semantics(title: &str, status: Option<State>) -> Semantics {
+    Semantics::new(Role::Region).name(terminal_name(title)).maybe_description(status.and_then(crate::mark::spoken).map(SharedString::from))
 }
 
 impl Focusable for TerminalView {
@@ -234,6 +253,7 @@ impl TerminalView {
             _feedback_frames: None,
             window_active: true,
             _blink: None,
+            zone_title: SharedString::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -770,8 +790,10 @@ impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let find_bar = self.render_find_bar(window, cx);
         let feedback = self.render_feedback(cx);
+        let semantics = terminal_semantics(&self.zone_title, self.terminal.read(cx).status().summary());
         div()
             .id("terminal")
+            .semantics(&semantics)
             .key_context("Terminal")
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::key_down))
@@ -889,6 +911,16 @@ impl gpui::EntityInputHandler for TerminalView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A terminal is a region named `Terminal` and its zone's title, its
+    /// status, unless idle, as its description.
+    #[test]
+    fn a_terminal_is_named_by_its_zones_title() {
+        let s = terminal_semantics("build", Some(State::Working));
+        assert_eq!((s.role, s.name.as_deref(), s.description.as_deref()), (Role::Region, Some("Terminal build"), Some("running")));
+        assert_eq!(terminal_semantics("", Some(State::Idle)).description, None);
+        assert_eq!(terminal_name(" "), "Terminal");
+    }
 
     #[test]
     fn grid_description() {

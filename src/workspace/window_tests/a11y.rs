@@ -94,6 +94,19 @@ fn a_side_by_side_split_reads_group_splitter_group() {
     }
 }
 
+/// `A terminal is a focusable named region`: with focus in the terminal
+/// of `build`, whose program is running, the focused node is the region
+/// `Terminal build`, its description `running`.
+#[test]
+fn a_focused_terminal_is_the_focused_named_region() {
+    let (mut w, mut sink) = Window::with_fed_tab(SHELL);
+    w.output(&mut sink, b"\x1b]2;build\x07\x1b]7501;state=working:id=a:app=cargo\x1b\\");
+    let tree = w.tree();
+    let focused = tree.focused().unwrap_or_else(|| panic!("a focused node: {}", tree.outline()));
+    assert!(focused.is(Role::Region), "{}", tree.outline());
+    assert_eq!((focused.name(), focused.description.as_deref()), ("Terminal build", Some("running")));
+}
+
 /// `Tab menu from a screen reader`: every tab offers the context-menu
 /// action, and its request opens that tab's menu, not the active one's
 /// (gpui 0.3.0 can't send the action to a test window, so the test asks

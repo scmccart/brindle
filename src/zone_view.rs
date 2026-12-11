@@ -914,6 +914,7 @@ impl ZoneTreeView {
             _subscriptions: subscriptions,
         };
         self.zones.insert(id, zone);
+        self.refresh_zone_title(id, cx);
         self.refresh_motion(cx);
     }
 
@@ -1155,7 +1156,7 @@ impl ZoneTreeView {
     }
 
     /// Refreshes cached zone header titles for all zones in this tab.
-    pub fn refresh_titles(&mut self, cx: &App) -> bool {
+    pub fn refresh_titles(&mut self, cx: &mut App) -> bool {
         let ids: Vec<ZoneId> = self.zones.keys().copied().collect();
         let mut any = false;
         for id in ids {
@@ -1164,11 +1165,18 @@ impl ZoneTreeView {
         any
     }
 
-    fn refresh_zone_title(&mut self, id: ZoneId, cx: &App) -> bool {
+    fn refresh_zone_title(&mut self, id: ZoneId, cx: &mut App) -> bool {
         let Some(zone) = self.zones.get_mut(&id) else { return false };
         let title = zone.content.title(&zone.profile.name, cx);
         let changed = zone.title != title;
         zone.title = title;
+        // A terminal's node is named by its zone's title.
+        if let Some(view) = zone.content.terminal_view()
+            && view.read(cx).zone_title != zone.title
+        {
+            let title = zone.title.clone();
+            view.update(cx, |view, _| view.zone_title = title);
+        }
         changed
     }
 
