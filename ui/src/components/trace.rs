@@ -33,6 +33,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, StyledText, Window, div, prelude::FluentBuilder, rems,
 };
 
+use crate::a11y::{Assistive, Role, Semantic as _, Semantics, expand_request};
 use crate::components::shimmer::Shimmer;
 use crate::components::spinner::Spinner;
 use crate::components::{DISABLED_OPACITY, accepts_click, trigger_label};
@@ -214,10 +215,23 @@ impl TraceLine {
     }
 }
 
+/// A pressable line's node: a button named by its title, its description
+/// the muted words after it, and, for a collapsible's trigger, whether it
+/// is open. A line that doesn't open is text, no node.
+pub fn trace_trigger_semantics(title: &SharedString, description: Option<&SharedString>, open: Option<bool>) -> Semantics {
+    let s = Semantics::new(Role::Button).name(crate::one_line(title.clone())).maybe_description(description.cloned());
+    match open {
+        Some(open) => s.expanded(open),
+        None => s,
+    }
+}
+
 impl RenderOnce for TraceLine {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = cx.ui_theme();
         let colors = trace_colors(self.status, &t);
+        let name = self.title.clone();
+        let described = self.description.clone();
         let icon = match self.icon {
             TraceIcon::Icon(icon) => IconElement::new(icon).size(rems(1.)).color(colors.icon).into_any_element(),
             TraceIcon::Spinner(step) => Spinner::new().step(step).size(rems(1.)).color(colors.icon).into_any_element(),
@@ -299,6 +313,7 @@ impl RenderOnce for TraceLine {
         let trigger = match (self.on_sheet, open, self.on_toggle) {
             (Some(on_open), _, _) => trigger
                 .id(id.unwrap_or_else(|| "trace-line".into()))
+                .semantics(&trace_trigger_semantics(&name, described.as_ref(), None))
                 .cursor_pointer()
                 .hover(move |s| s.text_color(foreground))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -310,6 +325,19 @@ impl RenderOnce for TraceLine {
                 .into_any_element(),
             (None, Some(open), Some(on_toggle)) => trigger
                 .id(id.unwrap_or_else(|| "trace-line".into()))
+                .semantics(&trace_trigger_semantics(&name, described.as_ref(), Some(open)))
+                // Expand and collapse ask the owner as a press does.
+                .map(|mut d| {
+                    for action in [Assistive::Expand, Assistive::Collapse] {
+                        let on_toggle = on_toggle.clone();
+                        d = d.on_assistive(action, move |window, cx| {
+                            if let Some(open) = expand_request(open, action) {
+                                on_toggle(open, window, cx);
+                            }
+                        });
+                    }
+                    d
+                })
                 .cursor_pointer()
                 .hover(move |s| s.text_color(foreground))
                 // A press flips the line and moves no focus: the owner's
@@ -413,6 +441,17 @@ mod tests {
 
     use super::*;
     use crate::test_support;
+
+    /// A collapsible's trigger is a button named by its one-line title,
+    /// reading open or closed; a sheet's line is a button that doesn't
+    /// expand.
+    #[test]
+    fn a_pressable_line_is_a_named_button() {
+        let s = trace_trigger_semantics(&"Ran\ncargo test".into(), Some(&"exit 1".into()), Some(false));
+        assert_eq!((s.role, s.name.as_deref()), (Role::Button, Some("Ran cargo test")));
+        assert_eq!((s.description.as_deref(), s.state.expanded), (Some("exit 1"), Some(false)));
+        assert_eq!(trace_trigger_semantics(&"Read".into(), None, None).state.expanded, None);
+    }
 
     #[test]
     fn status_colours() {

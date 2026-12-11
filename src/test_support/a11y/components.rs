@@ -46,6 +46,16 @@ impl Render for Host {
 pub fn open(
     build: impl Fn(&Handles, &mut Window, &mut App) -> AnyElement + 'static,
 ) -> (Entity<Host>, &'static mut VisualTestContext) {
+    let (host, cx) = open_inactive(build);
+    activate(cx);
+    (host, cx)
+}
+
+/// A window drawing `build`, its tree not yet active (no assistive
+/// technology has asked for it).
+pub fn open_inactive(
+    build: impl Fn(&Handles, &mut Window, &mut App) -> AnyElement + 'static,
+) -> (Entity<Host>, &'static mut VisualTestContext) {
     let app: TestAppContext = crate::agent::test_support::app();
     let app = Box::leak(Box::new(app));
     let (host, cx) = app.add_window_view(|_, cx| Host {
@@ -53,7 +63,7 @@ pub fn open(
         build: Box::new(build),
     });
     let cx: &'static mut VisualTestContext = Box::leak(Box::new(cx.clone()));
-    activate(cx);
+    cx.run_until_parked();
     (host, cx)
 }
 
@@ -472,6 +482,71 @@ mod status {
         cx.update(|window, _| window.refresh());
         let tree = A11yTree::read(cx);
         tree.find(Role::Tooltip, "Run it");
+    }
+}
+
+mod conversation {
+    use super::*;
+    use brindle_ui::{Message, MessageFrom, MessageScroller};
+    use gpui::{AppContext as _, SharedString, px};
+    use std::cell::Cell;
+
+    /// A log of two messages, each an article named by its author holding
+    /// its text, in order; the owner builds no text while the tree is
+    /// inactive.
+    #[test]
+    fn a_conversation_is_a_log_of_named_messages() {
+        let built = Rc::new(Cell::new(0usize));
+        let slot = shared(None::<Entity<MessageScroller>>);
+        let (held, counted) = (slot.clone(), built.clone());
+        let (_, cx) = open_inactive(move |_, _, cx| {
+            let counted = counted.clone();
+            let scroller = held
+                .borrow_mut()
+                .get_or_insert_with(|| {
+                    cx.new(|cx| {
+                        let messages: [(MessageFrom, &str, &str); 2] = [
+                            (MessageFrom::User, "You", "Fix the build"),
+                            (MessageFrom::Assistant, "Codex", "Done: the build passes."),
+                        ];
+                        let mut scroller = MessageScroller::new(
+                            2,
+                            move |ix, window, _| {
+                                let (from, author, text) = messages[ix];
+                                // As the agent zone does: the text only for
+                                // an active tree.
+                                let spoken = window.is_a11y_active().then(|| {
+                                    counted.set(counted.get() + 1);
+                                    SharedString::from(text)
+                                });
+                                Message::text(("message", ix), from, text).author(author).spoken(spoken).into_any_element()
+                            },
+                            cx,
+                        );
+                        scroller.set_name("Conversation");
+                        scroller
+                    })
+                })
+                .clone();
+            div().w(px(400.)).h(px(300.)).child(scroller).into_any_element()
+        });
+        assert_eq!(built.get(), 0, "no text built for an inactive tree");
+
+        activate(cx);
+        let tree = A11yTree::read(cx);
+        assert!(built.get() > 0);
+        let log = tree.find(Role::Log, "Conversation");
+        let messages: Vec<String> = tree
+            .descendants_of(log)
+            .iter()
+            .filter(|node| node.is(Role::Article))
+            .map(|node| {
+                let text: Vec<String> =
+                    tree.children_of(node).iter().filter_map(|child| child.value.clone()).collect();
+                format!("{}: {}", node.name(), text.join(""))
+            })
+            .collect();
+        assert_eq!(messages, ["You: Fix the build", "Codex: Done: the build passes."]);
     }
 }
 

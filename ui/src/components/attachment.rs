@@ -18,6 +18,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, StyledImage, Window, div, prelude::FluentBuilder, rems,
 };
 
+use crate::a11y::{Role, Semantic as _, Semantics};
 use crate::components::{Shimmer, trigger_label};
 use crate::icon::{Icon, IconElement};
 use crate::theme::ActiveTheme;
@@ -116,6 +117,12 @@ impl Attachment {
     }
 }
 
+/// An attachment's node: a group named by its title, its description (a
+/// size, an error) the group's, holding its actions (remove).
+pub fn attachment_semantics(title: &SharedString, description: Option<&SharedString>) -> Semantics {
+    Semantics::new(Role::Group).name(title.clone()).maybe_description(description.cloned())
+}
+
 impl RenderOnce for Attachment {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = cx.ui_theme();
@@ -124,6 +131,7 @@ impl RenderOnce for Attachment {
             AttachmentSize::Sm => (rems(1.5), rems(0.75), rems(0.875)),
         };
         let error = matches!(self.state, AttachmentState::Error);
+        let semantics = attachment_semantics(&self.title, self.description.as_ref());
         let icon = self.icon;
         let muted = t.muted_foreground;
         let media = div()
@@ -167,6 +175,7 @@ impl RenderOnce for Attachment {
         let on_press = self.on_press;
         div()
             .id(self.id)
+            .semantics(&semantics)
             .debug_selector(|| "attachment".into())
             .flex()
             .items_center()

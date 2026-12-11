@@ -63,6 +63,7 @@ use gpui::{
     Render, SharedString, Styled, Window, canvas, div, list, px,
 };
 
+use crate::a11y::{Role, Semantic as _, Semantics};
 use crate::components::Button;
 use crate::components::scroll_bar::{ScrollBar, ScrollBarEvent, ScrollMetrics};
 use crate::icon::Icon;
@@ -292,6 +293,14 @@ pub struct MessageScroller {
     revealing: Option<usize>,
     /// The owner's name for the scroll-to-end button, as a hit target.
     end_target: Option<SharedString>,
+    /// What assistive technology calls the log ([`MessageScroller::set_name`]).
+    name: Option<SharedString>,
+}
+
+/// The scroller's node: a log, named by its owner (`Conversation`), its
+/// rows the owner's items with the owner's ids.
+pub fn message_log_semantics(name: Option<&SharedString>) -> Semantics {
+    Semantics::new(Role::Log).maybe_name(name.cloned())
 }
 
 /// How far beyond the view items are laid out ahead of a scroll.
@@ -330,7 +339,13 @@ impl MessageScroller {
             on_items_view: None,
             revealing: None,
             end_target: None,
+            name: None,
         }
+    }
+
+    /// What assistive technology calls the log.
+    pub fn set_name(&mut self, name: impl Into<SharedString>) {
+        self.name = Some(name.into());
     }
 
     /// Records the scroll-to-end button, while it shows, as a hit target
@@ -796,6 +811,8 @@ impl Render for MessageScroller {
                 )
             }));
         div()
+            .id("ui-message-scroller")
+            .semantics(&message_log_semantics(self.name.as_ref()))
             .debug_selector(|| "message-scroller".into())
             .relative()
             .size_full()
