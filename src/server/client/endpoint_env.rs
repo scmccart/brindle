@@ -72,7 +72,11 @@ pub fn start_of(message: &ToCore) -> Option<Start> {
         | ToCore::AgentSetTitle(_)
         | ToCore::AgentDismissPlan(_)
         // A retry sends a prompt to the running agent; it starts nothing.
-        | ToCore::AgentRetry(_) => None,
+        | ToCore::AgentRetry(_)
+        // A clear starts a new conversation with the running agent; a
+        // restart it falls back to runs the session's own command and
+        // environment, which the server keeps (`agents-clear-rename`).
+        | ToCore::AgentClear(_) => None,
     }
 }
 
@@ -204,7 +208,8 @@ pub fn over_endpoint(message: &ToCore, endpoint: &EndpointEnv) -> Option<(ToCore
         | ToCore::FindDirs(_)
         | ToCore::AgentSetTitle(_)
         | ToCore::AgentDismissPlan(_)
-        | ToCore::AgentRetry(_) => return None,
+        | ToCore::AgentRetry(_)
+        | ToCore::AgentClear(_) => return None,
     };
     Some((message, fallback))
 }
@@ -324,6 +329,7 @@ mod tests {
             (ToCore::AgentLogin(AgentLogin { req: 1, session: 1, method: "m".into() }), None),
             (ToCore::AgentFetch(AgentFetch { req: 1, session: 1, before: 9, max_bytes: 1024 }), None),
             (ToCore::AgentRetry(client::AgentRetry { req: 1, session: 1, entry: 1 }), None),
+            (ToCore::AgentClear(client::AgentClear { req: 1, session: 1 }), None),
         ]
     }
 

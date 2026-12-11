@@ -932,6 +932,8 @@ pub(super) enum AgentRequest {
     FindDirs,
     /// `AGENT_RETRY` (OpenSpec change `agents-air-extensions`).
     Retry,
+    /// `AGENT_CLEAR` (OpenSpec change `agents-clear-rename`).
+    Clear,
 }
 
 impl AgentRequest {
@@ -958,6 +960,7 @@ impl AgentRequest {
             Self::DismissPlan => "AGENT_DISMISS_PLAN",
             Self::FindDirs => "FIND_DIRS",
             Self::Retry => "AGENT_RETRY",
+            Self::Clear => "AGENT_CLEAR",
         }
     }
 }
@@ -1067,6 +1070,9 @@ pub(super) fn agent_request(message: &ToCore) -> Option<Gated> {
         ToCore::FindDirs(find) => gated(AgentRequest::FindDirs, Some(find.req), None),
         ToCore::AgentRetry(retry) => {
             gated(AgentRequest::Retry, Some(retry.req), Some(retry.session))
+        }
+        ToCore::AgentClear(clear) => {
+            gated(AgentRequest::Clear, Some(clear.req), Some(clear.session))
         }
     }
 }
@@ -1955,6 +1961,7 @@ mod tests {
             (AgentRequest::DismissPlan, "AGENT_DISMISS_PLAN needs client protocol 4"),
             (AgentRequest::FindDirs, "FIND_DIRS needs client protocol 4"),
             (AgentRequest::Retry, "AGENT_RETRY needs client protocol 4"),
+            (AgentRequest::Clear, "AGENT_CLEAR needs client protocol 4"),
         ];
         for (request, text) in cases {
             for protocol in 1..AGENT_PROTOCOL {
@@ -1970,8 +1977,7 @@ mod tests {
     #[test]
     fn file_searches_are_offered_on_protocol_4_alone() {
         assert_eq!((1..=4).map(offers_file_search).collect::<Vec<_>>(), [false, false, false, true]);
-        assert_eq!((1..=4).map(offers_dir_lookup).collect::<Vec<_>>(), [false, false, false, true]);
-    }
+        assert_eq!((1..=4).map(offers_dir_lookup).collect::<Vec<_>>(), [false, false, false, true]);    }
 
     #[test]
     fn every_agent_message_is_gated_with_its_request_and_session() {

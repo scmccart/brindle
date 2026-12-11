@@ -2727,7 +2727,8 @@ impl Connection {
             | ToCore::FindDirs(client::FindDirs { req, .. })
             | ToCore::AgentSetTitle(client::AgentSetTitle { req, .. })
             | ToCore::AgentDismissPlan(client::AgentDismissPlan { req, .. })
-            | ToCore::AgentRetry(client::AgentRetry { req, .. }) => Some(*req),
+            | ToCore::AgentRetry(client::AgentRetry { req, .. })
+            | ToCore::AgentClear(client::AgentClear { req, .. }) => Some(*req),
             // No request id the link has to keep: no answer, or one the
             // management requests wait for themselves.
             ToCore::Hello(_)
@@ -3092,6 +3093,7 @@ fn session_of(message: &ToCore) -> Option<(SessionId, &'static str)> {
         | ToCore::AgentSetTitle(_)
         | ToCore::AgentDismissPlan(_)
         | ToCore::AgentRetry(_)
+        | ToCore::AgentClear(_)
         | ToCore::Hello(_)
         | ToCore::Spawn(_)
         | ToCore::Attach(_)
@@ -3795,6 +3797,7 @@ pub(super) mod fake {
                         holder_protocols: vec![2],
                         find_files: false,
                         find_dirs: false,
+                        clear: false,
                     };
                     far.send(ToClient::Welcome(welcome));
                     welcomed = true;
@@ -4585,6 +4588,7 @@ mod tests {
             holder_protocols: vec![3],
             find_files,
             find_dirs: false,
+            clear: false,
         };
         assert_eq!(Negotiated::of(&welcome(true)), Negotiated { protocol: 4, find_files: true, find_dirs: false });
         assert_eq!(Negotiated::of(&welcome(false)), Negotiated::on(4));

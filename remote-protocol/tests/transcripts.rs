@@ -55,7 +55,7 @@ forms!(to_core_form, TO_CORE_FORMS, client::ToCore, "client::ToCore::":
     Reparent, SetLayout, SpawnAgent, AgentPrompt, AgentCancel, AgentPermission, AgentUnqueue,
     AgentResend, AgentRestart, AgentLogin, AgentFetch, AgentList, AgentChoose, AgentSetOption,
     AgentReadAttachment, AgentUploadBegin, AgentUploadChunk, AgentUploadEnd, AgentFindFiles,
-    AgentSetTitle, AgentDismissPlan, FindDirs, AgentRetry);
+    AgentSetTitle, AgentDismissPlan, FindDirs, AgentRetry, AgentClear);
 forms!(suggestions_form, SUGGESTIONS_FORMS, client::Suggestions, "client::Suggestions::": On, Off);
 forms!(option_value_form, OPTION_VALUE_FORMS, client::OptionValue, "client::OptionValue::":
     Choice, Toggle);
@@ -100,6 +100,15 @@ fn find_dirs_form(welcome: &client::Welcome) -> &'static str {
     }
 }
 const FIND_DIRS_FORMS: &[&str] = &["client::Welcome.find_dirs=true", "client::Welcome.find_dirs=false"];
+
+/// Whether a `WELCOME` takes clears (`agents-clear-rename`).
+fn clear_form(welcome: &client::Welcome) -> &'static str {
+    match welcome.clear {
+        true => "client::Welcome.clear=true",
+        false => "client::Welcome.clear=false",
+    }
+}
+const CLEAR_FORMS: &[&str] = &["client::Welcome.clear=true", "client::Welcome.clear=false"];
 
 /// Whether a `SPAWN_AGENT` requires its directory (`agents-directory-picker`).
 fn cwd_required_form(spawn: &client::SpawnAgent) -> &'static str {
@@ -221,6 +230,7 @@ fn expected_forms() -> Vec<&'static str> {
         UPLOAD_KIND_FORMS,
         FIND_FILES_FORMS,
         FIND_DIRS_FORMS,
+        CLEAR_FORMS,
         CWD_REQUIRED_FORMS,
         DIRS_PARTIAL_FORMS,
         PARTIAL_FORMS,
@@ -323,6 +333,7 @@ impl Step {
                 if let client::ToClient::Welcome(welcome) = message {
                     forms.push(find_files_form(welcome));
                     forms.push(find_dirs_form(welcome));
+                    forms.push(clear_form(welcome));
                 }
                 if let client::ToClient::Dirs(dirs) = message
                     && let Some(completion) = &dirs.complete
@@ -711,6 +722,7 @@ fn welcome_2() -> Step {
         holder_protocols: vec![1, 2],
         find_files: false,
         find_dirs: false,
+        clear: false,
     }))
 }
 
@@ -734,6 +746,7 @@ fn welcome() -> Step {
         holder_protocols: vec![1],
         find_files: false,
         find_dirs: false,
+        clear: false,
     }))
 }
 
@@ -1018,6 +1031,7 @@ fn transcripts() -> Vec<Transcript> {
                         holder_protocols: vec![2],
                         find_files: false,
                         find_dirs: false,
+                        clear: false,
                     })),
                     c(client::ToCore::SetLayout(client::SetLayout { session: 1, layout: Some(layout(0)) })),
                     c(client::ToCore::SetLayout(client::SetLayout { session: 1, layout: Some(layout(1)) })),
@@ -1657,7 +1671,98 @@ fn transcripts() -> Vec<Transcript> {
     .chain(title_transcripts())
     .chain(plan_transcripts())
     .chain(air_transcripts())
+    .chain(clear_transcripts())
     .collect()
+}
+
+fn clear(req: u64, session: u32) -> Step {
+    c(client::ToCore::AgentClear(client::AgentClear { req, session }))
+}
+
+/// Added by `agents-clear-rename`, within protocol 4 before it shipped
+/// (its design decision 2).
+fn clear_transcripts() -> Vec<Transcript> {
+    vec![
+        Transcript {
+            name: "client-agent-clear",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 clears: a core that takes them says so in its WELCOME; after one exchange AGENT_CLEAR is answered OK, a second while the first is under way is refused, and the cut (a cleared event through the last entry), the new conversation and the agent ready follow.",
+            steps: vec![
+                hello_4(TOKEN),
+                s(client::ToClient::Welcome(client::Welcome {
+                    protocol: 4,
+                    core_version: "0.6.0".into(),
+                    core_build: "e4a3".into(),
+                    pid: 4242,
+                    holder_protocols: vec![3],
+                    find_files: true,
+                    find_dirs: true,
+                    clear: true,
+                })),
+                c(client::ToCore::SpawnAgent(client::SpawnAgent {
+                    req: 1,
+                    command: "fake-acp-agent".into(),
+                    args: vec!["--script".into(), "/home/u/clear.script".into()],
+                    cwd: Some("~/src".into()),
+                    env: BTreeMap::from([("HOME".into(), "/home/u".into())]),
+                    policy: Policy::Detach,
+                    profile: Some("Agent".into()),
+                    ..Default::default()
+                })),
+                spawned(1, 1, 5000),
+                transcript(1, vec![conversation("resume_and_load"), ready()]),
+                prompt(2, 1, "hello"),
+                ok(2),
+                transcript(
+                    1,
+                    vec![
+                        added(1, text_entry("user", "hello")),
+                        turn(json!({"turn": "working"})),
+                        added(2, text_entry("agent", "Hi.")),
+                        turn(json!({"turn": "ended", "stop": {"reason": "end_turn"}})),
+                    ],
+                ),
+                clear(3, 1),
+                ok(3),
+                clear(4, 1),
+                error(Some(4), Some(1), "session 1: a clear is under way"),
+                transcript(
+                    1,
+                    vec![
+                        json!({"event": "cleared", "through": 2}),
+                        json!({"event": "conversation", "conversation": {"id": "sess-77a0", "cwd": "/home/u/src", "continuation": "resume_and_load"}}),
+                        ready(),
+                    ],
+                ),
+            ],
+        },
+        Transcript {
+            name: "client-agent-clear-old-client",
+            protocol: Protocol::Client3,
+            about: "A protocol 3 client sending AGENT_CLEAR is refused, and a protocol 3 WELCOME takes no clears.",
+            steps: vec![
+                c(client::ToCore::Hello(client::Hello {
+                    min: 1,
+                    max: 3,
+                    client_version: "0.5.0".into(),
+                    client_token: TOKEN.into(),
+                    ..Default::default()
+                })),
+                s(client::ToClient::Welcome(client::Welcome {
+                    protocol: 3,
+                    core_version: "0.6.0".into(),
+                    core_build: "e4a3".into(),
+                    pid: 4242,
+                    holder_protocols: vec![3],
+                    find_files: false,
+                    find_dirs: false,
+                    clear: false,
+                })),
+                clear(2, 2),
+                error(Some(2), Some(2), "AGENT_CLEAR needs client protocol 4"),
+            ],
+        },
+    ]
 }
 
 fn retry(req: u64, session: u32, entry: u64) -> Step {
@@ -1802,6 +1907,7 @@ fn air_transcripts() -> Vec<Transcript> {
                     holder_protocols: vec![3],
                     find_files: false,
                     find_dirs: false,
+                    clear: false,
                 })),
                 retry(2, 2, 1),
                 error(Some(2), Some(2), "AGENT_RETRY needs client protocol 4"),
@@ -1900,6 +2006,7 @@ fn plan_transcripts() -> Vec<Transcript> {
                     holder_protocols: vec![3],
                     find_files: false,
                     find_dirs: false,
+                    clear: false,
                 })),
                 dismiss_plan(2, 2, None),
                 error(Some(2), Some(2), "AGENT_DISMISS_PLAN needs client protocol 4"),
@@ -2356,6 +2463,7 @@ fn welcome_4_files() -> Step {
         holder_protocols: vec![3],
         find_files: true,
         find_dirs: false,
+        clear: false,
     }))
 }
 
@@ -2444,6 +2552,7 @@ fn file_search_transcripts() -> Vec<Transcript> {
                     holder_protocols: vec![3],
                     find_files: false,
                     find_dirs: false,
+                    clear: false,
                 })),
                 find(2, 2, "ma"),
                 error(Some(2), Some(2), "AGENT_FIND_FILES needs client protocol 4"),
@@ -2487,6 +2596,7 @@ fn welcome_4_dirs() -> Step {
         holder_protocols: vec![3],
         find_files: true,
         find_dirs: true,
+        clear: false,
     }))
 }
 
@@ -2550,6 +2660,7 @@ fn directory_transcripts() -> Vec<Transcript> {
                     holder_protocols: vec![3],
                     find_files: false,
                     find_dirs: false,
+                    clear: false,
                 })),
                 find_dirs(2, &["/home/u"], None),
                 error(Some(2), None, "FIND_DIRS needs client protocol 4"),
@@ -2689,6 +2800,7 @@ fn title_transcripts() -> Vec<Transcript> {
                     holder_protocols: vec![3],
                     find_files: false,
                     find_dirs: false,
+                    clear: false,
                 })),
                 set_title(2, 2, "Build"),
                 error(Some(2), Some(2), "AGENT_SET_TITLE needs client protocol 4"),
@@ -2906,6 +3018,7 @@ fn options_transcripts() -> Vec<Transcript> {
                     holder_protocols: vec![3],
                     find_files: false,
                     find_dirs: false,
+                    clear: false,
                 })),
                 set_option(2, 2, "mode", choice_value("plan")),
                 error(Some(2), Some(2), "AGENT_SET_OPTION needs client protocol 4"),
@@ -3159,6 +3272,7 @@ fn session_list_transcripts() -> Vec<Transcript> {
                     holder_protocols: vec![3],
                     find_files: false,
                     find_dirs: false,
+                    clear: false,
                 })),
                 list(2, 2, None),
                 error(Some(2), Some(2), "AGENT_LIST needs client protocol 4"),
@@ -3225,6 +3339,7 @@ fn welcome_4() -> Step {
         holder_protocols: vec![3],
         find_files: false,
         find_dirs: false,
+        clear: false,
     }))
 }
 
@@ -3504,6 +3619,7 @@ fn paging_transcripts() -> Vec<Transcript> {
                     holder_protocols: vec![3],
                     find_files: false,
                     find_dirs: false,
+                    clear: false,
                 })),
                 fetch(2, 2, 5, 262_144),
                 error(Some(2), Some(2), "AGENT_FETCH needs client protocol 4"),
@@ -4018,6 +4134,7 @@ fn agent_transcripts() -> Vec<Transcript> {
                     holder_protocols: vec![3],
                     find_files: false,
                     find_dirs: false,
+                    clear: false,
                 })),
                 c(client::ToCore::List(client::Request { req: 1 })),
                 s(client::ToClient::Sessions(client::Sessions {

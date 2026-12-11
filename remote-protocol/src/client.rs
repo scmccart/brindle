@@ -46,7 +46,8 @@
 //! |   66 | `AGENT_DISMISS_PLAN` | client → core | `req, session, plan?` (protocol 4)                        |
 //! |   67 | `FIND_DIRS`     | client → core | `req, check?, complete?` (protocol 4)                          |
 //! |   68 | `AGENT_RETRY`   | client → core | `req, session, entry` (protocol 4)                             |
-//! |   32 | `WELCOME`       | core → client | `protocol, core_version, core_build, pid, holder_protocols, find_files?, find_dirs?` |
+//! |   69 | `AGENT_CLEAR`   | client → core | `req, session` (protocol 4)                                    |
+//! |   32 | `WELCOME`       | core → client | `protocol, core_version, core_build, pid, holder_protocols, find_files?, find_dirs?, clear?` |
 //! |   33 | `ERROR`         | core → client | `req?, session?, message`                                      |
 //! |   34 | `SPAWNED`       | core → client | `req, session, pid, key?`                                      |
 //! |   35 | `EXIT`          | core → client | `session, code?`                                               |
@@ -255,6 +256,16 @@
 //!   ([`Suggestions`]) turns the predicted next prompt off with `off`; left
 //!   out, it is on, so an older client's requests keep it. `WELCOME` gains
 //!   no flag: Brindle and its core are always the same build's.
+//! - Clears (OpenSpec change `agents-clear-rename`, its design decision 2,
+//!   amending protocol 4 in place before it shipped): a core that takes them
+//!   says so with `WELCOME`'s `clear`, set only on a connection that
+//!   negotiated 4, and a client sends `AGENT_CLEAR` only to such a core.
+//!   `AGENT_CLEAR` → `OK` or `ERROR` asks the core to start a new
+//!   conversation with the session's running agent: `OK` means under way,
+//!   and the transcript's `cleared` event and the new conversation follow.
+//!   It is refused with the reason when the agent isn't ready (a running
+//!   turn doesn't count against it) or a clear is under way; only the
+//!   client that has the session attached may send it.
 //!
 //! A client below 4 isn't shown agent sessions, and is refused an `ATTACH`
 //! of one with an `ERROR` naming the session. Nothing else differs from
@@ -337,6 +348,9 @@ pub const MSG_AGENT_DISMISS_PLAN: u8 = 66;
 pub const MSG_FIND_DIRS: u8 = 67;
 /// Protocol 4 (`agents-air-extensions`).
 pub const MSG_AGENT_RETRY: u8 = 68;
+/// Protocol 4 (`agents-clear-rename`), sent only to a core whose `WELCOME`
+/// has `clear`.
+pub const MSG_AGENT_CLEAR: u8 = 69;
 pub const MSG_WELCOME: u8 = 32;
 pub const MSG_ERROR: u8 = 33;
 pub const MSG_SPAWNED: u8 = 34;
@@ -412,6 +426,10 @@ pub struct Welcome {
     /// `agents-directory-picker`); set only on a connection that negotiated 4.
     #[serde(default, skip_serializing_if = "is_false")]
     pub find_dirs: bool,
+    /// The core takes `AGENT_CLEAR` (protocol 4, OpenSpec change
+    /// `agents-clear-rename`); set only on a connection that negotiated 4.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub clear: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -898,6 +916,15 @@ pub struct AgentRetry {
     pub req: RequestId,
     pub session: SessionId,
     pub entry: u64,
+}
+
+/// `AGENT_CLEAR` (protocol 4, OpenSpec change `agents-clear-rename`,
+/// decision 2): start a new conversation with the session's running agent,
+/// sent only to a core whose `WELCOME` has `clear`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentClear {
+    pub req: RequestId,
+    pub session: SessionId,
 }
 
 /// The value an `AGENT_SET_OPTION` sets: one of a select option's choices,
@@ -1642,6 +1669,8 @@ pub enum ToCore {
     FindDirs(FindDirs),
     /// Protocol 4: send a user entry's prompt again.
     AgentRetry(AgentRetry),
+    /// Protocol 4, to a core that offers it: start a new conversation.
+    AgentClear(AgentClear),
 }
 
 impl ToCore {
@@ -1682,6 +1711,7 @@ impl ToCore {
             Self::AgentDismissPlan(m) => wire::json(MSG_AGENT_DISMISS_PLAN, m),
             Self::FindDirs(m) => wire::json(MSG_FIND_DIRS, m),
             Self::AgentRetry(m) => wire::json(MSG_AGENT_RETRY, m),
+            Self::AgentClear(m) => wire::json(MSG_AGENT_CLEAR, m),
         }
     }
 
@@ -1734,6 +1764,7 @@ impl ToCore {
             }
             MSG_FIND_DIRS => Self::FindDirs(wire::from_json("FIND_DIRS", frame)?),
             MSG_AGENT_RETRY => Self::AgentRetry(wire::from_json("AGENT_RETRY", frame)?),
+            MSG_AGENT_CLEAR => Self::AgentClear(wire::from_json("AGENT_CLEAR", frame)?),
             other => return Err(wire::unknown_type("client-to-core", other)),
         })
     }
@@ -2160,6 +2191,7 @@ pub(crate) mod samples {
                 session: 9,
                 entry: 4,
             }),
+            ToCore::AgentClear(AgentClear { req: 32, session: 9 }),
         ]
     }
 
@@ -2173,6 +2205,7 @@ pub(crate) mod samples {
                 holder_protocols: vec![1],
                 find_files: false,
                 find_dirs: false,
+                clear: false,
             }),
             ToClient::Welcome(Welcome {
                 protocol: 4,
@@ -2182,6 +2215,7 @@ pub(crate) mod samples {
                 holder_protocols: vec![3],
                 find_files: true,
                 find_dirs: true,
+                clear: true,
             }),
             ToClient::Error(ErrorMessage {
                 req: Some(2),
@@ -3107,6 +3141,7 @@ mod tests {
             holder_protocols: vec![3],
             find_files,
             find_dirs: false,
+            clear: false,
         };
         assert_eq!(
             ToClient::Welcome(welcome(false)).encode().unwrap().payload,
@@ -3115,7 +3150,21 @@ mod tests {
         let offered = ToClient::Welcome(welcome(true)).encode().unwrap();
         assert!(offered.payload.ends_with(br#","find_files":true}"#));
         let old = Frame::new(MSG_WELCOME, br#"{"protocol":4,"core_version":"0.4.0","core_build":"b","pid":1}"#.to_vec()).unwrap();
-        assert!(matches!(ToClient::decode(&old).unwrap(), ToClient::Welcome(Welcome { find_files: false, .. })));
+        assert!(matches!(ToClient::decode(&old).unwrap(), ToClient::Welcome(Welcome { find_files: false, clear: false, .. })));
+        // `clear` (`agents-clear-rename`) is left out when false.
+        let clearing = ToClient::Welcome(Welcome { clear: true, ..welcome(false) }).encode().unwrap();
+        assert_eq!(
+            clearing.payload,
+            br#"{"protocol":4,"core_version":"0.4.0","core_build":"b","pid":1,"holder_protocols":[3],"clear":true}"#
+        );
+        assert_eq!(
+            ToCore::AgentClear(AgentClear { req: 4, session: 5 }).encode().unwrap().payload,
+            br#"{"req":4,"session":5}"#
+        );
+        for payload in [&br#"{"req":4}"#[..], br#"{"session":5}"#, br#"{"req":"4","session":5}"#] {
+            let frame = Frame::new(MSG_AGENT_CLEAR, payload.to_vec()).unwrap();
+            assert!(ToCore::decode(&frame).is_err());
+        }
         // A query left out is empty; the ids are required.
         let frame = Frame::new(MSG_AGENT_FIND_FILES, br#"{"req":4,"session":5}"#.to_vec()).unwrap();
         assert_eq!(
