@@ -44,6 +44,7 @@ pub fn all() -> Vec<Case> {
         // The window's icon and the shortcut's follow the global theme
         // (`themed-app-icon`).
         display("windows-app-icon", app_icon),
+        display("windows-app-icon-install", app_icon_install),
         display("windows-app-icon-elevated", app_icon_elevated),
         // OpenSpec change `agents-commands`: the completion list.
         // OpenSpec change `agents-file-mentions`: an `@` word's files.
@@ -1276,15 +1277,16 @@ fn desktop_command_unelevated(ctx: &Ctx, label: &str, args: &[&str]) -> Result<b
     Ok(true)
 }
 
+/// The config theme's name in the case's config replaced by `theme`.
+fn with_theme(theme: &str) -> String {
+    CONFIG.replace("theme = \"e2e\"", &format!("theme = \"{theme}\""))
+}
+
 /// The window follows the global theme: with the case's `e2e` theme
 /// Brindle gives its window an icon of its own (`window=themed`, and
 /// `WM_GETICON` answers one), with brindle-dark none (`window=exe`, the
-/// class icon). An unelevated `--install-desktop` points the shortcut (in
-/// the case's stand-in for the Start Menu) at `<state>\icons\brindle.ico`,
-/// which holds eight images; a running instance with brindle-dark points
-/// a shortcut from before this change back at it and writes the shipped
-/// icon there (`launcher=updated`; elevated, `skipped:elevated` and
-/// nothing touched); and `--uninstall-desktop` removes both.
+/// class icon). It needs no unelevated process, so it runs on an elevated
+/// runner too.
 fn app_icon(ctx: &Ctx) -> Result<Outcome> {
     let set = |seen: &str| seen == "set";
     let ran = run(ctx, "themed", &["terminal", "cmd"], &[], 6.0, Some(Probe { run: &window_icon_probe, done: &set }))?;
@@ -1303,15 +1305,24 @@ fn app_icon(ctx: &Ctx) -> Result<Outcome> {
         }
         seen.get().to_string()
     };
-    let dark = CONFIG.replace("theme = \"e2e\"", "theme = \"brindle-dark\"");
-    let ran = run_with(ctx, &dark, "shipped", &["terminal", "cmd"], &[], 4.0, Some(Probe { run: &over_the_run, done: &set }))?;
+    let ran = run_with(ctx, &with_theme("brindle-dark"), "shipped", &["terminal", "cmd"], &[], 4.0, Some(Probe { run: &over_the_run, done: &set }))?;
     ensure!(ran.during == "none", "the default theme's window has an icon of its own: {}", ran.during);
     ensure!(
         ran.dump.icon.as_deref().is_some_and(|line| line.starts_with("kind=shipped window=exe ")),
         "icon line {:?}",
         ran.dump.icon
     );
+    Ok(Outcome::Pass)
+}
 
+/// An unelevated `--install-desktop` points the shortcut (in the case's
+/// stand-in for the Start Menu) at `<state>\icons\brindle.ico`, which
+/// holds eight images; a running instance with brindle-dark points a
+/// shortcut from before this change back at it and writes the shipped
+/// icon there (`launcher=updated`; elevated, `skipped:elevated` and
+/// nothing touched); and `--uninstall-desktop` removes both. Skipped where
+/// nothing can be started unelevated (an elevated runner with UAC off).
+fn app_icon_install(ctx: &Ctx) -> Result<Outcome> {
     std::fs::write(ctx.dir.join("config.toml"), CONFIG).map_err(|e| e.to_string())?;
     if !desktop_command_unelevated(ctx, "install", &["--install-desktop"])? {
         return Ok(Outcome::Skip("can't run --install-desktop unelevated here; see install.skipped".into()));
@@ -1337,7 +1348,7 @@ fn app_icon(ctx: &Ctx) -> Result<Outcome> {
     let elevated = winproc::elevated().map_err(|e| format!("reading this process's token: {e}"))?;
     let want = if elevated { "skipped:elevated" } else { "updated" };
     let args = ["terminal", "cmd", "--dump-when", &format!("launcher={want}")];
-    let ran = run_with(ctx, &dark, "refresh", &args, &[], 6.0, None)?;
+    let ran = run_with(ctx, &with_theme("brindle-dark"), "refresh", &args, &[], 6.0, None)?;
     ensure!(ran.dump.icon_field("launcher") == Some(want), "icon line {:?}", ran.dump.icon);
     let location = shortcut_icon_location(&shortcut)?;
     if elevated {
