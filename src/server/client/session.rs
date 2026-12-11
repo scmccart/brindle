@@ -2231,7 +2231,11 @@ mod tests {
             retitle: false,
             details: Default::default(),
         };
-        let request = crate::agent::spawn::continuing(agent_request(), &conversation);
+        let request = crate::agent::spawn::continuing(
+            agent_request(),
+            &conversation,
+            brindle_term_core::shell_integration::PathStyle::Posix,
+        );
         let (sink, _feed) = AgentSink::with_fault(None);
         let session = Session::start_agent_with(move || Ok(starting), request, Box::new(sink));
         let ToCore::SpawnAgent(spawn) = recv(&core) else { panic!("not SPAWN_AGENT") };

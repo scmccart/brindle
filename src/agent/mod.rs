@@ -544,7 +544,8 @@ impl Agent {
     /// under this machine's home with `~` only on this machine.
     pub fn dir_shown(host: &Host, directory: Option<&std::path::Path>) -> String {
         let home = dirs::home_dir().filter(|_| host.is_local());
-        conversations::shown_dir(directory, home.as_deref())
+        let style = host.path_style(crate::terminal::process::LOCAL_PATH_STYLE);
+        conversations::shown_dir(directory, home.as_deref(), style)
     }
 
     #[allow(clippy::too_many_arguments, reason = "a start's model, profile, host and directory, and how its request is made")]
@@ -794,9 +795,11 @@ impl Agent {
     /// replay does.
     fn respawn(&mut self, profile: &Profile, conversation: &Conversation, cx: &mut Context<Self>) {
         let conversation = conversation.clone();
-        let directory = PathBuf::from(&conversation.cwd);
+        let style = self.host.path_style(crate::terminal::process::LOCAL_PATH_STYLE);
+        let directory = spawn::normal_path(PathBuf::from(&conversation.cwd), style);
+        let shape = move |request| spawn::continuing(request, &conversation, style);
         // The server no longer has the zone's session: nothing to close.
-        self.renew(profile, directory, Box::new(move |request| crate::agent::spawn::continuing(request, &conversation)), false, cx);
+        self.renew(profile, directory, Box::new(shape), false, cx);
     }
 
     /// A new session of `profile`'s agent in `directory`, its request

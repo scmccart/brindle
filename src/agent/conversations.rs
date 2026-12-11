@@ -14,6 +14,8 @@ use crate::config::{Profile, ProfileKey};
 use crate::ids::TabId;
 use crate::palette_rows::PaletteRow;
 use brindle_remote_protocol::client::ListedConversation;
+use brindle_term_core::directory;
+use brindle_term_core::shell_integration::PathStyle;
 use crate::server::Host;
 use crate::server::agent::ConversationPage;
 use crate::zone_tree::{ZoneId, split_target};
@@ -102,12 +104,14 @@ impl ZoneFacts {
     }
 }
 
-/// Whether two directories are one, compared without a trailing separator
-/// and nothing else (as the server's filter compares them, flag 9).
-pub fn same_dir(a: Option<&Path>, b: Option<&Path>) -> bool {
-    let trim = |dir: &Path| dir.to_string_lossy().trim_end_matches(['/', '\\']).to_string();
+/// Whether two directories are one on a host that writes them in `style`,
+/// as the server's filter compares them (flag 9): through
+/// `brindle_term_core`'s [`directory::same_dir`] (OpenSpec change
+/// `directory-normalization`), never `Path`, which can't read a Windows
+/// path on Linux.
+pub fn same_dir(a: Option<&Path>, b: Option<&Path>, style: PathStyle) -> bool {
     match (a, b) {
-        (Some(a), Some(b)) => trim(a) == trim(b),
+        (Some(a), Some(b)) => directory::same_dir(&a.to_string_lossy(), &b.to_string_lossy(), style),
         (None, None) => true,
         (Some(_), None) | (None, Some(_)) => false,
     }
@@ -126,9 +130,18 @@ pub enum Lister {
 /// `from`: a zone of that profile on that host in that directory whose
 /// agent is ready, `from` itself when it is one (or when it is choosing: its
 /// agent is that profile's, waiting in that directory), else the one that
-/// had focus last; otherwise an agent started for it.
-pub fn lister_plan(profile: &str, host: &Host, dir: Option<&Path>, from: ZoneAt, zones: &[ZoneFacts]) -> Lister {
-    let lists = |zone: &ZoneFacts| zone.of_profile(profile, host) && same_dir(zone.dir.as_deref(), dir);
+/// had focus last; otherwise an agent started for it. Directories compare
+/// in the host's style, `host.path_style(local)`.
+pub fn lister_plan(
+    profile: &str,
+    host: &Host,
+    dir: Option<&Path>,
+    from: ZoneAt,
+    zones: &[ZoneFacts],
+    local: PathStyle,
+) -> Lister {
+    let style = host.path_style(local);
+    let lists = |zone: &ZoneFacts| zone.of_profile(profile, host) && same_dir(zone.dir.as_deref(), dir, style);
     if let Some(zone) = zones.iter().find(|zone| zone.at == from)
         && lists(zone)
         && matches!(zone.run, ZoneRun::Ready | ZoneRun::Choosing)
@@ -161,16 +174,18 @@ pub fn list_dir(pane: Pane<'_>, profile: &Profile, home: Option<&Path>) -> (Host
     (host, dir)
 }
 
-/// `dir` as a palette title or a reason shows it: under this machine's
-/// `home` with `~`, else as it is; `~` when there is none (the home
-/// directory on the endpoint).
-pub fn shown_dir(dir: Option<&Path>, home: Option<&Path>) -> String {
+/// `dir` as a palette title or a reason shows it, in `style`'s normal form
+/// (OpenSpec change `directory-normalization`): under this machine's
+/// `home` with `~` (compared as [`directory::dir_within`] compares, so
+/// without case on Windows), else as it is; `~` when there is none (the
+/// home directory on the endpoint).
+pub fn shown_dir(dir: Option<&Path>, home: Option<&Path>, style: PathStyle) -> String {
     let Some(dir) = dir else { return "~".into() };
-    if let Some(rest) = home.and_then(|home| dir.strip_prefix(home).ok()) {
-        let rest = rest.to_string_lossy();
+    let dir = dir.to_string_lossy();
+    if let Some(rest) = home.and_then(|home| directory::dir_within(&dir, &home.to_string_lossy(), style)) {
         return if rest.is_empty() { "~".into() } else { format!("~/{}", rest.replace('\\', "/")) };
     }
-    dir.to_string_lossy().into_owned()
+    directory::normal_dir(&dir, style)
 }
 
 /// Whether a zone shows the conversation `id` of `profile` on `host` with
@@ -688,6 +703,7 @@ mod tests {
         let here = facts(from, "Claude", "/src/app", ZoneRun::Ready);
         let host = Host::Local;
         let dir = Some(Path::new("/src/app/"));
+        let lister_plan = |profile, host, dir, from, zones: &[ZoneFacts]| lister_plan(profile, host, dir, from, zones, P);
         assert_eq!(lister_plan("claude", &host, dir, from, std::slice::from_ref(&here)), Lister::Zone(from));
         let choosing = ZoneFacts { run: ZoneRun::Choosing, ..here.clone() };
         assert_eq!(lister_plan("Claude", &host, dir, from, std::slice::from_ref(&choosing)), Lister::Zone(from));
@@ -702,6 +718,42 @@ mod tests {
         assert_eq!(lister_plan("Claude", &host, dir, at(5, 1), &zones), Lister::Zone(at(3, 1)));
         let remote = Host::of(&profiles(TWO)[2]);
         assert_eq!(lister_plan("Claude", &remote, dir, at(5, 1), &zones), Lister::Chooser, "another host");
+    }
+
+    const P: PathStyle = PathStyle::Posix;
+    const W: PathStyle = PathStyle::Windows;
+
+    /// OpenSpec change `directory-normalization`: two spellings of one
+    /// directory are one, in this machine's style (passed, so Windows'
+    /// runs here); a remote endpoint is POSIX.
+    #[test]
+    fn a_zone_in_another_spelling_of_the_directory_lists() {
+        let from = at(1, 1);
+        let api = facts(at(2, 1), "Claude", r"C:\src\api", ZoneRun::Ready);
+        let pane = Some(Path::new(r"c:\src\api\"));
+        let zones = std::slice::from_ref(&api);
+        assert_eq!(lister_plan("Claude", &Host::Local, pane, from, zones, W), Lister::Zone(at(2, 1)));
+        assert_eq!(lister_plan("Claude", &Host::Local, pane, from, zones, P), Lister::Chooser, "POSIX keeps case");
+        let lower = facts(at(2, 1), "Claude", "/a/b", ZoneRun::Ready);
+        assert_eq!(
+            lister_plan("Claude", &Host::Local, Some(Path::new("/a/B")), from, std::slice::from_ref(&lower), P),
+            Lister::Chooser
+        );
+        let dotted = facts(at(2, 1), "Claude", "/a/./b/", ZoneRun::Ready);
+        assert_eq!(
+            lister_plan("Claude", &Host::Local, Some(Path::new("/a/b")), from, std::slice::from_ref(&dotted), P),
+            Lister::Zone(at(2, 1))
+        );
+    }
+
+    #[test]
+    fn a_windows_directory_shows_in_its_normal_form_under_home_with_a_tilde() {
+        let home = Some(Path::new(r"C:\Users\u"));
+        assert_eq!(shown_dir(Some(Path::new(r"c:\users\u\src")), home, W), "~/src");
+        assert_eq!(shown_dir(Some(Path::new("c:/users/U/src/api/")), home, W), "~/src/api");
+        assert_eq!(shown_dir(Some(Path::new("C:/Users/u")), home, W), "~");
+        assert_eq!(shown_dir(Some(Path::new("C:/tmp/new")), home, W), r"C:\tmp\new");
+        assert_eq!(shown_dir(Some(Path::new("/home/u/srcs")), Some(Path::new("/home/u/src")), P), "/home/u/srcs");
     }
 
     /// The directory listed is the split rule's: an agent zone's own; a
@@ -748,12 +800,12 @@ mod tests {
     #[test]
     fn a_directory_shows_under_home_with_a_tilde() {
         let home = Some(Path::new("/home/u"));
-        assert_eq!(shown_dir(Some(Path::new("/home/u/src/brindle")), home), "~/src/brindle");
-        assert_eq!(shown_dir(Some(Path::new("/home/u")), home), "~");
-        assert_eq!(shown_dir(Some(Path::new("/srv")), home), "/srv");
-        assert_eq!(shown_dir(None, home), "~");
-        assert!(same_dir(Some(Path::new("/a/b/")), Some(Path::new("/a/b"))));
-        assert!(!same_dir(Some(Path::new("/a/b")), Some(Path::new("/a/B"))));
+        assert_eq!(shown_dir(Some(Path::new("/home/u/src/brindle")), home, P), "~/src/brindle");
+        assert_eq!(shown_dir(Some(Path::new("/home/u")), home, P), "~");
+        assert_eq!(shown_dir(Some(Path::new("/srv")), home, P), "/srv");
+        assert_eq!(shown_dir(None, home, P), "~");
+        assert!(same_dir(Some(Path::new("/a/b/")), Some(Path::new("/a/b")), P));
+        assert!(!same_dir(Some(Path::new("/a/b")), Some(Path::new("/a/B")), P));
     }
 
     /// A conversation a zone shows opens there; a stopped or choosing zone
