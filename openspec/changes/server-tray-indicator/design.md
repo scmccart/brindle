@@ -166,6 +166,8 @@ The generated test configs (`tests/e2e/brindle.rs`, the perf suite's) set `tray 
 
 ## Open questions (the user's)
 
+Settled during implementation with each recommendation (the user had authorised autonomous work): 1 yes, 2 no indicator, 3 on by default, 4 the notification, 5 background sessions only (the server stopped only when every listed session is in the background), 6 no menu item.
+
 1. **Show the icon while a Brindle window is open?** Recommended: yes, whenever anything is in the background; a tab detached on purpose is as invisible as one left by a quit. The alternative, only while no Brindle runs, needs the tray to know that, which nothing tells it today.
 2. **An elevated Brindle's server.** Recommended: no indicator in this change (decision 9); a follow-up adds it, marked Administrator, if wanted.
 3. **On by default?** Recommended: yes, as asked for; `tray = false` turns it off.
