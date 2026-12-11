@@ -41,6 +41,10 @@ pub fn all() -> Vec<Case> {
         display("local-server-message-box", local_server::message_box),
         display("local-server-elevated", local_server::elevated),
         display("windows-elevated-instances", elevated_instances),
+        // The window's icon and the shortcut's follow the global theme
+        // (`themed-app-icon`).
+        display("windows-app-icon", app_icon),
+        display("windows-app-icon-elevated", app_icon_elevated),
         // OpenSpec change `agents-commands`: the completion list.
         // OpenSpec change `agents-file-mentions`: an `@` word's files.
         // An agent split of a PowerShell zone by its key (`zones-mixed-tabs`).
@@ -1128,4 +1132,218 @@ fn refused_without_stdin(ctx: &Ctx, label: &str, config: &std::path::Path) -> Re
     ensure!(code == 2, "brindle agent Fake -p - with no standard input exited with {code}; see {label}.log");
     let said = text.lines().find(|line| line.starts_with("brindle: "));
     Ok(said.ok_or_else(|| format!("no `brindle: ` line; see {label}.log"))?.to_string())
+}
+
+// ---- the app icon (OpenSpec change `themed-app-icon`) ----
+
+/// What `WM_GETICON` gives for Brindle's window's big icon: `set` when
+/// Brindle gave the window one of its own, `none` while it shows the class
+/// icon (the executable's), `no window` before it opens.
+fn window_icon_probe(pid: u32) -> String {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{ICON_BIG, SendMessageW, WM_GETICON};
+    let Some(hwnd) = brindle_window(pid) else { return "no window".into() };
+    // SAFETY: a query message to Brindle's own window, with plain values.
+    let icon = unsafe { SendMessageW(hwnd, WM_GETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(0))) };
+    if icon.0 != 0 { "set".into() } else { "none".into() }
+}
+
+/// The icon location a shortcut names, read through the shell's own
+/// `IShellLinkW`.
+fn shortcut_icon_location(path: &std::path::Path) -> Result<String> {
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, IPersistFile, STGM_READ,
+    };
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    use windows::core::{HSTRING, Interface as _};
+    let failed = |e: windows::core::Error| format!("reading {}: {e}", path.display());
+    // SAFETY: COM calls on objects made here, on this thread; the buffer
+    // outlives the call that fills it.
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().ok();
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).map_err(failed)?;
+        let file: IPersistFile = link.cast().map_err(failed)?;
+        file.Load(&HSTRING::from(path.as_os_str()), STGM_READ).map_err(failed)?;
+        let mut buffer = [0u16; 1024];
+        let mut index = 0;
+        link.GetIconLocation(&mut buffer, &mut index).map_err(failed)?;
+        let end = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+        Ok(String::from_utf16_lossy(&buffer[..end]))
+    }
+}
+
+/// How many images an `.ico` file holds, from its header.
+fn ico_images(path: &std::path::Path) -> Result<u16> {
+    let bytes = std::fs::read(path).map_err(|e| format!("reading {}: {e}", path.display()))?;
+    ensure!(bytes.len() >= 6 && bytes[..4] == [0, 0, 1, 0], "{} isn't an icon file", path.display());
+    Ok(u16::from_le_bytes([bytes[4], bytes[5]]))
+}
+
+/// Runs `brindle ARGS` (a desktop command, which opens no window) with the
+/// case's isolation and waits for it to exit successfully: as this process
+/// is, or unelevated from an elevated one (`winproc::start_unelevated`,
+/// through a cmd script setting the same variables `isolate` does), since
+/// an elevated install leaves the shortcut's icon the executable's.
+/// `Ok(false)` when it can't be started unelevated here.
+fn desktop_command_unelevated(ctx: &Ctx, label: &str, args: &[&str]) -> Result<bool> {
+    let config = ctx.dir.join("config.toml");
+    let (out, log, done) =
+        (ctx.dir.join(format!("{label}.out")), ctx.dir.join(format!("{label}.log")), ctx.dir.join(format!("{label}.done")));
+    if !winproc::elevated().map_err(|e| format!("reading this process's token: {e}"))? {
+        let mut command = Command::new(&ctx.bin);
+        isolate(
+            &mut command,
+            &Isolation {
+                config: &config,
+                state_dir: &crate::brindle::state_dir(ctx),
+                server_dir: &ctx.server_dir,
+                desktop_dir: &crate::brindle::desktop_dir(ctx),
+                display: &ctx.display,
+            },
+        );
+        let file = |path: &std::path::Path| std::fs::File::create(path).map_err(|e| format!("creating {}: {e}", path.display()));
+        let mut child =
+            command.args(args).stdin(Stdio::null()).stdout(file(&out)?).stderr(file(&log)?).spawn().map_err(|e| e.to_string())?;
+        let status = match ctx.scale().poll(10.0, &format!("brindle {} exiting", args.join(" ")), || {
+            child.try_wait().map_err(|e| e.to_string())
+        }) {
+            Ok(status) => status,
+            Err(why) => {
+                child.kill().ok();
+                return Err(format!("{why}; see {label}.log"));
+            }
+        };
+        ensure!(status.success(), "brindle {} exited with {status}; see {label}.log", args.join(" "));
+        return Ok(true);
+    }
+    let quote = |path: &std::path::Path| format!("\"{}\"", path.display());
+    let body = [
+        "@echo off".to_string(),
+        format!("set \"BRINDLE_CONFIG={}\"", config.display()),
+        format!("set \"BRINDLE_STATE_DIR={}\"", crate::brindle::state_dir(ctx).display()),
+        format!("set \"BRINDLE_SERVER_DIR={}\"", ctx.server_dir.display()),
+        format!("set \"BRINDLE_CACHE_DIR={}\"", crate::common::server::cache_dir(&ctx.server_dir).display()),
+        format!("set \"BRINDLE_TEST_DESKTOP_DIR={}\"", crate::brindle::desktop_dir(ctx).display()),
+        "set \"BRINDLE_NO_SCOPE=1\"".to_string(),
+        format!("{} {} > {} 2> {}", quote(&ctx.bin), args.join(" "), quote(&out), quote(&log)),
+        format!("echo %ERRORLEVEL% > {}", quote(&done)),
+    ];
+    let script = ctx.dir.join(format!("{label}.cmd"));
+    std::fs::write(&script, body.join("\r\n") + "\r\n").map_err(|e| e.to_string())?;
+    let cmd = match winproc::start_unelevated(&format!("cmd.exe /d /c \"{}\"", script.display())) {
+        Ok(pid) => pid,
+        Err(why) => {
+            ctx.save(&format!("{label}.skipped"), &why);
+            return Ok(false);
+        }
+    };
+    let code = ctx.scale().poll(10.0, &format!("unelevated brindle {}", args.join(" ")), || {
+        if let Ok(code) = std::fs::read_to_string(&done) {
+            return Ok(Some(code.trim().to_string()));
+        }
+        ensure!(winproc::alive(cmd) || done.exists(), "the unelevated script ended without finishing; see {label}.log");
+        Ok(None)
+    });
+    let code = match code {
+        Ok(code) => code,
+        Err(why) => {
+            winproc::kill(cmd);
+            return Err(why);
+        }
+    };
+    ensure!(code == "0", "unelevated brindle {} exited with {code}; see {label}.log", args.join(" "));
+    Ok(true)
+}
+
+/// The window follows the global theme: with the case's `e2e` theme
+/// Brindle gives its window an icon of its own (`window=themed`, and
+/// `WM_GETICON` answers one), with brindle-dark none (`window=exe`, the
+/// class icon). An unelevated `--install-desktop` points the shortcut (in
+/// the case's stand-in for the Start Menu) at `<state>\icons\brindle.ico`,
+/// which holds eight images, and `--uninstall-desktop` removes both.
+fn app_icon(ctx: &Ctx) -> Result<Outcome> {
+    let set = |seen: &str| seen == "set";
+    let ran = run(ctx, "themed", &["terminal", "cmd"], &[], 6.0, Some(Probe { run: &window_icon_probe, done: &set }))?;
+    ensure!(ran.during == "set", "the themed window's WM_GETICON: {}", ran.during);
+    ensure!(ran.dump.icon_field("kind") == Some("themed"), "icon line {:?}", ran.dump.icon);
+    ensure!(ran.dump.icon_field("window") == Some("themed"), "icon line {:?}", ran.dump.icon);
+    let never = |_: &str| false;
+    let dark = CONFIG.replace("theme = \"e2e\"", "theme = \"brindle-dark\"");
+    let ran = run_with(ctx, &dark, "shipped", &["terminal", "cmd"], &[], 4.0, Some(Probe { run: &window_icon_probe, done: &never }))?;
+    ensure!(ran.during == "none", "the default theme's window has an icon of its own: {}", ran.during);
+    ensure!(
+        ran.dump.icon.as_deref().is_some_and(|line| line.starts_with("kind=shipped window=exe ")),
+        "icon line {:?}",
+        ran.dump.icon
+    );
+
+    std::fs::write(ctx.dir.join("config.toml"), CONFIG).map_err(|e| e.to_string())?;
+    if !desktop_command_unelevated(ctx, "install", &["--install-desktop"])? {
+        return Ok(Outcome::Skip("can't run --install-desktop unelevated here; see install.skipped".into()));
+    }
+    let shortcut = crate::brindle::desktop_dir(ctx).join("Brindle.lnk");
+    let icons = crate::brindle::state_dir(ctx).join("icons");
+    let location = shortcut_icon_location(&shortcut)?;
+    let ico = icons.join("brindle.ico");
+    ensure!(
+        location.eq_ignore_ascii_case(&ico.display().to_string()),
+        "the shortcut's icon is {location:?}, not {}",
+        ico.display()
+    );
+    ensure!(ico_images(&ico)? == 8, "{} doesn't hold eight images", ico.display());
+    ensure!(icons.join("brindle-256.png").is_file(), "no toast icon in {}", icons.display());
+    if !desktop_command_unelevated(ctx, "uninstall", &["--uninstall-desktop"])? {
+        return Ok(Outcome::Skip("can't run --uninstall-desktop unelevated here; see uninstall.skipped".into()));
+    }
+    ensure!(!shortcut.exists(), "{} is still there", shortcut.display());
+    ensure!(!ico.exists() && !icons.join("brindle-256.png").exists(), "the generated icons are still in {}", icons.display());
+    Ok(Outcome::Pass)
+}
+
+/// An elevated Brindle leaves the launchers alone: its `--install-desktop`
+/// points the shortcut at the executable and writes no icon, and a running
+/// one with that shortcut installed skips the refresh
+/// (`launcher=skipped:elevated`). Needs an elevated runner; skipped
+/// otherwise, since elevating would ask through UAC.
+fn app_icon_elevated(ctx: &Ctx) -> Result<Outcome> {
+    if !winproc::elevated().map_err(|e| format!("reading this process's token: {e}"))? {
+        return Ok(Outcome::Skip("not elevated: needs an elevated runner (elevating here would ask through UAC)".into()));
+    }
+    std::fs::write(ctx.dir.join("config.toml"), CONFIG).map_err(|e| e.to_string())?;
+    ensure!(install_as_this_process(ctx)?, "--install-desktop failed; see install.log");
+    let shortcut = crate::brindle::desktop_dir(ctx).join("Brindle.lnk");
+    let location = shortcut_icon_location(&shortcut)?;
+    ensure!(location.to_ascii_lowercase().ends_with(".exe"), "the elevated install's shortcut icon is {location:?}");
+    let icons = crate::brindle::state_dir(ctx).join("icons");
+    ensure!(!icons.exists(), "an elevated install wrote {}", icons.display());
+    let args = ["terminal", "cmd", "--dump-when", "launcher=skipped:elevated"];
+    let ran = run(ctx, "elevated", &args, &[], 6.0, None)?;
+    ensure!(ran.dump.icon_field("launcher") == Some("skipped:elevated"), "icon line {:?}", ran.dump.icon);
+    Ok(Outcome::Pass)
+}
+
+/// `brindle --install-desktop` as this (elevated) process runs, with the
+/// case's isolation.
+fn install_as_this_process(ctx: &Ctx) -> Result<bool> {
+    let mut command = Command::new(&ctx.bin);
+    isolate(
+        &mut command,
+        &Isolation {
+            config: &ctx.dir.join("config.toml"),
+            state_dir: &crate::brindle::state_dir(ctx),
+            server_dir: &ctx.server_dir,
+            desktop_dir: &crate::brindle::desktop_dir(ctx),
+            display: &ctx.display,
+        },
+    );
+    let log = std::fs::File::create(ctx.dir.join("install.log")).map_err(|e| e.to_string())?;
+    let mut child = command.arg("--install-desktop").stdin(Stdio::null()).stdout(Stdio::null()).stderr(log).spawn().map_err(|e| e.to_string())?;
+    let status = match ctx.scale().poll(10.0, "brindle --install-desktop exiting", || child.try_wait().map_err(|e| e.to_string())) {
+        Ok(status) => status,
+        Err(why) => {
+            child.kill().ok();
+            return Err(why);
+        }
+    };
+    Ok(status.success())
 }
