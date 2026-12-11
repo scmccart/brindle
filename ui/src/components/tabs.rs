@@ -327,6 +327,12 @@ impl TabTrigger {
         self
     }
 
+    /// [`TabTrigger::description`], when there is one.
+    pub fn maybe_description(mut self, description: Option<impl Into<SharedString>>) -> Self {
+        self.description = description.map(Into::into);
+        self
+    }
+
     /// A trigger showing `label`. `id` is its element id, unique in the
     /// list and kept by the trigger when it moves (the tab's own id, not
     /// its index), since gpui keys a trigger's hover, press and drag by it.

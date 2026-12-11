@@ -65,8 +65,9 @@ use crate::session::{self, RestoredTab, RestoredZoneNode, SessionStore, Snapshot
 use crate::settings::{FontPreview, Settings};
 use crate::settings_dialog::{self, SettingsDialog, SettingsEvent};
 use crate::terminal::process::{self, ElevationCache};
-use crate::terminal::context::Badge;
+use crate::terminal::context::{Badge, BadgeKind};
 use crate::terminal::progress::Progress;
+use brindle_ui::a11y::{Role, Semantic as _, Semantics};
 use crate::terminal::status::State;
 use crate::terminal::{Request99, Terminal, TerminalEvent};
 use crate::terminal_view::{GridLayout, LinkFailed, SendOutput, TerminalView};
@@ -2170,6 +2171,17 @@ impl Workspace {
     /// secondary `press` on its face when one asked. The tab isn't
     /// activated: focus stays with the active tab, and the items act on the
     /// tab `id` (`context_menu_selected`).
+    /// The strip's request for the menu of the tab at `request.index`: at
+    /// the pointer for a right-click, below the tab for assistive
+    /// technology's request (as `OpenTabMenu` opens the active tab's).
+    fn tab_context_menu(&mut self, request: &TabContextMenu, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.tabs.get(request.index).map(|tab| tab.id) else { return };
+        match &request.via {
+            TabMenuVia::Press(event) => self.open_tab_menu_at(id, event.position, Some(event), window, cx),
+            TabMenuVia::Assistive(face) => self.open_tab_menu_at(id, face.bottom_left(), None, window, cx),
+        }
+    }
+
     fn open_tab_menu_at(
         &mut self,
         id: TabId,
@@ -3154,6 +3166,7 @@ impl Workspace {
             .map(|tab| {
                 let (surface, text) = tab.face_colors(cx);
                 let mut trigger = TabTrigger::new(tab_trigger_id(tab.id), tab.title.clone())
+                    .maybe_description(tab_description(tab.status, tab.bell, tab.progress, tab.badge.as_ref()))
                     .closable(true)
                     .close_tooltip(close_tip.clone())
                     .surface(surface)
@@ -3187,6 +3200,7 @@ impl Workspace {
         // The list names tabs by their place as it drew them: each handler
         // finds the tab there at once and goes on by its id.
         let list = TabList::new("tabs")
+            .name(TABS)
             .active(self.active_ix().unwrap_or(0))
             .children(triggers)
             .focus(&self.strip_focus)
@@ -3211,16 +3225,7 @@ impl Workspace {
             // goes no further, so the strip's window menu doesn't open too.
             // (On Windows a tab isn't a caption area: only the empty
             // `caption` element is, so the system menu doesn't open either.)
-            .on_context_menu(cx.listener(|this, request: &TabContextMenu, window, cx| {
-                if let Some(id) = this.tabs.get(request.index).map(|tab| tab.id) {
-                    match &request.via {
-                        TabMenuVia::Press(event) => this.open_tab_menu_at(id, event.position, Some(event), window, cx),
-                        // Assistive technology's request: below the tab,
-                        // as `OpenTabMenu` opens the active tab's.
-                        TabMenuVia::Assistive(face) => this.open_tab_menu_at(id, face.bottom_left(), None, window, cx),
-                    }
-                }
-            }))
+            .on_context_menu(cx.listener(|this, request: &TabContextMenu, window, cx| this.tab_context_menu(request, window, cx)))
             .on_trigger_bounds({
                 let tab_bounds = self.tab_bounds.clone();
                 move |bounds, _, _| {
@@ -3416,12 +3421,55 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// The active tab's zones, in the strip's tab panel, named by the
+    /// tab's title.
     fn render_content(&self) -> AnyElement {
         match self.active_tab() {
-            Some(tab) => tab.zones.clone().into_any_element(),
+            Some(tab) => div()
+                .id("tab-panel")
+                .semantics(&tab_panel_semantics(&tab.title))
+                .size_full()
+                .child(tab.zones.clone())
+                .into_any_element(),
             None => div().into_any_element(),
         }
     }
+}
+
+/// The strip's tab list's name.
+pub const TABS: &str = "Tabs";
+
+/// The content under the strip: a tab panel named by the active tab's
+/// title.
+pub fn tab_panel_semantics(title: &SharedString) -> Semantics {
+    Semantics::new(Role::TabPanel).name(title.clone())
+}
+
+/// What a tab's face shows beside its title, as its tab node's
+/// description: its status, a bell, its progress and its badge, in that
+/// order, or `None` when it shows none. An idle status shows nothing.
+pub fn tab_description(status: Option<State>, bell: bool, progress: Option<Progress>, badge: Option<&Badge>) -> Option<String> {
+    let status = status.and_then(|state| match state {
+        State::Working => Some("running".to_string()),
+        State::Done => Some("done".to_string()),
+        State::Error => Some("failed".to_string()),
+        State::Blocked => Some("needs attention".to_string()),
+        State::Idle => None,
+    });
+    let bell = bell.then(|| "bell".to_string());
+    let percent = |percent: Option<crate::terminal::progress::Percent>| percent.map(|p| format!(" at {}%", p.get())).unwrap_or_default();
+    let progress = progress.map(|progress| match progress {
+        Progress::Normal(p) => format!("progress {}%", p.get()),
+        Progress::Error(p) => format!("progress failed{}", percent(p)),
+        Progress::Indeterminate => "in progress".to_string(),
+        Progress::Paused(p) => format!("progress paused{}", percent(p)),
+    });
+    let badge = badge.map(|badge| match badge.kind() {
+        BadgeKind::Privileged => format!("elevated: {}", badge.label()),
+        BadgeKind::Elsewhere => badge.label().to_string(),
+    });
+    let parts: Vec<String> = [status, bell, progress, badge].into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| parts.join(", "))
 }
 
 
@@ -4031,6 +4079,24 @@ impl Render for Workspace {
 mod tests {
     use super::*;
     use gpui::size;
+
+    /// A tab's description says what its face shows beside the title, in
+    /// the face's order; an idle tab with nothing else has none.
+    #[test]
+    fn a_tabs_description_reads_its_face() {
+        use crate::terminal::progress::Percent;
+        assert_eq!(tab_description(None, false, None, None), None);
+        assert_eq!(tab_description(Some(State::Idle), false, None, None), None);
+        assert_eq!(tab_description(None, true, None, None).as_deref(), Some("bell"));
+        assert_eq!(
+            tab_description(Some(State::Working), true, Some(Progress::Normal(Percent::clamped(40))), None).as_deref(),
+            Some("running, bell, progress 40%")
+        );
+        assert_eq!(tab_description(Some(State::Error), false, Some(Progress::Error(None)), None).as_deref(), Some("failed, progress failed"));
+        assert_eq!(tab_description(Some(State::Blocked), false, None, None).as_deref(), Some("needs attention"));
+        assert_eq!(tab_description(Some(State::Done), false, Some(Progress::Paused(Some(Percent::clamped(7)))), None).as_deref(), Some("done, progress paused at 7%"));
+        assert_eq!(tab_description(None, false, Some(Progress::Indeterminate), None).as_deref(), Some("in progress"));
+    }
 
     fn ssh_target(host: &str) -> crate::config::RemoteTarget {
         crate::config::RemoteTarget::Ssh {
