@@ -53,8 +53,9 @@ use crate::picker::{
 use crate::settings::Zoom;
 use crate::motion::Motion;
 use brindle_ui::{
-    ActiveFont as _, ActiveTheme as _, Button, ButtonSize, ButtonVariant, ContextMenu, DropdownMenu, EdgeBar, Icon, ItemKey, MenuEntry, MenuEvent, MenuItem,
-    LEGIBLE_ICON_STROKE, Modality, Overlay as UiOverlay, Spinner, TabActivate, TabContextMenu, TabList, TabMove, TabTrigger,
+    ActiveFont as _, ActiveTheme as _, Button, ButtonSize, ButtonVariant, ContextMenu, DropdownMenu, EdgeBar, HitTargetExt as _, Icon, ItemKey,
+    MenuEntry, MenuEvent, MenuItem, LEGIBLE_ICON_STROKE, Modality, Overlay as UiOverlay, Spinner, TabActivate, TabContextMenu, TabList,
+    TabMove, TabPart, TabTrigger,
     TabWidth, TextInput, Tokens, Tooltip, TooltipFor as _, button_style, entry_keyed,
 };
 use crate::server::{Host, LocalServer};
@@ -696,7 +697,11 @@ impl Workspace {
     pub fn new(launch: Launch, origin: SharedString, starts: Starts, window: &mut Window, cx: &mut Context<Self>) -> Self {
         static NEXT_ORDER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let focus_handle = cx.focus_handle();
-        let profile_menu = cx.new(|_| DropdownMenu::new(profile_menu_trigger(focus_handle.clone()), Vec::<MenuEntry>::new()));
+        let profile_menu = cx.new(|_| {
+            let mut menu = DropdownMenu::new(profile_menu_trigger(focus_handle.clone()), Vec::<MenuEntry>::new());
+            menu.set_hit_targets(menu_item_name);
+            menu
+        });
         // The menu has closed and given focus back to the tab by now, which
         // is the focus the settings dialog records. A profile item's key is
         // its profile's key (`profile_menu_entries`), found in the config as
@@ -2208,6 +2213,9 @@ impl Workspace {
                 Some(event) => context_menu.open_on_press(event, entries, window, cx),
                 None => context_menu.open(at, entries, window, cx),
             }
+            if let Some(menu) = context_menu.menu() {
+                menu.update(cx, |menu, _| menu.set_hit_targets(menu_item_name));
+            }
         });
         cx.notify();
     }
@@ -3190,6 +3198,15 @@ impl Workspace {
                 }
             }))
             .on_move(cx.listener(|this, request: &TabMove, _, cx| this.move_dragged_tab(request, cx)))
+            // A pointer step's `@tab:N` and `@tab-close:N`, by the place the
+            // dump's tab lines number.
+            .hit_targets(|part| {
+                let name = match part {
+                    TabPart::Face(ix) => pointer_hook::HitName::Tab(ix),
+                    TabPart::Close(ix) => pointer_hook::HitName::TabClose(ix),
+                };
+                name.to_string().into()
+            })
             // A right-click on a tab opens its menu at the pointer; the press
             // goes no further, so the strip's window menu doesn't open too.
             // (On Windows a tab isn't a caption area: only the empty
@@ -3355,8 +3372,8 @@ impl Workspace {
                     .h_full()
                     .gap_0p5()
                     .pl_1()
-                    .child(inert("new-tab-press", new_tab.into_any_element()))
-                    .child(profiles),
+                    .child(inert("new-tab-press", new_tab.into_any_element()).hit_target(pointer_hook::HitName::NewTab.to_string()))
+                    .child(profiles.hit_target(pointer_hook::HitName::ProfileMenu.to_string())),
             )
             // Windows hit-tests this as the caption: drag, double-click,
             // the system menu and Snap. Only empty space is marked, since a
@@ -3690,6 +3707,12 @@ fn tab_keys(keymap: &gpui::Keymap, action: &dyn Action) -> Option<SharedString> 
             found.first().is_some_and(|first| first.action().partial_eq(binding.action()))
         })
         .map(keys_text)
+}
+
+/// An open menu's entry `ix`'s pointer-step name, `menu-item:N`, numbered
+/// as the dump's `--- menu … highlighted=N` counts (separators counted).
+fn menu_item_name(ix: usize) -> SharedString {
+    pointer_hook::HitName::MenuItem(ix).to_string().into()
 }
 
 /// The strip's `⌄` button, as the profile menu's trigger builds it each

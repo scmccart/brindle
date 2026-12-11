@@ -55,7 +55,10 @@ use crate::actions::{
 };
 use brindle_ui::{Plan as UiPlan, PlanItem as UiPlanItem};
 use crate::agent::login::MethodOffer;
-use crate::agent::markdown::{LinkAction, link_action};
+use crate::agent::markdown::{LinkAction, PartPlace, link_action};
+use brindle_ui::{HitTargetExt as _, PromptTarget, ResponseTarget};
+use std::rc::Rc;
+use crate::pointer_hook::{AgentHit, AgentStop, FailureWord, HitName, PartItem};
 use crate::agent::model::{ZoneSheet, CompactionTone, Inset, ShownAction, SummaryTone,
     self as model, AgentPhase, Attached, Block, BlockBody, Draft, DraftKey, ChatModel, Earlier, LoginRow, MethodChoice, NoOffer, Offer, PlanParts, PromptStatus,
     QueueRow, Resend, ShownPart, AttachedState, TailItem, UsageLevel, ContextShown, WorkingRow, ZoneChoice, EpochSeconds,
@@ -231,6 +234,53 @@ impl PromptState {
     #[cfg(test)]
     pub fn action(&self) -> Option<SharedString> {
         self.actions.first().map(|choice| choice.label().into())
+    }
+}
+
+/// The focus stop of the reason line's button keyed `key`
+/// ([`prompt_actions`] keys them by the choice's word).
+fn choice_stop(key: &str) -> Option<AgentStop> {
+    [ZoneChoice::Continue, ZoneChoice::Conversations, ZoneChoice::New].into_iter().find(|c| c.word() == key).map(|c| match c {
+        ZoneChoice::Continue => AgentStop::Continue,
+        ZoneChoice::Conversations => AgentStop::Conversations,
+        ZoneChoice::New => AgentStop::New,
+    })
+}
+
+/// An element's pointer-step name (`debug-pointer-hook`), recorded inside
+/// the zone's scope (`zone_view`'s `hit_scope`).
+fn hit_name(name: impl Into<HitName>) -> SharedString {
+    name.into().to_string().into()
+}
+
+/// The prompt input's parts' names: its stops by their focus-line words,
+/// and `prompt-add`, `submit` and `option:ID` (the option's id, as the
+/// dump's `--- option id=` prints it, is its footer item's key).
+fn prompt_target_name(target: PromptTarget) -> SharedString {
+    let name: HitName = match target {
+        PromptTarget::Text => AgentStop::Prompt.into(),
+        PromptTarget::Add => AgentHit::PromptAdd.into(),
+        PromptTarget::Submit => AgentHit::Submit.into(),
+        PromptTarget::Stop => AgentStop::Stop.into(),
+        PromptTarget::Option(key) => AgentHit::Option(key.to_string()).into(),
+        PromptTarget::Remove => AgentStop::QueuedRemove.into(),
+        PromptTarget::SendAgain => AgentStop::QueuedSendAgain.into(),
+        PromptTarget::Discard => AgentStop::QueuedDiscard.into(),
+        // An action no choice keys names nothing (the registry keeps it,
+        // and no name parses as it).
+        PromptTarget::Action(key) => match choice_stop(&key) {
+            Some(stop) => stop.into(),
+            None => return key,
+        },
+    };
+    name.to_string().into()
+}
+
+/// A failure alert's action, as its focus stop words it.
+fn failure_word(action: ShownAction) -> FailureWord {
+    match action {
+        ShownAction::Retry { .. } => FailureWord::Retry,
+        ShownAction::NewConversation => FailureWord::NewConversation,
     }
 }
 
@@ -816,7 +866,7 @@ impl AgentView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let prompt = cx.new(PromptInput::new);
+        let prompt = cx.new(|cx| PromptInput::new(cx).hit_targets(prompt_target_name));
         prompt.update(cx, |prompt, cx| {
             prompt.set_placeholder("Message the agent", cx);
             prompt.set_held_color(theme.ansi[3].hsla(), cx);
@@ -827,7 +877,9 @@ impl AgentView {
         let (top, told, gave) = (view.clone(), view.clone(), view.clone());
         let window_handle = window.window_handle();
         let scroller = cx.new(|cx| {
-            MessageScroller::new(count, move |ix, _, cx| render_block(&view, ix, cx), cx)
+            let mut scroller = MessageScroller::new(count, move |ix, _, cx| render_block(&view, ix, cx), cx);
+            scroller.set_end_hit_target(hit_name(AgentHit::ScrollToBottom));
+            scroller
                 .with_top_row(move |_, cx| earlier_row(&top, cx))
                 // The row came into view, or went: a fetch may be due.
                 .on_top_row_view(move |in_view, cx| {
@@ -961,53 +1013,59 @@ impl AgentView {
     /// The zone's stop with keyboard focus, for the dump's focus line
     /// (`agent stop=…`): `prompt`, `continue`, `queued:remove`,
     /// `queued:send-again`, `queued:discard`, `permission:<entry>:<option>`,
-    /// `failure:<entry>:<action>`, `suggestion` or `stop`.
+    /// `failure:<entry>:<action>`, `suggestion` or `stop`. The words are
+    /// [`AgentStop`]'s, which the pointer steps name the stops by, so the
+    /// focus line and the names are one vocabulary.
     pub fn focused_stop(&self, window: &Window, cx: &App) -> Option<String> {
+        self.focused_agent_stop(window, cx).map(|stop| stop.to_string())
+    }
+
+    /// The zone's stop with keyboard focus, as a pointer step names it.
+    pub fn focused_agent_stop(&self, window: &Window, cx: &App) -> Option<AgentStop> {
         if self.sheet_close.is_focused(window) {
-            return Some("sheet:close".into());
+            return Some(AgentStop::SheetClose);
         }
         if self.sheet_panel.is_focused(window) {
-            return Some("sheet".into());
+            return Some(AgentStop::Sheet);
         }
         if let Some((entry, index)) = self.row_from
             && self.row_focus.is_focused(window)
         {
-            return Some(format!("attachment:{}:{index}", entry.0));
+            return Some(AgentStop::Attachment(entry.0, index));
         }
         if let Some(stop) = self.prompt.read(cx).focused(window, cx) {
             return Some(match stop {
-                PromptFocus::Text => "prompt".into(),
-                PromptFocus::Remove => "queued:remove".into(),
-                PromptFocus::SendAgain => "queued:send-again".into(),
-                PromptFocus::Discard => "queued:discard".into(),
-                PromptFocus::Stop => "stop".into(),
-                // Keyed by the choice's word: `continue`, `conversations`,
-                // `new`.
-                PromptFocus::Action(key) => key.to_string(),
+                PromptFocus::Text => AgentStop::Prompt,
+                PromptFocus::Remove => AgentStop::QueuedRemove,
+                PromptFocus::SendAgain => AgentStop::QueuedSendAgain,
+                PromptFocus::Discard => AgentStop::QueuedDiscard,
+                PromptFocus::Stop => AgentStop::Stop,
+                // Keyed by the choice's word (`prompt_actions`).
+                PromptFocus::Action(key) => choice_stop(&key)?,
             });
         }
         if self.login_group.is_focused(window) {
             return Some(match login_focused(&self.login, self.login_choice.as_ref()) {
-                Some(id) => format!("login:{id}"),
-                None => "login:group".into(),
+                Some(id) => AgentStop::Login(id.to_string()),
+                None => AgentStop::LoginGroup,
             });
         }
         if self.login_submit.is_focused(window) {
-            return Some("login:submit".into());
+            return Some(AgentStop::LoginSubmit);
         }
         if self.cancel_login.is_focused(window) {
-            return Some("login:cancel".into());
+            return Some(AgentStop::LoginCancel);
         }
         if self.suggestion_focus.is_focused(window) {
-            return Some("suggestion".into());
+            return Some(AgentStop::Suggestion);
         }
         if let Some(((entry, action), _)) = self.failures.iter().find(|(_, handle)| handle.is_focused(window)) {
-            return Some(format!("failure:{}:{}", entry.0, action.word()));
+            return Some(AgentStop::Failure(entry.0, failure_word(*action)));
         }
         self.permissions
             .iter()
             .find(|(_, handle)| handle.is_focused(window))
-            .map(|((entry, option), _)| format!("permission:{}:{option}", entry.0))
+            .map(|((entry, option), _)| AgentStop::Permission(entry.0, option.to_string()))
     }
 
     /// Whether the zone's sheet shows: an open attachment, a tool call's or
@@ -1178,6 +1236,7 @@ impl AgentView {
             sheet
                 .focus(&self.sheet_panel)
                 .close_focus(&self.sheet_close)
+                .close_hit_target(hit_name(AgentStop::SheetClose))
                 .on_close(move |window, cx| {
                     view.update(cx, |view, cx| view.close_sheet(window, cx)).ok();
                 }),
@@ -1850,6 +1909,7 @@ impl AgentView {
                 // stop), then `Log in`, available once one is chosen.
                 let chosen = self.login_choice.clone();
                 let group = RadioGroup::new("agent-login-methods", &self.login_group, login_items(methods))
+                    .hit_targets(|id| hit_name(AgentStop::Login(id.to_string())))
                     .chosen(chosen.clone())
                     .on_choose(move |id, _, cx| {
                         let id = id.clone();
@@ -1871,10 +1931,17 @@ impl AgentView {
                     });
                 row = row
                     .child(div().debug_selector(|| "agent-login-methods".into()).child(group))
-                    .child(div().debug_selector(|| "agent-login-submit".into()).flex().child(submit));
+                    .child(
+                        div()
+                            .debug_selector(|| "agent-login-submit".into())
+                            .flex()
+                            .child(submit.hit_target(hit_name(AgentStop::LoginSubmit))),
+                    );
             }
             LoginRow::Running { .. } => {
-                row = row.action(ConfirmationAction::new(CANCEL_LOGIN).key("cancel").focus(&self.cancel_login));
+                row = row
+                    .action(ConfirmationAction::new(CANCEL_LOGIN).key("cancel").focus(&self.cancel_login))
+                    .hit_targets(|_| hit_name(AgentStop::LoginCancel));
                 let agent = self.agent.downgrade();
                 row = row.on_action(move |_: &ItemKey, _, cx| {
                     agent.update(cx, |agent, cx| agent.cancel_login(cx)).ok();
@@ -1898,6 +1965,7 @@ impl AgentView {
             let handle = prompt.action_handle(&action.key)?;
             let (view, key) = (view.clone(), action.key.clone());
             let id = ElementId::Name(format!("agent-choosing-{ix}").into());
+            let name = choice_stop(&action.key).map(hit_name);
             Some(
                 Button::new(id, action.label.clone())
                     .variant(ButtonVariant::Outline)
@@ -1906,7 +1974,8 @@ impl AgentView {
                     .on_click(move |_, _, cx| {
                         let event = PromptInputEvent::Action(key.clone());
                         view.update(cx, |view, cx| view.on_prompt(&event, cx)).ok();
-                    }),
+                    })
+                    .maybe_hit_target(name),
             )
         });
         let mut empty = Empty::new(CHOOSE_A_CONVERSATION).icon(Icon::FileText);
@@ -1990,6 +2059,13 @@ fn render_block(view: &WeakEntity<AgentView>, ix: usize, cx: &mut App) -> gpui::
         )
         .collect();
     let code_font = Settings::get(cx).font().family;
+    // The entry's parts' places in the dump's numbering, which its items'
+    // names follow; only while names are recorded.
+    let places: Rc<[PartPlace]> = if brindle_ui::hit_targets_enabled(cx) {
+        this.agent.read(cx).model().part_places(block.entry).into()
+    } else {
+        Rc::from([])
+    };
     // The row an attachment sheet was opened from holds the focus to give
     // back (gap G15).
     let row_focus = if let BlockBody::Attached { index, .. } = &block.body
@@ -2012,6 +2088,7 @@ fn render_block(view: &WeakEntity<AgentView>, ix: usize, cx: &mut App) -> gpui::
                 step: Motion::step(cx),
             },
             this.open_citation((block.entry, block.part)),
+            places,
         ),
     );
     let (top, bottom) = item_padding(&block);
@@ -2068,7 +2145,9 @@ fn earlier_row(view: &WeakEntity<AgentView>, cx: &mut App) -> gpui::AnyElement {
                 agent.update(cx, |agent, cx| agent.retry_fetch(cx)).ok();
             }),
     };
-    chat_inset(ChatInset::Marker).child(marker.debug_selector("agent-earlier")).into_any_element()
+    chat_inset(ChatInset::Marker)
+        .child(marker.debug_selector("agent-earlier").hit_target(hit_name(AgentHit::Earlier)))
+        .into_any_element()
 }
 
 /// The working row (decision 2): a marker, its words shimmering at the
@@ -2122,6 +2201,25 @@ fn response(
             view.update(cx, |view, cx| view.press_link(&target, modifiers, cx)).ok();
         })
         .on_copy_code(|text, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_string())))
+}
+
+/// A response's items' names in entry `entry`, as the dump numbers them
+/// (`N.P.K`): the response's top-level block `b` is the entry's rendered
+/// part `first + b`, at the place `places` gives it (a long table's or
+/// list's later parts count on from the group's earlier ones).
+fn item_names(entry: EntryId, first: usize, places: Rc<[PartPlace]>) -> impl Fn(ResponseTarget) -> SharedString + 'static {
+    move |target| {
+        let (ResponseTarget::CopyCode { block, index }
+        | ResponseTarget::Link { block, index }
+        | ResponseTarget::Citation { block, index }) = target;
+        let place = places.get(first + block).copied().unwrap_or(PartPlace { group: first + block, ..PartPlace::default() });
+        let item = |base: usize| PartItem { entry: entry.0, part: place.group, index: base + index };
+        hit_name(match target {
+            ResponseTarget::CopyCode { .. } => AgentHit::CopyCode(item(place.codes)),
+            ResponseTarget::Link { .. } => AgentHit::Link(item(place.links)),
+            ResponseTarget::Citation { .. } => AgentHit::Citation(item(place.citations)),
+        })
+    }
 }
 
 /// Writes the copy text of item `item` of tool call `entry` (a unified
@@ -2208,9 +2306,10 @@ fn block_element(
     block: &Block,
     handles: &[(SharedString, FocusHandle)],
     code_font: SharedString,
-    (row_focus, motion, open_citation): (Option<FocusHandle>, LineMotion, Option<CitationKey>),
+    (row_focus, motion, open_citation, places): (Option<FocusHandle>, LineMotion, Option<CitationKey>, Rc<[PartPlace]>),
 ) -> gpui::AnyElement {
     let entry = block.entry;
+    let names = |first: usize| item_names(entry, first, places.clone());
     let id = |what: &str| ElementId::Name(format!("agent-{what}-{}-{}", entry.0, block.part).into());
     // One part of a message: a later part is set apart from the one above
     // it as a response's blocks are (`gap-3`), inside the same bubble; one
@@ -2228,6 +2327,8 @@ fn block_element(
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                 }
             });
+        // The entry is named on its last part, whose footer holds the copy
+        // button.
         Message::new(id("message"), from)
             .part(bubble_part(block.part, block.last))
             .child(
@@ -2235,8 +2336,12 @@ fn block_element(
                     .debug_selector(|| "agent-message-content".into())
                     .child(div().debug_selector(move || format!("agent-part {}-{part}", entry.0)).child(content)),
             )
-            .action(div().debug_selector(|| "agent-message-copy".into()).child(copy))
-            .into_any_element()
+            .action(
+                div()
+                    .debug_selector(|| "agent-message-copy".into())
+                    .child(copy.hit_target(hit_name(AgentHit::CopyMessage(entry.0)))),
+            )
+            .maybe_hit_target(block.last.then(|| hit_name(AgentHit::Entry(entry.0))))
     };
     match &block.body {
         BlockBody::UserText { text } => message(view, MessageFrom::User, text.clone().into_any_element()),
@@ -2245,6 +2350,7 @@ fn block_element(
             let open = open_citation;
             let hover = view.clone();
             let content = response(view.clone(), id("response"), [rich.clone()], code_font)
+                .hit_targets(names(block.part))
                 .open_citation(open)
                 .on_citation_hover(move |key, _, cx| {
                     hover.update(cx, |view, cx| view.hover_citation((entry, part), key, Instant::now(), cx)).ok();
@@ -2253,9 +2359,11 @@ fn block_element(
             message(view, MessageFrom::Assistant, content)
         }
         BlockBody::Thought { blocks, open } => {
-            let content = response(view.clone(), id("thought-response"), blocks.iter().cloned(), code_font);
+            let content =
+                response(view.clone(), id("thought-response"), blocks.iter().cloned(), code_font).hit_targets(names(0));
             // Streaming: the conversation's last block while the turn works.
             Reasoning::new(id("thought"), *open)
+                .hit_target(hit_name(AgentHit::Thought(entry.0)))
                 .when(motion.working && motion.last, |thought| {
                     let (step, position) = motion.running(brindle_ui::THINKING);
                     thought.running(step, position)
@@ -2282,6 +2390,7 @@ fn block_element(
                 view.update(cx, |view, cx| view.open_sheet(ZoneSheet::Tool { entry }, window, cx)).ok();
             })
         })
+        .hit_target(hit_name(AgentHit::Tool(entry.0)))
         .into_any_element(),
         // `description` (the agent's reason, then the call's summary) in
         // Confirmation's description slot.
@@ -2297,8 +2406,9 @@ fn block_element(
             };
             // Drawn as a risk while pending; the component draws an
             // answered one plain whatever its tone.
-            let mut confirmation =
-                Confirmation::new(id("permission"), title.clone(), state).tone(ConfirmationTone::Destructive);
+            let mut confirmation = Confirmation::new(id("permission"), title.clone(), state)
+                .tone(ConfirmationTone::Destructive)
+                .hit_targets(move |option| hit_name(AgentStop::Permission(entry.0, option.as_str().to_string())));
             // Its media is the call's icon (decision 2); the destructive
             // tone's warning icon takes its place while pending.
             if let Some((kind, review)) = call {
@@ -2339,6 +2449,7 @@ fn block_element(
         // stands for the working row; a press opens or closes the group.
         BlockBody::Steps { title, description, tone, open, key } => {
             let key = *key;
+            let named = hit_name(AgentHit::Steps(key.0));
             let summary = ChainOfThought::new(id("steps"), title.clone(), *open)
                 .when_some(description.clone(), |summary, description| summary.description(description))
                 .on_toggle(move |_, _, cx| {
@@ -2353,6 +2464,7 @@ fn block_element(
                 SummaryTone::Failed => summary.failed(true),
                 SummaryTone::Done => summary,
             }
+            .hit_target(named)
             .into_any_element()
         }
         BlockBody::Notice { level, text } => {
@@ -2369,7 +2481,13 @@ fn block_element(
         // its action slot, each a stop of the zone's.
         BlockBody::Failure { severity, title, details, actions } => {
             let (variant, icon) = failure_look(*severity);
-            let mut alert = UiAlert::new(title.clone()).id(id("failure")).variant(variant).icon(icon);
+            let named = actions.clone();
+            let mut alert = UiAlert::new(title.clone()).id(id("failure")).variant(variant).icon(icon).hit_targets(
+                move |key| match named.iter().find(|action| action.word() == key.as_str()) {
+                    Some(action) => hit_name(AgentStop::Failure(entry.0, failure_word(*action))),
+                    None => key.as_str().to_string().into(),
+                },
+            );
             if let Some(details) = details {
                 alert = alert.description(details.clone());
             }
@@ -2521,7 +2639,7 @@ fn attached_element(
     let shown = |icon: Icon, name: String, detail: String| {
         UiAttachment::new(id("attachment"), icon, name).description(detail).size(AttachmentSize::Sm)
     };
-    match attachment {
+    let row = match attachment {
         Attachment::Link { path, name } => div()
             .debug_selector(|| "agent-attached-link".into())
             .flex()
@@ -2547,7 +2665,8 @@ fn attached_element(
                 })
                 .into_any_element()
         }
-    }
+    };
+    row.hit_target(hit_name(AgentStop::Attachment(entry.0, index))).into_any_element()
 }
 
 /// The open attachment's sheet content (gap G15): its text as code (its
@@ -2621,7 +2740,8 @@ impl Render for AgentView {
         let alert = self.alert(cx);
         let login = self.login_row(cx.weak_entity(), cx);
         let plans = self.plans(cx.weak_entity(), cx);
-        let suggestion = self.suggestion_row(cx.weak_entity());
+        let suggestion =
+            self.suggestion_row(cx.weak_entity()).map(|row| row.hit_target(hit_name(AgentStop::Suggestion)));
         let trail = self.trail();
         let family = Settings::get(cx).ui_font_family();
         let conversation = match self.choosing_screen(cx.weak_entity(), cx) {

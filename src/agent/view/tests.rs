@@ -389,6 +389,51 @@ fn the_focus_line_names_each_stop() {
     assert_eq!(names, ["queued:send-again", "queued:discard", "prompt"]);
 }
 
+/// `debug-pointer-hook` task 4.2: each stop word the focus line prints is
+/// the name a pointer step presses that stop by: it parses as that stop
+/// (`HitName::Agent(AgentHit::Stop(_))`), for the stops this zone's tab
+/// walk reaches and for every kind of stop the line can name.
+#[test]
+fn every_focus_line_word_parses_as_its_stops_name() {
+    use crate::pointer_hook::{AgentHit, AgentStop, FailureWord, HitName};
+    let parses_as_a_stop = |word: &str| match word.parse::<HitName>() {
+        Ok(HitName::Agent(AgentHit::Stop(stop))) => stop.to_string() == word,
+        Ok(_) | Err(_) => false,
+    };
+    let mut f = Fixture::new();
+    f.feed(&[ready(), added(1, user("hi")), working(), slot(waiting()), added(2, permission())]);
+    for _ in 0..5 {
+        let view = f.view.clone();
+        let word = f.cx.update(|window, cx| view.read(cx).focused_stop(window, cx)).expect("a stop has focus");
+        assert!(parses_as_a_stop(&word), "{word:?} isn't a stop's name");
+        f.cx.simulate_keystrokes("tab");
+    }
+    let every = [
+        AgentStop::Prompt,
+        AgentStop::Continue,
+        AgentStop::Conversations,
+        AgentStop::New,
+        AgentStop::QueuedRemove,
+        AgentStop::QueuedSendAgain,
+        AgentStop::QueuedDiscard,
+        AgentStop::Login("agent-login".into()),
+        AgentStop::LoginGroup,
+        AgentStop::LoginSubmit,
+        AgentStop::LoginCancel,
+        AgentStop::Permission(2, "allow-once".into()),
+        AgentStop::Failure(3, FailureWord::Retry),
+        AgentStop::Failure(3, FailureWord::NewConversation),
+        AgentStop::Suggestion,
+        AgentStop::Sheet,
+        AgentStop::SheetClose,
+        AgentStop::Attachment(1, 0),
+        AgentStop::Stop,
+    ];
+    for stop in every {
+        assert!(parses_as_a_stop(&stop.to_string()), "{stop} isn't a stop's name");
+    }
+}
+
 /// Enter during a turn with the slot empty sends (the server queues it);
 /// with the slot taken it keeps the text with the reason.
 #[test]

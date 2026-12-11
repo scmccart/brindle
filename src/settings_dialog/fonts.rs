@@ -495,8 +495,8 @@ use gpui::{
 
 use super::{Section, SettingsDialog};
 use brindle_ui::{
-    ActiveTheme as _, ButtonVariant, Combobox, ComboboxEvent, CommandGroup, CommandItem, FIELD_HEIGHT, Input, TextInput,
-    TextInputEvent,
+    ActiveTheme as _, ButtonVariant, Combobox, ComboboxEvent, CommandGroup, CommandItem, FIELD_HEIGHT, HitTargetExt as _,
+    Input, TextInput, TextInputEvent,
 };
 
 /// The fields typed as text.
@@ -678,7 +678,7 @@ impl SettingsDialog {
                         .gap_2()
                         .min_h(FIELD_HEIGHT)
                         .child(label(field.label()))
-                        .child(control),
+                        .child(control.hit_target(super::field_name(field.label()))),
                 )
                 .when_some(error, |d, e| {
                     d.child(div().pl(px(128.0)).text_xs().text_color(red).child(SharedString::from(e)))

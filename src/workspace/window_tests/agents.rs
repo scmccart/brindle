@@ -2748,3 +2748,217 @@ fn a_profile_with_a_cwd_starts_without_asking_and_records_its_directory() {
     assert_eq!(f.w.tabs().0, tabs.0 + 1);
     assert_eq!(f.recent(), [dir.to_string_lossy().into_owned()]);
 }
+
+// ---- named elements (`debug-pointer-hook`, task 4.4) ----
+
+/// The kind of a pointer-step name, as design decision 4's table lists
+/// them: its first word, an agent stop's whole word without its numbers.
+fn hit_kind(name: &crate::pointer_hook::HitName) -> &'static str {
+    use crate::pointer_hook::{AgentHit, AgentStop, HitName};
+    match name {
+        HitName::Tab(_) => "tab",
+        HitName::TabClose(_) => "tab-close",
+        HitName::NewTab => "new-tab",
+        HitName::ProfileMenu => "profile-menu",
+        HitName::MenuItem(_) => "menu-item",
+        HitName::PaletteRow(_) => "palette-row",
+        HitName::Zone(_) => "zone",
+        HitName::ZoneHeader(_) => "zone-header",
+        HitName::ZoneSplitRight(_) => "zone-split-right",
+        HitName::ZoneSplitDown(_) => "zone-split-down",
+        HitName::ZoneClose(_) => "zone-close",
+        HitName::ConfirmCancel => "confirm:cancel",
+        HitName::ConfirmClose => "confirm:close",
+        HitName::ConfirmOpen => "confirm:open",
+        HitName::Backdrop => "backdrop",
+        HitName::SettingsSection(_) => "settings-section",
+        HitName::SettingsRow(_) => "settings-row",
+        HitName::SettingsField(_) => "settings-field",
+        HitName::Agent(hit) => match hit {
+            AgentHit::Stop(stop) => match stop {
+                AgentStop::Prompt => "prompt",
+                AgentStop::Continue => "continue",
+                AgentStop::Conversations => "conversations",
+                AgentStop::New => "new",
+                AgentStop::QueuedRemove => "queued:remove",
+                AgentStop::QueuedSendAgain => "queued:send-again",
+                AgentStop::QueuedDiscard => "queued:discard",
+                AgentStop::Login(_) => "login",
+                AgentStop::LoginGroup => "login:group",
+                AgentStop::LoginSubmit => "login:submit",
+                AgentStop::LoginCancel => "login:cancel",
+                AgentStop::Permission(..) => "permission",
+                AgentStop::Failure(..) => "failure",
+                AgentStop::Suggestion => "suggestion",
+                AgentStop::Sheet => "sheet",
+                AgentStop::SheetClose => "sheet:close",
+                AgentStop::Attachment(..) => "attachment",
+                AgentStop::Stop => "stop",
+            },
+            AgentHit::Entry(_) => "entry",
+            AgentHit::CopyMessage(_) => "copy-message",
+            AgentHit::Thought(_) => "thought",
+            AgentHit::Tool(_) => "tool",
+            AgentHit::Steps(_) => "steps",
+            AgentHit::CopyCode(_) => "copy-code",
+            AgentHit::Link(_) => "link",
+            AgentHit::Citation(_) => "citation",
+            AgentHit::ScrollToBottom => "scroll-to-bottom",
+            AgentHit::Earlier => "earlier",
+            AgentHit::PromptAdd => "prompt-add",
+            AgentHit::Submit => "submit",
+            AgentHit::Option(_) => "option",
+        },
+    }
+}
+
+/// The window's `--- hit` lines after two frames (a view that stopped
+/// repainting would lose its records by the second): each name parses as
+/// a record (`pointer_hook::Recorded::new`), and its kind joins `kinds`.
+/// Returns the names.
+fn hit_kinds(w: &mut Window, kinds: &mut std::collections::BTreeSet<&'static str>) -> Vec<String> {
+    w.record_hits();
+    w.record_hits();
+    let names = w.hit_names();
+    for name in &names {
+        let record = crate::pointer_hook::Recorded::new(name, gpui::Bounds::default(), false)
+            .unwrap_or_else(|| panic!("--- hit {name} names nothing a step can name"));
+        kinds.insert(hit_kind(&record.name));
+    }
+    names
+}
+
+/// Task 4.4: with each surface open in turn (two tabs, split zones, an
+/// agent zone with a message holding a link, a citation and a code block,
+/// a thought, a step group of tool calls, a permission, a queued prompt;
+/// its tool's sheet, the zone's menu, the command palette, the settings
+/// dialog on Profiles, the link and close confirmations; then a failure),
+/// each kind of design decision 4's table those show has a `--- hit` line,
+/// in the numbering the dump uses, and every recorded name parses.
+#[test]
+fn every_name_kind_is_recorded_where_the_dump_numbers_it() {
+    use crate::agent::transcript::{
+        Attachment, AttachmentId, Citation, EntryId, Failure, FailureAction, FailureCategory, Output, Severity, Slot,
+    };
+    let mut kinds = std::collections::BTreeSet::new();
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.w.launch_agent("Fake", "hi");
+    let source = "See [docs](https://docs.rs/gpui) here.\n\n```\ncode\n```\n";
+    let at = source.find(" here").expect("the cited place") as u64;
+    let cited = Event::Cited {
+        id: EntryId(3),
+        citation: Citation { at, uri: "https://docs.rs/gpui".into(), name: "gpui".into(), title: None, description: None },
+    };
+    // A completed call holding output, which its line's press opens in
+    // the zone's sheet.
+    let read = |n: u64, call: &str| {
+        let mut entry = Entry::tool(call.into(), format!("Read {call}"), ToolKind::Read, ToolStatus::Completed);
+        if let Entry::Tool { content, .. } = &mut entry {
+            *content = vec![ToolItem::Output(Output { text: "read\n".to_string().into(), ..Default::default() })];
+        }
+        added(n, entry)
+    };
+    let attached = Attachment::Text { id: AttachmentId(1), name: "out".into(), bytes: 2 };
+    let option = |id: &str, name: &str, kind| PermissionOption { id: id.into(), name: name.into(), kind };
+    let permission = Entry::Permission {
+        call: Some("call_1".into()),
+        title: ASKED.into(),
+        description: None,
+        options: vec![option("allow-once", "Allow", PermissionKind::AllowOnce), option("reject-once", "Reject", PermissionKind::RejectOnce)],
+        outcome: None,
+    };
+    f.feed(0, &[
+        ready(),
+        added(1, Entry::User { text: "hi".into(), attachments: vec![attached] }),
+        working(),
+        added(2, Entry::Thought { text: "hmm".into() }),
+        added(3, agent(source)),
+        cited,
+        read(4, "a"),
+        read(5, "b"),
+        added(6, Entry::tool("call_1".into(), ASKED.into(), ToolKind::Execute, ToolStatus::Pending)),
+        Event::Turn { state: TurnState::Blocked },
+        added(7, permission),
+        Event::Queue { slot: Slot::waiting("next") },
+    ]);
+    f.w.action("split_zone_right");
+    f.w.action("focus_zone_left");
+    assert_eq!(f.w.line("zones").as_deref(), Some("count=2 active=1"), "the dump:\n{}", f.w.dump());
+    let names = hit_kinds(&mut f.w, &mut kinds);
+    let dump = f.w.dump();
+    // The message's items, numbered as its `--- link`, `--- citation` and
+    // `--- block` lines number them: part 0's link and citation, part 1's
+    // code block.
+    assert!(dump.contains("--- link entry=3 part=0 ") && dump.contains("--- citation entry=3 part=0 "), "{dump}");
+    assert!(dump.contains("--- block entry=3 part=1 kind=code"), "{dump}");
+    for name in ["1/link:3.0.0", "1/citation:3.0.0", "1/copy-code:3.1.0", "1/permission:7:allow-once", "zone:1", "zone-close:2"] {
+        assert!(names.iter().any(|n| n == name), "no --- hit {name}: {names:?}");
+    }
+
+    // A tool line's press opens its sheet, whose close closes it.
+    let tool = names.iter().find(|n| n.starts_with("1/tool:")).cloned().expect("a tool line");
+    f.w.press(&tool);
+    hit_kinds(&mut f.w, &mut kinds);
+    f.w.press("1/sheet:close");
+    assert!(!hit_kinds(&mut f.w, &mut kinds).iter().any(|n| n.ends_with("sheet:close")), "the sheet is still open");
+
+    // A right click on a tab opens its menu, whose items are named as the
+    // menu's own are; resting on an item moves nothing.
+    f.w.right_click("tab:1");
+    assert!(f.w.line("menu").is_some(), "a right click on a tab opened no menu: {}", f.w.dump());
+    assert!(hit_kinds(&mut f.w, &mut kinds).iter().any(|n| n == "menu-item:1"), "the tab menu's items");
+    f.w.hover("menu-item:1");
+    assert!(f.w.line("menu").is_some(), "resting on an item closed the menu");
+    f.w.keys("escape");
+
+    for (open, what) in [("open_zone_menu", "menu"), ("open_command_palette", "palette"), ("open_settings", "settings")] {
+        f.w.action(open);
+        assert!(f.w.line(what).is_some(), "{open} opened no {what}: {}", f.w.dump());
+        hit_kinds(&mut f.w, &mut kinds);
+        f.w.keys("escape");
+    }
+
+    // The link confirmation, as a ctrl press on a `mailto:` link asks it.
+    let view = f.w.ws.read_with(f.w.cx, |ws, cx| {
+        ws.active_tab().and_then(|tab| tab.zones.read(cx).active_content()?.agent_view().cloned())
+    });
+    let view = view.expect("the agent zone is active");
+    f.w.cx.update(|_, cx| view.update(cx, |view, cx| view.press_link("mailto:dev@example.com", gpui::Modifiers::control(), cx)));
+    f.w.settle();
+    assert!(f.w.dump().contains("mailto:dev@example.com"), "no link confirmation: {}", f.w.dump());
+    hit_kinds(&mut f.w, &mut kinds);
+    f.w.keys("escape");
+
+    // The close confirmation of the working agent's zone.
+    f.w.action("close_zone");
+    assert!(f.w.line("confirm").is_some(), "close_zone asked nothing: {}", f.w.dump());
+    hit_kinds(&mut f.w, &mut kinds);
+    f.w.keys("escape");
+
+    // A failed turn: its alert's actions, and submit in place of stop.
+    let failure = Failure {
+        incident: "inc-1".into(),
+        revision: 1,
+        category: FailureCategory::Limit,
+        severity: Severity::Error,
+        title: "Rate limit reached".into(),
+        details: None,
+        reason: None,
+        actions: vec![FailureAction::Retry, FailureAction::NewSession],
+    };
+    f.feed(0, &[
+        added(8, Entry::Failure(failure)),
+        Event::Turn { state: TurnState::Failed { message: "Rate limit reached".into() } },
+    ]);
+    hit_kinds(&mut f.w, &mut kinds);
+
+    let shown = [
+        "tab", "tab-close", "new-tab", "profile-menu", "menu-item", "palette-row", "zone", "zone-header",
+        "zone-split-right", "zone-split-down", "zone-close", "prompt", "queued:remove", "permission", "failure",
+        "sheet:close", "attachment", "entry", "copy-message", "thought", "tool", "steps", "copy-code", "link", "citation",
+        "prompt-add", "submit", "confirm:cancel", "confirm:close", "confirm:open", "backdrop", "settings-section",
+        "settings-row", "settings-field",
+    ];
+    let missing: Vec<&str> = shown.iter().copied().filter(|kind| !kinds.contains(kind)).collect();
+    assert!(missing.is_empty(), "no --- hit line of the kinds {missing:?}; recorded {kinds:?}");
+}

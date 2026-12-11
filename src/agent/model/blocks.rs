@@ -1161,6 +1161,13 @@ impl ChatModel {
         })
     }
 
+    /// Entry `id`'s rendered parts' places in the dump's numbering
+    /// ([`markdown::part_places`]), one per part; none for an entry with
+    /// no rendered parts.
+    pub fn part_places(&self, id: EntryId) -> Vec<markdown::PartPlace> {
+        self.rendered.get(&id).map_or_else(Vec::new, |parts| markdown::part_places(parts))
+    }
+
     /// An entry's whole text, for a message's copy button.
     pub fn message_text(&self, id: EntryId) -> Option<&str> {
         let index = self.entries.binary_search_by_key(&id, |(own, _)| *own).ok()?;

@@ -1519,7 +1519,9 @@ use gpui::{
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 
-use super::{Btn, ListOp, Section, SettingsDialog};
+use super::{Btn, ListOp, Section, SettingsDialog, field_name};
+use brindle_ui::HitTargetExt as _;
+use crate::pointer_hook::HitName;
 use crate::actions::{
     SettingsDuplicate, SettingsMoveDown, SettingsMoveUp, SettingsSectionFirst, SettingsSectionLast, SettingsSectionNext,
     SettingsSectionPrev,
@@ -1830,6 +1832,7 @@ impl SettingsDialog {
             .into_iter()
             .enumerate()
             .map(|(ix, row)| {
+                let name = row.name.clone();
                 div()
                     .id(("profile", ix))
                     .flex()
@@ -1880,6 +1883,7 @@ impl SettingsDialog {
                         )
                     })
                     .when(row.default, |d| d.child(div().flex_none().text_xs().text_color(t.primary).child("● default")))
+                    .hit_target(HitName::SettingsRow(name.clone()).to_string())
             })
             .collect::<Vec<_>>();
 
@@ -1964,7 +1968,7 @@ impl SettingsDialog {
             let error = error_for(field);
             let control: AnyElement = match field {
                 Field::Theme | Field::Type | Field::Remote | Field::Engine => {
-                    this.choice_slot(field).flex_1().min_w_0().into_any_element()
+                    this.choice_slot(field).flex_1().min_w_0().hit_target(field_name(field.label())).into_any_element()
                 }
                 Field::Default => this.render_default_toggle(editor, cx),
                 Field::ConnectAtLaunch => this.render_connect_toggle(editor, cx),
@@ -1987,6 +1991,7 @@ impl SettingsDialog {
                     .flex_1()
                     .min_w_0()
                     .children(this.profile_input(field).map(|input| Input::new(input).invalid(error.is_some())))
+                    .hit_target(field_name(field.label()))
                     .into_any_element(),
             };
             // The control line is at least a text field tall with its control
@@ -2058,6 +2063,9 @@ impl SettingsDialog {
                 let id = inputs.id;
                 let error = |part: OptionPart| errors.iter().find(|e| e.at == At::Option(id, part)).map(|e| e.why.clone());
                 let (key_error, value_error) = (error(OptionPart::Key), error(OptionPart::Value));
+                // Named as the focus line words them: `option N key`.
+                let place = editor.option_place(id).unwrap_or_default();
+                let part = move |part: &str| field_name(&format!("option {place} {part}"));
                 div()
                     .flex()
                     .flex_col()
@@ -2072,13 +2080,15 @@ impl SettingsDialog {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(Input::new(&inputs.key).invalid(key_error.is_some())),
+                                    .child(Input::new(&inputs.key).invalid(key_error.is_some()))
+                                    .hit_target(part("key")),
                             )
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(Input::new(&inputs.value).invalid(value_error.is_some())),
+                                    .child(Input::new(&inputs.value).invalid(value_error.is_some()))
+                                    .hit_target(part("value")),
                             )
                             .child(
                                 Button::icon_only(("profile-option-remove", id.get()), Icon::X)
@@ -2086,7 +2096,8 @@ impl SettingsDialog {
                                     .size(ButtonSize::IconSm)
                                     .focus(&inputs.remove)
                                     .tooltip_for("Remove option", None)
-                                    .on_click(cx.listener(move |this, _, window, cx| this.remove_option(id, window, cx))),
+                                    .on_click(cx.listener(move |this, _, window, cx| this.remove_option(id, window, cx)))
+                                    .hit_target(part("remove")),
                             ),
                     )
                     .children(
@@ -2113,7 +2124,8 @@ impl SettingsDialog {
                         .size(ButtonSize::Sm)
                         .disabled(!editor.can_add_option())
                         .focus(&self.add_option_handle)
-                        .on_click(cx.listener(|this, _, window, cx| this.add_option(window, cx))),
+                        .on_click(cx.listener(|this, _, window, cx| this.add_option(window, cx)))
+                        .hit_target(field_name("Add option")),
                 ),
             )
             .child(div().text_xs().text_color(muted).child(
@@ -2137,7 +2149,8 @@ impl SettingsDialog {
             .child(
                 Switch::new("profile-terminals", editor.terminals())
                     .focus(&self.terminals_handle)
-                    .on_click(cx.listener(move |this, _: &bool, window, cx| toggle(this, window, cx))),
+                    .on_click(cx.listener(move |this, _: &bool, window, cx| toggle(this, window, cx)))
+                    .hit_target(field_name(Field::Terminals.label())),
             )
             .child(
                 div()
@@ -2170,7 +2183,8 @@ impl SettingsDialog {
             .child(
                 Switch::new("profile-connect-at-launch", editor.connect_at_launch())
                     .focus(&self.connect_handle)
-                    .on_click(cx.listener(move |this, _: &bool, window, cx| toggle(this, window, cx))),
+                    .on_click(cx.listener(move |this, _: &bool, window, cx| toggle(this, window, cx)))
+                    .hit_target(field_name(Field::ConnectAtLaunch.label())),
             )
             .child(
                 div()
@@ -2207,7 +2221,8 @@ impl SettingsDialog {
                 Checkbox::new("profile-default", editor.is_default())
                     .disabled(locked)
                     .focus(&self.default_handle)
-                    .on_click(cx.listener(move |this, _: &bool, window, cx| toggle(this, window, cx))),
+                    .on_click(cx.listener(move |this, _: &bool, window, cx| toggle(this, window, cx)))
+                    .hit_target(field_name(Field::Default.label())),
             )
             .child(
                 div()

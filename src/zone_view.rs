@@ -8,8 +8,10 @@ use std::rc::Rc;
 
 use brindle_ui::{
     ActiveTheme as _, Button, ButtonSize, ButtonVariant, Card, CardColors, CardHeader, ContextMenuTarget as _, EdgeBar,
-    Icon, Modality, Spinner, ThemeScope, Tokens, Tooltip, TooltipFor as _, modality, shows_ring,
+    HitTargetExt as _, Icon, Modality, Spinner, ThemeScope, Tokens, Tooltip, TooltipFor as _, hit_scope, modality,
+    record_hit_target, shows_ring,
 };
+use crate::pointer_hook::HitName;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Action, AnyElement, App, AppContext as _, Bounds, Context, CursorStyle, Entity, EventEmitter, FocusHandle,
@@ -1843,9 +1845,13 @@ impl ZoneTreeView {
                         this.focus_zone(id, window, cx);
                     }
                 }))
-                .child(zone.content.element())
+                // An agent zone's names are recorded in its zone's scope,
+                // so a step can qualify them (`2/stop`).
+                .child(hit_scope(id.0.to_string(), zone.content.element()))
                 .into_any_element(),
         };
+        // Outside the agent zone's scope: a zone's own names take no zone.
+        let view = view.hit_target(HitName::Zone(id).to_string());
         // The gap round the cards is the strip's colour (the chrome
         // background), so the corner cutouts match it. An agent zone is
         // drawn, header and all, in its theme's zone tokens, keeping the
@@ -1966,16 +1972,19 @@ impl ZoneTreeView {
             .on_context_menu(cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                 this.open_menu(id, event.position, Some(event.clone()), window, cx);
             }))
-            .action(inert("zone-split-right-press", split_right))
-            .action(inert("zone-split-down-press", split_down))
-            .action(inert("zone-close-press", close));
+            .action(inert("zone-split-right-press", split_right).hit_target(HitName::ZoneSplitRight(id).to_string()))
+            .action(inert("zone-split-down-press", split_down).hit_target(HitName::ZoneSplitDown(id).to_string()))
+            .action(inert("zone-close-press", close).hit_target(HitName::ZoneClose(id).to_string()));
 
         let laid_out = self.laid_out.clone();
         scoped(
             card.header(header)
                 .ring(ring)
-                .on_header_bounds(move |bounds, _, _| {
+                // The header can't be wrapped (the card lays it out), so its
+                // painted bounds are recorded as they are laid out.
+                .on_header_bounds(move |bounds, window, cx| {
                     laid_out.borrow_mut().headers.insert(id, bounds);
+                    record_hit_target(&HitName::ZoneHeader(id).to_string(), bounds, window, cx);
                 })
                 .child(view)
                 .into_any_element(),

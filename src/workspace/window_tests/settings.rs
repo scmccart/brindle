@@ -371,6 +371,31 @@ fn assert_closed(w: &mut Window, what: &str) {
     assert_eq!(w.focus(), "terminal", "{what}: focus");
 }
 
+/// `@settings-field:close` (`debug-pointer-hook`, task 4.3): a press on
+/// the `X`, where the frame recorded it, closes the dialog from a profile
+/// editor with an unsaved rename, writing nothing.
+#[test]
+fn a_press_on_the_close_field_closes_the_dialog_from_an_editor() {
+    let mut w = editing_shell(CONFIG);
+    w.action("text_input_select_home");
+    w.send("work");
+    assert!(w.shown().contains("mode=editor"), "{}", w.shown());
+    w.press("settings-field:close");
+    assert_closed(&mut w, "@settings-field:close in a profile editor");
+    assert_eq!(w.config_text(), CONFIG, "the X in a profile editor changed the config");
+}
+
+/// `--double-click @settings-row:Shell` (task 4.3): a double click on the
+/// profile list's `Shell` row opens its editor.
+#[test]
+fn a_double_click_on_a_profiles_row_opens_its_editor() {
+    let mut w = opened(CONFIG);
+    assert!(w.shown().contains("mode=list"), "{}", w.shown());
+    w.double_click("settings-row:Shell");
+    let shown = w.shown();
+    assert!(shown.contains("mode=editor") && shown.contains("name=\"Shell\""), "after the double click: {shown}");
+}
+
 /// `settings-preview`: down in the Theme list selects `e2e-alt`, which the
 /// tab's terminal shows at once while the global theme stays `e2e`, and
 /// nothing is written.
