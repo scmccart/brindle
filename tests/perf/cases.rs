@@ -46,7 +46,13 @@ pub fn spawn_env(ctx: &Ctx, label: &str, config: &str, args: &[&str], env: &[(&s
     let state = ctx.dir.join("state");
     isolate(
         &mut command,
-        &Isolation { config: &config_path, state_dir: &state, server_dir: &ctx.server_dir, display: &ctx.display },
+        &Isolation {
+            config: &config_path,
+            state_dir: &state,
+            server_dir: &ctx.server_dir,
+            desktop_dir: &ctx.dir.join("desktop"),
+            display: &ctx.display,
+        },
     );
     command
         .envs(env.iter().copied())

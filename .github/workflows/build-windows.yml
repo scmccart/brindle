@@ -140,14 +140,18 @@ jobs:
           $target = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk).TargetPath
           if ($target -ne $exe) { throw "target is '$target'" }
           # Through a symlink, as WinGet runs it: the shortcut starts the
-          # link, and takes its icon from the exe, since the shell reads no
-          # icon through a link.
+          # link. Elevated (as GitHub's runners are), the install keeps the
+          # executable's icon, taken from the exe the link resolves to, since
+          # the shell reads no icon through a link; unelevated, the icon is
+          # the generated one in the state directory (themed-app-icon).
+          $elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+          $icon = if ($elevated) { "$exe,0" } else { "$(Join-Path $env:LOCALAPPDATA 'brindle\icons\brindle.ico'),0" }
           New-Item -ItemType Directory -Force target/links | Out-Null
           $link = (New-Item -ItemType SymbolicLink -Force -Path target/links/brindle.exe -Target $exe).FullName
           $code = (Start-Process $link -ArgumentList '--install-desktop' -Wait -PassThru -NoNewWindow).ExitCode
           $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
           if ($code -ne 0 -or $shortcut.TargetPath -ne $link) { throw "through a link: exit $code, target '$($shortcut.TargetPath)'" }
-          if ($shortcut.IconLocation -ne "$exe,0") { throw "through a link: icon '$($shortcut.IconLocation)'" }
+          if ($shortcut.IconLocation -ne $icon) { throw "through a link (elevated: $elevated): icon '$($shortcut.IconLocation)', expected '$icon'" }
           if ((Run '--uninstall-desktop') -ne 0 -or (Test-Path $lnk)) { throw 'uninstall failed' }
           if ((Run '--uninstall-desktop') -ne 0) { throw 'uninstalling twice failed' }
           if ((Run '--install-desktop --prefix C:\Tools') -ne 2 -or (Test-Path $lnk)) { throw '--prefix was not rejected' }

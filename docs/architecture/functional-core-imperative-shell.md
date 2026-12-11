@@ -75,6 +75,7 @@ Every line of production code in these is pure. `the_pure_modules_read_nothing_a
 | `term-core/src/kitty.rs` | what one OSC 99 chunk says: its id, payload type, metadata and checked payload, or that it is ignored |
 | `src/notify/kitty.rs` | how a terminal's OSC 99 chunks come together into notifications, the replies and reports written back byte for byte, what a click or a close writes, and which notifications are open, replaced or closed |
 | `src/grid_size.rs` | grid cell dimensions, limits (`clamped`), and attach sizes (`listed`) shared by terminals and relay requests |
+| `src/icon/model.rs` | the app icon a theme gives (shipped or themed), its SVG, PNGs and `.ico`, a window's icon sizes, the launcher refresh's plan over gathered facts, the render generations, and where `--install-desktop` puts the shortcut's icon (`themed-app-icon`) |
 | `src/tab_note.rs` | terminal notice-line formatting (`line`, stripping C0/C1 controls) and repeat suppression (`NoteGate`) |
 | `src/session_env/mod.rs` | child and merged session environments (`child_env`, `merged_env`, `merge_environment`) for terminals, agents, and relay spawns |
 | `src/zone_feed/events.rs` | the shared event gate (`EventGate`, `EVENT_MARKS`), admitting, merging, and dropping side events at high/low marks |

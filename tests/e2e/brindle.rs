@@ -764,7 +764,13 @@ impl<'a> Run<'a> {
         let state = state_dir(ctx);
         isolate(
             &mut command,
-            &Isolation { config: &config_path, state_dir: &state, server_dir: &ctx.server_dir, display: &ctx.display },
+            &Isolation {
+                config: &config_path,
+                state_dir: &state,
+                server_dir: &ctx.server_dir,
+                desktop_dir: &desktop_dir(ctx),
+                display: &ctx.display,
+            },
         );
         if !self.restore {
             // `brindle terminal PROFILE` alone restores too; these runs
@@ -971,6 +977,13 @@ pub fn state_dir(ctx: &Ctx) -> std::path::PathBuf {
     ctx.dir.join("state")
 }
 
+/// The case's stand-in for the user's data directory and Start Menu
+/// folder (`BRINDLE_TEST_DESKTOP_DIR`, `themed-app-icon`): `desktop` in its
+/// directory, which nothing creates unless the case installs there.
+pub fn desktop_dir(ctx: &Ctx) -> std::path::PathBuf {
+    ctx.dir.join("desktop")
+}
+
 /// Where the active terminal's cells are, in logical window pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Grid {
@@ -1062,6 +1075,9 @@ pub struct Dump {
     /// for each tab face with one, then `--- spinner zone=ID` for the
     /// active tab's zone headers), one line each without the prefix.
     pub spinners: Vec<String>,
+    /// The app icon (`--- icon kind=… window=… launcher=…`), without the
+    /// prefix; read its fields with [`Dump::icon_field`].
+    pub icon: Option<String>,
     /// Whether the motion clock runs (`--- motion running|stopped`).
     pub motion: Option<String>,
     /// The label a mouse copy or paste shows at the pointer, while one isn't
@@ -1257,6 +1273,9 @@ impl Dump {
                 dump.badges.push(rest.to_string());
             } else if let Some(rest) = line.strip_prefix("--- spinner ") {
                 dump.spinners.push(rest.to_string());
+            } else if let Some(rest) = line.strip_prefix("--- icon ") {
+                dump.icon = Some(rest.to_string());
+                in_screen = false;
             } else if let Some(rest) = line.strip_prefix("--- motion ") {
                 dump.motion = Some(rest.to_string());
                 in_screen = false;
@@ -1313,6 +1332,12 @@ impl Dump {
         }
         dump.screen = trim_screen(screen.into_iter());
         dump
+    }
+
+    /// A `key=value` field of the `--- icon` line (`kind`, `tile`, `coat`,
+    /// `window`, `launcher`).
+    pub fn icon_field(&self, key: &str) -> Option<&str> {
+        self.icon.as_deref()?.split(' ').find_map(|f| f.strip_prefix(key)?.strip_prefix('='))
     }
 
     /// A `key=value` field of the agent zone's `--- agent` line (values
@@ -1750,6 +1775,18 @@ pub fn self_test_dump() -> Result {
     ensure!(dump.spinners == ["tab=2", "zone=3"], "spinners {:?}", dump.spinners);
     ensure!(dump.motion.as_deref() == Some("running"), "motion {:?}", dump.motion);
     ensure!(dump.screen == ["hi"], "screen beside the spinners and motion {:?}", dump.screen);
+    // The icon line (`themed-app-icon`), before the motion line, ends the
+    // screen too.
+    let dump = Dump::parse(
+        "--- screen 2x1 mode TermMode(SHOW_CURSOR)\nhi\n\
+         --- icon kind=themed tile=#1a1b26,#111219 coat=#b5cbfa,#7aa2f7,#5069a0 window=none launcher=skipped:not-installed\n\
+         --- motion stopped\n",
+    );
+    ensure!(dump.screen == ["hi"], "screen before the icon line {:?}", dump.screen);
+    ensure!(dump.icon_field("kind") == Some("themed"), "icon kind {:?}", dump.icon);
+    ensure!(dump.icon_field("coat") == Some("#b5cbfa,#7aa2f7,#5069a0"), "icon coat {:?}", dump.icon);
+    ensure!(dump.icon_field("launcher") == Some("skipped:not-installed"), "icon launcher {:?}", dump.icon);
+    ensure!(dump.icon_field("window") == Some("none"), "icon window {:?}", dump.icon);
     ensure!(dump.pointer.is_none(), "no pointer line: {:?}", dump.pointer);
     ensure!(dump.feedback.is_none(), "no feedback line: {:?}", dump.feedback);
     for kind in ["copied", "pasted", "nothing-to-paste"] {

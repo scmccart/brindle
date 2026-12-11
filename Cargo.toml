@@ -40,6 +40,10 @@ shlex = "1.3"
 unicode-width = "0.2"
 raw-window-handle = "0.6"
 pulldown-cmark = { version = "0.13.6", default-features = false }
+# The app icon recoloured from the theme (`src/icon/model.rs`); already in
+# the lockfile through gpui, whose features apply. `usvg` and `tiny-skia`
+# come through its re-exports.
+resvg = { version = "0.49", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
