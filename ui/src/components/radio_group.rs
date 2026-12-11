@@ -20,6 +20,7 @@ use gpui::{
     SharedString, Styled, Window, div, prelude::FluentBuilder, rems,
 };
 
+use crate::a11y::{Assistive, Role, Semantic as _, Semantics, SetPosition};
 use crate::components::FocusRing;
 use crate::primitives::focus_visible::{focus_from_pointer, modality, shows_ring};
 use crate::primitives::hit_targets::HitTargetExt;
@@ -67,6 +68,7 @@ type OnChoose = Rc<dyn Fn(&SharedString, &mut Window, &mut App) + 'static>;
 #[derive(IntoElement)]
 pub struct RadioGroup {
     id: ElementId,
+    name: SharedString,
     focus: FocusHandle,
     items: Vec<RadioItem>,
     chosen: Option<SharedString>,
@@ -78,9 +80,18 @@ pub struct RadioGroup {
 type KeyNamer = Rc<dyn Fn(&SharedString) -> SharedString + 'static>;
 
 impl RadioGroup {
-    /// A group of `items`, its one stop `focus`.
-    pub fn new(id: impl Into<ElementId>, focus: &FocusHandle, items: Vec<RadioItem>) -> Self {
-        Self { id: id.into(), focus: focus.clone(), items, chosen: None, on_choose: None, hit_targets: None }
+    /// A group of `items`, its one stop `focus`, named `name` for
+    /// assistive technology (its field's label).
+    pub fn new(id: impl Into<ElementId>, name: impl Into<SharedString>, focus: &FocusHandle, items: Vec<RadioItem>) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            focus: focus.clone(),
+            items,
+            chosen: None,
+            on_choose: None,
+            hit_targets: None,
+        }
     }
 
     /// Records each row as a hit target under the name `name` gives its
@@ -104,9 +115,26 @@ impl RadioGroup {
     }
 }
 
+/// The group's node: Radix's `radiogroup`, named by its owner.
+pub fn radio_group_semantics(name: &SharedString) -> Semantics {
+    Semantics::new(Role::RadioGroup).name(name.clone())
+}
+
+/// A row's node: Radix's `radio`, named by its label, checked when chosen,
+/// at its place among `count` rows; the row the group's focus is on is the
+/// focused group's active descendant.
+pub fn radio_semantics(label: &SharedString, chosen: bool, focused: bool, ix: usize, count: usize) -> Semantics {
+    Semantics::new(Role::RadioButton)
+        .name(label.clone())
+        .checked(chosen)
+        .set(SetPosition::of_index(ix, count))
+        .active_descendant(focused)
+}
+
 impl RenderOnce for RadioGroup {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = cx.ui_theme();
+        let count = self.items.len();
         let enabled: Vec<bool> = self.items.iter().map(|item| !item.disabled).collect();
         let chosen_at = self.chosen.as_ref().and_then(|key| self.items.iter().position(|item| item.key == *key));
         let focused_at = radio_focused(&enabled, chosen_at);
@@ -140,7 +168,7 @@ impl RenderOnce for RadioGroup {
                 .flex_1()
                 .gap_1()
                 .min_w_0()
-                .child(div().text_size(rems(0.875)).font_weight(gpui::FontWeight::MEDIUM).child(item.label))
+                .child(div().text_size(rems(0.875)).font_weight(gpui::FontWeight::MEDIUM).child(item.label.clone()))
                 .when_some(item.description, |d, description| {
                     d.child(
                         div().text_size(rems(0.875)).text_color(t.muted_foreground).whitespace_normal().child(description),
@@ -148,7 +176,20 @@ impl RenderOnce for RadioGroup {
                 });
             let (focus, on_choose, key) = (self.focus.clone(), on_choose.clone(), item.key.clone());
             let name = self.hit_targets.as_ref().map(|name| name(&item.key));
+            let semantics = radio_semantics(&item.label, chosen, focused_at == Some(ix), ix, count);
+            let (assistive_choose, assistive_key) = (on_choose.clone(), item.key.clone());
+            // Keyed by the row's key, so its node keeps its identity when
+            // rows around it change.
             div()
+                .id(ElementId::Name(format!("radio-{}", item.key).into()))
+                .semantics(&semantics)
+                // Assistive technology's click chooses the row, as space on
+                // it does.
+                .when(!item.disabled, |d| {
+                    d.when_some(assistive_choose, |d, on_choose| {
+                        d.on_assistive(Assistive::Click, move |window, cx| on_choose(&assistive_key, window, cx))
+                    })
+                })
                 .debug_selector(move || selector.to_string())
                 .flex()
                 .items_start()
@@ -171,6 +212,7 @@ impl RenderOnce for RadioGroup {
         let on_key = self.on_choose;
         div()
             .id(self.id)
+            .semantics(&radio_group_semantics(&self.name))
             .debug_selector(|| "radio-group".into())
             .track_focus(&self.focus)
             .flex()
@@ -223,6 +265,16 @@ mod tests {
         assert_eq!(radio_focused(&enabled, Some(1)), Some(0), "a disabled choice focuses the first");
     }
 
+    #[test]
+    fn rows_are_radios_at_their_place_in_a_named_group() {
+        use crate::a11y::Checked;
+        assert_eq!(radio_group_semantics(&"Shell".into()).name.as_deref(), Some("Shell"));
+        let s = radio_semantics(&"fish".into(), true, true, 1, 3);
+        assert_eq!((s.role, s.name.as_deref(), s.state.checked), (Role::RadioButton, Some("fish"), Some(Checked::On)));
+        assert_eq!((s.set, s.active_descendant), (SetPosition::new(2, 3), true));
+        assert_eq!(radio_semantics(&"bash".into(), false, false, 0, 3).state.checked, Some(Checked::Off));
+    }
+
     struct Host {
         focus: FocusHandle,
         chosen: Option<SharedString>,
@@ -247,7 +299,7 @@ mod tests {
                 .to_vec();
             let log = self.log.clone();
             let this = cx.weak_entity();
-            div().w(px(300.)).child(RadioGroup::new("group", &self.focus, items).chosen(self.chosen.clone()).on_choose(
+            div().w(px(300.)).child(RadioGroup::new("group", "Choice", &self.focus, items).chosen(self.chosen.clone()).on_choose(
                 move |key, _, cx| {
                     log.borrow_mut().push(key.clone());
                     let key = key.clone();
@@ -299,7 +351,7 @@ mod tests {
                 disabled: false,
             };
             let choices = crate::Confirmation::new("login", "Log in to continue", crate::ConfirmationState::Requested)
-                .child(RadioGroup::new("group", &self.0, vec![item]));
+                .child(RadioGroup::new("group", "Login method", &self.0, vec![item]));
             // The gallery's place for it: a fixed-width column in a row.
             div().flex().child(div().w(px(380.)).flex().flex_col().child(choices))
         }

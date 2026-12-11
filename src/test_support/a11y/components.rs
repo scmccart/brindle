@@ -1,0 +1,231 @@
+//! The tree facts that belong to `brindle-ui`'s components, pinned over a
+//! small view composing them (design decision 9: `brindle-ui` has no JSON
+//! parser of its own, `ports R3`).
+//!
+//! gpui 0.3.0 can't send an assistive action to a test window
+//! (`Window::handle_a11y_action` is crate-private), so an action is checked
+//! by what the node offers: a component's own listener adds `Expand`,
+//! `Collapse` and `ShowContextMenu`, and a disabled control's missing
+//! listener leaves `Click` off. What the listener runs is the keyboard
+//! path, which the components' own tests drive.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use brindle_ui::a11y::Role;
+use gpui::{
+    AnyElement, App, Context, Entity, FocusHandle, IntoElement, ParentElement as _, Render, Styled as _,
+    TestAppContext, VisualTestContext, Window, div,
+};
+
+use super::{A11yTree, activate};
+
+type Build = Box<dyn Fn(&Handles, &mut Window, &mut App) -> AnyElement>;
+
+/// Focus handles a view's controls can take, made once.
+pub struct Handles {
+    pub a: FocusHandle,
+    pub b: FocusHandle,
+    pub c: FocusHandle,
+}
+
+/// A view drawing what `build` returns, with the state the test sets in
+/// `state`.
+pub struct Host {
+    pub handles: Handles,
+    build: Build,
+}
+
+impl Render for Host {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child((self.build)(&self.handles, window, cx))
+    }
+}
+
+/// A window drawing `build`, its tree active.
+pub fn open(
+    build: impl Fn(&Handles, &mut Window, &mut App) -> AnyElement + 'static,
+) -> (Entity<Host>, &'static mut VisualTestContext) {
+    let app: TestAppContext = crate::agent::test_support::app();
+    let app = Box::leak(Box::new(app));
+    let (host, cx) = app.add_window_view(|_, cx| Host {
+        handles: Handles { a: cx.focus_handle(), b: cx.focus_handle(), c: cx.focus_handle() },
+        build: Box::new(build),
+    });
+    let cx: &'static mut VisualTestContext = Box::leak(Box::new(cx.clone()));
+    activate(cx);
+    (host, cx)
+}
+
+/// Shared state a test changes between frames.
+pub fn shared<T>(value: T) -> Rc<RefCell<T>> {
+    Rc::new(RefCell::new(value))
+}
+
+/// Redraws `host` and reads the tree.
+pub fn redraw(host: &Entity<Host>, cx: &mut VisualTestContext) -> A11yTree {
+    cx.update(|_, cx| host.update(cx, |_, cx| cx.notify()));
+    A11yTree::read(cx)
+}
+
+mod controls {
+    use super::*;
+    use brindle_ui::{Button, Icon, Toggle};
+
+    /// A button labelled `Save` is a button node named `Save` that offers
+    /// a click; an icon-only one is named by its owner's name; a disabled
+    /// one offers no click, so an assistive click on it runs nothing.
+    #[test]
+    fn buttons_are_named_and_offer_a_click_while_enabled() {
+        let (_, cx) = open(|_, _, _| {
+            div()
+                .child(Button::new("save", "Save").on_click(|_, _, _| {}))
+                .child(Button::icon_only("close", Icon::X, "Close").on_click(|_, _, _| {}))
+                .child(Button::new("off", "Off").disabled(true).on_click(|_, _, _| {}))
+                .into_any_element()
+        });
+        let tree = A11yTree::read(cx);
+        assert!(tree.find(Role::Button, "Save").offers("Click"));
+        assert!(tree.find(Role::Button, "Close").offers("Click"));
+        assert!(!tree.find(Role::Button, "Off").offers("Click"));
+    }
+
+    /// A pressed toggle reads pressed; an unpressed one doesn't.
+    #[test]
+    fn a_pressed_toggle_reads_pressed() {
+        let (_, cx) = open(|_, _, _| {
+            div()
+                .child(Toggle::icon_only("bold", Icon::Check, "Bold").pressed(true).on_click(|_, _, _| {}))
+                .child(Toggle::new("case", "Aa").name("Match case").on_click(|_, _, _| {}))
+                .into_any_element()
+        });
+        let tree = A11yTree::read(cx);
+        assert_eq!(tree.find(Role::Button, "Bold").checked(), Some(true));
+        assert_eq!(tree.find(Role::Button, "Match case").checked(), Some(false));
+    }
+}
+
+mod checkable {
+    use super::*;
+    use brindle_ui::{Checkbox, RadioGroup, RadioItem, Switch};
+    use gpui::SharedString;
+
+    /// A switch turned on reads checked on the next frame.
+    #[test]
+    fn a_switch_turned_on_reads_checked() {
+        let on = shared(false);
+        let state = on.clone();
+        let (host, cx) = open(move |_, _, _| {
+            let (state, checked) = (state.clone(), *state.borrow());
+            Switch::new("run", "Run commands", checked)
+                .on_click(move |value: &bool, _, _| *state.borrow_mut() = *value)
+                .into_any_element()
+        });
+        assert_eq!(A11yTree::read(cx).find(Role::Switch, "Run commands").checked(), Some(false));
+        *on.borrow_mut() = true;
+        assert_eq!(redraw(&host, cx).find(Role::Switch, "Run commands").checked(), Some(true));
+    }
+
+    /// Focus moving from a switch to a checkbox (as Tab moves it: the
+    /// owner's `FocusStops` focus the next handle) makes the tree's focused
+    /// node the checkbox's.
+    #[test]
+    fn focus_on_a_checkbox_focuses_its_node() {
+        let (host, cx) = open(|handles, _, _| {
+            div()
+                .child(Switch::new("first", "First", false).focus(&handles.a).on_click(|_, _, _| {}))
+                .child(Checkbox::new("second", "Second", true).focus(&handles.b).on_click(|_, _, _| {}))
+                .into_any_element()
+        });
+        for pick in [|h: &Handles| h.a.clone(), |h: &Handles| h.b.clone()] {
+            cx.update(|window, cx| {
+                let handle = pick(&host.read(cx).handles);
+                window.focus(&handle, cx);
+            });
+        }
+        let tree = A11yTree::read(cx);
+        let focused = tree.focused().expect("a focused node");
+        assert!(focused.is(Role::CheckBox), "focused {focused:?}");
+        assert_eq!((focused.name(), focused.checked()), ("Second", Some(true)));
+    }
+
+    /// A radio group is a named group of radios, the chosen one checked,
+    /// each at its place, the focused one the group's active descendant.
+    #[test]
+    fn radio_rows_read_their_place_and_choice() {
+        let item = |key: &str| RadioItem { key: key.to_string().into(), label: key.to_string().into(), description: None, disabled: false };
+        let (host, cx) = open(move |handles, _, _| {
+            RadioGroup::new("group", "Login method", &handles.c, vec![item("google"), item("key"), item("device")])
+                .chosen(Some(SharedString::from("key")))
+                .on_choose(|_, _, _| {})
+                .into_any_element()
+        });
+        cx.update(|window, cx| {
+            let handle = host.read(cx).handles.c.clone();
+            window.focus(&handle, cx);
+        });
+        let tree = A11yTree::read(cx);
+        let group = tree.find(Role::RadioGroup, "Login method");
+        assert_eq!(tree.focused().map(|node| node.key.clone()), Some(group.key.clone()));
+        let key = tree.find(Role::RadioButton, "key");
+        assert_eq!((key.checked(), key.set()), (Some(true), Some((2, 3))));
+        assert_eq!(tree.find(Role::RadioButton, "google").checked(), Some(false));
+        assert_eq!(tree.active_descendant().map(|node| node.name().to_string()), Some("key".into()));
+    }
+}
+
+mod tabs {
+    use super::*;
+    use brindle_ui::{TabList, TabTrigger};
+
+    /// The second of three triggers active reads position 2 of 3,
+    /// selected, the others not; the list is named and horizontal; a
+    /// closable trigger's close button is named for it; with a menu
+    /// handler a trigger offers its context menu.
+    #[test]
+    fn the_active_trigger_is_selected_at_its_place() {
+        let (_, cx) = open(|handles, _, _| {
+            TabList::new("tabs")
+                .name("Tabs")
+                .focus(&handles.a)
+                .active(1)
+                .children(["bash", "build", "logs"].map(|label| TabTrigger::new(label, label).closable(true)))
+                .on_activate(|_, _, _| {})
+                .on_close(|_, _, _| {})
+                .on_context_menu(|_, _, _| {})
+                .into_any_element()
+        });
+        let tree = A11yTree::read(cx);
+        let list = tree.find(Role::TabList, "Tabs");
+        assert_eq!(list.orientation.as_deref(), Some("Horizontal"));
+        let build = tree.find(Role::Tab, "build");
+        assert_eq!((build.selected, build.set()), (Some(true), Some((2, 3))));
+        let bash = tree.find(Role::Tab, "bash");
+        assert_eq!((bash.selected, bash.set()), (Some(false), Some((1, 3))));
+        assert!(build.offers("ShowContextMenu") && build.offers("Click"));
+        assert_eq!(tree.parent_of(build).map(|node| node.key.clone()), Some(list.key.clone()));
+        // The active trigger's close button shows, named for its tab.
+        tree.find(Role::Button, "Close build");
+    }
+
+    /// Focus on the list reports the active trigger as its active
+    /// descendant, where the list's focus rests.
+    #[test]
+    fn focus_on_the_list_rests_on_the_active_trigger() {
+        let (host, cx) = open(|handles, _, _| {
+            TabList::new("tabs")
+                .name("Tabs")
+                .focus(&handles.a)
+                .active(2)
+                .children(["bash", "build", "logs"].map(|label| TabTrigger::new(label, label)))
+                .into_any_element()
+        });
+        cx.update(|window, cx| {
+            let handle = host.read(cx).handles.a.clone();
+            window.focus(&handle, cx);
+        });
+        let tree = A11yTree::read(cx);
+        assert_eq!(tree.focused().map(|node| node.name().to_string()), Some("Tabs".into()));
+        assert_eq!(tree.active_descendant().map(|node| node.name().to_string()), Some("logs".into()));
+    }
+}

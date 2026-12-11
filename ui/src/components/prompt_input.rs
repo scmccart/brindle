@@ -485,7 +485,7 @@ impl PromptInput {
             DropdownMenu::new(
                 |_, _, _| {
                     div().debug_selector(|| "prompt-add".into()).child(
-                        Button::icon_only("prompt-add", Icon::Plus)
+                        Button::icon_only("prompt-add", Icon::Plus, ADD)
                             .variant(ButtonVariant::Outline)
                             .size(ButtonSize::IconSm)
                             .rounded_full()
@@ -1078,7 +1078,11 @@ impl PromptInput {
             PromptStatus::Submitted => Icon::LoaderCircle,
             PromptStatus::Streaming => Icon::Square,
         };
-        let mut button = Button::icon_only("prompt-submit", icon)
+        let name = match self.status {
+            PromptStatus::Streaming => "Stop",
+            PromptStatus::Ready | PromptStatus::Submitted | PromptStatus::Disabled => "Send",
+        };
+        let mut button = Button::icon_only("prompt-submit", icon, name)
             .size(ButtonSize::IconSm)
             .rounded_full()
             .disabled(request.is_none())
@@ -1104,22 +1108,22 @@ impl PromptInput {
     }
 
     fn queue_row(&self, queued: &Queued, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let row_button = |id: &'static str, icon: Icon| {
-            Button::icon_only(id, icon).variant(ButtonVariant::Ghost).size(ButtonSize::IconXs)
+        let row_button = |id: &'static str, icon: Icon, name: &'static str| {
+            Button::icon_only(id, icon, name).variant(ButtonVariant::Ghost).size(ButtonSize::IconXs)
         };
         let emit = |event: PromptInputEvent| cx.listener(move |_, _, _, cx| cx.emit(event.clone()));
         let buttons: Vec<gpui::AnyElement> = match queued {
             Queued::Waiting { .. } => vec![self.named(
                 PromptTarget::Remove,
                 div().debug_selector(|| "prompt-queue-remove".into()).child(
-                    row_button("prompt-queue-remove", Icon::X)
+                    row_button("prompt-queue-remove", Icon::X, "Remove queued prompt")
                         .focus(&self.remove_handle)
                         .tooltip_for("Remove queued prompt", None)
                         .on_click(emit(PromptInputEvent::RemoveQueued)),
                 ),
             )],
             Queued::Held { resend, .. } => {
-                let resend_button = row_button("prompt-queue-resend", Icon::Send);
+                let resend_button = row_button("prompt-queue-resend", Icon::Send, "Send again");
                 let resend = match resend {
                     Resend::Available => div()
                         .id("prompt-queue-resend-frame")
@@ -1146,7 +1150,7 @@ impl PromptInput {
                     self.named(
                         PromptTarget::Discard,
                         div().debug_selector(|| "prompt-queue-discard".into()).child(
-                            row_button("prompt-queue-discard", Icon::X)
+                            row_button("prompt-queue-discard", Icon::X, "Discard")
                                 .focus(&self.discard_handle)
                                 .tooltip_for("Discard", None)
                                 .on_click(emit(PromptInputEvent::RemoveQueued)),
@@ -1174,7 +1178,7 @@ impl PromptInput {
     fn attachment_row(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let items = self.attachments.iter().enumerate().map(|(ix, item)| {
             let key = item.key.clone();
-            let remove = Button::icon_only(gpui::ElementId::NamedInteger("prompt-attachment-remove".into(), ix as u64), Icon::X)
+            let remove = Button::icon_only(gpui::ElementId::NamedInteger("prompt-attachment-remove".into(), ix as u64), Icon::X, "Remove attachment")
                 .variant(ButtonVariant::Ghost)
                 .size(ButtonSize::IconXs)
                 .tooltip_for("Remove attachment", None)

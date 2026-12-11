@@ -8,6 +8,7 @@
 // (`server::client::real_core`) skips for `built-helpers`.
 #[path = "../../remote-agent/tests/support/capability.rs"]
 pub mod capability;
+pub mod a11y;
 mod dir;
 #[cfg(unix)]
 mod exec;

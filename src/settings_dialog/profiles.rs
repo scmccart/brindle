@@ -2091,7 +2091,7 @@ impl SettingsDialog {
                                     .hit_target(part("value")),
                             )
                             .child(
-                                Button::icon_only(("profile-option-remove", id.get()), Icon::X)
+                                Button::icon_only(("profile-option-remove", id.get()), Icon::X, "Remove option")
                                     .variant(ButtonVariant::Ghost)
                                     .size(ButtonSize::IconSm)
                                     .focus(&inputs.remove)
@@ -2147,7 +2147,7 @@ impl SettingsDialog {
             .items_center()
             .gap_2()
             .child(
-                Switch::new("profile-terminals", editor.terminals())
+                Switch::new("profile-terminals", Field::Terminals.label(), editor.terminals())
                     .focus(&self.terminals_handle)
                     .on_click(cx.listener(move |this, _: &bool, window, cx| toggle(this, window, cx)))
                     .hit_target(field_name(Field::Terminals.label())),
@@ -2181,7 +2181,7 @@ impl SettingsDialog {
             .items_center()
             .gap_2()
             .child(
-                Switch::new("profile-connect-at-launch", editor.connect_at_launch())
+                Switch::new("profile-connect-at-launch", Field::ConnectAtLaunch.label(), editor.connect_at_launch())
                     .focus(&self.connect_handle)
                     .on_click(cx.listener(move |this, _: &bool, window, cx| toggle(this, window, cx)))
                     .hit_target(field_name(Field::ConnectAtLaunch.label())),
@@ -2218,7 +2218,7 @@ impl SettingsDialog {
             .items_center()
             .gap_2()
             .child(
-                Checkbox::new("profile-default", editor.is_default())
+                Checkbox::new("profile-default", Field::Default.label(), editor.is_default())
                     .disabled(locked)
                     .focus(&self.default_handle)
                     .on_click(cx.listener(move |this, _: &bool, window, cx| toggle(this, window, cx)))

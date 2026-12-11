@@ -16,9 +16,10 @@
 
 use gpui::{
     App, ElementId, FocusHandle, InteractiveElement, IntoElement, MouseButton, ParentElement, Refineable, RenderOnce,
-    StyleRefinement, Styled, Window, div, prelude::FluentBuilder, transparent_black,
+    SharedString, StyleRefinement, Styled, Window, div, prelude::FluentBuilder, transparent_black,
 };
 
+use crate::a11y::{Role, Semantic as _, Semantics};
 use crate::components::checkbox::{ToggleHandler, click_key, toggle_request, toggles};
 use crate::components::{DISABLED_OPACITY, FocusRing, SWITCH_KEYS, activates, inert_press, interaction};
 use crate::primitives::focus_visible::{focus_from_pointer, modality, shows_ring};
@@ -32,6 +33,7 @@ use crate::theme::ActiveTheme;
 #[derive(IntoElement)]
 pub struct Switch {
     id: ElementId,
+    name: SharedString,
     checked: bool,
     disabled: bool,
     focus: Option<FocusHandle>,
@@ -40,11 +42,13 @@ pub struct Switch {
 }
 
 impl Switch {
-    /// A switch showing `checked`. `id` is the element id gpui tracks
-    /// clicks by, unique among the controls of one parent.
-    pub fn new(id: impl Into<ElementId>, checked: bool) -> Self {
+    /// A switch showing `checked`, named `name` for assistive technology
+    /// (its field's label: gpui has no labelled-by). `id` is the element id
+    /// gpui tracks clicks by, unique among the controls of one parent.
+    pub fn new(id: impl Into<ElementId>, name: impl Into<SharedString>, checked: bool) -> Self {
         Self {
             id: id.into(),
+            name: name.into(),
             checked,
             disabled: false,
             focus: None,
@@ -85,8 +89,14 @@ impl Styled for Switch {
     }
 }
 
+/// A switch's node: Radix's `switch`, named by its owner, checked or not.
+pub fn switch_semantics(name: &SharedString, checked: bool) -> Semantics {
+    Semantics::new(Role::Switch).name(name.clone()).checked(checked)
+}
+
 impl RenderOnce for Switch {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let semantics = switch_semantics(&self.name, self.checked);
         let t = &cx.ui_theme();
         let (ring, ring_color) = (t.ring, focus_ring(t));
         let style = switch_style(self.checked, t);
@@ -98,6 +108,7 @@ impl RenderOnce for Switch {
         // border border-transparent; the thumb is size-4 rounded-full.
         let mut switch = div()
             .id(self.id)
+            .semantics(&semantics)
             .flex()
             .flex_none()
             .items_center()

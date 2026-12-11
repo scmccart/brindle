@@ -1908,7 +1908,7 @@ impl AgentView {
                 // G1: a questionnaire, a radio group of the methods (one
                 // stop), then `Log in`, available once one is chosen.
                 let chosen = self.login_choice.clone();
-                let group = RadioGroup::new("agent-login-methods", &self.login_group, login_items(methods))
+                let group = RadioGroup::new("agent-login-methods", "Login method", &self.login_group, login_items(methods))
                     .hit_targets(|id| hit_name(AgentStop::Login(id.to_string())))
                     .chosen(chosen.clone())
                     .on_choose(move |id, _, cx| {
@@ -2316,7 +2316,7 @@ fn block_element(
     // continuing a long table or list as its rows or items are.
     let (gap, part) = (part_gap(block), block.part);
     let message = |view: WeakEntity<AgentView>, from: MessageFrom, content: gpui::AnyElement| {
-        let copy = Button::icon_only(id("copy"), Icon::Copy)
+        let copy = Button::icon_only(id("copy"), Icon::Copy, "Copy")
             .variant(ButtonVariant::Ghost)
             .size(ButtonSize::IconXs)
             .tooltip_for("Copy", None)

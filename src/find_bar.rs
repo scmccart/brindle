@@ -369,28 +369,30 @@ impl TerminalView {
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .child(control)
         };
-        let toggle = |id: &'static str, label: &'static str, on: bool| {
-            Toggle::new(id, label).size(ToggleSize::Sm).pressed(on)
+        // Each control is named by its tooltip's text: `Aa` and `.*` name
+        // nothing to a screen reader.
+        let toggle = |id: &'static str, label: &'static str, name: &'static str, on: bool| {
+            Toggle::new(id, label).name(name).size(ToggleSize::Sm).pressed(on)
         };
-        let button = |id: &'static str, icon: Icon| {
-            Button::icon_only(id, icon).variant(ButtonVariant::Ghost).size(ButtonSize::IconXs)
+        let button = |id: &'static str, icon: Icon, name: &'static str| {
+            Button::icon_only(id, icon, name).variant(ButtonVariant::Ghost).size(ButtonSize::IconXs)
         };
 
-        let case = toggle("find-case", "Aa", bar.options.case_sensitive)
+        let case = toggle("find-case", "Aa", "Match case", bar.options.case_sensitive)
             .tooltip_with(tip("Match case", Box::new(FindToggleCase)))
             .on_click(cx.listener(|this, _, w, cx| this.find_toggle_case(&FindToggleCase, w, cx)));
-        let regex = toggle("find-regex", ".*", bar.options.regex)
+        let regex = toggle("find-regex", ".*", "Regular expression", bar.options.regex)
             .tooltip_with(tip("Regular expression", Box::new(FindToggleRegex)))
             .on_click(cx.listener(|this, _, w, cx| this.find_toggle_regex(&FindToggleRegex, w, cx)));
         // Next is up, towards older output (`find_next`), so it is the up
         // arrow; previous is down.
-        let next = button("find-up", Icon::ArrowUp)
+        let next = button("find-up", Icon::ArrowUp, "Next match")
             .tooltip_with(tip("Next match", Box::new(FindNext)))
             .on_click(cx.listener(|this, _, _, cx| this.step_match(Step::Up, cx)));
-        let previous = button("find-down", Icon::ArrowDown)
+        let previous = button("find-down", Icon::ArrowDown, "Previous match")
             .tooltip_with(tip("Previous match", Box::new(FindPrevious)))
             .on_click(cx.listener(|this, _, _, cx| this.step_match(Step::Down, cx)));
-        let close = button("find-close", Icon::X)
+        let close = button("find-close", Icon::X, "Close find bar")
             .tooltip_with(tip("Close", Box::new(FindClose)))
             .on_click(cx.listener(|this, _, w, cx| this.close_find_bar(w, cx)));
 

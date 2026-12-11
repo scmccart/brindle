@@ -163,7 +163,7 @@ impl RenderOnce for Plan {
             line = line.on_toggle(move |open, window, cx| on_toggle(open, window, cx));
         }
         if let Some(on_dismiss) = self.on_dismiss {
-            let button = Button::icon_only(ElementId::NamedChild(Arc::new(self.id.clone()), "dismiss".into()), Icon::X)
+            let button = Button::icon_only(ElementId::NamedChild(Arc::new(self.id.clone()), "dismiss".into()), Icon::X, DISMISS_PLAN)
                 .variant(ButtonVariant::Ghost)
                 .size(ButtonSize::IconXs)
                 .tooltip_for(DISMISS_PLAN, None)

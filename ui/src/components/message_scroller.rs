@@ -785,7 +785,7 @@ impl Render for MessageScroller {
             )
             .children((self.follow == Follow::Away).then(|| {
                 div().absolute().bottom_4().left_0().right_0().flex().justify_center().child(
-                    Button::icon_only("message-scroller-end", Icon::ArrowDown)
+                    Button::icon_only("message-scroller-end", Icon::ArrowDown, "Scroll to bottom")
                         .variant(ButtonVariant::Outline)
                         .size(ButtonSize::IconSm)
                         .rounded_full()

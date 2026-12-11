@@ -136,7 +136,7 @@ impl RenderOnce for Sheet {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = cx.ui_theme();
         let (on_overlay, on_escape, on_button) = (self.on_close.clone(), self.on_close.clone(), self.on_close);
-        let close = Button::icon_only("ui-sheet-close", Icon::X)
+        let close = Button::icon_only("ui-sheet-close", Icon::X, CLOSE_SHEET)
             .variant(ButtonVariant::Ghost)
             .size(ButtonSize::IconSm)
             .when_some(self.close_focus.as_ref(), |button, handle| button.focus(handle))

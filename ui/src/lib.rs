@@ -10,6 +10,7 @@
 
 use gpui::App;
 
+pub mod a11y;
 pub mod actions;
 pub mod components;
 pub mod filter;

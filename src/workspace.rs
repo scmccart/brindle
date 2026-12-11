@@ -54,7 +54,7 @@ use crate::settings::Zoom;
 use crate::motion::Motion;
 use brindle_ui::{
     ActiveFont as _, ActiveTheme as _, Button, ButtonSize, ButtonVariant, ContextMenu, DropdownMenu, EdgeBar, HitTargetExt as _, Icon, ItemKey,
-    MenuEntry, MenuEvent, MenuItem, LEGIBLE_ICON_STROKE, Modality, Overlay as UiOverlay, Spinner, TabActivate, TabContextMenu, TabList,
+    MenuEntry, MenuEvent, MenuItem, LEGIBLE_ICON_STROKE, Modality, Overlay as UiOverlay, Spinner, TabActivate, TabContextMenu, TabList, TabMenuVia,
     TabMove, TabPart, TabTrigger,
     TabWidth, TextInput, Tokens, Tooltip, TooltipFor as _, button_style, entry_keyed,
 };
@@ -3213,7 +3213,12 @@ impl Workspace {
             // `caption` element is, so the system menu doesn't open either.)
             .on_context_menu(cx.listener(|this, request: &TabContextMenu, window, cx| {
                 if let Some(id) = this.tabs.get(request.index).map(|tab| tab.id) {
-                    this.open_tab_menu_at(id, request.event.position, Some(&request.event), window, cx);
+                    match &request.via {
+                        TabMenuVia::Press(event) => this.open_tab_menu_at(id, event.position, Some(event), window, cx),
+                        // Assistive technology's request: below the tab,
+                        // as `OpenTabMenu` opens the active tab's.
+                        TabMenuVia::Assistive(face) => this.open_tab_menu_at(id, face.bottom_left(), None, window, cx),
+                    }
                 }
             }))
             .on_trigger_bounds({
@@ -3248,7 +3253,7 @@ impl Workspace {
                 })
                 .child(control)
         };
-        let new_tab = strip_button("new-tab", Icon::Plus, tokens.muted_foreground)
+        let new_tab = strip_button("new-tab", Icon::Plus, "New tab", tokens.muted_foreground)
             .tooltip_with(tip("New tab", Box::new(NewTab)))
             .on_click(cx.listener(|this, _, window, cx| this.new_tab(&NewTab, window, cx)));
         // `⌄` is the profile menu's trigger: the dropdown opens on the
@@ -3387,7 +3392,7 @@ impl Workspace {
     /// the line's own colour, since the line is drawn in the tab's theme.
     fn render_dismiss_notices(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let focus = self.focus_handle.clone();
-        let button = Button::icon_only("dismiss-notices", Icon::X)
+        let button = Button::icon_only("dismiss-notices", Icon::X, "Dismiss")
             .variant(ButtonVariant::Ghost)
             .size(ButtonSize::IconXs)
             .text_color(theme.foreground.hsla())
@@ -3666,8 +3671,8 @@ fn tab_menu_rows(ix: usize, count: usize) -> Vec<ActionRow> {
 /// One of the strip's buttons (new tab, the profile chevron): a ghost
 /// `IconSm` button in `color` whose 16px icon is stroked at least
 /// [`LEGIBLE_ICON_STROKE`] wide (the spec's "Strip icons are legible").
-fn strip_button(id: &'static str, icon: Icon, color: Hsla) -> Button {
-    Button::icon_only(id, icon)
+fn strip_button(id: &'static str, icon: Icon, name: &'static str, color: Hsla) -> Button {
+    Button::icon_only(id, icon, name)
         .variant(ButtonVariant::Ghost)
         .size(ButtonSize::IconSm)
         .icon_min_stroke(LEGIBLE_ICON_STROKE)
@@ -3722,7 +3727,7 @@ fn menu_item_name(ix: usize) -> SharedString {
 fn profile_menu_trigger(focus: FocusHandle) -> impl Fn(bool, &mut Window, &mut App) -> Button + 'static {
     move |_open, _, cx| {
         let focus = focus.clone();
-        strip_button("profiles", Icon::ChevronDown, cx.ui_theme().muted_foreground)
+        strip_button("profiles", Icon::ChevronDown, "New tab from profile…", cx.ui_theme().muted_foreground)
             .tooltip_with(move |window, _| {
                 Tooltip::new("New tab from profile…").shortcut_opt(shortcut(&OpenProfilePicker, &focus, window))
             })

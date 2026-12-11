@@ -31,7 +31,7 @@ use brindle_ui::{
     Badge, ContextMenu, ContextMenuTarget, Dialog, Dismiss, DropdownMenu, EdgeBar, FocusScope, FocusStops, Icon, Input, ItemKey, Kbd,
     MenuEntry, MenuEvent, MenuItem, Modality, Overlay, Popover, PopoverContent, Select, SelectEvent, SelectOption,
     Separator,
-    Switch, TabActivate, TabContextMenu, TabList, TabMove, TabTrigger, TabWidth, TextInput, Toggle, ToggleSize,
+    Switch, TabActivate, TabContextMenu, TabList, TabMenuVia, TabMove, TabTrigger, TabWidth, TextInput, Toggle, ToggleSize,
     ThemeScope, ToggleVariant, Tokens, Tooltip, TooltipFor, UiTheme,
 };
 use brindle_ui::{
@@ -643,7 +643,7 @@ fn render_demo_item(item: &DemoItem, ix: usize) -> gpui::AnyElement {
             let message = Message::text(("demo-message", ix), *from, text.clone()).part(*part);
             let message = match (from, part) {
                 (MessageFrom::Assistant, BubblePart::Whole | BubblePart::Last) => message.action(
-                    Button::icon_only(("demo-copy", ix), Icon::Copy)
+                    Button::icon_only(("demo-copy", ix), Icon::Copy, "Copy")
                         .variant(ButtonVariant::Ghost)
                         .size(ButtonSize::IconXs)
                         .tooltip_for("Copy", None),
@@ -1247,7 +1247,7 @@ impl Gallery {
             .child(div().text_size(px(20.)).font_weight(gpui::FontWeight::SEMIBOLD).child("brindle-ui gallery"))
             .child(
                 div().flex().items_center().gap_2().child(label("Dark", cx)).child(recorded(
-                    Switch::new("theme", self.dark)
+                    Switch::new("theme", "Dark", self.dark)
                         .focus(&self.handle("theme"))
                         .on_click(cx.listener(|this, dark: &bool, _, cx| this.set_dark(*dark, cx))),
                     "theme",
@@ -1371,7 +1371,7 @@ impl Gallery {
                 let name = Self::button_name(variant, size);
                 let id: SharedString = name.clone().into();
                 let button = match size {
-                    ButtonSize::Icon | ButtonSize::IconSm | ButtonSize::IconXs => Button::icon_only(id, Icon::Check),
+                    ButtonSize::Icon | ButtonSize::IconSm | ButtonSize::IconXs => Button::icon_only(id, Icon::Check, "Confirm"),
                     _ => Button::new(id, format!("{size:?}")),
                 };
                 row = row.child(button.variant(variant).size(size).focus(&self.handle(&name)).on_click(self.count(&name)));
@@ -1399,7 +1399,7 @@ impl Gallery {
                         .focus(&self.handle("icon-label"))
                         .on_click(self.count("icon-label")),
                 )
-                .child(Button::icon_only("icon-x", Icon::X).variant(ButtonVariant::Ghost))
+                .child(Button::icon_only("icon-x", Icon::X, "Close").variant(ButtonVariant::Ghost))
                 .child(Button::new("link", "Learn more").variant(ButtonVariant::Link)),
         )
     }
@@ -1413,14 +1413,14 @@ impl Gallery {
             let name = format!("size:{size:?}");
             sizes = sizes
                 .child(recorded(
-                    Button::icon_only(SharedString::from(name.clone()), Icon::Plus)
+                    Button::icon_only(SharedString::from(name.clone()), Icon::Plus, "Add")
                         .variant(ButtonVariant::Outline)
                         .size(size),
                     &name,
                     &self.records,
                 ))
                 .child(
-                    Button::icon_only(SharedString::from(format!("size-ghost:{size:?}")), Icon::ArrowDown)
+                    Button::icon_only(SharedString::from(format!("size-ghost:{size:?}")), Icon::ArrowDown, "Scroll down")
                         .variant(ButtonVariant::Ghost)
                         .size(size),
                 );
@@ -1514,7 +1514,7 @@ impl Gallery {
                     .gap_4()
                     .child(label("Checkbox", cx))
                     .child(recorded(
-                        Checkbox::new("checkbox", self.checked)
+                        Checkbox::new("checkbox", "Checkbox", self.checked)
                             .focus(&self.handle("checkbox"))
                             .on_click(cx.listener(|this, checked: &bool, _, cx| {
                                 this.checked = *checked;
@@ -1524,14 +1524,14 @@ impl Gallery {
                         &self.records,
                     ))
                     .child(recorded(
-                        Checkbox::new("checkbox-off", true)
+                        Checkbox::new("checkbox-off", "Disabled checkbox", true)
                             .disabled(true)
                             .focus(&self.handle("checkbox-off"))
                             .on_click(self.count_toggle("checkbox-off")),
                         "checkbox-off",
                         &self.records,
                     ))
-                    .child(Checkbox::new("checkbox-off-unchecked", false).disabled(true)),
+                    .child(Checkbox::new("checkbox-off-unchecked", "Disabled unchecked checkbox", false).disabled(true)),
             )
             .child(
                 div()
@@ -1540,15 +1540,15 @@ impl Gallery {
                     .gap_4()
                     .child(label("Switch", cx))
                     .child(
-                        Switch::new("switch", self.switched)
+                        Switch::new("switch", "Switch", self.switched)
                             .focus(&self.handle("switch"))
                             .on_click(cx.listener(|this, on: &bool, _, cx| {
                                 this.switched = *on;
                                 cx.notify();
                             })),
                     )
-                    .child(Switch::new("switch-off", true).disabled(true).focus(&self.handle("switch-off")))
-                    .child(Switch::new("switch-off-unchecked", false).disabled(true)),
+                    .child(Switch::new("switch-off", "Disabled switch", true).disabled(true).focus(&self.handle("switch-off")))
+                    .child(Switch::new("switch-off-unchecked", "Disabled unchecked switch", false).disabled(true)),
             )
     }
 
@@ -1591,7 +1591,7 @@ impl Gallery {
                     ))
                     .child({
                         let name = format!("toggle-icon:{variant:?}:{size:?}");
-                        Toggle::icon_only(SharedString::from(name.clone()), Icon::Check)
+                        Toggle::icon_only(SharedString::from(name.clone()), Icon::Check, "Done")
                             .variant(variant)
                             .size(size)
                             .pressed(self.is_pressed(&name))
@@ -1633,7 +1633,7 @@ impl Gallery {
             .child(label("Tooltips", cx))
             .child(recorded(
                 // As a tab strip's new-tab button: a legible stroke.
-                Button::icon_only("tip-new", Icon::Plus)
+                Button::icon_only("tip-new", Icon::Plus, "New tab")
                     .variant(ButtonVariant::Ghost)
                     .size(ButtonSize::IconSm)
                     .icon_min_stroke(brindle_ui::LEGIBLE_ICON_STROKE)
@@ -1644,7 +1644,7 @@ impl Gallery {
             ))
             .child(recorded(
                 // The text is worked out when the tooltip shows.
-                Button::icon_only("tip-find", Icon::Search)
+                Button::icon_only("tip-find", Icon::Search, "Find")
                     .variant(ButtonVariant::Ghost)
                     .size(ButtonSize::IconSm)
                     .tooltip_with(|_, _| Tooltip::new("Find").shortcut("ctrl-shift-f")),
@@ -1817,7 +1817,10 @@ impl Gallery {
         self.tab_log.push(format!("{name}:menu:{}", request.index));
         self.context_menu.update(cx, |menu, cx| {
             menu.set_tokens(None);
-            menu.open_on_press(&request.event, context_entries(), window, cx)
+            match &request.via {
+                TabMenuVia::Press(event) => menu.open_on_press(event, context_entries(), window, cx),
+                TabMenuVia::Assistive(face) => menu.open(face.bottom_left(), context_entries(), window, cx),
+            }
         });
         cx.notify();
     }
@@ -1881,12 +1884,12 @@ impl Gallery {
         let records = &self.records;
         let owner = owner_card_colors();
         let actions = |card: &'static str, muted: Hsla, header: CardHeader| {
-            [("split-right", Icon::Columns2), ("split-down", Icon::Rows2), ("close", Icon::X)].into_iter().fold(
+            [("split-right", Icon::Columns2, "Split right"), ("split-down", Icon::Rows2, "Split down"), ("close", Icon::X, "Close zone")].into_iter().fold(
                 header,
-                |header, (name, icon)| {
+                |header, (name, icon, label)| {
                     let id = SharedString::from(format!("card-{card}-{name}"));
                     header.action(
-                        Button::icon_only(id, icon).variant(ButtonVariant::Ghost).size(ButtonSize::IconXs).text_color(muted),
+                        Button::icon_only(id, icon, label).variant(ButtonVariant::Ghost).size(ButtonSize::IconXs).text_color(muted),
                     )
                 },
             )
@@ -2026,6 +2029,7 @@ impl Gallery {
         let chooser = cx.weak_entity();
         let group = RadioGroup::new(
             "demo-login-group",
+            "Login method",
             &self.handle("login-group"),
             vec![
                 row("google", "Log in with Google", None, false),

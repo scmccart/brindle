@@ -216,7 +216,7 @@ mod tests {
             div().w(px(300.)).child(
                 Attachment::new("a", Icon::Image, "shot.png").description("PNG · 2 KiB").state(self.state).action(
                     div().debug_selector(|| "attachment-remove".into()).child(
-                        Button::icon_only("remove", Icon::X)
+                        Button::icon_only("remove", Icon::X, "Remove")
                             .variant(ButtonVariant::Ghost)
                             .size(ButtonSize::IconXs)
                             .on_click(move |_, _, _| removed.set(removed.get() + 1)),

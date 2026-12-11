@@ -1901,8 +1901,9 @@ impl ZoneTreeView {
         };
         // In the terminal's muted colour: a `Button` sets its own text
         // colour, so the header's action slot can't give it one.
-        let button = |name: &'static str, icon: Icon| {
-            Button::icon_only((name, id.0 as usize), icon)
+        // Each is named by its tooltip's text.
+        let button = |name: &'static str, icon: Icon, label: &'static str| {
+            Button::icon_only((name, id.0 as usize), icon, label)
                 .variant(ButtonVariant::Ghost)
                 .size(ButtonSize::IconXs)
                 .text_color(muted)
@@ -1930,19 +1931,19 @@ impl ZoneTreeView {
         let (right_action, down_action) = split_actions(kind);
         let with = SplitWith::Kind(kind);
         let with_down = with.clone();
-        let split_right = button("zone-split-right", Icon::Columns2)
+        let split_right = button("zone-split-right", Icon::Columns2, "Split right")
             .disabled(refused)
             .tooltip_with(tip("Split right", right_action))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.split_zone(id, SplitAxis::Horizontal, with.clone(), window, cx)
             }));
-        let split_down = button("zone-split-down", Icon::Rows2)
+        let split_down = button("zone-split-down", Icon::Rows2, "Split down")
             .disabled(refused)
             .tooltip_with(tip("Split down", down_action))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.split_zone(id, SplitAxis::Vertical, with_down.clone(), window, cx)
             }));
-        let close = button("zone-close", Icon::X)
+        let close = button("zone-close", Icon::X, "Close zone")
             .tooltip_with(tip("Close zone", Box::new(CloseZone)))
             .on_click(cx.listener(move |this, _, window, cx| this.request_close_zone(id, window, cx)));
 

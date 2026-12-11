@@ -58,9 +58,10 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement,
     KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, ParentElement, Pixels, Refineable, Render, RenderOnce,
-    SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, div, prelude::FluentBuilder, px,
+    Orientation, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 
+use crate::a11y::{Assistive, Role, Semantic as _, SetPosition, Semantics};
 use crate::components::button::Button;
 use crate::components::tooltip::{Tooltip, TooltipFor, TooltipHandler, attach};
 use crate::components::badge::{Badge, TitleText, title_and_badge};
@@ -171,16 +172,49 @@ pub struct TabMove {
     pub to: usize,
 }
 
-/// A secondary press on the trigger at `index`: the owner is asked for its
-/// menu. `event` is the press, for a [`ContextMenu`] opened on it
-/// ([`ContextMenu::open_on_press`]), whose release ends the gesture.
-///
-/// [`ContextMenu`]: crate::components::context_menu::ContextMenu
-/// [`ContextMenu::open_on_press`]: crate::components::context_menu::ContextMenu::open_on_press
+/// The owner is asked for the menu of the trigger at `index`, by a
+/// secondary press or by assistive technology ([`TabMenuVia`]).
 #[derive(Clone, Debug)]
 pub struct TabContextMenu {
     pub index: usize,
-    pub event: MouseDownEvent,
+    pub via: TabMenuVia,
+}
+
+/// How a trigger's menu was asked for.
+#[derive(Clone, Debug)]
+pub enum TabMenuVia {
+    /// A secondary press, for a [`ContextMenu`] opened on it
+    /// ([`ContextMenu::open_on_press`]), whose release ends the gesture.
+    ///
+    /// [`ContextMenu`]: crate::components::context_menu::ContextMenu
+    /// [`ContextMenu::open_on_press`]: crate::components::context_menu::ContextMenu::open_on_press
+    Press(MouseDownEvent),
+    /// An assistive technology's context-menu request
+    /// ([`Assistive::ShowContextMenu`]): the trigger's bounds as last laid
+    /// out, in window coordinates, for a menu anchored below it.
+    Assistive(Bounds<Pixels>),
+}
+
+/// The name of a trigger's close button: `Close <label>`, since the
+/// button shows only an `x`.
+pub fn close_name(label: &str) -> SharedString {
+    format!("Close {label}").into()
+}
+
+/// The list's node: Radix's `tablist`, horizontal, named by the owner.
+pub fn tab_list_semantics(name: Option<SharedString>) -> Semantics {
+    Semantics::new(Role::TabList).maybe_name(name).orientation(Orientation::Horizontal)
+}
+
+/// A trigger's node: Radix's `tab`, named by its label, selected while
+/// active, at its place among `count` triggers; `description` is the
+/// owner's (a tab's status).
+pub fn tab_semantics(label: &SharedString, description: Option<SharedString>, active: bool, ix: usize, count: usize) -> Semantics {
+    Semantics::new(Role::Tab)
+        .name(label.clone())
+        .maybe_description(description)
+        .selected(active)
+        .set(SetPosition::of_index(ix, count))
 }
 
 /// A part of a tab list the owner can name as a hit target
@@ -282,9 +316,17 @@ pub struct TabTrigger {
     close_tooltip: Option<TooltipHandler>,
     edge_bar: Option<EdgeBar>,
     badge: Option<Badge>,
+    description: Option<SharedString>,
 }
 
 impl TabTrigger {
+    /// What assistive technology reads after the trigger's name: a tab's
+    /// status, say. Nothing is drawn for it.
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
     /// A trigger showing `label`. `id` is its element id, unique in the
     /// list and kept by the trigger when it moves (the tab's own id, not
     /// its index), since gpui keys a trigger's hover, press and drag by it.
@@ -301,6 +343,7 @@ impl TabTrigger {
             close_tooltip: None,
             edge_bar: None,
             badge: None,
+            description: None,
         }
     }
 
@@ -407,10 +450,17 @@ pub struct TabList {
     on_context_menu: Option<MenuHandler>,
     on_bounds: Option<BoundsHandler>,
     hit_targets: Option<PartNamer>,
+    name: Option<SharedString>,
     style: StyleRefinement,
 }
 
 impl TabList {
+    /// The list's accessible name (`Tabs` for a window's tab strip).
+    pub fn name(mut self, name: impl Into<SharedString>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
     /// A list with no triggers. `id` names it among its siblings, and
     /// tells its drags from another list's.
     pub fn new(id: impl Into<ElementId>) -> Self {
@@ -426,6 +476,7 @@ impl TabList {
             on_context_menu: None,
             on_bounds: None,
             hit_targets: None,
+            name: None,
             style: StyleRefinement::default(),
         }
     }
@@ -533,6 +584,11 @@ struct ListContext {
     on_move: Option<MoveHandler>,
     on_context_menu: Option<MenuHandler>,
     hit_targets: Option<PartNamer>,
+    /// The number of triggers.
+    count: usize,
+    /// Each trigger's bounds as last laid out, for a menu asked for by
+    /// assistive technology.
+    bounds: Rc<std::cell::RefCell<Vec<Bounds<Pixels>>>>,
 }
 
 impl ListContext {
@@ -564,7 +620,11 @@ impl RenderOnce for TabList {
             on_move: self.on_move,
             on_context_menu: self.on_context_menu,
             hit_targets: self.hit_targets,
+            count,
+            bounds: Rc::default(),
         };
+        let bounds = context.bounds.clone();
+        let on_bounds = self.on_bounds;
         let enabled: Rc<[bool]> = self.triggers.iter().map(|trigger| !trigger.disabled).collect();
         let triggers: Vec<AnyElement> = self
             .triggers
@@ -584,10 +644,14 @@ impl RenderOnce for TabList {
             .items_center()
             .h(list_style.height)
             .bg(list_style.background)
-            .when_some(self.on_bounds, |d, on_bounds| {
-                d.on_children_prepainted(move |bounds, window, cx| on_bounds(&bounds, window, cx))
+            .on_children_prepainted(move |laid_out, window, cx| {
+                if let Some(on_bounds) = &on_bounds {
+                    on_bounds(&laid_out, window, cx);
+                }
+                *bounds.borrow_mut() = laid_out;
             })
             .id(self.id)
+            .semantics(&tab_list_semantics(self.name))
             // A press anywhere on the list (its gaps and padding included)
             // moves focus nowhere: not to the list, which tracks focus, nor
             // to an ancestor that does. It still bubbles, so empty space in
@@ -636,7 +700,7 @@ fn render_trigger(trigger: TabTrigger, ix: usize, list: &ListContext, window: &m
         // legible stroke. It shows only while the trigger is active or
         // hovered, when the trigger's text is at full opacity, so it is in
         // that colour: the hover foreground (the active one's foreground).
-        let button = Button::icon_only("close", Icon::X)
+        let button = Button::icon_only("close", Icon::X, close_name(&trigger.label))
             .variant(ButtonVariant::Ghost)
             .size(ButtonSize::IconXs)
             .icon_size(gpui::rems(1.))
@@ -665,8 +729,31 @@ fn render_trigger(trigger: TabTrigger, ix: usize, list: &ListContext, window: &m
     });
 
     let id = trigger.id.clone();
+    // The active trigger is where the list's focus rests, so it is the
+    // focused list's active descendant.
+    let semantics = tab_semantics(&trigger.label, trigger.description.clone(), is_active, ix, list.count).active_descendant(is_active);
+    let assistive_activate = on_activate.clone();
+    let assistive_menu = on_context_menu.clone();
+    let laid_out = list.bounds.clone();
     let mut element = div()
         .id(trigger.id)
+        .semantics(&semantics)
+        // Assistive technology's click activates the trigger as the keys
+        // do (focus stays where it is), and its context-menu request asks
+        // for the menu below the trigger.
+        .when_some(assistive_activate, |d, on_activate| {
+            d.on_assistive(Assistive::Click, move |window, cx| {
+                set_modality(window, Modality::Keyboard, cx);
+                on_activate(&TabActivate { index: ix, by: Modality::Keyboard }, window, cx);
+            })
+        })
+        .when_some(assistive_menu, |d, on_context_menu| {
+            d.on_assistive(Assistive::ShowContextMenu, move |window, cx| {
+                let Some(bounds) = laid_out.borrow().get(ix).copied() else { return };
+                set_modality(window, Modality::Keyboard, cx);
+                on_context_menu(&TabContextMenu { index: ix, via: TabMenuVia::Assistive(bounds) }, window, cx);
+            })
+        })
         .group(TRIGGER_GROUP)
         .relative()
         .flex()
@@ -724,7 +811,7 @@ fn render_trigger(trigger: TabTrigger, ix: usize, list: &ListContext, window: &m
                     cx.stop_propagation();
                     set_modality(window, Modality::Pointer, cx);
                     if let Some(on_context_menu) = &on_context_menu {
-                        on_context_menu(&TabContextMenu { index: ix, event: event.clone() }, window, cx);
+                        on_context_menu(&TabContextMenu { index: ix, via: TabMenuVia::Press(event.clone()) }, window, cx);
                     }
                 }
                 None => {}
@@ -1094,6 +1181,19 @@ mod tests {
         assert_eq!(drop_target(&after, &id(12), 0), Some(DropSide::Left));
         // A dragged trigger the list no longer has lands nowhere.
         assert_eq!(drop_target(&after, &id(10), 0), None);
+    }
+
+    #[test]
+    fn a_trigger_is_a_tab_at_its_place_and_its_close_button_names_it() {
+        let label = SharedString::from("build");
+        let s = tab_semantics(&label, Some("bell".into()), false, 1, 3);
+        assert_eq!((s.role, s.name.as_deref(), s.description.as_deref()), (Role::Tab, Some("build"), Some("bell")));
+        assert_eq!(s.state.selected, Some(false));
+        assert_eq!(s.set, SetPosition::new(2, 3));
+        assert_eq!(tab_semantics(&label, None, true, 0, 1).state.selected, Some(true));
+        assert_eq!(close_name("build").as_ref(), "Close build");
+        let list = tab_list_semantics(Some("Tabs".into()));
+        assert_eq!((list.role, list.name.as_deref(), list.orientation), (Role::TabList, Some("Tabs"), Some(Orientation::Horizontal)));
     }
 
     #[test]
