@@ -89,10 +89,8 @@ pub fn header_colors(ctx: &Ctx) -> Result<Outcome> {
 
     // The titles, past the header's 10px of padding.
     let title = |x: f32| rect(x + CARD_BORDER + 8.0, top + 6.0, 100.0, 16.0);
-    image.expect("active title", title(left), theme::ALT_FOREGROUND, 5)?;
-    image.expect_none("active title in the global foreground", title(left), theme::FOREGROUND)?;
-    image.expect("inactive title", title(other_left), theme::ALT_CARD_MUTED, 5)?;
-    image.expect_none("inactive title in the foreground", title(other_left), theme::ALT_FOREGROUND)?;
+    image.expect_ink("active title", title(left), theme::ALT_BACKGROUND, theme::ALT_FOREGROUND)?;
+    image.expect_ink("inactive title", title(other_left), theme::ALT_BACKGROUND, theme::ALT_CARD_MUTED)?;
     Ok(Outcome::Pass)
 }
 

@@ -117,6 +117,48 @@ impl Image {
         Ok(())
     }
 
+    /// The colour of the text drawn in `r` over `background`: per channel,
+    /// the value farthest from the background's. Subpixel antialiasing
+    /// gives each channel its own coverage, so few pixels have the text's
+    /// colour on all three at once, but each channel reaches it where a
+    /// stroke covers its subpixel.
+    pub fn ink(&self, r: PxRect, background: Rgb) -> Rgb {
+        let far = |channel: fn(Rgb) -> u8| {
+            let bg = channel(background);
+            self.pixels(r).map(channel).max_by_key(|v| v.abs_diff(bg)).unwrap_or(bg)
+        };
+        Rgb(far(|c| c.0), far(|c| c.1), far(|c| c.2))
+    }
+
+    /// Fails unless the text in `r` over `background` ([`Image::ink`]) is
+    /// drawn in `color`.
+    pub fn expect_ink(&self, what: &str, r: PxRect, background: Rgb, color: Rgb) -> Result {
+        let ink = self.ink(r, background);
+        ensure!(ink.near(color, 24), "{what}: text in {} in {r:?}, want {}; found {}", ink.hex(), color.hex(), self.summary(r));
+        Ok(())
+    }
+
+    /// Fails if any `tile`-sized block of `r` (a cell's size, in device
+    /// pixels) is a third or more `color`: a filled background, such as
+    /// a highlighted cell. Scattered pixels near `color`, such as the
+    /// coloured edges of subpixel-antialiased text, never fill a block.
+    pub fn expect_no_fill(&self, what: &str, r: PxRect, (width, height): (u32, u32), color: Rgb) -> Result {
+        let (width, height) = (width.max(1), height.max(1));
+        let mut y0 = r.y0;
+        while y0 < r.y1 {
+            let mut x0 = r.x0;
+            while x0 < r.x1 {
+                let tile = PxRect { x0, y0, x1: (x0 + width).min(r.x1), y1: (y0 + height).min(r.y1) };
+                let area = ((tile.x1 - tile.x0) * (tile.y1 - tile.y0)) as usize;
+                let n = self.count(tile, color);
+                ensure!(n * 3 < area, "{what}: {n} of {area} pixels of {} in {tile:?}; found {}", color.hex(), self.summary(tile));
+                x0 += width;
+            }
+            y0 += height;
+        }
+        Ok(())
+    }
+
     pub fn save_ppm(&self, path: &Path) -> std::io::Result<()> {
         let mut out = format!("P6\n{} {}\n255\n", self.width, self.height).into_bytes();
         out.extend_from_slice(&self.data);
@@ -241,6 +283,11 @@ impl Cells {
             line_height: grid.line_height,
             scale: grid.scale,
         }
+    }
+
+    /// A cell's size in device pixels, rounded up.
+    pub fn cell_px(&self) -> (u32, u32) {
+        ((self.cell_width * self.scale).ceil() as u32, (self.line_height * self.scale).ceil() as u32)
     }
 
     /// `cols` x `rows` cells starting at `col`,`row`.
@@ -415,6 +462,51 @@ pub fn self_test() -> Result {
     ensure!(cells.rect(51, 1, 2, 1) == PxRect { x0: 879, y0: 138, x1: 913, y1: 174 }, "{:?}", cells.rect(51, 1, 2, 1));
     ensure!(Rgb(0x10, 0x20, 0x30).report() == "rgb:1010/2020/3030", "report");
     ensure!(Rgb(100, 100, 100).near(Rgb(120, 90, 100), 24) && !Rgb(0, 0, 0).near(Rgb(30, 0, 0), 24), "near");
+    ensure!(cells.cell_px() == (17, 36), "cell size {:?}", cells.cell_px());
+    self_test_text()
+}
+
+/// Text checks that hold under subpixel antialiasing: the ink colour of
+/// text whose pixels each reach the text's colour on one channel only, and
+/// a filled cell told from text edges in a colour near it.
+fn self_test_text() -> Result {
+    const BG: Rgb = Rgb(0x10, 0x14, 0x18);
+    const TEXT: Rgb = Rgb(0xa0, 0xa0, 0xa0);
+    const FILL: Rgb = Rgb(0x20, 0x50, 0x90);
+    let image = |paint: &dyn Fn(u32, u32) -> Option<Rgb>| {
+        let mut data = Vec::new();
+        for y in 0..20 {
+            for x in 0..40 {
+                let c = paint(x, y).unwrap_or(BG);
+                data.extend_from_slice(&[c.0, c.1, c.2]);
+            }
+        }
+        Image { width: 40, height: 20, data }
+    };
+    // A subpixel stroke: red full on one column, green on the next, blue
+    // on the third, as the edges of a 1px stem come out.
+    let stroke = image(&|x, _| match x {
+        5 => Some(Rgb(0xa0, 0x40, 0x20)),
+        6 => Some(Rgb(0x30, 0xa0, 0x40)),
+        7 => Some(Rgb(0x20, 0x50, 0x9c)),
+        _ => None,
+    });
+    let whole = PxRect { x0: 0, y0: 0, x1: 40, y1: 20 };
+    ensure!(stroke.count(whole, TEXT) == 0, "no pixel is the text's colour on all channels");
+    ensure!(stroke.ink(whole, BG) == Rgb(0xa0, 0xa0, 0x9c), "ink {}", stroke.ink(whole, BG).hex());
+    stroke.expect_ink("the stroke", whole, BG, TEXT)?;
+    ensure!(stroke.expect_ink("the stroke", whole, BG, Rgb(0xc0, 0xc0, 0xc0)).is_err(), "a brighter text passed");
+    ensure!(stroke.ink(PxRect { x0: 20, y0: 0, x1: 40, y1: 20 }, BG) == BG, "an empty area's ink is the background");
+    // The blue edge is near the fill colour, but fills no cell.
+    ensure!(stroke.count(whole, FILL) == 20, "the edge counts as near the fill");
+    stroke.expect_no_fill("text edges", whole, (8, 10), FILL)?;
+    // A filled cell, even straddling two tiles, fails.
+    let filled = image(&|x, y| ((20..28).contains(&x) && y < 10).then_some(FILL));
+    ensure!(filled.expect_no_fill("a filled cell", whole, (8, 10), FILL).is_err(), "a filled cell across two tiles passed");
+    ensure!(
+        filled.expect_no_fill("a filled cell", PxRect { x0: 4, ..whole }, (8, 10), FILL).is_err(),
+        "a filled cell on one tile passed"
+    );
     Ok(())
 }
 
