@@ -159,6 +159,19 @@ These need a real Codex and its files. Each runs on A8 (Linux) or brindle-window
 - **C3, Windows** (tasks 3.2 and 5.3). On brindle-windows, repeat C1's first prompt and record the folder Codex used (`%USERPROFILE%\.codex\sessions\…`), and whether `CODEX_HOME` set in the profile's environment moves it. Paths only.
 - **C4, a reached limit** (opportunistic; doesn't block). Whenever a Codex limit is reached in ordinary use, copy that `token_count` line redacted as C1's. It shows `rate_limit_reached_type`'s values, for a follow-up that reads it.
 
+Captured 2026-12-11 on brindle-windows by `scripts/capture-codex-usage.py` (codex-acp 2.13.0, codex-cli 0.172.0, ChatGPT free plan), in throwaway directories; the files are in `remote-agent/tests/fixtures/rollout/`:
+
+| Request | Finding |
+| --- | --- |
+| C1, the file | One file for the conversation: `sessions/2026/12/11/rollout-2026-12-11T09-22-39-<id>.jsonl`, `<id>` the ACP session id. Its time prefix is **local** time (the session started 14:22:39 UTC, 09:22:39 local, UTC−5); the day was the same in both, so which day the folder follows isn't shown yet (a run near local midnight would tell). |
+| C1, the continue | `session/resume` in a new agent, then a prompt, **appended to the same file**: no second file. |
+| C1, the records | Each turn ends with one `{"timestamp","ordinal","type":"event_msg","payload":{"type":"token_count","info":{…},"rate_limits":{…}}}` (3 in 3 turns). `rate_limits`: `limit_id` `codex`, `limit_name` null, `primary` `{used_percent, window_minutes: 43200, resets_at}` (epoch seconds), `secondary` null, `credits` `{has_credits, unlimited, balance: null}`, `individual_limit` null, `spend_control_reached` null, `plan_type` `free`, `rate_limit_reached_type` null. Lines carry an `ordinal` beside `timestamp`. The file also has `token_usage_record` lines (3, one per turn) with no `payload.type`. |
+| C1, the first line | `session_meta`, keys `ordinal`, `payload`, `timestamp`, `type`; the payload holds `cli_version` (`0.172.0`), `originator` (`brindle`), `session_id`, `id`, `cwd` among others. |
+| C1, API key | Not captured: only the existing ChatGPT login was used. |
+| C2, when the record lands | In all 3 turns the file had reached the end of the turn's last `token_count` line **before** the `session/prompt` answer arrived: 468, 446 and 394 ms before (sizes sampled every 20 ms, 1935 samples). A read at the turn's end finds it; `SETTLE` isn't needed for this version. |
+| C3, Windows | The default home is `%USERPROFILE%\.codex` (`sessions\YYYY\MM\DD\…`). `CODEX_HOME` set in the agent's environment moves the whole home: an empty one got codex-acp's databases and `installation_id`, and `session/new` answered `-32000 Authentication required` (the login is the home's), so no session folder was made there and none under the default home. |
+| C4, a reached limit | Not captured: the account wasn't at a limit (`used_percent` 8–9). |
+
 ## Risks / Trade-offs
 
 - **[Codex changes the rollout format or its folders]** → The decoder skips what it can't read and the zone shows nothing; the fixtures pin each version seen; the walk falls back to the newest folders.
