@@ -158,6 +158,43 @@ fn a_failed_reloads_notice_is_a_status() {
     tree.find(Role::Status, &line);
 }
 
+/// `The command palette opens`: a dialog named `Run a command…` holding a
+/// combobox over a listbox whose highlighted row is the active
+/// descendant.
+#[test]
+fn the_command_palette_is_a_named_dialog_with_a_combobox() {
+    let mut w = Window::new(SHELL);
+    w.action("open_command_palette");
+    w.keys("down");
+    let tree = w.tree();
+    let dialog = tree.find(Role::Dialog, "Run a command…");
+    let inside = tree.descendants_of(dialog);
+    let combobox = inside.iter().find(|node| node.is(Role::ComboBox)).unwrap_or_else(|| panic!("a combobox: {}", tree.outline()));
+    assert_eq!(combobox.name(), "Run a command…");
+    let listbox = tree.descendants_of(combobox).into_iter().find(|node| node.is(Role::ListBox)).expect("a listbox in the combobox");
+    let active = tree.active_descendant().unwrap_or_else(|| panic!("an active descendant: {}", tree.outline()));
+    assert!(active.is(Role::ListBoxOption) && active.selected == Some(true), "{active:?}");
+    assert!(tree.descendants_of(listbox).iter().any(|node| node.key == active.key), "the active row is the listbox's");
+    assert_eq!(tree.focused().map(|node| node.key.as_str()), Some(combobox.key.as_str()), "focus is on the combobox");
+}
+
+/// The close confirmation is a dialog named by its title.
+#[test]
+fn the_close_confirmation_is_named_by_its_title() {
+    use crate::agent::close::{AgentBusy, BusyAgent};
+    let mut w = Window::new(SHELL);
+    let busy = vec![BusyAgent { zone: crate::ids::ZoneId(1), name: "Claude".into(), busy: AgentBusy::Working }];
+    w.ws.update_in(w.cx, |ws, window, cx| {
+        let id = ws.tabs[0].id;
+        ws.open_close_confirm(CloseTarget::Tab(id), busy, window, cx);
+    });
+    w.settle();
+    let tree = w.tree();
+    let dialog = tree.find(Role::Dialog, "Close a working agent?");
+    let buttons: Vec<&str> = tree.descendants_of(dialog).into_iter().filter(|node| node.is(Role::Button)).map(|node| node.name()).collect();
+    assert!(buttons.contains(&"Cancel") && buttons.iter().any(|name| name.starts_with("Close")), "{buttons:?}");
+}
+
 /// `Tab menu from a screen reader`: every tab offers the context-menu
 /// action, and its request opens that tab's menu, not the active one's
 /// (gpui 0.3.0 can't send the action to a test window, so the test asks
