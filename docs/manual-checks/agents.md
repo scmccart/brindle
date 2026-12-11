@@ -80,15 +80,11 @@ args = ["acp"]
 
 Ask the agent for a reply with a code block, a table, a bare URL, `[the docs](https://…)` and a `mailto:` link.
 
-- [ ] **Code block copy, with a real pointer, on Linux and on Windows:** a press on the copy button puts the block's code on the clipboard exactly as the agent wrote it, and focus stays where it was.
-- [ ] **Links:**
+- [ ] **Links, with a real pointer:**
   - a link's tooltip shows its target when its text differs, and a bare URL has no tooltip;
-  - the pointing hand shows over a link only while ctrl is held;
-  - ctrl-clicking an `https` link opens it, and a plain click does nothing.
-- [ ] **The link confirmation:** ctrl-clicking a `mailto:` link opens it with the whole link shown and Cancel focused.
-  - Enter by reflex, Cancel, and a press on the backdrop each close it, opening nothing.
-  - Open runs the mail opener.
-  - Focus returns to the prompt input every way.
+  - the pointing hand shows over a link only while ctrl is held.
+
+(A code block's copy press, the links' ctrl-press and plain press, and the link confirmation's Cancel, backdrop, enter and Open are the e2e cases `agent-pointer-copy`, `agent-pointer-links` and, on Windows, `windows-agent-pointer`.)
 - [ ] **A table:**
   - equal-width columns;
   - a bold header with a line under it, and lines between rows;

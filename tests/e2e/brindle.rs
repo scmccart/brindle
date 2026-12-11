@@ -533,11 +533,6 @@ impl<'a> Run<'a> {
         self.right_click(&element_pos(name))
     }
 
-    /// [`Run::double_click`] on the element named `name`.
-    pub fn double_click_element(self, name: &str) -> Self {
-        self.double_click(&element_pos(name))
-    }
-
     /// [`Run::press`] on the element named `name`.
     pub fn press_element(self, name: &str) -> Self {
         self.press(&element_pos(name))

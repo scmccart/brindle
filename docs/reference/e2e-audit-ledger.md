@@ -187,6 +187,47 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 5046923565ff
 
+### agent-pointer-copy
+- Asserts: after an answer with two code blocks, `--click @copy-code:2.1.0` then `text_input_paste` puts the first block's code (`echo one\n`, as its `--- block` holds it) in the prompt, exactly (`--- input`), and `--click @copy-message:2` then a paste puts the message's whole Markdown source there; focus stays on the prompt.
+- Verdict: KEEP
+- Why: The debug hook and the OS clipboard (debug-pointer-hook, design decision 7): the presses go through `--click @NAME`, the launched app's hit-test of the named buttons, and the copy goes through GPUI's X11 (or Windows) clipboard, which Brindle owns and reads back; a test window's clipboard is GPUI's own. What each press writes is `src/agent/view/tests.rs::a_press_on_a_messages_copy_button_copies_its_source` on the test clipboard.
+- Lower tier: none
+- Harness: n/a
+- Join held by: n/a
+- Confidence: high
+- Hash: 5abaa4a884a2
+
+### agent-pointer-links
+- Asserts: with `BRINDLE_LINK_OPENER` a recording script, a plain `--click @link:2.0.0` opens nothing and a ctrl-click opens `https://example.com/page`; a ctrl-click on `@link:2.0.1` (`mailto:dev@example.com`) gives `--- confirm link "mailto:dev@example.com"` and `--- focus confirm stop=cancel modality=pointer`; `@confirm:cancel`, `@backdrop+0.02,0.02` and `--key enter` each close it with focus back on the prompt, and `@confirm:open` opens it; the opener records the two links once each, in order.
+- Verdict: KEEP
+- Why: Another program and the debug hook: the opener is a real process the app's settings name from the environment, and the presses, the ctrl modifier's press and release and the overlay's backdrop are dispatched through the launched window's hit-test. The decision each press makes is unit-tested (`src/agent/view/tests.rs::link_presses_ask_or_fail_through_events`).
+- Lower tier: none
+- Harness: n/a
+- Join held by: n/a
+- Confidence: high
+- Hash: 1b09f32b5c5d
+
+### agent-pointer-turn
+- Asserts: with one agent zone split into two, both asking permission: `--click @permission:3:allow-once` answers the first zone's request and `@2/permission:3:allow-once` the second's (`outcome=selected:allow-once`), both spinning; `@1/stop` ends the first zone's turn `ended:cancelled` while the second's spinner stays; `@stop`, the only stop painted, ends the second's and makes it active; no spinner is left, no refusal shows beside the first zone's prompt, and each agent was sent one `session/cancel`.
+- Verdict: KEEP
+- Why: The debug hook across zones (`ZONE/NAME`, and an unqualified name resolving to the only one painted) in the launched window, over two real agent processes in the terminal server: it found the core answering every `AGENT_CANCEL` with an `ERROR` the zone showed as a refusal (now `remote-agent/tests/agents.rs::a_cancel_holds_the_waiting_prompt_before_the_turn_ends` too). What a press on permission and stop does in one zone is `src/agent/view/tests.rs`'s.
+- Lower tier: none
+- Harness: n/a
+- Join held by: n/a
+- Confidence: medium
+- Hash: 4335f9113985
+
+### windows-agent-pointer
+- Holds the composed path: an agent zone's pointer steps, Windows (`testing R19`)
+- Asserts: on Windows, `--click @copy-code:2.1.0` and a paste put `echo one` in the prompt; a ctrl-click on `@link:2.2.0` gives `--- confirm link "mailto:dev@example.com"` and `--- focus confirm stop=cancel modality=pointer`, and `@confirm:cancel` closes it with focus on the prompt, nothing opened; the pasted code sent as a prompt has the agent ask, and `@permission:5:allow-once` answers it.
+- Verdict: KEEP
+- Why: Windows' clipboard and window: the copy is read back through the Windows clipboard, and the presses go through the debug hook in Windows' own window; the Linux cases can't show either.
+- Lower tier: none
+- Harness: n/a
+- Join held by: n/a
+- Confidence: medium
+- Hash: ead5740bf36f
+
 ## Batch: agent-features
 
 ### zones-mixed-restore
@@ -977,7 +1018,17 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: d4b4782387e2
+- Hash: 18d9e16cbf8e
+
+### pointer-element
+- Asserts: with two tabs, `--click @tab:0` makes the first active and sets `modality=pointer` where the launch had `keyboard`, with no `--modality`; `--hover @tab:1` after it changes nothing; the dump has `--- hit tab:0`, `tab:1` and `profile-menu` lines; `@profile-menu` then `@menu-item:1`, and `--press @profile-menu`, `--hover` and `--release @menu-item:1`, each open `Other`'s tab, active, the menu closed; `--right-click @tab:0` opens its menu; `--double-click 3,1` selects `pointer-word`; and `--click @confirm:cancel` with nothing to confirm adds `--- pointer-step missed "@confirm:cancel" reason=absent`, the modality left `keyboard`.
+- Verdict: KEEP
+- Why: The debug hook itself (debug-pointer-hook, design decision 7): option parsing, the runner's events through the launched window's dispatch, the records the dump prints and the miss lines exist only in the app `main` builds. What each press does is a `Workspace` test (`src/workspace/window_tests/started.rs::a_press_on_the_profile_menu_then_an_item_opens_its_profiles_tab`).
+- Lower tier: none
+- Harness: n/a
+- Join held by: n/a
+- Confidence: high
+- Hash: 074f267c6e81
 
 ### shell-failed-mark
 - Asserts: with Brindle's bash script, `false` gets a red bar 1 px left of the grid beside its prompt row; `true` gets none; the prompt's first cell has no red.

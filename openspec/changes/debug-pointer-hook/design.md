@@ -78,7 +78,7 @@ Alternatives:
 | `palette-row:N` | a palette list's row | `--- palette … highlighted=N` |
 | `zone:ID`, `zone-header:ID`, `zone-split-right:ID`, `zone-split-down:ID`, `zone-close:ID` | a zone's body, header and its buttons | `--- zone id=ID` |
 | `prompt`, `continue`, `conversations`, `new`, `queued:remove`, `queued:send-again`, `queued:discard`, `login:ID`, `login:submit`, `login:cancel`, `permission:N:OPTION`, `failure:N:ACTION`, `suggestion`, `sheet:close`, `attachment:N:I`, `stop` | an agent zone's focus stops | `--- focus agent stop=…` |
-| `entry:N`, `copy-message:N`, `thought:N`, `tool:N`, `steps:N` | an entry's element, its copy button (shown on hover), a thought's trigger, a tool call's line, a step group's summary | the entry lines' N; `--- steps key=N` |
+| `entry:N`, `copy-message:N`, `thought:N`, `tool:N`, `steps:N` | an entry's element, its copy button (in the message's footer, always shown), a thought's trigger, a tool call's line, a step group's summary | the entry lines' N; `--- steps key=N` |
 | `copy-code:N.P.K`, `link:N.P.K`, `citation:N.P.K` | a part's K-th code block's copy button, link (its first character's box), citation chip | `--- block`, `--- link`, `--- citation entry=N part=P`, K from 0 in order |
 | `scroll-to-bottom`, `earlier`, `prompt-add`, `submit`, `option:ID` | the scroll button, the Earlier row, the prompt input's `+`, submit and option buttons | `--- option id=ID` |
 | `confirm:cancel`, `confirm:close`, `confirm:open` | the close and link confirmations' buttons | `--- focus confirm stop=…` |
@@ -129,7 +129,7 @@ A GPUI test window can press through `simulate_click` at `debug_bounds` today, s
 | the stop button | view test | `src/agent/view/tests.rs` |
 | the queue row's remove, send-again, discard | view test | `src/agent/view/tests.rs` |
 | a thought's trigger | view test | `src/agent/view/tests.rs` |
-| a message's copy button (on hover), the clipboard | view test (test clipboard) and e2e (`agent-pointer-copy`, system clipboard) | both |
+| a message's copy button, the clipboard | view test (test clipboard) and e2e (`agent-pointer-copy`, system clipboard) | both |
 | presses on a message, a thought's label, a tool line, the Earlier row and the scroll button leaving the caret in the prompt | view test (partly exists: `a_right_press_on_a_message_keeps_the_prompt_focused`) | `src/zone_view.rs` |
 | a press into an inactive agent zone focusing it | exists (`a_press_into_an_inactive_agent_zone_focuses_its_prompt`); line removed | `src/zone_view.rs` |
 | the close confirmation's buttons and backdrop | `Workspace` test | `src/workspace/window_tests/agents.rs` |
