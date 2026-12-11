@@ -3,11 +3,11 @@
 ## ADDED Requirements
 
 ### Requirement: Codex's limits in the zone
-An agent zone whose conversation holds Codex's `rate_limits` SHALL show its `primary` and `secondary` windows as the account's limits, under the same rules as Claude's: the share is `used_percent` rounded down, the reset is `resets_at`, the window nearest its limit first. A window SHALL read `limit reached` once its share is 100% or more. Credits and the plan SHALL NOT show in the zone.
+An agent zone whose conversation holds Codex's `rate_limits` SHALL show its `primary` and `secondary` windows as the account's limits, under the same rules as Claude's: the share is `used_percent` rounded down, the reset is `resets_at`, the window nearest its limit the one shown on the trigger. A window SHALL read `limit reached` once its share is 100% or more. Credits and the plan SHALL NOT show in the zone.
 
 #### Scenario: Shown
 - **WHEN** the conversation holds Codex's `rate_limits` with `primary` at 42 over 300 minutes resetting in 3 hours 20 minutes, and `secondary` at 81 over 10080 minutes resetting in 2 days 5 hours
-- **THEN** the Context card shows `Week 81% · resets 2d`, then `5h 42% · resets 3h`, the weekly section in the warning colour
+- **THEN** the Context card shows `5h 42% · resets 3h`, then `Week 81% · resets 2d` (the agent's order, as Claude's), the weekly section in the warning colour and named as the nearest limit
 
 #### Scenario: Reached
 - **WHEN** `primary` is at 100 over 300 minutes resetting in 50 minutes
