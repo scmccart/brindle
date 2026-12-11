@@ -9,6 +9,14 @@
 //! gives its windows an icon. Both files are embedded so that a plain
 //! `cargo install` can register itself. Runs before GPUI starts, so it works
 //! without a display.
+//!
+//! The icon follows the config's global theme (OpenSpec change
+//! `themed-app-icon`): the install writes the themed icon, and a running
+//! Brindle rewrites it where Brindle is installed ([`launcher_facts`],
+//! [`apply_launcher_plan`], over `icon::model`'s plan), and on Windows sets
+//! each window's own icon ([`set_window_icon`]). `BRINDLE_TEST_DESKTOP_DIR`
+//! (the `stand_in` values here) replaces the user's data directory and
+//! Start Menu folder for tests.
 
 // The Linux functions are compiled everywhere so their tests run on every
 // platform; Windows runs its own.
@@ -20,7 +28,38 @@ use std::process::Command;
 
 use anyhow::{Context as _, Result, anyhow};
 
-const ICON: &[u8] = include_bytes!("../assets/brindle.svg");
+use crate::icon::model::{
+    self, AppIcon, Installed, LauncherBytes, LauncherFacts, LauncherFile, LauncherPlan, WindowIcon, WindowIconState,
+};
+
+/// Whether Brindle sets its windows' own icons here: on Windows; Linux
+/// windows take the desktop entry's icon by their app id.
+pub const WINDOW_ICONS: bool = cfg!(windows);
+
+/// What `--install-desktop` and `--uninstall-desktop` are given besides
+/// the request: the config theme's icon, the test stand-in, and on
+/// Windows where the shortcut's generated icon goes, or why it keeps the
+/// executable's ([`model::shortcut_icon_dir`]).
+#[derive(Clone, Debug)]
+pub struct Install {
+    pub icon: AppIcon,
+    pub stand_in: Option<PathBuf>,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub icons_dir: Result<PathBuf, String>,
+}
+
+/// Where a running Brindle's launcher refresh looks and writes, gathered
+/// in `main`.
+#[derive(Clone, Debug)]
+pub struct LauncherPlace {
+    /// This Brindle holds its state directory's lock.
+    pub instance: bool,
+    pub elevated: bool,
+    /// `BRINDLE_TEST_DESKTOP_DIR`.
+    pub stand_in: Option<PathBuf>,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub state_dir: Option<PathBuf>,
+}
 
 /// Must match the `app_id` passed to GPUI: the compositor matches windows to
 /// `<app_id>.desktop`, and X11 docks use `WM_CLASS` (also the app id).
@@ -73,38 +112,47 @@ fn request_on(
 
 /// Runs a validated request: the Start Menu shortcut on Windows.
 #[cfg(windows)]
-pub fn run(request: &Request) -> Result<()> {
+pub fn run(request: &Request, how: &Install) -> Result<()> {
     match request.command {
         DesktopCommand::Install => {
             let exe = std::env::current_exe().context("can't locate the running binary")?;
-            start_menu::install(&exe)
+            start_menu::install(&exe, how)
         }
-        DesktopCommand::Uninstall => start_menu::uninstall(),
+        DesktopCommand::Uninstall => start_menu::uninstall(how),
     }
 }
 
-/// Runs a validated request against the real data directory.
+/// Runs a validated request against the real data directory (or the
+/// stand-in).
 #[cfg(not(windows))]
-pub fn run(request: &Request) -> Result<()> {
-    let data = data_dir(request.prefix.as_deref())?;
+pub fn run(request: &Request, how: &Install) -> Result<()> {
+    let data = data_dir(request.prefix.as_deref(), how.stand_in.as_deref())?;
     match request.command {
         DesktopCommand::Install => {
             let exe = std::env::current_exe()
                 .and_then(|exe| exe.canonicalize())
                 .context("can't locate the running binary")?;
-            install(&data, &exe)
+            let icon = installed_icon(request.prefix.is_some(), how.icon);
+            install(&data, &exe, model::svg(&icon).as_bytes())
         }
         DesktopCommand::Uninstall => uninstall(&data),
     }
 }
 
-/// `<prefix>/share`, or the user's XDG data directory (`$XDG_DATA_HOME`,
-/// else `~/.local/share`).
-pub fn data_dir(prefix: Option<&Path>) -> Result<PathBuf> {
-    match prefix {
-        Some(prefix) => Ok(prefix.join("share")),
-        None => dirs::data_dir().ok_or_else(|| anyhow!("can't determine the XDG data directory")),
+/// `<prefix>/share`, else the stand-in, else the user's XDG data directory
+/// (`$XDG_DATA_HOME`, else `~/.local/share`).
+pub fn data_dir(prefix: Option<&Path>, stand_in: Option<&Path>) -> Result<PathBuf> {
+    match (prefix, stand_in) {
+        (Some(prefix), _) => Ok(prefix.join("share")),
+        (None, Some(stand_in)) => Ok(stand_in.to_path_buf()),
+        (None, None) => dirs::data_dir().ok_or_else(|| anyhow!("can't determine the XDG data directory")),
     }
+}
+
+/// The icon an install writes: the shipped one into a `--prefix`, whose
+/// install may serve other users, else the config theme's.
+fn installed_icon(prefix: bool, icon: AppIcon) -> AppIcon {
+    if prefix { AppIcon::Shipped } else { icon }
 }
 
 pub fn entry_path(data: &Path) -> PathBuf {
@@ -115,7 +163,8 @@ pub fn icon_path(data: &Path) -> PathBuf {
     data.join("icons/hicolor/scalable/apps").join(format!("{APP_ID}.svg"))
 }
 
-pub fn install(data: &Path, exe: &Path) -> Result<()> {
+/// Writes the desktop entry for `exe` and `svg` as the scalable icon.
+pub fn install(data: &Path, exe: &Path, svg: &[u8]) -> Result<()> {
     if exe.to_str().is_none() {
         return Err(anyhow!("binary path {} is not valid UTF-8", exe.display()));
     }
@@ -123,9 +172,92 @@ pub fn install(data: &Path, exe: &Path) -> Result<()> {
     write_atomic(&entry, desktop_entry(&quote_exec(exe)).as_bytes())?;
     println!("installed {}", entry.display());
     let icon = icon_path(data);
-    write_atomic(&icon, ICON)?;
+    write_atomic(&icon, svg)?;
     println!("installed {}", icon.display());
     refresh_caches(data);
+    Ok(())
+}
+
+/// Gathers the launcher refresh's facts on Linux, and the bytes it would
+/// write: Brindle's entry in the user's data directory (or the stand-in),
+/// and whether its icon already holds `icon`. Nothing is read for a
+/// Brindle that isn't the instance or runs elevated: the plan skips it.
+#[cfg(not(windows))]
+pub fn launcher_facts(place: &LauncherPlace, icon: &AppIcon) -> Result<(LauncherFacts, LauncherBytes), String> {
+    let mut facts = unread_facts(place);
+    if !place.instance || place.elevated {
+        return Ok((facts, Vec::new()));
+    }
+    let data = data_dir(None, place.stand_in.as_deref()).map_err(|err| format!("{err:#}"))?;
+    let (installed, current, bytes) = entry_facts(&data, icon)?;
+    facts.installed = installed;
+    facts.current = current;
+    Ok((facts, bytes))
+}
+
+/// Applies a launcher plan on Linux: the icon's SVG through
+/// [`write_atomic`], then the caches as an install refreshes them and a
+/// touch of `icons/hicolor`, so icon-theme watchers rescan.
+#[cfg(not(windows))]
+pub fn apply_launcher_plan(place: &LauncherPlace, plan: &LauncherPlan, bytes: &LauncherBytes) -> Result<(), String> {
+    let data = data_dir(None, place.stand_in.as_deref()).map_err(|err| format!("{err:#}"))?;
+    entry_apply(&data, plan, bytes)
+}
+
+/// Linux sets no window icon: windows take the desktop entry's.
+#[cfg(not(windows))]
+pub fn set_window_icon(_window: &gpui::Window, _icon: &WindowIcon) -> WindowIconState {
+    WindowIconState::NotSet
+}
+
+/// The facts before anything is read: what `place` says, nothing found.
+fn unread_facts(place: &LauncherPlace) -> LauncherFacts {
+    LauncherFacts {
+        instance: place.instance,
+        elevated: place.elevated,
+        stand_in: place.stand_in.is_some(),
+        installed: Installed::Nothing,
+        current: false,
+    }
+}
+
+/// Whether Brindle's entry is in `data`, whether its icon already holds
+/// `icon`'s bytes, and those bytes.
+fn entry_facts(data: &Path, icon: &AppIcon) -> Result<(Installed, bool, LauncherBytes), String> {
+    if !entry_path(data).is_file() {
+        return Ok((Installed::Nothing, false, Vec::new()));
+    }
+    let bytes = model::launcher_bytes(icon, &model::launcher_kinds(Installed::Entry)).map_err(|err| err.to_string())?;
+    let current = bytes.iter().all(|(kind, bytes)| {
+        entry_file(data, *kind).is_some_and(|path| std::fs::read(path).is_ok_and(|on_disk| on_disk == bytes.as_ref()))
+    });
+    Ok((Installed::Entry, current, bytes))
+}
+
+/// Where a Linux launcher file goes in `data`; `None` for the Windows ones.
+fn entry_file(data: &Path, kind: LauncherFile) -> Option<PathBuf> {
+    match kind {
+        LauncherFile::Svg => Some(icon_path(data)),
+        LauncherFile::Ico | LauncherFile::Png => None,
+    }
+}
+
+fn entry_apply(data: &Path, plan: &LauncherPlan, bytes: &LauncherBytes) -> Result<(), String> {
+    let files = match plan {
+        LauncherPlan::Write { files, .. } => files,
+        LauncherPlan::Skip(_) | LauncherPlan::Unchanged => return Ok(()),
+    };
+    for kind in files {
+        let path = entry_file(data, *kind).ok_or_else(|| format!("{kind:?} isn't a Linux launcher file"))?;
+        let (_, contents) =
+            bytes.iter().find(|(had, _)| had == kind).ok_or_else(|| format!("no bytes for {}", path.display()))?;
+        write_atomic(&path, contents).map_err(|err| format!("{err:#}"))?;
+    }
+    refresh_caches(data);
+    let hicolor = data.join("icons/hicolor");
+    if let Err(err) = std::fs::File::open(&hicolor).and_then(|dir| dir.set_modified(std::time::SystemTime::now())) {
+        log::debug!("touching {}: {err}", hicolor.display());
+    }
     Ok(())
 }
 
@@ -294,9 +426,11 @@ mod tests {
         }
     }
 
+    const ICON: &[u8] = model::SHIPPED_SVG.as_bytes();
+
     #[test]
     fn prefix_targets_share() {
-        let data = data_dir(Some(Path::new("/usr/local"))).unwrap();
+        let data = data_dir(Some(Path::new("/usr/local")), None).unwrap();
         assert_eq!(entry_path(&data), Path::new("/usr/local/share/applications/brindle.desktop"));
         assert_eq!(
             icon_path(&data),
@@ -306,15 +440,76 @@ mod tests {
 
     #[test]
     fn no_prefix_uses_xdg_data_dir() {
-        assert_eq!(data_dir(None).unwrap(), dirs::data_dir().unwrap());
+        assert_eq!(data_dir(None, None).unwrap(), dirs::data_dir().unwrap());
+    }
+
+    /// `BRINDLE_TEST_DESKTOP_DIR` replaces the user's data directory, and
+    /// not a `--prefix`.
+    #[test]
+    fn the_stand_in_replaces_the_data_directory_without_a_prefix() {
+        let stand_in = Path::new("/tmp/case-1/desktop");
+        assert_eq!(data_dir(None, Some(stand_in)).unwrap(), stand_in);
+        assert_eq!(data_dir(Some(Path::new("/usr/local")), Some(stand_in)).unwrap(), Path::new("/usr/local/share"));
+    }
+
+    fn tokyo() -> AppIcon {
+        AppIcon::for_theme(&crate::theme::builtin_theme("tokyo-night").unwrap())
+    }
+
+    /// The install writes the config theme's icon, and the shipped one into
+    /// a `--prefix`.
+    #[test]
+    fn install_writes_the_themed_icon_and_a_prefix_the_shipped_one() {
+        assert_eq!(installed_icon(true, tokyo()), AppIcon::Shipped);
+        assert_eq!(installed_icon(false, tokyo()), tokyo());
+        let data = scratch("themed");
+        let exe = Path::new("/opt/brindle/bin/brindle");
+        install(&data, exe, model::svg(&tokyo()).as_bytes()).unwrap();
+        let svg = std::fs::read_to_string(icon_path(&data)).unwrap();
+        assert!(svg.contains("stop-color=\"#1a1b26\"") && svg.contains("stop-color=\"#7aa2f7\""), "{svg}");
+        // A reinstall in the default theme overwrites it.
+        install(&data, exe, ICON).unwrap();
+        assert_eq!(std::fs::read(icon_path(&data)).unwrap(), ICON);
+        uninstall(&data).unwrap();
+        assert!(!icon_path(&data).exists() && !entry_path(&data).exists());
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    fn place(stand_in: &Path) -> LauncherPlace {
+        LauncherPlace { instance: true, elevated: false, stand_in: Some(stand_in.to_path_buf()), state_dir: None }
+    }
+
+    /// A running Brindle's refresh on Linux: nothing where no entry is
+    /// installed, the themed SVG over an installed one, then unchanged.
+    #[test]
+    fn the_launcher_refresh_rewrites_an_installed_icon_only() {
+        let data = scratch("refresh");
+        std::fs::create_dir_all(&data).unwrap();
+        let (installed, current, bytes) = entry_facts(&data, &tokyo()).unwrap();
+        assert_eq!((installed, current, bytes.len()), (Installed::Nothing, false, 0));
+        assert_eq!(std::fs::read_dir(&data).unwrap().count(), 0, "nothing created");
+
+        install(&data, Path::new("/usr/bin/brindle"), ICON).unwrap();
+        let (installed, current, bytes) = entry_facts(&data, &tokyo()).unwrap();
+        assert_eq!((installed, current), (Installed::Entry, false));
+        let facts = LauncherFacts { installed, current, ..unread_facts(&place(&data)) };
+        let plan = model::launcher_plan(&facts);
+        assert_eq!(plan, LauncherPlan::Write { files: vec![LauncherFile::Svg], retarget: false, toast: false });
+        entry_apply(&data, &plan, &bytes).unwrap();
+        assert_eq!(std::fs::read(icon_path(&data)).unwrap(), model::svg(&tokyo()).as_bytes());
+        let (_, current, _) = entry_facts(&data, &tokyo()).unwrap();
+        assert!(current, "the second refresh finds the icon current");
+        let (_, current, _) = entry_facts(&data, &AppIcon::Shipped).unwrap();
+        assert!(!current, "back to the default theme rewrites it");
+        std::fs::remove_dir_all(&data).ok();
     }
 
     #[test]
     fn install_reinstall_uninstall() {
         let data = scratch("cycle");
         let exe = Path::new("/opt/brindle/bin/brindle");
-        install(&data, exe).unwrap();
-        install(&data, exe).unwrap();
+        install(&data, exe, ICON).unwrap();
+        install(&data, exe, ICON).unwrap();
         let entry = std::fs::read_to_string(entry_path(&data)).unwrap();
         assert!(entry.contains("Exec=/opt/brindle/bin/brindle\n"));
         assert_eq!(std::fs::read(icon_path(&data)).unwrap(), ICON);
@@ -335,7 +530,7 @@ mod tests {
     #[test]
     fn install_never_creates_an_icon_cache() {
         let data = scratch("cache");
-        install(&data, Path::new("/usr/bin/brindle")).unwrap();
+        install(&data, Path::new("/usr/bin/brindle"), ICON).unwrap();
         assert!(!data.join("icons/hicolor/icon-theme.cache").exists());
         std::fs::remove_dir_all(&data).ok();
     }
@@ -344,7 +539,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn unwritable_target_names_the_path() {
-        let err = install(Path::new("/proc/brindle"), Path::new("/usr/bin/brindle")).unwrap_err();
+        let err = install(Path::new("/proc/brindle"), Path::new("/usr/bin/brindle"), ICON).unwrap_err();
         assert!(format!("{err:#}").contains("/proc/brindle"), "{err:#}");
     }
 
@@ -406,20 +601,32 @@ mod tests {
 /// The per-user Start Menu shortcut that stands in for the desktop entry.
 #[cfg(windows)]
 mod start_menu {
+    use std::os::windows::ffi::OsStrExt as _;
     use std::path::{Path, PathBuf};
 
     use anyhow::{Context as _, Result, anyhow};
     use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
     use windows::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, IPersistFile,
+        STGM_READ, STGM_READWRITE,
     };
     use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
-    use windows::Win32::UI::Shell::{FOLDERID_Programs, IShellLinkW, KF_FLAG_DEFAULT, SHGetKnownFolderPath, ShellLink};
+    use windows::Win32::UI::Shell::{
+        FOLDERID_Programs, IShellLinkW, KF_FLAG_DEFAULT, SHCNE_UPDATEITEM, SHCNF_PATHW, SHChangeNotify, SHGetKnownFolderPath,
+        ShellLink,
+    };
+
+    use super::Install;
+    use crate::icon::model::{self, AppIcon, LauncherFile};
     use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
     use windows::core::{HSTRING, Interface as _};
 
-    /// `Brindle.lnk` in the user's Start Menu Programs folder.
-    fn shortcut_path() -> Result<PathBuf> {
+    /// `Brindle.lnk` in the stand-in, else in the user's Start Menu
+    /// Programs folder.
+    pub(super) fn shortcut_path(stand_in: Option<&Path>) -> Result<PathBuf> {
+        if let Some(dir) = stand_in {
+            return Ok(dir.join("Brindle.lnk"));
+        }
         // SAFETY: the returned string is copied, then freed as documented.
         unsafe {
             let path = SHGetKnownFolderPath(&FOLDERID_Programs, KF_FLAG_DEFAULT, None)
@@ -428,6 +635,84 @@ mod start_menu {
             CoTaskMemFree(Some(path.0 as *const _));
             Ok(PathBuf::from(dir?).join("Brindle.lnk"))
         }
+    }
+
+    /// The generated icons in `icons_dir`: the `.ico` and the toast's PNG.
+    pub(super) fn generated(icons_dir: &Path) -> (PathBuf, PathBuf) {
+        (icons_dir.join(model::ICO_NAME), icons_dir.join(model::PNG_NAME))
+    }
+
+    /// Writes `icon`'s `.ico` and PNG into `icons_dir` where the bytes on
+    /// disk differ, returning the `.ico`'s path; `Err` names the step or
+    /// path that failed.
+    fn write_generated(icons_dir: &Path, icon: &AppIcon) -> Result<PathBuf, String> {
+        let bytes = model::launcher_bytes(icon, &[LauncherFile::Ico, LauncherFile::Png]).map_err(|err| err.to_string())?;
+        let (ico, png) = generated(icons_dir);
+        std::fs::create_dir_all(icons_dir).map_err(|err| format!("can't create {}: {err}", icons_dir.display()))?;
+        for (kind, contents) in &bytes {
+            let path = match kind {
+                LauncherFile::Ico => &ico,
+                LauncherFile::Png => &png,
+                LauncherFile::Svg => continue,
+            };
+            write_if_different(path, contents)?;
+        }
+        Ok(ico)
+    }
+
+    /// Replaces `path` with `contents` unless it already holds them.
+    pub(super) fn write_if_different(path: &Path, contents: &[u8]) -> Result<(), String> {
+        if std::fs::read(path).is_ok_and(|on_disk| on_disk == contents) {
+            return Ok(());
+        }
+        crate::win::write_replacing(path, contents).map_err(|err| format!("can't write {}: {err}", path.display()))
+    }
+
+    /// What the shortcut at `path` says: its AppUserModelID and its icon
+    /// location. `Ok(None)` when there is no file there.
+    pub(super) fn read(path: &Path) -> Result<Option<(String, String)>, String> {
+        if !path.is_file() {
+            return Ok(None);
+        }
+        let failed = |err: windows::core::Error| format!("reading {}: {err}", path.display());
+        // SAFETY: COM calls on objects created here, on this thread; the
+        // buffer outlives the call that fills it.
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().ok();
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).map_err(failed)?;
+            let file: IPersistFile = link.cast().map_err(failed)?;
+            file.Load(&HSTRING::from(path.as_os_str()), STGM_READ).map_err(failed)?;
+            let properties: IPropertyStore = link.cast().map_err(failed)?;
+            let app_id = properties.GetValue(&PKEY_AppUserModel_ID).map_err(failed)?.to_string();
+            let mut buffer = [0u16; 1024];
+            let mut index = 0;
+            link.GetIconLocation(&mut buffer, &mut index).map_err(failed)?;
+            let end = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+            Ok(Some((app_id, String::from_utf16_lossy(&buffer[..end]))))
+        }
+    }
+
+    /// Points the shortcut at `path` at the icon `ico`, and asks the shell
+    /// to show both again.
+    pub(super) fn retarget(path: &Path, ico: &Path) -> Result<(), String> {
+        let failed = |err: windows::core::Error| format!("retargeting {}: {err}", path.display());
+        // SAFETY: COM calls on objects created here, on this thread.
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().ok();
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).map_err(failed)?;
+            let file: IPersistFile = link.cast().map_err(failed)?;
+            file.Load(&HSTRING::from(path.as_os_str()), STGM_READWRITE).map_err(failed)?;
+            link.SetIconLocation(&HSTRING::from(ico.as_os_str()), 0).map_err(failed)?;
+            file.Save(&HSTRING::from(path.as_os_str()), true).map_err(failed)?;
+        }
+        Ok(())
+    }
+
+    /// Asks the shell to read `path` (a shortcut or an icon) again.
+    pub(super) fn changed(path: &Path) {
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        // SAFETY: `wide` is a NUL-terminated path that outlives the call.
+        unsafe { SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, Some(wide.as_ptr().cast()), None) };
     }
 
     /// The file behind `exe`, through any symlinks, without the `\\?\` that
@@ -440,17 +725,31 @@ mod start_menu {
         }
     }
 
-    pub fn install(exe: &Path) -> Result<()> {
-        let path = shortcut_path()?;
+    /// Writes `Brindle.lnk` for `exe`, its icon the generated `.ico` in the
+    /// config theme's colours, else (elevated, unknown elevation, no state
+    /// directory, a failed write) the executable's, with a warning.
+    pub fn install(exe: &Path, how: &Install) -> Result<()> {
+        let path = shortcut_path(how.stand_in.as_deref())?;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).with_context(|| format!("can't create {}", dir.display()))?;
+        }
+        let icon = match how.icons_dir.as_ref().map_err(String::clone).and_then(|dir| write_generated(dir, &how.icon)) {
+            Ok(ico) => ico,
+            Err(why) => {
+                eprintln!("brindle: warning: {why}; the shortcut uses the executable's icon");
+                resolved(exe)
+            }
+        };
         // SAFETY: COM calls on objects created here, on this thread.
         unsafe {
             CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().ok();
             let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).context("creating a shortcut")?;
             // The shortcut starts `exe` as given, so it follows WinGet's
             // symlink across upgrades, but the shell reads no icon through a
-            // symlink, so the icon comes from the file it resolves to.
+            // symlink, so the executable's icon comes from the file it
+            // resolves to.
             link.SetPath(&HSTRING::from(exe.as_os_str()))?;
-            link.SetIconLocation(&HSTRING::from(resolved(exe).as_os_str()), 0)?;
+            link.SetIconLocation(&HSTRING::from(icon.as_os_str()), 0)?;
             link.SetDescription(&HSTRING::from("Brindle terminal"))?;
             // The same identity as Brindle's windows and toasts, so the
             // taskbar groups them under this shortcut.
@@ -464,15 +763,125 @@ mod start_menu {
         Ok(())
     }
 
-    pub fn uninstall() -> Result<()> {
-        let path = shortcut_path()?;
-        match std::fs::remove_file(&path) {
-            Ok(()) => println!("removed {}", path.display()),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => return Err(err).with_context(|| format!("can't remove {}", path.display())),
+    /// Removes `Brindle.lnk`, the generated icons, and (but for the
+    /// stand-in) what toasts registered.
+    pub fn uninstall(how: &Install) -> Result<()> {
+        let mut paths = vec![shortcut_path(how.stand_in.as_deref())?];
+        if let Ok(dir) = &how.icons_dir {
+            let (ico, png) = generated(dir);
+            paths.extend([ico, png]);
+        }
+        for path in paths {
+            match std::fs::remove_file(&path) {
+                Ok(()) => println!("removed {}", path.display()),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err).with_context(|| format!("can't remove {}", path.display())),
+            }
         }
         // What toasts registered for this user (see `notify`).
-        crate::win::unregister_app_id().context("removing Brindle's notification registration")?;
+        if how.stand_in.is_none() {
+            crate::win::unregister_app_id().context("removing Brindle's notification registration")?;
+        }
         Ok(())
+    }
+}
+
+/// Gathers the launcher refresh's facts on Windows, and the bytes it would
+/// write: a Start Menu `Brindle.lnk` carrying Brindle's identity (in the
+/// stand-in, if set), where its icon points, and whether the generated
+/// files already hold `icon`. Nothing is read for a Brindle that isn't the
+/// instance or runs elevated: the plan skips it.
+#[cfg(windows)]
+pub fn launcher_facts(place: &LauncherPlace, icon: &AppIcon) -> Result<(LauncherFacts, LauncherBytes), String> {
+    let mut facts = unread_facts(place);
+    if !place.instance || place.elevated {
+        return Ok((facts, Vec::new()));
+    }
+    let state = place.state_dir.as_deref().ok_or("no state directory for the generated icons")?;
+    let (ico, png) = start_menu::generated(&state.join(model::ICONS_DIR));
+    let shortcut = start_menu::shortcut_path(place.stand_in.as_deref()).map_err(|err| format!("{err:#}"))?;
+    let Some((app_id, location)) = start_menu::read(&shortcut)? else {
+        return Ok((facts, Vec::new()));
+    };
+    if app_id != crate::win::APP_ID {
+        return Ok((facts, Vec::new()));
+    }
+    facts.installed = Installed::Shortcut(model::shortcut_icon(&location, &ico.to_string_lossy()));
+    let bytes = model::launcher_bytes(icon, &model::launcher_kinds(facts.installed)).map_err(|err| err.to_string())?;
+    facts.current = bytes.iter().all(|(kind, contents)| {
+        let path = match kind {
+            LauncherFile::Ico => &ico,
+            LauncherFile::Png => &png,
+            LauncherFile::Svg => return false,
+        };
+        std::fs::read(path).is_ok_and(|on_disk| on_disk == contents.as_ref())
+    });
+    Ok((facts, bytes))
+}
+
+/// Applies a launcher plan on Windows: the generated files where they
+/// differ, the shortcut pointed at the `.ico`, the shell asked to show
+/// both again, and the PNG made the toasts' icon.
+#[cfg(windows)]
+pub fn apply_launcher_plan(place: &LauncherPlace, plan: &LauncherPlan, bytes: &LauncherBytes) -> Result<(), String> {
+    let (files, retarget, toast) = match plan {
+        LauncherPlan::Write { files, retarget, toast } => (files, *retarget, *toast),
+        LauncherPlan::Skip(_) | LauncherPlan::Unchanged => return Ok(()),
+    };
+    let state = place.state_dir.as_deref().ok_or("no state directory for the generated icons")?;
+    let icons = state.join(model::ICONS_DIR);
+    let (ico, png) = start_menu::generated(&icons);
+    std::fs::create_dir_all(&icons).map_err(|err| format!("can't create {}: {err}", icons.display()))?;
+    for kind in files {
+        let path = match kind {
+            LauncherFile::Ico => &ico,
+            LauncherFile::Png => &png,
+            LauncherFile::Svg => return Err("an SVG isn't a Windows launcher file".into()),
+        };
+        let (_, contents) =
+            bytes.iter().find(|(had, _)| had == kind).ok_or_else(|| format!("no bytes for {}", path.display()))?;
+        start_menu::write_if_different(path, contents)?;
+    }
+    let shortcut = start_menu::shortcut_path(place.stand_in.as_deref()).map_err(|err| format!("{err:#}"))?;
+    if retarget {
+        start_menu::retarget(&shortcut, &ico)?;
+    }
+    start_menu::changed(&ico);
+    start_menu::changed(&shortcut);
+    if toast {
+        crate::win::register_app_id(Some(&png)).map_err(|err| format!("setting the toasts' icon to {}: {err}", png.display()))?;
+    }
+    Ok(())
+}
+
+/// Sets the window's own icon on Windows: the themed ladder's sizes for
+/// the window's DPI, or none, which puts the executable's (the class
+/// icon) back. A failure leaves the class icon, and is logged.
+#[cfg(windows)]
+pub fn set_window_icon(window: &gpui::Window, icon: &WindowIcon) -> WindowIconState {
+    let Some(hwnd) = crate::win::hwnd(window) else {
+        return WindowIconState::Failed;
+    };
+    let icons = match icon {
+        WindowIcon::Shipped => None,
+        WindowIcon::Themed(_) => {
+            let (small_metric, big_metric) = crate::win::icon_metrics(hwnd);
+            let (small, big) = model::window_sizes(small_metric, big_metric);
+            match (icon.png(small), icon.png(big)) {
+                (Some(small_png), Some(big_png)) => Some(((small, small_png), (big, big_png))),
+                (None, _) | (_, None) => {
+                    log::warn!("the themed window icon has no images");
+                    return WindowIconState::Failed;
+                }
+            }
+        }
+    };
+    match crate::win::set_window_icons(hwnd, icons) {
+        Ok(()) if icons.is_some() => WindowIconState::Themed,
+        Ok(()) => WindowIconState::Exe,
+        Err(err) => {
+            log::warn!("setting the window's icon: {err}");
+            WindowIconState::Failed
+        }
     }
 }

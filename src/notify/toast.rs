@@ -110,21 +110,27 @@ mod worker {
     /// The group every Brindle toast is in.
     const GROUP: &str = "brindle";
 
-    /// Starts the worker. Commands go to the returned sender.
-    pub fn spawn(replies: UnboundedSender<Reply>) -> mpsc::Sender<Command> {
+    /// Starts the worker. Commands go to the returned sender. With
+    /// `leave_icon` (the test stand-in) it writes no `IconUri`.
+    pub fn spawn(replies: UnboundedSender<Reply>, leave_icon: bool) -> mpsc::Sender<Command> {
         let (commands, received) = mpsc::channel();
-        let started = std::thread::Builder::new().name("toasts".into()).spawn(move || run(received, replies));
+        let started =
+            std::thread::Builder::new().name("toasts".into()).spawn(move || run(received, replies, leave_icon));
         if let Err(err) = started {
             log::warn!("could not start the notification thread: {err}");
         }
         commands
     }
 
-    fn run(commands: mpsc::Receiver<Command>, replies: UnboundedSender<Reply>) {
+    fn run(commands: mpsc::Receiver<Command>, replies: UnboundedSender<Reply>, leave_icon: bool) {
         // SAFETY: initializes COM for this thread, which lives as long as
         // the process.
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok().ok();
-        if let Err(err) = crate::win::register_app_id(super::super::icon_path().as_deref()) {
+        // The display name always; the shipped icon only where no icon is
+        // registered (a launcher refresh sets the themed one), and never
+        // under the test stand-in (`themed-app-icon`).
+        let icon = if leave_icon || crate::win::app_id_has_icon() { None } else { super::super::icon_path() };
+        if let Err(err) = crate::win::register_app_id(icon.as_deref()) {
             log::warn!("registering Brindle for notifications: {err}");
         }
         let notifier = match ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID)) {
