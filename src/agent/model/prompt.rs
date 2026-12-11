@@ -8,6 +8,7 @@ use brindle_remote_protocol::client::OptionValue;
 
 use super::{ChatModel, SessionHandle};
 use super::phase::{AgentPhase, DisabledWhy, Link, PromptStatus, SessionLife};
+use super::queue::NEEDS_LOGIN;
 
 /// Why enter sends nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,9 +40,15 @@ pub const UNSENT: &str = "the agent session isn't connected; nothing was sent";
 /// an older core's, which the model hears as "hold it again".
 pub(super) const NOT_READY: &str = "the agent isn't ready";
 
-/// Whether a refusal says the agent wasn't ready ([`NOT_READY`]).
-pub(super) fn is_not_ready(why: &str) -> bool {
-    why.ends_with(NOT_READY)
+/// Whether a refusal of an early prompt the client handed over returns it
+/// to holding: an older core's [`NOT_READY`], or [`NEEDS_LOGIN`], when the
+/// agent asked for a login while the prompt was on its way. The client
+/// hands it over while the agent starts, the server refuses a prompt
+/// during a login, and the prompt is held through the login and handed
+/// again once the agent is ready (`agent-zones`' "A launch's first
+/// prompt", issue #215).
+pub(super) fn holds_again(why: &str) -> bool {
+    why.ends_with(NOT_READY) || why.ends_with(NEEDS_LOGIN)
 }
 
 /// A prompt the client holds, or has handed to the server, while the agent
@@ -416,10 +423,54 @@ mod tests {
         let mut zone = Zone::new(Some("run the tests"));
         zone.feed(&[agent_state(AgentState::starting())]);
         zone.model.sent(7, zone.model.sent_prompt("run the tests", true));
-        let refused = ReplyError::Failed("session 3: the agent needs a login".into());
+        let refused = ReplyError::Failed("session 3: the agent can't take prompts".into());
         assert_eq!(zone.model.replied(7, Err(refused)), Replied::SetDraft("run the tests".into()));
-        assert_eq!(zone.model.refusal(), Some("session 3: the agent needs a login"));
+        assert_eq!(zone.model.refusal(), Some("session 3: the agent can't take prompts"));
         assert_eq!(zone.feed(&[ready()]).first, None, "and never sent later");
+    }
+
+    /// Issue #215: the launch's prompt is handed over while the agent
+    /// starts, and the agent asks for a login before it arrives, so the
+    /// server refuses it. It is held through the login, shown as queued,
+    /// and sent once after it (`agent-zones`' "A launch's first prompt"),
+    /// whichever of the refusal and the login demand the zone hears first.
+    #[test]
+    fn a_launch_prompt_refused_for_a_login_meanwhile_waits_through_it() {
+        let needs_login = || ReplyError::Failed("session 3: the agent needs a login".into());
+        let waiting = QueueRow::Waiting { text: "hi".into(), attachments: 0 };
+        for demand_first in [true, false] {
+            let mut zone = Zone::new(Some("hi"));
+            assert_eq!(zone.feed(&[agent_state(AgentState::starting())]).first, Some(First::Send("hi".into())));
+            zone.model.sent(7, zone.model.sent_prompt("hi", true));
+            if demand_first {
+                assert_eq!(zone.feed(&[login_required(two_methods())]).first, None);
+            }
+            assert_eq!(zone.model.replied(7, Err(needs_login())), Replied::Nothing, "demand first: {demand_first}");
+            assert_eq!(zone.model.refusal(), None, "no reason shown: it isn't refused");
+            if !demand_first {
+                assert_eq!(zone.feed(&[login_required(two_methods())]).first, None);
+            }
+            assert_eq!(zone.model.queue(), &waiting, "queued through the login");
+            assert_eq!(zone.feed(&[logging_in("google", "Google")]).first, None);
+            assert_eq!(zone.feed(&[ready()]).first, Some(First::Send("hi".into())), "sent after the login");
+            assert_eq!(zone.feed(&[ready()]).first, None, "once");
+        }
+
+        // A login the zone can't run: the draft, with the reason, as a
+        // start that asks for one does.
+        let mut zone = Zone::new(Some("hi"));
+        zone.feed(&[agent_state(AgentState::starting())]);
+        zone.model.sent(7, zone.model.sent_prompt("hi", true));
+        assert_eq!(zone.feed(&[login_required(Vec::new())]).first, None, "handed already");
+        assert_eq!(zone.model.replied(7, Err(needs_login())), Replied::SetDraft("hi".into()));
+        assert_eq!(zone.model.refusal(), Some("session 3: the agent needs a login"));
+        assert_eq!(zone.feed(&[ready()]).first, None, "never sent");
+        // The refusal first, then a login the zone can't run: the draft.
+        let mut zone = Zone::new(Some("hi"));
+        zone.feed(&[agent_state(AgentState::starting())]);
+        zone.model.sent(7, zone.model.sent_prompt("hi", true));
+        assert_eq!(zone.model.replied(7, Err(needs_login())), Replied::Nothing);
+        assert_eq!(zone.feed(&[login_required(Vec::new())]).first, Some(First::Draft("hi".into())));
     }
 
     /// Decision 6: an enter before the session runs is kept and handed once
@@ -460,6 +511,19 @@ mod tests {
         assert_eq!(zone.model.replied(4, Err(ReplyError::Failed("session 3: a prompt is already queued".into()))), Replied::Nothing);
         assert_eq!(zone.model.refusal(), Some("session 3: a prompt is already queued"));
         assert_eq!(zone.model.submit("early", false), Submit::Send("early".into()), "free to send again");
+
+        // Refused for a login the agent asked for meanwhile (issue #215):
+        // held through it and handed once the agent is ready.
+        let mut zone = Zone::starting(None);
+        zone.model.submit("early", false);
+        zone.model.session_running();
+        zone.feed(&[agent_state(AgentState::starting())]);
+        zone.model.sent(3, zone.model.sent_prompt("early", false));
+        zone.feed(&[login_required(two_methods())]);
+        let needs_login = ReplyError::Failed("session 3: the agent needs a login".into());
+        assert_eq!(zone.model.replied(3, Err(needs_login)), Replied::Nothing);
+        assert_eq!(zone.model.refusal(), None);
+        assert_eq!(zone.feed(&[logging_in("google", "Google"), ready()]).first, Some(First::SendTyped("early".into())));
 
         let mut zone = Zone::starting(None);
         zone.model.submit("early", false);

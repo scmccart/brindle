@@ -10,7 +10,7 @@ use super::attach::{Draft, SendStep, same_attachments};
 use super::choosing::{LaunchChoice, ListDone, ListFor};
 use super::paging::Paging;
 use super::phase::AgentPhase;
-use super::prompt::{Early, Origin, UNSENT, is_not_ready};
+use super::prompt::{Early, Origin, UNSENT, holds_again};
 use super::queue::without_session;
 
 /// Why a list couldn't go while the zone's session is still being set up.
@@ -165,6 +165,13 @@ pub enum Replied {
 }
 
 impl ChatModel {
+    /// Whether the agent needs a login the zone can't run, so an early
+    /// prompt held for it would never go ([`ChatModel::settle_early`]'s
+    /// rule for a login).
+    fn login_strands(&self) -> bool {
+        matches!(self.phase, AgentPhase::Live(AgentState::LoginRequired { .. })) && !self.logins_usable()
+    }
+
     /// Settles a prompt whose answer was lost with the link: as
     /// `decided`, else from the entries, window and slot the zone now
     /// holds ([`taken`]).
@@ -405,13 +412,20 @@ impl ChatModel {
                 self.attached.clear();
                 Replied::ClearDraft
             }
-            // From an older core, whose agent wasn't ready: held again, to
+            // From an older core, whose agent wasn't ready, or refused
+            // because the agent asked for a login meanwhile: held again, to
             // be handed over at the next change (`agents-fast-start`,
-            // decision 6).
+            // decision 6; issue #215). A login the zone can't run leaves it
+            // in the input with the reason.
             (Sent::Prompt(PromptSent { text, .. }), Err(why))
-                if is_not_ready(&why) && self.early == Early::Handed(Origin::Typed) =>
+                if holds_again(&why) && self.early == Early::Handed(Origin::Typed) =>
             {
-                self.early = Early::Typed(text);
+                if self.login_strands() {
+                    self.early = Early::None;
+                    self.refusal = Some(why);
+                } else {
+                    self.early = Early::Typed(text);
+                }
                 Replied::Nothing
             }
             // The upload was kept: the send's next step (OpenSpec change
@@ -460,11 +474,19 @@ impl ChatModel {
                 self.login_note = Some(why);
                 Replied::Nothing
             }
-            // From an older core: held again, as a typed one is.
+            // From an older core, or refused for a login the agent asked
+            // for meanwhile: held again, as a typed one is, and shown as
+            // queued through the login. A login the zone can't run makes
+            // it the draft, as its start would have.
             (Sent::FirstPrompt(PromptSent { text, .. }), Err(why))
-                if is_not_ready(&why) && self.early == Early::Handed(Origin::Launch) =>
+                if holds_again(&why) && self.early == Early::Handed(Origin::Launch) =>
             {
                 match FirstPrompt::new(text.clone()) {
+                    Ok(_) if self.login_strands() => {
+                        self.early = Early::None;
+                        self.refusal = Some(why);
+                        Replied::SetDraft(text)
+                    }
                     Ok(first) => {
                         self.early = Early::Launch(first);
                         self.queue = self.queue_now();
