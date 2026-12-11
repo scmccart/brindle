@@ -34,8 +34,8 @@
 
 ## 6. End-to-end, docs and checks
 
-- [ ] 6.1 E2E cases in `tests/e2e/cases/agent_clear_rename.rs` (`needs_fake_agent()`, debug build): `agent-clear-idle`, `agent-clear-busy`, `agent-clear-options`, `agent-clear-restart`, `agent-clear-restart-fails`, `agent-rename-title`, `agent-rename-command`, `agent-rename-none`
-- [ ] 6.2 `agent-exit-completion` and `agent-command-completion` still pass with the new rows
+- [x] 6.1 E2E cases in `tests/e2e/cases/agent_clear_rename.rs` (`needs_fake_agent()`, debug build): `agent-clear-idle`, `agent-clear-busy`, `agent-clear-options`, `agent-clear-restart`, `agent-clear-restart-fails`, `agent-rename-title`, `agent-rename-command`, `agent-rename-none`
+- [x] 6.2 `agent-exit-completion` and `agent-command-completion` still pass with the new rows (`agent-command-completion` is no longer an e2e case: its checks are the real-core `options` tests in `src/agent/view/tests/real_core`, which pass)
 - [ ] 6.3 `docs/code-map.md` (agent zone commands; the reducer's clear), README's agent zone commands, `docs/reference/e2e.md` (the fake agent's new scripts)
 - [ ] 6.4 Manual checks in `docs/manual-checks/README.md`: each real agent keeps its process on `/clear` and lists the old conversation; `/rename` shows in Claude's, Codex's and Copilot's own lists; the clear confirmation in brindle-light and brindle-dark
 - [ ] 6.5 `cargo test --workspace`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, `cargo test -p brindle --test architecture`, and `openspec validate agents-clear-rename --strict`
