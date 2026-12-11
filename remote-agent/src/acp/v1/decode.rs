@@ -3592,8 +3592,16 @@ mod tests {
     /// advertise it.
     #[test]
     fn the_captured_initialize_answers_say_which_agents_close_a_conversation() {
+        // Task 1.3's captures of a second conversation and its close.
+        const CLEAR_CAPTURES: [(&str, &[u8]); 5] = [
+            ("claude-agent-acp-0.117.0", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.0-two-sessions.log")),
+            ("codex-acp-2.13.0", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.13.0-two-sessions.log")),
+            ("copilot-1.0.123", include_bytes!("../../../tests/fixtures/acp/copilot-1.0.123-two-sessions.log")),
+            ("copilot-1.0.124", include_bytes!("../../../tests/fixtures/acp/copilot-1.0.124-rename-command.log")),
+            ("antigravity-1.5.27", include_bytes!("../../../tests/fixtures/acp/antigravity-1.5.27-two-sessions.log")),
+        ];
         let mut closing = Vec::new();
-        for (name, log) in CAPTURES.iter().chain(LIST_CAPTURES.iter()) {
+        for (name, log) in CAPTURES.iter().chain(LIST_CAPTURES.iter()).chain(CLEAR_CAPTURES.iter()) {
             let text = std::str::from_utf8(log).unwrap();
             let answer = text.lines().find_map(|line| {
                 let (dir, json) = line.split_once('\t').unwrap();
@@ -3611,7 +3619,17 @@ mod tests {
                 closing.push(*name);
             }
         }
-        for agent in ["claude-agent-acp-0.112.0", "codex-acp-2.12.0", "copilot-1.0.115", "antigravity-1.5.16"] {
+        for agent in [
+            "claude-agent-acp-0.112.0",
+            "codex-acp-2.12.0",
+            "copilot-1.0.115",
+            "antigravity-1.5.16",
+            "claude-agent-acp-0.117.0",
+            "codex-acp-2.13.0",
+            "copilot-1.0.123",
+            "copilot-1.0.124",
+            "antigravity-1.5.27",
+        ] {
             assert!(closing.iter().any(|name| name.starts_with(agent)), "{agent} advertises close: {closing:?}");
         }
         let closes = |caps: Value| {

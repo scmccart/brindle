@@ -160,10 +160,26 @@ pub fn page(listing: Listing, cwd: &str) -> Page {
 }
 
 /// A directory as compared for a list: without a trailing separator, so
-/// `/w/` is `/w` (the root stays `/`).
-fn same_dir(dir: &str) -> &str {
+/// `/w/` is `/w` (the root stays `/`). A Windows path, with a drive letter,
+/// compares with either separator and in any case, and also when written
+/// as a URL path, `/C:/…` (Antigravity 1.5.27's `session/list`, OpenSpec
+/// change `agents-clear-rename`'s capture request 1).
+fn same_dir(dir: &str) -> String {
     let trimmed = dir.trim_end_matches(['/', '\\']);
-    if trimmed.is_empty() { &dir[..dir.len().min(1)] } else { trimmed }
+    let kept = if trimmed.is_empty() { &dir[..dir.len().min(1)] } else { trimmed };
+    let drive = |path: &str| {
+        let bytes = path.as_bytes();
+        bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+    };
+    let windows = match kept.strip_prefix('/') {
+        Some(rest) if drive(rest) => Some(rest),
+        Some(_) | None if drive(kept) => Some(kept),
+        Some(_) | None => None,
+    };
+    match windows {
+        Some(path) => path.replace('/', "\\").to_ascii_lowercase(),
+        None => kept.to_string(),
+    }
 }
 
 #[cfg(test)]
@@ -287,6 +303,29 @@ mod tests {
         );
         agent.choose(None);
         assert_eq!(agent.choose(None).reply, Some(Err(Refused::NotChoosing)));
+    }
+
+    /// `agents-clear-rename`'s capture request 1: Antigravity 1.5.27 lists
+    /// every directory's conversations, its own written `/C:/…`; a Windows
+    /// directory matches them in either form, separator or case, and
+    /// leaves the other directories' out.
+    #[test]
+    fn a_windows_directory_matches_its_conversations_however_written() {
+        const CAPTURE: &str = include_str!("../../../tests/fixtures/acp/antigravity-1.5.27-two-sessions.log");
+        let answer = CAPTURE
+            .lines()
+            .filter_map(|line| line.strip_prefix("a>c\t"))
+            .map(|json| brindle_remote_protocol::serde_json::from_str::<brindle_remote_protocol::serde_json::Value>(json).unwrap())
+            .find(|message| message["result"]["sessions"].is_array())
+            .expect("the list's answer");
+        let listing = crate::acp::v1::decode::list_result(&answer["result"]).unwrap();
+        assert!(listing.conversations.len() > 2, "every directory's");
+        let cwd = r"C:\Users\user\AppData\Local\Temp\brindle-capture-zf6b87z3";
+        let ids: Vec<String> = page(listing, cwd).conversations.into_iter().map(|listed| listed.id).collect();
+        assert_eq!(ids, ["798fc560-2af7-4dc7-95e4-913860810fb4", "08e028ca-6e67-4c12-baae-4f1a10c5b94c"]);
+        assert_eq!(same_dir("/C:/Users/u/"), same_dir(r"c:\users\U"));
+        assert_ne!(same_dir("/home/U"), same_dir("/home/u"), "a Unix path keeps its case");
+        assert_eq!(same_dir("/"), "/");
     }
 
     #[test]

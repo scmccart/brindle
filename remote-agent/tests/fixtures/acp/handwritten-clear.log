@@ -1,4 +1,4 @@
-# Hand-written for OpenSpec change agents-clear-rename (task 2.5), NOT captured from an agent. Replace with a real capture of design.md's capture request 1 (a second session/new on one connection, then session/close of the first) once task 1.3 lands.
+# Hand-written for OpenSpec change agents-clear-rename (task 2.5), NOT captured from an agent: a clear whose model was set before it, set again on the new conversation. Task 1.3's captures (*-two-sessions.log) cover a clear with no option set; none sets one, so this log stays for the carried value until a capture sets an option before a second session/new.
 c>a	{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}
 a>c	{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{},"close":{},"list":{}}},"agentInfo":{"name":"claude-agent-acp","version":"0.113.0"}}}
 c>a	{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/home/user/scratch","mcpServers":[]}}

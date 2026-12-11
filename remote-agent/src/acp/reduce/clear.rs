@@ -671,16 +671,25 @@ mod tests {
         assert_eq!(conversation_id(&agent), Some("s2"));
     }
 
-    /// A hand-written log of a clear (not captured: task 1.3's captures
-    /// replace it), in the captures' format.
-    const SCRIPTED: &[u8] = include_bytes!("../../../tests/fixtures/acp/handwritten-clear.log");
+    /// Task 1.3's captures (design.md, capture request 1): a turn, a second
+    /// `session/new` on the same connection, a turn in it, `session/close`
+    /// of the first, then `session/list`.
+    const CAPTURES: [(&str, &[u8]); 4] = [
+        ("claude", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.0-two-sessions.log")),
+        ("codex", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.13.0-two-sessions.log")),
+        ("copilot", include_bytes!("../../../tests/fixtures/acp/copilot-1.0.123-two-sessions.log")),
+        ("antigravity", include_bytes!("../../../tests/fixtures/acp/antigravity-1.5.27-two-sessions.log")),
+    ];
 
     /// Plays `log`: the client's prompts, sets and the second
     /// `session/new` (a clear) sent as commands, the core's own requests
-    /// matched by method, and the agent's answers renumbered to the core's
-    /// ids.
+    /// matched by method (the latest of that method the core sent: the
+    /// captures close the first session after the second's turn, the core
+    /// at the cut), a client's `session/list` and its answer left out, and
+    /// the agent's answers renumbered to the core's ids.
     fn play(agent: &mut Agent, log: &[u8]) {
         let mut ids: Vec<(Value, u64)> = Vec::new();
+        let mut skipped: Vec<Value> = Vec::new();
         let mut opened = 0;
         for line in log.split(|b| *b == b'\n') {
             let (ours, json) = match (line.strip_prefix(b"c>a\t"), line.strip_prefix(b"a>c\t")) {
@@ -689,6 +698,13 @@ mod tests {
                 (None, None) => continue,
             };
             let mut message: Value = serde_json::from_slice(json).expect("a JSON line");
+            if ours && message["method"] == "session/list" {
+                skipped.push(message["id"].clone());
+                continue;
+            }
+            if !ours && message.get("method").is_none() && skipped.contains(&message["id"]) {
+                continue;
+            }
             if ours {
                 let method = message["method"].as_str().expect("a request");
                 let ready = matches!(agent.s.phase(), Phase::Ready { .. });
@@ -713,8 +729,12 @@ mod tests {
                         id_of(agent, method)
                     }
                     _ => {
-                        let sent = agent.sent.last().expect("a line sent");
-                        assert_eq!(sent["method"].as_str(), Some(method), "the core's request");
+                        let sent = agent
+                            .sent
+                            .iter()
+                            .rev()
+                            .find(|sent| sent["method"].as_str() == Some(method))
+                            .unwrap_or_else(|| panic!("the core sent no {method}"));
                         sent["id"].as_u64().expect("an id")
                     }
                 };
@@ -733,6 +753,102 @@ mod tests {
             }
         }
     }
+
+    /// The ids of the conversations `log` opened, in order.
+    fn opened(log: &[u8]) -> Vec<String> {
+        let mut news = Vec::new();
+        let mut opened = Vec::new();
+        for line in log.split(|b| *b == b'\n') {
+            if let Some(json) = line.strip_prefix(b"c>a\t") {
+                let message: Value = serde_json::from_slice(json).expect("a JSON line");
+                if message["method"] == "session/new" {
+                    news.push(message["id"].clone());
+                }
+            } else if let Some(json) = line.strip_prefix(b"a>c\t") {
+                let message: Value = serde_json::from_slice(json).expect("a JSON line");
+                if message.get("method").is_none() && news.contains(&message["id"]) {
+                    opened.push(message["result"]["sessionId"].as_str().expect("a session id").to_owned());
+                }
+            }
+        }
+        opened
+    }
+
+    /// Each captured agent's second conversation, played as a clear, cuts
+    /// the first: the core closes it, the zone is ready in the second, and
+    /// only the second's turn is left.
+    #[test]
+    fn the_captured_second_conversations_replay_as_a_clear() {
+        for (name, log) in CAPTURES {
+            let [first, second] = <[String; 2]>::try_from(opened(log)).expect("two conversations");
+            let mut agent = Agent::in_dir("/home/user/scratch");
+            agent.step(Input::Spawned);
+            play(&mut agent, log);
+            assert_eq!(*agent.s.phase(), Phase::Ready { session: second.clone() }, "{name}");
+            assert!(agent.s.transcript.cleared_through().is_some(), "{name}");
+            let close = agent.last("session/close");
+            assert_eq!(close["params"], json!({"sessionId": first}), "{name}: the first closed");
+            let users: Vec<String> = agent
+                .entries()
+                .into_iter()
+                .filter_map(|entry| match entry {
+                    Entry::User { text, .. } => Some(text),
+                    Entry::Agent { .. }
+                    | Entry::Thought { .. }
+                    | Entry::Relayed { .. }
+                    | Entry::Tool { .. }
+                    | Entry::Permission { .. }
+                    | Entry::Notice { .. }
+                    | Entry::Failure(_)
+                    | Entry::Compaction { .. } => None,
+                })
+                .collect();
+            assert_eq!(users.len(), 1, "{name}: only the second conversation's prompt: {users:?}");
+            assert!(
+                agent.entries().iter().any(|entry| matches!(entry, Entry::Agent { .. })),
+                "{name}: the second conversation's answer"
+            );
+            // Claude offers more commands than are kept, and says so for
+            // each list; nothing else is noticed.
+            let notices = agent.notices();
+            assert!(notices.iter().all(|notice| notice.contains(" commands; ")), "{name}: {notices:?}");
+        }
+    }
+
+    /// Task 1.3's capture request 2: Copilot's own `/rename Build`, sent as
+    /// a prompt (`/rename` by `RenameRoute::AgentCommand`), is a command,
+    /// not a turn: it titles the conversation and says so, and its turn
+    /// ends with no usage.
+    #[test]
+    fn copilots_rename_command_titles_the_conversation() {
+        let log = include_bytes!("../../../tests/fixtures/acp/copilot-1.0.124-rename-command.log");
+        let mut agent = Agent::in_dir("/home/user/scratch");
+        agent.step(Input::Spawned);
+        play(&mut agent, log);
+        assert!(matches!(agent.s.phase(), Phase::Ready { .. }));
+        let title = agent.s.transcript.conversation().and_then(|conversation| conversation.title.clone());
+        assert_eq!(title.as_deref(), Some("Build"));
+        let texts: Vec<String> = agent
+            .entries()
+            .into_iter()
+            .filter_map(|entry| match entry {
+                Entry::User { text, .. } | Entry::Agent { text, .. } => Some(text),
+                Entry::Thought { .. }
+                | Entry::Relayed { .. }
+                | Entry::Tool { .. }
+                | Entry::Permission { .. }
+                | Entry::Notice { .. }
+                | Entry::Failure(_)
+                | Entry::Compaction { .. } => None,
+            })
+            .collect();
+        assert_eq!(texts, ["/rename Build", "Session renamed to: Build"]);
+        assert!(matches!(agent.s.transcript.turn(), brindle_transcript::TurnState::Ended { .. }), "{:?}", agent.s.transcript.turn());
+    }
+
+    /// A hand-written log of a clear whose model was set before it, in the
+    /// captures' format (none of task 1.3's captures sets an option).
+    const SCRIPTED: &[u8] = include_bytes!("../../../tests/fixtures/acp/handwritten-clear.log");
 
     #[test]
     fn the_scripted_clear_replays_into_a_new_conversation_with_its_model() {
