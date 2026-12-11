@@ -303,7 +303,7 @@ impl RenderOnce for CodeBlock {
                 })
             }
         };
-        let copy = Button::icon_only("copy", Icon::Copy)
+        let copy = Button::icon_only("copy", Icon::Copy, self.copy_tooltip)
             .variant(ButtonVariant::Ghost)
             .size(ButtonSize::IconXs)
             .tooltip_for(self.copy_tooltip, None)

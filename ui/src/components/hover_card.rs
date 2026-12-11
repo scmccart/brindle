@@ -14,6 +14,10 @@
 //! (`HoverCardContent`: `w-64 rounded-lg border bg-popover p-4
 //! shadow-md`). The trigger and the card take no focus: a hover card is
 //! for a pointer (G9 of `agents-ui-ai-elements`).
+//!
+//! Accessibility: the trigger is the owner's button; the card, shown on
+//! hover alone, adds no node (Radix's HoverCard is for sighted pointer
+//! users).
 
 use std::rc::Rc;
 use std::time::{Duration, Instant};

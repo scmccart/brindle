@@ -20,6 +20,8 @@ use gpui::{
     prelude::FluentBuilder,
 };
 
+use crate::a11y::{Assistive, Role, Semantic as _, Semantics, expand_request};
+use crate::components::dropdown_menu::DropdownTrigger;
 use crate::components::tooltip::{Tooltip, TooltipFor, TooltipHandler, attach};
 use crate::components::{ACTIVATION_KEYS, ClickHandler, DISABLED_OPACITY, FocusRing, activates, inert_press, interaction};
 use crate::icon::Icon;
@@ -50,6 +52,11 @@ pub struct Button {
     /// The label in the destructive colour (a footer item's value tone,
     /// `FooterTone::Destructive`); crate-internal.
     destructive_label: bool,
+    /// The accessible name, when it isn't the visible text: an icon-only
+    /// button's, required by [`Button::icon_only`].
+    name: Option<SharedString>,
+    /// The dropdown this button triggers ([`Button::dropdown`]).
+    dropdown: Option<DropdownTrigger>,
     style: StyleRefinement,
 }
 
@@ -73,13 +80,35 @@ impl Button {
             on_click: None,
             tooltip: None,
             destructive_label: false,
+            name: None,
+            dropdown: None,
             style: StyleRefinement::default(),
         }
     }
 
-    /// A button showing only `icon`, in the square `ButtonSize::Icon`.
-    pub fn icon_only(id: impl Into<ElementId>, icon: Icon) -> Self {
-        Self { label: None, icon: Some(icon), size: ButtonSize::Icon, ..Self::new(id, "") }
+    /// A button showing only `icon`, in the square `ButtonSize::Icon`,
+    /// named `name` for assistive technology (nothing visible names it;
+    /// pass its tooltip's text).
+    pub fn icon_only(id: impl Into<ElementId>, icon: Icon, name: impl Into<SharedString>) -> Self {
+        Self { label: None, icon: Some(icon), size: ButtonSize::Icon, name: Some(name.into()), ..Self::new(id, "") }
+    }
+
+    /// The accessible name instead of the visible text.
+    pub fn name(mut self, name: impl Into<SharedString>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    /// Makes the button a [`DropdownMenu`]'s trigger for assistive
+    /// technology: it reads expanded while the menu is open, and answers
+    /// expand, collapse and (without an `on_click`) click by opening or
+    /// closing the menu, as its keys do. The dropdown takes the pointer and
+    /// the keys itself.
+    ///
+    /// [`DropdownMenu`]: crate::components::DropdownMenu
+    pub fn dropdown(mut self, trigger: &DropdownTrigger) -> Self {
+        self.dropdown = Some(trigger.clone());
+        self
     }
 
     /// A leading icon before the label.
@@ -176,10 +205,28 @@ impl Styled for Button {
     }
 }
 
+/// A button's node: shadcn's (Radix's) `button`, named by the owner's name,
+/// else by its visible text (the lead and the label).
+pub fn button_semantics(name: Option<&SharedString>, lead: Option<&SharedString>, label: Option<&SharedString>) -> Semantics {
+    let visible = match (lead, label) {
+        (Some(lead), Some(label)) if !label.is_empty() => Some(SharedString::from(format!("{lead} {label}"))),
+        (Some(lead), _) => Some(lead.clone()),
+        (None, Some(label)) if !label.is_empty() => Some(label.clone()),
+        (None, _) => None,
+    };
+    Semantics::new(Role::Button).maybe_name(name.cloned().or(visible))
+}
+
 impl RenderOnce for Button {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let mut semantics = button_semantics(self.name.as_ref(), self.lead.as_ref(), self.label.as_ref());
+        if let Some(trigger) = &self.dropdown {
+            semantics = semantics.expanded(trigger.open);
+        }
         let style = button_style(self.variant, self.size, &cx.ui_theme());
         let (focus, on_click) = interaction(self.disabled, self.focus, self.on_click);
+        let dropdown = self.dropdown.filter(|_| !self.disabled);
+        let clicks_dropdown = on_click.is_none();
         let focused = focus.as_ref().is_some_and(|handle| handle.is_focused(window));
         let ring_shown = shows_ring(focused, modality(window, cx), false);
         // shadcn's `has-[>svg]:px-*`: tighter padding beside an icon.
@@ -187,6 +234,7 @@ impl RenderOnce for Button {
             if self.icon.is_some() || self.trailing_icon.is_some() { style.padding_x_with_icon } else { style.padding_x };
         let mut button = div()
             .id(self.id)
+            .semantics(&semantics)
             .flex()
             .flex_none()
             .items_center()
@@ -225,6 +273,21 @@ impl RenderOnce for Button {
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| focus_from_pointer(&handle, window, cx))
             })
             .when_some(on_click, |d, on_click| activates(d, &ACTIVATION_KEYS, on_click))
+            .when_some(dropdown, |d, trigger| {
+                let mut d = d;
+                for action in [Assistive::Expand, Assistive::Collapse] {
+                    let trigger = trigger.clone();
+                    d = d.on_assistive(action, move |window, cx| {
+                        if let Some(open) = expand_request(trigger.open, action) {
+                            trigger.request(open, window, cx);
+                        }
+                    });
+                }
+                // A click toggles it, as enter does.
+                d.when(clicks_dropdown, |d| {
+                    d.on_assistive(Assistive::Click, move |window, cx| trigger.request(!trigger.open, window, cx))
+                })
+            })
             .children(self.icon.map(|icon| {
                 let icon = icon.size(self.icon_size.unwrap_or(style.icon_size)).turn(self.icon_turn);
                 match self.icon_min_stroke {
@@ -275,8 +338,9 @@ mod tests {
 
     #[test]
     fn icon_only_buttons_are_the_icon_size() {
-        let button = Button::icon_only("close", Icon::X);
+        let button = Button::icon_only("close", Icon::X, "Close");
         assert_eq!(button.size, ButtonSize::Icon);
+        assert_eq!(button.name.as_deref(), Some("Close"));
         assert_eq!(button.icon, Some(Icon::X));
         assert_eq!(button.label, None);
         assert_eq!((button.icon_size, button.icon_min_stroke), (None, None));
@@ -286,5 +350,17 @@ mod tests {
         let button = Button::new("save", "Save").icon(Icon::Check);
         assert_eq!(button.size, ButtonSize::Default);
         assert_eq!(button.label.as_ref().map(|label| label.as_ref()), Some("Save"));
+    }
+
+    /// A button is named by the owner's name, else by its visible text.
+    #[test]
+    fn a_button_is_named_by_its_name_or_its_text() {
+        let s = |v: &str| SharedString::from(v.to_string());
+        let named = button_semantics(Some(&s("Close")), None, None);
+        assert_eq!((named.role, named.name.as_deref()), (Role::Button, Some("Close")));
+        assert_eq!(button_semantics(None, None, Some(&s("Save"))).name.as_deref(), Some("Save"));
+        assert_eq!(button_semantics(None, Some(&s("Effort")), Some(&s("Medium"))).name.as_deref(), Some("Effort Medium"));
+        assert_eq!(button_semantics(Some(&s("Copy")), None, Some(&s("x"))).name.as_deref(), Some("Copy"));
+        assert_eq!(button_semantics(None, None, Some(&s(""))).name, None);
     }
 }

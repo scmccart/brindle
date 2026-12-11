@@ -127,7 +127,7 @@ impl RenderOnce for ContextUsage {
                     .flex_col()
                     .gap_2()
                     .child(row(CONTEXT_TITLE, counts, t.muted_foreground).font_weight(gpui::FontWeight::MEDIUM))
-                    .when_some(values.share, |d, share| d.child(Progress::new(share)))
+                    .when_some(values.share, |d, share| d.child(Progress::new("context-share", CONTEXT_TITLE, share)))
             });
             let cost = values.cost.clone().map(|cost| {
                 div().debug_selector(|| "context-cost".into()).child(row(COST, cost, t.muted_foreground))
@@ -141,7 +141,7 @@ impl RenderOnce for ContextUsage {
                     .flex_col()
                     .gap_2()
                     .child(row(limit.name.clone(), limit.label.clone(), color))
-                    .child(Progress::new(limit.share))
+                    .child(Progress::new(("context-limit", ix), limit.name.clone(), limit.share))
             });
             card = card.open(
                 div()

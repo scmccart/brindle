@@ -17,6 +17,9 @@
 //! Brindle addition (G18): `Marker::truncate`, the text on one line ending
 //! in an ellipsis (a relayed text's line, OpenSpec change
 //! `agents-ui-reference-gaps`).
+//!
+//! Accessibility: no node, except a pressable marker, a button named by
+//! its text; its spinner is a mark.
 
 use std::rc::Rc;
 
@@ -25,6 +28,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, rems,
 };
 
+use crate::a11y::{Role, Semantic as _, Semantics};
 use crate::components::accepts_click;
 use crate::components::shimmer::Shimmer;
 use crate::components::spinner::Spinner;
@@ -124,6 +128,8 @@ impl RenderOnce for Marker {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = cx.ui_theme();
         let color = if self.destructive { t.destructive } else { t.muted_foreground };
+        // A pressable marker is a button named by its text.
+        let press_semantics = Semantics::new(Role::Button).name(crate::one_line(self.text.clone()));
         let lead = match (self.spinner, self.icon) {
             (Some(step), _) => Some(Spinner::new().step(step).size(rems(0.875)).color(color).into_any_element()),
             (None, Some(icon)) => Some(IconElement::new(icon).size(rems(0.875)).color(color).into_any_element()),
@@ -149,6 +155,7 @@ impl RenderOnce for Marker {
             // A link-style button: underlined under the pointer, no focus.
             Some(on_press) => content
                 .id("marker-press")
+                .semantics(&press_semantics)
                 .cursor_pointer()
                 .hover(|s| s.underline())
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())

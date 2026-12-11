@@ -13,6 +13,9 @@
 //! giving way). Its height fits the 28px header and the 30px face, so
 //! neither grows. Unlike shadcn's, which never shrinks (`shrink-0`), a label
 //! badge can be cut; the crate's README lists the difference.
+//!
+//! Accessibility: no role (shadcn's badge is a `span`); its text is its
+//! owner's to state.
 
 use gpui::{
     AnyElement, App, Div, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Rems, SharedString,

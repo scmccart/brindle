@@ -6,6 +6,7 @@ Detailed check sheets, ticked by hand per round:
 - [`clipboard.md`](clipboard.md): the clipboard matrix.
 - [`agents.md`](agents.md): agent zones, first round.
 - [`agents-prompts.md`](agents-prompts.md): agent zones, second round.
+- [`accessibility.md`](accessibility.md): Orca and Narrator through the window, an agent zone, the palettes and dialogs.
 
 ## Running a throwaway build
 

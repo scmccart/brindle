@@ -9,8 +9,12 @@
 //! It takes no focus. By default it is a small spinner, the size of the
 //! status marks it stands in for, in the text colour.
 
-use gpui::{App, Hsla, IntoElement, ParentElement, Pixels, RenderOnce, Rems, Styled, Window, div, px, rems};
+use gpui::{
+    App, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, Rems, SharedString,
+    Styled, Window, div, px, rems,
+};
 
+use crate::a11y::{Role, Semantic as _, Semantics};
 use crate::icon::Icon;
 
 /// A spinner's steps per turn.
@@ -20,11 +24,24 @@ pub const SPINNER_STEPS: u32 = 12;
 /// well under a pixel.
 const SPINNER_STROKE: Pixels = px(1.5);
 
+/// A spinner's accessible name unless its owner gives one, shadcn's
+/// `aria-label`.
+pub const LOADING: &str = "Loading";
+
+/// The spinner's node: shadcn's `role="status"`, named `Loading` unless
+/// named.
+pub fn spinner_semantics(name: Option<&SharedString>) -> Semantics {
+    Semantics::new(Role::Status).name(name.cloned().unwrap_or_else(|| LOADING.into()))
+}
+
 #[derive(IntoElement)]
 pub struct Spinner {
     step: u32,
     size: Rems,
     color: Option<Hsla>,
+    /// The element id that gives it its node ([`Spinner::id`]).
+    id: Option<ElementId>,
+    name: Option<SharedString>,
 }
 
 impl Default for Spinner {
@@ -35,7 +52,24 @@ impl Default for Spinner {
 
 impl Spinner {
     pub fn new() -> Self {
-        Self { step: 0, size: rems(0.5), color: None }
+        Self { step: 0, size: rems(0.5), color: None, id: None, name: None }
+    }
+
+    /// Makes it a status node for assistive technology, named `Loading`
+    /// unless named ([`Spinner::name`]). Without an id it is a mark that
+    /// adds no node: one standing in for a status mark inside a control or
+    /// a row whose own node states the work (a tab, a trace line, a
+    /// marker). gpui rejects two nodes with one id, so a spinner that is a
+    /// node takes an id unique among its siblings.
+    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
+    /// The status's name, instead of `Loading`.
+    pub fn name(mut self, name: impl Into<SharedString>) -> Self {
+        self.name = Some(name.into());
+        self
     }
 
     /// The step to draw, counted from 0; [`SPINNER_STEPS`] make a turn.
@@ -68,7 +102,11 @@ impl RenderOnce for Spinner {
         if let Some(color) = self.color {
             icon = icon.color(color);
         }
-        div().flex_none().size(self.size).child(icon)
+        let mark = div().flex_none().size(self.size).child(icon);
+        match self.id {
+            Some(id) => mark.id(id).semantics(&spinner_semantics(self.name.as_ref())).into_any_element(),
+            None => mark.into_any_element(),
+        }
     }
 }
 
@@ -90,6 +128,14 @@ mod tests {
         assert!((Spinner::turns(4) - Spinner::turns(3) - 1. / 12.).abs() < 1e-6);
         assert_eq!(Spinner::turns(12), 0.);
         assert_eq!(Spinner::turns(13), Spinner::turns(1));
+    }
+
+    /// A spinner is a status named `Loading` unless its owner names it.
+    #[test]
+    fn a_spinner_is_a_loading_status() {
+        let s = spinner_semantics(None);
+        assert_eq!((s.role, s.name.as_deref()), (Role::Status, Some(LOADING)));
+        assert_eq!(spinner_semantics(Some(&"Connecting".into())).name.as_deref(), Some("Connecting"));
     }
 
     struct Host {

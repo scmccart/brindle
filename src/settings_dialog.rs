@@ -32,6 +32,7 @@ use brindle_ui::{
     HitTargetExt as _, Icon, Input, Select, TextInput, TextInputEvent, Tokens, TooltipFor as _,
 };
 use crate::pointer_hook::HitName;
+use brindle_ui::a11y::{Role, Semantic as _, Semantics};
 
 /// A control's pointer-step name, `settings-field:LABEL`, LABEL as the
 /// dump's focus line words it (`focused_static_label`,
@@ -69,6 +70,18 @@ pub enum Section {
 }
 
 const SECTIONS: [Section; 4] = [Section::Profiles, Section::Theme, Section::Fonts, Section::Clipboard];
+
+/// The section list's node: a vertical tab list.
+pub fn sections_semantics() -> Semantics {
+    Semantics::new(Role::TabList).name("Sections").orientation(gpui::Orientation::Vertical)
+}
+
+/// `section`'s tab, the `ix`th of the list, selected (and the focused
+/// list's active descendant) while it is `current`.
+pub fn section_semantics(section: Section, current: Section, ix: usize) -> Semantics {
+    let shown = section == current;
+    brindle_ui::tab_semantics(&section.label().into(), None, shown, ix, SECTIONS.len()).active_descendant(shown)
+}
 
 impl Section {
     fn label(self) -> &'static str {
@@ -1212,7 +1225,7 @@ impl SettingsDialog {
         };
         if self.fields.is_empty() {
             for (field, text) in texts {
-                let input = cx.new(|cx| TextInput::new(&text, cx));
+                let input = cx.new(|cx| TextInput::new(&text, cx).with_name(field.label()));
                 let changed = cx.subscribe_in(&input, window, move |this, input, _: &TextInputEvent, _, cx| {
                     let text = input.read(cx).text().to_string();
                     this.model.set_field(field, &text);
@@ -1687,9 +1700,10 @@ impl Render for SettingsDialog {
         let ring = brindle_ui::focus_ring(&t);
         let ring_shown =
             brindle_ui::shows_ring(self.sections_handle.is_focused(window), brindle_ui::modality(window, cx), false);
-        let sections = SECTIONS.iter().map(|&section| {
+        let sections = SECTIONS.iter().enumerate().map(|(ix, &section)| {
             div()
                 .id(section.label())
+                .semantics(&section_semantics(section, current, ix))
                 .relative()
                 .px_3()
                 .py_1p5()
@@ -1729,7 +1743,7 @@ impl Render for SettingsDialog {
             .cursor(CursorStyle::Arrow)
             .text_sm()
             .child(
-                Dialog::new()
+                Dialog::new("settings-dialog", "Settings")
                     .title("Settings")
                     .w(px(760.0))
                     .h(px(460.0))
@@ -1745,6 +1759,8 @@ impl Render for SettingsDialog {
                     .min_h_0()
                     .child(
                         div()
+                            .id("settings-sections")
+                            .semantics(&sections_semantics())
                             .key_context("SettingsSections")
                             .track_focus(&self.sections_handle)
                             // A press on a section focuses the list, as a
@@ -1765,6 +1781,8 @@ impl Render for SettingsDialog {
                     )
                     .child(
                         div()
+                            .id("settings-panel")
+                            .semantics(&Semantics::new(Role::TabPanel).name(current.label()))
                             .flex()
                             .flex_col()
                             .flex_1()
@@ -1815,6 +1833,16 @@ background = "nope"
 
     fn path() -> PathBuf {
         PathBuf::from("/c/config.toml")
+    }
+
+    /// The section list is a vertical tab list whose shown section's tab
+    /// is selected, at its place, and the list's active descendant.
+    #[test]
+    fn the_sections_read_as_a_vertical_tab_list() {
+        assert_eq!(sections_semantics().orientation, Some(gpui::Orientation::Vertical));
+        let fonts = section_semantics(Section::Fonts, Section::Fonts, 2);
+        assert_eq!((fonts.name.as_deref(), fonts.state.selected, fonts.active_descendant), (Some("Fonts"), Some(true), true));
+        assert_eq!(section_semantics(Section::Theme, Section::Fonts, 1).state.selected, Some(false));
     }
 
     /// The config file as the view reads and writes it, held as text: the

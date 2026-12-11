@@ -1576,7 +1576,9 @@ impl SettingsDialog {
         let known = self.model.themes.theme_names();
         for field in TEXT_FIELDS {
             let text = editor.text(field).to_string();
-            let input = cx.new(|cx| TextInput::new(&text, cx).with_placeholder(editor.placeholder(field)));
+            let input = cx.new(|cx| {
+                TextInput::new(&text, cx).with_placeholder(editor.placeholder(field)).with_name(field.label())
+            });
             let changed = cx.subscribe_in(&input, window, move |this, input, _: &TextInputEvent, _, cx| {
                 let text = input.read(cx).text().to_string();
                 if let Some(editor) = this.model.profiles.editor_mut() {
@@ -1599,7 +1601,7 @@ impl SettingsDialog {
                 .map(|(ix, label)| SelectOption::new(label).key(ix.to_string()))
                 .collect();
             let selected = editor.choice_index(field);
-            let select = cx.new(|cx| Select::new(options, selected, cx));
+            let select = cx.new(|cx| Select::new(options, selected, cx).with_name(field.label()));
             let changed = cx.subscribe_in(&select, window, move |this, select, event: &SelectEvent, window, cx| {
                 let SelectEvent::Changed(key) = event;
                 if let Some(ix) = option_keyed(select.read(cx).options(), key) {
@@ -1622,8 +1624,9 @@ impl SettingsDialog {
             if self.profile_options.iter().any(|inputs| inputs.id == id) {
                 continue;
             }
-            let key_input = cx.new(|cx| TextInput::new(&key, cx).with_placeholder("option"));
-            let value_input = cx.new(|cx| TextInput::new(&value, cx).with_placeholder("value"));
+            let key_input = cx.new(|cx| TextInput::new(&key, cx).with_placeholder("option").with_name("Option name"));
+            let value_input =
+                cx.new(|cx| TextInput::new(&value, cx).with_placeholder("value").with_name("Option value"));
             let on_key = cx.subscribe_in(&key_input, window, move |this, input, _: &TextInputEvent, _, cx| {
                 let text = input.read(cx).text().to_string();
                 if let Some(editor) = this.model.profiles.editor_mut() {
@@ -2091,7 +2094,7 @@ impl SettingsDialog {
                                     .hit_target(part("value")),
                             )
                             .child(
-                                Button::icon_only(("profile-option-remove", id.get()), Icon::X)
+                                Button::icon_only(("profile-option-remove", id.get()), Icon::X, "Remove option")
                                     .variant(ButtonVariant::Ghost)
                                     .size(ButtonSize::IconSm)
                                     .focus(&inputs.remove)
@@ -2147,7 +2150,7 @@ impl SettingsDialog {
             .items_center()
             .gap_2()
             .child(
-                Switch::new("profile-terminals", editor.terminals())
+                Switch::new("profile-terminals", Field::Terminals.label(), editor.terminals())
                     .focus(&self.terminals_handle)
                     .on_click(cx.listener(move |this, _: &bool, window, cx| toggle(this, window, cx)))
                     .hit_target(field_name(Field::Terminals.label())),
@@ -2181,7 +2184,7 @@ impl SettingsDialog {
             .items_center()
             .gap_2()
             .child(
-                Switch::new("profile-connect-at-launch", editor.connect_at_launch())
+                Switch::new("profile-connect-at-launch", Field::ConnectAtLaunch.label(), editor.connect_at_launch())
                     .focus(&self.connect_handle)
                     .on_click(cx.listener(move |this, _: &bool, window, cx| toggle(this, window, cx)))
                     .hit_target(field_name(Field::ConnectAtLaunch.label())),
@@ -2218,7 +2221,8 @@ impl SettingsDialog {
             .items_center()
             .gap_2()
             .child(
-                Checkbox::new("profile-default", editor.is_default())
+                Checkbox::new("profile-default", Field::Default.label(), editor.is_default())
+                    .description(Some(note))
                     .disabled(locked)
                     .focus(&self.default_handle)
                     .on_click(cx.listener(move |this, _: &bool, window, cx| toggle(this, window, cx)))

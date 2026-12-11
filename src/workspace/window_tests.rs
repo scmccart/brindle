@@ -12,6 +12,8 @@ use gpui::{Modifiers, MouseButton, VisualTestContext};
 use super::*;
 use crate::terminal::Sink;
 
+/// The window's accessibility tree (`ui-accessibility`, tasks 3.1 to 3.5).
+mod a11y;
 /// The window's agent zones, over fake requests or a real core (task 4.2).
 mod agents;
 /// The window's fed terminals: program output through a session's sink

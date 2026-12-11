@@ -96,6 +96,7 @@ use gpui::{
     ParentElement, Pixels, Refineable, SharedString, StatefulInteractiveElement, Style, Styled, Window, div, px,
 };
 
+use crate::a11y::{Assistive, Semantic as _};
 use crate::primitives::focus_visible::{Modality, set_modality};
 use crate::style::ring_geometry;
 
@@ -132,7 +133,7 @@ pub use command::{
 pub use context_menu::{ContextMenu, ContextMenuTarget};
 pub use dialog::{Dialog, dialog_width};
 pub use diff::{COPY_DIFF, Diff};
-pub use dropdown_menu::{DropdownMenu, trigger_key_opens};
+pub use dropdown_menu::{DropdownMenu, DropdownTrigger, trigger_key_opens};
 pub use empty::Empty;
 pub use field::FieldError;
 pub use context::{CONTEXT_TITLE, COST, ContextLimit, ContextUsage, ContextValues};
@@ -149,6 +150,7 @@ pub use menu::{
 };
 pub use message::{
     Bubble, BubbleEdges, BubblePart, BubbleStyle, BubbleVariant, From as MessageFrom, Message, bubble_style,
+    default_author, message_semantics,
 };
 pub use message_scroller::{Follow, MessageScroller, PageDirection, PageScroll, page_scroll};
 pub use prompt_input::{
@@ -168,7 +170,8 @@ pub use separator::{Separator, SeparatorStyle, separator_style};
 pub use sheet::{CLOSE_SHEET, SHEET_CONTEXT, Sheet};
 pub use switch::Switch;
 pub use tabs::{
-    Closes, DraggedTab, DropSide, TabActivate, TabContextMenu, TabKey, TabList, TabMove, TabPart, TabTrigger, TriggerPress,
+    Closes, DraggedTab, DropSide, TabActivate, TabContextMenu, TabKey, TabList, TabMenuVia, TabMove, TabPart, TabTrigger, TriggerPress,
+    close_name, tab_list_semantics, tab_semantics,
     drop_side, drop_target,
     one_line, tab_key, tab_target, trigger_label, trigger_press,
 };
@@ -332,6 +335,12 @@ pub(crate) type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 
 /// key (its bounds are empty: the key, not the pointer, placed it). The
 /// key-down counts as keyboard input for the ring and stops there. gpui's
 /// own keyboard click, on the key-up, is ignored (see the module doc).
+///
+/// An assistive technology's click ([`Assistive::Click`]) runs the same
+/// path as the first of `keys`, once, with the keyboard modality: not
+/// gpui's fallback, a synthetic pointer press at the node's centre, which
+/// presses whatever is on top there. A disabled control has no handler
+/// ([`interaction`]), so this isn't called and the request does nothing.
 pub(crate) fn activates<E: StatefulInteractiveElement>(
     element: E,
     keys: &'static [KeyboardButton],
@@ -339,7 +348,14 @@ pub(crate) fn activates<E: StatefulInteractiveElement>(
 ) -> E {
     let on_click = Rc::new(on_click);
     let on_key = on_click.clone();
+    let on_assistive = on_click.clone();
+    let assistive_key = keys.first().copied().unwrap_or(KeyboardButton::Enter);
     element
+        .on_assistive(Assistive::Click, move |window, cx| {
+            set_modality(window, Modality::Keyboard, cx);
+            let click = ClickEvent::Keyboard(KeyboardClickEvent { button: assistive_key, bounds: Bounds::default() });
+            on_assistive(&click, window, cx);
+        })
         .on_click(move |event, window, cx| {
             if accepts_click(event) {
                 on_click(event, window, cx);

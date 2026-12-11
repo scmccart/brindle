@@ -947,3 +947,45 @@ fn text_typed_in_a_theme_editor_goes_into_the_focused_field() {
     assert_eq!(w.input().as_deref(), Some("text=\"#c0c0c0zz\" cursor=9 selection=9..9"), "the focused input");
     assert_eq!(w.written(), b"", "typed into the terminal");
 }
+
+// ---- the dialog's accessibility tree (`ui-accessibility`, task 3.7) ----
+
+/// `Choosing a section`: the dialog is named `Settings`, its sections a
+/// vertical tab list; choosing Fonts selects its tab and names the panel.
+#[test]
+fn choosing_a_section_selects_its_tab_and_names_the_panel() {
+    use brindle_ui::a11y::Role;
+    let mut w = opened(CONFIG);
+    let tree = w.tree();
+    let dialog = tree.find(Role::Dialog, "Settings");
+    let list = tree.descendants_of(dialog).into_iter().find(|node| node.is(Role::TabList)).expect("the section list");
+    assert_eq!(list.orientation.as_deref(), Some("Vertical"));
+    let tabs: Vec<&str> = tree.descendants_of(list).into_iter().filter(|node| node.is(Role::Tab)).map(|node| node.name()).collect();
+    assert_eq!(tabs, ["Profiles", "Theme", "Fonts", "Clipboard"]);
+    tree.find(Role::TabPanel, "Profiles");
+
+    w.actions(&["settings_section_next", "settings_section_next"]);
+    assert_eq!(w.section(), "Fonts");
+    let tree = crate::test_support::a11y::A11yTree::read(w.cx);
+    let fonts = tree.find(Role::Tab, "Fonts");
+    assert_eq!((fonts.selected, fonts.set()), (Some(true), Some((3, 4))));
+    assert_eq!(tree.find(Role::Tab, "Profiles").selected, Some(false));
+    tree.find(Role::TabPanel, "Fonts");
+}
+
+/// `A field named by its label`: with focus on the Clipboard section's
+/// `Copy on select` switch, the focused node is that switch, reading its
+/// value; the other switch's note is its description.
+#[test]
+fn the_copy_on_select_switch_is_named_and_reads_its_value() {
+    use brindle_ui::a11y::Role;
+    let mut w = opened(CONFIG);
+    w.action("settings_section_last");
+    assert_eq!(w.stop().as_deref(), Some("Copy on select"), "focus on Clipboard");
+    let tree = w.tree();
+    let focused = tree.focused().unwrap_or_else(|| panic!("a focused node: {}", tree.outline()));
+    assert!(focused.is(Role::Switch), "{}", tree.outline());
+    assert_eq!((focused.name(), focused.checked()), ("Copy on select", Some(false)));
+    let right_click = tree.with_role(Role::Switch).into_iter().find(|node| node.name() != "Copy on select").expect("the other switch");
+    assert!(right_click.description.as_deref().is_some_and(|note| note.starts_with("Clears any selection")), "{right_click:?}");
+}

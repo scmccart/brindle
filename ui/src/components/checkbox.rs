@@ -17,11 +17,12 @@
 
 use gpui::{
     App, ClickEvent, ElementId, FocusHandle, InteractiveElement, IntoElement, KeyboardButton, MouseButton,
-    ParentElement, Refineable, RenderOnce, StyleRefinement, Styled, Window, div, prelude::FluentBuilder,
+    ParentElement, Refineable, RenderOnce, SharedString, StyleRefinement, Styled, Window, div, prelude::FluentBuilder,
 };
 // (`on_click` and the key-down come through `activates`, so the stateful
 // trait isn't named here.)
 
+use crate::a11y::{Role, Semantic as _, Semantics};
 use crate::components::{CHECKBOX_KEYS, DISABLED_OPACITY, FocusRing, activates, inert_press, interaction};
 use crate::icon::Icon;
 use crate::primitives::focus_visible::{focus_from_pointer, modality, shows_ring};
@@ -36,6 +37,8 @@ pub(crate) type ToggleHandler = Box<dyn Fn(&bool, &mut Window, &mut App) + 'stat
 #[derive(IntoElement)]
 pub struct Checkbox {
     id: ElementId,
+    name: SharedString,
+    description: Option<SharedString>,
     checked: bool,
     disabled: bool,
     focus: Option<FocusHandle>,
@@ -44,11 +47,21 @@ pub struct Checkbox {
 }
 
 impl Checkbox {
-    /// A checkbox showing `checked`. `id` is the element id gpui tracks
-    /// clicks by, unique among the controls of one parent.
-    pub fn new(id: impl Into<ElementId>, checked: bool) -> Self {
+    /// What assistive technology reads after the name: its field's note
+    /// (gpui has no described-by). Nothing is drawn for it.
+    pub fn description(mut self, description: Option<impl Into<SharedString>>) -> Self {
+        self.description = description.map(Into::into);
+        self
+    }
+
+    /// A checkbox showing `checked`, named `name` for assistive technology
+    /// (its field's label: gpui has no labelled-by). `id` is the element id
+    /// gpui tracks clicks by, unique among the controls of one parent.
+    pub fn new(id: impl Into<ElementId>, name: impl Into<SharedString>, checked: bool) -> Self {
         Self {
             id: id.into(),
+            name: name.into(),
+            description: None,
             checked,
             disabled: false,
             focus: None,
@@ -114,8 +127,15 @@ pub(crate) fn click_key(event: &ClickEvent) -> Option<KeyboardButton> {
     }
 }
 
+/// A checkbox's node: Radix's `checkbox`, named by its owner, checked or
+/// not, with its owner's description.
+pub fn checkbox_semantics(name: &SharedString, description: Option<SharedString>, checked: bool) -> Semantics {
+    Semantics::new(Role::CheckBox).name(name.clone()).maybe_description(description).checked(checked)
+}
+
 impl RenderOnce for Checkbox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let semantics = checkbox_semantics(&self.name, self.description.clone(), self.checked);
         let t = &cx.ui_theme();
         let (ring, ring_color) = (t.ring, focus_ring(t));
         let style = checkbox_style(self.checked, t);
@@ -126,6 +146,7 @@ impl RenderOnce for Checkbox {
         // size-4 shrink-0 rounded-[4px] border border-input
         let mut checkbox = div()
             .id(self.id)
+            .semantics(&semantics)
             .flex()
             .flex_none()
             .items_center()
@@ -189,6 +210,15 @@ mod tests {
         assert!(toggles(&SWITCH_KEYS, None));
         assert!(toggles(&SWITCH_KEYS, Some(KeyboardButton::Space)));
         assert!(toggles(&SWITCH_KEYS, Some(KeyboardButton::Enter)));
+    }
+
+    #[test]
+    fn a_checkbox_is_named_by_its_owner_and_reads_its_state() {
+        use crate::a11y::Checked;
+        let s = checkbox_semantics(&"Run commands".into(), Some("Asks first".into()), true);
+        assert_eq!((s.role, s.name.as_deref(), s.state.checked), (Role::CheckBox, Some("Run commands"), Some(Checked::On)));
+        assert_eq!(s.description.as_deref(), Some("Asks first"));
+        assert_eq!(checkbox_semantics(&"x".into(), None, false).state.checked, Some(Checked::Off));
     }
 
     /// A keyboard click carries its key, a mouse click none.

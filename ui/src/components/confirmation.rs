@@ -32,6 +32,7 @@ use gpui::{
     SharedString, Styled, Window, div,
 };
 
+use crate::a11y::{Role, Semantic as _, Semantics};
 use crate::components::item::{Item, ItemSize, ItemVariant};
 use crate::components::trace::{TraceIcon, TraceLine};
 use crate::components::{Button, ItemKey};
@@ -239,6 +240,12 @@ impl ParentElement for Confirmation {
     }
 }
 
+/// A requested confirmation's node: an alert named by its title, the
+/// description its description.
+pub fn confirmation_semantics(title: &SharedString, description: Option<&SharedString>) -> Semantics {
+    Semantics::new(Role::Alert).name(title.clone()).maybe_description(description.cloned())
+}
+
 impl RenderOnce for Confirmation {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = cx.ui_theme();
@@ -279,16 +286,19 @@ impl RenderOnce for Confirmation {
             .variant(ItemVariant::Outline)
             .size(ItemSize::Sm)
             .media(icon, color)
-            .title(self.title)
+            .title(self.title.clone())
             .surface(frame.warning.then_some(frame.background), frame.warning.then_some(frame.border))
             .debug_selector(if frame.warning { "confirmation-destructive" } else { "confirmation" })
             .children(self.children);
+        let semantics = confirmation_semantics(&self.title, self.description.as_ref());
         if let Some(description) = self.description {
             item = item.description(description);
         }
         // A detail puts the actions in the footer under it (G3).
         let item = buttons.fold(item.footer(has_detail), |item, button| item.action(button));
-        div().id(self.id).w_full().min_w_0().child(item).into_any_element()
+        // A request is an alert holding its buttons; an answered one is a
+        // trace line, as read.
+        div().id(self.id).semantics(&semantics).w_full().min_w_0().child(item).into_any_element()
     }
 }
 

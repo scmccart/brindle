@@ -237,6 +237,15 @@ impl FieldId {
         }
     }
 
+    /// What the field is called, as its row shows: `Name`, or its color's
+    /// label (`Color` past the last slot).
+    pub fn label(self) -> &'static str {
+        match self {
+            FieldId::Name => "Name",
+            FieldId::Color(_) => self.slot().map_or("Color", Slot::label),
+        }
+    }
+
     /// The selection foreground's field, which Clear empties.
     pub fn selection_foreground() -> FieldId {
         let ix = SLOTS.iter().position(|s| *s == Slot::SelectionForeground);

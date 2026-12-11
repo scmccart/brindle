@@ -17,6 +17,9 @@
 //! - [`InputGroupText`]: muted `text-sm` text in an addon.
 //! - [`input_group_button`]: an addon's button, ghost `xs` by default (the
 //!   owner sets another variant or size).
+//!
+//! The group and its addons add no accessibility node: the text area is
+//! the input node, named by its owner, and an addon's button is a button.
 
 use gpui::{
     AnyElement, App, CursorStyle, Entity, Focusable, InteractiveElement, IntoElement, MouseButton, ParentElement,

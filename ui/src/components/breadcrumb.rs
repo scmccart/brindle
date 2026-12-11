@@ -16,10 +16,11 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce, SharedString,
+    App, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce, SharedString,
     StatefulInteractiveElement, Styled, Window, div, rems,
 };
 
+use crate::a11y::{Role, Semantic as _, Semantics};
 use crate::components::accepts_click;
 use crate::icon::{Icon, IconElement};
 use crate::theme::ActiveTheme;
@@ -50,13 +51,29 @@ impl BreadcrumbItem {
 /// A trail of items, the separators between them drawn by the list.
 #[derive(IntoElement)]
 pub struct Breadcrumb {
+    id: ElementId,
     items: Vec<BreadcrumbItem>,
 }
 
 impl Breadcrumb {
-    pub fn new(items: impl IntoIterator<Item = BreadcrumbItem>) -> Self {
-        Self { items: items.into_iter().collect() }
+    /// A trail of `items`; `id` gives it its node, so it is unique among
+    /// its siblings.
+    pub fn new(id: impl Into<ElementId>, items: impl IntoIterator<Item = BreadcrumbItem>) -> Self {
+        Self { id: id.into(), items: items.into_iter().collect() }
     }
+}
+
+/// shadcn's `<nav aria-label="breadcrumb">`.
+pub const BREADCRUMB: &str = "breadcrumb";
+
+/// The trail's node: a navigation named `breadcrumb`.
+pub fn breadcrumb_semantics() -> Semantics {
+    Semantics::new(Role::Navigation).name(BREADCRUMB)
+}
+
+/// An earlier page's node: a link named by its text.
+pub fn breadcrumb_link_semantics(text: &SharedString) -> Semantics {
+    Semantics::new(Role::Link).name(text.clone())
 }
 
 impl RenderOnce for Breadcrumb {
@@ -88,6 +105,7 @@ impl RenderOnce for Breadcrumb {
                 BreadcrumbItem::Page(text) => div().min_w_0().truncate().text_color(foreground).child(text).into_any_element(),
                 BreadcrumbItem::Link(text, on_press) => div()
                     .id(("breadcrumb-link", ix))
+                    .semantics(&breadcrumb_link_semantics(&text))
                     .min_w_0()
                     .truncate()
                     .cursor_pointer()
@@ -125,7 +143,12 @@ impl RenderOnce for Breadcrumb {
             .text_size(rems(0.875))
             .text_color(muted)
             .children(children);
-        div().debug_selector(|| "breadcrumb".into()).min_w_0().child(list)
+        div()
+            .id(self.id)
+            .semantics(&breadcrumb_semantics())
+            .debug_selector(|| "breadcrumb".into())
+            .min_w_0()
+            .child(list)
     }
 }
 
@@ -155,7 +178,7 @@ mod tests {
                 .flex()
                 .flex_col()
                 .child(div().track_focus(&self.elsewhere).h(px(20.)))
-                .child(Breadcrumb::new((self.items)(self.pressed.clone())))
+                .child(Breadcrumb::new("trail", (self.items)(self.pressed.clone())))
         }
     }
 

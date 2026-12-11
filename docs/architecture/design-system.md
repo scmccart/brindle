@@ -31,6 +31,7 @@ The agent screens drifted from shadcn/ui one change at a time (OpenSpec change `
 - **R6.** Each `brindle-ui` component's module doc MUST start with `Follows:` and its counterpart's docs URL, or `Gap:` and the change that approved it.
 - **R7.** The pin MUST move only in a change of its own, which re-runs the audit.
 - **R8.** A variant, part or option a component has that its counterpart lacks is a *Brindle addition*: it MUST be named in its component's module doc on a line `//! Brindle addition (Gn): …`, tied to an approved gap id, and listed in `ui/README.md`'s "Brindle additions" with the same id. A component's closed enums hold only the reference's variants and its listed additions.
+- **R9.** Each `brindle-ui` component that takes a click handler, a focus handle or a list of items MUST set its counterpart's semantics (role, name, value, state, place in its set) through `a11y::Semantic::semantics`, and its assistive actions through `a11y::Semantic::on_assistive`; a control a person must name (an icon-only button or toggle, a checkbox, a switch, a progress bar, a dialog) takes its name in its constructor. Nothing outside `ui/src/a11y.rs` calls gpui's accessibility setters (`aria_*`, `on_a11y_action`, `a11y_synthetic_children`, a gpui or AccessKit `Role`). A component whose controls are all composed `brindle-ui` controls is listed as such in the check.
 
 ## Anti-patterns
 
@@ -40,10 +41,12 @@ The agent screens drifted from shadcn/ui one change at a time (OpenSpec change `
 - **`.text_color(…)`, `.px_3()` or `.rounded(…)` in `src/agent/view.rs`.** Instead: a component, or a scope the zone's root takes (R5).
 - **A flag built as recommended.** Instead: the user's answer, recorded in the design (R3).
 - **A new enum variant for a look the reference lacks, with no gap.** Instead: a proposed gap, then a marked and listed addition (R8).
+- **`.aria_label(…)` or `.role(…)` in a component or a view, or a control keyed by its index.** Instead: a `Semantics` value through `a11y::Semantic::semantics`, the name in the constructor, and an id from the item's key (R9).
 
 ## Enforcement
 
-- `tests/architecture.rs`: `ui_components_name_their_counterpart` (R6: each `ui/src/components/*.rs` but `mod.rs` starts `//! Follows:` with a `https://ui.shadcn.com/` URL, or `//! Gap:` naming a change under `openspec/changes/`, archived or not; `a_component_without_its_counterpart_is_found` tests the search), `agent_views_compose_only` (R5: no `.text_size(`, `.text_color(`, `.bg(`, `.border`, `.rounded`, `.opacity(`, padding or `.font_family(` call in `src/agent/view.rs` or `src/agent/view/`; `a_styling_call_in_a_view_is_found`), and `brindle_additions_are_listed` (R8: each listed component enum holds only its reference variants and the additions `ui/README.md` lists, every marked addition is listed and every listed one marked; `an_unlisted_variant_is_found`).
+- `tests/architecture.rs`: `ui_components_name_their_counterpart` (R6: each `ui/src/components/*.rs` but `mod.rs` starts `//! Follows:` with a `https://ui.shadcn.com/` URL, or `//! Gap:` naming a change under `openspec/changes/`, archived or not; `a_component_without_its_counterpart_is_found` tests the search), `agent_views_compose_only` (R5: no `.text_size(`, `.text_color(`, `.bg(`, `.border`, `.rounded`, `.opacity(`, padding or `.font_family(` call in `src/agent/view.rs` or `src/agent/view/`; `a_styling_call_in_a_view_is_found`), `brindle_additions_are_listed` (R8: each listed component enum holds only its reference variants and the additions `ui/README.md` lists, every marked addition is listed and every listed one marked; `an_unlisted_variant_is_found`), `ui_components_set_semantics` (R9: each `ui/src/components/*.rs` that calls `activates(`, `.on_click(` or `.track_focus(`, or builds a gpui `list(`, also calls `.semantics(`, but those listed as composing only `brindle-ui` controls; `a_component_without_semantics_is_found`), and `aria_setters_stay_in_the_applier` (R9: no `.aria_`, `.on_a11y_action(`, `.a11y_synthetic_children(`, `gpui::Role` or `accesskit::Role` in `ui/` or `src/` outside `ui/src/a11y.rs`; `an_aria_setter_outside_the_applier_is_found`).
+- The tree a component builds is pinned by the app crate's tree tests (`src/test_support/a11y.rs`, `testing R13`).
 - `openspec/config.yaml`'s design rule asks every design that adds or changes UI for the R2 table, and its tasks rule asks a UI task to name its component.
 - R1–R4 and R7 rely on review: the `architecture-review` skill reads this doc.
 
@@ -54,6 +57,7 @@ The agent screens drifted from shadcn/ui one change at a time (OpenSpec change `
 - [ ] Views compose components and set no styling of their own.
 - [ ] Each Brindle addition is marked in its component and listed in `ui/README.md` with its gap id.
 - [ ] New components start with `//! Follows:` or `//! Gap:`.
+- [ ] Interactive components set their counterpart's semantics through `a11y::Semantic`, controls a person must name take the name in their constructor, and item ids come from item keys (R9).
 
 ## References
 

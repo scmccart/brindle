@@ -35,6 +35,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
 
+use crate::a11y::{Role, Semantic as _, Semantics};
 use crate::components::Kbd;
 use crate::primitives::ThemeScope;
 use crate::style::tooltip_style;
@@ -186,9 +187,23 @@ impl TooltipView {
     }
 }
 
+/// The shown tooltip's node: Radix's `tooltip`, its text the label, the
+/// shortcut, when there is one, its description.
+pub fn tooltip_semantics(tooltip: &Tooltip) -> Semantics {
+    Semantics::new(Role::Tooltip).name(tooltip.label.clone()).maybe_description(tooltip.shortcut.clone())
+}
+
 impl Render for TooltipView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div().when(!self.dismissed, |d| d.child(self.tooltip.clone()))
+        // A dismissed tooltip draws nothing and is no node.
+        match self.dismissed {
+            false => div()
+                .id("ui-tooltip")
+                .semantics(&tooltip_semantics(&self.tooltip))
+                .child(self.tooltip.clone())
+                .into_any_element(),
+            true => div().into_any_element(),
+        }
     }
 }
 

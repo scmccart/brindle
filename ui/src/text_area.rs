@@ -35,6 +35,7 @@ use crate::actions::{
     TextInputRight, TextInputSelectAll, TextInputSelectEnd, TextInputSelectHome, TextInputSelectLeft,
     TextInputSelectRight, TextInputSelectWordLeft, TextInputSelectWordRight, TextInputWordLeft, TextInputWordRight,
 };
+use crate::a11y::{Role, Semantic as _, Semantics};
 use crate::primitives::focus_visible::focus_from_pointer;
 use crate::text_input::{
     EditState, Motion, Underline, Vertical, VerticalMotion, WrapMap, WrapRow, first_row_for_cursor, motion_vertical,
@@ -151,6 +152,17 @@ pub struct TextArea {
     painted: Option<Painted>,
     /// A drag selection is in progress.
     selecting: bool,
+    /// What assistive technology calls the area ([`TextArea::set_name`]).
+    name: Option<SharedString>,
+}
+
+/// A multi-line input's node: named by its owner, its value the text, the
+/// placeholder kept apart.
+pub fn text_area_semantics(name: Option<&SharedString>, text: &str, placeholder: &SharedString) -> Semantics {
+    let placeholder = Some(placeholder.clone()).filter(|placeholder| !placeholder.is_empty());
+    Semantics::new(Role::MultilineTextInput)
+        .maybe_name(name.cloned())
+        .text(SharedString::from(text.to_string()), placeholder)
 }
 
 impl EventEmitter<TextAreaEvent> for TextArea {}
@@ -176,12 +188,29 @@ impl TextArea {
             wrap_cache: None,
             painted: None,
             selecting: false,
+            name: None,
         }
     }
 
     pub fn with_placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
         self.placeholder = placeholder.into();
         self
+    }
+
+    /// What assistive technology calls the area. Every owner names it.
+    pub fn with_name(mut self, name: impl Into<SharedString>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    /// [`TextArea::with_name`], for an owner that names it later.
+    pub fn set_name(&mut self, name: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.name = Some(name.into());
+        cx.notify();
+    }
+
+    pub fn name(&self) -> Option<&SharedString> {
+        self.name.as_ref()
     }
 
     pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -632,7 +661,10 @@ impl EntityInputHandler for TextArea {
 
 impl Render for TextArea {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A fixed id: the entity's view scopes it.
         div()
+            .id("ui-text-area")
+            .semantics(&text_area_semantics(self.name.as_ref(), self.state.text(), &self.placeholder))
             .key_context("TextArea")
             .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)

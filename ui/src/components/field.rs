@@ -4,6 +4,9 @@
 //! colour at the `sm` size (Vega's `cn-field-error`), wrapping. The rest
 //! of Field (the label, the description, the groups) isn't built: no owner
 //! needs it yet.
+//!
+//! Accessibility: no node; the owner names the field's control by its
+//! label (gpui has no `aria-labelledby`).
 
 use gpui::{App, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div, rems};
 

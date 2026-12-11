@@ -30,6 +30,7 @@ use gpui::{
     Window, div, prelude::FluentBuilder, relative, rems,
 };
 
+use crate::a11y::{Role, Semantic as _, Semantics};
 use crate::theme::{ActiveTheme, Tokens};
 
 /// Whose turn a message is.
@@ -168,12 +169,54 @@ pub struct Message {
     part: BubblePart,
     children: Vec<AnyElement>,
     actions: Vec<AnyElement>,
+    author: Option<SharedString>,
+    spoken: Option<SharedString>,
+}
+
+/// The author a message is named by unless its owner names one: `You`
+/// for the person, `Assistant` for the other side.
+pub fn default_author(from: From) -> &'static str {
+    match from {
+        From::User => "You",
+        From::Assistant => "Assistant",
+    }
+}
+
+/// A message's node: an article named by its author, its plain text one
+/// synthetic label child ([`Message::spoken`]).
+pub fn message_semantics(author: &SharedString) -> Semantics {
+    Semantics::new(Role::Article).name(author.clone())
 }
 
 impl Message {
     /// `id` is unique among the messages of one list.
     pub fn new(id: impl Into<ElementId>, from: From) -> Self {
-        Self { id: id.into(), from, part: BubblePart::Whole, children: Vec::new(), actions: Vec::new() }
+        Self {
+            id: id.into(),
+            from,
+            part: BubblePart::Whole,
+            children: Vec::new(),
+            actions: Vec::new(),
+            author: None,
+            spoken: None,
+        }
+    }
+
+    /// Who wrote it, as assistive technology names the message (the
+    /// agent's name); [`default_author`] otherwise.
+    pub fn author(mut self, author: impl Into<SharedString>) -> Self {
+        self.author = Some(author.into());
+        self
+    }
+
+    /// The message's plain text, read as one label under its node. The
+    /// owner gives it only while the window's tree is active
+    /// (`window.is_a11y_active()`), so a frame without assistive
+    /// technology builds no text. A message drawn in parts carries its
+    /// node, and the whole text, on its first part.
+    pub fn spoken(mut self, text: Option<SharedString>) -> Self {
+        self.spoken = text;
+        self
     }
 
     /// A message of plain text.
@@ -216,8 +259,11 @@ impl RenderOnce for Message {
         });
         // The row: is-user justify-end, is-assistant justify-start; py-2
         // between messages, none between the parts of one.
+        let author = self.author.unwrap_or_else(|| default_author(self.from).into());
+        let spoken = self.spoken;
         div()
             .id(self.id)
+            .when(edges.top, |d| d.semantics(&message_semantics(&author)).text_child(spoken))
             .flex()
             .w_full()
             .when(user, |d| d.justify_end())

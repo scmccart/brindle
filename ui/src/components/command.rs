@@ -46,6 +46,8 @@ use gpui::{
 };
 
 use crate::actions::{Dismiss, ListConfirm, ListDown, ListFirst, ListLast, ListUp};
+use crate::a11y::{Role, Semantic as _, Semantics};
+use crate::components::select::{option_id, option_semantics};
 use crate::components::{DISABLED_OPACITY, ItemKey, inert_press};
 use crate::filter::filter;
 use crate::icon::Icon;
@@ -369,6 +371,16 @@ pub enum CommandEvent {
     Cancelled,
 }
 
+/// The filter's node: cmdk's `combobox` input, named by the owner, its
+/// value the query, expanded while rows show.
+pub fn command_input_semantics(name: Option<&SharedString>, query: &str, placeholder: &str, shown: bool) -> Semantics {
+    let placeholder = Some(SharedString::from(placeholder.to_string())).filter(|placeholder| !placeholder.is_empty());
+    Semantics::new(Role::ComboBox)
+        .maybe_name(name.cloned())
+        .text(SharedString::from(query.to_string()), placeholder)
+        .expanded(shown)
+}
+
 /// The default placeholder, shadcn's.
 const PLACEHOLDER: &str = "Type a command or search…";
 
@@ -412,7 +424,10 @@ impl Focusable for Command {
 
 impl Command {
     pub fn new(groups: Vec<CommandGroup>, cx: &mut Context<Self>) -> Self {
-        let filter = cx.new(|cx| TextInput::new("", cx).with_placeholder(PLACEHOLDER));
+        // The command's own element carries the filter's node, a combobox
+        // around the list, so the highlighted option can be the focused
+        // node's active descendant ([`InputNode::Host`]).
+        let filter = cx.new(|cx| TextInput::new("", cx).with_placeholder(PLACEHOLDER).hosted());
         let subscription = cx.subscribe(&filter, |this, _, _: &TextInputEvent, cx| this.refilter(cx));
         let rows = CommandRows::build(&groups, "", None);
         let list = ListState::new(rows.len(), ListAlignment::Top, LIST_OVERDRAW).measure_all();
@@ -440,6 +455,20 @@ impl Command {
         let placeholder = placeholder.into();
         self.filter.update(cx, |input, cx| input.set_placeholder(placeholder, cx));
         self
+    }
+
+    /// What assistive technology calls the filter (the combobox) and its
+    /// list.
+    pub fn with_name(self, name: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
+        let name = name.into();
+        self.filter.update(cx, |input, cx| input.set_name(name, cx));
+        self
+    }
+
+    /// [`Command::with_name`], for an owner that names it later.
+    pub fn set_name(&mut self, name: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let name = name.into();
+        self.filter.update(cx, |input, cx| input.set_name(name, cx));
     }
 
     /// The message shown when nothing matches.
@@ -640,8 +669,12 @@ impl Command {
                 let highlighted = self.rows.highlight() == Some(rank);
                 let (disabled, checked) = (item.disabled, item.checked);
                 let (label, detail, shortcut) = (item.label.clone(), item.detail.clone(), item.shortcut.clone());
+                // Keyed by the item, so its node outlives a change of the
+                // filter; at its place among the matches.
+                let semantics = option_semantics(&label, highlighted, rank, self.rows.matches().len());
                 div()
-                    .id(("ui-command-item", item_ix))
+                    .id(option_id(&item.key))
+                    .semantics(&semantics)
                     .w_full()
                     .flex()
                     .items_center()
@@ -714,8 +747,20 @@ impl Render for Command {
         // alone a long list stretched whatever holds it (a dialog) to every
         // row's height, far past the window. A wrapper that doesn't scroll
         // contributes its capped height.
+        let (filter, filter_focus) = {
+            let input = self.filter.read(cx);
+            (command_input_semantics(input.name(), input.text(), input.placeholder(), !empty), input.focus_handle(cx))
+        };
+        let list_name = filter.name.clone();
         let rows = (!empty).then(|| {
-            div().flex().flex_col().w_full().max_h(COMMAND_LIST_MAX_HEIGHT).child(
+            div()
+                .id("ui-command-list")
+                .semantics(&Semantics::new(Role::ListBox).maybe_name(list_name))
+                .flex()
+                .flex_col()
+                .w_full()
+                .max_h(COMMAND_LIST_MAX_HEIGHT)
+                .child(
                 list(self.list.clone(), cx.processor(Self::render_row))
                     .w_full()
                     .with_sizing_behavior(ListSizingBehavior::Infer)
@@ -738,7 +783,13 @@ impl Render for Command {
             .bg(style.background)
             .text_color(style.foreground)
             .child(
+                // The filter's node: this element tracks the filter's focus
+                // handle too (the input, inside it, stays the key target),
+                // so the list is inside the focused node.
                 div()
+                    .id("ui-command-input")
+                    .semantics(&filter)
+                    .track_focus(&filter_focus)
                     .key_context("UiList")
                     .on_action(cx.listener(Self::up))
                     .on_action(cx.listener(Self::down))

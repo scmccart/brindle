@@ -123,7 +123,7 @@ impl Render for LinkConfirm {
             .bg(muted)
             .child(self.uri.clone());
         div().track_focus(&self.focus).child(
-            Dialog::new()
+            Dialog::new("link-confirm", TITLE)
                 .title(TITLE)
                 .description(DESCRIPTION)
                 .child(link)

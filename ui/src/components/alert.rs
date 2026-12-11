@@ -30,6 +30,7 @@ use gpui::{
 };
 use gpui::InteractiveElement;
 
+use crate::a11y::{Role, Semantic as _, Semantics};
 use crate::components::{Button, ItemKey};
 use crate::icon::Icon;
 use crate::primitives::hit_targets::HitTargetExt;
@@ -120,16 +121,17 @@ pub struct Alert {
 type KeyNamer = Rc<dyn Fn(&ItemKey) -> SharedString + 'static>;
 
 impl Alert {
-    /// An alert with lucide `circle-alert`.
-    pub fn new(title: impl Into<SharedString>) -> Self {
-        Self { title: Some(title.into()), ..Self::untitled() }
+    /// An alert with lucide `circle-alert`. `id` gives it its node, so it
+    /// is unique among its siblings (gpui rejects two nodes with one id).
+    pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Self {
+        Self { title: Some(title.into()), ..Self::untitled(id) }
     }
 
     /// An alert with no title: its icon and the description alone
     /// (shadcn's `AlertTitle` is optional).
-    pub fn untitled() -> Self {
+    pub fn untitled(id: impl Into<ElementId>) -> Self {
         Self {
-            id: "alert".into(),
+            id: id.into(),
             title: None,
             icon: Icon::CircleAlert,
             variant: AlertVariant::Default,
@@ -145,13 +147,6 @@ impl Alert {
     /// nothing drawn changes). Without it, none is.
     pub fn hit_targets(mut self, name: impl Fn(&ItemKey) -> SharedString + 'static) -> Self {
         self.hit_targets = Some(Rc::new(name));
-        self
-    }
-
-    /// The id its action buttons are tracked under, unique among the
-    /// alerts of one list that hold actions.
-    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
-        self.id = id.into();
         self
     }
 
@@ -189,6 +184,12 @@ impl ParentElement for Alert {
     }
 }
 
+/// The alert's node: shadcn's `role="alert"`, named by its title when it
+/// has one.
+pub fn alert_semantics(title: Option<&SharedString>) -> Semantics {
+    Semantics::new(Role::Alert).maybe_name(title.cloned())
+}
+
 impl RenderOnce for Alert {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = &cx.ui_theme();
@@ -217,7 +218,6 @@ impl RenderOnce for Alert {
         // above and 0.25rem at the end.
         let actions = (!buttons.is_empty()).then(|| {
             div()
-                .id(self.id)
                 .debug_selector(|| "alert-actions".into())
                 .flex()
                 .flex_none()
@@ -227,8 +227,10 @@ impl RenderOnce for Alert {
                 .children(buttons)
         });
         // rounded-lg border px-4 py-3 text-sm, a 1rem icon column and
-        // gap-x-3 gap-y-0.5.
+        // gap-x-3 gap-y-0.5. The alert's node holds its text and buttons.
         div()
+            .id(self.id)
+            .semantics(&alert_semantics(self.title.as_ref()))
             .debug_selector(|| "alert".into())
             .flex()
             .items_start()
@@ -286,7 +288,7 @@ mod tests {
 
     impl gpui::Render for Host {
         fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-            div().w(gpui::px(300.)).child(Alert::untitled().icon(Icon::Info).description("Reconnecting…"))
+            div().w(gpui::px(300.)).child(Alert::untitled("note").icon(Icon::Info).description("Reconnecting…"))
         }
     }
 
@@ -310,7 +312,7 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
             let asked = self.asked.clone();
             div().w(gpui::px(480.)).child(
-                Alert::new("Rate limit reached")
+                Alert::new("limit", "Rate limit reached")
                     .variant(AlertVariant::Destructive)
                     .description("Try again in a few minutes.")
                     .action(AlertAction::new("Retry").key("retry").focus(&self.retry))

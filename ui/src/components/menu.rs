@@ -50,12 +50,13 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, App, Bounds, Context, DismissEvent, Div, Entity, EventEmitter, FocusHandle, Focusable,
+    AnyElement, App, Bounds, Context, DismissEvent, Div, ElementId, Entity, Stateful, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
     Styled, Subscription, WeakEntity, Window, div, prelude::FluentBuilder, px, rems,
 };
 
+use crate::a11y::{Assistive, Role, Semantic as _, Semantics, SetPosition};
 use crate::actions::{ListConfirm, ListDown, ListFirst, ListLast, ListUp};
 use crate::components::kbd::Kbd;
 use crate::icon::{Icon, IconElement};
@@ -644,8 +645,45 @@ impl Menu {
 /// text-sm`, inset by the panel's `p-1` (as a margin, so separators span
 /// the panel), the label over its description, and the shortcut at the
 /// end.
-fn item_row(item: &MenuItem, highlighted: bool, style: &MenuStyle) -> Div {
+/// The menu's node: Radix's `menu`.
+pub fn menu_semantics() -> Semantics {
+    Semantics::new(Role::Menu).orientation(gpui::Orientation::Vertical)
+}
+
+/// An item's node: Radix's `menuitem`, or `menuitemcheckbox` with its state
+/// for a checkable one, named by its label alone (not its description,
+/// shortcut or mark), at its place among the menu's `count` items; the
+/// highlighted one is the focused menu's active descendant.
+pub fn menu_item_semantics(item: &MenuItem, highlighted: bool, position: Option<SetPosition>) -> Semantics {
+    let s = match item.checked {
+        Some(checked) => Semantics::new(Role::MenuItemCheckBox).checked(checked),
+        None => Semantics::new(Role::MenuItem),
+    };
+    s.name(item.label.clone()).set(position).active_descendant(highlighted)
+}
+
+/// Each entry's place among the menu's items (separators and labels have
+/// none), 1-based of the number of items.
+pub fn item_positions(entries: &[MenuEntry]) -> Vec<Option<SetPosition>> {
+    let count = entries.iter().filter(|entry| entry.item().is_some()).count();
+    let mut seen = 0;
+    entries
+        .iter()
+        .map(|entry| {
+            entry.item().and_then(|_| {
+                seen += 1;
+                SetPosition::new(seen, count)
+            })
+        })
+        .collect()
+}
+
+fn item_row(item: &MenuItem, highlighted: bool, position: Option<SetPosition>, style: &MenuStyle) -> Stateful<Div> {
+    // Keyed by the item's key, so its node keeps its identity when the
+    // entries around it change.
     div()
+        .id(ElementId::Name(format!("ui-menu-item-{}", item.key.as_str()).into()))
+        .semantics(&menu_item_semantics(item, highlighted, position))
         .flex_none()
         .mx_1()
         .flex()
@@ -707,6 +745,7 @@ impl Render for Menu {
         let min_width = MENU_MIN_WIDTH.to_pixels(window.rem_size()).min(max_width);
         let highlight = self.nav.highlighted();
         let this = cx.entity().downgrade();
+        let positions = item_positions(&self.entries);
         // Every entry, separators included, is a direct child of the
         // scroller, which `scroll_to_item` and `entry_bounds` index.
         let rows: Vec<AnyElement> = self
@@ -730,12 +769,26 @@ impl Render for Menu {
                     .whitespace_nowrap()
                     .child(label.clone())
                     .into_any_element(),
-                MenuEntry::Item(item) => item_row(item, highlight == Some(ix), &style)
-                    .maybe_hit_target(self.targets.as_ref().map(|name| name(ix))),
+                MenuEntry::Item(item) => {
+                    let menu = this.clone();
+                    item_row(item, highlight == Some(ix), positions[ix], &style)
+                        // Assistive technology's click chooses an enabled
+                        // item, as enter on it does.
+                        .when(!item.disabled, |d| {
+                            d.on_assistive(Assistive::Click, move |_, cx| {
+                                menu.update(cx, |menu, cx| menu.select(ix, cx)).ok();
+                            })
+                        })
+                        .maybe_hit_target(self.targets.as_ref().map(|name| name(ix)))
+                }
             })
             .collect();
 
+        // The focused element is the menu's node, so its highlighted item
+        // is reported as its active descendant.
         div()
+            .id("ui-menu-root")
+            .semantics(&menu_semantics())
             .track_focus(&self.focus)
             .key_context("UiList")
             .on_action(cx.listener(Self::up))
@@ -986,6 +1039,24 @@ mod tests {
         assert!(!entry.is_enabled());
         let shared: MenuEntry = SharedString::from("fish").into();
         assert_eq!(shared.label(), Some("fish"));
+    }
+
+    /// An item is named by its label alone, checkable when it carries a
+    /// check, at its place among the items (separators don't count).
+    #[test]
+    fn items_are_named_by_their_label_at_their_place() {
+        let entries = profiles();
+        let positions = item_positions(&entries);
+        assert_eq!(positions[0], SetPosition::new(1, 5));
+        assert_eq!(positions[4], None);
+        assert_eq!(positions[5], SetPosition::new(5, 5));
+        let MenuEntry::Item(bash) = &entries[0] else { panic!("an item") };
+        let s = menu_item_semantics(bash, true, positions[0]);
+        assert_eq!((s.role, s.name.as_deref(), s.active_descendant), (Role::MenuItem, Some("bash"), true));
+        let s = menu_item_semantics(&MenuItem::new("Opus").mark("Recommended").checked(true), false, None);
+        assert_eq!((s.role, s.name.as_deref()), (Role::MenuItemCheckBox, Some("Opus")));
+        assert_eq!(s.state.checked, Some(crate::a11y::Checked::On));
+        assert_eq!(menu_semantics().role, Role::Menu);
     }
 
     /// b40 #3: typeahead goes past a separator, which has no label, to the

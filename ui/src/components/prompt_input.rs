@@ -64,7 +64,7 @@ use crate::actions::{
 };
 use crate::components::menu::{MenuEntry, MenuEvent, MenuItem};
 use crate::components::{
-    Badge, Button, ContextUsage, ContextValues, DropdownMenu, HoverCardState, InputGroup, InputGroupAddon, InputGroupAlign, InputGroupText,
+    Badge, Button, ContextUsage, ContextValues, DropdownMenu, DropdownTrigger,HoverCardState, InputGroup, InputGroupAddon, InputGroupAlign, InputGroupText,
     Attachment, AttachmentSize, InputGroupTextarea, Item, ItemSize, ItemVariant, Tooltip, TooltipFor, trigger_label,
 };
 use crate::icon::Icon;
@@ -467,6 +467,9 @@ impl EventEmitter<PromptInputEvent> for PromptInput {}
 /// The add button's tooltip.
 pub const ADD: &str = "Add";
 
+/// The text area's accessible name until the owner gives another.
+pub const PROMPT_NAME: &str = "Prompt";
+
 impl Focusable for PromptInput {
     /// The text area's.
     fn focus_handle(&self, cx: &App) -> FocusHandle {
@@ -476,16 +479,18 @@ impl Focusable for PromptInput {
 
 impl PromptInput {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let area = cx.new(|cx| TextArea::new("", cx));
+        // Named `Prompt` unless the owner names it ([`PromptInput::set_name`]).
+        let area = cx.new(|cx| TextArea::new("", cx).with_name(PROMPT_NAME));
         // The button follows the text's blankness.
         let changed = cx.subscribe(&area, |_, _, _: &TextAreaEvent, cx| cx.notify());
         // An outline `icon-sm` round button, no stop (G9): the menu is for a
         // pointer, the owner's actions do the same from the keyboard.
         let add_menu = cx.new(|_| {
             DropdownMenu::new(
-                |_, _, _| {
+                |trigger: &DropdownTrigger, _: &mut Window, _: &mut App| {
                     div().debug_selector(|| "prompt-add".into()).child(
-                        Button::icon_only("prompt-add", Icon::Plus)
+                        Button::icon_only("prompt-add", Icon::Plus, ADD)
+                            .dropdown(trigger)
                             .variant(ButtonVariant::Outline)
                             .size(ButtonSize::IconSm)
                             .rounded_full()
@@ -567,6 +572,12 @@ impl PromptInput {
             area.select(cursor..cursor, cx);
         });
         cx.notify();
+    }
+
+    /// What assistive technology calls the text area.
+    pub fn set_name(&mut self, name: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let name = name.into();
+        self.area.update(cx, |area, cx| area.set_name(name, cx));
     }
 
     pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -703,9 +714,10 @@ impl PromptInput {
                     // do the same from the keyboard.
                     let menu = cx.new(|_| {
                         DropdownMenu::new(
-                            move |_, _, _| {
+                            move |trigger: &DropdownTrigger, _: &mut Window, _: &mut App| {
                                 let (label, value, tone) = trigger_label.borrow().clone();
                                 Button::new(id.clone(), value)
+                                    .dropdown(trigger)
                                     .destructive_label(tone == FooterTone::Destructive)
                                     .lead(label)
                                     .trailing_icon(Icon::ChevronDown)
@@ -1078,7 +1090,11 @@ impl PromptInput {
             PromptStatus::Submitted => Icon::LoaderCircle,
             PromptStatus::Streaming => Icon::Square,
         };
-        let mut button = Button::icon_only("prompt-submit", icon)
+        let name = match self.status {
+            PromptStatus::Streaming => "Stop",
+            PromptStatus::Ready | PromptStatus::Submitted | PromptStatus::Disabled => "Send",
+        };
+        let mut button = Button::icon_only("prompt-submit", icon, name)
             .size(ButtonSize::IconSm)
             .rounded_full()
             .disabled(request.is_none())
@@ -1104,22 +1120,22 @@ impl PromptInput {
     }
 
     fn queue_row(&self, queued: &Queued, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let row_button = |id: &'static str, icon: Icon| {
-            Button::icon_only(id, icon).variant(ButtonVariant::Ghost).size(ButtonSize::IconXs)
+        let row_button = |id: &'static str, icon: Icon, name: &'static str| {
+            Button::icon_only(id, icon, name).variant(ButtonVariant::Ghost).size(ButtonSize::IconXs)
         };
         let emit = |event: PromptInputEvent| cx.listener(move |_, _, _, cx| cx.emit(event.clone()));
         let buttons: Vec<gpui::AnyElement> = match queued {
             Queued::Waiting { .. } => vec![self.named(
                 PromptTarget::Remove,
                 div().debug_selector(|| "prompt-queue-remove".into()).child(
-                    row_button("prompt-queue-remove", Icon::X)
+                    row_button("prompt-queue-remove", Icon::X, "Remove queued prompt")
                         .focus(&self.remove_handle)
                         .tooltip_for("Remove queued prompt", None)
                         .on_click(emit(PromptInputEvent::RemoveQueued)),
                 ),
             )],
             Queued::Held { resend, .. } => {
-                let resend_button = row_button("prompt-queue-resend", Icon::Send);
+                let resend_button = row_button("prompt-queue-resend", Icon::Send, "Send again");
                 let resend = match resend {
                     Resend::Available => div()
                         .id("prompt-queue-resend-frame")
@@ -1146,7 +1162,7 @@ impl PromptInput {
                     self.named(
                         PromptTarget::Discard,
                         div().debug_selector(|| "prompt-queue-discard".into()).child(
-                            row_button("prompt-queue-discard", Icon::X)
+                            row_button("prompt-queue-discard", Icon::X, "Discard")
                                 .focus(&self.discard_handle)
                                 .tooltip_for("Discard", None)
                                 .on_click(emit(PromptInputEvent::RemoveQueued)),
@@ -1174,7 +1190,7 @@ impl PromptInput {
     fn attachment_row(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let items = self.attachments.iter().enumerate().map(|(ix, item)| {
             let key = item.key.clone();
-            let remove = Button::icon_only(gpui::ElementId::NamedInteger("prompt-attachment-remove".into(), ix as u64), Icon::X)
+            let remove = Button::icon_only(gpui::ElementId::NamedInteger("prompt-attachment-remove".into(), ix as u64), Icon::X, "Remove attachment")
                 .variant(ButtonVariant::Ghost)
                 .size(ButtonSize::IconXs)
                 .tooltip_for("Remove attachment", None)

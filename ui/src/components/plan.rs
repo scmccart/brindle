@@ -22,6 +22,10 @@
 //! with `circle-minus`, its text struck through at pending's strength.
 //! Brindle addition (G14): `PlanItem::high`, a high-priority step's
 //! `arrow-up` icon as its description.
+//!
+//! Accessibility: the line is a collapsible's button, the open content a
+//! list named by the title, and a step the owner names
+//! ([`PlanItem::spoken`]) a list item with its status as description.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -31,6 +35,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, rems,
 };
 
+use crate::a11y::{Role, Semantic as _, Semantics};
 use crate::components::Button;
 use crate::components::tooltip::TooltipFor;
 use crate::components::trace::{TraceContent, TraceIcon, TraceLine, TraceStatus, trace_colors};
@@ -155,6 +160,7 @@ impl ParentElement for Plan {
 impl RenderOnce for Plan {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let open = self.open;
+        let list_name = crate::one_line(self.title.clone());
         let mut line = TraceLine::new(TraceIcon::Icon(Icon::Route), self.title).id(self.id.clone()).open(Some(open));
         if let Some(progress) = self.progress {
             line = line.description(progress);
@@ -163,7 +169,7 @@ impl RenderOnce for Plan {
             line = line.on_toggle(move |open, window, cx| on_toggle(open, window, cx));
         }
         if let Some(on_dismiss) = self.on_dismiss {
-            let button = Button::icon_only(ElementId::NamedChild(Arc::new(self.id.clone()), "dismiss".into()), Icon::X)
+            let button = Button::icon_only(ElementId::NamedChild(Arc::new(self.id.clone()), "dismiss".into()), Icon::X, DISMISS_PLAN)
                 .variant(ButtonVariant::Ghost)
                 .size(ButtonSize::IconXs)
                 .tooltip_for(DISMISS_PLAN, None)
@@ -181,6 +187,8 @@ impl RenderOnce for Plan {
             d.child(
                 div()
                     .id(content_id)
+                    // The steps' list, named by the plan's title.
+                    .semantics(&Semantics::new(Role::List).name(list_name))
                     .debug_selector(|| "plan-content".into())
                     .max_h(self.max_height)
                     .overflow_y_scroll()
@@ -196,11 +204,39 @@ pub struct PlanItem {
     status: PlanStatus,
     high: bool,
     children: Vec<AnyElement>,
+    /// Its node's id and name ([`PlanItem::spoken`]).
+    node: Option<(ElementId, SharedString)>,
+}
+
+/// What a step's status reads as, its item's description.
+pub fn plan_status_word(status: PlanStatus) -> &'static str {
+    match status {
+        PlanStatus::Pending => "pending",
+        PlanStatus::InProgress => "in progress",
+        PlanStatus::Completed => "completed",
+        PlanStatus::Cancelled => "cancelled",
+    }
+}
+
+/// A named step's node: a list item named by its text, its status the
+/// description.
+pub fn plan_item_semantics(name: &SharedString, status: PlanStatus, high: bool) -> Semantics {
+    let word = plan_status_word(status);
+    let description = if high { format!("{word}, high priority") } else { word.to_string() };
+    Semantics::new(Role::ListItem).name(name.clone()).description(description)
 }
 
 impl PlanItem {
     pub fn new(status: PlanStatus) -> Self {
-        Self { status, high: false, children: Vec::new() }
+        Self { status, high: false, children: Vec::new(), node: None }
+    }
+
+    /// Makes the step a list item node for assistive technology, `id`
+    /// unique among the plan's steps, named by `text` (its content as
+    /// plain text). Without it the step is drawn and adds no node.
+    pub fn spoken(mut self, id: impl Into<ElementId>, text: impl Into<SharedString>) -> Self {
+        self.node = Some((id.into(), text.into()));
+        self
     }
 
     /// Marks it high priority.
@@ -220,9 +256,10 @@ impl RenderOnce for PlanItem {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = cx.ui_theme();
         let colors = trace_colors(self.status.trace(), &t);
+        let (status, high) = (self.status, self.high);
         // A trace line whose title is the owner's content (rich text), so
         // it is laid out here: the same gap, sizes and colours.
-        div()
+        let step = div()
             .flex()
             .items_start()
             .gap_2()
@@ -248,7 +285,11 @@ impl RenderOnce for PlanItem {
                         .pt_0p5()
                         .child(IconElement::new(Icon::ArrowUp).size(rems(0.875)).color(colors.description)),
                 )
-            })
+            });
+        match self.node {
+            Some((id, name)) => step.id(id).semantics(&plan_item_semantics(&name, status, high)).into_any_element(),
+            None => step.into_any_element(),
+        }
     }
 }
 
@@ -260,6 +301,16 @@ mod tests {
 
     use super::*;
     use crate::test_support;
+
+    /// A named step is a list item with its status, and a high one says
+    /// so.
+    #[test]
+    fn a_step_reads_its_status() {
+        let s = plan_item_semantics(&"Run the tests".into(), PlanStatus::InProgress, true);
+        assert_eq!((s.role, s.name.as_deref()), (Role::ListItem, Some("Run the tests")));
+        assert_eq!(s.description.as_deref(), Some("in progress, high priority"));
+        assert_eq!(plan_item_semantics(&"x".into(), PlanStatus::Completed, false).description.as_deref(), Some("completed"));
+    }
 
     #[test]
     fn each_status_has_its_own_shape_and_trace_status() {

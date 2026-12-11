@@ -28,10 +28,10 @@ use std::rc::Rc;
 use brindle_ui::{
     ActiveTheme, Button, ButtonSize, ButtonVariant, Card, CardColors, CardHeader, Checkbox, Combobox, ComboboxEvent, Command,
     CommandEvent, CommandGroup, CommandItem,
-    Badge, ContextMenu, ContextMenuTarget, Dialog, Dismiss, DropdownMenu, EdgeBar, FocusScope, FocusStops, Icon, Input, ItemKey, Kbd,
+    Badge, ContextMenu, ContextMenuTarget, Dialog, Dismiss, DropdownMenu, DropdownTrigger, EdgeBar, FocusScope, FocusStops, Icon, Input, ItemKey, Kbd,
     MenuEntry, MenuEvent, MenuItem, Modality, Overlay, Popover, PopoverContent, Select, SelectEvent, SelectOption,
     Separator,
-    Switch, TabActivate, TabContextMenu, TabList, TabMove, TabTrigger, TabWidth, TextInput, Toggle, ToggleSize,
+    Switch, TabActivate, TabContextMenu, TabList, TabMenuVia, TabMove, TabTrigger, TabWidth, TextInput, Toggle, ToggleSize,
     ThemeScope, ToggleVariant, Tokens, Tooltip, TooltipFor, UiTheme,
 };
 use brindle_ui::{
@@ -643,7 +643,7 @@ fn render_demo_item(item: &DemoItem, ix: usize) -> gpui::AnyElement {
             let message = Message::text(("demo-message", ix), *from, text.clone()).part(*part);
             let message = match (from, part) {
                 (MessageFrom::Assistant, BubblePart::Whole | BubblePart::Last) => message.action(
-                    Button::icon_only(("demo-copy", ix), Icon::Copy)
+                    Button::icon_only(("demo-copy", ix), Icon::Copy, "Copy")
                         .variant(ButtonVariant::Ghost)
                         .size(ButtonSize::IconXs)
                         .tooltip_for("Copy", None),
@@ -672,7 +672,7 @@ fn render_demo_top_row(cx: &App) -> gpui::AnyElement {
         .gap_2()
         .text_size(px(12.))
         .text_color(t.muted_foreground)
-        .child(Spinner::new().color(t.muted_foreground))
+        .child(Spinner::new().id("loading-earlier").color(t.muted_foreground))
         .child("Earlier messages")
         .into_any_element()
 }
@@ -829,8 +829,8 @@ impl Gallery {
         // Triggers with a focus handle, for the keys, and no `on_click`:
         // the dropdown takes the press and the keys itself.
         let trigger = |id: &'static str, text: &'static str, handle: FocusHandle| {
-            move |_open: bool, _: &mut Window, _: &mut App| {
-                Button::new(id, text).variant(ButtonVariant::Outline).icon(Icon::ChevronDown).focus(&handle)
+            move |trigger: &DropdownTrigger, _: &mut Window, _: &mut App| {
+                Button::new(id, text).dropdown(trigger).variant(ButtonVariant::Outline).icon(Icon::ChevronDown).focus(&handle)
             }
         };
         let dropdown = cx.new(|_| {
@@ -842,18 +842,21 @@ impl Gallery {
                 long_entries(),
             )
         });
-        let name = cx.new(|cx| TextInput::new("", cx).with_placeholder("Name"));
-        let email = cx.new(|cx| TextInput::new("not an address", cx).with_placeholder("Email"));
-        let shell = cx.new(|cx| Select::new(shells(), Some(0), cx));
-        let editor = cx.new(|cx| Select::new(["vim", "emacs", "nano"], None, cx).with_placeholder("Pick an editor…"));
-        let off = cx.new(|cx| Select::new(["unavailable"], Some(0), cx));
+        let name = cx.new(|cx| TextInput::new("", cx).with_placeholder("Name").with_name("Name"));
+        let email = cx.new(|cx| TextInput::new("not an address", cx).with_placeholder("Email").with_name("Email"));
+        let shell = cx.new(|cx| Select::new(shells(), Some(0), cx).with_name("Shell"));
+        let editor = cx.new(|cx| {
+            Select::new(["vim", "emacs", "nano"], None, cx).with_placeholder("Pick an editor…").with_name("Editor")
+        });
+        let off = cx.new(|cx| Select::new(["unavailable"], Some(0), cx).with_name("Unavailable"));
         off.update(cx, |select, cx| select.set_disabled(true, window, cx));
         let family = cx.new(|cx| {
             Combobox::new(families(), Some(0), cx)
+                .with_name("Font")
                 .with_search_placeholder("Search fonts…")
                 .with_empty_message("No font found.")
         });
-        let command = cx.new(|cx| Command::new(command_groups(), cx));
+        let command = cx.new(|cx| Command::new(command_groups(), cx).with_name("Commands", cx));
         let conversation_items = Rc::new(RefCell::new(demo_conversation()));
         let conversation = {
             let count = conversation_items.borrow().len();
@@ -1247,7 +1250,7 @@ impl Gallery {
             .child(div().text_size(px(20.)).font_weight(gpui::FontWeight::SEMIBOLD).child("brindle-ui gallery"))
             .child(
                 div().flex().items_center().gap_2().child(label("Dark", cx)).child(recorded(
-                    Switch::new("theme", self.dark)
+                    Switch::new("theme", "Dark", self.dark)
                         .focus(&self.handle("theme"))
                         .on_click(cx.listener(|this, dark: &bool, _, cx| this.set_dark(*dark, cx))),
                     "theme",
@@ -1371,7 +1374,7 @@ impl Gallery {
                 let name = Self::button_name(variant, size);
                 let id: SharedString = name.clone().into();
                 let button = match size {
-                    ButtonSize::Icon | ButtonSize::IconSm | ButtonSize::IconXs => Button::icon_only(id, Icon::Check),
+                    ButtonSize::Icon | ButtonSize::IconSm | ButtonSize::IconXs => Button::icon_only(id, Icon::Check, "Confirm"),
                     _ => Button::new(id, format!("{size:?}")),
                 };
                 row = row.child(button.variant(variant).size(size).focus(&self.handle(&name)).on_click(self.count(&name)));
@@ -1399,7 +1402,7 @@ impl Gallery {
                         .focus(&self.handle("icon-label"))
                         .on_click(self.count("icon-label")),
                 )
-                .child(Button::icon_only("icon-x", Icon::X).variant(ButtonVariant::Ghost))
+                .child(Button::icon_only("icon-x", Icon::X, "Close").variant(ButtonVariant::Ghost))
                 .child(Button::new("link", "Learn more").variant(ButtonVariant::Link)),
         )
     }
@@ -1413,14 +1416,14 @@ impl Gallery {
             let name = format!("size:{size:?}");
             sizes = sizes
                 .child(recorded(
-                    Button::icon_only(SharedString::from(name.clone()), Icon::Plus)
+                    Button::icon_only(SharedString::from(name.clone()), Icon::Plus, "Add")
                         .variant(ButtonVariant::Outline)
                         .size(size),
                     &name,
                     &self.records,
                 ))
                 .child(
-                    Button::icon_only(SharedString::from(format!("size-ghost:{size:?}")), Icon::ArrowDown)
+                    Button::icon_only(SharedString::from(format!("size-ghost:{size:?}")), Icon::ArrowDown, "Scroll down")
                         .variant(ButtonVariant::Ghost)
                         .size(size),
                 );
@@ -1514,7 +1517,7 @@ impl Gallery {
                     .gap_4()
                     .child(label("Checkbox", cx))
                     .child(recorded(
-                        Checkbox::new("checkbox", self.checked)
+                        Checkbox::new("checkbox", "Checkbox", self.checked)
                             .focus(&self.handle("checkbox"))
                             .on_click(cx.listener(|this, checked: &bool, _, cx| {
                                 this.checked = *checked;
@@ -1524,14 +1527,14 @@ impl Gallery {
                         &self.records,
                     ))
                     .child(recorded(
-                        Checkbox::new("checkbox-off", true)
+                        Checkbox::new("checkbox-off", "Disabled checkbox", true)
                             .disabled(true)
                             .focus(&self.handle("checkbox-off"))
                             .on_click(self.count_toggle("checkbox-off")),
                         "checkbox-off",
                         &self.records,
                     ))
-                    .child(Checkbox::new("checkbox-off-unchecked", false).disabled(true)),
+                    .child(Checkbox::new("checkbox-off-unchecked", "Disabled unchecked checkbox", false).disabled(true)),
             )
             .child(
                 div()
@@ -1540,15 +1543,15 @@ impl Gallery {
                     .gap_4()
                     .child(label("Switch", cx))
                     .child(
-                        Switch::new("switch", self.switched)
+                        Switch::new("switch", "Switch", self.switched)
                             .focus(&self.handle("switch"))
                             .on_click(cx.listener(|this, on: &bool, _, cx| {
                                 this.switched = *on;
                                 cx.notify();
                             })),
                     )
-                    .child(Switch::new("switch-off", true).disabled(true).focus(&self.handle("switch-off")))
-                    .child(Switch::new("switch-off-unchecked", false).disabled(true)),
+                    .child(Switch::new("switch-off", "Disabled switch", true).disabled(true).focus(&self.handle("switch-off")))
+                    .child(Switch::new("switch-off-unchecked", "Disabled unchecked switch", false).disabled(true)),
             )
     }
 
@@ -1591,7 +1594,7 @@ impl Gallery {
                     ))
                     .child({
                         let name = format!("toggle-icon:{variant:?}:{size:?}");
-                        Toggle::icon_only(SharedString::from(name.clone()), Icon::Check)
+                        Toggle::icon_only(SharedString::from(name.clone()), Icon::Check, "Done")
                             .variant(variant)
                             .size(size)
                             .pressed(self.is_pressed(&name))
@@ -1633,7 +1636,7 @@ impl Gallery {
             .child(label("Tooltips", cx))
             .child(recorded(
                 // As a tab strip's new-tab button: a legible stroke.
-                Button::icon_only("tip-new", Icon::Plus)
+                Button::icon_only("tip-new", Icon::Plus, "New tab")
                     .variant(ButtonVariant::Ghost)
                     .size(ButtonSize::IconSm)
                     .icon_min_stroke(brindle_ui::LEGIBLE_ICON_STROKE)
@@ -1644,7 +1647,7 @@ impl Gallery {
             ))
             .child(recorded(
                 // The text is worked out when the tooltip shows.
-                Button::icon_only("tip-find", Icon::Search)
+                Button::icon_only("tip-find", Icon::Search, "Find")
                     .variant(ButtonVariant::Ghost)
                     .size(ButtonSize::IconSm)
                     .tooltip_with(|_, _| Tooltip::new("Find").shortcut("ctrl-shift-f")),
@@ -1817,7 +1820,10 @@ impl Gallery {
         self.tab_log.push(format!("{name}:menu:{}", request.index));
         self.context_menu.update(cx, |menu, cx| {
             menu.set_tokens(None);
-            menu.open_on_press(&request.event, context_entries(), window, cx)
+            match &request.via {
+                TabMenuVia::Press(event) => menu.open_on_press(event, context_entries(), window, cx),
+                TabMenuVia::Assistive(face) => menu.open(face.bottom_left(), context_entries(), window, cx),
+            }
         });
         cx.notify();
     }
@@ -1881,12 +1887,12 @@ impl Gallery {
         let records = &self.records;
         let owner = owner_card_colors();
         let actions = |card: &'static str, muted: Hsla, header: CardHeader| {
-            [("split-right", Icon::Columns2), ("split-down", Icon::Rows2), ("close", Icon::X)].into_iter().fold(
+            [("split-right", Icon::Columns2, "Split right"), ("split-down", Icon::Rows2, "Split down"), ("close", Icon::X, "Close zone")].into_iter().fold(
                 header,
-                |header, (name, icon)| {
+                |header, (name, icon, label)| {
                     let id = SharedString::from(format!("card-{card}-{name}"));
                     header.action(
-                        Button::icon_only(id, icon).variant(ButtonVariant::Ghost).size(ButtonSize::IconXs).text_color(muted),
+                        Button::icon_only(id, icon, label).variant(ButtonVariant::Ghost).size(ButtonSize::IconXs).text_color(muted),
                     )
                 },
             )
@@ -2026,6 +2032,7 @@ impl Gallery {
         let chooser = cx.weak_entity();
         let group = RadioGroup::new(
             "demo-login-group",
+            "Login method",
             &self.handle("login-group"),
             vec![
                 row("google", "Log in with Google", None, false),
@@ -2287,7 +2294,9 @@ impl Gallery {
                                 Marker::new("The agent's output was lost.").icon(Icon::CircleAlert).destructive(true),
                             )
                             .child(
-                                Alert::untitled().icon(Icon::Info).description("Reconnecting to the terminal server…"),
+                                Alert::untitled("demo-alert-note")
+                                    .icon(Icon::Info)
+                                    .description("Reconnecting to the terminal server…"),
                             )
                             // Breadcrumbs: an agent zone's directory alone, a
                             // link back and the current page, and a deep
@@ -2300,12 +2309,12 @@ impl Gallery {
                                     .flex()
                                     .flex_col()
                                     .gap_3()
-                                    .child(Breadcrumb::new([BreadcrumbItem::page("~/src/api")]))
-                                    .child(Breadcrumb::new([
+                                    .child(Breadcrumb::new("trail-alone", [BreadcrumbItem::page("~/src/api")]))
+                                    .child(Breadcrumb::new("trail-link", [
                                         BreadcrumbItem::link("~/src/api", |_, _| {}),
                                         BreadcrumbItem::page("code-reviewer"),
                                     ]))
-                                    .child(Breadcrumb::new([
+                                    .child(Breadcrumb::new("trail-deep", [
                                         BreadcrumbItem::link("~/src/api", |_, _| {}),
                                         BreadcrumbItem::Ellipsis,
                                         BreadcrumbItem::link("code-reviewer", |_, _| {}),
@@ -2328,7 +2337,11 @@ impl Gallery {
                             // Progress bars at 0, a third and past full
                             // (clamped), an empty state, and a Context
                             // whose card is drawn open.
-                            .child(div().flex().flex_col().gap_2().children([0., 0.33, 1.5].map(Progress::new)))
+                            .child(div().flex().flex_col().gap_2().children(
+                                [0., 0.33, 1.5].into_iter().enumerate().map(|(ix, share)| {
+                                    Progress::new(("progress", ix), "Progress", share)
+                                }),
+                            ))
                             // Attachments done, uploading and failed, and
                             // a small one; a sheet over its own box, as an
                             // agent zone's attachment sheet covers its zone.
@@ -2398,9 +2411,12 @@ impl Gallery {
                             .child(permission)
                             .child(recorded(answered, "permission-answered", &self.records))
                             .child(recorded(login, "login-choices", &self.records))
-                            .child(Alert::new("Heads up").description("The agent edits files in this directory."))
                             .child(
-                                Alert::new("Brindle could not start the agent")
+                                Alert::new("demo-alert", "Heads up")
+                                    .description("The agent edits files in this directory."),
+                            )
+                            .child(
+                                Alert::new("demo-alert-failure", "Brindle could not start the agent")
                                     .variant(AlertVariant::Destructive)
                                     .description("npx: command not found"),
                             )
@@ -2410,8 +2426,7 @@ impl Gallery {
                                 // agent zone, the actions show only while
                                 // the prompt input is idle.
                                 let gallery = cx.weak_entity();
-                                let mut alert = Alert::new("Rate limit reached")
-                                    .id("demo-alert-actions")
+                                let mut alert = Alert::new("demo-alert-actions", "Rate limit reached")
                                     .variant(AlertVariant::Destructive)
                                     .description("The account's limit resets in 2 hours.");
                                 if self.prompt_idle(cx) {
@@ -2822,8 +2837,8 @@ impl DemoDialog {
     fn new(stubborn: bool, cx: &mut Context<Self>) -> Self {
         Self {
             focus: cx.focus_handle(),
-            name: cx.new(|cx| TextInput::new("", cx).with_placeholder("Profile name")),
-            shell: cx.new(|cx| Select::new(["bash", "fish", "foot"], Some(0), cx)),
+            name: cx.new(|cx| TextInput::new("", cx).with_placeholder("Profile name").with_name("Name")),
+            shell: cx.new(|cx| Select::new(["bash", "fish", "foot"], Some(0), cx).with_name("Shell")),
             cancel: cx.focus_handle(),
             save: cx.focus_handle(),
             close: cx.focus_handle(),
@@ -2872,7 +2887,7 @@ impl Render for DemoDialog {
             // default (closing) never sees it.
             .when(self.stubborn, |d| d.on_action(cx.listener(|this, _: &Dismiss, _, cx| this.request_close(cx))))
             .child(
-                Dialog::new()
+                Dialog::new("profile-dialog", if self.stubborn { "Unsaved profile" } else { "Edit profile" })
                     .title(if self.stubborn { "Unsaved profile" } else { "Edit profile" })
                     .description("The name shows in the tab strip; the shell starts in new tabs.")
                     .close_focus(&self.close)
@@ -2940,7 +2955,7 @@ impl FocusStops for CommandHost {
 
 impl CommandHost {
     fn new(chrome: Chrome, confirmed: Confirmed, cx: &mut Context<Self>) -> Self {
-        let command = cx.new(|cx| Command::new(command_groups(), cx));
+        let command = cx.new(|cx| Command::new(command_groups(), cx).with_name("Commands", cx));
         let subscription = cx.subscribe(&command, |this, command, event: &CommandEvent, cx| match event {
             CommandEvent::Confirmed(ix) => {
                 let label = command.read(cx).item(*ix).map(|item| item.label.to_string());
@@ -2959,12 +2974,12 @@ impl CommandHost {
 impl Render for CommandHost {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let panel = match self.chrome {
-            Chrome::Dialog => Dialog::new()
+            Chrome::Dialog => Dialog::new("command-dialog", "Run a command")
                 .title("Run a command")
                 .description("Type to filter; enter runs the highlighted command.")
                 .child(self.command.clone())
                 .into_any_element(),
-            Chrome::Popover => PopoverContent::new().p_0().child(self.command.clone()).into_any_element(),
+            Chrome::Popover => PopoverContent::new("command-popover", "Run a command").p_0().child(self.command.clone()).into_any_element(),
         };
         div().track_focus(&self.focus).child(panel)
     }
@@ -3019,7 +3034,7 @@ impl Render for NotePopover {
                 }
             })
             .child(
-                PopoverContent::new()
+                PopoverContent::new("note-popover", "Note")
                     .flex()
                     .flex_col()
                     .gap_3()

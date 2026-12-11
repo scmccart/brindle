@@ -28,6 +28,7 @@ use gpui::{
     RenderOnce, SharedString, StyleRefinement, Styled, Window, div, prelude::FluentBuilder,
 };
 
+use crate::a11y::{Role, Semantic as _, Semantics};
 use crate::components::checkbox::{ToggleHandler, toggle_request};
 use crate::components::tooltip::{Tooltip, TooltipFor, TooltipHandler, attach};
 use crate::components::{ACTIVATION_KEYS, DISABLED_OPACITY, FocusRing, activates, inert_press, interaction};
@@ -50,6 +51,8 @@ pub struct Toggle {
     focus: Option<FocusHandle>,
     on_click: Option<ToggleHandler>,
     tooltip: Option<TooltipHandler>,
+    /// The accessible name, when it isn't the label: an icon-only toggle's.
+    name: Option<SharedString>,
     style: StyleRefinement,
 }
 
@@ -68,13 +71,21 @@ impl Toggle {
             focus: None,
             on_click: None,
             tooltip: None,
+            name: None,
             style: StyleRefinement::default(),
         }
     }
 
-    /// A toggle showing only `icon`: a square, from the size's min width.
-    pub fn icon_only(id: impl Into<ElementId>, icon: Icon) -> Self {
-        Self { label: None, icon: Some(icon), ..Self::new(id, "") }
+    /// A toggle showing only `icon`: a square, from the size's min width,
+    /// named `name` for assistive technology (pass its tooltip's text).
+    pub fn icon_only(id: impl Into<ElementId>, icon: Icon, name: impl Into<SharedString>) -> Self {
+        Self { label: None, icon: Some(icon), name: Some(name.into()), ..Self::new(id, "") }
+    }
+
+    /// The accessible name instead of the label.
+    pub fn name(mut self, name: impl Into<SharedString>) -> Self {
+        self.name = Some(name.into());
+        self
     }
 
     /// A leading icon before the label.
@@ -133,6 +144,12 @@ impl Styled for Toggle {
     }
 }
 
+/// A toggle's node: Radix's toggle is a `button` with `aria-pressed`, read
+/// as its toggled state.
+pub fn toggle_semantics(name: Option<&SharedString>, pressed: bool) -> Semantics {
+    Semantics::new(Role::Button).maybe_name(name.filter(|name| !name.is_empty()).cloned()).checked(pressed)
+}
+
 impl RenderOnce for Toggle {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = toggle_style(self.variant, self.size, self.pressed, &cx.ui_theme());
@@ -144,6 +161,7 @@ impl RenderOnce for Toggle {
         let takes_focus = focus.is_some();
         let mut toggle = div()
             .id(self.id)
+            .semantics(&toggle_semantics(self.name.as_ref().or(self.label.as_ref()), pressed))
             .flex()
             .flex_none()
             .items_center()
@@ -207,9 +225,21 @@ mod tests {
         // No handle: it can't take focus, and a press moves focus nowhere.
         assert!(toggle.focus.is_none());
         assert!(toggle.tooltip.is_none());
-        let toggle = Toggle::icon_only("bold", Icon::Check).pressed(true).size(ToggleSize::Sm);
+        let toggle = Toggle::icon_only("bold", Icon::Check, "Bold").pressed(true).size(ToggleSize::Sm);
         assert!(toggle.pressed);
+        assert_eq!(toggle.name.as_deref(), Some("Bold"));
         assert_eq!((toggle.label, toggle.icon), (None, Some(Icon::Check)));
+    }
+
+    /// A toggle is a button whose toggled state is its pressed state.
+    #[test]
+    fn a_toggle_is_a_pressed_or_unpressed_button() {
+        use crate::a11y::Checked;
+        let name = SharedString::from("Bold");
+        let s = toggle_semantics(Some(&name), true);
+        assert_eq!((s.role, s.name.as_deref(), s.state.checked), (Role::Button, Some("Bold"), Some(Checked::On)));
+        assert_eq!(toggle_semantics(Some(&name), false).state.checked, Some(Checked::Off));
+        assert_eq!(toggle_semantics(Some(&SharedString::from("")), false).name, None);
     }
 
     /// Pressing asks for the opposite state; a disabled toggle asks

@@ -3719,3 +3719,127 @@ fn a_press_on_a_mentions_file_row_attaches_it_and_keeps_the_prompt_focused() {
     assert_eq!(f.draft(), "fix ", "the word went");
     assert_eq!(f.focused(), Some(f.prompt_handle()), "the prompt kept focus");
 }
+
+// OpenSpec change `ui-accessibility`, task 3.6: the zone's tree.
+
+mod a11y {
+    use brindle_ui::a11y::Role;
+
+    use super::*;
+    use crate::test_support::a11y::{self as tree, A11yTree, Node};
+
+    impl Fixture {
+        /// The window's tree, active from now on.
+        fn tree(&mut self) -> A11yTree {
+            tree::activate(self.cx);
+            A11yTree::read(self.cx)
+        }
+    }
+
+    /// A message node's spoken text: its synthetic label's value.
+    fn spoken<'a>(tree: &'a A11yTree, message: &Node) -> Option<&'a str> {
+        tree.children_of(message).into_iter().find(|child| child.synthetic).and_then(|label| label.value.as_deref())
+    }
+
+    /// The conversation's messages, in order: (author, text).
+    fn messages(tree: &A11yTree) -> Vec<(String, String)> {
+        let log = tree.find(Role::Log, CONVERSATION);
+        tree.descendants_of(log)
+            .into_iter()
+            .filter(|node| node.is(Role::Article))
+            .map(|node| (node.name().to_string(), spoken(tree, node).unwrap_or_default().to_string()))
+            .collect()
+    }
+
+    /// `A reply arrives`: the log holds `You` with `Fix it`, then the
+    /// agent's name with `Done.`.
+    #[test]
+    fn a_prompt_and_its_reply_read_in_order() {
+        let mut f = Fixture::new();
+        f.feed(&[ready(), added(1, user("Fix it")), added(2, crate::agent::test_support::agent("Done."))]);
+        let tree = f.tree();
+        assert_eq!(
+            messages(&tree),
+            [("You".to_string(), "Fix it".to_string()), ("Fake Agent".to_string(), "Done.".to_string())],
+            "{}",
+            tree.outline()
+        );
+    }
+
+    /// The text is built only while the tree is active.
+    #[test]
+    fn a_messages_text_is_spoken_only_while_the_tree_is_active() {
+        assert_eq!(message_speech(MessageFrom::User, "Agent", true, true, Some("hi")), ("You".into(), Some("hi".into())));
+        assert_eq!(message_speech(MessageFrom::Assistant, "Agent", true, false, Some("hi")), ("Agent".into(), None));
+        assert_eq!(message_speech(MessageFrom::Assistant, "Agent", false, true, Some("hi")).1, None, "a later part");
+    }
+
+    /// `A permission is pending`: an alert naming the request, holding its
+    /// buttons named by their labels.
+    #[test]
+    fn a_pending_permission_is_an_alert_with_named_buttons() {
+        let mut f = Fixture::new();
+        f.feed(&[ready(), added(1, user("go")), added(2, permission())]);
+        let tree = f.tree();
+        let alert = tree.find(Role::Alert, "Run cargo test?");
+        let buttons: Vec<&str> =
+            tree.descendants_of(alert).into_iter().filter(|node| node.is(Role::Button)).map(|node| node.name()).collect();
+        assert_eq!(buttons, ["Reject", "Allow once"], "{}", tree.outline());
+    }
+
+    /// `Focus in the prompt`: the focused node is a multi-line input named
+    /// `Prompt` with the input's placeholder.
+    #[test]
+    fn the_focused_prompt_is_a_named_multiline_input() {
+        let mut f = Fixture::new();
+        f.feed(&[ready()]);
+        f.focus_prompt();
+        let tree = f.tree();
+        let focused = tree.focused().unwrap_or_else(|| panic!("a focused node: {}", tree.outline()));
+        assert!(focused.is(Role::MultilineTextInput), "{}", tree.outline());
+        assert_eq!((focused.name(), focused.placeholder.as_deref()), ("Prompt", Some("Message the agent")));
+    }
+
+    /// Earlier messages loaded above keep the existing rows' node ids: a
+    /// message's node is keyed by its entry, not its row.
+    #[test]
+    fn earlier_messages_keep_the_rows_node_ids() {
+        use crate::agent::transcript::{PAGE_BYTES, Transcript};
+        let mut f = Fixture::new();
+        let mut server = Transcript::new();
+        let mut events = vec![ready(), added(1, user("go"))];
+        for n in 0..40 {
+            events.push(added(n + 2, Entry::agent(format!("{n} {}", "x".repeat(20 * 1024)))));
+        }
+        events.push(ended(StopReason::EndTurn));
+        for event in &events {
+            server.apply(event).unwrap();
+        }
+        f.zone.sink.replay(true);
+        f.zone.sink.transcript(server.page(PAGE_BYTES).iter().map(Event::to_value).collect()).unwrap();
+        f.zone.sink.replay(false);
+        f.settle();
+        let window = f.zone.shared.lock().transcript().window().expect("800 KiB is paged");
+        let last = |tree: &A11yTree| {
+            tree.with_role(Role::Article)
+                .into_iter()
+                .find(|node| node.element_id.as_deref().is_some_and(|id| id.contains("agent-message-41-0")))
+                .map(|node| node.id.clone())
+                .unwrap_or_else(|| panic!("the last message's node: {}", tree.outline()))
+        };
+        let before = last(&f.tree());
+
+        let blocks = |f: &mut Fixture| f.view.read_with(f.cx, |view, cx| view.agent.read(cx).model().blocks().len());
+        let shown = blocks(&mut f);
+        f.view.update(f.cx, |view, cx| view.agent.update(cx, |agent, cx| agent.fetch_if_due(true, false, cx)));
+        f.settle();
+        let request = f.zone.last_request();
+        let fetched = server.fetch(window.from, PAGE_BYTES);
+        f.zone.sink.page(request, fetched.events.iter().map(Event::to_value).collect(), Some(fetched.more)).unwrap();
+        f.zone.sink.reply(request, Ok(()));
+        f.settle();
+        assert!(blocks(&mut f) > shown, "the page went in front");
+        f.view.update(f.cx, |view, cx| view.scroller.update(cx, |scroller, cx| scroller.scroll_to_end(cx)));
+        assert_eq!(last(&A11yTree::read(f.cx)), before, "the last message kept its node");
+    }
+}

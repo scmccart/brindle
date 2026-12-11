@@ -12,6 +12,9 @@
 //! A press in the frame outside the text (its padding, below a short text)
 //! focuses the area with the cursor at the end of its text; a press on the
 //! text is the area's own.
+//!
+//! The frame adds no accessibility node: the [`TextArea`] is the multi-line
+//! text input node, named by its owner ([`TextArea::with_name`]).
 
 use gpui::{
     App, CursorStyle, Entity, Focusable, InteractiveElement, IntoElement, MouseButton, ParentElement, Refineable,
