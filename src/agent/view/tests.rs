@@ -357,7 +357,7 @@ fn toggle_detail_notices_draws_the_hidden_notices_of_that_zone_alone() {
 fn brindles_commands_carry_a_badge_and_the_agents_do_not() {
     use crate::agent::commands::{ZoneOffers, completion};
     use crate::agent::transcript::SlashCommand;
-    let agent = [SlashCommand { name: "compact".into(), description: "Free up context".into(), hint: None, skill: None }];
+    let agent = [SlashCommand { name: "compact".into(), description: "Free up context".into(), hint: None, skill: None, sets: None }];
     let list = completion("/", 1, &agent, &[], ZoneOffers::NONE).expect("a list");
     let badges: Vec<(String, Option<String>)> = super::suggestions_of(&list)
         .rows
@@ -365,6 +365,37 @@ fn brindles_commands_carry_a_badge_and_the_agents_do_not() {
         .map(|row| (row.label.to_string(), row.badge.map(|badge| badge.to_string())))
         .collect();
     assert_eq!(badges, [("/compact".to_string(), None), ("/exit".to_string(), Some("Brindle".to_string()))]);
+}
+
+/// `agents-air-codex` 5.1: a command whose option holds its value carries
+/// the `On` badge; off, none.
+#[test]
+fn a_command_whose_option_is_on_carries_the_on_badge() {
+    use crate::agent::commands::{ZoneOffers, completion};
+    use crate::agent::transcript::{OptionCategory, OptionChoice, OptionControl, SessionOption, SetsOption, SlashCommand};
+    let plan = [SlashCommand {
+        name: "plan".into(),
+        description: "Plan first".into(),
+        hint: None,
+        skill: None,
+        sets: Some(SetsOption { option: "collaboration_mode".into(), value: "plan".into(), reset: Some("default".into()) }),
+    }];
+    let choice = |value: &str| OptionChoice { value: value.into(), name: value.into(), description: None, group: None, efforts: None, mode: None };
+    let mode = |current: &str| SessionOption {
+        id: "collaboration_mode".into(),
+        name: "Collaboration mode".into(),
+        description: None,
+        category: OptionCategory::Other { name: "collaboration_mode".into() },
+        kind: OptionControl::Select { current: current.into(), choices: vec![choice("default"), choice("plan")] },
+        default: None,
+        recommended: None,
+    };
+    let badge = |current: &str| {
+        let list = completion("/pl", 3, &plan, &[mode(current)], ZoneOffers::NONE).expect("a list");
+        super::suggestions_of(&list).rows.into_iter().map(|row| row.badge.map(|badge| badge.to_string())).collect::<Vec<_>>()
+    };
+    assert_eq!(badge("plan"), [Some("On".to_string())]);
+    assert_eq!(badge("default"), [None]);
 }
 
 /// The agent's order put allow first: the row turns it round.
@@ -2468,6 +2499,7 @@ fn two_commands() -> Event {
         description: format!("Runs {name}"),
         hint: None,
         skill: None,
+        sets: None,
     };
     Event::Commands { commands: vec![command("compact"), command("context")] }
 }
@@ -2679,6 +2711,42 @@ fn a_truncated_breadcrumb_keeps_the_conversations_end_in_view() {
     assert!(item.right() <= trail.right() + px(0.5), "the crumb {item:?} ends inside the row {trail:?}");
     let last = bounds_of(&mut f, "agent-part 12-0");
     assert!(last.bottom() <= trail.top(), "the end in view: {last:?} above {trail:?}");
+}
+
+/// `agents-air-codex` 5.1: a commentary step is one trace line in its
+/// group, which a press opens in the zone's sheet, whole; it adds no
+/// keyboard stop.
+#[test]
+fn a_commentary_step_is_one_line_that_opens_its_sheet() {
+    use crate::agent::transcript::{MessagePhase, ToolKind, ToolStatus};
+    let long = format!("{}\nand more", "commentary words ".repeat(40));
+    let mut f = Fixture::new();
+    f.feed(&[
+        ready(),
+        added(1, user("hi")),
+        working(),
+        added(2, Entry::tool("call_1".into(), "Read main.rs".into(), ToolKind::Read, ToolStatus::InProgress)),
+    ]);
+    f.focus_prompt();
+    let stops = f.view.read_with(f.cx, |view, cx| view.stops(cx).len());
+    f.feed(&[added(3, Entry::agent_in(long.clone(), Some(MessagePhase::Commentary)))]);
+    assert_eq!(f.view.read_with(f.cx, |view, cx| view.stops(cx).len()), stops, "no keyboard stop");
+    assert!(f.hit_names().iter().any(|name| name == "commentary:3"), "{:?}", f.hit_names());
+    let drawn = f.zone.agent.read_with(f.cx, |agent, _| {
+        agent.model().blocks().iter().any(|block| {
+            block.entry == EntryId(3) && matches!(block.body, crate::agent::model::BlockBody::Commentary { .. })
+        })
+    });
+    assert!(drawn, "drawn as a commentary line");
+    f.press("commentary:3");
+    let sheet = f.zone.agent.read_with(f.cx, |agent, _| agent.model().sheet());
+    assert_eq!(sheet, ZoneSheet::Commentary { entry: EntryId(3) });
+    assert!(f.cx.debug_bounds("ui-sheet-title").is_some(), "the sheet shows");
+    let items = f.view.read_with(f.cx, |view, _| view.sheet_items.clone());
+    assert_eq!(items, [SheetItem::Text(long.into())]);
+    f.cx.simulate_keystrokes("escape");
+    f.settle();
+    assert_eq!(f.zone.agent.read_with(f.cx, |agent, _| agent.model().sheet()), ZoneSheet::Closed);
 }
 
 /// `agents-ui-reference-gaps` 5.1 (G18): relayed text is a muted line at the

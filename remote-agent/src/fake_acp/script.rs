@@ -1217,6 +1217,49 @@ mod tests {
         );
     }
 
+    /// Task 5.1 of `agents-air-codex`: a script playing Codex's AIR
+    /// records, as the zone's real-core tests send them: a
+    /// `collaboration_mode` option, a command whose `commandAction` sets
+    /// it, and agent chunks with a phase; each `send` kept whole.
+    #[test]
+    fn a_codex_script_parses() {
+        let air = |record: Value| json!({"jetbrains": {"air": record}});
+        let answer = json!({"sessionId": "s1", "configOptions": [{
+            "id": "collaboration_mode", "name": "Collaboration mode", "type": "select", "currentValue": "default",
+            "options": [{"value": "default", "name": "Default"}, {"value": "plan", "name": "Plan"}]}]});
+        let commands = json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update": {
+            "sessionUpdate": "available_commands_update",
+            "availableCommands": [{"name": "plan", "description": "Plan first", "_meta": air(json!({"version": 1,
+                "commandAction": {"kind": "setConfigOption", "configId": "collaboration_mode", "value": "plan",
+                    "resetValue": "default", "presentation": "state"}}))}]}}});
+        let chunk = |phase: &str, text: &str| {
+            json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text},
+                "_meta": air(json!({"version": 1, "phase": phase}))}}})
+        };
+        let (commentary, answer_chunk) = (chunk("commentary", "Checking."), chunk("final_answer", "Done."));
+        let text = format!(
+            "expect initialize\n\
+             respond {{\"protocolVersion\":1}}\n\
+             expect session/new\n\
+             respond {answer}\n\
+             send {commands}\n\
+             expect session/set_config_option\n\
+             respond {{\"configOptions\":[]}}\n\
+             expect session/prompt\n\
+             send {commentary}\n\
+             send {answer_chunk}\n\
+             respond {{\"stopReason\":\"end_turn\"}}\n"
+        );
+        let script = parse(&text).unwrap_or_else(|bad| panic!("{bad}"));
+        let steps = script.steps_for(&[]).expect("the agent's steps");
+        assert_eq!(steps.len(), 11, "{steps:?}");
+        assert_eq!(steps[3], Step::Respond { result: answer });
+        assert_eq!(steps[4], Step::Send { line: commands.to_string() });
+        assert_eq!(steps[8], Step::Send { line: commentary.to_string() });
+        assert_eq!(steps[9], Step::Send { line: answer_chunk.to_string() });
+    }
+
     /// Task 4.1 of `agents-login`: a script playing an agent that offers
     /// login methods, has a login cancelled, answers the cancelled
     /// `authenticate` late and the next one on time; and its login

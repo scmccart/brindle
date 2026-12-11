@@ -12,7 +12,7 @@ use gpui::SharedString;
 use crate::agent::markdown::{self, Part};
 use crate::agent::tool::{self, DetailPart, HintIcon, RowState};
 use crate::agent::transcript::{
-    Attachment, Citation, CompactionFacts, CompactionStatus, CompactionTrigger, Entry, EntryId, NoticeLevel, PermissionKind,
+    Attachment, Citation, CompactionFacts, CompactionStatus, CompactionTrigger, Entry, EntryId, MessagePhase, NoticeLevel, PermissionKind,
     PermissionOption, PermissionOutcome, Severity, ToolKind, ToolStatus,
 };
 
@@ -101,6 +101,11 @@ pub enum BlockBody {
     /// ([`relayed_line`]), indented under entry `after`
     /// ([`relayed_parent`]); a press opens it whole in the zone's sheet.
     Relayed { line: SharedString, after: Option<EntryId> },
+    /// A commentary message drawn as a step (OpenSpec change
+    /// `agents-air-codex`, decision 4): its text on one `line`
+    /// ([`relayed_line`]'s rule), a press opening it whole in the zone's
+    /// sheet. Its place in the group is the block's [`Inset`].
+    Commentary { line: SharedString },
     /// A user message's attachment `index`, in its bubble under its text
     /// (OpenSpec change `agents-prompt-context`, decision 9): a link by its
     /// path, a kept text as a row in `state`.
@@ -156,6 +161,9 @@ pub(super) struct ToolDraw {
     call_summary: Option<SharedString>,
     /// A failure's buttons now (decision 7).
     actions: Vec<ShownAction>,
+    /// An agent message drawn as a commentary step (OpenSpec change
+    /// `agents-air-codex`, decision 4).
+    commentary: bool,
 }
 
 /// A pending permission request's description (OpenSpec change
@@ -318,6 +326,9 @@ struct StepsNow {
     draws: BTreeMap<EntryId, StepDraw>,
     heads: BTreeMap<EntryId, (bool, SharedString)>,
     live: bool,
+    /// The commentary messages that are steps (OpenSpec change
+    /// `agents-air-codex`, decision 4).
+    commentary: BTreeSet<EntryId>,
 }
 
 /// A change to the conversation's list, as the view's list state takes
@@ -462,6 +473,9 @@ pub(super) fn blocks_of(id: EntryId, entry: &Entry, rendered: &[Part], thought_o
             }));
             blocks
         }
+        // A commentary step: one line (OpenSpec change `agents-air-codex`,
+        // decision 4).
+        Entry::Agent { text, .. } if draw.commentary => one(BlockBody::Commentary { line: relayed_line(text).into() }),
         Entry::Agent { .. } => rendered
             .iter()
             .enumerate()
@@ -535,7 +549,7 @@ pub(super) fn render_entry(entry: &Entry) -> Option<(Vec<Part>, bool)> {
     // An agent message's citations are placed in it (OpenSpec change
     // `agents-ui-reference-gaps`, decision 3).
     let (text, citations, whole): (&String, &[Citation], bool) = match entry {
-        Entry::Agent { text, citations } => (text, citations, false),
+        Entry::Agent { text, citations, .. } => (text, citations, false),
         Entry::Thought { text } => (text, &[], true),
         // A compaction's summary shows in its sheet as plain text, never in
         // the list.
@@ -680,7 +694,8 @@ impl ChatModel {
                 ..ToolDraw::default()
             },
             Entry::Relayed { .. } => ToolDraw { after: relayed_parent(&self.entries, id), ..ToolDraw::default() },
-            Entry::Agent { .. } | Entry::Thought { .. } | Entry::Notice { .. } | Entry::Compaction { .. } => ToolDraw::default(),
+            Entry::Agent { .. } => ToolDraw { commentary: self.commentary_steps.contains(&id), ..ToolDraw::default() },
+            Entry::Thought { .. } | Entry::Notice { .. } | Entry::Compaction { .. } => ToolDraw::default(),
         }
     }
 
@@ -844,6 +859,23 @@ impl ChatModel {
         })
     }
 
+    /// Commentary `entry`'s whole text, for its sheet (OpenSpec change
+    /// `agents-air-codex`, decision 4).
+    pub fn commentary_text(&self, entry: EntryId) -> Option<&str> {
+        match self.held(entry)? {
+            Entry::Agent { text, phase: Some(MessagePhase::Commentary), .. } => Some(text),
+            Entry::Agent { .. }
+            | Entry::User { .. }
+            | Entry::Thought { .. }
+            | Entry::Relayed { .. }
+            | Entry::Tool { .. }
+            | Entry::Permission { .. }
+            | Entry::Notice { .. }
+            | Entry::Failure(_)
+            | Entry::Compaction { .. } => None,
+        }
+    }
+
     /// Relayed entry `entry`'s whole text, for its sheet (G18).
     pub fn relayed_text(&self, entry: EntryId) -> Option<&str> {
         match self.held(entry)? {
@@ -923,13 +955,16 @@ impl ChatModel {
     /// thought or relayed text is a step, drawn unless its place is hidden,
     /// pending while a request waits; a notice the transcript level hides
     /// is passed over; anything else ends a run.
-    fn step_role(&self, id: EntryId, entry: &Entry) -> Role {
+    /// A commentary message is a step when `commentary` holds it (OpenSpec
+    /// change `agents-air-codex`, decision 4).
+    fn step_role(&self, id: EntryId, entry: &Entry, commentary: &BTreeSet<EntryId>) -> Role {
         match entry {
             Entry::Tool { .. } | Entry::Permission { .. } => Role::Step {
                 drawn: !matches!(self.place(id, entry), Place::Hidden { .. }),
                 pending: self.facts.pending.contains_key(&id),
             },
             Entry::Thought { .. } | Entry::Relayed { .. } => Role::Step { drawn: true, pending: false },
+            Entry::Agent { .. } if commentary.contains(&id) => Role::Step { drawn: true, pending: false },
             Entry::Notice { .. } if self.notice_hidden(entry) => Role::Skip,
             Entry::User { .. } | Entry::Agent { .. } | Entry::Notice { .. } | Entry::Failure(_) | Entry::Compaction { .. } => {
                 Role::Cut
@@ -954,8 +989,10 @@ impl ChatModel {
     /// How each grouped step is drawn now, the groups' heads, and whether
     /// the newest group is live.
     fn step_draws(&self) -> StepsNow {
-        let runs = steps::step_runs(&self.entries, |id, entry| self.step_role(id, entry), self.steps_turn());
-        let mut now = StepsNow::default();
+        let live = self.steps_turn();
+        let commentary = steps::commentary_steps(&self.entries, live, |_, entry| self.notice_hidden(entry));
+        let runs = steps::step_runs(&self.entries, |id, entry| self.step_role(id, entry, &commentary), live);
+        let mut now = StepsNow { commentary, ..StepsNow::default() };
         for run in runs.iter().filter(|run| run.grouped()) {
             // AI Elements' `open ?? running`, held open while a request in
             // it waits.
@@ -981,6 +1018,7 @@ impl ChatModel {
         self.steps = now.draws;
         self.step_heads = now.heads;
         self.steps_live = now.live;
+        self.commentary_steps = now.commentary;
     }
 
     /// Redraws each step whose group's drawing changed: a run grown, cut or
@@ -1001,18 +1039,27 @@ impl ChatModel {
                 Some(old) => now.draws.insert(id, old.clone()),
                 None => now.draws.remove(&id),
             };
+            if self.commentary_steps.contains(&id) {
+                now.commentary.insert(id);
+            } else {
+                now.commentary.remove(&id);
+            }
         }
+        // A commentary that became a step or a message is drawn again too
+        // (`agents-air-codex`, decision 4), grouped or not.
         let changed: BTreeSet<EntryId> = self
             .steps
             .iter()
             .filter(|(id, draw)| now.draws.get(id) != Some(draw))
             .chain(now.draws.iter().filter(|(id, draw)| self.steps.get(id) != Some(draw)))
             .map(|(id, _)| *id)
+            .chain(self.commentary_steps.symmetric_difference(&now.commentary).copied())
             .filter(|id| !undrawn.contains(id))
             .collect();
         self.steps = now.draws;
         self.step_heads = now.heads;
         self.steps_live = now.live;
+        self.commentary_steps = now.commentary;
         changed.into_iter().filter_map(|id| self.redraw(id)).collect()
     }
 
@@ -1130,6 +1177,7 @@ impl ChatModel {
             | BlockBody::Failure { .. }
             | BlockBody::Compaction { .. }
             | BlockBody::Relayed { .. }
+            | BlockBody::Commentary { .. }
             | BlockBody::Attached { .. }
             | BlockBody::Steps { .. } => None,
         }
@@ -1140,7 +1188,7 @@ impl ChatModel {
     /// `agents-ui-reference-gaps`, decision 3); relayed text is skipped.
     pub fn last_agent_message(&self) -> Option<String> {
         self.entries.iter().rev().find_map(|(_, entry)| match entry {
-            Entry::Agent { text, citations } => Some(markdown::cited_copy(text, citations)),
+            Entry::Agent { text, citations, .. } => Some(markdown::cited_copy(text, citations)),
             Entry::User { .. }
             | Entry::Thought { .. }
             | Entry::Relayed { .. }
@@ -1213,7 +1261,9 @@ impl ChatModel {
             match &block.body {
                 // A relayed text's line is a copy of its text, as a user
                 // part is.
-                BlockBody::UserText { text: line } | BlockBody::Relayed { line, .. } => held.user_parts += line.len(),
+                BlockBody::UserText { text: line } | BlockBody::Relayed { line, .. } | BlockBody::Commentary { line } => {
+                    held.user_parts += line.len();
+                }
                 // A failure's and a compaction's words are short and their
                 // own.
                 BlockBody::Failure { .. } | BlockBody::Compaction { .. } => {}
@@ -2438,6 +2488,7 @@ mod step_groups {
                     BlockBody::Tool { .. } => "tool".into(),
                     BlockBody::Permission { .. } => "permission".into(),
                     BlockBody::Relayed { .. } => "relayed".into(),
+                    BlockBody::Commentary { .. } => "commentary".into(),
                     BlockBody::Notice { .. } => "notice".into(),
                     BlockBody::Failure { .. } => "failure".into(),
                     BlockBody::Compaction { .. } => "compaction".into(),
@@ -2548,6 +2599,92 @@ mod step_groups {
         zone.feed(&[added(1, user("go")), turn(TurnState::Working), added(2, read("a")), turn(TurnState::Cancelling)]);
         assert_eq!(shape(&zone.model), ["1 user", "2 steps:Stopping\u{2026}:open", "2 tool+<>"]);
         assert_eq!(zone.model.tail_now(), []);
+    }
+
+    fn commentary(text: &str) -> Entry {
+        Entry::agent_in(text, Some(MessagePhase::Commentary))
+    }
+
+    fn edit(call: &str) -> Entry {
+        Entry::tool(call.into(), format!("Edit {call}"), ToolKind::Edit, ToolStatus::Completed)
+    }
+
+    /// `agents-air-codex` 3.1: a Codex turn's commentary is a step of its
+    /// run while it works, one line each; the answer closes one run of
+    /// four, `Took 4 steps`, with the answer after it.
+    #[test]
+    fn a_codex_turns_commentary_folds_into_its_run() {
+        let mut zone = Zone::ready();
+        zone.feed(&[
+            added(1, user("go")),
+            turn(TurnState::Working),
+            added(2, commentary("I'll look at the parser.")),
+            added(3, read("a")),
+            added(4, commentary("Now the fix.")),
+            added(5, edit("b")),
+        ]);
+        assert_eq!(shape(&zone.model), [
+            "1 user",
+            "2 steps:Working\u{2026}:open",
+            "2 commentary+<",
+            "3 tool+",
+            "4 commentary+",
+            "5 tool+>",
+        ]);
+        assert_drawn_afresh(&zone.model);
+        zone.feed(&[added(6, Entry::agent_in("Fixed.", Some(MessagePhase::FinalAnswer)))]);
+        assert_eq!(shape(&zone.model), ["1 user", "2 steps:Took 4 steps:closed", "6 agent"]);
+        assert_drawn_afresh(&zone.model);
+        zone.feed(&[turn(TurnState::Ended { stop: StopReason::EndTurn })]);
+        assert_eq!(shape(&zone.model), ["1 user", "2 steps:Took 4 steps:closed", "6 agent"]);
+        zone.model.toggle_step_group(EntryId(2));
+        assert_eq!(texts(&zone.model)[2], "I'll look at the parser.");
+        assert_drawn_afresh(&zone.model);
+    }
+
+    /// `agents-air-codex` 3.1 and 3.2: a turn that ends on commentary draws
+    /// it as a message, spliced in where its line was; a stop does too.
+    #[test]
+    fn a_turn_ended_on_commentary_draws_it_as_a_message() {
+        for end in [TurnState::Ended { stop: StopReason::EndTurn }, TurnState::Ended { stop: StopReason::Cancelled }] {
+            let mut zone = Zone::ready();
+            zone.feed(&[
+                added(1, user("go")),
+                turn(TurnState::Working),
+                added(2, commentary("Running the tests.")),
+                added(3, read("a")),
+            ]);
+            assert_eq!(shape(&zone.model), ["1 user", "2 steps:Working\u{2026}:open", "2 commentary+<", "3 tool+>"]);
+            zone.feed(&[turn(end.clone())]);
+            assert_eq!(shape(&zone.model), ["1 user", "2 agent", "3 tool"], "{end:?}");
+            assert_drawn_afresh(&zone.model);
+        }
+    }
+
+    /// `agents-air-codex` 3.2: a commentary's line is its text on one line,
+    /// growing as it streams, inset as a step; its sheet opens from a tool
+    /// call's in its place, and only for commentary.
+    #[test]
+    fn a_commentarys_line_and_sheet() {
+        let mut zone = Zone::ready();
+        zone.feed(&[
+            added(1, user("go")),
+            turn(TurnState::Working),
+            added(2, read("a")),
+            added(3, commentary("  First line.\n\nSecond")),
+        ]);
+        let line = zone.model.blocks().iter().find(|block| block.entry == EntryId(3)).expect("drawn").clone();
+        assert_eq!(line.body, BlockBody::Commentary { line: "First line. Second".into() });
+        assert_eq!(line.inset, Inset::Step { first: false, last: true });
+        zone.feed(&[crate::agent::transcript::Event::Appended { id: EntryId(3), text: " line.".into() }]);
+        assert_eq!(texts(&zone.model)[3], "First line. Second line.");
+        assert_drawn_afresh(&zone.model);
+        assert!(zone.model.open_sheet(ZoneSheet::Tool { entry: EntryId(2) }));
+        assert!(zone.model.open_sheet(ZoneSheet::Commentary { entry: EntryId(3) }));
+        assert_eq!(zone.model.sheet(), ZoneSheet::Commentary { entry: EntryId(3) });
+        assert_eq!(zone.model.commentary_text(EntryId(3)), Some("  First line.\n\nSecond line."));
+        assert!(!zone.model.open_sheet(ZoneSheet::Commentary { entry: EntryId(2) }), "a tool call isn't commentary");
+        assert!(!zone.model.open_sheet(ZoneSheet::Commentary { entry: EntryId(1) }));
     }
 
     /// Task 3.4: Previous Tool Call opens the calls of a closed group.

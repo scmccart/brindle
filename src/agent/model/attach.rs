@@ -12,7 +12,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::agent::transcript::{
-    Attachment, Entry, EntryId, IMAGE_LIMIT, ImageType, MAX_ATTACHMENTS, PROMPT_IMAGES, UPLOAD_LIMIT, clean, image_type,
+    Attachment, Entry, EntryId, IMAGE_LIMIT, ImageType, MAX_ATTACHMENTS, MessagePhase, PROMPT_IMAGES, UPLOAD_LIMIT, clean,
+    image_type,
 };
 use brindle_remote_protocol::client::{PromptAttachment, UploadKind};
 
@@ -816,7 +817,11 @@ impl ChatModel {
     pub fn open_row(&self) -> Option<(EntryId, usize)> {
         match self.sheet {
             ZoneSheet::Attachment { entry, index } => Some((entry, index)),
-            ZoneSheet::Closed | ZoneSheet::Tool { .. } | ZoneSheet::Relayed { .. } | ZoneSheet::Compaction { .. } => None,
+            ZoneSheet::Closed
+            | ZoneSheet::Tool { .. }
+            | ZoneSheet::Relayed { .. }
+            | ZoneSheet::Commentary { .. }
+            | ZoneSheet::Compaction { .. } => None,
         }
     }
 
@@ -832,6 +837,10 @@ impl ChatModel {
         let fits = match sheet {
             ZoneSheet::Tool { entry } => matches!(self.held(entry), Some(Entry::Tool { .. })),
             ZoneSheet::Relayed { entry } => matches!(self.held(entry), Some(Entry::Relayed { .. })),
+            // A commentary message (`agents-air-codex`, decision 4).
+            ZoneSheet::Commentary { entry } => {
+                matches!(self.held(entry), Some(Entry::Agent { phase: Some(MessagePhase::Commentary), .. }))
+            }
             // A compaction with a summary (`agents-air-extensions`).
             ZoneSheet::Compaction { entry } => self.compaction_summary(entry).is_some(),
             // An attachment opens through its row's press.

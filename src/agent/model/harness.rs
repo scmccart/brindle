@@ -184,6 +184,7 @@ pub(super) fn texts(model: &ChatModel) -> Vec<String> {
             BlockBody::UserText { text }
             | BlockBody::Notice { text, .. }
             | BlockBody::Relayed { line: text, .. }
+            | BlockBody::Commentary { line: text }
             | BlockBody::Failure { title: text, .. }
             | BlockBody::Compaction { line: text, .. } => text.to_string(),
             BlockBody::AgentPart { block, .. } => markdown::shown_text(block),
@@ -345,6 +346,7 @@ pub(super) fn with_lists() -> Zone {
         description: format!("about {name}"),
         hint: hint.map(Into::into),
         skill: None,
+        sets: None,
     };
     let choice = |value: &str, name: &str| OptionChoice {
         value: value.into(),
@@ -405,7 +407,7 @@ pub(super) fn in_step(model: &ChatModel) {
     assert_eq!(model.rendered.keys().copied().collect::<Vec<_>>(), markdown);
     for (id, entry) in &model.entries {
         match entry {
-            Entry::Agent { text, citations } => assert_eq!(model.rendered[id], markdown::render_cited(text, citations), "entry {id}"),
+            Entry::Agent { text, citations, .. } => assert_eq!(model.rendered[id], markdown::render_cited(text, citations), "entry {id}"),
             Entry::Thought { text } => assert_eq!(model.rendered[id], markdown::render_whole(text), "entry {id}"),
             Entry::User { .. }
             | Entry::Relayed { .. }

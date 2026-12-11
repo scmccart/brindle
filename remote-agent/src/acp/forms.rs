@@ -8,8 +8,8 @@ use brindle_remote_protocol::client::{OptionValue, Suggestions};
 use brindle_remote_protocol::serde_json::{Map, Number, Value};
 use brindle_transcript::{
     CompactionFacts, CompactionStatus, ContextUsage, Continuation, Exit, Failure as FailureRecord,
-    ImageType, Location, LoginMethod, PermissionKind, Plan, SessionOption, SlashCommand, StopReason,
-    ToolHint, ToolKind, ToolStatus,
+    ImageType, Location, LoginMethod, MessagePhase, PermissionKind, Plan, SessionOption, SlashCommand,
+    StopReason, ToolHint, ToolKind, ToolStatus,
 };
 
 use super::air::{AirRecord, Presentation};
@@ -304,8 +304,12 @@ pub struct SessionUpdate {
 pub enum Update {
     /// `user_message_chunk`.
     UserChunk(Content),
-    /// `agent_message_chunk`.
-    AgentChunk(Content),
+    /// `agent_message_chunk`, with the phase its AIR record gave it, if
+    /// one Brindle reads (OpenSpec change `agents-air-codex`, decision 2).
+    AgentChunk {
+        content: Content,
+        phase: Option<MessagePhase>,
+    },
     /// `agent_thought_chunk`.
     ThoughtChunk(Content),
     /// `tool_call`: a new tool call.
@@ -388,6 +392,10 @@ pub enum PlanChange {
     /// The plan as sent, not yet bounded or cleaned (its id empty for v1's
     /// unnamed plan), and how many of its entries couldn't be read.
     Set { plan: Plan, unreadable: usize },
+    /// Text appended to the Markdown plan with this id (AIR's
+    /// `contentDelta`; OpenSpec change `agents-air-codex`, decision 6), not
+    /// yet bounded or cleaned.
+    Append { id: String, text: String },
     /// The agent removed the plan with this id.
     Removed { id: String },
     /// A plan update Brindle can't read at all: what it lacked, for the

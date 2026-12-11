@@ -49,7 +49,7 @@
 //!
 //! A whole pure module (`fcis` R2, R3; `PURE_MODULES`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::{Duration, Instant};
 
@@ -60,7 +60,7 @@ use brindle_transcript::{
     AgentState, Attachment, AttachmentId, Citation, Conversation, Entry, EntryId, Event, LoginMethod,
     MAX_CITATIONS, NoticeLevel, NoticeWeight, Plan, Slot, Transcript, TurnState, chunks, clean,
 };
-use brindle_transcript::{HoldReason, MAX_EVENT};
+use brindle_transcript::{HoldReason, MAX_EVENT, MessagePhase};
 
 use super::envelope::{self, Malformed, Message, RpcError};
 use super::forms::{
@@ -283,6 +283,12 @@ pub struct AgentSession {
     /// `agents-plans`, decision 4): one the agent sends unchanged stays
     /// away. Counted within `PLANS_LIMIT`, checkpointed.
     pub(super) dismissed: BTreeMap<String, Plan>,
+    /// The plan ids whose appended text had nowhere to go and was warned
+    /// about (OpenSpec change `agents-air-codex`, decision 6), so each is
+    /// warned about once until a whole plan of that id is kept or removed.
+    /// At most `MAX_UNPLACED_PLANS`, each within `MAX_PLAN_ID`; not
+    /// checkpointed, so a restart may warn once more.
+    pub(super) unplaced: BTreeSet<String>,
 }
 
 impl AgentSession {
@@ -336,6 +342,7 @@ impl AgentSession {
             restoring: Vec::new(),
             terminals: Terminals::default(),
             dismissed: BTreeMap::new(),
+            unplaced: BTreeSet::new(),
         }
     }
 
@@ -980,7 +987,13 @@ impl Step<'_> {
     /// one, else at a character boundary. With no run of `kind`, it starts
     /// one, even for no text. So no entry outgrows a trim's low mark, and
     /// the log stays within [`LOG_LIMIT`] however long a reply.
-    fn text_run(&mut self, kind: RunKind, text: &str) {
+    ///
+    /// An agent run continues only in its entry's phase: text of another
+    /// phase, or none after a phase, starts a new entry in its own
+    /// (`agents-air-codex`, decision 3). The phase is read from the entry
+    /// in the log, so the run and the checkpoint carry none. Every other
+    /// kind passes `None`.
+    fn text_run(&mut self, kind: RunKind, phase: Option<MessagePhase>, text: &str) {
         let mut rest = text;
         loop {
             let open = self
@@ -992,7 +1005,7 @@ impl Step<'_> {
                 // anyway, so the fold refuses it and the handling fails.
                 .and_then(|run| {
                     let entry = self.s.transcript.entry(run.entry)?;
-                    Some((run.entry, text_len(entry).unwrap_or(0)))
+                    (entry.phase() == phase).then(|| (run.entry, text_len(entry).unwrap_or(0)))
                 });
             match open {
                 Some((entry, held)) => {
@@ -1017,7 +1030,7 @@ impl Step<'_> {
                     // when this is the last, so the loop ends whatever
                     // `emit` did.
                     let (now, later) = within_room(rest, ENTRY_LIMIT);
-                    self.new_text_entry(kind, now);
+                    self.new_text_entry(kind, phase, now);
                     rest = later;
                     if rest.is_empty() {
                         return;
@@ -1034,14 +1047,14 @@ impl Step<'_> {
     fn add_text(&mut self, kind: RunKind, text: &str) -> EntryId {
         let id = self.s.transcript.next_id();
         self.s.process.run = None;
-        self.text_run(kind, text);
+        self.text_run(kind, None, text);
         id
     }
 
-    /// A new text entry of `kind` holding `text`, split into `Appended`s,
-    /// made the chunk run.
-    fn new_text_entry(&mut self, kind: RunKind, text: &str) {
-        self.new_text_entry_with(kind, text, Vec::new());
+    /// A new text entry of `kind` holding `text`, an agent message's in
+    /// `phase`, split into `Appended`s, made the chunk run.
+    fn new_text_entry(&mut self, kind: RunKind, phase: Option<MessagePhase>, text: &str) {
+        self.new_text_entry_with(kind, phase, text, Vec::new());
     }
 
     /// A prompt's user entry, with its attachments (OpenSpec change
@@ -1051,13 +1064,19 @@ impl Step<'_> {
         const _: () = assert!(MAX_PROMPT <= ENTRY_LIMIT);
         let id = self.s.transcript.next_id();
         self.s.process.run = None;
-        self.new_text_entry_with(RunKind::User, text, attachments);
+        self.new_text_entry_with(RunKind::User, None, text, attachments);
         id
     }
 
     /// [`Step::new_text_entry`] with a user entry's attachments, which any
     /// other kind leaves out.
-    fn new_text_entry_with(&mut self, kind: RunKind, text: &str, attachments: Vec<Attachment>) {
+    fn new_text_entry_with(
+        &mut self,
+        kind: RunKind,
+        phase: Option<MessagePhase>,
+        text: &str,
+        attachments: Vec<Attachment>,
+    ) {
         let id = self.s.transcript.next_id();
         let mut pieces = chunks(text);
         let first = pieces.next().unwrap_or_default().to_owned();
@@ -1066,7 +1085,7 @@ impl Step<'_> {
                 text: first,
                 attachments,
             },
-            RunKind::Agent => Entry::agent(first),
+            RunKind::Agent => Entry::agent_in(first, phase),
             RunKind::Thought => Entry::Thought { text: first },
             RunKind::Relayed => Entry::Relayed { text: first },
         };
@@ -1526,7 +1545,7 @@ impl Step<'_> {
             // And the plans (`agents-plans`, decision 11).
             Update::Plan(change) => return self.plan_change(change),
             update @ (Update::UserChunk(_)
-            | Update::AgentChunk(_)
+            | Update::AgentChunk { .. }
             | Update::ThoughtChunk(_)
             | Update::ToolCall(_)
             | Update::ToolChanged(_)
@@ -1545,10 +1564,10 @@ impl Step<'_> {
                 // While a prompt Brindle sent runs, user-side text is the
                 // agent's; in a replay it is the person's (decision 1).
                 let kind = if self.relaying() { RunKind::Relayed } else { RunKind::User };
-                self.chunk(kind, content);
+                self.chunk(kind, None, content);
             }
-            Update::AgentChunk(content) => self.chunk(RunKind::Agent, content),
-            Update::ThoughtChunk(content) => self.chunk(RunKind::Thought, content),
+            Update::AgentChunk { content, phase } => self.chunk(RunKind::Agent, phase, content),
+            Update::ThoughtChunk(content) => self.chunk(RunKind::Thought, None, content),
             Update::ToolCall(call) => self.tool_call(call),
             Update::ToolChanged(change) => self.tool_change(change),
             Update::Compaction(form) => self.compaction(form),
@@ -1567,21 +1586,30 @@ impl Step<'_> {
 
     /// A link the agent cites in its message (decision 3): a `Cited` at
     /// the open agent run's text length, the run started empty when none
-    /// is open; past [`MAX_CITATIONS`] the link's name goes in as text.
-    fn cite(&mut self, uri: String, name: String, title: Option<String>, description: Option<String>) {
+    /// is open; past [`MAX_CITATIONS`] the link's name goes in as text. A
+    /// link of another phase than the open run's starts its own entry, as
+    /// text does (`agents-air-codex`, decision 3).
+    fn cite(
+        &mut self,
+        phase: Option<MessagePhase>,
+        uri: String,
+        name: String,
+        title: Option<String>,
+        description: Option<String>,
+    ) {
         let open = self.s.process.run.filter(|run| run.kind == RunKind::Agent).and_then(|run| {
             let entry = self.s.transcript.entry(run.entry)?;
-            Some((run.entry, text_len(entry).unwrap_or(0), entry.citations().len()))
+            (entry.phase() == phase).then(|| (run.entry, text_len(entry).unwrap_or(0), entry.citations().len()))
         });
         let (id, at) = match open {
             Some((_, _, cited)) if cited >= MAX_CITATIONS => {
                 let words = if name.is_empty() { uri } else { name };
-                return self.text_run(RunKind::Agent, &words);
+                return self.text_run(RunKind::Agent, phase, &words);
             }
             Some((id, at, _)) => (id, at),
             None => {
                 let id = self.s.transcript.next_id();
-                self.new_text_entry(RunKind::Agent, "");
+                self.new_text_entry(RunKind::Agent, phase, "");
                 (id, 0)
             }
         };
@@ -1603,19 +1631,21 @@ impl Step<'_> {
         matches!(self.s.phase, Phase::Ready { .. }) && self.running()
     }
 
-    fn chunk(&mut self, kind: RunKind, content: Content) {
+    /// A chunk of `kind`, an agent message's in `phase` (`None` for every
+    /// other kind).
+    fn chunk(&mut self, kind: RunKind, phase: Option<MessagePhase>, content: Content) {
         let text = match content {
             Content::Text(text) => clean(&text),
             Content::Other(kind) => placeholder(kind).to_owned(),
             Content::Link { uri, name, title, description } => match kind {
-                RunKind::Agent => return self.cite(uri, name, title, description),
+                RunKind::Agent => return self.cite(phase, uri, name, title, description),
                 RunKind::User | RunKind::Thought | RunKind::Relayed => placeholder(ContentKind::ResourceLink).to_owned(),
             },
         };
         if text.is_empty() {
             return;
         }
-        self.text_run(kind, &text);
+        self.text_run(kind, phase, &text);
     }
 
     // --- answers to the core's requests ---------------------------------
@@ -1696,6 +1726,7 @@ impl Step<'_> {
             | Event::Commands { .. }
             | Event::Options { .. }
             | Event::Plan { .. }
+            | Event::PlanAppended { .. }
             | Event::PlanRemoved { .. }
             | Event::Window { .. }
             | Event::Revised { .. }
@@ -1789,6 +1820,7 @@ fn oversized(event: &Event, len: usize, limit: usize) -> String {
         | Event::Commands { .. }
         | Event::Options { .. }
         | Event::Plan { .. }
+        | Event::PlanAppended { .. }
         | Event::PlanRemoved { .. } => None,
     };
     let rest = format!("is {len} bytes; one transcript event may be at most {limit}");
@@ -1918,6 +1950,308 @@ mod tests {
             "content": {"type": "resource_link", "uri": uri, "name": name, "title": "Docs"}}))
     }
 
+    // Message phases (OpenSpec change `agents-air-codex`, decision 3).
+
+    /// An agent chunk whose AIR record holds `phase`.
+    fn phased(text: &str, phase: &str) -> String {
+        update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text},
+            "_meta": {"jetbrains": {"air": {"version": 1, "phase": phase}}}}))
+    }
+
+    #[test]
+    fn a_change_of_phase_starts_a_new_message() {
+        let mut agent = Agent::ready();
+        agent.turn("one");
+        agent.feed(&phased("Check", "commentary"));
+        agent.feed(&phased("ing.", "commentary"));
+        let out = agent.feed(&phased("It works.", "final_answer"));
+        assert_eq!(shape(&out.events), ["added agent"]);
+        let agents: Vec<Entry> = agent.entries().into_iter().filter(|e| matches!(e, Entry::Agent { .. })).collect();
+        assert_eq!(
+            agents,
+            [
+                Entry::agent_in("Checking.", Some(MessagePhase::Commentary)),
+                Entry::agent_in("It works.", Some(MessagePhase::FinalAnswer)),
+            ]
+        );
+    }
+
+    #[test]
+    fn one_phase_throughout_is_one_message_and_no_phase_after_a_phase_is_another() {
+        let mut agent = Agent::ready();
+        agent.turn("one");
+        agent.feed(&phased("It ", "final_answer"));
+        agent.feed(&phased("works.", "final_answer"));
+        agent.feed(&said(" Plain."));
+        let agents: Vec<Entry> = agent.entries().into_iter().filter(|e| matches!(e, Entry::Agent { .. })).collect();
+        assert_eq!(
+            agents,
+            [Entry::agent_in("It works.", Some(MessagePhase::FinalAnswer)), Entry::agent(" Plain.")]
+        );
+    }
+
+    #[test]
+    fn an_unknown_phase_is_none_and_the_text_is_kept() {
+        let mut agent = Agent::ready();
+        agent.turn("one");
+        agent.feed(&said("Hello "));
+        agent.feed(&phased("there.", "summary"));
+        assert_eq!(agent.last_entry().1, Entry::agent("Hello there."));
+        assert!(agent.notices().is_empty(), "{:?}", agent.notices());
+    }
+
+    #[test]
+    fn a_link_sent_with_the_answer_lands_in_the_answer() {
+        let mut agent = Agent::ready();
+        agent.turn("one");
+        agent.feed(&phased("Reading the docs.", "commentary"));
+        let mut cited = link("https://docs.rs/serde", "serde");
+        cited = cited.replace(
+            "\"sessionUpdate\":\"agent_message_chunk\"",
+            "\"sessionUpdate\":\"agent_message_chunk\",\"_meta\":{\"jetbrains\":{\"air\":{\"version\":1,\"phase\":\"final_answer\"}}}",
+        );
+        let out = agent.feed(&cited);
+        assert_eq!(shape(&out.events), ["added agent", "cited"]);
+        agent.feed(&phased("See serde.", "final_answer"));
+        let (_, answer) = agent.last_entry();
+        assert_eq!(answer.phase(), Some(MessagePhase::FinalAnswer));
+        assert_eq!((answer.citations().len(), citation_at(&answer)), (1, vec![0]));
+        assert!(matches!(&answer, Entry::Agent { text, .. } if text == "See serde."));
+    }
+
+    /// The agent messages' `messageId`s and phases in a capture, in order,
+    /// a run of chunks of one id counted once.
+    fn captured_messages(log: &[u8]) -> Vec<(String, Option<String>)> {
+        let mut messages: Vec<(String, Option<String>)> = Vec::new();
+        for line in log.split(|b| *b == b'\n') {
+            let Some(body) = line.strip_prefix(b"a>c\t") else { continue };
+            let Ok(message) = serde_json::from_slice::<Value>(body) else { continue };
+            let update = &message["params"]["update"];
+            if update["sessionUpdate"] != "agent_message_chunk" {
+                continue;
+            }
+            let id = update["messageId"].as_str().unwrap_or_default().to_owned();
+            let phase = update["_meta"]["jetbrains"]["air"]["phase"].as_str().map(str::to_owned);
+            if messages.last().is_none_or(|(last, _)| *last != id) {
+                messages.push((id, phase));
+            }
+        }
+        messages
+    }
+
+    /// Codex's AIR captures give each `messageId` its own agent entry with
+    /// its phase; their `-old-` twins give entries with no phase.
+    #[test]
+    fn codexs_captures_give_each_message_its_entry_and_phase() {
+        let mut answers = 0;
+        for (name, log) in OTHER_AIR_CAPTURES.iter().filter(|(name, _)| name.starts_with("codex-acp")) {
+            let agent = air_replay(log);
+            let phases: Vec<Option<MessagePhase>> = agent
+                .entries()
+                .iter()
+                .filter(|entry| matches!(entry, Entry::Agent { .. }))
+                .map(Entry::phase)
+                .collect();
+            let captured = captured_messages(log);
+            assert_eq!(phases.len(), captured.len(), "{name}: {:?}", agent.entries());
+            let expected: Vec<Option<MessagePhase>> = captured
+                .iter()
+                .map(|(_, phase)| match phase.as_deref() {
+                    Some("commentary") => Some(MessagePhase::Commentary),
+                    Some("final_answer") => Some(MessagePhase::FinalAnswer),
+                    Some(_) | None => None,
+                })
+                .collect();
+            assert_eq!(phases, expected, "{name}");
+            // The first captures' `-old-` twins declared no AIR; C1's twin
+            // declared it without `planContentDelta`, so it has phases.
+            if name.contains("-old-") && !name.ends_with("plan-stream") {
+                assert!(phases.iter().all(Option::is_none), "{name}");
+            } else {
+                // Every AIR message has a phase; a turn ended by the plan's
+                // review or a stop has only commentary.
+                assert!(phases.iter().all(Option::is_some), "{name}");
+                answers += phases.iter().filter(|phase| **phase == Some(MessagePhase::FinalAnswer)).count();
+            }
+        }
+        assert!(answers > 0);
+    }
+
+    /// The only Markdown plan `agent` holds, uncut.
+    fn streamed_plan(agent: &Agent) -> String {
+        let plans = agent.s.transcript.plans();
+        assert_eq!(plans.len(), 1);
+        match &plans[0].body {
+            brindle_transcript::PlanBody::Markdown { text, cut: false, .. } => text.clone(),
+            brindle_transcript::PlanBody::Markdown { .. } | brindle_transcript::PlanBody::Items { .. } => {
+                panic!("an uncut Markdown plan")
+            }
+        }
+    }
+
+    /// The plan a capture's review (`session/request_permission`) carried
+    /// in its `rawInput.plan`.
+    fn reviewed_plan(log: &[u8]) -> String {
+        log.split(|b| *b == b'\n')
+            .filter_map(|line| line.strip_prefix(b"a>c\t"))
+            .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+            .find(|line| line["method"] == "session/request_permission")
+            .and_then(|line| line["params"]["toolCall"]["rawInput"]["plan"].as_str().map(str::to_owned))
+            .expect("a review")
+    }
+
+    /// Capture C1 (`agents-air-codex`): Codex's streamed plan, one whole
+    /// report then appended text with no separator, ends as the review's
+    /// `rawInput.plan`, as its `-old-` twin's whole reports do; the
+    /// review is a permission request with its two options.
+    #[test]
+    fn codexs_streamed_plan_ends_as_its_review_as_its_whole_twin_does() {
+        let streamed = air_replay(include_bytes!("../../../tests/fixtures/acp/codex-acp-2.13.0-air-plan-stream.log"));
+        let whole = air_replay(include_bytes!("../../../tests/fixtures/acp/codex-acp-2.13.0-air-old-plan-stream.log"));
+        assert_eq!(
+            streamed_plan(&streamed),
+            reviewed_plan(include_bytes!("../../../tests/fixtures/acp/codex-acp-2.13.0-air-plan-stream.log"))
+        );
+        assert_eq!(
+            streamed_plan(&whole),
+            reviewed_plan(include_bytes!("../../../tests/fixtures/acp/codex-acp-2.13.0-air-old-plan-stream.log"))
+        );
+        let kinds = |agent: &Agent| -> Vec<&'static str> {
+            agent
+                .events
+                .iter()
+                .filter(|event| matches!(event, Event::Plan { .. } | Event::PlanAppended { .. }))
+                .map(Event::kind)
+                .collect()
+        };
+        assert_eq!(kinds(&streamed), ["plan", "plan_appended", "plan_appended", "plan_appended",
+            "plan_appended", "plan_appended", "plan_appended"]);
+        assert!(kinds(&whole).iter().all(|kind| *kind == "plan"));
+        for agent in [&streamed, &whole] {
+            let Some(Entry::Permission { call, options, outcome, .. }) =
+                agent.entries().into_iter().find(|entry| matches!(entry, Entry::Permission { .. }))
+            else {
+                panic!("the review is a permission request");
+            };
+            assert!(call.is_some_and(|call| call.starts_with("plan-review:")));
+            let ids: Vec<&str> = options.iter().map(|option| option.id.as_str()).collect();
+            assert_eq!(ids, ["implement_plan", "revise_plan"]);
+            assert!(outcome.is_some(), "answered revise_plan");
+            assert!(agent.notices().is_empty(), "{:?}", agent.notices());
+        }
+    }
+
+    /// Codex's `/plan` keeps the option it sets, and `/goal`, a prompt
+    /// prefix, sets none (`agents-air-codex`, decision 5).
+    #[test]
+    fn codexs_plan_command_keeps_the_option_it_sets() {
+        let (_, log) = OTHER_AIR_CAPTURES
+            .iter()
+            .find(|(name, _)| *name == "codex-acp-2.13.0-air-options")
+            .expect("the capture");
+        let agent = air_replay(log);
+        let command = |name: &str| {
+            agent.s.transcript.commands().iter().find(|command| command.name == name).cloned().expect(name)
+        };
+        assert_eq!(
+            command("plan").sets,
+            Some(brindle_transcript::SetsOption {
+                option: "collaboration_mode".into(),
+                value: "plan".into(),
+                reset: Some("default".into()),
+            })
+        );
+        assert_eq!(command("goal").sets, None);
+        let sets = agent.s.transcript.commands().iter().filter(|command| command.sets.is_some()).count();
+        assert_eq!(sets, 1);
+    }
+
+    /// Capture C2 (`agents-air-codex`): `/plan` run as the option change it
+    /// stands for (`AGENT_SET_OPTION` of `collaboration_mode`) turns plan
+    /// mode on and off from Codex's answers and updates, and no command
+    /// list follows either change, so `/plan`'s state is the option's.
+    #[test]
+    fn codexs_collaboration_mode_set_and_reset_through_the_option() {
+        let log: &[u8] = include_bytes!("../../../tests/fixtures/acp/codex-acp-2.13.0-air-plan-command.log");
+        let lines: Vec<&[u8]> = log.split(|b| *b == b'\n').collect();
+        let sends = |line: &[u8], method: &[u8]| {
+            line.starts_with(b"c>a\t") && line.windows(method.len()).any(|w| w == method)
+        };
+        let first_set = lines.iter().position(|line| sends(line, b"session/set_config_option")).expect("a set");
+        let second_new = lines.iter().rposition(|line| sends(line, b"session/new")).expect("a second session");
+        let mut agent = air_replay(&lines[..first_set].join(&b'\n'));
+        let mode = |agent: &Agent| -> Option<String> {
+            agent.s.transcript.options().iter().find(|option| option.id == "collaboration_mode").and_then(|option| {
+                match &option.kind {
+                    brindle_transcript::OptionControl::Select { current, .. } => Some(current.clone()),
+                    brindle_transcript::OptionControl::Toggle { .. } => None,
+                }
+            })
+        };
+        assert_eq!(mode(&agent).as_deref(), Some("default"));
+        let commands_before = agent.s.transcript.commands().to_vec();
+        let mut ours: Vec<(Value, u64)> = Vec::new();
+        let mut modes = Vec::new();
+        for line in &lines[first_set..second_new] {
+            if let Some(sent) = line.strip_prefix(b"c>a\t") {
+                let sent: Value = serde_json::from_slice(sent).expect("a client line");
+                let value = sent["params"]["value"].as_str().expect("a value").to_owned();
+                let out = agent.cmd(Command::SetOption {
+                    option: "collaboration_mode".into(),
+                    value: brindle_remote_protocol::client::OptionValue::Choice { value },
+                });
+                assert_eq!(out.reply, Some(Ok(())));
+                let written: Value = serde_json::from_slice(&out.stdin).expect("a set written");
+                assert_eq!(written["method"], "session/set_config_option");
+                assert_eq!(written["params"]["configId"], sent["params"]["configId"]);
+                ours.push((sent["id"].clone(), written["id"].as_u64().expect("an id")));
+            } else if let Some(body) = line.strip_prefix(b"a>c\t") {
+                let mut message: Value = serde_json::from_slice(body).expect("an agent line");
+                if let Some((_, own)) = ours.iter().find(|(captured, _)| message["id"] == *captured) {
+                    message["id"] = json!(own);
+                    agent.feed(&message.to_string());
+                    modes.push(mode(&agent));
+                } else {
+                    let out = agent.feed(&message.to_string());
+                    assert!(!shape(&out.events).iter().any(|kind| kind.starts_with("commands")));
+                }
+            }
+        }
+        assert_eq!(modes, [Some("plan".to_owned()), Some("default".to_owned())]);
+        assert_eq!(agent.s.transcript.commands(), commands_before.as_slice());
+        assert!(agent.notices().is_empty(), "{:?}", agent.notices());
+    }
+
+    /// Capture C3 (`agents-air-codex`): `session/load` replays each Codex
+    /// message as one chunk keeping its `messageId` and phase, so a
+    /// continued conversation keeps its commentary.
+    #[test]
+    fn a_codex_loads_replayed_messages_keep_their_phase() {
+        let log: &[u8] = include_bytes!("../../../tests/fixtures/acp/codex-acp-2.13.0-air-load-phases-load.log");
+        let mut agent = Agent::new();
+        agent.s = AgentSession::continuing(conversation_s1(Continuation::Load), "0.3.0".into());
+        agent.step(Input::Spawned);
+        agent.feed(&initialized(1, load_only()));
+        for line in log.split(|b| *b == b'\n') {
+            let Some(body) = line.strip_prefix(b"a>c\t") else { continue };
+            let Ok(mut message) = serde_json::from_slice::<Value>(body) else { continue };
+            if message["method"] != "session/update" {
+                continue;
+            }
+            message["params"]["sessionId"] = json!("s1");
+            agent.feed(&message.to_string());
+        }
+        let id = agent.last("session/load")["id"].as_u64().expect("an id");
+        agent.feed(&result(id, json!(null)));
+        let phases: Vec<Option<MessagePhase>> = agent
+            .entries()
+            .iter()
+            .filter(|entry| matches!(entry, Entry::Agent { .. }))
+            .map(Entry::phase)
+            .collect();
+        assert_eq!(phases, [Some(MessagePhase::Commentary), Some(MessagePhase::FinalAnswer)]);
+    }
+
     fn citation_at(entry: &Entry) -> Vec<u64> {
         entry.citations().iter().map(|citation| citation.at).collect()
     }
@@ -1937,7 +2271,7 @@ mod tests {
         let (_, entry) = agent.last_entry();
         assert_eq!(entry.citations()[0].title.as_deref(), Some("Docs"));
         assert_eq!(citation_at(&entry), [0, 12]);
-        assert_eq!(entry, Entry::Agent { text: "See it, and .".into(), citations: entry.citations().to_vec() });
+        assert_eq!(entry, Entry::Agent { text: "See it, and .".into(), citations: entry.citations().to_vec(), phase: None });
     }
 
     /// Past `MAX_CITATIONS` a link's name goes in as text; in a thought or
@@ -1990,10 +2324,7 @@ mod tests {
         agent.feed(&update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "image", "data": "AA==", "mimeType": "image/png"}})));
         assert_eq!(
             agent.last_entry().1,
-            Entry::Agent {
-                text: "look: [image]".into(),
-                citations: Vec::new()
-            }
+            Entry::agent("look: [image]")
         );
     }
 
@@ -2667,7 +2998,7 @@ mod tests {
     /// codex-acp 2.13.0, Copilot 1.0.122, and Antigravity 1.5.20 through
     /// the same scenarios, with the AIR declaration and (`-old-`) without:
     /// what Brindle's declaration does to agents other than Claude.
-    const OTHER_AIR_CAPTURES: [(&str, &[u8]); 30] = [
+    const OTHER_AIR_CAPTURES: [(&str, &[u8]); 33] = [
         ("antigravity-1.5.20-air-bash", include_bytes!("../../../tests/fixtures/acp/antigravity-1.5.20-air-bash.log")),
         ("antigravity-1.5.20-air-compact", include_bytes!("../../../tests/fixtures/acp/antigravity-1.5.20-air-compact.log")),
         ("antigravity-1.5.20-air-edit-write", include_bytes!("../../../tests/fixtures/acp/antigravity-1.5.20-air-edit-write.log")),
@@ -2688,6 +3019,12 @@ mod tests {
         ("codex-acp-2.13.0-air-old-suggestion", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.13.0-air-old-suggestion.log")),
         ("codex-acp-2.13.0-air-options", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.13.0-air-options.log")),
         ("codex-acp-2.13.0-air-suggestion", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.13.0-air-suggestion.log")),
+        // `agents-air-codex` captures C1 and C4 (a load's and a resume's
+        // replays, C3, start from a conversation, and C2's `/plan` from a
+        // config option set, so neither replays from `session/new`).
+        ("codex-acp-2.13.0-air-plan-stream", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.13.0-air-plan-stream.log")),
+        ("codex-acp-2.13.0-air-old-plan-stream", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.13.0-air-old-plan-stream.log")),
+        ("codex-acp-2.13.0-air-cancel-commentary", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.13.0-air-cancel-commentary.log")),
         ("copilot-1.0.122-air-bash", include_bytes!("../../../tests/fixtures/acp/copilot-1.0.122-air-bash.log")),
         ("copilot-1.0.122-air-compact", include_bytes!("../../../tests/fixtures/acp/copilot-1.0.122-air-compact.log")),
         ("copilot-1.0.122-air-edit-write", include_bytes!("../../../tests/fixtures/acp/copilot-1.0.122-air-edit-write.log")),

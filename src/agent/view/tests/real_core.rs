@@ -55,6 +55,8 @@ mod attach;
 mod images;
 /// `agents-air-extensions` task 6.3's: AIR's records from the captures.
 mod air;
+/// `agents-air-codex` task 5.1's: Codex's commentary and `/plan`.
+mod codex;
 
 /// The kinds of the transcript events the client delivered, in order.
 type Kinds = Arc<Mutex<Vec<String>>>;
