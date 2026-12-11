@@ -2222,6 +2222,7 @@ impl SettingsDialog {
             .gap_2()
             .child(
                 Checkbox::new("profile-default", Field::Default.label(), editor.is_default())
+                    .description(Some(note))
                     .disabled(locked)
                     .focus(&self.default_handle)
                     .on_click(cx.listener(move |this, _: &bool, window, cx| toggle(this, window, cx)))

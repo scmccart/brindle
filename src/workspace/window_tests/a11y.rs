@@ -12,7 +12,7 @@ use crate::test_support::a11y::{self, A11yTree};
 
 impl Window {
     /// The window's tree, active from now on.
-    fn tree(&mut self) -> A11yTree {
+    pub(super) fn tree(&mut self) -> A11yTree {
         a11y::activate(self.cx);
         A11yTree::read(self.cx)
     }

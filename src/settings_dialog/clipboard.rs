@@ -258,6 +258,7 @@ impl SettingsDialog {
                     })
                     .child(field.label());
                 let switch = Switch::new(("clipboard-switch", ix), field.label(), state.is_on(field))
+                    .description(field.hint())
                     .disabled(!editable)
                     .focus(self.clipboard_handle(field)?)
                     .on_click(cx.listener(move |this, _: &bool, window, cx| this.toggle_clipboard(field, window, cx)));

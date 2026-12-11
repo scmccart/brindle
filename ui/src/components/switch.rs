@@ -34,6 +34,7 @@ use crate::theme::ActiveTheme;
 pub struct Switch {
     id: ElementId,
     name: SharedString,
+    description: Option<SharedString>,
     checked: bool,
     disabled: bool,
     focus: Option<FocusHandle>,
@@ -49,12 +50,20 @@ impl Switch {
         Self {
             id: id.into(),
             name: name.into(),
+            description: None,
             checked,
             disabled: false,
             focus: None,
             on_click: None,
             style: StyleRefinement::default(),
         }
+    }
+
+    /// What assistive technology reads after the name: its field's note
+    /// (gpui has no described-by). Nothing is drawn for it.
+    pub fn description(mut self, description: Option<impl Into<SharedString>>) -> Self {
+        self.description = description.map(Into::into);
+        self
     }
 
     /// The state the owner holds, when it isn't given to [`Switch::new`].
@@ -89,14 +98,15 @@ impl Styled for Switch {
     }
 }
 
-/// A switch's node: Radix's `switch`, named by its owner, checked or not.
-pub fn switch_semantics(name: &SharedString, checked: bool) -> Semantics {
-    Semantics::new(Role::Switch).name(name.clone()).checked(checked)
+/// A switch's node: Radix's `switch`, named by its owner, checked or not,
+/// with its owner's description.
+pub fn switch_semantics(name: &SharedString, description: Option<SharedString>, checked: bool) -> Semantics {
+    Semantics::new(Role::Switch).name(name.clone()).maybe_description(description).checked(checked)
 }
 
 impl RenderOnce for Switch {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let semantics = switch_semantics(&self.name, self.checked);
+        let semantics = switch_semantics(&self.name, self.description.clone(), self.checked);
         let t = &cx.ui_theme();
         let (ring, ring_color) = (t.ring, focus_ring(t));
         let style = switch_style(self.checked, t);

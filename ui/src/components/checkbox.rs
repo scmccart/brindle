@@ -38,6 +38,7 @@ pub(crate) type ToggleHandler = Box<dyn Fn(&bool, &mut Window, &mut App) + 'stat
 pub struct Checkbox {
     id: ElementId,
     name: SharedString,
+    description: Option<SharedString>,
     checked: bool,
     disabled: bool,
     focus: Option<FocusHandle>,
@@ -46,6 +47,13 @@ pub struct Checkbox {
 }
 
 impl Checkbox {
+    /// What assistive technology reads after the name: its field's note
+    /// (gpui has no described-by). Nothing is drawn for it.
+    pub fn description(mut self, description: Option<impl Into<SharedString>>) -> Self {
+        self.description = description.map(Into::into);
+        self
+    }
+
     /// A checkbox showing `checked`, named `name` for assistive technology
     /// (its field's label: gpui has no labelled-by). `id` is the element id
     /// gpui tracks clicks by, unique among the controls of one parent.
@@ -53,6 +61,7 @@ impl Checkbox {
         Self {
             id: id.into(),
             name: name.into(),
+            description: None,
             checked,
             disabled: false,
             focus: None,
@@ -119,14 +128,14 @@ pub(crate) fn click_key(event: &ClickEvent) -> Option<KeyboardButton> {
 }
 
 /// A checkbox's node: Radix's `checkbox`, named by its owner, checked or
-/// not.
-pub fn checkbox_semantics(name: &SharedString, checked: bool) -> Semantics {
-    Semantics::new(Role::CheckBox).name(name.clone()).checked(checked)
+/// not, with its owner's description.
+pub fn checkbox_semantics(name: &SharedString, description: Option<SharedString>, checked: bool) -> Semantics {
+    Semantics::new(Role::CheckBox).name(name.clone()).maybe_description(description).checked(checked)
 }
 
 impl RenderOnce for Checkbox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let semantics = checkbox_semantics(&self.name, self.checked);
+        let semantics = checkbox_semantics(&self.name, self.description.clone(), self.checked);
         let t = &cx.ui_theme();
         let (ring, ring_color) = (t.ring, focus_ring(t));
         let style = checkbox_style(self.checked, t);
@@ -206,9 +215,10 @@ mod tests {
     #[test]
     fn a_checkbox_is_named_by_its_owner_and_reads_its_state() {
         use crate::a11y::Checked;
-        let s = checkbox_semantics(&"Run commands".into(), true);
+        let s = checkbox_semantics(&"Run commands".into(), Some("Asks first".into()), true);
         assert_eq!((s.role, s.name.as_deref(), s.state.checked), (Role::CheckBox, Some("Run commands"), Some(Checked::On)));
-        assert_eq!(checkbox_semantics(&"x".into(), false).state.checked, Some(Checked::Off));
+        assert_eq!(s.description.as_deref(), Some("Asks first"));
+        assert_eq!(checkbox_semantics(&"x".into(), None, false).state.checked, Some(Checked::Off));
     }
 
     /// A keyboard click carries its key, a mouse click none.
