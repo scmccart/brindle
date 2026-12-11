@@ -596,6 +596,30 @@ mod tests {
         assert!(request(false, false, prefix).is_err());
         assert!(request(true, true, None).is_err());
     }
+
+    /// The generated icons on Windows: the themed `.ico` and PNG written
+    /// into the icons directory, left alone when they already hold the
+    /// bytes, and replaced by another theme's.
+    #[cfg(windows)]
+    #[test]
+    fn the_generated_icons_are_written_where_they_differ() {
+        let dir = scratch("generated").join("icons");
+        let themed = |name: &str| AppIcon::for_theme(&crate::theme::builtin_theme(name).expect("a built-in theme"));
+        let (first, second) = (themed("tokyo-night"), themed("gruvbox-dark"));
+        let ico = start_menu::write_generated(&dir, &first).expect("writing the icons");
+        let (want_ico, png) = start_menu::generated(&dir);
+        assert_eq!(ico, want_ico);
+        let bytes = |icon: &AppIcon| model::launcher_bytes(icon, &[LauncherFile::Ico, LauncherFile::Png]).expect("rendering");
+        let expected = bytes(&first);
+        assert_eq!(std::fs::read(&ico).unwrap(), &*expected[0].1);
+        assert_eq!(std::fs::read(&png).unwrap(), &*expected[1].1);
+        let written = std::fs::metadata(&ico).unwrap().modified().unwrap();
+        start_menu::write_generated(&dir, &first).expect("writing the same icons");
+        assert_eq!(std::fs::metadata(&ico).unwrap().modified().unwrap(), written, "the same bytes were written again");
+        start_menu::write_generated(&dir, &second).expect("writing another theme's icons");
+        assert_eq!(std::fs::read(&ico).unwrap(), &*bytes(&second)[0].1);
+        std::fs::remove_dir_all(dir.parent().unwrap()).ok();
+    }
 }
 
 /// The per-user Start Menu shortcut that stands in for the desktop entry.
@@ -645,7 +669,7 @@ mod start_menu {
     /// Writes `icon`'s `.ico` and PNG into `icons_dir` where the bytes on
     /// disk differ, returning the `.ico`'s path; `Err` names the step or
     /// path that failed.
-    fn write_generated(icons_dir: &Path, icon: &AppIcon) -> Result<PathBuf, String> {
+    pub(super) fn write_generated(icons_dir: &Path, icon: &AppIcon) -> Result<PathBuf, String> {
         let bytes = model::launcher_bytes(icon, &[LauncherFile::Ico, LauncherFile::Png]).map_err(|err| err.to_string())?;
         let (ico, png) = generated(icons_dir);
         std::fs::create_dir_all(icons_dir).map_err(|err| format!("can't create {}: {err}", icons_dir.display()))?;

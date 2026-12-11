@@ -117,7 +117,6 @@ fn unix() -> Vec<Case> {
         display("palette-fits-window", palette::fits_window),
         display("reload-theme-attached", reload::theme_attached),
         display("reload-config-findings", reload::config_findings),
-        Case::headless("app-icon-install", icon::install),
         display("app-icon-follows-config", icon::follows_config),
         display("app-icon-not-installed", icon::not_installed),
         display("app-icon-preview", icon::preview),

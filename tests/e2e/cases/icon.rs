@@ -1,12 +1,12 @@
 //! The app icon follows the global theme (OpenSpec change
-//! `themed-app-icon`), on Linux: `--install-desktop` writes the config
-//! theme's icon (the shipped one into a `--prefix`), a running Brindle
-//! rewrites an installed icon when the config's theme changes and leaves a
-//! directory with nothing installed alone, a previewed theme reaches the
-//! dump's icon but not the file, and the default theme is the shipped icon.
-//! Every run's data directory is the case's `desktop`
-//! (`BRINDLE_TEST_DESKTOP_DIR`, which `isolate` sets). The colours, the
-//! template and the plan are `src/icon/model.rs`'s unit tests.
+//! `themed-app-icon`), on Linux: a running Brindle rewrites an installed
+//! icon when the config's theme changes and leaves a directory with nothing
+//! installed alone, a previewed theme reaches the dump's icon but not the
+//! file, and the default theme is the shipped icon. Every run's data
+//! directory is the case's `desktop` (`BRINDLE_TEST_DESKTOP_DIR`, which
+//! `isolate` sets). What `--install-desktop` writes, a run that opens no
+//! window, is `tests/cli.rs`'s; the colours, the template and the plan are
+//! `src/icon/model.rs`'s unit tests.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -18,12 +18,6 @@ use crate::{Ctx, Outcome, Result, ensure};
 /// The installed scalable icon under data directory `data`.
 fn icon_file(data: &Path) -> PathBuf {
     data.join("icons/hicolor/scalable/apps/brindle.svg")
-}
-
-/// The shipped drawing, as the binary embeds it.
-fn shipped() -> Result<String> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/brindle.svg");
-    std::fs::read_to_string(&path).map_err(|e| format!("reading {}: {e}", path.display()))
 }
 
 /// Whether `svg` is the drawing with `tile_top` as its tile's top colour
@@ -72,24 +66,6 @@ fn desktop_command(ctx: &Ctx, label: &str, theme_name: &str, args: &[&str]) -> R
     let printed = std::fs::read_to_string(&out_path).unwrap_or_default() + &std::fs::read_to_string(&err_path).unwrap_or_default();
     ensure!(status.success(), "brindle {} exited with {status}: {}", args.join(" "), printed.trim());
     Ok(printed)
-}
-
-/// `--install-desktop` writes the icon in the config theme's colours (the
-/// `e2e` theme's background and accent, which has 3:1 on it, so it is the
-/// coat's middle colour unchanged); into a `--prefix`, the shipped icon.
-pub fn install(ctx: &Ctx) -> Result<Outcome> {
-    let data = desktop_dir(ctx);
-    desktop_command(ctx, "install", "e2e", &["--install-desktop"])?;
-    ensure!(data.join("applications/brindle.desktop").is_file(), "no entry in {}", data.display());
-    let svg = std::fs::read_to_string(icon_file(&data)).map_err(|e| format!("the installed icon: {e}"))?;
-    ensure!(drawn_in(&svg, &theme::BACKGROUND.hex(), &theme::ACCENT.hex()), "not in the e2e theme's colours:\n{svg}");
-
-    let prefix = ctx.dir.join("prefix");
-    let prefix_arg = prefix.to_string_lossy().into_owned();
-    desktop_command(ctx, "install-prefix", "e2e", &["--install-desktop", "--prefix", &prefix_arg])?;
-    let svg = std::fs::read_to_string(icon_file(&prefix.join("share"))).map_err(|e| format!("the prefix's icon: {e}"))?;
-    ensure!(svg == shipped()?, "a --prefix install isn't the shipped icon:\n{svg}");
-    Ok(Outcome::Pass)
 }
 
 /// An installed icon is rewritten when the case changes the config's

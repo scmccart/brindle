@@ -496,6 +496,18 @@ The launcher entry runs the binary by its absolute path, so it works even when
 `~/.cargo/bin` isn't on the desktop session's `PATH`. After moving or upgrading
 the binary, run `brindle --install-desktop` again so the entry stays current.
 
+The icon follows your global theme: its tile takes the theme's background and
+its coat the accent, and the default theme (brindle-dark) keeps the shipped
+icon. `brindle --install-desktop` writes the config theme's icon, and a running
+Brindle rewrites an installed icon when the config's theme changes (a theme
+only previewed in the settings dialog stays out of it). Into a `--prefix`
+(`scripts/install.sh`'s system-wide installs) it writes the shipped icon, which
+the running Brindle leaves alone. On Windows a window's taskbar button and
+Alt-Tab follow a preview too; the Start Menu shortcut points at an icon file
+in Brindle's state directory, except for an elevated install, which keeps the
+executable's icon. A taskbar pin made before this release keeps the shipped
+icon until you pin Brindle again from its shortcut.
+
 To uninstall, run `scripts/uninstall.sh` (with the same `PREFIX`), which also
 removes a one-command install, or `brindle --uninstall-desktop` followed by
 `cargo uninstall brindle`. Your config in `~/.config/brindle` is kept either
