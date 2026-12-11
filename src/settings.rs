@@ -638,13 +638,20 @@ mod tests {
         assert_eq!(first_installed(&names(&["Nonexistent"]), &installed), None);
     }
 
-    /// Runs `check` inside a headless GPUI app, which needs no display. The
-    /// headless event loop doesn't return on `quit`, so the app lives on its
-    /// own thread, leaked once the verdict is in.
+    /// Runs `check` inside a GPUI app that opens no window and needs no
+    /// display, with the platform's own text system: Linux's headless app
+    /// has one, and Windows' doesn't (gpui 0.3.0 gives it a no-op one), so
+    /// there the windowed platform runs, never opening a window. The event
+    /// loop doesn't return on `quit`, so the app lives on its own thread,
+    /// leaked once the verdict is in.
     fn in_headless_app(check: impl FnOnce(&mut App) + Send + 'static) {
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
-            gpui_platform::headless().run(move |cx: &mut App| {
+            #[cfg(windows)]
+            let app = gpui_platform::application();
+            #[cfg(not(windows))]
+            let app = gpui_platform::headless();
+            app.run(move |cx: &mut App| {
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check(cx)));
                 tx.send(outcome.map_err(|e| {
                     e.downcast_ref::<String>()

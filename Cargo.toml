@@ -19,7 +19,7 @@ anyhow = "1"
 base64 = "0.22"
 dirs = "5"
 # Resolving brindle.exe through a WinGet link without the `\\?\` prefix
-# (`server::exe_paths`); already in the lockfile through gpui_util.
+# (`server::exe_paths`); already in the lockfile through gpui_platform_windows.
 dunce = "1"
 getrandom = "0.3"
 env_logger = "0.11"
@@ -57,7 +57,7 @@ wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 yeslogic-fontconfig-sys = { version = "6.0", features = ["dlopen"] }
 
 # The terminal server's pipes, process snapshots, shortcuts and toasts. GPUI
-# already builds this version, so only the features below are new.
+# 0.3 builds 0.62, so this version is built beside it.
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = [
   "Data_Xml_Dom",
@@ -115,6 +115,8 @@ harness = false
 [profile.dev]
 debug = "line-tables-only"
 
+# Dependencies are optimized: wgpu and the text stack are too slow to use
+# unoptimized.
 [profile.dev.package."*"]
 opt-level = 2
 debug = false

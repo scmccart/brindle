@@ -5,7 +5,8 @@
 A GPU-accelerated terminal emulator for Linux and Windows 11, written in Rust
 on [GPUI](https://crates.io/crates/gpui), the toolkit Zed is built with.
 Terminal emulation comes from `alacritty_terminal`; rendering goes through
-GPUI's Vulkan renderer on Linux and its Direct3D 11 renderer on Windows.
+GPUI's wgpu renderer on Linux (Vulkan, or OpenGL ES where no Vulkan device is
+available) and its Direct3D 11 renderer on Windows.
 
 - **Tabs** in a client-side-decorated title bar: drag to reorder, middle-click to close.
   A new tab starts in the active tab's directory: on Linux the foreground
@@ -104,7 +105,7 @@ Brindle at it for the run. To build it by hand instead, build it in Docker
 and point Brindle at it:
 
 ```powershell
-docker run --rm -v "${PWD}:/src" -w /src rust:1.99.1 sh -c `
+docker run --rm -v "${PWD}:/src" -w /src rust:1.100.0 sh -c `
   "apt-get update -qq && apt-get install -y -qq musl-tools && rustup target add x86_64-unknown-linux-musl && cargo build --locked --release -p brindle-remote-agent --target x86_64-unknown-linux-musl"
 $env:BRINDLE_REMOTE_AGENT = "$PWD/target/x86_64-unknown-linux-musl/release/brindle-remote"
 ```
@@ -251,7 +252,7 @@ cargo build --release
 ./target/release/brindle
 ```
 
-Wayland, fontconfig and Vulkan are loaded at runtime (dlopen), so only their
+Wayland, fontconfig, Vulkan and EGL are loaded at runtime (dlopen), so only their
 runtime libraries are needed, and every desktop install has them.
 
 `cargo build` also builds the `brindle-remote` helper into the same directory,
@@ -298,8 +299,8 @@ looks for on `PATH` and in SDK 10.0.26100.0. With another SDK version, point
 `GPUI_FXC_PATH` at it, for example
 `$env:GPUI_FXC_PATH = "${env:ProgramFiles(x86)}\Windows Kits\10\bin\<version>\x64\fxc.exe"`.
 
-`Cargo.lock` starts from gpui 0.2.2's own lockfile; newer transitive versions
-(e.g. `libc`) break its dependencies.
+`Cargo.lock` starts from the gpui repository's v0.3.0 lockfile; keep its
+transitive versions, and add a dependency with `cargo update -p` for it alone.
 
 ## Testing
 
@@ -323,7 +324,7 @@ Cases that need a debug-only fault switch are skipped, with the reason, when the
 The Linux clipboard cases read and set the clipboard with `xclip`, as another program would, and skip with the reason when it is missing; `BRINDLE_E2E_CLIPBOARD_REQUIRED=1`, as CI sets, makes that a failure.
 
 To run the suite headless, the way CI does, wrap it in `scripts/with-xvfb`
-(after `sudo apt install xvfb x11-utils xclip openbox mesa-vulkan-drivers dbus`):
+(after `sudo apt install xvfb x11-utils xclip openbox mesa-vulkan-drivers libegl1 libegl-mesa0 libgl1-mesa-dri dbus`):
 
 ```sh
 BRINDLE_E2E=1 scripts/with-xvfb cargo test --test e2e

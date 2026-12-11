@@ -2,14 +2,14 @@
 
 Guidance for coding agents working in this repository. Keep edits disciplined, and read the path-scoped layer rules under `.agents/rules/` before touching a crate or a directory they cover.
 
-Brindle is a GPU-accelerated terminal emulator for Linux and Windows 11, in Rust. It is built on GPUI 0.2.2 (Zed's toolkit, from crates.io) and `alacritty_terminal` 0.26, with tabs, split zones, profiles, agent zones and remote sessions (`brindle-remote`). tmux is an ordinary program to it. See README.md for user-facing behaviour and keybindings.
+Brindle is a GPU-accelerated terminal emulator for Linux and Windows 11, in Rust. It is built on GPUI 0.3.0 (Zed's toolkit, from github.com/zed-industries/gpui and crates.io) and `alacritty_terminal` 0.26, with tabs, split zones, profiles, agent zones and remote sessions (`brindle-remote`). tmux is an ordinary program to it. See README.md for user-facing behaviour and keybindings.
 
 ## Build and test
 
-Build dependencies are the system packages listed in README.md. Wayland, fontconfig and Vulkan are dlopen'd at runtime, so they have no `-dev` packages.
+Build dependencies are the system packages listed in README.md. Wayland, fontconfig, Vulkan and EGL are dlopen'd at runtime, so they have no `-dev` packages. Rust is pinned to 1.100.0 (`rust-toolchain.toml`), which GPUI 0.3.0 needs; from 1.100, cargo puts a unit test's executable in `target/<profile>/build/<package>/<hash>/out`, not `deps`.
 
 ```sh
-cargo build                                                 # deps built at opt-level 2 (Blade is unusable unoptimized)
+cargo build                                                 # deps built at opt-level 2 (wgpu and the text stack are too slow unoptimized)
 cargo build --release                                       # stripped, thin LTO
 cargo test --workspace                                      # all unit tests, the remote agent's and the architecture test (no GUI)
 cargo test -p brindle --test architecture                   # the architecture test alone
@@ -19,9 +19,9 @@ cargo test -p brindle ui_tokens_are_legible_for_every_builtin   # one test
 cargo test -p brindle-remote-agent --bin brindle-fake-acp-agent # the scripted test ACP agent's parser
 ```
 
-- **`Cargo.lock` was seeded from gpui 0.2.2's own lockfile.** Do not regenerate it, and avoid broad `cargo update`: a newer `libc` breaks `xattr`. Add new dependencies with care.
-- **One build warning is left on purpose:** `the following packages contain code that will be rejected by a future version of Rust: num-bigint-dig v0.8.4, proc-macro-error2 v2.0.1`. `proc-macro-error2` (E0365, a private `proc_macro` re-export) is the latest release, and gpui 0.2.2 pulls it in through `stacksafe` 0.1 (`gpui` → `stacksafe` → `stacksafe-macro` → `proc-macro-error2`); `num-bigint-dig` comes in through `gpui` → `oo7`. Only a gpui upgrade removes them. Vendoring a patched copy was rejected. Brindle's own code builds with no warnings, and clippy's `-D warnings` doesn't fail on this note, which is cargo's report on dependencies.
-- The GPUI and alacritty sources to read for API questions are in `~/.cargo/registry/src/index.crates.io-*/gpui-0.2.2` and `.../alacritty_terminal-0.26.0`.
+- **`Cargo.lock` was seeded from the gpui repository's v0.3.0 lockfile.** Do not regenerate it, and avoid broad `cargo update`: keep transitive versions at gpui's, and add a new dependency with `cargo update -p` for it alone. The two `[patch.crates-io]` entries (`calloop`, `khronos-egl`) are the Linux fixes gpui's README lists, pinned to its revs; each goes when the README drops it (`ports R3`).
+- **gpui's crates:** `gpui` is the framework, and `gpui_platform` picks the platform (`application()`, `headless()`); its `wayland` and `x11` features must stay on, or Linux has no windows and no fonts. Linux renders through `gpui_renderer_wgpu` (Vulkan, else OpenGL ES), Windows through `gpui_renderer_d3d11`. `yeslogic-fontconfig-sys` is named only to turn on `dlopen`.
+- The GPUI and alacritty sources to read for API questions are in `~/.cargo/registry/src/index.crates.io-*/gpui-0.3.0` (and its `gpui_platform*` and `gpui_renderer_*` crates beside it) and `.../alacritty_terminal-0.26.0`.
 - Zed's `terminal`/`terminal_view` crates are GPL-3.0. Use them only to learn the API shape and never copy code from them: Brindle is MIT OR Apache-2.0.
 - `.gitattributes` keeps every text file LF, because `include_str!` embeds assets and shell scripts. Re-run `scripts/render-icons.sh` after changing `assets/brindle.svg`.
 - **Opt-in suites** (`harness = false`, skipped by plain `cargo test`):
@@ -88,7 +88,7 @@ Data flows **terminal server session → `Terminal` (model) → `TerminalView` (
 
 `docs/c4/` holds the C4 diagrams (context, containers, components, deployment, dynamic). `docs/code-map.md` describes how each area works today: read its entry before changing that area, and update it in the same change. Its entries, in order: `terminal/` (backends, program status, links, parsing and shell integration, the notice line, Windows programs, the event channel and pacing), `server/` and the relay, the terminal server (directories, pipes and access, detached starts, per-build copies, the platform layer, holder, ConPTY, core, protocols, checkpoints and replay, upgrades, management, relay, tests), Brindle's client (reattach, sessions palette), `terminal_view.rs`/`terminal_element.rs`, grid geometry, `workspace.rs` (models, zones, tab strip), `instance.rs`, `settings.rs` (config line, transient notices, the settings dialog and its sections), `theme.rs`, `find_bar.rs`, `notify/`, `desktop.rs`, `actions.rs`, `picker.rs`, `brindle-ui` and `text_input.rs`.
 
-GPUI 0.2.2 doesn't cache views by default, so any `cx.notify()` re-renders the whole window. Keep I/O, allocation-heavy work and lock contention out of `render` and `prepaint`.
+GPUI 0.3.0 doesn't cache views by default (`Entity::cached` is opt-in), so any `cx.notify()` re-renders the whole window. Keep I/O, allocation-heavy work and lock contention out of `render` and `prepaint`.
 
 ## Reference
 

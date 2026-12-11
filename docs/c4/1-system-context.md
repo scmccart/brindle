@@ -36,7 +36,7 @@ flowchart TB
     brindle -->|"Runs them on a terminal, reads their output<br/>[PTY or ConPTY, escape sequences]"| programs
     brindle -->|"Starts them, prompts them, answers their requests<br/>[ACP v1: JSON-RPC lines over stdio]"| agents
     brindle -->|"Copies its helper there and runs sessions in it<br/>[ssh, docker exec, podman exec]"| endpoints
-    brindle -->|"Draws its window, takes input, copies and pastes, opens links<br/>[GPUI: Vulkan or Direct3D 11]"| desktop
+    brindle -->|"Draws its window, takes input, copies and pastes, opens links<br/>[GPUI: Vulkan or OpenGL ES, or Direct3D 11]"| desktop
     brindle -->|"Shows notifications, hears their clicks<br/>[D-Bus or WinRT]"| notifications
     brindle -->|"Starts its server's processes in scopes of their own<br/>[systemd-run --user --scope]"| systemd
 

@@ -102,3 +102,17 @@ Nothing a person sees changes: the same components draw the same chrome. No desi
 ## Migration Plan
 
 This is one PR. Rollback is a revert of the squash commit, which restores 0.2.2, the 1.99.1 pin and the old lockfile together. Users see no change in configuration or state.
+
+## Implementation notes
+
+Found while applying the change, beyond D1–D7:
+
+- **Platform features:** `gpui_platform` depends on `gpui_platform_linux` with its default features off, so Brindle and the gallery turn on `wayland` and `x11`. Without them Linux has no windows and a no-op text system, which only the headless font test noticed.
+- **Fontconfig:** gpui 0.3.0's font-kit links fontconfig at build time. Brindle names `yeslogic-fontconfig-sys` with `dlopen` to keep it a run-time library, as 0.2.2 did.
+- **Asynchronous windows:** `App::open_window` returns a task. Startup and the gallery await it before they use the window.
+- **Keys without an app:** `Keystroke::parse` takes `&'static str`, and parsing a runtime string needs the OS. `actions::host_os()` reads `std::env::consts::OS`, so no platform `cfg` is added (`ports R4`).
+- **Rust 1.100's test layout:** a unit test's executable moved from `target/<profile>/deps` to `target/<profile>/build/<package>/<hash>/out`. The lookups of the built helpers, their dep-info, `target/tmp` and the remote agent's copies beside the exe follow both layouts.
+- **Lockfile:** reseeded from the gpui repository's v0.3.0 lockfile (`xattr` has left the graph, so D6's `libc` concern no longer applies), with `chrono`, `home`, `signal-hook` and `unicase` kept at Brindle's versions and `wayland-protocols` moved to gpui's 0.32.
+- **Behaviour changes seen in tests:** a window's root now stretches to the window, `SharedString` stores short strings inline, and a test press hovers from its position. Each test that relied on the old behaviour says so where it changed.
+- **The dependency warning (D7):** `proc-macro-error2` has left the graph and `num-bigint-dig` is 0.9.1, so AGENTS.md's note is removed.
+- **Lifted limits:** several `brindle-ui` gaps that cited a gpui 0.2.2 limit are lifted in 0.3.0 (accessibility, nested deferred draws, the text measure, the tooltip delay, the pointer hook's blocker). The docs now say so. Adopting any of them is a change of its own.
