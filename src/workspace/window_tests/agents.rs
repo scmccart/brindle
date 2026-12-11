@@ -446,7 +446,8 @@ fn shaped(asked: &NewAgent, request: AgentSpawnRequest) -> (ChatModel, AgentSpaw
         NewAgent::Spawn { opened, .. } | NewAgent::Choosing { opened, .. } => opened.clone(),
         NewAgent::Continuing { .. } | NewAgent::Chosen { .. } => OpenedBy::Window,
     };
-    let directory = spawn::directory(profile, &host, asked.cwd().map(Path::to_path_buf), &opened, None);
+    let local = crate::terminal::process::LOCAL_PATH_STYLE;
+    let directory = spawn::directory(profile, &host, asked.cwd().map(Path::to_path_buf), &opened, None, local);
     let cwd = directory.as_ref().map(|dir| dir.to_string_lossy().into_owned()).or(request.cwd);
     let request = AgentSpawnRequest { cwd, ..request };
     let name = profile.name.clone();

@@ -158,7 +158,7 @@ impl Workspace {
             let Some(zone) = zones.zone(from.zone) else { return };
             let pane_dir = zones.zone_working_directory(from.zone, cx);
             let pane = Pane { profile: &zone.profile, host: &zone.host, dir: pane_dir.as_deref() };
-            list_dir(pane, &profile, dirs::home_dir().as_deref())
+            list_dir(pane, &profile, dirs::home_dir().as_deref(), crate::terminal::process::LOCAL_PATH_STYLE)
         };
         let facts = self.conversation_facts(cx);
         let local = crate::terminal::process::LOCAL_PATH_STYLE;

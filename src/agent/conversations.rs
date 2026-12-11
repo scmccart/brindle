@@ -167,10 +167,10 @@ pub struct Pane<'a> {
 /// `pane` (design decision 4): where a new agent zone of `profile` split
 /// from the pane would run and start ([`split_target`], then
 /// [`spawn::directory`]), so the list and the split can't drift. `home` is
-/// this machine's home directory.
-pub fn list_dir(pane: Pane<'_>, profile: &Profile, home: Option<&Path>) -> (Host, Option<PathBuf>) {
+/// this machine's home directory and `local` its path style.
+pub fn list_dir(pane: Pane<'_>, profile: &Profile, home: Option<&Path>, local: PathStyle) -> (Host, Option<PathBuf>) {
     let (host, cwd) = split_target(pane.profile, pane.host, pane.dir.map(Path::to_path_buf), profile);
-    let dir = spawn::directory(profile, &host, cwd, &OpenedBy::Window, home);
+    let dir = spawn::directory(profile, &host, cwd, &OpenedBy::Window, home, local);
     (host, dir)
 }
 
@@ -767,17 +767,17 @@ mod tests {
         let local = Host::Local;
         let api = Path::new("/home/u/src/api");
         let from_shell = Pane { profile: shell, host: &local, dir: Some(api) };
-        assert_eq!(list_dir(from_shell, claude, Some(home)), (Host::Local, Some(api.to_path_buf())));
+        assert_eq!(list_dir(from_shell, claude, Some(home), P), (Host::Local, Some(api.to_path_buf())));
         let from_agent = Pane { profile: claude, host: &local, dir: Some(Path::new("/srv/x")) };
-        assert_eq!(list_dir(from_agent, claude, Some(home)).1, Some(PathBuf::from("/srv/x")));
-        let (host, dir) = list_dir(from_shell, far, Some(home));
+        assert_eq!(list_dir(from_agent, claude, Some(home), P).1, Some(PathBuf::from("/srv/x")));
+        let (host, dir) = list_dir(from_shell, far, Some(home), P);
         assert_eq!((host.is_local(), dir), (false, None), "a remote profile's home there");
         let unknown = Pane { profile: shell, host: &local, dir: None };
-        assert_eq!(list_dir(unknown, claude, Some(home)).1, Some(home.to_path_buf()), "home here");
+        assert_eq!(list_dir(unknown, claude, Some(home), P).1, Some(home.to_path_buf()), "home here");
         let with_cwd = &profiles_with_cwd();
-        assert_eq!(list_dir(Pane { dir: None, ..from_shell }, with_cwd, Some(home)).1, Some(PathBuf::from("/srv/proj")));
+        assert_eq!(list_dir(Pane { dir: None, ..from_shell }, with_cwd, Some(home), P).1, Some(PathBuf::from("/srv/proj")));
         let far_pane = Pane { profile: far, host: &Host::of(far), dir: Some(Path::new("/remote/dir")) };
-        assert_eq!(list_dir(far_pane, far, Some(home)).1, Some(PathBuf::from("/remote/dir")), "the zone's own");
+        assert_eq!(list_dir(far_pane, far, Some(home), P).1, Some(PathBuf::from("/remote/dir")), "the zone's own");
     }
 
     fn profiles_with_cwd() -> Profile {

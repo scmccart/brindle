@@ -82,6 +82,7 @@ use brindle_remote_protocol::client::{OptionValue, PromptAttachment, UploadKind}
 use brindle_remote_protocol::{RequestId, SessionId};
 use crate::server::{AgentStart, Host, SessionKey, Unsupported};
 use crate::settings::Settings;
+use crate::terminal::process::LOCAL_PATH_STYLE;
 use crate::zone_feed::pace::{self, Pace};
 use crate::zone_feed::ZoneEvent;
 use brindle_term_core::status::State;
@@ -515,7 +516,7 @@ impl Agent {
         cx: &mut Context<Self>,
     ) -> Self {
         let home = dirs::home_dir();
-        let directory = spawn::directory(profile, host, cwd.clone(), &opened, home.as_deref());
+        let directory = spawn::directory(profile, host, cwd.clone(), &opened, home.as_deref(), LOCAL_PATH_STYLE);
         let model = ChatModel::choosing(profile.name.clone(), first, launch, Self::dir_shown(host, directory.as_deref()));
         Self::spawned(model, profile, host, cwd, opened, AgentSpawnRequest::choosing, cx)
     }
@@ -526,7 +527,7 @@ impl Agent {
     /// as a continue in a new session.
     pub fn spawn_continuing(profile: &Profile, host: &Host, cwd: Option<PathBuf>, id: &str, cx: &mut Context<Self>) -> Self {
         let home = dirs::home_dir();
-        let directory = spawn::directory(profile, host, cwd.clone(), &OpenedBy::Window, home.as_deref());
+        let directory = spawn::directory(profile, host, cwd.clone(), &OpenedBy::Window, home.as_deref(), LOCAL_PATH_STYLE);
         let model = ChatModel::new(profile.name.clone(), None);
         let (id, dir) = (id.to_string(), directory.map(|dir| dir.to_string_lossy().into_owned()));
         let shape = move |request: AgentSpawnRequest| {
@@ -544,7 +545,7 @@ impl Agent {
     /// under this machine's home with `~` only on this machine.
     pub fn dir_shown(host: &Host, directory: Option<&std::path::Path>) -> String {
         let home = dirs::home_dir().filter(|_| host.is_local());
-        let style = host.path_style(crate::terminal::process::LOCAL_PATH_STYLE);
+        let style = host.path_style(LOCAL_PATH_STYLE);
         conversations::shown_dir(directory, home.as_deref(), style)
     }
 
@@ -559,7 +560,7 @@ impl Agent {
         cx: &mut Context<Self>,
     ) -> Self {
         let home = dirs::home_dir();
-        let directory = spawn::directory(profile, host, cwd.clone(), &opened, home.as_deref());
+        let directory = spawn::directory(profile, host, cwd.clone(), &opened, home.as_deref(), LOCAL_PATH_STYLE);
         let (sink, feed) = Sink::new();
         let keeping = spawn::Keeping::of(host, profile, &Settings::get(cx).config.agent);
         let suggestions = written_suggestions(cx);
@@ -578,6 +579,7 @@ impl Agent {
                         std::env::vars_os(),
                         home.as_deref(),
                         crate::session_env::LOCAL_ENV_IGNORES_CASE,
+                        LOCAL_PATH_STYLE,
                     )
                     .keeping(keeping)
                     .suggesting(suggestions),
@@ -770,6 +772,7 @@ impl Agent {
             std::env::vars_os(),
             home.as_deref(),
             crate::session_env::LOCAL_ENV_IGNORES_CASE,
+            LOCAL_PATH_STYLE,
         )
         .suggesting(written_suggestions(cx))
         .restart()
@@ -795,7 +798,7 @@ impl Agent {
     /// replay does.
     fn respawn(&mut self, profile: &Profile, conversation: &Conversation, cx: &mut Context<Self>) {
         let conversation = conversation.clone();
-        let style = self.host.path_style(crate::terminal::process::LOCAL_PATH_STYLE);
+        let style = self.host.path_style(LOCAL_PATH_STYLE);
         let directory = spawn::normal_path(PathBuf::from(&conversation.cwd), style);
         let shape = move |request| spawn::continuing(request, &conversation, style);
         // The server no longer has the zone's session: nothing to close.
@@ -836,6 +839,7 @@ impl Agent {
                         std::env::vars_os(),
                         home.as_deref(),
                         crate::session_env::LOCAL_ENV_IGNORES_CASE,
+                        LOCAL_PATH_STYLE,
                     )
                     .keeping(keeping)
                     .suggesting(suggestions),
