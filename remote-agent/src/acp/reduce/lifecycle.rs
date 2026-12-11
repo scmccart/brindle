@@ -1139,6 +1139,7 @@ mod tests {
             | Event::Turn { .. }
             | Event::Conversation { .. }
             | Event::Trimmed { .. }
+            | Event::Cleared { .. }
             | Event::Commands { .. }
             | Event::Options { .. }
             | Event::Plan { .. }

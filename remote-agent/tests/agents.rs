@@ -801,6 +801,7 @@ fn shape(event: &Event) -> String {
         Event::Agent { state } => format!("state {state:?}"),
         Event::Conversation { conversation } => format!("conversation {}", conversation.id),
         Event::Trimmed { dropped, .. } => format!("trimmed {dropped}"),
+        Event::Cleared { through } => format!("cleared {through}"),
         Event::Window { from, earlier } => format!("window {from} {earlier}"),
         Event::Commands { commands } => format!(
             "commands {}",
@@ -2175,6 +2176,7 @@ fn kind(event: &Event) -> &'static str {
         Event::Agent { .. } => "agent",
         Event::Conversation { .. } => "conversation",
         Event::Trimmed { .. } => "trimmed",
+        Event::Cleared { .. } => "cleared",
         Event::Window { .. } => "window",
         Event::Commands { .. } => "commands",
         Event::Options { .. } => "options",

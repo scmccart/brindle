@@ -1853,6 +1853,14 @@ pub enum Event {
         through: EntryId,
         dropped: u64,
     },
+    /// The entries up to and including `through` belonged to a
+    /// conversation that was cleared (OpenSpec change `agents-clear-rename`,
+    /// decision 2): they go, and so do the trimmed count, the plans, the
+    /// queue slot, the predicted prompt and the turn's state (back to
+    /// idle). The conversation, commands and options are left to the
+    /// events that follow. A replay of a cleared log starts with it, so a
+    /// fresh copy numbers the next entry as the log does.
+    Cleared { through: EntryId },
     /// Only in a page ([`Transcript::page`]), after any `Trimmed` and
     /// before the first `Added`, never live: the entries from `from` on
     /// follow, and `earlier` kept entries before `from` exist on the server
@@ -1929,6 +1937,7 @@ impl Event {
             Self::Agent { .. } => "agent",
             Self::Conversation { .. } => "conversation",
             Self::Trimmed { .. } => "trimmed",
+            Self::Cleared { .. } => "cleared",
             Self::Window { .. } => "window",
             Self::Commands { .. } => "commands",
             Self::Options { .. } => "options",

@@ -1649,6 +1649,7 @@ impl Step<'_> {
             | Event::Turn { .. }
             | Event::Agent { .. }
             | Event::Conversation { .. }
+            | Event::Cleared { .. }
             | Event::Commands { .. }
             | Event::Options { .. }
             | Event::Plan { .. }
@@ -1740,6 +1741,7 @@ fn oversized(event: &Event, len: usize, limit: usize) -> String {
         | Event::Agent { .. }
         | Event::Conversation { .. }
         | Event::Trimmed { .. }
+        | Event::Cleared { .. }
         | Event::Window { .. }
         | Event::Commands { .. }
         | Event::Options { .. }

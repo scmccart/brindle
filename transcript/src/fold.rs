@@ -37,6 +37,10 @@ pub enum FoldError {
     TrimPastEnd { through: EntryId, next: EntryId },
     /// A `Trimmed` that doesn't go past the last one.
     TrimBehind { through: EntryId, trimmed: EntryId },
+    /// A `Cleared` past the last entry of a log that has entries.
+    ClearPastEnd { through: EntryId, next: EntryId },
+    /// A `Cleared` before an entry already cleared or trimmed.
+    ClearBehind { through: EntryId, gone: EntryId },
     /// A `Window` on a transcript that already holds entries.
     WindowAfterEntries,
     /// A `Window` that starts before the next entry's id.
@@ -110,6 +114,14 @@ impl fmt::Display for FoldError {
             Self::TrimBehind { through, trimmed } => write!(
                 f,
                 "trimmed through entry {through}, but entries through {trimmed} were already"
+            ),
+            Self::ClearPastEnd { through, next } => write!(
+                f,
+                "cleared through entry {through}, but the next entry is {next}"
+            ),
+            Self::ClearBehind { through, gone } => write!(
+                f,
+                "cleared through entry {through}, but entries through {gone} were already gone"
             ),
             Self::WindowAfterEntries => {
                 f.write_str("a page's window came after entries were already held")
@@ -359,6 +371,7 @@ impl Transcript {
                 self.conversation = Some(conversation.clone());
             }
             Event::Trimmed { through, dropped } => self.trim(*through, *dropped)?,
+            Event::Cleared { through } => self.clear(*through)?,
             Event::Commands { commands } => self.commands.clone_from(commands),
             Event::Options { options } => self.options.clone_from(options),
             Event::Plan { plan } => match self.plans.iter_mut().find(|held| held.id == plan.id) {
@@ -456,13 +469,74 @@ impl Transcript {
         Ok(())
     }
 
+    /// The last entry no log still has: the last cleared or trimmed one.
+    pub(crate) fn gone_through(&self) -> Option<EntryId> {
+        let trimmed = self.trimmed.map(|trim| trim.through);
+        match (trimmed, self.cleared) {
+            (Some(trimmed), Some(cleared)) => Some(trimmed.max(cleared)),
+            (Some(gone), None) | (None, Some(gone)) => Some(gone),
+            (None, None) => None,
+        }
+    }
+
+    /// [`Event::Cleared`]: every entry through `through` goes, with what
+    /// belonged to the cleared conversation; a window goes with them.
+    fn clear(&mut self, through: EntryId) -> Result<(), FoldError> {
+        if let Some(gone) = self.gone_through()
+            && through < gone
+        {
+            return Err(FoldError::ClearBehind { through, gone });
+        }
+        if through >= self.next && !self.entries.is_empty() {
+            return Err(FoldError::ClearPastEnd {
+                through,
+                next: self.next,
+            });
+        }
+        while let Some(front) = self.entries.front()
+            && front.id <= through
+        {
+            self.size = self.size.saturating_sub(front.size);
+            self.entries.pop_front();
+        }
+        if through >= self.next {
+            self.next = through.next();
+        }
+        self.window = self.window.and_then(|window| {
+            let earlier = if through < window.from {
+                window
+                    .earlier
+                    .min(window.from.0.saturating_sub(through.0).saturating_sub(1))
+            } else {
+                0
+            };
+            (earlier > 0).then_some(Window {
+                from: window.from,
+                earlier,
+            })
+        });
+        self.trimmed = None;
+        self.cleared = Some(through);
+        self.plans.clear();
+        self.slot = Slot::Empty;
+        self.suggestion = None;
+        self.turn = TurnState::Idle;
+        Ok(())
+    }
+
+    /// The last entry of the conversation last cleared, if one was
+    /// (OpenSpec change `agents-clear-rename`).
+    pub fn cleared_through(&self) -> Option<EntryId> {
+        self.cleared
+    }
+
     fn trim_entries(&mut self, through: EntryId, dropped: u64) -> Result<(), FoldError> {
-        if let Some(trim) = self.trimmed
-            && through <= trim.through
+        if let Some(gone) = self.gone_through()
+            && through <= gone
         {
             return Err(FoldError::TrimBehind {
                 through,
-                trimmed: trim.through,
+                trimmed: gone,
             });
         }
         if through >= self.next && !self.entries.is_empty() {
@@ -673,6 +747,7 @@ pub(crate) fn entry_change(event: &Event) -> Option<EntryId> {
         | Event::Agent { .. }
         | Event::Conversation { .. }
         | Event::Trimmed { .. }
+        | Event::Cleared { .. }
         | Event::Commands { .. }
         | Event::Options { .. }
         | Event::Plan { .. }
@@ -1035,6 +1110,20 @@ mod tests {
                 FoldError::TrimBehind {
                     through: EntryId(1),
                     trimmed: EntryId(1),
+                },
+            ),
+            (
+                Event::Cleared { through: EntryId(5) },
+                FoldError::ClearPastEnd {
+                    through: EntryId(5),
+                    next: EntryId(5),
+                },
+            ),
+            (
+                Event::Cleared { through: EntryId(0) },
+                FoldError::ClearBehind {
+                    through: EntryId(0),
+                    gone: EntryId(1),
                 },
             ),
         ];
@@ -1794,5 +1883,83 @@ mod tests {
         assert_eq!((kept, status), (&Some(hint), &ToolStatus::Completed));
         assert_eq!(transcript.encoded_len(), measured(&transcript));
         assert_eq!(fold(&transcript.replay()).unwrap(), transcript);
+    }
+
+    /// OpenSpec change `agents-clear-rename`, task 1.2: a clear drops the
+    /// cleared conversation's entries, trimmed count, plans, slot,
+    /// predicted prompt and turn, and keeps the conversation, commands and
+    /// options for the events after it; the next entry's id carries on.
+    #[test]
+    fn a_clear_drops_the_conversations_entries_and_what_was_its() {
+        let plan = Plan {
+            id: String::new(),
+            body: PlanBody::Markdown { text: "1. Read".into(), path: None, cut: false },
+        };
+        let mut transcript = fold(&[
+            added(1, agent("a")),
+            added(2, agent("b")),
+            added(3, agent("c")),
+            Event::Trimmed { through: EntryId(1), dropped: 1 },
+            Event::Conversation { conversation: conversation("old", Continuation::Resume) },
+            Event::Agent { state: ready() },
+            Event::Turn { state: ended(StopReason::EndTurn) },
+            Event::Plan { plan },
+            Event::Queue { slot: Slot::Held { text: "next".into(), reason: HoldReason::Cancelled, attachments: Vec::new() } },
+            Event::Suggested { text: Some("Run the tests".into()) },
+            Event::Commands { commands: vec![SlashCommand { name: "web".into(), description: String::new(), hint: None, skill: None }] },
+        ])
+        .unwrap();
+        transcript.apply(&Event::Cleared { through: EntryId(3) }).unwrap();
+        assert_eq!(transcript.entries().count(), 0);
+        assert_eq!(transcript.dropped(), 0, "the trimmed count goes with the conversation");
+        assert_eq!(transcript.encoded_len(), 0);
+        assert!(transcript.plans().is_empty());
+        assert_eq!(transcript.slot(), &Slot::Empty);
+        assert_eq!(transcript.suggestion(), None);
+        assert_eq!(transcript.turn(), &TurnState::Idle);
+        assert_eq!(transcript.conversation().map(|c| c.id.as_str()), Some("old"), "left to the next event");
+        assert_eq!(transcript.commands().len(), 1);
+        assert_eq!(transcript.agent(), &ready());
+        assert_eq!(transcript.cleared_through(), Some(EntryId(3)));
+        assert_eq!(transcript.next_id(), EntryId(4));
+        transcript.apply(&added(4, agent("new"))).unwrap();
+        assert_eq!(transcript.encoded_len(), measured(&transcript));
+        // A replay starts with the cut, so a fresh copy numbers on.
+        let replay = transcript.replay();
+        assert_eq!(replay.first(), Some(&Event::Cleared { through: EntryId(3) }));
+        assert_eq!(fold(&replay).unwrap(), transcript);
+        // A later trim counts only what it dropped, and can't reach back.
+        transcript.apply(&added(5, agent("newer"))).unwrap();
+        transcript.apply(&Event::Trimmed { through: EntryId(4), dropped: 1 }).unwrap();
+        assert_eq!(transcript.dropped(), 1);
+        assert_eq!(fold(&transcript.replay()).unwrap(), transcript);
+        let mut behind = transcript.clone();
+        assert_eq!(
+            behind.apply(&Event::Cleared { through: EntryId(3) }),
+            Err(FoldError::ClearBehind { through: EntryId(3), gone: EntryId(4) })
+        );
+        // Clearing an empty conversation again is no error.
+        let mut again = fold(&[Event::Cleared { through: EntryId(3) }]).unwrap();
+        again.apply(&Event::Cleared { through: EntryId(3) }).unwrap();
+        assert_eq!(again.next_id(), EntryId(4));
+    }
+
+    /// Task 1.2: random logs with clears among their changes rebuild from
+    /// their replay.
+    #[test]
+    fn logs_with_clears_rebuild_from_their_replay() {
+        let mut rng = crate::fuzz::XorShift::new(0xc1ea5);
+        let mut seen = 0;
+        for _ in 0..400 {
+            let mut transcript = crate::fuzz::random_transcript(&mut rng);
+            if rng.below(2) == 0 {
+                let through = EntryId(transcript.next_id().0.saturating_sub(1));
+                transcript.apply(&Event::Cleared { through }).unwrap();
+            }
+            seen += usize::from(transcript.cleared_through().is_some());
+            assert_eq!(fold(&transcript.replay()).unwrap(), transcript);
+            assert_eq!(transcript.encoded_len(), measured(&transcript));
+        }
+        assert!(seen > 100, "{seen}");
     }
 }

@@ -116,6 +116,9 @@ pub struct Transcript {
     /// Set by [`Event::Conversation`]; `None` until the agent gave one.
     conversation: Option<Conversation>,
     trimmed: Option<Trim>,
+    /// Set by [`Event::Cleared`]: the last entry of the conversation last
+    /// cleared (OpenSpec change `agents-clear-rename`).
+    cleared: Option<EntryId>,
     /// The kept entries' encoded length.
     size: usize,
     /// Set by [`Event::Window`]; `None` when every kept entry is held.
@@ -141,6 +144,7 @@ impl Default for Transcript {
             agent: AgentState::starting(),
             conversation: None,
             trimmed: None,
+            cleared: None,
             size: 0,
             window: None,
             commands: Vec::new(),

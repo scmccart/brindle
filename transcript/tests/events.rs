@@ -66,7 +66,7 @@ macro_rules! forms {
 forms!(event_form, EVENT_FORMS, Event, "Event::":
     Added, Appended, ToolChanged, ToolItems, ToolOutput, Answered, Queue, Turn, Agent,
     Conversation, Trimmed, Window, Commands, Options, Plan, PlanRemoved, Cited, Revised, Compacted,
-    Suggested);
+    Suggested, Cleared);
 forms!(failure_category_form, FAILURE_CATEGORY_FORMS, FailureCategory, "FailureCategory::":
     Service, Limit, Request, Connection, Unknown);
 forms!(severity_form, SEVERITY_FORMS, Severity, "Severity::": Warning, Error);
@@ -306,6 +306,7 @@ fn forms(event: &Event) -> Vec<&'static str> {
         }
         Event::Appended { .. }
         | Event::Trimmed { .. }
+        | Event::Cleared { .. }
         | Event::Window { .. }
         | Event::Commands { .. }
         | Event::PlanRemoved { .. }
@@ -1418,6 +1419,9 @@ fn fixtures() -> Vec<(&'static str, Event)> {
             },
         ),
         ("suggested-cleared", Event::Suggested { text: None }),
+        // Added by `agents-clear-rename`, within protocol 4 before it
+        // shipped (its design decision 2).
+        ("cleared", Event::Cleared { through: id(12) }),
         // The optional fields (decisions 4, 6 and 9).
         (
             "added-permission-description",
