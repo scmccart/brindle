@@ -244,15 +244,30 @@ pub fn same_final_path(expected: &str, final_path: &str) -> bool {
     !expected.is_empty() && expected == found
 }
 
+/// The helper's image name, which its per-build copies keep.
+pub const HELPER_IMAGE: &str = "brindle-remote.exe";
+
 /// The copy of the helper for one build, in `copies` (see [`helper_copies`]).
 pub fn helper_copy(copies: &Path, build: &str) -> PathBuf {
-    copies.join(build).join("brindle-remote.exe")
+    image_copy(copies, build, HELPER_IMAGE)
 }
 
-/// The temporary name a copy is written under, beside where it goes, by
-/// process `pid`'s `n`th copy, so no two copies in flight share one.
+/// The copy of the image named `image` for one build, in `copies`: the
+/// build's directory, then the image's own name.
+pub fn image_copy(copies: &Path, build: &str, image: &str) -> PathBuf {
+    copies.join(build).join(image)
+}
+
+/// The temporary name a copy of the helper is written under, beside where
+/// it goes, by process `pid`'s `n`th copy, so no two copies in flight share
+/// one.
 pub fn copy_temp_name(pid: u32, n: u64) -> String {
-    format!("brindle-remote.exe.{pid}-{n}.tmp")
+    image_temp_name(HELPER_IMAGE, pid, n)
+}
+
+/// [`copy_temp_name`] for the image named `image`.
+pub fn image_temp_name(image: &str, pid: u32, n: u64) -> String {
+    format!("{image}.{pid}-{n}.tmp")
 }
 
 /// Whether a copy whose build id is `copy_build` (`None`: it can't be read)
@@ -696,6 +711,17 @@ mod tests {
         assert_eq!(copy_temp_name(4242, 0), "brindle-remote.exe.4242-0.tmp");
         assert_eq!(copy_temp_name(7, 12), "brindle-remote.exe.7-12.tmp");
         assert_ne!(copy_temp_name(7, 1), copy_temp_name(8, 1));
+    }
+
+    /// An image of another name (the tray's `brindle.exe`) is copied and
+    /// written under its own name, never the helper's.
+    #[test]
+    fn an_image_of_another_name_keeps_its_name() {
+        let copies = Path::new("/copies");
+        assert_eq!(image_copy(copies, "b1", "brindle.exe"), copies.join("b1").join("brindle.exe"));
+        assert_eq!(image_copy(copies, "b1", HELPER_IMAGE), helper_copy(copies, "b1"));
+        assert_eq!(image_temp_name("brindle.exe", 7, 12), "brindle.exe.7-12.tmp");
+        assert_eq!(image_temp_name(HELPER_IMAGE, 7, 12), copy_temp_name(7, 12));
     }
 
     #[test]

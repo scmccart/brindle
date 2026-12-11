@@ -215,7 +215,8 @@ remote hosts' sessions too, in groups ([Remote tabs persist](#remote-tabs-persis
 tab, or a tab saying why it can't.
 
 The server's roles run in systemd scopes of their own
-(`brindle-serve-*.scope`, `brindle-hold-*.scope`) when there is a systemd
+(`brindle-serve-*.scope`, `brindle-hold-*.scope`, and the background
+indicator's `brindle-tray-*.scope`) when there is a systemd
 user manager, so logging out of a desktop that stops Brindle's app scope
 doesn't take the sessions with it. `BRINDLE_NO_SCOPE=1` starts them without
 one.
@@ -240,6 +241,36 @@ agent session is listed with `agent: <activity>` (`idle`, `working`,
 `blocked`, `done` or `error`) in the title's place, and `--json` gives it an
 `agent` object; `kill` and `stop` end it as they end a terminal, without
 asking.
+
+#### Background sessions indicator
+
+While the server has sessions no Brindle is attached to (10 s after a quit
+or a crash left them), a small Brindle icon shows in the Windows
+notification area, or as a StatusNotifierItem on Linux (KDE Plasma, GNOME
+with the AppIndicator extension, and other panels that host one). Its
+tooltip counts the terminals and agents in the background and how many
+agents wait for you, and the icon gets a dot while one does. A click opens
+Brindle, which attaches them; the menu lists each session (choosing one
+opens Brindle with just that one), and ends with a submenu that stops the
+server ("Stop Terminal Server") when every session is in the background, or
+ends only the background ones otherwise. On Linux with no panel to host the
+icon, a desktop notification says the same and opens Brindle when clicked.
+The icon goes once nothing is in the background, and its process
+(`brindle --tray`, one per server directory, started by Brindle when a local
+tab opens) exits when the server has no sessions or has been gone for 15 s;
+it never starts a server or keeps one running. `brindle --install-desktop`
+installs the icon's symbolic glyphs, so panels recolour it; without them the
+tray serves its own copy. An elevated Brindle on Windows starts none.
+
+To turn it off:
+
+```toml
+[server]
+tray = false   # default true
+```
+
+Saving the key off ends a running indicator; turning it back on starts one
+at once if a local tab is open.
 
 ## Building
 
@@ -457,7 +488,7 @@ sha256sum -c --ignore-missing SHA256SUMS
 tar -xzf brindle-<version>-x86_64-unknown-linux-gnu.tar.gz
 install -Dm755 -t ~/.local/bin brindle-<version>-x86_64-unknown-linux-gnu/brindle \
   brindle-<version>-x86_64-unknown-linux-gnu/brindle-remote-linux-x86_64
-~/.local/bin/brindle --install-desktop   # launcher entry and icon
+~/.local/bin/brindle --install-desktop   # launcher entry, icon and the tray's glyphs
 ```
 
 To update, install the new release's files the same way.

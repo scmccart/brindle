@@ -161,10 +161,12 @@ The generated test configs (`tests/e2e/brindle.rs`, the perf suite's) set `tray 
 
 - **Unit** (`src/tray/model.rs`, `start.rs`): `is_background` over attached, owned under and over 10 s, unowned; `View::of` counts, ordering, the 20-item bound, labels and their 60-char cut, `End` with and without attached sessions; the tooltip's singular, plural and missing kinds; each `step` path (start grace, leave and retake, unreachable to 15 s, turned off, replaced); `on_pick` against a listing where the id is gone, re-keyed, or now attached; `notice_for`'s transitions; `start_plan`; `copy_plan` and the set-aside names; `glyph`; `log_lines`; `ServerConfig`'s parsing.
 - **e2e, Linux** (`tests/e2e/cases/tray.rs`, `scripts/with-xvfb`, `BRINDLE_TRAY_LOG`): `tray-quit-shows-sessions` (two local tabs, quit: `shown terminals=2`), `tray-relaunch-hides`, `tray-agent-waiting` (the fake agent blocked on a permission, quit: `attention=1`), `tray-brindle-killed` (SIGKILL: shown after the settle), `tray-last-session-ends` (exit `no-sessions`, then no core), `tray-server-stopped` (`brindle-remote stop`: exit within `GONE_LIMIT`), `tray-core-restart` (the core killed: no `hidden` line, no flicker), `tray-off` (no process, no file), `tray-turned-off-live`, `tray-one-process` (five tabs, one tray).
-- **e2e, Windows** (`cases/win.rs`): `windows-tray-quit-shows-sessions`, `windows-tray-process-tree` (`taskkill /T /F`: still shown), and the copy under the case's `BRINDLE_SERVER_DIR`.
+- **e2e, Windows** (`cases/win.rs`): `windows-tray-quit-shows-sessions`, `windows-tray-process-tree` (`taskkill /T /F`: still shown), and the copy under the case's `BRINDLE_SERVER_DIR`. Run elevated, as CI's runners are (they can't start an unelevated Brindle), each checks instead that a run with the tray on and a local tab left behind starts no tray and writes no stand-in lines (`Skip::Elevated`).
 - **Manual** (tasks 7): the real icons, menus and presses.
 
 ## Open questions (the user's)
+
+Settled during implementation with each recommendation (the user had authorised autonomous work): 1 yes, 2 no indicator, 3 on by default, 4 the notification, 5 background sessions only (the server stopped only when every listed session is in the background), 6 no menu item.
 
 1. **Show the icon while a Brindle window is open?** Recommended: yes, whenever anything is in the background; a tab detached on purpose is as invisible as one left by a quit. The alternative, only while no Brindle runs, needs the tray to know that, which nothing tells it today.
 2. **An elevated Brindle's server.** Recommended: no indicator in this change (decision 9); a follow-up adds it, marked Administrator, if wanted.

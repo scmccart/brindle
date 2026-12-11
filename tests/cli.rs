@@ -133,6 +133,22 @@ fn usage_errors_exit_2_naming_the_fault() {
     }
 }
 
+/// `server-tray-indicator`: the tray's internal modes take exactly
+/// `--app PATH`, else exit 2; and a tray started with no server running
+/// exits at once without starting one.
+#[test]
+fn the_tray_modes_refuse_bad_arguments_and_start_no_server() {
+    for args in [&["--tray"][..], &["--tray", "--app"], &["--tray-launch", "--app", "a", "b"]] {
+        let ran = run(SHELL, args);
+        let said = ran.refusal(args);
+        assert!(said.contains("--app PATH"), "brindle {args:?} said {said:?}");
+    }
+    let temp = TempDir::new("cli-tray");
+    let ran = run_in(&temp, SHELL, &["--tray", "--app", "/nonexistent/brindle"], Stdio::null());
+    assert_eq!(ran.code, Some(0), "stderr:\n{}", ran.stderr);
+    assert!(!temp.join("server").exists(), "the tray made a server directory");
+}
+
 /// `instance-removed-option`: `brindle -d /tmp` exits 2 before anything is
 /// handed to a running Brindle (the arguments are parsed first), its first
 /// stderr line saying what to type instead.

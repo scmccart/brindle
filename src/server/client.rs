@@ -488,6 +488,101 @@ pub fn running_sessions_at(endpoint: &Endpoint, limit: Duration) -> Result<Vec<c
     }
 }
 
+/// The background indicator's one connection to this machine's core
+/// (OpenSpec change `server-tray-indicator`, decision 3): connect-only, so
+/// it never starts a core, with a token of its own and `<version> tray` as
+/// its client version. It lists, ends sessions and stops the server; it
+/// never spawns, attaches or detaches, so it owns nothing and its end ends
+/// nothing. It blocks: the tray's poll and its actions run it.
+pub struct Lister {
+    stream: Stream,
+    next: brindle_remote_protocol::RequestId,
+    limit: Duration,
+}
+
+impl Lister {
+    /// Connects to the core serving `dir`, if one is listening (`None`
+    /// otherwise), offering every client protocol, and waits about `limit`
+    /// per read after that.
+    pub fn connect(dir: &std::path::Path, limit: Duration) -> Result<Option<Self>> {
+        let stream = match sys::connect(dir, limit) {
+            Ok(stream) => stream,
+            Err(error) if no_listener(&error) => return Ok(None),
+            Err(error) => bail!("terminal server unreachable: can't connect to {}: {error}", sys::address(dir)),
+        };
+        let token = format!("{}-tray", client_token());
+        let version = format!("{} tray", env!("CARGO_PKG_VERSION")); // `brindle 0.3.0 tray`
+        let Connected { stream, .. } = hello_as(stream, &token, BRINDLE_PROTOCOLS, version)?;
+        stream.set_read_timeout(Some(limit))?;
+        stream.set_write_timeout(Some(limit))?;
+        Ok(Some(Self { stream, next: 1, limit }))
+    }
+
+    /// The core's sessions, attached or not.
+    pub fn list(&mut self) -> Result<Vec<client::SessionInfo>> {
+        match self.request(|req| ToCore::List(client::Request { req }))? {
+            Answer::Sessions(sessions) => Ok(sessions),
+            Answer::Ok => bail!("the terminal server answered LIST with OK"),
+        }
+    }
+
+    /// Ends session `id` (`KILL`): its program is hung up.
+    pub fn kill(&mut self, id: brindle_remote_protocol::SessionId) -> Result<()> {
+        let target = client::KillTarget::Session(id);
+        self.request(|req| ToCore::Kill(client::Kill { req, target }))?;
+        Ok(())
+    }
+
+    /// Stops the server (`STOP`), as `brindle-remote stop` does: every
+    /// session ends.
+    pub fn stop(&mut self) -> Result<()> {
+        self.request(|req| ToCore::Stop(client::Request { req }))?;
+        Ok(())
+    }
+
+    /// Sends the request `message` makes with the next id and waits for
+    /// its answer, skipping frames meant for anything else.
+    fn request(&mut self, message: impl FnOnce(brindle_remote_protocol::RequestId) -> ToCore) -> Result<Answer> {
+        let req = self.next;
+        self.next += 1;
+        message(req).encode()?.write_to(&mut self.stream).context("writing to the terminal server")?;
+        let deadline = Instant::now() + self.limit;
+        loop {
+            let frame = match Frame::read_from_or_eof(&mut self.stream) {
+                Ok(Some(frame)) => frame,
+                Ok(None) => bail!("the terminal server closed the connection"),
+                Err(error) => return Err(anyhow!(error).context("reading from the terminal server")),
+            };
+            // Only this request's answer counts; anything else is skipped.
+            let answer = ToClient::decode(&frame)?;
+            if let ToClient::Sessions(sessions) = &answer
+                && sessions.req == req
+            {
+                return Ok(Answer::Sessions(sessions.sessions.clone()));
+            }
+            if let ToClient::Ok(ok) = &answer
+                && ok.req == req
+            {
+                return Ok(Answer::Ok);
+            }
+            if let ToClient::Error(error) = &answer
+                && error.req == Some(req)
+            {
+                bail!("{}", error.message);
+            }
+            if Instant::now() >= deadline {
+                bail!("no answer within {} s", self.limit.as_secs());
+            }
+        }
+    }
+}
+
+/// What a [`Lister`] request got back.
+enum Answer {
+    Sessions(Vec<client::SessionInfo>),
+    Ok,
+}
+
 /// Where the server is and what starts it.
 #[derive(Clone, Debug)]
 pub struct Endpoint {
@@ -637,6 +732,12 @@ impl LocalServer {
     #[cfg(test)]
     pub fn existing(&self) -> Option<Arc<Connection>> {
         CONNECTIONS.existing(&Key::Local(self.0.id))
+    }
+
+    /// The server directory, else why it couldn't be found: what the tray
+    /// needs, which only connects and never starts a core.
+    pub fn dir(&self) -> Result<PathBuf> {
+        self.0.dir.clone().map_err(|why| anyhow!("{why}"))
     }
 
     /// The endpoint a connection to this server is made from now: the
@@ -859,12 +960,24 @@ pub fn hello(stream: Stream, token: &str) -> Result<Connected> {
 
 /// Says `HELLO` offering the client protocols `offer` and waits for
 /// `WELCOME`. An `ERROR` (no common version) names both sides' ranges.
+pub fn hello_offering(stream: Stream, token: &str, offer: client::VersionRange) -> Result<Connected> {
+    hello_saying(stream, hello_message(token, false, offer))
+}
+
+/// [`hello_offering`], saying `client_version` instead of Brindle's own:
+/// the tray's connection (`brindle <version> tray`).
+fn hello_as(stream: Stream, token: &str, offer: client::VersionRange, client_version: String) -> Result<Connected> {
+    hello_saying(stream, Hello { client_version: format!("brindle {client_version}"), ..hello_message(token, false, offer) })
+}
+
+/// Says `hello` and waits for `WELCOME`.
 #[allow(
     clippy::wildcard_enum_match_arm,
     reason = "railway R3 exception: any answer to HELLO but `Welcome` or `Error` fails it, naming the answer"
 )]
-pub fn hello_offering(mut stream: Stream, token: &str, offer: client::VersionRange) -> Result<Connected> {
-    let hello = ToCore::Hello(hello_message(token, false, offer));
+fn hello_saying(mut stream: Stream, hello: Hello) -> Result<Connected> {
+    let offer = client::VersionRange::new(hello.min, hello.max);
+    let hello = ToCore::Hello(hello);
     let talk = |error: io::Error| anyhow!("terminal server unreachable: {error}");
     stream.set_read_timeout(Some(HELLO_LIMIT)).map_err(talk)?;
     hello.encode().and_then(|frame| frame.write_to(&mut stream)).map_err(talk)?;
@@ -1241,6 +1354,110 @@ mod tests {
         // `brindle-remote stop`, and every process of the server gone.
         real.stop();
         assert!(try_connect(&endpoint).unwrap().is_none(), "the core no longer listens");
+    }
+
+    /// A stand-in core in `dir` that welcomes one client, checks its
+    /// `HELLO`, and answers each request with what `answer` says (`None`
+    /// ends the connection), returning the requests it got.
+    fn stand_in_core(
+        dir: &std::path::Path,
+        answer: impl Fn(&ToCore) -> Option<Vec<ToClient>> + Send + 'static,
+    ) -> std::thread::JoinHandle<Vec<ToCore>> {
+        let listener = Listener::bind(dir);
+        std::thread::spawn(move || {
+            let mut stream = listener.accept();
+            let frame = Frame::read_from(&mut stream).unwrap();
+            let ToCore::Hello(hello) = ToCore::decode(&frame).unwrap() else { panic!("not HELLO") };
+            assert!(hello.client_token.ends_with("-tray"), "{}", hello.client_token);
+            assert_eq!(hello.client_version, format!("brindle {} tray", env!("CARGO_PKG_VERSION")));
+            assert_eq!((hello.min, hello.max), (BRINDLE_PROTOCOLS.min, BRINDLE_PROTOCOLS.max));
+            let welcome = Welcome {
+                protocol: client::answer_hello(&hello, client::PROTOCOLS).unwrap(),
+                core_version: "0.0.0".into(),
+                core_build: "core".into(),
+                pid: 4242,
+                holder_protocols: vec![3],
+                find_files: false,
+                find_dirs: false,
+                clear: false,
+            };
+            ToClient::Welcome(welcome).encode().unwrap().write_to(&mut stream).unwrap();
+            let mut got = Vec::new();
+            while let Ok(Some(frame)) = Frame::read_from_or_eof(&mut stream) {
+                let request = ToCore::decode(&frame).unwrap();
+                let Some(replies) = answer(&request) else {
+                    got.push(request);
+                    break;
+                };
+                got.push(request);
+                for reply in replies {
+                    reply.encode().unwrap().write_to(&mut stream).unwrap();
+                }
+            }
+            got
+        })
+    }
+
+    /// The tray's connection lists, ends a session and stops the server,
+    /// skipping frames for other requests.
+    #[test]
+    fn the_trays_lister_lists_kills_and_stops() {
+        let temp = TempDir::new("lister");
+        let dir = temp.server();
+        let session = client::SessionInfo { session: 4, key: "k4".into(), ..client::SessionInfo::default() };
+        let listed = session.clone();
+        let core = stand_in_core(&dir, move |request| {
+            let ok = |req| ToClient::Ok(client::Request { req });
+            Some(match request {
+                ToCore::List(list) => vec![
+                    // Another request's answer first: skipped.
+                    ToClient::Sessions(client::Sessions { req: list.req + 100, sessions: Vec::new() }),
+                    ToClient::Sessions(client::Sessions { req: list.req, sessions: vec![listed.clone()] }),
+                ],
+                ToCore::Kill(kill) => vec![ok(kill.req)],
+                ToCore::Stop(stop) => vec![ok(stop.req)],
+                other => panic!("unexpected {other:?}"),
+            })
+        });
+        let mut lister = Lister::connect(&dir, Duration::from_secs(10)).unwrap().expect("a core");
+        assert_eq!(lister.list().unwrap(), vec![session]);
+        lister.kill(4).unwrap();
+        lister.stop().unwrap();
+        drop(lister);
+        let got = core.join().unwrap();
+        assert!(matches!(&got[1], ToCore::Kill(client::Kill { target: client::KillTarget::Session(4), .. })), "{got:?}");
+        assert!(matches!(&got[2], ToCore::Stop(_)), "{got:?}");
+        assert_eq!(got.len(), 3, "nothing else: no spawn, attach or detach");
+    }
+
+    /// A refused kill is an error with the core's words; the core's end is
+    /// an error too.
+    #[test]
+    fn the_trays_lister_reports_a_refusal_and_the_cores_end() {
+        let temp = TempDir::new("lister-refused");
+        let dir = temp.server();
+        let core = stand_in_core(&dir, |request| match request {
+            ToCore::Kill(kill) => Some(vec![ToClient::Error(client::ErrorMessage {
+                req: Some(kill.req),
+                session: None,
+                message: "no session 9".into(),
+            })]),
+            _ => None,
+        });
+        let mut lister = Lister::connect(&dir, Duration::from_secs(10)).unwrap().expect("a core");
+        let error = lister.kill(9).unwrap_err().to_string();
+        assert_eq!(error, "no session 9");
+        let error = lister.list().unwrap_err().to_string();
+        assert!(error.contains("closed the connection"), "{error}");
+        core.join().unwrap();
+    }
+
+    /// With no core listening the tray finds none, and starts none.
+    #[test]
+    fn the_trays_lister_finds_no_core() {
+        let temp = TempDir::new("lister-none");
+        assert!(Lister::connect(&temp.server(), Duration::from_secs(1)).unwrap().is_none());
+        assert!(Lister::connect(&temp.0.join("missing"), Duration::from_secs(1)).unwrap().is_none());
     }
 
     #[test]

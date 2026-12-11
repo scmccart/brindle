@@ -23,7 +23,7 @@ cargo test -p brindle-remote-agent --bin brindle-fake-acp-agent # the scripted t
 - **gpui's crates:** `gpui` is the framework, and `gpui_platform` picks the platform (`application()`, `headless()`); its `wayland` and `x11` features must stay on, or Linux has no windows and no fonts. Linux renders through `gpui_renderer_wgpu` (Vulkan, else OpenGL ES), Windows through `gpui_renderer_d3d11`. `yeslogic-fontconfig-sys` is named only to turn on `dlopen`.
 - The GPUI and alacritty sources to read for API questions are in `~/.cargo/registry/src/index.crates.io-*/gpui-0.3.0` (and its `gpui_platform*` and `gpui_renderer_*` crates beside it) and `.../alacritty_terminal-0.26.0`.
 - Zed's `terminal`/`terminal_view` crates are GPL-3.0. Use them only to learn the API shape and never copy code from them: Brindle is MIT OR Apache-2.0.
-- `.gitattributes` keeps every text file LF, because `include_str!` embeds assets and shell scripts. Re-run `scripts/render-icons.sh` after changing `assets/brindle.svg`.
+- `.gitattributes` keeps every text file LF, because `include_str!` embeds assets and shell scripts. Re-run `scripts/render-icons.sh` after changing `assets/brindle.svg` or the tray's glyphs in `assets/tray/`.
 - **Opt-in suites** (`harness = false`, skipped by plain `cargo test`):
   - the e2e GUI suite, `BRINDLE_E2E=1 cargo test --test e2e`, run headless on Linux under `scripts/with-xvfb`: [`docs/reference/e2e.md`](docs/reference/e2e.md);
   - the performance suite, `BRINDLE_PERF=1 cargo test --test perf`, after `cargo build --release`: [`docs/reference/perf.md`](docs/reference/perf.md);

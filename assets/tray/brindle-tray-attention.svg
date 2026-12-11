@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="64 64 384 384" width="16" height="16">
+  <style id="current-color-scheme">.ColorScheme-Text { color: #2e3436; }</style>
+  <g class="ColorScheme-Text" fill="none" stroke="currentColor" stroke-width="34" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M90 247 L 97.5 192 C 101.2 166, 114.2 147, 140.4 145 L 371.6 145 C 397.8 147, 410.8 166, 414.5 192 L 422 247"/>
+    <path d="M182 249 L 188 332 C 190 356, 204 370, 228 370 L 284 370 C 308 370, 322 356, 324 332 L 330 249"/>
+  </g>
+  <g class="ColorScheme-Text" fill="currentColor">
+    <circle cx="214" cy="206" r="20"/>
+    <circle cx="298" cy="206" r="20"/>
+    <path d="M226 318 C 226 310, 234 308, 256 308 C 278 308, 286 310, 286 318 C 286 327, 268 348, 256 348 C 244 348, 226 327, 226 318 Z"/>
+  </g>
+  <circle class="ColorScheme-Text" cx="404" cy="108" r="52" fill="currentColor"/>
+</svg>

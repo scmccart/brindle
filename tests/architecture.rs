@@ -1459,7 +1459,7 @@ fn f() {
 ///
 /// A directory module joins file by file, so a file added to it can't skip
 /// the check; its test-only `harness.rs` is test code and stays out.
-const PURE_MODULES: [&str; 131] = [
+const PURE_MODULES: [&str; 133] = [
     "src/icon/model.rs",
     "term-core/src/progress.rs",
     "term-core/src/context.rs",
@@ -1478,6 +1478,8 @@ const PURE_MODULES: [&str; 131] = [
     "src/terminal/dir_check.rs",
     "src/terminal/feedback.rs",
     "src/notify/policy.rs",
+    "src/tray/model.rs",
+    "src/tray/start.rs",
     "src/agent/transcript.rs",
     "src/agent/spawn.rs",
     "src/agent/directory.rs",
@@ -1826,6 +1828,8 @@ const SEAMS: &[&str] = &[
     "src/links.rs",
     // small Windows helpers
     "src/win.rs",
+    // the background indicator: its icon, fallback notification, detached start, Windows copy and theme
+    "src/tray/sys/",
     // the relay, which runs on Linux only
     "remote-agent/src/server/relay.rs",
     "remote-agent/src/liveness.rs",
@@ -3502,6 +3506,7 @@ const APP_BANDS: &[(&str, usize)] = &[
     ("icon", 6),
     ("primary", 6),
     ("pointer_hook", 6),
+    ("tray", 6),
     ("config", 7),
     ("config_edit", 7),
     ("settings", 7),
