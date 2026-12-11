@@ -15,6 +15,7 @@
 use std::path::PathBuf;
 
 use brindle_remote_protocol::client::{DirCompletion, Dirs, MAX_DIR_CHECKS};
+use brindle_term_core::directory::{dir_within, normal_dir, same_dir};
 use brindle_term_core::shell_integration::{PathStyle, is_absolute_path};
 
 use crate::palette_rows::{PaletteGroup, PaletteRow};
@@ -153,29 +154,6 @@ fn is_sep(style: PathStyle, c: char) -> bool {
     }
 }
 
-/// `path` without its trailing separators, a root kept.
-fn trimmed(path: &str, style: PathStyle) -> &str {
-    let mut end = path.len();
-    while let Some(before) = path[..end].strip_suffix(|c| is_sep(style, c)) {
-        let root = match style {
-            PathStyle::Posix => before.is_empty(),
-            PathStyle::Windows => before.len() == 2 && before.ends_with(':'),
-        };
-        if root {
-            break;
-        }
-        end = before.len();
-    }
-    &path[..end]
-}
-
-fn same(a: &str, b: &str, style: PathStyle) -> bool {
-    let (a, b) = (trimmed(a, style), trimmed(b, style));
-    match style {
-        PathStyle::Posix => a == b,
-        PathStyle::Windows => a.to_lowercase().replace('\\', "/") == b.to_lowercase().replace('\\', "/"),
-    }
-}
 
 /// `text` as a path the host can look up: `~` or `~/…` on any host, else an
 /// absolute path in the host's style. Other text only filters.
@@ -185,21 +163,14 @@ pub fn typed(text: &str, style: PathStyle) -> Option<String> {
     (tilde || is_absolute_path(text, style)).then(|| text.to_string())
 }
 
-/// `dir` as a row shows it: under `home` with `~`, else as it is.
+/// `dir` as a row shows it, in the host's normal form: under `home` with
+/// `~` ([`dir_within`], so without case on Windows), else as it is.
 fn shown(dir: &str, home: Option<&str>, style: PathStyle) -> String {
-    let Some(home) = home.map(|home| trimmed(home, style)) else { return dir.to_string() };
-    if same(dir, home, style) {
-        return "~".to_string();
+    match home.and_then(|home| dir_within(dir, home, style)) {
+        Some(rest) if rest.is_empty() => "~".to_string(),
+        Some(rest) => format!("~/{}", rest.replace('\\', "/")),
+        None => normal_dir(dir, style),
     }
-    let prefix_len = home.len();
-    if dir.len() > prefix_len
-        && dir.is_char_boundary(prefix_len)
-        && same(&dir[..prefix_len], home, style)
-        && dir[prefix_len..].starts_with(|c| is_sep(style, c))
-    {
-        return format!("~/{}", dir[prefix_len..].trim_start_matches(|c| is_sep(style, c)).replace('\\', "/"));
-    }
-    dir.to_string()
 }
 
 /// The longest start every one of `names` shares, case-insensitive on the
@@ -229,7 +200,7 @@ impl DirectoryModel {
         let Opening { profile, host, style, home, active, recent } = opening;
         let recent: Vec<(String, Check)> = recent
             .into_iter()
-            .filter(|dir| !active.as_deref().is_some_and(|active| same(active, dir, style)))
+            .filter(|dir| !active.as_deref().is_some_and(|active| same_dir(active, dir, style)))
             .map(|dir| (dir, Check::Unchecked))
             .collect();
         Self {
@@ -404,7 +375,7 @@ impl DirectoryModel {
                 for name in &listed.names {
                     let dir = format!("{base}{name}");
                     // A folder that is the typed path itself is its row.
-                    if self.typed.as_ref().is_some_and(|(path, _)| same(path, &dir, self.style))
+                    if self.typed.as_ref().is_some_and(|(path, _)| same_dir(path, &dir, self.style))
                         && named.is_some()
                     {
                         continue;
@@ -481,27 +452,27 @@ impl DirectoryModel {
     }
 
     /// What choosing row `ix` starts, or `None` for a row that can't be
-    /// chosen.
+    /// chosen. A directory chosen is written in the host's normal form
+    /// (OpenSpec change `directory-normalization`).
     pub fn confirm(&self, ix: usize) -> Option<DirChoice> {
+        let chosen = |dir: &str| Some(DirChoice::In(PathBuf::from(normal_dir(dir, self.style))));
         match self.row_at(ix)? {
-            Row::Active(dir) => Some(DirChoice::In(PathBuf::from(dir))),
+            Row::Active(dir) => chosen(&dir),
             Row::Recent { check: Check::Missing, .. } => None,
             Row::Recent { dir, check } => {
                 let dir = match check {
                     Check::There(found) => found,
                     Check::Unchecked | Check::Checking | Check::Failed(_) | Check::Missing => dir,
                 };
-                Some(DirChoice::In(PathBuf::from(dir)))
+                chosen(&dir)
             }
             Row::Home => Some(DirChoice::Home),
             Row::Typed => match self.typed.as_ref().map(|(path, state)| (path, state)) {
                 Some((_, TypedState::Missing | TypedState::Refused(_))) | None => None,
-                Some((_, TypedState::Dir(dir))) => Some(DirChoice::In(PathBuf::from(dir))),
-                Some((path, TypedState::Checking | TypedState::Unchecked(_))) => {
-                    Some(DirChoice::In(PathBuf::from(trimmed(path, self.style))))
-                }
+                Some((_, TypedState::Dir(dir))) => chosen(dir),
+                Some((path, TypedState::Checking | TypedState::Unchecked(_))) => chosen(path),
             },
-            Row::Folder(dir) => Some(DirChoice::In(PathBuf::from(dir))),
+            Row::Folder(dir) => chosen(&dir),
         }
     }
 
@@ -510,8 +481,9 @@ impl DirectoryModel {
     /// separator; the typed row to what the listed folders share.
     pub fn complete(&self, ix: usize) -> Option<String> {
         let with_sep = |dir: &str| {
-            let dir = trimmed(dir, self.style);
-            format!("{dir}{}", sep(self.style)).replace("//", "/")
+            let dir = normal_dir(dir, self.style);
+            // A root already ends with its separator.
+            if dir.ends_with(sep(self.style)) { dir } else { format!("{dir}{}", sep(self.style)) }
         };
         match self.row_at(ix)? {
             Row::Active(dir) | Row::Folder(dir) => Some(with_sep(&dir)),
@@ -822,6 +794,23 @@ mod tests {
         assert_eq!(model.complete(0), None, "nothing shared beyond what is typed");
         assert_eq!(model.complete(1).as_deref(), Some("C:\\Users\\u\\Docs\\"));
         assert_eq!(model.confirm(1), Some(DirChoice::In("C:\\Users\\u\\Docs".into())));
+    }
+
+    /// OpenSpec change `directory-normalization`: a directory chosen is the
+    /// host's one spelling, and a recent one that is the active zone's in
+    /// another spelling isn't listed again.
+    #[test]
+    fn a_windows_directory_is_chosen_and_compared_in_its_normal_form() {
+        let mut typed = DirectoryModel::new(Opening { style: WINDOWS, ..opening(&[], None) });
+        typed.set_query("c:/src/api/");
+        assert_eq!(typed.confirm(0), Some(DirChoice::In("C:\\src\\api".into())), "unchecked yet");
+        let model = DirectoryModel::new(Opening { style: WINDOWS, ..opening(&["c:/src/", "D:\\x"], Some("C:\\src")) });
+        assert_eq!(labels(&model), ["C:\\src", "D:\\x", "~"]);
+        assert_eq!(model.complete(0).as_deref(), Some("C:\\src\\"));
+        let root = DirectoryModel::new(Opening { style: WINDOWS, ..opening(&[], Some("c:/")) });
+        assert_eq!(root.complete(0).as_deref(), Some("C:\\"), "a root keeps its one separator");
+        let home = DirectoryModel::new(Opening { style: WINDOWS, home: Some("C:\\Users\\u".into()), ..opening(&["c:/users/U/src/"], None) });
+        assert_eq!(labels(&home), ["~/src", "~"]);
     }
 
     #[test]
