@@ -22,7 +22,7 @@ use gpui::{
     Styled, TextRun, Window, div, font, px, rems,
 };
 
-use crate::components::tabs::trigger_label;
+use crate::components::tabs::one_line;
 use crate::components::tooltip::{Tooltip, TooltipFor};
 use crate::icon::{Icon, LEGIBLE_ICON_STROKE};
 use crate::theme::{ActiveFont, ActiveTheme};
@@ -110,7 +110,7 @@ impl Badge {
                     .text_size(rems(0.75))
                     .line_height(rems(1.))
                     .font_weight(FontWeight::MEDIUM)
-                    .child(trigger_label(label))
+                    .child(div().flex_1().min_w_0().truncate().child(one_line(label)))
             }
             BadgeContent::Icon(icon) => div()
                 .flex()
@@ -150,8 +150,10 @@ pub(crate) struct TitleText {
     pub weight: FontWeight,
 }
 
-/// A one-line title (`trigger_label`) followed by `badge`, if any, for a
-/// flex row: with a badge, the title starts at the width of what it keeps
+/// A one-line title, cut with an ellipsis at the room it is given
+/// (`min_w_0().truncate()` over [`one_line`]), followed by `badge`, if any,
+/// for a flex row. Without a badge the title fills the room left; with
+/// one, the title starts at the width of what it keeps
 /// ([`kept_title`], measured in `text`), grows into the room left up to its
 /// whole width, so the badge sits right after it, and shrinks past what it
 /// keeps only after the badge has. Whatever follows them in the row should
@@ -164,13 +166,14 @@ pub(crate) fn title_and_badge(
     window: &mut Window,
     cx: &App,
 ) -> (Div, Option<AnyElement>) {
+    let label = div().flex_1().min_w_0().truncate();
     let Some(badge) = badge else {
-        return (trigger_label(title), None);
+        return (label.child(one_line(title)), None);
     };
     let kept = text_width(kept_title(&title, TITLE_KEEPS), text, window, cx);
     // A pixel over, so rounding never cuts a title that fits.
     let whole = text_width(title.clone(), text, window, cx) + px(1.);
-    let label = trigger_label(title).flex_basis(kept.min(whole)).max_w(whole);
+    let label = label.flex_basis(kept.min(whole)).max_w(whole).child(one_line(title));
     (label, Some(badge.element(cx)))
 }
 

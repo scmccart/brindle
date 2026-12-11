@@ -40,7 +40,7 @@ use gpui::{
 use crate::a11y::{Assistive, Role, Semantic as _, Semantics, expand_request};
 use crate::components::shimmer::Shimmer;
 use crate::components::spinner::Spinner;
-use crate::components::{DISABLED_OPACITY, accepts_click, trigger_label};
+use crate::components::{DISABLED_OPACITY, accepts_click};
 use crate::primitives::hit_targets::HitTargetExt as _;
 use crate::icon::{Icon, IconElement};
 use crate::theme::{ActiveTheme, Tokens};
@@ -256,7 +256,13 @@ impl RenderOnce for TraceLine {
                 .text_color(colors.title)
                 .child(StyledText::new(crate::one_line(self.title)))
                 .into_any_element(),
-            _ => trigger_label(self.title).flex_initial().text_color(colors.title).into_any_element(),
+            _ => div()
+                .flex_initial()
+                .min_w_0()
+                .truncate()
+                .text_color(colors.title)
+                .child(crate::one_line(self.title))
+                .into_any_element(),
         };
         let title = div()
             .debug_selector(|| "trace-title".into())
@@ -519,6 +525,19 @@ mod tests {
         let (one, _) = measure(800., "cargo test");
         let (many, _) = measure(800., "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven");
         assert_eq!(many.size.height, one.size.height);
+    }
+
+    /// OpenSpec change `ui-truncate-labels` 2.3: a running line's shimmered
+    /// title too long for its row is one line high and stays inside it,
+    /// before the description.
+    #[test]
+    fn a_running_lines_long_shimmered_title_is_one_line_high_in_its_row() {
+        let (one, _) = measure(800., "cargo test");
+        let long = "cargo test --workspace --locked -- --include-ignored and then some more words";
+        let (title, description) = measure(220., long);
+        assert_eq!(title.size.height, one.size.height, "{title:?}");
+        assert!(title.left() >= px(0.) && title.right() <= description.left(), "{title:?} before {description:?}");
+        assert!(description.right() <= px(220.), "{description:?}");
     }
 
     struct Toggled {

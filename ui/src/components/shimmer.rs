@@ -126,10 +126,7 @@ impl RenderOnce for Shimmer {
         div()
             .w_full()
             .min_w_0()
-            .overflow_hidden()
-            .whitespace_normal()
-            .line_clamp(1)
-            .text_ellipsis()
+            .truncate()
             .text_color(t.muted_foreground)
             .child(StyledText::new(self.text).with_highlights(highlights))
     }

@@ -217,9 +217,8 @@ impl RenderOnce for InputGroupText {
         let selector = self.selector;
         let t = cx.ui_theme();
         let color = if self.warning { t.destructive } else { t.muted_foreground };
-        // Grows from a zero basis into the row's room, so it wraps at the
-        // row's width and never at a measure of its own that gpui 0.2.2 may
-        // keep from a narrower pass (the wrapping text pitfall).
+        // Grows from a zero basis into the row's room, so it fills the row
+        // beside the addon's other items and wraps at the row's width.
         div()
             .debug_selector(move || selector.into())
             .flex_1()

@@ -86,7 +86,7 @@ impl CardHeader {
     }
 
     /// The title, in the card's text colour, on one line cut with an
-    /// ellipsis at the room left (`trigger_label`).
+    /// ellipsis at the room left (`min_w_0().truncate()`).
     pub fn title(mut self, title: impl Into<SharedString>) -> Self {
         self.title = title.into();
         self
@@ -133,7 +133,7 @@ impl CardHeader {
             .text_size(s.text_size)
             .text_color(if title_muted { s.muted } else { s.text })
             .children(leading)
-            .child(title)
+            .child(title.debug_selector(|| "card-title".into()))
             .children(badge)
             .when(!actions.is_empty(), |d| {
                 // At the end, whether the title fills the row or (beside a
@@ -426,5 +426,81 @@ mod tests {
         assert_eq!(corner_cutouts(b, px(4.), px(0.))[0].arc_radius, px(4.));
         // A border wider than twice the radius leaves a square piece.
         assert_eq!(corner_cutouts(b, px(1.), px(4.))[0].arc_radius, px(0.));
+    }
+
+    /// A header with a title and an action, in a row `width` wide.
+    struct Header {
+        title: &'static str,
+        width: f32,
+    }
+
+    impl gpui::Render for Header {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let action = div().debug_selector(|| "card-action".into()).w(px(24.)).h(px(24.));
+            let header = CardHeader::new("header").debug_selector(|| "card-header".into()).title(self.title).action(action);
+            div().w(px(self.width)).child(Card::new("card").header(header))
+        }
+    }
+
+    /// The title's, the header's and the action's bounds, in that order.
+    type Laid = [Bounds<Pixels>; 3];
+
+    fn laid(cx: &mut gpui::VisualTestContext) -> Laid {
+        ["card-title", "card-header", "card-action"].map(|selector| cx.debug_bounds(selector).expect("drawn"))
+    }
+
+    fn drawn_first(title: &'static str, width: f32) -> Laid {
+        let mut app = crate::test_support::app();
+        let (_, cx) = app.add_window_view(move |_, _| Header { title, width });
+        laid(cx)
+    }
+
+    fn redraw(view: &gpui::Entity<Header>, cx: &mut gpui::VisualTestContext, width: f32) -> Laid {
+        cx.update(|_, cx| {
+            view.update(cx, |header, cx| {
+                header.width = width;
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        laid(cx)
+    }
+
+    const TITLE: &str = "a zone title much too long for a narrow header, so it has to be cut";
+
+    /// The spec's "A label in a row that narrows": drawn 600px and then
+    /// 160px wide, the title is one line inside the header, the action
+    /// whole at the end, as had the header been drawn 160px wide first;
+    /// and back at 600px, as at first.
+    #[test]
+    fn a_title_in_a_header_that_narrows_is_cut_inside_it() {
+        let mut app = crate::test_support::app();
+        let (view, cx) = app.add_window_view(|_, _| Header { title: TITLE, width: 600. });
+        let wide = laid(cx);
+        let narrow = redraw(&view, cx, 160.);
+        let [title, header, action] = narrow;
+        assert!(title.size.height < header.size.height, "one line: {title:?} in {header:?}");
+        assert!(title.right() <= action.left(), "{title:?} before {action:?}");
+        assert_eq!(action.size.width, px(24.), "{action:?}");
+        assert!(action.right() <= header.right(), "{action:?} in {header:?}");
+        assert_eq!(narrow, drawn_first(TITLE, 160.));
+        assert_eq!(redraw(&view, cx, 600.), wide);
+    }
+
+    /// Cut at 160px, whole at 600px.
+    const MEDIUM: &str = "a zone title of medium length";
+
+    /// The spec's "A label in a row that widens": drawn 160px wide, its
+    /// title cut, and then 600px wide, the title is laid out as had the
+    /// header been drawn 600px wide first.
+    #[test]
+    fn a_title_in_a_header_that_widens_is_laid_out_whole() {
+        let mut app = crate::test_support::app();
+        let (view, cx) = app.add_window_view(|_, _| Header { title: MEDIUM, width: 160. });
+        assert_eq!(laid(cx), drawn_first(MEDIUM, 160.));
+        let wide = redraw(&view, cx, 600.);
+        assert_eq!(wide, drawn_first(MEDIUM, 600.));
+        let [title, _, action] = wide;
+        assert!(title.right() <= action.left(), "{title:?} before {action:?}");
     }
 }

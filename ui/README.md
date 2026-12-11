@@ -169,9 +169,8 @@ rule, not a convenience.
       `ContextMenu::open_on_press`) and goes no further. `trigger_width`
       (`TabWidth::new(min, max)`) lets triggers shrink to the minimum and
       grow with their label to the maximum, cutting it with an ellipsis
-      (`trigger_label`, public for other one-line labels in a flex row,
-      since gpui 0.2.2's `truncate` cut nothing in a flex item; 0.3.0 measures
-      it right, and moving back to `truncate` waits on a layout test).
+      (plain `min_w_0().truncate()`; a trigger whose label is too long is
+      exactly the maximum width, whatever the label).
       With `on_move`, a trigger dragged onto another of the same list
       (`DraggedTab`, carrying the trigger's id and previewed as a pill with
       its label) asks to move there, and a 2px primary bar marks the side it
@@ -209,7 +208,7 @@ rule, not a convenience.
       row over its content, which fills the rest of the card with no
       padding. `CardHeader` is a `CARD_HEADER_HEIGHT` (28px) row with a
       `leading` adornment (a status dot), the `title` on one line cut with
-      an ellipsis (`trigger_label`), drawn muted with `title_muted(true)`,
+      an ellipsis (`min_w_0().truncate()`), drawn muted with `title_muted(true)`,
       and `action`s at its end (icon buttons) over a border line, with an
       optional `edge_bar` (an `EdgeBar`, as a tab trigger's) along its
       bottom edge, above the line, and an optional `badge` after the title
@@ -634,8 +633,9 @@ rule, not a convenience.
     variant): a `rounded-lg` frame in the input colour, no fill in a light
     set and the input colour at 30% in a dark one, whose header holds an
     optional muted lead word (`.lead`), the title in the foreground,
-    `font-medium`, on one line (`trigger_label`: cut with an ellipsis when
-    it doesn't fit, never wrapped) and a ghost `IconXs` lucide `copy`
+    `font-medium`, on one line (`flex_1().min_w_0().truncate()`: it fills
+    the row beside the button and is cut with an ellipsis when it doesn't
+    fit, never wrapped) and a ghost `IconXs` lucide `copy`
     button that keeps its size (tooltip "Copy code", `COPY_CODE`, or
     `.copy_tooltip`). Under it the code in the owner's family (`.font`),
     keeping its breaks and spaces and wrapping long lines (without the one
@@ -1189,7 +1189,7 @@ content below it. The differences, mostly what a terminal pane needs:
   first row would otherwise run together.
 - **No `CardDescription`, `CardFooter` or separate `CardTitle`/
   `CardContent`.** The title is a `CardHeader` property, laid out with
-  `trigger_label` (one line, ellipsis), and the content is the card's
+  plain truncation (one line, ellipsis), and the content is the card's
   children. Missing features nothing needs yet.
 - **A leading adornment** (an addition): before the title, a status dot.
 - **An edge bar** (an addition): `CardHeader::edge_bar`, the tab trigger's
@@ -1506,27 +1506,37 @@ id and a role; everything else is layout.
 
 ## Notes for component authors
 
-Two quirks of gpui 0.2.2's text measure, which kept a text's first
-measure for any later measure without a wrap width in the same layout.
-0.3.0 reuses a measure only for the same wrap and truncation widths, so
-these may no longer bite; the workarounds stay until a layout test shows
-they can go:
+Truncation and wrapping, as `ui/src/truncation_tests.rs` (a
+`TestAppContext` layout proof against gpui 0.3.0) shows them:
 
-- **Ellipsis pitfall:** `truncate()`/`text_ellipsis` on a flex item cuts
-  nothing (the text keeps its first, natural-width measure). A one-line
-  label that must give way in a flex row uses `trigger_label` (a line clamp
-  of 1 laid over an invisible unwrapped copy), as tab triggers, tool rows
-  and code block labels do.
-- **Wrapping text pitfall:** in a flex row, a text item that may wrap
-  takes its width from the row (`flex_1().min_w_0()`: grow from a zero
-  basis) or has a definite width (`w_full()`, `w(..)`). A one-line label
-  uses `trigger_label`, or `flex_none()` when it must never shrink. A bare
-  `min_w_0()` on a text item with an automatic basis is the defect: its
-  basis comes from its own measure, which can be a narrower one taken
-  earlier in the layout, and the text then wraps at that width (a code
-  block's label measured 0px wide, one letter a line). The same holds for
-  a wrapping text sized to fit in a column (`items_start`): give it the
-  column's width.
+- **One-line labels:** a one-line label that must give way in a flex row
+  is `min_w_0().truncate()` over `one_line(text)` (gpui breaks a line at
+  every `\n` even without wrapping), with `flex_1()` to fill the row or
+  without it to hug its text, or `flex_none()` when it must never shrink.
+  It is cut with an ellipsis at the width the row gives it, whatever it
+  measured before in the frame or the width the row had in the frame
+  before (`a_truncated_label_beside_a_fixed_button_is_cut_at_the_room_left`,
+  `a_label_is_cut_again_at_each_frames_width`,
+  `a_bare_min_w_0_label_hugs_its_text_and_is_cut_when_short_of_room`);
+  a flex basis and a maximum width hold too
+  (`a_label_with_a_basis_grows_to_its_whole_width_and_shrinks_before_its_basis_last`),
+  and so does a box between a minimum and maximum width, which a long
+  label holds at exactly its maximum
+  (`a_trigger_with_a_long_label_is_exactly_its_maximum_width`), even laid
+  out at its min-content size, as a dragged view is
+  (`a_view_laid_out_at_min_content_shows_its_label_on_one_line_up_to_its_maximum`).
+- **Wrapping text in a row:** a text that may wrap either fills its row
+  (`flex_1().min_w_0()`: grow from a zero basis) or hugs its text and
+  shrinks when short of room (a bare `min_w_0()`); in a row that has a
+  width, either wraps at it
+  (`a_wrapping_text_with_a_bare_min_w_0_wraps_at_its_rows_width`).
+- **Wrapping text in a column sized to fit (`items_start`):** give the row
+  or text the column's width (`w_full()`). This one still holds in gpui
+  0.3.0, and not because of the text measure: a row aligned to the start
+  is laid out at its content's max-content width, so a long text in a
+  row that hugs it runs past the column's end on one line (the comment on
+  `a_wrapping_text_with_a_bare_min_w_0_wraps_at_its_rows_width` has the
+  numbers).
 
 ## Wiring an app
 
@@ -1603,8 +1613,10 @@ size, buttons and a plain element with tooltips (beside the tooltip's
 look drawn in place), and pill tab lists: one with a disabled trigger, a
 plain one, a strip above a panel in the active tab's colours (closable,
 reorderable triggers in their own colours with an icon, status and bell
-dots, tooltips and a long title cut at the maximum width) and a crowded
-strip whose triggers shrink to their minimum, and cards: the default look
+dots, tooltips and a long title cut at the maximum width), a crowded
+strip whose triggers shrink to their minimum and the long title alone in a
+list of its own (`tab-trigger-long-label-at-maximum-width` checks the list
+is the maximum and its padding wide), and cards: the default look
 with a header, two in a terminal's colours on a surround of their own (one
 with its title muted), a headerless one whose content paints a square
 background to its corners, and a pair without and with the ring, and the

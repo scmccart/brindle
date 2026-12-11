@@ -19,7 +19,7 @@ use gpui::{
 };
 
 use crate::a11y::{Role, Semantic as _, Semantics};
-use crate::components::{Shimmer, trigger_label};
+use crate::components::{Shimmer, one_line};
 use crate::icon::{Icon, IconElement};
 use crate::theme::ActiveTheme;
 
@@ -161,7 +161,14 @@ impl RenderOnce for Attachment {
                 .child(Shimmer::new(self.title).position(self.position))
                 .into_any_element(),
             AttachmentState::Done | AttachmentState::Error => {
-                trigger_label(self.title).debug_selector(|| "attachment-title".into()).text_color(t.foreground).into_any_element()
+                div()
+                    .debug_selector(|| "attachment-title".into())
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(t.foreground)
+                    .child(one_line(self.title))
+                    .into_any_element()
             }
         };
         let description = self.description.map(|description| {
@@ -261,5 +268,34 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("attachment-title").is_some());
         assert!(cx.debug_bounds("attachment-description").is_some());
+    }
+
+    /// A done attachment titled `title`, 300px wide.
+    struct Titled(&'static str);
+
+    impl Render for Titled {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(300.)).child(Attachment::new("a", Icon::Image, self.0).description("PNG · 2 KiB"))
+        }
+    }
+
+    /// The title's and the attachment's bounds.
+    fn titled(title: &'static str) -> (gpui::Bounds<gpui::Pixels>, gpui::Bounds<gpui::Pixels>) {
+        let mut app = test_support::app();
+        let (_, cx) = app.add_window_view(move |_, _| Titled(title));
+        cx.run_until_parked();
+        (cx.debug_bounds("attachment-title").expect("drawn"), cx.debug_bounds("attachment").expect("drawn"))
+    }
+
+    /// OpenSpec change `ui-truncate-labels` 2.3: a title holding line
+    /// breaks, too long for the attachment, is one line high and cut
+    /// inside it.
+    #[test]
+    fn a_title_of_several_lines_is_one_line_high_and_cut_inside_the_attachment() {
+        let (one, _) = titled("shot.png");
+        let (many, attachment) =
+            titled("a screenshot of the whole window\nwith a name of several lines\nthat is far too long.png");
+        assert_eq!(many.size.height, one.size.height, "{many:?}");
+        assert!(attachment.contains(&many.origin) && many.right() <= attachment.right(), "{many:?} in {attachment:?}");
     }
 }
