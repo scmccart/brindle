@@ -3,7 +3,7 @@
 AIR extensions (OpenSpec change `agents-air-extensions`, task 1.1), with no
 window.
 
-    capture-air.py --out DIR --version V [--name N] [--old] [--only S1,S2] [--load ID] -- AGENT [ARGS...]
+    capture-air.py --out DIR --version V [--name N] [--old | --declare D] [--only S1,S2] [--load ID] -- AGENT [ARGS...]
 
 Each scenario runs its own agent and writes DIR/N-V-air-SCENARIO.log, N
 defaulting to claude-agent-acp (with --old, `-old-SCENARIO`, declaring what
@@ -15,7 +15,8 @@ Skill) simply don't happen.
 `initialize` carries the change's declaration (design decision 1):
 `_meta.jetbrains.air` version 1 with `diffPatch`, `sessionFailure`,
 `recommendedValue` and `loadReplayEnd`, and ACP's `session.compaction` and
-`session.promptSuggestions`. The scenarios:
+`session.promptSuggestions`. `--declare D` sends a later change's
+declaration instead (one of DECLARATIONS' names). The scenarios:
 
   edit-write   an Edit and a Write approved, then a Write rejected
   plan         plan mode: ExitPlanMode rejected, then approved
@@ -32,8 +33,10 @@ After each, the update kinds and the `_meta.jetbrains.air` keys seen are printed
 
 import json
 import os
+import queue
 import sys
 import tempfile
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import acpclient  # noqa: E402
@@ -55,6 +58,19 @@ AIR = {
     },
     "clientInfo": {"name": "brindle", "version": "0.3.0"},
 }
+
+# `--declare NAME`: the declaration a later change makes, instead of AIR's.
+DECLARATIONS = {"air": AIR}
+
+
+def declaration(capabilities=(), session=None):
+    """AIR's declaration with `capabilities` added to its list and `session`
+    merged into `clientCapabilities.session`."""
+    value = json.loads(json.dumps(AIR))
+    value["clientCapabilities"]["_meta"]["jetbrains"]["air"]["capabilities"] += list(capabilities)
+    value["clientCapabilities"]["session"].update(session or {})
+    return value
+
 
 NOTES = "Shopping list\n- apples\n- bread\n"
 
@@ -136,9 +152,69 @@ def report(client):
     print("  AIR keys:", sorted(keys))
 
 
+class Client(acpclient.Client):
+    """`acpclient.Client` that keeps every answer by id, so a request can be
+    sent while another (a prompt) is out, and keeps each update with its
+    session id."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.answered = {}
+        self.session_updates = []  # (sessionId, update)
+
+    def handle(self, message):
+        if "method" in message and "id" in message:
+            self.requests.append((message["method"], message.get("params")))
+            outcome = self.on_request(message) if self.on_request else None
+            key, value = outcome if outcome else ("error", {"code": -32601, "message": "not here"})
+            self._send({"jsonrpc": "2.0", "id": message["id"], key: value})
+        elif "method" in message:
+            if message["method"] == "session/update":
+                params = message.get("params") or {}
+                update = params.get("update") or {}
+                self.updates.append(update)
+                self.session_updates.append((params.get("sessionId"), update))
+        elif "id" in message:
+            self.answered[message["id"]] = message
+
+    def pump(self, until=None, timeout=240, quiet=None):
+        """Handles messages until `until()` holds (True), `quiet` seconds pass
+        with none (True), or `timeout` ends (True only without `until`)."""
+        deadline = time.time() + timeout
+        last = time.time()
+        while time.time() < deadline:
+            if until is not None and until():
+                return True
+            try:
+                message = self.messages.get(timeout=0.25)
+            except queue.Empty:
+                if quiet is not None and time.time() - last >= quiet:
+                    return True
+                continue
+            if message is None:
+                raise SystemExit("the agent closed its output")
+            last = time.time()
+            self.handle(message)
+        return until is None
+
+    def wait(self, request_id, timeout=240, settle=1.5):
+        if not self.pump(lambda: request_id in self.answered, timeout=timeout):
+            raise SystemExit("timed out")
+        self.pump(quiet=settle, timeout=settle + 60)
+        return self.answered.pop(request_id)
+
+    def notify(self, method, params):
+        self._send({"jsonrpc": "2.0", "method": method, "params": params})
+
+
+def shown(answer):
+    return json.dumps({k: v for k, v in answer.items() if k in ("result", "error")})
+
+
 class Run:
-    def __init__(self, opts, agent, scenario, cwd):
+    def __init__(self, opts, agent, scenario, cwd, declare=None):
         self.opts, self.agent, self.scenario, self.cwd = opts, agent, scenario, cwd
+        self.declare = declare or (OLD if opts["old"] else DECLARATIONS[opts.get("declare") or "air"])
         name = "%s-%s-air-%s%s" % (opts["name"], opts["version"], "old-" if opts["old"] else "", scenario)
         self.log = os.path.join(opts["out"], name + ".log")
         if os.path.exists(self.log):
@@ -147,11 +223,14 @@ class Run:
         self.stderr = os.path.join(opts["out"], "agent-stderr-%s.txt" % name)
         self.client = None
         self.session = None
+        self.turns = []  # (text, first update, end) of each prompt
+        self.init = None
 
     def start(self, mcp=None):
-        self.client = acpclient.Client(self.log, self.agent, self.stderr, on_request=self.answers)
-        answer = self.client.call("initialize", OLD if self.opts["old"] else AIR)
+        self.client = Client(self.log, self.agent, self.stderr, on_request=self.answers)
+        answer = self.client.call("initialize", self.declare)
         print("[%s] agent:" % self.scenario, (answer.get("result") or {}).get("agentInfo"))
+        self.init = answer.get("result") or {}
         return answer
 
     def new(self, mcp=None):
@@ -163,8 +242,16 @@ class Run:
         return new
 
     def prompt(self, text, timeout=420):
-        return self.client.call("session/prompt", {"sessionId": self.session, "prompt": [{"type": "text", "text": text}]},
-                                "prompt %r" % text[:40], settle=6, timeout=timeout)
+        start = len(self.client.updates)
+        answer = self.client.call("session/prompt", {"sessionId": self.session, "prompt": [{"type": "text", "text": text}]},
+                                  "prompt %r" % text[:40], settle=6, timeout=timeout)
+        self.turns.append((text, start, len(self.client.updates)))
+        return answer
+
+    def send_prompt(self, text):
+        """Sends a prompt without waiting; `client.wait` the id it returns."""
+        self.turns.append((text, len(self.client.updates), None))
+        return self.client.request("session/prompt", {"sessionId": self.session, "prompt": [{"type": "text", "text": text}]})
 
     def finish(self):
         report(self.client)
@@ -270,6 +357,12 @@ def suggestion(run):
 
 
 SCENARIOS = ["edit-write", "plan", "mcp-skill", "bash", "compact", "limit", "load", "options", "suggestion"]
+# Run with no --only: the first nine. A later change's scenarios are named.
+DEFAULT = list(SCENARIOS)
+RUNNERS = {"edit-write": edit_write, "plan": plan, "mcp-skill": mcp_skill, "bash": bash, "compact": compact,
+           "options": options, "suggestion": suggestion}
+# A scenario run with another declaration than --declare's: name -> DECLARATIONS key.
+DECLARE_FOR = {}
 
 
 def main():
@@ -280,10 +373,13 @@ def main():
     raw, agent = args[:split], args[split + 1 :]
     opt = lambda name: raw[raw.index(name) + 1] if name in raw else None  # noqa: E731
     opts = {"out": opt("--out"), "version": opt("--version"), "old": "--old" in raw,
-            "name": opt("--name") or "claude-agent-acp"}
-    if not opts["out"] or not opts["version"]:
+            "name": opt("--name") or "claude-agent-acp", "declare": opt("--declare")}
+    if not opts["out"] or not opts["version"] or (opts["declare"] or "air") not in DECLARATIONS:
         sys.exit(__doc__)
-    only = (opt("--only") or ",".join(SCENARIOS)).split(",")
+    only = (opt("--only") or ",".join(DEFAULT)).split(",")
+    unknown = [s for s in only if s not in SCENARIOS]
+    if unknown:
+        sys.exit("unknown scenarios: %s\n\n%s" % (", ".join(unknown), __doc__))
     os.makedirs(opts["out"], exist_ok=True)
     limited = opt("--load")
     for scenario in SCENARIOS:
@@ -291,14 +387,14 @@ def main():
             continue
         cwd = tempfile.mkdtemp(prefix="brindle-capture-air-")
         open(os.path.join(cwd, "notes.txt"), "w").write(NOTES)
-        run = Run(opts, agent, scenario, cwd)
+        declare = DECLARATIONS[DECLARE_FOR[scenario]] if scenario in DECLARE_FOR else None
+        run = Run(opts, agent, scenario, cwd, declare=declare)
         if scenario == "limit":
             limited = limited or limit(run)
         elif scenario == "load":
             load(run, limited)
         else:
-            {"edit-write": edit_write, "plan": plan, "mcp-skill": mcp_skill, "bash": bash, "compact": compact,
-             "options": options, "suggestion": suggestion}[scenario](run)
+            RUNNERS[scenario](run)
 
 
 if __name__ == "__main__":
