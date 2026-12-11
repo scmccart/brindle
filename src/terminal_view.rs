@@ -20,7 +20,6 @@ use gpui::{
 use crate::actions::*;
 use crate::find_bar::{FindBar, LastFind};
 use crate::latency::Latency;
-use crate::pointer_hook::{PointerAction, PointerStep, PointerTarget};
 use crate::terminal::feedback::{FeedbackKind, FeedbackSlot, Phase};
 use crate::terminal::mouse::{self, Button};
 use crate::links;
@@ -116,9 +115,6 @@ struct MouseState {
     modifiers: Modifiers,
     /// A ctrl-press on this link opens it if released over the same link.
     pending_link: Option<Link>,
-    /// A `--press` debug step holds the left button until a `--release`,
-    /// so a `--hover` between them drags.
-    debug_held: bool,
 }
 
 pub struct TerminalView {
@@ -637,46 +633,6 @@ impl TerminalView {
         }
         // Different text may be under the pointer now.
         self.hover(e.position, e.modifiers, true, cx);
-    }
-
-    /// Debug hook for `--hover` / `--click` / `--right-click` / `--press` /
-    /// `--release`: feeds GPUI mouse events for a cell straight to this
-    /// view's handlers. No OS-level input is made.
-    pub fn debug_pointer(&mut self, step: &PointerStep, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(layout) = self.layout.get() else {
-            log::error!("--hover/--click/--right-click/--press/--release: the terminal hasn't been painted yet");
-            return;
-        };
-        let PointerTarget::Cell { col, row } = step.target else { return };
-        let position = layout.cell_center(col, row);
-        let modifiers = step.modifiers;
-        let left = gpui::MouseButton::Left;
-        let down = |button| MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
-        let up = |button| MouseUpEvent { button, position, modifiers, click_count: 1 };
-        match step.action {
-            PointerAction::Hover => {
-                // A drag while a `--press` holds the button.
-                let pressed_button = self.mouse.debug_held.then_some(left);
-                self.mouse_move(&MouseMoveEvent { position, pressed_button, modifiers }, window, cx);
-            }
-            PointerAction::DoubleClick => {}
-            PointerAction::Click(which) => {
-                self.mouse_move(&MouseMoveEvent { position, pressed_button: None, modifiers }, window, cx);
-                self.mouse_down(&down(which.gpui()), window, cx);
-                self.mouse_up(&up(which.gpui()), window, cx);
-            }
-            PointerAction::Press => {
-                self.mouse_move(&MouseMoveEvent { position, pressed_button: None, modifiers }, window, cx);
-                self.mouse_down(&down(left), window, cx);
-                self.mouse.debug_held = true;
-            }
-            PointerAction::Release => {
-                // No move first: a release is its own event, and whatever
-                // it changes must draw its own frame.
-                self.mouse.debug_held = false;
-                self.mouse_up(&up(left), window, cx);
-            }
-        }
     }
 
     /// Starts or ends a selection drag. The grid's pointer shows it

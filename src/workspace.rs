@@ -40,6 +40,7 @@ use crate::agent::{Agent, AttachRefused, OptionRefused};
 use crate::agent::spawn::OpenedBy;
 use crate::config::{Config, Profile, ProfileKey, ProfileKind};
 use crate::ids::TabId;
+use crate::pointer_hook;
 use crate::mark;
 use crate::TabKind;
 use crate::config_edit;
@@ -67,7 +68,6 @@ use crate::terminal::context::Badge;
 use crate::terminal::progress::Progress;
 use crate::terminal::status::State;
 use crate::terminal::{Request99, Terminal, TerminalEvent};
-use crate::pointer_hook::PointerStep;
 use crate::terminal_view::{GridLayout, LinkFailed, SendOutput, TerminalView};
 use crate::theme::Theme;
 use crate::zone_view::{
@@ -2876,14 +2876,17 @@ impl Workspace {
         }
     }
 
-    /// Debug hook for `--hover` / `--click` / `--right-click` / `--press` /
-    /// `--release`: mouse events for a cell of the active terminal, through
-    /// its own handlers.
-    pub fn debug_pointer(&mut self, step: &PointerStep, window: &mut Window, cx: &mut Context<Self>) {
-        match self.active_tab().and_then(|t| t.active_view(cx)) {
-            Some(view) => view.update(cx, |view, cx| view.debug_pointer(step, window, cx)),
-            None => log::error!("--hover/--click/--right-click/--press/--release: no active terminal"),
-        }
+    /// What a pointer step resolves against beside the frame's named
+    /// elements (`pointer_hook::resolve`): the active tab's active zone,
+    /// and the centre of `cell` in its terminal as last painted (`None`
+    /// when no terminal is painted there).
+    pub fn pointer_context(&self, cell: Option<(usize, usize)>, cx: &App) -> (Option<ZoneId>, Option<Point<Pixels>>) {
+        let tab = self.active_tab();
+        let zone = tab.map(|tab| tab.zones.read(cx).active_id());
+        let point = cell
+            .zip(tab.and_then(|tab| tab.active_grid(cx)))
+            .map(|((col, row), grid)| grid.cell_center(col, row));
+        (zone, point)
     }
 
     /// Debug hook for `--find`: searches the active terminal for `query`.
@@ -3026,6 +3029,12 @@ impl Workspace {
         }
         if let Some(input) = self.focused_input(window, cx) {
             out.push_str(&format!("--- input {}\n", input.describe(cx)));
+        }
+        // The last frame's named elements, only in a run that presses one
+        // (`debug-pointer-hook`).
+        if brindle_ui::hit_targets_enabled(cx) {
+            let records = brindle_ui::hit_targets(window, cx);
+            out.push_str(&pointer_hook::hit_lines(records.iter().map(|r| (r.name.as_ref(), r.bounds, r.hidden))));
         }
         out.push_str(&describe_motion(Motion::running(cx)));
         out.push_str(&format!("--- focus {}\n", self.describe_focus(window, cx)));
@@ -3824,6 +3833,9 @@ impl Focusable for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The frame's named elements record themselves as they paint
+        // (`brindle_ui::hit_targets`, on only for a run that presses one).
+        brindle_ui::clear_hit_targets(window, cx);
         let title = self.active_tab().map(|t| t.title.clone()).unwrap_or_default();
         if title != self.last_title {
             window.set_window_title(&title);

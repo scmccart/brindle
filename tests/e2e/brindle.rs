@@ -452,22 +452,25 @@ impl<'a> Run<'a> {
         self
     }
 
-    /// Moves the mouse over a cell of the active terminal, e.g. `ctrl-3,0`
-    /// (Brindle's `--hover`, which uses no OS input).
+    /// Moves the mouse over `pos`, a cell of the active terminal (e.g.
+    /// `ctrl-3,0`) or a named element (`@tab:1`), through the window's own
+    /// input dispatch and hit-testing (Brindle's `--hover`, which uses no OS
+    /// input). A hover's modifiers stay held until a later step changes
+    /// them.
     pub fn hover(mut self, pos: &str) -> Self {
         self.steps.extend(["--hover".to_string(), pos.to_string()]);
         self
     }
 
-    /// Presses the left button on a cell of the active terminal and holds
-    /// it, e.g. `0,0` (`--press`); a [`Run::hover`] then drags.
+    /// Presses the left button on `pos` (e.g. `0,0`) through the window's
+    /// dispatch and holds it (`--press`); a [`Run::hover`] then drags.
     pub fn press(mut self, pos: &str) -> Self {
         self.steps.extend(["--press".to_string(), pos.to_string()]);
         self
     }
 
-    /// Releases the held left button over a cell of the active terminal,
-    /// with no move first (`--release`).
+    /// Moves to `pos` with the held left button and releases it there,
+    /// through the window's dispatch (`--release`).
     pub fn release(mut self, pos: &str) -> Self {
         self.steps.extend(["--release".to_string(), pos.to_string()]);
         self
