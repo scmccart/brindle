@@ -2804,7 +2804,11 @@ fn a_profile_with_a_cwd_starts_without_asking_and_records_its_directory() {
     let asked = f.starts.take_agents();
     assert!(matches!(asked.as_slice(), [NewAgent::Spawn { cwd: None, .. }]), "{asked:?}");
     assert_eq!(f.w.tabs().0, tabs.0 + 1);
-    assert_eq!(f.recent(), [dir.to_string_lossy().into_owned()]);
+    // Recorded in its one spelling: on Windows `canonicalize` gives the
+    // verbatim `\\?\C:\…`, which the store keeps as `C:\…`.
+    let style = crate::terminal::process::LOCAL_PATH_STYLE;
+    let recorded = brindle_term_core::directory::normal_dir(&dir.to_string_lossy(), style);
+    assert_eq!(f.recent(), [recorded]);
 }
 
 // ---- named elements (`debug-pointer-hook`, task 4.4) ----
