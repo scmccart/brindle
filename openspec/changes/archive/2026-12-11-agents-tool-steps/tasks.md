@@ -35,7 +35,7 @@ The reference is pinned at shadcn-ui/ui `c1ead5c92572ce6e95dc7bb3221feaf2b3aa59a
 
 ## 5. Integration
 
-- [ ] 5.1 Update the agent e2e cases (`tests/e2e/cases/agent.rs`) whose waits or dumps assume a tool line after the turn ends or a working row at the end, and add a case that a turn of two tool calls and a reply dumps a `--- steps … open=false` line; verify `BRINDLE_E2E=1 cargo test --test e2e agent` on a debug build under `scripts/with-xvfb`.
+- [x] 5.1 Update the agent e2e cases (`tests/e2e/cases/agent.rs`) whose waits or dumps assume a tool line after the turn ends or a working row at the end, and add a case that a turn of two tool calls and a reply dumps a `--- steps … open=false` line; verify `BRINDLE_E2E=1 cargo test --test e2e agent` on a debug build under `scripts/with-xvfb`.
 - [x] 5.2 Add manual checks to `docs/manual-checks/agents.md`: a tool line's summary sits just after its title in a wide zone, and a sheet opened on a long diff starts at its top; verify the entries name the steps and what to see.
 - [x] 5.3 Run `cargo test --workspace` and `cargo clippy --locked --workspace --all-targets -- -D warnings`; verify both pass.
 
