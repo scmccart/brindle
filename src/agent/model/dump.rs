@@ -647,7 +647,11 @@ impl ChatModel {
             // How many are skills, only when some are (`agents-air-extensions`).
             let skills = self.commands.iter().filter(|command| command.skill.is_some()).count();
             let skills = if skills > 0 { format!(" skills={skills}") } else { String::new() };
-            out.push_str(&format!("--- commands count={}{skills}\n", self.commands.len()));
+            // How many set an option the session has, only when some do
+            // (`agents-air-codex`).
+            let sets = crate::agent::commands::setting_commands(&self.commands, &self.options);
+            let sets = if sets > 0 { format!(" sets={sets}") } else { String::new() };
+            out.push_str(&format!("--- commands count={}{skills}{sets}\n", self.commands.len()));
         }
         for item in self.option_items() {
             let Some(option) = self.options.iter().find(|option| option.id == item.id) else { continue };
@@ -746,7 +750,18 @@ impl ChatModel {
         match entry {
             Entry::User { text, attachments } if attachments.is_empty() => format!("user {text:?}"),
             Entry::User { text, attachments } => format!("user attachments={} {text:?}", attachments.len()),
-            Entry::Agent { text, .. } => format!("agent {text:?}"),
+            // Its phase, and for a commentary step whether its sheet shows
+            // (`agents-air-codex`); an unphased message as before.
+            Entry::Agent { text, phase, .. } => {
+                let phase = phase.map(|phase| format!(" phase={}", phase.name())).unwrap_or_default();
+                let step = if self.commentary_steps.contains(&id) {
+                    let open = if self.sheet == (ZoneSheet::Commentary { entry: id }) { "yes" } else { "no" };
+                    format!(" step=yes open={open}")
+                } else {
+                    String::new()
+                };
+                format!("agent{phase}{step} {text:?}")
+            }
             Entry::Thought { text } => format!("thought open={} {text:?}", self.thought_open(id)),
             // Its whole text on one line, what it is nested under, and
             // whether the sheet shows it (`agents-ui-reference-gaps`).
@@ -1126,6 +1141,37 @@ mod tests {
         );
     }
 
+    /// `agents-air-codex` 4.1 and the spec's "Codex's plan command" and "On
+    /// in the list": the commands line counts the commands that set an
+    /// option, and `/plan`'s completion row ends `(On)` while it holds.
+    #[test]
+    fn the_dump_counts_commands_that_set_an_option() {
+        use crate::agent::transcript::SetsOption;
+        let mut zone = with_lists();
+        let plan = SlashCommand {
+            name: "plan".into(),
+            description: "Plan first".into(),
+            hint: None,
+            skill: None,
+            sets: Some(SetsOption { option: "mode".into(), value: "plan".into(), reset: Some("auto".into()) }),
+        };
+        let compact = SlashCommand { name: "compact".into(), description: "Free up context".into(), hint: None, skill: None, sets: None };
+        zone.feed(&[Event::Commands { commands: vec![plan, compact] }]);
+        let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
+        assert!(wait.contains("--- commands count=2 sets=1\n"), "{wait}");
+        zone.model.typed("/pl", 3, false);
+        let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
+        assert!(wait.contains("/plan    Plan first\n"), "off: {wait}");
+        let mut options = zone.model.options.clone();
+        if let OptionControl::Select { current, .. } = &mut options[0].kind {
+            *current = "plan".into();
+        }
+        zone.feed(&[Event::Options { options }]);
+        zone.model.typed("/pl", 3, false);
+        let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
+        assert!(wait.contains("/plan    Plan first  (On)\n"), "{wait}");
+    }
+
     /// `agents-commands` 4.4: the lists' lines after the notes and before
     /// the entries, the completion's after the prompt line, names escaped;
     /// `--wait-for` sees them too; an agent with neither has no line.
@@ -1189,6 +1235,43 @@ mod tests {
         zone.feed(&[added(4, agent("[f](file:///etc/hosts)"))]);
         let windows = |uri: &str| crate::links::plan(uri, "thishost", true);
         assert!(zone.model.wait_text(&found(&zone.model), &windows, DUMP_NOW).contains("action=refuse:no-drive\n"));
+    }
+
+    /// `agents-air-codex` 3.3 and the spec's "Message phases in the dump":
+    /// a commentary step's line names its phase and whether its sheet
+    /// shows; an answer names its phase; an unphased message is unchanged;
+    /// a commentary that ended its turn is no step.
+    #[test]
+    fn the_dump_names_a_messages_phase_and_a_commentary_step() {
+        use crate::agent::transcript::{MessagePhase, StopReason};
+        let mut zone = Zone::ready();
+        zone.feed(&[
+            added(1, user("go")),
+            turn(TurnState::Working),
+            added(2, Entry::agent_in("Checking.", Some(MessagePhase::Commentary))),
+        ]);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        assert!(dump.contains("--- entry 2 agent phase=commentary step=yes open=no \"Checking.\"\n"), "{dump}");
+        assert!(zone.model.open_sheet(ZoneSheet::Commentary { entry: EntryId(2) }));
+        let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
+        assert!(wait.contains("--- entry 2 agent phase=commentary step=yes open=yes \"Checking.\"\n"), "{wait}");
+        zone.feed(&[added(3, Entry::agent_in("Done.", Some(MessagePhase::FinalAnswer)))]);
+        let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
+        assert!(wait.contains("--- entry 3 agent phase=final_answer \"Done.\"\n"), "{wait}");
+        assert!(wait.contains("--- entry 2 agent phase=commentary step=yes"), "{wait}");
+        // A turn ended on commentary: a message, no step.
+        zone.feed(&[
+            turn(TurnState::Ended { stop: StopReason::EndTurn }),
+            added(4, user("again")),
+            turn(TurnState::Working),
+            added(5, Entry::agent_in("Looking.", Some(MessagePhase::Commentary))),
+            turn(TurnState::Ended { stop: StopReason::Cancelled }),
+            added(6, user("hi")),
+            added(7, agent("Hello!")),
+        ]);
+        let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
+        assert!(wait.contains("--- entry 5 agent phase=commentary \"Looking.\"\n"), "{wait}");
+        assert!(wait.contains("--- entry 7 agent \"Hello!\"\n"), "{wait}");
     }
 
     /// OpenSpec change `agents-ui-reference-gaps`, decision 10: a relayed
@@ -1569,12 +1652,13 @@ mod tests {
         let Entry::Permission { call, title, options, outcome, .. } = permission("npm test") else { unreachable!() };
         let asked = Entry::Permission { call, title, description: Some("Reason: verify".into()), options, outcome };
         let commands = vec![
-            SlashCommand { name: "compact".into(), description: "Free up context".into(), hint: None, skill: None },
+            SlashCommand { name: "compact".into(), description: "Free up context".into(), hint: None, skill: None, sets: None },
             SlashCommand {
                 name: "review".into(),
                 description: "a skill".into(),
                 hint: None,
                 skill: Some(SkillMark { path: "/skills/review.md".into() }),
+                sets: None,
             },
         ];
         let choice = |value: &str, mode: ModeKind| OptionChoice {

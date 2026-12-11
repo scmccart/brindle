@@ -239,6 +239,7 @@ impl AgentShared {
             | Event::Commands { .. }
             | Event::Options { .. }
             | Event::Plan { .. }
+            | Event::PlanAppended { .. }
             | Event::PlanRemoved { .. }
             | Event::Window { .. }
             | Event::Revised { .. }
@@ -280,8 +281,11 @@ impl AgentShared {
             Event::Turn { .. } | Event::Agent { .. } | Event::Conversation { .. } => changes.turn_or_agent = true,
             // The agent's commands and options (`agents-commands`).
             Event::Commands { .. } | Event::Options { .. } => changes.lists_changed = true,
-            // The agent's plans (`agents-plans`).
-            Event::Plan { .. } | Event::PlanRemoved { .. } => changes.plans_changed = true,
+            // The agent's plans (`agents-plans`), grown by appended text
+            // too (`agents-air-codex`).
+            Event::Plan { .. } | Event::PlanAppended { .. } | Event::PlanRemoved { .. } => {
+                changes.plans_changed = true;
+            }
             Event::Trimmed { through, .. } => changes.trimmed(*through),
             // A clear (`agents-clear-rename`) leaves nothing the zone shows:
             // it starts over from the transcript, as after a replay. Only a
@@ -655,6 +659,7 @@ mod tests {
             description: "Free up context".into(),
             hint: Some("<instructions>".into()),
             skill: None,
+            sets: None,
         };
         Event::Commands { commands: vec![compact] }
     }

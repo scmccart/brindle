@@ -28,7 +28,9 @@
 //!   ([`ToolItemForm::Patched`], or [`ToolItemForm::Unavailable`] when
 //!   unread), a permission's presentation, a tool call's hint, an option's
 //!   recommendation and a choice's efforts and mode kind, a command's
-//!   skill, a session info update's failure, replay end and predicted
+//!   skill and (`agents-air-codex`) the option it sets, an agent chunk's
+//!   phase, a Markdown plan update's appended text ([`PlanChange::Append`],
+//!   or unreadable), a session info update's failure, replay end and predicted
 //!   prompt, a compaction's facts, and the prompt answer's failure
 //!   ([`Answered`]). `prompt_suggestions_update` is read by hand
 //!   ([`standard_suggestion`]), since the crate's type is behind a feature
@@ -65,7 +67,8 @@ use brindle_transcript::{
     PermissionKind, RAW_LIMIT, SessionOption, SlashCommand, StopReason, ToolKind, ToolStatus, clean,
 };
 
-use crate::acp::air::{self, AirRecord};
+use crate::acp::air::{self, AirRecord, CommandAction};
+use brindle_transcript::SetsOption;
 use crate::acp::envelope::{BadParams, Id, RpcError};
 use crate::acp::limits::{MAX_CITATION_TEXT, MAX_CITATION_URI};
 use crate::acp::patch::MAX_PATCH;
@@ -452,7 +455,15 @@ pub fn session_update(mut params: Value) -> Result<SessionUpdate, BadParams> {
         .to_owned();
     let update = match kind.as_str() {
         "user_message_chunk" => Update::UserChunk(chunk(update)?),
-        "agent_message_chunk" => Update::AgentChunk(chunk(update)?),
+        "agent_message_chunk" => {
+            // AIR's message phase (`agents-air-codex`, decision 2): an
+            // unknown or unreadable one costs only the phase.
+            let phase = update.get("_meta").and_then(|meta| air::message_phase(meta).read());
+            Update::AgentChunk {
+                content: chunk(update)?,
+                phase,
+            }
+        }
         "agent_thought_chunk" => Update::ThoughtChunk(chunk(update)?),
         "tool_call" => Update::ToolCall(tool_call(update)?),
         "tool_call_update" => Update::ToolChanged(tool_change(update)?),
@@ -608,24 +619,38 @@ fn plan_update(update: &Value) -> PlanChange {
             }
             None => unreadable("it has no entries"),
         },
-        Some("markdown") => match plan.get("content").and_then(Value::as_str) {
-            Some(text) => PlanChange::Set {
-                plan: Plan {
-                    id,
-                    body: PlanBody::Markdown {
-                        text: text.to_owned(),
-                        path: plan.get("path").and_then(Value::as_str).map(str::to_owned),
-                        cut: false,
-                    },
-                },
-                unreadable: 0,
-            },
-            None => unreadable("it has no text"),
+        // AIR's appended text (`agents-air-codex`, decision 6), on the
+        // update beside the plan: the plan's own empty `content` is never
+        // read as the plan emptied.
+        Some("markdown") => match update.get("_meta").map_or(AirRecord::Absent, air::plan_delta) {
+            AirRecord::Read(text) => PlanChange::Append { id, text },
+            AirRecord::Unread { .. } => unreadable("its appended text"),
+            AirRecord::Absent => markdown_plan(plan, id),
         },
         Some(other) => PlanChange::Unreadable {
             what: format!("its type {other:?}"),
         },
         None => unreadable("it has no type"),
+    }
+}
+
+/// A Markdown plan sent whole.
+fn markdown_plan(plan: &Value, id: String) -> PlanChange {
+    match plan.get("content").and_then(Value::as_str) {
+        Some(text) => PlanChange::Set {
+            plan: Plan {
+                id,
+                body: PlanBody::Markdown {
+                    text: text.to_owned(),
+                    path: plan.get("path").and_then(Value::as_str).map(str::to_owned),
+                    cut: false,
+                },
+            },
+            unreadable: 0,
+        },
+        None => PlanChange::Unreadable {
+            what: "it has no text".into(),
+        },
     }
 }
 
@@ -1472,6 +1497,16 @@ fn commands(update: &Value) -> Result<Update, BadParams> {
                     .map(str::to_owned),
                 // AIR's command kind (`agents-air-extensions`, decision 9).
                 skill: item.get("_meta").and_then(|meta| air::command_skill(meta).read()),
+                // AIR's command action (`agents-air-codex`, decision 5):
+                // only an option's change is kept.
+                sets: item.get("_meta").and_then(|meta| match air::command_action(meta).read() {
+                    Some(CommandAction::SetOption { config, value, reset }) => Some(SetsOption {
+                        option: config,
+                        value,
+                        reset,
+                    }),
+                    Some(CommandAction::PrefixPrompt) | None => None,
+                }),
             }),
             (None, _) | (_, None) => unreadable += 1,
         }
@@ -1562,7 +1597,7 @@ fn cost_form(cost: &Value) -> Option<CostForm> {
 mod tests {
     use std::collections::HashMap;
 
-    use brindle_transcript::{ChoiceEfforts, ModeKind, SkillMark, ToolHint};
+    use brindle_transcript::{ChoiceEfforts, MessagePhase, ModeKind, SkillMark, ToolHint};
 
     use crate::acp::air::Presentation;
     use crate::acp::limits::MAX_SUGGESTION;
@@ -1902,7 +1937,7 @@ mod tests {
         assert_eq!(
             link(json!({"type": "resource_link", "uri": "https://docs.rs/serde", "name": "serde\u{1b}",
                 "title": "serde - Rust", "description": long, "mimeType": "text/html", "size": 12})),
-            Ok(Update::AgentChunk(Content::Link {
+            Ok(agent_chunk(Content::Link {
                 uri: "https://docs.rs/serde".into(),
                 name: "serde\u{fffd}".into(),
                 title: Some("serde - Rust".into()),
@@ -1911,7 +1946,7 @@ mod tests {
         );
         assert_eq!(
             link(json!({"type": "resource_link", "uri": "file:///n.md", "name": "n.md"})),
-            Ok(Update::AgentChunk(Content::Link {
+            Ok(agent_chunk(Content::Link {
                 uri: "file:///n.md".into(),
                 name: "n.md".into(),
                 title: None,
@@ -1920,7 +1955,92 @@ mod tests {
         );
         assert_eq!(
             link(json!({"type": "resource_link", "uri": " ", "name": "n"})),
-            Ok(Update::AgentChunk(Content::Other(ContentKind::ResourceLink)))
+            Ok(agent_chunk(Content::Other(ContentKind::ResourceLink)))
+        );
+    }
+
+    /// An agent chunk with no phase.
+    fn agent_chunk(content: Content) -> Update {
+        Update::AgentChunk { content, phase: None }
+    }
+
+    /// An agent chunk's phase is read from its AIR record; an unknown one,
+    /// another record version or none gives no phase, and the text is kept
+    /// (`agents-air-codex`, decision 2).
+    #[test]
+    fn an_agent_chunk_keeps_its_phase() {
+        let chunk = |meta: Value| {
+            session_update(json!({"sessionId": "s", "update": {"sessionUpdate": "agent_message_chunk",
+                "messageId": "m1", "content": {"type": "text", "text": "Hi"}, "_meta": meta}}))
+            .map(|u| u.update)
+        };
+        let text = || Content::Text("Hi".into());
+        assert_eq!(
+            chunk(json!({"jetbrains": {"air": {"version": 1, "phase": "commentary"}}})),
+            Ok(Update::AgentChunk { content: text(), phase: Some(MessagePhase::Commentary) })
+        );
+        assert_eq!(
+            chunk(json!({"jetbrains": {"air": {"version": 1, "phase": "final_answer"}}})),
+            Ok(Update::AgentChunk { content: text(), phase: Some(MessagePhase::FinalAnswer) })
+        );
+        for meta in [
+            json!({"jetbrains": {"air": {"version": 1, "phase": "summary"}}}),
+            json!({"jetbrains": {"air": {"version": 2, "phase": "commentary"}}}),
+            json!({"codex": {"phase": "commentary"}}),
+            json!(null),
+        ] {
+            assert_eq!(chunk(meta.clone()), Ok(agent_chunk(text())), "{meta}");
+        }
+    }
+
+    /// A Markdown plan update with AIR's `contentDelta` appends; one whose
+    /// delta can't be read is unreadable, never the plan emptied
+    /// (`agents-air-codex`, decision 6).
+    #[test]
+    fn a_markdown_plan_update_with_a_delta_appends() {
+        let update = |meta: Value| {
+            plan_update(&json!({"sessionUpdate": "plan_update",
+                "plan": {"type": "markdown", "planId": "p1", "content": ""}, "_meta": meta}))
+        };
+        assert_eq!(
+            update(json!({"jetbrains": {"air": {"version": 1, "contentDelta": "\n2. Fix it."}}})),
+            PlanChange::Append { id: "p1".into(), text: "\n2. Fix it.".into() }
+        );
+        assert_eq!(
+            update(json!({"jetbrains": {"air": {"version": 1, "contentDelta": 3}}})),
+            PlanChange::Unreadable { what: "its appended text".into() }
+        );
+        assert!(matches!(update(json!({})), PlanChange::Set { .. }));
+    }
+
+    /// `/plan`'s `setConfigOption` is kept as the option it sets; `/goal`'s
+    /// `prefixPrompt` isn't (`agents-air-codex`, decision 5).
+    #[test]
+    fn a_command_keeps_the_option_it_sets() {
+        let update = json!({"availableCommands": [
+            {"name": "plan", "description": "Turn plan mode on.", "input": null, "_meta": {"jetbrains": {"air":
+                {"version": 1, "commandAction": {"kind": "setConfigOption", "configId": "collaboration_mode",
+                    "value": "plan", "resetValue": "default", "presentation": "state"}}}}},
+            {"name": "goal", "description": "Set a goal.", "_meta": {"jetbrains": {"air":
+                {"version": 1, "commandAction": {"kind": "prefixPrompt", "presentation": "state"}}}}},
+            {"name": "odd", "description": "Odd.", "_meta": {"jetbrains": {"air":
+                {"version": 1, "commandAction": {"kind": "openPanel"}}}}},
+        ]});
+        let Ok(Update::Commands { commands, unreadable: 0 }) = commands(&update) else {
+            panic!("not commands");
+        };
+        let sets: Vec<Option<SetsOption>> = commands.into_iter().map(|command| command.sets).collect();
+        assert_eq!(
+            sets,
+            [
+                Some(SetsOption {
+                    option: "collaboration_mode".into(),
+                    value: "plan".into(),
+                    reset: Some("default".into()),
+                }),
+                None,
+                None,
+            ]
         );
     }
 
@@ -1933,7 +2053,7 @@ mod tests {
         }));
         assert_eq!(
             update.map(|u| u.update),
-            Ok(Update::AgentChunk(Content::Other(ContentKind::Image)))
+            Ok(agent_chunk(Content::Other(ContentKind::Image)))
         );
     }
 
@@ -2373,18 +2493,21 @@ mod tests {
                     description: "Compacts".into(),
                     hint: Some("<instructions>".into()),
                     skill: None,
+                    sets: None,
                 },
                 SlashCommand {
                     name: "review".into(),
                     description: "Reviews".into(),
                     hint: None,
                     skill: None,
+                    sets: None,
                 },
                 SlashCommand {
                     name: "odd".into(),
                     description: "Odd input".into(),
                     hint: None,
                     skill: None,
+                    sets: None,
                 },
             ]
         );
@@ -3338,9 +3461,9 @@ mod tests {
                 if let Decoded::Update(update) = line {
                     seen.push(match update {
                         Update::UserChunk(_) => "user",
-                        Update::AgentChunk(Content::Text(_)) => "agent text",
-                        Update::AgentChunk(Content::Other(_)) => "agent other",
-                        Update::AgentChunk(Content::Link { .. }) => "agent link",
+                        Update::AgentChunk { content: Content::Text(_), .. } => "agent text",
+                        Update::AgentChunk { content: Content::Other(_), .. } => "agent other",
+                        Update::AgentChunk { content: Content::Link { .. }, .. } => "agent link",
                         Update::ThoughtChunk(_) => "thought",
                         Update::ToolCall(_) => "tool call",
                         Update::ToolChanged(_) => "tool changed",
@@ -3436,7 +3559,7 @@ mod tests {
                 Some(map)
             }
             Update::UserChunk(_)
-            | Update::AgentChunk(_)
+            | Update::AgentChunk { .. }
             | Update::ThoughtChunk(_)
             | Update::ToolCall(_)
             | Update::ToolChanged(_)

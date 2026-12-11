@@ -19,7 +19,7 @@
 
 use brindle_transcript::{
     ChoiceEfforts, CompactionFacts, CompactionTrigger, Failure, FailureAction, FailureCategory,
-    ModeKind, Severity, SkillMark, ToolHint,
+    MessagePhase, ModeKind, Severity, SkillMark, ToolHint,
 };
 use brindle_remote_protocol::serde_json::{Map, Value};
 
@@ -425,6 +425,77 @@ pub fn command_skill(meta: &Value) -> AirRecord<SkillMark> {
     }
 }
 
+/// What a slash command does beside being sent (OpenSpec change
+/// `agents-air-codex`, decision 5): set one of the session's options, or
+/// stand in front of the prompt. The action's `presentation` isn't kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommandAction {
+    /// `setConfigOption`: set option `config` to `value`, or to `reset`
+    /// when it already holds `value`.
+    SetOption {
+        config: String,
+        value: String,
+        reset: Option<String>,
+    },
+    /// `prefixPrompt`: the command is the start of a prompt.
+    PrefixPrompt,
+}
+
+/// An agent message chunk's phase (`agents-air-codex`, decision 2):
+/// `commentary` or `final_answer`; any other value is unread.
+pub fn message_phase(meta: &Value) -> AirRecord<MessagePhase> {
+    match record(meta, "phase") {
+        AirRecord::Read(Value::String(phase)) => match phase.as_str() {
+            "commentary" => AirRecord::Read(MessagePhase::Commentary),
+            "final_answer" => AirRecord::Read(MessagePhase::FinalAnswer),
+            _ => AirRecord::malformed("phase"),
+        },
+        AirRecord::Read(_) => AirRecord::malformed("phase"),
+        AirRecord::Absent => AirRecord::Absent,
+        AirRecord::Unread { why } => AirRecord::Unread { why },
+    }
+}
+
+/// A slash command's action (`agents-air-codex`, decision 5): a
+/// `setConfigOption` with its `configId` and `value` (strings) and an
+/// optional `resetValue`, or a `prefixPrompt`. Another kind, or a
+/// `setConfigOption` missing what it needs, is unread.
+pub fn command_action(meta: &Value) -> AirRecord<CommandAction> {
+    let object = match record(meta, "commandAction") {
+        AirRecord::Read(Value::Object(object)) => object,
+        AirRecord::Read(_) => return AirRecord::malformed("commandAction"),
+        AirRecord::Absent => return AirRecord::Absent,
+        AirRecord::Unread { why } => return AirRecord::Unread { why },
+    };
+    match object.get("kind").and_then(Value::as_str) {
+        Some("setConfigOption") => {
+            let config = object.get("configId").and_then(Value::as_str);
+            let value = object.get("value").and_then(Value::as_str);
+            match (config, value, optional_string(object, "resetValue")) {
+                (Some(config), Some(value), Ok(reset)) => AirRecord::Read(CommandAction::SetOption {
+                    config: config.to_owned(),
+                    value: value.to_owned(),
+                    reset,
+                }),
+                _ => AirRecord::malformed("setConfigOption"),
+            }
+        }
+        Some("prefixPrompt") => AirRecord::Read(CommandAction::PrefixPrompt),
+        Some(_) | None => AirRecord::malformed("commandAction kind"),
+    }
+}
+
+/// A Markdown plan update's appended text (`agents-air-codex`, decision
+/// 6): the update's `contentDelta`, a string.
+pub fn plan_delta(meta: &Value) -> AirRecord<String> {
+    match record(meta, "contentDelta") {
+        AirRecord::Read(Value::String(text)) => AirRecord::Read(text.clone()),
+        AirRecord::Read(_) => AirRecord::malformed("contentDelta"),
+        AirRecord::Absent => AirRecord::Absent,
+        AirRecord::Unread { why } => AirRecord::Unread { why },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use brindle_remote_protocol::serde_json::{self, json};
@@ -763,6 +834,104 @@ mod tests {
         assert_eq!(why(command_skill(&air_v2(json!({"kind": "skill", "skillPath": "p"})))), NAMESPACE);
     }
 
+    #[test]
+    fn a_message_phase_is_commentary_or_the_final_answer() {
+        let read = |phase: Value| message_phase(&air(json!({"phase": phase})));
+        assert_eq!(read(json!("commentary")), AirRecord::Read(MessagePhase::Commentary));
+        assert_eq!(read(json!("final_answer")), AirRecord::Read(MessagePhase::FinalAnswer));
+        assert!(malformed(read(json!("summary"))));
+        assert!(malformed(read(json!(1))));
+        assert!(malformed(read(Value::Null)));
+        assert_eq!(message_phase(&air(json!({}))), AirRecord::Absent);
+        assert_eq!(message_phase(&json!({"codex": {"phase": "commentary"}})), AirRecord::Absent);
+        assert_eq!(why(message_phase(&air_v2(json!({"phase": "commentary"})))), NAMESPACE);
+    }
+
+    #[test]
+    fn a_command_action_sets_an_option_or_prefixes_a_prompt() {
+        let read = |action: Value| command_action(&air(json!({"commandAction": action})));
+        assert_eq!(
+            read(json!({"kind": "setConfigOption", "configId": "collaboration_mode", "value": "plan",
+                "resetValue": "default", "presentation": "state", "x": 1})),
+            AirRecord::Read(CommandAction::SetOption {
+                config: "collaboration_mode".into(),
+                value: "plan".into(),
+                reset: Some("default".into()),
+            })
+        );
+        assert_eq!(
+            read(json!({"kind": "setConfigOption", "configId": "c", "value": "v"})),
+            AirRecord::Read(CommandAction::SetOption {
+                config: "c".into(),
+                value: "v".into(),
+                reset: None,
+            })
+        );
+        assert_eq!(
+            read(json!({"kind": "prefixPrompt", "presentation": "state"})),
+            AirRecord::Read(CommandAction::PrefixPrompt)
+        );
+        assert!(malformed(read(json!({"kind": "openPanel"}))));
+        assert!(malformed(read(json!({"configId": "c", "value": "v"}))));
+        assert!(malformed(read(json!({"kind": "setConfigOption", "value": "v"}))));
+        assert!(malformed(read(json!({"kind": "setConfigOption", "configId": "c", "value": 1}))));
+        assert!(malformed(read(json!({"kind": "setConfigOption", "configId": "c", "value": "v", "resetValue": 2}))));
+        assert!(malformed(read(json!("setConfigOption"))));
+        assert_eq!(command_action(&air(json!({}))), AirRecord::Absent);
+        assert_eq!(why(command_action(&air_v2(json!({"commandAction": {"kind": "prefixPrompt"}})))), NAMESPACE);
+    }
+
+    #[test]
+    fn a_plan_delta_is_a_string() {
+        assert_eq!(
+            plan_delta(&air(json!({"contentDelta": "\n2. Fix it."}))),
+            AirRecord::Read("\n2. Fix it.".into())
+        );
+        assert_eq!(plan_delta(&air(json!({"contentDelta": ""}))), AirRecord::Read(String::new()));
+        assert!(malformed(plan_delta(&air(json!({"contentDelta": ["x"]})))));
+        assert!(malformed(plan_delta(&air(json!({"contentDelta": null})))));
+        assert_eq!(plan_delta(&air(json!({}))), AirRecord::Absent);
+        assert_eq!(why(plan_delta(&air_v2(json!({"contentDelta": "x"})))), NAMESPACE);
+    }
+
+    /// Codex's AIR captures (`agents-air-codex`): every agent chunk has a
+    /// phase, `/plan` sets `collaboration_mode` and `/goal` prefixes, and a
+    /// streamed plan's later updates carry their appended text.
+    #[test]
+    fn codexs_captures_records_read() {
+        let logs: [&[u8]; 4] = [
+            include_bytes!("../../tests/fixtures/acp/codex-acp-2.13.0-air-bash.log"),
+            include_bytes!("../../tests/fixtures/acp/codex-acp-2.13.0-air-options.log"),
+            include_bytes!("../../tests/fixtures/acp/codex-acp-2.13.0-air-plan-stream.log"),
+            include_bytes!("../../tests/fixtures/acp/codex-acp-2.13.0-air-load-phases-load.log"),
+        ];
+        let mut metas = Vec::new();
+        for log in logs {
+            for line in log.split(|b| *b == b'\n') {
+                let Some(body) = line.strip_prefix(b"a>c\t") else { continue };
+                let Ok(message) = serde_json::from_slice::<Value>(body) else { continue };
+                collect_metas(&message, &mut metas);
+            }
+        }
+        let count = |read: &dyn Fn(&Value) -> bool| metas.iter().filter(|meta| read(meta)).count();
+        assert!(count(&|meta| message_phase(meta).read() == Some(MessagePhase::Commentary)) > 0);
+        assert!(count(&|meta| message_phase(meta).read() == Some(MessagePhase::FinalAnswer)) > 0);
+        assert!(count(&|meta| command_action(meta).read() == Some(CommandAction::PrefixPrompt)) > 0);
+        assert!(
+            count(&|meta| matches!(
+                command_action(meta),
+                AirRecord::Read(CommandAction::SetOption { ref config, .. }) if config == "collaboration_mode"
+            )) > 0
+        );
+        assert_eq!(count(&|meta| plan_delta(meta).read().is_some()), 6);
+        let unread = |record: AirRecord<()>| matches!(record, AirRecord::Unread { .. });
+        for meta in &metas {
+            assert!(!unread(why(message_phase(meta))), "{meta}");
+            assert!(!unread(why(command_action(meta))), "{meta}");
+            assert!(!unread(why(plan_delta(meta))), "{meta}");
+        }
+    }
+
     /// The `_meta` values the AIR captures carried, each through every
     /// reader: the records the design notes as captured read.
     #[test]
@@ -833,12 +1002,13 @@ mod tests {
         }
     }
 
-    const KEYS: [&str; 30] = [
+    const KEYS: [&str; 36] = [
         "jetbrains", "air", "version", "diffPatch", "format", "text", "permission", "title",
         "description", "recommendedValue", "reasoningEfforts", "values", "recommended",
         "sessionFailure", "id", "revision", "category", "severity", "actions", "contextCompaction",
         "trigger", "preTokens", "durationMs", "loadReplayEnd", "promptSuggestions", "suggestions",
-        "commandTitle", "mcp", "kind", "skillPath",
+        "commandTitle", "mcp", "kind", "skillPath", "phase", "commandAction", "configId", "value",
+        "resetValue", "contentDelta",
     ];
 
     /// Arbitrary JSON, its keys mostly the readers' own.
@@ -848,7 +1018,10 @@ mod tests {
             1 => json!(rng.below(3) == 0),
             2 => json!(rng.below(4) as i64 - 1),
             3 => json!(rng.below(1000) as f64 / 7.0 - 3.0),
-            4 => json!(["git_patch", "skill", "", "error", "limit", "retry", "é"][rng.below(7)]),
+            4 => json!(
+                ["git_patch", "skill", "", "error", "limit", "retry", "é", "commentary", "setConfigOption", "prefixPrompt"]
+                    [rng.below(10)]
+            ),
             5 => json!(1),
             6 | 7 => {
                 let mut object = Map::new();
@@ -885,6 +1058,9 @@ mod tests {
             let _ = tool_hint(&meta);
             let _ = mode_kind(&meta);
             let _ = command_skill(&meta);
+            let _ = message_phase(&meta);
+            let _ = command_action(&meta);
+            let _ = plan_delta(&meta);
         }
     }
 }

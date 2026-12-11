@@ -9,11 +9,11 @@
 
 use brindle_transcript::{
     Event, ItemStatus, MAX_PATH, MAX_PLAN_ITEMS, NoticeLevel, NoticeWeight, PLAN_ITEM_TEXT, PLAN_TEXT,
-    PLANS_LIMIT, Plan, PlanBody, PlanItem, Priority, clean,
+    PLANS_LIMIT, Plan, PlanBody, PlanItem, Priority, chunks, clean,
 };
 
 use crate::acp::forms::PlanChange;
-use crate::acp::limits::{MAX_PLAN_ID, MAX_PLAN_NAME};
+use crate::acp::limits::{MAX_PLAN_ID, MAX_PLAN_NAME, MAX_UNPLACED_PLANS};
 
 use super::text::cut_at;
 use super::{Moment, Phase, Refused, Replay, ReplayEnd, Step};
@@ -23,6 +23,7 @@ impl Step<'_> {
     pub(super) fn plan_change(&mut self, change: PlanChange) {
         match change {
             PlanChange::Set { plan, unreadable } => self.agent_plan(plan, unreadable),
+            PlanChange::Append { id, text } => self.agent_appended(id, &text),
             PlanChange::Removed { id } => self.agent_removed_plan(&id),
             PlanChange::Unreadable { what } => {
                 if !self.muted() {
@@ -78,6 +79,7 @@ impl Step<'_> {
             return;
         }
         self.s.dismissed.remove(&plan.id);
+        self.s.unplaced.remove(&plan.id);
         let kept = match &plan.body {
             PlanBody::Items { items, .. } => Some(items.len()),
             PlanBody::Markdown { .. } => None,
@@ -105,12 +107,114 @@ impl Step<'_> {
         }
     }
 
+    /// Text the agent appended to its Markdown plan `id` (OpenSpec change
+    /// `agents-air-codex`, decision 6), cleaned as plan text is:
+    /// - to a held Markdown plan: kept up to [`PLAN_TEXT`], the rest dropped
+    ///   and the plan marked `cut` (appends after a cut add nothing), and
+    ///   sent as [`Event::PlanAppended`] in [`TEXT_CHUNK`] pieces. One that
+    ///   would take the session's plans past [`PLANS_LIMIT`] isn't kept: the
+    ///   plan is marked cut when that fits, so the notice is said once;
+    /// - to a dismissed Markdown plan: appended to its record, which then
+    ///   differs, so the plan comes back whole ([`Step::agent_plan`]);
+    /// - anywhere else (no such plan, or a checklist): nothing is kept, and
+    ///   a warning notice says so, once per id until a whole plan of that
+    ///   id is kept or removed (`AgentSession::unplaced`).
+    ///
+    /// Applied during a muted replay as any plan is; its notices aren't
+    /// written then.
+    fn agent_appended(&mut self, id: String, text: &str) {
+        let held = match self.s.transcript.plan(&id).map(|plan| &plan.body) {
+            Some(PlanBody::Markdown { text: held, path, cut }) => Some((held.clone(), path.clone(), *cut)),
+            Some(PlanBody::Items { .. }) | None => None,
+        };
+        let Some((held, path, cut)) = held else {
+            return match self.s.dismissed.get(&id).map(|plan| &plan.body) {
+                Some(PlanBody::Markdown { text: before, path, cut }) => {
+                    let grown = Plan {
+                        id: id.clone(),
+                        body: PlanBody::Markdown {
+                            text: format!("{before}{}", cleaned_within(text, PLAN_TEXT).0),
+                            path: path.clone(),
+                            cut: *cut,
+                        },
+                    };
+                    self.agent_plan(grown, 0);
+                }
+                Some(PlanBody::Items { .. }) | None => {
+                    // Said once per id (decision 6), not once per delta.
+                    if !self.muted() && !self.s.unplaced.contains(&id) {
+                        self.notice(
+                            NoticeLevel::Warning, NoticeWeight::Normal,
+                            "the agent sent plan text Brindle couldn't place: it has no such Markdown plan".into(),
+                        );
+                        if id.len() <= MAX_PLAN_ID && self.s.unplaced.len() < MAX_UNPLACED_PLANS {
+                            self.s.unplaced.insert(id);
+                        }
+                    }
+                }
+            };
+        };
+        if cut {
+            return;
+        }
+        let (kept, was_cut) = cleaned_within(text, PLAN_TEXT.saturating_sub(held.len()));
+        if kept.is_empty() && !was_cut {
+            return;
+        }
+        let others: usize = self
+            .s
+            .transcript
+            .plans()
+            .iter()
+            .chain(self.s.dismissed.values())
+            .filter(|other| other.id != id)
+            .map(plan_len)
+            .sum();
+        let grown = |text: String, cut: bool| Plan {
+            id: id.clone(),
+            body: PlanBody::Markdown { text, path: path.clone(), cut },
+        };
+        if others.saturating_add(plan_len(&grown(format!("{held}{kept}"), was_cut))) > PLANS_LIMIT {
+            if !self.muted() {
+                self.notice(
+                    NoticeLevel::Warning, NoticeWeight::Normal,
+                    format!(
+                        "the agent's plan text wasn't kept: the session's plans are at their limit of {} MiB",
+                        PLANS_LIMIT / (1024 * 1024)
+                    ),
+                );
+            }
+            // Marked cut when that fits, so the appends after it add
+            // nothing and the notice isn't said again.
+            if others.saturating_add(plan_len(&grown(held, true))) <= PLANS_LIMIT {
+                self.emit(Event::PlanAppended { id, text: String::new(), cut: true });
+            }
+            return;
+        }
+        let pieces: Vec<&str> = chunks(&kept).collect();
+        let last = pieces.len().saturating_sub(1);
+        for (at, piece) in pieces.into_iter().enumerate() {
+            self.emit(Event::PlanAppended {
+                id: id.clone(),
+                text: piece.to_owned(),
+                cut: was_cut && at == last,
+            });
+        }
+        if was_cut && !self.muted() {
+            self.notice(
+                NoticeLevel::Warning, NoticeWeight::Normal,
+                format!("the agent's plan: its text is cut at {} KiB", PLAN_TEXT / 1024),
+            );
+        }
+    }
+
     /// The agent removed plan `id` (v1's `plan` with no entries removes
     /// the unnamed one): its `PlanRemoved` when the session holds it, and
     /// its dismissed record goes either way. One the session doesn't hold
     /// changes nothing else, as ACP asks.
     fn agent_removed_plan(&mut self, id: &str) {
         self.s.dismissed.remove(id);
+        self.s.unplaced.remove(id);
         if self.s.transcript.plan(id).is_some() {
             self.emit(Event::PlanRemoved { id: id.to_owned() });
         }
@@ -142,6 +246,7 @@ impl Step<'_> {
     /// conversation's, so every plan goes, a `PlanRemoved` each.
     pub(super) fn drop_plans(&mut self) {
         self.s.dismissed.clear();
+        self.s.unplaced.clear();
         let ids: Vec<String> = self.s.transcript.plans().iter().map(|plan| plan.id.clone()).collect();
         for id in ids {
             self.emit(Event::PlanRemoved { id });
@@ -231,7 +336,7 @@ fn cleaned_within(text: &str, limit: usize) -> (String, bool) {
 #[cfg(test)]
 mod tests {
     use brindle_remote_protocol::serde_json::{Value, json};
-    use brindle_transcript::Continuation;
+    use brindle_transcript::{Continuation, TEXT_CHUNK};
 
     use super::super::harness::*;
     use super::super::*;
@@ -628,6 +733,152 @@ mod tests {
         let out = agent.feed(&result(id, json!(null)));
         assert!(!out.events.iter().any(|event| matches!(event, Event::PlanRemoved { .. })));
         assert_eq!(ids(&agent), [""]);
+    }
+
+    // --- appended plan text (`agents-air-codex`, decision 6) --------------
+
+    /// A Markdown plan update carrying AIR's `contentDelta`, its own text
+    /// empty, as Codex sends it.
+    fn delta(id: &str, text: &str) -> String {
+        update(json!({"sessionUpdate": "plan_update",
+            "plan": {"type": "markdown", "planId": id, "content": ""},
+            "_meta": {"jetbrains": {"air": {"version": 1, "contentDelta": text}}}}))
+    }
+
+    fn markdown_text(agent: &Agent, id: &str) -> Option<(String, bool)> {
+        match &agent.s.transcript().plan(id)?.body {
+            PlanBody::Markdown { text, cut, .. } => Some((text.clone(), *cut)),
+            PlanBody::Items { .. } => None,
+        }
+    }
+
+    #[test]
+    fn appended_text_grows_the_held_plan_and_clients_get_it_alone() {
+        let mut agent = Agent::ready();
+        agent.feed(&markdown("p1", "1. Read it.", Some("/p/PLAN.md")));
+        let out = agent.feed(&delta("p1", "\n2. Fix it."));
+        assert_eq!(
+            out.events,
+            [Event::PlanAppended { id: "p1".into(), text: "\n2. Fix it.".into(), cut: false }]
+        );
+        assert_eq!(markdown_text(&agent, "p1"), Some(("1. Read it.\n2. Fix it.".into(), false)));
+        assert!(matches!(&agent.s.transcript().plan("p1").map(|plan| &plan.body),
+            Some(PlanBody::Markdown { path: Some(path), .. }) if path == "/p/PLAN.md"));
+        // An empty delta sends nothing.
+        assert!(agent.feed(&delta("p1", "")).events.is_empty());
+        // The whole plan again replaces it.
+        let out = agent.feed(&markdown("p1", "1. Read it.\n2. Fix it well.", None));
+        assert_eq!(shape(&out.events), ["plan"]);
+        assert_eq!(markdown_text(&agent, "p1"), Some(("1. Read it.\n2. Fix it well.".into(), false)));
+        assert!(agent.notices().is_empty(), "{:?}", agent.notices());
+    }
+
+    #[test]
+    fn appended_text_is_cleaned_sent_in_pieces_and_cut_at_the_plan_bound() {
+        let mut agent = Agent::ready();
+        agent.feed(&markdown("p1", "start", None));
+        // Cleaned, and within one event: the plan's bound is a piece's.
+        const _: () = assert!(PLAN_TEXT <= TEXT_CHUNK);
+        let long = format!("bell\u{7}{}", "x".repeat(PLAN_TEXT / 2));
+        let out = agent.feed(&delta("p1", &long));
+        assert_eq!(shape(&out.events), ["plan appended"]);
+        assert!(out.events.iter().all(|event| event.encoded_len() <= brindle_transcript::MAX_EVENT));
+        let (text, cut) = markdown_text(&agent, "p1").expect("held");
+        assert!(text.starts_with("startbell\u{FFFD}") && !cut);
+        // Past `PLAN_TEXT`: what fits is kept, the plan marked cut, one
+        // notice; later text adds nothing.
+        let out = agent.feed(&delta("p1", &"y".repeat(PLAN_TEXT)));
+        let last = out.events.iter().rev().find(|event| matches!(event, Event::PlanAppended { .. }));
+        assert!(matches!(last, Some(Event::PlanAppended { cut: true, .. })), "{:?}", shape(&out.events));
+        let (text, cut) = markdown_text(&agent, "p1").expect("held");
+        assert_eq!((text.len(), cut), (PLAN_TEXT, true));
+        assert_eq!(agent.notices(), ["the agent's plan: its text is cut at 64 KiB"]);
+        assert!(agent.feed(&delta("p1", "more")).events.is_empty());
+        assert_eq!(agent.notices().len(), 1);
+    }
+
+    #[test]
+    fn appended_text_with_nowhere_to_go_is_noticed_and_kept_nowhere() {
+        let mut agent = Agent::ready();
+        let out = agent.feed(&delta("p9", "text"));
+        assert_eq!(shape(&out.events), ["added notice"]);
+        agent.feed(&named("c", &three()));
+        agent.feed(&delta("c", "text"));
+        assert_eq!(ids(&agent), ["c"]);
+        assert_eq!(
+            agent.notices(),
+            [
+                "the agent sent plan text Brindle couldn't place: it has no such Markdown plan",
+                "the agent sent plan text Brindle couldn't place: it has no such Markdown plan"
+            ]
+        );
+        // The agent's next whole plan is kept as any is.
+        agent.feed(&markdown("p9", "1. Now whole.", None));
+        assert_eq!(markdown_text(&agent, "p9"), Some(("1. Now whole.".into(), false)));
+    }
+
+    #[test]
+    fn appended_text_with_nowhere_to_go_is_noticed_once_per_plan() {
+        const NOWHERE: &str = "the agent sent plan text Brindle couldn't place: it has no such Markdown plan";
+        let mut agent = Agent::ready();
+        // Codex streams a delta every 150 ms: one notice for the lot.
+        for _ in 0..40 {
+            agent.feed(&delta("p9", "more"));
+        }
+        assert_eq!(agent.notices(), [NOWHERE]);
+        // Another id is said once too.
+        agent.feed(&delta("p8", "more"));
+        agent.feed(&delta("p8", "more"));
+        assert_eq!(agent.notices(), [NOWHERE, NOWHERE]);
+        // Once a whole plan of the id is kept and then removed, text with
+        // nowhere to go is said again, once.
+        agent.feed(&markdown("p9", "1. Now whole.", None));
+        agent.feed(&removed("p9"));
+        agent.feed(&delta("p9", "more"));
+        agent.feed(&delta("p9", "more"));
+        assert_eq!(agent.notices(), [NOWHERE, NOWHERE, NOWHERE]);
+    }
+
+    #[test]
+    fn an_unreadable_delta_is_noticed_and_never_empties_the_plan() {
+        let mut agent = Agent::ready();
+        agent.feed(&markdown("p1", "1. Read it.", None));
+        agent.feed(&update(json!({"sessionUpdate": "plan_update",
+            "plan": {"type": "markdown", "planId": "p1", "content": ""},
+            "_meta": {"jetbrains": {"air": {"version": 1, "contentDelta": 7}}}})));
+        assert_eq!(markdown_text(&agent, "p1"), Some(("1. Read it.".into(), false)));
+        assert_eq!(agent.notices(), ["the agent sent a plan Brindle can't read: its appended text"]);
+    }
+
+    #[test]
+    fn text_appended_to_a_dismissed_plan_brings_it_back_whole() {
+        let mut agent = Agent::ready();
+        agent.feed(&markdown("p1", "1. Read it.", None));
+        agent.cmd(Command::DismissPlan { plan: Some("p1".into()) });
+        let out = agent.feed(&delta("p1", "\n2. Fix it."));
+        assert_eq!(shape(&out.events), ["plan"]);
+        assert_eq!(markdown_text(&agent, "p1"), Some(("1. Read it.\n2. Fix it.".into(), false)));
+        assert!(agent.s.dismissed.is_empty());
+    }
+
+    #[test]
+    fn a_muted_replays_misplaced_delta_writes_no_notice() {
+        let mut agent = Agent::ended();
+        let id = agent.restart();
+        agent.feed(&initialized(id, load_only()));
+        let out = agent.feed(&delta("p9", "text"));
+        assert!(out.events.is_empty(), "{:?}", out.events);
+    }
+
+    #[test]
+    fn a_plan_streamed_across_a_core_restart_keeps_growing() {
+        let mut agent = Agent::ready();
+        agent.feed(&markdown("p1", "1. Read it.", None));
+        let bytes = crate::acp::checkpoint::encode(&agent.s).expect("it fits").bytes;
+        agent.s = crate::acp::checkpoint::decode(&bytes, agent.now).expect("it decodes");
+        let out = agent.feed(&delta("p1", "\n2. Fix it."));
+        assert_eq!(shape(&out.events), ["plan appended"]);
+        assert_eq!(markdown_text(&agent, "p1"), Some(("1. Read it.\n2. Fix it.".into(), false)));
     }
 
     #[test]

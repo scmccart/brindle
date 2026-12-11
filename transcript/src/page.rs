@@ -1,4 +1,4 @@
-use crate::{Citation, Entry, EntryId, Event, FoldError, Slot, Transcript, chunks, item_pieces};
+use crate::{Citation, Entry, EntryId, Event, FoldError, MessagePhase, Slot, Transcript, chunks, item_pieces};
 
 /// The most a page or a fetched page holds, in entries' encoded length
 /// (OpenSpec change `agents-log-paging`, design decision 3).
@@ -130,6 +130,7 @@ impl Transcript {
             | Event::Commands { .. }
             | Event::Options { .. }
             | Event::Plan { .. }
+            | Event::PlanAppended { .. }
             | Event::PlanRemoved { .. }
             | Event::Revised { .. }
             | Event::Compacted { .. }
@@ -337,7 +338,11 @@ fn replay_entry(id: EntryId, entry: &Entry, events: &mut Vec<Event>) {
             },
             events,
         ),
-        Entry::Agent { text, citations } => replay_agent(id, text, citations, events),
+        Entry::Agent {
+            text,
+            citations,
+            phase,
+        } => replay_agent(id, text, citations, *phase, events),
         Entry::Thought { text } => replay_text(id, text, |text| Entry::Thought { text }, events),
         Entry::Relayed { text } => replay_text(id, text, |text| Entry::Relayed { text }, events),
         Entry::Compaction {
@@ -434,7 +439,13 @@ fn replay_entry(id: EntryId, entry: &Entry, events: &mut Vec<Event>) {
 /// after the piece that reaches its `at`, in the citations' order
 /// (`agents-ui-reference-gaps`, decision 3), so a page folds to the same
 /// entry.
-fn replay_agent(id: EntryId, text: &str, citations: &[Citation], events: &mut Vec<Event>) {
+fn replay_agent(
+    id: EntryId,
+    text: &str,
+    citations: &[Citation],
+    phase: Option<MessagePhase>,
+    events: &mut Vec<Event>,
+) {
     let mut cited = citations.iter().peekable();
     let mut reached = 0u64;
     for (index, piece) in chunks(text).enumerate() {
@@ -442,7 +453,7 @@ fn replay_agent(id: EntryId, text: &str, citations: &[Citation], events: &mut Ve
         events.push(if index == 0 {
             Event::Added {
                 id,
-                entry: Entry::agent(piece),
+                entry: Entry::agent_in(piece, phase),
             }
         } else {
             Event::Appended {

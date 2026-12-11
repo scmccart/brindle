@@ -85,6 +85,12 @@ fn bounded_commands(offered: Vec<SlashCommand>) -> Vec<SlashCommand> {
             skill: command.skill.map(|skill| SkillMark {
                 path: path_text(&skill.path),
             }),
+            // The option it sets, kept whole within an option id's and a
+            // choice value's bounds, else left out as unreadable
+            // (`agents-air-codex`, decision 5).
+            sets: command.sets.filter(|sets| {
+                settable(&sets.option) && settable(&sets.value) && sets.reset.as_deref().is_none_or(settable)
+            }),
         };
         let grown = len.saturating_add(encoded_len(serde_json::to_vec(&command)).saturating_add(1));
         if grown > TEXT_CHUNK {
@@ -576,7 +582,7 @@ impl Step<'_> {
 #[cfg(test)]
 mod tests {
     use brindle_remote_protocol::serde_json::{self, json};
-    use brindle_transcript::{Continuation, MAX_PATH};
+    use brindle_transcript::{Continuation, MAX_PATH, SetsOption};
 
 
     use super::super::harness::*;
@@ -1282,9 +1288,39 @@ mod tests {
             description: "Reads PDFs".into(),
             hint: None,
             skill: Some(SkillMark { path: format!("/s/\u{1b}{}", "p".repeat(MAX_PATH)) }),
+            sets: None,
         }]);
         let path = &commands[0].skill.as_ref().expect("a mark").path;
         assert!(path.len() <= MAX_PATH && path.contains('\u{fffd}'), "{}", path.len());
+    }
+
+    /// A command's option is kept within an option id's and a choice
+    /// value's bounds; past them it is left out and the command kept
+    /// (`agents-air-codex`, decision 5).
+    #[test]
+    fn a_commands_option_is_kept_within_the_option_bounds() {
+        let plan = |option: String, value: &str, reset: Option<&str>| SlashCommand {
+            name: "plan".into(),
+            description: "Turn plan mode on.".into(),
+            hint: None,
+            skill: None,
+            sets: Some(SetsOption {
+                option,
+                value: value.into(),
+                reset: reset.map(str::to_owned),
+            }),
+        };
+        let kept = bounded_commands(vec![plan("collaboration_mode".into(), "plan", Some("default"))]);
+        assert_eq!(kept[0].sets.as_ref().map(|sets| sets.option.as_str()), Some("collaboration_mode"));
+        for command in [
+            plan("x".repeat(MAX_OPTION_ID + 1), "plan", None),
+            plan("c".into(), "pl\u{7}an", None),
+            plan("c".into(), "plan", Some(&"d".repeat(MAX_OPTION_ID + 1))),
+        ] {
+            let kept = bounded_commands(vec![command]);
+            assert_eq!(kept.len(), 1, "the command is kept");
+            assert_eq!(kept[0].sets, None);
+        }
     }
 
     #[test]

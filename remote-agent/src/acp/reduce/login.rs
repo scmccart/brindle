@@ -668,7 +668,7 @@ mod tests {
                 "auth": {"terminal": true},
                 "session": {"configOptions": {"boolean": {}}, "compaction": {}, "promptSuggestions": {}},
                 "plan": {},
-                "_meta": {"jetbrains": {"air": {"version": 1, "capabilities": ["diffPatch", "sessionFailure", "recommendedValue", "loadReplayEnd"]}}}
+                "_meta": {"jetbrains": {"air": {"version": 1, "capabilities": ["diffPatch", "sessionFailure", "recommendedValue", "loadReplayEnd", "planContentDelta"]}}}
             })
         );
         agent.feed(&initialized_with_methods(3, both()));

@@ -243,6 +243,7 @@ pub(crate) fn compact() -> SlashCommand {
         description: "Free up context".into(),
         hint: Some("<instructions>".into()),
         skill: None,
+        sets: None,
     }
 }
 

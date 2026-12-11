@@ -28,8 +28,10 @@ use crate::acp::limits::{MAX_TERMINAL_REQUESTS, MAX_TERMINALS};
 /// The AIR declaration in `initialize`'s `clientCapabilities`: version 1,
 /// with the capabilities whose records the core reads
 /// (`agents-air-extensions` decision 1; the doc is
-/// https://github.com/agentclientprotocol/claude-agent-acp/blob/main/docs/air-extensions.md).
-pub const AIR: &str = r#""_meta":{"jetbrains":{"air":{"version":1,"capabilities":["diffPatch","sessionFailure","recommendedValue","loadReplayEnd"]}}}"#;
+/// https://github.com/agentclientprotocol/claude-agent-acp/blob/main/docs/air-extensions.md),
+/// and `planContentDelta`, whose appended plan text the core reads
+/// (`agents-air-codex` decision 1; codex-acp's doc).
+pub const AIR: &str = r#""_meta":{"jetbrains":{"air":{"version":1,"capabilities":["diffPatch","sessionFailure","recommendedValue","loadReplayEnd","planContentDelta"]}}}"#;
 
 /// The ACP version this module speaks.
 pub const VERSION: u16 = 1;

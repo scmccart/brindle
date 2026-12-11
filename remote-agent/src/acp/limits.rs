@@ -23,7 +23,7 @@
 //!
 //! | Event | Largest fields | At most (bytes) |
 //! | --- | --- | --- |
-//! | `Added` of text (a relayed entry too); `Appended` | one `chunks` piece | 2T + F |
+//! | `Added` of text (a relayed entry too, an agent message's `phase` within F, `agents-air-codex`); `Appended` | one `chunks` piece | 2T + F |
 //! | `Added` of a notice | a [`FIELD_LIMIT`] text | 2T + F |
 //! | `Added` of a tool call; `ToolChanged` | call and title [`FIELD_LIMIT`], 32 locations of [`MAX_PATH`], raw input and result [`RAW_LIMIT`], a hint of at most two [`FIELD_LIMIT`] fields ([`HINT_LEN`], `agents-air-extensions`) | [`TOOL_HEADER_EVENT`] |
 //! | `Added` of a failure; `Revised` | an incident, title, details and reason of [`FIELD_LIMIT`] each, three actions (`agents-air-extensions`) | [`FAILURE_EVENT`] |
@@ -39,8 +39,9 @@
 //! | `Turn` | a failure message or stop name | 2T + F |
 //! | `Agent` | `LoginRequired`'s message and `MAX_LOGIN_METHODS_LEN` of methods, or `refuse`'s 6T | 2T + `MAX_LOGIN_METHODS_LEN` + F |
 //! | `Conversation` | a [`MAX_SESSION_ID`] id, the directory the agent was started in (at most 96 KiB as UTF-8), a 256-character title, the usage's two integers and `retitle`, and its details: two maps of at most [`DETAILS_LIMIT`] encoded, a [`MAX_UPDATED_AT`] time, a cost of a number and a [`MAX_CURRENCY`] code, a count (`agents-session-info`) | [`CONVERSATION_EVENT`] |
-//! | `Commands`, `Options` | the whole list, kept within T encoded, a command's skill path and a choice's efforts (at most `MAX_CHOICES` values of [`FIELD_LIMIT`]) included | T + F |
+//! | `Commands`, `Options` | the whole list, kept within T encoded, a command's skill path, a command's option (three ids of `MAX_OPTION_ID`, `agents-air-codex`) and a choice's efforts (at most `MAX_CHOICES` values of [`FIELD_LIMIT`]) included | T + F |
 //! | `Plan` | a [`MAX_PLAN_ID`] id and [`MAX_PLAN_ITEMS`] items of a [`PLAN_ITEM_TEXT`] text and two [`MAX_PLAN_NAME`] names, or a [`PLAN_TEXT`] text and a [`MAX_PATH`] path (`agents-plans`) | [`PLAN_EVENT`] |
+//! | `PlanAppended` | a [`MAX_PLAN_ID`] id and one `chunks` piece of appended text (`agents-air-codex`) | [`PLAN_APPENDED_EVENT`] |
 //! | `PlanRemoved` | a [`MAX_PLAN_ID`] id | 2 × [`MAX_PLAN_ID`] + F |
 //! | `Trimmed`, `Window`; `Cleared` (`agents-clear-rename`) | two integers; one | F |
 //!
@@ -324,6 +325,13 @@ pub const LARGEST_ENTRY: usize = 2 * ENTRY_LIMIT
 /// option's id does.
 pub const MAX_PLAN_ID: usize = 1024;
 
+/// The most plan ids remembered as warned about, appended text with
+/// nowhere to go (OpenSpec change `agents-air-codex`, decision 6): each is
+/// warned about once until a whole plan of that id is kept. Past it, an id
+/// isn't remembered, so its later appends warn again, and the memory an
+/// agent's ids take stays bounded. Not checkpointed.
+pub const MAX_UNPLACED_PLANS: usize = 64;
+
 /// The most bytes of a plan item's status or priority name Brindle doesn't
 /// know (`ItemStatus::Other`, `Priority::Other`).
 pub const MAX_PLAN_NAME: usize = 64;
@@ -345,6 +353,11 @@ pub const PLAN_EVENT: usize = if PLAN_ITEMS_EVENT > PLAN_MARKDOWN_EVENT {
 } else {
     PLAN_MARKDOWN_EVENT
 };
+
+/// The most a `PlanAppended` encodes to (`agents-air-codex`, decision 6):
+/// one [`TEXT_CHUNK`] piece of appended text and a [`MAX_PLAN_ID`] id,
+/// each escaped.
+pub const PLAN_APPENDED_EVENT: usize = 2 * TEXT_CHUNK + 2 * MAX_PLAN_ID + EVENT_FIELDS;
 
 /// The most a whole checkpoint of a reachable session encodes to (I2):
 /// the log and the rest of the state, and the plans, held and dismissed,
@@ -371,6 +384,7 @@ const _: () = assert!(QUEUE_EVENT <= MAX_EVENT);
 const _: () = assert!(PROMPT_ADDED_EVENT <= MAX_EVENT);
 const _: () = assert!(CONVERSATION_EVENT <= MAX_EVENT);
 const _: () = assert!(PLAN_EVENT <= MAX_EVENT);
+const _: () = assert!(PLAN_APPENDED_EVENT <= MAX_EVENT);
 const _: () = assert!(CITED_EVENT <= MAX_EVENT);
 const _: () = assert!(FAILURE_EVENT <= MAX_EVENT);
 const _: () = assert!(COMPACTION_EVENT <= MAX_EVENT);
@@ -594,7 +608,11 @@ mod tests {
             })
             .collect();
         let events = [
-            ("agent text", Event::Added { id, entry: Entry::agent(text.clone()) }),
+            // With the longest phase (`agents-air-codex`), within F.
+            ("agent text", Event::Added {
+                id,
+                entry: Entry::agent_in(text.clone(), Some(brindle_transcript::MessagePhase::FinalAnswer)),
+            }),
             ("appended", Event::Appended { id, text: text.clone() }),
             ("notice", Event::Added { id, entry: Entry::Notice { level: NoticeLevel::Warning, weight: brindle_transcript::NoticeWeight::Normal, text: field.clone() } }),
             ("tool", Event::Added { id, entry: tool }),
@@ -737,6 +755,25 @@ mod tests {
             assert_fits(name, event);
             assert!(event.encoded_len() <= PLAN_EVENT, "{name}");
         }
+        // Appended plan text (`agents-air-codex`): one piece and an id.
+        let appended = Event::PlanAppended { id: quotes(MAX_PLAN_ID), text: text.clone(), cut: true };
+        assert_fits("plan appended", &appended);
+        assert!(appended.encoded_len() <= PLAN_APPENDED_EVENT, "plan appended");
+        // A command's option (`agents-air-codex`) is measured with the
+        // command when the list is kept within T; one command at every
+        // bound fits a list alone.
+        let plan_command = brindle_transcript::SlashCommand {
+            name: quotes(256),
+            description: quotes(1024),
+            hint: Some(quotes(256)),
+            skill: Some(brindle_transcript::SkillMark { path: quotes(MAX_PATH) }),
+            sets: Some(brindle_transcript::SetsOption {
+                option: "o".repeat(1024),
+                value: "v".repeat(1024),
+                reset: Some("r".repeat(1024)),
+            }),
+        };
+        assert!(Event::Commands { commands: vec![plan_command] }.encoded_len() <= TEXT_CHUNK);
         // The largest login state: methods at their encoded bound beside a
         // full message.
         let method = |n: usize| LoginMethod {
@@ -1175,7 +1212,32 @@ mod tests {
     /// either form, a tool call's hint, a permission's presentation.
     fn air_move(rng: &mut XorShift, call: &str, asked: &mut u64) -> Move {
         let compaction = if rng.below(8) == 0 { rng.sized(128 * 1024) } else { format!("k{}", rng.below(3)) };
-        let sent = match rng.below(7) {
+        let sent = match rng.below(9) {
+            // Codex's records (`agents-air-codex`): a phased agent chunk at
+            // any size, a plan grown by appended text past its bound, and a
+            // command that sets an option of any size.
+            6 => {
+                let phase = one_of(rng, &["commentary", "final_answer"], 64 * 1024);
+                json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": rng.sized(2 * 1024 * 1024)},
+                    "_meta": air_keys(json!({"phase": phase}))})
+            }
+            7 => {
+                let id = format!("m{}", rng.below(3));
+                match rng.below(3) {
+                    0 => json!({"sessionUpdate": "plan_update", "plan": {"type": "markdown", "planId": id,
+                        "content": rng.sized(96 * 1024)}}),
+                    _ => json!({"sessionUpdate": "plan_update", "plan": {"type": "markdown", "planId": id, "content": ""},
+                        "_meta": air_keys(json!({"contentDelta": rng.sized(96 * 1024)}))}),
+                }
+            }
+            8 => {
+                let commands: Vec<Value> = (0..rng.count(300))
+                    .map(|n| json!({"name": format!("c{n}"), "description": rng.sized(4 * 1024),
+                        "_meta": air_keys(json!({"commandAction": {"kind": "setConfigOption",
+                            "configId": rng.sized(2 * 1024), "value": rng.sized(2 * 1024), "resetValue": rng.sized(2 * 1024)}}))}))
+                    .collect();
+                json!({"sessionUpdate": "available_commands_update", "availableCommands": commands})
+            }
             0 => json!({"sessionUpdate": "session_info_update", "_meta": air_keys(json!({"sessionFailure": failure_record(rng)}))}),
             1 => {
                 let blocks: Vec<Value> =
@@ -1246,6 +1308,7 @@ mod tests {
             | Event::Commands { .. }
             | Event::Options { .. }
             | Event::Plan { .. }
+            | Event::PlanAppended { .. }
             | Event::PlanRemoved { .. }
             | Event::Revised { .. }
             | Event::Compacted { .. }
@@ -1301,7 +1364,7 @@ mod tests {
     #[test]
     fn every_air_event_fits_a_frame_over_adversarial_agent_output() {
         let kinds = adversarial_run(0x5eed_0a1e_0003, AIR_STEPS, true);
-        for kind in ["added", "revised", "compacted", "suggested", "tool_changed", "answered"] {
+        for kind in ["added", "revised", "compacted", "suggested", "tool_changed", "answered", "plan_appended", "commands"] {
             assert!(kinds.get(kind).is_some_and(|n| *n > 0), "no {kind} event in {kinds:?}");
         }
     }

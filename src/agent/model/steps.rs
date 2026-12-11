@@ -4,8 +4,10 @@
 //! entry is to a run, and whether the turn is live; nothing here reads the
 //! clock or the zone.
 
+use std::collections::BTreeSet;
+
 use crate::agent::tool;
-use crate::agent::transcript::{Entry, EntryId, ToolStatus};
+use crate::agent::transcript::{Entry, EntryId, MessagePhase, ToolStatus};
 
 /// What an entry is to a run of steps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,6 +98,50 @@ fn failed(entry: &Entry) -> bool {
         | Entry::Failure(_)
         | Entry::Compaction { .. } => false,
     }
+}
+
+/// The commentary messages of `entries` that are steps (OpenSpec change
+/// `agents-air-codex`, decision 4), in one pass from the end. A commentary
+/// is a step when a later agent message of its turn has another phase or
+/// none (the answer came), or, in the newest turn while it works or stops
+/// (`live`), when nothing but steps, other commentary and `skipped`
+/// entries follows it. Otherwise (a turn stopped, failed or ended on
+/// commentary) it isn't, and is drawn as a message. A turn ends at the next
+/// user entry.
+pub(super) fn commentary_steps(
+    entries: &[(EntryId, Entry)],
+    live: Live,
+    skipped: impl Fn(EntryId, &Entry) -> bool,
+) -> BTreeSet<EntryId> {
+    let working = match live {
+        Live::Working | Live::Stopping => true,
+        Live::Over => false,
+    };
+    let mut steps = BTreeSet::new();
+    // Of the entries after the one at hand, in its turn: an answer came;
+    // something that isn't a step came; the turn is the newest.
+    let (mut answered, mut cut, mut newest) = (false, false, true);
+    for (id, entry) in entries.iter().rev() {
+        match entry {
+            Entry::User { .. } => (answered, cut, newest) = (false, false, false),
+            Entry::Agent { phase: Some(MessagePhase::Commentary), .. } => {
+                if answered || (working && newest && !cut) {
+                    steps.insert(*id);
+                }
+            }
+            Entry::Agent { phase: Some(MessagePhase::FinalAnswer) | None, .. } => (answered, cut) = (true, true),
+            Entry::Tool { .. } | Entry::Permission { .. } | Entry::Thought { .. } | Entry::Relayed { .. } => {}
+            Entry::Notice { .. } | Entry::Failure(_) | Entry::Compaction { .. } => cut |= !skipped(*id, entry),
+        }
+    }
+    steps
+}
+
+/// Whether commentary `id` of `entries` is a step ([`commentary_steps`],
+/// nothing skipped).
+#[cfg(test)]
+fn commentary_is_step(entries: &[(EntryId, Entry)], id: EntryId, live: Live) -> bool {
+    commentary_steps(entries, live, |_, _| false).contains(&id)
 }
 
 /// The runs of `entries` (decision 1), each entry's [`Role`] as `role`
@@ -335,6 +381,56 @@ mod tests {
         assert_eq!(runs[0].drawn, [EntryId(2)]);
         assert!(!runs[0].grouped());
         assert!(matches!(runs[0].state, RunState::Done { steps: 1, .. }));
+    }
+
+    fn commentary(text: &str) -> Entry {
+        Entry::agent_in(text, Some(MessagePhase::Commentary))
+    }
+
+    fn answer(text: &str) -> Entry {
+        Entry::agent_in(text, Some(MessagePhase::FinalAnswer))
+    }
+
+    /// `agents-air-codex` 3.1: while its turn works, a commentary with
+    /// only steps and other commentary after it is a step; text that isn't
+    /// a step after it, or an earlier turn, makes it a message.
+    #[test]
+    fn commentary_is_a_step_while_its_turn_works() {
+        let entries = log(vec![user("go"), commentary("Looking."), tool(ToolStatus::InProgress), commentary("Now the test.")]);
+        for live in [Live::Working, Live::Stopping] {
+            assert!(commentary_is_step(&entries, EntryId(2), live));
+            assert!(commentary_is_step(&entries, EntryId(4), live), "the newest, streaming");
+        }
+        let entries = log(vec![user("go"), commentary("Looking."), notice("note"), tool(ToolStatus::InProgress)]);
+        assert!(!commentary_is_step(&entries, EntryId(2), Live::Working), "a notice after it");
+        assert!(commentary_steps(&entries, Live::Working, |id, _| id == EntryId(3)).contains(&EntryId(2)), "a hidden one");
+        // A next user entry ends its turn, unanswered.
+        let entries = log(vec![user("go"), commentary("Looking."), user("again"), tool(ToolStatus::InProgress)]);
+        assert!(!commentary_is_step(&entries, EntryId(2), Live::Working));
+    }
+
+    /// `agents-air-codex` 3.1: once over, a commentary is a step when an
+    /// answer (a final answer, or a message with no phase) came after it in
+    /// its turn, else a message: a turn ended on commentary, or two
+    /// commentaries and no answer.
+    #[test]
+    fn commentary_is_a_step_once_its_turn_answered() {
+        let entries = log(vec![user("go"), commentary("Looking."), tool(ToolStatus::Completed), answer("Done.")]);
+        assert!(commentary_is_step(&entries, EntryId(2), Live::Over));
+        assert!(commentary_is_step(&entries, EntryId(2), Live::Working), "the answer streaming");
+        let entries = log(vec![user("go"), commentary("Looking."), tool(ToolStatus::Completed), agent("Done.")]);
+        assert!(commentary_is_step(&entries, EntryId(2), Live::Over), "an unphased message answers too");
+        let entries = log(vec![user("go"), commentary("Looking."), tool(ToolStatus::Completed)]);
+        assert!(!commentary_is_step(&entries, EntryId(2), Live::Over), "a turn ended on commentary");
+        let entries = log(vec![user("go"), commentary("One."), tool(ToolStatus::Completed), commentary("Two.")]);
+        assert!(!commentary_is_step(&entries, EntryId(2), Live::Over));
+        assert!(!commentary_is_step(&entries, EntryId(4), Live::Over));
+        // A later turn's answer doesn't answer an earlier turn.
+        let entries = log(vec![user("go"), commentary("Looking."), user("again"), answer("Done.")]);
+        assert!(!commentary_is_step(&entries, EntryId(2), Live::Over));
+        // An answer is never a step.
+        let entries = log(vec![user("go"), commentary("Looking."), answer("Done.")]);
+        assert_eq!(commentary_steps(&entries, Live::Over, |_, _| false), BTreeSet::from([EntryId(2)]));
     }
 
     /// Task 1.2: the words with no failure, a failed status, a failed

@@ -454,7 +454,7 @@ mod tests {
         );
 
         // By the agent's command: a prompt, which a full queue keeps.
-        let rename = SlashCommand { name: "rename".into(), description: "Rename".into(), hint: Some("new name".into()), skill: None };
+        let rename = SlashCommand { name: "rename".into(), description: "Rename".into(), hint: Some("new name".into()), skill: None, sets: None };
         zone.feed(&[session_info(None, None, false), Event::Commands { commands: vec![rename] }]);
         assert_eq!(zone.model.zone_offers().rename, Some(crate::agent::commands::RenameRoute::AgentCommand));
         assert_eq!(zone.model.submit("/rename Build", false), Submit::Nothing(Why::AlreadyQueued));

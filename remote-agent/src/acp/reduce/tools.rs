@@ -1217,6 +1217,7 @@ mod tests {
                 | Event::Commands { .. }
                 | Event::Options { .. }
                 | Event::Plan { .. }
+                | Event::PlanAppended { .. }
                 | Event::PlanRemoved { .. }
                 | Event::Window { .. }
                 | Event::Revised { .. }

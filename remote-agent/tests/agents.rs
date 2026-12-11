@@ -312,7 +312,7 @@ fn capabilities() -> Value {
         "session": {"configOptions": {"boolean": {}}, "compaction": {}, "promptSuggestions": {}},
         "plan": {},
         "_meta": {"jetbrains": {"air": {"version": 1,
-            "capabilities": ["diffPatch", "sessionFailure", "recommendedValue", "loadReplayEnd"]}}},
+            "capabilities": ["diffPatch", "sessionFailure", "recommendedValue", "loadReplayEnd", "planContentDelta"]}}},
     })
 }
 
@@ -812,6 +812,7 @@ fn shape(event: &Event) -> String {
             options.iter().map(|option| option.id.as_str()).collect::<Vec<_>>().join(" ")
         ),
         Event::Plan { plan } => format!("plan {:?} {}", plan.id, plan_progress(plan)),
+        Event::PlanAppended { id, text, .. } => format!("plan appended {id:?} {text}"),
         Event::PlanRemoved { id } => format!("plan removed {id:?}"),
         Event::Revised { failure, .. } => format!("revised {} {}", failure.revision, failure.title),
         Event::Compacted { status, .. } => format!("compacted {status:?}"),
@@ -2181,6 +2182,7 @@ fn kind(event: &Event) -> &'static str {
         Event::Commands { .. } => "commands",
         Event::Options { .. } => "options",
         Event::Plan { .. } => "plan",
+        Event::PlanAppended { .. } => "plan_appended",
         Event::PlanRemoved { .. } => "plan_removed",
         Event::Revised { .. } => "revised",
         Event::Compacted { .. } => "compacted",
@@ -7034,7 +7036,7 @@ fn air_initialize_carries_the_declaration() {
     assert_eq!(*offered, capabilities());
     assert_eq!(
         offered["_meta"]["jetbrains"]["air"]["capabilities"],
-        json!(["diffPatch", "sessionFailure", "recommendedValue", "loadReplayEnd"])
+        json!(["diffPatch", "sessionFailure", "recommendedValue", "loadReplayEnd", "planContentDelta"])
     );
 }
 

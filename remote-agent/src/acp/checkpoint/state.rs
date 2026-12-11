@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::time::Instant;
 
@@ -1023,6 +1023,7 @@ pub(super) fn restore(
         restoring,
         terminals,
         dismissed,
+        unplaced: BTreeSet::new(),
     })
 }
 
