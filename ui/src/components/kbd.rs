@@ -10,6 +10,9 @@
 //! dash, not a separator.
 //!
 //! A keycap handles no pointer events and takes no focus.
+//!
+//! Accessibility: no node (shadcn's `kbd`); a shortcut is its control's
+//! description where the control states one (a tooltip's).
 
 use gpui::{
     App, FontWeight, Hsla, IntoElement, ParentElement, Refineable, Rems, RenderOnce, SharedString, StyleRefinement,

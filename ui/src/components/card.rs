@@ -24,6 +24,9 @@
 //! focused pane, from the keyboard: [`shows_ring`](crate::shows_ring)).
 //! Nothing is clipped round the card, so the ring needs room outside it
 //! (a gap between cards).
+//!
+//! Accessibility: no role (shadcn's Card is a `div`); its id is for its
+//! state, and its controls are their own nodes.
 
 use gpui::{
     AnyElement, App, Bounds, Div, ElementId, Hsla, InteractiveElement, Interactivity, IntoElement, ParentElement,

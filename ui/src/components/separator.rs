@@ -5,6 +5,8 @@
 //! Horizontal it spans its container's width, vertical its height. It takes
 //! no focus and handles no pointer events, so it is never a stop in a list
 //! or menu's navigation; a menu skips it by not listing it as an item.
+//!
+//! Accessibility: decorative, no node (Radix's `decorative` separator).
 
 use gpui::{App, Axis, Hsla, IntoElement, Pixels, RenderOnce, StyleRefinement, Styled, Window, div, px};
 use gpui::{Refineable, prelude::FluentBuilder};

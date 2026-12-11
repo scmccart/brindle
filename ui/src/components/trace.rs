@@ -25,6 +25,10 @@
 //! of `agents-ui-ai-elements`).
 //!
 //! Brindle addition (G14): `TraceLine::struck`, a cancelled plan step's text struck through.
+//!
+//! Accessibility: a pressable line is a button ([`trace_trigger_semantics`]),
+//! a collapsible's with its open state; a line that doesn't open, and the
+//! content, add no node.
 
 use std::rc::Rc;
 

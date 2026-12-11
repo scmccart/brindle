@@ -10,6 +10,8 @@
 //! as the muted foreground. The owner's clock moves the band; the
 //! component asks for no animation frames and takes no focus. One line,
 //! cut with an ellipsis.
+//!
+//! Accessibility: decorative, no node; the text it draws is its owner's.
 
 use std::ops::Range;
 

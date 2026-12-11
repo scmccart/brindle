@@ -8,6 +8,9 @@
 //! `gap-4 p-12` with no border (the reference's `border-dashed` draws only
 //! with a `border` class the owner adds; an agent zone's choosing screen
 //! adds none).
+//!
+//! Accessibility: no role (shadcn's Empty is a `div`); its actions are
+//! buttons.
 
 use gpui::{
     AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div, relative,

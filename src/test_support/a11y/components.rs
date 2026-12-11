@@ -264,6 +264,8 @@ mod menus {
         assert_eq!(tree.find(Role::Button, "Profiles").expanded, Some(true));
         let list = tree.with_role(Role::Menu);
         assert_eq!(list.len(), 1);
+        // Every node under the menu: the separator between the groups adds
+        // none (task 2.12).
         let items: Vec<String> = tree.descendants_of(list[0]).iter().map(|node| format!("{} {}", node.role, node.name())).collect();
         assert_eq!(items, ["MenuItem bash", "MenuItemCheckBox fish", "MenuItem Settings…"]);
         assert_eq!(tree.find(Role::MenuItemCheckBox, "fish").checked(), Some(true));

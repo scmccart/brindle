@@ -15,6 +15,8 @@
 //! which edges continue another block, so the frame reads as one. The copy
 //! button is pointer-only: it takes no focus and asks the owner to copy
 //! (`on_copy`); the block writes no clipboard. Nothing in it takes focus.
+//!
+//! Accessibility: no role; its copy button is a named button.
 
 use std::rc::Rc;
 

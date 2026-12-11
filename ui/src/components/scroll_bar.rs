@@ -10,6 +10,8 @@
 //! the scroll offset ([`ScrollMetrics`]) and is told of a drag (started, to
 //! an offset, ended) and of a press on the track (a page toward it). The
 //! bar takes no focus: the owner's keys are the keyboard path.
+//!
+//! Accessibility: no node (Radix's ScrollArea scrollbar has no role).
 
 use std::rc::Rc;
 

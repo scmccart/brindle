@@ -14,6 +14,9 @@
 //! [`Item::footer`], in a footer under the content (`ItemFooter`). The
 //! actions are the owner's buttons, each a keyboard stop as the owner
 //! makes it; the item itself takes no focus.
+//!
+//! Accessibility: no role (shadcn's Item is a `div`); an owner that makes
+//! it an alert or a group says so on its own element (a confirmation).
 
 use gpui::{
     AnyElement, App, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window,
