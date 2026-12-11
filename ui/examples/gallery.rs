@@ -6250,11 +6250,14 @@ mod check {
         a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= tolerance)
     }
 
-    /// The pixel of `row` that stands out most from `surface`: a glyph's
-    /// core, where its colour is least blended with what is behind it.
-    fn strongest(row: &[[u8; 3]], surface: [u8; 3]) -> [u8; 3] {
-        let distance = |p: &[u8; 3]| p.iter().zip(surface).map(|(a, b)| a.abs_diff(b) as u32).sum::<u32>();
-        row.iter().copied().max_by_key(distance).unwrap_or(surface)
+    /// The colour of the text drawn across `row` over `surface`: per
+    /// channel, the value farthest from the surface's, as
+    /// `tests/e2e/capture.rs`'s `Image::ink` reads it. Subpixel
+    /// antialiasing gives each channel its own coverage, so few pixels have
+    /// the text's colour on all three at once, but each channel reaches it
+    /// where a stroke covers its subpixel.
+    fn ink(row: &[[u8; 3]], surface: [u8; 3]) -> [u8; 3] {
+        std::array::from_fn(|i| row.iter().map(|p| p[i]).max_by_key(|v| v.abs_diff(surface[i])).unwrap_or(surface[i]))
     }
 
     /// The points across a header's title, through its middle: from past
@@ -6328,10 +6331,10 @@ mod check {
                 size: gpui::size(inactive.size.width - CARD_BORDER * 2., CARD_HEADER_HEIGHT),
             };
             let (surface, text, muted) = (over(s.surface, s.surface), over(s.text, s.surface), over(s.muted, s.surface));
-            let shown = strongest(&c.pixels(&title_row(inactive_header)).await?, surface);
+            let shown = ink(&c.pixels(&title_row(inactive_header)).await?, surface);
             ensure!(
                 within(shown, muted, 32) && !within(shown, text, 32),
-                "the muted title's strongest pixel is {shown:?}, not the muted {muted:?} (text {text:?})"
+                "the muted title's ink is {shown:?}, not the muted {muted:?} (text {text:?})"
             );
         }
         Ok(())
@@ -6363,8 +6366,8 @@ mod check {
         ensure!(near(shown[1], border), "the {which} card's border is {:?}, not {border:?}", shown[1]);
         ensure!(near(shown[2], border), "the {which} card's header line is {:?}, not {border:?}", shown[2]);
         ensure!(near(shown[3], surround), "the {which} card's corner is {:?}, not the surround {surround:?}", shown[3]);
-        let title = strongest(&c.pixels(&title_row(header)).await?, surface);
-        ensure!(within(title, text, 32), "the {which} card's title is at most {title:?}, not the text {text:?}");
+        let title = ink(&c.pixels(&title_row(header)).await?, surface);
+        ensure!(within(title, text, 32), "the {which} card's title ink is {title:?}, not the text {text:?}");
         Ok(())
     }
 
