@@ -100,7 +100,14 @@ rule, not a convenience.
     `Input` (a frame around a `TextInput`), `Checkbox`, `Switch`, `Toggle`,
     the `Dialog` chrome and `PopoverContent`. A focusable control takes its
     `FocusHandle` from the owner (`.focus(&handle)`); without one it can't
-    take keyboard focus.
+    take keyboard focus. A control a person can't read a name from takes
+    one in its constructor ("Accessibility" below):
+    `Button::icon_only(id, icon, name)`, `Toggle::icon_only(id, icon, name)`,
+    `Checkbox::new(id, name, checked)`, `Switch::new(id, name, checked)`,
+    `RadioGroup::new(id, name, focus, items)`, `Dialog::new(id, name)`,
+    `PopoverContent::new(id, name)` and `Progress::new(id, name, share)`;
+    `Alert::new(id, title)`, `Alert::untitled(id)` and
+    `Breadcrumb::new(id, items)` take the id their node needs.
     - `FIELD_HEIGHT` (36px, shadcn's `h-9`) is an `Input`'s height. An owner
       gives each row's control line at least that (`min_h`) with the control
       centred (whatever it is: a field, a select, a switch, a checkbox), and
@@ -108,7 +115,7 @@ rule, not a convenience.
     - `Button::lead` and `Button::trailing_icon`: muted words before the
       label and an icon after it, the spans and `ChevronDownIcon` a Model
       Selector trigger holds inside its button (`agents-ui-reference-gaps`).
-    - `Toggle` (`Toggle::new(id, "Aa")` or `Toggle::icon_only(id, icon)`):
+    - `Toggle` (`Toggle::new(id, "Aa")` or `Toggle::icon_only(id, icon, name)`):
       shadcn's toggle, a button with a `pressed` state the owner holds.
       Variants default and outline, sizes default, sm and lg (`h-9`, `h-8`,
       `h-10`, each also the min width, so an icon or one letter makes a
@@ -668,9 +675,11 @@ rule, not a convenience.
     an optional media icon in a `size-10` square on `muted`, the title
     (`text-lg font-medium`), an optional muted description, then the
     owner's content (its buttons). No border.
-  - `Progress` (`components/progress.rs`, shadcn's Progress): a `h-1.5`
+  - `Progress` (`components/progress.rs`, shadcn's Progress,
+    `Progress::new(id, name, share)`): a `h-1.5`
     track on `muted`, its indicator in `primary` filling the owner's share
-    from the start, clamped to the track (`progress_share`).
+    from the start, clamped to the track (`progress_share`); a progress
+    indicator node reading the share as 0 to 100.
   - `HoverCard` and `HoverCardState` (`components/hover_card.rs`,
     shadcn's Hover Card): the card, drawn above its trigger and
     end-aligned (`side="top"`, `align="end"`, 4px away) on the popover's
@@ -745,10 +754,25 @@ Everywhere:
   slide and no exit animation. Hover, focus and a switch's thumb change at
   once, with no CSS-style transitions. Reason: gpui 0.3.0 can't transform a
   `div`, and its springs (`Animation::with_spring`) aren't adopted yet.
-- **No accessibility tree.** There are no roles or `aria-*` states, so a
-  screen reader sees none of these semantics. Reason: gpui 0.2.2 had no
-  accessibility API; 0.3.0's AccessKit tree (`role`, `aria_*` on `div`)
-  isn't adopted yet.
+- **Accessibility states gpui can't set.** Components expose their roles,
+  names, values and states through gpui 0.3.0's AccessKit tree
+  ("Accessibility" below), less what gpui 0.3.0 has no setter for:
+  - no disabled state: a disabled control drops its click action and its
+    focus, so it offers nothing, but isn't announced as unavailable
+    (gpui's `aria_*` setters have no `disabled`);
+  - no modal flag on a dialog (no `aria-modal` setter), and confirmations
+    are dialogs, not alert dialogs (Brindle has no AlertDialog; follow-up
+    `ui-alert-dialog`);
+  - no live regions: a toast, an alert or a log's new row isn't announced
+    as it appears (no `aria-live` setter);
+  - no relations: a tooltip isn't its trigger's description, a field's
+    label isn't its control's `labelledby`, a tab doesn't point to its
+    panel (no relation setters), so the owner passes names as strings;
+  - the active descendant is set on the highlighted option, and gpui
+    honours it only while the focused node is the option's ancestor
+    (`aria_active_descendant`), so a command list's combobox is the
+    element around its filter and list ("Accessibility" below);
+  - a breadcrumb's current page has no `aria-current` (no setter).
 - **No responsive breakpoints.** Layouts are always shadcn's `sm:` ones, for
   example a dialog's footer is always a row. Reason: these are desktop
   windows.
@@ -1434,6 +1458,52 @@ the additions listed for it.
   (`FooterItem::Select`'s `tone`) in the destructive colour, its label
   muted (an agent's full access mode, `agents-air-extensions`).
 
+## Accessibility
+
+gpui 0.3.0 builds an AccessKit tree while assistive technology is active
+(Orca, Narrator, VoiceOver), and only then. A node is an element with an
+id and a role; everything else is layout.
+
+- **The primitive** (`a11y.rs`): a closed `Role` enum mapped to
+  AccessKit's in one match, and a `Semantics` value (role, name,
+  description, `Value::Text { text, placeholder }` or `Value::Range`,
+  selected, expanded, checked, place in its set, orientation, active
+  descendant). A component builds it with a pure function next to it
+  (`button_semantics`, `option_semantics`, `progress_semantics`, …, unit
+  tested) and applies it with `a11y::Semantic::semantics`, the only code
+  that calls gpui's `aria_*` setters (`design R9`, checked by
+  `tests/architecture.rs`). `Semantic::text_child` adds a synthetic label
+  holding plain text (a message's).
+- **Required names.** A control that shows no text (an icon-only button or
+  toggle, a checkbox, a switch, a progress bar, a dialog, a popover) takes
+  its name in its constructor. A control with visible text is named by it
+  unless `.name(..)` gives another; a text input, a text area, a select, a
+  combobox, a command list and the message scroller take theirs from
+  `with_name`/`set_name`.
+- **Keyed ids.** A list's rows take ids from their item's key, not their
+  index (`ui-option-<key>`, `ui-menu-item-<key>`), so a node keeps its
+  identity when the list is filtered or rebuilt and a screen reader keeps
+  its place. gpui rejects two nodes with one id among siblings, which is
+  why `Alert`, `Breadcrumb` and a status `Spinner` take an id.
+- **Assistive actions.** `Semantic::on_assistive(Assistive::{Click, Expand,
+  Collapse, ShowContextMenu}, ..)` runs the control's keyboard path:
+  `activates` answers `Click` as enter does, a dropdown trigger, select,
+  combobox and collapsible trace line answer `Expand`/`Collapse`, and a
+  tab trigger `ShowContextMenu` (its owner gets
+  `TabMenuVia::Assistive(bounds)`).
+- **What has no node.** Decorative parts (separators, keycaps, shimmer,
+  badges, cards, items, a hover card's content, a spinner without an id)
+  say so in their module doc.
+- **How to test.** `brindle-ui` has no JSON parser (`ports R3`), so the
+  tree a component builds is pinned in the app crate:
+  `src/test_support/a11y.rs` activates a test window's tree, reads
+  `Window::debug_a11y_tree_json`, and finds nodes by role and name; its
+  `components` tests cover each component. gpui 0.3.0 can't send an
+  assistive action to a test window, so a test checks the action a node
+  offers, and the keyboard path behind it is the component's own test.
+  Screen readers themselves are checked by hand
+  (`docs/manual-checks/accessibility.md`).
+
 ## Notes for component authors
 
 Two quirks of gpui 0.2.2's text measure, which kept a text's first
@@ -1575,4 +1645,8 @@ clicks and input-method text through a headless window
 frame to frame, so a test that something is no longer drawn records the
 paint itself. GUI behaviour is checked by the gallery's `--check` on a
 desktop, and by Brindle's end-to-end suite as each surface adopts a
-component.
+component. The accessibility tree a component builds is tested from the
+app crate (`cargo test -p brindle test_support::a11y`, "Accessibility"
+above). Run alone, `brindle-ui`'s tests need
+`RUST_FONTCONFIG_DLOPEN=on` on Linux (the workspace build sets it
+through the app's `yeslogic-fontconfig-sys` feature).
