@@ -150,6 +150,7 @@ pub use menu::{
 };
 pub use message::{
     Bubble, BubbleEdges, BubblePart, BubbleStyle, BubbleVariant, From as MessageFrom, Message, bubble_style,
+    default_author, message_semantics,
 };
 pub use message_scroller::{Follow, MessageScroller, PageDirection, PageScroll, page_scroll};
 pub use prompt_input::{

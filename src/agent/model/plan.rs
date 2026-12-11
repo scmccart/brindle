@@ -113,6 +113,8 @@ pub struct ShownItem {
     pub priority: Priority,
     /// The item's text rendered.
     pub parts: Vec<Part>,
+    /// The item's text as the agent sent it, which a screen reader reads.
+    pub text: String,
 }
 
 /// What the open block draws for a plan.
@@ -143,7 +145,7 @@ impl ShownPlan {
                     .map(|item| {
                         let (parts, panicked) = rendered(&item.text);
                         failed |= panicked;
-                        ShownItem { status: item.status.clone(), priority: item.priority.clone(), parts }
+                        ShownItem { status: item.status.clone(), priority: item.priority.clone(), parts, text: item.text.clone() }
                     })
                     .collect();
                 (items_summary(plan), PlanParts::Items { items, omitted: *omitted }, failed)

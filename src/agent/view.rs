@@ -877,7 +877,9 @@ impl AgentView {
         let (top, told, gave) = (view.clone(), view.clone(), view.clone());
         let window_handle = window.window_handle();
         let scroller = cx.new(|cx| {
-            let mut scroller = MessageScroller::new(count, move |ix, _, cx| render_block(&view, ix, cx), cx);
+            let mut scroller =
+                MessageScroller::new(count, move |ix, window, cx| render_block(&view, ix, window.is_a11y_active(), cx), cx);
+            scroller.set_name(CONVERSATION);
             scroller.set_end_hit_target(hit_name(AgentHit::ScrollToBottom));
             scroller
                 .with_top_row(move |_, cx| earlier_row(&top, cx))
@@ -1886,6 +1888,7 @@ impl AgentView {
                         code_font.clone(),
                     );
                     UiPlanItem::new(model::plan_status(&item.status))
+                        .spoken(element(&format!("step-{index}")), item.text.clone())
                         .high(item.priority == crate::agent::transcript::Priority::High)
                         .child(text)
                 })),
@@ -2023,7 +2026,25 @@ impl AgentView {
 }
 
 /// Draws block `ix` of the conversation, from the model as it is.
-fn render_block(view: &WeakEntity<AgentView>, ix: usize, cx: &mut App) -> gpui::AnyElement {
+/// The conversation log's name.
+pub const CONVERSATION: &str = "Conversation";
+
+/// A message's author and its spoken text ([`message_speech`]).
+type Speech = (SharedString, Option<SharedString>);
+
+/// What a message says to a screen reader: its author (`You`, or the
+/// agent's name) and, on its first part and only while the window's tree
+/// is active, its text, the copy button's.
+pub fn message_speech(from: MessageFrom, agent: &str, first: bool, a11y_active: bool, text: Option<&str>) -> Speech {
+    let author = match from {
+        MessageFrom::User => brindle_ui::default_author(from).into(),
+        MessageFrom::Assistant => SharedString::from(agent.to_string()),
+    };
+    let spoken = (first && a11y_active).then(|| text.map(|text| SharedString::from(text.to_string()))).flatten();
+    (author, spoken)
+}
+
+fn render_block(view: &WeakEntity<AgentView>, ix: usize, a11y_active: bool, cx: &mut App) -> gpui::AnyElement {
     let Some(entity) = view.upgrade() else { return div().into_any_element() };
     let this = entity.read(cx);
     let blocks = this.agent.read(cx).model().blocks().len();
@@ -2075,11 +2096,18 @@ fn render_block(view: &WeakEntity<AgentView>, ix: usize, cx: &mut App) -> gpui::
     } else {
         None
     };
+    // A message's author and, on its first part while the tree is
+    // active, its text.
+    let model = this.agent.read(cx).model();
+    let (agent, text) = (model.agent_label(), model.message_text(block.entry));
+    let speech = |from| message_speech(from, &agent, block.part == 0, a11y_active, text);
+    let speech = (speech(MessageFrom::User), speech(MessageFrom::Assistant));
     let body = block_element(
         view.clone(),
         &block,
         &handles,
         code_font,
+        speech,
         (
             row_focus,
             LineMotion {
@@ -2306,6 +2334,7 @@ fn block_element(
     block: &Block,
     handles: &[(SharedString, FocusHandle)],
     code_font: SharedString,
+    (as_user, as_agent): (Speech, Speech),
     (row_focus, motion, open_citation, places): (Option<FocusHandle>, LineMotion, Option<CitationKey>, Rc<[PartPlace]>),
 ) -> gpui::AnyElement {
     let entry = block.entry;
@@ -2316,6 +2345,10 @@ fn block_element(
     // continuing a long table or list as its rows or items are.
     let (gap, part) = (part_gap(block), block.part);
     let message = |view: WeakEntity<AgentView>, from: MessageFrom, content: gpui::AnyElement| {
+        let (author, spoken) = match from {
+            MessageFrom::User => as_user.clone(),
+            MessageFrom::Assistant => as_agent.clone(),
+        };
         let copy = Button::icon_only(id("copy"), Icon::Copy, "Copy")
             .variant(ButtonVariant::Ghost)
             .size(ButtonSize::IconXs)
@@ -2330,6 +2363,8 @@ fn block_element(
         // The entry is named on its last part, whose footer holds the copy
         // button.
         Message::new(id("message"), from)
+            .author(author)
+            .spoken(spoken)
             .part(bubble_part(block.part, block.last))
             .child(
                 chat_inset(ChatInset::Part(part_space(gap)))
