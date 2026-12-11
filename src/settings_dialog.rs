@@ -1155,12 +1155,22 @@ impl SettingsDialog {
         div().children(self.choice_select(field))
     }
 
-    /// Scrolls an editor's focused field into view when focus moved, by
-    /// Tab, a click or the keys.
+    /// Scrolls an editor's focused field into view when focus moved by Tab
+    /// or the keys. Not when a press moved it: what was pressed is under
+    /// the pointer, and scrolling to its row (the option rows, Add option
+    /// and their note are one) would move it from under the pointer between
+    /// the press and the release, which then clicks nothing.
     fn follow_focus(&mut self, window: &Window, cx: &App) {
         let focused = window.focused(cx);
         if focused == self.scrolled_to {
             return;
+        }
+        match brindle_ui::modality(window, cx) {
+            brindle_ui::Modality::Pointer => {
+                self.scrolled_to = focused;
+                return;
+            }
+            brindle_ui::Modality::Keyboard => {}
         }
         // The name sits above the scrolling color rows.
         if let Some((FieldId::Color(ix), _)) = self.fields.iter().find(|(_, f)| f.read(cx).is_focused(window)) {
