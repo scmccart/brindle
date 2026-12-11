@@ -81,6 +81,13 @@ fn request_home(env: &BTreeMap<String, String>) -> Option<std::path::PathBuf> {
         .or_else(|| own.filter(|home| !home.is_empty()).map(std::path::PathBuf::from))
 }
 
+/// The agent's home with environment `env`: the one [`agent_directory`]
+/// expands `~` with ([`request_home`]), where an agent keeps its own files
+/// (`agents-usage-codex`: Codex's `%USERPROFILE%\.codex`, capture C3).
+pub fn agent_home(env: &BTreeMap<String, String>) -> Option<std::path::PathBuf> {
+    request_home(env)
+}
+
 /// The absolute directory an agent session asking for `cwd`, with the
 /// environment `env`, works in (`piped::agent_dir`): `~` is the request's
 /// `USERPROFILE` (else its `HOME`, else this process's `USERPROFILE`), and

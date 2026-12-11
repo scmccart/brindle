@@ -1477,7 +1477,13 @@ pub struct SessionDetails {
     /// `usage_update`'s other keys, merged as `info`'s are.
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub usage: serde_json::Map<String, serde_json::Value>,
-    /// How many keys the producer left out of `info` and `usage`, because
+    /// What the server read of the session from the agent's own files
+    /// beside it, by source (`codex`: `{"rate_limits": …, "timestamp": …}`
+    /// from Codex's rollout), each source's entry replaced whole as read
+    /// (`agents-usage-codex`, decision 6). Never what the agent said.
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub files: serde_json::Map<String, serde_json::Value>,
+    /// How many keys the producer left out of `info`, `usage` and `files`, because
     /// they would have taken a map past its bound. Left out when 0.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub omitted: u64,
@@ -2719,5 +2725,34 @@ mod tests {
         ] {
             assert!(Event::from_value(&value).is_ok(), "{value}");
         }
+    }
+
+    /// `files` (`agents-usage-codex`, decision 6) is optional both ways: a
+    /// conversation encoded without it decodes to an empty map, one with
+    /// it keeps it, an empty one is left out, and a details key this build
+    /// doesn't know still decodes.
+    #[test]
+    fn a_conversations_files_are_optional_and_unknown_details_keys_decode() {
+        let without = serde_json::json!({"event": "conversation", "conversation": {
+            "id": "s", "cwd": "/w", "continuation": "resume",
+            "details": {"usage": {"a": 1}}}});
+        let Ok(Event::Conversation { conversation }) = Event::from_value(&without) else {
+            panic!("a conversation without files decodes");
+        };
+        assert!(conversation.details.files.is_empty());
+        let with = serde_json::json!({"event": "conversation", "conversation": {
+            "id": "s", "cwd": "/w", "continuation": "resume",
+            "details": {"files": {"codex": {"rate_limits": {"plan_type": "free"}}}, "later": [1]}}});
+        let Ok(Event::Conversation { conversation }) = Event::from_value(&with) else {
+            panic!("a conversation with files and an unknown key decodes");
+        };
+        assert_eq!(conversation.details.files["codex"]["rate_limits"]["plan_type"], "free");
+        let empty = Event::Conversation {
+            conversation: Conversation {
+                details: Box::new(SessionDetails { usage: conversation.details.usage.clone(), ..SessionDetails::default() }),
+                ..conversation
+            },
+        };
+        assert!(empty.to_value()["conversation"].get("details").is_none());
     }
 }

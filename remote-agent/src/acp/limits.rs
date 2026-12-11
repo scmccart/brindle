@@ -38,7 +38,7 @@
 //! | `Added` of a prompt's user entry | one `chunks` piece, [`MAX_ATTACHMENTS`] attachments of a [`MAX_PATH`] path and a [`MAX_ATTACHMENT_NAME`] name ([`ATTACHMENTS_LEN`]) | [`PROMPT_ADDED_EVENT`] |
 //! | `Turn` | a failure message or stop name | 2T + F |
 //! | `Agent` | `LoginRequired`'s message and `MAX_LOGIN_METHODS_LEN` of methods, or `refuse`'s 6T | 2T + `MAX_LOGIN_METHODS_LEN` + F |
-//! | `Conversation` | a [`MAX_SESSION_ID`] id, the directory the agent was started in (at most 96 KiB as UTF-8), a 256-character title, the usage's two integers and `retitle`, and its details: two maps of at most [`DETAILS_LIMIT`] encoded, a [`MAX_UPDATED_AT`] time, a cost of a number and a [`MAX_CURRENCY`] code, a count (`agents-session-info`) | [`CONVERSATION_EVENT`] |
+//! | `Conversation` | a [`MAX_SESSION_ID`] id, the directory the agent was started in (at most 96 KiB as UTF-8), a 256-character title, the usage's two integers and `retitle`, and its details: three maps of at most [`DETAILS_LIMIT`] encoded (`info`, `usage`, and `files`, each of whose entries is at most [`MAX_FILES_ENTRY`]: `agents-usage-codex`), a [`MAX_UPDATED_AT`] time, a cost of a number and a [`MAX_CURRENCY`] code, a count (`agents-session-info`) | [`CONVERSATION_EVENT`] |
 //! | `Commands`, `Options` | the whole list, kept within T encoded, a command's skill path and a choice's efforts (at most `MAX_CHOICES` values of [`FIELD_LIMIT`]) included | T + F |
 //! | `Plan` | a [`MAX_PLAN_ID`] id and [`MAX_PLAN_ITEMS`] items of a [`PLAN_ITEM_TEXT`] text and two [`MAX_PLAN_NAME`] names, or a [`PLAN_TEXT`] text and a [`MAX_PATH`] path (`agents-plans`) | [`PLAN_EVENT`] |
 //! | `PlanRemoved` | a [`MAX_PLAN_ID`] id | 2 × [`MAX_PLAN_ID`] + F |
@@ -171,6 +171,14 @@ pub const MAX_SESSION_ID: usize = 1024;
 /// [`SessionDetails`]: brindle_transcript::SessionDetails
 pub const DETAILS_LIMIT: usize = 16 * 1024;
 
+/// The most one source's entry in a conversation's `files` (what the
+/// server read beside the agent: Codex's `rate_limits` and time) keeps,
+/// encoded (OpenSpec change `agents-usage-codex`, decision 6). An entry
+/// past it is left out, the kept one staying, and counted in `omitted`.
+/// Codex's real one is about 400 bytes. The whole map stays within
+/// [`DETAILS_LIMIT`] as `info` and `usage` do.
+pub const MAX_FILES_ENTRY: usize = 4 * 1024;
+
 /// The longest `updatedAt` kept typed, in bytes, as the conversations
 /// list's (`reduce::list::MAX_LISTED_TIME`); a longer one is kept raw.
 pub const MAX_UPDATED_AT: usize = 64;
@@ -181,11 +189,12 @@ pub const MAX_CURRENCY: usize = 16;
 
 /// The most a `Conversation` encodes to: its id, the directory the agent
 /// was started in (at most 96 KiB as UTF-8) and a 256-character title,
-/// each escaped; the usage's integers and `retitle`; its details' two maps
-/// at [`DETAILS_LIMIT`], `updatedAt` and the cost escaped, and the count.
+/// each escaped; the usage's integers and `retitle`; its details' three
+/// maps at [`DETAILS_LIMIT`], `updatedAt` and the cost escaped, and the
+/// count.
 pub const CONVERSATION_EVENT: usize = 2 * (MAX_SESSION_ID + 96 * 1024 + 1024)
     + 64
-    + 2 * DETAILS_LIMIT
+    + 3 * DETAILS_LIMIT
     + 2 * MAX_UPDATED_AT
     + 2 * MAX_CURRENCY
     + 128
@@ -370,6 +379,7 @@ const _: () = assert!(PERMISSION_EVENT <= MAX_EVENT);
 const _: () = assert!(QUEUE_EVENT <= MAX_EVENT);
 const _: () = assert!(PROMPT_ADDED_EVENT <= MAX_EVENT);
 const _: () = assert!(CONVERSATION_EVENT <= MAX_EVENT);
+const _: () = assert!(MAX_FILES_ENTRY <= DETAILS_LIMIT);
 const _: () = assert!(PLAN_EVENT <= MAX_EVENT);
 const _: () = assert!(CITED_EVENT <= MAX_EVENT);
 const _: () = assert!(FAILURE_EVENT <= MAX_EVENT);
@@ -659,6 +669,7 @@ mod tests {
                         }),
                         info: full_details(),
                         usage: full_details(),
+                        files: full_details(),
                         omitted: u64::MAX,
                     }),
                 },
