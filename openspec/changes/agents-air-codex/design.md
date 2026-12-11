@@ -187,6 +187,17 @@ Made by the brindle-windows session against codex-acp 2.13.0 or later with `scri
 - **C4 `cancel-commentary`** (task 5.1). Prompt "Run `ping -n 30 127.0.0.1` and tell me the result." and send `session/cancel` once the first commentary has streamed and the command's tool call is in progress. Record the chunks, the tool call's last status and the stop reason. Needed: what a stopped Codex turn ends on, for decision 4's rule that its last commentary is drawn as a message.
 - **C5 `limit`** (optional; only if the account is at a limit). Any prompt; record the `sessionFailure` records and the answer. Inherited from `agents-air-extensions`, whose reader follows the doc's shape; confirms Codex's mapping of its conditions onto the shared categories.
 
+Captured 2026-12-11 on Windows against codex-acp 2.13.0 (ChatGPT login) by `scripts/capture-air.py --name codex-acp --plan-delta` (`--old-air` for the `-old-` twin), in throwaway directories, scrubbed as the others (`codex-acp-2.13.0-air-{plan-stream,old-plan-stream,plan-command,load-phases,load-phases-load,load-phases-resume,cancel-commentary}.log`):
+
+| Request | Finding |
+| --- | --- |
+| C1 `plan-stream` | With `planContentDelta`: 7 `plan_update`s of one `planId`, the first a full `content` (916 chars), then 6 with `content: ""` and `_meta.jetbrains.air.contentDelta` (33–68 chars). The deltas append exactly: first + deltas equals the review's `rawInput.plan` byte for byte (1179). No closing snapshot arrived (nothing differed). `-old-`: 17 whole snapshots, growing, the last equal to the review's plan (1235). |
+| C1, the review | One `session/request_permission` after the last `plan_update`: `toolCallId` `plan-review:<planId>`, `kind` `switch_mode`, title "Implement this plan?", options `implement_plan` (`allow_once`, "Yes, implement this plan") and `revise_plan` (`reject_once`, "No, and tell Codex what to do differently"), `rawInput` `{plan}` only. Answered `revise_plan`, the turn ended `end_turn`. |
+| C2 `plan-command` | `session/set_config_option` `collaboration_mode` = `plan`, then `default`: each answer's `configOptions` and a `config_option_update` show the new `currentValue`; `mode` stays `agent`. No `available_commands_update` follows either change: the command list doesn't change with the mode. `/plan` as a prompt in a second session turns plan mode on (a `config_option_update` with `collaboration_mode` `plan`) and answers `end_turn` with `usage: null`: no turn, no message. |
+| C3 `load-phases` | Live: a commentary message (14 chunks) and a `final_answer` (13), each one `messageId`. `session/load` in a new agent replays them as one chunk each, with the same `messageId`s and phases kept, after a `user_message_chunk`. `session/resume` in a third replays nothing (only `session_info_update`, `usage_update`, `available_commands_update`). |
+| C4 `cancel-commentary` | `session/cancel` after 11 commentary chunks with the `ping` tool call in progress: the answer is `stopReason: "cancelled"`; the turn's only message is the commentary (no `final_answer`); the exec tool call and a `guardian_assessment:` tool call end `failed`. |
+| C5 `limit` | Not captured: the account wasn't at a limit. |
+
 Until a capture exists, the readers and tests follow the doc's shapes, and the dependent tasks say which capture they consume.
 
 ## Risks / Trade-offs
