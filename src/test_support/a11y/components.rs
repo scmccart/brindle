@@ -423,6 +423,58 @@ mod inputs {
     }
 }
 
+mod status {
+    use super::*;
+    use brindle_ui::{Alert, Breadcrumb, BreadcrumbItem, Button, Progress, Spinner, TooltipFor as _};
+    use gpui::{InteractiveElement as _, Modifiers, point, px};
+    use std::time::Duration;
+
+    /// A bar at 0.4 reads 40 of 0 to 100; a spinner with an id is a
+    /// `Loading` status; an alert is named by its title; a breadcrumb is a
+    /// navigation of links; a shown tooltip is a tooltip node with its
+    /// text.
+    #[test]
+    fn status_parts_read_their_values() {
+        let (_, cx) = open(|_, _, _| {
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(div().w(px(200.)).child(Progress::new("upload", "Upload", 0.4)))
+                .child(Spinner::new().id("busy"))
+                .child(Alert::new("heads-up", "Heads up").description("Careful."))
+                .child(Breadcrumb::new(
+                    "trail",
+                    [BreadcrumbItem::link("~/src", |_, _| {}), BreadcrumbItem::page("api")],
+                ))
+                .child(div().debug_selector(|| "tipped".into()).child(Button::new("go", "Go").tooltip_for("Run it", None)))
+                .into_any_element()
+        });
+        let tree = A11yTree::read(cx);
+        let bar = tree.find(Role::ProgressIndicator, "Upload");
+        assert_eq!(
+            (bar.numeric_value, bar.min_numeric_value, bar.max_numeric_value),
+            (Some(40.), Some(0.), Some(100.))
+        );
+        tree.find(Role::Status, "Loading");
+        tree.find(Role::Alert, "Heads up");
+        let trail = tree.find(Role::Navigation, "breadcrumb");
+        let links: Vec<String> = tree.descendants_of(trail).iter().map(|node| format!("{} {}", node.role, node.name())).collect();
+        assert_eq!(links, ["Link ~/src"]);
+        assert!(tree.try_find(Role::Tooltip, "Run it").is_none());
+
+        let at = cx.debug_bounds("tipped").expect("drawn").center();
+        cx.simulate_mouse_move(point(px(1.), px(500.)), None, Modifiers::none());
+        cx.run_until_parked();
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        cx.executor().advance_clock(Duration::from_millis(800));
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        let tree = A11yTree::read(cx);
+        tree.find(Role::Tooltip, "Run it");
+    }
+}
+
 mod tabs {
     use super::*;
     use brindle_ui::{TabList, TabTrigger};

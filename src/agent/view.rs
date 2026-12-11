@@ -1626,7 +1626,7 @@ impl AgentView {
                     .id("agent-trail-root")
                     .min_w_0()
                     .tooltip_for(full, None)
-                    .child(Breadcrumb::new([BreadcrumbItem::page(label)])),
+                    .child(Breadcrumb::new("agent-trail", [BreadcrumbItem::page(label)])),
             ),
         )
     }
@@ -2001,7 +2001,7 @@ impl AgentView {
         let variant = if alert.destructive { AlertVariant::Destructive } else { AlertVariant::Default };
         Some(
             div().debug_selector(|| "agent-alert".into()).child(
-                UiAlert::new(alert.text)
+                UiAlert::new("agent-alert", alert.text)
                     .variant(variant)
                     .icon(Icon::CircleAlert)
                     .when_some(alert.detail, |a, detail| {
@@ -2482,7 +2482,7 @@ fn block_element(
         BlockBody::Failure { severity, title, details, actions } => {
             let (variant, icon) = failure_look(*severity);
             let named = actions.clone();
-            let mut alert = UiAlert::new(title.clone()).id(id("failure")).variant(variant).icon(icon).hit_targets(
+            let mut alert = UiAlert::new(id("failure"), title.clone()).variant(variant).icon(icon).hit_targets(
                 move |key| match named.iter().find(|action| action.word() == key.as_str()) {
                     Some(action) => hit_name(AgentStop::Failure(entry.0, failure_word(*action))),
                     None => key.as_str().to_string().into(),
@@ -2833,12 +2833,12 @@ impl Render for AgentView {
                     .children(banner.map(|banner| {
                         chat_inset(ChatInset::Notice)
                             .debug_selector(|| "agent-banner".into())
-                            .child(UiAlert::untitled().icon(Icon::Info).description(banner))
+                            .child(UiAlert::untitled("agent-banner").icon(Icon::Info).description(banner))
                     }))
-                    .children(notes.into_iter().map(|note| {
+                    .children(notes.into_iter().enumerate().map(|(ix, note)| {
                         chat_inset(ChatInset::Notice)
                             .debug_selector(|| "agent-note".into())
-                            .child(UiAlert::untitled().icon(Icon::Info).description(note))
+                            .child(UiAlert::untitled(("agent-note", ix)).icon(Icon::Info).description(note))
                     }))
                     .child(div().flex_1().min_h_0().flex().flex_col().child(conversation))
                     .child(

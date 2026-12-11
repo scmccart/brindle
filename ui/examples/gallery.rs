@@ -672,7 +672,7 @@ fn render_demo_top_row(cx: &App) -> gpui::AnyElement {
         .gap_2()
         .text_size(px(12.))
         .text_color(t.muted_foreground)
-        .child(Spinner::new().color(t.muted_foreground))
+        .child(Spinner::new().id("loading-earlier").color(t.muted_foreground))
         .child("Earlier messages")
         .into_any_element()
 }
@@ -2294,7 +2294,9 @@ impl Gallery {
                                 Marker::new("The agent's output was lost.").icon(Icon::CircleAlert).destructive(true),
                             )
                             .child(
-                                Alert::untitled().icon(Icon::Info).description("Reconnecting to the terminal server…"),
+                                Alert::untitled("demo-alert-note")
+                                    .icon(Icon::Info)
+                                    .description("Reconnecting to the terminal server…"),
                             )
                             // Breadcrumbs: an agent zone's directory alone, a
                             // link back and the current page, and a deep
@@ -2307,12 +2309,12 @@ impl Gallery {
                                     .flex()
                                     .flex_col()
                                     .gap_3()
-                                    .child(Breadcrumb::new([BreadcrumbItem::page("~/src/api")]))
-                                    .child(Breadcrumb::new([
+                                    .child(Breadcrumb::new("trail-alone", [BreadcrumbItem::page("~/src/api")]))
+                                    .child(Breadcrumb::new("trail-link", [
                                         BreadcrumbItem::link("~/src/api", |_, _| {}),
                                         BreadcrumbItem::page("code-reviewer"),
                                     ]))
-                                    .child(Breadcrumb::new([
+                                    .child(Breadcrumb::new("trail-deep", [
                                         BreadcrumbItem::link("~/src/api", |_, _| {}),
                                         BreadcrumbItem::Ellipsis,
                                         BreadcrumbItem::link("code-reviewer", |_, _| {}),
@@ -2335,7 +2337,11 @@ impl Gallery {
                             // Progress bars at 0, a third and past full
                             // (clamped), an empty state, and a Context
                             // whose card is drawn open.
-                            .child(div().flex().flex_col().gap_2().children([0., 0.33, 1.5].map(Progress::new)))
+                            .child(div().flex().flex_col().gap_2().children(
+                                [0., 0.33, 1.5].into_iter().enumerate().map(|(ix, share)| {
+                                    Progress::new(("progress", ix), "Progress", share)
+                                }),
+                            ))
                             // Attachments done, uploading and failed, and
                             // a small one; a sheet over its own box, as an
                             // agent zone's attachment sheet covers its zone.
@@ -2405,9 +2411,12 @@ impl Gallery {
                             .child(permission)
                             .child(recorded(answered, "permission-answered", &self.records))
                             .child(recorded(login, "login-choices", &self.records))
-                            .child(Alert::new("Heads up").description("The agent edits files in this directory."))
                             .child(
-                                Alert::new("Brindle could not start the agent")
+                                Alert::new("demo-alert", "Heads up")
+                                    .description("The agent edits files in this directory."),
+                            )
+                            .child(
+                                Alert::new("demo-alert-failure", "Brindle could not start the agent")
                                     .variant(AlertVariant::Destructive)
                                     .description("npx: command not found"),
                             )
@@ -2417,8 +2426,7 @@ impl Gallery {
                                 // agent zone, the actions show only while
                                 // the prompt input is idle.
                                 let gallery = cx.weak_entity();
-                                let mut alert = Alert::new("Rate limit reached")
-                                    .id("demo-alert-actions")
+                                let mut alert = Alert::new("demo-alert-actions", "Rate limit reached")
                                     .variant(AlertVariant::Destructive)
                                     .description("The account's limit resets in 2 hours.");
                                 if self.prompt_idle(cx) {
