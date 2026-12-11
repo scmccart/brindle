@@ -14,7 +14,6 @@ use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::io;
 use std::os::windows::io::AsRawHandle as _;
-use std::os::windows::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -465,39 +464,81 @@ fn prepare_copy(own: &Path) -> io::Result<PathBuf> {
     placed.map(|()| copy)
 }
 
+/// Creates `image` with the command line `"image" TAIL`, inheriting no
+/// handle, and returns its process handle. `std::process::Command` always
+/// creates with handle inheritance on, so a child gets every inheritable
+/// handle of this process even with null stdio: Brindle's standard output
+/// when a script pipes it, say, which the long-lived tray would then hold
+/// open, the script never seeing its end. Paths hold no `"`, so quoting the
+/// image is enough. The child has no standard handles; the tray writes to
+/// its log (`daemonize`).
+fn create_inheriting_nothing(image: &Path, tail: &str, flags: u32) -> io::Result<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::ffi::OsStrExt as _;
+    use std::os::windows::io::FromRawHandle as _;
+    use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED};
+    use windows::Win32::System::Threading::{CreateProcessW, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTUPINFOW};
+    use windows::core::PWSTR;
+    let image_wide: Vec<u16> = image.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let mut line = wide(&format!("\"{}\" {tail}", image.display()));
+    let startup = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, ..Default::default() };
+    let mut info = PROCESS_INFORMATION::default();
+    // SAFETY: every pointer is valid for the call and the line writable.
+    let created = unsafe {
+        CreateProcessW(
+            PCWSTR(image_wide.as_ptr()),
+            Some(PWSTR(line.as_mut_ptr())),
+            None,
+            None,
+            false,
+            PROCESS_CREATION_FLAGS(flags),
+            None,
+            PCWSTR::null(),
+            &startup,
+            &mut info,
+        )
+    };
+    if let Err(error) = created {
+        return Err(if error.code() == ERROR_ACCESS_DENIED.to_hresult() {
+            io::Error::new(io::ErrorKind::PermissionDenied, error.to_string())
+        } else {
+            os(error)
+        });
+    }
+    // SAFETY: both handles are new and this process's own.
+    unsafe {
+        CloseHandle(info.hThread).ok();
+        Ok(std::os::windows::io::OwnedHandle::from_raw_handle(info.hProcess.0))
+    }
+}
+
 /// Starts the tray for this machine's server from its stable copy:
 /// `copy --tray-launch --app APP`, which starts the tray detached and
 /// exits, so no live process is the tray's parent.
 pub fn start_detached(exe: &Path, app: &Path) -> io::Result<()> {
+    use windows::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
     let copy = prepare_copy(exe)?;
-    let status = std::process::Command::new(&copy)
-        .args(["--tray-launch".as_ref(), "--app".as_ref(), app.as_os_str()])
-        .creation_flags(crate::win::CREATE_NO_WINDOW)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()?;
-    if status.success() { Ok(()) } else { Err(io::Error::other(format!("{} --tray-launch exited ({status})", copy.display()))) }
+    let process = create_inheriting_nothing(&copy, &format!("--tray-launch --app \"{}\"", app.display()), crate::win::CREATE_NO_WINDOW)?;
+    let handle = HANDLE(process.as_raw_handle());
+    let mut code = 0;
+    // SAFETY: waits on, then reads, a process handle this function owns.
+    unsafe {
+        WaitForSingleObject(handle, INFINITE);
+        GetExitCodeProcess(handle, &mut code).map_err(os)?;
+    }
+    if code == 0 { Ok(()) } else { Err(io::Error::other(format!("{} --tray-launch exited with {code}", copy.display()))) }
 }
 
 /// `--tray-launch`: starts `exe --tray --app APP` out of this process's
-/// job and console, then returns. A job that forbids breaking away gets a
-/// tray inside it, logged once.
+/// job and console, inheriting no handle, then returns. A job that forbids
+/// breaking away gets a tray inside it, logged once.
 pub fn launch_step(exe: &Path, app: &Path) -> io::Result<()> {
     use windows::Win32::System::Threading::{
         CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, DETACHED_PROCESS,
     };
     static WARNED: AtomicBool = AtomicBool::new(false);
     let flags = DETACHED_PROCESS.0 | CREATE_NEW_PROCESS_GROUP.0 | CREATE_NO_WINDOW.0;
-    let start = |flags: u32| {
-        std::process::Command::new(exe)
-            .args(["--tray".as_ref(), "--app".as_ref(), app.as_os_str()])
-            .creation_flags(flags)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-    };
+    let tail = format!("--tray --app \"{}\"", app.display());
+    let start = |flags: u32| create_inheriting_nothing(exe, &tail, flags);
     match start(flags | CREATE_BREAKAWAY_FROM_JOB.0) {
         Ok(_) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
@@ -531,4 +572,43 @@ pub fn launch(app: &Path, args: &[String], _token: Option<&str>) -> io::Result<(
 /// indicator.
 pub fn elevated() -> bool {
     win::is_elevated().unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read as _;
+    use std::os::windows::io::AsRawHandle as _;
+    use std::time::Duration;
+
+    use windows::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_TIMEOUT};
+    use windows::Win32::System::Threading::{TerminateProcess, WaitForSingleObject};
+
+    /// A child started for the tray holds none of this process's
+    /// inheritable handles: with the only other write end of a pipe made
+    /// inheritable, the pipe ends as soon as this process closes its own,
+    /// while the child still runs. (A child inheriting it would keep the
+    /// pipe open until it exits, as the tray kept a script's pipe of
+    /// Brindle's output.)
+    #[test]
+    fn a_tray_child_inherits_no_handle() {
+        let (mut reader, writer) = std::io::pipe().expect("a pipe");
+        // SAFETY: this process's own open handle.
+        unsafe { SetHandleInformation(HANDLE(writer.as_raw_handle()), HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT) }
+            .expect("making the write end inheritable");
+        let root = std::env::var_os("SystemRoot").expect("SystemRoot");
+        let cmd = std::path::Path::new(&root).join("System32").join("cmd.exe");
+        let child = super::create_inheriting_nothing(&cmd, "/d /c ping -n 30 127.0.0.1 > nul", crate::win::CREATE_NO_WINDOW)
+            .expect("starting cmd");
+        drop(writer);
+        let (sent, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || sent.send(reader.read_to_end(&mut Vec::new()).map(drop)).ok());
+        let outcome = ended.recv_timeout(Duration::from_secs(10));
+        let process = HANDLE(child.as_raw_handle());
+        // SAFETY: a process handle this test owns.
+        let running = unsafe { WaitForSingleObject(process, 0) } == WAIT_TIMEOUT;
+        // SAFETY: as above.
+        unsafe { TerminateProcess(process, 1) }.ok();
+        assert!(matches!(outcome, Ok(Ok(()))), "the pipe stayed open: the child inherited its write end ({outcome:?})");
+        assert!(running, "the child had exited before the pipe ended, so the check proves nothing");
+    }
 }
