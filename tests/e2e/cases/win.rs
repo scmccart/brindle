@@ -1172,6 +1172,27 @@ fn shortcut_icon_location(path: &std::path::Path) -> Result<String> {
     }
 }
 
+/// Points the shortcut at `path` at the icon `location`, as an install
+/// from before the themed icon left it.
+fn set_shortcut_icon_location(path: &std::path::Path, location: &str) -> Result<()> {
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, IPersistFile, STGM_READWRITE,
+    };
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    use windows::core::{HSTRING, Interface as _};
+    let failed = |e: windows::core::Error| format!("rewriting {}: {e}", path.display());
+    // SAFETY: COM calls on objects made here, on this thread.
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().ok();
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).map_err(failed)?;
+        let file: IPersistFile = link.cast().map_err(failed)?;
+        file.Load(&HSTRING::from(path.as_os_str()), STGM_READWRITE).map_err(failed)?;
+        link.SetIconLocation(&HSTRING::from(location), 0).map_err(failed)?;
+        file.Save(&HSTRING::from(path.as_os_str()), true).map_err(failed)?;
+    }
+    Ok(())
+}
+
 /// How many images an `.ico` file holds, from its header.
 fn ico_images(path: &std::path::Path) -> Result<u16> {
     let bytes = std::fs::read(path).map_err(|e| format!("reading {}: {e}", path.display()))?;
@@ -1260,16 +1281,30 @@ fn desktop_command_unelevated(ctx: &Ctx, label: &str, args: &[&str]) -> Result<b
 /// `WM_GETICON` answers one), with brindle-dark none (`window=exe`, the
 /// class icon). An unelevated `--install-desktop` points the shortcut (in
 /// the case's stand-in for the Start Menu) at `<state>\icons\brindle.ico`,
-/// which holds eight images, and `--uninstall-desktop` removes both.
+/// which holds eight images; a running instance with brindle-dark points
+/// a shortcut from before this change back at it and writes the shipped
+/// icon there (`launcher=updated`; elevated, `skipped:elevated` and
+/// nothing touched); and `--uninstall-desktop` removes both.
 fn app_icon(ctx: &Ctx) -> Result<Outcome> {
     let set = |seen: &str| seen == "set";
     let ran = run(ctx, "themed", &["terminal", "cmd"], &[], 6.0, Some(Probe { run: &window_icon_probe, done: &set }))?;
     ensure!(ran.during == "set", "the themed window's WM_GETICON: {}", ran.during);
     ensure!(ran.dump.icon_field("kind") == Some("themed"), "icon line {:?}", ran.dump.icon);
     ensure!(ran.dump.icon_field("window") == Some("themed"), "icon line {:?}", ran.dump.icon);
-    let never = |_: &str| false;
+    // The probe runs until Brindle exits, by which time its window is gone,
+    // so it reports what it saw over the run: `set` if the window ever had
+    // an icon of its own, else `none` once a window showed.
+    let seen = std::cell::Cell::new("no window");
+    let over_the_run = |pid: u32| {
+        match (window_icon_probe(pid).as_str(), seen.get()) {
+            ("set", _) => seen.set("set"),
+            ("none", "no window") => seen.set("none"),
+            _ => {}
+        }
+        seen.get().to_string()
+    };
     let dark = CONFIG.replace("theme = \"e2e\"", "theme = \"brindle-dark\"");
-    let ran = run_with(ctx, &dark, "shipped", &["terminal", "cmd"], &[], 4.0, Some(Probe { run: &window_icon_probe, done: &never }))?;
+    let ran = run_with(ctx, &dark, "shipped", &["terminal", "cmd"], &[], 4.0, Some(Probe { run: &over_the_run, done: &set }))?;
     ensure!(ran.during == "none", "the default theme's window has an icon of its own: {}", ran.during);
     ensure!(
         ran.dump.icon.as_deref().is_some_and(|line| line.starts_with("kind=shipped window=exe ")),
@@ -1292,6 +1327,32 @@ fn app_icon(ctx: &Ctx) -> Result<Outcome> {
     );
     ensure!(ico_images(&ico)? == 8, "{} doesn't hold eight images", ico.display());
     ensure!(icons.join("brindle-256.png").is_file(), "no toast icon in {}", icons.display());
+
+    // A running instance refreshes the installed shortcut: one from before
+    // this change (its icon the executable's) is pointed at the `.ico`,
+    // which now holds the config theme's icon, brindle-dark's being the
+    // shipped one. An elevated instance leaves both alone.
+    let exe = ctx.bin.display().to_string();
+    set_shortcut_icon_location(&shortcut, &exe)?;
+    let elevated = winproc::elevated().map_err(|e| format!("reading this process's token: {e}"))?;
+    let want = if elevated { "skipped:elevated" } else { "updated" };
+    let args = ["terminal", "cmd", "--dump-when", &format!("launcher={want}")];
+    let ran = run_with(ctx, &dark, "refresh", &args, &[], 6.0, None)?;
+    ensure!(ran.dump.icon_field("launcher") == Some(want), "icon line {:?}", ran.dump.icon);
+    let location = shortcut_icon_location(&shortcut)?;
+    if elevated {
+        ensure!(location == exe, "an elevated instance retargeted the shortcut to {location:?}");
+    } else {
+        ensure!(
+            location.eq_ignore_ascii_case(&ico.display().to_string()),
+            "the refreshed shortcut's icon is {location:?}, not {}",
+            ico.display()
+        );
+        let shipped: &[u8] = include_bytes!("../../../assets/windows/brindle.ico");
+        let on_disk = std::fs::read(&ico).map_err(|e| format!("reading {}: {e}", ico.display()))?;
+        ensure!(on_disk == shipped, "{} doesn't hold the shipped icon after the refresh", ico.display());
+    }
+
     if !desktop_command_unelevated(ctx, "uninstall", &["--uninstall-desktop"])? {
         return Ok(Outcome::Skip("can't run --uninstall-desktop unelevated here; see uninstall.skipped".into()));
     }
