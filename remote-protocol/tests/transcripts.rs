@@ -1676,7 +1676,15 @@ fn transcripts() -> Vec<Transcript> {
 }
 
 fn clear(req: u64, session: u32) -> Step {
-    c(client::ToCore::AgentClear(client::AgentClear { req, session }))
+    c(client::ToCore::AgentClear(client::AgentClear {
+        req,
+        session,
+        command: "fake-acp-agent".into(),
+        args: vec!["--script".into(), "/home/u/clear.script".into()],
+        env: BTreeMap::from([("HOME".into(), "/home/u".into())]),
+        terminals: false,
+        suggestions: client::Suggestions::On,
+    }))
 }
 
 /// Added by `agents-clear-rename`, within protocol 4 before it shipped

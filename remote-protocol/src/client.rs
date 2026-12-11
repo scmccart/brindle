@@ -46,8 +46,8 @@
 //! |   66 | `AGENT_DISMISS_PLAN` | client → core | `req, session, plan?` (protocol 4)                        |
 //! |   67 | `FIND_DIRS`     | client → core | `req, check?, complete?` (protocol 4)                          |
 //! |   68 | `AGENT_RETRY`   | client → core | `req, session, entry` (protocol 4)                             |
-//! |   69 | `AGENT_CLEAR`   | client → core | `req, session` (protocol 4)                                    |
-//! |   32 | `WELCOME`       | core → client | `protocol, core_version, core_build, pid, holder_protocols, find_files?, find_dirs?, clear?` |
+//! |   69 | `AGENT_CLEAR`   | client → core | `req, session, command, args, env, terminals?, suggestions?` (protocol 4) |
+//! |   32 | `WELCOME`      | core → client | `protocol, core_version, core_build, pid, holder_protocols, find_files?, find_dirs?, clear?` |
 //! |   33 | `ERROR`         | core → client | `req?, session?, message`                                      |
 //! |   34 | `SPAWNED`       | core → client | `req, session, pid, key?`                                      |
 //! |   35 | `EXIT`          | core → client | `session, code?`                                               |
@@ -265,7 +265,10 @@
 //!   and the transcript's `cleared` event and the new conversation follow.
 //!   It is refused with the reason when the agent isn't ready (a running
 //!   turn doesn't count against it) or a clear is under way; only the
-//!   client that has the session attached may send it.
+//!   client that has the session attached may send it. It carries what
+//!   `AGENT_RESTART` does (command, arguments, environment, terminals,
+//!   suggestions): an agent that refuses a second conversation is started
+//!   again with them, and the new one opened there.
 //!
 //! A client below 4 isn't shown agent sessions, and is refused an `ATTACH`
 //! of one with an `ERROR` naming the session. Nothing else differs from
@@ -920,11 +923,40 @@ pub struct AgentRetry {
 
 /// `AGENT_CLEAR` (protocol 4, OpenSpec change `agents-clear-rename`,
 /// decision 2): start a new conversation with the session's running agent,
-/// sent only to a core whose `WELCOME` has `clear`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// sent only to a core whose `WELCOME` has `clear`. The rest is what
+/// `AGENT_RESTART` carries, used only when the agent refuses a second
+/// conversation and the core starts it again for the clear (decision 3's
+/// fallback): the core keeps no agent's environment.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentClear {
     pub req: RequestId,
     pub session: SessionId,
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub terminals: bool,
+    #[serde(default, skip_serializing_if = "Suggestions::is_on")]
+    pub suggestions: Suggestions,
+}
+
+impl AgentClear {
+    /// The `AGENT_RESTART` a refused second conversation starts the agent
+    /// again with.
+    pub fn restart(&self) -> AgentRestart {
+        AgentRestart {
+            req: self.req,
+            session: self.session,
+            command: self.command.clone(),
+            args: self.args.clone(),
+            env: self.env.clone(),
+            terminals: self.terminals,
+            suggestions: self.suggestions,
+        }
+    }
 }
 
 /// The value an `AGENT_SET_OPTION` sets: one of a select option's choices,
@@ -2191,7 +2223,16 @@ pub(crate) mod samples {
                 session: 9,
                 entry: 4,
             }),
-            ToCore::AgentClear(AgentClear { req: 32, session: 9 }),
+            ToCore::AgentClear(AgentClear { req: 32, session: 9, ..Default::default() }),
+            ToCore::AgentClear(AgentClear {
+                req: 33,
+                session: 9,
+                command: "fake-acp-agent".into(),
+                args: vec!["--script".into(), "s".into()],
+                env: BTreeMap::from([("HOME".into(), "/home/u".into())]),
+                terminals: true,
+                suggestions: Suggestions::Off,
+            }),
         ]
     }
 
@@ -3158,9 +3199,29 @@ mod tests {
             br#"{"protocol":4,"core_version":"0.4.0","core_build":"b","pid":1,"holder_protocols":[3],"clear":true}"#
         );
         assert_eq!(
-            ToCore::AgentClear(AgentClear { req: 4, session: 5 }).encode().unwrap().payload,
-            br#"{"req":4,"session":5}"#
+            ToCore::AgentClear(AgentClear { req: 4, session: 5, ..Default::default() }).encode().unwrap().payload,
+            br#"{"req":4,"session":5,"command":"","args":[],"env":{}}"#
         );
+        let full = AgentClear {
+            req: 4,
+            session: 5,
+            command: "agy".into(),
+            args: vec!["acp".into()],
+            env: BTreeMap::from([("HOME".into(), "/h".into())]),
+            terminals: true,
+            suggestions: Suggestions::Off,
+        };
+        assert_eq!(
+            ToCore::AgentClear(full.clone()).encode().unwrap().payload,
+            br#"{"req":4,"session":5,"command":"agy","args":["acp"],"env":{"HOME":"/h"},"terminals":true,"suggestions":"off"}"#
+        );
+        // Its restart is the same command's.
+        let restart = full.restart();
+        assert_eq!((restart.req, restart.session, restart.command.as_str()), (4, 5, "agy"));
+        assert_eq!((restart.args, restart.env, restart.terminals, restart.suggestions), (full.args, full.env, true, Suggestions::Off));
+        // The restart's fields may be left out.
+        let bare = Frame::new(MSG_AGENT_CLEAR, br#"{"req":4,"session":5}"#.to_vec()).unwrap();
+        assert_eq!(ToCore::decode(&bare).unwrap(), ToCore::AgentClear(AgentClear { req: 4, session: 5, ..Default::default() }));
         for payload in [&br#"{"req":4}"#[..], br#"{"session":5}"#, br#"{"req":"4","session":5}"#] {
             let frame = Frame::new(MSG_AGENT_CLEAR, payload.to_vec()).unwrap();
             assert!(ToCore::decode(&frame).is_err());
