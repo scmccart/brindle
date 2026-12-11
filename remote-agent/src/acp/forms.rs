@@ -147,6 +147,11 @@ pub struct Initialized {
     /// `agents-session-info`, decision 8). Anything but an object reads as
     /// not offered.
     pub retitle: bool,
+    /// Whether the agent closes a conversation it is asked to
+    /// (`agentCapabilities.sessionCapabilities.close`; OpenSpec change
+    /// `agents-clear-rename`, decision 3). A malformed capability reads as
+    /// not offered.
+    pub closes: bool,
 }
 
 /// A page of the agent's conversations, as its answer to a list gave them,
@@ -779,6 +784,10 @@ pub enum Request<'a> {
         session: &'a str,
         title: &'a str,
     },
+    /// Closes conversation `session`, one a clear left (OpenSpec change
+    /// `agents-clear-rename`, decision 3): the agent ends its work and
+    /// frees it.
+    CloseSession { id: u64, session: &'a str },
     /// Cancels `session`'s turn, a notification.
     Cancel { session: &'a str },
     /// Cancels the core's own request `id` (a login the user cancelled), a

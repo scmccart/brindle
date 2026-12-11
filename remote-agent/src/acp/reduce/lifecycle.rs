@@ -574,6 +574,7 @@ impl Step<'_> {
                 self.s.lists = initialized.lists;
                 self.s.prompts = initialized.prompts;
                 self.s.directories = initialized.directories;
+                self.s.closes = initialized.closes;
                 self.keep_methods(methods);
                 self.start(start, greeting);
             }

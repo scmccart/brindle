@@ -204,6 +204,10 @@ pub(super) fn write_state(
     if session.chose {
         state.value("chose", &json!(true))?;
     }
+    // Left out when false (`agents-clear-rename`).
+    if session.closes {
+        state.value("closes", &json!(true))?;
+    }
     // Left out when on (`agents-air-extensions`, decision 8).
     if session.suggestions == Suggestions::Off {
         state.value("suggestions_off", &json!(true))?;
@@ -515,7 +519,7 @@ fn purpose_name(purpose: &Purpose) -> Option<&'static str> {
         // The applying phase waits on it (`agents-option-defaults`
         // decision 13).
         Purpose::Starting => "starting",
-        Purpose::List { .. } | Purpose::SetOption { .. } | Purpose::SetTitle { .. } => {
+        Purpose::List { .. } | Purpose::SetOption { .. } | Purpose::SetTitle { .. } | Purpose::Close => {
             return None;
         }
     })
@@ -781,7 +785,7 @@ pub(super) fn restore(
         None => Ok(false),
         Some(value) => value.as_bool().ok_or(Unreadable::Field { name }),
     };
-    let (lists, chose) = (flag("lists")?, flag("chose")?);
+    let (lists, chose, closes) = (flag("lists")?, flag("chose")?, flag("closes")?);
     let suggestions = if flag("suggestions_off")? { Suggestions::Off } else { Suggestions::On };
     let mut keys = BTreeMap::new();
     if let Some(stored) = state.get("option_keys") {
@@ -950,6 +954,7 @@ pub(super) fn restore(
         store,
         prompts,
         directories,
+        closes,
         texts: BTreeMap::new(),
         images: BTreeMap::new(),
         starting,

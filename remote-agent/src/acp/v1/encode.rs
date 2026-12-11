@@ -154,6 +154,11 @@ pub fn encode(request: Request<'_>) -> Vec<u8> {
             "session/set_title",
             &format!(r#"{{"sessionId":{},"title":{}}}"#, quote(session), quote(title)),
         ),
+        Request::CloseSession { id, session } => call(
+            id,
+            "session/close",
+            &format!(r#"{{"sessionId":{}}}"#, quote(session)),
+        ),
         Request::Cancel { session } => line(format!(
             r#"{{"jsonrpc":"2.0","method":"session/cancel","params":{{"sessionId":{}}}}}"#,
             quote(session)

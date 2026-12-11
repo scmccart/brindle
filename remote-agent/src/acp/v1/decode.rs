@@ -180,6 +180,7 @@ pub fn initialize_result(mut result: Value) -> Result<Initialized, BadParams> {
         },
         directories: capabilities.session_capabilities.additional_directories.is_some(),
         retitle,
+        closes: capabilities.session_capabilities.close.is_some(),
         agent: response.agent_info.map(|info| AgentInfo {
             name: info.name,
             title: info.title,
@@ -3582,6 +3583,45 @@ mod tests {
         assert!(retitle(json!({"title": {"_meta": {}}})));
         for caps in [json!({}), json!({"title": null}), json!({"title": true}), json!({"title": []})] {
             assert!(!retitle(caps.clone()), "{caps}");
+        }
+    }
+
+    /// OpenSpec change `agents-clear-rename`, task 2.1: every captured
+    /// `initialize` answer reads `sessionCapabilities.close` as it is sent,
+    /// and the current agents (Claude, Codex, Copilot, Antigravity) all
+    /// advertise it.
+    #[test]
+    fn the_captured_initialize_answers_say_which_agents_close_a_conversation() {
+        let mut closing = Vec::new();
+        for (name, log) in CAPTURES.iter().chain(LIST_CAPTURES.iter()) {
+            let text = std::str::from_utf8(log).unwrap();
+            let answer = text.lines().find_map(|line| {
+                let (dir, json) = line.split_once('\t').unwrap();
+                let value: Value = serde_json::from_str(json).ok()?;
+                (dir == "a>c" && value["id"] == json!(1) && value.get("result").is_some())
+                    .then(|| value["result"].clone())
+            });
+            let Some(answer) = answer else { continue };
+            let sent = answer.pointer("/agentCapabilities/sessionCapabilities/close").is_some_and(Value::is_object);
+            let Ok(initialized) = initialize_result(answer) else {
+                continue;
+            };
+            assert_eq!(initialized.closes, sent, "{name}");
+            if sent {
+                closing.push(*name);
+            }
+        }
+        for agent in ["claude-agent-acp-0.112.0", "codex-acp-2.12.0", "copilot-1.0.115", "antigravity-1.5.16"] {
+            assert!(closing.iter().any(|name| name.starts_with(agent)), "{agent} advertises close: {closing:?}");
+        }
+        let closes = |caps: Value| {
+            initialize_result(json!({"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": caps}}))
+                .unwrap()
+                .closes
+        };
+        assert!(closes(json!({"close": {}})));
+        for caps in [json!({}), json!({"close": null}), json!({"close": true})] {
+            assert!(!closes(caps.clone()), "{caps}");
         }
     }
 

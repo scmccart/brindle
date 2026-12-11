@@ -8,7 +8,7 @@
 
 ## 2. Terminal server: the reducer (pure)
 
-- [ ] 2.1 `acp/v1`: decode `sessionCapabilities.close` into the greeting; encode `session/close { sessionId }`; tests over every captured `initialize`
+- [x] 2.1 `acp/v1`: decode `sessionCapabilities.close` into the greeting; encode `session/close { sessionId }`; tests over every captured `initialize`
 - [ ] 2.2 `Command::Clear` from `Ready`: `session/new` in the conversation's cwd, `Phase::Creating { clearing: Some(Clearing { old, values }) }`; during a turn, cancel as `AGENT_CANCEL` does and keep `pending_clear` until the prompt's answer
 - [ ] 2.3 On the answer: `Applying { applied: Applied::Clearing }` with the carried values (restore order and notices), then one step that emits `Cleared { through }`, the new untitled `Conversation` (old `retitle`), `Ready { session: new }`, and `session/close` when advertised; its answer logged only
 - [ ] 2.4 Failures: an error answer to the clear's `session/new` falls back to a restart (the notice, hang-up, `Phase::Restarting { start: Start::Clear(..) }`, `session/new` and `Applying { Clearing }` on the new process, then the cut, no `session/close`); a failed restart leaves the log uncut, the failed or exited state, and `Start::Continue { log: Kept }` of the old conversation on Continue; `-32000` → `LoginRequired` with `AfterLogin::Clear`; `Refused::{ClearBusy, ClearNotReady}`; kept text of cut entries released as trimmed entries' is

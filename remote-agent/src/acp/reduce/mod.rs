@@ -242,6 +242,11 @@ pub struct AgentSession {
     /// Whether the agent takes the store's directory into its session's
     /// scope (`sessionCapabilities.additionalDirectories`, decision 6).
     pub(super) directories: bool,
+    /// Whether the agent closes a conversation it is asked to
+    /// (`sessionCapabilities.close`; OpenSpec change `agents-clear-rename`,
+    /// decision 3): a clear then closes the conversation it left. Read
+    /// again from each agent a start or restart spawns, checkpointed.
+    pub(super) closes: bool,
     /// The kept texts the session's prompts name, read by the core's shell
     /// before each step that may send one (decision 6); never
     /// checkpointed. One missing here is missing from the store. Kept as
@@ -316,6 +321,7 @@ impl AgentSession {
             store: Store::default(),
             prompts: PromptSupport::default(),
             directories: false,
+            closes: false,
             texts: BTreeMap::new(),
             images: BTreeMap::new(),
             starting: Vec::new(),
@@ -1595,6 +1601,10 @@ impl Step<'_> {
             Purpose::SetOption { id, value } => self.option_set(&id, &value, result),
             Purpose::Starting => self.applying_answered(result),
             Purpose::SetTitle { title } => self.title_set(&title, result),
+            // A close's answer changes nothing: an error leaves the old
+            // conversation to the agent, as an agent without `close` does
+            // (`agents-clear-rename`, decision 3).
+            Purpose::Close => {}
         }
     }
 
