@@ -836,6 +836,12 @@ impl ZoneTreeView {
     /// its kind has.
     fn insert_zone(&mut self, id: ZoneId, spec: ZoneSpec, start: ZoneStart, window: &mut Window, cx: &mut Context<Self>) {
         let ZoneSpec { profile, host, theme, font_size } = spec;
+        // A zone on this machine's server, opened, attached or restored:
+        // the background indicator's process runs from now on.
+        match &host {
+            Host::Local => crate::tray::ensure_soon(Settings::get(cx).config.server.tray, cx),
+            Host::Remote(_) => {}
+        }
         let zone_tokens = theme.zone_tokens();
         let zone_theme = theme.clone();
         let (content, initial_title, mut subscriptions) = match start {

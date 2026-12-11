@@ -2831,6 +2831,12 @@ impl Workspace {
     /// new name.
     pub fn apply_config(&mut self, renames: &[(String, String)], cx: &mut Context<Self>) {
         let config = Self::settings(cx).clone();
+        // A reload that turns the background indicator on starts one while
+        // local zones run (one that is running finds its lock held).
+        let has_local = self.tabs.iter().any(|tab| tab.zones.read(cx).hosts().contains(&Host::Local));
+        if config.server.tray && has_local {
+            crate::tray::ensure_soon(true, cx);
+        }
         // A zone whose profile now targets another endpoint stays on its
         // own host (`Zone::host`): its splits of that profile start there.
         for tab in &self.tabs {

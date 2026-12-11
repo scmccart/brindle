@@ -48,6 +48,7 @@ use crate::server::platform::{Loop, Source, Listener, Pty};
 | launcher registration | `src/desktop.rs` |
 | opening links | `src/links.rs` |
 | small Windows helpers | `src/win.rs` |
+| the background indicator: its icon (a StatusNotifierItem on Linux, `Shell_NotifyIconW` on Windows) and menu, Linux's fallback notification, the tray's detached start and daemon step, its Windows copy, the taskbar's theme and whether Brindle is elevated (OpenSpec change `server-tray-indicator`; the pure `src/tray/start.rs` and `model.rs` beside it decide) | `src/tray/sys/` (`mod.rs` and its `linux`, `windows` and `other` sets) |
 | the relay, which runs on Linux only (declared under `target_os = "linux"`; every other platform refuses `relay`) | `remote-agent/src/server/relay.rs`, `remote-agent/src/liveness.rs` |
 | resources compiled into the Windows executables (icon, version, manifest; `embed-resource` exists only on a Windows build host; the helper's version resource goes into `brindle-remote` only, not the test binary `brindle-fake-acp-agent`) | `build.rs`, `remote-agent/build.rs` |
 | the UI toolkit | `gpui`, used by `brindle` and `brindle-ui` only |
@@ -84,7 +85,7 @@ The composition root is `src/main.rs`: it takes the instance lock and handles `-
     - Band 3 (Window contents): `zone_view`, `picker`, `settings_dialog`, `close_confirm`, `link_confirm`
     - Band 4 (Zone content): `agent`, `terminal_view`, `terminal_element`, `find_bar`
     - Band 5 (Sessions and state): `terminal`, `session`, `reattach`, `layout`, `zone_tree`, `actions`, `motion`, `latency`, `recent_dirs`
-    - Band 6 (Server access, shared plumbing and services): `server`, `notify`, `zone_feed`, `links`, `session_env`, `grid_size`, `tab_note`, `palette_rows`, `mark`, `ids`, `queue_marks`, `cursor`, `desktop`, `primary`, `pointer_hook`
+    - Band 6 (Server access, shared plumbing and services): `server`, `notify`, `zone_feed`, `links`, `session_env`, `grid_size`, `tab_note`, `palette_rows`, `mark`, `ids`, `queue_marks`, `cursor`, `desktop`, `primary`, `pointer_hook`, `tray`
     - Band 7 (Configuration, theme and low-level helpers): `config`, `config_edit`, `settings`, `theme`, `win`
   - **`brindle-remote-agent` bands (1 = top, 3 = bottom):**
     - Band 1 (Server roles and shared server plumbing): `server`
