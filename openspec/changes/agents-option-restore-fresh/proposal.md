@@ -1,9 +1,9 @@
 # Proposal
 
-**Depends on:** `agents-option-restore` (a continued conversation's kept option values, set back by the terminal server before the agent is ready).
-**Next:** nothing depends on it.
+**Depends on:** `agents-option-restore` (a continued conversation's kept option values, set back by the terminal server before the agent is ready), and `agents-option-memory` (the state file `agent-options.toml`, to which this change adds a table).
+**Next:** nothing depends on it. Of the three option changes, this one lands last.
 
-**Status: proposal stage.** This change has no design, specs or tasks yet. `agents-option-restore` left it out (its design decision 6): there, only a continue of the session's own conversation sets values back, since only that session's log holds them.
+`agents-option-restore` left this change out (its design decision 6): there, only a continue of the session's own conversation sets values back, since only that session's log holds them.
 
 ## Why
 
@@ -11,19 +11,23 @@ A conversation continued into a new session starts with nothing kept: `brindle a
 
 ## What Changes
 
-- A conversation continued into a new session gets the option values it last had set back, as a continue in the same session does.
+- Brindle keeps the option values each conversation it shows last had while its agent was ready, per host and conversation, in `agent-options.toml` (the 128 most recently changed).
+- A continue into a new session brings them: `SPAWN_AGENT`'s `conversation` and `AGENT_CHOOSE` gain an optional `kept` list (protocol 4, amended in place), by option id and exact value.
+- The server seeds the session's kept values from it and sets back each the agent didn't keep, through `agents-option-restore`'s restore, each with a notice saying it is the value Brindle last had.
+- A conversation this Brindle never showed brings nothing.
 
-Open questions, to answer before a design:
-1. **Where the values come from:** Brindle's zone (it knows the last options it showed, while it runs), Brindle's state file (across a reboot, per restored tab), or the terminal server (kept per conversation id beyond its session, surviving the session's close).
-2. **The wire:** an additive field on `SPAWN_AGENT` naming the kept values for its `conversation` (by id and exact value, unlike the profile's starting values), or the server's own store.
-3. **Which conversations:** only one Brindle has shown (a restored tab, a respawn), or any listed in the palette, which needs a store keyed by conversation.
-4. **Staleness:** a conversation continued elsewhere since (another machine, the agent's own CLI) may have newer values than the ones kept.
+The proposal's open questions are answered in design.md: where the values come from (decision 1), the wire (decision 2), which conversations (decision 3), staleness (decision 5).
 
 ## Capabilities
 
 ### Modified Capabilities
-- `agent-sessions`, and `session-restore` if Brindle's state keeps the values.
+- `agent-sessions`: a client brings a conversation's values to a new session; the requirement that such a continue sets nothing back is removed.
+- `agent-zones`: what a zone keeps and when it brings it.
+- `session-restore`: conversations' values in the agent options file.
 
 ## Impact
 
-- `src/agent/spawn.rs`, the state file or the server's store, and the spawn's kept values.
+- `remote-protocol/src/client.rs` (`KeptOption`, `AgentConversation::kept`, `AgentChoose::kept`), its fixtures and fuzzing.
+- `remote-agent/src/acp/reduce/{restore, lifecycle, mod}.rs`, `acp/checkpoint/state.rs` (`brought`), `server/core/{agents, policy}.rs`.
+- `src/agent/model/options.rs`, `src/agent_options.rs`, `src/agent/spawn.rs`, `src/agent/mod.rs`, `src/workspace.rs`.
+- `docs/code-map.md`, README.md.
