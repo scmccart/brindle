@@ -128,6 +128,8 @@ theme = "{theme_name}"
 [cursor]
 blink = false
 
+{tray}
+
 [[profiles]]
 name = "Shell"
 {shell}
@@ -160,8 +162,15 @@ ansi = [{alt_ansi}]
         focused_bg = SEARCH_FOCUSED_BG.hex(),
         focused_fg = SEARCH_FOCUSED_FG.hex(),
         shell = SHELL_PROFILE,
+        tray = TRAY_OFF,
     )
 }
+
+/// The test config's `[server]` table: no background indicator, so only
+/// the tray cases start one ([`Run::tray`], [`TRAY_ON`]).
+pub const TRAY_OFF: &str = "[server]\ntray = false";
+/// What a tray case's config says instead of [`TRAY_OFF`].
+pub const TRAY_ON: &str = "[server]\ntray = true";
 
 /// The `Shell` profile's command: bash, or on Windows PowerShell 7 with the
 /// prompt [`PROMPT`].
@@ -220,6 +229,8 @@ pub struct Run<'a> {
     keep_detached: bool,
     /// The terminal padding, in place of the test config's 6.
     padding: Option<u32>,
+    /// The config's `[server] tray`, in place of the test config's `false`.
+    tray: bool,
     /// The steps' spacing in seconds before stretching, in place of 1.
     interval: Option<f64>,
     /// Run with no state directory, from the case directory
@@ -368,6 +379,7 @@ impl<'a> Run<'a> {
             command: Vec::new(),
             keep_detached: false,
             padding: None,
+            tray: false,
             interval: None,
             no_state_dir: false,
             agent: false,
@@ -554,6 +566,13 @@ impl<'a> Run<'a> {
     /// Adds TOML to the test config, e.g. a `[notifications]` table.
     pub fn config(mut self, text: &str) -> Self {
         self.extra_config.push_str(text);
+        self
+    }
+
+    /// Turns the background indicator on (`[server] tray = true`), which
+    /// the test config turns off, so this run's local zones start one.
+    pub fn tray(mut self) -> Self {
+        self.tray = true;
         self
     }
 
@@ -752,6 +771,9 @@ impl<'a> Run<'a> {
         let mut text = config_with(self.theme, self.default_profile, "");
         if let Some(padding) = self.padding {
             text = text.replacen("\npadding = 6\n", &format!("\npadding = {padding}\n"), 1);
+        }
+        if self.tray {
+            text = text.replacen(TRAY_OFF, TRAY_ON, 1);
         }
         text += &self.extra_config;
         std::fs::write(&config_path, text).map_err(|e| e.to_string())?;

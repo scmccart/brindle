@@ -491,12 +491,18 @@ fn build_of(path: &Path) -> Option<String> {
 /// last-write time, and renamed into place. When another process's rename
 /// got there first, its file is used once its build id checks out.
 pub fn ensure_helper_copy(installed: &Path, copies: &Path) -> io::Result<PathBuf> {
+    ensure_image_copy(installed, copies, server_dir::HELPER_IMAGE)
+}
+
+/// [`ensure_helper_copy`] for any image: the per-build copy of `installed`
+/// under `copies`, named `image`.
+pub fn ensure_image_copy(installed: &Path, copies: &Path, image: &str) -> io::Result<PathBuf> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
 
     let build = std::fs::read(installed)
         .map(|bytes| crate::build_id::of_binary(&bytes))
         .map_err(|error| context(installed.display(), error))?;
-    let copy = server_dir::helper_copy(copies, &build);
+    let copy = server_dir::image_copy(copies, &build, image);
     if server_dir::is_current(build_of(&copy).as_deref(), &build) {
         return Ok(copy);
     }
@@ -505,7 +511,8 @@ pub fn ensure_helper_copy(installed: &Path, copies: &Path) -> io::Result<PathBuf
         io::Error::other(format!("{} has no directory to be made in", copy.display()))
     })?;
     std::fs::create_dir_all(dir).map_err(|error| context(dir.display(), error))?;
-    let temp = dir.join(server_dir::copy_temp_name(
+    let temp = dir.join(server_dir::image_temp_name(
+        image,
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed),
     ));
@@ -516,9 +523,13 @@ pub fn ensure_helper_copy(installed: &Path, copies: &Path) -> io::Result<PathBuf
     placed.map(|()| copy)
 }
 
-/// Copies `installed` to `temp` and renames that to `copy`. On an error
-/// `temp` may be left behind.
-fn place_copy(installed: &Path, temp: &Path, copy: &Path, build: &str) -> io::Result<()> {
+/// Copies `installed` to `temp` and renames that to `copy`, checking that
+/// what was copied is build `build`. When the rename finds a file under
+/// `copy`, one of the same build is used and another is replaced. On an
+/// error `temp` may be left behind. Any image of any name: the helper's
+/// per-build copies and the tray's stable copy (`brindle.exe`) both go
+/// through it.
+pub fn place_copy(installed: &Path, temp: &Path, copy: &Path, build: &str) -> io::Result<()> {
     // `CopyFileExW`, which keeps the last-write time as `CopyFileW` does.
     std::fs::copy(installed, temp).map_err(|error| context(temp.display(), error))?;
     if !server_dir::is_current(build_of(temp).as_deref(), build) {
@@ -566,6 +577,12 @@ pub struct Pruned {
 /// a later call, and is in [`Pruned::kept`] with its cause; no `copies` at
 /// all is nothing to prune.
 pub fn prune_helper_copies(copies: &Path, keep: &str) -> Pruned {
+    prune_image_copies(copies, keep, server_dir::HELPER_IMAGE)
+}
+
+/// [`prune_helper_copies`] for the per-build copies of the image named
+/// `image`.
+pub fn prune_image_copies(copies: &Path, keep: &str, image: &str) -> Pruned {
     let mut pruned = Pruned::default();
     let entries = match std::fs::read_dir(copies) {
         Ok(entries) => entries,
@@ -594,7 +611,7 @@ pub fn prune_helper_copies(copies: &Path, keep: &str) -> Pruned {
     for name in server_dir::pruned_builds(entries, keep) {
         let dir = copies.join(name);
         // The image first: while it runs, the directory is left whole.
-        let removal = std::fs::remove_file(dir.join("brindle-remote.exe"));
+        let removal = std::fs::remove_file(dir.join(image));
         let image = match &removal {
             Ok(()) => ImageRemoval::Removed,
             Err(error) if error.kind() == io::ErrorKind::NotFound => ImageRemoval::Missing,
@@ -1443,6 +1460,27 @@ mod tests {
         assert_ne!(newer, copy);
         assert_eq!(std::fs::read(&copy).unwrap(), b"a helper");
         assert_eq!(std::fs::read(&newer).unwrap(), b"a newer helper");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An image of another name is copied under that name, and pruned by
+    /// it: the helper's name is never assumed.
+    #[test]
+    fn an_image_of_another_name_is_copied_and_pruned_by_its_name() {
+        let dir = scratch("other-image");
+        let installed = dir.join("installed.exe");
+        std::fs::write(&installed, b"an app").unwrap();
+        let copies = dir.join("bin");
+
+        let copy = ensure_image_copy(&installed, &copies, "brindle.exe").unwrap();
+        let build = crate::build_id::of_binary(b"an app");
+        assert_eq!(copy, crate::server_dir::image_copy(&copies, &build, "brindle.exe"));
+        assert_eq!(std::fs::read(&copy).unwrap(), b"an app");
+        assert_eq!(names(copy.parent().unwrap()), ["brindle.exe"]);
+
+        let pruned = prune_image_copies(&copies, "kept", "brindle.exe");
+        assert_eq!(pruned.removed, 1, "{pruned:?}");
+        assert!(names(&copies).is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

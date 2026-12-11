@@ -41,6 +41,10 @@ pub fn all() -> Vec<Case> {
         display("local-server-message-box", local_server::message_box),
         display("local-server-elevated", local_server::elevated),
         display("windows-elevated-instances", elevated_instances),
+        // The background indicator from its stable copy, and outliving
+        // Brindle's process tree (`server-tray-indicator`).
+        display("windows-tray-quit-shows-sessions", super::tray::quit_shows_sessions_windows),
+        display("windows-tray-process-tree", super::tray::process_tree),
         // The window's icon and the shortcut's follow the global theme
         // (`themed-app-icon`).
         display("windows-app-icon", app_icon),
@@ -301,6 +305,13 @@ fn run_keeping(
     during: During,
 ) -> Result<Ran> {
     let config = ctx.dir.join("config.toml");
+    // No background indicator, as in the generated config: only the tray
+    // cases start one, and a case's own config text rarely says so.
+    let config_text = if config_text.contains("[server]") {
+        config_text.to_string()
+    } else {
+        format!("{config_text}\n{}\n", crate::brindle::TRAY_OFF)
+    };
     std::fs::write(&config, config_text).map_err(|e| e.to_string())?;
     let log_path = ctx.dir.join(format!("{label}.log"));
     let log = std::fs::File::create(&log_path).map_err(|e| e.to_string())?;
