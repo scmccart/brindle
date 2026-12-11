@@ -46,7 +46,10 @@ use gpui::{
 use crate::actions::{ListConfirm, ListDown, ListFirst, ListLast, ListUp};
 use crate::components::command::{Command, CommandEvent, CommandGroup, CommandItem, item_keyed};
 use crate::components::popover::{PopoverContent, TriggerAction, follows_trigger};
-use crate::components::select::{ListKey, Selection, TypedKey, closed_trigger_key, typed_key};
+use crate::a11y::{Assistive, Semantic as _, expand_request};
+use crate::components::select::{
+    ListKey, Selection, TypedKey, closed_trigger_key, select_trigger_semantics, typed_key,
+};
 use crate::components::{DISABLED_OPACITY, FocusRing, ItemKey, inert_press};
 use crate::icon::Icon;
 use crate::primitives::focus_scope::FocusStops;
@@ -131,6 +134,8 @@ pub struct Combobox {
     placeholder: SharedString,
     search_placeholder: SharedString,
     empty_message: Option<SharedString>,
+    /// The accessible name ([`Combobox::with_name`]).
+    name: Option<SharedString>,
     disabled: bool,
     /// The trigger's handle, the combobox's own.
     focus: FocusHandle,
@@ -161,6 +166,7 @@ impl Combobox {
             placeholder: SharedString::default(),
             search_placeholder: SEARCH_PLACEHOLDER.into(),
             empty_message: None,
+            name: None,
             disabled: false,
             focus: cx.focus_handle(),
             panel: Overlay::new(OverlayKind::NonModal { blocks_outside: true }),
@@ -172,6 +178,12 @@ impl Combobox {
     /// What the trigger shows while nothing is chosen.
     pub fn with_placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
         self.placeholder = placeholder.into();
+        self
+    }
+
+    /// What assistive technology calls the combobox (its field's label).
+    pub fn with_name(mut self, name: impl Into<SharedString>) -> Self {
+        self.name = Some(name.into());
         self
     }
 
@@ -287,8 +299,11 @@ impl Combobox {
         let groups = checked_groups(&self.groups, self.selected());
         let (placeholder, empty) = (self.search_placeholder.clone(), self.empty_message.clone());
         let query = query.map(str::to_string);
+        let name = self.name.clone().unwrap_or_else(|| self.search_placeholder.clone());
+        let list_name = name.clone();
         let command = cx.new(|cx| {
-            let mut command = Command::new(groups.clone(), cx).with_placeholder(placeholder, cx);
+            let mut command =
+                Command::new(groups.clone(), cx).with_placeholder(placeholder, cx).with_name(list_name, cx);
             if let Some(empty) = empty {
                 command = command.with_empty_message(empty);
             }
@@ -303,8 +318,7 @@ impl Combobox {
             self.trigger.map(|bounds| bounds.size.width),
             SELECT_MENU_MIN_WIDTH.to_pixels(window.rem_size()),
         );
-        let name = self.search_placeholder.clone();
-        let panel = cx.new(|cx| ComboboxPanel::new(command, width, name, cx));
+        let panel =cx.new(|cx| ComboboxPanel::new(command, width, name, cx));
         self._picks = Some(cx.subscribe_in(&panel, window, |this, _, event: &PanelEvent, window, cx| {
             let PanelEvent::Picked(key) = event;
             // Close first, so focus is back on the trigger when the owner
@@ -403,7 +417,9 @@ impl Render for Combobox {
         let ring_shown = shows_ring(focused, modality(window, cx), false);
         let label = self.selected_label().cloned();
         let text_color = if label.is_some() { style.foreground } else { style.placeholder };
+        let semantics = select_trigger_semantics(self.name.as_ref(), label.as_ref(), &self.placeholder, self.panel.is_open());
         let text = label.unwrap_or_else(|| self.placeholder.clone());
+        let this = cx.entity().downgrade();
 
         // shadcn's combobox trigger is an outline button with
         // justify-between; drawn as SelectTrigger (flex items-center
@@ -412,6 +428,7 @@ impl Render for Combobox {
         // combobox and a select side by side look alike.
         let trigger = div()
             .id("ui-combobox-trigger")
+            .semantics(&semantics)
             .flex()
             .w_full()
             .items_center()
@@ -441,6 +458,24 @@ impl Render for Combobox {
                     .on_action(cx.listener(Self::last))
                     .on_action(cx.listener(Self::confirm))
                     .on_key_down(cx.listener(Self::key_down))
+                    // Expand opens on the selection, as enter does.
+                    .map(|mut d| {
+                        for action in [Assistive::Expand, Assistive::Collapse] {
+                            let this = this.clone();
+                            d = d.on_assistive(action, move |window, cx| {
+                                this.update(cx, |combobox, cx| {
+                                    set_modality(window, Modality::Keyboard, cx);
+                                    match expand_request(combobox.panel.is_open(), action) {
+                                        Some(true) => combobox.open(window, cx),
+                                        Some(false) => combobox.close(window, cx),
+                                        None => {}
+                                    }
+                                })
+                                .ok();
+                            });
+                        }
+                        d
+                    })
             })
             .child(div().flex_1().min_w_0().truncate().child(text))
             .child(div().flex_none().opacity(MUTED_ICON_OPACITY).child(Icon::ChevronDown.size(rems(1.))));

@@ -274,6 +274,155 @@ mod menus {
     }
 }
 
+mod selects {
+    use super::*;
+    use brindle_ui::Select;
+    use gpui::AppContext as _;
+
+    /// A select's trigger is a named combobox showing its choice, offering
+    /// expand and collapse; open, its list holds the options at their
+    /// places, the highlight selected and the active descendant, and an
+    /// option keeps its node as the highlight moves and the list redraws.
+    #[test]
+    fn a_select_is_a_combobox_over_a_listbox() {
+        let slot = shared(None::<gpui::Entity<Select>>);
+        let held = slot.clone();
+        let (_, cx) = open(move |_, _, cx| {
+            let select = held
+                .borrow_mut()
+                .get_or_insert_with(|| cx.new(|cx| Select::new(["bash", "fish", "zsh"], Some(1), cx).with_name("Shell")))
+                .clone();
+            div().w(gpui::px(200.)).child(select).into_any_element()
+        });
+        let select = slot.borrow().clone().expect("drawn");
+        let tree = A11yTree::read(cx);
+        let trigger = tree.find(Role::ComboBox, "Shell");
+        assert_eq!((trigger.value.as_deref(), trigger.expanded), (Some("fish"), Some(false)));
+        assert!(trigger.offers("Expand") && trigger.offers("Collapse"));
+
+        cx.update(|window, cx| select.update(cx, |select, cx| select.open(window, cx)));
+        let tree = A11yTree::read(cx);
+        assert_eq!(tree.find(Role::ComboBox, "Shell").expanded, Some(true));
+        let list = tree.find(Role::ListBox, "Shell");
+        let options: Vec<String> = tree.descendants_of(list).iter().map(|node| node.name().to_string()).collect();
+        assert_eq!(options, ["bash", "fish", "zsh"]);
+        // Opened on the selection, as enter opens it.
+        let fish = tree.find(Role::ListBoxOption, "fish");
+        assert_eq!((fish.selected, fish.set()), (Some(true), Some((2, 3))));
+        assert_eq!(tree.active_descendant().map(|node| node.name().to_string()), Some("fish".into()));
+        let (fish_id, zsh_id) = (fish.id.clone(), tree.find(Role::ListBoxOption, "zsh").id.clone());
+
+        cx.simulate_keystrokes("down");
+        let tree = A11yTree::read(cx);
+        assert_eq!(tree.active_descendant().map(|node| node.name().to_string()), Some("zsh".into()));
+        assert_eq!(tree.find(Role::ListBoxOption, "fish").id, fish_id);
+        assert_eq!(tree.find(Role::ListBoxOption, "zsh").id, zsh_id);
+        assert_eq!(tree.find(Role::ListBoxOption, "zsh").element_id.as_deref(), Some("Name(\"ui-option-zsh\")"));
+    }
+}
+
+mod commands {
+    use super::*;
+    use brindle_ui::{Command, CommandGroup};
+    use gpui::{AppContext as _, Focusable as _};
+
+    /// The filter is a named combobox, focused, around a listbox of the
+    /// matches; filtering ten items to three keeps `Settings`'s node, at
+    /// its place of the three; down moves the active descendant while
+    /// focus stays on the filter.
+    #[test]
+    fn a_command_keeps_its_options_across_a_filter() {
+        let slot = shared(None::<gpui::Entity<Command>>);
+        let held = slot.clone();
+        let (_, cx) = open(move |_, _, cx| {
+            let command = held
+                .borrow_mut()
+                .get_or_insert_with(|| {
+                    cx.new(|cx| {
+                        let items = [
+                            "New Tab", "Close Zone", "Split Right", "Split Down", "Settings", "Set Theme", "Reset Zoom",
+                            "Find", "Quit", "Sessions",
+                        ];
+                        Command::new(vec![CommandGroup::unnamed(items)], cx).with_name("Commands", cx)
+                    })
+                })
+                .clone();
+            div().w(gpui::px(300.)).child(command).into_any_element()
+        });
+        let command = slot.borrow().clone().expect("drawn");
+        cx.update(|window, cx| window.focus(&command.read(cx).focus_handle(cx), cx));
+        let tree = A11yTree::read(cx);
+        let filter = tree.find(Role::ComboBox, "Commands");
+        assert_eq!(filter.expanded, Some(true));
+        assert_eq!(tree.focused().map(|node| node.id.clone()), Some(filter.id.clone()));
+        assert_eq!(tree.active_descendant().map(|node| node.name().to_string()), Some("New Tab".into()));
+        let list = tree.find(Role::ListBox, "Commands");
+        assert_eq!(tree.parent_of(list).map(|node| node.id.clone()), Some(filter.id.clone()));
+        // The list draws the rows in view; each knows its place of all ten.
+        assert!(tree.descendants_of(list).len() >= 5);
+        assert_eq!(tree.find(Role::ListBoxOption, "Settings").set(), Some((5, 10)));
+        let settings = tree.find(Role::ListBoxOption, "Settings").id.clone();
+
+        cx.update(|_, cx| command.update(cx, |command, cx| command.set_query("set", cx)));
+        let tree = A11yTree::read(cx);
+        let names: Vec<String> = tree
+            .descendants_of(tree.find(Role::ListBox, "Commands"))
+            .iter()
+            .map(|node| node.name().to_string())
+            .collect();
+        assert_eq!(names.len(), 3, "{names:?}");
+        let node = tree.find(Role::ListBoxOption, "Settings");
+        assert_eq!(node.id, settings);
+        assert_eq!(node.set().map(|(_, size)| size), Some(3));
+        assert_eq!(tree.find(Role::ComboBox, "Commands").value.as_deref(), Some("set"));
+
+        let first = tree.active_descendant().map(|node| node.name().to_string());
+        cx.simulate_keystrokes("down");
+        let tree = A11yTree::read(cx);
+        let second = tree.active_descendant().map(|node| node.name().to_string());
+        assert_ne!(first, second);
+        assert!(cx.update(|window, cx| command.read(cx).focus_handle(cx).is_focused(window)));
+    }
+}
+
+mod inputs {
+    use super::*;
+    use brindle_ui::{TextArea, TextInput};
+    use gpui::{AppContext as _, Focusable as _};
+
+    /// An empty input reads its name and placeholder with an empty value;
+    /// typed text is its value; a text area is a multi-line input.
+    #[test]
+    fn an_input_reads_its_name_placeholder_and_text() {
+        let slot = shared(None::<(gpui::Entity<TextInput>, gpui::Entity<TextArea>)>);
+        let held = slot.clone();
+        let (_, cx) = open(move |_, _, cx| {
+            let (input, area) = held
+                .borrow_mut()
+                .get_or_insert_with(|| {
+                    (
+                        cx.new(|cx| TextInput::new("", cx).with_placeholder("Find").with_name("Find")),
+                        cx.new(|cx| TextArea::new("one\ntwo", cx).with_name("Prompt")),
+                    )
+                })
+                .clone();
+            div().w(gpui::px(200.)).child(input).child(area).into_any_element()
+        });
+        let (input, _) = slot.borrow().clone().expect("drawn");
+        let tree = A11yTree::read(cx);
+        let find = tree.find(Role::TextInput, "Find");
+        assert_eq!((find.value.as_deref(), find.placeholder.as_deref()), (Some(""), Some("Find")));
+        assert_eq!(tree.find(Role::MultilineTextInput, "Prompt").value.as_deref(), Some("one\ntwo"));
+
+        cx.update(|window, cx| window.focus(&input.read(cx).focus_handle(cx), cx));
+        cx.simulate_input("cat");
+        let tree = A11yTree::read(cx);
+        let find = tree.find(Role::TextInput, "Find");
+        assert_eq!(find.value.as_deref(), Some("cat"));
+        assert_eq!(tree.focused().map(|node| node.id.clone()), Some(find.id.clone()));
+    }
+}
+
 mod tabs {
     use super::*;
     use brindle_ui::{TabList, TabTrigger};

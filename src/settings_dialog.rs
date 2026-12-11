@@ -1212,7 +1212,7 @@ impl SettingsDialog {
         };
         if self.fields.is_empty() {
             for (field, text) in texts {
-                let input = cx.new(|cx| TextInput::new(&text, cx));
+                let input = cx.new(|cx| TextInput::new(&text, cx).with_name(field.label()));
                 let changed = cx.subscribe_in(&input, window, move |this, input, _: &TextInputEvent, _, cx| {
                     let text = input.read(cx).text().to_string();
                     this.model.set_field(field, &text);

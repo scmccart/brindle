@@ -169,7 +169,9 @@ impl Palette {
         let placeholder = placeholder.into();
         let name = placeholder.clone();
         let command = cx.new(|cx| {
-            let mut command = Command::new(command_groups(&groups), cx).with_placeholder(placeholder, cx);
+            // The filter is named as its dialog is, by what it asks for.
+            let mut command =
+                Command::new(command_groups(&groups), cx).with_placeholder(placeholder, cx).with_name(name.clone(), cx);
             command.set_empty_message(empty, cx);
             // A pointer step's `@palette-row:N`, by the rank among the
             // matches the dump's `highlighted=N` counts.
@@ -194,7 +196,7 @@ impl Palette {
     pub fn prompt(request: PromptRequest, cx: &mut Context<Self>) -> Self {
         // The pre-filled value is selected, so typing replaces it.
         let input = cx.new(|cx| {
-            let mut input = TextInput::new(&request.initial, cx);
+            let mut input = TextInput::new(&request.initial, cx).with_name(request.label.clone());
             input.select_all(cx);
             input
         });

@@ -842,18 +842,21 @@ impl Gallery {
                 long_entries(),
             )
         });
-        let name = cx.new(|cx| TextInput::new("", cx).with_placeholder("Name"));
-        let email = cx.new(|cx| TextInput::new("not an address", cx).with_placeholder("Email"));
-        let shell = cx.new(|cx| Select::new(shells(), Some(0), cx));
-        let editor = cx.new(|cx| Select::new(["vim", "emacs", "nano"], None, cx).with_placeholder("Pick an editor…"));
-        let off = cx.new(|cx| Select::new(["unavailable"], Some(0), cx));
+        let name = cx.new(|cx| TextInput::new("", cx).with_placeholder("Name").with_name("Name"));
+        let email = cx.new(|cx| TextInput::new("not an address", cx).with_placeholder("Email").with_name("Email"));
+        let shell = cx.new(|cx| Select::new(shells(), Some(0), cx).with_name("Shell"));
+        let editor = cx.new(|cx| {
+            Select::new(["vim", "emacs", "nano"], None, cx).with_placeholder("Pick an editor…").with_name("Editor")
+        });
+        let off = cx.new(|cx| Select::new(["unavailable"], Some(0), cx).with_name("Unavailable"));
         off.update(cx, |select, cx| select.set_disabled(true, window, cx));
         let family = cx.new(|cx| {
             Combobox::new(families(), Some(0), cx)
+                .with_name("Font")
                 .with_search_placeholder("Search fonts…")
                 .with_empty_message("No font found.")
         });
-        let command = cx.new(|cx| Command::new(command_groups(), cx));
+        let command = cx.new(|cx| Command::new(command_groups(), cx).with_name("Commands", cx));
         let conversation_items = Rc::new(RefCell::new(demo_conversation()));
         let conversation = {
             let count = conversation_items.borrow().len();
@@ -2826,8 +2829,8 @@ impl DemoDialog {
     fn new(stubborn: bool, cx: &mut Context<Self>) -> Self {
         Self {
             focus: cx.focus_handle(),
-            name: cx.new(|cx| TextInput::new("", cx).with_placeholder("Profile name")),
-            shell: cx.new(|cx| Select::new(["bash", "fish", "foot"], Some(0), cx)),
+            name: cx.new(|cx| TextInput::new("", cx).with_placeholder("Profile name").with_name("Name")),
+            shell: cx.new(|cx| Select::new(["bash", "fish", "foot"], Some(0), cx).with_name("Shell")),
             cancel: cx.focus_handle(),
             save: cx.focus_handle(),
             close: cx.focus_handle(),
@@ -2944,7 +2947,7 @@ impl FocusStops for CommandHost {
 
 impl CommandHost {
     fn new(chrome: Chrome, confirmed: Confirmed, cx: &mut Context<Self>) -> Self {
-        let command = cx.new(|cx| Command::new(command_groups(), cx));
+        let command = cx.new(|cx| Command::new(command_groups(), cx).with_name("Commands", cx));
         let subscription = cx.subscribe(&command, |this, command, event: &CommandEvent, cx| match event {
             CommandEvent::Confirmed(ix) => {
                 let label = command.read(cx).item(*ix).map(|item| item.label.to_string());

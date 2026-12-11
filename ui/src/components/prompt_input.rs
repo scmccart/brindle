@@ -467,6 +467,9 @@ impl EventEmitter<PromptInputEvent> for PromptInput {}
 /// The add button's tooltip.
 pub const ADD: &str = "Add";
 
+/// The text area's accessible name until the owner gives another.
+pub const PROMPT_NAME: &str = "Prompt";
+
 impl Focusable for PromptInput {
     /// The text area's.
     fn focus_handle(&self, cx: &App) -> FocusHandle {
@@ -476,7 +479,8 @@ impl Focusable for PromptInput {
 
 impl PromptInput {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let area = cx.new(|cx| TextArea::new("", cx));
+        // Named `Prompt` unless the owner names it ([`PromptInput::set_name`]).
+        let area = cx.new(|cx| TextArea::new("", cx).with_name(PROMPT_NAME));
         // The button follows the text's blankness.
         let changed = cx.subscribe(&area, |_, _, _: &TextAreaEvent, cx| cx.notify());
         // An outline `icon-sm` round button, no stop (G9): the menu is for a
@@ -568,6 +572,12 @@ impl PromptInput {
             area.select(cursor..cursor, cx);
         });
         cx.notify();
+    }
+
+    /// What assistive technology calls the text area.
+    pub fn set_name(&mut self, name: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let name = name.into();
+        self.area.update(cx, |area, cx| area.set_name(name, cx));
     }
 
     pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) {

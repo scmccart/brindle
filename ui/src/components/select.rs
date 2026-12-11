@@ -55,6 +55,7 @@ use gpui::{
     prelude::FluentBuilder, px, rems,
 };
 
+use crate::a11y::{Assistive, Role, Semantic as _, Semantics, SetPosition, expand_request};
 use crate::actions::{ListConfirm, ListDown, ListFirst, ListLast, ListUp};
 use crate::components::popover::{TriggerAction, follows_trigger};
 use crate::components::{DISABLED_OPACITY, FocusRing, ItemKey, inert_press};
@@ -349,6 +350,8 @@ pub struct Select {
     options: Vec<SelectOption>,
     selection: Selection,
     placeholder: SharedString,
+    /// The accessible name ([`Select::with_name`]).
+    name: Option<SharedString>,
     disabled: bool,
     /// The trigger's handle, the select's own.
     focus: FocusHandle,
@@ -382,6 +385,7 @@ impl Select {
             options,
             selection: Selection::new(selected),
             placeholder: SharedString::default(),
+            name: None,
             disabled: false,
             focus: cx.focus_handle(),
             menu: Overlay::new(OverlayKind::NonModal { blocks_outside: true }),
@@ -394,6 +398,24 @@ impl Select {
     pub fn with_placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
         self.placeholder = placeholder.into();
         self
+    }
+
+    /// What assistive technology calls the select (its field's label), and
+    /// its open list.
+    pub fn with_name(mut self, name: impl Into<SharedString>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    /// Opens (`true`) or closes the menu for assistive technology's
+    /// expand and collapse, as the keys do.
+    fn assistive_expand(&mut self, action: Assistive, window: &mut Window, cx: &mut Context<Self>) {
+        set_modality(window, Modality::Keyboard, cx);
+        match expand_request(self.menu.is_open(), action) {
+            Some(true) => self.open(window, cx),
+            Some(false) => self.close(window, cx),
+            None => {}
+        }
     }
 
     pub fn options(&self) -> &[SelectOption] {
@@ -479,7 +501,12 @@ impl Select {
         let selected = self.selected();
         let highlight = initial_highlight(selected, options.len(), |ix| !options[ix].disabled);
         let min_width = self.trigger.map_or(px(0.), |bounds| bounds.size.width);
-        let menu = cx.new(|cx| SelectMenu::new(options, selected, highlight, min_width, press, cx));
+        let name = self.name.clone();
+        let menu = cx.new(|cx| {
+            let mut menu = SelectMenu::new(options, selected, highlight, min_width, press, cx);
+            menu.name = name;
+            menu
+        });
         self._picks = Some(cx.subscribe_in(&menu, window, |this, _, event: &MenuEvent, window, cx| {
             let MenuEvent::Picked(key) = event;
             // Close first, so focus is back on the trigger when the owner
@@ -595,7 +622,9 @@ impl Render for Select {
         let ring_shown = shows_ring(focused, modality(window, cx), false);
         let label = self.selected_label().cloned();
         let text_color = if label.is_some() { style.foreground } else { style.placeholder };
+        let semantics = select_trigger_semantics(self.name.as_ref(), label.as_ref(), &self.placeholder, self.menu.is_open());
         let text = label.unwrap_or_else(|| self.placeholder.clone());
+        let this = cx.entity().downgrade();
 
         // SelectTrigger: flex items-center justify-between gap-2 rounded-md
         // border border-input px-3 py-2 text-sm whitespace-nowrap h-9,
@@ -603,6 +632,7 @@ impl Render for Select {
         // opacity-50. It fills its parent's width.
         let trigger = div()
             .id("ui-select-trigger")
+            .semantics(&semantics)
             .flex()
             .w_full()
             .items_center()
@@ -632,6 +662,16 @@ impl Render for Select {
                     .on_action(cx.listener(Self::last))
                     .on_action(cx.listener(Self::confirm))
                     .on_key_down(cx.listener(Self::key_down))
+                    // Expand opens on the selection, as enter does.
+                    .map(|mut d| {
+                        for action in [Assistive::Expand, Assistive::Collapse] {
+                            let this = this.clone();
+                            d = d.on_assistive(action, move |window, cx| {
+                                this.update(cx, |select, cx| select.assistive_expand(action, window, cx)).ok();
+                            });
+                        }
+                        d
+                    })
             })
             .child(div().flex_1().min_w_0().truncate().child(text))
             .child(div().flex_none().opacity(MUTED_ICON_OPACITY).child(Icon::ChevronDown.size(rems(1.))));
@@ -662,6 +702,39 @@ impl Render for Select {
     }
 }
 
+/// The trigger's node: Radix's `combobox`, named by the owner, its value
+/// the selected option's label (else the placeholder), expanded while its
+/// list is open.
+pub fn select_trigger_semantics(
+    name: Option<&SharedString>,
+    label: Option<&SharedString>,
+    placeholder: &SharedString,
+    open: bool,
+) -> Semantics {
+    let placeholder = Some(placeholder.clone()).filter(|placeholder| !placeholder.is_empty());
+    Semantics::new(Role::ComboBox)
+        .maybe_name(name.cloned())
+        .text(label.cloned().unwrap_or_default(), placeholder)
+        .expanded(open)
+}
+
+/// An option's node, at its place of `count`; the highlighted one is
+/// selected and the list's active descendant, as Radix's `aria-selected`
+/// follows the focused item.
+pub fn option_semantics(label: &SharedString, highlighted: bool, ix: usize, count: usize) -> Semantics {
+    Semantics::new(Role::ListBoxOption)
+        .name(label.clone())
+        .selected(highlighted)
+        .active_descendant(highlighted)
+        .set(SetPosition::of_index(ix, count))
+}
+
+/// An option's element id, from its key, so its node keeps its identity
+/// when the options are rebuilt.
+pub fn option_id(key: &ItemKey) -> gpui::ElementId {
+    gpui::ElementId::Name(format!("ui-option-{}", key.as_str()).into())
+}
+
 // ---- menu --------------------------------------------------------------------
 
 /// What the menu tells its select: the picked option's key.
@@ -684,6 +757,8 @@ struct SelectMenu {
     /// Where the trigger press that opened the menu came, until a release
     /// ends it or another press in the menu starts anew.
     gesture: Option<Point<Pixels>>,
+    /// The list's accessible name, the select's.
+    name: Option<SharedString>,
 }
 
 impl EventEmitter<MenuEvent> for SelectMenu {}
@@ -725,6 +800,7 @@ impl SelectMenu {
             scroll,
             min_width,
             gesture,
+            name: None,
         }
     }
 
@@ -829,6 +905,8 @@ impl Render for SelectMenu {
         let style = select_style(&cx.ui_theme());
         let highlight = self.nav.highlight;
         let selected = self.selected;
+        let count = self.options.len();
+        let this = cx.entity().downgrade();
         // SelectItem: relative flex items-center gap-2 rounded-sm py-1.5
         // pr-8 pl-2 text-sm, focus:bg-accent focus:text-accent-foreground,
         // data-[disabled]:opacity-50, the tick absolute right-2 size-3.5.
@@ -837,8 +915,21 @@ impl Render for SelectMenu {
             .iter()
             .enumerate()
             .map(|(ix, option)| {
+                let this = this.clone();
                 div()
-                    .id(("ui-select-option", ix))
+                    .id(option_id(&option.key))
+                    .semantics(&option_semantics(&option.label, highlight == Some(ix), ix, count))
+                    // Assistive technology's click picks an enabled option.
+                    .when(!option.disabled, |d| {
+                        d.on_assistive(Assistive::Click, move |window, cx| {
+                            set_modality(window, Modality::Keyboard, cx);
+                            this.update(cx, |menu, cx| {
+                                menu.nav.highlight = Some(ix);
+                                menu.pick_highlight(cx);
+                            })
+                            .ok();
+                        })
+                    })
                     .relative()
                     .flex()
                     .items_center()
@@ -878,7 +969,11 @@ impl Render for SelectMenu {
         // SelectContent: min-w-[8rem] rounded-md border bg-popover
         // text-popover-foreground shadow-md, the viewport p-1. The options
         // are the scroller's direct children, which `scroll_to_item` indexes.
+        // The focused element is the listbox, so the highlighted option is
+        // its active descendant.
         div()
+            .id("ui-select-listbox")
+            .semantics(&Semantics::new(Role::ListBox).maybe_name(self.name.clone()))
             .track_focus(&self.focus)
             .key_context("UiList")
             .on_action(cx.listener(Self::up))
@@ -927,6 +1022,21 @@ mod tests {
 
     fn key(key: &str) -> ItemKey {
         ItemKey::from(key)
+    }
+
+    /// The trigger is a combobox valued by its choice, else empty with the
+    /// placeholder; an option is at its place, selected when highlighted.
+    #[test]
+    fn the_trigger_reads_its_choice_and_an_option_its_place() {
+        let (name, placeholder) = (SharedString::from("Shell"), SharedString::from("Pick one"));
+        let s = select_trigger_semantics(Some(&name), Some(&"fish".into()), &placeholder, true);
+        assert_eq!((s.role, s.name.as_deref(), s.state.expanded), (Role::ComboBox, Some("Shell"), Some(true)));
+        assert_eq!(s.value, Some(crate::a11y::Value::Text { text: "fish".into(), placeholder: Some(placeholder.clone()) }));
+        let s = select_trigger_semantics(None, None, &"".into(), false);
+        assert_eq!(s.value, Some(crate::a11y::Value::Text { text: "".into(), placeholder: None }));
+        let s = option_semantics(&"zsh".into(), true, 2, 3);
+        assert_eq!((s.role, s.state.selected, s.set), (Role::ListBoxOption, Some(true), SetPosition::new(3, 3)));
+        assert_eq!(option_id(&key("zsh")), gpui::ElementId::Name("ui-option-zsh".into()));
     }
 
     /// The owner is told only when the selection actually changes.

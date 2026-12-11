@@ -96,7 +96,7 @@ impl TerminalView {
                 (search::view_bottom(&term), term.grid().display_offset())
             };
             let last = self.last_find.clone().unwrap_or_default();
-            let query = cx.new(|cx| TextInput::new(&last.query, cx).with_placeholder("Find"));
+            let query = cx.new(|cx| TextInput::new(&last.query, cx).with_placeholder("Find").with_name("Find"));
             let changed = cx.subscribe(&query, |this, _, _: &TextInputEvent, cx| this.research(cx));
             self.find = Some(FindBar {
                 query,

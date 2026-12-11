@@ -1576,7 +1576,9 @@ impl SettingsDialog {
         let known = self.model.themes.theme_names();
         for field in TEXT_FIELDS {
             let text = editor.text(field).to_string();
-            let input = cx.new(|cx| TextInput::new(&text, cx).with_placeholder(editor.placeholder(field)));
+            let input = cx.new(|cx| {
+                TextInput::new(&text, cx).with_placeholder(editor.placeholder(field)).with_name(field.label())
+            });
             let changed = cx.subscribe_in(&input, window, move |this, input, _: &TextInputEvent, _, cx| {
                 let text = input.read(cx).text().to_string();
                 if let Some(editor) = this.model.profiles.editor_mut() {
@@ -1599,7 +1601,7 @@ impl SettingsDialog {
                 .map(|(ix, label)| SelectOption::new(label).key(ix.to_string()))
                 .collect();
             let selected = editor.choice_index(field);
-            let select = cx.new(|cx| Select::new(options, selected, cx));
+            let select = cx.new(|cx| Select::new(options, selected, cx).with_name(field.label()));
             let changed = cx.subscribe_in(&select, window, move |this, select, event: &SelectEvent, window, cx| {
                 let SelectEvent::Changed(key) = event;
                 if let Some(ix) = option_keyed(select.read(cx).options(), key) {
@@ -1622,8 +1624,9 @@ impl SettingsDialog {
             if self.profile_options.iter().any(|inputs| inputs.id == id) {
                 continue;
             }
-            let key_input = cx.new(|cx| TextInput::new(&key, cx).with_placeholder("option"));
-            let value_input = cx.new(|cx| TextInput::new(&value, cx).with_placeholder("value"));
+            let key_input = cx.new(|cx| TextInput::new(&key, cx).with_placeholder("option").with_name("Option name"));
+            let value_input =
+                cx.new(|cx| TextInput::new(&value, cx).with_placeholder("value").with_name("Option value"));
             let on_key = cx.subscribe_in(&key_input, window, move |this, input, _: &TextInputEvent, _, cx| {
                 let text = input.read(cx).text().to_string();
                 if let Some(editor) = this.model.profiles.editor_mut() {

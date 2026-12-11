@@ -9,6 +9,9 @@
 //! [`shows_ring`]), and the destructive colour when the owner marks it
 //! invalid ([`input_style`]). A press anywhere in the frame focuses the text
 //! input, as a pointer does.
+//!
+//! The frame adds no accessibility node: the [`TextInput`] is the text
+//! input node, named by its owner ([`TextInput::with_name`]).
 
 use gpui::{
     App, CursorStyle, Entity, Focusable, InteractiveElement, IntoElement, MouseButton, ParentElement, Refineable,

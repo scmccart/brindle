@@ -17,6 +17,7 @@ use gpui::{
     point, px, relative, size,
 };
 
+use crate::a11y::{Role, Semantic as _, Semantics};
 use crate::primitives::focus_visible::focus_from_pointer;
 use crate::actions::{
     TextInputBackspace, TextInputCopy, TextInputCut, TextInputDelete, TextInputDeleteWordBack, TextInputEnd,
@@ -582,6 +583,29 @@ pub struct TextInput {
     text_origin_x: Pixels,
     /// A drag selection is in progress.
     selecting: bool,
+    /// What assistive technology calls the input ([`TextInput::set_name`]).
+    name: Option<SharedString>,
+    /// Who gives the input its node ([`TextInput::hosted`]).
+    node: InputNode,
+}
+
+/// Who carries a text input's accessibility node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputNode {
+    /// The input's own element: a text input node, the focused one.
+    Own,
+    /// An element of the owner's around the input, which tracks the same
+    /// focus handle and carries the node (a command list's combobox, whose
+    /// options must be inside the focused node to be its active
+    /// descendant). The input's element has no id, so no node.
+    Host,
+}
+
+/// A single-line input's node: named by its owner, its value the text, the
+/// placeholder kept apart.
+pub fn text_input_semantics(name: Option<&SharedString>, text: &str, placeholder: &SharedString) -> Semantics {
+    let placeholder = Some(placeholder.clone()).filter(|placeholder| !placeholder.is_empty());
+    Semantics::new(Role::TextInput).maybe_name(name.cloned()).text(SharedString::from(text.to_string()), placeholder)
 }
 
 impl EventEmitter<TextInputEvent> for TextInput {}
@@ -603,11 +627,36 @@ impl TextInput {
             last_bounds: None,
             text_origin_x: px(0.0),
             selecting: false,
+            name: None,
+            node: InputNode::Own,
         }
     }
 
     pub fn with_placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
         self.placeholder = placeholder.into();
+        self
+    }
+
+    /// What assistive technology calls the input: its field's label, or
+    /// what it is for. Every owner names its input.
+    pub fn with_name(mut self, name: impl Into<SharedString>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    /// [`TextInput::with_name`], for an owner that names it later.
+    pub fn set_name(&mut self, name: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.name = Some(name.into());
+        cx.notify();
+    }
+
+    pub fn name(&self) -> Option<&SharedString> {
+        self.name.as_ref()
+    }
+
+    /// Leaves the node to the owner ([`InputNode::Host`]).
+    pub fn hosted(mut self) -> Self {
+        self.node = InputNode::Host;
         self
     }
 
@@ -868,7 +917,7 @@ impl EntityInputHandler for TextInput {
 
 impl Render for TextInput {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+        let input = div()
             .key_context("TextInput")
             .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)
@@ -898,7 +947,15 @@ impl Render for TextInput {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_move(cx.listener(Self::mouse_move))
-            .child(TextInputElement { input: cx.entity() })
+            .child(TextInputElement { input: cx.entity() });
+        // A fixed id: the entity's view scopes it.
+        match self.node {
+            InputNode::Own => input
+                .id("ui-text-input")
+                .semantics(&text_input_semantics(self.name.as_ref(), self.state.text(), &self.placeholder))
+                .into_any_element(),
+            InputNode::Host => input.into_any_element(),
+        }
     }
 }
 

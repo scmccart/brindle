@@ -35,8 +35,8 @@ pub use style::{
     card_style, focus_ring, input_style, menu_style, popover_style, select_style, switch_style, switch_thumb_offset,
     tab_drag_style, tab_list_style, tab_style, toggle_style, tooltip_style,
 };
-pub use text_area::{DEFAULT_MAX_LINES, TextArea, TextAreaEvent};
-pub use text_input::{TextInput, TextInputEvent};
+pub use text_area::{DEFAULT_MAX_LINES, TextArea, TextAreaEvent, text_area_semantics};
+pub use text_input::{InputNode, TextInput, TextInputEvent, text_input_semantics};
 pub use theme::{ActiveFont, ActiveTheme, Tokens, UiFont, UiTheme};
 
 /// Sets the crate up in the app: it registers the keystroke observer that
