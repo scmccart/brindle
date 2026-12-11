@@ -27,8 +27,9 @@ impl Transcript {
         self.window
     }
 
-    /// The events that rebuild this log in a fresh one: `Trimmed` when
-    /// entries were dropped, `Window` when this copy holds only a suffix,
+    /// The events that rebuild this log in a fresh one: `Cleared` when a
+    /// conversation was cleared (so its entries' ids carry on), `Trimmed`
+    /// when entries were dropped since, `Window` when this copy holds only a suffix,
     /// each entry's `Added` with its text split into `Appended`s of at most
     /// [`TEXT_CHUNK`] bytes and a permission's outcome as its `Answered`,
     /// the slot's `Queue` when it isn't empty, the `Conversation` when there
@@ -125,6 +126,7 @@ impl Transcript {
             | Event::Agent { .. }
             | Event::Conversation { .. }
             | Event::Trimmed { .. }
+            | Event::Cleared { .. }
             | Event::Commands { .. }
             | Event::Options { .. }
             | Event::Plan { .. }
@@ -146,12 +148,12 @@ impl Transcript {
         let Some(window) = self.window else {
             return Err(FoldError::NoWindow);
         };
-        if let Some(trim) = self.trimmed
-            && first <= trim.through
+        if let Some(gone) = self.gone_through()
+            && first <= gone
         {
             return Err(FoldError::PageTrimmed {
                 first,
-                through: trim.through,
+                through: gone,
             });
         }
         let mut page = Self {
@@ -173,7 +175,7 @@ impl Transcript {
         // A page that leaves nothing earlier starts the log: at its first
         // entry, or right after the trimmed ones. One that starts later
         // leaves entries out that no window would name.
-        let start = self.trimmed.map_or(EntryId::FIRST, |trim| trim.through.next());
+        let start = self.gone_through().map_or(EntryId::FIRST, EntryId::next);
         let earlier = match (earlier, more) {
             (Some(earlier), true) if earlier > 0 => Some(earlier),
             (Some(0), false) if first == start => None,
@@ -241,6 +243,9 @@ impl Transcript {
         start: usize,
         emit: &mut dyn FnMut(Event) -> Result<(), E>,
     ) -> Result<(), E> {
+        if let Some(through) = self.cleared {
+            emit(Event::Cleared { through, listed: false })?;
+        }
         if let Some(trim) = self.trimmed {
             emit(Event::Trimmed {
                 through: trim.through,
@@ -1094,6 +1099,39 @@ mod tests {
             error.to_string(),
             "a fetched page starts at entry 1, but the entries through 2 were trimmed"
         );
+    }
+
+    /// OpenSpec change `agents-clear-rename`, task 1.2: after a clear, a
+    /// page starts with the cut and its window counts only the entries
+    /// kept after it; a fetch never reaches before it, and a clear on a
+    /// paged copy takes its window.
+    #[test]
+    fn a_page_after_a_clear_counts_only_the_entries_after_the_cut() {
+        let mut server = long(8, 10);
+        server.apply(&Event::Cleared { through: EntryId(8), listed: true }).unwrap();
+        for id in 9..=14 {
+            server.apply(&added(id, agent(&"y".repeat(10)))).unwrap();
+        }
+        let page = server.page(1);
+        assert_eq!(page.first(), Some(&Event::Cleared { through: EntryId(8), listed: false }), "a replay's says nothing of a list");
+        assert_eq!(page.get(1), Some(&window(14, 5)));
+        let mut copy = fold(&page).unwrap();
+        assert_eq!(copy.window(), Some(Window { from: EntryId(14), earlier: 5 }));
+        let fetched = server.fetch(EntryId(14), PAGE_BYTES);
+        assert!(!fetched.more, "nothing before the cut is fetched");
+        copy.prepend(&fetched.events, fetched.more).unwrap();
+        assert_eq!(copy, server);
+        // A page from before the cut is refused.
+        let mut paged = fold(&server.page(1)).unwrap();
+        let old = long(8, 10).fetch(EntryId(9), PAGE_BYTES);
+        assert_eq!(
+            paged.prepend(&old.events, false),
+            Err(FoldError::PageTrimmed { first: EntryId(1), through: EntryId(8) })
+        );
+        // A clear on a paged copy takes the window with the entries.
+        paged.apply(&Event::Cleared { through: EntryId(14), listed: false }).unwrap();
+        assert_eq!(paged.window(), None);
+        assert_eq!(paged.entries().count(), 0);
     }
 
     #[test]

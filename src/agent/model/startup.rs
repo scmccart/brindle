@@ -100,6 +100,11 @@ pub struct Start {
     /// Ready, or ended before it: no rows, one log line.
     over: bool,
     logged: bool,
+    /// A clear's new conversation (OpenSpec change `agents-clear-rename`,
+    /// decision 8), not a zone's start: no connecting step, the agent's
+    /// program started only when the clear restarts it, and over only
+    /// once the agent was seen starting.
+    clearing: bool,
 }
 
 impl Start {
@@ -119,11 +124,39 @@ impl Start {
             ready: None,
             over: false,
             logged: false,
+            clearing: false,
         }
+    }
+
+    /// A clear's new conversation, asked for at `opened`, of `profile`'s
+    /// agent: its steps begin with the agent's own start.
+    pub fn clearing(opened: Instant, profile: impl Into<String>) -> Self {
+        Self { clearing: true, ..Self::new(opened, profile, None) }
     }
 
     pub fn opened(&self) -> Instant {
         self.opened
+    }
+
+    /// The agent was seen starting at `now` in `stage`: a zone's start
+    /// reaches launching with any stage, a clear's only with launching
+    /// itself (its restart).
+    fn starting(&mut self, stage: &StartStage, now: Instant) {
+        if !self.clearing || *stage == StartStage::Launching {
+            self.stamp(Mark::Launching, now);
+        }
+        match stage {
+            StartStage::Launching => {}
+            StartStage::Opening => self.stamp(Mark::Opening, now),
+            StartStage::Continuing => self.stamp(Mark::Continuing, now),
+            StartStage::Applying => self.stamp(Mark::Applying, now),
+        }
+    }
+
+    /// Whether the agent's ready ends the start: a clear's only once the
+    /// agent was seen starting, since it is ready when the clear is sent.
+    fn ends_at_ready(&self) -> bool {
+        !self.clearing || self.launching.or(self.opening).or(self.applying).is_some()
     }
 
     /// Stamps `mark` at `now`; the first stamp stays, and none comes after
@@ -165,7 +198,8 @@ impl Start {
         self.logged = true;
         let ms = |time: Option<Duration>| time.map_or_else(|| "-".to_string(), |time| time.as_millis().to_string());
         Some(format!(
-            "agent start zone={zone} typable={} running={} launching={} opening={} continuing={} applying={} ready={}",
+            "agent {} zone={zone} typable={} running={} launching={} opening={} continuing={} applying={} ready={}",
+            if self.clearing { "clear" } else { "start" },
             ms(self.typable),
             ms(self.running),
             ms(self.launching),
@@ -179,10 +213,13 @@ impl Start {
 
 /// The steps reached so far, each with when it began, in order.
 fn reached(start: &Start) -> Vec<(Step, Duration)> {
-    let mut steps = vec![(Step::Connecting, Duration::ZERO)];
+    // A clear's session is connected already.
+    let mut steps = if start.clearing { Vec::new() } else { vec![(Step::Connecting, Duration::ZERO)] };
     // The agent starts once the session is handed over, or its first
-    // state arrives, whichever the zone saw first.
+    // state arrives, whichever the zone saw first; a clear's only when it
+    // restarts the agent.
     let launching = match (start.running, start.launching) {
+        _ if start.clearing => start.launching,
         (Some(running), Some(launching)) => Some(running.min(launching)),
         (one, other) => one.or(other),
     };
@@ -212,7 +249,9 @@ fn label(start: &Start, step: Step, done: bool) -> String {
         Step::Applying => {
             // After Opening the starting options; after Continuing the
             // conversation's own, set back.
-            if start.continuing.is_some() {
+            if start.clearing {
+                pick("Setting the conversation's options again", "Set the conversation's options again")
+            } else if start.continuing.is_some() {
                 pick("Setting the conversation's options back", "Set the conversation's options back")
             } else {
                 pick("Setting the starting options", "Set the starting options")
@@ -225,11 +264,8 @@ fn label(start: &Start, step: Step, done: bool) -> String {
 /// last one running with its seconds from 1 s, the earlier ones done. None
 /// once the start is over.
 pub fn rows(start: &Start, now: Instant) -> Vec<StepRow> {
-    if start.over {
-        return Vec::new();
-    }
     let steps = reached(start);
-    let last = steps.len() - 1;
+    let Some(last) = steps.len().checked_sub(1).filter(|_| !start.over) else { return Vec::new() };
     let since = now.saturating_duration_since(start.opened);
     steps
         .iter()
@@ -279,6 +315,20 @@ impl ChatModel {
         self.starting_options = options.iter().map(PendingOption::of).collect();
     }
 
+    /// A clear went out at `now` (OpenSpec change `agents-clear-rename`):
+    /// the startup block shows the new conversation's steps once the agent
+    /// starts it, and logs their times when it is ready.
+    pub fn begin_clear(&mut self, now: Instant) {
+        self.start = Some(Start::clearing(now, self.profile.clone()));
+    }
+
+    /// The clear was refused or never sent: no steps to show for it.
+    pub(super) fn drop_clear_start(&mut self) {
+        if self.start.as_ref().is_some_and(|start| start.clearing) {
+            self.start = None;
+        }
+    }
+
     /// A continued conversation's zone has no starting values to wait for:
     /// its options are the conversation's own.
     pub fn drop_pending_options(&mut self) {
@@ -297,21 +347,17 @@ impl ChatModel {
     /// The line to log, once, when the start is over (`zone` its number).
     pub fn progress(&mut self, now: Instant, zone: u64) -> Option<String> {
         let start = self.start.as_mut()?;
-        if self.handle == SessionHandle::Running {
+        if self.handle == SessionHandle::Running && !start.clearing {
             start.stamp(Mark::Running, now);
         }
         match &self.phase {
             AgentPhase::Connecting => {}
-            AgentPhase::Live(AgentState::Starting { stage }) => {
-                start.stamp(Mark::Launching, now);
-                match stage {
-                    StartStage::Launching => {}
-                    StartStage::Opening => start.stamp(Mark::Opening, now),
-                    StartStage::Continuing => start.stamp(Mark::Continuing, now),
-                    StartStage::Applying => start.stamp(Mark::Applying, now),
+            AgentPhase::Live(AgentState::Starting { stage }) => start.starting(stage, now),
+            AgentPhase::Live(AgentState::Ready { .. }) => {
+                if start.ends_at_ready() {
+                    start.finish(true, now);
                 }
             }
-            AgentPhase::Live(AgentState::Ready { .. }) => start.finish(true, now),
             // The agent waits for the user, who the block doesn't hurry.
             AgentPhase::Live(AgentState::Choosing { .. } | AgentState::LoggingIn { .. } | AgentState::LoginRequired { .. }) => {}
             AgentPhase::NotStarted(_)
@@ -512,6 +558,57 @@ mod tests {
         );
         assert_eq!(zone.model.progress(instant(t0, 1_300), 7), None, "once");
         assert!(zone.model.startup_rows(instant(t0, 1_300)).is_empty());
+    }
+
+    /// `agents-clear-rename` 5.4: a clear's steps begin with the agent's
+    /// own start of the new conversation, after the clear's `OK`: nothing
+    /// while the agent is still ready, opening then setting the options
+    /// again, launching first when the clear restarts the agent; logged
+    /// as a clear once ready. A refused clear shows nothing.
+    #[test]
+    fn a_clear_shows_the_new_conversations_steps() {
+        let t0 = Instant::now();
+        let mut zone = Zone::new(None);
+        zone.feed(&[ready()]);
+        zone.model.begin_clear(t0);
+        assert_eq!(zone.model.progress(instant(t0, 10), 1), None, "ready before the clear isn't its end");
+        assert!(zone.model.startup_rows(instant(t0, 10)).is_empty());
+        zone.feed(&[agent_state(AgentState::starting_in(StartStage::Opening))]);
+        zone.model.progress(instant(t0, 300), 1);
+        assert_eq!(words(&zone.model.startup_rows(instant(t0, 350))), [("opening", "running", "Opening a new conversation".into())]);
+        zone.feed(&[agent_state(AgentState::starting_in(StartStage::Applying))]);
+        zone.model.progress(instant(t0, 400), 1);
+        assert_eq!(
+            words(&zone.model.startup_rows(instant(t0, 450))),
+            [
+                ("opening", "done", "Opened a new conversation".into()),
+                ("applying", "running", "Setting the conversation's options again".into()),
+            ]
+        );
+        zone.feed(&[ready()]);
+        assert_eq!(
+            zone.model.progress(instant(t0, 500), 1).as_deref(),
+            Some("agent clear zone=1 typable=- running=- launching=- opening=300 continuing=- applying=400 ready=500")
+        );
+        assert!(zone.model.startup_rows(instant(t0, 550)).is_empty());
+
+        // The restart: the agent's program starts first.
+        let mut restart = Start::clearing(t0, "Fake");
+        restart.starting(&StartStage::Launching, instant(t0, 100));
+        restart.starting(&StartStage::Opening, instant(t0, 900));
+        assert_eq!(
+            words(&rows(&restart, instant(t0, 950))),
+            [("launching", "done", "Started Fake".into()), ("opening", "running", "Opening a new conversation".into())]
+        );
+
+        // A refused clear leaves no start behind.
+        let mut zone = Zone::new(None);
+        zone.feed(&[ready()]);
+        zone.model.begin_clear(t0);
+        zone.model.drop_clear_start();
+        zone.feed(&[agent_state(AgentState::starting_in(StartStage::Opening))]);
+        assert_eq!(zone.model.progress(instant(t0, 10), 1), None);
+        assert!(zone.model.startup_rows(instant(t0, 10)).is_empty());
     }
 
     #[test]

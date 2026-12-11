@@ -79,6 +79,10 @@ pub struct Changes {
     /// A replay started: the transcript was rebuilt from nothing, and the
     /// zone starts over from it.
     pub reset: bool,
+    /// A live `Cleared` came (OpenSpec change `agents-clear-rename`): the
+    /// conversation was cleared now, not in a replay, so the zone's tab
+    /// drops its manual title. The zone starts over too (`reset`).
+    pub cleared: Option<Cleared>,
     /// Where the newest `Turn` or `Agent` event in these changes was folded
     /// (OpenSpec change `agents-client-state-fixes`, decision 8): one from
     /// a replay already happened and raises nothing, while live ones after
@@ -88,6 +92,13 @@ pub struct Changes {
     /// ([`AgentShared::prepend`], OpenSpec change `agents-log-paging`):
     /// this many, every one before the entries the zone already shows.
     pub prepended: Option<usize>,
+}
+
+/// A live clear (OpenSpec change `agents-clear-rename`): whether the agent
+/// lists its conversations, so the one cleared is among them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cleared {
+    pub listed: bool,
 }
 
 /// Where the newest `Turn` or `Agent` event of a batch of changes was
@@ -224,6 +235,7 @@ impl AgentShared {
             | Event::Agent { .. }
             | Event::Conversation { .. }
             | Event::Trimmed { .. }
+            | Event::Cleared { .. }
             | Event::Commands { .. }
             | Event::Options { .. }
             | Event::Plan { .. }
@@ -271,6 +283,15 @@ impl AgentShared {
             // The agent's plans (`agents-plans`).
             Event::Plan { .. } | Event::PlanRemoved { .. } => changes.plans_changed = true,
             Event::Trimmed { through, .. } => changes.trimmed(*through),
+            // A clear (`agents-clear-rename`) leaves nothing the zone shows:
+            // it starts over from the transcript, as after a replay. Only a
+            // live one is news; a replay's says where the ids carry on.
+            Event::Cleared { listed, .. } => {
+                changes.reset = true;
+                if !self.replaying {
+                    changes.cleared = Some(Cleared { listed: *listed });
+                }
+            }
             // Only in a replay, after its reset: the zone reads the window
             // from the transcript on every absorb.
             Event::Window { .. } => {}
@@ -459,6 +480,27 @@ mod tests {
             assert!(!live.reset && live.turn_or_agent);
             assert_eq!(live.status_from, StatusFrom::Live);
         }
+    }
+
+    /// OpenSpec change `agents-clear-rename`, task 1.2: a live clear starts
+    /// the zone over and says so; a replay's carries the cut quietly.
+    #[test]
+    fn a_live_clear_starts_over_and_a_replayed_one_is_no_news() {
+        let mut shared = AgentShared::new();
+        shared.apply(&values(&[added(1, Entry::user("hi")), added(2, agent("Hello!"))])).unwrap();
+        shared.take_changes();
+        shared.apply(&values(&[Event::Cleared { through: EntryId(2), listed: true }, added(3, agent("new"))])).unwrap();
+        let changes = shared.take_changes();
+        assert!(changes.reset);
+        assert_eq!(changes.cleared, Some(Cleared { listed: true }));
+        assert_eq!(shared.transcript().entries().map(|(id, _)| id).collect::<Vec<_>>(), [EntryId(3)]);
+        let source = shared.transcript().clone();
+        shared.replay_start();
+        shared.apply(&values(&source.replay())).unwrap();
+        shared.replay_end();
+        let replayed = shared.take_changes();
+        assert!(replayed.reset && replayed.cleared.is_none());
+        assert_eq!(shared.transcript(), &source);
     }
 
     /// D-10: `status_from` follows the newest `Turn` or `Agent` event of a

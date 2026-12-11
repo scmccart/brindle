@@ -50,6 +50,10 @@ pub enum Purpose {
     /// it, and a refusal's notice names it. Never checkpointed, as a set
     /// of an option isn't.
     SetTitle { title: String },
+    /// A close of a conversation a clear left (OpenSpec change
+    /// `agents-clear-rename`, decision 3): its answer changes nothing, so
+    /// it is never checkpointed.
+    Close,
 }
 
 /// The cap of [`MAX_PENDING_PERMISSIONS`] is reached: answer this request
@@ -241,7 +245,8 @@ impl Rpc {
             | Purpose::Authenticate
             | Purpose::SetOption { .. }
             | Purpose::Starting
-            | Purpose::SetTitle { .. } => None,
+            | Purpose::SetTitle { .. }
+            | Purpose::Close => None,
         })
     }
 
@@ -298,6 +303,13 @@ impl Rpc {
             title: title.to_owned(),
         });
         self.dialect.encode(Request::SetTitle { id, session, title })
+    }
+
+    /// Closes conversation `session`, which a clear left (OpenSpec change
+    /// `agents-clear-rename`).
+    pub fn close_session(&mut self, session: &str) -> Vec<u8> {
+        let id = self.request(Purpose::Close);
+        self.dialect.encode(Request::CloseSession { id, session })
     }
 
     /// Whether a rename of the conversation is awaited.
@@ -577,6 +589,21 @@ mod tests {
         rpc.set_title("s1", "Again");
         rpc.forget_sets();
         assert!(!rpc.renaming() && rpc.outgoing().is_empty());
+    }
+
+    /// OpenSpec change `agents-clear-rename`, task 2.1: a close is
+    /// `session/close` with the session's id, awaited until answered.
+    #[test]
+    fn a_close_is_session_close_awaited_until_answered() {
+        let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap_or_default();
+        let mut rpc = Rpc::from_parts(7, BTreeMap::new(), BTreeMap::new())
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(
+            text(&rpc.close_session("sess-\"old\"")),
+            "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"session/close\",\"params\":{\"sessionId\":\"sess-\\\"old\\\"\"}}\n"
+        );
+        assert_eq!(rpc.answered(&Id::number(7)), Some(Purpose::Close));
+        assert!(rpc.outgoing().is_empty());
     }
 
     #[test]

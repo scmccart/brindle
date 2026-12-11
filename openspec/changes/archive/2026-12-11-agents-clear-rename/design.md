@@ -50,7 +50,7 @@ The server, not the client, starts the new conversation: the agent process, its 
 ### 2. The wire: `AGENT_CLEAR` and `cleared` (`process R4`–`R6`)
 
 - **Request:** `AGENT_CLEAR { session }` → `OK` (the clear is under way; what follows arrives as transcript events) or `ERROR` with the reason (decision 6). Only the client that has the session attached may send it, as `AGENT_RETRY`.
-- **Event:** `Event::Cleared { through: EntryId }`: every entry up to and including `through` belongs to a conversation that was cleared. Folding it drops those entries, the trimmed count, the plans, the queue and a held prompt, and leaves `Conversation`, `Commands` and `Options` to the events that follow it. A replay after a clear starts after the cut, so it carries no `Cleared`; a page never reaches before it (`Window.earlier` counts only kept entries after the cut). Its encoding: `{"kind":"cleared","through":N}`.
+- **Event:** `Event::Cleared { through: EntryId }`: every entry up to and including `through` belongs to a conversation that was cleared. Folding it drops those entries, the trimmed count, the plans, the queue and a held prompt, and leaves `Conversation`, `Commands` and `Options` to the events that follow it. A replay after a clear starts after the cut, so it carries no `Cleared`; a page never reaches before it (`Window.earlier` counts only kept entries after the cut). Its encoding: `{"kind":"cleared","through":N}`, with `"listed":true` added when the agent lists its conversations (so the client's notice can say the earlier one is under Agent Conversations…); a replay's says nothing of a list.
 - **Why not `Trimmed`:** `Trimmed` means "the log was too long" and the zone says earlier entries were dropped; a cleared conversation must leave the zone empty, its plans and queue gone, with no such line. One new kind is clearer than a changed meaning of an old one (`process R5`).
 - **Version.** Protocol 4 hasn't shipped, so per `process R5` ("a format that has shipped is frozen") and the series' decision of 2026-11-25 the request and the event amend protocol 4 in place. `WELCOME` gains `clear: bool` (set only on a connection that negotiated 4), and a client sends `AGENT_CLEAR` and offers `/clear` only to a core that set it, so a Brindle meeting an older core build on a remote endpoint never offers a clear it would refuse. A protocol 4 client of an older build attached to the same session meanwhile can't decode `cleared` (`Event::from_value` refuses an unknown kind), so its zone says it can no longer show the session ("A session Brindle can no longer show") until it is updated (risk below). The user chose this over a protocol 5 (2026-12-08).
 - **Tests:** `transcript/tests/events.rs` with `cleared.json`; the fold and replay property tests with clears among other events; `remote-protocol`'s `AGENT_CLEAR` and `WELCOME` with and without `clear` byte for byte; both decoders fuzzed.
@@ -138,6 +138,21 @@ Rows show as `/clear    Start a new conversation with this agent  (Brindle)` and
 
 1. Claude, Codex, Copilot and Antigravity: `initialize`, `session/new`, a prompt, a second `session/new` on the same connection, a prompt in it, `session/close` of the first, then `session/list`. Record each answer, whether the first session's updates stop, and whether the first conversation is listed.
 2. Copilot: `/rename Build` as a prompt: its reply, any `session_info_update`, and `session/list` after.
+
+Captured 2026-12-11 on Windows by `scripts/capture-clear-rename.py`, the logs in `remote-agent/tests/fixtures/acp/` (`*-two-sessions.log`, `copilot-1.0.124-rename-command.log`):
+
+| Agent | A second `session/new` on one connection | `session/close` of the first | The first's updates after its close | The first conversation in `session/list` |
+| --- | --- | --- | --- | --- |
+| Claude (claude-agent-acp 0.117.0) | a new session, which prompts normally | `{}` | none in 5 s | listed, with its title |
+| Codex (codex-acp 2.13.0) | the same | `{}` | none | listed |
+| Copilot 1.0.123 | the same | `{}` | none | listed |
+| Antigravity 1.5.27 | the same | `{}` | none | listed |
+
+- Every agent advertises `sessionCapabilities.close` and accepts a second session: none needs the restart fallback today.
+- Antigravity's `session/list` ignores `cwd`: it listed 34 conversations, the user's from other directories among them (its `cwd`s are `/C:/…`). The log keeps the capture's two and replaces the rest with `redacted-N` entries of the same shape and `updatedAt`.
+- Copilot's `/rename Build` (1.0.124) is a command, not a turn: the reply is the text "Session renamed to: Build", one `session_info_update` with `title: "Build"`, and a `stopReason` with no usage. A session with no other turn isn't listed afterwards (`session/list` gave none for the directory).
+- What follows for the design: the restart fallback stays (decision 4), though none of today's agents needs it. The reducer plays each capture's second conversation as a clear (`acp/reduce/clear.rs`); the hand-written `handwritten-clear.log` stays only for a clear whose model was set before it, which no capture does. A list compares a Windows directory however it is written (`/C:/…`, either separator, any case), so Antigravity's own conversations are found under Agent Conversations and other directories' are still left out (`acp/reduce/list.rs`, `same_dir`). Copilot's `/rename` needs nothing more: Brindle's `/rename` sends it as a prompt and the tab takes the title; a conversation whose only prompt was `/rename` isn't in Copilot's own list, which is Copilot's.
+- The logs are scrubbed as the fixtures are: the user's name in paths is `user`, emails are `user@example.com`, and Claude's "Remote Control connected" links are `session_REDACTED`.
 
 ## Risks / Trade-offs
 

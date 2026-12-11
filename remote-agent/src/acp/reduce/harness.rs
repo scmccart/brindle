@@ -283,6 +283,7 @@ pub(super) fn shape(events: &[Event]) -> Vec<String> {
             Event::Agent { state } => format!("agent {}", agent_name(state)),
             Event::Conversation { .. } => "conversation".into(),
             Event::Trimmed { .. } => "trimmed".into(),
+            Event::Cleared { .. } => "cleared".into(),
             Event::Window { .. } => "window".into(),
             Event::Commands { commands } => format!("commands {}", commands.len()),
             Event::Options { options } => format!("options {}", options.len()),

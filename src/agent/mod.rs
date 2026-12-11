@@ -70,7 +70,7 @@ use crate::agent::model::{
     ListFor, Choose, LoginChoice, LoginZoneEnd, NotSent, Offer, OnChoosing, ProfileFound, Replied, Sent, Splice,
     Submit, Unqueue,
 };
-use crate::agent::commands::{CompletionKey, ZoneCommand};
+use crate::agent::commands::{CompletionKey, RenameRoute, ZoneCommand, ZoneRun};
 use crate::agent::spawn::AgentSpawnRequest;
 use crate::agent::shared::AgentShared;
 use crate::agent::sink::{AgentEvent, Feed, Sink, Taker};
@@ -153,6 +153,14 @@ pub trait Requests {
     /// Sends user entry `entry`'s text and attachments again as a new
     /// prompt (`AGENT_RETRY`, OpenSpec change `agents-air-extensions`).
     fn retry(&self, entry: u64) -> Result<RequestId, NotSent>;
+    /// Starts a new conversation with the running agent (`AGENT_CLEAR`,
+    /// OpenSpec change `agents-clear-rename`), carrying the restart the
+    /// core starts should the agent refuse a second conversation. Never
+    /// sent to a core that doesn't offer it ([`NotSent::NotOffered`]).
+    fn clear(&self, restart: Option<AgentRestartRequest>) -> Result<RequestId, NotSent>;
+    /// Whether the session's core takes `AGENT_CLEAR` (its `WELCOME`'s
+    /// `clear`).
+    fn offers_clear(&self) -> bool;
 }
 
 /// Opens an agent zone's session on a host (`server::agent_link`), or a
@@ -269,6 +277,14 @@ impl Requests for crate::server::AgentLink {
     fn retry(&self, entry: u64) -> Result<RequestId, NotSent> {
         crate::server::AgentLink::retry(self, entry)
     }
+
+    fn clear(&self, restart: Option<AgentRestartRequest>) -> Result<RequestId, NotSent> {
+        crate::server::AgentLink::clear(self, restart)
+    }
+
+    fn offers_clear(&self) -> bool {
+        crate::server::AgentLink::offers_clear(self)
+    }
 }
 
 /// What an [`Agent`] asks of its view, beside the status and title events
@@ -319,6 +335,21 @@ pub enum AgentAsk {
     /// `agents-exit-command`, `/exit`): the window asks first when the
     /// agent is busy.
     Close,
+    /// `/clear` while the agent works or waits for permission (OpenSpec
+    /// change `agents-clear-rename`, decision 8): the window asks first,
+    /// and clears ([`Agent::clear`]) once the user confirms.
+    ConfirmClear,
+    /// `/rename TITLE`: the zone's tab takes `TITLE` as its manual title,
+    /// which renames the conversation as Rename Tab does.
+    Rename(String),
+    /// `/rename` alone: the window asks for the title, `initial` in the
+    /// prompt, and renames as `/rename TITLE` does ([`Agent::rename`]).
+    RenamePrompt { initial: String },
+    /// The conversation was cleared now: the tab drops its manual title
+    /// when the zone is its active one, and, when the agent lists its
+    /// conversations (`listed`), the notice line says where the earlier
+    /// one is.
+    Cleared { listed: bool },
 }
 
 /// An attachment the zone refused (OpenSpec change `agents-prompt-context`):
@@ -711,18 +742,7 @@ impl Agent {
     /// `AGENT_RESTART` with `profile`'s command, arguments and environment,
     /// built as a new zone's are; the zone says the agent is starting.
     fn restart(&mut self, profile: &Profile, cx: &mut Context<Self>) {
-        let home = dirs::home_dir();
-        let request = agent_spawn_request(
-            profile,
-            &self.host,
-            None,
-            &OpenedBy::Window,
-            std::env::vars_os(),
-            home.as_deref(),
-            crate::session_env::LOCAL_ENV_IGNORES_CASE,
-        )
-        .suggesting(written_suggestions(cx))
-        .restart();
+        let request = self.restart_request(profile, cx);
         self.command = request.command.clone();
         match self.through(|requests| requests.restart(request)) {
             Ok(req) => {
@@ -735,6 +755,23 @@ impl Agent {
             }
         }
         cx.notify();
+    }
+
+    /// `profile`'s command, arguments and environment for a restart, built
+    /// as a new zone's are.
+    fn restart_request(&self, profile: &Profile, cx: &App) -> AgentRestartRequest {
+        let home = dirs::home_dir();
+        agent_spawn_request(
+            profile,
+            &self.host,
+            None,
+            &OpenedBy::Window,
+            std::env::vars_os(),
+            home.as_deref(),
+            crate::session_env::LOCAL_ENV_IGNORES_CASE,
+        )
+        .suggesting(written_suggestions(cx))
+        .restart()
     }
 
     /// The requests of the session the zone holds, while it holds one.
@@ -1081,8 +1118,21 @@ impl Agent {
         }
         // The queue row and the plan block are drawn from the model in
         // the next frame, which the update's notify asks for.
-        let Absorbed { splices, status, notice, title_changed, queue_changed: _, first, choosing, replied, plans_changed: _ } =
-            absorbed;
+        let Absorbed {
+            splices,
+            status,
+            notice,
+            title_changed,
+            queue_changed: _,
+            first,
+            choosing,
+            replied,
+            plans_changed: _,
+            cleared,
+        } = absorbed;
+        if let Some(cleared) = cleared {
+            cx.emit(AgentAsk::Cleared { listed: cleared.listed });
+        }
         if let Some(replied) = replied {
             self.apply_replied(replied, cx);
         }
@@ -1172,9 +1222,10 @@ impl Agent {
             Replied::SetDraft(text) => cx.emit(AgentUpdate::SetDraft(text)),
             Replied::Listed(done) => self.apply_listed(done, cx),
             // Both go to the window's notice line.
-            Replied::OptionRefused(text) | Replied::TitleRefused(text) | Replied::PlanRefused(text) => {
-                cx.emit(OptionRefused(text))
-            }
+            Replied::OptionRefused(text)
+            | Replied::TitleRefused(text)
+            | Replied::PlanRefused(text)
+            | Replied::ClearRefused(text) => cx.emit(OptionRefused(text)),
             Replied::Send(step) => self.send_step(step, cx),
             Replied::Nothing => {}
         }
@@ -1213,6 +1264,7 @@ impl Agent {
     /// says so (during a turn the server queues it), else kept with the
     /// reason shown.
     pub fn prompt(&mut self, draft: &str, composing: bool, cx: &mut Context<Self>) {
+        self.follow_clears();
         match self.model.submit(draft, composing) {
             Submit::Send(text) => self.send_prompt(text, cx),
             Submit::Set { option, name, value } => {
@@ -1231,12 +1283,52 @@ impl Agent {
 
     /// A zone command of Brindle's own: the draft emptied, then what it
     /// asks of the window; nothing reaches the agent.
-    fn run_zone_command(&mut self, command: ZoneCommand, cx: &mut Context<Self>) {
+    fn run_zone_command(&mut self, run: ZoneRun, cx: &mut Context<Self>) {
         cx.emit(AgentUpdate::ClearDraft);
-        match command {
-            ZoneCommand::Exit => cx.emit(AgentAsk::Close),
+        match run {
+            ZoneRun::Exit => cx.emit(AgentAsk::Close),
+            // A busy agent's work would stop: the window asks first.
+            ZoneRun::Clear => match self.model.close_busy() {
+                None => self.clear(cx),
+                Some(_) => cx.emit(AgentAsk::ConfirmClear),
+            },
+            ZoneRun::Rename(Some(title)) => self.rename(title, cx),
+            ZoneRun::Rename(None) => cx.emit(AgentAsk::RenamePrompt { initial: self.model.title() }),
         }
         cx.notify();
+    }
+
+    /// Starts a new conversation with the running agent (`AGENT_CLEAR`,
+    /// OpenSpec change `agents-clear-rename`), carrying the restart a new
+    /// zone of the profile would run, should the agent refuse a second
+    /// conversation; a refusal goes to the window's notice line.
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        let restart = self.profile_found(&Settings::get(cx).config).1.map(|profile| self.restart_request(&profile, cx));
+        // Its steps show once the agent starts the new conversation; a
+        // clear not sent or refused drops them.
+        self.model.begin_clear(cx.background_executor().now());
+        self.send(Sent::Clear, |requests| requests.clear(restart), cx);
+    }
+
+    /// Renames the conversation `title` (`/rename TITLE`, decision 7): the
+    /// tab takes it, which asks a conversation that takes a title for it
+    /// ([`Self::retitle`]); an agent that renames by its own command is
+    /// sent `/rename TITLE` as a prompt with no attachments, a refusal
+    /// shown beside the input as a prompt's is.
+    pub fn rename(&mut self, title: String, cx: &mut Context<Self>) {
+        if self.model.zone_offers().rename == Some(RenameRoute::AgentCommand) {
+            let text = format!("/{} {title}", ZoneCommand::Rename.name());
+            let sent = self.model.suggested_prompt(text.clone());
+            self.send(sent, |requests| requests.prompt(&text, Vec::new()), cx);
+        }
+        cx.emit(AgentAsk::Rename(title));
+    }
+
+    /// Whether the session's core takes `AGENT_CLEAR`, as its link says
+    /// now; the model's list follows.
+    fn follow_clears(&mut self) {
+        let clears = self.requests().is_some_and(|requests| requests.offers_clear());
+        self.model.set_clears(clears);
     }
 
     /// Sends prompt `text` with the draft's attachments (OpenSpec change
@@ -1435,6 +1527,7 @@ impl Agent {
     /// The prompt input's text or cursor changed: the completion list
     /// follows ([`ChatModel::typed`]).
     pub fn typed(&mut self, text: &str, cursor: usize, composing: bool, cx: &mut Context<Self>) {
+        self.follow_clears();
         if self.model.typed(text, cursor, composing) {
             cx.notify();
         }
@@ -1454,6 +1547,7 @@ impl Agent {
     /// A key the completion list takes, or a press on its row `label`
     /// (`None`: a key).
     pub fn completion(&mut self, key: Option<CompletionKey>, label: Option<&str>, cx: &mut Context<Self>) {
+        self.follow_clears();
         let outcome = match (key, label) {
             (Some(key), _) => self.model.completion_key(key),
             (None, Some(label)) => self.model.suggestion_pressed(label),

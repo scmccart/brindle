@@ -176,8 +176,23 @@ fn play(steps: &[Step]) -> Result<End, Fault> {
     let mut last: Option<Last> = None;
     let mut line = Vec::new();
     let mut pacing = Pacing::Off;
-    for step in steps {
+    let mut at = 0;
+    while let Some(step) = steps.get(at) {
+        at += 1;
         match step {
+            // A later run skips to the steps after `again`; the first
+            // marks its run and plays on, idling at `again`.
+            Step::Once { path } => {
+                if Path::new(path).exists() {
+                    at = steps[at..]
+                        .iter()
+                        .position(|step| matches!(step, Step::Again))
+                        .map_or(steps.len(), |again| at + again + 1);
+                } else {
+                    File::create(path).map_err(Fault::io(format!("creating {path}")))?;
+                }
+            }
+            Step::Again => break,
             Step::Record { path } => record = Some(appending(path)?),
             Step::RecordAll { path } => all = Some(appending(path)?),
             Step::RecordPrompts { path } => prompts = Some(appending(path)?),

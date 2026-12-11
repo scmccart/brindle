@@ -18,8 +18,8 @@ use crate::acp::limits::{
     MAX_TERMINAL_ENV, MAX_TERMINAL_ID_LEN, MAX_TERMINAL_REQUESTS, MAX_TERMINALS,
 };
 use crate::acp::reduce::{
-    AfterLogin, AgentSession, Applied, BadRun, Greeting, KeptValue, Log, Login, Offer, OpenOutput, Phase, Replay,
-    ReplayEnd, Run, Process, RunKind, StandardSeen, Start, Store, Terminal, Terminals, ToolBook, env_len,
+    AfterLogin, AgentSession, Applied, BadRun, Clearing, Greeting, KeptValue, Log, Login, Offer, OpenOutput, Phase, Replay,
+    ReplayEnd, Run, Process, RunKind, StandardSeen, Start, Store, Terminal, Terminals, ToolBook, Via, env_len,
     tool_index,
 };
 use crate::acp::rpc::{Purpose, Rpc};
@@ -204,6 +204,13 @@ pub(super) fn write_state(
     if session.chose {
         state.value("chose", &json!(true))?;
     }
+    // Left out when false (`agents-clear-rename`).
+    if session.closes {
+        state.value("closes", &json!(true))?;
+    }
+    if session.pending_clear {
+        state.value("pending_clear", &json!(true))?;
+    }
     // Left out when on (`agents-air-extensions`, decision 8).
     if session.suggestions == Suggestions::Off {
         state.value("suggestions_off", &json!(true))?;
@@ -363,7 +370,14 @@ fn phase_value(phase: &Phase) -> Value {
         Phase::Spawning { start } => with_start(json!({ "phase": "spawning" }), start),
         Phase::Initializing { start } => with_start(json!({ "phase": "initializing" }), start),
         Phase::Restarting { start } => with_start(json!({ "phase": "restarting" }), start),
-        Phase::Creating { greeting } => greeting_value("creating", greeting),
+        Phase::Creating { greeting, clearing } => {
+            let mut value = greeting_value("creating", greeting);
+            // Left out for a start (`agents-clear-rename`).
+            if let Some(clearing) = clearing {
+                value["clearing"] = clearing_value(clearing);
+            }
+            value
+        }
         Phase::Resuming {
             greeting,
             conversation,
@@ -413,6 +427,13 @@ fn phase_value(phase: &Phase) -> Value {
             match applied {
                 Applied::Starting => {}
                 Applied::Restoring => phase["restoring"] = json!(true),
+                // The session to close after, if any (`agents-clear-rename`).
+                Applied::Clearing { close } => {
+                    phase["clearing"] = match close {
+                        Some(close) => json!({ "close": close }),
+                        None => json!({}),
+                    };
+                }
             }
             phase
         }
@@ -440,8 +461,49 @@ fn with_start(mut value: Value, start: &Start) -> Value {
             });
         }
         Start::Choose => value["start"] = json!("choose"),
+        Start::Clear(clearing) => value["start"] = json!({ "clear": clearing_value(clearing) }),
     }
     value
+}
+
+/// A clear under way (`agents-clear-rename`): the old ACP session, the
+/// values carried, and whether the new conversation opens on the running
+/// agent or one started again.
+fn clearing_value(clearing: &Clearing) -> Value {
+    let mut value = json!({
+        "old": clearing.old,
+        "values": kept_value(&clearing.values),
+        "via": match clearing.via {
+            Via::Session => "session",
+            Via::Restart => "restart",
+        },
+    });
+    if let Some(notice) = &clearing.notice {
+        value["notice"] = json!(notice);
+    }
+    value
+}
+
+fn restore_clearing(value: &Value) -> Result<Clearing, Unreadable> {
+    let name = "clearing";
+    let clearing = object(value, name)?;
+    let values = restore_kept(clearing.get("values"), name)?;
+    let via = match text(clearing, "via")? {
+        "session" => Via::Session,
+        "restart" => Via::Restart,
+        _ => return Err(Unreadable::Field { name }),
+    };
+    let notice = match clearing.get("notice") {
+        None => None,
+        Some(Value::String(notice)) => Some(notice.clone()),
+        Some(_) => return Err(Unreadable::Field { name }),
+    };
+    Ok(Clearing {
+        old: text(clearing, "old")?.to_owned(),
+        values,
+        via,
+        notice,
+    })
 }
 
 /// A login phase (`agents-login` decision 15): the greeting's fields, the
@@ -515,7 +577,7 @@ fn purpose_name(purpose: &Purpose) -> Option<&'static str> {
         // The applying phase waits on it (`agents-option-defaults`
         // decision 13).
         Purpose::Starting => "starting",
-        Purpose::List { .. } | Purpose::SetOption { .. } | Purpose::SetTitle { .. } => {
+        Purpose::List { .. } | Purpose::SetOption { .. } | Purpose::SetTitle { .. } | Purpose::Close => {
             return None;
         }
     })
@@ -781,7 +843,8 @@ pub(super) fn restore(
         None => Ok(false),
         Some(value) => value.as_bool().ok_or(Unreadable::Field { name }),
     };
-    let (lists, chose) = (flag("lists")?, flag("chose")?);
+    let (lists, chose, closes) = (flag("lists")?, flag("chose")?, flag("closes")?);
+    let pending_clear = flag("pending_clear")?;
     let suggestions = if flag("suggestions_off")? { Suggestions::Off } else { Suggestions::On };
     let mut keys = BTreeMap::new();
     if let Some(stored) = state.get("option_keys") {
@@ -830,12 +893,13 @@ pub(super) fn restore(
     };
     let kept = restore_kept(state.get("kept"), "kept")?;
     let restoring = restore_kept(state.get("restoring"), "restoring")?;
-    // Values wait to be set back only while a continue sets them back.
+    // Values wait to be set back only while a continue sets them back, or
+    // a clear carries them (`agents-clear-rename`).
     if !restoring.is_empty()
         && !matches!(
             phase,
             Phase::Applying {
-                applied: Applied::Restoring,
+                applied: Applied::Restoring | Applied::Clearing { .. },
                 ..
             }
         )
@@ -950,6 +1014,8 @@ pub(super) fn restore(
         store,
         prompts,
         directories,
+        closes,
+        pending_clear,
         texts: BTreeMap::new(),
         images: BTreeMap::new(),
         starting,
@@ -1084,6 +1150,7 @@ fn restore_phase(phase: &Map<String, Value>) -> Result<Phase, Unreadable> {
         },
         "creating" => Phase::Creating {
             greeting: restore_greeting(phase)?,
+            clearing: phase.get("clearing").map(restore_clearing).transpose()?,
         },
         "resuming" => Phase::Resuming {
             greeting: restore_greeting(phase)?,
@@ -1115,10 +1182,14 @@ fn restore_phase(phase: &Map<String, Value>) -> Result<Phase, Unreadable> {
             option: text(phase, "option")?.to_owned(),
             value: serde_json::from_value(field(phase, "value")?.clone())
                 .map_err(|_| Unreadable::Field { name: "value" })?,
-            applied: match phase.get("restoring") {
-                None => Applied::Starting,
-                Some(Value::Bool(true)) => Applied::Restoring,
-                Some(_) => return Err(Unreadable::Field { name: "restoring" }),
+            applied: match (phase.get("restoring"), phase.get("clearing")) {
+                (None, None) => Applied::Starting,
+                (Some(Value::Bool(true)), None) => Applied::Restoring,
+                (None, Some(clearing)) => Applied::Clearing {
+                    close: optional_text(object(clearing, "clearing")?, "close")?,
+                },
+                (Some(_), Some(_)) => return Err(Unreadable::Field { name: "clearing" }),
+                (Some(_), None) => return Err(Unreadable::Field { name: "restoring" }),
             },
         },
         "choosing" => Phase::Choosing {
@@ -1145,6 +1216,9 @@ fn restore_start(phase: &Map<String, Value>) -> Result<Start, Unreadable> {
         Some(Value::String(choose)) if choose == "choose" => return Ok(Start::Choose),
         Some(start) => object(start, name)?,
     };
+    if let Some(clearing) = start.get("clear") {
+        return Ok(Start::Clear(restore_clearing(clearing)?));
+    }
     let conversation = object(field(start, "conversation")?, "conversation")?;
     Ok(Start::Continue {
         conversation: Conversation {
@@ -1362,6 +1436,24 @@ mod tests {
         }
     }
 
+    fn clearing(via: Via) -> Clearing {
+        Clearing {
+            old: "s1".into(),
+            values: vec![KeptValue {
+                id: "mode".into(),
+                name: "Mode".into(),
+                value: brindle_remote_protocol::client::OptionValue::Choice { value: "plan".into() },
+                shown: "Plan".into(),
+            }],
+            via,
+            // A restart's carries its notice, to show again after the cut.
+            notice: match via {
+                Via::Session => None,
+                Via::Restart => Some("fake couldn't start a second conversation (no), so Brindle restarted it".into()),
+            },
+        }
+    }
+
     fn login(then: AfterLogin) -> Login {
         Login {
             greeting: greeting(Some("fake"), Some("1.0"), Continuation::ResumeAndLoad),
@@ -1383,9 +1475,37 @@ mod tests {
             },
             Phase::Creating {
                 greeting: greeting(Some("fake"), None, Continuation::ResumeAndLoad),
+                clearing: None,
             },
             Phase::Creating {
                 greeting: greeting(None, Some("2"), Continuation::Neither),
+                clearing: None,
+            },
+            // A clear under way (`agents-clear-rename`).
+            Phase::Creating {
+                greeting: greeting(Some("fake"), None, Continuation::ResumeAndLoad),
+                clearing: Some(clearing(Via::Session)),
+            },
+            Phase::Creating {
+                greeting: greeting(Some("fake"), None, Continuation::ResumeAndLoad),
+                clearing: Some(Clearing {
+                    values: Vec::new(),
+                    ..clearing(Via::Restart)
+                }),
+            },
+            Phase::Spawning {
+                start: Start::Clear(clearing(Via::Restart)),
+            },
+            Phase::Initializing {
+                start: Start::Clear(clearing(Via::Restart)),
+            },
+            Phase::Restarting {
+                start: Start::Clear(clearing(Via::Restart)),
+            },
+            Phase::LoginRequired(login(AfterLogin::Start(Start::Clear(clearing(Via::Session))))),
+            Phase::LoggingIn {
+                login: login(AfterLogin::Start(Start::Clear(clearing(Via::Restart)))),
+                method: "oauth-personal".into(),
             },
             Phase::Resuming {
                 greeting: greeting(Some("fake"), Some("1.0"), Continuation::Resume),
@@ -1483,6 +1603,7 @@ mod tests {
                 json!({"phase": "creating", "name": "fake", "version": null}),
                 Phase::Creating {
                     greeting: greeting(Some("fake"), None, Continuation::Neither),
+                    clearing: None,
                 },
             ),
         ] {
@@ -2476,7 +2597,7 @@ mod tests {
         let session = decode(&before, Instant::now()).expect("it reads");
         assert_eq!(*session.transcript.agent(), AgentState::starting());
         assert_eq!(*creating().s.transcript.agent(), AgentState::starting_in(StartStage::Opening));
-        let Phase::Creating { greeting } = &session.phase else {
+        let Phase::Creating { greeting, .. } = &session.phase else {
             panic!("{:?}", session.phase);
         };
         assert!(!greeting.retitle);
@@ -2736,6 +2857,106 @@ mod tests {
         let adopted = adopt(&bytes, true, "/home/u/src", "0.3.0", agent.now);
         assert_eq!(adopted.restored, Ok(()));
         assert_eq!(sent(&adopted.output.stdin)[0]["method"], "session/set_mode");
+    }
+
+    // agents-clear-rename 2.6: a clear under way.
+
+    /// Ready in `s1` (offering `close`) in Plan and Sonnet, one turn, then
+    /// cleared: `session/new` (id 4) out.
+    fn clearing_agent() -> Agent {
+        let mut agent = Agent::new();
+        agent.step(Input::Spawned);
+        agent.feed(&result(1, json!({"protocolVersion": 1,
+            "agentCapabilities": {"loadSession": true, "sessionCapabilities": {"resume": {}, "close": {}}},
+            "agentInfo": {"name": "fake", "version": "1.0"}})));
+        let mut answer = options_answer("plan", "sonnet");
+        answer["sessionId"] = json!("s1");
+        agent.feed(&result(2, answer));
+        agent.prompt("first");
+        agent.feed(&chunk("Done."));
+        agent.feed(&result(3, json!({"stopReason": "end_turn"})));
+        assert_eq!(agent.step(Input::Command(Command::Clear)).reply, Some(Ok(())));
+        assert!(matches!(agent.s.phase, Phase::Creating { clearing: Some(_), .. }));
+        agent
+    }
+
+    #[test]
+    fn a_clear_under_way_round_trips_in_each_of_its_phases() {
+        // Creating: the old session, the values and the way.
+        let mut agent = clearing_agent();
+        let (state, _) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        assert_eq!(state["phase"]["clearing"]["old"], json!("s1"));
+        assert_eq!(state["phase"]["clearing"]["via"], json!("session"));
+        assert_eq!(state["phase"]["clearing"]["values"].as_array().map(Vec::len), Some(2));
+        assert_eq!(state["closes"], json!(true));
+        assert_eq!(agent.round_trip(), agent.s);
+        // Applying: the session to close after.
+        agent.feed(&result(4, {
+            let mut answer = options_answer("default", "opus");
+            answer["sessionId"] = json!("s2");
+            answer
+        }));
+        assert!(matches!(agent.s.phase, Phase::Applying { applied: Applied::Clearing { close: Some(_) }, .. }));
+        let (state, _) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        assert_eq!(state["phase"]["clearing"], json!({"close": "s1"}));
+        assert!(state["phase"].get("restoring").is_none());
+        assert_eq!(agent.round_trip(), agent.s);
+        // A clear waiting for a turn's end.
+        let mut busy = Agent::busy();
+        assert_eq!(busy.step(Input::Command(Command::Clear)).reply, Some(Ok(())));
+        assert!(busy.s.pending_clear);
+        let (state, _) = state_of(&encode(&busy.s).expect("it fits").bytes);
+        assert_eq!(state["pending_clear"], json!(true));
+        assert_eq!(busy.round_trip(), busy.s);
+        // Left out when absent, so an older state reads with no clear.
+        let (state, _) = state_of(&encode(&Agent::ready().s).expect("it fits").bytes);
+        assert!(state.get("pending_clear").is_none() && state.get("closes").is_none());
+    }
+
+    #[test]
+    fn a_bad_clear_doesnt_read() {
+        let agent = clearing_agent();
+        let (good, partial) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        let refused = |state: &Value, name: &'static str| {
+            assert_eq!(decode(&rebuild(state, &partial), agent.now), Err(Unreadable::Field { name }), "{name}");
+        };
+        let mut state = good.clone();
+        state["phase"]["clearing"]["via"] = json!("teleport");
+        refused(&state, "clearing");
+        let mut state = good.clone();
+        state["phase"]["clearing"] = json!("s1");
+        refused(&state, "clearing");
+        let mut state = good;
+        state["pending_clear"] = json!("yes");
+        refused(&state, "pending_clear");
+    }
+
+    /// Adoption mid-clear: with the tail whole the answer is read
+    /// afterwards and the clear finishes; with it truncated the clear
+    /// didn't finish, and the agent goes on in the old conversation.
+    #[test]
+    fn an_adoption_mid_clear_finishes_it_or_says_it_didnt() {
+        let agent = clearing_agent();
+        let bytes = encode(&agent.s).expect("it fits").bytes;
+        let adopted = adopt(&bytes, false, "/home/u/src", "0.3.0", agent.now);
+        let mut again = Agent {
+            s: adopted.session,
+            now: agent.now,
+        };
+        again.feed(&result(4, json!({"sessionId": "s2"})));
+        assert!(again.s.transcript.cleared_through().is_some());
+        assert_eq!(again.s.transcript.conversation().map(|c| c.id.as_str()), Some("s2"));
+
+        let adopted = adopt(&bytes, true, "/home/u/src", "0.3.0", agent.now);
+        assert_eq!(adopted.session.phase, Phase::Ready { session: "s1".into() });
+        assert_eq!(adopted.session.transcript.cleared_through(), None);
+        let notices: Vec<String> = entries(&adopted.session)
+            .into_iter()
+            .filter_map(|entry| {
+                if let brindle_transcript::Entry::Notice { text, .. } = entry { Some(text) } else { None }
+            })
+            .collect();
+        assert!(notices.iter().any(|text| text.starts_with("the clear didn't finish")), "{notices:?}");
     }
 
     #[test]

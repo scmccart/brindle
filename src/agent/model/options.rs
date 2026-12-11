@@ -1,11 +1,39 @@
 //! Slash commands and session options (OpenSpec change `agents-commands`):
 //! the completion list and its keys, and the option commands.
 
-use crate::agent::commands::{self, Completion, CompletionAction, CompletionKey, Local, OptionItem, Pick, Stage, ZoneCommand};
-use crate::agent::transcript::{OptionControl, SessionOption};
+use crate::agent::commands::{
+    self, ClearOffer, Completion, CompletionAction, CompletionKey, Local, OptionItem, Pick, Stage, ZoneOffers, ZoneRun,
+};
+use crate::agent::transcript::{AgentState, OptionControl, SessionOption};
 use brindle_remote_protocol::client::OptionValue;
 
 use super::ChatModel;
+use super::phase::AgentPhase;
+
+/// How far a clear sent from this zone has got (OpenSpec change
+/// `agents-clear-rename`): while it is under way `/clear` isn't offered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ClearProgress {
+    None,
+    /// Sent, not answered yet.
+    Asked,
+    /// The server took it: it ends with the cut, or when the agent next
+    /// settles (ready, exited, failed or lost) without one.
+    Accepted,
+}
+
+/// Whether the agent changing from `before` to `now` ends an accepted
+/// clear that brought no cut: it settled again, or ended.
+pub(super) fn settles_clear(before: &AgentPhase, now: &AgentState) -> bool {
+    let settled = match now {
+        AgentState::Ready { .. } | AgentState::Exited { .. } | AgentState::Failed { .. } | AgentState::Lost { .. } => true,
+        AgentState::Starting { .. }
+        | AgentState::LoginRequired { .. }
+        | AgentState::LoggingIn { .. }
+        | AgentState::Choosing { .. } => false,
+    };
+    settled && *before != AgentPhase::Live(now.clone())
+}
 
 /// What a key the completion list takes does (OpenSpec change
 /// `agents-commands`, decision 6).
@@ -23,14 +51,39 @@ pub enum KeyOutcome {
     Refused(String),
     /// Run a zone command typed in full (OpenSpec change
     /// `agents-exit-command`): the input emptied.
-    Zone(ZoneCommand),
+    Zone(ZoneRun),
 }
 
 impl ChatModel {
     /// What submitting `text` does when it is an option command of this
     /// session's (`commands::local_command`).
     pub fn local(&self, text: &str) -> Option<Local> {
-        commands::local_command(text, &self.options, &self.commands)
+        commands::local_command(text, &self.options, &self.commands, self.zone_offers())
+    }
+
+    /// Which of `/clear` and `/rename` the zone offers now (OpenSpec
+    /// change `agents-clear-rename`, decisions 6 and 7).
+    pub fn zone_offers(&self) -> ZoneOffers {
+        let clear = match (self.clears, self.clear) {
+            (false, _) => ClearOffer::NotOnServer,
+            (true, ClearProgress::Asked | ClearProgress::Accepted) => ClearOffer::UnderWay,
+            (true, ClearProgress::None) => ClearOffer::Offered,
+        };
+        ZoneOffers { clear, rename: commands::rename_route(self.conversation.as_ref(), &self.commands) }
+    }
+
+    /// Whether the session's core takes `AGENT_CLEAR`, as its link last
+    /// said; the list follows.
+    pub fn set_clears(&mut self, clears: bool) {
+        if self.clears != clears {
+            self.clears = clears;
+            self.refresh_completion();
+        }
+    }
+
+    /// A clear sent from here is under way.
+    pub fn clearing(&self) -> bool {
+        self.clear != ClearProgress::None
     }
 
     /// The session's options.
@@ -103,7 +156,8 @@ impl ChatModel {
         if !commands::in_command(text, cursor) {
             self.dismissed = false;
         }
-        let slash = if self.dismissed { None } else { commands::completion(text, cursor, &self.commands, &self.options) };
+        let offers = self.zone_offers();
+        let slash = if self.dismissed { None } else { commands::completion(text, cursor, &self.commands, &self.options, offers) };
         let fresh = match slash {
             Some(slash) => {
                 self.follow_mention(true);
@@ -157,7 +211,7 @@ impl ChatModel {
                 let command = commands::typed_in_full(completion)?;
                 self.completion = None;
                 self.refusal = None;
-                Some(KeyOutcome::Zone(command))
+                Some(KeyOutcome::Zone(command.run(None)))
             }
             CompletionAction::Accept | CompletionAction::Set => self.take(highlighted),
             CompletionAction::Write => self.write_choice(),
@@ -287,14 +341,14 @@ mod tests {
     #[test]
     fn exit_is_a_zone_command_in_the_submit_and_the_list() {
         let mut zone = with_lists();
-        assert_eq!(zone.model.submit("/exit", false), Submit::Zone(ZoneCommand::Exit));
-        assert_eq!(zone.model.submit("  /brindle:exit ", false), Submit::Zone(ZoneCommand::Exit));
+        assert_eq!(zone.model.submit("/exit", false), Submit::Zone(ZoneRun::Exit));
+        assert_eq!(zone.model.submit("  /brindle:exit ", false), Submit::Zone(ZoneRun::Exit));
         zone.feed(&[turn(TurnState::Working)]);
-        assert_eq!(zone.model.submit("/exit", false), Submit::Zone(ZoneCommand::Exit), "during a turn too");
+        assert_eq!(zone.model.submit("/exit", false), Submit::Zone(ZoneRun::Exit), "during a turn too");
         assert_eq!(zone.model.submit("/exit now", false), Submit::Nothing(Why::TakesNothing));
         assert_eq!(zone.model.refusal(), Some("/exit takes nothing after it"));
         assert_eq!(zone.model.submit("/exit", true), Submit::Nothing(Why::Composing));
-        assert_eq!(zone.model.submit("/exit", false), Submit::Zone(ZoneCommand::Exit));
+        assert_eq!(zone.model.submit("/exit", false), Submit::Zone(ZoneRun::Exit));
         assert_eq!(zone.model.refusal(), None, "cleared");
         zone.feed(&[turn(TurnState::Idle)]);
         assert_eq!(zone.model.submit("/exit\nthen more", false), Submit::Send("/exit\nthen more".into()));
@@ -302,13 +356,113 @@ mod tests {
         assert!(zone.model.typed("/ex", 3, false));
         assert_eq!(zone.model.completion_key(CompletionKey::Enter), Some(KeyOutcome::Text("/exit ".into(), 6)), "partial: name");
         zone.model.typed("/exit", 5, false);
-        assert_eq!(zone.model.completion_key(CompletionKey::Enter), Some(KeyOutcome::Zone(ZoneCommand::Exit)));
+        assert_eq!(zone.model.completion_key(CompletionKey::Enter), Some(KeyOutcome::Zone(ZoneRun::Exit)));
         assert!(zone.model.completion().is_none());
         zone.model.typed("", 0, false); // The entity empties the draft.
         zone.model.typed("/exit", 5, false);
         assert_eq!(zone.model.completion_key(CompletionKey::Tab), Some(KeyOutcome::Text("/exit ".into(), 6)));
         zone.model.typed("/e", 2, false);
         assert_eq!(zone.model.suggestion_pressed("/exit"), Some(KeyOutcome::Text("/exit ".into(), 6)), "a press never runs");
+    }
+
+    fn rows(model: &ChatModel) -> Vec<String> {
+        model.completion().map(|list| list.items.iter().map(|item| item.label.clone()).collect()).unwrap_or_default()
+    }
+
+    /// `agents-clear-rename` 4.2: `/clear` is offered with the server's
+    /// `clear`, is Brindle's during a turn too (the entity asks first), and
+    /// isn't while one is under way: from its sending to the cut, or to the
+    /// agent settling without one.
+    #[test]
+    fn clear_follows_the_server_and_a_clear_under_way() {
+        let mut zone = with_lists();
+        assert_eq!(zone.model.submit("/clear", false), Submit::Nothing(Why::NoClear));
+        assert_eq!(zone.model.refusal(), Some("this server can't clear a conversation"));
+        zone.model.typed("/cl", 3, false);
+        assert!(rows(&zone.model).is_empty(), "not listed");
+        zone.model.set_clears(true);
+        assert_eq!(rows(&zone.model), ["/clear"], "listed once the server takes it");
+        assert_eq!(zone.model.completion_key(CompletionKey::Tab), Some(KeyOutcome::Text("/clear ".into(), 7)));
+        zone.model.typed("/clear", 6, false);
+        assert_eq!(zone.model.completion_key(CompletionKey::Enter), Some(KeyOutcome::Zone(ZoneRun::Clear)));
+        assert_eq!(zone.model.submit("/clear", false), Submit::Zone(ZoneRun::Clear));
+        assert_eq!(zone.model.refusal(), None);
+        assert_eq!(zone.model.submit("/clear all", false), Submit::Nothing(Why::TakesNothing));
+        zone.feed(&[turn(TurnState::Working)]);
+        assert_eq!(zone.model.submit("/clear", false), Submit::Zone(ZoneRun::Clear), "during a turn");
+
+        zone.model.typed("/cl", 3, false);
+        zone.model.sent(5, Sent::Clear);
+        assert!(zone.model.clearing());
+        assert!(rows(&zone.model).is_empty(), "not listed while under way");
+        assert_eq!(zone.model.submit("/clear", false), Submit::Nothing(Why::NoClear));
+        assert_eq!(zone.model.refusal(), Some("a clear is under way"));
+        assert_eq!(
+            zone.model.replied(5, Err("session 2: a clear is under way".into())),
+            Replied::ClearRefused("the conversation wasn't cleared: a clear is under way".into())
+        );
+        assert!(!zone.model.clearing());
+        assert_eq!(rows(&zone.model), ["/clear"]);
+
+        // Taken: under way until the cut.
+        zone.feed(&[added(1, Entry::User { text: "hi".into(), attachments: Vec::new() })]);
+        zone.model.sent(6, Sent::Clear);
+        assert_eq!(zone.model.replied(6, Ok(())), Replied::Nothing);
+        zone.feed(&[agent_state(AgentState::Starting { stage: crate::agent::transcript::StartStage::Opening })]);
+        assert!(zone.model.clearing(), "the new conversation opens");
+        zone.feed(&[Event::Cleared { through: EntryId(1), listed: false }, ready()]);
+        assert!(!zone.model.clearing(), "the cut ends it");
+        assert!(zone.model.entries.is_empty());
+
+        // Taken, and the agent settles with no cut (a lost answer).
+        zone.model.sent(7, Sent::Clear);
+        zone.model.replied(7, Ok(()));
+        zone.feed(&[agent_state(AgentState::Starting { stage: crate::agent::transcript::StartStage::Opening })]);
+        zone.feed(&[ready()]);
+        assert!(!zone.model.clearing(), "settled");
+        // One that couldn't go ends at once.
+        assert_eq!(
+            zone.model.not_sent(Sent::Clear, NotSent::LinkDown),
+            Replied::ClearRefused(format!("the conversation wasn't cleared: {LINK_DOWN}"))
+        );
+        assert!(!zone.model.clearing());
+    }
+
+    /// `agents-clear-rename` 4.2: `/rename TITLE` by the title when the
+    /// conversation takes one, by the agent's own command (as a prompt is,
+    /// so a full queue keeps it), else the agent's text; `/rename` alone
+    /// asks for the title.
+    #[test]
+    fn rename_goes_by_title_by_the_agents_command_or_as_the_agents_text() {
+        let mut zone = with_lists();
+        assert_eq!(zone.model.submit("/rename Build", false), Submit::Send("/rename Build".into()), "neither: the agent's text");
+        assert_eq!(zone.model.submit("/brindle:rename Build", false), Submit::Nothing(Why::NoRename));
+        assert_eq!(zone.model.refusal(), Some("this agent can't rename its conversation"));
+        zone.model.typed("/ren", 4, false);
+        assert!(rows(&zone.model).is_empty());
+
+        zone.feed(&[session_info(None, None, true)]);
+        assert_eq!(rows(&zone.model), ["/rename"], "the list follows the conversation");
+        assert_eq!(zone.model.completion_key(CompletionKey::Enter), Some(KeyOutcome::Text("/rename ".into(), 8)), "enter writes it");
+        assert_eq!(zone.model.submit("/rename  Build fix", false), Submit::Zone(ZoneRun::Rename(Some("Build fix".into()))));
+        assert_eq!(zone.model.submit("/rename", false), Submit::Zone(ZoneRun::Rename(None)));
+        zone.feed(&[turn(TurnState::Working), queue(Slot::Waiting { text: "next".into(), attachments: Vec::new() })]);
+        assert_eq!(
+            zone.model.submit("/rename Build", false),
+            Submit::Zone(ZoneRun::Rename(Some("Build".into()))),
+            "a title takes no turn"
+        );
+
+        // By the agent's command: a prompt, which a full queue keeps.
+        let rename = SlashCommand { name: "rename".into(), description: "Rename".into(), hint: Some("new name".into()), skill: None };
+        zone.feed(&[session_info(None, None, false), Event::Commands { commands: vec![rename] }]);
+        assert_eq!(zone.model.zone_offers().rename, Some(crate::agent::commands::RenameRoute::AgentCommand));
+        assert_eq!(zone.model.submit("/rename Build", false), Submit::Nothing(Why::AlreadyQueued));
+        assert_eq!(zone.model.refusal(), Some(super::super::prompt::ALREADY_QUEUED));
+        zone.feed(&[turn(TurnState::Idle), queue(Slot::Empty)]);
+        assert_eq!(zone.model.submit("/rename Build", false), Submit::Zone(ZoneRun::Rename(Some("Build".into()))));
+        zone.model.typed("/ren", 4, false);
+        assert_eq!(rows(&zone.model), ["/rename"], "Brindle's, the agent's row hidden");
     }
 
     /// A set's answer: an OK changes nothing until the agent's options do;

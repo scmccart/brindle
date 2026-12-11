@@ -9,6 +9,7 @@ mod win;
 mod agent;
 mod agent_directory;
 mod agent_exit;
+mod agent_clear_rename;
 mod agent_start;
 mod agent_plans;
 mod agent_settings;
@@ -190,6 +191,14 @@ fn unix() -> Vec<Case> {
         display("agent-exit-split", agent_exit::split).needs_fake_agent(),
         display("agent-exit-busy", agent_exit::busy).needs_fake_agent(),
         display("agent-exit-completion", agent_exit::completion).needs_fake_agent(),
+        display("agent-clear-idle", agent_clear_rename::idle).needs_fake_agent(),
+        display("agent-clear-busy", agent_clear_rename::busy).needs_fake_agent(),
+        display("agent-clear-options", agent_clear_rename::options).needs_fake_agent(),
+        display("agent-clear-restart", agent_clear_rename::restart).needs_fake_agent(),
+        display("agent-clear-restart-fails", agent_clear_rename::restart_fails).needs_fake_agent(),
+        display("agent-rename-title", agent_clear_rename::rename_title).needs_fake_agent(),
+        display("agent-rename-command", agent_clear_rename::rename_command).needs_fake_agent(),
+        display("agent-rename-none", agent_clear_rename::rename_none).needs_fake_agent(),
         display("agent-attach-restore", attach::restore).needs_fake_agent(),
         display("agent-image-restore", images::restore).needs_fake_agent(),
     ]

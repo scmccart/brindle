@@ -3097,3 +3097,75 @@ fn the_conversations_palettes_rows_and_more_by_presses() {
     assert_eq!(resumed(&real.core.work().join("tab.jsonl")), [serde_json::json!("c3")], "the new tab's agent resumed c3");
     real.stop();
 }
+
+// ---- `/clear` and `/rename` (OpenSpec change `agents-clear-rename`, 5.3) ----
+
+/// A conversation that takes a title, untitled.
+fn retitling() -> Event {
+    let Event::Conversation { conversation } = conversation(None, Continuation::Neither) else { unreachable!() };
+    Event::Conversation { conversation: Conversation { retitle: true, ..conversation } }
+}
+
+/// `/rename Build` gives the tab its manual title, which renames the
+/// conversation; `/rename` alone opens "Rename conversation", holding the
+/// zone's title, whose submit does the same.
+#[test]
+fn rename_retitles_the_tab_and_its_conversation() {
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.w.launch_profile("Fake");
+    f.feed(0, &[retitling(), ready()]);
+    f.calls(0);
+    f.w.send("/rename Build");
+    f.w.keys("enter");
+    assert_eq!(f.w.active_title().as_deref(), Some("\"Build\""), "the dump:\n{}", f.w.dump());
+    assert_eq!(f.calls(0), [Call::SetTitle("Build".into())], "no prompt");
+
+    f.w.send("/rename ");
+    f.w.keys("enter");
+    let (header, _) = f.w.block("palette").expect("no prompt after /rename");
+    assert!(header.starts_with("prompt \"Rename conversation\" text=\"Fake\""), "the prompt: {header:?}");
+    f.w.action("select_all");
+    f.w.send("Fixed");
+    f.w.action("picker_confirm");
+    assert_eq!(f.w.active_title().as_deref(), Some("\"Fixed\""));
+    assert_eq!(f.calls(0), [Call::SetTitle("Fixed".into())]);
+}
+
+/// `/clear` on a working agent opens the confirmation naming it, Cancel
+/// focused; escape leaves the turn, focus back in the prompt; tab, enter
+/// clears. The clear landing drops the tab's manual title, and the notice
+/// line says where the earlier conversation is.
+#[test]
+fn clear_asks_first_while_working_and_its_landing_drops_the_manual_title() {
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.w.launch_profile("Fake");
+    f.zones.borrow()[0].clears.set(true);
+    f.feed(0, &[ready()]);
+    f.w.action("rename_tab");
+    f.w.send("Build");
+    f.w.action("picker_confirm");
+    f.feed(0, &[added(1, user("go")), working()]);
+    f.calls(0);
+
+    f.w.send("/clear");
+    f.w.keys("enter");
+    let zone = f.w.agent_line().split_whitespace().find_map(|field| field.strip_prefix("zone=")).map(str::to_string);
+    let zone = zone.expect("the agent line names its zone");
+    assert_eq!(f.w.line("confirm"), Some(format!("clear target=zone:{zone} busy={zone}:working")), "the dump:\n{}", f.w.dump());
+    assert_eq!(f.w.focus(), "confirm stop=cancel", "Cancel has focus");
+    f.w.keys("escape");
+    assert_eq!(f.w.line("confirm"), None);
+    assert_eq!(f.w.focus(), "agent stop=prompt", "focus back in the prompt");
+    assert!(f.calls(0).is_empty(), "nothing sent");
+
+    f.w.send("/clear");
+    f.w.keys("enter");
+    f.w.keys("tab enter");
+    assert_eq!(f.w.line("confirm"), None);
+    assert!(matches!(f.calls(0).as_slice(), [Call::Clear(Some(_))]), "the clear, with the profile's restart");
+
+    f.feed(0, &[Event::Cleared { through: crate::agent::transcript::EntryId(1), listed: true }, ready()]);
+    assert_eq!(f.w.active_title().as_deref(), Some("\"Fake\""), "the manual title went");
+    let config = f.w.line("config").unwrap_or_default();
+    assert!(config.contains("Started a new conversation."), "the notice: {config}");
+}

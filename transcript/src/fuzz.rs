@@ -654,7 +654,8 @@ fn suggested(rng: &mut XorShift) -> Event {
 /// Any event, with ids near the log's, valid or not.
 fn event(rng: &mut XorShift, near: u64) -> Event {
     let id = EntryId(near.saturating_sub(3) + rng.below(6) as u64);
-    match rng.below(21) {
+    match rng.below(22) {
+        20 => Event::Cleared { through: id, listed: rng.chance(2) },
         17 => {
             let revision = rng.below(5) as u64;
             Event::Revised {
@@ -873,6 +874,7 @@ const WORDS: &[&str] = &[
     "turn",
     "agent",
     "trimmed",
+    "cleared",
     "id",
     "entry",
     "text",
@@ -1315,12 +1317,25 @@ fn live_events_after_a_page_keep_the_copy_equal_to_the_servers_suffix() {
         let mut copy = folded(&log.page(budget));
         let mut from = held_from(&copy);
         for _ in 0..rng.below(12) {
-            let Some(event) = step(&mut rng, &mut log) else {
+            // Now and then a clear (`agents-clear-rename`), through the
+            // last entry as the server makes it.
+            let event = if rng.chance(16) {
+                let event = Event::Cleared {
+                    through: EntryId(log.next_id().0.saturating_sub(1)),
+                    listed: rng.chance(2),
+                };
+                assert_eq!(log.apply(&event), Ok(()));
+                Some(event)
+            } else {
+                step(&mut rng, &mut log)
+            };
+            let Some(event) = event else {
                 continue;
             };
             assert_eq!(copy.apply(&event), Ok(()), "{event:?}");
-            // The floor moves only by a trim, and only by taking the window.
-            if matches!(event, Event::Trimmed { .. }) && held_from(&copy) != from {
+            // The floor moves only by a trim or a clear, and only by taking
+            // the window.
+            if matches!(event, Event::Trimmed { .. } | Event::Cleared { .. }) && held_from(&copy) != from {
                 assert_eq!(copy.window(), None, "{event:?}");
                 from = held_from(&copy);
             }

@@ -249,6 +249,8 @@ impl Step<'_> {
                 self.said_set_back(&option, &value);
                 self.apply_restoring(session, greeting);
             }
+            // A carried value set is no news (`agents-clear-rename`).
+            applied @ Applied::Clearing { .. } => self.apply_values(session, greeting, applied),
         }
     }
 
@@ -267,6 +269,7 @@ impl Step<'_> {
         match applied {
             Applied::Starting => self.apply_starting(session, greeting),
             Applied::Restoring => self.apply_restoring(session, greeting),
+            applied @ Applied::Clearing { .. } => self.apply_values(session, greeting, applied),
         }
     }
 
@@ -283,7 +286,7 @@ impl Step<'_> {
         else {
             return None;
         };
-        Some((session.clone(), greeting.clone(), option.clone(), value.clone(), *applied))
+        Some((session.clone(), greeting.clone(), option.clone(), value.clone(), applied.clone()))
     }
 }
 

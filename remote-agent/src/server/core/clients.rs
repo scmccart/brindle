@@ -205,6 +205,7 @@ impl<L: EventLoop> Core<L> {
                 holder_protocols,
                 find_files: policy::offers_file_search(protocol),
                 find_dirs: policy::offers_dir_lookup(protocol),
+                clear: policy::offers_clear(protocol),
             }),
         );
         let ClientOptions {
@@ -410,6 +411,7 @@ impl<L: EventLoop> Core<L> {
             ToCore::AgentRetry(retry) => {
                 self.client_agent_command(client, AgentCommand::retry(retry))
             }
+            ToCore::AgentClear(clear) => self.client_agent_clear(client, clear),
         }
     }
 

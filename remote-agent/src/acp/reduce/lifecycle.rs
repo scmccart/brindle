@@ -10,6 +10,7 @@ use crate::acp::envelope::RpcError;
 use crate::acp::forms::{Continued, Failure, Offered};
 use crate::acp::limits::MAX_SESSION_ID;
 
+use super::clear::{self, Clearing, Via};
 use super::list::MAX_LISTED_ID;
 use super::login::{AfterLogin, Login};
 use super::options::Compare;
@@ -25,8 +26,13 @@ pub enum Phase {
     Spawning { start: Start },
     /// `initialize` is sent and not answered.
     Initializing { start: Start },
-    /// `session/new` is sent and not answered.
-    Creating { greeting: Greeting },
+    /// `session/new` is sent and not answered: for a clear, with what it
+    /// carries (OpenSpec change `agents-clear-rename`, decision 3), the log
+    /// still the old conversation's until the answer.
+    Creating {
+        greeting: Greeting,
+        clearing: Option<Clearing>,
+    },
     /// `session/resume` of conversation `conversation` is sent and not
     /// answered (OpenSpec change `agents-session-recovery`, decision 2).
     /// `log` says whether the log holds the conversation's earlier
@@ -101,13 +107,18 @@ pub enum Phase {
 
 /// Whose values [`Phase::Applying`] sets (OpenSpec change
 /// `agents-option-restore`, decision 11).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Applied {
     /// A new conversation's starting values (`agents-option-defaults`).
     Starting,
     /// A continued conversation's kept values, set back: no mode notice
     /// until the last is done (decision 9).
     Restoring,
+    /// A cleared conversation's values, carried into the new one in a
+    /// restore's order with its notices, but none for a value set
+    /// (OpenSpec change `agents-clear-rename`, decision 3); then the old
+    /// ACP session `close` is closed, when there is one to close.
+    Clearing { close: Option<String> },
 }
 
 /// What a spawned agent starts: a new conversation, or one it continues
@@ -126,6 +137,9 @@ pub enum Start {
     /// Nothing after `initialize`: the session waits in
     /// [`Phase::Choosing`] (`agents-session-list`).
     Choose,
+    /// `session/new` for a clear (OpenSpec change `agents-clear-rename`,
+    /// decision 3): its answer cuts the log, and the values are carried.
+    Clear(Clearing),
 }
 
 /// Whether a continued conversation's log is the session's own, kept from
@@ -291,7 +305,11 @@ impl Step<'_> {
         if self.ended() {
             return;
         }
-        let refused = self.s.phase == Phase::Refused;
+        // A clear's failed restart refused with no failed state: its exit
+        // is an exit (`agents-clear-rename`, decision 3).
+        let refused = self.s.phase == Phase::Refused
+            && matches!(self.s.transcript.agent(), AgentState::Failed { .. });
+        self.s.pending_clear = false;
         let lost = phase == Phase::Lost;
         self.s.phase = phase;
         self.clear_lists();
@@ -399,6 +417,12 @@ impl Step<'_> {
     /// stay; the agent is starting from here on.
     fn restart_for_login(&mut self, login: Login) -> Result<(), Refused> {
         let start = match login.then {
+            // The old conversation ends with the process hung up: nothing
+            // is left to close (`agents-clear-rename`, decision 3).
+            AfterLogin::Start(Start::Clear(clearing)) => Start::Clear(Clearing {
+                via: Via::Restart,
+                ..clearing
+            }),
             AfterLogin::Start(start) => start,
             AfterLogin::Ready { session } => {
                 if !login.greeting.continuation.continuable() {
@@ -433,16 +457,26 @@ impl Step<'_> {
 
     /// The start failed (decision 4): the agent fails with `message`, is
     /// sent nothing more and is hung up.
+    ///
+    /// An agent started again for a clear (`agents-clear-rename`, decision
+    /// 3) fails with the log uncut: the failure is an error notice instead,
+    /// and the agent's exit leaves it exited, so the conversation it was to
+    /// clear can be continued.
     pub(super) fn refuse(&mut self, message: String) {
+        let clearing = clear::clearing(&self.s.phase);
         self.s.phase = Phase::Refused;
         self.close_process(message.clone(), Closing::Gone);
         // A permission asked during a muted load left the turn blocked.
         self.unblock();
         self.clear_lists();
         self.hold_waiting(HoldReason::AgentStopped);
-        self.agent(AgentState::Failed {
-            message: bound(message),
-        });
+        if clearing {
+            self.notice(NoticeLevel::Error, NoticeWeight::Normal, clear::not_cleared_notice(&message));
+        } else {
+            self.agent(AgentState::Failed {
+                message: bound(message),
+            });
+        }
         self.out.hang_up = true;
         self.mark(Moment::Stopped);
     }
@@ -574,6 +608,7 @@ impl Step<'_> {
                 self.s.lists = initialized.lists;
                 self.s.prompts = initialized.prompts;
                 self.s.directories = initialized.directories;
+                self.s.closes = initialized.closes;
                 self.keep_methods(methods);
                 self.start(start, greeting);
             }
@@ -592,7 +627,28 @@ impl Step<'_> {
             Start::New => {
                 let line = self.s.rpc.new_session(&self.s.cwd, &directories, self.s.suggestions);
                 self.agent(AgentState::starting_in(StartStage::Opening));
-                self.s.phase = Phase::Creating { greeting };
+                self.s.phase = Phase::Creating {
+                    greeting,
+                    clearing: None,
+                };
+                self.out.stdin.extend(line);
+                self.mark(Moment::BeforeRequest);
+                return;
+            }
+            // In the cleared conversation's directory (`agents-clear-rename`,
+            // decision 3).
+            Start::Clear(clearing) => {
+                let cwd = self
+                    .s
+                    .transcript
+                    .conversation()
+                    .map_or_else(|| self.s.cwd.clone(), |conversation| conversation.cwd.clone());
+                let line = self.s.rpc.new_session(&cwd, &directories, self.s.suggestions);
+                self.agent(AgentState::starting_in(StartStage::Opening));
+                self.s.phase = Phase::Creating {
+                    greeting,
+                    clearing: Some(clearing),
+                };
                 self.out.stdin.extend(line);
                 self.mark(Moment::BeforeRequest);
                 return;
@@ -704,10 +760,10 @@ impl Step<'_> {
     }
 
     pub(super) fn created(&mut self, result: Result<Value, &RpcError>) {
-        let Phase::Creating { greeting } = &self.s.phase else {
+        let Phase::Creating { greeting, clearing } = &self.s.phase else {
             return;
         };
-        let greeting = greeting.clone();
+        let (greeting, clearing) = (greeting.clone(), clearing.clone());
         match result {
             Ok(result) => match self.s.rpc.dialect().new_session_result(result) {
                 // Every later request sends the id back, and the
@@ -717,29 +773,71 @@ impl Step<'_> {
                     || created.session_id.len() > MAX_SESSION_ID
                     || created.session_id.chars().any(char::is_control) =>
                 {
-                    self.refuse(
+                    self.not_created(
+                        clearing,
+                        greeting,
                         "the agent's session id is longer than 1 KiB, or isn't one Brindle can send back"
                             .to_owned(),
                     );
                 }
-                Ok(created) => self.ready(
-                    created.session_id,
+                Ok(created) => match clearing {
+                    None => self.ready(
+                        created.session_id,
+                        greeting,
+                        None,
+                        created.offered,
+                        Opened::New,
+                    ),
+                    Some(clearing) => {
+                        self.cleared_into(created.session_id, greeting, created.offered, clearing);
+                    }
+                },
+                Err(_) => self.not_created(
+                    clearing,
                     greeting,
-                    None,
-                    created.offered,
-                    Opened::New,
-                ),
-                Err(_) => self.refuse(
                     "the agent's answer to session/new isn't one Brindle can read".to_owned(),
                 ),
             },
             Err(error) if self.s.rpc.dialect().failure(error) == Failure::AuthRequired => {
-                self.login_required(error, greeting, AfterLogin::Start(Start::New));
+                let start = clearing.map_or(Start::New, Start::Clear);
+                self.login_required(error, greeting, AfterLogin::Start(start));
             }
-            Err(error) => self.refuse(format!(
-                "the agent couldn't start a session: {}",
-                clean(&error.message)
-            )),
+            Err(error) => self.not_created(
+                clearing,
+                greeting,
+                format!("the agent couldn't start a session: {}", clean(&error.message)),
+            ),
+        }
+    }
+
+    /// `session/new` failed with `message`: a start fails; a clear on the
+    /// running agent falls back to starting it again for the new
+    /// conversation (`agents-clear-rename`, decision 3), and one on an agent
+    /// started again fails as its start, the log uncut.
+    fn not_created(&mut self, clearing: Option<Clearing>, greeting: Greeting, message: String) {
+        match clearing {
+            Some(clearing) if clearing.via == Via::Session => {
+                let name = greeting.name.clone().unwrap_or_else(|| "The agent".to_owned());
+                let why = message
+                    .strip_prefix("the agent couldn't start a session: ")
+                    .unwrap_or(&message)
+                    .to_owned();
+                let notice = clear::restarted_notice(&name, &why);
+                self.notice(NoticeLevel::Info, NoticeWeight::Normal, notice.clone());
+                self.s.phase = Phase::Restarting {
+                    start: Start::Clear(Clearing {
+                        via: Via::Restart,
+                        notice: Some(notice),
+                        ..clearing
+                    }),
+                };
+                self.close_process(Refused::Restarted.to_string(), Closing::Gone);
+                self.clear_lists();
+                self.agent(AgentState::starting());
+                self.out.hang_up = true;
+                self.mark(Moment::Stopped);
+            }
+            Some(_) | None => self.refuse(message),
         }
     }
 
@@ -1139,6 +1237,7 @@ mod tests {
             | Event::Turn { .. }
             | Event::Conversation { .. }
             | Event::Trimmed { .. }
+            | Event::Cleared { .. }
             | Event::Commands { .. }
             | Event::Options { .. }
             | Event::Plan { .. }
