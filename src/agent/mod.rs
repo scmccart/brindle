@@ -1304,6 +1304,9 @@ impl Agent {
     /// conversation; a refusal goes to the window's notice line.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         let restart = self.profile_found(&Settings::get(cx).config).1.map(|profile| self.restart_request(&profile, cx));
+        // Its steps show once the agent starts the new conversation; a
+        // clear not sent or refused drops them.
+        self.model.begin_clear(cx.background_executor().now());
         self.send(Sent::Clear, |requests| requests.clear(restart), cx);
     }
 

@@ -31,7 +31,7 @@
 - [x] 5.1 `Requests::clear`, `AgentLink::clear`, `Session::clear` (sent only when the core's `WELCOME` has `clear`), `Sent::Clear`, `Replied::ClearRefused` on the notice line
 - [x] 5.2 `Agent`: `ZoneRun::Clear` sends at once when idle, else emits `AgentAsk::ConfirmClear`; `ZoneRun::Rename(Some)` by `Title` → `AgentAsk::Rename(title)`, by `AgentCommand` → a prompt `/rename TITLE` through the usual path and `AgentAsk::Rename(title)` for the tab; `Rename(None)` → `AgentAsk::RenamePrompt`; entity tests
 - [x] 5.3 `Workspace`: `CloseTarget::Clear { tab, zone }` on the close confirmation (shadcn `AlertDialog`, as the close confirmation); `apply_tab_title(tab, text)` factored out of `rename_tab_at`; the "Rename conversation" prompt (the existing rename prompt); on `Cleared`, clear the manual title of the zone's tab when it is the active zone, and the notice when the agent lists; Workspace tests in a GPUI test window
-- [ ] 5.4 The startup indicator's step for a new conversation between `OK` and the cut; the dump (`--- confirm clear …`, completion rows) and its self-test
+- [x] 5.4 The startup indicator's step for a new conversation between `OK` and the cut; the dump (`--- confirm clear …`, completion rows) and its self-test
 
 ## 6. End-to-end, docs and checks
 

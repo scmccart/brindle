@@ -359,6 +359,7 @@ impl ChatModel {
             // session runs.
             Sent::Clear => {
                 self.clear = ClearProgress::None;
+                self.drop_clear_start();
                 Replied::Nothing
             }
             // The send ends, refusing nothing: the draft stays to send
@@ -559,6 +560,7 @@ impl ChatModel {
             }
             (Sent::Clear, Err(why)) => {
                 self.clear = ClearProgress::None;
+                self.drop_clear_start();
                 self.refresh_completion();
                 Replied::ClearRefused(format!("the conversation wasn't cleared: {}", without_session(&why)))
             }

@@ -1090,7 +1090,8 @@ pub struct Dump {
     /// the close confirmation's button (`--- focus confirm stop=cancel|close`).
     pub focus_stop: Option<String>,
     /// The close confirmation's line while it is open (`--- confirm close
-    /// target=zone:ID|tab:N busy=…`), without the `--- confirm `.
+    /// target=zone:ID|tab:N busy=…`, or `--- confirm clear target=zone:ID
+    /// busy=…` for `/clear`), without the `--- confirm `.
     pub confirm: Option<String>,
     /// The window's focus-visible modality (`modality=`): `keyboard` or
     /// `pointer`.
@@ -1810,6 +1811,24 @@ pub fn self_test_dump() -> Result {
         lists.completion_rows
     );
     ensure!(lists.focus.as_deref() == Some("agent"), "focus after the rows {:?}", lists.focus);
+    // Brindle's `/clear` and `/rename` rows (OpenSpec change
+    // `agents-clear-rename`), `/rename` with its hint.
+    let zone_rows = Dump::parse(
+        "--- agent zone=1 state=ready\n--- prompt status=ready\n--- completion query=\"\" highlighted=0\n\
+         /clear    Start a new conversation with this agent  (Brindle)\n\
+         /exit    Close this zone and end its agent  (Brindle)\n\
+         /rename  <title>  Rename this conversation  (Brindle)\n--- focus agent stop=prompt modality=keyboard\n",
+    );
+    ensure!(
+        zone_rows.completion_rows
+            == [
+                "/clear    Start a new conversation with this agent  (Brindle)",
+                "/exit    Close this zone and end its agent  (Brindle)",
+                "/rename  <title>  Rename this conversation  (Brindle)"
+            ],
+        "rows {:?}",
+        zone_rows.completion_rows
+    );
     // The plans' lines are agent lines (OpenSpec change `agents-plans`).
     let plans = Dump::parse(
         "--- agent zone=1 state=ready\n--- plan id=\"\" kind=items done=1 total=2 open=no current=\"Fix it\"\n\
@@ -1870,6 +1889,23 @@ pub fn self_test_dump() -> Result {
         starting.agent
     );
     ensure!(starting.agent_pending_options() == ["key=\"mode\" value=\"plan\""], "pending {:?}", starting.agent);
+    // A clear's steps begin with the new conversation (OpenSpec change
+    // `agents-clear-rename`).
+    let clearing = Dump::parse(
+        "--- agent zone=1 state=starting turn=idle activity=idle status=idle link=up session=open continue=none:not-ended\n\
+         --- startup step=opening state=done \"Opened a new conversation\"\n\
+         --- startup step=applying state=running \"Setting the conversation's options again\"\n\
+         --- conversation entries=0 at=end\n--- prompt status=starting\n",
+    );
+    ensure!(
+        clearing.agent_startup()
+            == [
+                "step=opening state=done \"Opened a new conversation\"",
+                "step=applying state=running \"Setting the conversation's options again\""
+            ],
+        "startup {:?}",
+        clearing.agent
+    );
     ensure!(starting.agent.len() == 7, "agent lines with the start {:?}", starting.agent);
     ensure!(
         login.agent_logins()
@@ -1965,6 +2001,11 @@ pub fn self_test_dump() -> Result {
     );
     ensure!(dump.confirm.as_deref() == Some("close target=zone:1 busy=1:working"), "confirm {:?}", dump.confirm);
     ensure!(dump.focus.as_deref() == Some("confirm") && dump.focus_stop.as_deref() == Some("cancel"), "{:?}", dump.focus_stop);
+    // `/clear`'s confirmation is the same dialog (OpenSpec change
+    // `agents-clear-rename`).
+    let dump = Dump::parse("--- confirm clear target=zone:1 busy=1:blocked\n--- focus confirm stop=close modality=keyboard\n");
+    ensure!(dump.confirm.as_deref() == Some("clear target=zone:1 busy=1:blocked"), "confirm {:?}", dump.confirm);
+    ensure!(dump.focus_stop.as_deref() == Some("close"), "{:?}", dump.focus_stop);
     let dump = Dump::parse("--- focus agent stop=permission:5:allow-once modality=keyboard\n");
     ensure!(dump.focus.as_deref() == Some("agent"), "focus {:?}", dump.focus);
     ensure!(dump.focus_stop.as_deref() == Some("permission:5:allow-once"), "stop {:?}", dump.focus_stop);
