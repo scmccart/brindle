@@ -30,8 +30,8 @@ Lands after `agents-clear-rename` (PR #238) has merged: group 3 replaces that ch
 
 ## 5. Checks
 
-- [ ] 5.1 Add to `docs/manual-checks/README.md`, "The checks": on Windows with a real Claude profile, `brindle agent Claude -d C:/tmp/…` then Agent Conversations… lists that directory's conversations (`agents-air-extensions`' run), the breadcrumb reads `C:\tmp\…`, and a conversation an earlier build started there with `-d C:/tmp/…` continues. Hand it to the Windows peer with `scripts/run-throwaway.ps1`.
-- [ ] 5.2 Run `cargo test --workspace` and `cargo clippy --locked --workspace --all-targets -- -D warnings`, and see the Windows CI build and tests pass; then `openspec validate directory-normalization --strict`.
+- [x] 5.1 Add to `docs/manual-checks/README.md`, "The checks": on Windows with a real Claude profile, `brindle agent Claude -d C:/tmp/…` then Agent Conversations… lists that directory's conversations (`agents-air-extensions`' run), the breadcrumb reads `C:\tmp\…`, and a conversation an earlier build started there with `-d C:/tmp/…` continues. Hand it to the Windows peer with `scripts/run-throwaway.ps1`.
+- [x] 5.2 Run `cargo test --workspace` and `cargo clippy --locked --workspace --all-targets -- -D warnings`, and see the Windows CI build and tests pass; then `openspec validate directory-normalization --strict`.
 
 ## Workflow follow-up
 
