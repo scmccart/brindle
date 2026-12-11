@@ -851,8 +851,13 @@ impl<L: EventLoop> Core<L> {
         }
         // A list taken is answered by `AGENT_CONVERSATIONS` later.
         let answered_later = matches!(command, Command::List { .. });
+        // The reducer gives a cancel no reply, taken or not (`AGENT_CANCEL`
+        // has no request to answer), so its `None` is no failure; a step
+        // that panics on one fails the agent, which its log and state say.
+        let unanswered = matches!(command, Command::Cancel);
         match self.agent_step(id, Input::Command(command)) {
             Some(Ok(())) if answered_later => {}
+            None if unanswered => {}
             Some(Ok(())) => {
                 if let Some(req) = req {
                     self.send_client(client, ToClient::Ok(client::Request { req }));

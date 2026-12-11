@@ -1920,6 +1920,19 @@ impl TestClient {
         self.transcripts.get(&session).cloned().unwrap_or_default()
     }
 
+    /// The `ERROR`s about `session` that answer no request, among the
+    /// messages kept for later: what the core sends for a refused
+    /// `AGENT_CANCEL`, which has no reply of its own.
+    pub fn unrequested_errors(&self, session: SessionId) -> Vec<String> {
+        self.backlog
+            .iter()
+            .filter_map(|message| match message {
+                ToClient::Error(error) if error.req.is_none() && error.session == Some(session) => Some(error.message.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The events this client folded into the session's log so far, in
     /// the order they came, since its last replay started.
     pub fn events(&self, session: SessionId) -> Vec<Event> {
