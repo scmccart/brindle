@@ -50,6 +50,24 @@ pub const SEARCH_ENTRIES: usize = 50_000;
 pub const SEARCH_TIME: Duration = Duration::from_millis(250);
 /// How many searches may run at once in a core.
 pub const MAX_SEARCHES: usize = 4;
+/// How many bytes of ignore files one search keeps at most, every file it
+/// reads together: eight files at [`IGNORE_FILE_BYTES`]. [`IGNORE_PATTERNS`]
+/// bounds one chain of directories, but each sibling directory has its own
+/// scope and every queued directory holds its scope, so without this a
+/// repository of many directories, each with a large ignore file, could
+/// have a search hold one per directory it reached. A file's patterns take
+/// several times its bytes in memory, so this keeps a search's patterns to
+/// tens of MiB at worst; real repositories' ignore files together are tens
+/// of KiB, and even a monorepo's thousand small ones about 1 MiB. Once a
+/// file would pass it, it is passed over, as every other bound passes one
+/// over: a bound shows more files, never fewer.
+pub const SEARCH_IGNORE_BYTES: usize = 2 * 1024 * 1024;
+/// How many ignore patterns one search keeps at most, every file it reads
+/// together: four chains at [`IGNORE_PATTERNS`], sixteen files at
+/// [`IGNORE_FILE_PATTERNS`](super::ignore::IGNORE_FILE_PATTERNS). It bounds
+/// what [`SEARCH_IGNORE_BYTES`] can't, many short patterns each costing a
+/// rule's own allocation. Past it a file is passed over.
+pub const SEARCH_IGNORE_PATTERNS: usize = 65_536;
 /// Directories never descended, whatever the query: version-control
 /// internals and build outputs.
 pub const SKIPPED: [&str; 7] = [".git", ".hg", ".svn", ".jj", "node_modules", "target", "__pycache__"];
@@ -312,24 +330,73 @@ impl Scope {
     }
 }
 
+/// What a whole search may still keep of ignore files: bytes and patterns,
+/// from [`SEARCH_IGNORE_BYTES`] and [`SEARCH_IGNORE_PATTERNS`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Budget {
+    bytes: usize,
+    patterns: usize,
+}
+
+impl Budget {
+    fn whole() -> Self {
+        Self { bytes: SEARCH_IGNORE_BYTES, patterns: SEARCH_IGNORE_PATTERNS }
+    }
+
+    /// Whether no file can be kept any more, so none is read.
+    fn spent(self) -> bool {
+        self.bytes == 0 || self.patterns == 0
+    }
+
+    /// The most bytes of the next file read: one file's bound, or what is
+    /// left when that is less.
+    fn limit(self) -> usize {
+        IGNORE_FILE_BYTES.min(self.bytes)
+    }
+
+    /// `patterns`, read from `bytes` bytes, paid for when both fit in what
+    /// is left; `None` (the file passed over) when they don't.
+    fn keep(&mut self, bytes: usize, patterns: Patterns) -> Option<Patterns> {
+        let fits = bytes <= self.bytes && patterns.count() <= self.patterns;
+        fits.then(|| {
+            self.bytes -= bytes;
+            self.patterns -= patterns.count();
+            patterns
+        })
+    }
+}
+
 /// The patterns of the ignore file at `place`, `None` when it can't be
-/// read or is past a bound (passed over, as if it weren't there), or when
-/// the search's time is up before it is read (the walk then stops at its
-/// next entry).
-fn read_patterns(tree: &mut impl Tree, place: Place<'_>, case: Case) -> Option<Patterns> {
-    if tree.out_of_time() {
+/// read or is past a bound (passed over, as if it weren't there), the
+/// search's [`Budget`] for ignore files is spent (not read at all), or the
+/// search's time is up before it is read (the walk then stops at its next
+/// entry).
+fn read_patterns(tree: &mut impl Tree, place: Place<'_>, case: Case, budget: &mut Budget) -> Option<Patterns> {
+    if budget.spent() || tree.out_of_time() {
         return None;
     }
-    let bytes = tree.bytes(place, IGNORE_FILE_BYTES).ok()?;
-    Patterns::parse(&bytes, case).ok()
+    let limit = budget.limit();
+    let bytes = tree.bytes(place, limit).ok()?;
+    if bytes.len() > limit {
+        return None;
+    }
+    let patterns = Patterns::parse(&bytes, case).ok()?;
+    budget.keep(bytes.len(), patterns)
 }
 
 /// The scope of the directory `dir`, whose listing is `entries`, below
 /// `parent`'s: a `.git` entry of any kind makes it a repository's root
 /// (with its `info/exclude` read when `.git` is a directory), its
 /// `.gitignore` is read inside a repository, and its `.ignore` always,
-/// each only when the listing holds it as a file.
-fn enter(tree: &mut impl Tree, parent: &Rc<Scope>, dir: &str, entries: &[DirEntry], case: Case) -> Rc<Scope> {
+/// each only when the listing holds it as a file, and paid from `budget`.
+fn enter(
+    tree: &mut impl Tree,
+    parent: &Rc<Scope>,
+    dir: &str,
+    entries: &[DirEntry],
+    case: Case,
+    budget: &mut Budget,
+) -> Rc<Scope> {
     let kind = |name: &str| entries.iter().find(|entry| entry.name == name).map(|entry| entry.kind);
     let git = kind(".git");
     let root = git.is_some();
@@ -337,13 +404,13 @@ fn enter(tree: &mut impl Tree, parent: &Rc<Scope>, dir: &str, entries: &[DirEntr
     let join = |name: &str| if dir.is_empty() { name.to_string() } else { format!("{dir}/{name}") };
     let mut read = |name: &str, wanted: bool| {
         (wanted && kind(name) == Some(EntryKind::File))
-            .then(|| read_patterns(tree, Place::Below(&join(name)), case))
+            .then(|| read_patterns(tree, Place::Below(&join(name)), case, budget))
             .flatten()
     };
     let gitignore = read(".gitignore", in_repository);
     let ignore = read(".ignore", true);
     let exclude = match git {
-        Some(EntryKind::Dir) => read_patterns(tree, Place::Below(&join(".git/info/exclude")), case),
+        Some(EntryKind::Dir) => read_patterns(tree, Place::Below(&join(".git/info/exclude")), case, budget),
         Some(EntryKind::File | EntryKind::Other) | None => None,
     };
     if !root && gitignore.is_none() && ignore.is_none() {
@@ -356,8 +423,8 @@ fn enter(tree: &mut impl Tree, parent: &Rc<Scope>, dir: &str, entries: &[DirEntr
 /// whose root is at most [`ABOVE`] levels up: each level's `.gitignore`
 /// and `.ignore`, outermost first, and the root's `info/exclude`. Outside
 /// one, or when the search's time is up before a level is looked at, no
-/// scope.
-fn above(tree: &mut impl Tree, case: Case) -> Rc<Scope> {
+/// scope. The files read are paid from `budget`.
+fn above(tree: &mut impl Tree, case: Case, budget: &mut Budget) -> Rc<Scope> {
     let mut names = Vec::new();
     let mut top = None;
     for up in 1..=ABOVE {
@@ -380,11 +447,13 @@ fn above(tree: &mut impl Tree, case: Case) -> Rc<Scope> {
     for up in (1..=top).rev() {
         let down = names[..up].iter().rev().map(String::as_str).collect::<Vec<_>>().join("/");
         let exclude = match git {
-            EntryKind::Dir if up == top => read_patterns(tree, Place::Above { up, path: ".git/info/exclude" }, case),
+            EntryKind::Dir if up == top => {
+                read_patterns(tree, Place::Above { up, path: ".git/info/exclude" }, case, budget)
+            }
             EntryKind::Dir | EntryKind::File | EntryKind::Other => None,
         };
-        let gitignore = read_patterns(tree, Place::Above { up, path: ".gitignore" }, case);
-        let ignore = read_patterns(tree, Place::Above { up, path: ".ignore" }, case);
+        let gitignore = read_patterns(tree, Place::Above { up, path: ".gitignore" }, case, budget);
+        let ignore = read_patterns(tree, Place::Above { up, path: ".ignore" }, case, budget);
         scope = Scope::below(scope, Base::Above(down), up == top, [exclude, gitignore, ignore]);
     }
     scope
@@ -398,14 +467,17 @@ fn above(tree: &mut impl Tree, case: Case) -> Rc<Scope> {
 /// outcome is then `partial`). Hidden entries are left out unless the
 /// query starts with `.`, the [`SKIPPED`] directories are never descended,
 /// what the ignore files in force leave out is neither listed nor
-/// descended (patterns compared as `case` says), a directory that can't be
-/// read is passed over, and a path longer than [`MAX_FOUND_PATH`] is left
-/// out. `Err` when the working directory can't be read.
+/// descended (patterns compared as `case` says; past the search's
+/// [`SEARCH_IGNORE_BYTES`] or [`SEARCH_IGNORE_PATTERNS`] the files left are
+/// passed over, and the outcome isn't `partial` for it), a directory that
+/// can't be read is passed over, and a path longer than [`MAX_FOUND_PATH`]
+/// is left out. `Err` when the working directory can't be read.
 pub fn search(query: &Query, case: Case, tree: &mut impl Tree) -> io::Result<Outcome> {
     let mut queue: VecDeque<(String, usize, Rc<Scope>)> = VecDeque::from([(String::new(), 0, Scope::none())]);
     let mut candidates: Vec<Candidate> = Vec::new();
     let mut seen = 0usize;
     let mut partial = false;
+    let mut budget = Budget::whole();
     'walk: while let Some((dir, depth, parent)) = queue.pop_front() {
         if tree.out_of_time() {
             partial = true;
@@ -417,11 +489,11 @@ pub fn search(query: &Query, case: Case, tree: &mut impl Tree) -> io::Result<Out
             Err(_) => continue,
         };
         let parent = if dir.is_empty() && !entries.iter().any(|entry| entry.name == ".git") {
-            above(tree, case)
+            above(tree, case, &mut budget)
         } else {
             parent
         };
-        let scope = enter(tree, &parent, &dir, &entries, case);
+        let scope = enter(tree, &parent, &dir, &entries, case, &mut budget);
         entries.sort_by(|a, b| a.name.cmp(&b.name));
         for entry in entries {
             if tree.out_of_time() {
@@ -972,6 +1044,76 @@ mod tests {
         // `x` is listed: the fourth `.gitignore` was passed over; `a.log` is
         // taken back by the deepest `.ignore`, which still fits.
         assert_eq!(paths(&found), ["d0/d1/d2/d3/x", "d0/d1/d2/d3/a.log"]);
+    }
+
+    /// A repository of `dirs` sibling directories `d00`, `d01`, …, each
+    /// holding `x.log` and a `.gitignore` of `text` (which leaves `x.log`
+    /// out), and a `main.rs` at its root.
+    fn siblings(dirs: usize, text: &str) -> Fake {
+        let mut tree = Fake::default().repository("").file("main.rs");
+        for n in 0..dirs {
+            tree = tree.text(&format!("d{n:02}/.gitignore"), text).file(&format!("d{n:02}/x.log"));
+        }
+        tree
+    }
+
+    /// The directories whose `.gitignore` was read, and those whose `x.log`
+    /// was listed.
+    fn read_and_listed(tree: &Fake, found: &Outcome) -> (Vec<String>, Vec<String>) {
+        let dir = |path: &str| path.split('/').next().unwrap_or_default().to_string();
+        let read = tree.read.iter().map(|path| dir(path)).collect();
+        let listed = found.paths.iter().filter(|path| path.ends_with("/x.log")).map(|path| dir(path)).collect();
+        (read, listed)
+    }
+
+    #[test]
+    fn sibling_ignore_files_stop_being_read_once_the_searchs_bytes_are_spent() {
+        // Each `.gitignore` exactly one file's bound: eight spend the
+        // search's bytes, and the four after them are never read.
+        let text = format!("x.log\n{}", "#\n".repeat((IGNORE_FILE_BYTES - 6) / 2));
+        assert_eq!(text.len(), IGNORE_FILE_BYTES);
+        assert_eq!(SEARCH_IGNORE_BYTES / IGNORE_FILE_BYTES, 8);
+        let mut tree = siblings(12, &text);
+        let found = tree.search("");
+        let (read, listed) = read_and_listed(&tree, &found);
+        let names = |range: std::ops::Range<usize>| range.map(|n| format!("d{n:02}")).collect::<Vec<_>>();
+        assert_eq!(read, names(0..8));
+        // The search still answers, and the files passed over hide nothing.
+        assert_eq!(listed, names(8..12));
+        assert_eq!(found.paths[0], "main.rs");
+        assert!(!found.partial);
+    }
+
+    #[test]
+    fn sibling_ignore_files_stop_being_read_once_the_searchs_patterns_are_spent() {
+        // Each `.gitignore` one file's most patterns, a few KiB: sixteen
+        // spend the search's patterns long before its bytes.
+        let text = format!("x.log\n{}", (1..IGNORE_FILE_PATTERNS).map(|n| format!("n{n}\n")).collect::<String>());
+        assert_eq!(SEARCH_IGNORE_PATTERNS / IGNORE_FILE_PATTERNS, 16);
+        assert!(16 * text.len() < SEARCH_IGNORE_BYTES);
+        let mut tree = siblings(20, &text);
+        let found = tree.search("");
+        let (read, listed) = read_and_listed(&tree, &found);
+        let names = |range: std::ops::Range<usize>| range.map(|n| format!("d{n:02}")).collect::<Vec<_>>();
+        assert_eq!(read, names(0..16));
+        assert_eq!(listed, names(16..20));
+        assert!(!found.partial);
+    }
+
+    #[test]
+    fn a_file_larger_than_the_searchs_bytes_left_is_passed_over_and_a_smaller_one_still_fits() {
+        let mut budget = Budget::whole();
+        let parse = |text: &str| Patterns::parse(text.as_bytes(), Case::Exact).unwrap();
+        budget.bytes = 10;
+        assert_eq!(budget.limit(), 10);
+        assert_eq!(budget.keep(11, parse("a\n")), None);
+        assert_eq!(budget.bytes, 10, "nothing paid for a file passed over");
+        assert!(budget.keep(2, parse("a\n")).is_some());
+        assert_eq!((budget.bytes, budget.patterns), (8, SEARCH_IGNORE_PATTERNS - 1));
+        budget.patterns = 1;
+        assert_eq!(budget.keep(4, parse("a\nb\n")), None);
+        assert!(budget.keep(2, parse("a\n")).is_some());
+        assert!(budget.spent());
     }
 
     #[test]

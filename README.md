@@ -1051,7 +1051,8 @@ never cut.
   (the repository's root's too, when the agent works in a subdirectory)
   and `.git/info/exclude`, and `.ignore` (in the agent's directory and
   below, and in a repository up to its root), which wins over `.gitignore`. Your global excludes file isn't read, and an ignore file
-  over 256 KiB is passed over. Attach File still takes an ignored file.
+  over 256 KiB is passed over, as are the ones past the first 2 MiB of
+  them in one search. Attach File still takes an ignored file.
   An address such as `me@example.com` lists nothing, and a prompt
   sent with an `@` word you didn't choose from the list is sent as typed.
 - **Dropping files** on an agent zone attaches them. A file that is an
