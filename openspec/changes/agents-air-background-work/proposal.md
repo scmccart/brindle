@@ -4,13 +4,16 @@
 **Coordinates with:** `agents-acp-v2`, whose open question 3 holds the user's note on subagents. ACP v2 covers subagents, background work and plan files itself, and the AIR doc says its v2 core leaves these extensions to v2.
 **Next:** nothing depends on it.
 
-**Status: proposal stage (2026-12-06).** Split from the user's request to implement claude-agent-acp's AIR extensions. The user chose to build the display extensions first (`agents-air-extensions`) and keep this group as a proposal. It has no design, specs or tasks yet. Subagents wait for the user's thinking on how Brindle should show them.
+**Status: designed (2026-12-11), ready to apply.** Split from the user's request to implement claude-agent-acp's AIR extensions (2026-12-06). The user's decisions on subagents (below) are binding; the rest was decided as recommended while the user was away, listed in design.md's "Open questions for the user". Gaps G25 and G26 wait for the user's answer and aren't built before it. Tasks that need real traffic wait for the capture requests (design.md, B1–B13).
+**Coordinates with (unmerged):** `agents-air-session-management` (client messages 70–73, core 48, gap G24) and `agents-air-codex` (the AIR declaration constant, `/goal`'s state). This change takes client messages 74–76 and gaps G25–G26; whichever lands later renumbers.
 
 ## Why
 
 Claude does work that a turn's tool rows don't show well: commands it moves to the background, subagents and forked skills that run their own conversations, a plan kept in a file, and a long-running goal. claude-agent-acp's AIR extensions (https://github.com/agentclientprotocol/claude-agent-acp/blob/main/docs/air-extensions.md, experimental, Apache-2.0) report each of these as structured updates. Without them, a backgrounded command looks finished, and a subagent is one tool row.
 
-## What Changes (to design)
+## What Changes
+
+(As first proposed; what was taken and how is under "Open questions" below and in design.md.)
 
 - **Async tasks** (`asyncTasks`): `async_task_spawned`, `async_task_progress` and `async_task_state_update` (running, paused, completed, failed, stopped), a `backgrounded` marker on the Bash tool call, and `_session/async_task/stop`. Brindle could list a session's background tasks with a stop button.
 - **Subagents** (`nativeSubagentSessions` or ACP's own `clientCapabilities.subagents`; `backgroundSubagents`): child sessions with `subagent_spawned` and `subagent_state_update`, the child's output in the child session, and turns that end while background subagents go on. Prefer ACP's own subagents (the revised RFD that non-AIR clients get) over AIR's earlier draft, if the adapter lets a client that declares AIR choose. How a child shows was decided by the user on 2026-12-06 (see "Subagents in the zone" below).
@@ -36,11 +39,29 @@ Declaring AIR already changes two things this change owns, listed in `agents-air
 - **A5:** a subagent's streamed text no longer reaches the root session unless the client declares native subagents, `subagent-transcript` or `forwardSubagentText`. Since `agents-air-extensions`, a subagent's report shows only in its Agent or Task call's content; the interleaved text is gone (the user accepted this on 2026-12-06). This change's subagent presentation brings the child's text back, in the child's own conversation.
 - **A8:** an approved plan's id is `plan-mode:<tool call id>` rather than one `plan-mode`, so each plan review is its own plan, kept until the agent removes it or the person dismisses it. If reviews pile up above the prompt (`agents-air-extensions` task 1.1's captures say), a follow-up dismisses a `plan-mode:` plan once a later one is approved. The plan file (`planFile`) here changes the same plans.
 
-## Open questions
+## Open questions (decided 2026-12-11, as recommended; design.md)
 
-- Which of these to take from AIR, and which to wait for in ACP v2 (`agents-acp-v2`). Prefer ACP's own subagents over AIR's draft, so the presentation above works for both.
-- Where background tasks and the goal show: the zone header, a row above the prompt input as the plan does, or a Sheet.
-- Each new event kind needs a client protocol version and transcript tests (`process R4`–`R6`).
+- **Which to take from AIR now.** Async tasks, native subagent sessions, background subagents and the goal. Not the plan file: the path every client already gets in ExitPlanMode's input fills the approved plan's file (design decision 11). The file-change report goes to a proposal-only follow-up, `agents-air-file-changes`, for its cost on every Claude turn (decision 1). ACP v2's forms map onto the same records in `agents-acp-v2` (decision 15).
+- **ACP's own subagents or AIR's draft.** Both adapters give an AIR client the draft whichever signal it sends, so Brindle reads the draft on v1; the records follow the RFD's model so v2 maps onto them (decision 2). Brindle doesn't declare `clientCapabilities.subagents`, which would send agents that aren't AIR a form it doesn't read (decision 1).
+- **Where background tasks and the goal show.** Tasks: on their own tool lines, and in the dropdown at the breadcrumb row's end, which lists conversations and tasks in two groups, each task opening a sheet with Stop (decisions 9, 10). The goal: a line in the plans area, gap G25, to approve; until then the dump and palette actions (decision 12).
+- **Protocol.** Client protocol 4 is unreleased and amended in place: three client messages, four transcript events, optional fields (decision 14).
+
+## Capabilities
+
+### New Capabilities
+- None.
+
+### Modified Capabilities
+- `agent-sessions`: the AIR declaration; subagent conversations, their state, links, bounds and watches; turns that end while subagents work; background tasks and stopping them; the goal and its controls; an approved plan's file; what a clear cuts; keys read from `session_info_update`.
+- `agent-zones`: showing a subagent's conversation, the breadcrumb's trail, the hidden prompt input, a subagent's and a backgrounded command's line, the background-work menu, attention across conversations, a task's sheet, the agent's own turn as working, palette actions, the dump.
+
+## Impact
+
+- `transcript/`: threads, child records, tasks, the goal, `ToolHint::Subagent`, a tool call's `backgrounded`, four events; fixtures and fuzz cases.
+- `remote-protocol/`: `AGENT_WATCH` 74, `AGENT_STOP_TASK` 75, `AGENT_GOAL` 76; `thread` on four messages; `Welcome::background`.
+- `remote-agent/`: the declaration, the decoders, a reducer that routes each child session to its own log, tasks, the goal, bounds, the checkpoint, the core's per-connection watches, the fake agent.
+- `src/agent/`: per-thread copies, the shown conversation, the trail, the dropdown, the lines, sheets, palette actions, the dump. `ui/`: `SheetFooter`, icon `bot`.
+- `scripts/capture-air.py`: the B1–B13 scenarios.
 
 ## Licensing
 

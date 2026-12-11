@@ -1,0 +1,64 @@
+# Tasks
+
+Decision numbers are design.md's. Capture requests B1–B13 are design.md's "Capture requests"; a task that names one starts only once its log is committed. Never run `cargo fmt` (the repository isn't rustfmt-formatted). Every new pure function ships with its unit tests in its own file (`fcis R8`).
+
+## 1. Captures and shared contracts
+
+- [ ] 1.1 Extend `scripts/capture-air.py` with this change's declaration (`--declare background`: the current capabilities plus `asyncTasks`, `nativeSubagentSessions`, `backgroundSubagents`), the scenarios B1–B13, a raw-request step for `_session/async_task/stop` and `_session/goal`, and the B6 skill file it writes; verify each scenario runs to its end against `brindle-fake-acp-agent` and that `--help` lists them.
+- [ ] 1.2 Hand B1–B13 to the brindle-windows session (`docs/reference/e2e.md`'s capture conventions); commit the scrubbed logs under `remote-agent/tests/fixtures/acp/`, write what each showed into design.md as a "Captures" section (as `agents-air-codex` did), and amend any decision a capture contradicts before the tasks that need it start; verify every new log replays through the reducer with no fault by extending `every_other_agents_air_capture_replays`.
+- [ ] 1.3 `brindle-transcript`: `ThreadId`, `Child`, `ChildState`, `ChildEnd`, `ChildLog`, `BackgroundTask`, `TaskKind`, `TaskState`, `Goal`, `GoalStatus`, `GoalAction`, `ToolHint::Subagent`, `Entry::Tool.backgrounded` and `ToolChanged.backgrounded`, `Event::{Child, Task, TaskRemoved, Goal}`, the session state they set (children, tasks, goal), carried in a page after the window as plans are, and reset by `Cleared` (decisions 4, 7, 12, 14); verify with fold tests (upsert, removal, a clear), page and replay law tests, new fixtures under `transcript/tests/fixtures/v4/` (`child.json`, `task.json`, `task-removed.json`, `goal.json`, `tool-backgrounded.json`, `hint-subagent.json`), fuzz cases, unchanged existing fixtures, and the crate doc's list of amended forms.
+- [ ] 1.4 `brindle-remote-protocol`: `AGENT_WATCH` 74, `AGENT_STOP_TASK` 75, `AGENT_GOAL` 76 (`GoalAction`), optional `thread` on `TRANSCRIPT`, `AGENT_PAGE`, `AGENT_FETCH` and `AGENT_PERMISSION`, `Welcome::background`; the three join `policy::AgentRequest` (decision 14). First check client 70–76 against `agents-air-session-management` and any change landed since, and renumber if taken; verify with codec round trips, a fixture per message, fuzz cases, and unchanged existing fixtures.
+- [ ] 1.5 `acp/limits.rs`: `MAX_CHILDREN`, `CHILD_LOG_LIMIT`, `CHILD_LOG_TRIM_TO`, `MAX_CHILD_LOGS`, `MAX_TASKS`, rows for `Child`, `Task` and `Goal` within `MAX_EVENT`, and `LARGEST_CHECKPOINT` grown by the child logs (decision 4); verify with the module's compile-time asserts and a test building the largest child record, task and goal events.
+
+## 2. Reading the agent
+
+- [ ] 2.1 `acp/air.rs`: readers for the `asyncTasks.backgrounded` marker, the `subagent` hint, the goal snapshot (`AirRecord<Option<Goal>>`), the agent's goal control from `initialize` (merged into `AgentAir` if `agents-air-session-management` has landed, else adding it), `_meta.claudeCode.parentToolUseId` and `rawInput.planFilePath` (decisions 4, 6, 7, 11, 12); verify with unit tests per shape (absent, read, other version, malformed) and the module's arbitrary-JSON property test.
+- [ ] 2.2 `acp/v1/decode.rs` and `acp/forms.rs`: `subagent_spawned` and `subagent_state_update` read by hand from the raw JSON into `Update::{SubagentSpawned, SubagentState}`, an unreadable one ignored with one notice per kind (decisions 2, 4; needs B3, B11); verify with decoder tests over the captured lines and a property test.
+- [ ] 2.3 `acp/v1/decode.rs` and `acp/forms.rs`: `async_task_spawned`, `async_task_progress` and `async_task_state_update` into `Update::{TaskSpawned, TaskProgress, TaskState}`, unknown kinds and states as decision 7 says (needs B1, B10); verify with decoder tests over the captured lines and a property test.
+- [ ] 2.4 `acp/v1/encode.rs` and `acp/dialect.rs`: `Request::StopTask` as `_session/async_task/stop` and `Request::Goal` as `_session/goal`, and their answers read (`{stopped}`, an error); verify with pinned encodings and answer decoding tests.
+
+## 3. The reducer
+
+- [ ] 3.1 Factor the entry-making state (`Transcript`, the open `Run`) into a `Log` and make chunks, tool calls, compactions and permission requests take their target `Log` (decision 3), changing no behaviour; verify that every existing reducer, real-core and capture-replay test passes unchanged.
+- [ ] 3.2 `acp/reduce/children.rs`: announce, route every child-session update and permission request to its log, ignore a child's session-level updates, the relayed prompt, states with `Blocked` derived, links by parent tool use then exact prompt, nesting, a forked skill's parent; and declare `nativeSubagentSessions` and `backgroundSubagents` in the same task (decisions 1, 3–5; needs B3, B4, B5, B6, B11); verify with reducer tests over the captures (a child's text in its log and not the main one, B5's two links, an unlinked child) and the pinned `initialize` bytes.
+- [ ] 3.3 Child bounds: `MAX_CHILDREN`, a child log's trim, `MAX_CHILD_LOGS` dropping the oldest ended child's log, a new child without a log when none has ended (decision 4); verify with reducer tests for each and the limits invariant over a session of many children.
+- [ ] 3.4 `acp/reduce/tasks.rs`: tasks upserted by the three updates, a late `toolCallId`, the tool call's `backgrounded`, `MAX_TASKS` with `TaskRemoved` (decision 7; needs B1, B10); verify with reducer tests over the captures.
+- [ ] 3.5 Out of a turn: a prompt answered while a subagent runs ends the turn and sends a waiting prompt; later child and autonomous updates are applied; the agent's exit ends running children `Disconnected` and tasks `Lost`; `cancel` with no turn but background work sends `session/cancel` and answers the children's pending requests (decisions 4, 7, 8; needs B4, B8); verify with reducer tests for each.
+- [ ] 3.6 The checkpoint (`checkpoint/state.rs`) carries children with their logs and ACP ids, the next thread id, tasks, the goal and the plan files; a clear cuts them; a continue's shown and muted replay of children (decision 14; needs B7); verify with checkpoint round trips, a core-restart test keeping a child's log, a clear test and a replay test over B7.
+- [ ] 3.7 `acp/reduce/goal.rs`: the snapshot taken out of `session_info_update` before the rest is kept, `Event::Goal` on a change only, the advertised actions, `Purpose::Goal` with its refusals (decision 12; needs B9, B12); verify with reducer tests and the amended "AIR keys merge one by one" test.
+- [ ] 3.8 `reduce/plans.rs`: a `plan-mode:<call>` Markdown plan with no path takes that call's absolute `planFilePath`, the map bounded and checkpointed (decision 11); verify with a reducer test over `claude-agent-acp-0.115.1-air-plan.log`.
+- [ ] 3.9 `Purpose::StopTask`: refusals without asking the agent, the agent's answer to `OK` or `ERROR` (decision 8); verify with reducer tests for each refusal and both answers.
+
+## 4. The server's shell and the fake agent
+
+- [ ] 4.1 `remote-agent/src/fake_acp/`: scripted subagents (spawn, child text, a child permission request, state), async tasks (spawn, progress, state, stop) and a goal (advertised actions, snapshots, `_session/goal`), following the captures' shapes; verify with the fake agent's parser tests (`cargo test -p brindle-remote-agent --bin brindle-fake-acp-agent`).
+- [ ] 4.2 `server/core/`: per-connection watches (`AGENT_WATCH` answered by the thread's page, then its live events to watchers only), `AGENT_FETCH` and `AGENT_PERMISSION` with a thread, `Welcome::background`, the watch dropped with its connection (decision 14); verify with real-process tests: two clients, one watching; a fetch of a child's older entries; a watch of a dropped log refused.
+- [ ] 4.3 `server/core/`: `AGENT_STOP_TASK`, `AGENT_GOAL`, and `AGENT_CANCEL` with background work, each answered after the agent (decisions 8, 12; needs B2, B8); verify with real-process tests against the fake agent, and update `docs/code-map.md`'s terminal server agent entry.
+
+## 5. Brindle's models (pure)
+
+- [ ] 5.1 Per-thread copies in `src/agent/mod.rs` (main, and the watched child folded from `AGENT_PAGE` and `TRANSCRIPT` with a thread), watched again after a reattach; `src/agent/model/children.rs`: `Shown`, `trail` with the ellipsis past three, Next and Previous Subagent staying put at the ends, the return to main when a shown child goes or its log drops, a scroll state per thread (decision 13); verify with unit tests in the model and a client test folding a watched thread's page and events.
+- [ ] 5.2 `src/agent/model/background.rs`: `background_menu` (groups, order, depth, checked, the mark `Waiting for approval`, Stop all's enablement) and `background_trigger` (decision 9); verify with unit tests for each label and the attention precedence.
+- [ ] 5.3 `src/agent/tool.rs`: `subagent_line` and `background_line`; `steps::step_runs` keeping a group live while a member's child runs; `attention::working_row` from a `Turn` task (decisions 6, 7); verify with unit tests for each state.
+- [ ] 5.4 `src/agent/model/sheet.rs`: `ZoneSheet::Task { id }` and a task's sheet in its thread; `src/agent/model/dump.rs`: `--- shown`, `--- child`, `--- task`, `--- goal` (decisions 10, 13); verify with unit tests and update `docs/reference/debug-hooks.md`'s dump format.
+
+## 6. The zone
+
+- [ ] 6.1 `brindle-ui`: `Sheet` gains the reference's `SheetFooter` (https://ui.shadcn.com/docs/components/radix/sheet), and the icon set gains lucide `bot`; verify with the gallery entry, the a11y tree test and `ui_components_set_semantics`.
+- [ ] 6.2 `src/agent/view.rs`: the Breadcrumb trail from `trail` (`BreadcrumbLink`, `BreadcrumbPage`, `BreadcrumbEllipsis`), the background-work `DropdownMenu` at the row's end (Model Selector-style trigger, `MenuEntry::Label` groups, `MenuItem::mark`), the prompt input hidden while a child shows with focus on the conversation, the subagent and backgrounded lines (Subagent and Tool patterns), the task sheet's `SheetFooter` Stop (`Button` outline `sm`) (decisions 6, 9, 10, 13); verify with GPUI test-window view tests: opening a child from its line and back keeping each scroll position, the hidden input, the dropdown's rows and trigger, Stop sending `AGENT_STOP_TASK`, and `agent_views_compose_only`.
+- [ ] 6.3 `src/actions.rs`: Back to Main Conversation, Next Subagent, Previous Subagent, Stop Background Task… (a Command palette of stoppable tasks), Stop All Background Work, Pause, Resume and Clear Agent Goal, each listed only when it applies (decisions 8, 12, 13); verify with Workspace tests of the palette's rows in each state and of each action's request.
+- [ ] 6.4 `/goal`'s `On` (decision 12): only once `agents-air-codex` has landed, `CommandAction::PrefixPrompt` kept and `Suggestion::on` set while a goal is held and not complete; verify with a commands unit test. If that change hasn't landed when this group is built, leave this box open and note it in the PR.
+- [ ] 6.5 The goal's line, gap G25: build only after the user approves it (design.md, open question 2), as the answer says, with its Brindle addition marked and listed in `ui/README.md`; verify with a view test of the line in each status.
+- [ ] 6.6 Attention on a breadcrumb item, gap G26: build only after the user approves it (open question 3), as the answer says; verify with a view test of a waiting conversation's crumb.
+- [ ] 6.7 Update `docs/code-map.md`'s `src/agent/` and `brindle-ui` entries for threads, the trail, the dropdown and the sheets; verify the entries name the new modules.
+
+## 7. End to end and checks
+
+- [ ] 7.1 E2E cases with the fake agent (`tests/e2e/cases/`, `needs_fake_agent()`): `agent-subagent-open` (a child's line opens its conversation, the trail, back to main), `agent-subagent-attention` (a child's request marks the trigger and its row, answered in the child), `agent-background-task-stop` (a backgrounded line, the dropdown, Stop); verify each passes under `scripts/with-xvfb` run in a `systemd-run --user --scope`.
+- [ ] 7.2 Add to `docs/manual-checks/README.md` what only a real agent and pointer show: a real Claude subagent opened from its line, a background Bash stopped from its sheet, a background subagent while a prompt is sent, `/goal` and Clear Agent Goal; run them through the brindle-windows session on a throwaway instance and record the outcome in design.md.
+
+## Workflow follow-up
+
+- `agents-air-file-changes` (proposal only) holds the file-change report (decision 1).
+- `agents-acp-v2`'s design maps v2's subagents, background list and plan files onto this change's records (decision 15).
+- Archive with the implementation PR, syncing the delta specs.
