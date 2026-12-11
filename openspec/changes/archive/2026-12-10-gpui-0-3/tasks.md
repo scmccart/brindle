@@ -29,10 +29,10 @@
 
 ## 4. End-to-end, platforms, and performance
 
-- [ ] 4.1 Run the e2e suite on Linux headless: `systemd-run --user --scope scripts/with-xvfb env BRINDLE_E2E=1 cargo test --test e2e`. Done when every case passes, including the pixel-sampling ones, rendered through wgpu on lavapipe.
-- [ ] 4.2 Add an e2e case for the spec's "Linux without Vulkan" scenario. It launches with `VK_ICD_FILENAMES` naming no driver, so wgpu falls back to GL on Mesa, then checks through `--dump-screen-after` that the window opens and the grid draws. Add the Mesa EGL package to `scripts/with-xvfb`'s needs and to CI's e2e job if it is missing. Done when the case passes locally and in CI.
-- [ ] 4.3 Hand the Windows build and Windows e2e cases to the brindle Windows session (ConPTY, DPI, and quit paths on `gpui_platform_windows` and D3D11). Done when that session reports them green.
-- [ ] 4.4 Run the perf suite (`cargo build --release`, then `BRINDLE_PERF=1 cargo test --test perf`) and record the numbers against 0.2.2's in the PR description. A regression over the suite's own thresholds blocks the change.
+- [x] 4.1 Run the e2e suite on Linux headless: `systemd-run --user --scope scripts/with-xvfb env BRINDLE_E2E=1 cargo test --test e2e`. Done when every case passes, including the pixel-sampling ones, rendered through wgpu on lavapipe.
+- [x] 4.2 Add an e2e case for the spec's "Linux without Vulkan" scenario. It launches with `VK_ICD_FILENAMES` naming no driver, so wgpu falls back to GL on Mesa, then checks through `--dump-screen-after` that the window opens and the grid draws. Add the Mesa EGL package to `scripts/with-xvfb`'s needs and to CI's e2e job if it is missing. Done when the case passes locally and in CI.
+- [x] 4.3 Hand the Windows build and Windows e2e cases to the brindle Windows session (ConPTY, DPI, and quit paths on `gpui_platform_windows` and D3D11). Done when that session reports them green.
+- [x] 4.4 Run the perf suite (`cargo build --release`, then `BRINDLE_PERF=1 cargo test --test perf`) and record the numbers against 0.2.2's in the PR description. A regression over the suite's own thresholds blocks the change.
 
 ## 5. Docs
 
