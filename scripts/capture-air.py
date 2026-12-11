@@ -28,6 +28,21 @@ declaration instead (one of DECLARATIONS' names). The scenarios:
   options      the options at session/new, then after a model switch
   suggestion   two turns, recording both forms of the predicted prompt and their order
 
+agents-air-session-management (`--declare session`; design "Capture requests"):
+
+  cursors            R1: three prompts, then session/load in a new process (`-load`)
+  cursors-nocursors  R1 without `session.cursors`
+  rewind             R2: rewind before prompt 3 while idle, a fourth prompt, the list,
+                     then a made-up cursor and the cut one again
+  rewind-busy        R2: rewind while a 30 s command runs
+  rewind-background  R2: rewind with a background command running
+  rewind-compaction  R2 (Claude): rewind to before a /compact
+  fork               R3: fork whole and before prompt 2, close each, load each (`-load-N`)
+  index              R4: three conversations (`-setup`), pages of 2, archive, rename,
+                     load of an archived one (`-load-archived`), a row another process
+                     runs (`-running`), an unknown id
+  others             R6: one prompt and the list (Copilot, Antigravity)
+
 After each, the update kinds and the `_meta.jetbrains.air` keys seen are printed.
 """
 
@@ -364,6 +379,268 @@ RUNNERS = {"edit-write": edit_write, "plan": plan, "mcp-skill": mcp_skill, "bash
 # A scenario run with another declaration than --declare's: name -> DECLARATIONS key.
 DECLARE_FOR = {}
 
+# agents-air-session-management (design decision 1, capture requests R1-R6).
+SESSION_CAPABILITIES = ["sessionIndex", "sessionRewind"]
+DECLARATIONS["session"] = declaration(SESSION_CAPABILITIES, {"cursors": {}})
+DECLARATIONS["session-nocursors"] = declaration(SESSION_CAPABILITIES)
+UNKNOWN_ID = "00000000-0000-4000-8000-000000000000"
+CHUNKS = ("user_message_chunk", "agent_message_chunk", "agent_thought_chunk")
+
+
+def show_cursors(updates, label):
+    found = [u for u in updates if u.get("sessionUpdate") == "cursor_update"]
+    print("  %s: %d cursor_update(s)" % (label, len(found)))
+    for u in found:
+        print("    %s anchor=%s capabilities=%s%s" % (u.get("cursorId"), json.dumps(u.get("anchor")),
+              sorted(u.get("capabilities") or {}), " _meta=" + json.dumps(u["_meta"]) if u.get("_meta") else ""))
+
+
+def show_order(updates, label):
+    """Chunk runs by messageId, cursors and tool calls, in order."""
+    runs = []
+    for u in updates:
+        kind = u.get("sessionUpdate")
+        if kind in CHUNKS:
+            key = (kind, u.get("messageId"))
+        elif kind == "cursor_update":
+            key = ("cursor", u.get("cursorId"))
+        elif kind == "tool_call":
+            key = ("tool_call", u.get("toolCallId"))
+        elif kind in ("compaction_update", "session_info_update", "usage_update"):
+            key = (kind, None)
+        else:
+            continue
+        if runs and runs[-1][0] == key and kind in CHUNKS:
+            runs[-1][1] += 1
+        else:
+            runs.append([key, 1])
+    print("  %s order:" % label)
+    for (kind, ident), count in runs:
+        print("    %s %s%s" % (kind, ident, " x%d" % count if count > 1 else ""))
+
+
+def cursor_before(run, n):
+    """The cursor announced in prompt `n`'s turn (1-based) that a rewind can use:
+    one before a message, else any with rewind, else any."""
+    text, start, end = run.turns[n - 1]
+    found = [u for u in run.client.updates[start:end] if u.get("sessionUpdate") == "cursor_update"]
+    pick = next((u for u in found if "rewind" in (u.get("capabilities") or {}) and not str(u.get("cursorId")).startswith("after:")), None)
+    pick = pick or next((u for u in found if "rewind" in (u.get("capabilities") or {})), None)
+    pick = pick or (found[0] if found else None)
+    print("  cursor before prompt %d (%r): %s" % (n, text, pick.get("cursorId") if pick else None))
+    return pick.get("cursorId") if pick else None
+
+
+def reopen(run, suffix, session=None, method="session/load"):
+    """A new agent process (its own log, `SCENARIO-SUFFIX`) that loads `session`."""
+    again = Run(run.opts, run.agent, "%s-%s" % (run.scenario, suffix), run.cwd, declare=run.declare)
+    again.start()
+    again.session = session or run.session
+    again.client.call(method, {"sessionId": again.session, "cwd": run.cwd, "mcpServers": []}, method, settle=5)
+    return again
+
+
+def listing(run, meta=None, cursor=None, label="session/list"):
+    params = {"cwd": run.cwd}
+    if meta is not None:
+        params["_meta"] = {"jetbrains": {"air": {"list": meta}}}
+    if cursor:
+        params["cursor"] = cursor
+    answer = run.client.call("session/list", params, label, settle=2)
+    result = answer.get("result") or {}
+    for row in result.get("sessions") or []:
+        print("    row %s title=%r updatedAt=%s _meta=%s" % (row.get("sessionId"), row.get("title"), row.get("updatedAt"),
+              json.dumps(row.get("_meta"))))
+    print("    nextCursor:", result.get("nextCursor"))
+    return result
+
+
+def extension(run, method, params, label=None, settle=4):
+    before = len(run.client.updates)
+    answer = run.client.call(method, params, label or method, settle=settle)
+    kinds = [u.get("sessionUpdate") for u in run.client.updates[before:]]
+    print("    then:", kinds)
+    show_cursors(run.client.updates[before:], "    after " + (label or method))
+    return answer
+
+
+def three(run):
+    for text in ("Say one", "Say two", "Say three"):
+        run.prompt(text)
+
+
+def cursors(run):
+    run.start()
+    run.new()
+    three(run)
+    show_cursors(run.client.updates, "live")
+    show_order(run.client.updates, "live")
+    run.finish()
+    again = reopen(run, "load")
+    show_cursors(again.client.updates, "replayed")
+    show_order(again.client.updates, "replayed")
+    again.finish()
+
+
+def rewind_at(run, cursor, label="_session/rewind"):
+    return extension(run, "_session/rewind", {"sessionId": run.session, "cursorId": cursor}, label, settle=5)
+
+
+def rewind(run):
+    run.start()
+    run.new()
+    three(run)
+    cursor = cursor_before(run, 3)
+    rewind_at(run, cursor, "rewind before prompt 3 (idle)")
+    run.prompt("Say four")
+    show_cursors(run.client.updates[run.turns[-1][1]:], "prompt 4")
+    listing(run)
+    rewind_at(run, "before:" + UNKNOWN_ID, "rewind at a made-up cursor")
+    rewind_at(run, cursor, "rewind at the cut cursor again")
+    run.finish()
+
+
+def wait_turn(run, rid, timeout=420):
+    answer = run.client.wait(rid, timeout=timeout, settle=6)
+    text, start, _ = run.turns[-1]
+    run.turns[-1] = (text, start, len(run.client.updates))
+    print("prompt %r -> %s" % (text[:40], shown(answer)[:600]))
+    return answer
+
+
+def running_tool(run, start):
+    return any(u.get("sessionUpdate") in ("tool_call", "tool_call_update") and u.get("status") in ("pending", "in_progress")
+               for u in run.client.updates[start:])
+
+
+def rewind_busy(run):
+    run.start()
+    run.new()
+    run.prompt("Say one")
+    start = len(run.client.updates)
+    rid = run.send_prompt("Run `ping -n 30 127.0.0.1` and tell me the result.")
+    run.client.pump(lambda: running_tool(run, start), timeout=120)
+    run.client.pump(timeout=2)
+    cursor = cursor_before_live(run, start) or cursor_before(run, 1)
+    rewind_at(run, cursor, "rewind mid-turn")
+    wait_turn(run, rid)
+    run.finish()
+
+
+def cursor_before_live(run, start):
+    found = [u for u in run.client.updates[start:] if u.get("sessionUpdate") == "cursor_update"
+             and "rewind" in (u.get("capabilities") or {})]
+    print("  cursor of the running prompt:", found[0].get("cursorId") if found else None)
+    return found[0].get("cursorId") if found else None
+
+
+def background_prompt(run):
+    if "codex" in run.opts["name"]:
+        return "Start `ping -n 60 127.0.0.1` as a background terminal and end your turn."
+    return "Run `ping -n 60 127.0.0.1` in the background with Bash's run_in_background, tell me you started it, and end your turn."
+
+
+def rewind_background(run):
+    run.start()
+    run.new()
+    run.prompt("Say one")
+    run.prompt(background_prompt(run))
+    rewind_at(run, cursor_before(run, 2), "rewind with background work")
+    run.client.pump(timeout=5)
+    run.finish()
+
+
+def rewind_compaction(run):
+    run.start()
+    run.new()
+    run.prompt("Say one")
+    run.prompt("Say two")
+    run.prompt("/compact")
+    run.prompt("Say three")
+    rewind_at(run, cursor_before(run, 2), "rewind before the compaction")
+    run.finish()
+
+
+def fork(run):
+    run.start()
+    if "fork" not in ((run.init.get("agentCapabilities") or {}).get("sessionCapabilities") or {}):
+        print("  no sessionCapabilities.fork advertised; nothing forked")
+        run.finish()
+        return
+    run.new()
+    three(run)
+    forks = []
+    for label, extra in (("whole", {}), ("before prompt 2", {"cursorId": cursor_before(run, 2)})):
+        before = len(run.client.session_updates)
+        answer = run.client.call("session/fork", dict({"sessionId": run.session, "cwd": run.cwd, "mcpServers": []}, **extra),
+                                 "session/fork (%s)" % label, settle=5)
+        forked = (answer.get("result") or {}).get("sessionId")
+        mine = [u.get("sessionUpdate") for sid, u in run.client.session_updates[before:] if sid == forked]
+        print("    updates for the fork:", mine)
+        if forked:
+            run.client.call("session/close", {"sessionId": forked}, "session/close (fork)", settle=3)
+            forks.append(forked)
+    run.finish()
+    for i, forked in enumerate(forks, 1):
+        again = reopen(run, "load-%d" % i, session=forked)
+        show_cursors(again.client.updates, "fork %d replayed" % i)
+        show_order(again.client.updates, "fork %d replayed" % i)
+        if i == len(forks):
+            listing(again)
+        again.finish()
+
+
+def index(run):
+    setup = Run(run.opts, run.agent, run.scenario + "-setup", run.cwd, declare=run.declare)
+    setup.start()
+    made = []
+    for text in ("Say one", "Say two", "Say three"):
+        setup.new()
+        setup.prompt(text)
+        made.append(setup.session)
+    setup.finish()
+    run.start()
+    page = listing(run, {"limit": 2}, label="session/list limit 2")
+    while page.get("nextCursor"):
+        page = listing(run, {"limit": 2}, cursor=page["nextCursor"], label="session/list limit 2, next page")
+    listing(run, {"limit": 100, "archived": "archived"}, label="session/list archived")
+    target = made[0]
+    extension(run, "_session/rename", {"sessionId": target, "title": "Renamed by the capture"})
+    extension(run, "_session/archive", {"sessionId": target})
+    listing(run, {"limit": 100, "archived": "archived"}, label="session/list archived")
+    extension(run, "_session/rename", {"sessionId": target, "title": "Renamed while archived"}, "_session/rename (archived)")
+    loader = reopen(run, "load-archived", session=target)
+    loader.finish()
+    extension(run, "_session/unarchive", {"sessionId": target})
+    listing(run, {"limit": 100}, label="session/list after unarchive")
+    extension(run, "_session/archive", {"sessionId": UNKNOWN_ID}, "_session/archive (unknown id)")
+    busy = reopen(run, "running", session=made[1])
+    start = len(busy.client.updates)
+    rid = busy.send_prompt("Run `ping -n 20 127.0.0.1` and tell me the result.")
+    busy.client.pump(lambda: running_tool(busy, start), timeout=120)
+    listing(run, {"limit": 100}, label="session/list while another process runs one")
+    wait_turn(busy, rid)
+    busy.finish()
+    listing(run, {"limit": 100}, label="session/list after it ended")
+    run.finish()
+
+
+def others(run):
+    run.start()
+    run.new()
+    run.prompt("Say one")
+    listing(run)
+    show_cursors(run.client.updates, "all")
+    run.finish()
+
+
+SCENARIOS += ["cursors", "cursors-nocursors", "rewind", "rewind-busy", "rewind-background", "rewind-compaction",
+              "fork", "index", "others"]
+RUNNERS.update({"cursors": cursors, "cursors-nocursors": cursors, "rewind": rewind, "rewind-busy": rewind_busy,
+                "rewind-background": rewind_background, "rewind-compaction": rewind_compaction, "fork": fork,
+                "index": index, "others": others})
+DECLARE_FOR["cursors-nocursors"] = "session-nocursors"
+
 
 def main():
     args = sys.argv[1:]
@@ -389,12 +666,21 @@ def main():
         open(os.path.join(cwd, "notes.txt"), "w").write(NOTES)
         declare = DECLARATIONS[DECLARE_FOR[scenario]] if scenario in DECLARE_FOR else None
         run = Run(opts, agent, scenario, cwd, declare=declare)
-        if scenario == "limit":
-            limited = limited or limit(run)
-        elif scenario == "load":
-            load(run, limited)
-        else:
-            RUNNERS[scenario](run)
+        try:
+            if scenario == "limit":
+                limited = limited or limit(run)
+            elif scenario == "load":
+                load(run, limited)
+            else:
+                RUNNERS[scenario](run)
+        except SystemExit as stop:
+            # One scenario's failure doesn't end the batch.
+            print("[%s] FAILED: %s" % (scenario, stop))
+            if run.client:
+                acpclient.stop(run.client.child)
+    sys.stdout.flush()
+    # The readers' daemon threads can hang the interpreter's shutdown on Windows.
+    os._exit(0)
 
 
 if __name__ == "__main__":
