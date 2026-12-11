@@ -1,2 +1,4 @@
 schema: spec-driven
 created: 2026-11-27
+# No behaviour changes (design 8): the change declares no spec.
+skip_specs: true
