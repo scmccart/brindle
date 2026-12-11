@@ -1,42 +1,39 @@
 # Proposal
 
-**Depends on:** `agents-module-structure` (the reducer split into `acp/reduce/`, with `lifecycle.rs` holding the phase) and `agents-checkpoint-deltas` (the checkpoint's delta shape, which this changes again), both implemented and archived.
+**Depends on:** `agents-module-structure` (the reducer split into `acp/reduce/`, with `lifecycle.rs` holding the phase) and `agents-checkpoint-deltas` (the checkpoint's delta shape), both implemented and archived. It applies after `agents-air-codex` and `agents-usage-codex`, which also edit `acp/reduce/{mod,lifecycle,turn}.rs` and land first.
 **Next:** nothing depends on it.
 
-**Status: proposal stage.** This change has no design, specs or tasks yet. It records structural debt that the 2026-11-26 agent code review named (`docs/architecture/audits/2026-11-26-agents/a.md`, structural observation 5) and that no remediation change takes: `agents-module-structure` decision 19 left it out because it is not a move, and the remediation plan lists it under "Not planned".
+It takes up structural debt that the 2026-11-26 agent code review named (`docs/architecture/audits/2026-11-26-agents/a.md`, structural observation 5) and that no remediation change took: `agents-module-structure` decision 19 left it out because it is not a move, and the remediation plan lists it under "Not planned".
 
 ## Why
 
-Three fields of the reducer's `AgentSession` sit beside its `Phase` and are only meaningful in some phases:
+Three fields of the reducer's `AgentSession` sit beside its `Phase`:
 
 - `chose: bool`: whether the continue that is out was chosen while the agent was `Phase::Choosing`. `continue_refused` and `start` read it to decide whether a refused continue returns to choosing, and `wait_for_choice` and `continued` must each remember to reset it.
 - `lists: bool`: whether the agent said it can list conversations. It comes from the agent's `initialize` answer.
 - `methods: Vec<LoginMethod>`: the login methods the agent offers, from the same answer.
 
-A flag beside the state it qualifies can disagree with it (`types R1`): nothing stops `chose` being true in a phase with no continue out, and every new path through the start sequence has to know to reset it. The review's proposal is to make the type carry the fact: an origin on the continue itself, and the two capabilities in the `Greeting` they arrived with.
+A flag beside the state it qualifies can disagree with it (`types R1`). The review proposed making the type carry the fact: an origin on the continue itself, and the two capabilities in the `Greeting` they arrived with.
 
-It was left out of the remediation because it changes what a checkpoint records, which a no-behaviour move may not do:
+Reading the code again answers that proposal in two halves (design decisions 1 and 2):
 
-- `methods` and `lists` are written whenever they are set, including in `Phase::Exited` and `Phase::Spawning`, which carry no greeting. A greeting-owned field would be dropped there, so a core restart in those phases would lose the method list.
-- `chose` survives an exit today, and a restart whose continue is refused returns to choosing with it still set. An origin on `Start::Continue` ends with the start.
+- `chose` is a fact about one continue. It is only meaningful while that continue is out (`Phase::Spawning`, `Initializing` and `Restarting` with a `Start::Continue`, `Resuming`, `Loading`, and a login's `AfterLogin::Start`), and nothing stops it being true in any other phase. It belongs on the continue.
+- `lists` and `methods` are facts about the agent process, like `prompts`, `directories` and `closes` beside them. They are read in `Phase::Ready`, which carries no greeting (`greeting_now` rebuilds one from the log), and every `initialize` answer replaces them. Moving them into the `Greeting` would mean giving `Ready` a greeting too, for no state that can disagree with the phase. They stay where they are.
 
 ## What Changes
 
-- `chose` becomes part of the continue that is out (an origin on `Start::Continue`, carried through `Resuming`, `Loading` and `AfterLogin::Start`), so the guards in `start` and `continue_refused` match on the type.
-- `lists` and `methods` move into the `Greeting`, or into a value that outlives the greeting where a phase without one still needs them.
-- The checkpoint's state changes to match, in the unreleased format 2 if it is still unreleased, else in a new format with the earlier one still read (`process R4`–`R6`, `R15`).
+- `chose` becomes an `Origin` on `Start::Continue` (`Chosen`, made only by a choice in `Phase::Choosing`, or `Named`, made by a spawn, a restart or a login's restart), carried by `Phase::Resuming` and `Phase::Loading`, and through `AfterLogin::Start` as part of its `Start`. The guards in `start` and `continue_refused` match on it, and `wait_for_choice` and `continued` no longer reset anything.
+- `AgentSession::chose` is removed. `lists` and `methods` stay, their doc comments saying why they are the agent's and not the phase's.
+- The checkpoint's format 2, unreleased, is amended in place: the top-level `chose` key goes, and a continue's start and the resuming and loading phases record `"chosen": true` for a chosen continue, left out otherwise. A state holding the old `chose` key is refused, as the remediation plan's decision D2 says.
+- No behaviour changes. A chosen continue's refusal returns to choosing in exactly the cases it does today, including after a restart for a login and after a core restart.
 
-Open questions, to answer before a design:
-1. **Phases with no greeting.** `Exited` and `Spawning` need `methods` (a login row shown for an ended agent) and `lists` (whether Conversations… is offered) after the greeting is gone. Does the greeting outlive those phases, do the two move to a "last known capabilities" value, or do those phases stop needing them?
-2. **`chose` across an exit.** Today a chosen continue that ends in an exit and a restart keeps `chose`. Is that behaviour wanted (the restart's refused continue returns to choosing), or an accident of the flag that the type should remove? The answer decides whether this change has a behaviour delta and a spec.
-3. **The checkpoint.** If format 2 has shipped by then, this needs format 3 and a reader for format 2. If it hasn't, the plan's decision D2 applies: the earlier shape need not be read.
-4. **Whether it is worth it.** The three fields are documented beside the phase after `agents-module-structure`. If questions 1 and 2 show the flags are the honest shape (state that really is independent of the phase), close this change with that recorded.
+The proposal's four questions are answered in design decisions 1–4.
 
 ## What the full changes already say
 
-- `agents-module-structure`, design decision 19: why the move isn't a move, with the two checkpoint differences above. It documents the fields' meaning beside them instead.
-- `agents-checkpoint-deltas`, design decision 4: `methods` is written to a segment only when it changed, and stays a top-level record field.
-- `agents-session-list` (archived): introduced `chose`, `lists` and `Phase::Choosing`.
+- `agents-module-structure`, design decision 19: why the move isn't a move, with the two checkpoint differences. It documents the fields' meaning beside them instead.
+- `agents-checkpoint-deltas`, design decision 4: `methods` is written to a segment only when it changed, and stays a top-level record field. This change keeps that.
+- `agents-session-list` (archived): introduced `chose`, `lists` and `Phase::Choosing`; its decision 11 is the refused choice's return to choosing.
 - `agents-login` (archived), decision 8: what a restart for a login resets.
 
 ## Capabilities
@@ -45,10 +42,11 @@ Open questions, to answer before a design:
 - None.
 
 ### Modified Capabilities
-- `agent-sessions`: only if question 2 changes what a refused continue after a restart does. Otherwise none, and the change declares no spec, as `agents-module-structure` does.
+- None. No behaviour changes (design decision 2), so the change declares no spec, as `agents-module-structure` does (`skip_specs`).
 
 ## Impact
 
-- `remote-agent/src/acp/reduce/lifecycle.rs` (the phase, the start sequence, `continue_refused`, `wait_for_choice`), `login.rs` and `list.rs` (the readers of `methods` and `lists`).
-- `remote-agent/src/acp/checkpoint/state.rs`: the writers and readers of the three fields, with the round-trip and pinned-bytes tests.
-- No client change: the transcript events that carry login methods and the conversation are unchanged.
+- `remote-agent/src/acp/reduce/lifecycle.rs` (`Start`, `Phase::Resuming`, `Phase::Loading`, the start sequence, `continue_refused`, `wait_for_choice`, `continued`), `mod.rs` (`AgentSession`, `continuing`), `login.rs` and `list.rs` (tests that read `chose`), and the tests that build these phases.
+- `remote-agent/src/acp/checkpoint/state.rs` and `mod.rs`: the writer and reader of the start and the two phases, the removed top-level key, the module's format notes, and the round-trip and refusal tests.
+- `docs/code-map.md`'s reducer entry, and the remediation plan's "Not planned" entry.
+- No client change, no wire change: the transcript events and the client protocol are untouched.
