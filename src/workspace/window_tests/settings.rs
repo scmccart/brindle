@@ -814,6 +814,78 @@ fn option_rows_with_problems_are_marked_and_block_save() {
     assert_eq!(w.config_text(), config, "a refused save wrote");
 }
 
+// ---- presses by name (`debug-pointer-hook`, task 5.4) ----
+
+/// One wheel over `over`, in a scrolling part of the window, that brings
+/// the element recorded as `name` to `over`'s height (as far as the part
+/// scrolls), from where the frame drawn now recorded it, in view or not.
+fn wheel_to(w: &mut Window, name: &str, over: gpui::Point<gpui::Pixels>) {
+    w.record_hits();
+    let bounds = w.cx.update(|window, cx| {
+        brindle_ui::hit_targets(window, cx).into_iter().find(|record| record.name.as_ref() == name).map(|record| record.bounds)
+    });
+    let bounds = bounds.unwrap_or_else(|| panic!("{name} isn't recorded: {:?}", w.hit_names()));
+    let delta = gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), over.y - bounds.center().y));
+    w.cx.simulate_mouse_move(over, None, gpui::Modifiers::none());
+    w.cx.simulate_event(gpui::ScrollEvent { position: over, delta, ..Default::default() });
+    w.settle();
+}
+
+/// An agent profile's controls by presses: on a new profile, a press on
+/// the Type select opens its menu (down then enter choose the option
+/// after the selected one, `agent`; on a closed select down would open it
+/// with the highlight left on `terminal`); `@settings-field:Add option`
+/// adds a row with its key focused, `@settings-field:option 1 remove`
+/// removes it, and `@settings-field:Run commands` turns the switch off.
+/// The editor scrolls: the agent's rows are below its view until a wheel
+/// over it scrolls them in (a step presses only what the frame shows, and
+/// `@settings-field:Add option` before the wheel misses as `hidden`).
+/// Brought to the middle of the view, Add option's note runs past its
+/// bottom: the press's focus once scrolled to the whole options row,
+/// moving the button from under the pointer, and the release clicked
+/// nothing.
+#[test]
+fn an_agent_profiles_type_options_and_run_commands_by_presses() {
+    let mut w = opened(CONFIG);
+    w.press("settings-field:New");
+    assert!(w.shown().contains("mode=editor") && w.shown().contains("kind=terminal"), "{}", w.shown());
+    w.press("settings-field:Type");
+    assert_eq!(w.stop().as_deref(), Some("Type"));
+    w.keys("down enter");
+    let shown = w.shown();
+    assert!(shown.contains("kind=agent terminals=on options=[]"), "after the Type select's menu: {shown}");
+
+    assert_eq!(w.hit("settings-field:Add option"), Err(crate::pointer_hook::Miss::Hidden), "in view before the wheel");
+    // A point in the editor's scrolling part, which a wheel there scrolls.
+    let over = w.hit_or_panic("settings-field:Directory");
+    wheel_to(&mut w, "settings-field:Add option", over);
+    w.press("settings-field:Add option");
+    assert_eq!(w.stop().as_deref(), Some("option 1 key"), "the new row's key has focus: {}", w.shown());
+    w.send("mode");
+    assert!(w.shown().contains("options=[mode=]"), "{}", w.shown());
+    wheel_to(&mut w, "settings-field:option 1 remove", over);
+    w.press("settings-field:option 1 remove");
+    assert!(w.shown().contains("options=[]"), "the row is left: {}", w.shown());
+
+    wheel_to(&mut w, "settings-field:Run commands", over);
+    w.press("settings-field:Run commands");
+    assert!(w.shown().contains("terminals=off"), "the switch: {}", w.shown());
+    w.press("settings-field:Run commands");
+    assert!(w.shown().contains("terminals=on"), "the switch again: {}", w.shown());
+    assert_eq!(w.config_text(), CONFIG, "the presses wrote");
+}
+
+/// `--double-click @settings-row:Agent`: a double click on an agent
+/// profile's row opens its editor, with its type.
+#[test]
+fn a_double_click_on_an_agent_profiles_row_opens_its_editor() {
+    let config = format!("{CONFIG}\n{AGENT_TABLE}");
+    let mut w = opened(&config);
+    w.double_click("settings-row:Agent");
+    let shown = w.shown();
+    assert!(shown.contains("mode=editor name=\"Agent\"") && shown.contains("kind=agent"), "after the double click: {shown}");
+}
+
 /// A comment of the user's in the config, which writes from the dialog
 /// keep.
 const COMMENT: &str = "# my clipboard settings\n";

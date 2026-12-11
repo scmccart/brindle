@@ -2962,3 +2962,138 @@ fn every_name_kind_is_recorded_where_the_dump_numbers_it() {
     let missing: Vec<&str> = shown.iter().copied().filter(|kind| !kinds.contains(kind)).collect();
     assert!(missing.is_empty(), "no --- hit line of the kinds {missing:?}; recorded {kinds:?}");
 }
+
+// ---- presses by name (`debug-pointer-hook`, task 5.3) ----
+
+/// The close confirmation of a working agent's zone by presses:
+/// `@confirm:cancel` and a press on the backdrop's corner each close it,
+/// the zone and its turn left and focus back in the prompt; `@confirm:close`
+/// closes the zone, and with it the agent's tab.
+#[test]
+fn the_close_confirmations_buttons_and_backdrop_by_presses() {
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.w.launch_agent("Fake", "hi");
+    f.feed(0, &[ready(), added(1, user("hi")), working()]);
+    assert_eq!(f.w.tabs(), (2, Some(1)));
+    for press in ["confirm:cancel", "backdrop+0.02,0.02"] {
+        f.w.action("close_zone");
+        assert_eq!(f.w.line("confirm").as_deref(), Some("close target=zone:1 busy=1:working"), "the dump:\n{}", f.w.dump());
+        f.w.press(press);
+        assert_eq!(f.w.line("confirm"), None, "@{press} left the confirmation open");
+        assert_eq!(f.w.tabs(), (2, Some(1)), "@{press}: the tab stays");
+        assert!(f.w.agent_has("turn=working"), "@{press}: the turn goes on: {}", f.w.agent_line());
+        assert_eq!(f.w.focus(), "agent stop=prompt", "@{press}: focus back in the prompt");
+    }
+    f.w.action("close_zone");
+    f.w.press("confirm:close");
+    assert_eq!(f.w.line("confirm"), None, "the confirmation closed");
+    assert_eq!(f.w.tabs(), (1, Some(0)), "the agent's zone closed, and its tab");
+}
+
+/// An agent profile's zone header's split buttons (a zone has its header
+/// once its tab is split, here by the agent split key):
+/// `@zone-split-down:1` and `@zone-split-right:1` each open an agent zone
+/// of its profile beside zone 1 (its directory asked and answered with the
+/// home row), active.
+#[test]
+fn an_agent_zones_header_split_buttons_each_open_an_agent_zone_beside_it() {
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.w.launch_profile("Fake");
+    assert_one_fake_spawn(&f.starts.take_agents());
+    f.feed(0, &[ready()]);
+    f.w.keys("ctrl-shift-alt-e");
+    f.w.choose_home_directory();
+    assert_eq!(f.w.line("zones").as_deref(), Some("count=2 active=2"), "the dump:\n{}", f.w.dump());
+    assert_eq!(split_starts(&f.starts), ["agent Fake"], "the key's split");
+    f.w.press("zone-split-down:1");
+    f.w.choose_home_directory();
+    assert_eq!(f.w.line("zones").as_deref(), Some("count=3 active=3"), "the dump:\n{}", f.w.dump());
+    f.w.press("zone-split-right:1");
+    f.w.choose_home_directory();
+    assert_eq!(f.w.line("zones").as_deref(), Some("count=4 active=4"), "the dump:\n{}", f.w.dump());
+    assert_eq!(
+        f.w.lines_of("zone"),
+        [
+            "id=1 rect=0,0,0.25,0.5 kind=agent profile=\"Fake\"",
+            "id=4 rect=0.25,0,0.25,0.5 kind=agent profile=\"Fake\" active",
+            "id=3 rect=0,0.5,0.5,0.5 kind=agent profile=\"Fake\"",
+            "id=2 rect=0.5,0,0.5,1 kind=agent profile=\"Fake\"",
+        ]
+    );
+    assert_eq!(split_starts(&f.starts), ["agent Fake", "agent Fake"], "the buttons' splits");
+}
+
+/// The directory palette by presses: with a recent directory and home, a
+/// hover on a row highlights it (`highlighted=N`), a press on home's row
+/// starts the agent as a launch always did, and on the recent one starts
+/// it there.
+#[test]
+fn the_directory_palettes_rows_highlight_and_choose_on_a_press() {
+    let mut f = FakeAgents::with_terminal_tab(FAKE_PROFILE);
+    let there = std::fs::canonicalize(std::env::temp_dir()).expect("the temp directory");
+    let text = there.to_str().expect("a UTF-8 temp directory").to_string();
+    f.w.ws.update_in(f.w.cx, |_, _, cx| {
+        let style = crate::terminal::process::LOCAL_PATH_STYLE;
+        gpui::BorrowAppContext::update_global(cx, |store: &mut crate::session::RecentStore, _| {
+            store.record(&Host::Local, &text, style)
+        });
+    });
+    let highlighted = |f: &mut FakeAgents| f.w.palette_list().map(|(header, _)| header).unwrap_or_default();
+    f.launch_fake();
+    assert_eq!(f.directory_labels().len(), 2, "the recent directory and home");
+    assert!(highlighted(&mut f).ends_with("highlighted=0"), "{}", highlighted(&mut f));
+    f.w.hover("palette-row:1");
+    assert!(highlighted(&mut f).ends_with("highlighted=1"), "the hover: {}", highlighted(&mut f));
+    f.w.press("palette-row:1");
+    let asked = f.starts.take_agents();
+    assert!(matches!(asked.as_slice(), [start @ NewAgent::Spawn { .. }] if start.cwd().is_none()), "home: {asked:?}");
+
+    f.launch_fake();
+    f.w.press("palette-row:0");
+    let asked = f.starts.take_agents();
+    let [NewAgent::Chosen { dir, .. }] = asked.as_slice() else { panic!("one chosen start: {asked:?}") };
+    assert_eq!(std::fs::canonicalize(dir).ok(), Some(there));
+    assert_eq!(f.w.block("palette"), None, "the palette closed");
+}
+
+/// The conversations palette by presses: from a ready zone whose agent
+/// lists a page with more, `@palette-row:2` on More… appends the next page;
+/// a hover highlights a row, and a press on it, a conversation other than
+/// the zone's, asks where to open it; a press on the question's New Tab
+/// opens a tab whose agent resumes it.
+#[test]
+fn the_conversations_palettes_rows_and_more_by_presses() {
+    let Some(mut real) = RealAgents::configured(
+        "ws-list-press",
+        |work| {
+            let mut zone = ready_steps(Some(&work.join("zone.jsonl")), LISTS);
+            let first = [("c1", Some("Fix the flaky upload test")), ("7f3a9c00", None)];
+            zone.extend(["expect session/list".into(), listed(work, &first, Some("p2"))]);
+            zone.extend(["expect session/list".into(), listed(work, &[("c3", Some("Third"))], None)]);
+            let mut resumer = initialized(Some(&work.join("tab.jsonl")), LISTS);
+            resumer.extend(["expect session/resume".into(), "respond {}".into()]);
+            vec![zone, resumer]
+        },
+        |core, scripts| fake_on(core, &scripts[0], Some(core.work())),
+    ) else {
+        return;
+    };
+    real.w.launch_profile("Fake");
+    real.until_ready();
+    real.w.action("agent_conversations");
+    real.until_listed_line("the first page", |line| line.ends_with("state=listed more=yes"));
+    assert_eq!(real.w.list_rows().len(), 3, "two rows and More…: {:?}", real.w.list_rows());
+    real.w.press("palette-row:2");
+    real.until_listed_line("the next page", |line| line.ends_with(LISTED));
+    assert_eq!(real.w.list_rows(), ["Fix the flaky upload test", "Untitled 7f3a9c", "Third"]);
+    real.w.hover("palette-row:2");
+    let header = real.w.palette_list().map(|(header, _)| header).unwrap_or_default();
+    assert!(header.ends_with("highlighted=2"), "the hover: {header}");
+    real.w.press("palette-row:2");
+    assert_eq!(real.w.list_rows(), ["Split Right", "Split Down", "New Tab"], "a running agent asks where");
+    real.w.press("palette-row:2");
+    real.until_ready();
+    assert_eq!(real.w.tabs(), (3, Some(2)), "a new tab, active");
+    assert_eq!(resumed(&real.core.work().join("tab.jsonl")), [serde_json::json!("c3")], "the new tab's agent resumed c3");
+    real.stop();
+}

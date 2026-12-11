@@ -218,7 +218,7 @@ pub enum AgentHit {
     Stop(AgentStop),
     /// `entry:N`: entry N's element (hovering it shows its actions).
     Entry(u64),
-    /// `copy-message:N`: entry N's copy button, painted while it is hovered.
+    /// `copy-message:N`: entry N's copy button, in its last part's footer.
     CopyMessage(u64),
     /// `thought:N`: thought N's trigger.
     Thought(u64),

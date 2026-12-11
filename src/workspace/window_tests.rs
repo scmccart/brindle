@@ -388,6 +388,32 @@ impl Window {
         self.settle();
     }
 
+    /// A `--press @NAME` step: a move to the element, then the left button
+    /// held down there.
+    fn hold(&mut self, name: &str) {
+        let at = self.hit_or_panic(name);
+        self.cx.simulate_mouse_move(at, None, Modifiers::none());
+        self.cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        self.settle();
+    }
+
+    /// A `--hover @NAME` step while a `--press` holds the button: a drag
+    /// onto the element.
+    fn drag_to(&mut self, name: &str) {
+        let at = self.hit_or_panic(name);
+        self.cx.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
+        self.settle();
+    }
+
+    /// A `--release @NAME` step: a move there with the button held, and
+    /// its release there.
+    fn release(&mut self, name: &str) {
+        let at = self.hit_or_panic(name);
+        self.cx.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
+        self.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        self.settle();
+    }
+
     /// The dump's `--- hit NAME` lines' names, in the dump's order.
     fn hit_names(&mut self) -> Vec<String> {
         self.dump()
@@ -901,6 +927,27 @@ fn a_press_on_a_tabs_face_activates_it() {
     assert_eq!(w.tabs(), (2, Some(1)), "before the press");
     w.press("tab:0");
     assert_eq!(w.tabs(), (2, Some(0)), "after @tab:0");
+}
+
+/// `@profile-menu` (`debug-pointer-hook`, task 5.4): a press on `⌄` opens
+/// the profile menu and a second press closes it; then a press on its
+/// Settings item (`@menu-item:N`, N as the menu line counts it) opens the
+/// settings dialog.
+#[test]
+fn presses_on_the_profile_menu_open_and_close_it_and_its_settings_item_opens_the_dialog() {
+    let mut w = Window::with_tabs(SHELL, 1);
+    w.press("profile-menu");
+    let (header, _) = w.block("menu").expect("the press on ⌄ opened the profile menu");
+    w.press("profile-menu");
+    assert_eq!(w.block("menu"), None, "the second press left the menu open");
+    assert_eq!(w.line("settings"), None);
+
+    w.press("profile-menu");
+    let items = header.split(' ').next().and_then(|items| items.strip_prefix("items=")).expect("the menu's items");
+    let settings = items.split('|').position(|item| item == "Settings").unwrap_or_else(|| panic!("no Settings item: {header}"));
+    w.press(&format!("menu-item:{settings}"));
+    assert_eq!(w.block("menu"), None, "the menu stayed open");
+    assert!(w.line("settings").is_some(), "@menu-item:{settings} opened no settings dialog: {}", w.dump());
 }
 
 // ---- right-click paste (e2e `clipboard-right-click-*`) ----

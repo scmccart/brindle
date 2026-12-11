@@ -64,22 +64,11 @@ args = ["acp"]
   - ctrl-shift-u `e9` space gives `é`;
   - enter while composing commits the composition and doesn't send;
   - the candidate window sits at the cursor on a wrapped line.
-- [ ] **Scrolling:**
-  - wheel scrolling a conversation, both following the end and leaving it;
-  - the scroll-to-bottom button;
-  - a pointer press into an inactive agent zone focuses it.
-- [ ] **Pointer presses in an agent zone:**
-  - the permission buttons and the stop button;
-  - the queue row's remove, send-again and discard buttons;
-  - a thought's trigger;
-  - a message's copy button, which shows on hover;
-  - the close dialog's buttons and its backdrop;
-  - in an agent profile opened from the `⌄` menu, each of the header's split buttons opens another agent zone beside it.
+- [ ] **Scrolling:** wheel scrolling a conversation, both following the end and leaving it.
 - [ ] **A desktop notification from an agent in a background tab** (D-Bus on Linux, a toast on Windows): for a permission, for `Done` and for a failure. Clicking it shows the agent tab.
 - [ ] **The settings dialog with an agent profile:**
   - its `agent` mark and note read in a light and a dark theme;
-  - presses on the disabled Edit and Duplicate do nothing;
-  - a double-click on its row shows the note rather than an editor.
+  - presses on the disabled Edit and Duplicate do nothing.
 - [ ] **A profile theme unlike the chrome's:** only the card takes the profile's background and foreground, and the components keep the chrome's colours.
 - [ ] **A large profile `font_size`:** the whole zone scales, paddings included, while tooltips stay at the window's size.
 - [ ] **`brindle agent … -p -`:**
@@ -109,9 +98,7 @@ Ask the agent for a reply with a code block, a table, a bare URL, `[the docs](ht
 
 ## 4. Continuing an ended or lost agent (#132)
 
-- [ ] **The Continue conversation button, with a real pointer, on Linux and on Windows:**
-  - on an exited agent, a press starts the agent again, and focus returns to the prompt input;
-  - the button looks right (outline, small, after the reason) in brindle-light, brindle-dark and solarized-dark, and at a large profile font size.
+- [ ] **The Continue conversation button, on Linux and on Windows:** it looks right (outline, small, after the reason) in brindle-light, brindle-dark and solarized-dark, and at a large profile font size.
 - [ ] **A real agent killed mid-conversation, then continued.** On Linux, kill it with `kill`. On Windows, run it through `cmd /c npx …` and kill it in Task Manager.
   - Codex continues by resume, and its earlier turns are kept.
   - Copilot continues by load, with the notice that its replay wasn't shown.
@@ -130,11 +117,9 @@ To get a zone that needs a login, log the agent out first: Codex with `codex log
   - the login zone opens beside the agent zone, and the login completes there;
   - the zone closes, and the agent starts again, ready.
 - [ ] **Antigravity's terminal login through `cmd /c`, on Windows:** a profile that runs it that way shows the method withheld.
-- [ ] **The login row, with a real pointer, on Linux and on Windows:**
-  - a press on an agent method's button logs in with it;
-  - a press on a terminal method's button opens its zone beside the agent zone, and that zone takes focus;
-  - a press on a withheld method's muted button does nothing;
-  - a press on Cancel login cancels, and also closes a terminal login's zone;
+- [ ] **The login row, on Linux and on Windows:**
+  - a terminal method chosen and logged in with opens its zone beside the agent zone, and that zone takes focus;
+  - Cancel login also closes a terminal login's zone;
   - each method's description reads in brindle-light, brindle-dark and solarized-dark;
   - a `-p` first prompt waiting for a login shows in the input, which takes no typing.
 
@@ -169,5 +154,5 @@ Run the throwaway as in Setup, with Codex or Copilot. Check each in brindle-ligh
 
 ## Not yet testable
 
-- **Pointer presses in tests.** These checks could be automated with an in-process pointer hook, recorded as the proposal-only change `debug-pointer-hook`. gpui 0.2.2 blocked it; 0.3.0 makes `DispatchEventResult` public, which unblocks its preferred route.
+- **What a real pointer adds.** Presses on named elements are tested now (OpenSpec change `debug-pointer-hook`): view and `Workspace` tests press the permission and stop buttons, the queue row, thoughts, tool lines, the copy buttons, the Earlier row and the scroll button, Continue conversation and the choosing screen, the login row, the close confirmation, the zone header's splits, the palettes and the settings dialog by the names e2e cases' `--click @NAME` steps use, and e2e cases press through that hook in the launched app. What these checks keep needs a real pointer or a person: wheel scrolling and drags, hover tooltips and cards and their timing, the pointing hand and other cursor shapes, legibility, IME and real agents.
 - **The newer designs.** They are designs only, not built yet: tool content, commands, prompt context and images, and plans.

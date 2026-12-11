@@ -378,6 +378,26 @@ fn a_press_on_the_profile_menu_then_an_item_opens_its_profiles_tab() {
     assert_eq!(started, ["Other"], "the starts");
 }
 
+/// `--press @profile-menu`, `--hover @menu-item:1`, `--release
+/// @menu-item:1` (`debug-pointer-hook`, task 5.4): the press opens the
+/// profile menu, and the drag onto `Other` and its release there choose
+/// it, one gesture: the menu closes and `Other`'s tab opens, active.
+#[test]
+fn a_press_on_the_profile_menu_dragged_onto_an_item_and_released_opens_its_profiles_tab() {
+    let mut s = Started::new(STARTS);
+    s.starts.take_terminals();
+    s.w.hold("profile-menu");
+    assert!(s.w.block("menu").is_some(), "the press on ⌄ opened no menu");
+    s.w.drag_to("menu-item:1");
+    assert!(s.w.block("menu").is_some(), "the drag closed the menu");
+    s.w.release("menu-item:1");
+    s.keep_sinks();
+    assert_eq!(s.w.block("menu"), None, "the menu is open after the release");
+    assert_eq!(s.w.tabs(), (2, Some(1)), "after the release on @menu-item:1");
+    let started: Vec<String> = s.starts.take_terminals().iter().map(|start| start.profile.name.to_string()).collect();
+    assert_eq!(started, ["Other"], "the starts");
+}
+
 /// A zone menu's items in a config with no agent profile (the spec's "No
 /// agent profile": the agent splits are disabled).
 const ZONE_MENU: &str = "items=Split Terminal Right|Split Terminal Down|[Split Agent Right]|[Split Agent Down]\
