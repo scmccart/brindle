@@ -4187,6 +4187,139 @@ fn a_component_without_its_counterpart_is_found() {
     assert!(openspec_change_names().contains("agents-plans"), "an archived change by its name");
 }
 
+/// The components whose controls are all composed `brindle-ui` controls
+/// (a `Button`, a `TextArea`, a `DropdownMenu`), which set their own
+/// semantics, so the file calls `.on_click(` on them and sets none itself
+/// (`design R9`); and the one whose presses are text ranges, not
+/// elements, which have no node to name.
+const SEMANTICS_COMPOSED: [(&str, &str); 4] = [
+    ("code_block.rs", "its copy and show-all controls are Buttons"),
+    ("prompt_input.rs", "its controls are a TextArea, Buttons and DropdownMenus"),
+    ("suggestion.rs", "its suggestions are Buttons"),
+    ("response.rs", "its links are an InteractiveText's ranges, no elements: follow-up agent-response-semantics"),
+];
+
+/// What makes a component interactive (`design R9`): an activation, a
+/// click handler, a tracked focus handle, or a gpui `list(` of items (the
+/// function, not a method of that name).
+fn interactive_lines(text: &str) -> Vec<usize> {
+    let list_call = |line: &str| {
+        line.match_indices("list(").any(|(at, _)| {
+            let before = line[..at].chars().next_back();
+            !before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.') && !line[..at].ends_with("fn ")
+        })
+    };
+    code_lines(text, Scope::BeforeTests)
+        .into_iter()
+        .filter(|(_, line)| {
+            line.contains("activates(") && !line.contains("fn activates(")
+                || line.contains(".on_click(")
+                || line.contains(".track_focus(")
+                || list_call(line)
+        })
+        .map(|(number, _)| number)
+        .collect()
+}
+
+/// Whether a component file's code, up to its tests, sets semantics.
+fn sets_semantics(text: &str) -> bool {
+    code_lines(text, Scope::BeforeTests).iter().any(|(_, line)| line.contains(".semantics("))
+}
+
+/// The problem with a component's semantics, if it has one: it is
+/// interactive and sets none (`design R9`).
+fn semantics_problem(text: &str) -> Option<String> {
+    let lines = interactive_lines(text);
+    match (lines.first(), sets_semantics(text)) {
+        (Some(line), false) => Some(format!("interactive (line {line}) and sets no `.semantics(`")),
+        (Some(_), true) | (None, _) => None,
+    }
+}
+
+/// design R9: each interactive `brindle-ui` component sets its
+/// counterpart's semantics through `a11y::Semantic::semantics`.
+#[test]
+fn ui_components_set_semantics() {
+    let found: Vec<String> = sources("ui/src/components")
+        .into_iter()
+        .filter(|file| {
+            file.file_name().is_some_and(|name| {
+                name != "mod.rs" && !SEMANTICS_COMPOSED.iter().any(|(composed, _)| name == *composed)
+            })
+        })
+        .filter_map(|file| {
+            let text = fs::read_to_string(root().join(&file)).expect("a component");
+            semantics_problem(&text).map(|problem| format!("{}: {problem}", file.display()))
+        })
+        .collect();
+    assert_none(found, "design R9: an interactive component sets its semantics");
+    for (composed, why) in SEMANTICS_COMPOSED {
+        let text = fs::read_to_string(root().join("ui/src/components").join(composed)).expect("a listed component");
+        assert!(!interactive_lines(&text).is_empty(), "{composed} ({why}) is no longer interactive: drop it from the list");
+    }
+}
+
+/// The check behind [`ui_components_set_semantics`] finds a planted
+/// offender of each kind.
+#[test]
+fn a_component_without_semantics_is_found() {
+    for interactive in [
+        "fn render() { div().id(\"x\").on_click(|_, _, _| {}) }\n",
+        "fn render() { div().track_focus(&self.focus) }\n",
+        "fn render() { activates(div().id(\"x\"), &KEYS, on) }\n",
+        "fn render() { div().child(list(self.state.clone(), row)) }\n",
+    ] {
+        assert!(semantics_problem(interactive).is_some(), "{interactive}");
+        let named = interactive.replace("div()", "div().semantics(&s)");
+        assert_eq!(semantics_problem(&named), None, "{named}");
+    }
+    assert_eq!(semantics_problem("fn list(&self) {}\nfn f() { self.list(kind) }\n"), None, "a method named list");
+    assert_eq!(semantics_problem("fn render() { div() }\n#[cfg(test)]\nmod tests {\n fn t() { div().on_click(f) }\n}\n"), None);
+}
+
+/// gpui's accessibility setters (`design R9`): only `ui/src/a11y.rs` calls
+/// them. A bare `.role(` can't be searched for: `src/workspace.rs` has a
+/// palette kind's `role()`.
+const ARIA_SETTERS: [&str; 5] = [".aria_", ".on_a11y_action(", ".a11y_synthetic_children(", "gpui::Role", "accesskit::Role"];
+
+/// The lines of `text` that call one of [`ARIA_SETTERS`].
+fn aria_lines(text: &str) -> Vec<usize> {
+    code_lines(text, Scope::All)
+        .into_iter()
+        .filter(|(_, line)| ARIA_SETTERS.iter().any(|setter| line.contains(setter)))
+        .map(|(number, _)| number)
+        .collect()
+}
+
+/// design R9: gpui's accessibility setters stay in the applier,
+/// `ui/src/a11y.rs`; components and views set semantics through it.
+#[test]
+fn aria_setters_stay_in_the_applier() {
+    let applier = PathBuf::from("ui/src/a11y.rs");
+    let mut files = sources("ui");
+    files.extend(sources("src"));
+    let found: Vec<String> = files
+        .into_iter()
+        .filter(|file| *file != applier)
+        .flat_map(|file| {
+            let text = fs::read_to_string(root().join(&file)).expect("a source");
+            aria_lines(&text).into_iter().map(move |line| format!("{}:{line}", file.display()))
+        })
+        .collect();
+    assert_none(found, "design R9: only ui/src/a11y.rs calls gpui's accessibility setters");
+    assert!(!aria_lines(&fs::read_to_string(root().join(&applier)).expect("the applier")).is_empty());
+}
+
+/// The search behind [`aria_setters_stay_in_the_applier`] finds a planted
+/// setter, and not one in a comment or a string.
+#[test]
+fn an_aria_setter_outside_the_applier_is_found() {
+    assert_eq!(aria_lines("fn f() {\n    div().id(\"x\").aria_label(\"Close\")\n}\n"), [2]);
+    assert_eq!(aria_lines("fn f() { d.on_a11y_action(Action::Click, h) }\n"), [1]);
+    assert_eq!(aria_lines("fn f() -> gpui::Role { gpui::Role::Button }\n"), [1]);
+    assert_eq!(aria_lines("// .aria_label(\"x\")\nfn f() { let s = \".aria_label\"; }\n"), Vec::<usize>::new());
+}
+
 /// The styling calls an app view doesn't make (`design R5`); padding is
 /// found by [`styling_lines`].
 const STYLING_CALLS: [&str; 7] = [".text_size(", ".text_color(", ".bg(", ".border", ".rounded", ".opacity(", ".font_family("];
