@@ -85,6 +85,14 @@ plan_details = "closed"
 # attachments_dir = "~/.cache/brindle/attachments"
 attachments_keep_days = 14
 
+# This machine's terminal server. While it runs sessions no Brindle window
+# shows (after a quit, or a crash), an icon in the taskbar's notification
+# area or the panel's tray says so, with a menu to open them or end them;
+# on a Linux desktop with no tray, a notification does. tray = false turns
+# it off.
+# [server]
+# tray = true
+
 # ---------------------------------------------------------------------------
 # Profiles. Open the new-tab palette with ctrl-shift-space, or open profile N
 # directly with ctrl-alt-N. Profiles can also be edited in the settings dialog

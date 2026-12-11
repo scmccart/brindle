@@ -151,6 +151,9 @@ pub struct Config {
     pub notifications: NotificationConfig,
     /// Agent zones' settings (OpenSpec change `agents-tool-content`).
     pub agent: AgentConfig,
+    /// This machine's terminal server (OpenSpec change
+    /// `server-tray-indicator`).
+    pub server: ServerConfig,
     pub profiles: Vec<Profile>,
     pub themes: BTreeMap<String, Theme>,
     /// Extra keybindings: `"ctrl-shift-x" = "action_name"`.
@@ -175,6 +178,7 @@ impl Default for Config {
             removed_tmux_session_end: None,
             notifications: NotificationConfig::default(),
             agent: AgentConfig::default(),
+            server: ServerConfig::default(),
             profiles: Vec::new(),
             themes: BTreeMap::new(),
             keybindings: BTreeMap::new(),
@@ -446,6 +450,31 @@ pub struct AgentConfig {
     /// ends: [`ATTACHMENTS_KEEP_DAYS`] by default, clamped to
     /// 0–[`MAX_ATTACHMENTS_KEEP_DAYS`] with a finding.
     pub attachments_keep_days: i64,
+}
+
+/// `[server]`: this machine's terminal server.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ServerConfig {
+    /// Whether the indicator of background sessions shows (the tray icon,
+    /// or Linux's notification fallback; OpenSpec change
+    /// `server-tray-indicator`). On by default.
+    #[serde(deserialize_with = "server_tray")]
+    pub tray: bool,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self { tray: true }
+    }
+}
+
+/// `[server] tray`: a boolean, or an error naming the key.
+fn server_tray<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    let value = toml::Value::deserialize(deserializer)?;
+    value
+        .as_bool()
+        .ok_or_else(|| serde::de::Error::custom(format!("server.tray is `true` or `false`, not {value}")))
 }
 
 /// `[agent] attachments_keep_days`' default.
@@ -1983,6 +2012,24 @@ mod tests {
             let err = format!("{:#}", parsed(&format!("[agent]\ntranscript = {bad}")).unwrap_err());
             assert!(err.contains("agent.transcript") && err.contains("`quiet`, `normal` or `verbose`"), "{err}");
         }
+    }
+
+    /// `server-tray-indicator` 2.6: `[server] tray` is on by default, takes
+    /// `false`, names the key for another type, and the table refuses an
+    /// unknown key.
+    #[test]
+    fn server_tray_defaults_on_and_takes_a_bool() {
+        assert!(parsed("").unwrap().server.tray);
+        assert!(parsed("[server]").unwrap().server.tray);
+        assert!(parsed(DEFAULT_CONFIG).unwrap().server.tray);
+        assert!(parsed("[server]\ntray = true").unwrap().server.tray);
+        assert!(!parsed("[server]\ntray = false").unwrap().server.tray);
+        for bad in ["\"auto\"", "1"] {
+            let err = format!("{:#}", parsed(&format!("[server]\ntray = {bad}")).unwrap_err());
+            assert!(err.contains("server.tray") && err.contains("`true` or `false`"), "{err}");
+        }
+        let err = format!("{:#}", parsed("[server]\ntrays = false").unwrap_err());
+        assert!(err.contains("trays"), "{err}");
     }
 
     /// `agents-air-extensions` 4.7: `[agent] prompt_suggestions` defaults
