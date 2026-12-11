@@ -1108,7 +1108,7 @@ narrows the list. Up and down move through it, enter or tab write the
 highlighted command's name and a space, and escape closes it until the text
 stops being a command; a press on a row takes it. An agent command is sent
 when you send the prompt, as text. A row of Brindle's own (the option
-commands below, and `/exit`) carries a `Brindle` badge.
+commands below, `/exit`, `/clear` and `/rename`) carries a `Brindle` badge.
 
 `/exit` is Brindle's own too: sent alone from an agent zone's prompt (or
 `/brindle:exit`), it closes the zone as Close Zone does, ending the agent's
@@ -1119,6 +1119,24 @@ Typed in full, `/exit` and enter close the zone at once; a partial word
 completes first. An agent command named `exit` is left out of the list,
 since Brindle's wins. `/exit` needs the prompt input to take text, so a zone
 whose agent is starting or has exited is closed with Close Zone or its ×.
+
+`/clear` starts a new conversation with the same agent, keeping its options
+(mode, model and the rest), and leaves the old one to the agent: an agent
+that lists its conversations keeps it under Agent Conversations…, and the
+notice line says so. The agent's process goes on; an agent that can't hold
+a second conversation is started again for it, and if that fails the old
+conversation stays, to be continued. While the agent is working or waiting
+for a permission, `/clear` asks first, with Cancel focused; confirming stops
+the turn, then clears. A cleared zone drops its tab's manual title when it
+is the tab's active zone. `/clear` is listed only when the terminal server
+can clear (a server from before it can't).
+
+`/rename Build` renames the conversation, and the tab takes the title: an
+agent that takes a title (Claude, Codex) is asked directly, without a turn,
+and one with its own `rename` command (Copilot) is sent `/rename Build` as a
+prompt. `/rename` alone asks for the title in a prompt. It is listed only
+where one of those works; elsewhere text starting `/rename` goes to the
+agent as typed, and Rename Tab stays as it is.
 
 The session's options (its mode, model, and anything else the agent
 offers) show under the input; a press on one lists its choices, or flips a
