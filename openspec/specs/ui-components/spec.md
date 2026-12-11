@@ -652,7 +652,7 @@ Given a reason, a prompt input SHALL show it as text at the start of its bottom 
 - **THEN** no button shows after the reason, and Tab from the textarea doesn't reach one
 
 ### Requirement: Text wraps at its container's width
-A component's text that may wrap SHALL wrap only at the width its container gives it, whatever the text measured before in the same frame and whatever width the container had in the frame before. A one-line label SHALL stay on one line, giving way with an ellipsis rather than wrapping.
+A component's text that may wrap SHALL wrap only at the width its container gives it, whatever the text measured before in the same frame and whatever width the container had in the frame before. A one-line label SHALL stay on one line, giving way with an ellipsis rather than wrapping, and SHALL be cut at the width its row gives it, under the same two conditions.
 
 #### Scenario: Reason line in a narrow input
 - **WHEN** a prompt input 240 pixels wide shows the reason `connecting to the terminal server`
@@ -661,6 +661,14 @@ A component's text that may wrap SHALL wrap only at the width its container give
 #### Scenario: After the width changes
 - **WHEN** a prompt input showing a reason is drawn 600 pixels wide and then, in the next frame, 240 pixels wide
 - **THEN** the reason wraps at 240 pixels as it would have had it been drawn at that width first
+
+#### Scenario: A label in a row that narrows
+- **WHEN** a card header whose title fits is drawn 600 pixels wide and then, in the next frame, 160 pixels wide
+- **THEN** the title is one line cut with an ellipsis inside the header, its actions whole at the header's end, as it would have been had it been drawn at that width first
+
+#### Scenario: A label in a row that widens
+- **WHEN** a card header is drawn 160 pixels wide, its title cut, and then, in the next frame, 600 pixels wide
+- **THEN** the title shows whole, with no ellipsis
 
 ### Requirement: Theme scopes
 An owner SHALL be able to draw a part of its view inside a theme scope with a token set of its own. Every component in that part SHALL take its colours from the scope's set while it is laid out, prepainted and painted, including list items laid out only when they come into view. A scope inside another SHALL win inside it. Entering or leaving a scope SHALL NOT redraw or notify anything outside it, and components outside it SHALL keep the window's set.
@@ -1252,3 +1260,14 @@ When a component holds keyboard focus, the accessibility tree SHALL report its n
 #### Scenario: Tab moves to a checkbox
 - **WHEN** a screen reader is active and Tab moves focus to a checkbox
 - **THEN** the tree's focused node is that checkbox's node
+
+### Requirement: Tab trigger label at the maximum width
+A tab trigger whose label is too long for its maximum width SHALL be exactly its maximum width, with the label on one line cut with an ellipsis, whatever the label's text, so triggers with long labels line up and don't change width as their labels change.
+
+#### Scenario: Label longer than the maximum
+- **WHEN** a trigger's label is wider than the trigger's maximum width, in a list with room for more
+- **THEN** the trigger is exactly its maximum width and its label is one line ending in an ellipsis
+
+#### Scenario: Another long label
+- **WHEN** that trigger's label changes to another text too long for it
+- **THEN** the trigger keeps exactly its maximum width
