@@ -28,7 +28,7 @@ impl Agent {
 
     pub(super) fn in_dir(cwd: &str) -> Self {
         Self {
-            s: AgentSession::new(cwd.into(), "0.3.0".into()),
+            s: AgentSession::new(cwd.into(), "0.3.0".into(), PathStyle::Posix),
             client: Transcript::new(),
             now: Instant::now(),
             events: Vec::new(),
@@ -478,7 +478,7 @@ impl Agent {
     /// shown.
     pub(super) fn shown_load() -> Self {
         let mut agent = Self::new();
-        agent.s = AgentSession::continuing(conversation_s1(Continuation::Load), "0.3.0".into());
+        agent.s = AgentSession::continuing(conversation_s1(Continuation::Load), "0.3.0".into(), PathStyle::Posix);
         agent.step(Input::Spawned);
         agent.feed(&initialized(1, load_only()));
         assert!(matches!(
@@ -594,7 +594,7 @@ impl Agent {
     /// answered offering `capabilities`.
     pub(super) fn choosing_offering(capabilities: Value) -> Self {
         let mut agent = Self::new();
-        agent.s = AgentSession::choosing("/home/u/src".into(), "0.3.0".into());
+        agent.s = AgentSession::choosing("/home/u/src".into(), "0.3.0".into(), PathStyle::Posix);
         agent.step(Input::Spawned);
         agent.feed(&initialized(1, capabilities));
         agent

@@ -1225,6 +1225,7 @@ mod tests {
 
     use super::super::sessions::{Restart, RestartStage, SpawnRequest};
     use super::*;
+    use brindle_term_core::shell_integration::PathStyle;
 
     fn secs(n: u64) -> Duration {
         Duration::from_secs(n)
@@ -2408,7 +2409,7 @@ mod tests {
             "segments as large as the base still append"
         );
         assert_eq!(known().next_seq(), 4);
-        let session = crate::acp::reduce::AgentSession::new("/w".into(), "0.3.0".into());
+        let session = crate::acp::reduce::AgentSession::new("/w".into(), "0.3.0".into(), PathStyle::Posix);
         let segment =
             crate::acp::checkpoint::encode_segment(&session, Vec::new(), 4, &Written::default())
                 .expect("it fits");
@@ -2646,7 +2647,7 @@ mod tests {
         use brindle_remote_protocol::serde_json::json;
         use crate::acp::limits::LOG_LIMIT;
         use crate::acp::reduce::{AgentSession, Command, Input};
-        let mut core = Checkpointing::new(AgentSession::new("/w".into(), "0.3.0".into()));
+        let mut core = Checkpointing::new(AgentSession::new("/w".into(), "0.3.0".into(), PathStyle::Posix));
         core.step(Input::Spawned);
         core.step(Input::Stdout(&json_line(json!({"jsonrpc": "2.0", "id": 1,
             "result": {"protocolVersion": 1}}))));
@@ -2702,7 +2703,7 @@ mod tests {
             json_line(json!({"jsonrpc": "2.0", "method": "session/update",
                 "params": {"sessionId": "s1", "update": update}}))
         };
-        let mut core = Checkpointing::new(AgentSession::new("/w".into(), "0.3.0".into()));
+        let mut core = Checkpointing::new(AgentSession::new("/w".into(), "0.3.0".into(), PathStyle::Posix));
         core.step(Input::Spawned);
         core.step(Input::Stdout(&json_line(json!({"jsonrpc": "2.0", "id": 1,
             "result": {"protocolVersion": 1}}))));

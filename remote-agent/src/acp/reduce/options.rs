@@ -1088,7 +1088,7 @@ mod tests {
     #[test]
     fn a_shown_loads_mode_updates_add_no_notice() {
         let mut agent = Agent::new();
-        agent.s = AgentSession::continuing(conversation_s1(Continuation::Load), "0.3.0".into());
+        agent.s = AgentSession::continuing(conversation_s1(Continuation::Load), "0.3.0".into(), PathStyle::Posix);
         agent.step(Input::Spawned);
         agent.feed(&initialized(1, both()));
         agent.feed(&result(2, json!(null)));
@@ -1230,7 +1230,7 @@ mod tests {
     #[test]
     fn a_starting_default_model_is_met_by_the_recommendation() {
         let mut agent = Agent::new();
-        agent.s = AgentSession::new("/home/u/src".into(), "0.3.0".into()).with_starting(vec![
+        agent.s = AgentSession::new("/home/u/src".into(), "0.3.0".into(), PathStyle::Posix).with_starting(vec![
             brindle_remote_protocol::client::StartingOption {
                 option: "model".into(),
                 value: brindle_remote_protocol::client::StartingValue::Text { text: "default".into() },
@@ -1247,7 +1247,7 @@ mod tests {
         assert!(!agent.sent_methods().contains(&"session/set_config_option"));
         // Without the recommendation, it is reported as before.
         let mut agent = Agent::new();
-        agent.s = AgentSession::new("/home/u/src".into(), "0.3.0".into()).with_starting(vec![
+        agent.s = AgentSession::new("/home/u/src".into(), "0.3.0".into(), PathStyle::Posix).with_starting(vec![
             brindle_remote_protocol::client::StartingOption {
                 option: "model".into(),
                 value: brindle_remote_protocol::client::StartingValue::Text { text: "default".into() },

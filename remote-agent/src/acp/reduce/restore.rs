@@ -677,7 +677,7 @@ mod restoring {
     #[test]
     fn a_continue_into_a_new_session_sets_nothing_back() {
         let mut agent = Agent::new();
-        agent.s = AgentSession::continuing(conversation_s1(Continuation::Resume), "0.3.0".into());
+        agent.s = AgentSession::continuing(conversation_s1(Continuation::Resume), "0.3.0".into(), PathStyle::Posix);
         agent.step(Input::Spawned);
         agent.feed(&initialized(1, resume_only()));
         agent.feed(&result(2, answer("default", "opus")));

@@ -5,6 +5,7 @@ use crate::acp::reduce::{Command, Input, Output, Phase, step};
 
 use super::adopt::Adopted;
 use super::*;
+use brindle_term_core::shell_integration::PathStyle;
 
 /// A fixed-seed xorshift, so the fuzz run is the same every time.
 pub(super) struct XorShift(pub(super) u64);
@@ -68,7 +69,7 @@ pub(super) struct Agent {
 impl Agent {
     pub(super) fn new() -> Self {
         Self {
-            s: AgentSession::new("/home/u/src".into(), "0.3.0".into()),
+            s: AgentSession::new("/home/u/src".into(), "0.3.0".into(), PathStyle::Posix),
             now: Instant::now(),
         }
     }

@@ -672,6 +672,7 @@ impl<L: EventLoop> Core<L> {
 mod tests {
     use super::*;
     use crate::server::dir::tests::TempDir;
+    use brindle_term_core::shell_integration::PathStyle;
 
     /// A core in a fresh directory that runs, as far as its peer check is
     /// concerned, as `identity`.
@@ -1077,7 +1078,7 @@ mod tests {
         /// resume, so its conversation can be continued once it ends.
         fn continuable_checkpoint() -> Vec<u8> {
             let now = Instant::now();
-            let mut acp = AgentSession::new("/w".into(), "test".into());
+            let mut acp = AgentSession::new("/w".into(), "test".into(), PathStyle::Posix);
             reduce::step(&mut acp, Input::Spawned, now);
             let lines = [
                 r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}}"#,

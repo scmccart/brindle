@@ -1,6 +1,8 @@
 use brindle_remote_protocol::RequestId;
 use brindle_remote_protocol::client::ListedConversation;
 use brindle_remote_protocol::serde_json::Value;
+use brindle_term_core::directory::same_dir;
+use brindle_term_core::shell_integration::PathStyle;
 use brindle_transcript::clean;
 
 use crate::acp::envelope::RpcError;
@@ -100,7 +102,7 @@ impl Step<'_> {
     pub(super) fn listed(&mut self, req: RequestId, result: Result<Value, &RpcError>) {
         let result = match result {
             Ok(value) => match self.s.rpc.dialect().list_result(&value) {
-                Ok(listing) => Ok(page(listing, &self.s.cwd)),
+                Ok(listing) => Ok(page(listing, &self.s.cwd, self.s.style)),
                 Err(_) => Err("the agent's answer to the list isn't one Brindle can read".to_owned()),
             },
             // A choosing agent waits for the login, then chooses again
@@ -124,12 +126,13 @@ impl Step<'_> {
 
 /// The page a client gets of the agent's `listing` (`agents-session-list`
 /// decision 2): only the conversations in `cwd` (an agent may list every
-/// directory's, flag 9), each with a usable id; at most [`MAX_LISTED`] in
-/// the agent's order; titles as [`session_title`] keeps them; a time past
+/// directory's, flag 9), however the agent writes it in the host's `style`
+/// ([`same_dir`], OpenSpec change `directory-normalization` decision 5),
+/// each with a usable id; at most [`MAX_LISTED`] in the agent's order;
+/// titles as [`session_title`] keeps them; a time past
 /// [`MAX_LISTED_TIME`] bytes, or holding a control character, left out;
 /// and the agent's cursor kept only within [`MAX_CURSOR`] bytes.
-pub fn page(listing: Listing, cwd: &str) -> Page {
-    let here = same_dir(cwd);
+pub fn page(listing: Listing, cwd: &str, style: PathStyle) -> Page {
     let mut page = Page {
         next: listing
             .next
@@ -138,7 +141,7 @@ pub fn page(listing: Listing, cwd: &str) -> Page {
         ..Page::default()
     };
     for listed in listing.conversations {
-        if same_dir(&listed.cwd) != here {
+        if !same_dir(&listed.cwd, cwd, style) {
             continue;
         }
         if listed.id.is_empty() || listed.id.len() > MAX_LISTED_ID || listed.id.chars().any(char::is_control) {
@@ -157,29 +160,6 @@ pub fn page(listing: Listing, cwd: &str) -> Page {
         });
     }
     page
-}
-
-/// A directory as compared for a list: without a trailing separator, so
-/// `/w/` is `/w` (the root stays `/`). A Windows path, with a drive letter,
-/// compares with either separator and in any case, and also when written
-/// as a URL path, `/C:/…` (Antigravity 1.5.27's `session/list`, OpenSpec
-/// change `agents-clear-rename`'s capture request 1).
-fn same_dir(dir: &str) -> String {
-    let trimmed = dir.trim_end_matches(['/', '\\']);
-    let kept = if trimmed.is_empty() { &dir[..dir.len().min(1)] } else { trimmed };
-    let drive = |path: &str| {
-        let bytes = path.as_bytes();
-        bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
-    };
-    let windows = match kept.strip_prefix('/') {
-        Some(rest) if drive(rest) => Some(rest),
-        Some(_) | None if drive(kept) => Some(kept),
-        Some(_) | None => None,
-    };
-    match windows {
-        Some(path) => path.replace('/', "\\").to_ascii_lowercase(),
-        None => kept.to_string(),
-    }
 }
 
 #[cfg(test)]
@@ -201,7 +181,7 @@ mod tests {
     #[test]
     fn a_choosing_agent_waits_after_initialize_and_queues_a_prompt_for_the_choice() {
         let mut agent = Agent::new();
-        agent.s = AgentSession::choosing("/home/u/src".into(), "0.3.0".into());
+        agent.s = AgentSession::choosing("/home/u/src".into(), "0.3.0".into(), PathStyle::Posix);
         agent.step(Input::Spawned);
         let out = agent.feed(&initialized(1, listing_offered()));
         assert!(out.stdin.is_empty(), "nothing after initialize");
@@ -334,11 +314,34 @@ mod tests {
         let listing = Listing { conversations, next: None, unreadable: 0 };
         assert!(listing.conversations.len() > 2, "every directory's");
         let cwd = r"C:\Users\user\AppData\Local\Temp\brindle-capture-zf6b87z3";
-        let ids: Vec<String> = page(listing, cwd).conversations.into_iter().map(|listed| listed.id).collect();
+        let ids: Vec<String> =
+            page(listing, cwd, PathStyle::Windows).conversations.into_iter().map(|listed| listed.id).collect();
         assert_eq!(ids, ["798fc560-2af7-4dc7-95e4-913860810fb4", "08e028ca-6e67-4c12-baae-4f1a10c5b94c"]);
-        assert_eq!(same_dir("/C:/Users/u/"), same_dir(r"c:\users\U"));
-        assert_ne!(same_dir("/home/U"), same_dir("/home/u"), "a Unix path keeps its case");
-        assert_eq!(same_dir("/"), "/");
+        assert!(same_dir("/C:/Users/u/", r"c:\users\U", PathStyle::Windows));
+        assert!(!same_dir("/home/U", "/home/u", PathStyle::Posix), "a Unix path keeps its case");
+        assert!(!same_dir("/C:/x", "/c:/x", PathStyle::Posix), "a Linux directory, whatever its shape");
+    }
+
+    fn listed_in(id: &str, cwd: &str) -> Listed {
+        Listed { id: id.into(), cwd: cwd.into(), title: None, updated: None }
+    }
+
+    fn kept(cwds: &[&str], cwd: &str, style: PathStyle) -> Vec<String> {
+        let conversations = cwds.iter().enumerate().map(|(n, dir)| listed_in(&format!("c{n}"), dir)).collect();
+        let listing = Listing { conversations, next: None, unreadable: 0 };
+        page(listing, cwd, style).conversations.into_iter().map(|listed| listed.id).collect()
+    }
+
+    /// OpenSpec change `directory-normalization`, decision 5: the session's
+    /// style decides how a listed directory compares.
+    #[test]
+    fn a_listed_directory_is_compared_in_the_sessions_style() {
+        let windows = [r"c:\TMP\proj\", "C:/tmp/proj", "/C:/tmp/proj", r"C:\tmp\other", r"\\server\share\proj"];
+        assert_eq!(kept(&windows, r"C:\tmp\proj", PathStyle::Windows), ["c0", "c1", "c2"]);
+        assert_eq!(kept(&[r"\\server\share\proj", "Z:/proj/"], r"Z:\proj", PathStyle::Windows), ["c1"], "a share isn't a drive");
+        let posix = ["/home/u/SRC", "/home/u/src/", "/home/u//src", "/home/u/x/../src", "/C:/x"];
+        assert_eq!(kept(&posix, "/home/u/src", PathStyle::Posix), ["c1", "c2"]);
+        assert_eq!(kept(&["/C:/x", "/c:/x"], "/C:/x", PathStyle::Posix), ["c0"]);
     }
 
     #[test]
@@ -431,7 +434,7 @@ mod tests {
     #[test]
     fn a_login_a_list_needs_returns_to_choosing_once_done() {
         let mut agent = Agent::new();
-        agent.s = AgentSession::choosing("/home/u/src".into(), "0.3.0".into());
+        agent.s = AgentSession::choosing("/home/u/src".into(), "0.3.0".into(), PathStyle::Posix);
         agent.step(Input::Spawned);
         agent.feed(&initialized_with_methods(1, listing_offered()));
         agent.list(9, None);
@@ -495,7 +498,7 @@ mod tests {
             next: Some("more".into()),
             unreadable: 2,
         };
-        let page = page(listing, "/w");
+        let page = page(listing, "/w", PathStyle::Posix);
         assert_eq!(page.conversations.len(), MAX_LISTED);
         assert_eq!(page.conversations[0].id, "s0");
         assert_eq!(page.conversations[MAX_LISTED - 1].id, format!("s{}", MAX_LISTED - 1));
@@ -504,7 +507,7 @@ mod tests {
             next: Some("c".repeat(MAX_CURSOR + 1)),
             ..Listing::default()
         };
-        assert_eq!(super::page(long_cursor, "/w").next, None);
+        assert_eq!(super::page(long_cursor, "/w", PathStyle::Posix).next, None);
         let long_title = Listing {
             conversations: vec![Listed {
                 id: "a".into(),
@@ -514,7 +517,7 @@ mod tests {
             }],
             ..Listing::default()
         };
-        let title = super::page(long_title, "/").conversations[0].title.clone().unwrap();
+        let title = super::page(long_title, "/", PathStyle::Posix).conversations[0].title.clone().unwrap();
         assert_eq!(title.chars().count(), MAX_SESSION_TITLE);
         assert!(title.ends_with('…'));
     }
