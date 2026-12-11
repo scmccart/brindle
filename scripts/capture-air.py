@@ -28,6 +28,23 @@ declaration instead (one of DECLARATIONS' names). The scenarios:
   options      the options at session/new, then after a model switch
   suggestion   two turns, recording both forms of the predicted prompt and their order
 
+agents-air-background-work (`--declare background`; design "Capture requests"):
+
+  bg-bash              B1 (Claude): a background Bash command, then 30 s
+  bg-stop              B2 (Claude): a 120 s one stopped, stopped again, and `nope`
+  subagent             B3 (Claude, Bash set to ask): an Explore subagent, then the
+                       parent's Bash; then B7, session/load of it (`-load`)
+  subagent-child       B3: the subagent's own Bash permission request
+  subagent-background  B4 (Claude): a background subagent, until it ends
+  subagent-parallel    B5 (Claude): two subagents in one message
+  forked-skill         B6 (Claude): a `context: fork` skill typed, then through Skill
+  subagent-cancel      B8 (Claude): session/cancel with a background subagent and command
+  goal                 B9 (Claude): /goal, then `_session/goal` clear and pause
+  bg-terminal          B10 (Codex): a background terminal, stopped
+  subagent-codex       B11 (Codex): a sub-agent
+  goal-codex           B12 (Codex): /goal, then pause, resume, clear
+  B13 is `bash` and `suggestion` with `--declare background` (Copilot, Antigravity).
+
 After each, the update kinds and the `_meta.jetbrains.air` keys seen are printed.
 """
 
@@ -364,6 +381,240 @@ RUNNERS = {"edit-write": edit_write, "plan": plan, "mcp-skill": mcp_skill, "bash
 # A scenario run with another declaration than --declare's: name -> DECLARATIONS key.
 DECLARE_FOR = {}
 
+# agents-air-background-work (design decision 1, capture requests B1-B13).
+DECLARATIONS["background"] = declaration(["asyncTasks", "nativeSubagentSessions", "backgroundSubagents"])
+WATCH = ("async_task_spawned", "async_task_progress", "async_task_state_update", "subagent_spawned",
+         "subagent_state_update", "subagent_update", "_subagent_status", "state_update", "notice", "session_message",
+         "user_message", "goal_update", "session_info_update")
+
+FORKED_SKILL = """---
+name: tally
+description: Counts the lines of a file. Use when asked to tally a file.
+context: fork
+---
+
+Count the lines of the file you were given with the Read tool, and reply with the number only.
+"""
+
+
+def reopen(run, suffix, session=None, method="session/load"):
+    """A new agent process (its own log, `SCENARIO-SUFFIX`) that loads `session`."""
+    again = Run(run.opts, run.agent, "%s-%s" % (run.scenario, suffix), run.cwd, declare=run.declare)
+    again.start()
+    again.session = session or run.session
+    again.client.call(method, {"sessionId": again.session, "cwd": run.cwd, "mcpServers": []}, method, settle=5)
+    return again
+
+
+def parent_of(update):
+    meta = update.get("_meta") or {}
+    return (meta.get("claudeCode") or {}).get("parentToolUseId")
+
+
+def timeline(run, start=0, label="timeline"):
+    """Each update from `start`: its session (root or another), kind, parent
+    tool call, and the watched kinds whole."""
+    root = run.session
+    print("  %s:" % label)
+    last = None
+    for sid, u in run.client.session_updates[start:]:
+        kind = u.get("sessionUpdate")
+        who = "root" if sid == root else "other:%s" % str(sid)[:12]
+        parent = parent_of(u)
+        line = "%s %s%s" % (who, kind, " parent=%s" % parent if parent else "")
+        if kind in WATCH or (kind in ("tool_call", "tool_call_update") and (u.get("_meta") or {})):
+            print("    %s %s" % (line, json.dumps(u)[:900]))
+            last = None
+        elif line != last:
+            print("    " + line)
+            last = line
+    for method, params in run.client.requests:
+        if method == "session/request_permission":
+            call = (params or {}).get("toolCall") or {}
+            print("    permission asked in session %s for %r (%s)" % ((params or {}).get("sessionId"), call.get("title"), call.get("toolCallId")))
+
+
+def task_ids(run, start=0):
+    ids = []
+    for _, u in run.client.session_updates[start:]:
+        if u.get("sessionUpdate") == "async_task_spawned":
+            ids.append(u.get("asyncTaskId") or u.get("taskId") or u.get("id"))
+    return ids
+
+
+def ask_bash(cwd):
+    """A project setting that asks before every Bash command."""
+    os.makedirs(os.path.join(cwd, ".claude"), exist_ok=True)
+    open(os.path.join(cwd, ".claude", "settings.json"), "w").write(json.dumps({"permissions": {"ask": ["Bash"]}}))
+
+
+def prompt_then(run, text, wait=0, timeout=420):
+    start = len(run.client.session_updates)
+    answer = run.prompt(text, timeout=timeout)
+    print("  prompt answered at update #%d" % len(run.client.session_updates))
+    if wait:
+        run.client.pump(timeout=wait)
+    return start, answer
+
+
+def stop_task(run, task, label=None):
+    return extension_bg(run, "_session/async_task/stop", {"sessionId": run.session, "asyncTaskId": task}, label)
+
+
+def extension_bg(run, method, params, label=None, settle=4):
+    before = len(run.client.session_updates)
+    answer = run.client.call(method, params, label or method, settle=settle)
+    timeline(run, before, "after " + (label or method))
+    return answer
+
+
+def bg_bash(run):
+    run.start()
+    run.new()
+    start, _ = prompt_then(run, "Run `ping -n 20 127.0.0.1` in the background with Bash's run_in_background, tell me you started it, and end your turn.", wait=30)
+    timeline(run, start)
+    run.finish()
+
+
+def bg_stop(run):
+    run.start()
+    run.new()
+    start, _ = prompt_then(run, "Run `ping -n 120 127.0.0.1` in the background with Bash's run_in_background, tell me you started it, and end your turn.", wait=5)
+    tasks = task_ids(run, start)
+    print("  tasks:", tasks)
+    task = tasks[0] if tasks else "missing"
+    stop_task(run, task, "stop")
+    stop_task(run, task, "stop again")
+    stop_task(run, "nope", "stop nope")
+    run.client.pump(timeout=5)
+    timeline(run, start)
+    run.finish()
+
+
+def subagent(run):
+    ask_bash(run.cwd)
+    run.start()
+    run.new()
+    start, _ = prompt_then(run, "Use the Agent tool with the Explore subagent to list the files in this directory and report their names. Then run `echo done` with Bash yourself.", wait=5)
+    timeline(run, start)
+    run.finish()
+    again = reopen(run, "load")
+    timeline(again, 0, "replayed")
+    again.finish()
+
+
+def subagent_child(run):
+    ask_bash(run.cwd)
+    run.start()
+    run.new()
+    start, _ = prompt_then(run, "Use the Agent tool with the general-purpose subagent, and tell it to run `echo child` with Bash and report the output. Then run `echo done` with Bash yourself.", wait=5)
+    timeline(run, start)
+    run.finish()
+
+
+def subagent_ended(run, start):
+    return any(u.get("sessionUpdate") in ("subagent_state_update", "_subagent_status") and
+               str(u.get("state") or u.get("status") or "").lower() in ("completed", "complete", "done", "failed", "cancelled", "stopped", "idle")
+               for _, u in run.client.session_updates[start:])
+
+
+def subagent_background(run):
+    run.start()
+    run.new()
+    start, answer = prompt_then(run, "Start a background Explore subagent (run_in_background) to count the lines of every file here, and end your turn without waiting.")
+    run.client.pump(lambda: subagent_ended(run, start), timeout=240)
+    run.client.pump(timeout=20)
+    timeline(run, start)
+    run.finish()
+
+
+def subagent_parallel(run):
+    for name in ("a.txt", "b.txt", "readme.md", "notes.md"):
+        open(os.path.join(run.cwd, name), "w").write(name + "\n")
+    run.start()
+    run.new()
+    start, _ = prompt_then(run, "In one message, start two Explore subagents: one listing `*.txt` files, one listing `*.md` files.", wait=5)
+    timeline(run, start)
+    run.finish()
+
+
+def forked_skill(run):
+    skill = os.path.join(run.cwd, ".claude", "skills", "tally")
+    os.makedirs(skill, exist_ok=True)
+    open(os.path.join(skill, "SKILL.md"), "w").write(FORKED_SKILL)
+    run.start()
+    new = run.new()
+    start, _ = prompt_then(run, "/tally notes.txt", wait=5)
+    timeline(run, start, "typed /tally")
+    start, _ = prompt_then(run, "Use the tally skill on notes.txt.", wait=5)
+    timeline(run, start, "through the Skill tool")
+    run.finish()
+
+
+def subagent_cancel(run):
+    run.start()
+    run.new()
+    start, _ = prompt_then(run, "Start `ping -n 60 127.0.0.1` in the background with Bash's run_in_background, then start a background Explore subagent (run_in_background) to count the lines of every file here, and end your turn without waiting.")
+    run.client.pump(lambda: any(sid != run.session or u.get("sessionUpdate") == "subagent_spawned"
+                                for sid, u in run.client.session_updates[start:]), timeout=60)
+    print("  session/cancel at update #%d" % len(run.client.session_updates))
+    run.client.notify("session/cancel", {"sessionId": run.session})
+    run.client.pump(timeout=30)
+    timeline(run, start)
+    run.finish()
+
+
+def goal_claude(run):
+    run.start()
+    run.new()
+    print("  _session/goal advertised:", "_session/goal" in json.dumps(run.init), "/goal in commands:",
+          any(c.get("name") == "goal" for u in run.client.updates if u.get("sessionUpdate") == "available_commands_update"
+              for c in u.get("availableCommands") or []))
+    start, _ = prompt_then(run, "/goal Make notes.txt list three fruits", wait=20, timeout=600)
+    extension_bg(run, "_session/goal", {"sessionId": run.session, "action": "clear"}, "goal clear")
+    extension_bg(run, "_session/goal", {"sessionId": run.session, "action": "pause"}, "goal pause")
+    timeline(run, start)
+    run.finish()
+
+
+def bg_terminal(run):
+    run.start()
+    run.new()
+    start, _ = prompt_then(run, "Start `ping -n 60 127.0.0.1` as a background terminal and end your turn.", wait=5)
+    tasks = task_ids(run, start)
+    print("  tasks:", tasks)
+    stop_task(run, tasks[0] if tasks else "missing", "stop")
+    run.client.pump(timeout=5)
+    timeline(run, start)
+    run.finish()
+
+
+def subagent_codex(run):
+    run.start()
+    run.new()
+    start, _ = prompt_then(run, "Spawn a sub-agent to list the files here and report back.", wait=10)
+    timeline(run, start)
+    run.finish()
+
+
+def goal_codex(run):
+    run.start()
+    run.new()
+    start, _ = prompt_then(run, "/goal Make notes.txt list three fruits", wait=10, timeout=600)
+    for action in ("pause", "resume", "clear"):
+        extension_bg(run, "_session/goal", {"sessionId": run.session, "action": action}, "goal " + action)
+    run.client.pump(timeout=10)
+    timeline(run, start)
+    run.finish()
+
+
+SCENARIOS += ["bg-bash", "bg-stop", "subagent", "subagent-child", "subagent-background", "subagent-parallel",
+              "forked-skill", "subagent-cancel", "goal", "bg-terminal", "subagent-codex", "goal-codex"]
+RUNNERS.update({"bg-bash": bg_bash, "bg-stop": bg_stop, "subagent": subagent, "subagent-child": subagent_child,
+                "subagent-background": subagent_background, "subagent-parallel": subagent_parallel,
+                "forked-skill": forked_skill, "subagent-cancel": subagent_cancel, "goal": goal_claude,
+                "bg-terminal": bg_terminal, "subagent-codex": subagent_codex, "goal-codex": goal_codex})
+
 
 def main():
     args = sys.argv[1:]
@@ -389,12 +640,21 @@ def main():
         open(os.path.join(cwd, "notes.txt"), "w").write(NOTES)
         declare = DECLARATIONS[DECLARE_FOR[scenario]] if scenario in DECLARE_FOR else None
         run = Run(opts, agent, scenario, cwd, declare=declare)
-        if scenario == "limit":
-            limited = limited or limit(run)
-        elif scenario == "load":
-            load(run, limited)
-        else:
-            RUNNERS[scenario](run)
+        try:
+            if scenario == "limit":
+                limited = limited or limit(run)
+            elif scenario == "load":
+                load(run, limited)
+            else:
+                RUNNERS[scenario](run)
+        except SystemExit as stop:
+            # One scenario's failure doesn't end the batch.
+            print("[%s] FAILED: %s" % (scenario, stop))
+            if run.client:
+                acpclient.stop(run.client.child)
+    sys.stdout.flush()
+    # The readers' daemon threads can hang the interpreter's shutdown on Windows.
+    os._exit(0)
 
 
 if __name__ == "__main__":
