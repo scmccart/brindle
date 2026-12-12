@@ -4,7 +4,7 @@ Before starting:
 - Client protocol 4 and the checkpoint format are still unreleased. If a release has shipped protocol 4, stop and raise design decision 7: `AGENT_REPLY` and the question entry then need a new protocol version.
 - Re-check the claimed numbers: client message 77 and gaps G27 to G29 must still be free (`agents-air-session-management` claims 70 to 73, `agents-air-background-work` 74 to 76 and G25, G26). If either change has landed first, add its optional `thread` to `AGENT_REPLY` as it adds it to `AGENT_PERMISSION`.
 - The gaps G27, G28 and G29 are approved (2026-12-12).
-- Design open question 1 (Codex's secret answers) is open; task 1.8 waits on it.
+- Codex's secret answers are settled (decision 15, option (a)).
 - Never run `cargo fmt`: the repository isn't rustfmt-formatted.
 
 ## 1. Captures and shared contracts
@@ -16,7 +16,7 @@ Before starting:
 - [x] 1.5 Add `AGENT_REPLY` (77) to `brindle-remote-protocol`'s `client.rs`: `AgentReply { req, session, entry, reply }`, `Reply::{Submit { values }, Skip}` tagged by `action`, refused by name below protocol 4, and its row in the module's table. Verify with encode and decode cases, a transcript of both actions holding a value of every kind and of the refusal below protocol 4, and the fuzz case in `fuzz.rs`.
 - [x] 1.6 Add to `acp/forms.rs`: `RequestKind::Elicitation`, `Elicitation::{Form, Url, OtherMode, RequestScoped}`, `AskedForm`, `AskedProperty::{Known, Unknown}`, `Request::ElicitationAnswer { id, answer }` with `Answer::{Accept, Decline, Cancel}`, and `Refusal::{FormOnly, InvalidParams}` with their codes and messages. Verify `cargo test -p brindle --test architecture` passes.
 - [x] 1.7 Add the agent's own turn to `brindle-transcript` (design decision 14): `AgentTurn::{Idle, Running, Stopping}`, `Event::AgentTurn { state }` (kind name `agent_turn`), `Transcript::agent_turn`, set back to `Idle` by `Cleared`, carried by `replay` and in a page's session state when not `Idle`, with generators in `fuzz.rs`. Verify with unit tests that each state round-trips, `fold(replay(t)) == t` and the page laws hold with it, a clear sets it back to `Idle`, and new fixtures in `transcript/tests/fixtures/v4/` (each state) with no existing fixture changed.
-- [ ] 1.8 Placeholder, waiting on design open question 1 (Codex's secret answers, decision 15): once the user chooses, add what the choice needs here and in the tasks it touches (for option (a): a secret mark on the text field in `event.rs`, a value the log records without its text, `form::summary` reading `answered, hidden`, the reply path keeping it out of the log, a masked `TextInput` with its Design system row). Don't start it before the answer.
+- [ ] 1.8 Secret answers (decision 15): `Field.secret` in `event.rs` (omitted when false), `FormValue::Hidden`, `form::summary` reading `answered, hidden`, the v1 decoder reading `_meta.codex.isSecret`, and the core's reply path sending the value in `accept` while `Event::Replied` records `Hidden`; the masked `TextInput` (Input `type="password"`) is drawn in task 5.2. Verify with unit tests that a secret value never reaches the log, a checkpoint, or a replay, that the agent still receives it, and with a new fixture in `transcript/tests/fixtures/v4/`.
 
 ## 2. Pure code in the server
 

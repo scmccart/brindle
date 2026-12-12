@@ -270,9 +270,9 @@ Event::AgentTurn { state: AgentTurn }   // kind name `agent_turn`
 - **Wire.** `agent_turn` is a new event kind in the unreleased protocol 4, amended in place as decision 7 says, with fixtures under `transcript/tests/fixtures/v4/`, fuzz generators, and an `AGENT_TURN_EVENT` row in `acp/limits.rs`. An older protocol 4 client of the same unreleased series can't decode it, the accepted risk `agents-air-background-work` decision 14 names for its own events.
 - **`agents-air-background-work`** later feeds the same state from Claude: its autonomous turn (the `kind: Turn` task, its decision 7) makes `AgentTurn` `Running` while it runs and `Idle` at its end, and its stop is this decision's `session/cancel` (its decision 8). That change's design carries a cross-reference.
 
-### 15. Codex's secret answers (open question 1)
+### 15. Codex's secret answers (the user's decision, 2026-12-12)
 
-Codex marks a question `_meta.codex.isSecret` on its select and its note field (`false` in every capture). How Brindle treats a secret answer waits on the user (Open Questions). Until it is settled, the decoder reads the mark and nothing uses it, and task 1.8 holds the work.
+Codex marks a question `_meta.codex.isSecret` on its select and its note field (`false` in every capture). A field marked secret (`Field.secret: bool`, omitted when false) is drawn masked: its text box is shadcn's Input with `type="password"` (a `TextInput` that draws a bullet per character), and a secret select's choices are drawn as usual. Its value goes to the agent and nowhere else: the core writes it into the `accept` content, and the log's `QuestionOutcome::Answered` records the key with `FormValue::Hidden` instead of the value, so no checkpoint, replay, page, or other client ever holds it. `form::summary` reads `answered, hidden` for it. A draft in the zone keeps it only until the card collapses. The user's earlier rule (answers kept whole) stays for every field not marked secret.
 
 ### Design system
 
@@ -281,6 +281,7 @@ Codex marks a question `_meta.codex.isSecret` on its select and its note field (
 | The question card | Card, https://ui.shadcn.com/docs/components/card | none: content only, no header (a header's title is cut to one line, the message wraps in the legend) |
 | The message and the fields | Field (`FieldSet`, `FieldLegend`, `FieldLabel`, `FieldDescription`, `FieldError`), https://ui.shadcn.com/docs/components/field | none; `brindle-ui` builds the parts it lacks (only `FieldError` exists) |
 | A text field | Input, https://ui.shadcn.com/docs/components/input | none |
+| A secret field (Codex's `isSecret`) | Input (`type="password"`), https://ui.shadcn.com/docs/components/input | constraint: gpui has no password input, so a `TextInput` draws a bullet per character; the value is kept out of the log (decision 15) |
 | A number or integer field | Input (`type="number"`), https://ui.shadcn.com/docs/components/input | constraint: gpui has no number input, so a `TextInput` takes the number as text, with no stepper |
 | A `date` or `date-time` field | Date Picker, https://ui.shadcn.com/docs/components/date-picker | **approved gap, G29** (user, 2026-12-12): a text Input with the format as its placeholder and the format check, rather than a Calendar in a Popover (`brindle-ui` has no Calendar, and the adapters send no dates today) |
 | A boolean field | Checkbox in a Field, https://ui.shadcn.com/docs/components/checkbox | none |
@@ -327,12 +328,9 @@ Nothing to migrate: protocol 4 and the checkpoint format are unreleased and amen
 
 ## Open Questions
 
-1. **Codex's secret answers (decision 15).** Codex marks a question `_meta.codex.isSecret: true` when its answer is secret. The options:
-   - **(a), recommended:** draw the field masked (shadcn's Input with `type="password"`), keep its value out of the transcript so the summary reads `answered, hidden`, and send it to the agent only. This needs a secret mark on the text field in `brindle-transcript`, a value the log records without its text, a reply path that hands the value to the agent and never to the log, and a Design system row for the masked input.
-   - **(b):** keep it in full like other answers (the user's earlier rule that answers are kept whole), masked only while typing.
-
-Settled by the user on 2026-12-12:
+None. Settled by the user on 2026-12-12:
 1. **Patterns** are checked, as "The answer check" says.
 2. **Request-scoped elicitations** are refused with `-32601`, as before.
 3. **The gaps G27, G28 and G29** are approved.
 4. **The agent's own turn** after a late answer is handled in this change (decision 14).
+5. **Secret answers** are masked and kept out of the log (decision 15).
