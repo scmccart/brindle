@@ -412,6 +412,12 @@ impl<L: EventLoop> Core<L> {
                 self.client_agent_command(client, AgentCommand::retry(retry))
             }
             ToCore::AgentClear(clear) => self.client_agent_clear(client, clear),
+            // Routed to the session's reducer by `agents-form-elicitation`'s
+            // task 3.1; until then no question is ever held, so none waits.
+            ToCore::AgentReply(reply) => self.send_client(
+                client,
+                error(Some(reply.req), Some(reply.session), format!("entry {} isn't a question", reply.entry)),
+            ),
         }
     }
 

@@ -55,7 +55,8 @@ forms!(to_core_form, TO_CORE_FORMS, client::ToCore, "client::ToCore::":
     Reparent, SetLayout, SpawnAgent, AgentPrompt, AgentCancel, AgentPermission, AgentUnqueue,
     AgentResend, AgentRestart, AgentLogin, AgentFetch, AgentList, AgentChoose, AgentSetOption,
     AgentReadAttachment, AgentUploadBegin, AgentUploadChunk, AgentUploadEnd, AgentFindFiles,
-    AgentSetTitle, AgentDismissPlan, FindDirs, AgentRetry, AgentClear);
+    AgentSetTitle, AgentDismissPlan, FindDirs, AgentRetry, AgentClear, AgentReply);
+forms!(reply_form, REPLY_FORMS, client::Reply, "client::Reply::": Submit, Skip);
 forms!(suggestions_form, SUGGESTIONS_FORMS, client::Suggestions, "client::Suggestions::": On, Off);
 forms!(option_value_form, OPTION_VALUE_FORMS, client::OptionValue, "client::OptionValue::":
     Choice, Toggle);
@@ -236,6 +237,7 @@ fn expected_forms() -> Vec<&'static str> {
         PARTIAL_FORMS,
         DISMISS_FORMS,
         SUGGESTIONS_FORMS,
+        REPLY_FORMS,
     ]
     .concat()
 }
@@ -322,6 +324,9 @@ impl Step {
                 }
                 if let client::ToCore::AgentRestart(restart) = message {
                     forms.push(suggestions_form(&restart.suggestions));
+                }
+                if let client::ToCore::AgentReply(reply) = message {
+                    forms.push(reply_form(&reply.reply));
                 }
                 forms
             }
@@ -1672,7 +1677,149 @@ fn transcripts() -> Vec<Transcript> {
     .chain(plan_transcripts())
     .chain(air_transcripts())
     .chain(clear_transcripts())
+    .chain(reply_transcripts())
     .collect()
+}
+
+fn reply(req: u64, session: u32, entry: u64, reply: client::Reply) -> Step {
+    c(client::ToCore::AgentReply(client::AgentReply { req, session, entry, reply }))
+}
+
+/// A question of every field kind, asked for tool call `call_1`.
+fn question_entry() -> serde_json::Value {
+    json!({"type": "question", "call": "call_1", "message": "How should the project be set up?",
+        "form": {"title": "Project setup", "fields": [
+            {"key": "email", "title": "Email", "kind": "text", "format": "email", "required": true},
+            {"key": "ratio", "kind": "number", "minimum": 0, "maximum": 1},
+            {"key": "workers", "kind": "integer", "minimum": 1, "maximum": 10},
+            {"key": "tests", "kind": "boolean", "title": "Write tests"},
+            {"key": "question_0", "kind": "single", "title": "Database", "required": true,
+                "choices": [{"value": "PostgreSQL", "title": "PostgreSQL", "preview": "```sql\nselect 1;\n```"},
+                    {"value": "SQLite", "title": "SQLite"}],
+                "other": {"key": "question_0_custom", "title": "Other"}},
+            {"key": "question_1", "kind": "multi", "title": "Features", "max_items": 2,
+                "choices": [{"value": "auth", "title": "Auth"}, {"value": "billing", "title": "Billing"}]}]}})
+}
+
+/// Added by `agents-form-elicitation`, within protocol 4 before it
+/// shipped (its design decision 7).
+fn reply_transcripts() -> Vec<Transcript> {
+    vec![
+        Transcript {
+            name: "client-agent-reply",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 with questions: the agent asks a question of every field kind for a tool call and the turn blocks; an AGENT_REPLY submitting a value of every kind is refused for a missing required field, then answered OK and the question replied; a second question is skipped, and a reply to an answered question is refused.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4(),
+                c(client::ToCore::SpawnAgent(client::SpawnAgent {
+                    req: 1,
+                    command: "fake-acp-agent".into(),
+                    args: vec!["--script".into(), "/home/u/question.script".into()],
+                    cwd: Some("~/src".into()),
+                    env: BTreeMap::from([("HOME".into(), "/home/u".into())]),
+                    policy: Policy::Detach,
+                    profile: Some("Claude".into()),
+                    ..Default::default()
+                })),
+                spawned(1, 1, 5000),
+                transcript(1, vec![conversation("resume_and_load"), ready()]),
+                prompt(2, 1, "Set up the project"),
+                ok(2),
+                transcript(
+                    1,
+                    vec![
+                        added(1, text_entry("user", "Set up the project")),
+                        turn(json!({"turn": "working"})),
+                        added(
+                            2,
+                            json!({"type": "tool", "call": "call_1", "title": "AskUserQuestion", "kind": "other", "status": "pending"}),
+                        ),
+                        added(3, question_entry()),
+                        turn(json!({"turn": "blocked"})),
+                    ],
+                ),
+                reply(
+                    3,
+                    1,
+                    3,
+                    client::Reply::Submit {
+                        values: BTreeMap::from([("ratio".into(), json!(0.5))]),
+                    },
+                ),
+                error(Some(3), Some(1), "session 1: question 3: field `email` is required"),
+                reply(
+                    4,
+                    1,
+                    3,
+                    client::Reply::Submit {
+                        values: BTreeMap::from([
+                            ("email".into(), json!("ada@example.com")),
+                            ("ratio".into(), json!(0.5)),
+                            ("workers".into(), json!(4)),
+                            ("tests".into(), json!(true)),
+                            ("question_0_custom".into(), json!("Redis")),
+                            ("question_1".into(), json!(["billing", "auth"])),
+                        ]),
+                    },
+                ),
+                ok(4),
+                transcript(
+                    1,
+                    vec![
+                        json!({"event": "replied", "id": 3, "outcome": {"outcome": "answered", "values": {
+                            "email": {"kind": "text", "value": "ada@example.com"},
+                            "ratio": {"kind": "number", "value": 0.5},
+                            "workers": {"kind": "integer", "value": 4},
+                            "tests": {"kind": "boolean", "value": true},
+                            "question_0_custom": {"kind": "text", "value": "Redis"},
+                            "question_1": {"kind": "many", "value": ["billing", "auth"]}}}}),
+                        turn(json!({"turn": "working"})),
+                        added(4, json!({"type": "question", "message": "Anything else?",
+                            "form": {"fields": [{"key": "notes", "kind": "text"}]}})),
+                        turn(json!({"turn": "blocked"})),
+                    ],
+                ),
+                reply(5, 1, 4, client::Reply::Skip),
+                ok(5),
+                transcript(
+                    1,
+                    vec![
+                        json!({"event": "replied", "id": 4, "outcome": {"outcome": "skipped"}}),
+                        turn(json!({"turn": "working"})),
+                    ],
+                ),
+                reply(6, 1, 4, client::Reply::Skip),
+                error(Some(6), Some(1), "session 1: question 4 was already answered"),
+            ],
+        },
+        Transcript {
+            name: "client-agent-reply-old-client",
+            protocol: Protocol::Client3,
+            about: "A protocol 3 client sending AGENT_REPLY is refused.",
+            steps: vec![
+                c(client::ToCore::Hello(client::Hello {
+                    min: 1,
+                    max: 3,
+                    client_version: "0.5.0".into(),
+                    client_token: TOKEN.into(),
+                    ..Default::default()
+                })),
+                s(client::ToClient::Welcome(client::Welcome {
+                    protocol: 3,
+                    core_version: "0.6.0".into(),
+                    core_build: "e4a3".into(),
+                    pid: 4242,
+                    holder_protocols: vec![3],
+                    find_files: false,
+                    find_dirs: false,
+                    clear: false,
+                })),
+                reply(2, 2, 1, client::Reply::Skip),
+                error(Some(2), Some(2), "AGENT_REPLY needs client protocol 4"),
+            ],
+        },
+    ]
 }
 
 fn clear(req: u64, session: u32) -> Step {

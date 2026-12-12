@@ -2731,7 +2731,8 @@ impl Connection {
             | ToCore::AgentSetTitle(client::AgentSetTitle { req, .. })
             | ToCore::AgentDismissPlan(client::AgentDismissPlan { req, .. })
             | ToCore::AgentRetry(client::AgentRetry { req, .. })
-            | ToCore::AgentClear(client::AgentClear { req, .. }) => Some(*req),
+            | ToCore::AgentClear(client::AgentClear { req, .. })
+            | ToCore::AgentReply(client::AgentReply { req, .. }) => Some(*req),
             // No request id the link has to keep: no answer, or one the
             // management requests wait for themselves.
             ToCore::Hello(_)
@@ -3097,6 +3098,7 @@ fn session_of(message: &ToCore) -> Option<(SessionId, &'static str)> {
         | ToCore::AgentDismissPlan(_)
         | ToCore::AgentRetry(_)
         | ToCore::AgentClear(_)
+        | ToCore::AgentReply(_)
         | ToCore::Hello(_)
         | ToCore::Spawn(_)
         | ToCore::Attach(_)

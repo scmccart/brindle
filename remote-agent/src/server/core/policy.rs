@@ -935,6 +935,8 @@ pub(super) enum AgentRequest {
     Retry,
     /// `AGENT_CLEAR` (OpenSpec change `agents-clear-rename`).
     Clear,
+    /// `AGENT_REPLY` (OpenSpec change `agents-form-elicitation`).
+    Reply,
 }
 
 impl AgentRequest {
@@ -962,6 +964,7 @@ impl AgentRequest {
             Self::FindDirs => "FIND_DIRS",
             Self::Retry => "AGENT_RETRY",
             Self::Clear => "AGENT_CLEAR",
+            Self::Reply => "AGENT_REPLY",
         }
     }
 }
@@ -1074,6 +1077,9 @@ pub(super) fn agent_request(message: &ToCore) -> Option<Gated> {
         }
         ToCore::AgentClear(clear) => {
             gated(AgentRequest::Clear, Some(clear.req), Some(clear.session))
+        }
+        ToCore::AgentReply(reply) => {
+            gated(AgentRequest::Reply, Some(reply.req), Some(reply.session))
         }
     }
 }
@@ -1972,6 +1978,7 @@ mod tests {
             (AgentRequest::FindDirs, "FIND_DIRS needs client protocol 4"),
             (AgentRequest::Retry, "AGENT_RETRY needs client protocol 4"),
             (AgentRequest::Clear, "AGENT_CLEAR needs client protocol 4"),
+            (AgentRequest::Reply, "AGENT_REPLY needs client protocol 4"),
         ];
         for (request, text) in cases {
             for protocol in 1..AGENT_PROTOCOL {
@@ -2174,6 +2181,17 @@ mod tests {
                 }),
                 AgentRequest::Retry,
                 Some(8),
+                Some(9),
+            ),
+            (
+                ToCore::AgentReply(client::AgentReply {
+                    req: 10,
+                    session: 9,
+                    entry: 6,
+                    reply: client::Reply::Skip,
+                }),
+                AgentRequest::Reply,
+                Some(10),
                 Some(9),
             ),
         ];
