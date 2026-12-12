@@ -16,6 +16,15 @@
 //! (`process R3`) and within [`READ_TIME`], and is `process R8`'s stated
 //! exception, as the searches are.
 //!
+//! Copilot's read (OpenSpec change `agents-usage-copilot`, decisions 4 and
+//! 5) goes forward instead: the session's `events.jsonl`
+//! ([`copilot::copilot_session_file`]) is read from where the last read
+//! stopped, its kept [`copilot::Cursor`] (memory only, so a new core reads
+//! from the start), in [`copilot::CHUNK`]s, up to the length it had when
+//! opened, [`copilot::MAX_READ`] or [`READ_TIME`]. A read that stopped
+//! short is behind: nothing is stepped, and the session's next read starts
+//! at once, so a sum of part of the file never reaches the conversation.
+//!
 //! [`Output::read`]: crate::acp::reduce::Output::read
 
 use std::collections::BTreeMap;
@@ -32,6 +41,7 @@ use brindle_transcript::MAX_PATH;
 
 use super::{Core, dirs, log};
 use crate::acp::reduce::{FilesHome, Input, ReadRequest};
+use crate::agent_files::copilot::{self, Cursor};
 use crate::agent_files::{Source, codex};
 use crate::server::event_loop::EventLoop;
 use crate::server::platform;
@@ -42,12 +52,14 @@ use crate::server::platform;
 /// blocks isn't cut short, as with the searches.
 pub(super) const READ_TIME: Duration = Duration::from_secs(1);
 
-/// An agent session's reads: the one running or waiting, and the path the
-/// last one found. Memory only.
+/// An agent session's reads: the one running or waiting, the path the
+/// last one found (Codex's), and where the last one stopped (Copilot's).
+/// Memory only.
 #[derive(Debug, Default)]
 pub(super) struct Reads {
     state: ReadState,
     found: Option<PathBuf>,
+    cursor: Option<Cursor>,
 }
 
 #[derive(Debug, Default)]
@@ -63,14 +75,25 @@ enum ReadState {
 /// What a read found.
 #[derive(Debug)]
 enum Outcome {
-    /// The newest `token_count` record's entry for the conversation.
+    /// The source's entry for the conversation: the newest `token_count`
+    /// record's (Codex), or the sums of every usage record (Copilot).
     Found(Map<String, Value>),
     /// The rollout's tail holds no record with limits.
     NoLimits,
-    /// No rollout of the session in the folders looked in.
+    /// Copilot's log, read to its end, holds no usage record yet.
+    NoRecords,
+    /// Copilot's log was read only in part ([`copilot::MAX_READ`] or
+    /// [`READ_TIME`]): the next read goes on at once, nothing stepped.
+    Behind,
+    /// No file of the session: no rollout in the folders looked in, no
+    /// `events.jsonl` in its folder.
     NoFile,
-    /// No folder to look in: no home, nor an absolute `CODEX_HOME`.
+    /// No folder to look in: no home, nor an absolute `CODEX_HOME` or
+    /// `COPILOT_HOME`.
     NoHome,
+    /// The session id isn't a single file name, so it names no log in
+    /// Copilot's folder: nothing is opened.
+    BadId,
     /// The walk ran past [`READ_TIME`] (`process R8`): what it found, if
     /// anything, is kept and tried first next time, unread.
     TimedOut,
@@ -84,6 +107,7 @@ struct Done {
     id: SessionId,
     request: ReadRequest,
     path: Option<PathBuf>,
+    cursor: Option<Cursor>,
     outcome: Outcome,
 }
 
@@ -101,8 +125,10 @@ impl Default for Reader {
 }
 
 /// Where each source keeps its files for an agent started with `env`
-/// (decision 7): resolved at its spawn and each restart. A source with no
-/// folder (a relative `CODEX_HOME`, no home), or one whose path isn't
+/// (decision 7): resolved at its spawn and each restart, Codex's sessions
+/// folder and Copilot's home (`agents-usage-copilot`, decision 3). A
+/// source with no folder (a relative `CODEX_HOME` or `COPILOT_HOME`, no
+/// home), or one whose path isn't
 /// UTF-8 or is past [`MAX_PATH`], is left out, and its files aren't read;
 /// the last two are logged.
 pub(super) fn files_homes(env: &BTreeMap<String, String>) -> BTreeMap<Source, String> {
@@ -178,6 +204,8 @@ impl<L: EventLoop> Core<L> {
             Some(FilesHome::Unresolved) | None => source.home(&BTreeMap::new(), own_home.as_deref()),
         };
         let found = agent.reads.found.clone();
+        // Moved to the worker and back: one read runs per session.
+        let cursor = agent.reads.cursor.take();
         let session = request.session.clone();
         let sender = self.reader.sender.clone();
         let waker = self.ev.waker();
@@ -185,10 +213,19 @@ impl<L: EventLoop> Core<L> {
         let worker = std::thread::Builder::new().name("agent-files".into()).spawn(move || {
             let deadline = Instant::now() + READ_TIME;
             let expired = || Instant::now() >= deadline;
-            let (path, outcome) =
-                catch_unwind(AssertUnwindSafe(|| read(source, home.as_deref(), found, &session, expired)))
-                    .unwrap_or((None, Outcome::Panicked));
-            let done = Done { id, request: job, path, outcome };
+            let home = home.as_deref();
+            let (path, cursor, outcome) = catch_unwind(AssertUnwindSafe(|| match source {
+                Source::Codex => {
+                    let (path, outcome) = read_codex(home, found, &session, expired);
+                    (path, None, outcome)
+                }
+                Source::Copilot => {
+                    let (cursor, outcome) = read_copilot(home, cursor, &session, copilot::MAX_READ, expired);
+                    (None, cursor, outcome)
+                }
+            }))
+            .unwrap_or((None, None, Outcome::Panicked));
+            let done = Done { id, request: job, path, cursor, outcome };
             // A core that went has nothing to step.
             if sender.send(done).is_ok() {
                 let _ = waker.wake();
@@ -213,13 +250,18 @@ impl<L: EventLoop> Core<L> {
         while let Ok(done) = self.reader.done.try_recv() {
             ended = true;
             self.finder.free_place();
-            let Done { id, request, path, outcome } = done;
+            let Done { id, request, path, cursor, outcome } = done;
             let Some(agent) = self.sessions.get_mut(&id).and_then(|session| session.agent()) else {
                 continue;
             };
             agent.reads.found = path;
+            agent.reads.cursor = cursor;
+            let behind = matches!(outcome, Outcome::Behind);
             agent.reads.state = match std::mem::take(&mut agent.reads.state) {
                 ReadState::Running { pending: Some(next) } | ReadState::Waiting(next) => ReadState::Waiting(next),
+                // A read that is behind goes on at once, as the pending one
+                // (`agents-usage-copilot`, decision 4).
+                ReadState::Running { pending: None } | ReadState::Idle if behind => ReadState::Waiting(request.clone()),
                 ReadState::Running { pending: None } | ReadState::Idle => ReadState::Idle,
             };
             let source = request.source.key();
@@ -235,8 +277,12 @@ impl<L: EventLoop> Core<L> {
                     );
                 }
                 Outcome::NoLimits => log!("session {id}: its {source} files hold no limits yet"),
+                Outcome::NoRecords => log!("session {id}: its {source} files hold no usage record yet"),
+                // Read on at once: not a line per megabyte.
+                Outcome::Behind => {}
                 Outcome::NoFile => log!("session {id}: no {source} file of its conversation was found"),
                 Outcome::NoHome => log!("session {id}: there is no folder to read its {source} files in"),
+                Outcome::BadId => log!("session {id}: its ACP session id names no {source} file; none is read"),
                 Outcome::TimedOut => log!(
                     "session {id}: the read of its {source} files ran past {} ms; the next one goes on",
                     READ_TIME.as_millis()
@@ -251,64 +297,116 @@ impl<L: EventLoop> Core<L> {
     }
 }
 
-/// The read, on the worker: the newest rollout of the session in the kept
-/// path's folder, listed again so a newer one there wins (decision 3),
-/// else the one the walk finds; then its tail. Within [`dirs::DIR_ENTRIES`]
-/// names in all, and only until `expired()` says the time is up
-/// ([`READ_TIME`]): no folder is listed nor tail read past it. Returns the
-/// path found, for next time.
-fn read(
-    source: Source,
+/// Codex's read, on the worker: the newest rollout of the session in the
+/// kept path's folder, listed again so a newer one there wins (decision
+/// 3), else the one the walk finds; then its tail. Within
+/// [`dirs::DIR_ENTRIES`] names in all, and only until `expired()` says the
+/// time is up ([`READ_TIME`]): no folder is listed nor tail read past it.
+/// Returns the path found, for next time.
+fn read_codex(
     home: Option<&Path>,
     found: Option<PathBuf>,
     session: &str,
     mut expired: impl FnMut() -> bool,
 ) -> (Option<PathBuf>, Outcome) {
-    match source {
-        Source::Codex => {
-            let Some(sessions) = home else {
-                return (None, Outcome::NoHome);
+    let Some(sessions) = home else {
+        return (None, Outcome::NoHome);
+    };
+    let mut timed_out = false;
+    let mut list = |dir: &Path, limit: usize| {
+        if expired() {
+            timed_out = true;
+            return Vec::new();
+        }
+        names(dir, limit)
+    };
+    let mut left = dirs::DIR_ENTRIES;
+    let kept = found.filter(|path| path.starts_with(sessions)).and_then(|path| {
+        let dir = path.parent()?;
+        let listed = list(dir, left);
+        left = left.saturating_sub(listed.len());
+        codex::newest_rollout(listed.iter().map(String::as_str), session).map(|name| dir.join(name))
+    });
+    let path = kept.or_else(|| {
+        codex::find_rollout(session, left, |dir, limit| list(&sessions.join(dir), limit))
+            .map(|relative| sessions.join(relative))
+    });
+    let Some(path) = path else {
+        return (None, if timed_out { Outcome::TimedOut } else { Outcome::NoFile });
+    };
+    if timed_out || expired() {
+        return (Some(path), Outcome::TimedOut);
+    }
+    match tail(&path) {
+        Ok((bytes, from_start)) => {
+            let outcome = match codex::newest_limits(&bytes, from_start) {
+                codex::Scan::Found { rate_limits, timestamp } => Outcome::Found(codex::entry(rate_limits, timestamp)),
+                codex::Scan::NotFound => Outcome::NoLimits,
             };
-            let mut timed_out = false;
-            let mut list = |dir: &Path, limit: usize| {
-                if expired() {
-                    timed_out = true;
-                    return Vec::new();
-                }
-                names(dir, limit)
-            };
-            let mut left = dirs::DIR_ENTRIES;
-            let kept = found.filter(|path| path.starts_with(sessions)).and_then(|path| {
-                let dir = path.parent()?;
-                let listed = list(dir, left);
-                left = left.saturating_sub(listed.len());
-                codex::newest_rollout(listed.iter().map(String::as_str), session).map(|name| dir.join(name))
-            });
-            let path = kept.or_else(|| {
-                codex::find_rollout(session, left, |dir, limit| list(&sessions.join(dir), limit))
-                    .map(|relative| sessions.join(relative))
-            });
-            let Some(path) = path else {
-                return (None, if timed_out { Outcome::TimedOut } else { Outcome::NoFile });
-            };
-            if timed_out || expired() {
-                return (Some(path), Outcome::TimedOut);
-            }
-            match tail(&path) {
-                Ok((bytes, from_start)) => {
-                    let outcome = match codex::newest_limits(&bytes, from_start) {
-                        codex::Scan::Found { rate_limits, timestamp } => {
-                            Outcome::Found(source.entry(rate_limits, timestamp))
-                        }
-                        codex::Scan::NotFound => Outcome::NoLimits,
-                    };
-                    (Some(path), outcome)
-                }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => (None, Outcome::NoFile),
-                Err(error) => (None, Outcome::Failed(error.kind())),
-            }
+            (Some(path), outcome)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (None, Outcome::NoFile),
+        Err(error) => (None, Outcome::Failed(error.kind())),
+    }
+}
+
+/// Copilot's read, on the worker (`agents-usage-copilot`, decision 4): the
+/// session's `events.jsonl` in Copilot's `home`, from where `kept` stopped
+/// while it is the same file and hasn't shrunk, else from its start, up to
+/// the length it had when opened, `max_read` bytes, or until `expired()`
+/// after a chunk ([`READ_TIME`]), whichever comes first. Returns the
+/// cursor to go on from: the one it stopped at, the kept one when the read
+/// failed, none when there is no file.
+fn read_copilot(
+    home: Option<&Path>,
+    kept: Option<Cursor>,
+    session: &str,
+    max_read: u64,
+    mut expired: impl FnMut() -> bool,
+) -> (Option<Cursor>, Outcome) {
+    let Some(home) = home else {
+        return (None, Outcome::NoHome);
+    };
+    let Some(path) = copilot::copilot_session_file(home, session) else {
+        return (None, Outcome::BadId);
+    };
+    let opened = File::open(&path).and_then(|file| Ok((file.metadata()?.len(), file)));
+    let (len, mut file) = match opened {
+        Ok(opened) => opened,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return (None, Outcome::NoFile),
+        Err(error) => return (kept, Outcome::Failed(error.kind())),
+    };
+    let mut cursor = Cursor::resume(kept, &path, len);
+    if let Err(error) = file.seek(SeekFrom::Start(cursor.offset)) {
+        return (Some(cursor), Outcome::Failed(error.kind()));
+    }
+    let stop = len.min(cursor.offset.saturating_add(max_read));
+    let mut chunk = vec![0; copilot::CHUNK];
+    while cursor.offset < stop {
+        let want = usize::try_from(stop - cursor.offset).map_or(copilot::CHUNK, |left| left.min(copilot::CHUNK));
+        let read = match file.read(&mut chunk[..want]) {
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return (Some(cursor), Outcome::Failed(error.kind())),
+        };
+        // Shorter than when opened: the next read finds it so, and starts
+        // over.
+        if read == 0 {
+            break;
+        }
+        cursor.feed(&chunk[..read]);
+        if expired() {
+            break;
         }
     }
+    let outcome = if cursor.offset < len {
+        Outcome::Behind
+    } else if cursor.scanner.sums().records == 0 {
+        Outcome::NoRecords
+    } else {
+        Outcome::Found(cursor.scanner.sums().entry())
+    };
+    (Some(cursor), outcome)
 }
 
 /// At most `limit` names in `dir`, those that are UTF-8; none when it
@@ -356,7 +454,7 @@ mod tests {
         let temp = TempDir::new("agent-files-read");
         let sessions = temp.path().join("sessions");
         let path = write_rollout(&sessions, "2026/12/11", C1);
-        let (found, outcome) = read(Source::Codex, Some(&sessions), None, ID, never);
+        let (found, outcome) = read_codex(Some(&sessions), None, ID, never);
         assert_eq!(found.as_deref(), Some(path.as_path()));
         let Outcome::Found(entry) = outcome else {
             panic!("found nothing: {outcome:?}");
@@ -364,10 +462,10 @@ mod tests {
         assert_eq!(entry["timestamp"], "2026-12-11T14:23:10.029Z");
         assert_eq!(entry["rate_limits"]["plan_type"], "free");
         // The kept path is used; one that is no longer the session's isn't.
-        let (again, _) = read(Source::Codex, Some(&sessions), found, ID, never);
+        let (again, _) = read_codex(Some(&sessions), found, ID, never);
         assert_eq!(again.as_deref(), Some(path.as_path()));
         let other = sessions.join("elsewhere.jsonl");
-        let (walked, _) = read(Source::Codex, Some(&sessions), Some(other), ID, never);
+        let (walked, _) = read_codex(Some(&sessions), Some(other), ID, never);
         assert_eq!(walked.as_deref(), Some(path.as_path()));
     }
 
@@ -375,10 +473,10 @@ mod tests {
     fn no_file_no_record_and_no_home_are_ordinary_outcomes() {
         let temp = TempDir::new("agent-files-none");
         let sessions = temp.path().join("sessions");
-        assert!(matches!(read(Source::Codex, Some(&sessions), None, ID, never), (None, Outcome::NoFile)));
-        assert!(matches!(read(Source::Codex, None, None, ID, never), (None, Outcome::NoHome)));
+        assert!(matches!(read_codex(Some(&sessions), None, ID, never), (None, Outcome::NoFile)));
+        assert!(matches!(read_codex(None, None, ID, never), (None, Outcome::NoHome)));
         write_rollout(&sessions, "2026/12/11", "{\"type\":\"session_meta\"}\n");
-        assert!(matches!(read(Source::Codex, Some(&sessions), None, ID, never), (Some(_), Outcome::NoLimits)));
+        assert!(matches!(read_codex(Some(&sessions), None, ID, never), (Some(_), Outcome::NoLimits)));
     }
 
     #[test]
@@ -393,7 +491,7 @@ mod tests {
         assert_eq!(bytes.len() as u64, codex::TAIL);
         assert!(!from_start);
         // The older record is out of reach; the newer one found.
-        let (_, outcome) = read(Source::Codex, Some(&sessions), None, ID, never);
+        let (_, outcome) = read_codex(Some(&sessions), None, ID, never);
         let Outcome::Found(entry) = outcome else {
             panic!("found nothing: {outcome:?}");
         };
@@ -415,9 +513,113 @@ mod tests {
         // A relative one names no folder: none, not the core's own home.
         env.insert("CODEX_HOME".to_owned(), "codex".to_owned());
         assert_eq!(files_homes(&env).get(&Source::Codex), None);
+        // Copilot's home beside it (`agents-usage-copilot`, decision 3).
+        #[cfg(unix)]
+        let copilot_home = "/srv/copilot";
+        #[cfg(windows)]
+        let copilot_home = r"C:\copilot";
+        env.insert("COPILOT_HOME".to_owned(), copilot_home.to_owned());
+        assert_eq!(files_homes(&env).get(&Source::Copilot), Some(&copilot_home.to_owned()));
+        env.insert("COPILOT_HOME".to_owned(), "copilot".to_owned());
+        assert_eq!(files_homes(&env).get(&Source::Copilot), None);
     }
 
-    /// A clock whose time is never up.
+    const COPILOT_ID: &str = "00000000-0000-4000-8000-000000000001";
+    const P1: &str = include_str!("../../../tests/fixtures/agent-files/copilot/copilot-1.0.124-usage-records.jsonl");
+
+    /// Copilot's home in `temp`, and the session's log path in it.
+    fn copilot_log(temp: &TempDir) -> (PathBuf, PathBuf) {
+        let home = temp.path().join(".copilot");
+        let dir = home.join("session-state").join(COPILOT_ID);
+        fs::create_dir_all(&dir).expect("the session's folder");
+        (home, dir.join("events.jsonl"))
+    }
+
+    fn append(path: &Path, text: &str) {
+        use std::io::Write as _;
+        let mut file = fs::OpenOptions::new().create(true).append(true).open(path).expect("the log");
+        file.write_all(text.as_bytes()).expect("written");
+    }
+
+    fn found_entry(outcome: &Outcome) -> &Map<String, Value> {
+        match outcome {
+            Outcome::Found(entry) => entry,
+            other => panic!("found nothing: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn copilots_log_is_read_forward_from_where_it_stopped() {
+        let temp = TempDir::new("agent-files-copilot");
+        let (home, log) = copilot_log(&temp);
+        let mut lines = P1.lines().map(|line| format!("{line}\n"));
+        append(&log, "{\"type\":\"session.start\",\"data\":{}}\n");
+        let (cursor, outcome) = read_copilot(Some(&home), None, COPILOT_ID, copilot::MAX_READ, never);
+        assert!(matches!(outcome, Outcome::NoRecords), "{outcome:?}");
+        append(&log, &lines.next().unwrap_or_default());
+        append(&log, &lines.next().unwrap_or_default());
+        let (cursor, outcome) = read_copilot(Some(&home), cursor, COPILOT_ID, copilot::MAX_READ, never);
+        assert_eq!(found_entry(&outcome)["credits_nano"], 208_996_000);
+        assert_eq!(found_entry(&outcome)["records"], 2);
+        // Nothing new: the same sums, read from the end.
+        let at = cursor.as_ref().map(|cursor| cursor.offset);
+        let (cursor, outcome) = read_copilot(Some(&home), cursor, COPILOT_ID, copilot::MAX_READ, never);
+        assert_eq!(cursor.as_ref().map(|cursor| cursor.offset), at);
+        assert_eq!(found_entry(&outcome)["records"], 2);
+        // A third record half written, then finished: counted once.
+        let third = lines.next().unwrap_or_default();
+        let (head, tail) = third.split_at(100);
+        append(&log, head);
+        let (cursor, outcome) = read_copilot(Some(&home), cursor, COPILOT_ID, copilot::MAX_READ, never);
+        assert_eq!(found_entry(&outcome)["records"], 2);
+        append(&log, tail);
+        let (cursor, outcome) = read_copilot(Some(&home), cursor, COPILOT_ID, copilot::MAX_READ, never);
+        assert_eq!(found_entry(&outcome)["credits_nano"], 230_286_000);
+        assert_eq!(found_entry(&outcome)["records"], 3);
+        // Replaced by a shorter file: over, from its start.
+        let first = P1.lines().next().unwrap_or_default();
+        fs::write(&log, format!("{first}\n")).expect("replaced");
+        let (_, outcome) = read_copilot(Some(&home), cursor, COPILOT_ID, copilot::MAX_READ, never);
+        assert_eq!(found_entry(&outcome)["credits_nano"], 179_850_000);
+        assert_eq!(found_entry(&outcome)["records"], 1);
+    }
+
+    #[test]
+    fn a_long_copilot_log_is_read_in_parts_and_summed_whole() {
+        let temp = TempDir::new("agent-files-copilot-long");
+        let (home, log) = copilot_log(&temp);
+        let filler = format!("{{\"type\":\"tool.output\",\"pad\":\"{}\"}}\n", "x".repeat(1000));
+        let text = P1.lines().map(|line| format!("{line}\n{}", filler.repeat(3))).collect::<String>();
+        append(&log, &text);
+        let len = text.len() as u64;
+        // A read of a third of it at most: behind, twice, then the whole.
+        let part = len / 3 + 1;
+        let (cursor, outcome) = read_copilot(Some(&home), None, COPILOT_ID, part, never);
+        assert!(matches!(outcome, Outcome::Behind), "{outcome:?}");
+        let (cursor, outcome) = read_copilot(Some(&home), cursor, COPILOT_ID, part, never);
+        assert!(matches!(outcome, Outcome::Behind), "{outcome:?}");
+        let (cursor, outcome) = read_copilot(Some(&home), cursor, COPILOT_ID, part, never);
+        assert_eq!(found_entry(&outcome)["credits_nano"], 230_286_000);
+        assert_eq!(cursor.map(|cursor| cursor.offset), Some(len));
+        // Time up after the first chunk: behind, but a chunk read.
+        let (cursor, outcome) = read_copilot(Some(&home), None, COPILOT_ID, copilot::MAX_READ, || true);
+        let big = copilot::CHUNK as u64;
+        if len > big {
+            assert!(matches!(outcome, Outcome::Behind), "{outcome:?}");
+        }
+        assert_eq!(cursor.map(|cursor| cursor.offset), Some(len.min(big)));
+    }
+
+    #[test]
+    fn copilots_ordinary_outcomes() {
+        let temp = TempDir::new("agent-files-copilot-none");
+        let (home, _) = copilot_log(&temp);
+        assert!(matches!(read_copilot(None, None, COPILOT_ID, copilot::MAX_READ, never), (None, Outcome::NoHome)));
+        assert!(matches!(read_copilot(Some(&home), None, COPILOT_ID, copilot::MAX_READ, never), (None, Outcome::NoFile)));
+        for id in ["../x", "..", "", "a/b"] {
+            assert!(matches!(read_copilot(Some(&home), None, id, copilot::MAX_READ, never), (None, Outcome::BadId)), "{id}");
+        }
+    }
     fn never() -> bool {
         false
     }
@@ -428,9 +630,9 @@ mod tests {
         let sessions = temp.path().join("sessions");
         let path = write_rollout(&sessions, "2026/12/11", C1);
         // Up before the first folder: nothing listed, nothing read.
-        assert!(matches!(read(Source::Codex, Some(&sessions), None, ID, || true), (None, Outcome::TimedOut)));
+        assert!(matches!(read_codex(Some(&sessions), None, ID, || true), (None, Outcome::TimedOut)));
         let kept = Some(path.clone());
-        assert!(matches!(read(Source::Codex, Some(&sessions), kept, ID, || true), (None, Outcome::TimedOut)));
+        assert!(matches!(read_codex(Some(&sessions), kept, ID, || true), (None, Outcome::TimedOut)));
         // Up once the file is found (after the kept path's folder is
         // listed): the path is kept for next time, its tail unread.
         let mut asked = 0;
@@ -438,11 +640,11 @@ mod tests {
             asked += 1;
             asked > 1
         };
-        let (found, outcome) = read(Source::Codex, Some(&sessions), Some(path.clone()), ID, up_after_one);
+        let (found, outcome) = read_codex(Some(&sessions), Some(path.clone()), ID, up_after_one);
         assert_eq!(found.as_deref(), Some(path.as_path()));
         assert!(matches!(outcome, Outcome::TimedOut), "{outcome:?}");
         // The same walk with time left reads it.
-        assert!(matches!(read(Source::Codex, Some(&sessions), found, ID, never), (Some(_), Outcome::Found(_))));
+        assert!(matches!(read_codex(Some(&sessions), found, ID, never), (Some(_), Outcome::Found(_))));
     }
 
     #[test]
@@ -452,7 +654,7 @@ mod tests {
         let older = write_rollout(&sessions, "2026/12/11", "{\"type\":\"session_meta\"}\n");
         let newer = older.with_file_name(format!("rollout-2026-12-11T10-00-00-{ID}.jsonl"));
         fs::write(&newer, C1).expect("the newer rollout");
-        let (found, outcome) = read(Source::Codex, Some(&sessions), Some(older), ID, never);
+        let (found, outcome) = read_codex(Some(&sessions), Some(older), ID, never);
         assert_eq!(found.as_deref(), Some(newer.as_path()));
         assert!(matches!(outcome, Outcome::Found(_)), "{outcome:?}");
     }
@@ -528,6 +730,47 @@ mod tests {
             // The relative `CODEX_HOME` read nothing, not the core's home.
             let done = core.reader.done.recv_timeout(Duration::from_secs(10)).expect("the read ends");
             assert!(matches!(done.outcome, Outcome::NoHome), "{:?}", done.outcome);
+        }
+
+        /// `agents-usage-copilot`, decision 4: a read that is behind keeps
+        /// its cursor and goes on at once, stepping nothing; one that
+        /// reached the end leaves the session idle.
+        #[test]
+        fn a_read_behind_goes_on_at_once() {
+            let temp = TempDir::new("agent-files-behind");
+            let mut core = core_with_agent(&temp);
+            let request = ReadRequest {
+                source: Source::Copilot,
+                session: COPILOT_ID.into(),
+            };
+            let cursor = Cursor::new(temp.0.join("events.jsonl"));
+            let ended = |outcome, cursor| Done {
+                id: SESSION,
+                request: request.clone(),
+                path: None,
+                cursor,
+                outcome,
+            };
+            // As a running read's place is taken.
+            assert!(core.finder.take_place());
+            if let Some(agent) = core.sessions.get_mut(&SESSION).and_then(|session| session.agent()) {
+                agent.reads.state = ReadState::Running { pending: None };
+            }
+            core.reader.sender.send(ended(Outcome::Behind, Some(cursor.clone()))).expect("sent");
+            core.take_reads();
+            // Started again: running, the cursor moved to the worker.
+            assert!(matches!(state(&mut core), ReadState::Running { pending: None }), "{:?}", state(&mut core));
+            // The agent's environment names no home, so Copilot's read
+            // finds none; whatever it finds, it ends.
+            let done = core.reader.done.recv_timeout(Duration::from_secs(10)).expect("the read ends");
+            assert_eq!(done.request, request);
+            assert!(!matches!(done.outcome, Outcome::Panicked), "{:?}", done.outcome);
+            // A read that found its sums leaves the session idle.
+            core.reader.sender.send(ended(Outcome::NoRecords, Some(cursor))).expect("sent");
+            core.take_reads();
+            assert!(matches!(state(&mut core), ReadState::Idle), "{:?}", state(&mut core));
+            let agent = core.sessions.get_mut(&SESSION).and_then(|session| session.agent());
+            assert!(agent.is_some_and(|agent| agent.reads.cursor.is_some()), "the cursor is kept");
         }
     }
 }

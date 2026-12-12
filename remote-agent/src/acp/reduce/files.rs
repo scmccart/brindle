@@ -172,6 +172,40 @@ mod tests {
         assert_eq!(agent.feed(&result(resume, json!({}))).read, read("s1"));
     }
 
+    /// `agents-usage-copilot`: Copilot asks for its own reads, ready and at
+    /// each turn's end, and a continue by `session/load` asks once loaded,
+    /// before any prompt.
+    #[test]
+    fn a_copilot_agent_asks_when_ready_at_each_turns_end_and_once_loaded() {
+        let copilot = |session: &str| {
+            Some(ReadRequest {
+                source: Source::Copilot,
+                session: session.into(),
+            })
+        };
+        let (mut agent, ready) = ready_named("Copilot", load_only());
+        assert_eq!(ready.read, copilot("s1"));
+        let id = agent.turn("hi");
+        assert_eq!(agent.end(id, "end_turn").read, copilot("s1"));
+        agent.exit();
+        let init = agent.restart();
+        agent.feed(&result(
+            init,
+            json!({"protocolVersion": 1, "agentCapabilities": load_only(),
+                   "agentInfo": {"name": "Copilot", "title": "Copilot", "version": "1.0.124"}}),
+        ));
+        let load = agent.load_id();
+        assert_eq!(agent.feed(&result(load, json!({}))).read, copilot("s1"));
+        // Its sums join the conversation under `copilot`.
+        let sums = object(json!({"credits_nano": 1_250_000_000_u64, "cost": 1.33, "records": 2}));
+        let out = agent.step(Input::Files {
+            source: Source::Copilot,
+            session: "s1",
+            value: sums,
+        });
+        assert_eq!(conversation(&out).details.files["copilot"]["credits_nano"], 1_250_000_000_u64);
+    }
+
     #[test]
     fn another_agent_never_asks() {
         let (mut agent, ready) = ready_named("Fake Agent", json!({}));

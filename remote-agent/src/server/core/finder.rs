@@ -21,8 +21,10 @@
 //!
 //! The reads of an agent's own files (OpenSpec change `agents-usage-codex`,
 //! `agent_files.rs`: Codex's rollout, found within `dirs::DIR_ENTRIES`
-//! names and read at most 1 MiB from its end) take the same places
-//! ([`Finder::take_place`]), and wait for one when all are taken.
+//! names and read at most 1 MiB from its end; and Copilot's event log,
+//! `agents-usage-copilot`, read forward from where the last read stopped,
+//! at most 64 MiB a read) take the same places ([`Finder::take_place`]),
+//! and wait for one when all are taken.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};

@@ -3081,13 +3081,33 @@ mod tests {
         assert_eq!(none.round_trip().files_home(Source::Codex), FilesHome::Resolved(None));
     }
 
+    /// `agents-usage-copilot`, decision 3: Copilot's home is a key of the
+    /// same map, and a Copilot agent its source.
+    #[test]
+    fn copilots_home_and_source_round_trip() {
+        let mut agent = Agent::new();
+        agent.s.set_files_home(
+            [(Source::Codex, "/home/u/.codex/sessions".to_owned()), (Source::Copilot, "/home/u/.copilot".to_owned())].into(),
+        );
+        agent.step(Input::Spawned);
+        agent.feed(&result(1, json!({"protocolVersion": 1,
+            "agentInfo": {"name": "Copilot", "title": "Copilot", "version": "1.0.124"}})));
+        agent.feed(&result(2, json!({"sessionId": "00000000-0000-4000-8000-000000000001"})));
+        let (state, _) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        assert_eq!(state["files_source"], json!("copilot"));
+        assert_eq!(state["files_home"], json!({"codex": "/home/u/.codex/sessions", "copilot": "/home/u/.copilot"}));
+        let back = agent.round_trip();
+        assert_eq!(back, agent.s);
+        assert_eq!(back.files_home(Source::Copilot), FilesHome::Resolved(Some("/home/u/.copilot")));
+    }
+
     #[test]
     fn a_source_a_newer_core_wrote_reads_as_none_and_a_bad_one_doesnt_read() {
         let agent = codex_agent();
         let (good, partial) = state_of(&encode(&agent.s).expect("it fits").bytes);
         let mut state = good.clone();
-        state["files_source"] = json!("copilot");
-        state["files_home"] = json!({"codex": "/c", "copilot": "/p"});
+        state["files_source"] = json!("gemini");
+        state["files_home"] = json!({"codex": "/c", "gemini": "/g"});
         let decoded = decode(&rebuild(&state, &partial), agent.now).expect("it reads");
         assert_eq!(decoded.files_source, None);
         assert_eq!(decoded.files_home, Some([(Source::Codex, "/c".to_owned())].into()));
