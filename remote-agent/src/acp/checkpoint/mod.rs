@@ -55,7 +55,7 @@
 //! | --- | --- |
 //! | `events` | always |
 //! | `lines` and the partial's bytes | always; the bytes as a delta (below) |
-//! | `tool_epoch`, `acp`, `cwd`, `version`, `phase`, `rpc`, `run`, `bad_lines`, `lists`, `chose`, `option_keys`, `modes` | always, whole |
+//! | `tool_epoch`, `acp`, `cwd`, `version`, `phase`, `rpc`, `run`, `bad_lines`, `lists`, `chose`, `option_keys`, `modes`, `files_source` and `files_home` (whose files beside the agent are read and where, by source: OpenSpec change `agents-usage-codex`) | always, whole |
 //! | `methods` | only when they changed since the last record; `[]` when emptied |
 //! | `dismissed` (the plans a client dismissed, OpenSpec change `agents-plans`) | only when they changed since the last record; `[]` when emptied |
 //! | `outputs` | a patch: `{terminal: output}` for each one opened or changed, `{terminal: null}` for each one closed; left out when none changed |

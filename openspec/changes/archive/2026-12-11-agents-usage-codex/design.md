@@ -44,20 +44,20 @@ Alternatives considered: putting the decoder under `acp/` keeps the bands as the
 
 ### 2. Which agent: `Source`, from the `initialize` answer (`types R1`)
 
-`enum Source { Codex }`, closed. `Source::of(agent: &forms::AgentInfo) -> Option<Source>`: `Codex` when the name, after its last `/`, is `codex-acp` (`@agentclientprotocol/codex-acp`, and the older unscoped `codex-acp`). Any other agent reads nothing. The source is derived again from the kept `AgentInfo` wherever it is needed, so it needs no checkpoint field of its own. `agents-usage-copilot` adds a variant, and every `match` on `Source` fails to compile until it is handled (`railway R3`).
+`enum Source { Codex }`, closed. `Source::of(name: &str) -> Option<Source>`, given `forms::AgentInfo::name` by the reducer so that `agent_files` names nothing of `acp`: `Codex` when the name, after its last `/`, is `codex-acp` (`@agentclientprotocol/codex-acp`, and the older unscoped `codex-acp`). Any other agent reads nothing. The reducer keeps no `AgentInfo` beyond the readable name it shows (the title, `Codex`), so the source is kept on the session (`files_source`), set again by each agent's `initialize`, and checkpointed as `files_source` (`"codex"`; one this build doesn't know reads as none). `agents-usage-copilot` adds a variant, and every `match` on `Source` fails to compile until it is handled (`railway R3`).
 
 Alternatives considered: looking for a rollout for every agent, which costs a directory walk per turn for agents that never write one; and matching the spawn command's name, which a wrapper script or `npx` hides.
 
 ### 3. Finding the rollout: by the session id in the file name
 
-The file is `<home>/sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl`, `<id>` being the ACP session id (capture C1 confirms). `<home>` is the agent's `CODEX_HOME` when set and not empty, else `.codex` in the agent's home: `codex_sessions_dir(env, agent_home) -> Option<PathBuf>`, pure, with `agent_home` from the new seam item `platform::agent_home(env)`, which returns what `agent_directory` already uses for `~` on each platform (`ports R7`).
+The file is `<home>/sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl`, `<id>` being the ACP session id and `<time>` the session's start in **local** time (capture C1). Which day the folder follows, local or UTC, C1 didn't show (both were the same day), so the walk never computes the exact folder: it matches the id suffix within a few candidate days, below. `<home>` is the agent's `CODEX_HOME` when set and not empty, else `.codex` in the agent's home: `codex_sessions_dir(env, agent_home) -> Option<PathBuf>`, pure, with `agent_home` from the new seam item `platform::agent_home(env)`, which returns what `agent_directory` already uses for `~` on each platform (`ports R7`).
 
 Which day folders, `rollout_days(session_id, …) -> Vec<Day>`, pure:
-- When the id is a UUIDv7, its time's day in UTC and the days before and after, which covers any local offset Codex might name its folders by.
+- When the id is a UUIDv7, its time's day in UTC and the days before and after, which covers any local offset (UTC−12 to UTC+14) whether Codex names the folder by local or UTC day.
 - Otherwise, or when none of those holds the file, the newest 31 day folders by name.
-- A folder holds the file when an entry's name starts with `rollout-` and ends with `-<id>.jsonl`. When several do (a resume may start another file; capture C1), the greatest name wins, which is the newest by Codex's time prefix.
+- A folder holds the file when an entry's name starts with `rollout-` and ends with `-<id>.jsonl`. When several do (C1 saw a `session/resume` in a new agent append to the same file, but another version might start one), the greatest name wins, which is the newest by Codex's time prefix.
 
-The walk is bounded by `dirs::DIR_ENTRIES` entries in all. The path found is kept on the core's `Agent` (memory only) and tried first next time; when it is gone the walk runs again.
+The walk is bounded by `dirs::DIR_ENTRIES` entries in all, and in time by `READ_TIME` (1 s, `server/core/agent_files.rs`; `process R8`): once it has passed, no folder more is listed and the tail isn't read, and the outcome is `TimedOut`, logged, with the path found if any kept for next time. It is longer than the searches' `SEARCH_TIME` (250 ms) for a cold or network home; a syscall that blocks isn't cut short, as with the searches. The path found is kept on the core's `Agent` (memory only), and next time its folder is listed first (one listing, within the same bound), so a newer rollout of the session beside it wins as "the greatest name" says; when none is there the walk runs again.
 
 Alternatives considered: `state_5.sqlite`'s `threads` table, which would need a SQLite reader, outside the helper's closed dependency list (`ports R3`), for one path; and a walk of every folder, unbounded on a long-used machine.
 
@@ -66,9 +66,9 @@ Alternatives considered: `state_5.sqlite`'s `threads` table, which would need a 
 The reducer asks for a read (`Output::read: Option<ReadRequest { source, session_id }>`) when:
 - the session becomes ready (`session/new`, resume or load answered), so a continued conversation shows its limits before the first prompt;
 - a turn ends, by any ending (`end_turn`);
-- `SETTLE` (2 s) after a turn's end, through `Output::wake` and `Input::Tick`, once, so a record written just after the prompt's answer is still read. Capture C2 says whether the record can follow the answer; if it never does, `SETTLE` goes and the task that adds it says so.
+- No delayed read after the turn's end. The plan had a `SETTLE` (2 s) re-read for a record written just after the prompt's answer; capture C2 found the record on disk 394–468 ms *before* the answer in every turn, so `SETTLE` and its reducer state are dropped. Should a later Codex write it late, the next trigger reads it: the zone is at most one turn behind, which a new capture would show and a follow-up could fix.
 
-At most one read is in flight per session: a request while one runs is kept as one pending request and started when the first returns. Nothing is read while the session's ACP handling has failed, or after the agent ended.
+At most one read is in flight per session: a request while one runs is kept as one pending request and started when the first returns. A read that finds every worker place taken waits, and starts when a read, a file search or a directory lookup frees one. Nothing is read while the session's ACP handling has failed, or after the agent ended.
 
 Alternatives considered: reading on each Codex `usage_update` (several per turn, each a file read); a timer while the zone is idle (the limits change only when Codex works, and the reset already counts down in the client); and a file watcher, a platform seam per OS for no fresher value than a turn's end gives.
 
@@ -82,11 +82,11 @@ The worker opens the file, reads at most `TAIL` (1 MiB) from its end, and calls 
 
 It never panics, keeps nothing but `R` and `T`, and has a fuzz test over random and cut bytes. `R` is kept as read, every key (the user's rule for what agents send, applied to what is read beside them): the client parses what it shows (decision 8), as it does Claude's.
 
-The worker's outcome is `enum Read { Limits(Scan::Found…), NoLimits, NoFile, Failed(io::ErrorKind) }` with the path found. Only `Limits` steps the reducer (`Input::Files { source, value }`). The others are a line in the core's log naming the session and the outcome, never the file's content, and nothing in the zone: the limits are an annotation, and "no rollout" is an ordinary answer (`railway R7`), retried at the next trigger (`railway R6`).
+The worker's outcome is `enum Outcome { Found(…), NoLimits, NoFile, NoHome, TimedOut, Failed(io::ErrorKind), Panicked }` with the path found. Only `Limits` steps the reducer (`Input::Files { source, value }`). The others are a line in the core's log naming the session and the outcome, never the file's content, and nothing in the zone: the limits are an annotation, and "no rollout" is an ordinary answer (`railway R7`), retried at the next trigger (`railway R6`).
 
 ### 6. Kept in the conversation's details, not a new message (`process R4`–`R6`)
 
-`SessionDetails` gains `files: serde_json::Map<String, Value>`, defaulted and left out when empty: what the server read of the session from the agent's own files, by source. Codex's entry is `"codex": {"rate_limits": R, "timestamp": T}`. The reducer replaces the source's entry whole and sends the conversation again only when it changed (`Step::renamed`, as `usage` does). An entry that encodes past `MAX_FILES_ENTRY` (4 KiB) is left out and counted in `omitted`.
+`SessionDetails` gains `files: serde_json::Map<String, Value>`, defaulted and left out when empty: what the server read of the session from the agent's own files, by source. Codex's entry is `"codex": {"rate_limits": R, "timestamp": T}`. The reducer replaces the source's entry whole and sends the conversation again only when it changed (`Step::renamed`, as `usage` does). An entry that encodes past `MAX_FILES_ENTRY` (4 KiB) is left out and counted in `omitted`, once: the reducer keeps a hash of the last one left out per source (`AgentSession::files_omitted`, memory only), and the same one read again at the next trigger is nothing new, so it is neither counted nor sent nor checkpointed. A new core counts it once more.
 
 Which versions meet:
 - **New server, old client:** the client's `from_value` ignores `files`. It shows nothing for Codex, as today.
@@ -102,7 +102,7 @@ Alternatives considered:
 
 ### 7. Through restarts and upgrades (`process R1`–`R3`, `R12`)
 
-- **Core restart or upgrade:** the limits are in the log, so the new core adopts them with the checkpoint. The Codex home is resolved at `SPAWN_AGENT` and at each restart (`AGENT_RESTART` carries the environment again), kept on the `AgentSession` and written in the checkpoint's base as `files_home` (a path of at most `MAX_PATH`, left out when there is none), so a new core reads the same folder. A checkpoint without it (written before this change) falls back to `.codex` in the core's own home. The path found (decision 3) is memory only: a new core walks again.
+- **Core restart or upgrade:** the limits are in the log, so the new core adopts them with the checkpoint. The Codex home is resolved at `SPAWN_AGENT` and at each restart (`AGENT_RESTART` carries the environment again), kept on the `AgentSession` and written in the checkpoint's state as `files_home`, a map by source (`{"codex": "<sessions folder>"}`, each path at most `MAX_PATH`; written once resolved, `{}` included, and left out only by a session from before this change), so a new core reads the same folder. A source with no folder (a relative `CODEX_HOME`, which the server can't resolve for certain, or no home) or whose path isn't UTF-8 or is past `MAX_PATH` (those two logged) is left out of the map, and its files aren't read (`NoHome`): never the core's own home instead. It is a map so that `agents-usage-copilot` adds its home as a key rather than a field of its own (`copilot_home` in its design, written when `files_home` was thought shipped; it isn't). A key this build doesn't know is skipped, so a downgrade adopts. The read that changes the conversation marks a checkpoint (`Moment::Read`), so a core killed after it keeps the value. Only a checkpoint without `files_home` (written before this change) falls back to `.codex` in the core's own home. The path found (decision 3) is memory only: a new core walks again.
 - **Brindle crash:** nothing changes on the server. A client that attaches again gets the conversation with its `files`.
 - **Agent exit and continue:** the details stay with the conversation. A continue of the same ACP session reads the same file; a new ACP session starts with an empty `files`, as with usage.
 - **A read in flight** when the core stops is lost with its worker, and the next trigger reads again.
@@ -139,7 +139,7 @@ No new gap to approve (`design R2`, `R3`, `R8`).
 ### 11. Tests in the layers `testing` names, and the HTTP capture dropped
 
 - **Unit, `agent_files/`:** `Source::of` for each name form; `codex_sessions_dir` with `CODEX_HOME` set, empty and unset, and no home; `rollout_days` for a UUIDv7, a non-UUID and a day boundary; the file-name match; `newest_limits` over capture C1's records and over cut first and last lines, an oversized line, a `null` `rate_limits`, wrong types and non-JSON; a fuzz test of random and truncated bytes.
-- **Unit, reducer:** a read asked at ready, at each turn ending and once at `SETTLE`; one in flight and one pending; none for another agent, after a failure or after the exit; `Input::Files` changing the conversation once, nothing for the same value, the 4 KiB bound counted.
+- **Unit, reducer:** a read asked at ready and at each turn ending; one in flight and one pending; none for another agent, after a failure or after the exit; `Input::Files` changing the conversation once, nothing for the same value, the 4 KiB bound counted.
 - **Unit, checkpoint:** `files_home` round trip; a base without it adopted with none.
 - **Transcript:** the fixture and the fuzz generator.
 - **Real-process, `remote-agent/tests/agents.rs`:** a fake agent named `@agentclientprotocol/codex-acp` with `CODEX_HOME` in a temporary folder whose rollout the test writes, across two turns, a cut last line, a missing file, another agent with a matching file, and a core killed and adopted.
@@ -159,14 +159,27 @@ These need a real Codex and its files. Each runs on A8 (Linux) or brindle-window
 - **C3, Windows** (tasks 3.2 and 5.3). On brindle-windows, repeat C1's first prompt and record the folder Codex used (`%USERPROFILE%\.codex\sessions\…`), and whether `CODEX_HOME` set in the profile's environment moves it. Paths only.
 - **C4, a reached limit** (opportunistic; doesn't block). Whenever a Codex limit is reached in ordinary use, copy that `token_count` line redacted as C1's. It shows `rate_limit_reached_type`'s values, for a follow-up that reads it.
 
+Captured 2026-12-11 on brindle-windows by `scripts/capture-codex-usage.py` (codex-acp 2.13.0, codex-cli 0.172.0, ChatGPT free plan), in throwaway directories; the files are in `remote-agent/tests/fixtures/rollout/`:
+
+| Request | Finding |
+| --- | --- |
+| C1, the file | One file for the conversation: `sessions/2026/12/11/rollout-2026-12-11T09-22-39-<id>.jsonl`, `<id>` the ACP session id. Its time prefix is **local** time (the session started 14:22:39 UTC, 09:22:39 local, UTC−5); the day was the same in both, so which day the folder follows isn't shown yet (a run near local midnight would tell). |
+| C1, the continue | `session/resume` in a new agent, then a prompt, **appended to the same file**: no second file. |
+| C1, the records | Each turn ends with one `{"timestamp","ordinal","type":"event_msg","payload":{"type":"token_count","info":{…},"rate_limits":{…}}}` (3 in 3 turns). `rate_limits`: `limit_id` `codex`, `limit_name` null, `primary` `{used_percent, window_minutes: 43200, resets_at}` (epoch seconds), `secondary` null, `credits` `{has_credits, unlimited, balance: null}`, `individual_limit` null, `spend_control_reached` null, `plan_type` `free`, `rate_limit_reached_type` null. Lines carry an `ordinal` beside `timestamp`. The file also has `token_usage_record` lines (3, one per turn) with no `payload.type`. |
+| C1, the first line | `session_meta`, keys `ordinal`, `payload`, `timestamp`, `type`; the payload holds `cli_version` (`0.172.0`), `originator` (`brindle`), `session_id`, `id`, `cwd` among others. |
+| C1, API key | Not captured: only the existing ChatGPT login was used. |
+| C2, when the record lands | In all 3 turns the file had reached the end of the turn's last `token_count` line **before** the `session/prompt` answer arrived: 468, 446 and 394 ms before (sizes sampled every 20 ms, 1935 samples). A read at the turn's end finds it; `SETTLE` isn't needed for this version. |
+| C3, Windows | The default home is `%USERPROFILE%\.codex` (`sessions\YYYY\MM\DD\…`). `CODEX_HOME` set in the agent's environment moves the whole home: an empty one got codex-acp's databases and `installation_id`, and `session/new` answered `-32000 Authentication required` (the login is the home's), so no session folder was made there and none under the default home. |
+| C4, a reached limit | Not captured: the account wasn't at a limit (`used_percent` 8–9). |
+
 ## Risks / Trade-offs
 
 - **[Codex changes the rollout format or its folders]** → The decoder skips what it can't read and the zone shows nothing; the fixtures pin each version seen; the walk falls back to the newest folders.
 - **[The limits are only as fresh as the last turn]** → A turn's end is when Codex last asked the provider; the reset still counts down in the client, and a window drops out at its reset.
 - **[The ACP session id isn't the rollout's id in some version]** → Nothing is found and nothing shows; C1 checks it, and the core's log names the session for which no file was found.
 - **[Reading a file that holds whole conversations]** → Only the end is read, only `token_count` lines are decoded, only `rate_limits` and the time are kept, nothing is logged from the file, and only the session's own file is opened (Open Questions, 1).
-- **[A slow or network home folder]** → The read runs on a bounded worker, never on the core's loop, within the walk's entry bound and `TAIL`.
-- **[The workers are busy with file searches]** → A read that finds no free place waits as the pending request and starts when a place frees; the next trigger reads again in any case.
+- **[A slow or network home folder]** → The read runs on a bounded worker, never on the core's loop, within the walk's entry bound, `READ_TIME` and `TAIL`, so it holds a place shared with the searches for at most about a second plus one tail read.
+- **[The workers are busy with file searches]** → A read that finds no free place waits as the pending request and starts when a place frees, whether a read, a search or a lookup freed it; the next trigger reads again in any case.
 
 ## Migration Plan
 

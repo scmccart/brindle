@@ -1,0 +1,83 @@
+{
+ "codex-acp": "2.13.0",
+ "codex-cli": "0.172.0 (the rollout's session_meta cli_version)",
+ "session start": {
+  "utc": "2026-12-11T14:22:39.932000+00:00",
+  "local": "2026-12-11T09:22:39.932000-05:00"
+ },
+ "files": [
+  {
+   "name": "2026\\12\\11\\rollout-2026-12-11T09-22-39-00000000-0000-7000-8000-000000000001.jsonl",
+   "folder day": "2026/12/11",
+   "lines by type/payload.type": {
+    "session_meta/None": 1,
+    "event_msg/task_started": 3,
+    "response_item/additional_tools": 1,
+    "response_item/message": 11,
+    "world_state/None": 1,
+    "turn_context/None": 3,
+    "event_msg/thread_settings_applied": 4,
+    "event_msg/item_completed": 7,
+    "token_usage_record/None": 3,
+    "event_msg/token_count": 3,
+    "event_msg/task_complete": 3,
+    "response_item/reasoning": 1
+   }
+  }
+ ],
+ "first line keys": {
+  "keys": [
+   "ordinal",
+   "payload",
+   "timestamp",
+   "type"
+  ],
+  "payload keys": [
+   "account_scoped",
+   "base_instructions",
+   "cli_version",
+   "context_window",
+   "creator_account_id",
+   "creator_user_id",
+   "cwd",
+   "history_mode",
+   "id",
+   "model_provider",
+   "originator",
+   "runtime_workspace_roots",
+   "session_id",
+   "source",
+   "timestamp"
+  ]
+ },
+ "turns": [
+  {
+   "turn": 1,
+   "answered - sent (ms)": 3993,
+   "last token_count line": 16,
+   "ends at byte": 110181,
+   "reached that size, ms after the answer": -468,
+   "before the answer": true,
+   "file": "rollout-2026-12-11T09-22-39-00000000-0000-7000-8000-000000000001.jsonl"
+  },
+  {
+   "turn": 2,
+   "answered - sent (ms)": 1978,
+   "last token_count line": 26,
+   "ends at byte": 120491,
+   "reached that size, ms after the answer": -446,
+   "before the answer": true,
+   "file": "rollout-2026-12-11T09-22-39-00000000-0000-7000-8000-000000000001.jsonl"
+  },
+  {
+   "turn": 3,
+   "answered - sent (ms)": 3823,
+   "last token_count line": 39,
+   "ends at byte": 135992,
+   "reached that size, ms after the answer": -394,
+   "before the answer": true,
+   "file": "rollout-2026-12-11T09-22-39-00000000-0000-7000-8000-000000000001.jsonl"
+  }
+ ],
+ "size samples (every 20 ms)": 1935
+}

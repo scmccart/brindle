@@ -51,6 +51,9 @@ impl Step<'_> {
     /// (decision 10).
     pub(super) fn end_turn(&mut self, ending: Ending) {
         self.s.process.run = None;
+        // By any ending: Codex writes the turn's limits before its answer
+        // (`agents-usage-codex`, decision 4 and capture C2).
+        self.ask_read();
         let cancelling = *self.s.transcript.turn() == TurnState::Cancelling;
         let ready = self.readiness().is_ok();
         let waiting = match self.s.transcript.slot() {

@@ -94,3 +94,87 @@ fn rate_limits_show_their_windows_and_the_nearer_one_once_it_fills() {
     assert!(at("--- usage ") < at("--- limits ") && at("--- limits ") < at("--- session-info "), "the order: {dump}");
     real.stop();
 }
+
+/// OpenSpec change `agents-usage-codex`, task 4.3: an agent named as
+/// codex-acp, its rollout written in `CODEX_HOME` before each prompt's
+/// answer, `primary` at 42 over 300 minutes and `secondary` at 81 over
+/// 10080, their resets from the wall clock: the core reads the rollout at
+/// the turn's end, and the zone names the windows by their length, the
+/// weekly one shown; a second turn's record moves the shown window to the
+/// five-hour one. The `--- session-info` line holds what was read, the
+/// plan and credits with it.
+#[test]
+fn codex_rate_limits_show_by_their_length() {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let (five, week) = (now + 3 * 3_600 + 20 * 60, now + 2 * 86_400 + 5 * 3_600);
+    let Some(core) = RealCore::new("codex-limits") else {
+        return;
+    };
+    let files = Files { work: core.work().to_path_buf() };
+    let home = files.work.join("codex-home");
+    let script = core.agent_script(&[
+        format!("record {}", files.received().display()),
+        "expect initialize".into(),
+        r#"respond {"protocolVersion":1,"agentInfo":{"name":"@agentclientprotocol/codex-acp","title":"Codex","version":"2.13.0"}}"#.into(),
+        "expect session/new".into(),
+        r#"respond {"sessionId":"s1"}"#.into(),
+        "expect session/prompt".into(),
+        wait_file(&files.gate("first")),
+        says("one done"),
+        stop("end_turn"),
+        "expect session/prompt".into(),
+        wait_file(&files.gate("second")),
+        says("two done"),
+        stop("end_turn"),
+        wait_file(&files.gate("never")),
+    ]);
+    let mut request = core.agent_request(&script);
+    request.env.insert("CODEX_HOME".into(), home.display().to_string());
+    let mut real = Real::with_request(core, files, request, Some("one"), None);
+    real.until_running();
+
+    let day = home.join("sessions").join("2026").join("12").join("11");
+    std::fs::create_dir_all(&day).unwrap();
+    let rollout = day.join("rollout-2026-12-11T09-22-39-s1.jsonl");
+    let record = |primary: u64| {
+        format!(
+            r#"{{"timestamp":"2026-12-11T14:22:{primary:02}.000Z","ordinal":1,"type":"event_msg","payload":{{"type":"token_count","info":null,"rate_limits":{{"limit_id":"codex","limit_name":null,"primary":{{"used_percent":{primary}.0,"window_minutes":300,"resets_at":{five}}},"secondary":{{"used_percent":81.0,"window_minutes":10080,"resets_at":{week}}},"credits":{{"has_credits":false,"unlimited":false,"balance":null}},"plan_type":"plus","rate_limit_reached_type":null}}}}}}"#
+        ) + "\n"
+    };
+    let append = |text: String| {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&rollout).unwrap();
+        file.write_all(text.as_bytes()).unwrap();
+    };
+    append(record(42));
+    real.open("first");
+    let dump = real.until(&[ENDED, "--- limit window=secondary"]);
+    let first = [
+        "--- limits level=high label=\"Week 81% \u{b7} resets 2d\"".to_string(),
+        format!("--- limit window=primary minutes=300 percent=42 resets={five} status=allowed"),
+        format!("--- limit window=secondary minutes=10080 percent=81 resets={week} status=allowed shown"),
+    ];
+    assert_eq!(lines(&dump, "--- limit"), first, "{dump}");
+    let info = line(&dump, "--- session-info ").unwrap_or_default();
+    assert!(
+        info.contains("files={\"codex\":{\"rate_limits\":{\"credits\":{\"balance\":null,\"has_credits\":false,\"unlimited\":false}")
+            && info.contains("\"plan_type\":\"plus\"")
+            && info.contains("\"timestamp\":\"2026-12-11T14:22:42.000Z\""),
+        "{dump}"
+    );
+
+    append(record(92));
+    real.cx.simulate_input("two");
+    real.cx.simulate_keystrokes("enter");
+    real.until(&["turn=working"]);
+    real.open("second");
+    let dump = real.until(&["label=\"5h 92%"]);
+    let second = [
+        "--- limits level=high label=\"5h 92% \u{b7} resets 3h\"".to_string(),
+        format!("--- limit window=primary minutes=300 percent=92 resets={five} status=allowed shown"),
+        format!("--- limit window=secondary minutes=10080 percent=81 resets={week} status=allowed"),
+    ];
+    assert_eq!(lines(&dump, "--- limit"), second, "{dump}");
+    assert_eq!(real.prompts_sent(), ["one", "two"]);
+    real.stop();
+}

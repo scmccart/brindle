@@ -25,6 +25,6 @@ You are editing the `brindle-remote` helper, which holds the user's running prog
 
 If the app needs something from here, move it to `brindle-remote-protocol`, `brindle-term-core` or `brindle-transcript`: the app never depends on this crate.
 
-- Keep dependencies within or down the helper's bands (`ports R15`: `server` → `acp`/`conpty`/`liveness` → `pty`, and `server/core` and `server/holder` never name each other).
+- Keep dependencies within or down the helper's bands (`ports R15`: `server` → `acp`/`agent_files`/`conpty`/`liveness` → `pty`, and `server/core` and `server/holder` never name each other).
 
 Enforced by: `tests/architecture.rs` (`acp_versions_stay_in_their_modules`, `acp_error_codes_stay_in_their_version`, `the_server_core_and_holder_name_no_platform_type`, `platform_cfgs_stay_in_their_seams`, `helper_modules_stay_in_their_bands`, `the_neutral_code_is_never_gated`, which keeps the pure modules beside the seams free of platform `cfg`s, `the_pure_modules_read_nothing_ambient`, `crates_below_the_app_name_only_their_allowed_dependencies`, `only_the_acp_modules_name_the_schema_crate`) and the real-role tests in `remote-agent/tests/`.

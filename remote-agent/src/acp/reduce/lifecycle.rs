@@ -9,6 +9,7 @@ use crate::acp::dialect::{self, Dialect, Unsupported};
 use crate::acp::envelope::RpcError;
 use crate::acp::forms::{Continued, Failure, Offered};
 use crate::acp::limits::MAX_SESSION_ID;
+use crate::agent_files::Source;
 
 use super::clear::{self, Clearing, Via};
 use super::list::MAX_LISTED_ID;
@@ -596,6 +597,9 @@ impl Step<'_> {
         let methods = dialect.auth_methods(&result, true);
         match dialect.initialize_result(result) {
             Ok(initialized) => {
+                // Whose files are read is the agent's own name's
+                // (`agents-usage-codex`, decision 2), not its readable one.
+                self.s.files_source = initialized.agent.as_ref().and_then(|agent| Source::of(&agent.name));
                 let (name, version) = initialized.agent.map_or((None, None), |agent| {
                     (Some(agent_name(&agent)), Some(bound(clean(&agent.version))))
                 });
@@ -1022,6 +1026,9 @@ impl Step<'_> {
             version: greeting.version,
         });
         self.mark(Moment::Started);
+        // A continued conversation shows its limits before its first
+        // prompt (`agents-usage-codex`, decision 4).
+        self.ask_read();
         if let Slot::Waiting { text, attachments } = self.s.transcript.slot() {
             let (text, attachments) = (text.clone(), attachments.clone());
             self.emit(Event::Queue { slot: Slot::Empty });

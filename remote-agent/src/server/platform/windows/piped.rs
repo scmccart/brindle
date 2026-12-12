@@ -89,6 +89,13 @@ fn request_home(env: &BTreeMap<String, String>) -> Option<std::path::PathBuf> {
 /// platform (`ports R5`).
 pub const DIRECTORY_STYLE: PathStyle = PathStyle::Windows;
 
+/// The agent's home with environment `env`: the one [`agent_directory`]
+/// expands `~` with ([`request_home`]), where an agent keeps its own files
+/// (`agents-usage-codex`: Codex's `%USERPROFILE%\.codex`, capture C3).
+pub fn agent_home(env: &BTreeMap<String, String>) -> Option<std::path::PathBuf> {
+    request_home(env)
+}
+
 /// The absolute directory an agent session asking for `cwd`, with the
 /// environment `env`, works in (`piped::agent_dir`, in
 /// [`DIRECTORY_STYLE`]'s normal form): `~` is the request's `USERPROFILE`
