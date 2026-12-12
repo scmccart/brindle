@@ -21,6 +21,10 @@ DIR/N-V-elicitation-SCENARIO.log. The scenarios:
             unanswered past its `_meta.codex.autoResolutionMs`, watching for
             `$/cancel_request` on the elicitation's id
   codex-default  the same in Codex's default collaboration mode
+  late-cancel    Codex default mode: a form answered after its turn ended, then
+                 session/cancel once the agent's own turn is active
+  late-prompt    the same, with a session/prompt sent during that turn instead
+  two-forms      two forms waiting at once, answered in reverse order
 
 A cancelled turn sends `session/cancel` while the form waits, watches 10 s
 for a `$/cancel_request`, then answers the form `cancel` (or the JSON-RPC
@@ -352,7 +356,127 @@ def codex_default(run):
     codex(run, plan=False)
 
 
-SCENARIOS = {"single": single, "multi": multi, "two": two, "codex-plan": codex, "codex-default": codex_default}
+def thread_status(message):
+    """The `_meta.codex.threadStatus.type` a session update carries, if any."""
+    update = ((message.get("params") or {}).get("update") or {}) if message.get("method") == "session/update" else {}
+    return (((update.get("_meta") or {}).get("codex") or {}).get("threadStatus") or {}).get("type")
+
+
+def timeline(run, since):
+    """What came after `since`: thread status changes, prompt results, notices
+    and the agent's text, with seconds from `since`."""
+    text = ""
+    for t, m in run.client.seen:
+        if t < since:
+            continue
+        at = "%6.1fs" % (t - since)
+        status = thread_status(m)
+        update = (m.get("params") or {}).get("update") or {}
+        kind = update.get("sessionUpdate")
+        if kind == "agent_message_chunk":
+            text += (update.get("content") or {}).get("text") or ""
+            continue
+        if text:
+            print("    text: %r" % text[:200])
+            text = ""
+        if status:
+            print("  %s threadStatus %s" % (at, status))
+        elif "method" not in m and "id" in m:
+            print("  %s answer id=%r %s" % (at, m["id"], shown(m)[:200]))
+        elif m.get("method") and m.get("method") != "session/update":
+            print("  %s %s %s" % (at, m["method"], json.dumps(m.get("params"))[:160]))
+        elif kind not in ("usage_update", "agent_thought_chunk", None):
+            print("  %s %s" % (at, kind))
+    if text:
+        print("    text: %r" % text[:200])
+
+
+ASYNC_ASK = ("Use your request_user_input tool to ask me which fruit to add to notes.txt, offering apples, pears and "
+             "plums. Once I answer, run `ping -n 25 127.0.0.1` in your shell, then write a five-line plan for adding "
+             "that fruit. Don't edit any file.")
+
+
+def late_turn(run):
+    """Default mode: a form left open past its turn's end, then answered;
+    returns the time of the answer, once the agent's own turn is active."""
+    run.start()
+    held = {}
+
+    def hold(message):
+        describe(message.get("params"))
+        held[message["id"]] = message.get("params")
+        return HOLD
+
+    run.client.policy = hold
+    rid = run.client.request("session/prompt", {"sessionId": run.session, "prompt": [{"type": "text", "text": ASYNC_ASK}]})
+    if not run.client.pump(lambda: rid in run.client.answered, timeout=420):
+        raise SystemExit("timed out")
+    run.client.pump(quiet=3, timeout=30)
+    print("  prompt ->", shown(run.client.answered.pop(rid))[:200], "forms held:", list(held))
+    if not held:
+        raise SystemExit("no form came")
+    eid = next(iter(held))
+    since = time.time()
+    run.client.reply(eid, "result", {"action": "accept", "content": {k: option_values(f)[0] for k, f in fields(held[eid]).items()
+                                                                     if option_values(f)}})
+    active = lambda: any(t >= since and thread_status(m) == "active" for t, m in run.client.seen)  # noqa: E731
+    if not run.client.pump(active, timeout=120):
+        raise SystemExit("the agent's turn never went active")
+    return since
+
+
+def late_cancel(run):
+    since = late_turn(run)
+    print("  session/cancel with no prompt out, %.1f s after the answer" % (time.time() - since))
+    run.client.notify("session/cancel", {"sessionId": run.session})
+    run.client.pump(quiet=20, timeout=120)
+    timeline(run, since)
+    run.turn("In one sentence, did you finish the ping and the plan?", lambda params: "decline")
+    run.finish()
+
+
+def late_prompt(run):
+    since = late_turn(run)
+    print("  session/prompt during the agent's turn, %.1f s after the answer" % (time.time() - since))
+    rid = run.client.request("session/prompt", {"sessionId": run.session, "prompt": [{"type": "text", "text":
+        "Also: in one sentence, what is 2 + 2?"}]})
+    run.client.pump(lambda: rid in run.client.answered, timeout=300)
+    run.client.pump(quiet=15, timeout=120)
+    timeline(run, since)
+    run.finish()
+
+
+def two_forms(run):
+    run.start()
+    held = []
+
+    def hold(message):
+        describe(message.get("params"))
+        held.append((message["id"], message.get("params")))
+        return HOLD
+
+    run.client.policy = hold
+    rid = run.client.request("session/prompt", {"sessionId": run.session, "prompt": [{"type": "text", "text":
+        "Call your request_user_input tool twice, as two separate calls without waiting for the first answer: one "
+        "asking which fruit to add to notes.txt (apples, pears, plums), the other asking which vegetable (leeks, "
+        "beans, kale). Then end your turn."}]})
+    if not run.client.pump(lambda: rid in run.client.answered, timeout=420):
+        raise SystemExit("timed out")
+    run.client.pump(quiet=5, timeout=60)
+    print("  prompt ->", shown(run.client.answered.pop(rid))[:200], "forms held:", [i for i, _ in held])
+    since = time.time()
+    for eid, params in reversed(held):
+        run.client.reply(eid, "result", {"action": "accept", "content": {k: option_values(f)[-1] for k, f in fields(params).items()
+                                                                         if option_values(f)}})
+        run.client.pump(quiet=10, timeout=180)
+    run.client.pump(quiet=15, timeout=180)
+    timeline(run, since)
+    run.turn("In one sentence, which fruit and which vegetable did I pick?", lambda params: "decline")
+    run.finish()
+
+
+SCENARIOS = {"single": single, "multi": multi, "two": two, "codex-plan": codex, "codex-default": codex_default,
+             "late-cancel": late_cancel, "late-prompt": late_prompt, "two-forms": two_forms}
 
 
 def main():
