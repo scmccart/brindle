@@ -5,7 +5,12 @@
 //! [`files::search`] and `server/platform/`'s directory reads, within
 //! [`files::SEARCH_TIME`]; its outcome comes back on a channel, with the
 //! loop's [`Waker`] woken, and each turn sends what finished to the client
-//! that asked, if it is still connected.
+//! that asked, if it is still connected. The walk's reader ([`Disk`], a
+//! [`files::Tree`]) also reads the ignore files the search asks for and
+//! looks at the directories above the working directory (OpenSpec change
+//! `agents-file-mentions-ignore-files`, design decision 5), through
+//! `std::fs`: a regular file only, never through a link, at most its bound
+//! and one byte more. It decides nothing.
 //!
 //! `FIND_DIRS` (OpenSpec change `agents-directory-picker`, design decision
 //! 4) takes the same road: a worker runs [`dirs::answer`] over the platform's
@@ -24,6 +29,8 @@
 //! names and read at most 1 MiB from its end) take the same places
 //! ([`Finder::take_place`]), and wait for one when all are taken.
 
+use std::fs;
+use std::io::{self, Read};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -260,14 +267,78 @@ fn hold_at_gate() {
 /// The search of `root`, on the worker: its directories read through the
 /// platform, within [`files::SEARCH_TIME`] from now.
 fn walk(query: &Query, root: &str) -> Result<files::Outcome, String> {
-    let root = PathBuf::from(root);
-    let deadline = Instant::now() + files::SEARCH_TIME;
-    files::search(
-        query,
-        |dir| platform::files::read_dir(&below(&root, dir)),
-        || Instant::now() >= deadline,
-    )
-    .map_err(|failure| format!("can't read the session's directory {}: {failure}", root.display()))
+    // Components drop a `.` inside the path, so the directories above are
+    // each named once. A `..` stays: resolving it lexically would name the
+    // wrong directory past a link, so the look above stops at it
+    // (`Path::file_name` of `x/..` is `None`) and finds no repository,
+    // which lists more files, never fewer.
+    let root: PathBuf = Path::new(root).components().collect();
+    let mut disk = Disk { root: &root, deadline: Instant::now() + files::SEARCH_TIME };
+    files::search(query, files::Case::of(platform::PATH_STYLE), &mut disk)
+        .map_err(|failure| format!("can't read the session's directory {}: {failure}", root.display()))
+}
+
+/// What a search reads under `root`, the session's working directory,
+/// before `deadline`.
+struct Disk<'a> {
+    root: &'a Path,
+    deadline: Instant,
+}
+
+impl files::Tree for Disk<'_> {
+    fn entries(&mut self, dir: &str) -> io::Result<Vec<files::DirEntry>> {
+        platform::files::read_dir(&below(self.root, dir))
+    }
+
+    fn bytes(&mut self, place: files::Place<'_>, limit: usize) -> io::Result<Vec<u8>> {
+        let path = match place {
+            files::Place::Below(path) => below(self.root, path),
+            files::Place::Above { up, path } => {
+                below(self.root.ancestors().nth(up).ok_or(io::ErrorKind::NotFound)?, path)
+            }
+        };
+        read_regular(&path, limit)
+    }
+
+    fn above(&mut self, up: usize) -> Option<files::Above> {
+        let dir = self.root.ancestors().nth(up)?;
+        let child = self.root.ancestors().nth(up.checked_sub(1)?)?.file_name()?.to_str()?.to_string();
+        let git = fs::symlink_metadata(dir.join(".git")).ok().map(|found| {
+            if found.is_dir() {
+                files::EntryKind::Dir
+            } else if found.is_file() {
+                files::EntryKind::File
+            } else {
+                files::EntryKind::Other
+            }
+        });
+        Some(files::Above { child, git })
+    }
+
+    fn out_of_time(&mut self) -> bool {
+        Instant::now() >= self.deadline
+    }
+}
+
+/// The bytes of `path`, at most `limit + 1` of them, when it is a regular
+/// file in a directory that isn't a link: a link (whatever it leads to), a
+/// directory or a device is refused (`InvalidInput`), as git refuses a
+/// linked `.gitignore`. The directory is looked at for `.git/info`, the one
+/// directory on an ignore file's way that no listing or `.git` probe has
+/// shown. The open itself refuses a link or a FIFO swapped in after the
+/// look, without waiting on it (`platform::files::open_regular`).
+fn read_regular(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
+    let in_directory = match path.parent() {
+        Some(parent) => fs::symlink_metadata(parent)?.is_dir(),
+        None => true,
+    };
+    if !in_directory || !fs::symlink_metadata(path)?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut bytes = Vec::new();
+    let limit = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
+    platform::files::open_regular(path)?.take(limit).read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 /// The lookup, on the worker: folders read and directories probed through
@@ -293,11 +364,58 @@ fn below(root: &Path, dir: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::server::dir::tests::TempDir;
 
     #[test]
     fn a_relative_directory_is_joined_name_by_name() {
         let root = Path::new("/w");
         assert_eq!(below(root, ""), PathBuf::from("/w"));
         assert_eq!(below(root, "src/agent"), Path::new("/w").join("src").join("agent"));
+    }
+
+    #[test]
+    fn an_ignore_file_is_read_only_when_regular_and_at_most_one_byte_past_its_limit() {
+        let temp = TempDir::new("finder-read");
+        let file = temp.0.join(".gitignore");
+        fs::write(&file, "*.log\n").unwrap();
+        assert_eq!(read_regular(&file, 100).unwrap(), b"*.log\n");
+        assert_eq!(read_regular(&file, 2).unwrap(), b"*.l");
+        assert_eq!(read_regular(&temp.0, 100).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(read_regular(&temp.0.join("missing"), 100).unwrap_err().kind(), io::ErrorKind::NotFound);
+        #[cfg(unix)]
+        {
+            let link = temp.0.join("linked");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            assert_eq!(read_regular(&link, 100).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+            // A file reached through a linked directory, as `.git/info`
+            // linked elsewhere would be.
+            let real = temp.0.join("real");
+            fs::create_dir(&real).unwrap();
+            fs::write(real.join("exclude"), "x\n").unwrap();
+            std::os::unix::fs::symlink(&real, temp.0.join("info")).unwrap();
+            let through = temp.0.join("info").join("exclude");
+            assert_eq!(read_regular(&through, 100).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+            assert_eq!(read_regular(&real.join("exclude"), 100).unwrap(), b"x\n");
+        }
+    }
+
+    #[test]
+    fn the_disk_names_the_directories_above_and_their_git() {
+        use files::Tree;
+        let temp = TempDir::new("finder-above");
+        let work = temp.0.join("repo").join("crates").join("core");
+        fs::create_dir_all(&work).unwrap();
+        fs::create_dir_all(temp.0.join("repo").join(".git").join("info")).unwrap();
+        fs::write(temp.0.join("repo").join(".git").join("info").join("exclude"), "x\n").unwrap();
+        fs::write(temp.0.join("repo").join("crates").join(".git"), "gitdir: elsewhere\n").unwrap();
+        let mut disk = Disk { root: &work, deadline: Instant::now() + Duration::from_secs(60) };
+        let up = |disk: &mut Disk<'_>, up| disk.above(up).unwrap();
+        assert_eq!(up(&mut disk, 1), files::Above { child: "core".into(), git: Some(files::EntryKind::File) });
+        assert_eq!(up(&mut disk, 2), files::Above { child: "crates".into(), git: Some(files::EntryKind::Dir) });
+        assert_eq!(up(&mut disk, 3).git, None);
+        assert!(disk.above(work.ancestors().count()).is_none(), "past the root");
+        let exclude = disk.bytes(files::Place::Above { up: 2, path: ".git/info/exclude" }, 100).unwrap();
+        assert_eq!(exclude, b"x\n");
+        assert!(!disk.out_of_time());
     }
 }

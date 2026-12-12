@@ -28,7 +28,10 @@
 //!   OpenSpec change `agents-file-mentions`), links not followed, names
 //!   that aren't UTF-8 left out, and on Windows the hidden attribute; and
 //!   one directory's folders for a directory lookup ([`Folders`], change
-//!   `agents-directory-picker`), links to directories counted;
+//!   `agents-directory-picker`), links to directories counted; and
+//!   `open_regular`, an ignore file opened only when it is a regular file,
+//!   never through a link and never waiting (change
+//!   `agents-file-mentions-ignore-files`);
 //! - `PATH_STYLE` ([`PathStyle`]) and `home_directory`: how this host writes
 //!   its paths, and the user's home directory there.
 //!
