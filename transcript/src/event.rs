@@ -1525,6 +1525,28 @@ pub enum TurnState {
     },
 }
 
+/// The agent working on its own, with no prompt of Brindle's out (OpenSpec
+/// change `agents-form-elicitation`, design decision 14): Codex's turn after
+/// a late answer to its question, bounded by its thread status. Kept apart
+/// from [`TurnState`], which is what Brindle's prompt is doing, so a turn
+/// no one answers takes no stop reason. `Stopping` replaces `Running`, so
+/// a stop has a turn to stop.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentTurn {
+    #[default]
+    Idle,
+    Running,
+    /// A stop was sent; the agent hasn't reported itself idle yet.
+    Stopping,
+}
+
+impl AgentTurn {
+    pub(crate) fn is_idle(&self) -> bool {
+        matches!(self, Self::Idle)
+    }
+}
+
 /// Why a turn ended, as the agent said; a reason Brindle doesn't know keeps
 /// its name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2116,6 +2138,11 @@ pub enum Event {
     Turn {
         state: TurnState,
     },
+    /// The agent's own turn (`agents-form-elicitation`, decision 14). A
+    /// replay and a page send it only when it isn't idle.
+    AgentTurn {
+        state: AgentTurn,
+    },
     Agent {
         state: AgentState,
     },
@@ -2136,7 +2163,7 @@ pub enum Event {
     /// conversation that was cleared (OpenSpec change `agents-clear-rename`,
     /// decision 2): they go, and so do the trimmed count, the plans, the
     /// queue slot, the predicted prompt and the turn's state (back to
-    /// idle). The conversation, commands and options are left to the
+    /// idle, the agent's own turn's too). The conversation, commands and options are left to the
     /// events that follow. A replay of a cleared log starts with it, so a
     /// fresh copy numbers the next entry as the log does. `listed`: the
     /// agent lists its conversations, so the one cleared is among them;
@@ -2232,6 +2259,7 @@ impl Event {
             Self::Replied { .. } => "replied",
             Self::Queue { .. } => "queue",
             Self::Turn { .. } => "turn",
+            Self::AgentTurn { .. } => "agent_turn",
             Self::Agent { .. } => "agent",
             Self::Conversation { .. } => "conversation",
             Self::Trimmed { .. } => "trimmed",

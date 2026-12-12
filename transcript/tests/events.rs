@@ -39,6 +39,7 @@ use brindle_transcript::{MessagePhase, SetsOption};
 use brindle_transcript::{
     Choice, Field, FieldKind, Form, FormValue, OtherAnswer, QuestionOutcome, TextFormat,
 };
+use brindle_transcript::AgentTurn;
 use serde_json::{Map, Value, json};
 
 /// A JSON object's map, for a conversation's details.
@@ -70,7 +71,8 @@ macro_rules! forms {
 forms!(event_form, EVENT_FORMS, Event, "Event::":
     Added, Appended, ToolChanged, ToolItems, ToolOutput, Answered, Queue, Turn, Agent,
     Conversation, Trimmed, Window, Commands, Options, Plan, PlanAppended, PlanRemoved, Cited, Revised,
-    Compacted, Suggested, Cleared, Replied);
+    Compacted, Suggested, Cleared, Replied, AgentTurn);
+forms!(agent_turn_form, AGENT_TURN_FORMS, AgentTurn, "AgentTurn::": Idle, Running, Stopping);
 forms!(field_kind_form, FIELD_KIND_FORMS, FieldKind, "FieldKind::":
     Text, Number, Integer, Boolean, Single, Multi);
 forms!(text_format_form, TEXT_FORMAT_FORMS, TextFormat, "TextFormat::": Email, Uri, Date, DateTime);
@@ -150,6 +152,7 @@ fn expected_forms() -> Vec<&'static str> {
         SLOT_FORMS,
         HOLD_FORMS,
         TURN_FORMS,
+        AGENT_TURN_FORMS,
         STOP_FORMS,
         AGENT_FORMS,
         START_STAGE_FORMS,
@@ -316,6 +319,7 @@ fn forms(event: &Event) -> Vec<&'static str> {
                 stop_forms(stop, &mut forms);
             }
         }
+        Event::AgentTurn { state } => forms.push(agent_turn_form(state)),
         Event::Agent { state } => {
             forms.push(agent_form(state));
             if let AgentState::LoginRequired { methods, .. } = state {
@@ -798,6 +802,9 @@ fn fixtures() -> Vec<(&'static str, Event)> {
         ("queue-held-login-required", held(HoldReason::LoginRequired)),
         ("queue-held-agent-stopped", held(HoldReason::AgentStopped)),
         ("queue-held-output-lost", held(HoldReason::OutputLost)),
+        ("agent-turn-idle", Event::AgentTurn { state: AgentTurn::Idle }),
+        ("agent-turn-running", Event::AgentTurn { state: AgentTurn::Running }),
+        ("agent-turn-stopping", Event::AgentTurn { state: AgentTurn::Stopping }),
         ("turn-idle", turn(TurnState::Idle)),
         ("turn-working", turn(TurnState::Working)),
         ("turn-blocked", turn(TurnState::Blocked)),
@@ -2154,8 +2161,11 @@ fn a_conversation_with_a_field_it_doesnt_know_decodes_the_same() {
 
 /// The fields whose strings are a closed enum's values: the tags and the
 /// fieldless enums. Every other string is free text.
-const ENUM_FIELDS: [&str; 23] = [
+const ENUM_FIELDS: [&str; 24] = [
     "format",
+    // The agent's own turn's state (`agents-form-elicitation`), a string;
+    // every other event's `state` is an object.
+    "state",
     "severity",
     "trigger",
     "mode",

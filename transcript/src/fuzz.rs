@@ -524,6 +524,14 @@ fn turn(rng: &mut XorShift) -> TurnState {
     }
 }
 
+fn agent_turn(rng: &mut XorShift) -> AgentTurn {
+    match rng.below(3) {
+        0 => AgentTurn::Idle,
+        1 => AgentTurn::Running,
+        _ => AgentTurn::Stopping,
+    }
+}
+
 fn login_method(rng: &mut XorShift) -> LoginMethod {
     LoginMethod {
         id: text(rng),
@@ -792,7 +800,8 @@ fn suggested(rng: &mut XorShift) -> Event {
 /// Any event, with ids near the log's, valid or not.
 fn event(rng: &mut XorShift, near: u64) -> Event {
     let id = EntryId(near.saturating_sub(3) + rng.below(6) as u64);
-    match rng.below(24) {
+    match rng.below(25) {
+        23 => Event::AgentTurn { state: agent_turn(rng) },
         22 => Event::Replied {
             id,
             outcome: question_outcome(rng),
@@ -1012,6 +1021,17 @@ fn step(rng: &mut XorShift, transcript: &mut Transcript) -> Option<Event> {
             _ => Event::Queue { slot: slot(rng) },
         },
         7 => match rng.below(7) {
+            // The agent's own turn (`agents-form-elicitation`) takes a third
+            // of the turn's draws, chosen by the log's length so the
+            // generator's sequence, and the logs other properties count,
+            // stay as they were.
+            0 if transcript.next_id().0 % 3 == 1 => {
+                let _drawn = turn(rng);
+                Event::AgentTurn {
+                    state: [AgentTurn::Idle, AgentTurn::Running, AgentTurn::Stopping]
+                        [transcript.entries().count() % 3],
+                }
+            }
             0 => Event::Turn { state: turn(rng) },
             1 => Event::Agent { state: agent(rng) },
             2 => Event::Commands {
@@ -1203,6 +1223,9 @@ const WORDS: &[&str] = &[
     "server",
     "question",
     "replied",
+    "agent_turn",
+    "running",
+    "stopping",
     "form",
     "fields",
     "key",

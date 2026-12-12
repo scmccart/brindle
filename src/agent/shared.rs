@@ -233,6 +233,7 @@ impl AgentShared {
             | Event::Replied { .. }
             | Event::Queue { .. }
             | Event::Turn { .. }
+            | Event::AgentTurn { .. }
             | Event::Agent { .. }
             | Event::Conversation { .. }
             | Event::Trimmed { .. }
@@ -283,6 +284,8 @@ impl AgentShared {
             Event::Queue { .. } => changes.slot_changed = true,
             // The conversation decides whether a continue is offered.
             Event::Turn { .. } | Event::Agent { .. } | Event::Conversation { .. } => changes.turn_or_agent = true,
+            // The agent's own turn (`agents-form-elicitation`, decision 14).
+            Event::AgentTurn { .. } => changes.turn_or_agent = true,
             // The agent's commands and options (`agents-commands`).
             Event::Commands { .. } | Event::Options { .. } => changes.lists_changed = true,
             // The agent's plans (`agents-plans`), grown by appended text

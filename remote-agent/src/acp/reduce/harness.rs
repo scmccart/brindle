@@ -1,5 +1,5 @@
 use brindle_remote_protocol::serde_json::{self, json};
-use brindle_transcript::{Activity, Continuation, LoginKind, StopReason, ToolItem};
+use brindle_transcript::{Activity, AgentTurn, Continuation, LoginKind, StopReason, ToolItem};
 
 use super::list::Page;
 use super::*;
@@ -282,6 +282,7 @@ pub(super) fn shape(events: &[Event]) -> Vec<String> {
                 Slot::Held { .. } => "queue held".into(),
             },
             Event::Turn { state } => format!("turn {}", turn_name(state)),
+            Event::AgentTurn { state } => format!("agent turn {}", agent_turn_name(*state)),
             Event::Agent { state } => format!("agent {}", agent_name(state)),
             Event::Conversation { .. } => "conversation".into(),
             Event::Trimmed { .. } => "trimmed".into(),
@@ -323,6 +324,14 @@ pub(super) fn turn_name(state: &TurnState) -> &'static str {
         TurnState::Cancelling => "cancelling",
         TurnState::Ended { .. } => "ended",
         TurnState::Failed { .. } => "failed",
+    }
+}
+
+pub(super) fn agent_turn_name(state: AgentTurn) -> &'static str {
+    match state {
+        AgentTurn::Idle => "idle",
+        AgentTurn::Running => "running",
+        AgentTurn::Stopping => "stopping",
     }
 }
 

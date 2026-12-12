@@ -1813,6 +1813,7 @@ impl Step<'_> {
             | Event::Replied { .. }
             | Event::Queue { .. }
             | Event::Turn { .. }
+            | Event::AgentTurn { .. }
             | Event::Agent { .. }
             | Event::Conversation { .. }
             | Event::Cleared { .. }
@@ -1906,6 +1907,7 @@ fn oversized(event: &Event, len: usize, limit: usize) -> String {
         Event::Suggested { .. }
         | Event::Queue { .. }
         | Event::Turn { .. }
+        | Event::AgentTurn { .. }
         | Event::Agent { .. }
         | Event::Conversation { .. }
         | Event::Trimmed { .. }

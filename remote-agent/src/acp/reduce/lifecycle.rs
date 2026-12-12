@@ -1243,6 +1243,7 @@ mod tests {
             | Event::Replied { .. }
             | Event::Queue { .. }
             | Event::Turn { .. }
+            | Event::AgentTurn { .. }
             | Event::Conversation { .. }
             | Event::Trimmed { .. }
             | Event::Cleared { .. }

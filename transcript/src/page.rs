@@ -34,7 +34,7 @@ impl Transcript {
     /// [`TEXT_CHUNK`] bytes and a permission's outcome as its `Answered` (a
     /// question's outcome rides in its `Added`),
     /// the slot's `Queue` when it isn't empty, the `Conversation` when there
-    /// is one, then `Turn` and `Agent`, then `Commands` and `Options` when
+    /// is one, then `Turn`, `AgentTurn` when it isn't idle, and `Agent`, then `Commands` and `Options` when
     /// each isn't empty, each plan's `Plan`, and the predicted prompt's
     /// `Suggested` when there is one.
     pub fn replay(&self) -> Vec<Event> {
@@ -49,7 +49,7 @@ impl Transcript {
     /// `agents-tool-content`, design decision 15, and
     /// `agents-form-elicitation`, decision 7); then a `Window` naming
     /// how many kept entries precede them. Everything that isn't an entry
-    /// (the slot, the conversation, the turn, the agent's state, its
+    /// (the slot, the conversation, the turn, the agent's own turn, the agent's state, its
     /// commands, options and plans, and the predicted prompt) is in every
     /// page, after the window and outside the budget. A log that fits the budget pages as its `replay()`.
     pub fn page(&self, budget: usize) -> Vec<Event> {
@@ -140,6 +140,7 @@ impl Transcript {
             | Event::Replied { .. }
             | Event::Queue { .. }
             | Event::Turn { .. }
+            | Event::AgentTurn { .. }
             | Event::Agent { .. }
             | Event::Conversation { .. }
             | Event::Trimmed { .. }
@@ -296,6 +297,11 @@ impl Transcript {
         emit(Event::Turn {
             state: self.turn.clone(),
         })?;
+        if !self.agent_turn.is_idle() {
+            emit(Event::AgentTurn {
+                state: self.agent_turn,
+            })?;
+        }
         emit(Event::Agent {
             state: self.agent.clone(),
         })?;

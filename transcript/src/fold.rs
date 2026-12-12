@@ -2,7 +2,7 @@ use std::fmt;
 
 use crate::output::output_fields_len;
 use crate::{
-    AgentState, Conversation, Entry, EntryId, Event, Kept, MAX_CITATIONS, Plan, PlanBody, SessionOption, SlashCommand, Slot,
+    AgentState, AgentTurn, Conversation, Entry, EntryId, Event, Kept, MAX_CITATIONS, Plan, PlanBody, SessionOption, SlashCommand, Slot,
     StopReason, TEXT_CHUNK, ToolItem, Transcript, Trim, TurnState, Window,
 };
 
@@ -395,6 +395,7 @@ impl Transcript {
             }
             Event::Queue { slot } => self.slot = slot.clone(),
             Event::Turn { state } => self.turn = state.clone(),
+            Event::AgentTurn { state } => self.agent_turn = *state,
             Event::Agent { state } => self.agent = state.clone(),
             Event::Conversation { conversation } => {
                 self.conversation = Some(conversation.clone());
@@ -565,6 +566,7 @@ impl Transcript {
         self.slot = Slot::Empty;
         self.suggestion = None;
         self.turn = TurnState::Idle;
+        self.agent_turn = AgentTurn::Idle;
         Ok(())
     }
 
@@ -637,6 +639,11 @@ impl Transcript {
 
     pub fn turn(&self) -> &TurnState {
         &self.turn
+    }
+
+    /// The agent's own turn (`agents-form-elicitation`, decision 14).
+    pub fn agent_turn(&self) -> AgentTurn {
+        self.agent_turn
     }
 
     pub fn agent(&self) -> &AgentState {
@@ -789,6 +796,7 @@ pub(crate) fn entry_change(event: &Event) -> Option<EntryId> {
         Event::Added { .. }
         | Event::Queue { .. }
         | Event::Turn { .. }
+        | Event::AgentTurn { .. }
         | Event::Agent { .. }
         | Event::Conversation { .. }
         | Event::Trimmed { .. }
@@ -2110,6 +2118,34 @@ mod tests {
     /// cleared conversation's entries, trimmed count, plans, slot,
     /// predicted prompt and turn, and keeps the conversation, commands and
     /// options for the events after it; the next entry's id carries on.
+    /// The agent's own turn (`agents-form-elicitation`, decision 14): each
+    /// state encodes as its name, folds, and a replay and a page carry it
+    /// when it isn't idle.
+    #[test]
+    fn the_agent_turn_folds_and_rides_in_a_replay_and_a_page() {
+        for (state, name) in [
+            (AgentTurn::Idle, "idle"),
+            (AgentTurn::Running, "running"),
+            (AgentTurn::Stopping, "stopping"),
+        ] {
+            let event = Event::AgentTurn { state };
+            let value = serde_json::json!({"event": "agent_turn", "state": name});
+            assert_eq!(event.to_value(), value);
+            assert_eq!(Event::from_value(&value), Ok(event.clone()));
+            assert_eq!(event.kind(), "agent_turn");
+            let transcript = fold(&[added(1, agent("a")), event, Event::Turn { state: ended(StopReason::EndTurn) }]).unwrap();
+            assert_eq!(transcript.agent_turn(), state);
+            let carried = |events: &[Event]| events.iter().any(|event| matches!(event, Event::AgentTurn { .. }));
+            assert_eq!(carried(&transcript.replay()), state != AgentTurn::Idle, "{name}");
+            assert_eq!(carried(&transcript.page(PAGE_BYTES)), state != AgentTurn::Idle, "{name}");
+            assert_eq!(fold(&transcript.replay()).unwrap(), transcript);
+            assert_eq!(fold(&transcript.page(1)).unwrap().agent_turn(), state);
+        }
+        assert!(Event::from_value(&serde_json::json!({"event": "agent_turn", "state": "paused"})).is_err());
+        assert!(Event::from_value(&serde_json::json!({"event": "agent_turn"})).is_err());
+        assert_eq!(Transcript::default().agent_turn(), AgentTurn::Idle);
+    }
+
     #[test]
     fn a_clear_drops_the_conversations_entries_and_what_was_its() {
         let plan = Plan {
@@ -2124,6 +2160,7 @@ mod tests {
             Event::Conversation { conversation: conversation("old", Continuation::Resume) },
             Event::Agent { state: ready() },
             Event::Turn { state: ended(StopReason::EndTurn) },
+            Event::AgentTurn { state: AgentTurn::Running },
             Event::Plan { plan },
             Event::Queue { slot: Slot::Held { text: "next".into(), reason: HoldReason::Cancelled, attachments: Vec::new() } },
             Event::Suggested { text: Some("Run the tests".into()) },
@@ -2138,6 +2175,7 @@ mod tests {
         assert_eq!(transcript.slot(), &Slot::Empty);
         assert_eq!(transcript.suggestion(), None);
         assert_eq!(transcript.turn(), &TurnState::Idle);
+        assert_eq!(transcript.agent_turn(), AgentTurn::Idle, "the agent's own turn ends with it");
         assert_eq!(transcript.conversation().map(|c| c.id.as_str()), Some("old"), "left to the next event");
         assert_eq!(transcript.commands().len(), 1);
         assert_eq!(transcript.agent(), &ready());
