@@ -1,0 +1,66 @@
+#!/bin/bash
+# Waits on a pull request and stops at the first thing that needs action:
+#
+#   scripts/pr-wait 123           # wait, then report
+#   scripts/pr-wait 123 --merge   # and squash-merge it when green
+#
+# It polls every 30 s and prints one verdict, with its exit status:
+#
+#   0  GREEN      every check passed (with --merge: MERGED), or it was
+#                 merged elsewhere
+#   1  FAILED     a check failed or was cancelled, named; the others aren't
+#                 waited for
+#   2  CONFLICT   GitHub marks the PR conflicting, or a merge was refused
+#                 because main moved: merge main into it now, without
+#                 waiting for its checks
+#   3  CLOSED     closed without merging
+#
+# A PR whose files are all docs (`**.md`, `openspec/**`, `LICENSE-*`, the
+# paths-ignore of .github/workflows/ci.yml) runs only the title checks, so
+# those alone make it green; any other PR must show more than 3 checks
+# first, so it isn't called green before CI has started. Keep the pattern
+# below in step with ci.yml.
+#
+# The user merges unless they have said otherwise: pass --merge only then.
+set -u
+
+if [ $# -lt 1 ]; then
+    echo "usage: scripts/pr-wait <number> [--merge]" >&2
+    exit 64
+fi
+pr=$1
+merge=${2:-}
+repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner) || exit 64
+
+files=$(gh api "repos/$repo/pulls/$pr/files" --paginate --jq '.[].filename' 2>/dev/null)
+if echo "$files" | grep -qvE '(\.md$|^openspec/|^LICENSE-)'; then least=4; else least=1; fi
+
+while :; do
+    if ! state=$(gh api "repos/$repo/pulls/$pr" --jq '"\(.state) \(.merged) \(.mergeable_state)"' 2>/dev/null); then
+        sleep 30
+        continue
+    fi
+    read -r open merged mergeable <<<"$state"
+    if [ "$merged" = true ]; then echo "PR $pr: MERGED (elsewhere)"; exit 0; fi
+    if [ "$open" != open ]; then echo "PR $pr: CLOSED"; exit 3; fi
+    if [ "$mergeable" = dirty ]; then echo "PR $pr: CONFLICT"; exit 2; fi
+
+    checks=$(gh pr checks "$pr" --repo "$repo" 2>/dev/null | awk -F'\t' 'NF >= 2 { print $2 "\t" $1 }')
+    failed=$(echo "$checks" | awk -F'\t' '$1 == "fail" || $1 == "cancel"')
+    if [ -n "$failed" ]; then echo "PR $pr: FAILED"; echo "$failed"; exit 1; fi
+    total=$(echo "$checks" | grep -c .)
+    waiting=$(echo "$checks" | awk -F'\t' '$1 != "pass" && $1 != "skipping"' | grep -c .)
+    if [ "$total" -ge "$least" ] && [ "$waiting" -eq 0 ] && [ "$mergeable" != unknown ]; then
+        echo "PR $pr: GREEN ($total checks)"
+        if [ "$merge" = --merge ]; then
+            if gh pr merge "$pr" --repo "$repo" --squash >/dev/null 2>&1; then
+                echo "PR $pr: MERGED"
+                exit 0
+            fi
+            echo "PR $pr: CONFLICT (merge refused)"
+            exit 2
+        fi
+        exit 0
+    fi
+    sleep 30
+done
