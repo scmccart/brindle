@@ -2,7 +2,7 @@ use std::fmt;
 
 use crate::output::output_fields_len;
 use crate::{
-    AgentState, Conversation, Entry, EntryId, Event, Kept, MAX_CITATIONS, Plan, SessionOption, SlashCommand, Slot,
+    AgentState, Conversation, Entry, EntryId, Event, Kept, MAX_CITATIONS, Plan, PlanBody, SessionOption, SlashCommand, Slot,
     StopReason, TEXT_CHUNK, ToolItem, Transcript, Trim, TurnState, Window,
 };
 
@@ -72,6 +72,10 @@ pub enum FoldError {
     OtherIncident { id: EntryId },
     /// A `Compacted` for an entry that isn't a compaction.
     NotACompaction { id: EntryId },
+    /// A `PlanAppended` for a plan the transcript doesn't hold.
+    UnknownPlan { id: String },
+    /// A `PlanAppended` for a checklist plan, which has no text to grow.
+    NotAMarkdownPlan { id: String },
 }
 
 impl fmt::Display for FoldError {
@@ -166,6 +170,10 @@ impl fmt::Display for FoldError {
             ),
             Self::NotACompaction { id } => write!(f, "entry {id} isn't a compaction"),
             Self::OtherIncident { id } => write!(f, "failure {id} was revised with another incident's record"),
+            Self::UnknownPlan { id } => write!(f, "text was appended to plan {id:?}, which isn't held"),
+            Self::NotAMarkdownPlan { id } => {
+                write!(f, "text was appended to plan {id:?}, which is a checklist")
+            }
         }
     }
 }
@@ -229,7 +237,7 @@ impl Transcript {
             }
             Event::Cited { id, citation } => {
                 let kept = self.kept_mut(*id)?;
-                let Entry::Agent { text, citations } = &mut kept.entry else {
+                let Entry::Agent { text, citations, .. } = &mut kept.entry else {
                     return Err(FoldError::NotAnAgentMessage { id: *id });
                 };
                 let len = text.len() as u64;
@@ -378,6 +386,21 @@ impl Transcript {
                 Some(held) => held.clone_from(plan),
                 None => self.plans.push(plan.clone()),
             },
+            Event::PlanAppended { id, text, cut } => {
+                let Some(held) = self.plans.iter_mut().find(|held| held.id == *id) else {
+                    return Err(FoldError::UnknownPlan { id: id.clone() });
+                };
+                let PlanBody::Markdown {
+                    text: own,
+                    cut: own_cut,
+                    ..
+                } = &mut held.body
+                else {
+                    return Err(FoldError::NotAMarkdownPlan { id: id.clone() });
+                };
+                own.push_str(text);
+                *own_cut |= *cut;
+            }
             Event::PlanRemoved { id } => self.plans.retain(|held| held.id != *id),
             Event::Revised { id, failure } => {
                 let kept = self.kept_mut(*id)?;
@@ -751,6 +774,7 @@ pub(crate) fn entry_change(event: &Event) -> Option<EntryId> {
         | Event::Commands { .. }
         | Event::Options { .. }
         | Event::Plan { .. }
+        | Event::PlanAppended { .. }
         | Event::PlanRemoved { .. }
         | Event::Suggested { .. }
         | Event::Window { .. } => None,
@@ -1555,6 +1579,114 @@ mod tests {
         assert_eq!(fold(&replay), Ok(transcript));
     }
 
+    // Appended plan text (OpenSpec change `agents-air-codex`, decision 6).
+
+    #[test]
+    fn appended_plan_text_grows_the_markdown_plan_and_a_replay_sends_it_whole() {
+        let mut transcript = Transcript::new();
+        transcript
+            .apply(&Event::Plan {
+                plan: markdown_plan("p1", "1. Read it.", Some("/plan.md")),
+            })
+            .unwrap();
+        let appended = Event::PlanAppended {
+            id: "p1".into(),
+            text: "\n2. Fix it.".into(),
+            cut: false,
+        };
+        transcript.apply(&appended).unwrap();
+        assert_eq!(
+            transcript.plan("p1"),
+            Some(&markdown_plan("p1", "1. Read it.\n2. Fix it.", Some("/plan.md")))
+        );
+        let replay = transcript.replay();
+        assert!(!replay.iter().any(|event| matches!(event, Event::PlanAppended { .. })));
+        assert_eq!(fold(&replay), Ok(transcript));
+    }
+
+    #[test]
+    fn appended_plan_text_marks_the_plan_cut_and_a_later_append_keeps_it() {
+        let mut transcript = Transcript::new();
+        transcript
+            .apply(&Event::Plan {
+                plan: markdown_plan("p1", "1.", None),
+            })
+            .unwrap();
+        for (text, cut) in [(" A", true), (" B", false)] {
+            transcript
+                .apply(&Event::PlanAppended {
+                    id: "p1".into(),
+                    text: text.into(),
+                    cut,
+                })
+                .unwrap();
+        }
+        assert_eq!(
+            transcript.plan("p1").map(|plan| &plan.body),
+            Some(&PlanBody::Markdown {
+                text: "1. A B".into(),
+                path: None,
+                cut: true,
+            })
+        );
+    }
+
+    #[test]
+    fn appended_plan_text_for_no_plan_or_a_checklist_is_refused() {
+        let mut transcript = Transcript::new();
+        transcript
+            .apply(&Event::Plan {
+                plan: checklist("c", &[("a", ItemStatus::Pending)]),
+            })
+            .unwrap();
+        let before = transcript.clone();
+        let append = |id: &str| Event::PlanAppended {
+            id: id.into(),
+            text: "more".into(),
+            cut: false,
+        };
+        assert_eq!(
+            transcript.apply(&append("p9")),
+            Err(FoldError::UnknownPlan { id: "p9".into() })
+        );
+        assert_eq!(
+            transcript.apply(&append("c")),
+            Err(FoldError::NotAMarkdownPlan { id: "c".into() })
+        );
+        assert_eq!(transcript, before);
+    }
+
+    // Message phases (OpenSpec change `agents-air-codex`, decision 3).
+
+    #[test]
+    fn an_agent_messages_phase_is_kept_through_appends_and_a_replay() {
+        let mut transcript = fold(&[
+            added(1, Entry::user("go")),
+            added(2, Entry::agent_in("I'll ", Some(MessagePhase::Commentary))),
+            Event::Appended {
+                id: EntryId(2),
+                text: "run it.".into(),
+            },
+            added(3, Entry::agent_in("Done.", Some(MessagePhase::FinalAnswer))),
+            added(4, Entry::agent("Plain.")),
+        ])
+        .unwrap();
+        assert_eq!(
+            transcript.entry(EntryId(2)),
+            Some(&Entry::agent_in("I'll run it.", Some(MessagePhase::Commentary)))
+        );
+        let replay = transcript.replay();
+        assert_eq!(fold(&replay).as_ref(), Ok(&transcript));
+        // A long commentary replays in pieces, its phase on the first.
+        let long = "x".repeat(TEXT_CHUNK * 2 + 1);
+        transcript
+            .apply(&added(5, Entry::agent_in(long.clone(), Some(MessagePhase::Commentary))))
+            .unwrap();
+        let replay = transcript.replay();
+        assert_eq!(fold(&replay).as_ref(), Ok(&transcript));
+        assert_eq!(transcript.entry(EntryId(5)).and_then(Entry::phase), Some(MessagePhase::Commentary));
+    }
+
     // The fold's bounds (OpenSpec change `agents-event-bounds`).
 
     /// A fold of a tool call update carrying 40 items and a 100 KiB raw
@@ -1906,7 +2038,7 @@ mod tests {
             Event::Plan { plan },
             Event::Queue { slot: Slot::Held { text: "next".into(), reason: HoldReason::Cancelled, attachments: Vec::new() } },
             Event::Suggested { text: Some("Run the tests".into()) },
-            Event::Commands { commands: vec![SlashCommand { name: "web".into(), description: String::new(), hint: None, skill: None }] },
+            Event::Commands { commands: vec![SlashCommand { name: "web".into(), description: String::new(), hint: None, skill: None, sets: None }] },
         ])
         .unwrap();
         transcript.apply(&Event::Cleared { through: EntryId(3), listed: false }).unwrap();

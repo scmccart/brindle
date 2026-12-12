@@ -130,6 +130,7 @@ impl Mentions {
                 hint: None,
                 description: None,
                 pick: Pick::File { path: path.clone() },
+                on: false,
             })
             .collect();
         (!items.is_empty()).then(|| Completion {

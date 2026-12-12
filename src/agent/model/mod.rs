@@ -9,7 +9,7 @@
 //! ([`First::Draft`]) and a refused send's text put back
 //! ([`Replied::SetDraft`]); nothing from the queue slot ever reaches it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::FirstPrompt;
 use crate::agent::commands::Completion;
@@ -222,6 +222,9 @@ pub struct ChatModel {
     /// The newest grouped run is live: its summary stands for the working
     /// row (decision 3).
     steps_live: bool,
+    /// The commentary messages drawn as steps (OpenSpec change
+    /// `agents-air-codex`, decision 4), as their blocks are now.
+    commentary_steps: BTreeSet<EntryId>,
     /// Step groups the user opened or closed, by key.
     steps_toggled: BTreeMap<EntryId, bool>,
     /// A prompt held or handed while the agent starts
@@ -365,6 +368,7 @@ impl ChatModel {
             steps: BTreeMap::new(),
             step_heads: BTreeMap::new(),
             steps_live: false,
+            commentary_steps: BTreeSet::new(),
             steps_toggled: BTreeMap::new(),
             early: first.map_or(Early::None, Early::Launch),
             start: None,

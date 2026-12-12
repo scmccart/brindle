@@ -21,6 +21,9 @@ pub use brindle_transcript::{ItemStatus, Plan, PlanBody, Priority};
 pub use brindle_transcript::{
     CompactionFacts, CompactionStatus, CompactionTrigger, FailureAction, FailureCategory, ModeKind, Severity, ToolHint,
 };
+/// Codex's message phases and the option a command sets (OpenSpec change
+/// `agents-air-codex`).
+pub use brindle_transcript::{MessagePhase, SetsOption};
 /// What the zone's tests build AIR's records with; the app reads them
 /// inside an [`Entry`] or a [`SessionOption`].
 #[cfg(test)]

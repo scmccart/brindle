@@ -1,9 +1,9 @@
 # Proposal
 
-**Depends on:** `agents-option-defaults` (an agent profile's starting values, which the terminal server sets before the agent is ready).
-**Next:** nothing depends on it.
+**Depends on:** `agents-option-defaults` (an agent profile's starting values, which the terminal server sets before the agent is ready), and `agents-option-flags` (the layering of starting values; this change adds a layer to it).
+**Next:** `agents-option-restore-fresh` adds its table to the state file this change defines.
 
-**Status: proposal stage.** This change has no design, specs or tasks yet. `agents-option-defaults` left it out (its design decision 7): a profile there names fixed starting values only.
+`agents-option-defaults` left this change out (its design decision 7): a profile there names fixed starting values only.
 
 ## Why
 
@@ -11,19 +11,22 @@ A user who changes an agent's mode or model in one conversation often wants the 
 
 ## What Changes
 
-- A profile can start new conversations with the options last chosen in one of its conversations, beside or instead of its fixed `options`.
+- An agent profile can set `remember_options = true` (off by default): each new conversation of the profile then starts with the option values the person last chose in its conversations, over the profile's `options` per key; a launch's `-o` values still win.
+- Only the person's own changes in this Brindle count, once the agent shows them current; the agent's own changes, starting values and values set back don't.
+- The values are kept per profile on this machine, in a new state file `agent-options.toml` beside `session.toml`, which `agents-option-restore-fresh` shares.
+- Forget Remembered Options in the command palette goes back to the profile's fixed values.
 
-Open questions, to answer before a design:
-1. **Where the choice is kept:** Brindle's state directory (per profile, per machine), or the terminal server (per endpoint, surviving with no Brindle running).
-2. **What counts as a choice:** only the user's own changes, or the agent's too.
-3. **Which wins:** the remembered choice or the profile's `options`, and how a user goes back to the fixed values.
-4. **Opting in:** a profile key (`remember_options = true`) or always on.
+The proposal's open questions are answered in design.md: where (decision 1), what counts (decision 2), which wins and going back (decisions 3 and 6), opting in (decision 4).
 
 ## Capabilities
 
 ### Modified Capabilities
-- `profiles`, `agent-sessions`, and `session-restore` if Brindle's state keeps the choice.
+- `profiles`: `remember_options` and what it remembers.
+- `agent-zones`: forgetting, and remembered values pending.
+- `session-restore`: the agent options file.
 
 ## Impact
 
-- `src/config.rs`, the state file or the server's per-endpoint store, and the spawn's starting values.
+- `src/config.rs` (`remember_options`), new `src/agent_options.rs` (the file and the remembered values), `src/agent/model/options.rs` (pending choices), `src/agent/mod.rs`, `src/agent/spawn.rs` (the remembered layer), `src/workspace.rs`, `src/main.rs`, `src/actions.rs`.
+- README.md; `docs/code-map.md`.
+- No wire, reducer or checkpoint change.

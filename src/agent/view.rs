@@ -33,7 +33,7 @@ use brindle_ui::{
     ConfirmationState, ConfirmationTone, FocusScope, FocusStops, Icon, ItemKey, Marker, MarkerVariant, Message, MessageFrom,
     MessageScroller, PageDirection, PromptAction, PromptFocus, PromptInput, PromptInputEvent, PromptStatus as UiStatus, Queued,
     Reasoning, Resend as UiResend, Response, RichBlock, TextAreaEvent, Tool, TooltipFor as _, TraceContent, TraceIcon,
-    TraceText, RadioGroup, RadioItem, radio_focused,
+    TraceLine, TraceText, RadioGroup, RadioItem, radio_focused,
 };
 use brindle_ui::{
     AttachmentItem, ContextLimit, ContextValues, FooterItem, FooterTone, MenuItem, Suggestion, SuggestionKey, Suggestions, TextInputBackspace,
@@ -146,6 +146,7 @@ pub fn item_padding(block: &Block) -> (bool, bool) {
         | BlockBody::Notice { .. }
         | BlockBody::Failure { .. }
         | BlockBody::Relayed { .. }
+        | BlockBody::Commentary { .. }
         | BlockBody::Compaction { .. } => (true, true),
         // An open group's first step's inset sets it apart from its summary.
         BlockBody::Steps { open, .. } => (true, !open),
@@ -337,6 +338,9 @@ pub fn suggestions_of(completion: &Completion) -> Suggestions {
             description: item.description.clone().map(Into::into),
             badge: match &item.pick {
                 Pick::Command { by, .. } if by.is_brindle() => Some("Brindle".into()),
+                // A command whose option holds its value (OpenSpec change
+                // `agents-air-codex`, open question 3).
+                Pick::Command { .. } if item.on => Some("On".into()),
                 Pick::Command { .. } | Pick::Choice { .. } | Pick::File { .. } => None,
             },
         })
@@ -651,6 +655,7 @@ pub fn part_gap(block: &Block) -> PartGap {
         | BlockBody::Tool { .. }
         | BlockBody::Permission { .. }
         | BlockBody::Relayed { .. }
+        | BlockBody::Commentary { .. }
         | BlockBody::Notice { .. }
         | BlockBody::Failure { .. }
         | BlockBody::Compaction { .. }
@@ -1075,7 +1080,9 @@ impl AgentView {
     fn sheet_open(&self, cx: &App) -> bool {
         let model = self.agent.read(cx).model();
         match model.sheet() {
-            ZoneSheet::Tool { .. } | ZoneSheet::Relayed { .. } | ZoneSheet::Compaction { .. } => true,
+            ZoneSheet::Tool { .. } | ZoneSheet::Relayed { .. } | ZoneSheet::Commentary { .. } | ZoneSheet::Compaction { .. } => {
+                true
+            }
             ZoneSheet::Attachment { .. } | ZoneSheet::Closed => model.open_attachment().is_some(),
         }
     }
@@ -1090,6 +1097,10 @@ impl AgentView {
         let items = match sheet {
             ZoneSheet::Relayed { entry } => {
                 model.relayed_text(entry).map(|text| vec![SheetItem::Text(text.to_string().into())]).unwrap_or_default()
+            }
+            // The whole commentary, as the relayed text's (`agents-air-codex`).
+            ZoneSheet::Commentary { entry } => {
+                model.commentary_text(entry).map(|text| vec![SheetItem::Text(text.to_string().into())]).unwrap_or_default()
             }
             // One item per part, so a growing output measures one again.
             ZoneSheet::Tool { entry } => match model.tool_sheet(entry) {
@@ -1187,7 +1198,10 @@ impl AgentView {
         if let Some((entry, index)) = self.agent.read(cx).model().open_row() {
             self.agent.update(cx, |agent, cx| agent.press_row(entry, index, cx));
             window.focus(&self.row_focus, cx);
-        } else if matches!(sheet, ZoneSheet::Relayed { .. } | ZoneSheet::Tool { .. } | ZoneSheet::Compaction { .. }) {
+        } else if matches!(
+            sheet,
+            ZoneSheet::Relayed { .. } | ZoneSheet::Commentary { .. } | ZoneSheet::Tool { .. } | ZoneSheet::Compaction { .. }
+        ) {
             self.agent.update(cx, |agent, cx| agent.close_sheet(cx));
             let back = self.sheet_return.take().unwrap_or_else(|| self.prompt.read(cx).focus_handle(cx));
             window.focus(&back, cx);
@@ -1205,6 +1219,8 @@ impl AgentView {
             Sheet::new("agent-sheet", RELAYED_TITLE).scrolls_itself().child(self.sheet_scroller.clone())
         } else if let ZoneSheet::Compaction { .. } = model.sheet() {
             Sheet::new("agent-sheet", COMPACTION_TITLE).scrolls_itself().child(self.sheet_scroller.clone())
+        } else if let ZoneSheet::Commentary { .. } = model.sheet() {
+            Sheet::new("agent-sheet", COMMENTARY_TITLE).scrolls_itself().child(self.sheet_scroller.clone())
         } else if let Some((_, _, attachment, state)) = model.open_attachment() {
             let (name, description) = match attachment {
                 Attachment::Image { name, kind, bytes, .. } => (name.clone(), format!("{kind} \u{b7} {}", model::size(*bytes))),
@@ -2583,6 +2599,17 @@ fn block_element(
             // Its own id, so each line's press is its own.
             div().id(("agent-relayed", entry.0 as usize)).child(TraceContent::new().child(marker)).into_any_element()
         }
+        // A commentary step (OpenSpec change `agents-air-codex`, decision
+        // 4): a trace line with `message-square`, its title truncating, a
+        // press opening the whole text in the zone's sheet. No focus, as a
+        // tool line's.
+        BlockBody::Commentary { line } => TraceLine::new(TraceIcon::Icon(Icon::MessageSquare), line.clone())
+            .id(id("commentary"))
+            .opens_sheet(move |window, cx| {
+                view.update(cx, |view, cx| view.open_sheet(ZoneSheet::Commentary { entry }, window, cx)).ok();
+            })
+            .hit_target(hit_name(AgentHit::Commentary(entry.0)))
+            .into_any_element(),
     }
 }
 
@@ -2623,6 +2650,10 @@ const RELAYED_TITLE: &str = "Sent by the agent";
 /// A compaction's summary's sheet's title (OpenSpec change
 /// `agents-air-extensions`, decision 11).
 pub const COMPACTION_TITLE: &str = "Compaction summary";
+
+/// A commentary's sheet's title (OpenSpec change `agents-air-codex`,
+/// decision 4).
+pub const COMMENTARY_TITLE: &str = "Commentary";
 
 /// One item of a tool call's or a relayed text's sheet.
 #[derive(Debug, Clone, PartialEq, Eq)]

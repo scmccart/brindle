@@ -1,0 +1,6 @@
+schema: spec-driven
+created: 2026-11-28
+# Held on evidence (design.md, decision 1): no captured agent calls ACP's
+# terminal/* methods, so this change changes no behaviour and has no delta
+# specs. A revival removes this line and writes them (tasks.md, 2.2).
+skip_specs: true
