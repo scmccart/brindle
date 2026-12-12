@@ -406,6 +406,12 @@ impl TestCore {
             core_build: "test-core".into(),
             instance,
         }));
+        self.adoption()
+    }
+
+    /// Collects `WELCOME` with every checkpoint and tail, for a `HELLO`
+    /// already sent.
+    pub fn adoption(&mut self) -> Adopted {
         let ToCore::Welcome(welcome) = self.recv() else {
             panic!("the first message wasn't WELCOME");
         };

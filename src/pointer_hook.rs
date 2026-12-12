@@ -226,6 +226,9 @@ pub enum AgentHit {
     Tool(u64),
     /// `steps:N`: the summary of the step group keyed N.
     Steps(u64),
+    /// `commentary:N`: commentary N's step line, which opens the zone's
+    /// sheet (OpenSpec change `agents-air-codex`).
+    Commentary(u64),
     /// `copy-code:N.P.K`: a code block's copy button.
     CopyCode(PartItem),
     /// `link:N.P.K`: a link's first character.
@@ -254,6 +257,7 @@ impl fmt::Display for AgentHit {
             AgentHit::Thought(n) => write!(f, "thought:{}", n),
             AgentHit::Tool(n) => write!(f, "tool:{}", n),
             AgentHit::Steps(n) => write!(f, "steps:{}", n),
+            AgentHit::Commentary(n) => write!(f, "commentary:{}", n),
             AgentHit::CopyCode(item) => write!(f, "copy-code:{item}"),
             AgentHit::Link(item) => write!(f, "link:{item}"),
             AgentHit::Citation(item) => write!(f, "citation:{item}"),
@@ -469,6 +473,7 @@ impl FromStr for HitName {
             "thought" => Ok(agent(AgentHit::Thought(entry("n")?))),
             "tool" => Ok(agent(AgentHit::Tool(entry("n")?))),
             "steps" => Ok(agent(AgentHit::Steps(entry("n")?))),
+            "commentary" => Ok(agent(AgentHit::Commentary(entry("n")?))),
             "copy-code" => Ok(agent(AgentHit::CopyCode(with("n.p.k")?.parse()?))),
             "link" => Ok(agent(AgentHit::Link(with("n.p.k")?.parse()?))),
             "citation" => Ok(agent(AgentHit::Citation(with("n.p.k")?.parse()?))),
@@ -894,6 +899,7 @@ mod tests {
             (agent(AgentHit::Thought(5)), "thought:5"),
             (agent(AgentHit::Tool(7)), "tool:7"),
             (agent(AgentHit::Steps(8)), "steps:8"),
+            (agent(AgentHit::Commentary(9)), "commentary:9"),
             (agent(AgentHit::CopyCode(item)), "copy-code:2.1.0"),
             (agent(AgentHit::Link(item)), "link:2.1.0"),
             (agent(AgentHit::Citation(item)), "citation:2.1.0"),

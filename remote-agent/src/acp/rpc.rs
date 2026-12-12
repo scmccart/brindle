@@ -517,7 +517,7 @@ mod tests {
             text(&rpc.initialize("0.3.0")),
             earlier.replace(
                 r#"{"auth":{"terminal":true}}"#,
-                r#"{"auth":{"terminal":true},"session":{"configOptions":{"boolean":{}},"compaction":{},"promptSuggestions":{}},"plan":{},"_meta":{"jetbrains":{"air":{"version":1,"capabilities":["diffPatch","sessionFailure","recommendedValue","loadReplayEnd"]}}}}"#
+                r#"{"auth":{"terminal":true},"session":{"configOptions":{"boolean":{}},"compaction":{},"promptSuggestions":{}},"plan":{},"_meta":{"jetbrains":{"air":{"version":1,"capabilities":["diffPatch","sessionFailure","recommendedValue","loadReplayEnd","planContentDelta"]}}}}"#
             )
         );
         assert_eq!(
@@ -526,7 +526,7 @@ mod tests {
              \"clientCapabilities\":{\"auth\":{\"terminal\":true},\
              \"session\":{\"configOptions\":{\"boolean\":{}},\"compaction\":{},\"promptSuggestions\":{}},\"plan\":{},\
              \"_meta\":{\"jetbrains\":{\"air\":{\"version\":1,\
-             \"capabilities\":[\"diffPatch\",\"sessionFailure\",\"recommendedValue\",\"loadReplayEnd\"]}}}},\
+             \"capabilities\":[\"diffPatch\",\"sessionFailure\",\"recommendedValue\",\"loadReplayEnd\",\"planContentDelta\"]}}}},\
              \"clientInfo\":{\"name\":\"brindle\",\"version\":\"1.2.3\"}}}\n"
         );
         let value: Value = serde_json::from_str(text(&Rpc::new().initialize("1.2.3"))).unwrap_or_default();

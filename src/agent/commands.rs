@@ -16,7 +16,9 @@ use std::ops::Range;
 
 use brindle_ui::filter::fuzzy_match;
 
-use crate::agent::transcript::{Conversation, ModeKind, OptionCategory, OptionChoice, OptionControl, SessionOption, SlashCommand};
+use crate::agent::transcript::{
+    Conversation, ModeKind, OptionCategory, OptionChoice, OptionControl, SessionOption, SetsOption, SlashCommand,
+};
 use crate::palette_rows::{PaletteGroup, PaletteRow};
 use brindle_remote_protocol::client::OptionValue;
 
@@ -453,6 +455,34 @@ pub struct Suggestion {
     pub hint: Option<String>,
     pub description: Option<String>,
     pub pick: Pick,
+    /// An agent command that sets an option the option holds now (OpenSpec
+    /// change `agents-air-codex`, decision 5): drawn with `On`.
+    pub on: bool,
+}
+
+/// The option agent command `command` sets and the action, when the
+/// session has it (OpenSpec change `agents-air-codex`, decision 5): a
+/// select whose choices hold the value, and the reset value when one is
+/// given. `None` for any other command.
+fn sets_option<'a>(command: &'a SlashCommand, options: &'a [SessionOption]) -> Option<(&'a SessionOption, &'a SetsOption)> {
+    let sets = command.sets.as_ref()?;
+    let option = options.iter().find(|option| option.id == sets.option)?;
+    let OptionControl::Select { choices, .. } = &option.kind else { return None };
+    let offered = |value: &str| choices.iter().any(|choice| choice.value == value);
+    (offered(&sets.value) && sets.reset.as_deref().is_none_or(offered)).then_some((option, sets))
+}
+
+/// Whether agent command `command` sets an option the session has, which
+/// holds the command's value now.
+fn sets_on(command: &SlashCommand, options: &[SessionOption]) -> bool {
+    sets_option(command, options)
+        .is_some_and(|(option, sets)| matches!(&option.kind, OptionControl::Select { current, .. } if *current == sets.value))
+}
+
+/// How many of `commands` set an option the session has: the dump's
+/// `sets=`.
+pub fn setting_commands(commands: &[SlashCommand], options: &[SessionOption]) -> usize {
+    commands.iter().filter(|command| sets_option(command, options).is_some()).count()
 }
 
 /// The completion list: its stage, the word or the rest of the line typed
@@ -526,6 +556,8 @@ impl Completion {
         for item in &self.items {
             let mark = match &item.pick {
                 Pick::Command { by, .. } if by.is_brindle() => "  (Brindle)",
+                // A command whose option holds its value (`agents-air-codex`).
+                Pick::Command { .. } if item.on => "  (On)",
                 Pick::Command { .. } | Pick::Choice { .. } | Pick::File { .. } => "",
             };
             let row = format!(
@@ -655,6 +687,7 @@ pub fn completion(
                     name: command.name.clone(),
                     by: if command.skill.is_some() { CommandBy::Skill } else { CommandBy::Agent },
                 },
+                on: sets_on(command, options),
             };
             (rank(word, [command.name.as_str()]), item)
         });
@@ -674,6 +707,7 @@ pub fn completion(
                 hint: Some(hint.to_string()),
                 description: Some(format!("{}: {}", option.name, current_label(option))),
                 pick: Pick::Command { name: shown.clone(), by: CommandBy::Option },
+                on: false,
             };
             Some((rank(word, names), item))
         });
@@ -684,6 +718,7 @@ pub fn completion(
                 hint: command.hint().map(str::to_string),
                 description: Some(command.description().to_string()),
                 pick: Pick::Command { name: shown.to_string(), by: CommandBy::Zone(command) },
+                on: false,
             };
             (rank(word, [shown]), item)
         });
@@ -720,7 +755,13 @@ pub fn completion(
     };
     let items = found
         .into_iter()
-        .map(|(name, description, value)| Suggestion { label: name, hint: None, description, pick: Pick::Choice { value } })
+        .map(|(name, description, value)| Suggestion {
+            label: name,
+            hint: None,
+            description,
+            pick: Pick::Choice { value },
+            on: false,
+        })
         .collect();
     Some(Completion {
         stage: Stage::Choices { command: word.to_string(), option: option.id.clone() },
@@ -841,8 +882,10 @@ pub enum Local {
     NoSuchChoice { option: String, text: String },
     /// Run a zone command.
     Zone(ZoneRun),
-    /// A zone command with text after it: keep the text, saying so.
-    TakesNothing { command: ZoneCommand },
+    /// A zone command, or an agent command that sets an option (OpenSpec
+    /// change `agents-air-codex`), with text after it: keep the text,
+    /// saying so. `name` as typed.
+    TakesNothing { name: String },
     /// A zone command the zone doesn't offer now: keep the text, saying
     /// why (OpenSpec change `agents-clear-rename`).
     Unavailable { command: ZoneCommand, why: Unoffered },
@@ -853,7 +896,7 @@ impl Local {
     pub fn reason(&self) -> Option<String> {
         match self {
             Self::NoSuchChoice { option, text } => Some(format!("{option} has no choice {text:?}")),
-            Self::TakesNothing { command } => Some(format!("/{} takes nothing after it", command.name())),
+            Self::TakesNothing { name } => Some(format!("/{name} takes nothing after it")),
             Self::Unavailable { why, .. } => Some(why.reason().to_string()),
             Self::Set { .. } | Self::Choose { .. } | Self::Zone(_) => None,
         }
@@ -888,9 +931,26 @@ pub fn local_command(text: &str, options: &[SessionOption], agent: &[SlashComman
         }
         let line = (!rest.is_empty()).then_some(rest);
         return Some(match (zone.takes(), line) {
-            (Takes::Nothing, Some(_)) => Local::TakesNothing { command: zone },
+            (Takes::Nothing, Some(_)) => Local::TakesNothing { name: word.to_string() },
             (Takes::Nothing, None) | (Takes::Line, _) => Local::Zone(zone.run(line)),
         });
+    }
+    // An agent command that sets an option the session has (OpenSpec
+    // change `agents-air-codex`, decision 5): the option set, to the reset
+    // when it holds the value and one is given; any other agent command is
+    // its text, sent.
+    if let Some((option, sets)) =
+        agent.iter().find(|command| command.name == word).and_then(|command| sets_option(command, options))
+    {
+        if !rest.trim().is_empty() {
+            return Some(Local::TakesNothing { name: word.to_string() });
+        }
+        let held = matches!(&option.kind, OptionControl::Select { current, .. } if *current == sets.value);
+        let value = match (&sets.reset, held) {
+            (Some(reset), true) => reset.clone(),
+            (Some(_), false) | (None, _) => sets.value.clone(),
+        };
+        return Some(Local::Set { option: option.id.clone(), name: option.name.clone(), value: OptionValue::Choice { value } });
     }
     let (_, option) = named_option(word, options, agent)?;
     let rest = rest.trim();
@@ -1123,7 +1183,7 @@ mod tests {
     }
 
     fn command(name: &str, description: &str, hint: Option<&str>) -> SlashCommand {
-        SlashCommand { name: name.into(), description: description.into(), hint: hint.map(Into::into), skill: None }
+        SlashCommand { name: name.into(), description: description.into(), hint: hint.map(Into::into), skill: None, sets: None }
     }
 
     fn choice(value: &str, name: &str) -> OptionChoice {
@@ -1442,10 +1502,116 @@ mod tests {
         let offering = vec![command("exit", "the agent's", None)];
         assert_eq!(local_command("/exit", &none, &offering), Some(Local::Zone(ZoneRun::Exit)));
         let refused = local_command("/exit now", &none, &[]).unwrap();
-        assert_eq!(refused, Local::TakesNothing { command: ZoneCommand::Exit });
+        assert_eq!(refused, Local::TakesNothing { name: "exit".into() });
         assert_eq!(refused.reason().as_deref(), Some("/exit takes nothing after it"));
+        let refused = local_command("/brindle:exit now", &none, &[]).unwrap();
+        assert_eq!(refused.reason().as_deref(), Some("/brindle:exit takes nothing after it"), "as typed");
         assert_eq!(local_command("/exit\nand then", &none, &[]), None, "more lines: a prompt");
         assert_eq!(local_command("/exiting", &none, &[]), None, "another word");
+    }
+
+    // OpenSpec change `agents-air-codex`, decision 5.
+
+    /// Codex's `/plan` and its `collaboration_mode` option, at `current`.
+    fn plan_mode(current: &str) -> (Vec<SlashCommand>, Vec<SessionOption>) {
+        let plan = SlashCommand {
+            sets: Some(SetsOption { option: "collaboration_mode".into(), value: "plan".into(), reset: Some("default".into()) }),
+            ..command("plan", "Switch to plan mode", None)
+        };
+        let mode = select(
+            "collaboration_mode",
+            "Collaboration mode",
+            OptionCategory::Other { name: "collaboration_mode".into() },
+            current,
+            vec![choice("default", "Default"), choice("plan", "Plan")],
+        );
+        (vec![plan, command("compact", "Free up context", None)], vec![mode])
+    }
+
+    /// The spec's "A command that sets an option": `/plan` alone sets the
+    /// option to its value, and back to its reset while it holds it; with
+    /// no reset, it sets the value again.
+    #[test]
+    fn a_command_that_sets_an_option_sets_it_and_resets_it() {
+        let set = |value: &str| {
+            Some(Local::Set {
+                option: "collaboration_mode".into(),
+                name: "Collaboration mode".into(),
+                value: OptionValue::Choice { value: value.into() },
+            })
+        };
+        let (agent, options) = plan_mode("default");
+        assert_eq!(local_command("/plan", &options, &agent), set("plan"));
+        assert_eq!(local_command(" /plan \n", &options, &agent), set("plan"));
+        let (agent, options) = plan_mode("plan");
+        assert_eq!(local_command("/plan", &options, &agent), set("default"), "on: the reset");
+        let mut no_reset = agent.clone();
+        if let Some(sets) = &mut no_reset[0].sets {
+            sets.reset = None;
+        }
+        assert_eq!(local_command("/plan", &options, &no_reset), set("plan"));
+        // Any other agent command is its text.
+        assert_eq!(local_command("/compact", &options, &agent), None);
+    }
+
+    /// The spec's "A command whose option can't be set is sent": an option
+    /// the session hasn't, a value or reset it doesn't offer, or a toggle.
+    #[test]
+    fn a_command_whose_option_cant_be_set_is_sent() {
+        let (agent, options) = plan_mode("default");
+        assert_eq!(local_command("/plan", &[], &agent), None, "no such option");
+        for (value, reset) in [("draft", Some("default")), ("plan", Some("off"))] {
+            let mut odd = agent.clone();
+            odd[0].sets = Some(SetsOption { option: "collaboration_mode".into(), value: value.into(), reset: reset.map(Into::into) });
+            assert_eq!(local_command("/plan", &options, &odd), None, "{value} {reset:?}");
+            assert_eq!(setting_commands(&odd, &options), 0);
+        }
+        let toggled = [toggle("collaboration_mode", "Collaboration mode", true)];
+        assert_eq!(local_command("/plan", &toggled, &agent), None, "a toggle");
+        assert_eq!(setting_commands(&agent, &options), 1);
+    }
+
+    /// The spec's "Text after a command that sets an option": the text is
+    /// kept, saying so by the typed name.
+    #[test]
+    fn text_after_a_command_that_sets_an_option_is_kept() {
+        let (agent, options) = plan_mode("default");
+        let refused = local_command("/plan the parser", &options, &agent).unwrap();
+        assert_eq!(refused, Local::TakesNothing { name: "plan".into() });
+        assert_eq!(refused.reason().as_deref(), Some("/plan takes nothing after it"));
+    }
+
+    /// Brindle's zone commands still win over an agent command of their
+    /// name that sets an option.
+    #[test]
+    fn zone_commands_win_over_a_command_that_sets_an_option() {
+        let (_, options) = plan_mode("default");
+        let sets = Some(SetsOption { option: "collaboration_mode".into(), value: "plan".into(), reset: None });
+        let agent: Vec<SlashCommand> = ["exit", "clear", "rename"]
+            .into_iter()
+            .map(|name| SlashCommand { sets: sets.clone(), ..command(name, "", None) })
+            .collect();
+        let offers = ZoneOffers { clear: ClearOffer::Offered, rename: Some(RenameRoute::Title) };
+        assert_eq!(super::local_command("/exit", &options, &agent, offers), Some(Local::Zone(ZoneRun::Exit)));
+        assert_eq!(super::local_command("/clear", &options, &agent, offers), Some(Local::Zone(ZoneRun::Clear)));
+        assert_eq!(
+            super::local_command("/rename x", &options, &agent, offers),
+            Some(Local::Zone(ZoneRun::Rename(Some("x".into()))))
+        );
+    }
+
+    /// The spec's "On in the list": `/plan`'s row ends `(On)` while the
+    /// option holds its value, and not otherwise.
+    #[test]
+    fn a_command_whose_option_holds_its_value_is_on_in_the_list() {
+        let (agent, options) = plan_mode("plan");
+        let list = completion("/pl", 3, &agent, &options).unwrap();
+        assert!(list.items[0].on);
+        assert!(list.lines().contains("/plan    Switch to plan mode  (On)\n"), "{}", list.lines());
+        let (agent, options) = plan_mode("default");
+        let list = completion("/pl", 3, &agent, &options).unwrap();
+        assert!(!list.items[0].on);
+        assert!(!list.lines().contains("(On)"), "{}", list.lines());
     }
 
     // OpenSpec change `agents-clear-rename`.

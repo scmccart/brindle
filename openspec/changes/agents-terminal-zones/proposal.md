@@ -3,7 +3,7 @@
 **Depends on:** `agents-client-terminals` (the commands the terminal server runs for an agent through ACP's `terminal/*` methods, shown in the tool call's row), implemented and archived.
 **Next:** nothing depends on it.
 
-**Status: proposal stage.** This change has no design, specs or tasks yet. It is taken further once real agents are seen calling `terminal/create` (the capture `agents-client-terminals` asks for), since that shows what their commands need.
+**Status: held on evidence (2026-12-11).** The captures this change waited for exist, and no agent calls `terminal/create`: Claude, Codex, Copilot and Antigravity each run commands in their own runner, and ACP v2 drops the client terminal methods. design.md records the evidence, recommends keeping the change proposal-only (decision 1), says what would revive it (decision 2) and keeps recommended answers to the questions below for a revival (decision 4). It writes no delta specs (`skip_specs`), and its tasks only re-check the evidence with fresh captures.
 
 ## Why
 
@@ -14,7 +14,7 @@
 - A command the agent runs could be shown in a terminal zone of its own, beside the agent zone, drawn by the emulator from the command's own bytes. The user could type into it, and the agent would still read its output back.
 - Possibly: the zone opens only on demand (a button on the tool row), or by itself when the command waits for input.
 
-Open questions, to answer before a design:
+Open questions, answered only on a revival (design.md decision 4 recommends answers):
 1. **Sharing the session:** the command is the agent's (`SessionMeta.agent`, not listed, never attached). A zone needs a client to attach it, so the session would become one a client can see while the agent still owns its life. How it is listed, attached and restored, and what closing the zone does (nothing, or a kill).
 2. **Size:** the command's PTY is fixed at `COMMAND_COLS` by `COMMAND_ROWS`. A zone would resize it, and the agent's read-back would see output wrapped at the zone's width.
 3. **When it opens:** always, on demand, or when the command seems to wait (no output for a while and the process reading its terminal).
@@ -33,6 +33,7 @@ Open questions, to answer before a design:
 - None expected.
 
 ### Modified Capabilities
+None while the change is held. A revival would modify:
 - `agent-sessions` (added by `agents-sessions`): an agent's command shown and typed into.
 - `agent-zones` (added by `agents-profiles`): a command's zone.
 - `terminal-server`: listing and attaching an agent's command.

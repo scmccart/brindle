@@ -1,0 +1,225 @@
+# Design
+
+## Context
+
+See proposal.md for why. Today:
+
+- `brindle-ui`'s `CodeBlock` (`ui/src/components/code_block.rs`) draws either the owner's text (`CodeBlock::new`, one text child in the code family, in `foreground`) or the owner's `CodeLine`s (`CodeBlock::lines`: variant, number, text, hunk start), each a whole number of device pixels tall. `Diff` (`diff.rs`) builds `CodeLine`s from a file change's rows. `Response` (`response.rs`) draws a message's `RichBlock`s, numbering its code blocks in document order (`("response-code", n)`). Its module doc says there is no highlighting (G12 of `agents-ui-ai-elements`).
+- The app parses Markdown in `src/agent/markdown.rs` (the one door to `pulldown_cmark`). A fenced block's label is the first word of its info string; `kind_word` gives the dump `code:LANG`. `ChatModel` (`src/agent/model/blocks.rs`) renders each agent message or thought into `Part`s again as its text streams and splices only the blocks that differ. A part's `range.start` in the source stays put while the message grows after it.
+- Tool content is drawn from `tool::detail` (`src/agent/tool.rs`): `Text` items are Markdown, `Diff` items carry the path and hunks, `Output` items are command output. An opened text attachment shows in the zone's sheet as a `CodeBlock` titled with its name (`src/agent/view.rs`).
+- `Theme::tokens_over` (`src/theme.rs`) derives the window's and a zone's `brindle_ui::Tokens` from a terminal theme, pushing colours to a contrast with `Color::legible_on`. `ui_tokens_are_legible_for_every_builtin` checks the pairs for the five built-in themes.
+- Nothing in `Cargo.lock` tokenizes code. `regex-syntax` 0.8, `regex-automata` 0.4, `flate2`, `serde`, `fnv`, `once_cell`, `thiserror` 2 and `walkdir` are already there.
+
+The pinned reference (shadcn-ui/ui `c1ead5c92572ce6e95dc7bb3221feaf2b3aa59a7`, `apps/v4/registry/bases/radix/lib/highlighter.tsx` and `hooks/use-highlighted-code.ts`, Code Block docs "Syntax Highlighting"):
+
+- Highlighting is optional and lives beside the component, not in it: a hook returns one node of coloured spans per line, which the owner puts in `CodeBlockLine`s.
+- Shiki with its JavaScript regex engine and TextMate grammars, 13 languages loaded on first use (bash, css, diff, html, javascript, json, jsx, markdown, python, sql, tsx, typescript, yaml) with aliases (js, md, py, sh, shell, shellscript, ts, yml, zsh), and `ansi` for terminal output. A language not listed is plain text.
+- Two themes, `github-light` and `github-dark`, switched with the page's colour scheme.
+- Streaming: the complete lines are tokenized once, carrying the grammar state to the next; the last, incomplete line is tokenized from that state on every render. A trailing line break isn't an extra line.
+
+## Goals / Non-Goals
+
+**Goals:**
+- Highlight code where its language is known, as the reference does, from colours a theme scope controls.
+- Keep the UI thread free: no tokenizing in `render`, `prepaint` or an event handler.
+- Keep `brindle-ui` free of new dependencies, and the grammars behind one door in the app.
+- Bound the work for any input an agent can send.
+
+**Non-Goals:**
+- Math and diagrams (decision 11, `agents-markdown-math-diagrams`).
+- Command output's ANSI colours (gap H2).
+- Highlighting in terminal zones, inline code, tool titles, raw values and reviews.
+- A config key for token colours, a theme file's own code colours, or a choice of highlighting theme.
+- Any wire message, transcript event, checkpoint or terminal server change: highlighting is a drawing of what Brindle already holds, so a core restart, a Brindle crash and an upgrade do to it only what they do to the blocks (`process R1`–`R3`, `R12`). After any of them a block draws plain until its highlight is computed again.
+
+## Decisions
+
+### 1. The dependency: `two-face` on `syntect`, fancy-regex, no themes
+
+`two-face` 0.5.3 (bat's syntax set for `syntect` 5.3.0), with `default-features = false` and `syntect-fancy`, and `syntect` with `default-features = false` and `parsing` and `regex-fancy`. Brindle uses only parsing (`SyntaxSet`, `ParseState`, `ScopeStack`); it maps scopes to its own token roles (decision 6), so no theme data is built in.
+
+| Candidate | Licence | Size added | Build | Languages | Fit |
+| --- | --- | --- | --- | --- | --- |
+| **`two-face` + `syntect` (fancy)** (chosen) | two-face MIT OR Apache-2.0; syntect MIT; fancy-regex MIT; bincode MIT; bit-set, bit-vec MIT OR Apache-2.0; grammars: Sublime's Packages licence, MIT, Apache-2.0, ISC, Unlicense (two-face's `acknowledgements_full.md`, no copyleft) | grammar dump 937 KiB (two-face's README, fancy build); code est. 0.4–0.6 MiB; about +1.5 MiB on a 31.8 MiB release binary, ~5% (measured in task 1.1) | pure Rust; six new lock entries (`syntect`, `two-face`, `fancy-regex` 0.16, `bit-set` 0.8, `bit-vec` 0.8, `bincode` 1.3.3), the rest already locked | ~150, all the reference's (jsx through the TSX grammar) | TextMate grammars like the reference's Shiki, and the same line-by-line state model |
+| `syntect` alone, its default syntaxes | MIT; Sublime's Packages licence | dump 360 KiB | as above, minus two-face | ~75, no TypeScript, TSX, TOML, Dockerfile, Kotlin, Swift | misses the reference's `typescript` and `tsx`, which agents write most |
+| `two-face` with onig | adds `onig` (MIT) and Oniguruma (BSD-2-Clause) | about the same | a C build of Oniguruma on every platform | adds PowerShell, Babel JSX | the C build for two grammars; kept as a feature switch for later |
+| `tree-sitter` 0.27 + a grammar crate per language | MIT (runtime); grammars mostly MIT, each to check | est. 8–15 MiB for ~25 grammars (their parse tables) | a C build per grammar; each grammar crate pins a runtime ABI, so ~25 crates move together | what the crates exist for | precise and incremental, but highlight queries are per grammar, and the build, size and version churn are the largest |
+| A hand-written lexer set | Brindle's | small | none | what is written | est. 3–5k lines for the reference's list, weak on heredocs, template literals and nested comments; every language a maintenance item |
+| `giallo` 0.6 | EUPL-1.2 | — | — | — | copyleft: rejected on licence |
+
+The lock rule (`AGENTS.md`): the dependency is added to the root `Cargo.toml` and resolved with `cargo update -p two-face` alone; no existing entry moves. `fancy-regex` 0.16 brings `bit-set` 0.8 and `bit-vec` 0.8 beside the 0.11 and 0.10 already locked: duplicates, small, accepted.
+
+`bincode` 1.3.3 is RUSTSEC-2025-0141 ("unmaintained", informational: its team ended development and calls 1.3.3 complete). Brindle has no advisory job in CI. It decodes only the dump compiled into the binary, never bytes from outside the process, so the advisory's risk doesn't reach a decoder of untrusted input (`railway R5`). A later `two-face`/`syntect` release that drops it is taken by a change of its own.
+
+### 2. Where it lives
+
+| Part | Kind | Crate and module |
+| --- | --- | --- |
+| `CodeToken` (closed enum of the seven roles), `CodeHighlight` (spans over a text, checked by its constructor), `CodeHighlight::slice`, the run builder (spans and tokens to text runs) | pure data and helpers | `brindle-ui`, `ui/src/components/code_block.rs` |
+| The seven code colours in `Tokens`, and the neutral sets' values | tokens | `brindle-ui`, `ui/src/theme.rs` |
+| `Language` (closed enum of the first list), `language_for_fence`, `language_for_path` | pure, unit-tested (`fcis R1`) | `brindle`, `src/agent/highlight/language.rs` |
+| The scope-to-role table, `role_for(scopes)` | pure, unit-tested | `src/agent/highlight/scopes.rs` |
+| `HighlightCache` and `CodeKey`: what to compute, results, bounds, eviction | GPUI-free model (`fcis R2`) | `src/agent/highlight/cache.rs` |
+| `tokenize(grammars, job) -> Done`: one job's lines from a resume point | pure given the grammars (`fcis R1`); the only file naming `syntect` and `two_face` | `src/agent/highlight/engine.rs` |
+| `Grammars`, the GPUI global holding the lazily decoded syntax set | shell, created in `main.rs` (`ports R11`) | the type in `src/agent/highlight/engine.rs` (it holds the syntax set), set in `src/main.rs` |
+| Asking for jobs after a splice, running them on the background executor, applying results, notifying | shell (`AgentView`'s entity) | `src/agent/mod.rs` / `src/agent/view.rs` |
+| Code colours derived from a terminal theme | pure | `src/theme.rs`, `Theme::tokens_over` |
+
+`brindle-ui` keeps `gpui` and `log` (`ports R2`, `R3`): it never sees a grammar, only spans the owner hands it. No new crate: the app may add dependencies, and a crate would only add a closed list to keep. `agent` is band 4 (`ports R15`); `highlight` is a module inside it and names nothing above it. An architecture test, `only_the_highlight_engine_names_syntect`, holds the door as `only_the_markdown_module_names_the_parser` holds pulldown-cmark's.
+
+### 3. Off the UI thread, always
+
+`process R13` and `R14`: the tokenizer never runs on the UI thread, and nothing in `render` or `prepaint` asks for work.
+
+- When `ChatModel` splices blocks, opens a sheet or redraws a tool's detail, the entity collects the code those blocks show (each with its `CodeKey` and `Language`) and gives it to `HighlightCache::want`, which returns the jobs to start. It is the same place the entity already applies splices; `render` only reads `HighlightCache::get`.
+- One job in flight per zone. A job takes everything the cache wants at its start, oldest key first, up to a per-job budget (64 KiB of source); what is left, or what arrived meanwhile, is the next job. So a fast stream coalesces into a few jobs, and a zone's jobs never run in parallel against each other.
+- `cx.background_spawn` runs `engine::tokenize`; the entity applies the result with `HighlightCache::apply`, which drops a stale one (its key's generation moved on, or its key is gone), and notifies only when something drawn changed.
+- A block draws plain until its highlight is applied. For a short block that is a frame or two; the first block after launch also waits for the grammars to decode (next point).
+- The grammar set (`two_face::syntax::extra_newlines()`) is decoded by the first job that needs it, on the background thread, into a `OnceLock` held by the `Grammars` global `main.rs` creates before the window opens (`ports R11`). Its decode time is measured in task 1.1 and logged once at debug level.
+
+### 4. Streaming
+
+As the reference: `CodeKey` names a block across redraws; the cache keeps, per key, the text up to its last complete line that is done, the spans for it and the `Resume` after it (`syntect`'s `ParseState` and Brindle's `ScopeStack`, both `Clone + Send`).
+
+- A later text that starts with the done prefix resumes there: only the new complete lines are tokenized, then the tail (the incomplete last line) from the saved state, whose state is never saved. The tail is coloured at most one job behind the text.
+- A text that doesn't start with the done prefix (an edit, Markdown re-reading the block as something else), or a changed language, starts the key again, under a new generation.
+- `CodeKey` is a closed enum: `Message { entry, start }` (the part's start in the message's source, stable while the message grows after it), `Nested { entry, start, index }` (the `index`th code block, in `Response`'s document order, inside a list or quote part), `ToolText { entry, item, start, index }`, `Diff { entry, item }`, `Attachment { id }`. No key is an index into the drawn list, so a splice above a block doesn't re-highlight it (`types R5`).
+
+### 5. Bounds
+
+Agents send what they like, so every cost has a ceiling (`railway R5`; the zone's other bounds are `agents-event-bounds`'s):
+
+- A block is highlighted up to its 2,000th line and its 256 KiB; past either, the rest is plain. The cut is reported (`state=cut` in the dump).
+- A line over 4,096 bytes (minified code, a data blob) ends highlighting at that line: a regex engine's cost grows with the line, and skipping one line would leave the state wrong for the rest.
+- `engine::tokenize` returns a `Done` that is always within those bounds; a `syntect` parse error on a line (`ParsingError`) ends highlighting there, as a cut, and is logged at debug level: a value, not a panic (`railway R1`).
+- Each zone's cache holds at most 8 MiB of spans and resume states, least recently drawn first out, and forgets a key whose entry leaves the zone (`ChatModel`'s paging and bounds).
+- `CodeHighlight::new` checks its spans (inside the text, sorted, apart, on char boundaries); spans that fail draw plain (`types R4`), as an `Inline` that fails does.
+
+### 6. Colours: seven roles
+
+The reference colours tokens with the `github-light` and `github-dark` themes. Their token rules fall into seven colour groups, which become `CodeToken`'s variants and seven `Tokens` fields (`code_comment`, `code_keyword`, `code_string`, `code_constant`, `code_entity`, `code_variable`, `code_tag`). Anything else is the code's foreground.
+
+| Role | TextMate scopes (most specific rule wins) | github-light | github-dark | From a terminal theme (gap H1) |
+| --- | --- | --- | --- | --- |
+| comment | `comment`, `punctuation.definition.comment`, `string.comment` | `#6a737d` | `#6a737d` | the muted foreground |
+| keyword | `keyword`, `storage`, `storage.type`, `storage.modifier`, `markup.deleted` | `#d73a49` | `#f97583` | red (`ansi[1]`) |
+| string | `string`, `punctuation.definition.string`, `string.regexp` | `#032f62` | `#9ecbff` | cyan (`ansi[6]`) |
+| constant | `constant`, `support.constant`, `variable.language`, `variable.other.constant`, `entity.name.constant`, `support.type.property-name`, `markup.heading`, `meta.property-name` | `#005cc5` | `#79b8ff` | blue (`ansi[4]`) |
+| entity | `entity.name`, `entity.other.inherited-class`, `support.function`, `support.class`, `support.type` | `#6f42c1` | `#b392f0` | magenta (`ansi[5]`) |
+| variable | `variable.parameter`, `variable.other.property`, `entity.other.attribute-name` | `#e36209` | `#ffab70` | yellow (`ansi[3]`) |
+| tag | `entity.name.tag`, `markup.inserted` | `#22863a` | `#85e89d` | green (`ansi[2]`) |
+
+The table is the starting map, not yet checked scope by scope (the colours are the themes'; which scopes each theme puts in which group is to verify); task 1.2 checks each row against the two themes' `tokenColors` (Shiki's bundled `github-light.json` and `github-dark.json`, MIT, read only for the mapping, nothing copied into the binary) and fixes the scope lists before the unit tests pin them.
+
+- **Neutral sets** (`Tokens::neutral_light`, `neutral_dark`): the github colours, so the gallery and any un-themed window match the reference exactly.
+- **Derived sets, until H1 is answered and if it is declined:** the github colours of the set's kind (light or dark), pushed as below. This follows the reference, so it is built without waiting.
+- **Derived sets, once H1 is approved** (`Theme::tokens_over`, both the window's and a zone's): the ANSI colours in the last column, each pushed with `legible_on` to 4.5:1 against every background a code line can have in that set: the block's own (the card in a light set, `input` at 30% over it in a dark one), an added line's `muted` and a removed line's `destructive_tint`. So a profile's theme scope recolours its code, `Theme` changes and previews follow (`ui-theme-tokens`'s existing requirements), and every built-in stays legible (`ui_tokens_are_legible_for_every_builtin` gains the seven pairs per background).
+- Colour is never the only cue: the text reads the same plain, and the copy text is unchanged.
+
+Either way only `tokens_over`'s seven lines differ, and the legibility test is the same.
+
+### 7. What is highlighted
+
+| Where | Language from | Highlighted |
+| --- | --- | --- |
+| Fenced code in agent messages and thoughts | the fence's first word | yes |
+| Fenced code in a tool's text item (it is Markdown) | the fence's first word | yes |
+| A file change's lines | the change's path (decision 10) | yes |
+| An opened text attachment in the sheet | the attachment's name | yes |
+| Indented code, a fence with no word, an unknown word | — | plain (the reference's `text`) |
+| Command output | — | plain (gap H2: the reference renders ANSI colours there) |
+| Tool titles, raw input and result, reviews, locations | — | plain |
+| Inline code | — | plain (Streamdown doesn't highlight it either) |
+| A table too wide to draw (shown as its source) | — | plain |
+
+The proposal's "a `cat` of a path" is dropped: a command's output isn't reliably one file (`cat a b`, `cat x | head`, a pager's prompt), and wrong colours mislead more than none.
+
+### 8. Language detection
+
+- **Fence:** the label `markdown.rs` already takes (the info string's first word), lowercased, matched against each `Language`'s names and aliases. Aliases are the reference's (js, md, py, sh, shell, shellscript, ts, yml, zsh) plus common ones (`rs`, `golang`, `c++`, `cs`, `kt`, `rb`, `jsonc`, `htm`, `patch`). `console` and `terminal` (a session transcript of prompts and output) are not aliases of bash: they stay plain.
+- **Path:** the extension, lowercased (`.rs`, `.tsx`, `.yml`), then the whole file name (`Dockerfile`, `Makefile`, `GNUmakefile`, `.bashrc`, `Cargo.lock` as TOML), on the last component of a Unix or Windows path.
+- **No guessing from content.** `syntect` can sniff a first line (`#!/bin/sh`), but a wrong guess colours prose as code; a fence with no language stays plain, as in the reference.
+
+### 9. The first language list
+
+The reference's 13 (bash, css, diff, html, javascript, json, jsx, markdown, python, sql, tsx, typescript, yaml) plus the languages agents most often write in a coding conversation: c, cpp, csharp, go, java, kotlin, lua, php, ruby, rust, swift, toml, xml, ini, dockerfile, makefile, latex (`latex` also takes `tex` and `math`, so a math fence reads as source in colour until `agents-markdown-math-diagrams`). 30 in all. `Language` is a closed enum, each variant naming its `two-face` syntax; a unit test finds every variant's syntax in the set, so a `two-face` update that renames one fails at `cargo test`, not at run time.
+
+- `jsx` uses the TypeScriptReact grammar: two-face's Babel JSX grammar needs onig.
+- PowerShell is left out: its grammar needs onig. Windows users see it plain; onig is the remedy if it matters (decision 1's table).
+- Adding a language later is a variant and its names, with no other change.
+
+### 10. Diffs
+
+A file change's hunks are partial files, and a removed line and an added one are different versions. Each hunk is tokenized twice, from a fresh state: its old side (context and removed lines, in order) and its new side (context and added lines). Each drawn line takes its side's spans (a context line the new side's). This is the reference's own approach for a diff block (its streaming example tokenizes the diff's lines without their markers), done per side so a removed line doesn't break the state of the added ones. The sign column, numbers and tints are unchanged and drawn as today; only the text's colours change.
+
+### 11. Math and diagrams split out
+
+AI Elements' Message renders `$…$` and `math` fences with KaTeX and `mermaid` fences with Mermaid (Streamdown). In gpui:
+
+- Math needs a TeX layout engine (boxes, glue, stretchy delimiters, a math font with an OpenType MATH table) drawn with gpui text and quads, or rendered to an image. The Rust options are a full typesetter (Typst's crates: large, many dependencies) or small, unmaintained or MathML-only crates; none fits gpui's text system as it is.
+- Diagrams need a graph layout engine (Mermaid's flowchart, sequence and class layouts) and a renderer; gpui can draw an SVG as an image through `resvg`, already locked, but no Rust crate we have verified lays out Mermaid's language.
+- Each is a dependency question at least as large as this change, with its own design-system gaps (how an unrenderable formula shows, how a diagram is copied or zoomed).
+
+So this change keeps both as source code blocks (G12's approved plain code, carried) and the proposal-only change `agents-markdown-math-diagrams` holds the questions. `math`, `latex` and `tex` fences are highlighted as LaTeX source meanwhile; `mermaid` fences stay plain source, labelled.
+
+### 12. Brindle-ui: spans as plain data
+
+- `CodeHighlight::new(text, spans) -> Option<CodeHighlight>`: spans of `(Range<usize>, CodeToken)` over the text, checked; it may cover only a prefix of a longer text (a cut, a streaming block), the rest drawn plain.
+- `CodeBlock::highlight(CodeHighlight)` colours `CodeBlock::new`'s text: the one text child becomes a `StyledText` of runs (`foreground` between spans), still one element, so the cheap streaming draw stays. `CodeLine` gains `highlight: Option<CodeHighlight>` over its own text, drawn the same way beside the sign and number.
+- `Diff::highlights(Arc<[Option<CodeHighlight>]>)`, one per row, for decision 10.
+- `Response::code_highlights(Arc<[Option<CodeHighlight>]>)`: the `n`th code block in the blocks' document order takes the `n`th entry. `response::code_blocks(blocks)` gives that order as a pure function both the owner and the component use, so they can't disagree.
+- The run builder (spans and tokens to `TextRun`s) is pure and unit-tested. Drawing reads the colours from the active tokens, so a theme scope recolours a highlight with no new job.
+- The module doc keeps `//! Follows: https://ui.shadcn.com/docs/components/code-block` and loses the G12 sentence; highlighting is the reference's, not a Brindle addition, so `CodeToken`'s variants are the reference themes' colour groups and need no addition line (`design R8`).
+
+### 13. The dump
+
+After each code block's `--- block` line, and after each `--- item … kind=diff` line and each shown attachment, a line `--- highlight entry=N part=K[ index=I] language=NAME|none state=plain|pending|done|cut` (`plain` for no language, `pending` while a job is due or running, `cut` at a bound). View tests and the e2e case wait on `state=done`. It is documented in `docs/reference/debug-hooks.md`; no existing line changes, so the e2e cases' expected screens only gain lines they don't match on.
+
+### 14. Licences and notices
+
+Brindle is MIT OR Apache-2.0; each new crate is MIT or MIT OR Apache-2.0 (decision 1). The grammars are data compiled into the binary under their own permissive licences, which ask for their notices: `packaging/grammar-notices.txt` holds two-face's acknowledgements at the pinned version, the Windows zip's `THIRD-PARTY-NOTICES.txt` appends it after ConPTY's, and the Linux archive gains a `THIRD-PARTY-NOTICES.txt` of it (both packaging checks list the file). A unit test (`two-face`'s `acknowledgement` feature, a dev-dependency) fails when the file no longer matches the locked version's listing, so a `two-face` update can't ship stale notices.
+
+### Architecture
+
+- `fcis R1`–`R3`: language detection, the scope map, the cache's decisions, tokenizing given the grammars, the run builder and the derived colours are pure, unit-tested. The entity gathers code after splices, spawns, applies, notifies.
+- `fcis R5`, `R8`: the cache is a GPUI-free model the entity owns, as `ChatModel` is.
+- `types R2`, `R4`, `R5`: `CodeToken`, `Language` and `CodeKey` are closed enums, matched with no `_ =>` arm; `CodeHighlight` can't hold a span outside its text; keys are identities, not list indexes.
+- `railway R1`, `R5`: a parse failure is a cut, a bad span is plain; nothing from an agent can panic the highlighter.
+- `ports R2`, `R3`, `R11`, `R15`: `brindle-ui` gains no dependency; the grammars' global is made in `main.rs`; `highlight` lives in band 4.
+- `process R13`, `R14`: tokenizing on the background executor only, one job per zone, nothing in `render` or `prepaint`.
+- `design R1`–`R8`: the Design system table below. `agent_views_compose_only` still holds: the view passes highlights to components and sets no colour.
+- No exception is needed.
+
+### Design system
+
+| Part | Follows (pinned reference) | Differences and kind |
+| --- | --- | --- |
+| A highlighted code block in a message | Code Block, "Syntax Highlighting" (https://ui.shadcn.com/docs/components/code-block, the Radix page), `useHighlightedCode` | Spans drawn as one `StyledText`, not per-line nodes: constraint, none visible (gpui draws runs in one text). Drawn plain until its job returns: constraint (`process R13`: no tokenizing on the UI thread). TextMate grammars from bat's set through `syntect`, not Shiki's: constraint (no JavaScript engine in gpui; the same grammar format and state model) |
+| Its colours, neutral sets | `github-light` / `github-dark` (the reference's `themes`) | None: the same colours, grouped in seven roles (anything the themes colour outside the seven, such as a bold heading's weight or an inserted line's background, is drawn in the foreground: constraint, `brindle-ui`'s tokens are colours only) |
+| Its colours, sets derived from a terminal theme | as above | **Gap H1, to approve:** taken from the theme's ANSI colours, pushed legible, so a profile's theme scope (`agents-zone-theme-scope`) recolours code with the rest of the zone. Recommended: approve |
+| A highlighted diff | Code Block "Diff" with `useHighlightedCode` (the streaming example's diff block) | Each side tokenized on its own (decision 10): none visible beyond better colours |
+| A highlighted attachment in the sheet | Code Block in a Sheet (G15, approved 2026-12-03) | None |
+| Languages | the reference's 13 and aliases | 17 more (decision 9): the reference says "add the languages you need", so within it. PowerShell plain: constraint (decision 1's engine) |
+| Command output | Code Block's `ansi` language (Terminal) | **Gap H2, to approve:** stays plain; ANSI colours are a change of their own. Recommended: approve |
+| Math and diagram fences | Message's Markdown (Streamdown) | Source code blocks: approved gap G12 (2026-12-03), carried to `agents-markdown-math-diagrams` |
+| Inline code, tool titles, raw values | Message's Markdown, Tool | None: the reference doesn't highlight them |
+
+Gaps H1 and H2 are listed for the user; the parts they cover (derived colours; command output's look) are built only after the answers (`design R3`). Everything else follows the reference or is a named constraint.
+
+## Risks / Trade-offs
+
+- [fancy-regex is slower than Oniguruma, and some grammars' patterns are slow on long lines] → off the UI thread, one job per zone, the 4,096-byte line bound and the block bounds; the perf suite's agent stream case is run before and after (task 5.4).
+- [The grammar set's first decode delays the first highlight] → lazy, on the background thread; measured and logged; blocks are readable plain meanwhile.
+- [~1.5 MiB more binary] → measured in task 1.1 and reported; the onig and syntect-only rows stay the alternatives.
+- [`bincode` 1.3.3 is unmaintained] → decodes only the embedded dump; a future `syntect` without it is taken in its own change.
+- [Derived ANSI colours can sit close to each other in some themes (cyan strings, blue constants)] → roles stay readable without colour; H1's alternative is the github colours.
+- [Mapping drift: a two-face update renames a syntax or changes scopes] → the unit test resolving every `Language`, and the scope-map tests on fixed snippets per language.
+- [A streaming fence briefly shows its tail plain] → at most one job behind; the same as a slow first highlight.
+
+## Migration Plan
+
+Additive: no config, wire, checkpoint or state file changes. Rolling back is removing the dependency and the module; blocks draw plain as today. The two gaps can be answered after the rest lands: until H1 is answered the derived sets use the github colours of their kind (decision 6), and command output is plain either way.
+
+## Open Questions
+
+- None that change the specs or tasks. The user's answers to H1 and H2 are recorded in task 0.1.

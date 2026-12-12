@@ -96,6 +96,8 @@ pub enum Icon {
     /// `agents-air-extensions`).
     Plug,
     Sparkles,
+    /// A commentary step's line (OpenSpec change `agents-air-codex`).
+    MessageSquare,
 }
 
 /// One stroke of an icon, in unit coordinates.
@@ -528,9 +530,36 @@ const SPARKLES: &[Stroke] = &[
         radius: 2. / GRID,
     },
 ];
+// lucide `message-square`: M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586
+// l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z
+// (a commentary step's line), its corners every 22.5 degrees
+const MESSAGE_SQUARE: &[Stroke] = &[Stroke::Polyline(&[
+    p(22., 17.),
+    p(21.848, 17.765),
+    p(21.414, 18.414),
+    p(20.765, 18.848),
+    p(20., 19.),
+    p(6.828, 19.),
+    p(6.063, 19.152),
+    p(5.414, 19.586),
+    p(3.212, 21.788),
+    p(2.438, 21.942),
+    p(2., 21.286),
+    p(2., 5.),
+    p(2.152, 4.235),
+    p(2.586, 3.586),
+    p(3.235, 3.152),
+    p(4., 3.),
+    p(20., 3.),
+    p(20.765, 3.152),
+    p(21.414, 3.586),
+    p(21.848, 4.235),
+    p(22., 5.),
+    p(22., 17.),
+])];
 
 impl Icon {
-    pub const ALL: [Icon; 43] = [
+    pub const ALL: [Icon; 44] = [
         Icon::Check,
         Icon::ChevronDown,
         Icon::ChevronUp,
@@ -574,6 +603,7 @@ impl Icon {
         Icon::CornerDownRight,
         Icon::Plug,
         Icon::Sparkles,
+        Icon::MessageSquare,
     ];
 
     pub(crate) fn strokes(self) -> &'static [Stroke] {
@@ -621,6 +651,7 @@ impl Icon {
             Icon::CornerDownRight => CORNER_DOWN_RIGHT,
             Icon::Plug => PLUG,
             Icon::Sparkles => SPARKLES,
+            Icon::MessageSquare => MESSAGE_SQUARE,
         }
     }
 

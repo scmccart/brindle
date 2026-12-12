@@ -19,6 +19,9 @@ pub enum ZoneSheet {
     Tool { entry: EntryId },
     /// Relayed text `entry`, whole.
     Relayed { entry: EntryId },
+    /// Commentary `entry`, whole (OpenSpec change `agents-air-codex`,
+    /// decision 4).
+    Commentary { entry: EntryId },
     /// Compaction `entry`'s summary (OpenSpec change
     /// `agents-air-extensions`, decision 11).
     Compaction { entry: EntryId },
@@ -29,9 +32,11 @@ impl ZoneSheet {
     pub fn entry(self) -> Option<EntryId> {
         match self {
             Self::Closed => None,
-            Self::Attachment { entry, .. } | Self::Tool { entry } | Self::Relayed { entry } | Self::Compaction { entry } => {
-                Some(entry)
-            }
+            Self::Attachment { entry, .. }
+            | Self::Tool { entry }
+            | Self::Relayed { entry }
+            | Self::Commentary { entry }
+            | Self::Compaction { entry } => Some(entry),
         }
     }
 
@@ -65,7 +70,11 @@ pub fn step(entries: &[(EntryId, Entry)], open: ZoneSheet, direction: Direction)
         .collect();
     let current = match open {
         ZoneSheet::Tool { entry } => entry,
-        ZoneSheet::Closed | ZoneSheet::Attachment { .. } | ZoneSheet::Relayed { .. } | ZoneSheet::Compaction { .. } => {
+        ZoneSheet::Closed
+        | ZoneSheet::Attachment { .. }
+        | ZoneSheet::Relayed { .. }
+        | ZoneSheet::Commentary { .. }
+        | ZoneSheet::Compaction { .. } => {
             return match direction {
                 Direction::Previous => calls.last().copied(),
                 Direction::Next => None,
@@ -144,5 +153,17 @@ mod tests {
         let entries = entries();
         assert_eq!(step(&entries, open, Direction::Previous), Some(EntryId(6)), "as closed");
         assert_eq!(step(&entries, open, Direction::Next), None);
+    }
+
+    /// `agents-air-codex` 3.2: a commentary's sheet closes when its entry
+    /// leaves, and steps as closed.
+    #[test]
+    fn a_commentarys_sheet_closes_when_its_entry_leaves() {
+        let open = ZoneSheet::Commentary { entry: EntryId(5) };
+        assert_eq!(open.entry(), Some(EntryId(5)));
+        assert_eq!(open.kept(|id| id == EntryId(5)), open);
+        assert_eq!(open.kept(|_| false), ZoneSheet::Closed);
+        let entries = entries();
+        assert_eq!(step(&entries, open, Direction::Previous), Some(EntryId(6)), "as closed");
     }
 }

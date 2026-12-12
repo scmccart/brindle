@@ -311,7 +311,7 @@ rule, not a convenience.
   `Lock`, `TriangleAlert`, `ClipboardPaste`, `Ban`, and for the AI elements
   `Send`, `Brain`, `FileText`, `Pencil`, `Trash`, `Move`, `Terminal`,
   `Globe`, `Wrench`, `CircleAlert`, `LoaderCircle`, `ShieldCheck`, `Image`,
-  `Circle`, `CircleDot`, `CircleCheck`, `CircleMinus`, `Info`, `ShieldX`, `Route`, `ChevronRight`, `CornerDownRight`, `Plug` and `Sparkles` (lucide's arcs and
+  `Circle`, `CircleDot`, `CircleCheck`, `CircleMinus`, `Info`, `ShieldX`, `Route`, `ChevronRight`, `CornerDownRight`, `Plug`, `Sparkles` and `MessageSquare` (lucide's arcs and
   curves flattened into chords once, the path data quoted beside each).
   `IconElement::turn` (and `Button::icon_turn`) draws one turned about its
   centre, a spinner's frame under gpui's `with_animation`. Strokes have butt caps and miter joins, since
