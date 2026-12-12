@@ -527,6 +527,7 @@ fn says(log: &Transcript) -> Vec<String> {
             | Entry::Relayed { .. }
             | Entry::Tool { .. }
             | Entry::Permission { .. }
+            | Entry::Question { .. }
             | Entry::Notice { .. }
             | Entry::Failure(_)
             | Entry::Compaction { .. } => None,
@@ -746,6 +747,7 @@ fn an_upgrade_keeps_a_tool_calls_file_change_and_its_open_output() {
             | Entry::Thought { .. }
             | Entry::Relayed { .. }
             | Entry::Permission { .. }
+            | Entry::Question { .. }
             | Entry::Notice { .. }
             | Entry::Failure(_)
             | Entry::Compaction { .. } => None,
@@ -986,6 +988,7 @@ fn an_upgrade_mid_load_leaves_the_next_core_to_finish_it() {
             | Entry::Relayed { .. }
             | Entry::Tool { .. }
             | Entry::Permission { .. }
+            | Entry::Question { .. }
             | Entry::Failure(_)
             | Entry::Compaction { .. } => None,
         })

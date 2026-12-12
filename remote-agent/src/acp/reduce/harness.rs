@@ -182,6 +182,7 @@ impl Agent {
                 | Entry::Thought { .. } | Entry::Relayed { .. }
                 | Entry::Tool { .. }
                 | Entry::Permission { .. }
+                | Entry::Question { .. }
                 | Entry::Failure(_)
                 | Entry::Compaction { .. } => None,
             })
@@ -274,6 +275,7 @@ pub(super) fn shape(events: &[Event]) -> Vec<String> {
             Event::ToolItems { .. } => "tool items".into(),
             Event::ToolOutput { .. } => "tool output".into(),
             Event::Answered { .. } => "answered".into(),
+            Event::Replied { .. } => "replied".into(),
             Event::Queue { slot } => match slot {
                 Slot::Empty => "queue empty".into(),
                 Slot::Waiting { .. } => "queue waiting".into(),
@@ -306,6 +308,7 @@ pub(super) fn entry_kind(entry: &Entry) -> &'static str {
         Entry::Relayed { .. } => "relayed",
         Entry::Tool { .. } => "tool",
         Entry::Permission { .. } => "permission",
+        Entry::Question { .. } => "question",
         Entry::Notice { .. } => "notice",
         Entry::Failure(_) => "failure",
         Entry::Compaction { .. } => "compaction",

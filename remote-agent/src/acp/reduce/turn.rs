@@ -175,6 +175,7 @@ impl Step<'_> {
                 | Entry::Relayed { .. }
                 | Entry::Tool { .. }
                 | Entry::Permission { .. }
+                | Entry::Question { .. }
                 | Entry::Notice { .. }
                 | Entry::Failure(_)
                 | Entry::Compaction { .. },

@@ -1240,6 +1240,7 @@ mod tests {
             | Event::ToolItems { .. }
             | Event::ToolOutput { .. }
             | Event::Answered { .. }
+            | Event::Replied { .. }
             | Event::Queue { .. }
             | Event::Turn { .. }
             | Event::Conversation { .. }

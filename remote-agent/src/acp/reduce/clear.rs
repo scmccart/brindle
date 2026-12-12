@@ -798,6 +798,7 @@ mod tests {
                     | Entry::Relayed { .. }
                     | Entry::Tool { .. }
                     | Entry::Permission { .. }
+                    | Entry::Question { .. }
                     | Entry::Notice { .. }
                     | Entry::Failure(_)
                     | Entry::Compaction { .. } => None,
@@ -837,6 +838,7 @@ mod tests {
                 | Entry::Relayed { .. }
                 | Entry::Tool { .. }
                 | Entry::Permission { .. }
+                | Entry::Question { .. }
                 | Entry::Notice { .. }
                 | Entry::Failure(_)
                 | Entry::Compaction { .. } => None,
@@ -872,6 +874,7 @@ mod tests {
                 | Entry::Relayed { .. }
                 | Entry::Tool { .. }
                 | Entry::Permission { .. }
+                | Entry::Question { .. }
                 | Entry::Notice { .. }
                 | Entry::Failure(_)
                 | Entry::Compaction { .. } => None,

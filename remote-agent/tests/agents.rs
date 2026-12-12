@@ -244,6 +244,7 @@ fn says(log: &Transcript) -> Vec<String> {
             | Entry::Relayed { .. }
             | Entry::Tool { .. }
             | Entry::Permission { .. }
+            | Entry::Question { .. }
             | Entry::Notice { .. }
             | Entry::Failure(_)
             | Entry::Compaction { .. } => None,
@@ -329,6 +330,7 @@ fn shape(event: &Event) -> String {
             Entry::Relayed { text } => format!("relayed {text}"),
             Entry::Tool { call, .. } => format!("tool {call}"),
             Entry::Permission { title, .. } => format!("permission {title}"),
+            Entry::Question { message, .. } => format!("question {message}"),
             Entry::Notice { text, .. } => format!("notice {text}"),
             Entry::Failure(failure) => format!("failure {}", failure.title),
             Entry::Compaction { compaction, .. } => format!("compaction {compaction}"),
@@ -339,6 +341,7 @@ fn shape(event: &Event) -> String {
         Event::ToolItems { from, items, .. } => format!("tool items {from} {}", items.len()),
         Event::ToolOutput { text, .. } => format!("tool output {text}"),
         Event::Answered { outcome, .. } => format!("answered {outcome:?}"),
+        Event::Replied { outcome, .. } => format!("replied {outcome:?}"),
         Event::Queue { slot } => match slot {
             Slot::Empty => "queue empty".into(),
             Slot::Waiting { text, .. } => format!("queue waiting {text}"),
@@ -566,6 +569,7 @@ fn kind(event: &Event) -> &'static str {
         Event::ToolItems { .. } => "tool_items",
         Event::ToolOutput { .. } => "tool_output",
         Event::Answered { .. } => "answered",
+        Event::Replied { .. } => "replied",
         Event::Queue { .. } => "queue",
         Event::Turn { .. } => "turn",
         Event::Agent { .. } => "agent",

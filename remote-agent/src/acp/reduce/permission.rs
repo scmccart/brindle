@@ -115,6 +115,7 @@ impl Step<'_> {
                     | Entry::Agent { .. }
                     | Entry::Thought { .. } | Entry::Relayed { .. }
                     | Entry::Permission { .. }
+                    | Entry::Question { .. }
                     | Entry::Notice { .. }
                     | Entry::Failure(_)
                     | Entry::Compaction { .. } => None,

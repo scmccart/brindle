@@ -219,6 +219,7 @@ impl ChatModel {
             Some(Entry::Permission { call, title, options, outcome: None, description: _ }) => Some((call, title.as_str(), options.as_slice())),
             Some(
                 Entry::Permission { outcome: Some(_), .. }
+                | Entry::Question { .. }
                 | Entry::User { .. }
                 | Entry::Agent { .. }
                 | Entry::Thought { .. } | Entry::Relayed { .. }
@@ -243,6 +244,7 @@ impl ChatModel {
             | Entry::Agent { .. }
             | Entry::Thought { .. } | Entry::Relayed { .. }
             | Entry::Permission { .. }
+            | Entry::Question { .. }
             | Entry::Notice { .. }
             | Entry::Failure(_)
             | Entry::Compaction { .. } => None,

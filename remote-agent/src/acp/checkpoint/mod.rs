@@ -807,6 +807,7 @@ mod tests {
                     | Entry::Thought { .. } | Entry::Relayed { .. }
                     | Entry::Tool { .. }
                     | Entry::Permission { .. }
+                    | Entry::Question { .. }
                     | Entry::Failure(_)
                     | Entry::Compaction { .. } => None,
                 })

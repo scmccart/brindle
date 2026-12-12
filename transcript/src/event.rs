@@ -350,6 +350,19 @@ pub enum Entry {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         outcome: Option<PermissionOutcome>,
     },
+    /// A question the agent asked the person (an ACP form elicitation;
+    /// OpenSpec change `agents-form-elicitation`, decision 1): its message,
+    /// its form, and once answered its outcome, left out while it waits.
+    /// `call` is the tool entry it stands in for, set only when the log
+    /// held that call when the question came; left out when unset.
+    Question {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        call: Option<String>,
+        message: String,
+        form: Form,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outcome: Option<QuestionOutcome>,
+    },
     /// Something the server says about the session (a line that wasn't
     /// ACP, a stderr tail after a failed start, output lost in a restart).
     ///
@@ -513,6 +526,7 @@ impl Entry {
             | Self::Relayed { .. }
             | Self::Tool { .. }
             | Self::Permission { .. }
+            | Self::Question { .. }
             | Self::Notice { .. }
             | Self::Failure(_)
             | Self::Compaction { .. } => &[],
@@ -546,6 +560,7 @@ impl Entry {
             | Self::Relayed { .. }
             | Self::Tool { .. }
             | Self::Permission { .. }
+            | Self::Question { .. }
             | Self::Notice { .. }
             | Self::Failure(_)
             | Self::Compaction { .. } => None,
@@ -561,6 +576,7 @@ impl Entry {
             | Self::Relayed { .. }
             | Self::Tool { .. }
             | Self::Permission { .. }
+            | Self::Question { .. }
             | Self::Notice { .. }
             | Self::Failure(_)
             | Self::Compaction { .. } => &[],
@@ -591,7 +607,11 @@ impl Entry {
             | Self::Thought { text }
             | Self::Relayed { text }
             | Self::Compaction { summary: text, .. } => Some(text),
-            Self::Tool { .. } | Self::Permission { .. } | Self::Notice { .. } | Self::Failure(_) => None,
+            Self::Tool { .. }
+            | Self::Permission { .. }
+            | Self::Question { .. }
+            | Self::Notice { .. }
+            | Self::Failure(_) => None,
         }
     }
 
@@ -610,6 +630,7 @@ impl Entry {
             Self::Relayed { .. } => "relayed",
             Self::Tool { .. } => "tool",
             Self::Permission { .. } => "permission",
+            Self::Question { .. } => "question",
             Self::Notice { .. } => "notice",
             Self::Failure(_) => "failure",
             Self::Compaction { .. } => "compaction",
@@ -1234,6 +1255,183 @@ pub enum PermissionOutcome {
     Selected { option: String },
     /// The turn was cancelled, or the agent withdrew the request.
     Cancelled,
+}
+
+/// A question's form (OpenSpec change `agents-form-elicitation`, decision
+/// 1): Brindle's own, never ACP's schema, its fields in the agent's order.
+/// The title and description are left out when unset.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Form {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub fields: Vec<Field>,
+}
+
+/// One field of a form, by the key its answer is sent under. Its kind's
+/// tag and bounds sit beside the key in the encoding (`kind`); `required`
+/// is left out when false, the title and description when unset.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Field {
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub required: bool,
+    #[serde(flatten)]
+    pub kind: FieldKind,
+}
+
+impl Field {
+    /// What the person is shown for the field: its title, else its key.
+    pub fn label(&self) -> &str {
+        self.title.as_deref().unwrap_or(&self.key)
+    }
+}
+
+/// What a field takes, with the bounds that kind has and no other: no
+/// length on a boolean, no choices on a text field, an "Other" answer only
+/// on a select (`types R1`). Each bound and default is left out when
+/// unset; a multi-select's default when empty.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FieldKind {
+    /// Text, with lengths in characters, as JSON Schema counts them, and a
+    /// pattern matched as a search (`form::check`).
+    Text {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        format: Option<TextFormat>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min_length: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_length: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pattern: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        default: Option<String>,
+    },
+    /// A number, kept as the agent sent it, so it goes back unchanged.
+    Number {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        minimum: Option<serde_json::Number>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        maximum: Option<serde_json::Number>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        default: Option<serde_json::Number>,
+    },
+    Integer {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        minimum: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        maximum: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        default: Option<i64>,
+    },
+    Boolean {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        default: Option<bool>,
+    },
+    /// One of the choices, or the "Other" answer typed instead.
+    Single {
+        choices: Vec<Choice>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        default: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        other: Option<OtherAnswer>,
+    },
+    /// Any of the choices, and the "Other" answer typed beside them.
+    Multi {
+        choices: Vec<Choice>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min_items: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_items: Option<u32>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        default: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        other: Option<OtherAnswer>,
+    },
+}
+
+/// One choice of a select: the value an answer sends, what the person is
+/// shown, and the agent's description and preview of it (Claude's option
+/// preview, Markdown text), each left out when unset.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Choice {
+    pub value: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
+}
+
+/// A select's "Other" answer (decision 4): text typed in place of a
+/// choice, or beside a multi-select's, sent under its own `key` (the
+/// custom-answer field the agent marked); its description left out when
+/// unset.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OtherAnswer {
+    pub key: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// A text field's format, as `form::check` checks it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextFormat {
+    Email,
+    Uri,
+    Date,
+    DateTime,
+}
+
+/// One value of an answer, by its field's kind: a select's choice and an
+/// "Other" answer are text, a multi-select's choices are many. Encoded
+/// tagged (`kind`, `value`), so a number and an integer stay apart.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum FormValue {
+    Text(String),
+    Number(serde_json::Number),
+    Integer(i64),
+    Boolean(bool),
+    Many(Vec<String>),
+}
+
+impl FormValue {
+    /// The value as the agent reads it: a plain JSON string, number,
+    /// boolean or array of strings.
+    pub fn to_json(&self) -> serde_json::Value {
+        match self {
+            Self::Text(text) => serde_json::Value::String(text.clone()),
+            Self::Number(number) => serde_json::Value::Number(number.clone()),
+            Self::Integer(integer) => serde_json::Value::from(*integer),
+            Self::Boolean(boolean) => serde_json::Value::Bool(*boolean),
+            Self::Many(values) => {
+                serde_json::Value::Array(values.iter().cloned().map(serde_json::Value::String).collect())
+            }
+        }
+    }
+}
+
+/// How a question ended. Only an answer carries values, every one sent in
+/// full, by key; nothing but the outcome says a question was skipped,
+/// cancelled (the turn's cancel, the cap, a trim, the agent's end or a
+/// fault) or withdrawn by the agent (`$/cancel_request`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum QuestionOutcome {
+    Answered { values: BTreeMap<String, FormValue> },
+    Skipped,
+    Cancelled,
+    Withdrawn,
 }
 
 /// The session's one queue slot (design decision 10).
@@ -1904,6 +2102,13 @@ pub enum Event {
         id: EntryId,
         outcome: PermissionOutcome,
     },
+    /// A question's outcome (OpenSpec change `agents-form-elicitation`).
+    /// Only ever live: a replay and a page send a question with its
+    /// outcome in its `Added`.
+    Replied {
+        id: EntryId,
+        outcome: QuestionOutcome,
+    },
     /// The whole queue slot, set as given.
     Queue {
         slot: Slot,
@@ -2024,6 +2229,7 @@ impl Event {
             Self::ToolItems { .. } => "tool_items",
             Self::ToolOutput { .. } => "tool_output",
             Self::Answered { .. } => "answered",
+            Self::Replied { .. } => "replied",
             Self::Queue { .. } => "queue",
             Self::Turn { .. } => "turn",
             Self::Agent { .. } => "agent",
@@ -2835,5 +3041,174 @@ mod tests {
             },
         };
         assert!(empty.to_value()["conversation"].get("details").is_none());
+    }
+
+    /// OpenSpec change `agents-form-elicitation`, task 1.2: a question of
+    /// every kind round-trips waiting and with each outcome, and so does
+    /// each outcome's `Replied`; the encoded length is the encoding's.
+    #[test]
+    fn each_form_and_each_outcome_round_trips() {
+        let outcomes = [
+            None,
+            Some(answered()),
+            Some(QuestionOutcome::Skipped),
+            Some(QuestionOutcome::Cancelled),
+            Some(QuestionOutcome::Withdrawn),
+        ];
+        for outcome in outcomes {
+            let Entry::Question { call, message, form, .. } = question(Some("call_1")) else {
+                unreachable!()
+            };
+            let added = Event::Added {
+                id: EntryId(4),
+                entry: Entry::Question { call, message, form, outcome: outcome.clone() },
+            };
+            let mut events = vec![added];
+            if let Some(outcome) = outcome {
+                events.push(Event::Replied { id: EntryId(4), outcome });
+            }
+            for event in events {
+                let value = event.to_value();
+                assert_eq!(Event::from_value(&value), Ok(event.clone()), "{value}");
+                assert_eq!(event.encoded_len(), serde_json::to_vec(&event).map_or(0, |bytes| bytes.len()));
+            }
+        }
+        assert_eq!(question(None).kind(), "question");
+        assert_eq!(Event::Replied { id: EntryId(1), outcome: QuestionOutcome::Skipped }.kind(), "replied");
+    }
+
+    /// Task 1.2: the encoding's shape: a field's kind and bounds beside its
+    /// key, a value tagged by its kind, unset bounds and a waiting
+    /// question's outcome left out.
+    #[test]
+    fn a_question_encodes_flat_fields_and_tagged_values() {
+        let entry = Entry::Question {
+            call: None,
+            message: "Name?".into(),
+            form: Form {
+                title: None,
+                description: None,
+                fields: vec![Field {
+                    key: "name".into(),
+                    title: None,
+                    description: None,
+                    required: true,
+                    kind: FieldKind::Text {
+                        format: Some(TextFormat::DateTime),
+                        min_length: None,
+                        max_length: Some(8),
+                        pattern: None,
+                        default: None,
+                    },
+                }],
+            },
+            outcome: None,
+        };
+        let value = Event::Added { id: EntryId(2), entry }.to_value();
+        assert_eq!(
+            value,
+            serde_json::json!({"event": "added", "id": 2, "entry": {"type": "question", "message": "Name?",
+                "form": {"fields": [{"key": "name", "required": true, "kind": "text", "format": "date_time",
+                    "max_length": 8}]}}})
+        );
+        let replied = Event::Replied {
+            id: EntryId(2),
+            outcome: QuestionOutcome::Answered {
+                values: BTreeMap::from([
+                    ("n".into(), FormValue::Integer(3)),
+                    ("x".into(), FormValue::Number(serde_json::Number::from(3))),
+                    ("m".into(), FormValue::Many(Vec::new())),
+                ]),
+            },
+        };
+        assert_eq!(
+            replied.to_value(),
+            serde_json::json!({"event": "replied", "id": 2, "outcome": {"outcome": "answered", "values": {
+                "m": {"kind": "many", "value": []}, "n": {"kind": "integer", "value": 3},
+                "x": {"kind": "number", "value": 3}}}})
+        );
+        // An integer and a number of the same value stay apart.
+        assert_eq!(Event::from_value(&replied.to_value()), Ok(replied));
+        assert_eq!(
+            Event::Replied { id: EntryId(2), outcome: QuestionOutcome::Withdrawn }.to_value(),
+            serde_json::json!({"event": "replied", "id": 2, "outcome": {"outcome": "withdrawn"}})
+        );
+    }
+
+    /// Task 1.2: numbers come back as sent: an integer as an integer, past
+    /// `i64` too, a float as that float.
+    #[test]
+    fn numbers_in_a_form_come_back_as_sent() {
+        let numbers = [
+            serde_json::json!(0),
+            serde_json::json!(-7),
+            serde_json::json!(u64::MAX),
+            serde_json::json!(i64::MIN),
+            serde_json::json!(0.1),
+            serde_json::json!(-2.5e-8),
+            serde_json::json!(1.7976931348623157e308),
+        ];
+        for number in numbers {
+            let serde_json::Value::Number(number) = number else { unreachable!() };
+            let event = Event::Added {
+                id: EntryId(1),
+                entry: Entry::Question {
+                    call: None,
+                    message: "m".into(),
+                    form: Form {
+                        fields: vec![Field {
+                            key: "x".into(),
+                            title: None,
+                            description: None,
+                            required: false,
+                            kind: FieldKind::Number {
+                                minimum: Some(number.clone()),
+                                maximum: Some(number.clone()),
+                                default: Some(number.clone()),
+                            },
+                        }],
+                        ..Form::default()
+                    },
+                    outcome: Some(QuestionOutcome::Answered {
+                        values: BTreeMap::from([("x".into(), FormValue::Number(number.clone()))]),
+                    }),
+                },
+            };
+            let text = serde_json::to_string(&event).unwrap();
+            let back = Event::from_value(&serde_json::from_str(&text).unwrap()).unwrap();
+            assert_eq!(back, event, "{number}");
+            assert_eq!(serde_json::to_string(&back).unwrap(), text);
+        }
+    }
+
+    /// Task 1.2: a value goes to the agent as plain JSON.
+    #[test]
+    fn a_form_value_is_plain_json_to_the_agent() {
+        let rows = [
+            (FormValue::Text("a".into()), serde_json::json!("a")),
+            (FormValue::Number(serde_json::Number::from_f64(0.5).unwrap()), serde_json::json!(0.5)),
+            (FormValue::Integer(-3), serde_json::json!(-3)),
+            (FormValue::Boolean(true), serde_json::json!(true)),
+            (FormValue::Many(vec!["a".into(), "b".into()]), serde_json::json!(["a", "b"])),
+        ];
+        for (value, json) in rows {
+            assert_eq!(value.to_json(), json);
+        }
+    }
+
+    /// Task 1.2: a field of an unknown kind or format, and an unknown
+    /// outcome, are decode errors.
+    #[test]
+    fn an_unknown_field_kind_format_or_outcome_is_refused() {
+        let good = Event::Added { id: EntryId(1), entry: question(None) }.to_value();
+        let mut kind = good.clone();
+        kind["entry"]["form"]["fields"][0]["kind"] = "color".into();
+        let mut format = good.clone();
+        format["entry"]["form"]["fields"][0]["format"] = "date-time".into();
+        let mut outcome = good;
+        outcome["entry"]["outcome"] = serde_json::json!({"outcome": "declined"});
+        for bad in [kind, format, outcome] {
+            assert!(Event::from_value(&bad).is_err(), "{bad}");
+        }
     }
 }

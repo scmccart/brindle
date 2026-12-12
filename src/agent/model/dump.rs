@@ -8,6 +8,7 @@ use crate::agent::transcript::{
     ItemStatus, ModeKind, NoticeLevel, NoticeWeight, OptionCategory, OptionControl, PermissionOutcome, PlanBody, Priority, SessionDetails,
     Severity, ToolHint, ToolItem, ToolKind, ToolStatus, TurnState, status_of,
 };
+use crate::agent::transcript::QuestionOutcome;
 use brindle_term_core::status::State;
 use crate::links::Plan;
 
@@ -835,6 +836,18 @@ impl ChatModel {
                 // The agent's description of it (`agents-air-extensions`).
                 let description = description.as_ref().map(|d| format!(" description={d:?}")).unwrap_or_default();
                 format!("permission{call} options={} outcome={outcome}{shown}{description} {title:?}", options.join("|"))
+            }
+            // Its outcome and message; the card's lines come with it
+            // (`agents-form-elicitation`, task 4.4).
+            Entry::Question { message, outcome, .. } => {
+                let outcome = match outcome {
+                    None => "waiting",
+                    Some(QuestionOutcome::Answered { .. }) => "answered",
+                    Some(QuestionOutcome::Skipped) => "skipped",
+                    Some(QuestionOutcome::Cancelled) => "cancelled",
+                    Some(QuestionOutcome::Withdrawn) => "withdrawn",
+                };
+                format!("question outcome={outcome} {message:?}")
             }
             Entry::Notice { level, weight, text } => {
                 let level = match level {

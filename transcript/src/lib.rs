@@ -35,8 +35,10 @@
 //!   `agents-air-codex`, its design decision 7: the optional
 //!   [`MessagePhase`] `phase` on an [`Entry::Agent`], the optional
 //!   [`SetsOption`] `sets` on a command, and [`Event::PlanAppended`];
-//!   the latest, `agents-usage-codex`, its design decision 6: the optional
-//!   `files` map in a conversation's [`SessionDetails`]).
+//!   `agents-usage-codex`, its design decision 6: the optional
+//!   `files` map in a conversation's [`SessionDetails`]; the latest,
+//!   `agents-form-elicitation`, its design decision 7: [`Entry::Question`]
+//!   and [`Event::Replied`]).
 //!   Once shipped, an event may only gain
 //!   optional fields, defaulted and omitted when unset;
 //!   [`Event::from_value`] ignores fields it doesn't know, and an unknown
@@ -57,6 +59,7 @@ use std::collections::VecDeque;
 
 mod event;
 mod fold;
+pub mod form;
 mod output;
 mod page;
 
@@ -80,8 +83,8 @@ pub use event::{
     ChoiceEfforts, CompactionFacts, CompactionStatus, CompactionTrigger, Failure, FailureAction,
     FailureCategory, ModeKind, Severity, SkillMark, ToolHint,
     MessagePhase, SetsOption,
-};
-pub use fold::{Activity, FoldError, chunks, escaped_len};
+    Choice, Field, FieldKind, Form, FormValue, OtherAnswer, QuestionOutcome, TextFormat,
+};pub use fold::{Activity, FoldError, chunks, escaped_len};
 pub use output::{Output, OutputText};
 pub use page::{Fetched, PAGE_BYTES, ReplayRef, Window};
 

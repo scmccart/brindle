@@ -89,6 +89,7 @@ pub(in crate::acp) fn tool_index(transcript: &Transcript, epoch: EntryId) -> BTr
             | Entry::Agent { .. }
             | Entry::Thought { .. } | Entry::Relayed { .. }
             | Entry::Permission { .. }
+            | Entry::Question { .. }
             | Entry::Notice { .. }
             | Entry::Failure(_)
             | Entry::Compaction { .. } => None,
@@ -1208,6 +1209,7 @@ mod tests {
                 | Event::ToolItems { .. }
                 | Event::ToolOutput { .. }
                 | Event::Answered { .. }
+                | Event::Replied { .. }
                 | Event::Queue { .. }
                 | Event::Turn { .. }
                 | Event::Agent { .. }

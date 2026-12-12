@@ -36,6 +36,9 @@ use brindle_transcript::{
     FailureCategory, ModeKind, Severity, SkillMark, ToolHint,
 };
 use brindle_transcript::{MessagePhase, SetsOption};
+use brindle_transcript::{
+    Choice, Field, FieldKind, Form, FormValue, OtherAnswer, QuestionOutcome, TextFormat,
+};
 use serde_json::{Map, Value, json};
 
 /// A JSON object's map, for a conversation's details.
@@ -67,7 +70,13 @@ macro_rules! forms {
 forms!(event_form, EVENT_FORMS, Event, "Event::":
     Added, Appended, ToolChanged, ToolItems, ToolOutput, Answered, Queue, Turn, Agent,
     Conversation, Trimmed, Window, Commands, Options, Plan, PlanAppended, PlanRemoved, Cited, Revised,
-    Compacted, Suggested, Cleared);
+    Compacted, Suggested, Cleared, Replied);
+forms!(field_kind_form, FIELD_KIND_FORMS, FieldKind, "FieldKind::":
+    Text, Number, Integer, Boolean, Single, Multi);
+forms!(text_format_form, TEXT_FORMAT_FORMS, TextFormat, "TextFormat::": Email, Uri, Date, DateTime);
+forms!(form_value_form, FORM_VALUE_FORMS, FormValue, "FormValue::": Text, Number, Integer, Boolean, Many);
+forms!(question_outcome_form, QUESTION_OUTCOME_FORMS, QuestionOutcome, "QuestionOutcome::":
+    Answered, Skipped, Cancelled, Withdrawn);
 forms!(message_phase_form, MESSAGE_PHASE_FORMS, MessagePhase, "MessagePhase::": Commentary, FinalAnswer);
 forms!(failure_category_form, FAILURE_CATEGORY_FORMS, FailureCategory, "FailureCategory::":
     Service, Limit, Request, Connection, Unknown);
@@ -92,7 +101,7 @@ forms!(file_op_form, FILE_OP_FORMS, FileOp, "FileOp::": Add, Delete, Modify, Mov
 forms!(diff_line_form, DIFF_LINE_FORMS, DiffLine, "DiffLine::": Context, Added, Removed);
 forms!(exit_form, EXIT_FORMS, Exit, "Exit::": Code, Signal);
 forms!(entry_form, ENTRY_FORMS, Entry, "Entry::":
-    User, Agent, Thought, Relayed, Tool, Permission, Notice, Failure, Compaction);
+    User, Agent, Thought, Relayed, Tool, Permission, Question, Notice, Failure, Compaction);
 forms!(tool_kind_form, TOOL_KIND_FORMS, ToolKind, "ToolKind::":
     Read, Edit, Delete, Move, Search, Execute, Think, Fetch, SwitchMode, Other);
 forms!(tool_status_form, TOOL_STATUS_FORMS, ToolStatus, "ToolStatus::":
@@ -165,8 +174,30 @@ fn expected_forms() -> Vec<&'static str> {
         TOOL_HINT_FORMS,
         MODE_KIND_FORMS,
         MESSAGE_PHASE_FORMS,
+        FIELD_KIND_FORMS,
+        TEXT_FORMAT_FORMS,
+        FORM_VALUE_FORMS,
+        QUESTION_OUTCOME_FORMS,
     ]
     .concat()
+}
+
+/// A question outcome's forms: its own and its values'.
+fn question_outcome_forms(outcome: &QuestionOutcome, forms: &mut Vec<&'static str>) {
+    forms.push(question_outcome_form(outcome));
+    if let QuestionOutcome::Answered { values } = outcome {
+        forms.extend(values.values().map(form_value_form));
+    }
+}
+
+/// A form's forms: each field's kind and a text field's format.
+fn form_forms(form: &Form, forms: &mut Vec<&'static str>) {
+    for field in &form.fields {
+        forms.push(field_kind_form(&field.kind));
+        if let FieldKind::Text { format: Some(format), .. } = &field.kind {
+            forms.push(text_format_form(format));
+        }
+    }
 }
 
 /// A failure's forms: its category, severity and actions.
@@ -233,6 +264,12 @@ fn entry_forms(entry: &Entry, forms: &mut Vec<&'static str>) {
             );
             forms.extend(outcome.iter().map(outcome_form));
         }
+        Entry::Question { form, outcome, .. } => {
+            form_forms(form, forms);
+            if let Some(outcome) = outcome {
+                question_outcome_forms(outcome, forms);
+            }
+        }
         Entry::Notice { level, weight, .. } => {
             forms.push(notice_level_form(level));
             forms.push(notice_weight_form(weight));
@@ -262,6 +299,7 @@ fn forms(event: &Event) -> Vec<&'static str> {
         }
         Event::ToolOutput { exit, .. } => forms.extend(exit.iter().map(exit_form)),
         Event::Answered { outcome, .. } => forms.push(outcome_form(outcome)),
+        Event::Replied { outcome, .. } => question_outcome_forms(outcome, &mut forms),
         Event::Queue { slot } => {
             forms.push(slot_form(slot));
             forms.extend(slot.attachments().iter().flat_map(attachment_forms));
@@ -1625,7 +1663,172 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                 cut: true,
             },
         ),
+        // `agents-form-elicitation`, its design decision 7.
+        ("added-question-waiting", added(7, question(Some("call_1"), None))),
+        ("added-question-answered", added(7, question(Some("call_1"), Some(question_answer())))),
+        ("added-question-skipped", added(7, question(None, Some(QuestionOutcome::Skipped)))),
+        ("added-question-cancelled", added(7, question(None, Some(QuestionOutcome::Cancelled)))),
+        ("added-question-withdrawn", added(7, question(None, Some(QuestionOutcome::Withdrawn)))),
+        (
+            "added-question-formats",
+            added(
+                8,
+                Entry::Question {
+                    call: None,
+                    message: "When and where?".into(),
+                    form: Form {
+                        title: None,
+                        description: None,
+                        fields: vec![
+                            text_field("site", Some(TextFormat::Uri)),
+                            text_field("day", Some(TextFormat::Date)),
+                            text_field("at", Some(TextFormat::DateTime)),
+                            text_field("note", None),
+                        ],
+                    },
+                    outcome: None,
+                },
+            ),
+        ),
+        ("replied-answered", Event::Replied { id: id(7), outcome: question_answer() }),
+        ("replied-withdrawn", Event::Replied { id: id(7), outcome: QuestionOutcome::Withdrawn }),
     ]
+}
+
+/// A text field `key` of `format`, optional, with no bounds.
+fn text_field(key: &str, format: Option<TextFormat>) -> Field {
+    Field {
+        key: key.into(),
+        title: None,
+        description: None,
+        required: false,
+        kind: FieldKind::Text {
+            format,
+            min_length: None,
+            max_length: None,
+            pattern: None,
+            default: None,
+        },
+    }
+}
+
+fn form_choice(value: &str, title: &str, preview: Option<&str>) -> Choice {
+    Choice {
+        value: value.into(),
+        title: title.into(),
+        description: Some(format!("Use {title}")),
+        preview: preview.map(Into::into),
+    }
+}
+
+/// A question with a field of every kind and its bounds, an "Other" answer
+/// on each select and previews, standing in for `call`, with `outcome`.
+fn question(call: Option<&str>, outcome: Option<QuestionOutcome>) -> Entry {
+    Entry::Question {
+        call: call.map(Into::into),
+        message: "How should the project be set up?".into(),
+        form: Form {
+            title: Some("Project setup".into()),
+            description: Some("Brindle asks for Claude".into()),
+            fields: vec![
+                Field {
+                    key: "email".into(),
+                    title: Some("Email".into()),
+                    description: Some("Where to send the report".into()),
+                    required: true,
+                    kind: FieldKind::Text {
+                        format: Some(TextFormat::Email),
+                        min_length: Some(3),
+                        max_length: Some(254),
+                        pattern: Some("^[a-z]".into()),
+                        default: Some("ada@example.com".into()),
+                    },
+                },
+                Field {
+                    key: "ratio".into(),
+                    title: None,
+                    description: None,
+                    required: false,
+                    kind: FieldKind::Number {
+                        minimum: serde_json::Number::from_f64(-0.5),
+                        maximum: Some(serde_json::Number::from(100)),
+                        default: serde_json::Number::from_f64(0.25),
+                    },
+                },
+                Field {
+                    key: "workers".into(),
+                    title: Some("Workers".into()),
+                    description: None,
+                    required: false,
+                    kind: FieldKind::Integer {
+                        minimum: Some(1),
+                        maximum: Some(10),
+                        default: Some(4),
+                    },
+                },
+                Field {
+                    key: "tests".into(),
+                    title: Some("Write tests".into()),
+                    description: None,
+                    required: false,
+                    kind: FieldKind::Boolean { default: Some(true) },
+                },
+                Field {
+                    key: "question_0".into(),
+                    title: Some("Database".into()),
+                    description: None,
+                    required: true,
+                    kind: FieldKind::Single {
+                        choices: vec![
+                            form_choice("PostgreSQL", "PostgreSQL", Some("```sql\nselect 1;\n```")),
+                            form_choice("SQLite", "SQLite", None),
+                        ],
+                        default: Some("SQLite".into()),
+                        other: Some(OtherAnswer {
+                            key: "question_0_custom".into(),
+                            title: "Other".into(),
+                            description: Some("Type another answer".into()),
+                        }),
+                    },
+                },
+                Field {
+                    key: "question_1".into(),
+                    title: Some("Features".into()),
+                    description: None,
+                    required: false,
+                    kind: FieldKind::Multi {
+                        choices: vec![
+                            form_choice("auth", "Auth", None),
+                            form_choice("billing", "Billing", Some("**Stripe**")),
+                        ],
+                        min_items: Some(1),
+                        max_items: Some(2),
+                        default: vec!["auth".into()],
+                        other: Some(OtherAnswer {
+                            key: "question_1_custom".into(),
+                            title: "Other".into(),
+                            description: None,
+                        }),
+                    },
+                },
+            ],
+        },
+        outcome,
+    }
+}
+
+/// An answer to [`question`]'s form with a value of every kind.
+fn question_answer() -> QuestionOutcome {
+    QuestionOutcome::Answered {
+        values: BTreeMap::from([
+            ("email".into(), FormValue::Text("ada@example.com".into())),
+            ("ratio".into(), FormValue::Number(serde_json::Number::from_f64(0.75).unwrap())),
+            ("workers".into(), FormValue::Integer(8)),
+            ("tests".into(), FormValue::Boolean(false)),
+            ("question_0_custom".into(), FormValue::Text("Redis".into())),
+            ("question_1".into(), FormValue::Many(vec!["billing".into(), "auth".into()])),
+        ]),
+    }
 }
 
 /// A failure record with a title and no details, reason or actions.
@@ -1873,9 +2076,13 @@ const MAP_FIELDS: [&str; 1] = ["env"];
 /// enum value.
 const RAW_FIELDS: [&str; 3] = ["info", "usage", "files"];
 
-/// Whether `key` in an object under `parent` is a map or raw JSON.
+/// Whether `key` in an object under `parent` is a map or raw JSON: also an
+/// answered question's `values` (`agents-form-elicitation`), every key a
+/// field's.
 fn opaque(parent: &str, key: &str) -> bool {
-    MAP_FIELDS.contains(&key) || (parent == "details" && RAW_FIELDS.contains(&key))
+    MAP_FIELDS.contains(&key)
+        || (parent == "details" && RAW_FIELDS.contains(&key))
+        || (parent == "outcome" && key == "values")
 }
 
 /// `value` with a field it doesn't know added to every object in it but
@@ -1947,7 +2154,8 @@ fn a_conversation_with_a_field_it_doesnt_know_decodes_the_same() {
 
 /// The fields whose strings are a closed enum's values: the tags and the
 /// fieldless enums. Every other string is free text.
-const ENUM_FIELDS: [&str; 22] = [
+const ENUM_FIELDS: [&str; 23] = [
+    "format",
     "severity",
     "trigger",
     "mode",

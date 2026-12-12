@@ -74,9 +74,12 @@ impl Facts {
             Entry::Failure(_) => {
                 self.failures.insert(id);
             }
+            // What a waiting question stands in for comes with its card
+            // (`agents-form-elicitation`, task 4.2).
             Entry::Agent { .. }
             | Entry::Thought { .. }
             | Entry::Relayed { .. }
+            | Entry::Question { .. }
             | Entry::Notice { .. }
             | Entry::Compaction { .. } => {}
         }
@@ -107,6 +110,7 @@ impl Facts {
             | Entry::Thought { .. }
             | Entry::Relayed { .. }
             | Entry::Tool { .. }
+            | Entry::Question { .. }
             | Entry::Notice { .. }
             | Entry::Failure(_)
             | Entry::Compaction { .. } => {}
@@ -131,6 +135,7 @@ impl Facts {
             | Entry::Agent { .. }
             | Entry::Thought { .. } | Entry::Relayed { .. }
             | Entry::Permission { .. }
+            | Entry::Question { .. }
             | Entry::Notice { .. }
             | Entry::Failure(_)
             | Entry::Compaction { .. } => {

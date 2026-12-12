@@ -230,6 +230,7 @@ impl AgentShared {
             | Event::ToolItems { .. }
             | Event::ToolOutput { .. }
             | Event::Answered { .. }
+            | Event::Replied { .. }
             | Event::Queue { .. }
             | Event::Turn { .. }
             | Event::Agent { .. }
@@ -262,6 +263,7 @@ impl AgentShared {
             | Event::ToolItems { id, .. }
             | Event::ToolOutput { id, .. }
             | Event::Answered { id, .. }
+            | Event::Replied { id, .. }
             | Event::Revised { id, .. }
             | Event::Compacted { id, .. }
                 if !held(id) => {}
@@ -271,6 +273,8 @@ impl AgentShared {
             Event::ToolOutput { id, item, .. } => changes.tool_content(*id, Dirty::Output { item: *item as usize }),
             // A citation redraws its message (`agents-ui-reference-gaps`).
             Event::ToolChanged { id, .. } | Event::Answered { id, .. } | Event::Cited { id, .. } => changes.replaced(*id),
+            // A question's outcome redraws it (`agents-form-elicitation`).
+            Event::Replied { id, .. } => changes.replaced(*id),
             // A revised failure and a compaction's new status redraw their
             // entry (`agents-air-extensions`, decisions 7 and 11).
             Event::Revised { id, .. } | Event::Compacted { id, .. } => changes.replaced(*id),
@@ -337,7 +341,7 @@ fn text_len(entry: &Entry) -> usize {
         Entry::User { text, .. } | Entry::Agent { text, .. } | Entry::Thought { text } | Entry::Relayed { text } => text.len(),
         // A compaction's summary grows by `Appended` (agents-air-extensions).
         Entry::Compaction { summary, .. } => summary.len(),
-        Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } | Entry::Failure(_) => 0,
+        Entry::Tool { .. } | Entry::Permission { .. } | Entry::Question { .. } | Entry::Notice { .. } | Entry::Failure(_) => 0,
     }
 }
 

@@ -1808,6 +1808,7 @@ impl Step<'_> {
             | Event::ToolItems { .. }
             | Event::ToolOutput { .. }
             | Event::Answered { .. }
+            | Event::Replied { .. }
             | Event::Queue { .. }
             | Event::Turn { .. }
             | Event::Agent { .. }
@@ -1897,6 +1898,7 @@ fn oversized(event: &Event, len: usize, limit: usize) -> String {
         | Event::ToolItems { id, .. }
         | Event::ToolOutput { id, .. }
         | Event::Answered { id, .. }
+        | Event::Replied { id, .. }
         | Event::Revised { id, .. }
         | Event::Compacted { id, .. } => Some((*id, None)),
         Event::Suggested { .. }
@@ -1931,7 +1933,12 @@ fn text_len(entry: &Entry) -> Option<usize> {
         Entry::User { text, .. } | Entry::Agent { text, .. } | Entry::Thought { text } | Entry::Relayed { text } => Some(text.len()),
         // A compaction's summary grows by its own updates, never the chunk
         // run (`compaction.rs`).
-        Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } | Entry::Failure(_) | Entry::Compaction { .. } => None,
+        Entry::Tool { .. }
+        | Entry::Permission { .. }
+        | Entry::Question { .. }
+        | Entry::Notice { .. }
+        | Entry::Failure(_)
+        | Entry::Compaction { .. } => None,
     }
 }
 
@@ -3443,6 +3450,7 @@ mod tests {
                 | Entry::Thought { .. }
                 | Entry::Relayed { .. }
                 | Entry::Tool { .. }
+                | Entry::Question { .. }
                 | Entry::Notice { .. }
                 | Entry::Failure(_)
                 | Entry::Compaction { .. } => None,

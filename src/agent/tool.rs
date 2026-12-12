@@ -96,6 +96,7 @@ pub fn has_detail(entry: &Entry) -> bool {
         | Entry::Thought { .. }
         | Entry::Relayed { .. }
         | Entry::Permission { .. }
+        | Entry::Question { .. }
         | Entry::Notice { .. }
         | Entry::Failure(_)
         | Entry::Compaction { .. } => false,
@@ -550,6 +551,7 @@ pub fn line_title(entry: &Entry) -> String {
         | Entry::Thought { .. }
         | Entry::Relayed { .. }
         | Entry::Permission { .. }
+        | Entry::Question { .. }
         | Entry::Notice { .. }
         | Entry::Failure(_)
         | Entry::Compaction { .. } => String::new(),

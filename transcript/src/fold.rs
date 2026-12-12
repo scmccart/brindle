@@ -33,6 +33,10 @@ pub enum FoldError {
     NotAPermission { id: EntryId },
     /// An `Answered` for a permission request that already has an outcome.
     AlreadyAnswered { id: EntryId },
+    /// A `Replied` for an entry that isn't a question.
+    NotAQuestion { id: EntryId },
+    /// A `Replied` for a question that already has an outcome.
+    AlreadyReplied { id: EntryId },
     /// A `Trimmed` past the last entry of a log that has entries.
     TrimPastEnd { through: EntryId, next: EntryId },
     /// A `Trimmed` that doesn't go past the last one.
@@ -109,6 +113,8 @@ impl fmt::Display for FoldError {
             Self::AlreadyAnswered { id } => {
                 write!(f, "permission request {id} was already answered")
             }
+            Self::NotAQuestion { id } => write!(f, "entry {id} isn't a question"),
+            Self::AlreadyReplied { id } => write!(f, "question {id} was already answered"),
             Self::TrimPastEnd { through, next } => {
                 write!(
                     f,
@@ -368,6 +374,21 @@ impl Transcript {
                 };
                 if own_outcome.is_some() {
                     return Err(FoldError::AlreadyAnswered { id: *id });
+                }
+                *own_outcome = Some(outcome.clone());
+                self.resize_entry(*id);
+            }
+            Event::Replied { id, outcome } => {
+                let kept = self.kept_mut(*id)?;
+                let Entry::Question {
+                    outcome: own_outcome,
+                    ..
+                } = &mut kept.entry
+                else {
+                    return Err(FoldError::NotAQuestion { id: *id });
+                };
+                if own_outcome.is_some() {
+                    return Err(FoldError::AlreadyReplied { id: *id });
                 }
                 *own_outcome = Some(outcome.clone());
                 self.resize_entry(*id);
@@ -762,6 +783,7 @@ pub(crate) fn entry_change(event: &Event) -> Option<EntryId> {
         | Event::ToolItems { id, .. }
         | Event::ToolOutput { id, .. }
         | Event::Answered { id, .. }
+        | Event::Replied { id, .. }
         | Event::Revised { id, .. }
         | Event::Compacted { id, .. } => Some(*id),
         Event::Added { .. }
@@ -1003,6 +1025,73 @@ mod tests {
             panic!("not a permission entry");
         };
         assert_eq!(kept, &Some(outcome));
+    }
+
+    /// OpenSpec change `agents-form-elicitation`, task 1.4: a `Replied`
+    /// goes only on a waiting question, once, and grows the log's measure
+    /// by its values.
+    #[test]
+    fn a_reply_goes_only_on_a_waiting_question() {
+        let mut transcript = fold(&[added(1, permission()), added(2, question(None))]).unwrap();
+        let before = transcript.clone();
+        assert_eq!(
+            transcript.apply(&Event::Replied { id: EntryId(1), outcome: QuestionOutcome::Skipped }),
+            Err(FoldError::NotAQuestion { id: EntryId(1) })
+        );
+        assert_eq!(
+            transcript.apply(&Event::Answered { id: EntryId(2), outcome: PermissionOutcome::Cancelled }),
+            Err(FoldError::NotAPermission { id: EntryId(2) })
+        );
+        assert_eq!(
+            transcript.apply(&Event::Replied { id: EntryId(3), outcome: QuestionOutcome::Skipped }),
+            Err(FoldError::UnknownEntry { id: EntryId(3) })
+        );
+        assert_eq!(transcript, before, "a refused event changes nothing");
+        transcript.apply(&Event::Replied { id: EntryId(2), outcome: answered() }).unwrap();
+        let Some(Entry::Question { outcome, .. }) = transcript.entry(EntryId(2)) else {
+            panic!("not a question");
+        };
+        assert_eq!(outcome, &Some(answered()));
+        assert!(transcript.encoded_len() > before.encoded_len());
+        assert_eq!(transcript.encoded_len(), fold(&transcript.replay()).unwrap().encoded_len());
+        let answered_once = transcript.clone();
+        assert_eq!(
+            transcript.apply(&Event::Replied { id: EntryId(2), outcome: QuestionOutcome::Cancelled }),
+            Err(FoldError::AlreadyReplied { id: EntryId(2) })
+        );
+        assert_eq!(transcript, answered_once);
+        assert_eq!(FoldError::NotAQuestion { id: EntryId(1) }.to_string(), "entry 1 isn't a question");
+        assert_eq!(
+            FoldError::AlreadyReplied { id: EntryId(2) }.to_string(),
+            "question 2 was already answered"
+        );
+    }
+
+    /// Task 1.4: a replay sends a question as it stands, its outcome in
+    /// its `Added`, and folds back to the log.
+    #[test]
+    fn a_replay_carries_a_question_with_its_outcome() {
+        for outcome in [
+            answered(),
+            QuestionOutcome::Skipped,
+            QuestionOutcome::Cancelled,
+            QuestionOutcome::Withdrawn,
+        ] {
+            let transcript = fold(&[
+                added(1, tool("call_1")),
+                added(2, question(Some("call_1"))),
+                Event::Replied { id: EntryId(2), outcome: outcome.clone() },
+                added(3, question(None)),
+            ])
+            .unwrap();
+            let replay = transcript.replay();
+            let Some(Event::Added { entry: Entry::Question { outcome: replayed, .. }, .. }) = replay.get(1) else {
+                panic!("{replay:?}");
+            };
+            assert_eq!(replayed, &Some(outcome.clone()));
+            assert!(!replay.iter().any(|event| matches!(event, Event::Replied { .. })));
+            assert_eq!(fold(&replay), Ok(transcript));
+        }
     }
 
     #[test]

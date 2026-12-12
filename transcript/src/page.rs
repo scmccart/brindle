@@ -31,7 +31,8 @@ impl Transcript {
     /// conversation was cleared (so its entries' ids carry on), `Trimmed`
     /// when entries were dropped since, `Window` when this copy holds only a suffix,
     /// each entry's `Added` with its text split into `Appended`s of at most
-    /// [`TEXT_CHUNK`] bytes and a permission's outcome as its `Answered`,
+    /// [`TEXT_CHUNK`] bytes and a permission's outcome as its `Answered` (a
+    /// question's outcome rides in its `Added`),
     /// the slot's `Queue` when it isn't empty, the `Conversation` when there
     /// is one, then `Turn` and `Agent`, then `Commands` and `Options` when
     /// each isn't empty, each plan's `Plan`, and the predicted prompt's
@@ -43,9 +44,10 @@ impl Transcript {
     /// [`Transcript::replay`] cut at a start entry (design decision 3): the
     /// newest whole entries whose encoded lengths add up to at most
     /// `budget`, always the newest one, reaching back to the oldest pending
-    /// permission and to the tool call each pending permission names (the
-    /// newest tool entry with that call before it; OpenSpec change
-    /// `agents-tool-content`, design decision 15); then a `Window` naming
+    /// permission or waiting question and to the tool call each names (the
+    /// newest tool entry with that call before it; OpenSpec changes
+    /// `agents-tool-content`, design decision 15, and
+    /// `agents-form-elicitation`, decision 7); then a `Window` naming
     /// how many kept entries precede them. Everything that isn't an entry
     /// (the slot, the conversation, the turn, the agent's state, its
     /// commands, options and plans, and the predicted prompt) is in every
@@ -53,13 +55,27 @@ impl Transcript {
     pub fn page(&self, budget: usize) -> Vec<Event> {
         let mut start = self.entries.len() - self.newest_within(self.entries.len(), budget);
         for (index, kept) in self.entries.iter().enumerate() {
-            let Entry::Permission {
-                outcome: None,
-                call,
-                ..
-            } = &kept.entry
-            else {
-                continue;
+            let call = match &kept.entry {
+                Entry::Permission {
+                    outcome: None,
+                    call,
+                    ..
+                }
+                | Entry::Question {
+                    outcome: None,
+                    call,
+                    ..
+                } => call,
+                Entry::Permission { .. }
+                | Entry::Question { .. }
+                | Entry::User { .. }
+                | Entry::Agent { .. }
+                | Entry::Thought { .. }
+                | Entry::Relayed { .. }
+                | Entry::Tool { .. }
+                | Entry::Notice { .. }
+                | Entry::Failure(_)
+                | Entry::Compaction { .. } => continue,
             };
             start = start.min(index);
             if let Some(call) = call
@@ -121,6 +137,7 @@ impl Transcript {
             | Event::ToolItems { .. }
             | Event::ToolOutput { .. }
             | Event::Answered { .. }
+            | Event::Replied { .. }
             | Event::Queue { .. }
             | Event::Turn { .. }
             | Event::Agent { .. }
@@ -322,8 +339,10 @@ impl serde::Serialize for ReplayRef<'_> {
     }
 }
 
-/// An entry's `Added`, its text's further `Appended`s and its outcome's
-/// `Answered`. Each is one of the live events' forms, so each is within
+/// An entry's `Added`, its text's further `Appended`s and a permission's
+/// outcome's `Answered`; a question as it stands, its outcome included
+/// (`agents-form-elicitation`, decision 7: `QUESTION_EVENT` in the
+/// server's `acp::limits` bounds that form). Each is within
 /// the producer's `MAX_EVENT` (the server's `acp::limits`, invariant I1):
 /// text in pieces of at most [`TEXT_CHUNK`], a tool call's header apart
 /// from its items, grouped by [`item_pieces`].
@@ -387,6 +406,10 @@ fn replay_entry(id: EntryId, entry: &Entry, events: &mut Vec<Event>) {
                 });
             }
         }
+        Entry::Question { .. } => events.push(Event::Added {
+            id,
+            entry: entry.clone(),
+        }),
         Entry::Tool {
             call,
             title,
@@ -1356,6 +1379,65 @@ mod tests {
         }
         events.push(added(asked + 1, agent("after")));
         fold(&events).unwrap()
+    }
+
+    /// A log of a tool call `call`, entries of `filler` bytes, then a
+    /// question standing in for `call_1`, with `outcome` or waiting
+    /// (OpenSpec change `agents-form-elicitation`).
+    fn question_after(call: &str, filler: u64, outcome: Option<QuestionOutcome>) -> Transcript {
+        let mut events = vec![added(1, agent("before")), added(2, tool_with(call, vec![diff_item()], None))];
+        let chunk = 64 * 1024;
+        let count = filler / chunk as u64;
+        for id in 3..3 + count {
+            events.push(added(id, agent(&"y".repeat(chunk))));
+        }
+        let asked = 3 + count;
+        events.push(added(asked, question(Some("call_1"))));
+        if let Some(outcome) = outcome {
+            events.push(Event::Replied { id: EntryId(asked), outcome });
+        }
+        events.push(added(asked + 1, agent("after")));
+        fold(&events).unwrap()
+    }
+
+    /// Task 1.4: a page holding a waiting question reaches back to its tool
+    /// entry, as a waiting permission's does; an answered one doesn't.
+    #[test]
+    fn a_waiting_questions_tool_call_far_back_starts_the_page() {
+        let server = question_after("call_1", 2 * 1024 * 1024, None);
+        let copy = fold(&server.page(PAGE_BYTES)).unwrap();
+        assert_eq!(copy.window().map(|window| window.from), Some(EntryId(2)));
+        assert_eq!(copy, server.suffix(EntryId(2)));
+        for outcome in [QuestionOutcome::Withdrawn, answered()] {
+            let server = question_after("call_1", 2 * 1024 * 1024, Some(outcome));
+            let plain = fold(&server.page(PAGE_BYTES)).unwrap();
+            assert!(plain.window().unwrap().from > EntryId(30));
+        }
+        // A question standing in for no call the log holds pages as before,
+        // the question itself held.
+        let server = question_after("call_9", 2 * 1024 * 1024, None);
+        let copy = fold(&server.page(PAGE_BYTES)).unwrap();
+        let asked = server
+            .entries()
+            .find(|(_, entry)| matches!(entry, Entry::Question { .. }))
+            .map(|(id, _)| id)
+            .unwrap();
+        let from = copy.window().unwrap().from;
+        assert!(from > EntryId(30) && from <= asked, "{from}");
+    }
+
+    /// Task 1.4: the oldest waiting question starts a page whose budget
+    /// alone would leave it out.
+    #[test]
+    fn the_oldest_waiting_question_is_in_every_page() {
+        let mut events = vec![added(1, question(None))];
+        for id in 2..=40 {
+            events.push(added(id, agent(&"z".repeat(64 * 1024))));
+        }
+        let server = fold(&events).unwrap();
+        let copy = fold(&server.page(PAGE_BYTES)).unwrap();
+        assert_eq!(copy, server);
+        assert_eq!(copy.window(), None);
     }
 
     #[test]

@@ -275,7 +275,9 @@ pub(super) fn answer_words(entry: &Entry) -> Option<SharedString> {
 pub(super) fn relayed_parent(entries: &[(EntryId, Entry)], id: EntryId) -> Option<EntryId> {
     let before = entries.partition_point(|(own, _)| *own < id);
     entries[..before].iter().rev().find_map(|(own, entry)| match entry {
-        Entry::Tool { .. } | Entry::Permission { .. } | Entry::Thought { .. } | Entry::User { .. } => Some(*own),
+        Entry::Tool { .. } | Entry::Permission { .. } | Entry::Question { .. } | Entry::Thought { .. } | Entry::User { .. } => {
+            Some(*own)
+        }
         Entry::Agent { .. } | Entry::Relayed { .. } | Entry::Notice { .. } | Entry::Failure(_) | Entry::Compaction { .. } => None,
     })
 }
@@ -527,6 +529,9 @@ pub(super) fn blocks_of(id: EntryId, entry: &Entry, rendered: &[Part], thought_o
             call: if outcome.is_none() { draw.call } else { None },
         }),
         Entry::Notice { level, text, .. } => one(BlockBody::Notice { level: *level, text: text.clone().into() }),
+        // Until the question card (OpenSpec change `agents-form-elicitation`,
+        // tasks 5.2 and 5.3), a question shows its message as a notice.
+        Entry::Question { message, .. } => one(BlockBody::Notice { level: NoticeLevel::Info, text: message.clone().into() }),
         Entry::Failure(failure) => one(BlockBody::Failure {
             severity: failure.severity,
             title: failure.title.clone().into(),
@@ -557,6 +562,7 @@ pub(super) fn render_entry(entry: &Entry) -> Option<(Vec<Part>, bool)> {
         | Entry::Relayed { .. }
         | Entry::Tool { .. }
         | Entry::Permission { .. }
+        | Entry::Question { .. }
         | Entry::Notice { .. }
         | Entry::Failure(_)
         | Entry::Compaction { .. } => return None,
@@ -674,6 +680,7 @@ impl ChatModel {
                     | Entry::Thought { .. }
                     | Entry::Relayed { .. }
                     | Entry::Permission { .. }
+                    | Entry::Question { .. }
                     | Entry::Notice { .. }
                     | Entry::Failure(_)
                     | Entry::Compaction { .. } => None,
@@ -695,7 +702,9 @@ impl ChatModel {
             },
             Entry::Relayed { .. } => ToolDraw { after: relayed_parent(&self.entries, id), ..ToolDraw::default() },
             Entry::Agent { .. } => ToolDraw { commentary: self.commentary_steps.contains(&id), ..ToolDraw::default() },
-            Entry::Thought { .. } | Entry::Notice { .. } | Entry::Compaction { .. } => ToolDraw::default(),
+            Entry::Thought { .. } | Entry::Notice { .. } | Entry::Compaction { .. } | Entry::Question { .. } => {
+                ToolDraw::default()
+            }
         }
     }
 
@@ -719,6 +728,7 @@ impl ChatModel {
                 Some(_) | None => Place::Own,
             },
             Entry::Permission { outcome: None, .. }
+            | Entry::Question { .. }
             | Entry::User { .. }
             | Entry::Agent { .. }
             | Entry::Thought { .. }
@@ -773,6 +783,7 @@ impl ChatModel {
                     (
                         Entry::Tool { .. }
                         | Entry::Permission { .. }
+                        | Entry::Question { .. }
                         | Entry::User { .. }
                         | Entry::Agent { .. }
                         | Entry::Thought { .. } | Entry::Relayed { .. }
@@ -820,6 +831,7 @@ impl ChatModel {
             | Entry::Relayed { .. }
             | Entry::Tool { .. }
             | Entry::Permission { .. }
+            | Entry::Question { .. }
             | Entry::Notice { .. }
             | Entry::Failure(_) => None,
         }
@@ -834,6 +846,7 @@ impl ChatModel {
             | Entry::Thought { .. }
             | Entry::Relayed { .. }
             | Entry::Permission { .. }
+            | Entry::Question { .. }
             | Entry::Notice { .. }
             | Entry::Failure(_)
             | Entry::Compaction { .. } => None,
@@ -870,6 +883,7 @@ impl ChatModel {
             | Entry::Relayed { .. }
             | Entry::Tool { .. }
             | Entry::Permission { .. }
+            | Entry::Question { .. }
             | Entry::Notice { .. }
             | Entry::Failure(_)
             | Entry::Compaction { .. } => None,
@@ -885,6 +899,7 @@ impl ChatModel {
             | Entry::Thought { .. }
             | Entry::Tool { .. }
             | Entry::Permission { .. }
+            | Entry::Question { .. }
             | Entry::Notice { .. }
             | Entry::Failure(_)
             | Entry::Compaction { .. } => None,
@@ -966,9 +981,14 @@ impl ChatModel {
             Entry::Thought { .. } | Entry::Relayed { .. } => Role::Step { drawn: true, pending: false },
             Entry::Agent { .. } if commentary.contains(&id) => Role::Step { drawn: true, pending: false },
             Entry::Notice { .. } if self.notice_hidden(entry) => Role::Skip,
-            Entry::User { .. } | Entry::Agent { .. } | Entry::Notice { .. } | Entry::Failure(_) | Entry::Compaction { .. } => {
-                Role::Cut
-            }
+            // A question becomes a step with its card (`agents-form-elicitation`,
+            // task 4.3).
+            Entry::User { .. }
+            | Entry::Agent { .. }
+            | Entry::Question { .. }
+            | Entry::Notice { .. }
+            | Entry::Failure(_)
+            | Entry::Compaction { .. } => Role::Cut,
         }
     }
 
@@ -1194,6 +1214,7 @@ impl ChatModel {
             | Entry::Relayed { .. }
             | Entry::Tool { .. }
             | Entry::Permission { .. }
+            | Entry::Question { .. }
             | Entry::Notice { .. }
             | Entry::Failure(_)
             | Entry::Compaction { .. } => None,
@@ -1225,6 +1246,7 @@ impl ChatModel {
             | Entry::Relayed { .. }
             | Entry::Tool { .. }
             | Entry::Permission { .. }
+            | Entry::Question { .. }
             | Entry::Notice { .. }
             | Entry::Failure(_)
             | Entry::Compaction { .. } => None,
@@ -1250,7 +1272,7 @@ impl ChatModel {
                     })
                     .sum(),
                 Entry::Compaction { summary, .. } => summary.len(),
-                Entry::Permission { .. } | Entry::Notice { .. } | Entry::Failure(_) => 0,
+                Entry::Permission { .. } | Entry::Question { .. } | Entry::Notice { .. } | Entry::Failure(_) => 0,
             };
         }
         held.rendered = self.rendered.values().flatten().map(|part| markdown::shown_text(&part.block).len()).sum();

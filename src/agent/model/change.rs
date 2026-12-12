@@ -347,6 +347,7 @@ impl ChatModel {
                     | Entry::Agent { .. }
                     | Entry::Thought { .. } | Entry::Relayed { .. }
                     | Entry::Permission { .. }
+                    | Entry::Question { .. }
                     | Entry::Notice { .. }
                     | Entry::Failure(_)
                     | Entry::Compaction { .. } => Vec::new(),
@@ -696,6 +697,7 @@ impl ChatModel {
                 | Entry::Thought { .. }
                 | Entry::Relayed { .. }
                 | Entry::Permission { .. }
+                | Entry::Question { .. }
                 | Entry::Notice { .. }
                 | Entry::Failure(_)
                 | Entry::Compaction { .. },
@@ -767,6 +769,7 @@ impl ChatModel {
             Entry::User { .. }
             | Entry::Thought { .. }
             | Entry::Relayed { .. }
+            | Entry::Question { .. }
             | Entry::Notice { .. }
             | Entry::Failure(_)
             | Entry::Compaction { .. } => {

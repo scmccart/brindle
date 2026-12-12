@@ -931,6 +931,7 @@ mod tests {
                         | Entry::Agent { .. }
                         | Entry::Thought { .. } | Entry::Relayed { .. }
                         | Entry::Permission { .. }
+                        | Entry::Question { .. }
                         | Entry::Notice { .. }
                         | Entry::Failure(_)
                         | Entry::Compaction { .. } => 0,
@@ -1310,6 +1311,7 @@ mod tests {
             | Event::ToolOutput { id, .. } => Some(*id),
             Event::Appended { .. } | Event::Cited { .. }
             | Event::Answered { .. }
+            | Event::Replied { .. }
             | Event::Queue { .. }
             | Event::Turn { .. }
             | Event::Agent { .. }
@@ -1421,6 +1423,7 @@ mod tests {
                         | Entry::Thought { .. } | Entry::Relayed { .. }
                         | Entry::Tool { .. }
                         | Entry::Permission { .. }
+                        | Entry::Question { .. }
                         | Entry::Notice { .. }
                         | Entry::Failure(_)
                         | Entry::Compaction { .. } => None,

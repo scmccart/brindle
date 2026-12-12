@@ -94,6 +94,7 @@ fn failed(entry: &Entry) -> bool {
         | Entry::Thought { .. }
         | Entry::Relayed { .. }
         | Entry::Permission { .. }
+        | Entry::Question { .. }
         | Entry::Notice { .. }
         | Entry::Failure(_)
         | Entry::Compaction { .. } => false,
@@ -131,7 +132,11 @@ pub(super) fn commentary_steps(
             }
             Entry::Agent { phase: Some(MessagePhase::FinalAnswer) | None, .. } => (answered, cut) = (true, true),
             Entry::Tool { .. } | Entry::Permission { .. } | Entry::Thought { .. } | Entry::Relayed { .. } => {}
-            Entry::Notice { .. } | Entry::Failure(_) | Entry::Compaction { .. } => cut |= !skipped(*id, entry),
+            // A question is a step with its card (`agents-form-elicitation`,
+            // task 4.3); until then it cuts as a notice does.
+            Entry::Question { .. } | Entry::Notice { .. } | Entry::Failure(_) | Entry::Compaction { .. } => {
+                cut |= !skipped(*id, entry)
+            }
         }
     }
     steps
@@ -274,9 +279,12 @@ mod tests {
         match entry {
             Entry::Tool { .. } | Entry::Thought { .. } | Entry::Relayed { .. } => Role::Step { drawn: true, pending: false },
             Entry::Permission { outcome, .. } => Role::Step { drawn: true, pending: outcome.is_none() },
-            Entry::User { .. } | Entry::Agent { .. } | Entry::Notice { .. } | Entry::Failure(_) | Entry::Compaction { .. } => {
-                Role::Cut
-            }
+            Entry::User { .. }
+            | Entry::Agent { .. }
+            | Entry::Question { .. }
+            | Entry::Notice { .. }
+            | Entry::Failure(_)
+            | Entry::Compaction { .. } => Role::Cut,
         }
     }
 
