@@ -48,7 +48,7 @@ Before starting:
 
 ## 5. The zone and `brindle-ui`
 
-- [ ] 5.1 Build `FieldSet`, `FieldLegend`, `FieldLabel` and `FieldDescription` beside `FieldError` in `ui/src/components/field.rs` (follows shadcn's Field), with their semantics (`design R9`) and gallery entries. Verify with the component's tests and the a11y check.
+- [x] 5.1 Build `FieldSet`, `FieldLegend`, `FieldLabel` and `FieldDescription` beside `FieldError` in `ui/src/components/field.rs` (follows shadcn's Field), with their semantics (`design R9`) and gallery entries. Verify with the component's tests and the a11y check.
 - [ ] 5.2 Draw the question card in the agent view: a `Card` holding a `FieldSet` (the message as legend), a `Field` per field with a `TextInput`, a `Checkbox`, a `RadioGroup` or a `FieldSet` of `Checkbox`es, and `Skip` (`Button` outline) and `Submit` (`Button` default, disabled until valid); in its call's place or at the end; focus stops after the permissions'; escape skips outside an IME composition; enter in a text field submits when valid; the focused control revealed and focus given back when scrolled away. Verify with view tests in a GPUI test window for each of these.
 - [ ] 5.3 Draw the answered question as an `Item` (follows shadcn's Item) with the summary, the call's line shown again, and the prompt input's placeholder and the queue row's words while a question waits (shadcn's Prompt Input). Verify with view tests for each outcome and for the placeholder and queue row.
 - [ ] 5.4 A `date` or `date-time` field as a `TextInput` with its format as placeholder, listed in `ui/README.md` as an approved gap. Verify with a view test.

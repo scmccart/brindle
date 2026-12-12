@@ -668,9 +668,15 @@ rule, not a convenience.
     context), the close button and a press on the overlay ask the owner
     through `.on_close`; the owner keeps Tab among the sheet's stops and
     gives focus back on closing (`.focus`, `.close_focus`).
-  - `FieldError` (`components/field.rs`, shadcn's Field error): a
-    wrapping line in `destructive` at `text-sm`. The rest of Field isn't
-    built.
+  - Field (`components/field.rs`, shadcn's Field): `FieldSet` (a column
+    under its legend, `gap-6`, `gap-3` holding choices; a named set is a
+    group), `FieldLegend` (`font-medium`, `text-base` or `text-sm` as a
+    label), `FieldGroup` (`gap-7`, `gap-3` as a checkbox group), `Field`
+    (the label over the control, `gap-3`, or a checkbox's row beside it),
+    `FieldLabel` (`text-sm font-medium`, ` *` after a required field's),
+    `FieldDescription` (muted `text-sm`) and `FieldError` (`destructive`
+    `text-sm`), each wrapping. The owner names a field's control by its
+    label (gpui has no `aria-labelledby`).
   - `Empty` (`components/empty.rs`, shadcn's Empty): centred in its area,
     an optional media icon in a `size-10` square on `muted`, the title
     (`text-lg font-medium`), an optional muted description, then the

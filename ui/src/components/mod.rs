@@ -135,7 +135,10 @@ pub use dialog::{Dialog, dialog_width};
 pub use diff::{COPY_DIFF, Diff};
 pub use dropdown_menu::{DropdownMenu, DropdownTrigger, trigger_key_opens};
 pub use empty::Empty;
-pub use field::FieldError;
+pub use field::{
+    Field, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldLegend, FieldLegendVariant, FieldOrientation, FieldSet,
+    field_set_semantics, label_text,
+};
 pub use context::{CONTEXT_TITLE, COST, ContextLimit, ContextUsage, ContextValues};
 pub use hover_card::{HOVER_CLOSE_DELAY, HOVER_OPEN_DELAY, HoverCard, HoverCardState, Pointer as HoverPointer};
 pub use edge_bar::{EDGE_BAR_HEIGHT, EdgeBar};
