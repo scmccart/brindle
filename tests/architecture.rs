@@ -73,7 +73,7 @@ const PATCHES: [(&str, &str, &str); 2] = [
 ];
 
 /// I/O and ambient inputs that pure code must not reach for.
-const IO: [&str; 8] = [
+const IO: &[&str] = &[
     "std::fs",
     "std::net",
     "std::process",
@@ -772,7 +772,7 @@ fn no_profile_aborts_on_panic() {
 fn term_core_does_no_io_and_reads_no_clock() {
     let files = sources("term-core/src");
     assert!(!files.is_empty());
-    let needles = [&IO[..], &CLOCK_AND_THREADS[..]].concat();
+    let needles = [IO, &CLOCK_AND_THREADS[..]].concat();
     assert_none(
         offenders(&files, Scope::All, &needles),
         "brindle-term-core takes bytes and values and returns values \
@@ -785,7 +785,7 @@ fn term_core_does_no_io_and_reads_no_clock() {
 fn transcript_does_no_io_and_reads_no_clock() {
     let files = sources("transcript/src");
     assert!(!files.is_empty());
-    let needles = [&IO[..], &CLOCK_AND_THREADS[..]].concat();
+    let needles = [IO, &CLOCK_AND_THREADS[..]].concat();
     assert_none(
         offenders(&files, Scope::All, &needles),
         "brindle-transcript takes values and returns values \
@@ -1034,7 +1034,7 @@ fn only_the_diff_module_names_similar() {
 /// protocol framing (`Frame`, `ToCore`, `ToClient`, `RelayHost`,
 /// `RelayMessage`, `holder`) or `req`/`session`-routed messages and therefore
 /// stop at `src/server/client` (`types R9`).
-const WIRE_ENVELOPES: [&str; 48] = [
+const WIRE_ENVELOPES: &[&str] = &[
     "brindle_remote_protocol::Frame",
     "brindle_remote_protocol::holder",
     "brindle_remote_protocol::client::ToCore",
@@ -1089,7 +1089,7 @@ const WIRE_ENVELOPES: [&str; 48] = [
 /// (`WIRE_ENVELOPES`), including glob imports that pull one into scope.
 fn wire_envelope_lines(text: &str) -> Vec<usize> {
     let lines = production_lines(text);
-    let mut found: BTreeSet<usize> = needle_lines(&lines, &WIRE_ENVELOPES).into_iter().collect();
+    let mut found: BTreeSet<usize> = needle_lines(&lines, WIRE_ENVELOPES).into_iter().collect();
     let code = lines
         .iter()
         .map(|(_, line)| line.as_str())
@@ -1165,7 +1165,7 @@ fn brindle_ui_does_no_io_of_its_own() {
     let files = sources("ui/src");
     assert!(!files.is_empty());
     assert_none(
-        offenders(&files, Scope::All, &IO),
+        offenders(&files, Scope::All, IO),
         "brindle-ui reaches the system only through gpui \
          (docs/architecture/ports-and-adapters.md R2)",
     );
@@ -1178,7 +1178,7 @@ fn the_wire_modules_do_no_io() {
         .iter()
         .map(|module| PathBuf::from(format!("remote-protocol/src/{module}.rs")))
         .collect();
-    let needles = [&IO[..], &CLOCK_AND_THREADS[..]].concat();
+    let needles = [IO, &CLOCK_AND_THREADS[..]].concat();
     assert_none(
         offenders(&files, Scope::All, &needles),
         "the protocol's message modules only encode and decode \
@@ -1459,7 +1459,7 @@ fn f() {
 ///
 /// A directory module joins file by file, so a file added to it can't skip
 /// the check; its test-only `harness.rs` is test code and stays out.
-const PURE_MODULES: [&str; 138] = [
+const PURE_MODULES: &[&str] = &[
     "src/icon/model.rs",
     "term-core/src/progress.rs",
     "term-core/src/context.rs",
@@ -1602,11 +1602,11 @@ const PURE_MODULES: [&str; 138] = [
 
 /// The type names that make a `static` mutable state (a name containing
 /// one counts: `RefCell`, `AtomicU64`).
-const MUTABLE_STATICS: [&str; 6] = ["OnceLock", "LazyLock", "Mutex", "RwLock", "Cell", "Atomic"];
+const MUTABLE_STATICS: &[&str] = &["OnceLock", "LazyLock", "Mutex", "RwLock", "Cell", "Atomic"];
 
 /// File-system calls a pure module never makes: a probe is passed in
 /// (`fcis R5`), never called as a method.
-const FS_METHODS: [&str; 9] = [
+const FS_METHODS: &[&str] = &[
     ".is_file()",
     ".is_dir()",
     ".exists()",
@@ -1659,7 +1659,7 @@ fn mutable_static_lines(lines: &[(usize, String)]) -> Vec<usize> {
 /// method (`FS_METHODS`).
 fn ambient_reads(text: &str) -> Vec<usize> {
     let lines = production_lines(text);
-    let needles = [&IO[..], &CLOCK_AND_THREADS[..]].concat();
+    let needles = [IO, &CLOCK_AND_THREADS[..]].concat();
     let mut found: BTreeSet<usize> = needle_lines(&lines, &needles).into_iter().collect();
     found.extend(mutable_static_lines(&lines));
     found.extend(
@@ -1677,7 +1677,7 @@ fn ambient_reads(text: &str) -> Vec<usize> {
 #[test]
 fn the_pure_modules_read_nothing_ambient() {
     let mut found = Vec::new();
-    for file in PURE_MODULES {
+    for &file in PURE_MODULES {
         let path = root().join(file);
         let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         let original: Vec<&str> = text.lines().collect();
@@ -1699,7 +1699,8 @@ fn the_pure_modules_read_nothing_ambient() {
 #[test]
 fn every_pure_module_exists() {
     let missing: Vec<&str> = PURE_MODULES
-        .into_iter()
+        .iter()
+        .copied()
         .filter(|file| !root().join(file).is_file())
         .collect();
     assert!(
@@ -1846,7 +1847,7 @@ const SEAMS: &[&str] = &[
 /// `ports R4`'s exception: the production files that still have platform
 /// `cfg`s outside a seam, listed again in `docs/architecture/README.md`'s
 /// `ports R4` row. It only shrinks, and ends with `port-to-macos`.
-const R4_EXCEPTION: [&str; 15] = [
+const R4_EXCEPTION: &[&str] = &[
     "src/instance.rs",
     "src/main.rs",
     "src/notify/mod.rs",
@@ -2616,7 +2617,8 @@ fn platform_cfgs_stay_in_their_seams() {
 fn every_excepted_file_still_has_a_platform_cfg() {
     let sites = production_platform_cfgs();
     let clean: Vec<&str> = R4_EXCEPTION
-        .into_iter()
+        .iter()
+        .copied()
         .filter(|file| sites.get(*file).is_none_or(Vec::is_empty))
         .collect();
     assert!(
@@ -2632,7 +2634,7 @@ fn every_seam_and_excepted_path_exists() {
     let missing: Vec<&str> = SEAMS
         .iter()
         .copied()
-        .chain(R4_EXCEPTION)
+        .chain(R4_EXCEPTION.iter().copied())
         .filter(|path| match path.strip_suffix('/') {
             Some(dir) => !root().join(dir).is_dir(),
             None => !root().join(path).is_file(),
@@ -2662,7 +2664,7 @@ fn the_ports_r4_exception_matches_the_readme() {
         .collect();
     assert_eq!(
         listed,
-        BTreeSet::from(R4_EXCEPTION),
+        R4_EXCEPTION.iter().copied().collect::<BTreeSet<&str>>(),
         "README's `ports R4` row and R4_EXCEPTION must list the same files"
     );
 }
@@ -3074,7 +3076,7 @@ fn production_texts() -> BTreeMap<String, String> {
 #[test]
 fn the_neutral_code_is_never_gated() {
     let texts = production_texts();
-    let modules: Vec<&str> = PURE_MODULES.into_iter().chain(NEUTRAL_MODULES).collect();
+    let modules: Vec<&str> = PURE_MODULES.iter().copied().chain(NEUTRAL_MODULES).collect();
     let mut found = gated_neutral_modules(&modules, &texts);
     for (file, name) in NEUTRAL_ITEMS {
         let text = texts
