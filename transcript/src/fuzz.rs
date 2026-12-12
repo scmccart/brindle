@@ -205,7 +205,14 @@ fn entry(rng: &mut XorShift) -> Entry {
         1 => {
             let text = text(rng);
             let citations = (0..rng.below(3)).map(|_| citation(rng, &text)).collect();
-            Entry::Agent { text, citations }
+            // From what was drawn, so the generator's stream (and the counts
+            // the properties below hold) stays as it was.
+            let phase = match text.len() % 5 {
+                0 => Some(MessagePhase::Commentary),
+                1 => Some(MessagePhase::FinalAnswer),
+                _ => None,
+            };
+            Entry::Agent { text, citations, phase }
         }
         2 => Entry::Thought { text: text(rng) },
         6 => Entry::Relayed { text: text(rng) },
@@ -515,11 +522,23 @@ fn short_text(rng: &mut XorShift) -> String {
 
 fn commands(rng: &mut XorShift) -> Vec<SlashCommand> {
     (0..rng.below(4))
-        .map(|_| SlashCommand {
-            name: short_text(rng),
-            description: short_text(rng),
-            hint: rng.chance(2).then(|| short_text(rng)),
-            skill: rng.chance(3).then(|| SkillMark { path: short_text(rng) }),
+        .map(|_| {
+            let name = short_text(rng);
+            let description = short_text(rng);
+            let hint = rng.chance(2).then(|| short_text(rng));
+            // From what was drawn, drawing nothing more.
+            let sets = name.len().is_multiple_of(3).then(|| SetsOption {
+                option: description.clone(),
+                value: name.clone(),
+                reset: hint.clone(),
+            });
+            SlashCommand {
+                name,
+                description,
+                hint,
+                skill: rng.chance(3).then(|| SkillMark { path: short_text(rng) }),
+                sets,
+            }
         })
         .collect()
 }
@@ -659,8 +678,13 @@ fn suggested(rng: &mut XorShift) -> Event {
 /// Any event, with ids near the log's, valid or not.
 fn event(rng: &mut XorShift, near: u64) -> Event {
     let id = EntryId(near.saturating_sub(3) + rng.below(6) as u64);
-    match rng.below(22) {
+    match rng.below(23) {
         20 => Event::Cleared { through: id, listed: rng.chance(2) },
+        21 => Event::PlanAppended {
+            id: plan_id(rng),
+            text: text(rng),
+            cut: rng.chance(4),
+        },
         17 => {
             let revision = rng.below(5) as u64;
             Event::Revised {
@@ -726,6 +750,25 @@ fn event(rng: &mut XorShift, near: u64) -> Event {
     }
 }
 
+/// `plan` whole, or, when it is a Markdown plan with a path and the log
+/// holds a Markdown plan of its id, its text appended to that plan
+/// (`agents-air-codex`). Draws nothing more from the generator, so the
+/// logs other properties count stay as they were.
+fn appended_or_whole(plan: Plan, transcript: &Transcript) -> Event {
+    let held = transcript
+        .plans()
+        .iter()
+        .any(|held| held.id == plan.id && matches!(held.body, PlanBody::Markdown { .. }));
+    match plan.body {
+        PlanBody::Markdown {
+            text,
+            path: Some(_),
+            cut,
+        } if held => Event::PlanAppended { id: plan.id, text, cut },
+        PlanBody::Markdown { .. } | PlanBody::Items { .. } => Event::Plan { plan },
+    }
+}
+
 /// Any event, valid or not, near the first ids.
 pub(crate) fn any_event(rng: &mut XorShift) -> Event {
     event(rng, 3)
@@ -766,7 +809,7 @@ fn step(rng: &mut XorShift, transcript: &mut Transcript) -> Option<Event> {
                 )
             })?;
             match (rng.below(3), ids.iter().rev().find(|(_, entry)| matches!(entry, Entry::Agent { .. }))) {
-                (0, Some((agent, Entry::Agent { text, citations }))) if citations.len() < MAX_CITATIONS => {
+                (0, Some((agent, Entry::Agent { text, citations, .. }))) if citations.len() < MAX_CITATIONS => {
                     Event::Cited {
                         id: *agent,
                         citation: citation(rng, text),
@@ -852,7 +895,7 @@ fn step(rng: &mut XorShift, transcript: &mut Transcript) -> Option<Event> {
             3 => Event::Options {
                 options: options(rng),
             },
-            4 => Event::Plan { plan: plan(rng) },
+            4 => appended_or_whole(plan(rng), transcript),
             5 => Event::PlanRemoved { id: plan_id(rng) },
             _ => Event::Conversation {
                 conversation: conversation(rng),
@@ -986,7 +1029,13 @@ const WORDS: &[&str] = &[
     "model_config",
     "thought_level",
     "plan",
+    "plan_appended",
     "plan_removed",
+    "phase",
+    "commentary",
+    "final_answer",
+    "sets",
+    "reset",
     "body",
     "markdown",
     "priority",

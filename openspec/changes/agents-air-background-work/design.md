@@ -1,0 +1,323 @@
+# Design
+
+## Context
+
+See proposal.md for why. Written 2026-12-11 against `main` at `2ae31a54`, while the user was away: the user's decisions of 2026-12-06 ("Subagents in the zone") are binding, every other open question is decided as recommended below, and the user-facing calls are listed again under "Open questions for the user". The decisions are also kept in `~/.cache/claude-tasks/brindle/agents-air-background-work/decisions.md`.
+
+This design rests on:
+
+- **The AIR docs**, read 2026-12-11 from both main branches (claude-agent-acp and codex-acp `docs/air-extensions.md` and `docs/subagent-sessions.md`, and claude-agent-acp's `src/native-subagents.ts` for the draft's exact fields):
+  - **Async tasks** (`asyncTasks`, declared by the client). Three session updates: `async_task_spawned { asyncTaskId, name, taskType, description, showInTranscript, canStop, outputFilePath?, toolCallId? }`, `async_task_progress` with only the changed fields (`description`, `summary`, `lastToolName`, `usage`, `outputFilePath`, `toolCallId`), and `async_task_state_update { asyncTaskId, state, summary? }`, `state` one of `running`, `paused`, `completed`, `failed`, `stopped`. `taskType` is `shell`, `workflow`, `monitor`, `task`, `turn` or the SDK's own value. The command's tool call carries `_meta.jetbrains.air.asyncTasks.backgrounded: true`. `_session/async_task/stop { sessionId, asyncTaskId }` answers `{stopped: bool}`. A task a subagent started is published on the child session. Claude also publishes its own turns out of a prompt (the "autonomous turn") as a task `autonomous-turn-<uuid>`, `taskType: "turn"`, named `Claude is working`, ended at the turn's result. Codex publishes background terminal commands only (`taskType: "shell"`, `showInTranscript: false`, `toolCallId` the command's), reports `stopped` when a terminal leaves its list and `failed` when its app-server exits.
+  - **Native subagent sessions** (`nativeSubagentSessions` in the AIR capabilities, or ACP's `clientCapabilities.subagents`). Either signal gives an AIR client the RFD's **earlier draft**, whichever it declares: `subagent_spawned { subagentSessionId, name, task, prompt?, capabilities: {} }` on the immediate parent before any child traffic, then the child's own updates, permission requests and elicitations under the child's session id, then one `subagent_state_update { subagentSessionId, state }` on the parent, `state` one of `completed`, `failed`, `cancelled`, `disconnected`. The child's capabilities are always empty: no prompt, no targeted cancel, no close. Claude's child tool calls carry `_meta.claudeCode.parentToolUseId`, the Agent or Task call that launched the child. A forked skill is a child too, with no Agent call. The revised RFD (`subagent_update`, `session_message`) goes only to a non-AIR client declaring `clientCapabilities.subagents`, and is v2's baseline.
+  - **Background subagents** (`backgroundSubagents`, ACP v1 only). Without it, Claude keeps `session/prompt` open while a subagent the turn started runs. With it, the turn ends at its result, and the subagent's updates and requests, and the parent's follow-up cycle, come after the prompt's answer. `session/cancel` with no turn interrupts Claude and reports each native child cancelled.
+  - **Plan file** (`planFile`): ExitPlanMode's `rawInput` then carries `planFilePath` and no plan text, and its content carries no copy.
+  - **Agent file-change report** (`agentFileChangeReport`): a per-prompt request id, answered by a `session_info_update` listing changed paths before the prompt's answer, always `declaredComplete: false`. Claude turns on SDK file checkpointing for the session and runs a dry-run rewind, up to 2 s, at each turn's end.
+  - **Goal** (agent-advertised, no client capability): `initialize`'s `_meta.jetbrains.air.goal { version: 1, controlMethod: "_session/goal", actions }` (Claude `set`, `clear`; Codex `set`, `pause`, `resume`, `clear`). `_session/goal { sessionId, action, objective? }`. The snapshot in `session_info_update._meta.jetbrains.air.goal`: `{objective, status, iterations?, lastReason?, createdAt, …}` or `null`, `status` one of `active`, `paused`, `blocked`, `limited`, `complete`. A cancel doesn't clear it.
+  - **ACP v2.** Claude's v2 core and Codex's v2 path serve none of async tasks, native subagents, background subagents or the plan file: v2's background lists, child sessions and plans cover them.
+- **What arrives today without these capabilities** (the 0.115.1 and 2.13.0 captures): the agents advertise `asyncTasks`, `nativeSubagentSessions`, `backgroundSubagents` (Claude), `planFile` (Claude) and a `goal` object to Brindle's AIR declaration, and send none of their records because Brindle doesn't declare them. ExitPlanMode's `rawInput` already carries both `plan` and `planFilePath` (`claude-agent-acp-0.115.1-air-plan.log`), and the approved plan is a `plan_update` of `type: "markdown"`, id `plan-mode:<tool call id>`, with no path.
+- **Brindle today** (`main` at `2ae31a54`):
+  - `acp/v1/encode.rs` declares AIR `["diffPatch","sessionFailure","recommendedValue","loadReplayEnd"]`, `session.compaction` and `session.promptSuggestions`. Unknown session update kinds the schema crate doesn't type are read by hand from the raw JSON (`prompt_suggestions_update`, `agents-air-extensions` decision 8).
+  - The reducer (`acp/reduce/mod.rs`, `update`) drops a session update whose `sessionId` isn't the conversation's. A permission request isn't checked against the session id, so a child's would land in the main log.
+  - An update with no turn running is applied as an entry (`a_user_chunk_with_no_turn_running_stays_a_user_entry`).
+  - One `Transcript` per agent session (`brindle-transcript`): entries, slot, turn, agent state, conversation, commands, options, plans, suggestion. `PlanBody::Markdown` already has `path`, which the plan card shows.
+  - `ToolHint` is `Command | Mcp | Skill`; AIR's `subagent: true` is read and ignored (`agents-air-extensions` A10).
+  - The zone's dock row holds the Breadcrumb, its end reserved for this change's dropdown (`agents-zone-breadcrumb` decision 3, gap G23 approved). The step groups (`agents-tool-steps`) group a turn's tool calls; a subagent's line is a step.
+  - Client message numbers run to `AGENT_CLEAR` 69 and core numbers to `DIRS` 47.
+- **The designed, unmerged changes beside this one:** `agents-air-session-management` claims client messages 70–73, core message 48, gap G24, adds `AgentAir` read from `initialize`'s AIR answer and `Welcome::manage`, and edits the same AIR declaration constant. `agents-air-codex` claims no message number, adds `planContentDelta` to the same constant, and leaves `/goal`'s state ("`PrefixPrompt`") to this change.
+
+## Goals / Non-Goals
+
+**Goals:**
+- A backgrounded command reads as running, not finished, until its task ends, and can be stopped.
+- A subagent's conversation is shown whole, in its own view, as the user decided on 2026-12-06; a request in a conversation that isn't shown is never missed.
+- A turn that ends while subagents work hands the prompt back at once.
+- The goal's state reaches Brindle, and the advertised controls work.
+- Every decision a pure function or a GPUI-free model with unit tests; the reducer stays pure (`fcis R1`–`R3`).
+
+**Non-Goals:**
+- The agent file-change report (decision 1): a proposal-only follow-up, `agents-air-file-changes`.
+- Reading or showing a task's output file, its usage or its last tool.
+- Prompting, cancelling or closing one child: AIR's children allow none of it.
+- ACP's revised subagent RFD and v2's forms: `agents-acp-v2` maps them onto the records here (decision 15).
+- A gap's part before the user approves it (G25, G26; `design R3`).
+
+## Layer map
+
+| Part | Kind | Crate and module |
+| --- | --- | --- |
+| `Thread`, `ThreadId`, `Child`, `ChildState`, `ChildEnd`, `ChildLog`, `BackgroundTask`, `TaskKind`, `TaskState`, `Goal`, `GoalStatus`, `GoalAction`; `ToolHint::Subagent`; `Entry::Tool.backgrounded`; `Event::{Child, Task, TaskRemoved, Goal}`; the session state they set; fold, page, replay, encodings, fuzz | pure, shared contract | `brindle-transcript` (`event.rs`, `fold.rs`, `page.rs`, `fuzz.rs`) |
+| `AGENT_WATCH` 74, `AGENT_STOP_TASK` 75, `AGENT_GOAL` 76; optional `thread` on `TRANSCRIPT`, `AGENT_PAGE`, `AGENT_FETCH`, `AGENT_PERMISSION`; `Welcome::background` | codec, shared contract | `brindle-remote-protocol` (`client.rs`) |
+| The `asyncTasks` marker, the goal snapshot, the agent's goal control, the subagent hint; a child update's `claudeCode.parentToolUseId`, `rawInput.planFilePath` | pure, whole module | `brindle-remote-agent`, `acp/air.rs` |
+| `subagent_spawned`, `subagent_state_update`, `async_task_*` read by hand from the raw JSON; the declaration; `_session/async_task/stop`, `_session/goal` | decoder and encoder | `acp/v1/decode.rs`, `acp/v1/encode.rs` |
+| `Update::{SubagentSpawned, SubagentState, TaskSpawned, TaskProgress, TaskState}`, `Request::{StopTask, Goal}`, `Initialized.air.goal` | forms | `acp/forms.rs`, `acp/dialect.rs` |
+| Routing a child's traffic to its log; links; states; bounds and drops; tasks; the goal; a plan's file; ending them at an exit or a clear; `Purpose::{StopTask, Goal}` | pure (the reducer) | `acp/reduce/` (new `children.rs`, `tasks.rs`, `goal.rs`; `mod.rs`, `info.rs`, `plans.rs`, `permission.rs`, `lifecycle.rs`, `clear.rs`), `acp/rpc.rs` |
+| Bounds | pure | `acp/limits.rs` |
+| Children with their logs, tasks, goal, plan files | pure | `acp/checkpoint/state.rs` |
+| Watches per connection; a thread's events to its watchers; the three requests' handlers; `AGENT_CANCEL` with background work | shell (core loop handler) | `remote-agent/src/server/core/` (agent request handlers, the transcript fan-out), `policy.rs` |
+| Subagents, async tasks and a goal, scripted | test support | `remote-agent/src/fake_acp/` |
+| The shown conversation, the trail, the dropdown's groups and trigger, attention, next and previous, the subagent line's state, a backgrounded line, the working row of an autonomous turn, the goal's palette actions; the dump | pure, GPUI-free model | `brindle`: new `src/agent/model/children.rs`, `src/agent/model/background.rs`; `src/agent/tool.rs`, `src/agent/model/{attention,sheet,dump,steps}.rs` |
+| A client copy per watched thread, the requests, the palette actions | shell (entities) | `src/agent/mod.rs`, `src/agent/view.rs`, `src/actions.rs`, `src/remote/` |
+| `SheetFooter`; icon `bot` | component | `brindle-ui` (`sheet.rs`, `icon.rs`) |
+
+No crate reference changes (`ports R1`–`R3`). ACP names stay in `acp/v1/` and `acp/air.rs` (`ports R14`); `acp/air.rs` stays version-neutral. Wire envelopes stay in `src/server/client` (`types R9`). No platform code (`ports R4`, `R5`). New reducer files are reducer code, which is pure; the new app models join `fcis`'s pure modules.
+
+## Decisions
+
+### 1. What Brindle declares, and what it doesn't take
+
+The AIR capabilities become `["diffPatch","sessionFailure","recommendedValue","loadReplayEnd","asyncTasks","nativeSubagentSessions","backgroundSubagents"]`, still one hand-written constant in `acp/v1/encode.rs` with its bytes pinned, for every profile and agent (`agents-air-extensions` decision 1, the user's).
+
+- `nativeSubagentSessions` and the child routing (decision 3) land in one task: declared without the routing, a child's output would leave the root session and be dropped.
+- **Not ACP's `clientCapabilities.subagents`.** Both adapters take either signal, but an agent that isn't AIR (Copilot, Antigravity, a future one) reading `clientCapabilities.subagents` would send the revised RFD, which Brindle doesn't read, and its children's output would be lost. The AIR capability reaches only the AIR adapters.
+- **Not `planFile`** (decision 11): it removes the plan text Brindle already gets.
+- **Not `agentFileChangeReport`.** It turns on Claude's SDK file checkpointing for every session and adds a dry-run rewind of up to 2 s before every prompt's answer, for a list both adapters mark incomplete (`declaredComplete: false`: Bash, generators and most subagents are missing). Step groups already sum each turn's `+a −r`. A proposal-only follow-up, `agents-air-file-changes`, holds it (open question 6).
+- Not `sessionIndex`, `sessionRewind` (`agents-air-session-management`), `planContentDelta` (`agents-air-codex`), `rawInputRendering`, `customInstructions`, `codexHooks`.
+
+Whichever of this change, `agents-air-codex` and `agents-air-session-management` lands later adds its capabilities to the constant the earlier one left, and moves the pinned bytes.
+
+*Rejected:* waiting for ACP v2 for all of it. v2 is in Preview and `agents-acp-v2` is held until it leaves it; meanwhile a backgrounded command reads as finished and a subagent's text is gone (A5).
+
+### 2. AIR's draft, not ACP's revised RFD
+
+The proposal preferred ACP's own subagents "if the adapter lets a client that declares AIR choose". Neither does: an AIR client gets the draft whichever signal it sends. Brindle declares AIR always, so on v1 it reads the draft (`subagent_spawned`, `subagent_state_update`).
+
+The model below is the RFD's, not the draft's: a child is a conversation with a parent, a name, a description, a work state and an end. The draft's events map onto it directly; v2's `subagent_update` (`running`, `requires_action`, `idle` with a stop reason, `unknown`), `session_message` and `session` content map onto the same `Child` record and child log in `agents-acp-v2` (decision 15).
+
+### 3. A child conversation is a thread of the agent session
+
+A child's traffic goes to a log of its own, a **thread** of the agent session, not into the main log:
+
+- `ThreadId(u32)`, assigned by the reducer in spawn order from 1 and never reused within the session (`types R3`); the next id is checkpointed. `Thread` is `Main | Child(ThreadId)`; on the wire an optional `thread`, omitted for main.
+- Each thread has its own `Transcript`: its own entry ids, trims, pages and fold. The main transcript holds the session's state (turn, agent, slot, options, commands, plans, suggestion) and the **child records** (decision 4); a child's transcript holds entries, its own turn (decision 5) and its own plans (a subagent's TodoWrite). Its slot, options and commands stay empty.
+- The reducer factors the state the entry-making code keeps (the transcript and the open text run, `Run`) into a `Log`, and the code that makes entries from chunks, tool calls, compactions and permission requests takes the target `Log`. Session-level updates (options, commands, usage, session info, suggestions) from a child session are ignored: they're the root's to say. An update from a session that is neither the conversation nor an announced child is dropped, as today.
+- Each child's `Log` is held in the reducer's `children` (new `acp/reduce/children.rs`), keyed by the ACP child session id, which never leaves the server.
+- **Permission requests** are routed by their `sessionId` the same way: a child's goes into its log, and the answer names the thread (`AGENT_PERMISSION.thread`, since entry ids are per thread). The main turn isn't `Blocked` by a child's request; the child is (decision 5).
+- **The child's prompt** (`subagent_spawned.prompt`, else `task`) opens its log as an `Entry::Relayed`: text the agent, not the person, sent. Bounded as a text entry.
+
+*Rejected:* one log with a `thread` field on each entry. A subagent with a hundred tool calls would fill the main log's attach page (`PAGE_BYTES`, 256 KiB) and push the main conversation's history out of the trim budget (`LOG_LIMIT`); the client would filter every frame; and a child's open text run would interleave with the main one's.
+
+### 4. The child record
+
+The main transcript's session state gains `children: Vec<Child>`, set whole per child by `Event::Child { child }` (added after the others or replacing the one with its thread), as `Event::Plan` sets plans:
+
+```rust
+struct Child {
+    thread: ThreadId,
+    parent: Option<ThreadId>,   // None: the main conversation
+    name: String,               // at most FIELD_LIMIT
+    task: String,               // the draft's `task`, at most FIELD_LIMIT
+    call: Option<EntryId>,      // the tool call in the parent's log that launched it, once linked
+    state: ChildState,
+    log: ChildLog,              // Kept | Dropped
+}
+enum ChildState { Running, Blocked, Ended { end: ChildEnd } }
+enum ChildEnd { Completed, Failed, Cancelled, Disconnected, Other { name: String } }
+```
+
+- `subagent_spawned` adds the record `Running`, its log, and the relayed prompt. A repeat for a known child session (a resumed generation, a reload) updates its name and task and sets it `Running` again: Claude runs a child again in the same session when a SendMessage resumes it.
+- `subagent_state_update` sets `Ended` with the state read; an unknown state is `Other { name }`, as `StopReason` keeps one. `Blocked` is derived, never sent by the agent: the reducer sets it while the child's log holds a pending permission request, and back to `Running` when the last is answered.
+- **Links** (`call`). A child is linked to the parent's tool call that launched it from structured data only, never by guessing from order (two Agent calls in one message are common):
+  1. the first update of the child session that carries `_meta.claudeCode.parentToolUseId` naming a tool call the parent's log holds with the `Subagent` hint (decision 6);
+  2. else, the parent's pending `Subagent` call whose raw input's `prompt` equals `subagent_spawned.prompt` (Claude) or `task` (Codex, whose `task` holds the prompt), when exactly one matches.
+
+  Otherwise the child stays unlinked, reachable from the dropdown alone. Whether Codex's legacy children carry anything to link by is capture B11's; until then rule 2 is the only one for Codex.
+- **A forked skill** is a child with no Agent call. Its parent is the session that ran the Skill call, or the root for a typed one. It is linked only by rule 1, if Claude's child tool calls name the Skill call (capture B6).
+- **An agent that exits** with running children ends each `Disconnected`, the draft's own value for lost observation. A child whose `Ended` arrives for a session the reducer never announced is dropped.
+- **Bounds** (`acp/limits.rs`; `railway R5`): at most `MAX_CHILDREN` (64) records; past it a new child's traffic is dropped and the main log gets one notice. A child log stays within `CHILD_LOG_LIMIT` (2 MiB), trimmed to `CHILD_LOG_TRIM_TO` (1.5 MiB) as the main log is. At most `MAX_CHILD_LOGS` (8) logs are kept: a ninth drops the log of the oldest ended child (its record says `Dropped`); when every kept log's child still runs, the new child keeps its record with `log: Dropped` and its traffic is counted, not kept. So child logs together stay within `LOG_LIMIT` (16 MiB), and the checkpoint's bound (`LARGEST_CHECKPOINT`) grows by that much. Names and tasks are cut at `FIELD_LIMIT`.
+
+*Rejected:* a `Blocked` the agent sends: the draft has none. *Rejected:* keeping `prompt` on the record: it is the child log's first entry, and a record is sent whole at each change.
+
+### 5. A child's own turn
+
+A child's transcript gets `Turn` events so the same renderer draws its working row and its end: `Working` at its spawn, `Blocked` while a request is pending, then at its end `Ended { stop: EndTurn }` for `Completed`, `Ended { stop: Cancelled }` for `Cancelled`, and `Failed { message }` for `Failed`, `Disconnected` and `Other` ("the subagent failed", "the agent stopped reporting this subagent", "the subagent ended: NAME"). A resumed child goes back to `Working`.
+
+### 6. The subagent's tool line
+
+`ToolHint` gains `Subagent`, read from AIR's `subagent: true` on an Agent or Task call (Claude) or a spawn (Codex), which every AIR client gets. A closed enum still: a call is at most one hint.
+
+The line (pure, `src/agent/tool.rs`, `subagent_line(entry, children) -> SubagentLine`):
+- icon lucide `bot`;
+- **status** from the linked child, not the call: `running` (spinner and shimmer, the Subagent pattern's running line) while the child is `Running` or `Blocked`, then the call's own status. With `backgroundSubagents`, Claude ends an Agent call that runs in the background long before its child, which is why the call's status can't say it;
+- **description** the child's state while it isn't `Running` and differs from the call's (`waiting for approval`, `failed`, `cancelled`);
+- **a press** opens the child conversation when linked (the user's decision, 2026-12-06), else the tool call's sheet as today. The tool sheet stays one Previous/Next Tool Call step away.
+
+A subagent's line is a step in its group (`agents-tool-steps`). A group whose turn ended but whose linked child still runs is drawn `Live` (open, spinner) until the child ends: `step_runs` takes the children and treats a member with a running child as live.
+
+### 7. Background tasks
+
+The main transcript's session state gains `tasks: Vec<BackgroundTask>`, upserted by `Event::Task { task }` and removed by `Event::TaskRemoved { id }`:
+
+```rust
+struct BackgroundTask {
+    id: String,                  // asyncTaskId, at most FIELD_LIMIT
+    thread: Option<ThreadId>,    // the child session it was published on; None: main
+    name: String,
+    kind: TaskKind,              // Shell | Workflow | Monitor | Task | Turn | Other { name }
+    description: Option<String>,
+    summary: Option<String>,
+    output: Option<String>,      // outputFilePath, shown as text in its sheet
+    call: Option<EntryId>,       // the tool call in its thread's log, once known
+    state: TaskState,            // Running | Paused | Completed | Failed | Stopped | Lost
+    stoppable: bool,             // canStop
+}
+```
+
+- `async_task_spawned` adds it; `async_task_progress` changes only the fields it carries (a `toolCallId` arriving late sets `call`); `async_task_state_update` sets the state and summary. `showInTranscript`, `usage` and `lastToolName` are read and not kept: Brindle shows tasks outside the transcript either way, and nothing it draws would use them (`types R12`). An unknown `taskType` is `Other { name }`; an unknown `state` leaves the task as it was and the main log gets one notice.
+- **`Lost`** is Brindle's: an agent that exits with running tasks has each set `Lost` (the agent can no longer say). Claude's own shutdown reports `failed` or `stopped` first.
+- **Bounds:** at most `MAX_TASKS` (32); past it the oldest ended task is removed (`TaskRemoved`), and when none has ended the new one is dropped with a notice. Strings at `FIELD_LIMIT`.
+- **The backgrounded marker** sets `Entry::Tool.backgrounded: true` (`ToolChanged.backgrounded`, omitted when false), kept once set. A backgrounded line (pure, `tool::background_line(entry, tasks)`): while the call's task is `Running` or `Paused`, status `running` and description `in background` (`paused` when paused); once it ends, the call's own status and, when it failed or stopped, that word as the description. A backgrounded call with no task known yet reads `in background` without a spinner.
+- **The autonomous turn** (`kind: Turn`) isn't listed with the others (decision 9). It drives the zone's working row while no turn Brindle sent runs: `attention::working_row` takes the tasks, and shows the task's name (Claude's is `Claude is working`) while a `Turn` task runs and Brindle's turn is `Idle`, `Ended` or `Failed`. It needs no stop of its own: Stop All Background Work cancels it (decision 8).
+
+### 8. Stopping
+
+- **One task:** `AGENT_STOP_TASK { req, session, task }` (client 75) → `_session/async_task/stop { sessionId, asyncTaskId }` on the session the task was published on → `OK` when the agent answers `{stopped: true}`, else `ERROR` with why ("TASK had already ended", "the agent didn't stop TASK"). Refused without asking the agent when the task is unknown, ended, not `stoppable`, or the agent isn't ready. The state change comes from the agent's own `async_task_state_update`; Claude adds a `Task stopped by user: NAME.` line, which arrives as an ordinary entry. The reply waits for the agent, as `AGENT_LIST`'s does (`Purpose::StopTask`).
+- **All background work:** the reducer's `cancel` (`reduce/turn.rs`) does nothing today unless a turn is `Working` or `Blocked`. It also sends `session/cancel` for the root while no turn runs and a child is `Running` or `Blocked` or a `Turn` task runs: Claude interrupts and reports each child `cancelled`; Codex's v1 root cancel is recursive. Every pending permission request in a child's log is answered cancelled, as the main turn's are. Background commands keep running (Claude says so); they have their own stop. With nothing running, a cancel still does nothing.
+- Neither applies to a child alone: the draft gives children no cancel (Non-Goals).
+
+### 9. The background-work dropdown (UX; the user's dropdown, 2026-12-06, extended)
+
+At the breadcrumb row's end, the place `agents-zone-breadcrumb` reserved (G23), a `DropdownMenu` with a Model Selector-style trigger, shown while the session holds a child or a task other than a `Turn` task. Pure (`src/agent/model/background.rs`):
+
+- `background_menu(children, tasks, shown) -> Vec<MenuEntry>`:
+  - a `Conversations` label, then `Main conversation`, then each child in spawn order, indented by depth with its parent's name in the description when it has one (`code-reviewer`, description `running · from explore`). The shown one is `checked` (the reference's radio item). Choosing one shows it.
+  - a `Background tasks` label, then each task in its order, description its state and kind (`running · shell`), its summary or description as a second line when it has one. Choosing one opens its sheet (decision 10).
+  - a separator and `Stop all background work`, enabled when decision 8's cancel would be accepted.
+- **Attention** (the user's "attention crosses views"): a conversation whose log holds a pending permission request reads `Waiting for approval` in its row's mark (G21's slot, the approved addition's muted words). That's the main conversation too, while a child is shown.
+- `background_trigger(children, tasks) -> String`: `1 waiting for approval` (any conversation not shown waits; counted) first; else what runs, `2 subagents running`, `1 task running`, `1 subagent, 2 tasks running`; else `Background work`.
+
+A Badge on the breadcrumb item that waits is gap **G26**, to approve (open question 3): until answered, the row's mark and the trigger carry the attention.
+
+*Rejected:* tasks in a Sheet of their own, or a row above the prompt as plans are: a second surface for one list, when the row's end was reserved for it. *Rejected:* separate dropdowns for children and tasks: the row has one end.
+
+### 10. A task's sheet
+
+A task with a `call` opens that call's tool sheet (`ZoneSheet::Tool`, in the task's thread: choosing it first shows that conversation). One without (a workflow, a task whose call never came) opens `ZoneSheet::Task { id }`: its name as the title, its kind, state, description, summary and output file as text. Both sheets end in a `SheetFooter` holding `Stop` (`Button` outline `sm`) while the task is `Running` or `Paused` and `stoppable`, which sends `AGENT_STOP_TASK`. A refusal shows on the zone's notice line.
+
+### 11. The plan file
+
+`planFile` isn't declared (decision 1). The path every client already gets in ExitPlanMode's `rawInput.planFilePath` is read by the decoder (`ToolChange.plan_file`), and the reducer keeps it per tool call id in a small map (at most `PLANS_LIMIT` entries, oldest out first, checkpointed). A `plan_update` of `type: "markdown"` whose id is `plan-mode:<call>` and carries no path takes that call's path. The plan card already shows `path` (`agents-plans`). A path is kept only when absolute; the file is never read.
+
+*Rejected:* declaring `planFile` and reading the file through the session's host: the text arrives anyway, the file sits outside the session's directories (`~/.claude/plans`), and a read would be the core's file IO for a copy Brindle has.
+
+### 12. The goal
+
+- **The agent's control**: `acp/air.rs`'s reader of the `initialize` answer's AIR namespace (the one `agents-air-session-management` adds as `agent_capabilities` → `AgentAir`; whichever lands later merges) gains `goal: Option<GoalControl { pause, resume, clear }>`, read only with `controlMethod == "_session/goal"` and version 1. `set` is read and not kept: Brindle sets a goal by the `/goal` prompt (below).
+- **The snapshot** `session_info_update._meta.jetbrains.air.goal` is read (`AirRecord<Option<Goal>>`) and taken out of the update before the rest is kept (`agents-air-extensions` decision 12). `Goal { objective, status: GoalStatus, iterations: Option<u32>, reason: Option<String>, actions: Vec<GoalAction> }`, `GoalStatus` `Active | Paused | Blocked | Limited | Complete`, `GoalAction` `Pause | Resume | Clear` (the advertised ones). `null` clears. A snapshot with an unknown status or no objective is `Unread` and changes nothing. `Event::Goal { goal: Option<Goal> }` sets the main transcript's `goal`, emitted only on a change.
+- **Setting** stays `/goal OBJECTIVE` as a prompt, as today and as `agents-air-codex` keeps it. Both adapters turn it into their goal.
+- **Pause, resume, clear**: `AGENT_GOAL { req, session, action }` (client 76) → `_session/goal { sessionId, action }` → `OK` or `ERROR`; refused unless a goal is held and the agent advertised the action. Palette actions `Pause Agent Goal`, `Resume Agent Goal`, `Clear Agent Goal`, listed only when they'd be accepted (`Pause` while `Active`, `Resume` while `Paused`).
+- **Shown**: the goal's line in the plans area is gap **G25** (open question 2), not built until answered. Until then the goal is in the dump only, and its controls are the palette actions.
+- **`/goal`'s state** (`agents-air-codex` decision 5 left `PrefixPrompt` here): if `agents-air-codex` has landed, `CommandAction` gains `PrefixPrompt`, and `/goal`'s suggestion row reads `On` while a goal is held and not `Complete`. If it hasn't, this item waits for it.
+
+### 13. Showing a child (the user's decisions, 2026-12-06)
+
+Pure, `src/agent/model/children.rs`; the view composes it.
+
+- **The shown conversation** is the zone's `Shown { Main | Child(ThreadId) }`, client state (each window chooses), not on the wire. Showing a child sends `AGENT_WATCH { thread }`, and the zone draws that thread's copy with the same renderer (messages, tool lines, step groups, sheets, the dump). Back to main sends `AGENT_WATCH { thread: None }`. Each conversation keeps its own scroll position: the zone keeps a `MessageScroller` state per thread it showed, until the thread's record goes.
+- **The trail** (`trail(children, shown) -> Vec<Crumb>`): the directory, then the shown child's ancestors and itself, the shown one the current page, the others links. Past three crumbs the middle is the ellipsis item (`dir › … › parent › child`). With main shown, the directory alone, as today.
+- **The prompt input is hidden** while a child is shown: AIR's children can't be prompted (`capabilities: {}`). Focus goes to the conversation. A permission row in the child is answered as in main.
+- **Next and Previous Subagent** step through the children in spawn order; from main, Next shows the first and Previous the newest; at either end they stay put, as Previous and Next Tool Call do. **Back to Main Conversation** shows main.
+- **A child whose record goes** (a clear) or whose log is `Dropped` while shown returns the zone to main, with a notice for the dropped log ("This subagent's conversation was too long to keep"). Choosing a `Dropped` child shows that notice and stays.
+- **The dump** prints `--- shown main` or `--- shown thread=N name="…"` after the `--- agent` line, one `--- child thread=N parent=main|N name="…" state=running|blocked|completed|failed|cancelled|disconnected|other:NAME [call=ENTRY] [log=dropped]` per child, one `--- task id="…" kind=… state=… [thread=N] [call=ENTRY]` per task, and `--- goal status=… [iterations=N] objective="…"`; then the shown thread's entries as today.
+
+### 14. Wire and state (`process R4`–`R6`, `R15`; `R1`–`R3`, `R12`)
+
+Client protocol 4 and its transcript are unreleased (`v0.3.0` predates them; `brindle-transcript`'s crate doc). This change amends them in place:
+
+| Message or form | Number | Direction |
+| --- | --- | --- |
+| `AGENT_WATCH { req, session, thread? }` | 74 | client → core |
+| `AGENT_STOP_TASK { req, session, task }` | 75 | client → core |
+| `AGENT_GOAL { req, session, action }` | 76 | client → core |
+| `thread` on `TRANSCRIPT`, `AGENT_PAGE`, `AGENT_FETCH`, `AGENT_PERMISSION`; `Welcome::background` | — | optional, omitted when unset |
+| events `child`, `task`, `task_removed`, `goal`; `ToolHint::Subagent`; `backgrounded` on `tool` and `tool_changed`; `children`, `tasks` and `goal` in a page's session state | — | transcript |
+
+**Numbering.** `agents-air-session-management` claims client 70–73 and core 48; `agents-air-codex` claims none. This change takes 74–76 and no core number, so the three can land in any order; whichever lands later checks the numbers still free and renumbers if another change took them. The same holds for gap ids: G24 is session-management's, G25 and G26 are this change's.
+
+- **`AGENT_WATCH`** is answered by `AGENT_PAGE` frames (with its `req` and `thread`) holding the thread's newest page, as an attach's page, then the thread's live `TRANSCRIPT`s; `thread` absent stops and answers `OK`. One watched child per connection and session; a later watch replaces the last. Refused (`ERROR`) for an unknown thread or a `Dropped` log. The watch is the connection's: a core restart or a reattach drops it, and the client sends it again after its attach for the conversation it shows.
+- **A thread's live events** go only to its watchers; the main transcript goes to every attached client, as today, so child records and attention reach every window.
+- **`AGENT_FETCH`** and **`AGENT_PERMISSION`** with a `thread` name that thread's entries.
+- **`Welcome::background`** says the core takes the three messages and threads; a client offers none of it to a core without it, so a Brindle meeting an older dev core on a remote endpoint offers nothing that core refuses. The three join `policy::AgentRequest` for the by-name refusal below protocol 4.
+- **An older protocol 4 client of the same unreleased series** attached to the session can't decode `child`, `task` or `goal` (`Event::from_value` refuses an unknown kind): its zone says it can no longer show the session until it is updated, the accepted risk of `cleared` (`agents-clear-rename` decision 2).
+- Each new form gets a fixture under `transcript/tests/fixtures/v4/` or `remote-protocol`'s client fixtures, a fuzz case and fold or codec tests. Existing fixtures stay byte for byte. `acp/limits.rs` gains rows for each event (`Child`, `Task`, `Goal` within `MAX_EVENT`), the bounds of decision 4 and 7, and the checkpoint's new largest size.
+- **The ACP side** is read leniently: an `async_task_*` or `subagent_*` update that doesn't read is ignored with one notice per kind, never a failure of the session (`railway R5`), and a property test feeds each reader arbitrary JSON.
+
+**State.** The checkpoint (`checkpoint/state.rs`) gains the children (records, ACP session ids, logs and open runs), the next thread id, the tasks, the goal, the plan files map. The watches aren't checkpointed.
+- **A core restart** restores them; clients reattach and watch again. A child's traffic during the restart is lost with the rest of the agent's output, as today.
+- **A Brindle crash** reattaches: the main page carries the child records, tasks and goal; the shown child is watched again.
+- **An upgrade** moves the log as today. An unreleased checkpoint format has no older reader to keep.
+- **A clear** (`Event::Cleared`) also cuts the children, their logs, the tasks and the goal; the thread ids go on counting. A client showing a child goes back to main.
+- **A continue** (`session/load`) replays children as live traffic: a shown replay rebuilds records and logs; a muted replay counts their traffic with the rest. Whether Claude's AIR replay re-announces children is capture B7's.
+
+### 15. ACP v2 (`agents-acp-v2`)
+
+v2 serves none of these AIR forms. That change maps v2's own onto what this change adds, and its design should say so:
+- v2's `subagent_update` onto `Event::Child` (`running` → `Running`, `requires_action` → `Blocked`, `idle` with its stop reason → `Ended`, `unknown` → `Ended { Disconnected }`), `session_message` onto the child log's relayed entry, `capabilities.cancel` and a promptable child onto new `Child` fields with the prompt input shown for a promptable child (the user's "a child that can be prompted keeps the input");
+- v2's `background` list onto `BackgroundTask`, its per-item cancel onto `AGENT_STOP_TASK`;
+- v2's plan files onto `PlanBody::Markdown.path`.
+
+The thread model, the watch, the dropdown and the trail don't change. Nothing here is gated on the version.
+
+## Design system
+
+Reference URLs are at the pinned commit (`ui/README.md`, "Reference"); "follows" means no difference.
+
+| Part | Follows | Difference | Kind |
+| --- | --- | --- | --- |
+| A child conversation | the zone's conversation as drawn today (Message, Tool, Chain of Thought, Confirmation, Sheet) | — | follows (unchanged parts) |
+| The trail | Breadcrumb (https://ui.shadcn.com/docs/components/radix/breadcrumb): `BreadcrumbLink` for the directory and ancestors, `BreadcrumbPage` for the shown one, `BreadcrumbEllipsis` past three | — | follows; `agents-zone-breadcrumb` built the parts |
+| The background-work dropdown | DropdownMenu (https://ui.shadcn.com/docs/components/radix/dropdown-menu) with `DropdownMenuLabel` groups, `DropdownMenuRadioItem` for the conversations, a separator; its trigger as Model Selector's (https://ui.shadcn.com/docs/ai-elements/radix/model-selector), as the footer selects | the row's end (approved G23); a row's description line (the crate's existing addition); `Waiting for approval` in the mark slot | follows; G21's mark, a new use of the approved addition |
+| A subagent's line | Subagent (https://ui.shadcn.com/docs/ai-elements/radix/subagent): a `TraceLine` with `status="running"` while the child runs, lucide `bot` | a press opens the child conversation, where the reference opens a `TraceCollapsibleContent` holding the child's calls | approved: the user's decision of 2026-12-06 ("A child replaces the conversation"); flagged in open question 1 |
+| A backgrounded command | Tool line (https://ui.shadcn.com/docs/ai-elements/radix/tool): `running` and `in background` as its description | — | follows |
+| The working row of an autonomous turn | the working row, a Marker with shimmer (https://ui.shadcn.com/docs/components/radix/marker), as today | — | follows (unchanged part) |
+| A task's sheet and Stop | Sheet (https://ui.shadcn.com/docs/components/radix/sheet) with `SheetFooter` holding a Button (https://ui.shadcn.com/docs/components/radix/button) outline `sm` | over the zone (approved G15); `brindle-ui`'s Sheet gains the reference's `SheetFooter` | follows |
+| Palette actions | Command (https://ui.shadcn.com/docs/components/radix/command) rows | — | follows |
+| **The goal's line** | none: no AI Elements pattern shows a standing objective. Proposed: the Plan pattern's line (https://ui.shadcn.com/docs/ai-elements/radix/plan) first in the plans area, lucide `target`, title `Goal: OBJECTIVE`, description `active · 3 iterations`, `status="running"` while `Active`; open, the last reason as its content; no buttons (the palette has the controls) | a Plan line holding a goal; `target` in place of `route` | **gap G25, to approve**; not built: the dump and the palette until answered |
+| **Attention on a breadcrumb item** | none: shadcn's Breadcrumb has no badge. Proposed: a Badge (https://ui.shadcn.com/docs/components/radix/badge), `variant="destructive"`, reading `waiting`, after the item's text | a Badge inside a `BreadcrumbItem` | **gap G26, to approve**; not built: the dropdown's mark and trigger carry it until answered |
+
+Brindle additions: none new. `SheetFooter` is the reference's part. `bot` and `target` are lucide icons.
+
+## Capture requests
+
+Real agents aren't run here. Each request is for the brindle-windows session with `scripts/capture-air.py` (extended by task 1.1 with these scenarios and a `--declare` of this change's capabilities), against claude-agent-acp 0.117 or later and codex-acp 2.13 or later, in a throwaway directory, each log at `remote-agent/tests/fixtures/acp/<agent>-<version>-air-<name>.log`, scrubbed as the existing ones. Record every line both ways, as the existing logs do.
+
+- **B1 `bg-bash`** (Claude; tasks 2.3, 3.4). Prompt "Run `ping -n 20 127.0.0.1` in the background with Bash's run_in_background, tell me you started it, and end your turn." Wait 30 s after the prompt's answer. Needed: the `async_task_spawned` fields (`taskType`, `toolCallId`, `outputFilePath`, `canStop`, `showInTranscript`), the backgrounded marker's message and its order against the spawn, progress and state updates, the autonomous turn task (`autonomous-turn-…`) and what Claude says out of a turn when the command ends.
+- **B2 `bg-stop`** (Claude; task 4.3). As B1 with a 120 s command; 5 s after the answer send `_session/async_task/stop` for its id; then again for the same id, and for `nope`. Needed: each answer, the `stopped` update, the `Task stopped by user` line.
+- **B3 `subagent`** (Claude; tasks 2.2, 3.2). Prompt "Use the Agent tool with the Explore subagent to list the files in this directory and report their names. Then run `echo done` with Bash yourself." With an account setting that asks for Bash, so the parent's request is captured; and a second run where the subagent is told to run `echo child` with Bash, so a child's permission request is captured; answer both allow. Needed: `subagent_spawned`'s fields (is `prompt` sent, what `name` and `task` hold), whether the child's updates carry `_meta.claudeCode.parentToolUseId` and from which update on, the child permission request's `sessionId`, the Agent call's own updates and status, `subagent_state_update`, and the order against the prompt's answer.
+- **B4 `subagent-background`** (Claude; tasks 3.2, 3.5). Prompt "Start a background Explore subagent (run_in_background) to count the lines of every file here, and end your turn without waiting." Wait for its end. Needed: that the prompt answers before the child ends with `backgroundSubagents`, the child's traffic after it, the follow-up cycle's updates, and whether an autonomous turn task frames it.
+- **B5 `subagent-parallel`** (Claude; task 3.2). Prompt "In one message, start two Explore subagents: one listing `*.txt` files, one listing `*.md` files." Needed: that each child is linked to its own Agent call unambiguously (decision 4's rules).
+- **B6 `forked-skill`** (Claude; task 3.2). A project skill with `context: fork` (the script writes it), typed as `/NAME`, then run by Claude through the Skill tool. Needed: the child's announcement, its parent, and whether anything names the Skill call.
+- **B7 `subagent-load`** (Claude; task 3.6). `session/load` of B3's conversation in a new agent. Needed: whether the AIR form replays `subagent_spawned` and the child's history, and the state update's place.
+- **B8 `subagent-cancel`** (Claude; task 4.3). B4's prompt; after the answer, with the child running, send `session/cancel` for the root. Needed: the answer, each child's `cancelled`, and that background commands keep running.
+- **B9 `goal`** (Claude; task 3.7). `/goal Make notes.txt list three fruits` as a prompt; after two turns `_session/goal clear`; then `_session/goal pause` (not advertised). Needed: the advertisement, each snapshot (fields present, `iterations`, `lastReason`), the `null`, and the refusal.
+- **B10 `bg-terminal`** (Codex; tasks 2.3, 4.3). Prompt "Start `ping -n 60 127.0.0.1` as a background terminal and end your turn." Then `_session/async_task/stop` for it. Needed: Codex's spawn fields, the marker's order, the stop's answer, the end state.
+- **B11 `subagent`** (Codex; task 3.2). Prompt "Spawn a sub-agent to list the files here and report back." Needed: the legacy contract's fields (`task`), whether anything links the child to the spawn call, a child's command as a task on the child session.
+- **B12 `goal`** (Codex; task 3.7). `/goal …` as a prompt, then `_session/goal` `pause`, `resume`, `clear`. Needed: each snapshot and answer.
+- **B13 `others`** (Copilot, Antigravity; task 1.2). The `bash` and `suggestion` scenarios with this declaration. Needed: that they ignore the new capabilities, as they ignored the last ones.
+
+## Risks / Trade-offs
+
+- [The AIR doc is experimental, and the subagent draft may be dropped for the revised RFD] → the model is the RFD's (decision 2); a change of form is a decoder change behind `forms::Update`, pinned by captures of a named adapter version.
+- [Declaring `nativeSubagentSessions` without routing drops child output] → declaration and routing land in one task (decision 1), and a reducer test over B3 checks the child's text arrives in its log.
+- [A child can't be linked to its line] → it stays reachable from the dropdown; nothing is guessed (decision 4).
+- [Many subagents use memory and checkpoint space] → the bounds of decision 4 keep child logs within `LOG_LIMIT` together; a dropped log says so.
+- [`backgroundSubagents` lets a prompt go while a child still runs] → that's the point; a child's permission request still reaches the person through the dropdown's attention and its own conversation.
+- [A cancel with no turn now does something] → it is offered only as Stop All Background Work and only while something runs (decision 8).
+- [A protocol 4 client of an older dev build can't read the new events] → the accepted risk of unreleased protocol 4 (decision 14).
+- [Three unmerged changes edit one constant and claim numbers] → disjoint numbers, and the later lander renumbers (decision 14).
+
+## Migration Plan
+
+1. Capture requests B1–B13 run on Windows (task 1.3); the tasks that need them say so.
+2. Task groups 2 to 6 build in order; G25 and G26 wait for the user's answer and are not built before it.
+3. Nothing persisted outside the unreleased protocol, so a rollback is a revert.
+
+## Open questions for the user
+
+Each was decided as recommended while the user was away; the gaps aren't built until answered.
+
+1. **UX: the subagent line opens the child, not an inline nest.** The pinned AI Elements Subagent pattern nests the child's calls under its line. Your 2026-12-06 decision swaps the conversation instead, which this design keeps. *Recommended:* keep your decision (a subagent's conversation can be long; nesting it fills the main one). *Alternative:* the reference's nest, with the swap as a second action.
+2. **UX, gap G25: the goal's line.** *Recommended:* a Plan-pattern line first in the plans area (`Goal: OBJECTIVE`, status and iterations, the last reason when open), controls in the palette. *Alternative:* the goal in the dropdown's menu as a third group, with no line.
+3. **UX, gap G26: attention on a breadcrumb item.** *Recommended:* a destructive Badge `waiting` after the item that waits. *Alternative:* no mark on the trail; the dropdown's mark and trigger alone.
+4. **UX: one dropdown for subagents and tasks** (decision 9). *Recommended:* one menu with two groups at the row's end. *Alternative:* subagents in the dropdown, tasks only on their own lines and in the palette.
+5. **UX: Stop All Background Work** sends a root cancel with no turn running (decision 8). *Recommended:* offer it. *Alternative:* no way to stop background subagents but the agent's own.
+6. **The file-change report** (decision 1). *Recommended:* defer to `agents-air-file-changes` for its cost on every Claude turn. *Alternative:* declare it here and draw a "changed files" Marker at each turn's end.

@@ -35,6 +35,7 @@ use brindle_transcript::{
     ChoiceEfforts, CompactionFacts, CompactionStatus, CompactionTrigger, Failure, FailureAction,
     FailureCategory, ModeKind, Severity, SkillMark, ToolHint,
 };
+use brindle_transcript::{MessagePhase, SetsOption};
 use serde_json::{Map, Value, json};
 
 /// A JSON object's map, for a conversation's details.
@@ -65,8 +66,9 @@ macro_rules! forms {
 
 forms!(event_form, EVENT_FORMS, Event, "Event::":
     Added, Appended, ToolChanged, ToolItems, ToolOutput, Answered, Queue, Turn, Agent,
-    Conversation, Trimmed, Window, Commands, Options, Plan, PlanRemoved, Cited, Revised, Compacted,
-    Suggested, Cleared);
+    Conversation, Trimmed, Window, Commands, Options, Plan, PlanAppended, PlanRemoved, Cited, Revised,
+    Compacted, Suggested, Cleared);
+forms!(message_phase_form, MESSAGE_PHASE_FORMS, MessagePhase, "MessagePhase::": Commentary, FinalAnswer);
 forms!(failure_category_form, FAILURE_CATEGORY_FORMS, FailureCategory, "FailureCategory::":
     Service, Limit, Request, Connection, Unknown);
 forms!(severity_form, SEVERITY_FORMS, Severity, "Severity::": Warning, Error);
@@ -162,6 +164,7 @@ fn expected_forms() -> Vec<&'static str> {
         COMPACTION_TRIGGER_FORMS,
         TOOL_HINT_FORMS,
         MODE_KIND_FORMS,
+        MESSAGE_PHASE_FORMS,
     ]
     .concat()
 }
@@ -235,7 +238,8 @@ fn entry_forms(entry: &Entry, forms: &mut Vec<&'static str>) {
             forms.push(notice_weight_form(weight));
         }
         Entry::User { attachments, .. } => forms.extend(attachments.iter().flat_map(attachment_forms)),
-        Entry::Agent { .. } | Entry::Thought { .. } | Entry::Relayed { .. } => {}
+        Entry::Agent { phase, .. } => forms.extend(phase.iter().map(message_phase_form)),
+        Entry::Thought { .. } | Entry::Relayed { .. } => {}
     }
 }
 
@@ -309,6 +313,7 @@ fn forms(event: &Event) -> Vec<&'static str> {
         | Event::Cleared { .. }
         | Event::Window { .. }
         | Event::Commands { .. }
+        | Event::PlanAppended { .. }
         | Event::PlanRemoved { .. }
         | Event::Cited { .. }
         | Event::Suggested { .. } => {}
@@ -504,8 +509,23 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                         title: None,
                         description: None,
                     }],
+                    phase: None,
                 },
             ),
+        ),
+        (
+            "added-agent-phase",
+            Event::Added {
+                id: id(2),
+                entry: Entry::agent_in("I'll run the tests.", Some(MessagePhase::Commentary)),
+            },
+        ),
+        (
+            "added-agent-phase-final",
+            Event::Added {
+                id: id(3),
+                entry: Entry::agent_in("The tests pass.", Some(MessagePhase::FinalAnswer)),
+            },
         ),
         (
             "added-thought",
@@ -1157,12 +1177,14 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                         description: "Free up context by summarizing the conversation".into(),
                         hint: Some("<optional custom summarization instructions>".into()),
                         skill: None,
+                        sets: None,
                     },
                     SlashCommand {
                         name: "context".into(),
                         description: "Show current context usage".into(),
                         hint: None,
                         skill: None,
+                        sets: None,
                     },
                 ],
             },
@@ -1550,7 +1572,40 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                     skill: Some(SkillMark {
                         path: "/home/u/.claude/skills/review/SKILL.md".into(),
                     }),
+                    sets: None,
                 }],
+            },
+        ),
+        (
+            "commands-sets",
+            Event::Commands {
+                commands: vec![SlashCommand {
+                    name: "plan".into(),
+                    description: "Switch to Plan mode".into(),
+                    hint: None,
+                    skill: None,
+                    sets: Some(SetsOption {
+                        option: "collaboration_mode".into(),
+                        value: "plan".into(),
+                        reset: Some("default".into()),
+                    }),
+                }],
+            },
+        ),
+        (
+            "plan-appended",
+            Event::PlanAppended {
+                id: "p1".into(),
+                text: "\n2. Fix it.".into(),
+                cut: false,
+            },
+        ),
+        (
+            "plan-appended-cut",
+            Event::PlanAppended {
+                id: "p1".into(),
+                text: "\n3. Ship".into(),
+                cut: true,
             },
         ),
     ]

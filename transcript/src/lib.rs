@@ -26,12 +26,17 @@
 //!   freeze with the release that first ships it; until then the `agents-*`
 //!   changes amend them in place (`agents-ui-reference-gaps`:
 //!   [`Entry::Relayed`], [`Event::Cited`] with an agent entry's
-//!   `citations`, and [`SessionOption`]'s `default`; the latest,
+//!   `citations`, and [`SessionOption`]'s `default`;
 //!   `agents-air-extensions`, its design decision 14: [`Entry::Failure`]
 //!   and [`Entry::Compaction`], [`Event::Revised`], [`Event::Compacted`]
 //!   and [`Event::Suggested`], and the optional fields `description` on a
 //!   permission, `hint` on a tool call and its change, `recommended` on an
-//!   option, `efforts` and `mode` on a choice, and `skill` on a command).
+//!   option, `efforts` and `mode` on a choice, and `skill` on a command;
+//!   `agents-air-codex`, its design decision 7: the optional
+//!   [`MessagePhase`] `phase` on an [`Entry::Agent`], the optional
+//!   [`SetsOption`] `sets` on a command, and [`Event::PlanAppended`];
+//!   the latest, `agents-usage-codex`, its design decision 6: the optional
+//!   `files` map in a conversation's [`SessionDetails`]).
 //!   Once shipped, an event may only gain
 //!   optional fields, defaulted and omitted when unset;
 //!   [`Event::from_value`] ignores fields it doesn't know, and an unknown
@@ -74,6 +79,7 @@ pub use event::{
     ToolStatus, TurnState, clean, cleaned_len, item_pieces,
     ChoiceEfforts, CompactionFacts, CompactionStatus, CompactionTrigger, Failure, FailureAction,
     FailureCategory, ModeKind, Severity, SkillMark, ToolHint,
+    MessagePhase, SetsOption,
 };
 pub use fold::{Activity, FoldError, chunks, escaped_len};
 pub use output::{Output, OutputText};

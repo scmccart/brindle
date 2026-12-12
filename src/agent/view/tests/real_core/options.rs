@@ -60,7 +60,7 @@ fn params_of(path: &Path, method: &str) -> Vec<Value> {
 }
 
 /// The values of option `id` the agent was asked to set, in order.
-fn config_sets(path: &Path, id: &str) -> Vec<Value> {
+pub(super) fn config_sets(path: &Path, id: &str) -> Vec<Value> {
     params_of(path, "session/set_config_option").into_iter().filter(|p| p["configId"] == id).map(|p| p["value"].clone()).collect()
 }
 
@@ -86,7 +86,7 @@ fn option_has(dump: &str, id: &str, text: &str) -> bool {
 }
 
 /// The `--- completion` line, and the rows after it, the dump's last.
-fn completion(dump: &str) -> Option<(&str, Vec<&str>)> {
+pub(super) fn completion(dump: &str) -> Option<(&str, Vec<&str>)> {
     let mut rest = dump.lines().skip_while(|line| !line.starts_with("--- completion"));
     let head = rest.next()?;
     Some((head, rest.take_while(|line| !line.starts_with("--- ")).collect()))

@@ -337,10 +337,7 @@ mod tests {
             agent.entries(),
             [
                 Entry::user("hi"),
-                Entry::Agent {
-                    text: "hello".into(),
-                    citations: Vec::new()
-                }
+                Entry::agent("hello")
             ]
         );
         assert_eq!(*agent.turn_state(), ended(StopReason::EndTurn));

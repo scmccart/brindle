@@ -1,0 +1,1 @@
+{"commands":[{"description":"Switch to Plan mode","name":"plan","sets":{"option":"collaboration_mode","reset":"default","value":"plan"}}],"event":"commands"}

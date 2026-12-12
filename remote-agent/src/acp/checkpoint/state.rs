@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::time::Instant;
 
@@ -1045,6 +1045,7 @@ pub(super) fn restore(
         files_source,
         files_home,
         files_omitted: BTreeMap::new(),
+        unplaced: BTreeSet::new(),
     })
 }
 

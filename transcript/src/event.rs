@@ -252,6 +252,27 @@ pub struct Citation {
     pub description: Option<String>,
 }
 
+/// The part of its turn an agent message is (AIR's message phase; OpenSpec
+/// change `agents-air-codex`, decision 2): running commentary between the
+/// turn's steps, or the turn's final answer. A phase Brindle doesn't know
+/// is read as none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessagePhase {
+    Commentary,
+    FinalAnswer,
+}
+
+impl MessagePhase {
+    /// Its name, as the encoding writes it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Commentary => "commentary",
+            Self::FinalAnswer => "final_answer",
+        }
+    }
+}
+
 /// One entry of the log.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -268,10 +289,16 @@ pub enum Entry {
     /// change `agents-ui-reference-gaps`, decision 3), in the order they
     /// came; left out when there are none, so a message without them
     /// encodes as before citations existed.
+    ///
+    /// `phase` is the part of the turn the agent said the message is
+    /// (AIR's message phase; OpenSpec change `agents-air-codex`, decision
+    /// 3), fixed at the entry's `Added`; left out when unset.
     Agent {
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         citations: Vec<Citation>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        phase: Option<MessagePhase>,
     },
     /// What the agent thought aloud.
     Thought { text: String },
@@ -492,11 +519,36 @@ impl Entry {
         }
     }
 
-    /// An agent message with no citations.
+    /// An agent message with no citations and no phase.
     pub fn agent(text: impl Into<String>) -> Self {
         Self::Agent {
             text: text.into(),
             citations: Vec::new(),
+            phase: None,
+        }
+    }
+
+    /// An agent message with no citations, in `phase`.
+    pub fn agent_in(text: impl Into<String>, phase: Option<MessagePhase>) -> Self {
+        Self::Agent {
+            text: text.into(),
+            citations: Vec::new(),
+            phase,
+        }
+    }
+
+    /// An agent message's phase; none for any other kind.
+    pub fn phase(&self) -> Option<MessagePhase> {
+        match self {
+            Self::Agent { phase, .. } => *phase,
+            Self::User { .. }
+            | Self::Thought { .. }
+            | Self::Relayed { .. }
+            | Self::Tool { .. }
+            | Self::Permission { .. }
+            | Self::Notice { .. }
+            | Self::Failure(_)
+            | Self::Compaction { .. } => None,
         }
     }
 
@@ -1584,6 +1636,22 @@ pub struct SlashCommand {
     /// out when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skill: Option<SkillMark>,
+    /// Set when the command stands for setting one of the session's
+    /// options (AIR's `commandAction` of kind `setConfigOption`; OpenSpec
+    /// change `agents-air-codex`, decision 5); left out when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sets: Option<SetsOption>,
+}
+
+/// The option a slash command sets: the option's id, the choice it sets,
+/// and the choice that turns it back when the option already holds
+/// `value`, when the agent gave one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetsOption {
+    pub option: String,
+    pub value: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset: Option<String>,
 }
 
 /// A slash command that is a skill, and the file the skill is kept in.
@@ -1891,6 +1959,18 @@ pub enum Event {
     /// The plan with this id, whole: added after the others, or replacing
     /// the one held in its place (OpenSpec change `agents-plans`).
     Plan { plan: Plan },
+    /// More text at the end of the Markdown plan with this id (AIR's plan
+    /// content delta; OpenSpec change `agents-air-codex`, decision 6), and
+    /// with `cut` the plan's end dropped past [`PLAN_TEXT`] from here on;
+    /// `cut` left out when false. Only ever live: a replay and a page send
+    /// plans whole. The fold refuses it for a plan it doesn't hold or a
+    /// checklist.
+    PlanAppended {
+        id: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        cut: bool,
+    },
     /// The plan with this id is gone; nothing when none has it.
     PlanRemoved { id: String },
     /// A later revision of a failure entry's record, which replaces it in
@@ -1954,6 +2034,7 @@ impl Event {
             Self::Commands { .. } => "commands",
             Self::Options { .. } => "options",
             Self::Plan { .. } => "plan",
+            Self::PlanAppended { .. } => "plan_appended",
             Self::PlanRemoved { .. } => "plan_removed",
             Self::Revised { .. } => "revised",
             Self::Compacted { .. } => "compacted",
