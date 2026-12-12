@@ -1805,7 +1805,7 @@ fn cost_form(cost: &Value) -> Option<CostForm> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::HashMap;
 
     use brindle_transcript::{ChoiceEfforts, MessagePhase, ModeKind, SkillMark, ToolHint};

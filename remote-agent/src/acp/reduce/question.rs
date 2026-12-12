@@ -1350,4 +1350,270 @@ mod tests {
             Some(Err(Refused::NotReady))
         );
     }
+
+    // --- the captures (task 2.8) ----------------------------------------
+
+    /// The capture named `name` in the decoder's elicitation list.
+    fn capture(name: &str) -> &'static [u8] {
+        crate::acp::v1::decode::tests::ELICITATION_CAPTURES
+            .iter()
+            .find(|(capture, _)| capture.ends_with(name))
+            .map(|(_, log)| *log)
+            .unwrap_or_else(|| panic!("no capture {name}"))
+    }
+
+    /// What a replay saw: the questions by the agent's request id, every
+    /// change of the agent's own turn in order, and the core's answers to
+    /// the agent's requests.
+    #[derive(Default)]
+    struct Played {
+        questions: Vec<(Value, EntryId)>,
+        agent_turns: Vec<AgentTurn>,
+    }
+
+    impl Played {
+        fn entry(&self, id: &Value) -> EntryId {
+            self.questions
+                .iter()
+                .find(|(asked, _)| asked == id)
+                .map(|(_, entry)| *entry)
+                .unwrap_or_else(|| panic!("no question {id}"))
+        }
+    }
+
+    /// Plays `log` through the reducer: the client's prompts, sets, cancels
+    /// and answers to forms sent as commands (an answer the client gave as
+    /// an error is the core's own to give, and is checked as given), the
+    /// core's own requests matched by method, and the agent's answers
+    /// renumbered to the latest request of that method the core sent.
+    /// `after` sees the agent after each line.
+    fn play(log: &[u8], mut after: impl FnMut(&Agent, &Value)) -> (Agent, Played) {
+        let mut agent = Agent::in_dir("/home/user/scratch");
+        agent.step(Input::Spawned);
+        let mut played = Played::default();
+        let mut methods: Vec<(Value, String)> = Vec::new();
+        for line in log.split(|b| *b == b'\n') {
+            let (ours, json) = match (line.strip_prefix(b"c>a\t"), line.strip_prefix(b"a>c\t")) {
+                (Some(json), _) => (true, json),
+                (None, Some(json)) => (false, json),
+                (None, None) => continue,
+            };
+            let captured: Value = brindle_remote_protocol::serde_json::from_slice(json).expect("a JSON line");
+            let mut message = captured.clone();
+            match (ours, message.get("method").and_then(Value::as_str).map(str::to_owned)) {
+                (true, Some(method)) => {
+                    match method.as_str() {
+                        "session/prompt" => {
+                            let text = message["params"]["prompt"][0]["text"].as_str().expect("text");
+                            assert_eq!(agent.prompt(text).reply, Some(Ok(())));
+                        }
+                        "session/set_config_option" => {
+                            let set = Command::SetOption {
+                                option: message["params"]["configId"].as_str().expect("an id").into(),
+                                value: brindle_remote_protocol::client::OptionValue::Choice {
+                                    value: message["params"]["value"].as_str().expect("a value").into(),
+                                },
+                            };
+                            assert_eq!(agent.cmd(set).reply, Some(Ok(())));
+                        }
+                        "session/cancel" => {
+                            let sent = agent.sent.len();
+                            agent.cmd(Command::Cancel);
+                            assert_eq!(agent.sent_since(sent)[0]["method"], json!("session/cancel"));
+                        }
+                        "initialize" | "session/new" => {}
+                        other => panic!("the capture's client sent {other}"),
+                    }
+                    if let Some(id) = message.get("id") {
+                        methods.push((id.clone(), method));
+                    }
+                }
+                (true, None) => {
+                    let entry = played.entry(&message["id"]);
+                    if message.get("error").is_some() {
+                        let answer = agent
+                            .sent
+                            .iter()
+                            .rfind(|sent| sent["id"] == message["id"] && sent.get("method").is_none())
+                            .expect("the core answered the request itself");
+                        assert_eq!(answer["result"]["action"], json!("cancel"));
+                    } else {
+                        let reply = match message["result"]["action"].as_str() {
+                            Some("accept") => submit(message["result"]["content"].clone()),
+                            Some("decline") => Reply::Skip,
+                            other => panic!("the capture's client answered {other:?}"),
+                        };
+                        let mut replied = agent.cmd(Command::Reply { entry, reply }).reply;
+                        // The capture's script answered a single-select with
+                        // a choice and its "Other" text both, which Brindle's
+                        // card can't send (one or the other): that is
+                        // refused, and the choice alone sent.
+                        if let Some(Err(Refused::BadReply {
+                            field,
+                            problem: FieldProblem::TooManyChoices { max: 1 },
+                            ..
+                        })) = &replied
+                        {
+                            let custom = format!("{field}_custom");
+                            let content = message["result"]["content"].as_object_mut().expect("content");
+                            assert!(content.remove(&custom).is_some(), "{field} has no custom answer");
+                            let reply = submit(message["result"]["content"].clone());
+                            replied = agent.cmd(Command::Reply { entry, reply }).reply;
+                        }
+                        assert_eq!(replied, Some(Ok(())));
+                        // The core sends what the client did.
+                        let answer = agent.sent.iter().rfind(|sent| sent["id"] == message["id"]).expect("answered");
+                        assert_eq!(*answer, message);
+                    }
+                }
+                (false, Some(method)) => {
+                    agent.feed(&message.to_string());
+                    if method == "elicitation/create" {
+                        played.questions.push((message["id"].clone(), agent.last_question().0));
+                    }
+                }
+                (false, None) => {
+                    let method = methods
+                        .iter()
+                        .find(|(id, _)| *id == message["id"])
+                        .map(|(_, method)| method.clone())
+                        .expect("a request answered");
+                    message["id"] = agent.last(&method)["id"].clone();
+                    agent.feed(&message.to_string());
+                }
+            }
+            if played.agent_turns.last().copied().unwrap_or(AgentTurn::Idle) != agent.s.transcript.agent_turn() {
+                played.agent_turns.push(agent.s.transcript.agent_turn());
+            }
+            after(&agent, &captured);
+        }
+        (agent, played)
+    }
+
+    fn sent_count(agent: &Agent, method: &str) -> usize {
+        agent.sent_methods().iter().filter(|sent| **sent == method).count()
+    }
+
+    fn outcomes(agent: &Agent, played: &Played) -> Vec<Option<QuestionOutcome>> {
+        played.questions.iter().map(|(_, entry)| outcome(agent, *entry)).collect()
+    }
+
+    fn answered(pairs: &[(&str, FormValue)]) -> Option<QuestionOutcome> {
+        Some(QuestionOutcome::Answered {
+            values: pairs.iter().map(|(key, value)| ((*key).to_owned(), value.clone())).collect(),
+        })
+    }
+
+    /// Claude's three forms: one answered, one declined, and one the
+    /// user's cancel answered `cancel`, which the agent's later
+    /// `$/cancel_request` leaves `Cancelled`. Claude reports no thread
+    /// status, so its own turn never runs.
+    #[test]
+    fn claudes_captured_forms_replay_as_questions_answered_skipped_and_cancelled() {
+        let custom = |text: &str| ("question_0_custom", FormValue::Text(text.into()));
+        let rows = [
+            ("single", answered(&[custom("env_logger, actually")])),
+            (
+                "multi",
+                answered(&[
+                    ("question_0", FormValue::Many(vec!["Apples".into(), "Pears".into()])),
+                    custom("quinces"),
+                ]),
+            ),
+            ("two", None),
+        ];
+        for (name, first) in rows {
+            let (agent, played) = play(capture(&format!("elicitation-{name}")), |_, _| {});
+            let got = outcomes(&agent, &played);
+            assert_eq!(got.len(), 3, "{name}");
+            if first.is_some() {
+                assert_eq!(got[0], first, "{name}");
+            } else {
+                assert!(matches!(got[0], Some(QuestionOutcome::Answered { .. })), "{name}");
+            }
+            assert_eq!(got[1..], [Some(QuestionOutcome::Skipped), Some(QuestionOutcome::Cancelled)], "{name}");
+            assert_eq!(*agent.turn_state(), TurnState::Ended { stop: StopReason::EndTurn }, "{name}");
+            assert!(played.agent_turns.is_empty(), "{name}");
+            assert!(agent.s.rpc.waiting().is_empty(), "{name}");
+            assert!(agent.notices().iter().all(|notice| !notice.contains("question")), "{name}: {:?}", agent.notices());
+        }
+    }
+
+    /// Codex's plan-mode forms are answered within their turns.
+    #[test]
+    fn codexs_captured_plan_forms_replay_as_answered_questions() {
+        let (agent, played) = play(capture("elicitation-codex-plan"), |_, _| {});
+        let fruit = |value: &str| answered(&[("fruit", FormValue::Text(value.into()))]);
+        assert_eq!(outcomes(&agent, &played), [fruit("Apples"), fruit("Figs")]);
+        assert!(agent.s.rpc.waiting().is_empty());
+    }
+
+    /// Codex's default-mode form outlives its turn: the prompt ends
+    /// `end_turn` with the question waiting, and its late answer starts the
+    /// agent's own turn.
+    #[test]
+    fn codexs_captured_default_form_outlives_its_turn() {
+        let mut outlived = false;
+        let (agent, played) = play(capture("elicitation-codex-default"), |agent, line| {
+            if line["result"]["stopReason"] == json!("end_turn") && agent.s.rpc.waiting().len() == 1 {
+                assert_eq!(*agent.turn_state(), TurnState::Ended { stop: StopReason::EndTurn });
+                outlived = true;
+            }
+        });
+        assert!(outlived);
+        let question = |value: &str| answered(&[("question_0", FormValue::Text(value.into()))]);
+        assert_eq!(outcomes(&agent, &played), [question("Apples"), question("Figs")]);
+        assert_eq!(played.agent_turns, [AgentTurn::Running, AgentTurn::Idle]);
+    }
+
+    /// late-cancel: the late answer starts the agent's own turn, the
+    /// user's stop sends `session/cancel` with no prompt out, answers the
+    /// second form `cancel` (decision 14: a stop answers every waiting
+    /// ask), and leaves the turn stopping until `idle`; the next prompt
+    /// goes at once.
+    #[test]
+    fn the_captured_late_cancel_stops_the_agents_own_turn() {
+        let (agent, played) = play(capture("elicitation-late-cancel"), |_, _| {});
+        assert_eq!(played.agent_turns, [AgentTurn::Running, AgentTurn::Stopping, AgentTurn::Idle]);
+        let [first, second] = <[_; 2]>::try_from(outcomes(&agent, &played)).expect("two questions");
+        assert!(matches!(first, Some(QuestionOutcome::Answered { .. })));
+        assert_eq!(second, Some(QuestionOutcome::Cancelled));
+        assert_eq!(sent_count(&agent, "session/prompt"), 2);
+        assert_eq!(*agent.turn_state(), TurnState::Ended { stop: StopReason::EndTurn });
+    }
+
+    /// late-prompt: a prompt sent during the agent's own turn waits in the
+    /// slot and is sent when `idle` ends it; the second form still waits.
+    #[test]
+    fn the_captured_late_prompt_waits_for_the_agents_own_turn() {
+        let mut waited = false;
+        let (agent, played) = play(capture("elicitation-late-prompt"), |agent, line| {
+            if line["method"] == json!("session/prompt") && agent.s.transcript.agent_turn() == AgentTurn::Running {
+                assert!(matches!(agent.slot(), Slot::Waiting { .. }));
+                assert_eq!(sent_count(agent, "session/prompt"), 1);
+                waited = true;
+            }
+        });
+        assert!(waited);
+        assert_eq!(played.agent_turns, [AgentTurn::Running, AgentTurn::Idle]);
+        assert_eq!(sent_count(&agent, "session/prompt"), 2);
+        assert_eq!(*agent.slot(), Slot::Empty);
+        let [first, second] = <[_; 2]>::try_from(outcomes(&agent, &played)).expect("two questions");
+        assert!(matches!(first, Some(QuestionOutcome::Answered { .. })));
+        assert_eq!(second, None, "the second form still waits");
+        assert_eq!(*agent.turn_state(), TurnState::Ended { stop: StopReason::EndTurn });
+    }
+
+    /// two-forms: two forms answered late, in reverse order, each start an
+    /// agent's own turn of their own.
+    #[test]
+    fn the_captured_two_late_answers_are_two_spans() {
+        let (agent, played) = play(capture("elicitation-two-forms"), |_, _| {});
+        assert_eq!(
+            played.agent_turns,
+            [AgentTurn::Running, AgentTurn::Idle, AgentTurn::Running, AgentTurn::Idle]
+        );
+        let question = |value: &str| answered(&[("question_0", FormValue::Text(value.into()))]);
+        assert_eq!(outcomes(&agent, &played), [question("plums"), question("kale")]);
+    }
 }
