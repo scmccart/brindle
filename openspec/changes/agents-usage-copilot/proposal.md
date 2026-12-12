@@ -50,7 +50,7 @@ None.
 
 ## Impact
 
-- `brindle-remote-agent`: `src/agent_files/` (`copilot.rs`, `Source::Copilot`), `src/acp/reduce/files.rs`, `src/acp/checkpoint/state.rs` (`copilot_home`), and `src/server/core/agent_files.rs` (the forward read and its cursor).
+- `brindle-remote-agent`: `src/agent_files/` (`copilot.rs`, `Source::Copilot`), `src/acp/reduce/files.rs`, `src/acp/checkpoint/state.rs` (Copilot's home as a key of `files_home`), and `src/server/core/agent_files.rs` (the forward read and its cursor).
 - `brindle`: `src/agent/model/usage.rs` (`Spend`, the credits label) and `src/agent/model/dump.rs`.
 - No change to `brindle-transcript` beyond `agents-usage-codex`'s `files` map, and none to `brindle-ui`.
 - Docs: `docs/code-map.md`, `docs/reference/debug-hooks.md`, and `docs/manual-checks/README.md`.
