@@ -57,6 +57,7 @@
 //!   for not being protected (`dir::prune_copies`), holding its own copies'
 //!   directory for its life.
 
+mod agent_files;
 mod agents;
 mod attachments;
 mod clients;
@@ -317,6 +318,9 @@ pub(super) struct Core<L: EventLoop> {
     /// The file searches in flight (OpenSpec change
     /// `agents-file-mentions`), each on a worker of its own.
     finder: finder::Finder,
+    /// The reads of agents' own files coming back (OpenSpec change
+    /// `agents-usage-codex`), on the finder's places.
+    reader: agent_files::Reader,
 }
 
 impl<L: EventLoop> Core<L> {
@@ -364,6 +368,7 @@ impl<L: EventLoop> Core<L> {
             kept: BTreeMap::new(),
             swept: false,
             finder: finder::Finder::default(),
+            reader: agent_files::Reader::default(),
         })
     }
 
@@ -390,6 +395,7 @@ impl<L: EventLoop> Core<L> {
             self.dispatch(*event);
         }
         self.answer_searches();
+        self.take_reads();
         self.reap_starters();
         self.tick(Instant::now());
         self.reconcile_stores();

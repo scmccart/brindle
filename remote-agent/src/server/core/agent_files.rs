@@ -1,0 +1,533 @@
+//! The core's shell for what the server reads beside an agent (OpenSpec
+//! change `agents-usage-codex`, decisions 3 to 5): an [`Output::read`] the
+//! reducer asks for starts a worker, on the places the file searches use
+//! (`finder`, `files::MAX_SEARCHES`), that finds the session's rollout
+//! with [`codex::find_rollout`] within [`dirs::DIR_ENTRIES`] names, reads at
+//! most [`codex::TAIL`] from its end and decodes it with
+//! [`codex::newest_limits`]. Its outcome comes back on a channel with the
+//! loop's [`Waker`](crate::server::event_loop) woken; a found record is
+//! stepped as [`Input::Files`], anything else is one log line naming the
+//! session and the outcome, never the file's content.
+//!
+//! One read runs per session, and one more waits for it; a read that finds
+//! no free place waits until a read, a search or a lookup frees one. The
+//! path found is kept in memory and its folder listed first next time; a
+//! core restart walks again. The worker runs under `catch_unwind`
+//! (`process R3`) and within [`READ_TIME`], and is `process R8`'s stated
+//! exception, as the searches are.
+//!
+//! [`Output::read`]: crate::acp::reduce::Output::read
+
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::{self, Read as _, Seek, SeekFrom};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
+
+use brindle_remote_protocol::SessionId;
+use brindle_remote_protocol::serde_json::{Map, Value};
+use brindle_transcript::MAX_PATH;
+
+use super::{Core, dirs, log};
+use crate::acp::reduce::{FilesHome, Input, ReadRequest};
+use crate::agent_files::{Source, codex};
+use crate::server::event_loop::EventLoop;
+use crate::server::platform;
+
+/// How long a read's walk runs at most (`process R8`): past it, no folder
+/// more is listed and the tail isn't read ([`Outcome::TimedOut`]). Longer
+/// than `files::SEARCH_TIME`, for a cold or network home; a syscall that
+/// blocks isn't cut short, as with the searches.
+pub(super) const READ_TIME: Duration = Duration::from_secs(1);
+
+/// An agent session's reads: the one running or waiting, and the path the
+/// last one found. Memory only.
+#[derive(Debug, Default)]
+pub(super) struct Reads {
+    state: ReadState,
+    found: Option<PathBuf>,
+}
+
+#[derive(Debug, Default)]
+enum ReadState {
+    #[default]
+    Idle,
+    /// Asked for, waiting for a free place.
+    Waiting(ReadRequest),
+    /// Running, with the one asked for since, which starts when it ends.
+    Running { pending: Option<ReadRequest> },
+}
+
+/// What a read found.
+#[derive(Debug)]
+enum Outcome {
+    /// The newest `token_count` record's entry for the conversation.
+    Found(Map<String, Value>),
+    /// The rollout's tail holds no record with limits.
+    NoLimits,
+    /// No rollout of the session in the folders looked in.
+    NoFile,
+    /// No folder to look in: no home, nor an absolute `CODEX_HOME`.
+    NoHome,
+    /// The walk ran past [`READ_TIME`] (`process R8`): what it found, if
+    /// anything, is kept and tried first next time, unread.
+    TimedOut,
+    Failed(io::ErrorKind),
+    /// The worker panicked (`process R3`).
+    Panicked,
+}
+
+/// A read that ended.
+struct Done {
+    id: SessionId,
+    request: ReadRequest,
+    path: Option<PathBuf>,
+    outcome: Outcome,
+}
+
+/// The channel the reads' outcomes come back on.
+pub(super) struct Reader {
+    sender: Sender<Done>,
+    done: Receiver<Done>,
+}
+
+impl Default for Reader {
+    fn default() -> Self {
+        let (sender, done) = mpsc::channel();
+        Self { sender, done }
+    }
+}
+
+/// Where each source keeps its files for an agent started with `env`
+/// (decision 7): resolved at its spawn and each restart. A source with no
+/// folder (a relative `CODEX_HOME`, no home), or one whose path isn't
+/// UTF-8 or is past [`MAX_PATH`], is left out, and its files aren't read;
+/// the last two are logged.
+pub(super) fn files_homes(env: &BTreeMap<String, String>) -> BTreeMap<Source, String> {
+    let home = platform::agent_home(env);
+    Source::ALL
+        .into_iter()
+        .filter_map(|source| {
+            let dir = source.home(env, home.as_deref())?;
+            let key = source.key();
+            let Ok(dir) = dir.into_os_string().into_string() else {
+                log!("an agent's {key} files are in a folder whose path isn't UTF-8; they aren't read");
+                return None;
+            };
+            if dir.len() > MAX_PATH {
+                log!("an agent's {key} files are in a folder whose path is past {MAX_PATH} bytes; they aren't read");
+                return None;
+            }
+            Some((source, dir))
+        })
+        .collect()
+}
+
+impl<L: EventLoop> Core<L> {
+    /// The reducer asked for a read of agent session `id`'s files: started
+    /// now when none runs and a place is free, else kept to start later.
+    pub(super) fn request_read(&mut self, id: SessionId, request: ReadRequest) {
+        let Some(agent) = self.sessions.get_mut(&id).and_then(|session| session.agent()) else {
+            return;
+        };
+        agent.reads.state = match std::mem::take(&mut agent.reads.state) {
+            ReadState::Running { .. } => ReadState::Running { pending: Some(request) },
+            ReadState::Idle | ReadState::Waiting(_) => ReadState::Waiting(request),
+        };
+        self.start_reads();
+    }
+
+    /// Starts the waiting reads, as many as there are free places: after a
+    /// request, and once a read, a file search or a lookup ended.
+    pub(super) fn start_reads(&mut self) {
+        let waiting: Vec<SessionId> = self
+            .sessions
+            .iter_mut()
+            .filter_map(|(id, session)| {
+                let agent = session.agent()?;
+                matches!(agent.reads.state, ReadState::Waiting(_)).then_some(*id)
+            })
+            .collect();
+        for id in waiting {
+            if !self.finder.take_place() {
+                return;
+            }
+            if !self.start_read(id) {
+                self.finder.free_place();
+            }
+        }
+    }
+
+    /// Starts agent session `id`'s waiting read on a worker; `false` when
+    /// none started.
+    fn start_read(&mut self, id: SessionId) -> bool {
+        let own_home = platform::files::home_directory();
+        let Some(agent) = self.sessions.get_mut(&id).and_then(|session| session.agent()) else {
+            return false;
+        };
+        let ReadState::Waiting(request) = std::mem::take(&mut agent.reads.state) else {
+            return false;
+        };
+        let source = request.source;
+        // The folder the spawn or restart resolved, none included; the
+        // core's own home only for a session from before this change.
+        let home = match agent.running().map(|acp| acp.files_home(source)) {
+            Some(FilesHome::Resolved(home)) => home.map(PathBuf::from),
+            Some(FilesHome::Unresolved) | None => source.home(&BTreeMap::new(), own_home.as_deref()),
+        };
+        let found = agent.reads.found.clone();
+        let session = request.session.clone();
+        let sender = self.reader.sender.clone();
+        let waker = self.ev.waker();
+        let job = request.clone();
+        let worker = std::thread::Builder::new().name("agent-files".into()).spawn(move || {
+            let deadline = Instant::now() + READ_TIME;
+            let expired = || Instant::now() >= deadline;
+            let (path, outcome) =
+                catch_unwind(AssertUnwindSafe(|| read(source, home.as_deref(), found, &session, expired)))
+                    .unwrap_or((None, Outcome::Panicked));
+            let done = Done { id, request: job, path, outcome };
+            // A core that went has nothing to step.
+            if sender.send(done).is_ok() {
+                let _ = waker.wake();
+            }
+        });
+        match worker {
+            Ok(_) => {
+                agent.reads.state = ReadState::Running { pending: None };
+                true
+            }
+            Err(failure) => {
+                log!("session {id}: can't start a read of its agent's files: {failure}");
+                false
+            }
+        }
+    }
+
+    /// Each turn: the reads that ended are stepped or logged, and the
+    /// waiting ones start on the places they freed.
+    pub(super) fn take_reads(&mut self) {
+        let mut ended = false;
+        while let Ok(done) = self.reader.done.try_recv() {
+            ended = true;
+            self.finder.free_place();
+            let Done { id, request, path, outcome } = done;
+            let Some(agent) = self.sessions.get_mut(&id).and_then(|session| session.agent()) else {
+                continue;
+            };
+            agent.reads.found = path;
+            agent.reads.state = match std::mem::take(&mut agent.reads.state) {
+                ReadState::Running { pending: Some(next) } | ReadState::Waiting(next) => ReadState::Waiting(next),
+                ReadState::Running { pending: None } | ReadState::Idle => ReadState::Idle,
+            };
+            let source = request.source.key();
+            match outcome {
+                Outcome::Found(value) => {
+                    self.agent_step(
+                        id,
+                        Input::Files {
+                            source: request.source,
+                            session: &request.session,
+                            value,
+                        },
+                    );
+                }
+                Outcome::NoLimits => log!("session {id}: its {source} files hold no limits yet"),
+                Outcome::NoFile => log!("session {id}: no {source} file of its conversation was found"),
+                Outcome::NoHome => log!("session {id}: there is no folder to read its {source} files in"),
+                Outcome::TimedOut => log!(
+                    "session {id}: the read of its {source} files ran past {} ms; the next one goes on",
+                    READ_TIME.as_millis()
+                ),
+                Outcome::Failed(kind) => log!("session {id}: can't read its {source} files: {kind}"),
+                Outcome::Panicked => log!("session {id}: the read of its {source} files failed"),
+            }
+        }
+        if ended {
+            self.start_reads();
+        }
+    }
+}
+
+/// The read, on the worker: the newest rollout of the session in the kept
+/// path's folder, listed again so a newer one there wins (decision 3),
+/// else the one the walk finds; then its tail. Within [`dirs::DIR_ENTRIES`]
+/// names in all, and only until `expired()` says the time is up
+/// ([`READ_TIME`]): no folder is listed nor tail read past it. Returns the
+/// path found, for next time.
+fn read(
+    source: Source,
+    home: Option<&Path>,
+    found: Option<PathBuf>,
+    session: &str,
+    mut expired: impl FnMut() -> bool,
+) -> (Option<PathBuf>, Outcome) {
+    match source {
+        Source::Codex => {
+            let Some(sessions) = home else {
+                return (None, Outcome::NoHome);
+            };
+            let mut timed_out = false;
+            let mut list = |dir: &Path, limit: usize| {
+                if expired() {
+                    timed_out = true;
+                    return Vec::new();
+                }
+                names(dir, limit)
+            };
+            let mut left = dirs::DIR_ENTRIES;
+            let kept = found.filter(|path| path.starts_with(sessions)).and_then(|path| {
+                let dir = path.parent()?;
+                let listed = list(dir, left);
+                left = left.saturating_sub(listed.len());
+                codex::newest_rollout(listed.iter().map(String::as_str), session).map(|name| dir.join(name))
+            });
+            let path = kept.or_else(|| {
+                codex::find_rollout(session, left, |dir, limit| list(&sessions.join(dir), limit))
+                    .map(|relative| sessions.join(relative))
+            });
+            let Some(path) = path else {
+                return (None, if timed_out { Outcome::TimedOut } else { Outcome::NoFile });
+            };
+            if timed_out || expired() {
+                return (Some(path), Outcome::TimedOut);
+            }
+            match tail(&path) {
+                Ok((bytes, from_start)) => {
+                    let outcome = match codex::newest_limits(&bytes, from_start) {
+                        codex::Scan::Found { rate_limits, timestamp } => {
+                            Outcome::Found(source.entry(rate_limits, timestamp))
+                        }
+                        codex::Scan::NotFound => Outcome::NoLimits,
+                    };
+                    (Some(path), outcome)
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (None, Outcome::NoFile),
+                Err(error) => (None, Outcome::Failed(error.kind())),
+            }
+        }
+    }
+}
+
+/// At most `limit` names in `dir`, those that are UTF-8; none when it
+/// can't be read.
+fn names(dir: &Path, limit: usize) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .take(limit)
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .collect()
+}
+
+/// At most [`codex::TAIL`] bytes from the end of the file at `path`, and
+/// whether they start at its first byte.
+fn tail(path: &Path) -> io::Result<(Vec<u8>, bool)> {
+    let mut file = File::open(path)?;
+    let len = file.metadata()?.len();
+    let start = len.saturating_sub(codex::TAIL);
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.take(codex::TAIL).read_to_end(&mut bytes)?;
+    Ok((bytes, start == 0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::TempDir;
+
+    const ID: &str = "00000000-0000-7000-8000-000000000001";
+    const C1: &str = include_str!("../../../tests/fixtures/rollout/codex-0.172.0-token-count.jsonl");
+
+    fn write_rollout(sessions: &Path, day: &str, contents: &str) -> PathBuf {
+        let dir = day.split('/').fold(sessions.to_path_buf(), |dir, part| dir.join(part));
+        fs::create_dir_all(&dir).expect("the day folder");
+        let path = dir.join(format!("rollout-2026-12-11T09-22-39-{ID}.jsonl"));
+        fs::write(&path, contents).expect("the rollout");
+        path
+    }
+
+    #[test]
+    fn a_rollout_is_found_read_and_kept_for_next_time() {
+        let temp = TempDir::new("agent-files-read");
+        let sessions = temp.path().join("sessions");
+        let path = write_rollout(&sessions, "2026/12/11", C1);
+        let (found, outcome) = read(Source::Codex, Some(&sessions), None, ID, never);
+        assert_eq!(found.as_deref(), Some(path.as_path()));
+        let Outcome::Found(entry) = outcome else {
+            panic!("found nothing: {outcome:?}");
+        };
+        assert_eq!(entry["timestamp"], "2026-12-11T14:23:10.029Z");
+        assert_eq!(entry["rate_limits"]["plan_type"], "free");
+        // The kept path is used; one that is no longer the session's isn't.
+        let (again, _) = read(Source::Codex, Some(&sessions), found, ID, never);
+        assert_eq!(again.as_deref(), Some(path.as_path()));
+        let other = sessions.join("elsewhere.jsonl");
+        let (walked, _) = read(Source::Codex, Some(&sessions), Some(other), ID, never);
+        assert_eq!(walked.as_deref(), Some(path.as_path()));
+    }
+
+    #[test]
+    fn no_file_no_record_and_no_home_are_ordinary_outcomes() {
+        let temp = TempDir::new("agent-files-none");
+        let sessions = temp.path().join("sessions");
+        assert!(matches!(read(Source::Codex, Some(&sessions), None, ID, never), (None, Outcome::NoFile)));
+        assert!(matches!(read(Source::Codex, None, None, ID, never), (None, Outcome::NoHome)));
+        write_rollout(&sessions, "2026/12/11", "{\"type\":\"session_meta\"}\n");
+        assert!(matches!(read(Source::Codex, Some(&sessions), None, ID, never), (Some(_), Outcome::NoLimits)));
+    }
+
+    #[test]
+    fn only_the_files_end_is_read() {
+        let temp = TempDir::new("agent-files-tail");
+        let sessions = temp.path().join("sessions");
+        let filler = format!("{{\"type\":\"response_item\",\"pad\":\"{}\"}}\n", "x".repeat(1000));
+        let older = C1.lines().next().unwrap_or_default();
+        let contents = format!("{older}\n{}{}", filler.repeat(1100), C1.lines().nth(1).unwrap_or_default());
+        let path = write_rollout(&sessions, "2026/12/11", &format!("{contents}\n"));
+        let (bytes, from_start) = tail(&path).expect("the tail");
+        assert_eq!(bytes.len() as u64, codex::TAIL);
+        assert!(!from_start);
+        // The older record is out of reach; the newer one found.
+        let (_, outcome) = read(Source::Codex, Some(&sessions), None, ID, never);
+        let Outcome::Found(entry) = outcome else {
+            panic!("found nothing: {outcome:?}");
+        };
+        assert_eq!(entry["timestamp"], "2026-12-11T14:22:52.331Z");
+    }
+
+    #[test]
+    fn each_source_has_a_home_from_the_environment() {
+        let mut env = BTreeMap::new();
+        #[cfg(unix)]
+        let codex_home = "/srv/codex";
+        #[cfg(windows)]
+        let codex_home = r"C:\codex";
+        env.insert("CODEX_HOME".to_owned(), codex_home.to_owned());
+        let homes = files_homes(&env);
+        assert_eq!(homes.get(&Source::Codex), Some(&Path::new(codex_home).join("sessions").to_string_lossy().into_owned()));
+        env.insert("CODEX_HOME".to_owned(), format!("{codex_home}{}", "x".repeat(MAX_PATH)));
+        assert_eq!(files_homes(&env).get(&Source::Codex), None);
+        // A relative one names no folder: none, not the core's own home.
+        env.insert("CODEX_HOME".to_owned(), "codex".to_owned());
+        assert_eq!(files_homes(&env).get(&Source::Codex), None);
+    }
+
+    /// A clock whose time is never up.
+    fn never() -> bool {
+        false
+    }
+
+    #[test]
+    fn a_read_stops_once_its_time_is_up() {
+        let temp = TempDir::new("agent-files-time");
+        let sessions = temp.path().join("sessions");
+        let path = write_rollout(&sessions, "2026/12/11", C1);
+        // Up before the first folder: nothing listed, nothing read.
+        assert!(matches!(read(Source::Codex, Some(&sessions), None, ID, || true), (None, Outcome::TimedOut)));
+        let kept = Some(path.clone());
+        assert!(matches!(read(Source::Codex, Some(&sessions), kept, ID, || true), (None, Outcome::TimedOut)));
+        // Up once the file is found (after the kept path's folder is
+        // listed): the path is kept for next time, its tail unread.
+        let mut asked = 0;
+        let up_after_one = || {
+            asked += 1;
+            asked > 1
+        };
+        let (found, outcome) = read(Source::Codex, Some(&sessions), Some(path.clone()), ID, up_after_one);
+        assert_eq!(found.as_deref(), Some(path.as_path()));
+        assert!(matches!(outcome, Outcome::TimedOut), "{outcome:?}");
+        // The same walk with time left reads it.
+        assert!(matches!(read(Source::Codex, Some(&sessions), found, ID, never), (Some(_), Outcome::Found(_))));
+    }
+
+    #[test]
+    fn a_newer_rollout_beside_the_kept_one_wins() {
+        let temp = TempDir::new("agent-files-newer");
+        let sessions = temp.path().join("sessions");
+        let older = write_rollout(&sessions, "2026/12/11", "{\"type\":\"session_meta\"}\n");
+        let newer = older.with_file_name(format!("rollout-2026-12-11T10-00-00-{ID}.jsonl"));
+        fs::write(&newer, C1).expect("the newer rollout");
+        let (found, outcome) = read(Source::Codex, Some(&sessions), Some(older), ID, never);
+        assert_eq!(found.as_deref(), Some(newer.as_path()));
+        assert!(matches!(outcome, Outcome::Found(_)), "{outcome:?}");
+    }
+
+    /// The core's side: a read that found no free place starts when a
+    /// file search or lookup frees one (design, Risks), not only when
+    /// another read ends.
+    mod places {
+        use brindle_remote_protocol::holder::{self as h1, HeldSession, SessionMeta};
+
+        use super::*;
+        use crate::server::core::agents::Agent;
+        use crate::server::core::sessions::Session;
+        use crate::server::core::{Claim, Paths, claim};
+        use crate::server::dir::tests::TempDir;
+        use crate::server::event_loop::Loop;
+        use crate::server::platform::listen::Identity;
+
+        const SESSION: SessionId = 3;
+
+        /// A core in a fresh directory with agent session [`SESSION`],
+        /// whose agent's `CODEX_HOME` is relative: its files have no
+        /// folder, so a read opens nothing.
+        fn core_with_agent(temp: &TempDir) -> Core<Loop> {
+            let paths = Paths::new(&temp.0).expect("the paths");
+            let Claim::Core(lock) = claim(&paths).expect("the lock") else {
+                panic!("another core holds the lock");
+            };
+            let ev = Loop::new().expect("the loop");
+            let mut core = Core::new(ev, temp.0.clone(), paths, lock, "test".into(), Identity::own()).expect("the core");
+            let held = HeldSession {
+                session: SESSION,
+                pid: 42,
+                cols: 0,
+                rows: 0,
+                exit: None,
+                meta: SessionMeta::default().to_value(),
+                truncated: false,
+                mode: h1::SpawnMode::Pipes,
+            };
+            let (mut session, _) = Session::adopted(7, held, Instant::now()).expect("adopted");
+            let env = [("CODEX_HOME".to_owned(), "codex".to_owned())].into();
+            if let Some(agent) = session.agent() {
+                *agent = Agent::new("/w".into(), Vec::new()).reading(&env);
+            }
+            core.sessions.insert(SESSION, session);
+            core
+        }
+
+        fn state(core: &mut Core<Loop>) -> &ReadState {
+            let agent = core.sessions.get_mut(&SESSION).and_then(|session| session.agent());
+            &agent.expect("the agent session").reads.state
+        }
+
+        #[test]
+        fn a_waiting_read_starts_when_a_search_frees_a_place() {
+            let temp = TempDir::new("agent-files-places");
+            let mut core = core_with_agent(&temp);
+            while core.finder.take_place() {}
+            core.request_read(
+                SESSION,
+                ReadRequest {
+                    source: Source::Codex,
+                    session: ID.into(),
+                },
+            );
+            assert!(matches!(state(&mut core), ReadState::Waiting(_)), "{:?}", state(&mut core));
+            // A lookup ends: its answer goes to no client, and the read
+            // takes the place it freed.
+            core.finder.end_one_for_test();
+            core.answer_searches();
+            assert!(matches!(state(&mut core), ReadState::Running { pending: None }), "{:?}", state(&mut core));
+            // The relative `CODEX_HOME` read nothing, not the core's home.
+            let done = core.reader.done.recv_timeout(Duration::from_secs(10)).expect("the read ends");
+            assert!(matches!(done.outcome, Outcome::NoHome), "{:?}", done.outcome);
+        }
+    }
+}

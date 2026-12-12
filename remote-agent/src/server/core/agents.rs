@@ -114,6 +114,7 @@ use brindle_transcript::{
     Activity, AgentState, Continuation, Conversation, EntryId, Event, Fetched,
 };
 
+use super::agent_files::{Reads, files_homes};
 use super::clients::error;
 use super::policy::{self, AgentCheckpoint, CheckpointForm, FetchView, Stored};
 use super::sessions::{Life, PendingReplay, Restart, RestartStage, SpawnRequest, command_line};
@@ -179,6 +180,9 @@ pub(super) struct Agent {
     /// core restart such an exit ends the agent, its conversation
     /// continuable.
     pub(super) clear_restart: Option<LoginRestart>,
+    /// The reads of its agent's own files (OpenSpec change
+    /// `agents-usage-codex`): memory only, so a new core walks again.
+    pub(super) reads: Reads,
 }
 
 /// An `AGENT_RESTART` waiting for its agent's exit, and the directory the
@@ -292,6 +296,22 @@ impl Agent {
             unsaved: Vec::new(),
             login_restart: None,
             clear_restart: None,
+            reads: Reads::default(),
+        }
+    }
+
+    /// This agent's own files read from where its environment `env` says
+    /// (OpenSpec change `agents-usage-codex`, decision 7): set at its spawn
+    /// and each restart.
+    pub(super) fn reading(mut self, env: &BTreeMap<String, String>) -> Self {
+        self.read_from(env);
+        self
+    }
+
+    /// Sets what [`Agent::reading`] sets, as a restart's environment says.
+    pub(super) fn read_from(&mut self, env: &BTreeMap<String, String>) {
+        if let Some(acp) = self.running() {
+            acp.set_files_home(files_homes(env));
         }
     }
 
@@ -560,7 +580,8 @@ fn marked(input: &Input<'_>, marker: Option<&[u8]>) -> bool {
         | Input::Fault { .. }
         | Input::Terminal { .. }
         | Input::TerminalsLost
-        | Input::Tick => return false,
+        | Input::Tick
+        | Input::Files { .. } => return false,
     };
     fault::holds(bytes, marker)
 }
@@ -1075,6 +1096,7 @@ impl<L: EventLoop> Core<L> {
             wake,
             listed,
             terminals,
+            read,
         } = output;
         if let Some(answer) = listed {
             self.send_listed(id, answer);
@@ -1162,6 +1184,11 @@ impl<L: EventLoop> Core<L> {
         }
         if references {
             self.store_changed(id);
+        }
+        // A read of the agent's own files (`agents-usage-codex`), on a
+        // worker; what it finds is stepped when it returns.
+        if let Some(request) = read {
+            self.request_read(id, request);
         }
         reply
     }
@@ -1459,12 +1486,16 @@ impl<L: EventLoop> Core<L> {
         // own environment (`agents-client-terminals` decision 1).
         let offer = restart.restart.terminals.then(|| restart.restart.env.clone());
         let suggestions = restart.restart.suggestions;
+        // Its own files are read from where its new environment says
+        // (`agents-usage-codex`, decision 7).
+        let env = restart.restart.env.clone();
         session.life = Life::Restarting {
             restart,
             stage: RestartStage::Waiting,
         };
         if let Some(agent) = session.agent() {
             agent.restarted();
+            agent.read_from(&env);
             agent.offer_terminals(offer.as_ref());
             agent.set_suggestions(suggestions);
         }

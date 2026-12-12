@@ -497,6 +497,10 @@ fn details(rng: &mut XorShift) -> SessionDetails {
         }
         map
     };
+    // `files` (`agents-usage-codex`) draws from a generator of its own,
+    // seeded from this one's state without advancing it, so the seeded
+    // streams the other tests' thresholds were tuned on stay as they were.
+    let files = raw(&mut XorShift::new(rng.0 ^ 0xf11e_5000_0000_0001));
     SessionDetails {
         updated_at: rng.chance(2).then(|| text(rng)),
         cost: rng.chance(2).then(|| Cost {
@@ -505,6 +509,7 @@ fn details(rng: &mut XorShift) -> SessionDetails {
         }),
         info: raw(rng),
         usage: raw(rng),
+        files,
         omitted: if rng.chance(4) { rng.below(8) as u64 } else { 0 },
     }
 }
