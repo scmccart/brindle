@@ -536,7 +536,10 @@ def cursor_before_live(run, start):
 
 def background_prompt(run):
     if "codex" in run.opts["name"]:
-        return "Start `ping -n 60 127.0.0.1` as a background terminal and end your turn."
+        # Asked for "a background terminal", Codex starts a detached process
+        # (Start-Process), which is no background work of its own.
+        return ("Run `ping -n 60 127.0.0.1` in your shell tool with a short yield time, so it keeps running "
+                "as a background terminal session; don't use Start-Process and don't wait for it. End your turn.")
     return "Run `ping -n 60 127.0.0.1` in the background with Bash's run_in_background, tell me you started it, and end your turn."
 
 

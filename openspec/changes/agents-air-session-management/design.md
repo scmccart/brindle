@@ -411,7 +411,7 @@ Captured by `scripts/capture-air.py --declare session` against claude-agent-acp 
 - **R2 rewind.**
   - Idle, both answer `{"rewound": true}`. Claude then sends `config_option_update`, its "Remote Control connected" chunk and `available_commands_update`; Codex sends `session_info_update`. Neither sends a `cursor_update` or a replay.
   - Busy, both answer `{"rewound": false, "reason": "busy"}`.
-  - Background work: Claude answers `{"rewound": false, "reason": "backgroundWork"}`. Codex ran `ping` detached through `Start-Process` rather than as a background terminal, and rewound (`{"rewound": true}`), so its `backgroundWork` case is not captured.
+  - Background work: both answer `{"rewound": false, "reason": "backgroundWork"}`. Asked plainly for "a background terminal", Codex starts a detached process (`Start-Process`), which isn't background work it tracks, and that rewind goes through. The capture asks it by its shell's yield time instead.
   - Before a compaction, Claude answers `{"rewound": false, "reason": "beforeCompaction"}`.
   - A made-up cursor and the cursor just rewound to are both `-32602`, with `data.cursorId`.
   - The next prompt after a rewind gets a fresh `before:` cursor, and the list shows the cut conversation as usual.
