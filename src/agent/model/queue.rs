@@ -3,7 +3,7 @@
 
 use gpui::SharedString;
 
-use crate::agent::transcript::{AgentState, HoldReason, Slot, StopReason, TurnState};
+use crate::agent::transcript::{AgentState, AgentTurn, HoldReason, Slot, StopReason, TurnState};
 
 use super::{ChatModel, SessionHandle};
 use super::phase::{AgentPhase, HOLDER_LOST, Link, SessionLife};
@@ -190,13 +190,19 @@ impl ChatModel {
     }
 
     /// Whether a stop (escape, the stop button, `agent_cancel`) has a turn
-    /// to stop.
+    /// to stop: Brindle's, or the agent's own while it runs and isn't
+    /// stopping already (OpenSpec change `agents-form-elicitation`,
+    /// decision 14).
     pub fn cancel(&self) -> bool {
         let turn = match &self.turn {
             TurnState::Working | TurnState::Blocked => true,
             TurnState::Idle | TurnState::Cancelling | TurnState::Ended { .. } | TurnState::Failed { .. } => false,
         };
-        turn && self.can_send()
+        let agent_turn = match self.agent_turn {
+            AgentTurn::Running => true,
+            AgentTurn::Idle | AgentTurn::Stopping => false,
+        };
+        (turn || agent_turn) && self.can_send()
     }
 
     /// `copy_queued_prompt`: the slot's text, waiting or held.

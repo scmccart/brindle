@@ -42,6 +42,11 @@ pub(super) struct Facts {
     /// decision 7): the alerts whose actions a turn, the agent or a newer
     /// failure can change.
     pub failures: BTreeSet<EntryId>,
+    /// The waiting questions, in id order, each with the held tool entry
+    /// its call names, before it (OpenSpec change `agents-form-elicitation`,
+    /// decision 9): the card stands in for that call, whose line isn't
+    /// drawn while the question waits.
+    pub questions: BTreeMap<EntryId, Option<EntryId>>,
 }
 
 impl Facts {
@@ -74,12 +79,11 @@ impl Facts {
             Entry::Failure(_) => {
                 self.failures.insert(id);
             }
-            // What a waiting question stands in for comes with its card
-            // (`agents-form-elicitation`, task 4.2).
-            Entry::Agent { .. }
+            Entry::Question { outcome: None, .. } => self.added_question(id, entry),
+            Entry::Question { outcome: Some(_), .. }
+            | Entry::Agent { .. }
             | Entry::Thought { .. }
             | Entry::Relayed { .. }
-            | Entry::Question { .. }
             | Entry::Notice { .. }
             | Entry::Compaction { .. } => {}
         }
@@ -105,17 +109,33 @@ impl Facts {
                     self.answered.insert(id, tool);
                 }
             }
+            // An outcome drops the question: its call's line shows again.
+            Entry::Question { outcome: Some(_), .. } => {
+                self.questions.remove(&id);
+            }
+            Entry::Question { outcome: None, .. } => {
+                if !self.questions.contains_key(&id) {
+                    self.added_question(id, entry);
+                }
+            }
             Entry::User { .. }
             | Entry::Agent { .. }
             | Entry::Thought { .. }
             | Entry::Relayed { .. }
             | Entry::Tool { .. }
-            | Entry::Question { .. }
             | Entry::Notice { .. }
             | Entry::Failure(_)
             | Entry::Compaction { .. } => {}
         }
         self.status(id, entry);
+    }
+
+    /// Waiting question `id` and the newest tool entry before it with the
+    /// call it names.
+    fn added_question(&mut self, id: EntryId, entry: &Entry) {
+        let Entry::Question { call, .. } = entry else { return };
+        let tool = call.as_ref().and_then(|call| self.newest_tool.get(call)).copied().filter(|tool| *tool < id);
+        self.questions.insert(id, tool);
     }
 
     fn added_pending(&mut self, id: EntryId, entry: &Entry) {
@@ -166,6 +186,20 @@ impl Facts {
                 moved.insert(*id);
             }
         }
+        // A waiting question that went, or whose call went: the other
+        // draws again.
+        let gone: Vec<EntryId> = self.questions.range(..=through).map(|(id, _)| *id).collect();
+        for id in gone {
+            if let Some(tool) = self.questions.remove(&id).flatten() {
+                moved.insert(tool);
+            }
+        }
+        for (id, tool) in &mut self.questions {
+            if tool.is_some_and(|tool| tool <= through) {
+                *tool = None;
+                moved.insert(*id);
+            }
+        }
         // An answer whose request or call went: the other draws again.
         self.answered.retain(|permission, tool| {
             let kept = *permission > through && *tool > through;
@@ -181,6 +215,17 @@ impl Facts {
     /// The newest answered permission request that names tool entry `id`.
     pub fn answer_of(&self, id: EntryId) -> Option<EntryId> {
         self.answered.iter().rev().find(|(_, tool)| **tool == id).map(|(permission, _)| *permission)
+    }
+
+    /// The newest waiting question that stands in for tool entry `id`.
+    pub fn question_for(&self, id: EntryId) -> Option<EntryId> {
+        self.questions.iter().rev().find(|(_, tool)| **tool == Some(id)).map(|(question, _)| *question)
+    }
+
+    /// How many asks wait on the person: pending permissions and waiting
+    /// questions.
+    pub fn asks(&self) -> usize {
+        self.pending.len() + self.questions.len()
     }
 
     /// Whether a pending permission shows tool entry `id`.

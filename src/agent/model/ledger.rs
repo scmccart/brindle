@@ -97,6 +97,10 @@ pub enum Sent {
     Resend,
     Unqueue,
     Answer(EntryId),
+    /// `AGENT_REPLY` to the question in the entry (OpenSpec change
+    /// `agents-form-elicitation`): its outcome comes as an event; a
+    /// refusal is the zone's reason, as an answer's is.
+    Reply(EntryId),
     /// `AGENT_RESTART`, sent while the agent was `was`: a refusal shows it
     /// again.
     Restart { was: AgentState },
@@ -310,6 +314,7 @@ impl ChatModel {
             | Sent::Resend
             | Sent::Unqueue
             | Sent::Answer(_)
+            | Sent::Reply(_)
             | Sent::Restart { .. }
             | Sent::Login
             | Sent::List(_)
@@ -346,6 +351,7 @@ impl ChatModel {
             | Sent::Resend
             | Sent::Unqueue
             | Sent::Answer(_)
+            | Sent::Reply(_)
             | Sent::Restart { .. }
             | Sent::Login
             | Sent::Fetch
@@ -465,7 +471,9 @@ impl ChatModel {
                 self.handed_answered();
                 Replied::Nothing
             }
-            (Sent::Resend | Sent::Unqueue | Sent::Answer(_) | Sent::Restart { .. } | Sent::Login, Ok(())) => Replied::Nothing,
+            (Sent::Resend | Sent::Unqueue | Sent::Answer(_) | Sent::Reply(_) | Sent::Restart { .. } | Sent::Login, Ok(())) => {
+                Replied::Nothing
+            }
             // Answered through `fetched`, which knows the request.
             (Sent::Fetch, Ok(()) | Err(_)) => Replied::Nothing,
             // A list's page comes as `listed`: an `OK` answers none.
@@ -538,7 +546,7 @@ impl ChatModel {
                 self.refusal = Some(why);
                 Replied::Nothing
             }
-            (Sent::Resend | Sent::Unqueue | Sent::Answer(_), Err(why)) => {
+            (Sent::Resend | Sent::Unqueue | Sent::Answer(_) | Sent::Reply(_), Err(why)) => {
                 self.refusal = Some(why);
                 Replied::Nothing
             }
@@ -731,7 +739,7 @@ mod tests {
             zone.model.not_sent(Sent::List(ListFor::Palette), NotSent::Starting),
             Replied::Listed(ListDone::Palette(Err(STARTING.into())))
         );
-        for sent in [Sent::Resend, Sent::Unqueue, Sent::Answer(EntryId(1)), Sent::Login, Sent::Choose, Sent::SetOption { name: "Model".into() }] {
+        for sent in [Sent::Resend, Sent::Unqueue, Sent::Answer(EntryId(1)), Sent::Reply(EntryId(1)), Sent::Login, Sent::Choose, Sent::SetOption { name: "Model".into() }] {
             assert_eq!(zone.model.not_sent(sent.clone(), NotSent::Starting), Replied::Nothing, "{sent:?}");
             assert_eq!(zone.model.refusal(), None, "{sent:?}");
         }

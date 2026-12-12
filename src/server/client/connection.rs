@@ -3538,6 +3538,15 @@ impl Running {
         self.agent_request(|req| ToCore::AgentPermission(AgentPermission { req, session, entry, option }))
     }
 
+    /// Answers the question in entry `entry` with `reply`, its values or a
+    /// skip (`AGENT_REPLY`, OpenSpec change `agents-form-elicitation`):
+    /// `OK` once the core answered the agent, else an error saying why
+    /// (already answered, a field the core's check refused).
+    pub fn reply(&self, entry: u64, reply: client::Reply) -> Result<RequestId, NotSent> {
+        let session = self.id;
+        self.agent_request(|req| ToCore::AgentReply(client::AgentReply { req, session, entry, reply }))
+    }
+
     /// Asks the agent for a page of its conversations in the session's
     /// directory after `cursor` (`AGENT_LIST`, OpenSpec change
     /// `agents-session-list`): the page comes to the session's sink

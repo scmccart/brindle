@@ -24,9 +24,13 @@ pub use brindle_transcript::{
 /// Codex's message phases and the option a command sets (OpenSpec change
 /// `agents-air-codex`).
 pub use brindle_transcript::{MessagePhase, SetsOption};
-/// A question's outcome (OpenSpec change `agents-form-elicitation`); its
-/// form and the answer check join it with the card.
-pub use brindle_transcript::QuestionOutcome;
+/// A question, its form, its outcome and the answer check both sides share,
+/// and the agent's own turn (OpenSpec change `agents-form-elicitation`).
+pub use brindle_transcript::{AgentTurn, Field, FieldKind, Form, QuestionOutcome, form};
+/// What the zone's tests build forms with; the app reads them inside a
+/// [`Form`].
+#[cfg(test)]
+pub use brindle_transcript::{Choice, FormValue, OtherAnswer, TextFormat};
 /// What the zone's tests build AIR's records with; the app reads them
 /// inside an [`Entry`] or a [`SessionOption`].
 #[cfg(test)]

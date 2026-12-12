@@ -23,7 +23,7 @@ use super::startup::{Step, StepState};
 use super::steps::{self, Live, Role, SummaryTone};
 use super::attention::WorkingRow;
 use super::phase::SessionLife;
-use super::{AgentPhase, AgentState, BLOCK_LIMIT, ChatModel, Due, TurnState, running};
+use super::{AgentPhase, AgentState, BLOCK_LIMIT, ChatModel, Due, TurnState};
 
 /// One of a permission request's buttons, keyed by its entry and `id`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -709,14 +709,20 @@ impl ChatModel {
     }
 
     /// Where tool call or permission request `id` is drawn now (decision
-    /// 2): a call a pending request shows is hidden, as is an answered
-    /// request whose call is held; a call's line carries its newest
+    /// 2): a call a pending request shows or a waiting question stands in
+    /// for is hidden, as is an answered request whose call is held; a
+    /// call's line carries its newest
     /// answered request's words.
     pub(super) fn place(&self, id: EntryId, entry: &Entry) -> Place {
         match entry {
             Entry::Tool { .. } => {
                 if let Some(by) = self.facts.showing(id).first() {
                     return Place::Hidden { by: *by };
+                }
+                // A waiting question's card stands in for its call
+                // (`agents-form-elicitation`, decision 9).
+                if let Some(by) = self.facts.question_for(id) {
+                    return Place::Hidden { by };
                 }
                 match self.facts.answer_of(id).and_then(|permission| self.held(permission)).and_then(answer_words) {
                     Some(answer) => Place::Answered { answer },
@@ -967,8 +973,9 @@ impl ChatModel {
 
     /// What entry `id` is to a run of steps (OpenSpec change
     /// `agents-tool-steps`, decision 1): a tool call, permission request,
-    /// thought or relayed text is a step, drawn unless its place is hidden,
-    /// pending while a request waits; a notice the transcript level hides
+    /// question, thought or relayed text is a step, drawn unless its place
+    /// is hidden, pending while a request or question waits; a notice the
+    /// transcript level hides
     /// is passed over; anything else ends a run.
     /// A commentary message is a step when `commentary` holds it (OpenSpec
     /// change `agents-air-codex`, decision 4).
@@ -980,12 +987,12 @@ impl ChatModel {
             },
             Entry::Thought { .. } | Entry::Relayed { .. } => Role::Step { drawn: true, pending: false },
             Entry::Agent { .. } if commentary.contains(&id) => Role::Step { drawn: true, pending: false },
+            // A question is a step, as a permission request is, pending
+            // while it waits (`agents-form-elicitation`, decision 9).
+            Entry::Question { .. } => Role::Step { drawn: true, pending: self.facts.questions.contains_key(&id) },
             Entry::Notice { .. } if self.notice_hidden(entry) => Role::Skip,
-            // A question becomes a step with its card (`agents-form-elicitation`,
-            // task 4.3).
             Entry::User { .. }
             | Entry::Agent { .. }
-            | Entry::Question { .. }
             | Entry::Notice { .. }
             | Entry::Failure(_)
             | Entry::Compaction { .. } => Role::Cut,
@@ -997,7 +1004,7 @@ impl ChatModel {
     /// blocks it, else over.
     fn steps_turn(&self) -> Live {
         match self.working_row() {
-            Some(WorkingRow::Working) => Live::Working,
+            Some(WorkingRow::Working | WorkingRow::Agent { .. }) => Live::Working,
             Some(WorkingRow::Stopping) => Live::Stopping,
             None => {
                 let ready = matches!(self.phase, AgentPhase::Live(AgentState::Ready { .. })) && self.life == SessionLife::Open;
@@ -1013,13 +1020,19 @@ impl ChatModel {
         let commentary = steps::commentary_steps(&self.entries, live, |_, entry| self.notice_hidden(entry));
         let runs = steps::step_runs(&self.entries, |id, entry| self.step_role(id, entry, &commentary), live);
         let mut now = StepsNow { commentary, ..StepsNow::default() };
+        // The agent's own turn's summary reads as its working row does
+        // (`agents-form-elicitation`, decision 14).
+        let agent_row = self.working_row().filter(|row| matches!(row, WorkingRow::Agent { .. }));
         for run in runs.iter().filter(|run| run.grouped()) {
-            // AI Elements' `open ?? running`, held open while a request in
-            // it waits.
+            // AI Elements' `open ?? running`, held open while a request or
+            // a question in it waits.
             let open = run.pending || self.steps_toggled.get(&run.key).copied().unwrap_or(run.state.live());
             now.live |= run.state.live();
             let (title, description, tone) = steps::summary(run.state);
-            let title: SharedString = title.into();
+            let title: SharedString = match (&agent_row, run.state) {
+                (Some(row), steps::RunState::Live) => row.text(),
+                (Some(_) | None, _) => title.into(),
+            };
             now.heads.insert(run.key, (open, title.clone()));
             let body = BlockBody::Steps { title, description: description.map(Into::into), tone, open, key: run.key };
             let (first, last) = (run.drawn.first(), run.drawn.last());
@@ -1124,7 +1137,7 @@ impl ChatModel {
     /// The thought open on its own: the latest entry, while a turn runs.
     fn wanted_auto_open(&self) -> Option<EntryId> {
         match self.entries.last() {
-            Some((id, Entry::Thought { .. })) if running(&self.turn) => Some(*id),
+            Some((id, Entry::Thought { .. })) if self.turn_running() => Some(*id),
             Some(_) | None => None,
         }
     }

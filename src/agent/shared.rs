@@ -252,7 +252,9 @@ impl AgentShared {
             .apply(event)
             .map_err(|why| Broken(format!("an event from the terminal server couldn't be applied: {why}")))?;
         let changes = &mut self.changes;
-        if let Event::Turn { .. } | Event::Agent { .. } = event {
+        // The agent's own turn notifies as a turn does, never from a replay
+        // (`agents-form-elicitation`, decision 14).
+        if let Event::Turn { .. } | Event::Agent { .. } | Event::AgentTurn { .. } = event {
             changes.status_from = if self.replaying { StatusFrom::Replay } else { StatusFrom::Live };
         }
         // A paged copy ignores a change to an entry below its window: there

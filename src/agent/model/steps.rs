@@ -12,10 +12,11 @@ use crate::agent::transcript::{Entry, EntryId, MessagePhase, ToolStatus};
 /// What an entry is to a run of steps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Role {
-    /// A step: a tool call, a thought, a relayed text or a permission
-    /// request. `drawn` when it has a line of its own (a call a pending
-    /// request stands in for, and an answered request whose call carries
-    /// its answer, have none); `pending` for a request not yet answered.
+    /// A step: a tool call, a thought, a relayed text, a permission request
+    /// or a question. `drawn` when it has a line of its own (a call a
+    /// pending request or a waiting question stands in for, and an answered
+    /// request whose call carries its answer, have none); `pending` for a
+    /// request or a question not yet answered.
     Step { drawn: bool, pending: bool },
     /// Any other entry: it ends a run.
     Cut,
@@ -131,12 +132,14 @@ pub(super) fn commentary_steps(
                 }
             }
             Entry::Agent { phase: Some(MessagePhase::FinalAnswer) | None, .. } => (answered, cut) = (true, true),
-            Entry::Tool { .. } | Entry::Permission { .. } | Entry::Thought { .. } | Entry::Relayed { .. } => {}
-            // A question is a step with its card (`agents-form-elicitation`,
-            // task 4.3); until then it cuts as a notice does.
-            Entry::Question { .. } | Entry::Notice { .. } | Entry::Failure(_) | Entry::Compaction { .. } => {
-                cut |= !skipped(*id, entry)
-            }
+            // A question is a step, as a permission request is
+            // (`agents-form-elicitation`, decision 9).
+            Entry::Tool { .. }
+            | Entry::Permission { .. }
+            | Entry::Question { .. }
+            | Entry::Thought { .. }
+            | Entry::Relayed { .. } => {}
+            Entry::Notice { .. } | Entry::Failure(_) | Entry::Compaction { .. } => cut |= !skipped(*id, entry),
         }
     }
     steps
@@ -279,9 +282,9 @@ mod tests {
         match entry {
             Entry::Tool { .. } | Entry::Thought { .. } | Entry::Relayed { .. } => Role::Step { drawn: true, pending: false },
             Entry::Permission { outcome, .. } => Role::Step { drawn: true, pending: outcome.is_none() },
+            Entry::Question { outcome, .. } => Role::Step { drawn: true, pending: outcome.is_none() },
             Entry::User { .. }
             | Entry::Agent { .. }
-            | Entry::Question { .. }
             | Entry::Notice { .. }
             | Entry::Failure(_)
             | Entry::Compaction { .. } => Role::Cut,
@@ -373,6 +376,32 @@ mod tests {
         assert!(runs[0].pending);
         let entries = log(vec![tool(ToolStatus::InProgress)]);
         assert_eq!(step_runs(&entries, plain, Live::Stopping)[0].state, RunState::Stopping);
+    }
+
+    /// `agents-form-elicitation` 4.3: a question is a step, cutting no run;
+    /// a waiting one makes the live run `Waiting` and holds its group open
+    /// (`pending`), even once the turn is over; an answered one doesn't.
+    #[test]
+    fn a_question_is_a_step_and_a_waiting_one_holds_its_group() {
+        use crate::agent::transcript::{Form, QuestionOutcome};
+        let question = |outcome: Option<QuestionOutcome>| Entry::Question {
+            call: None,
+            message: "Which?".into(),
+            form: Form { title: None, description: None, fields: Vec::new() },
+            outcome,
+        };
+        let entries = log(vec![user("go"), tool(ToolStatus::Completed), question(None), tool(ToolStatus::InProgress)]);
+        let runs = step_runs(&entries, plain, Live::Working);
+        assert_eq!(members(&runs), [vec![2, 3, 4]], "no cut");
+        assert_eq!(runs[0].state, RunState::Waiting);
+        assert!(runs[0].pending);
+        let runs = step_runs(&entries, plain, Live::Over);
+        assert!(runs[0].pending, "held open past the turn");
+        assert!(matches!(runs[0].state, RunState::Done { steps: 3, .. }));
+        let entries = log(vec![tool(ToolStatus::Completed), question(Some(QuestionOutcome::Skipped))]);
+        let runs = step_runs(&entries, plain, Live::Over);
+        assert_eq!(members(&runs), [vec![1, 2]]);
+        assert!(!runs[0].pending);
     }
 
     /// A step with no line of its own (a call a pending request stands in

@@ -1,18 +1,26 @@
 //! What asks for the user's attention: the shown status and the seen
-//! rule, the working row, permissions, notices and the banner.
+//! rule, the working row, permissions, questions, the agent's own turn,
+//! notices and the banner.
 
 use gpui::SharedString;
 
 use crate::agent::close::AgentBusy;
 use crate::agent::transcript::{
-    AgentState, Entry, EntryId, ToolKind, TurnState, status_of,
+    Activity, AgentState, AgentTurn, Entry, EntryId, ToolKind, TurnState, status_of,
 };
 use brindle_term_core::status::State;
 
-use super::ChatModel;
+use super::{AgentTurnEnd, ChatModel, running};
 use super::blocks::{PermissionButton, buttons};
 use super::phase::{AgentPhase, Link, SessionLife};
 use super::queue::stop_word;
+
+/// The prompt input's placeholder.
+pub const PROMPT_PLACEHOLDER: &str = "Message the agent";
+
+/// The prompt input's placeholder while a question waits during a turn
+/// (OpenSpec change `agents-form-elicitation`, decision 10).
+pub const QUESTION_PLACEHOLDER: &str = "Answer the question above first; a message now waits until then";
 
 /// What the working row at the end of the conversation says while a turn
 /// runs (decision 2): it isn't an entry and is never copied.
@@ -22,8 +30,13 @@ pub enum WorkingRow {
     /// of naming itself here (OpenSpec change `agents-ui-reference-gaps`,
     /// decision 4).
     Working,
-    /// `Stopping…`: a cancel is on its way.
+    /// `Stopping…`: a cancel is on its way, or a stop of the agent's own
+    /// turn.
     Stopping,
+    /// `<profile name> is working`: the agent runs a turn of its own, with
+    /// no prompt of Brindle's out (OpenSpec change
+    /// `agents-form-elicitation`, decision 14).
+    Agent { profile: SharedString },
 }
 
 impl WorkingRow {
@@ -32,6 +45,7 @@ impl WorkingRow {
         match self {
             Self::Working => "Working…".into(),
             Self::Stopping => "Stopping…".into(),
+            Self::Agent { profile } => format!("{profile} is working").into(),
         }
     }
 }
@@ -53,14 +67,24 @@ pub fn kind_word(kind: ToolKind) -> Option<&'static str> {
     }
 }
 
+/// What a blocked zone waits on, newest first: a permission request or a
+/// question (OpenSpec change `agents-form-elicitation`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asking {
+    Permission,
+    Question,
+}
+
 /// An agent notification's title (decision 6): the profile's name, then
-/// ` needs permission` for a request (`state` blocked), then
-/// ` — <zone title>` when the zone's title isn't the profile's name.
-pub fn notice_title(profile: &str, zone_title: &str, state: State) -> String {
+/// ` needs permission` for a request or ` needs an answer` for a question
+/// (`state` blocked, `asking` saying which), then ` — <zone title>` when
+/// the zone's title isn't the profile's name.
+pub fn notice_title(profile: &str, zone_title: &str, state: State, asking: Asking) -> String {
     let mut title = profile.to_string();
-    match state {
-        State::Blocked => title.push_str(" needs permission"),
-        State::Done | State::Error | State::Idle | State::Working => {}
+    match (state, asking) {
+        (State::Blocked, Asking::Permission) => title.push_str(" needs permission"),
+        (State::Blocked, Asking::Question) => title.push_str(" needs an answer"),
+        (State::Done | State::Error | State::Idle | State::Working, _) => {}
     }
     if !zone_title.trim().is_empty() && zone_title.trim() != profile.trim() {
         title.push_str(" — ");
@@ -85,6 +109,20 @@ pub fn permission_body(title: &str, kind: Option<ToolKind>, options: &[Permissio
     if second.is_empty() { first } else { format!("{first}\n{}", second.join(" · ")) }
 }
 
+/// A question notification's body (OpenSpec change
+/// `agents-form-elicitation`, decision 9): the question's message, cut to
+/// its first line; then, on a second line, its fields' titles in the
+/// form's order joined by ` · `, ending ` · +N more` for the `more` other
+/// requests and questions waiting.
+pub fn question_body(message: &str, fields: &[&str], more: usize) -> String {
+    let first = message.lines().next().unwrap_or_default();
+    let mut second: Vec<String> = fields.iter().map(|title| title.to_string()).collect();
+    if more > 0 {
+        second.push(format!("+{more} more"));
+    }
+    if second.is_empty() { first.to_string() } else { format!("{first}\n{}", second.join(" · ")) }
+}
+
 /// A desktop notification an agent zone raises (decision 10).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentNotice {
@@ -103,7 +141,7 @@ impl ChatModel {
                 return None;
             }
         }
-        let state = status_of(self.activity);
+        let state = status_of(self.activity());
         match state {
             State::Done | State::Error if self.seen => None,
             State::Done | State::Error | State::Idle | State::Working | State::Blocked => Some(state),
@@ -114,7 +152,7 @@ impl ChatModel {
     /// is seen. The new shown status, when it changed.
     pub fn seen(&mut self) -> Option<Option<State>> {
         let before = self.shown_status();
-        match status_of(self.activity) {
+        match status_of(self.activity()) {
             State::Done | State::Error => self.seen = true,
             State::Idle | State::Working | State::Blocked => {}
         }
@@ -149,10 +187,60 @@ impl ChatModel {
             | (AgentPhase::Live(AgentState::Ready { .. }), SessionLife::Ended) => return None,
         }
         match &self.turn {
-            TurnState::Working => Some(WorkingRow::Working),
-            TurnState::Cancelling => Some(WorkingRow::Stopping),
-            TurnState::Blocked | TurnState::Idle | TurnState::Ended { .. } | TurnState::Failed { .. } => None,
+            TurnState::Working => return Some(WorkingRow::Working),
+            TurnState::Cancelling => return Some(WorkingRow::Stopping),
+            TurnState::Blocked | TurnState::Idle | TurnState::Ended { .. } | TurnState::Failed { .. } => {}
         }
+        // The agent's own turn (`agents-form-elicitation`, decision 14):
+        // none while anything waits on the person, and none while a turn of
+        // Brindle's waits on one.
+        let waits = self.facts.asks() > 0 || matches!(self.turn, TurnState::Blocked);
+        match self.agent_turn {
+            AgentTurn::Running if !waits => Some(WorkingRow::Agent { profile: self.profile.clone().into() }),
+            AgentTurn::Stopping => Some(WorkingRow::Stopping),
+            AgentTurn::Running | AgentTurn::Idle => None,
+        }
+    }
+
+    /// What the zone's status reads the agent as doing (decision 10): the
+    /// transcript's activity, but, while the agent is ready, `blocked`
+    /// while a question waits whatever the turn (OpenSpec change
+    /// `agents-form-elicitation`, decision 5), `working` while the agent
+    /// runs a turn of its own, and after it ends `done`, or `idle` when the
+    /// person stopped it (decision 14), until a turn of Brindle's moves on.
+    pub(super) fn activity(&self) -> Activity {
+        let ready = matches!(self.phase, AgentPhase::Live(AgentState::Ready { .. }));
+        match self.activity {
+            Activity::Blocked => return Activity::Blocked,
+            Activity::Idle | Activity::Working | Activity::Done | Activity::Error if !ready => return self.activity,
+            Activity::Idle | Activity::Working | Activity::Done | Activity::Error => {}
+        }
+        // A permission request never outlives its turn; a question can.
+        if !self.facts.questions.is_empty() {
+            return Activity::Blocked;
+        }
+        match (self.agent_turn, self.agent_turn_end) {
+            (AgentTurn::Running | AgentTurn::Stopping, _) => Activity::Working,
+            (AgentTurn::Idle, Some(AgentTurnEnd::Done)) if !running(&self.turn) => Activity::Done,
+            (AgentTurn::Idle, Some(AgentTurnEnd::Stopped)) if !running(&self.turn) => Activity::Idle,
+            (AgentTurn::Idle, Some(AgentTurnEnd::Done | AgentTurnEnd::Stopped) | None) => self.activity,
+        }
+    }
+
+    /// Whether a question waits while a turn, Brindle's or the agent's
+    /// own, runs (OpenSpec change `agents-form-elicitation`, decision 10):
+    /// a prompt sent then is queued until the turn ends, which the prompt
+    /// input's placeholder and the queue row say. A question still waiting
+    /// after its turn ended leaves the usual words, since a prompt then
+    /// goes to the agent at once.
+    pub fn question_holds_prompts(&self) -> bool {
+        !self.facts.questions.is_empty() && self.turn_running()
+    }
+
+    /// The prompt input's placeholder: what it always reads, or, while
+    /// [`Self::question_holds_prompts`], that a message now waits.
+    pub fn prompt_placeholder(&self) -> &'static str {
+        if self.question_holds_prompts() { QUESTION_PLACEHOLDER } else { PROMPT_PLACEHOLDER }
     }
 
     /// Whether closing the zone asks first ([`crate::agent::close`]): a
@@ -208,6 +296,43 @@ impl ChatModel {
         }
     }
 
+    /// What a blocked zone's notification asks for, and its body: the
+    /// newest ask's, a question's ([`question_body`], OpenSpec change
+    /// `agents-form-elicitation`) or a permission request's
+    /// ([`Self::pending_body`]), with how many others wait.
+    fn blocked_body(&self) -> (Asking, String) {
+        let newest_permission = self.facts.pending.keys().next_back();
+        let newest_question = self.facts.questions.keys().next_back();
+        let question = match (newest_question, newest_permission) {
+            (Some(question), Some(permission)) if question > permission => Some(*question),
+            (Some(question), None) => Some(*question),
+            (Some(_) | None, Some(_)) | (None, None) => None,
+        };
+        let asked = question.and_then(|id| match self.held(id) {
+            Some(Entry::Question { message, form, outcome: None, .. }) => Some((message, form)),
+            Some(
+                Entry::Question { outcome: Some(_), .. }
+                | Entry::Permission { .. }
+                | Entry::User { .. }
+                | Entry::Agent { .. }
+                | Entry::Thought { .. }
+                | Entry::Relayed { .. }
+                | Entry::Tool { .. }
+                | Entry::Notice { .. }
+                | Entry::Failure(_)
+                | Entry::Compaction { .. },
+            )
+            | None => None,
+        });
+        match asked {
+            Some((message, form)) => {
+                let titles: Vec<&str> = form.fields.iter().map(|field| field.label()).collect();
+                (Asking::Question, question_body(message, &titles, self.facts.asks() - 1))
+            }
+            None => (Asking::Permission, self.pending_body()),
+        }
+    }
+
     /// A permission notification's body (decision 6): the latest pending
     /// request's ([`permission_body`]), with its tool call's kind when the
     /// zone still holds that call, and how many others wait; `Waiting for
@@ -232,7 +357,7 @@ impl ChatModel {
         });
         let Some((call, title, options)) = latest else { return "Waiting for permission".into() };
         let kind = call.as_deref().and_then(|call| self.tool_kind(call));
-        permission_body(title, kind, &buttons(options), self.facts.pending.len() - 1)
+        permission_body(title, kind, &buttons(options), self.facts.asks() - 1)
     }
 
     /// The kind of tool call `call`, while the zone holds its entry.
@@ -261,13 +386,13 @@ impl ChatModel {
             return None;
         }
         let state = next?;
-        let body = match state {
-            State::Blocked => self.pending_body(),
-            State::Done => "Done".to_string(),
-            State::Error => self.error_text(),
+        let (asking, body) = match state {
+            State::Blocked => self.blocked_body(),
+            State::Done => (Asking::Permission, "Done".to_string()),
+            State::Error => (Asking::Permission, self.error_text()),
             State::Idle | State::Working => return None,
         };
-        Some(AgentNotice { title: notice_title(&self.profile, &self.title(), state), body })
+        Some(AgentNotice { title: notice_title(&self.profile, &self.title(), state, asking), body })
     }
 }
 
@@ -278,6 +403,91 @@ mod tests {
     use super::super::harness::*;
     use super::super::*;
     use super::*;
+
+    /// `agents-form-elicitation` 4.3: a waiting question blocks the zone,
+    /// past its turn's end, and its notice reads " needs an answer" with
+    /// the message and the fields' titles; the newest ask, a question or a
+    /// permission request, names the notice, counting the others. Its
+    /// outcome ends the block, and the turn's end shows again.
+    #[test]
+    fn a_waiting_question_blocks_and_names_the_notice() {
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, user("hi")), turn(TurnState::Working)]);
+        // The core blocks the turn as it adds the question.
+        let absorbed = zone.feed(&[added(2, question(None, "Which size?\nPick one.")), turn(TurnState::Blocked)]);
+        assert_eq!(
+            absorbed.notice,
+            Some(AgentNotice { title: "Fake needs an answer".into(), body: "Which size?\nSize · Name".into() })
+        );
+        assert_eq!(zone.model.shown_status(), Some(State::Blocked));
+        assert!(zone.model.question_holds_prompts());
+        assert_eq!(zone.model.prompt_placeholder(), QUESTION_PLACEHOLDER);
+        assert_eq!(zone.model.working_row(), None, "the card stands in for the working row");
+
+        // A permission request after it: the newest ask names the notice.
+        zone.feed(&[turn(TurnState::Ended { stop: StopReason::EndTurn })]);
+        assert_eq!(zone.model.shown_status(), Some(State::Blocked), "a question outlives its turn");
+        assert!(!zone.model.question_holds_prompts(), "a prompt now goes at once");
+        assert_eq!(zone.model.prompt_placeholder(), PROMPT_PLACEHOLDER);
+        zone.feed(&[added(3, user("again")), turn(TurnState::Working)]);
+        let absorbed = zone.feed(&[added(4, permission("Run cargo test?")), turn(TurnState::Blocked)]);
+        assert_eq!(absorbed.notice, None, "blocked already");
+        assert_eq!(zone.model.notice(Some(State::Working), Some(State::Blocked), false).unwrap().body, "Run cargo test?\nReject · Allow once · +1 more");
+        zone.feed(&[added(5, question(None, "And the name?"))]);
+        let notice = zone.model.notice(Some(State::Working), Some(State::Blocked), false).unwrap();
+        assert_eq!((notice.title.as_str(), notice.body.as_str()), ("Fake needs an answer", "And the name?\nSize · Name · +2 more"));
+        assert_eq!(zone.model.notice(Some(State::Working), Some(State::Blocked), true), None, "never from a replay");
+
+        // Each outcome lifts one; the last one's ends the block.
+        zone.feed(&[replied(5, crate::agent::transcript::QuestionOutcome::Cancelled)]);
+        zone.feed(&[
+            Event::Answered { id: EntryId(4), outcome: PermissionOutcome::Selected { option: "allow-once".into() } },
+            turn(TurnState::Working),
+        ]);
+        assert_eq!(zone.model.shown_status(), Some(State::Blocked), "question 2 still waits");
+        zone.feed(&[replied(2, crate::agent::transcript::QuestionOutcome::Skipped)]);
+        assert_eq!(zone.model.shown_status(), Some(State::Working));
+        let absorbed = zone.feed(&[turn(TurnState::Ended { stop: StopReason::EndTurn })]);
+        assert_eq!(absorbed.notice.map(|notice| notice.body), Some("Done".to_string()));
+    }
+
+    /// `agents-form-elicitation` 4.6 (decision 14): the agent's own turn
+    /// shows working, its row naming the profile, and ends done; one
+    /// stopped shows stopping and ends idle; Brindle's own turn's row wins
+    /// while both run; a question waiting in it stands in for the row.
+    #[test]
+    fn the_agents_own_turn_shows_working_and_ends() {
+        use crate::agent::transcript::AgentTurn;
+        let mut zone = Zone::ready();
+        assert_eq!(zone.model.working_row(), None);
+        let absorbed = zone.feed(&[agent_turn(AgentTurn::Running)]);
+        assert_eq!(absorbed.notice, None);
+        assert_eq!(zone.model.shown_status(), Some(State::Working));
+        assert_eq!(zone.model.working_row(), Some(WorkingRow::Agent { profile: "Fake".into() }));
+        assert_eq!(WorkingRow::Agent { profile: "Fake".into() }.text(), "Fake is working");
+        assert!(zone.model.cancel());
+        let absorbed = zone.feed(&[agent_turn(AgentTurn::Idle)]);
+        assert_eq!(absorbed.notice, Some(AgentNotice { title: "Fake".into(), body: "Done".into() }));
+        assert_eq!(zone.model.shown_status(), Some(State::Done));
+
+        zone.feed(&[agent_turn(AgentTurn::Running), agent_turn(AgentTurn::Stopping)]);
+        assert_eq!(zone.model.working_row(), Some(WorkingRow::Stopping));
+        assert!(!zone.model.cancel());
+        let absorbed = zone.feed(&[agent_turn(AgentTurn::Idle)]);
+        assert_eq!(absorbed.notice, None);
+        assert_eq!(zone.model.shown_status(), Some(State::Idle));
+
+        // Brindle's turn and the agent's at once: Brindle's row.
+        zone.feed(&[added(1, user("hi")), turn(TurnState::Working), agent_turn(AgentTurn::Running)]);
+        assert_eq!(zone.model.working_row(), Some(WorkingRow::Working));
+        zone.feed(&[turn(TurnState::Ended { stop: StopReason::EndTurn })]);
+        assert_eq!(zone.model.working_row(), Some(WorkingRow::Agent { profile: "Fake".into() }));
+        assert_eq!(zone.model.shown_status(), Some(State::Working), "the agent's turn still runs");
+        zone.feed(&[added(2, question(None, "Which size?"))]);
+        assert_eq!(zone.model.working_row(), None, "the question stands in for the row");
+        assert!(zone.model.question_holds_prompts(), "the agent's turn runs");
+        assert_eq!(zone.model.shown_status(), Some(State::Blocked));
+    }
 
     /// `agents-zone-attention` decision 4 (the spec's "Rejects come
     /// first"): the buttons are reject kinds first, then allow kinds, each
@@ -457,15 +667,27 @@ mod tests {
     /// title and a permission's body.
     #[test]
     fn notification_words() {
-        assert_eq!(notice_title("Fake", "Fake", State::Blocked), "Fake needs permission");
+        use Asking::{Permission, Question};
+        assert_eq!(notice_title("Fake", "Fake", State::Blocked, Permission), "Fake needs permission");
         assert_eq!(
-            notice_title("Fake", "Hello.txt file creation", State::Blocked),
+            notice_title("Fake", "Hello.txt file creation", State::Blocked, Permission),
             "Fake needs permission — Hello.txt file creation"
         );
-        assert_eq!(notice_title("Fake", "Fake", State::Done), "Fake");
-        assert_eq!(notice_title("Fake", "Hello.txt file creation", State::Done), "Fake — Hello.txt file creation");
-        assert_eq!(notice_title("Fake", "Build", State::Error), "Fake — Build");
-        assert_eq!(notice_title("Fake", " ", State::Error), "Fake");
+        // `agents-form-elicitation`: a question needs an answer.
+        assert_eq!(notice_title("Fake", "Fake", State::Blocked, Question), "Fake needs an answer");
+        assert_eq!(notice_title("Fake", "Build", State::Blocked, Question), "Fake needs an answer — Build");
+        assert_eq!(notice_title("Fake", "Fake", State::Done, Question), "Fake");
+        assert_eq!(notice_title("Fake", "Fake", State::Done, Permission), "Fake");
+        assert_eq!(notice_title("Fake", "Hello.txt file creation", State::Done, Permission), "Fake — Hello.txt file creation");
+        assert_eq!(notice_title("Fake", "Build", State::Error, Permission), "Fake — Build");
+        assert_eq!(notice_title("Fake", " ", State::Error, Permission), "Fake");
+
+        // The spec's "Two fields": the message's first line, then the
+        // fields' titles, and how many more wait.
+        assert_eq!(question_body("Which database?", &["Engine", "Version"], 0), "Which database?\nEngine · Version");
+        assert_eq!(question_body("Which database?\nPick one.", &["Engine"], 2), "Which database?\nEngine · +2 more");
+        assert_eq!(question_body("Go on?", &[], 0), "Go on?");
+        assert_eq!(question_body("", &[], 1), "\n+1 more");
 
         let words: Vec<Option<&str>> = [
             ToolKind::Read,

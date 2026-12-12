@@ -6,7 +6,7 @@ use crate::agent::shared::StatusFrom;
 use crate::agent::transcript::{AgentState, Slot, TurnState};
 
 use super::facts::Rows;
-use super::{Absorbed, ChatModel, Due, RequestId, SessionHandle, StartFailure, running, too_old_text};
+use super::{Absorbed, ChatModel, Due, RequestId, SessionHandle, StartFailure, too_old_text};
 use super::ledger::{Sent, Taken};
 use super::queue::{CHOOSING, EXITED, LOGGING_IN, NEEDS_LOGIN};
 
@@ -360,7 +360,7 @@ impl ChatModel {
                     PromptStatus::Sending { sent, total }
                 }
                 (SessionLife::Open, Link::Up) if self.in_flight() => PromptStatus::Submitted,
-                (SessionLife::Open, Link::Up) if running(&self.turn) => PromptStatus::Streaming,
+                (SessionLife::Open, Link::Up) if self.turn_running() => PromptStatus::Streaming,
                 (SessionLife::Open, Link::Up) => PromptStatus::Ready,
             },
         }
