@@ -173,11 +173,15 @@ When a select's options carry previews, the card SHALL show the preview of the f
 - **THEN** the preview shows below the options
 
 ### Requirement: An "Other" answer
-A select with a custom-answer field SHALL show `Other` as its last option with a text input inline in that row. In a single-select, choosing `Other` SHALL deselect the other options and send the typed text as the custom field's value with no value for the select; in a multi-select, `Other` SHALL be one more checkbox whose typed text is sent beside the checked options. An unmarked text field SHALL be an ordinary text field.
+A select with a custom-answer field SHALL show `Other` as its last option with a text input inline in that row. In a single-select, choosing `Other` SHALL deselect the other options and send the typed text as the custom field's value with no value for the select; once a real option is picked, an `Add a note` text box SHALL show under the choices, and its non-empty text SHALL be sent as the custom field's value beside the pick; in a multi-select, `Other` SHALL be one more checkbox whose typed text is sent beside the checked options. An unmarked text field SHALL be an ordinary text field.
 
 #### Scenario: Typing another answer
 - **WHEN** a single-select offers `Postgres` and `SQLite` with a custom-answer field, and the user chooses `Other`, types `Redis` and submits
 - **THEN** the agent receives the custom field's value `Redis` and no value for the select, and the summary row reads the select's title with `Redis`
+
+#### Scenario: A note beside a pick
+- **WHEN** a single-select `question_0` offers `Postgres` and `SQLite` with custom-answer field `question_0_custom`, and the user picks `Postgres`, types `only for tests` in the `Add a note` box and submits
+- **THEN** the agent receives `{"question_0":"Postgres","question_0_custom":"only for tests"}`, and the summary row reads `Postgres (note: only for tests)`
 
 ### Requirement: The prompt input while a question waits
 While a question waits, the prompt input SHALL stay usable. While a question waits and a turn or the agent's own turn runs, the placeholder SHALL say that a message sent now waits until the question is answered, a prompt sent then SHALL be queued as during any turn, and the queue row SHALL say it is sent after the question is answered. A question still waiting after its turn ended SHALL leave the usual placeholder, and a prompt sent then SHALL go to the agent at once.

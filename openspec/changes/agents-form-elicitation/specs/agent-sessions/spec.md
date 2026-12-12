@@ -274,11 +274,15 @@ A question entry SHALL hold the form's message, its fields with their kinds, bou
 - **THEN** the question names no tool call
 
 ### Requirement: Custom answer fields
-A text field that carries AIR's custom-answer mark (`_meta.jetbrains.air.customAnswer`, or the root `_askUserQuestionCustomAnswer`) naming a single-select or multi-select field of the same form SHALL be recorded as that select's "Other" answer, keeping its own key and title. A submit SHALL send its typed text under its own key. A mark naming no select of the form SHALL leave the field an ordinary text field.
+A text field that carries AIR's custom-answer mark (`_meta.jetbrains.air.customAnswer`, or the root `_askUserQuestionCustomAnswer`) naming a single-select or multi-select field of the same form SHALL be recorded as that select's "Other" answer, keeping its own key and title. A submit SHALL send its typed text under its own key. A single-select's pick submitted with custom text SHALL be accepted, the text then a note beside the pick, and SHALL be sent as both keys. A mark naming no select of the form SHALL leave the field an ordinary text field.
 
 #### Scenario: Claude's "Other"
 - **WHEN** the agent asks a form with single-select `question_0` and text field `question_0_custom` marked as `question_0`'s custom answer, and the client submits `Redis` as the "Other" answer
 - **THEN** the agent receives content `{"question_0_custom":"Redis"}` with no `question_0`
+
+#### Scenario: A note beside a pick
+- **WHEN** the agent asks a form with single-select `question_0` offering `Postgres`, with `question_0_custom` marked as its custom answer, and the client submits `{"question_0":"Postgres","question_0_custom":"only for tests"}`
+- **THEN** the submit is accepted, the agent receives that content, and the summary reads `Postgres (note: only for tests)`
 
 #### Scenario: A mark naming nothing
 - **WHEN** a text field is marked as the custom answer of `question_5`, which the form doesn't hold
