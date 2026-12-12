@@ -178,16 +178,19 @@ fn a_waiting_form_survives_a_core_kill_and_is_answered_once() {
 }
 
 /// Task 3.2: the agent withdraws its waiting form with `$/cancel_request`;
-/// the question reads withdrawn, the turn goes on, and the agent is sent
-/// no answer.
+/// the question reads withdrawn, the agent is answered `cancel` once, and
+/// the turn goes on.
 #[test]
-fn a_form_the_agent_withdraws_is_never_answered() {
+fn a_form_the_agent_withdraws_is_answered_cancel_and_recorded_withdrawn() {
     let (mut dir, mut client) = agent_core("agent-form-withdrawn", &[]);
-    let (mut script, _) = started(&dir.path, "form-withdrawn");
-    let everything = dir.path.join("form-withdrawn.all.jsonl");
-    script.step(format!("record-all {}", everything.display())).step("expect session/prompt").step(elicit("q1", fruit_form()));
+    let (mut script, record) = started(&dir.path, "form-withdrawn");
+    script.step("expect session/prompt").step(elicit("q1", fruit_form()));
     let gate = script.gate();
-    script.step(cancel_request("q1")).step(said("never mind")).step(stop("end_turn"));
+    script
+        .step(cancel_request("q1"))
+        .step(r#"expect-response "q1""#)
+        .step(said("never mind"))
+        .step(stop("end_turn"));
     let (id, _) = spawned(&mut client, &mut dir, client_agent(&script.write()));
     client.transcript_until(id, "is ready", ready);
     client.prompt(id, "ask").unwrap();
@@ -198,7 +201,9 @@ fn a_form_the_agent_withdraws_is_never_answered() {
     assert_eq!(questions(&log), [(entry, Some(QuestionOutcome::Withdrawn))]);
     assert_eq!(says(&log), ["user: ask", "agent: never mind"]);
     assert_in_order(&client.events(id), &["replied Withdrawn", "turn Working", "agent never mind"]);
-    assert!(responses(&everything).is_empty(), "{:?}", recorded(&everything));
+    let answers = responses(&record);
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    assert_eq!(result_sent(&answers[0], "q1"), json!({"action": "cancel"}));
     let refused = client.answer_question(id, entry, Reply::Skip).unwrap_err();
     assert_eq!(refused.message, format!("session {id}: question {entry} was already answered"));
 }
