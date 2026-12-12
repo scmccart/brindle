@@ -82,6 +82,7 @@ pub(crate) fn form_of_every_kind() -> Form {
         title: Some(format!("The {key}")),
         description: None,
         required,
+        secret: false,
         kind,
     };
     Form {

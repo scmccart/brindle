@@ -181,6 +181,7 @@ fn asked_property(raw: &Value) -> Result<AskedProperty, BadParams> {
     }
     let property: acp::ElicitationPropertySchema = serde_json::from_value(raw.clone()).map_err(read)?;
     let custom = raw.get("_meta").map_or(AirRecord::Absent, air::custom_answer);
+    let secret = raw.pointer("/_meta/codex/isSecret").and_then(Value::as_bool) == Some(true);
     let number = |key: &str| raw.get(key).and_then(Value::as_number).cloned();
     let count = |count: Option<u64>| count.map(|count| u32::try_from(count).unwrap_or(u32::MAX));
     let (title, description, kind) = match property {
@@ -259,6 +260,7 @@ fn asked_property(raw: &Value) -> Result<AskedProperty, BadParams> {
         description,
         kind,
         custom,
+        secret,
     }))
 }
 
@@ -1805,7 +1807,7 @@ fn cost_form(cost: &Value) -> Option<CostForm> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use std::collections::HashMap;
 
     use brindle_transcript::{ChoiceEfforts, MessagePhase, ModeKind, SkillMark, ToolHint};
@@ -1917,6 +1919,21 @@ pub(crate) mod tests {
             AskedProperty::Known(known) => known,
             AskedProperty::Unknown { kind } => panic!("unknown {kind}"),
         }
+    }
+
+    /// `agents-form-elicitation` decision 15: Codex's `isSecret` marks a
+    /// property secret when `true`, and only then.
+    #[test]
+    fn codexs_secret_mark_reads_on_its_property() {
+        let form = asked(json!({"sessionId": "s1", "mode": "form", "message": "m",
+            "requestedSchema": {"type": "object", "properties": {
+                "a": {"type": "string", "_meta": {"codex": {"isSecret": true}}},
+                "b": {"type": "string", "_meta": {"codex": {"isSecret": false}}},
+                "c": {"type": "string", "_meta": {"codex": {"isSecret": "yes"}}},
+                "d": {"type": "boolean"}}}}));
+        let secret: Vec<(&str, bool)> =
+            form.properties.iter().map(|(key, property)| (key.as_str(), known(property).secret)).collect();
+        assert_eq!(secret, [("a", true), ("b", false), ("c", false), ("d", false)]);
     }
 
     /// The properties keep the line's order past ten (the schema crate's

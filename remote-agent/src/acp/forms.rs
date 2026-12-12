@@ -98,6 +98,9 @@ pub struct KnownProperty {
     pub description: Option<String>,
     pub kind: FieldKind,
     pub custom: AirRecord<CustomAnswer>,
+    /// Codex's `_meta.codex.isSecret` (decision 15): `true` alone marks
+    /// it; absent or anything else doesn't.
+    pub secret: bool,
 }
 
 /// A terminal method, by what it asks.

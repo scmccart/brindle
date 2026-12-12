@@ -618,6 +618,7 @@ mod tests {
                 title: Some(quotes(64)),
                 description: None,
                 required: true,
+                secret: true,
                 kind: if n % 2 == 0 {
                     FieldKind::Text {
                         format: None,

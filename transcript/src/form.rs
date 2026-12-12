@@ -514,6 +514,24 @@ pub enum Summary {
     NoLongerNeeded,
 }
 
+/// What a secret field's answer reads as in a summary (decision 15).
+pub const HIDDEN: &str = "answered, hidden";
+
+/// `values`, checked against `form`, as the log records them: each secret
+/// field's answer and "Other" answer [`FormValue::Hidden`] (decision 15),
+/// every other value whole.
+pub fn recorded(form: &Form, mut values: BTreeMap<String, FormValue>) -> BTreeMap<String, FormValue> {
+    for field in form.fields.iter().filter(|field| field.secret) {
+        let other = other_of(field).map(|other| other.key.as_str());
+        for key in std::iter::once(field.key.as_str()).chain(other) {
+            if let Some(value) = values.get_mut(key) {
+                *value = FormValue::Hidden;
+            }
+        }
+    }
+    values
+}
+
 /// The summary of `form` ended with `outcome`.
 pub fn summary(form: &Form, outcome: &QuestionOutcome) -> Summary {
     let values = match outcome {
@@ -528,6 +546,9 @@ pub fn summary(form: &Form, outcome: &QuestionOutcome) -> Summary {
         .filter_map(|field| {
             let own = values.get(&field.key);
             let other = other_of(field).and_then(|other| values.get(&other.key));
+            if own == Some(&FormValue::Hidden) || other == Some(&FormValue::Hidden) {
+                return Some((field.label().to_owned(), HIDDEN.to_owned()));
+            }
             let mut parts = Vec::new();
             if let Some(value) = own {
                 parts.push(shown(field, value));
@@ -577,6 +598,7 @@ fn plain(value: &FormValue) -> String {
         FormValue::Boolean(true) => "Yes".to_owned(),
         FormValue::Boolean(false) => "No".to_owned(),
         FormValue::Many(values) => values.join(", "),
+        FormValue::Hidden => HIDDEN.to_owned(),
     }
 }
 
@@ -591,6 +613,7 @@ mod tests {
             title: None,
             description: None,
             required,
+            secret: false,
             kind,
         }
     }
@@ -1048,5 +1071,44 @@ mod tests {
         assert_eq!(summary(&form, &QuestionOutcome::Skipped), Summary::Skipped);
         assert_eq!(summary(&form, &QuestionOutcome::Cancelled), Summary::Cancelled);
         assert_eq!(summary(&form, &QuestionOutcome::Withdrawn), Summary::NoLongerNeeded);
+    }
+
+    /// Decision 15: a secret field's answer, and its "Other" answer, are
+    /// recorded hidden and read `answered, hidden`; every other value is
+    /// kept whole.
+    #[test]
+    fn a_secret_fields_answer_is_recorded_hidden_and_reads_answered_hidden() {
+        let secret = |mut field: Field| {
+            field.secret = true;
+            field
+        };
+        let form = form(vec![
+            secret(field("token", true, text_kind())),
+            secret(field("db", false, single_kind(Some("db_custom")))),
+            field("name", false, text_kind()),
+        ]);
+        let checked = BTreeMap::from([
+            ("token".into(), FormValue::Text("hunter2".into())),
+            ("db_custom".into(), FormValue::Text("Redis".into())),
+            ("name".into(), FormValue::Text("Ada".into())),
+        ]);
+        let recorded = recorded(&form, checked);
+        assert_eq!(
+            recorded,
+            BTreeMap::from([
+                ("token".into(), FormValue::Hidden),
+                ("db_custom".into(), FormValue::Hidden),
+                ("name".into(), FormValue::Text("Ada".into())),
+            ])
+        );
+        let line = |label: &str, value: &str| (label.to_owned(), value.to_owned());
+        assert_eq!(
+            summary(&form, &QuestionOutcome::Answered { values: recorded }),
+            Summary::Values(vec![
+                line("token", "answered, hidden"),
+                line("db", "answered, hidden"),
+                line("name", "Ada"),
+            ])
+        );
     }
 }

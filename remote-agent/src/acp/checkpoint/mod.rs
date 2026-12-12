@@ -639,6 +639,51 @@ mod tests {
         assert_eq!(lines[0]["result"]["action"], "decline");
     }
 
+    /// `agents-form-elicitation` decision 15: a secret answer never reaches
+    /// a checkpoint, and the restored log reads it hidden.
+    #[test]
+    fn a_secret_answer_never_reaches_a_checkpoint() {
+        let mut agent = Agent::busy();
+        agent.feed(b"\n");
+        agent.feed(&line(
+            json!({"jsonrpc": "2.0", "id": "q", "method": "elicitation/create",
+                    "params": {"sessionId": "s1", "mode": "form", "message": "Your pin?",
+                               "requestedSchema": {"type": "object", "properties": {
+                                   "pin": {"type": "string", "_meta": {"codex": {"isSecret": true}}}}}}}),
+        ));
+        let entry = agent
+            .s
+            .rpc
+            .asked(crate::acp::rpc::Ask::Question)
+            .map(|(entry, _)| entry)
+            .next()
+            .expect("a question");
+        let mut values = std::collections::BTreeMap::new();
+        values.insert("pin".to_owned(), json!("hunter2"));
+        let out = step(
+            &mut agent.s,
+            Input::Command(Command::Reply {
+                entry,
+                reply: brindle_remote_protocol::client::Reply::Submit { values },
+            }),
+            agent.now,
+        );
+        assert_eq!(out.reply, Some(Ok(())));
+        assert_eq!(sent(&out.stdin)[0]["result"]["content"], json!({"pin": "hunter2"}));
+        let bytes = encode(&agent.s).expect("it fits").bytes;
+        assert!(!bytes.windows(7).any(|window| window == b"hunter2"));
+        let restored = agent.round_trip();
+        let Some(brindle_transcript::Entry::Question { outcome, .. }) = restored.transcript.entry(entry) else {
+            panic!("no question");
+        };
+        assert_eq!(
+            *outcome,
+            Some(brindle_transcript::QuestionOutcome::Answered {
+                values: [("pin".to_owned(), brindle_transcript::FormValue::Hidden)].into_iter().collect()
+            })
+        );
+    }
+
     /// `agents-form-elicitation` task 2.7: the agent's own turn rides in
     /// the log, so a checkpoint taken while it runs restores it running,
     /// and the agent's later `idle` ends it.

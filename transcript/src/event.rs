@@ -1272,7 +1272,8 @@ pub struct Form {
 
 /// One field of a form, by the key its answer is sent under. Its kind's
 /// tag and bounds sit beside the key in the encoding (`kind`); `required`
-/// is left out when false, the title and description when unset.
+/// and `secret` are left out when false, the title and description when
+/// unset.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Field {
     pub key: String,
@@ -1282,6 +1283,11 @@ pub struct Field {
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub required: bool,
+    /// Marked secret by the agent (Codex's `isSecret`, decision 15): drawn
+    /// masked, and its answer, with its "Other" answer, recorded
+    /// [`FormValue::Hidden`].
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub secret: bool,
     #[serde(flatten)]
     pub kind: FieldKind,
 }
@@ -1403,11 +1409,15 @@ pub enum FormValue {
     Integer(i64),
     Boolean(bool),
     Many(Vec<String>),
+    /// A secret field's answer (decision 15), recorded with no value: the
+    /// value went to the agent and nowhere else.
+    Hidden,
 }
 
 impl FormValue {
     /// The value as the agent reads it: a plain JSON string, number,
-    /// boolean or array of strings.
+    /// boolean or array of strings; `null` for a hidden one, which holds
+    /// nothing to send (the core sends a secret answer before hiding it).
     pub fn to_json(&self) -> serde_json::Value {
         match self {
             Self::Text(text) => serde_json::Value::String(text.clone()),
@@ -1417,12 +1427,14 @@ impl FormValue {
             Self::Many(values) => {
                 serde_json::Value::Array(values.iter().cloned().map(serde_json::Value::String).collect())
             }
+            Self::Hidden => serde_json::Value::Null,
         }
     }
 }
 
 /// How a question ended. Only an answer carries values, every one sent in
-/// full, by key; nothing but the outcome says a question was skipped,
+/// full, by key, but a secret field's, which is hidden (decision 15);
+/// nothing but the outcome says a question was skipped,
 /// cancelled (the turn's cancel, the cap, a trim, the agent's end or a
 /// fault) or withdrawn by the agent (`$/cancel_request`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3121,6 +3133,7 @@ mod tests {
                     title: None,
                     description: None,
                     required: true,
+                    secret: false,
                     kind: FieldKind::Text {
                         format: Some(TextFormat::DateTime),
                         min_length: None,
@@ -3189,6 +3202,7 @@ mod tests {
                             title: None,
                             description: None,
                             required: false,
+                            secret: false,
                             kind: FieldKind::Number {
                                 minimum: Some(number.clone()),
                                 maximum: Some(number.clone()),

@@ -194,6 +194,7 @@ fn form_of(asked: AskedForm) -> Result<(String, Form), Why> {
             description,
             kind,
             custom,
+            secret,
         } = match property {
             AskedProperty::Known(known) => known,
             AskedProperty::Unknown { kind } => {
@@ -219,6 +220,7 @@ fn form_of(asked: AskedForm) -> Result<(String, Form), Why> {
             key,
             title,
             description,
+            secret,
             kind,
         });
     }
@@ -405,34 +407,39 @@ fn choices_of(choices: Vec<Choice>, name: &str) -> Result<Vec<Choice>, Why> {
 /// `fields` with each custom-answer field whose mark names a select of the
 /// form, not yet given one, folded into it as its "Other" answer, keeping
 /// its own key, title and description; the rest as they were, in order.
+/// A secret custom-answer field makes its select secret (decision 15), so
+/// its "Other" answer is hidden with the select's.
 fn folded(mut fields: Vec<Field>, marks: Vec<(usize, String)>) -> Vec<Field> {
     let mut gone = BTreeSet::new();
     for (index, question) in marks {
         let Some(select) = fields.iter().position(|field| field.key == question) else {
             continue;
         };
-        if select == index {
+        if select == index || gone.contains(&select) {
             continue;
         }
-        let (key, title, description) = {
+        let (key, title, description, secret) = {
             let custom = &fields[index];
             (
                 custom.key.clone(),
                 custom.title.clone().unwrap_or_else(|| "Other".to_owned()),
                 custom.description.clone(),
+                custom.secret,
             )
         };
-        let slot = match &mut fields[select].kind {
+        let select = &mut fields[select];
+        let slot = match &mut select.kind {
             FieldKind::Single { other, .. } | FieldKind::Multi { other, .. } => other,
             FieldKind::Text { .. }
             | FieldKind::Number { .. }
             | FieldKind::Integer { .. }
             | FieldKind::Boolean { .. } => continue,
         };
-        if slot.is_some() || gone.contains(&select) {
+        if slot.is_some() {
             continue;
         }
         *slot = Some(OtherAnswer { key, title, description });
+        select.secret |= secret;
         gone.insert(index);
     }
     fields
@@ -637,11 +644,14 @@ impl Step<'_> {
                     field: named(&field),
                     problem,
                 })?;
+                // A secret value goes to the agent and nowhere else: the
+                // log records it hidden (decision 15).
+                let recorded = form::recorded(form, values.clone());
                 let Some(answer) = self.s.rpc.answer_question(entry, Answer::Accept(&values)) else {
                     return Err(Refused::AlreadyReplied { entry });
                 };
                 self.out.stdin.extend(answer);
-                QuestionOutcome::Answered { values }
+                QuestionOutcome::Answered { values: recorded }
             }
             Reply::Skip => {
                 let Some(answer) = self.s.rpc.answer_question(entry, Answer::Decline) else {
@@ -1202,6 +1212,65 @@ mod tests {
         );
     }
 
+    /// Codex's secret question (decision 15): the select and its note both
+    /// marked `isSecret`, as Codex sends them.
+    fn secret_params() -> Value {
+        form_params(
+            json!({
+                "fruit": {"type": "string", "title": "Fruit", "oneOf": [{"const": "Apples", "title": "Apples"}],
+                          "_meta": {"codex": {"isOther": true, "isSecret": true}}},
+                "fruit_note": {"type": "string", "title": "Additional answer or note",
+                               "_meta": {"codex": {"questionId": "fruit", "role": "user_note", "isSecret": true},
+                                         "_askUserQuestionCustomAnswer": true,
+                                         "jetbrains": {"air": {"customAnswer": true}}}},
+                "pin": {"type": "string", "_meta": {"codex": {"isSecret": true}}},
+                "name": {"type": "string", "_meta": {"codex": {"isSecret": false}}}
+            }),
+            &[],
+        )
+    }
+
+    #[test]
+    fn a_field_codex_marks_secret_is_shown_secret_with_its_note_folded_in() {
+        let form = shown_form(secret_params());
+        let secret: Vec<(&str, bool)> = form.fields.iter().map(|field| (field.key.as_str(), field.secret)).collect();
+        assert_eq!(secret, [("fruit", true), ("pin", true), ("name", false)]);
+        assert!(matches!(&form.fields[0].kind, FieldKind::Single { other: Some(other), .. } if other.key == "fruit_note"));
+    }
+
+    /// Decision 15: a secret answer goes to the agent whole and nowhere
+    /// else: the event, the log, and so every replay and page, hold it
+    /// hidden.
+    #[test]
+    fn a_secret_answer_is_sent_to_the_agent_and_recorded_hidden() {
+        let mut agent = Agent::ready();
+        agent.turn("one");
+        let entry = ask_form(&mut agent, json!(1), secret_params());
+        let out = agent.cmd(Command::Reply {
+            entry,
+            reply: submit(json!({"fruit_note": "quinces", "pin": "hunter2", "name": "Ada"})),
+        });
+        assert_eq!(out.reply, Some(Ok(())));
+        assert_eq!(
+            agent.sent.last().expect("an answer")["result"]["content"],
+            json!({"fruit_note": "quinces", "pin": "hunter2", "name": "Ada"})
+        );
+        let recorded = Some(QuestionOutcome::Answered {
+            values: BTreeMap::from([
+                ("fruit_note".to_owned(), FormValue::Hidden),
+                ("pin".to_owned(), FormValue::Hidden),
+                ("name".to_owned(), FormValue::Text("Ada".into())),
+            ]),
+        });
+        assert_eq!(outcome(&agent, entry), recorded);
+        for event in &out.events {
+            let encoded = serde_json::to_string(event).expect("it encodes");
+            assert!(!encoded.contains("hunter2") && !encoded.contains("quinces"), "{encoded}");
+        }
+        let log = serde_json::to_string(&agent.entries()).expect("it encodes");
+        assert!(!log.contains("hunter2") && !log.contains("quinces"));
+    }
+
     #[test]
     fn a_reply_is_refused_saying_why() {
         let mut agent = Agent::ready();
@@ -1353,11 +1422,25 @@ mod tests {
 
     // --- the captures (task 2.8) ----------------------------------------
 
-    /// The capture named `name` in the decoder's elicitation list.
+    /// The elicitation captures (task 1.1), the decoder's list again: the
+    /// reducer names no version's module (`ports R14`).
+    const CAPTURES: [(&str, &[u8]); 8] = [
+        ("single", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-elicitation-single.log")),
+        ("multi", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-elicitation-multi.log")),
+        ("two", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-elicitation-two.log")),
+        ("codex-plan", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-elicitation-codex-plan.log")),
+        ("codex-default", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-elicitation-codex-default.log")),
+        ("late-cancel", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-elicitation-late-cancel.log")),
+        ("late-prompt", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-elicitation-late-prompt.log")),
+        ("two-forms", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-elicitation-two-forms.log")),
+    ];
+
+    /// The capture `elicitation-<name>`.
     fn capture(name: &str) -> &'static [u8] {
-        crate::acp::v1::decode::tests::ELICITATION_CAPTURES
+        let name = name.strip_prefix("elicitation-").unwrap_or(name);
+        CAPTURES
             .iter()
-            .find(|(capture, _)| capture.ends_with(name))
+            .find(|(capture, _)| *capture == name)
             .map(|(_, log)| *log)
             .unwrap_or_else(|| panic!("no capture {name}"))
     }

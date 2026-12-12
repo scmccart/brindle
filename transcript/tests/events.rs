@@ -76,7 +76,7 @@ forms!(agent_turn_form, AGENT_TURN_FORMS, AgentTurn, "AgentTurn::": Idle, Runnin
 forms!(field_kind_form, FIELD_KIND_FORMS, FieldKind, "FieldKind::":
     Text, Number, Integer, Boolean, Single, Multi);
 forms!(text_format_form, TEXT_FORMAT_FORMS, TextFormat, "TextFormat::": Email, Uri, Date, DateTime);
-forms!(form_value_form, FORM_VALUE_FORMS, FormValue, "FormValue::": Text, Number, Integer, Boolean, Many);
+forms!(form_value_form, FORM_VALUE_FORMS, FormValue, "FormValue::": Text, Number, Integer, Boolean, Many, Hidden);
 forms!(question_outcome_form, QUESTION_OUTCOME_FORMS, QuestionOutcome, "QuestionOutcome::":
     Answered, Skipped, Cancelled, Withdrawn);
 forms!(message_phase_form, MESSAGE_PHASE_FORMS, MessagePhase, "MessagePhase::": Commentary, FinalAnswer);
@@ -1699,7 +1699,37 @@ fn fixtures() -> Vec<(&'static str, Event)> {
         ),
         ("replied-answered", Event::Replied { id: id(7), outcome: question_answer() }),
         ("replied-withdrawn", Event::Replied { id: id(7), outcome: QuestionOutcome::Withdrawn }),
+        // Codex's secret answers (OpenSpec change `agents-form-elicitation`,
+        // decision 15): a field marked secret, and its answer hidden.
+        (
+            "added-question-secret",
+            added(
+                9,
+                Entry::Question {
+                    call: None,
+                    message: "Your token?".into(),
+                    form: Form {
+                        title: None,
+                        description: None,
+                        fields: vec![Field {
+                            secret: true,
+                            required: true,
+                            ..text_field("token", None)
+                        }],
+                    },
+                    outcome: Some(hidden_answer()),
+                },
+            ),
+        ),
+        ("replied-hidden", Event::Replied { id: id(9), outcome: hidden_answer() }),
     ]
+}
+
+/// An answer to a secret field, hidden.
+fn hidden_answer() -> QuestionOutcome {
+    QuestionOutcome::Answered {
+        values: BTreeMap::from([("token".into(), FormValue::Hidden)]),
+    }
 }
 
 /// A text field `key` of `format`, optional, with no bounds.
@@ -1709,6 +1739,7 @@ fn text_field(key: &str, format: Option<TextFormat>) -> Field {
         title: None,
         description: None,
         required: false,
+        secret: false,
         kind: FieldKind::Text {
             format,
             min_length: None,
@@ -1743,6 +1774,7 @@ fn question(call: Option<&str>, outcome: Option<QuestionOutcome>) -> Entry {
                     title: Some("Email".into()),
                     description: Some("Where to send the report".into()),
                     required: true,
+                    secret: false,
                     kind: FieldKind::Text {
                         format: Some(TextFormat::Email),
                         min_length: Some(3),
@@ -1756,6 +1788,7 @@ fn question(call: Option<&str>, outcome: Option<QuestionOutcome>) -> Entry {
                     title: None,
                     description: None,
                     required: false,
+                    secret: false,
                     kind: FieldKind::Number {
                         minimum: serde_json::Number::from_f64(-0.5),
                         maximum: Some(serde_json::Number::from(100)),
@@ -1767,6 +1800,7 @@ fn question(call: Option<&str>, outcome: Option<QuestionOutcome>) -> Entry {
                     title: Some("Workers".into()),
                     description: None,
                     required: false,
+                    secret: false,
                     kind: FieldKind::Integer {
                         minimum: Some(1),
                         maximum: Some(10),
@@ -1778,6 +1812,7 @@ fn question(call: Option<&str>, outcome: Option<QuestionOutcome>) -> Entry {
                     title: Some("Write tests".into()),
                     description: None,
                     required: false,
+                    secret: false,
                     kind: FieldKind::Boolean { default: Some(true) },
                 },
                 Field {
@@ -1785,6 +1820,7 @@ fn question(call: Option<&str>, outcome: Option<QuestionOutcome>) -> Entry {
                     title: Some("Database".into()),
                     description: None,
                     required: true,
+                    secret: false,
                     kind: FieldKind::Single {
                         choices: vec![
                             form_choice("PostgreSQL", "PostgreSQL", Some("```sql\nselect 1;\n```")),
@@ -1803,6 +1839,7 @@ fn question(call: Option<&str>, outcome: Option<QuestionOutcome>) -> Entry {
                     title: Some("Features".into()),
                     description: None,
                     required: false,
+                    secret: false,
                     kind: FieldKind::Multi {
                         choices: vec![
                             form_choice("auth", "Auth", None),

@@ -178,6 +178,7 @@ pub(crate) fn form(rng: &mut XorShift) -> Form {
                 title: rng.chance(2).then(|| short_text(rng)),
                 description: rng.chance(3).then(|| short_text(rng)),
                 required: rng.chance(2),
+                secret: rng.chance(4),
                 kind: field_kind(rng),
             })
             .collect(),
@@ -185,11 +186,12 @@ pub(crate) fn form(rng: &mut XorShift) -> Form {
 }
 
 fn form_value(rng: &mut XorShift) -> FormValue {
-    match rng.below(5) {
+    match rng.below(6) {
         0 => FormValue::Text(text(rng)),
         1 => FormValue::Number(number(rng)),
         2 => FormValue::Integer(rng.next() as i64),
         3 => FormValue::Boolean(rng.chance(2)),
+        4 => FormValue::Hidden,
         _ => FormValue::Many((0..rng.below(3)).map(|_| short_text(rng)).collect()),
     }
 }
