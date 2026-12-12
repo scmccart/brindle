@@ -3,7 +3,7 @@
 **Depends on:** nothing unbuilt. It builds on the permission flow as it is on main (`agents-sessions`, `agents-process-lifecycle`, `agents-event-bounds`, `agents-zone-attention`).
 **Next:** `agents-url-elicitation` (proposal only) reuses this change's card, entry and message for ACP's URL mode. `agents-acp-v2` declares the same capability on v2 when it lands.
 
-**Status: designed (2026-12-12).** The user's decisions of 2026-12-12 are the design; its open questions are settled and its gaps G27, G28 and G29 are approved.
+**Status: designed (2026-12-12), captures taken.** The user's decisions of 2026-12-12 are the design, its gaps G27, G28 and G29 are approved, and the captures (task 1.1) added the agent's own turn after a late answer. One question is open: how Codex's secret answers are kept (design, Open Questions).
 
 ## Why
 
@@ -17,6 +17,7 @@ Brindle answers every ACP `elicitation/create` with `-32601` and declares no `el
 - A new transcript entry (a question: the form, and once answered its outcome with the values given in full) and a new client message (`AGENT_REPLY`) carry it, amending the unreleased client protocol 4 and the checkpoint format in place.
 - The agent zone shows a waiting form as an inline card in its tool call's place (else at the conversation's end) with Submit and Skip, per-field errors, option previews beside the options, and Claude's and Codex's "Other" answers as a last choice with an inline text box. Once answered it collapses to a summary row. The zone shows `blocked` as for a permission, and a desktop notification says the agent needs an answer.
 - Stopping the turn, the agent withdrawing the request, a trim past the cap or the agent's exit answer a waiting form `cancel`, shown as "Cancelled" or "No longer needed".
+- Codex's default-mode question outlives the prompt that asked it, and a late answer makes Codex run a turn of its own with no prompt out. The server keeps that "agent's own turn" from Codex's `threadStatus`, and the zone shows it as the agent working: a prompt sent meanwhile waits in the queue, Stop sends `session/cancel`, and its end gives a turn's attention and notification. `agents-air-background-work` later drives the same state from Claude's autonomous turn.
 
 ## Capabilities
 
@@ -26,14 +27,14 @@ None: forms are part of the agent session and zone capabilities that hold permis
 
 ### Modified Capabilities
 
-- `agent-sessions`: the requirement that answers every agent request (elicitation is no longer refused whole); new requirements for form elicitations: the declared capability, what forms are shown and declined, how they wait and are answered, cancelled and withdrawn, their bounds, the transcript entry, and their survival across restarts and upgrades; the session list's and the turn's `blocked` cover a waiting form.
-- `agent-zones`: the question card, its fields, previews and "Other" answers, Submit and Skip, the summary row, the keyboard path, the prompt input while a form waits, and the zone's status.
-- `desktop-notifications`: an agent waiting on a form raises the "needs an answer" notification.
+- `agent-sessions`: the requirement that answers every agent request (elicitation is no longer refused whole); new requirements for form elicitations: the declared capability, what forms are shown and declined, how they wait and are answered, cancelled and withdrawn, their bounds, the transcript entry, and their survival across restarts and upgrades; the session list's and the turn's `blocked` cover a waiting form; the agent's own turn, a prompt during it, and cancelling it.
+- `agent-zones`: the question card, its fields, previews and "Other" answers, Submit and Skip, the summary row, the keyboard path, the prompt input while a form waits, the zone's status, and the working row and stop button during the agent's own turn.
+- `desktop-notifications`: an agent waiting on a form raises the "needs an answer" notification, and the agent's own turn ending notifies as a turn does.
 - `ui-components`: Field's label, description and set; a radio group's option preview and an "Other" choice with an inline input (both gaps to approve).
 
 ## Impact
 
-- `brindle-transcript`: a new entry kind and event, the form's types, and the pure answer check both sides use.
+- `brindle-transcript`: a new entry kind and event, the form's types, the pure answer check both sides use, and the agent's own turn (`AgentTurn`, `Event::AgentTurn`).
 - `brindle-remote-protocol`: `AGENT_REPLY` (client message 77) in protocol 4.
 - `brindle-remote-agent`: `acp/forms.rs`, `acp/v1/{decode, encode}.rs`, a new `acp/reduce/question.rs`, `acp/rpc.rs`, `acp/limits.rs`, `acp/checkpoint/`, the core's policy and the fake ACP agent.
 - `brindle`: `src/server/client/`, `src/agent/model/`, the agent view, the dump, desktop notifications.

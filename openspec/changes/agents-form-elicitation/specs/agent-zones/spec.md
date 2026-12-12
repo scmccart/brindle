@@ -14,7 +14,7 @@ An agent zone SHALL NOT answer a permission request or a question on its own, by
 - **THEN** the typed text goes on into the prompt input, and the question stays waiting
 
 ### Requirement: Keyboard path through an agent zone
-An agent zone SHALL be operable from the keyboard alone. Tab and shift-tab SHALL move focus among the prompt input, the queue row's buttons while it shows, the login row's method group and its `Log in` button, or its "Cancel login" button while a login runs, the buttons of pending permission rows, waiting question cards' controls, and the stop button while a turn runs, in that order and wrapping, and SHALL NOT leave the zone. Keyboard focus SHALL go to the prompt input when the zone is focused.
+An agent zone SHALL be operable from the keyboard alone. Tab and shift-tab SHALL move focus among the prompt input, the queue row's buttons while it shows, the login row's method group and its `Log in` button, or its "Cancel login" button while a login runs, the buttons of pending permission rows, waiting question cards' controls, and the stop button while it shows, in that order and wrapping, and SHALL NOT leave the zone. Keyboard focus SHALL go to the prompt input when the zone is focused.
 
 #### Scenario: Back to the prompt
 - **WHEN** focus is on a permission row's last button and the user presses tab with no turn's stop button shown
@@ -29,7 +29,7 @@ An agent zone SHALL be operable from the keyboard alone. Tab and shift-tab SHALL
 - **THEN** tab puts focus on the single-select, tab again on the text field, then on `Skip`, then on `Submit` when it is enabled
 
 ### Requirement: Agent zone status
-An agent zone SHALL hold its session's activity as a status: `working` (starting, logging in, a turn running), `blocked` (a permission or a question waiting), `done` (a turn ended normally), `error` (a turn ended for a refusal or a limit, or failed; the agent needs a login, failed or exited) or `idle` (a cancelled turn included). The zone header's and tab's dots SHALL show it as a program status record's state.
+An agent zone SHALL hold its session's activity as a status: `working` (starting, logging in, a turn or the agent's own turn running), `blocked` (a permission or a question waiting), `done` (a turn ended normally, the agent's own included), `error` (a turn ended for a refusal or a limit, or failed; the agent needs a login, failed or exited) or `idle` (a cancelled or stopped turn included). The zone header's and tab's dots SHALL show it as a program status record's state.
 
 #### Scenario: Blocked in a background tab
 - **WHEN** an agent in a background tab asks permission
@@ -46,6 +46,10 @@ An agent zone SHALL hold its session's activity as a status: `working` (starting
 #### Scenario: Logging in is working
 - **WHEN** the user chooses a login method and the agent hasn't answered yet
 - **THEN** the zone's status is `working`
+
+#### Scenario: The agent's own turn
+- **WHEN** the agent runs a turn of its own after a late answer, then reports itself idle
+- **THEN** the zone's status is `working`, then `done`
 
 ### Requirement: The working row
 While an agent zone's turn is working, its conversation SHALL show a muted status row that isn't an entry and isn't copied: `Working…`, and `Stopping…` while a cancel is under way. It SHALL end the conversation, unless it is a step group's summary line (requirement "The working row in a step group"). The row SHALL NOT end the conversation while the turn waits on a permission or a question, and SHALL go when the turn ends or fails. Its text SHALL shimmer while it shows.
@@ -74,7 +78,25 @@ While an agent zone's turn is working, its conversation SHALL show a muted statu
 - **WHEN** the agent ends the turn
 - **THEN** the conversation has no working row, and no summary line reads `Working…`
 
+### Requirement: Stopping a turn
+While a turn or the agent's own turn runs, the prompt input's send button SHALL become a stop button. The stop button, escape in the prompt input and the `agent_cancel` action SHALL cancel the turn, or stop the agent's own turn. With neither running they SHALL do nothing.
+
+#### Scenario: Stop
+- **WHEN** a turn is running and the user presses escape in the prompt input
+- **THEN** the turn ends as cancelled, and the send button comes back
+
+#### Scenario: Stop the agent's own turn
+- **WHEN** the agent runs a turn of its own and the user presses the stop button
+- **THEN** the row reads `Stopping…` until the agent reports itself idle, then the send button comes back and the zone's status is `idle`
+
 ## ADDED Requirements
+
+### Requirement: The working row during the agent's own turn
+While the agent runs a turn of its own, the conversation SHALL end with the working row reading `<profile name> is working`, shimmering as the turn's does, and `Stopping…` once the user stops it, until it ends. The row SHALL NOT show while a permission or a question waits.
+
+#### Scenario: The agent's own turn
+- **WHEN** the agent of profile `Codex` runs a turn of its own after a late answer
+- **THEN** the conversation ends with the row `Codex is working`, and the row goes when the agent reports itself idle
 
 ### Requirement: Question cards
 A waiting question SHALL be shown as a card in the conversation: the agent's message as its title, its fields, and `Skip` and `Submit` buttons. When the question names a tool call, the card SHALL stand in that call's place and the call's line SHALL NOT be shown; otherwise the card SHALL come at the conversation's end.
@@ -158,11 +180,15 @@ A select with a custom-answer field SHALL show `Other` as its last option with a
 - **THEN** the agent receives the custom field's value `Redis` and no value for the select, and the summary row reads the select's title with `Redis`
 
 ### Requirement: The prompt input while a question waits
-While a question waits, the prompt input SHALL stay usable, and its placeholder SHALL say that a message sent now waits until the question is answered. A prompt sent then SHALL be queued as during any turn, and the queue row SHALL say it is sent after the question is answered.
+While a question waits, the prompt input SHALL stay usable. While a question waits and a turn or the agent's own turn runs, the placeholder SHALL say that a message sent now waits until the question is answered, a prompt sent then SHALL be queued as during any turn, and the queue row SHALL say it is sent after the question is answered. A question still waiting after its turn ended SHALL leave the usual placeholder, and a prompt sent then SHALL go to the agent at once.
 
 #### Scenario: A message while a question waits
-- **WHEN** a question waits, nothing is queued, and the user types `use sqlite` and presses enter
+- **WHEN** a question waits during a turn, nothing is queued, and the user types `use sqlite` and presses enter
 - **THEN** `use sqlite` is queued, and the queue row says it waits for the question to be answered
+
+#### Scenario: A question that outlived its turn
+- **WHEN** a question waits after the agent ended its turn, and the user types `use sqlite` and presses enter
+- **THEN** the placeholder was the usual one, and `use sqlite` is sent to the agent at once
 
 ### Requirement: Questions in step groups
 A question SHALL be a step of a step group, as a permission request is. A group holding a waiting question SHALL be open whatever the user chose.
