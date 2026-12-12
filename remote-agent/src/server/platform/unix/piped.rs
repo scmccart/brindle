@@ -21,6 +21,8 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use brindle_term_core::shell_integration::PathStyle;
+
 use super::super::piped::{Fallback, agent_dir};
 use super::event_loop::Source;
 use super::pty::Program;
@@ -34,16 +36,21 @@ pub struct PipeCommand<'a> {
     pub env: &'a BTreeMap<String, String>,
 }
 
+/// How this host writes an agent's directory, which the core gives the
+/// agent and its list filter compares in (OpenSpec change
+/// `directory-normalization`, decision 3). The same item on every
+/// platform (`ports R5`).
+pub const DIRECTORY_STYLE: PathStyle = PathStyle::Posix;
+
 /// The absolute directory an agent session asking for `cwd`, with the
-/// environment `env`, works in (`piped::agent_dir`): `~` is the
-/// environment's home ([`crate::pty::home_dir`], as for a PTY session), and
-/// with neither a usable directory nor a home it is the core's own
-/// directory.
+/// environment `env`, works in (`piped::agent_dir`, in
+/// [`DIRECTORY_STYLE`]'s normal form): `~` is the environment's home
+/// ([`crate::pty::home_dir`], as for a PTY session), and with neither a
+/// usable directory nor a home it is the core's own directory.
 pub fn agent_directory(cwd: Option<&str>, env: &BTreeMap<String, String>) -> String {
     let home = home_dir(env);
-    agent_dir(cwd, home.as_deref(), Fallback::Home, Path::is_absolute, Path::is_dir)
-        .or_else(|| std::env::current_dir().ok())
-        .map(|dir| dir.to_string_lossy().into_owned())
+    agent_dir(cwd, home.as_deref(), Fallback::Home, DIRECTORY_STYLE, Path::is_absolute, Path::is_dir)
+        .or_else(|| std::env::current_dir().ok().map(|dir| dir.to_string_lossy().into_owned()))
         .unwrap_or_else(|| "/".to_owned())
 }
 
@@ -59,8 +66,7 @@ pub fn agent_home(env: &BTreeMap<String, String>) -> Option<std::path::PathBuf> 
 /// (`Fallback::Refuse`, for `SPAWN_AGENT`'s `cwd_required`).
 pub fn required_directory(cwd: Option<&str>, env: &BTreeMap<String, String>) -> Option<String> {
     let home = home_dir(env);
-    agent_dir(cwd, home.as_deref(), Fallback::Refuse, Path::is_absolute, Path::is_dir)
-        .map(|dir| dir.to_string_lossy().into_owned())
+    agent_dir(cwd, home.as_deref(), Fallback::Refuse, DIRECTORY_STYLE, Path::is_absolute, Path::is_dir)
 }
 
 /// The holder's ends of a program's three pipes, non-blocking.

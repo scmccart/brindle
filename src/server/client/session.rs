@@ -2231,7 +2231,11 @@ mod tests {
             retitle: false,
             details: Default::default(),
         };
-        let request = crate::agent::spawn::continuing(agent_request(), &conversation);
+        let request = crate::agent::spawn::continuing(
+            agent_request(),
+            &conversation,
+            brindle_term_core::shell_integration::PathStyle::Posix,
+        );
         let (sink, _feed) = AgentSink::with_fault(None);
         let session = Session::start_agent_with(move || Ok(starting), request, Box::new(sink));
         let ToCore::SpawnAgent(spawn) = recv(&core) else { panic!("not SPAWN_AGENT") };
@@ -2263,7 +2267,8 @@ mod tests {
         let starting = connection.clone();
         let text = "[[profiles]]\nname = \"Fake\"\ntype = \"agent\"\ncommand = \"fake-agent\"\nterminals = false\n";
         let profile = crate::config::Config::parse(text).unwrap().config.profiles.remove(0);
-        let request = agent_spawn_request(&profile, &Host::Local, None, &OpenedBy::Window, Vec::new(), None, false);
+        let local = crate::terminal::process::LOCAL_PATH_STYLE;
+        let request = agent_spawn_request(&profile, &Host::Local, None, &OpenedBy::Window, Vec::new(), None, false, local);
         let restart = request.clone().restart();
         let (sink, _feed) = AgentSink::with_fault(None);
         let session = Session::start_agent_with(move || Ok(starting), request, Box::new(sink));

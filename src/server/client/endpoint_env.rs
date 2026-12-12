@@ -485,7 +485,8 @@ mod tests {
                     env = { MODEL = \"small\" }\nremote = { type = \"ssh\", host = \"A8\" }\n";
         let profile = Config::parse(text).unwrap().config.profiles.remove(0);
         let host = Host::Remote(profile.remote.clone().expect("a remote profile"));
-        let request = agent_spawn_request(&profile, &host, None, &OpenedBy::Window, Vec::new(), None, false);
+        let local = brindle_term_core::shell_integration::PathStyle::Posix;
+        let request = agent_spawn_request(&profile, &host, None, &OpenedBy::Window, Vec::new(), None, false, local);
         let again = request.clone().restart();
         for login in [captured(), Login::Failed("why".into()), Login::NotAsked] {
             let endpoint = endpoint(login);

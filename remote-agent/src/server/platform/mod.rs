@@ -14,7 +14,10 @@
 //!   (`Piped`, its three streams, `PipeCommand` and `spawn_piped`,
 //!   re-exported at this module's top, since `piped` here names the
 //!   neutral module below), sharing `pty`'s `Program` and `Group` (on
-//!   Windows a pipe session's group is its job);
+//!   Windows a pipe session's group is its job), with `agent_directory`,
+//!   `required_directory` and `DIRECTORY_STYLE`, the
+//!   `brindle_term_core` path style an agent's directory is written and
+//!   compared in;
 //! - `dir`: finding and securing the server directory;
 //! - `sys`: the running binary and random numbers;
 //! - `store`: the attachment store's files (OpenSpec change
@@ -25,7 +28,10 @@
 //!   OpenSpec change `agents-file-mentions`), links not followed, names
 //!   that aren't UTF-8 left out, and on Windows the hidden attribute; and
 //!   one directory's folders for a directory lookup ([`Folders`], change
-//!   `agents-directory-picker`), links to directories counted;
+//!   `agents-directory-picker`), links to directories counted; and
+//!   `open_regular`, an ignore file opened only when it is a regular file,
+//!   never through a link and never waiting (change
+//!   `agents-file-mentions-ignore-files`);
 //! - `PATH_STYLE` ([`PathStyle`]) and `home_directory`: how this host writes
 //!   its paths, and the user's home directory there.
 //!

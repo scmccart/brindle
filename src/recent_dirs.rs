@@ -12,13 +12,15 @@
 //! only in where they keep attached text share one; hosts are kept most
 //! recently used first, each with its directories most recent first. A
 //! directory is the host's own text of it, so a Windows path is kept as a
-//! Windows path wherever Brindle runs. Two are the same when they differ
-//! only by a trailing separator, and on the Windows style by case.
+//! Windows path wherever Brindle runs. Each is kept in its host's normal
+//! form, and two are the same when `brindle_term_core::directory::same_dir`
+//! says so (OpenSpec change `directory-normalization`).
 
 use serde::{Deserialize, Serialize};
 
 use crate::server::Host;
 use crate::session::RecordedRemote;
+use brindle_term_core::directory::{normal_dir, same_dir};
 use brindle_term_core::shell_integration::PathStyle;
 
 /// The file's format version; a later one is left alone ([`RecentLoad::Newer`]).
@@ -55,43 +57,13 @@ pub enum RecentLoad {
     Newer(u32),
 }
 
-/// `path` without trailing separators, except those of a root.
-fn trimmed(path: &str, style: PathStyle) -> &str {
-    let is_sep = |c: char| match style {
-        PathStyle::Posix => c == '/',
-        PathStyle::Windows => c == '/' || c == '\\',
-    };
-    let mut end = path.len();
-    while let Some(before) = path[..end].strip_suffix(is_sep) {
-        let root = match style {
-            PathStyle::Posix => before.is_empty(),
-            PathStyle::Windows => before.len() == 2 && before.ends_with(':'),
-        };
-        if root {
-            break;
-        }
-        end = before.len();
-    }
-    &path[..end]
-}
-
-/// Whether `a` and `b` name the same directory in `style`.
-fn same(a: &str, b: &str, style: PathStyle) -> bool {
-    let (a, b) = (trimmed(a, style), trimmed(b, style));
-    match style {
-        PathStyle::Posix => a == b,
-        PathStyle::Windows => {
-            let fold = |path: &str| path.to_lowercase().replace('\\', "/");
-            fold(a) == fold(b)
-        }
-    }
-}
-
 impl RecentDirs {
     /// `dir` was an agent zone's directory on `host`, whose paths are in
-    /// `style`: it goes first, an equal one removed, the list kept to
-    /// [`MAX_DIRS`] and the hosts to [`MAX_HOSTS`]. True when the list
-    /// changed, so it is worth saving.
+    /// `style`: it goes first in the host's normal form ([`normal_dir`],
+    /// OpenSpec change `directory-normalization`), one that is the same
+    /// directory ([`same_dir`]) removed, the list kept to [`MAX_DIRS`] and
+    /// the hosts to [`MAX_HOSTS`]. True when the list changed, so it is
+    /// worth saving.
     pub fn record(&mut self, host: &Host, dir: &str, style: PathStyle) -> bool {
         if dir.is_empty() {
             return false;
@@ -101,8 +73,8 @@ impl RecentDirs {
             Some(at) => self.hosts.remove(at),
             None => HostDirs { host: host.clone(), dirs: Vec::new() },
         };
-        entry.dirs.retain(|known| !same(known, dir, style));
-        entry.dirs.insert(0, dir.to_string());
+        entry.dirs.retain(|known| !same_dir(known, dir, style));
+        entry.dirs.insert(0, normal_dir(dir, style));
         entry.dirs.truncate(MAX_DIRS);
         self.hosts.insert(0, entry);
         self.hosts.truncate(MAX_HOSTS);
@@ -117,7 +89,7 @@ impl RecentDirs {
         };
         let entry = &mut self.hosts[at];
         let before = entry.dirs.len();
-        entry.dirs.retain(|known| !same(known, dir, style));
+        entry.dirs.retain(|known| !same_dir(known, dir, style));
         let removed = entry.dirs.len() != before;
         if entry.dirs.is_empty() {
             self.hosts.remove(at);
@@ -130,8 +102,12 @@ impl RecentDirs {
         self.hosts.iter().find(|entry| entry.host == *host).map_or(&[], |entry| entry.dirs.as_slice())
     }
 
-    /// Reads the file's text.
-    pub fn parse(text: &str) -> RecentLoad {
+    /// Reads the file's text, written by this machine, whose paths are in
+    /// `local` (the shell's `LOCAL_PATH_STYLE`). Each directory is read in
+    /// its host's normal form (a remote's is POSIX), the first of two that
+    /// are one kept, so a file an earlier build wrote converges with no
+    /// change to its format.
+    pub fn parse(text: &str, local: PathStyle) -> RecentLoad {
         #[derive(Deserialize)]
         struct Version {
             version: Option<u32>,
@@ -161,17 +137,13 @@ impl RecentDirs {
             if read.hosts.iter().any(|known| known.host == host) {
                 continue;
             }
-            // The style is the host's own: a remote is POSIX, and a local
-            // list is compared as written, a Windows path by its case only
-            // through `record`.
-            let style = match host {
-                Host::Local if entry.dirs.iter().any(|dir| dir.contains('\\')) => PathStyle::Windows,
-                Host::Local | Host::Remote(_) => PathStyle::Posix,
-            };
+            // The style is the host's own: this machine's, or a remote's,
+            // which is POSIX.
+            let style = host.path_style(local);
             let mut dirs: Vec<String> = Vec::new();
             for dir in entry.dirs {
-                if !dir.is_empty() && !dirs.iter().any(|known| same(known, &dir, style)) {
-                    dirs.push(dir);
+                if !dir.is_empty() && !dirs.iter().any(|known| same_dir(known, &dir, style)) {
+                    dirs.push(normal_dir(&dir, style));
                 }
             }
             dirs.truncate(MAX_DIRS);
@@ -263,10 +235,10 @@ mod tests {
         let mut recent = RecentDirs::default();
         recent.record(&Host::Local, "/a/b", POSIX);
         recent.record(&Host::Local, "/a/b/", POSIX);
-        assert_eq!(recent.for_host(&Host::Local), ["/a/b/"]);
+        assert_eq!(recent.for_host(&Host::Local), ["/a/b"]);
         recent.record(&Host::Local, "/", POSIX);
         recent.record(&Host::Local, "//", POSIX);
-        assert_eq!(recent.for_host(&Host::Local), ["//", "/a/b/"]);
+        assert_eq!(recent.for_host(&Host::Local), ["/", "/a/b"]);
     }
 
     #[test]
@@ -274,10 +246,10 @@ mod tests {
         let mut recent = RecentDirs::default();
         recent.record(&Host::Local, "C:\\Src\\App", WINDOWS);
         recent.record(&Host::Local, "c:\\src\\app\\", WINDOWS);
-        assert_eq!(recent.for_host(&Host::Local), ["c:\\src\\app\\"]);
+        assert_eq!(recent.for_host(&Host::Local), ["C:\\src\\app"]);
         recent.record(&Host::Local, "C:\\", WINDOWS);
         recent.record(&Host::Local, "c:/", WINDOWS);
-        assert_eq!(recent.for_host(&Host::Local), ["c:/", "c:\\src\\app\\"]);
+        assert_eq!(recent.for_host(&Host::Local), ["C:\\", "C:\\src\\app"]);
         // On POSIX case is part of the name.
         let mut posix = RecentDirs::default();
         posix.record(&Host::Local, "/Src", POSIX);
@@ -358,8 +330,8 @@ mod tests {
         recent.record(&container("dev"), "/work", POSIX);
         let text = recent.to_text().unwrap();
         assert!(text.starts_with("version = 1\n"), "{text}");
-        assert_eq!(RecentDirs::parse(&text), RecentLoad::Read(recent));
-        assert_eq!(RecentDirs::parse(&RecentDirs::default().to_text().unwrap()), RecentLoad::Read(RecentDirs::default()));
+        assert_eq!(RecentDirs::parse(&text, POSIX), RecentLoad::Read(recent));
+        assert_eq!(RecentDirs::parse(&RecentDirs::default().to_text().unwrap(), POSIX), RecentLoad::Read(RecentDirs::default()));
     }
 
     #[test]
@@ -367,16 +339,45 @@ mod tests {
         let mut recent = RecentDirs::default();
         recent.record(&Host::Local, "C:\\Src\\App", WINDOWS);
         let text = recent.to_text().unwrap();
-        assert_eq!(RecentDirs::parse(&text), RecentLoad::Read(recent));
+        assert_eq!(RecentDirs::parse(&text, WINDOWS), RecentLoad::Read(recent));
+    }
+
+    /// OpenSpec change `directory-normalization`: two spellings recorded
+    /// are one, in the normal form.
+    #[test]
+    fn two_spellings_of_a_windows_directory_are_recorded_once_in_its_normal_form() {
+        let mut recent = RecentDirs::default();
+        recent.record(&Host::Local, "C:/src/api", WINDOWS);
+        recent.record(&Host::Local, "c:\\src\\api\\", WINDOWS);
+        assert_eq!(recent.for_host(&Host::Local), ["C:\\src\\api"]);
+        assert!(recent.forget(&Host::Local, "/C:/SRC/api", WINDOWS));
+    }
+
+    /// A file an earlier build wrote reads in the normal form, the first of
+    /// two spellings kept and nothing else lost; a remote's stays POSIX,
+    /// and what is read writes back and reads the same.
+    #[test]
+    fn a_file_from_before_reads_each_directory_once_in_its_normal_form() {
+        let text = "version = 1\n\
+            [[hosts]]\ndirs = [\"C:/src/web\", \"D:\\\\x\", \"c:\\\\SRC\\\\web\", \"~\", \"C:/src/api/\"]\n\
+            [[hosts]]\ndirs = [\"/srv/app/\", \"/srv/App\", \"/srv/app\"]\n[hosts.remote]\ntype = \"ssh\"\nhost = \"A8\"\n";
+        let RecentLoad::Read(read) = RecentDirs::parse(text, WINDOWS) else { panic!("not read") };
+        assert_eq!(read.for_host(&Host::Local), ["C:\\src\\web", "D:\\x", "~", "C:\\src\\api"]);
+        assert_eq!(read.for_host(&ssh("A8")), ["/srv/app", "/srv/App"]);
+        let again = read.to_text().unwrap();
+        assert_eq!(RecentDirs::parse(&again, WINDOWS), RecentLoad::Read(read.clone()));
+        // On Linux the same local entries are POSIX directories.
+        let RecentLoad::Read(posix) = RecentDirs::parse(text, POSIX) else { panic!("not read") };
+        assert_eq!(posix.for_host(&Host::Local).len(), 5);
     }
 
     #[test]
     fn a_file_that_isnt_ours_is_bad_and_a_later_one_is_left_alone() {
         for text in ["not toml [", "hosts = []", "version = 0\n", "version = \"1\"\n", "version = 1\n[[hosts]]\ndirs = 3\n"] {
-            assert!(matches!(RecentDirs::parse(text), RecentLoad::Bad(_)), "{text:?}");
+            assert!(matches!(RecentDirs::parse(text, POSIX), RecentLoad::Bad(_)), "{text:?}");
         }
-        assert_eq!(RecentDirs::parse("version = 2\nanything = true\n"), RecentLoad::Newer(2));
-        assert_eq!(RecentDirs::parse("version = 99\n[[hosts]]\ndirs = 3\n"), RecentLoad::Newer(99));
+        assert_eq!(RecentDirs::parse("version = 2\nanything = true\n", POSIX), RecentLoad::Newer(2));
+        assert_eq!(RecentDirs::parse("version = 99\n[[hosts]]\ndirs = 3\n", POSIX), RecentLoad::Newer(99));
     }
 
     #[test]
@@ -385,7 +386,7 @@ mod tests {
             [[hosts]]\ndirs = [\"/a\", \"\", \"/a/\", \"/b\"]\n\
             [[hosts]]\ndirs = [\"/lost\"]\n[hosts.remote]\ntype = \"telnet\"\nhost = \"x\"\n\
             [[hosts]]\ndirs = [\"/again\"]\n";
-        let RecentLoad::Read(read) = RecentDirs::parse(text) else { panic!("not read") };
+        let RecentLoad::Read(read) = RecentDirs::parse(text, POSIX) else { panic!("not read") };
         // The unreadable remote is gone, the repeat of the local host is dropped, empties and repeats go.
         assert_eq!(read.hosts.len(), 1);
         assert_eq!(read.for_host(&Host::Local), ["/a", "/b"]);
@@ -397,7 +398,7 @@ mod tests {
         let hosts: String = (0..30)
             .map(|n| format!("[[hosts]]\ndirs = [{}]\n[hosts.remote]\ntype = \"ssh\"\nhost = \"h{n}\"\n", many.join(", ")))
             .collect();
-        let RecentLoad::Read(read) = RecentDirs::parse(&format!("version = 1\n{hosts}")) else { panic!("not read") };
+        let RecentLoad::Read(read) = RecentDirs::parse(&format!("version = 1\n{hosts}"), POSIX) else { panic!("not read") };
         assert_eq!(read.hosts.len(), MAX_HOSTS);
         assert!(read.hosts.iter().all(|entry| entry.dirs.len() == MAX_DIRS));
     }

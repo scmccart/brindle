@@ -6507,6 +6507,64 @@ fn a_file_search_never_leaves_the_sessions_directory() {
     assert!(client.find_files(id, "../elsewhere").unwrap().paths.is_empty());
 }
 
+/// OpenSpec change `agents-file-mentions-ignore-files`, task 3.2: a
+/// session in a repository's subdirectory leaves out what the repository's
+/// ignore files leave out, above and below it, as git and `rg` would.
+#[test]
+fn a_file_search_leaves_out_what_the_repositorys_ignore_files_do() {
+    let (mut dir, mut client) = agent_core("agent-find-ignored", &[]);
+    let repo = dir.path.join("repo");
+    let work = repo.join("crates").join("core");
+    let write = |path: &Path, text: &str| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(&repo.join(".git").join("info").join("exclude"), "*.local\n");
+    write(&repo.join(".gitignore"), "*.gen.rs\ndist/\n");
+    write(&repo.join("top.rs"), "x");
+    write(&work.join(".ignore"), "*.bak\n");
+    write(&work.join("src").join(".gitignore"), "!keep.gen.rs\n");
+    // A nested repository reads only its own `.gitignore`.
+    std::fs::create_dir_all(work.join("vendor").join("lib").join(".git")).unwrap();
+    // Past its bound, a `.gitignore` is passed over.
+    write(&work.join("big").join(".gitignore"), &format!("*.rs\n{}", "#\n".repeat(128 * 1024)));
+    for file in [
+        "lib.rs",
+        "lib.gen.rs",
+        "dist/main.js",
+        "src/keep.gen.rs",
+        "src/drop.gen.rs",
+        "a.bak",
+        "a.local",
+        "vendor/lib/a.gen.rs",
+        "big/x.rs",
+    ] {
+        write(&work.join(file), "x");
+    }
+    // A linked `.gitignore` isn't read. (Windows links need a privilege.)
+    #[cfg(unix)]
+    {
+        write(&dir.path.join("elsewhere.gitignore"), "*.rs\n");
+        write(&work.join("linked").join("y.rs"), "x");
+        std::os::unix::fs::symlink(dir.path.join("elsewhere.gitignore"), work.join("linked").join(".gitignore"))
+            .unwrap();
+    }
+    let (script, _record) = agent_script(&dir, "find", &[]);
+    let spawn = client::SpawnAgent {
+        cwd: Some(work.display().to_string()),
+        ..client_agent(&script)
+    };
+    let (id, pid) = client.spawn_agent(spawn);
+    dir.track(pid);
+    let found = client.find_files(id, "").unwrap();
+    #[cfg(unix)]
+    let expected = ["lib.rs", "big/x.rs", "linked/y.rs", "src/keep.gen.rs", "vendor/lib/a.gen.rs"];
+    #[cfg(windows)]
+    let expected = ["lib.rs", "big/x.rs", "src/keep.gen.rs", "vendor/lib/a.gen.rs"];
+    assert_eq!(found.paths, expected);
+    assert!(!found.partial);
+}
+
 /// `process R8`'s exception is bounded: a core runs at most four searches
 /// at once. With four held at `BRINDLE_TEST_SEARCH_GATE`, a fifth is
 /// refused and the session runs on; once the gate opens the four are
@@ -7428,6 +7486,93 @@ fn a_clear_under_way_when_the_core_is_killed_is_finished_by_the_next_core() {
     let log = client.transcript_until(id, "has the new conversation's turn", ended(1));
     assert_eq!(says(&log), ["user: two", "agent: second"]);
     assert_eq!(sent(&record, "session/close", 0)["params"], json!({"sessionId": "s1"}));
+}
+
+// --- One way to write a directory (OpenSpec change `directory-normalization`,
+// tasks 2.2 and 2.3) ----------------------------------------------------------
+
+/// `dir` as a client might send it, which the host's normal form undoes
+/// (`testing R17`, each platform its own): on Linux with `/./` and a
+/// trailing `/`; on Windows with `/` separators and a lower-case drive.
+fn sent_spelling(dir: &Path) -> String {
+    let text = spelled(dir);
+    if cfg!(windows) {
+        let mut text = text.replace('\\', "/");
+        text[..1].make_ascii_lowercase();
+        text
+    } else {
+        format!("{text}/./")
+    }
+}
+
+/// `dir` as an agent might list it, another spelling of the same
+/// directory: on Linux with a trailing `/`; on Windows as a URL's path,
+/// `/C:/…` (Antigravity's).
+fn listed_spelling(dir: &Path) -> String {
+    let text = spelled(dir);
+    if cfg!(windows) { format!("/{}", text.replace('\\', "/")) } else { format!("{text}/") }
+}
+
+/// A continue sent with the conversation's directory in another spelling
+/// gives the agent, the log and the listing the host's normal form.
+#[test]
+fn a_continued_conversations_directory_is_given_in_the_hosts_form() {
+    let (mut dir, mut client) = agent_core("agent-continue-normal", &[]);
+    let (mut script, record) = initialized(&dir.path, "normal", RESUME_AND_LOAD);
+    script.step("expect session/load").step(said("hello")).step("respond {}");
+    let normal = spelled(&dir.path);
+    let spawn = client::SpawnAgent {
+        conversation: Some(client::AgentConversation { id: "s1".into(), cwd: sent_spelling(&dir.path) }),
+        ..client_agent(&script.write())
+    };
+    let (id, _) = spawned(&mut client, &mut dir, spawn);
+    let log = client.transcript_until(id, "is ready", ready);
+
+    let conversation = log.conversation().expect("the conversation");
+    assert_eq!(conversation.cwd, normal);
+    assert_eq!(methods(&record), ["initialize", "session/load"]);
+    assert_eq!(recorded(&record)[1]["params"], json!({"sessionId": "s1", "cwd": normal, "mcpServers": []}));
+    assert_eq!(listed(&mut client, id).and_then(|info| info.cwd), Some(normal));
+}
+
+/// A spawn in another spelling of a directory, required or not, gives the
+/// agent the host's normal form in `session/new` and `session/list`, and a
+/// list keeps the conversations the agent spells another way still.
+#[test]
+fn a_spawns_directory_is_given_in_the_hosts_form_and_lists_however_the_agent_spells_it() {
+    let (mut dir, mut client) = agent_core("agent-spawn-normal", &[]);
+    let normal = spelled(&dir.path);
+    for required in [false, true] {
+        let name = if required { "required" } else { "asked" };
+        let (mut script, record) = initialized(&dir.path, name, LISTS);
+        script
+            .step("expect session/new")
+            .step(r#"respond {"sessionId":"s1"}"#)
+            .step("expect session/list")
+            .step(list_answer(
+                json!([
+                    {"sessionId": "s1", "cwd": listed_spelling(&dir.path)},
+                    {"sessionId": "s0", "cwd": normal},
+                    {"sessionId": "elsewhere", "cwd": spelled(&dir.path.join("elsewhere"))}
+                ]),
+                None,
+            ));
+        let spawn = client::SpawnAgent {
+            cwd: Some(sent_spelling(&dir.path)),
+            cwd_required: required,
+            ..client_agent(&script.write())
+        };
+        let (id, _) = spawned(&mut client, &mut dir, spawn);
+        client.transcript_until(id, "is ready", ready);
+        let listed_now = client.list_conversations(id, None).unwrap();
+        assert_eq!(conversation_ids(&listed_now), ["s1", "s0"], "{name}");
+
+        let sent = recorded(&record);
+        assert_eq!(methods(&record), ["initialize", "session/new", "session/list"], "{name}");
+        assert_eq!(sent[1]["params"]["cwd"], json!(normal), "{name}");
+        assert_eq!(sent[2]["params"], json!({"cwd": normal}), "{name}");
+        assert_eq!(listed(&mut client, id).and_then(|info| info.cwd), Some(normal.clone()), "{name}");
+    }
 }
 
 // OpenSpec change `agents-usage-codex`, task 3.4: Codex's limits read from

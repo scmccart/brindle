@@ -581,7 +581,7 @@ mod applying {
     /// `session/new` (id 2) not yet answered.
     fn creating(values: Vec<StartingOption>) -> Agent {
         let mut agent = Agent::new();
-        agent.s = AgentSession::new("/home/u/src".into(), "0.3.0".into()).with_starting(values);
+        agent.s = AgentSession::new("/home/u/src".into(), "0.3.0".into(), PathStyle::Posix).with_starting(values);
         agent.step(Input::Spawned);
         agent.feed(&initialized(1, both()));
         agent
@@ -657,7 +657,7 @@ mod applying {
     #[test]
     fn a_prompt_queued_at_the_start_goes_after_the_last_starting_value() {
         let mut agent = Agent::new();
-        agent.s = AgentSession::new("/home/u/src".into(), "0.3.0".into())
+        agent.s = AgentSession::new("/home/u/src".into(), "0.3.0".into(), PathStyle::Posix)
             .with_starting(vec![text("mode", "plan"), text("model", "Sonnet")]);
         agent.step(Input::Spawned);
         assert_eq!(agent.prompt("early").reply, Some(Ok(())));
@@ -722,7 +722,7 @@ mod applying {
     #[test]
     fn a_continue_spends_the_values_unset() {
         let mut agent = Agent::new();
-        agent.s = AgentSession::continuing(conversation_s1(Continuation::Resume), "0.3.0".into())
+        agent.s = AgentSession::continuing(conversation_s1(Continuation::Resume), "0.3.0".into(), PathStyle::Posix)
             .with_starting(vec![text("mode", "plan")]);
         agent.step(Input::Spawned);
         agent.feed(&initialized(1, resume_only()));
@@ -750,7 +750,7 @@ mod applying {
     #[test]
     fn a_choosing_sessions_new_conversation_sets_them() {
         let mut agent = Agent::new();
-        agent.s = AgentSession::choosing("/home/u/src".into(), "0.3.0".into()).with_starting(vec![text("mode", "plan")]);
+        agent.s = AgentSession::choosing("/home/u/src".into(), "0.3.0".into(), PathStyle::Posix).with_starting(vec![text("mode", "plan")]);
         agent.step(Input::Spawned);
         agent.feed(&initialized(1, listing_offered()));
         agent.choose(None);

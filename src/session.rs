@@ -1000,7 +1000,7 @@ impl RecentStore {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return (store, None),
             Err(err) => return (store, Some(format!("ignoring recent directories {}: {err}", path.display()))),
         };
-        let notice = match RecentDirs::parse(&text) {
+        let notice = match RecentDirs::parse(&text, crate::terminal::process::LOCAL_PATH_STYLE) {
             RecentLoad::Read(dirs) => {
                 store.dirs = dirs;
                 None

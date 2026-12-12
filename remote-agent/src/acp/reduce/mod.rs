@@ -56,6 +56,7 @@ use std::time::{Duration, Instant};
 use brindle_remote_protocol::RequestId;
 use brindle_remote_protocol::client::{OptionValue, StartingOption, Suggestions};
 use brindle_remote_protocol::serde_json::{Map, Value};
+use brindle_term_core::shell_integration::PathStyle;
 use brindle_transcript::{
     AgentState, Attachment, AttachmentId, Citation, Conversation, Entry, EntryId, Event, LoginMethod,
     MAX_CITATIONS, NoticeLevel, NoticeWeight, Plan, Slot, Transcript, TurnState, chunks, clean,
@@ -213,6 +214,11 @@ pub struct AgentSession {
     pub(super) phase: Phase,
     /// The absolute directory `session/new` is given.
     pub(super) cwd: String,
+    /// How the host writes directories, which a list's conversations are
+    /// compared in (OpenSpec change `directory-normalization`, decision
+    /// 5). The host's, never checkpointed: a core that adopts the session
+    /// runs on the same host and gives its own.
+    pub(super) style: PathStyle,
     /// Brindle's version, for `initialize`'s `clientInfo`.
     pub(super) version: String,
     /// The login methods the agent's `initialize` advertised, in its order
@@ -324,36 +330,38 @@ pub enum FilesHome<'a> {
 
 impl AgentSession {
     /// A session whose agent is being spawned in `cwd` (already absolute,
-    /// decision 4), by Brindle at `version`.
-    pub fn new(cwd: String, version: String) -> Self {
-        Self::starting(Start::New, cwd, version)
+    /// decision 4), by Brindle at `version`, on a host that writes
+    /// directories in `style`.
+    pub fn new(cwd: String, version: String, style: PathStyle) -> Self {
+        Self::starting(Start::New, cwd, version, style)
     }
 
     /// A new session whose agent is spawned to continue `conversation`,
     /// in the conversation's own directory, into a fresh log (a
     /// `SPAWN_AGENT` naming a conversation the server no longer had).
-    pub fn continuing(conversation: Conversation, version: String) -> Self {
+    pub fn continuing(conversation: Conversation, version: String, style: PathStyle) -> Self {
         let cwd = conversation.cwd.clone();
         let start = Start::Continue {
             conversation,
             log: Log::Fresh,
         };
-        Self::starting(start, cwd, version)
+        Self::starting(start, cwd, version, style)
     }
 
     /// A new session whose agent, once initialized in `cwd`, waits for a
     /// client to choose a conversation (`SPAWN_AGENT`'s `start: "choose"`).
-    pub fn choosing(cwd: String, version: String) -> Self {
-        Self::starting(Start::Choose, cwd, version)
+    pub fn choosing(cwd: String, version: String, style: PathStyle) -> Self {
+        Self::starting(Start::Choose, cwd, version, style)
     }
 
-    fn starting(start: Start, cwd: String, version: String) -> Self {
+    fn starting(start: Start, cwd: String, version: String, style: PathStyle) -> Self {
         Self {
             transcript: Transcript::new(),
             rpc: Rpc::new(),
             process: Process::new(),
             phase: Phase::Spawning { start },
             cwd,
+            style,
             version,
             methods: Vec::new(),
             lists: false,
@@ -2311,7 +2319,7 @@ mod tests {
     fn a_codex_loads_replayed_messages_keep_their_phase() {
         let log: &[u8] = include_bytes!("../../../tests/fixtures/acp/codex-acp-2.13.0-air-load-phases-load.log");
         let mut agent = Agent::new();
-        agent.s = AgentSession::continuing(conversation_s1(Continuation::Load), "0.3.0".into());
+        agent.s = AgentSession::continuing(conversation_s1(Continuation::Load), "0.3.0".into(), PathStyle::Posix);
         agent.step(Input::Spawned);
         agent.feed(&initialized(1, load_only()));
         for line in log.split(|b| *b == b'\n') {
@@ -4986,7 +4994,7 @@ mod tests {
     #[test]
     fn a_shown_replay_of_a_long_user_message_gives_two_user_entries() {
         let mut agent = Agent::new();
-        agent.s = AgentSession::continuing(conversation_s1(Continuation::Load), "0.3.0".into());
+        agent.s = AgentSession::continuing(conversation_s1(Continuation::Load), "0.3.0".into(), PathStyle::Posix);
         agent.step(Input::Spawned);
         agent.feed(&initialized(1, both()));
         let message = lined(3 * 512 * 1024);

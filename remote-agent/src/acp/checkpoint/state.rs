@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use brindle_remote_protocol::client::{StartingOption, Suggestions};
 use brindle_remote_protocol::serde_json::{self, Map, Value, json};
+use brindle_term_core::shell_integration::PathStyle;
 use brindle_transcript::{
     Attachment, Continuation, Conversation, Entry, EntryId, Event, ITEM_LIMIT, LoginMethod,
     MAX_OPTIONS, MAX_PATH, Plan, ReplayRef, TEXT_CHUNK, ToolItem, Transcript,
@@ -1023,6 +1024,9 @@ pub(super) fn restore(
         },
         phase,
         cwd,
+        // Not checkpointed (OpenSpec change `directory-normalization`,
+        // decision 5): `adopt` gives the adopting core's host's.
+        style: PathStyle::Posix,
         version,
         methods,
         lists,
@@ -1726,7 +1730,7 @@ mod tests {
     #[test]
     fn a_choosing_session_round_trips_without_its_list() {
         let mut agent = Agent {
-            s: AgentSession::choosing("/home/u/src".into(), "0.3.0".into()),
+            s: AgentSession::choosing("/home/u/src".into(), "0.3.0".into(), PathStyle::Posix),
             now: Instant::now(),
         };
         agent.step(Input::Spawned);
@@ -1814,7 +1818,7 @@ mod tests {
     #[test]
     fn the_store_and_prompt_support_round_trip_and_kept_texts_do_not() {
         let mut agent = Agent {
-            s: AgentSession::new("/w".into(), "0.3.0".into()),
+            s: AgentSession::new("/w".into(), "0.3.0".into(), PathStyle::Posix),
             now: Instant::now(),
         };
         *agent.s.store_mut() = Store {
@@ -2257,7 +2261,7 @@ mod tests {
         assert_eq!(agent.s.process.bad.map(|bad| bad.lines), Some(2));
         let later = agent.now + std::time::Duration::from_secs(60);
         let bytes = encode(&agent.s).expect("it fits").bytes;
-        let adopted = adopt(&bytes, false, "/x", "0.4.0", later);
+        let adopted = adopt(&bytes, false, "/x", "0.4.0", PathStyle::Posix, later);
         assert_eq!(adopted.restored, Ok(()));
         assert_eq!(
             adopted.session.process.bad,
@@ -2512,7 +2516,7 @@ mod tests {
         assert_eq!(out.reply, Some(Ok(())));
         assert!(agent.s.rpc.setting());
         let bytes = encode(&agent.s).expect("it fits").bytes;
-        let adopted = adopt(&bytes, false, "/home/u/src", "0.3.0", agent.now);
+        let adopted = adopt(&bytes, false, "/home/u/src", "0.3.0", PathStyle::Posix, agent.now);
         assert_eq!(adopted.restored, Ok(()));
         assert!(!adopted.session.rpc.setting());
         assert_eq!(adopted.session.rpc.next_id(), agent.s.rpc.next_id());
@@ -2577,7 +2581,7 @@ mod tests {
         assert!(agent.s.rpc.renaming());
         let id = sent(&out.stdin)[0]["id"].as_u64().expect("an id");
         let bytes = encode(&agent.s).expect("it fits").bytes;
-        let adopted = adopt(&bytes, false, "/home/u/src", "0.3.0", agent.now);
+        let adopted = adopt(&bytes, false, "/home/u/src", "0.3.0", PathStyle::Posix, agent.now);
         assert_eq!(adopted.restored, Ok(()));
         let mut again = Agent {
             s: adopted.session,
@@ -2774,7 +2778,7 @@ mod tests {
     fn an_adoption_mid_apply_reads_the_answer_afterwards_and_sets_the_next() {
         let agent = applying();
         let bytes = encode(&agent.s).expect("it fits").bytes;
-        let adopted = adopt(&bytes, false, "/home/u/src", "0.3.0", agent.now);
+        let adopted = adopt(&bytes, false, "/home/u/src", "0.3.0", PathStyle::Posix, agent.now);
         assert_eq!(adopted.restored, Ok(()));
         let mut again = Agent {
             s: adopted.session,
@@ -2789,7 +2793,7 @@ mod tests {
         assert!(matches!(again.s.transcript.agent(), AgentState::Ready { .. }));
         // After a truncated tail the set's answer is lost: said, and the
         // mode set.
-        let adopted = adopt(&bytes, true, "/home/u/src", "0.3.0", agent.now);
+        let adopted = adopt(&bytes, true, "/home/u/src", "0.3.0", PathStyle::Posix, agent.now);
         assert_eq!(adopted.restored, Ok(()));
         assert_eq!(sent(&adopted.output.stdin)[0]["method"], "session/set_mode");
         assert!(entries(&adopted.session).iter().any(|entry| matches!(entry,
@@ -2896,7 +2900,7 @@ mod tests {
     fn an_adoption_mid_restore_reads_the_answer_afterwards_and_sets_the_next_back() {
         let agent = restoring();
         let bytes = encode(&agent.s).expect("it fits").bytes;
-        let adopted = adopt(&bytes, false, "/home/u/src", "0.3.0", agent.now);
+        let adopted = adopt(&bytes, false, "/home/u/src", "0.3.0", PathStyle::Posix, agent.now);
         assert_eq!(adopted.restored, Ok(()));
         let mut again = Agent {
             s: adopted.session,
@@ -2909,7 +2913,7 @@ mod tests {
         assert!(matches!(again.s.transcript.agent(), AgentState::Ready { .. }));
         // After a truncated tail the set's answer is lost: said, and the
         // mode set back.
-        let adopted = adopt(&bytes, true, "/home/u/src", "0.3.0", agent.now);
+        let adopted = adopt(&bytes, true, "/home/u/src", "0.3.0", PathStyle::Posix, agent.now);
         assert_eq!(adopted.restored, Ok(()));
         assert_eq!(sent(&adopted.output.stdin)[0]["method"], "session/set_mode");
     }
@@ -2993,7 +2997,7 @@ mod tests {
     fn an_adoption_mid_clear_finishes_it_or_says_it_didnt() {
         let agent = clearing_agent();
         let bytes = encode(&agent.s).expect("it fits").bytes;
-        let adopted = adopt(&bytes, false, "/home/u/src", "0.3.0", agent.now);
+        let adopted = adopt(&bytes, false, "/home/u/src", "0.3.0", PathStyle::Posix, agent.now);
         let mut again = Agent {
             s: adopted.session,
             now: agent.now,
@@ -3002,7 +3006,7 @@ mod tests {
         assert!(again.s.transcript.cleared_through().is_some());
         assert_eq!(again.s.transcript.conversation().map(|c| c.id.as_str()), Some("s2"));
 
-        let adopted = adopt(&bytes, true, "/home/u/src", "0.3.0", agent.now);
+        let adopted = adopt(&bytes, true, "/home/u/src", "0.3.0", PathStyle::Posix, agent.now);
         assert_eq!(adopted.session.phase, Phase::Ready { session: "s1".into() });
         assert_eq!(adopted.session.transcript.cleared_through(), None);
         let notices: Vec<String> = entries(&adopted.session)

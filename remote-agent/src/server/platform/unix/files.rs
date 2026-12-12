@@ -78,6 +78,21 @@ pub fn read_dir(dir: &Path) -> io::Result<Vec<DirEntry>> {
     Ok(found)
 }
 
+/// `path` opened for reading when it is a regular file (OpenSpec change
+/// `agents-file-mentions-ignore-files`, design decision 5): a link is
+/// refused, not followed (`O_NOFOLLOW`), and the open never waits, so a
+/// FIFO is refused rather than waited on for a writer (`O_NONBLOCK`, which
+/// a regular file's reads ignore). Anything but a regular file is
+/// `InvalidInput`.
+pub fn open_regular(path: &Path) -> io::Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(file)
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::ffi::OsStrExt;
@@ -111,6 +126,25 @@ mod tests {
             ]
         );
         assert!(read_dir(&root.join("missing")).is_err());
+    }
+
+    #[test]
+    fn only_a_regular_file_opens_and_a_fifo_is_refused_without_waiting() {
+        use std::io::Read;
+        let temp = TempDir::new("files-open");
+        let root = &temp.0;
+        fs::write(root.join("a"), "a").unwrap();
+        let mut text = String::new();
+        open_regular(&root.join("a")).unwrap().read_to_string(&mut text).unwrap();
+        assert_eq!(text, "a");
+        std::os::unix::fs::symlink(root.join("a"), root.join("link")).unwrap();
+        assert!(open_regular(&root.join("link")).is_err());
+        assert_eq!(open_regular(root).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        let fifo = std::ffi::CString::new(root.join("fifo").as_os_str().as_bytes()).unwrap();
+        // SAFETY: a NUL-terminated path and a mode.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        // No writer ever opens it: a blocking open would hang here.
+        assert_eq!(open_regular(&root.join("fifo")).unwrap_err().kind(), io::ErrorKind::InvalidInput);
     }
 
     #[test]

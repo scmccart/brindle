@@ -1721,7 +1721,7 @@ A file SHALL be attached from a mention only when the user chooses it from the l
 - **THEN** the agent receives the prompt `see @src/main.rs` with no attachment
 
 ### Requirement: Which files a mention lists
-A mention's list SHALL leave out hidden files and directories (a name starting with `.`, and on Windows one marked hidden) unless what follows the `@` starts with `.`, SHALL never look inside version-control and build directories (`.git`, `.hg`, `.svn`, `.jj`, `node_modules`, `target`, `__pycache__`), SHALL list a symbolic link that leads to a file by its own path and never follow one, and SHALL list no directories.
+A mention's list SHALL leave out hidden files and directories (a name starting with `.`, and on Windows one marked hidden) unless what follows the `@` starts with `.`, SHALL never look inside version-control and build directories (`.git`, `.hg`, `.svn`, `.jj`, `node_modules`, `target`, `__pycache__`), SHALL list a symbolic link that leads to a file by its own path and never follow one, and SHALL list no directories. It SHALL also leave out what the project's ignore files leave out.
 
 #### Scenario: Hidden files
 - **WHEN** the session's directory holds `.env/main.txt` and `src/main.rs`, and the user types `@main`
@@ -1734,6 +1734,10 @@ A mention's list SHALL leave out hidden files and directories (a name starting w
 #### Scenario: Build output
 - **WHEN** the session's directory holds `target/debug/main.rs` and `node_modules/main.js`, and the user types `@main`
 - **THEN** neither is listed
+
+#### Scenario: Files the repository ignores
+- **WHEN** the session's directory is a git repository whose `.gitignore` says `dist/` and `*.log`, it holds `dist/main.js`, `main.log` and `src/main.rs`, and the user types `@main`
+- **THEN** the list shows `src/main.rs` and neither `dist/main.js` nor `main.log`
 
 ### Requirement: The order of mentioned files
 A mention's list SHALL put first the files whose names start with what follows the `@`, then those whose paths hold it, then those whose paths hold its characters in order, and within each the shorter paths first.
@@ -2935,6 +2939,80 @@ When the agent doesn't take a title but offers its own `rename` command, `/renam
 #### Scenario: No title
 - **WHEN** the user sends `/rename` in an agent zone whose conversation is titled `Hello`
 - **THEN** a Rename conversation prompt opens holding `Hello`, and the prompt input is empty
+
+### Requirement: An agent zone's directory is written one way
+An agent zone's directory SHALL be kept and shown in its host's one form, whether it came from `-d`, a profile's `cwd`, the directory palette, a terminal's directory or a continued conversation: on Windows with `\`, an upper-case drive letter, `.` and `..` resolved, and no trailing separator but a drive root's; on a Linux host with no `.` parts and no repeated or trailing separator. The home directory SHALL still be shown as `~`.
+
+#### Scenario: Forward slashes on Windows
+- **WHEN** the user runs `brindle agent Claude -d c:/tmp/air7/proj/` on Windows
+- **THEN** the zone's breadcrumb reads `C:\tmp\air7\proj`, and so does its tooltip
+
+#### Scenario: Under the home directory
+- **WHEN** the home directory is `C:\Users\u` and the user runs `brindle agent Claude -d c:/users/u/src`
+- **THEN** the breadcrumb reads `~/src`
+
+#### Scenario: A Linux host
+- **WHEN** the user opens `A8 Claude` with the profile's `cwd` set to `/srv/app/./api/`
+- **THEN** the breadcrumb reads `A8:/srv/app/api`
+
+### Requirement: A list finds its directory however it was written
+A list of an agent profile's conversations SHALL be for the directory in its host's one form, and SHALL be answered by a ready zone of that profile whose directory is the same one, however either was written. The palette SHALL name the directory in that form.
+
+#### Scenario: The run that missed
+- **WHEN** on Windows the user runs `brindle agent Claude -d C:/tmp/air7/proj`, and Claude lists that directory's conversations under `C:\tmp\air7\proj`
+- **THEN** the conversations palette lists them, and no message says there is no earlier conversation
+
+#### Scenario: A zone in another spelling answers
+- **WHEN** a ready `Claude` zone works in `C:\src\api`, and the user lists `Claude`'s conversations from a shell whose directory is reported as `c:\src\api\`
+- **THEN** the list comes from that zone's agent, and no other agent is started
+
+#### Scenario: Nothing earlier
+- **WHEN** the user lists from a zone started with `-d C:/tmp/new`, and the agent has no conversation there
+- **THEN** the palette says there is no earlier conversation in `C:\tmp\new`
+
+### Requirement: A recent directory is listed once however it was written
+A directory SHALL be recorded as recent in its host's one form, and two recorded directories that are one in the host's form SHALL be listed once. A recent directories file written by an earlier build SHALL be read without loss, each directory in that form.
+
+#### Scenario: Two spellings recorded
+- **WHEN** on Windows the user opens agents in `C:/src/api` and then in `c:\src\api\`
+- **THEN** the palette's recent rows hold `C:\src\api` once
+
+#### Scenario: A file from before
+- **WHEN** Brindle on Windows reads a recent directories file that lists `C:/src/web` and `c:\SRC\web`
+- **THEN** the palette lists one recent row for it, `C:\src\web` (the first of the two, in that form), and nothing else from the file is lost
+
+### Requirement: Which ignore files a mention reads
+In a git repository, a mention's list SHALL honour the `.gitignore` of each directory from the repository's root down, including directories above the session's directory, and the repository's `.git/info/exclude`; a repository nested inside another SHALL honour only its own. Outside a repository it SHALL NOT honour `.gitignore`.
+
+#### Scenario: The session in a subdirectory of a repository
+- **WHEN** the repository's root `.gitignore` says `*.gen.rs`, the session's directory is the repository's `crates/core`, which holds `lib.rs` and `lib.gen.rs`, and the user types `@lib`
+- **THEN** the list shows `lib.rs` and not `lib.gen.rs`
+
+#### Scenario: A nested repository
+- **WHEN** the repository's `.gitignore` says `*.tmp`, and its directory `vendor/lib` is a repository of its own holding `a.tmp`, and the user types `@a.tmp`
+- **THEN** the list shows `vendor/lib/a.tmp`
+
+### Requirement: Which `.ignore` files a mention reads
+Inside a repository or not, a mention's list SHALL honour the `.ignore` of each directory from the session's directory down, and in a repository also of each directory above it up to the repository's root. It SHALL NOT honour an `.ignore` above the session's directory outside a repository, nor one above the repository's root.
+
+#### Scenario: Outside a repository
+- **WHEN** the session's directory is in no git repository and holds a `.gitignore` saying `*.txt` and an `.ignore` saying `*.md`, with `a.txt` and `a.md`, and the user types `@a`
+- **THEN** the list shows `a.txt` and not `a.md`
+
+#### Scenario: An `.ignore` above the session's directory outside a repository
+- **WHEN** the session's directory is in no git repository, its parent directory holds an `.ignore` saying `*.md`, the session's directory holds `a.md`, and the user types `@a`
+- **THEN** the list shows `a.md`
+
+### Requirement: How ignore patterns decide
+Ignore patterns SHALL be read as git reads them: the last matching pattern of a file decides, a deeper directory's file decides before a shallower one's, and a pattern starting with `!` takes a file back. An `.ignore` pattern SHALL decide before any `.gitignore` pattern. Nothing inside a directory left out SHALL be listed. On a Windows host patterns SHALL match without regard to case. A query starting with `.` SHALL NOT bring back an ignored file.
+
+#### Scenario: A pattern taken back
+- **WHEN** the repository's `.gitignore` says `*.log` and `src/.gitignore` says `!keep.log`, and the user types `@log`
+- **THEN** the list shows `src/keep.log` and no other `.log` file
+
+#### Scenario: Inside an ignored directory
+- **WHEN** the repository's `.gitignore` says `build/` and `!build/keep.rs`, and the user types `@keep`
+- **THEN** `build/keep.rs` is not listed
 
 ### Requirement: Commentary in a step group
 An agent message whose phase is commentary SHALL be a step while its turn is working, and, once the turn is over, when an agent message of its turn with another phase, or none, follows it.

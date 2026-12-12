@@ -88,6 +88,24 @@ pub fn read_dir(dir: &Path) -> io::Result<Vec<DirEntry>> {
     Ok(found)
 }
 
+/// `FILE_FLAG_OPEN_REPARSE_POINT`: open a link or junction itself.
+const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
+/// `path` opened for reading when it is a regular file (OpenSpec change
+/// `agents-file-mentions-ignore-files`, design decision 5): a link or other
+/// reparse point is opened as itself, not followed, and refused, as is
+/// anything but a regular file (`InvalidInput`). No file in a directory
+/// makes an open wait (named pipes live in their own namespace).
+pub fn open_regular(path: &Path) -> io::Result<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let file = fs::OpenOptions::new().read(true).custom_flags(OPEN_REPARSE_POINT).open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.file_attributes() & REPARSE_POINT != 0 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(file)
+}
+
 #[cfg(test)]
 mod tests {
     use std::process::Command;

@@ -1625,6 +1625,7 @@ mod tests {
         agent.s = AgentSession::continuing(
             conversation_s1(Continuation::Load),
             "0.3.0".into(),
+            PathStyle::Posix,
         );
         assert_eq!(agent.s.cwd(), "/home/u/src", "the conversation's directory");
         agent.step(Input::Spawned);
@@ -1639,7 +1640,7 @@ mod tests {
     #[test]
     fn a_fresh_log_resumes_with_a_warning_when_the_agent_offers_only_resume() {
         let mut agent = Agent::new();
-        agent.s = AgentSession::continuing(conversation_s1(Continuation::Resume), "0.3.0".into());
+        agent.s = AgentSession::continuing(conversation_s1(Continuation::Resume), "0.3.0".into(), PathStyle::Posix);
         agent.step(Input::Spawned);
         agent.feed(&initialized(1, resume_only()));
         assert_eq!(agent.last("session/resume")["params"]["sessionId"], "s1");
@@ -1831,7 +1832,7 @@ mod tests {
     #[test]
     fn a_new_server_session_starts_untitled_until_the_agent_names_it() {
         let mut agent = Agent::new();
-        agent.s = AgentSession::continuing(conversation_s1(Continuation::Load), "0.3.0".into());
+        agent.s = AgentSession::continuing(conversation_s1(Continuation::Load), "0.3.0".into(), PathStyle::Posix);
         agent.step(Input::Spawned);
         agent.feed(&initialized(1, both()));
         // The shown replay's title names no conversation the log has yet.
@@ -1854,7 +1855,7 @@ mod tests {
     #[test]
     fn a_shown_replay_of_a_user_and_an_agent_message_gives_two_entries() {
         let mut agent = Agent::new();
-        agent.s = AgentSession::continuing(conversation_s1(Continuation::Load), "0.3.0".into());
+        agent.s = AgentSession::continuing(conversation_s1(Continuation::Load), "0.3.0".into(), PathStyle::Posix);
         agent.step(Input::Spawned);
         agent.feed(&initialized(1, both()));
         agent.feed(&chunk("user_message_chunk", "hi"));
