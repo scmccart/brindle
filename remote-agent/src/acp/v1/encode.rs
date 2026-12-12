@@ -19,10 +19,12 @@
 //! from the agent is echoed as it was sent.
 
 use brindle_remote_protocol::client::{OptionValue, Suggestions};
-use brindle_remote_protocol::serde_json::Value;
+use brindle_remote_protocol::serde_json::{Map, Value};
 
 use crate::acp::envelope::Id;
-use crate::acp::forms::{CommandExit, Continued, OptionKey, PromptPart, Request, TerminalRefusal};
+use crate::acp::forms::{
+    Answer, CommandExit, Continued, OptionKey, PromptPart, Request, TerminalRefusal,
+};
 use crate::acp::limits::{MAX_TERMINAL_REQUESTS, MAX_TERMINALS};
 
 /// The AIR declaration in `initialize`'s `clientCapabilities`: version 1,
@@ -180,6 +182,17 @@ pub fn encode(request: Request<'_>) -> Vec<u8> {
                 id.encode()
             ))
         }
+        // The values as the agent reads them, plain JSON by field key
+        // (`agents-form-elicitation`); a decline and a cancel carry none.
+        Request::ElicitationAnswer { id, answer } => match answer {
+            Answer::Accept(values) => {
+                let content: Map<String, Value> =
+                    values.iter().map(|(key, value)| (key.clone(), value.to_json())).collect();
+                result(id, &format!(r#"{{"action":"accept","content":{}}}"#, Value::Object(content)))
+            }
+            Answer::Decline => result(id, r#"{"action":"decline"}"#),
+            Answer::Cancel => result(id, r#"{"action":"cancel"}"#),
+        },
         Request::Error { id, refusal } => {
             let id = id.map_or_else(|| "null".to_owned(), Id::encode);
             line(format!(
@@ -660,5 +673,56 @@ mod tests {
         }
         assert!(seen.iter().any(|method| method == "session/set_mode"), "{seen:?}");
         assert!(seen.iter().any(|method| method == "session/set_model"), "{seen:?}");
+    }
+
+    /// `agents-form-elicitation`: an accept carries the values as plain
+    /// JSON by key, numbers as sent; a decline and a cancel carry none;
+    /// the two refusals are `-32602`, each with its own message.
+    #[test]
+    fn an_elicitation_answer_is_its_action_with_the_values_as_plain_json() {
+        use std::collections::BTreeMap;
+
+        use brindle_transcript::FormValue;
+
+        use crate::acp::forms::Refusal;
+
+        let id = Id::number(7);
+        let number = |text: &str| serde_json::from_str(text).unwrap_or_else(|_| serde_json::Number::from(0));
+        let values = BTreeMap::from([
+            ("email".to_owned(), FormValue::Text("ada@example.com".into())),
+            ("ratio".to_owned(), FormValue::Number(number("0.50"))),
+            ("workers".to_owned(), FormValue::Integer(4)),
+            ("tests".to_owned(), FormValue::Boolean(true)),
+            ("question_1".to_owned(), FormValue::Many(vec!["billing".into(), "auth".into()])),
+        ]);
+        assert_eq!(
+            text(encode(Request::ElicitationAnswer { id: &id, answer: Answer::Accept(&values) })),
+            "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"action\":\"accept\",\"content\":\
+             {\"email\":\"ada@example.com\",\"question_1\":[\"billing\",\"auth\"],\"ratio\":0.5,\
+             \"tests\":true,\"workers\":4}}}\n"
+        );
+        let empty = BTreeMap::new();
+        assert_eq!(
+            text(encode(Request::ElicitationAnswer { id: &id, answer: Answer::Accept(&empty) })),
+            "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"action\":\"accept\",\"content\":{}}}\n"
+        );
+        let string = Id::parse(&serde_json::Value::from("q\"1")).unwrap_or_else(|| Id::number(0));
+        assert_eq!(
+            text(encode(Request::ElicitationAnswer { id: &string, answer: Answer::Decline })),
+            "{\"jsonrpc\":\"2.0\",\"id\":\"q\\\"1\",\"result\":{\"action\":\"decline\"}}\n"
+        );
+        assert_eq!(
+            text(encode(Request::ElicitationAnswer { id: &id, answer: Answer::Cancel })),
+            "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"action\":\"cancel\"}}\n"
+        );
+        assert_eq!(
+            text(encode(Request::Error { id: Some(&id), refusal: Refusal::FormOnly })),
+            "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32602,\
+             \"message\":\"Brindle offers form elicitation only\"}}\n"
+        );
+        assert_eq!(
+            text(encode(Request::Error { id: Some(&id), refusal: Refusal::InvalidParams })),
+            "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32602,\"message\":\"Invalid params\"}}\n"
+        );
     }
 }

@@ -1479,7 +1479,9 @@ impl Step<'_> {
                 match self.s.rpc.dialect().request_kind(&method) {
                     RequestKind::Permission => self.permission(id, params),
                     RequestKind::Terminal(method) => self.terminal_request(id, method, params),
-                    RequestKind::Unoffered => {
+                    // Refused as before until the reducer holds questions
+                    // (`agents-form-elicitation`, tasks 2.1 and 2.5).
+                    RequestKind::Elicitation | RequestKind::Unoffered => {
                         self.out
                             .stdin
                             .extend(self.s.rpc.dialect().encode(Request::Error {

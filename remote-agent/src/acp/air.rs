@@ -70,6 +70,17 @@ pub struct Presentation {
     pub description: Option<String>,
 }
 
+/// AIR's custom-answer mark on an elicitation's property
+/// (`customAnswer { questionId, isCustomAnswer }`, or the root
+/// `_askUserQuestionCustomAnswer` released AIR versions read; OpenSpec
+/// change `agents-form-elicitation`, decision 2): the property is the
+/// free-text answer of the select keyed `question`.
+#[allow(dead_code, reason = "read by agents-form-elicitation's task 2.1")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomAnswer {
+    pub question: String,
+}
+
 /// The value of `key` in the AIR namespace of `meta`.
 fn record<'a>(meta: &'a Value, key: &str) -> AirRecord<&'a Value> {
     let Some(air) = meta.get("jetbrains").and_then(|jetbrains| jetbrains.get("air")) else {

@@ -2364,7 +2364,9 @@ mod tests {
                     Message::Request { method, params, .. } => match request_kind(&method) {
                         RequestKind::Permission => permission_request(params)
                             .map_or_else(|e| Decoded::Bad(e.0), Decoded::Permission),
-                        RequestKind::Terminal(_) | RequestKind::Unoffered => Decoded::Ignored,
+                        RequestKind::Terminal(_)
+                        | RequestKind::Elicitation
+                        | RequestKind::Unoffered => Decoded::Ignored,
                     },
                     Message::Response { id, result } => {
                         match sent.get(&id.encode()).map(String::as_str) {
