@@ -1526,24 +1526,7 @@ mod tests {
                             Some("decline") => Reply::Skip,
                             other => panic!("the capture's client answered {other:?}"),
                         };
-                        let mut replied = agent.cmd(Command::Reply { entry, reply }).reply;
-                        // The capture's script answered a single-select with
-                        // a choice and its "Other" text both, which Brindle's
-                        // card can't send (one or the other): that is
-                        // refused, and the choice alone sent.
-                        if let Some(Err(Refused::BadReply {
-                            field,
-                            problem: FieldProblem::TooManyChoices { max: 1 },
-                            ..
-                        })) = &replied
-                        {
-                            let custom = format!("{field}_custom");
-                            let content = message["result"]["content"].as_object_mut().expect("content");
-                            assert!(content.remove(&custom).is_some(), "{field} has no custom answer");
-                            let reply = submit(message["result"]["content"].clone());
-                            replied = agent.cmd(Command::Reply { entry, reply }).reply;
-                        }
-                        assert_eq!(replied, Some(Ok(())));
+                        assert_eq!(agent.cmd(Command::Reply { entry, reply }).reply, Some(Ok(())));
                         // The core sends what the client did.
                         let answer = agent.sent.iter().rfind(|sent| sent["id"] == message["id"]).expect("answered");
                         assert_eq!(*answer, message);

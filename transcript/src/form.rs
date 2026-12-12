@@ -168,10 +168,14 @@ fn check_field(
         None => None,
     };
     match &field.kind {
+        // A single-select's custom text alone is the answer; beside a pick
+        // it is a note on the pick (the user's "a note beside a pick").
         FieldKind::Single { choices, .. } => match (own, other) {
-            (Some(_), Some(_)) => return Err(at(FieldProblem::TooManyChoices { max: 1 })),
-            (Some(value), None) => {
+            (Some(value), note) => {
                 checked.insert(field.key.clone(), single(choices, value).map_err(at)?);
+                if let Some((key, text)) = note {
+                    checked.insert(key, FormValue::Text(text));
+                }
             }
             (None, Some((key, text))) => {
                 checked.insert(key, FormValue::Text(text));
@@ -507,7 +511,9 @@ fn date_time(bytes: &[u8]) -> bool {
 pub enum Summary {
     /// Each answered field's label and value, in the form's order: a
     /// choice by its title, a multi-select's titles joined by `, ` (its
-    /// "Other" answer last), typed text whole, a boolean as `Yes` or `No`.
+    /// "Other" answer last), a single-select's pick with its note as
+    /// `Postgres (note: only for tests)`, typed text whole, a boolean as
+    /// `Yes` or `No`, and a secret field's answer as `answered, hidden`.
     Values(Vec<(String, String)>),
     Skipped,
     Cancelled,
@@ -549,14 +555,19 @@ pub fn summary(form: &Form, outcome: &QuestionOutcome) -> Summary {
             if own == Some(&FormValue::Hidden) || other == Some(&FormValue::Hidden) {
                 return Some((field.label().to_owned(), HIDDEN.to_owned()));
             }
-            let mut parts = Vec::new();
-            if let Some(value) = own {
-                parts.push(shown(field, value));
-            }
-            if let Some(other) = other {
-                parts.push(plain(other));
-            }
-            (!parts.is_empty()).then(|| (field.label().to_owned(), parts.join(", ")))
+            let single = matches!(field.kind, FieldKind::Single { .. });
+            let line = if let (true, Some(value), Some(note)) = (single, own, other) {
+                // A single-select's pick with a note.
+                format!("{} (note: {})", shown(field, value), plain(note))
+            } else {
+                let parts: Vec<String> =
+                    own.map(|value| shown(field, value)).into_iter().chain(other.map(plain)).collect();
+                if parts.is_empty() {
+                    return None;
+                }
+                parts.join(", ")
+            };
+            Some((field.label().to_owned(), line))
         })
         .collect();
     Summary::Values(lines)
@@ -939,15 +950,23 @@ mod tests {
     }
 
     #[test]
-    fn a_single_selects_other_answer_goes_alone_under_its_own_key() {
+    fn a_single_selects_other_answer_goes_alone_or_as_a_note_beside_a_pick() {
         let form = form(vec![field("question_0", true, single_kind(Some("question_0_custom")))]);
         assert_eq!(
             check(&form, &values(json!({"question_0_custom": "Redis"}))),
             Ok(BTreeMap::from([("question_0_custom".into(), FormValue::Text("Redis".into()))]))
         );
+        // Beside a pick, it is a note on the pick, sent under both keys.
         assert_eq!(
-            check(&form, &values(json!({"question_0": "pg", "question_0_custom": "Redis"}))),
-            Err(("question_0".into(), FieldProblem::TooManyChoices { max: 1 }))
+            check(&form, &values(json!({"question_0": "pg", "question_0_custom": "only for tests"}))),
+            Ok(BTreeMap::from([
+                ("question_0".into(), FormValue::Text("pg".into())),
+                ("question_0_custom".into(), FormValue::Text("only for tests".into())),
+            ]))
+        );
+        assert_eq!(
+            check(&form, &values(json!({"question_0": "nope", "question_0_custom": "x"}))),
+            Err(("question_0".into(), FieldProblem::NotAChoice))
         );
         // An empty "Other" box is no answer.
         assert_eq!(
@@ -1067,6 +1086,17 @@ mod tests {
         assert_eq!(
             summary(&form, &other),
             Summary::Values(vec![line("Database", "Redis"), line("ok", "No")])
+        );
+        // A pick with a note (the user's "a note beside a pick").
+        let noted = QuestionOutcome::Answered {
+            values: BTreeMap::from([
+                ("db".into(), FormValue::Text("pg".into())),
+                ("db_custom".into(), FormValue::Text("only for tests".into())),
+            ]),
+        };
+        assert_eq!(
+            summary(&form, &noted),
+            Summary::Values(vec![line("Database", "PostgreSQL (note: only for tests)")])
         );
         assert_eq!(summary(&form, &QuestionOutcome::Skipped), Summary::Skipped);
         assert_eq!(summary(&form, &QuestionOutcome::Cancelled), Summary::Cancelled);
