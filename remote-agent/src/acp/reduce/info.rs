@@ -30,7 +30,15 @@ impl Step<'_> {
             failure,
             replay_end,
             suggestion,
+            activity,
         } = update;
+        // The agent's own turn (`agents-form-elicitation`, decision 14); a
+        // muted replay's statuses are the past's.
+        if let Some(activity) = activity
+            && !self.muted_replay()
+        {
+            self.activity(activity);
+        }
         // AIR's records, already taken out of `rest` (OpenSpec change
         // `agents-air-extensions`, decision 12): a failure is the log's,
         // counted in a muted replay; the prediction is the session's; the

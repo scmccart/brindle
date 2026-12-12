@@ -639,6 +639,28 @@ mod tests {
         assert_eq!(lines[0]["result"]["action"], "decline");
     }
 
+    /// `agents-form-elicitation` task 2.7: the agent's own turn rides in
+    /// the log, so a checkpoint taken while it runs restores it running,
+    /// and the agent's later `idle` ends it.
+    #[test]
+    fn the_agents_own_turn_round_trips_running() {
+        let status = |kind: &str| {
+            update(json!({"sessionUpdate": "session_info_update",
+                "_meta": {"codex": {"threadStatus": {"type": kind}}}}))
+        };
+        let mut agent = Agent::ready();
+        let out = agent.feed(&status("active"));
+        assert_eq!(out.checkpoint, Some(reduce::Moment::AgentTurn));
+        assert_eq!(agent.s.transcript.agent_turn(), brindle_transcript::AgentTurn::Running);
+        let mut restored = agent.round_trip();
+        assert_eq!(restored, agent.s);
+        let out = step(&mut restored, Input::Stdout(&status("idle")), agent.now);
+        assert!(out.events.contains(&brindle_transcript::Event::AgentTurn {
+            state: brindle_transcript::AgentTurn::Idle
+        }));
+        assert_eq!(restored.transcript.agent_turn(), brindle_transcript::AgentTurn::Idle);
+    }
+
     #[test]
     fn a_checkpoint_whose_questions_and_log_disagree_is_unreadable() {
         let mut agent = Agent::busy();

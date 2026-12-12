@@ -671,6 +671,7 @@ pub(super) fn agent_checkpoint_due(at: AgentCheckpoint, since: u64) -> bool {
             | Moment::QueueChanged
             | Moment::Permission
             | Moment::Question
+            | Moment::AgentTurn
             | Moment::Stopped
             | Moment::Login
             | Moment::Answered
@@ -2311,6 +2312,7 @@ mod tests {
             Moment::QueueChanged,
             Moment::Permission,
             Moment::Question,
+            Moment::AgentTurn,
             Moment::Stopped,
             Moment::Login,
             Moment::Answered,

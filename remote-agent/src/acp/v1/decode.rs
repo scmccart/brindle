@@ -86,7 +86,7 @@ use brindle_transcript::Continuation;
 use brindle_transcript::{ItemStatus, Plan, PlanBody, PlanItem, Priority};
 use brindle_transcript::{Choice, FieldKind, TextFormat};
 use crate::acp::forms::PlanChange;
-use crate::acp::forms::{AskedForm, AskedProperty, Elicitation, KnownProperty};
+use crate::acp::forms::{Activity, AskedForm, AskedProperty, Elicitation, KnownProperty};
 
 pub fn request_kind(method: &str) -> RequestKind {
     match method {
@@ -921,6 +921,15 @@ fn session_info(update: Value) -> InfoUpdate {
     rest.remove("sessionUpdate");
     let title = text_patch(&mut rest, "title");
     let updated_at = text_patch(&mut rest, "updatedAt");
+    // Codex's thread status (`agents-form-elicitation`, decision 14), read
+    // and kept with the rest as sent.
+    let activity = rest
+        .get("_meta")
+        .and_then(|meta| meta.get("codex"))
+        .and_then(|codex| codex.get("threadStatus"))
+        .and_then(|status| status.get("type"))
+        .and_then(Value::as_str)
+        .map(|status| if status == "active" { Activity::Active } else { Activity::Inactive });
     // AIR's records (OpenSpec change `agents-air-extensions`, decisions 7,
     // 8, 10 and 12): read, then taken out of what is kept.
     let (failure, replay_end, suggestion) = match rest.get_mut("_meta") {
@@ -940,6 +949,7 @@ fn session_info(update: Value) -> InfoUpdate {
         failure,
         replay_end,
         suggestion,
+        activity,
     }
 }
 
@@ -2313,10 +2323,43 @@ mod tests {
                     failure: AirRecord::Absent,
                     replay_end: AirRecord::Absent,
                     suggestion: AirRecord::Absent,
+                    activity: None,
                 })),
                 "{fields}"
             );
         }
+    }
+
+    /// `agents-form-elicitation` decision 14: Codex's thread status reads
+    /// as the agent's activity, `active` alone as active, and stays in what
+    /// is kept; an absent or unreadable one is no activity.
+    #[test]
+    fn session_info_reads_codexs_thread_status_and_keeps_it() {
+        let rows = [
+            (json!({"type": "active"}), Some(Activity::Active)),
+            (json!({"type": "idle"}), Some(Activity::Inactive)),
+            (json!({"type": "systemError"}), Some(Activity::Inactive)),
+            (json!({"type": 7}), None),
+            (json!("active"), None),
+        ];
+        for (status, activity) in rows {
+            let meta = json!({"codex": {"threadStatus": status}});
+            let update = json!({"sessionUpdate": "session_info_update", "_meta": meta});
+            let Ok(SessionUpdate { update: Update::SessionInfo(info), .. }) =
+                session_update(json!({"sessionId": "s", "update": update}))
+            else {
+                panic!("not a session info update");
+            };
+            assert_eq!(info.activity, activity, "{status}");
+            assert_eq!(info.rest.get("_meta"), Some(&meta), "{status}");
+        }
+        let update = json!({"sessionUpdate": "session_info_update", "title": "T"});
+        let Ok(SessionUpdate { update: Update::SessionInfo(info), .. }) =
+            session_update(json!({"sessionId": "s", "update": update}))
+        else {
+            panic!("not a session info update");
+        };
+        assert_eq!(info.activity, None);
     }
 
     /// `agents-air-extensions` decision 12: the keys the reducer reads are

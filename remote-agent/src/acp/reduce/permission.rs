@@ -229,15 +229,16 @@ impl Step<'_> {
     }
 
     /// With nothing left waiting on a person, a blocked turn works again
-    /// (or, with no prompt out, is idle).
+    /// (or, with no prompt out, is idle, and a prompt waiting in the slot
+    /// is sent: `agents-form-elicitation` decision 14).
     pub(super) fn unblock(&mut self) {
         if self.s.rpc.waiting().is_empty() && *self.s.transcript.turn() == TurnState::Blocked {
-            let state = if self.prompt_awaited() {
-                TurnState::Working
+            if self.prompt_awaited() {
+                self.turn(TurnState::Working);
             } else {
-                TurnState::Idle
-            };
-            self.turn(state);
+                self.turn(TurnState::Idle);
+                self.send_waiting();
+            }
         }
     }
 

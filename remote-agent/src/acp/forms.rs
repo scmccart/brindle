@@ -480,6 +480,20 @@ pub struct InfoUpdate {
     pub replay_end: AirRecord<()>,
     /// AIR's predicted prompt (decision 8): `Read(None)` clears.
     pub suggestion: AirRecord<Option<String>>,
+    /// Whether the agent says it is working, from Codex's
+    /// `_meta.codex.threadStatus` (OpenSpec change `agents-form-elicitation`,
+    /// decision 14), which stays in `rest` too; `None` when absent or
+    /// unreadable.
+    pub activity: Option<Activity>,
+}
+
+/// What an agent says of its own work, read from a session info update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Activity {
+    /// Working (Codex's `active`).
+    Active,
+    /// Any other status (`idle` in every capture).
+    Inactive,
 }
 
 /// What a `usage_update` says.

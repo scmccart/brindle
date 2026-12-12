@@ -61,7 +61,7 @@ use brindle_transcript::{
     AgentState, Attachment, AttachmentId, Citation, Conversation, Entry, EntryId, Event, LoginMethod,
     MAX_CITATIONS, NoticeLevel, NoticeWeight, Plan, Slot, Transcript, TurnState, chunks, clean,
 };
-use brindle_transcript::{HoldReason, MAX_EVENT, MessagePhase};
+use brindle_transcript::{AgentTurn, HoldReason, MAX_EVENT, MessagePhase};
 use brindle_transcript::form::FieldProblem;
 
 use super::envelope::{self, Malformed, Message, RpcError};
@@ -893,6 +893,8 @@ pub enum Moment {
     /// A form arrived as a question, or was answered (OpenSpec change
     /// `agents-form-elicitation`, decision 8).
     Question,
+    /// The agent's own turn started, was stopped or ended (decision 14).
+    AgentTurn,
     /// The agent stopped being usable: it failed or exited.
     Stopped,
     /// A login's state changed: it succeeded, failed or was cancelled
@@ -1255,6 +1257,13 @@ impl Step<'_> {
 
     fn running(&self) -> bool {
         running(self.s.transcript.turn())
+    }
+
+    /// Whether a turn runs, Brindle's prompt's or the agent's own
+    /// (`agents-form-elicitation`, decision 14): a prompt waits in the
+    /// slot, and a retry is refused.
+    fn occupied(&self) -> bool {
+        self.running() || self.s.transcript.agent_turn() != AgentTurn::Idle
     }
 
     fn prompt_awaited(&self) -> bool {

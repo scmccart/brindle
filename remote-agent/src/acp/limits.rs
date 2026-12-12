@@ -1518,6 +1518,13 @@ mod tests {
     /// size, a type Brindle doesn't show, contradicting bounds, custom
     /// answers in both shapes, other modes and request scope.
     fn form_move(rng: &mut XorShift, call: &str, asked: &mut u64) -> Move {
+        // Codex's thread status, which starts and ends the agent's own
+        // turn (decision 14).
+        if rng.below(6) == 0 {
+            let kind = ["active", "idle"][rng.below(2)];
+            return Move::Line(update(json!({"sessionUpdate": "session_info_update",
+                "_meta": {"codex": {"threadStatus": {"type": kind}}}})));
+        }
         *asked += 1;
         let mut properties = brindle_remote_protocol::serde_json::Map::new();
         let mut selects: Vec<String> = Vec::new();
@@ -1691,15 +1698,16 @@ mod tests {
     /// takes.
     const FORM_STEPS: usize = 160;
 
-    /// The same property with adversarial forms among the moves and the
-    /// fullest answers to them (OpenSpec change `agents-form-elicitation`,
-    /// task 2.3): every question's `Added` within [`QUESTION_EVENT`], its
+    /// The same property with adversarial forms and Codex's thread status
+    /// among the moves, and the fullest answers to them (OpenSpec change
+    /// `agents-form-elicitation`, tasks 2.3 and 2.7): every question's
+    /// `Added` within [`QUESTION_EVENT`], its
     /// entry within [`FORM_LIMIT`], every `Replied` within
     /// [`REPLIED_EVENT`], and at most [`MAX_WAITING`] waiting at once.
     #[test]
     fn every_form_event_fits_a_frame_over_adversarial_agent_output() {
         let kinds = adversarial_run(0xf0_4a5e_0007, FORM_STEPS, false, true);
-        for kind in ["added", "replied", "replied answered", "answered"] {
+        for kind in ["added", "replied", "replied answered", "answered", "agent_turn"] {
             assert!(kinds.get(kind).is_some_and(|n| *n > 0), "no {kind} event in {kinds:?}");
         }
     }

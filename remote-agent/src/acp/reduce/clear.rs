@@ -7,7 +7,7 @@
 //!
 //! A whole pure module (`fcis` R2, R3; `PURE_MODULES`).
 
-use brindle_transcript::{AgentState, Conversation, EntryId, Event, NoticeLevel, NoticeWeight, Slot};
+use brindle_transcript::{AgentState, AgentTurn, Conversation, EntryId, Event, NoticeLevel, NoticeWeight, Slot};
 
 use crate::acp::forms::Offered;
 
@@ -149,6 +149,11 @@ impl Step<'_> {
                 self.s.pending_clear = true;
                 return Ok(());
             }
+        } else if self.s.transcript.agent_turn() == AgentTurn::Running {
+            // The agent's own turn has no answer to wait for: it is
+            // stopped, and the new conversation opened at once
+            // (`agents-form-elicitation`, decision 14).
+            self.cancel();
         }
         self.begin_clear(session);
         Ok(())
@@ -460,6 +465,27 @@ mod tests {
         assert_eq!(*agent.s.phase(), Phase::Ready { session: "s2".into() });
         assert_eq!(agent.last("session/prompt")["params"]["sessionId"], json!("s2"));
         assert!(matches!(agent.entries().as_slice(), [Entry::User { .. }]));
+    }
+
+    /// `agents-form-elicitation` decision 14: the agent's own turn has no
+    /// answer to wait for, so a clear stops it and opens the new
+    /// conversation at once; the cut ends it.
+    #[test]
+    fn a_clear_during_the_agents_own_turn_cancels_it_then_opens_the_new_conversation() {
+        let mut agent = talked(closing());
+        agent.feed(&update(
+            json!({"sessionUpdate": "session_info_update", "_meta": {"codex": {"threadStatus": {"type": "active"}}}}),
+        ));
+        assert_eq!(agent.s.transcript.agent_turn(), AgentTurn::Running);
+        let sent = agent.sent.len();
+        assert_eq!(agent.cmd(Command::Clear).reply, Some(Ok(())));
+        let methods: Vec<&str> = agent.sent_since(sent).iter().filter_map(|line| line["method"].as_str()).collect();
+        assert_eq!(methods, ["session/cancel", "session/new"]);
+        assert!(!agent.s.pending_clear);
+        assert_eq!(agent.s.transcript.agent_turn(), AgentTurn::Stopping);
+        agent.feed(&result(id_of(&agent, "session/new"), answer("s2", "plan", "sonnet")));
+        assert_eq!(*agent.s.phase(), Phase::Ready { session: "s2".into() });
+        assert_eq!(agent.s.transcript.agent_turn(), AgentTurn::Idle);
     }
 
     #[test]

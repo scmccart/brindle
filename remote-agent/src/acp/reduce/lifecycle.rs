@@ -503,6 +503,9 @@ impl Step<'_> {
                 Closing::LeftRunning => self.out.stdin.extend(cancelled.answer),
             }
         }
+        // Its own turn ends with it (`agents-form-elicitation`, decision
+        // 14).
+        self.end_agent_turn();
     }
 
     /// The core's handling failed (decision 13): the agent fails, a waiting

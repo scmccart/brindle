@@ -1,12 +1,12 @@
 use brindle_remote_protocol::serde_json::Value;
 use brindle_transcript::{
-    Attachment, Entry, EntryId, Event, Failure as FailureRecord, HoldReason, MAX_ATTACHMENTS, NoticeLevel,
+    AgentTurn, Attachment, Entry, EntryId, Event, Failure as FailureRecord, HoldReason, MAX_ATTACHMENTS, NoticeLevel,
     NoticeWeight, QuestionOutcome, Severity, Slot, StopReason, TurnState, clean,
 };
 
 use crate::acp::air::AirRecord;
 use crate::acp::envelope::RpcError;
-use crate::acp::forms::{Answered, Failure, Request};
+use crate::acp::forms::{Activity, Answered, Failure, Request};
 use crate::acp::limits::MAX_PROMPT;
 
 use super::lifecycle::{Ending, Phase};
@@ -144,7 +144,7 @@ impl Step<'_> {
             return Err(Refused::TooLong { len: text.len() });
         }
         let attachments = attach::cleaned(attachments)?;
-        if !early && !self.running() {
+        if !early && !self.occupied() {
             // A held prompt stays held, untouched (decision 10).
             self.send_prompt(text, attachments);
             return Ok(());
@@ -183,7 +183,7 @@ impl Step<'_> {
             | None => return Err(Refused::NotAPrompt { entry }),
         };
         self.readiness()?;
-        if self.running() {
+        if self.occupied() {
             return Err(Refused::TurnRunning);
         }
         match self.s.transcript.slot() {
@@ -214,7 +214,7 @@ impl Step<'_> {
         };
         let (text, attachments) = (text.clone(), attachments.clone());
         self.readiness()?;
-        if self.running() {
+        if self.occupied() {
             self.emit(Event::Queue {
                 slot: Slot::Waiting { text, attachments },
             });
@@ -232,6 +232,10 @@ impl Step<'_> {
     /// is cancelling until the prompt's answer ends it. With no prompt out
     /// (decision 11's known gap) the turn ends here. While logging in, it
     /// cancels the login (`agents-login` decision 4).
+    ///
+    /// The agent's own turn (`agents-form-elicitation`, decision 14) is
+    /// stopped the same way, with no prompt in flight: it is `stopping`
+    /// until the agent says it is idle. A second stop changes nothing.
     pub(super) fn cancel(&mut self) {
         if let Phase::LoggingIn { login, .. } = &self.s.phase {
             let login = login.clone();
@@ -241,12 +245,16 @@ impl Step<'_> {
             return;
         };
         let session = session.clone();
-        match self.s.transcript.turn() {
-            TurnState::Working | TurnState::Blocked => {}
+        let own = self.s.transcript.agent_turn() == AgentTurn::Running;
+        let prompts = match self.s.transcript.turn() {
+            TurnState::Working | TurnState::Blocked => true,
             TurnState::Idle
             | TurnState::Cancelling
             | TurnState::Ended { .. }
-            | TurnState::Failed { .. } => return,
+            | TurnState::Failed { .. } => false,
+        };
+        if !prompts && !own {
+            return;
         }
         self.hold_waiting(HoldReason::Cancelled);
         self.out.stdin.extend(
@@ -259,6 +267,12 @@ impl Step<'_> {
             self.out.stdin.extend(cancelled.answer);
             let _moment = self.record_cancelled(cancelled.entry, cancelled.ask, QuestionOutcome::Cancelled);
         }
+        if own {
+            self.agent_turn(AgentTurn::Stopping);
+        }
+        if !prompts {
+            return;
+        }
         if self.prompt_awaited() {
             self.turn(TurnState::Cancelling);
             self.mark(Moment::Permission);
@@ -268,6 +282,54 @@ impl Step<'_> {
                 stop: StopReason::Cancelled,
             });
             self.mark(Moment::TurnEnded);
+        }
+    }
+
+    /// The agent's own turn takes `state`, checkpointed.
+    pub(super) fn agent_turn(&mut self, state: AgentTurn) {
+        self.emit(Event::AgentTurn { state });
+        self.mark(Moment::AgentTurn);
+    }
+
+    /// The agent says whether it works (decision 14): `Active` with no
+    /// prompt of Brindle's out starts its own turn, `Inactive` ends it and
+    /// sends a waiting prompt; while a prompt is out, both are that
+    /// prompt's turn and change nothing.
+    pub(super) fn activity(&mut self, activity: Activity) {
+        if self.prompt_awaited() {
+            return;
+        }
+        match (activity, self.s.transcript.agent_turn()) {
+            (Activity::Active, AgentTurn::Idle) => self.agent_turn(AgentTurn::Running),
+            (Activity::Inactive, AgentTurn::Running | AgentTurn::Stopping) => {
+                self.agent_turn(AgentTurn::Idle);
+                self.send_waiting();
+            }
+            (Activity::Active, AgentTurn::Running | AgentTurn::Stopping) | (Activity::Inactive, AgentTurn::Idle) => {}
+        }
+    }
+
+    /// The agent's own turn ends with its process (an exit, a hang-up, a
+    /// handling fault): idle, in the step that records the asks cancelled.
+    pub(super) fn end_agent_turn(&mut self) {
+        if self.s.transcript.agent_turn() != AgentTurn::Idle {
+            self.agent_turn(AgentTurn::Idle);
+        }
+    }
+
+    /// A prompt waiting in the slot is sent once no turn runs, with the
+    /// agent ready and no clear waiting (decision 14): at the agent's own
+    /// turn's end, or when the last request waiting on a person with no
+    /// prompt out is answered.
+    pub(super) fn send_waiting(&mut self) {
+        if self.occupied() || self.s.pending_clear || self.readiness().is_err() {
+            return;
+        }
+        if let Slot::Waiting { text, attachments } = self.s.transcript.slot() {
+            let (text, attachments) = (text.clone(), attachments.clone());
+            self.emit(Event::Queue { slot: Slot::Empty });
+            self.mark(Moment::QueueChanged);
+            self.send_prompt(text, attachments);
         }
     }
 }
@@ -851,4 +913,172 @@ mod tests {
         assert_eq!(out.checkpoint, Some(Moment::TurnEnded));
     }
 
+    // --- the agent's own turn (`agents-form-elicitation`, decision 14) --
+
+    /// Codex's thread status `status` in a session info update.
+    fn status(status: Value) -> String {
+        update(json!({"sessionUpdate": "session_info_update", "_meta": {"codex": {"threadStatus": status}}}))
+    }
+
+    /// `events`' shape but for the conversation, which keeps each status
+    /// with the rest of the update as sent.
+    fn moved(events: &[Event]) -> Vec<String> {
+        shape(events).into_iter().filter(|kind| kind != "conversation").collect()
+    }
+
+    fn active() -> String {
+        status(json!({"type": "active"}))
+    }
+
+    fn idle() -> String {
+        status(json!({"type": "idle"}))
+    }
+
+    #[test]
+    fn active_with_no_prompt_out_starts_the_agents_turn_and_idle_ends_it() {
+        let mut agent = Agent::ready();
+        let out = agent.feed(&active());
+        assert_eq!(moved(&out.events), ["agent turn running"]);
+        assert_eq!(out.checkpoint, Some(Moment::AgentTurn));
+        assert_eq!(agent.s.transcript.agent_turn(), AgentTurn::Running);
+        assert!(moved(&agent.feed(&active()).events).is_empty(), "already running");
+        let out = agent.feed(&idle());
+        assert_eq!(moved(&out.events), ["agent turn idle"]);
+        assert_eq!(out.checkpoint, Some(Moment::AgentTurn));
+        assert!(moved(&agent.feed(&idle()).events).is_empty(), "already idle");
+    }
+
+    #[test]
+    fn a_status_during_a_prompt_or_an_unreadable_one_changes_nothing() {
+        let mut agent = Agent::ready();
+        let id = agent.turn("one");
+        assert!(moved(&agent.feed(&active()).events).is_empty());
+        assert!(moved(&agent.feed(&idle()).events).is_empty());
+        agent.end(id, "end_turn");
+        for unreadable in [json!({"type": 3}), json!("active"), json!(null)] {
+            let out = agent.feed(&status(unreadable.clone()));
+            assert!(!moved(&out.events).iter().any(|kind| kind.starts_with("agent turn")), "{unreadable}");
+        }
+        assert_eq!(agent.s.transcript.agent_turn(), AgentTurn::Idle);
+    }
+
+    #[test]
+    fn a_prompt_during_the_agents_turn_waits_and_is_sent_at_its_end() {
+        let mut agent = Agent::ready();
+        agent.feed(&active());
+        let out = agent.prompt("two");
+        assert_eq!(out.reply, Some(Ok(())));
+        assert!(out.stdin.is_empty());
+        assert_eq!(*agent.slot(), waiting("two"));
+        let out = agent.feed(&idle());
+        assert_eq!(moved(&out.events), ["agent turn idle", "queue empty", "added user", "turn working"]);
+        assert_eq!(agent.last("session/prompt")["params"]["prompt"][0]["text"], json!("two"));
+        assert_eq!(out.checkpoint, Some(Moment::BeforeRequest));
+    }
+
+    #[test]
+    fn a_retry_is_refused_while_the_agents_turn_runs() {
+        let mut agent = Agent::ready();
+        let id = agent.turn("one");
+        agent.end(id, "end_turn");
+        let (user, _) = agent
+            .s
+            .transcript
+            .entries()
+            .find(|(_, entry)| matches!(entry, Entry::User { .. }))
+            .expect("a user entry");
+        agent.feed(&active());
+        assert_eq!(agent.cmd(Command::Retry { entry: user }).reply, Some(Err(Refused::TurnRunning)));
+    }
+
+    #[test]
+    fn a_stop_during_the_agents_turn_cancels_with_no_prompt_and_waits_for_idle() {
+        let mut agent = Agent::ready();
+        let id = agent.turn("one");
+        let permission = agent.ask(json!("p"), &ALLOW_REJECT);
+        agent.cmd(Command::Answer {
+            entry: permission,
+            option: Some("allow-once".into()),
+        });
+        agent.end(id, "end_turn");
+        agent.feed(&active());
+        agent.ask(json!("p2"), &ALLOW_REJECT);
+        agent.prompt("waiting");
+        let sent = agent.sent.len();
+        let out = agent.cmd(Command::Cancel);
+        assert_eq!(
+            moved(&out.events),
+            ["queue held", "answered", "agent turn stopping", "turn ended"]
+        );
+        assert_eq!(*agent.slot(), held("waiting", HoldReason::Cancelled));
+        let lines = agent.sent_since(sent);
+        assert_eq!(lines[0]["method"], json!("session/cancel"));
+        assert_eq!(lines[1]["id"], json!("p2"));
+        assert_eq!(lines[1]["result"]["outcome"]["outcome"], json!("cancelled"));
+        assert_eq!(agent.s.transcript.agent_turn(), AgentTurn::Stopping);
+        // A second stop changes nothing.
+        let out = agent.cmd(Command::Cancel);
+        assert!(out.events.is_empty() && out.stdin.is_empty());
+        // Idle ends it; the held prompt stays held.
+        let out = agent.feed(&idle());
+        assert_eq!(moved(&out.events), ["agent turn idle"]);
+        assert_eq!(*agent.slot(), held("waiting", HoldReason::Cancelled));
+    }
+
+    #[test]
+    fn a_stop_of_the_agents_turn_alone_answers_a_waiting_form_cancel() {
+        let mut agent = Agent::ready();
+        agent.feed(&active());
+        agent.feed(
+            &json!({"jsonrpc": "2.0", "id": "q", "method": "elicitation/create",
+                    "params": {"sessionId": "s1", "mode": "form", "message": "Pick",
+                               "requestedSchema": {"type": "object", "properties": {"b": {"type": "boolean"}}}}})
+            .to_string(),
+        );
+        let sent = agent.sent.len();
+        let out = agent.cmd(Command::Cancel);
+        assert_eq!(moved(&out.events), ["replied", "agent turn stopping", "turn ended"]);
+        let lines = agent.sent_since(sent);
+        assert_eq!(lines[0]["method"], json!("session/cancel"));
+        assert_eq!(lines[1]["result"]["action"], json!("cancel"));
+    }
+
+    #[test]
+    fn a_prompt_waiting_behind_a_form_with_no_prompt_out_is_sent_when_it_is_answered() {
+        let mut agent = Agent::ready();
+        agent.feed(&active());
+        let entry = agent.ask(json!("p"), &ALLOW_REJECT);
+        agent.feed(&idle());
+        assert_eq!(*agent.turn_state(), TurnState::Blocked);
+        agent.prompt("after");
+        assert_eq!(*agent.slot(), waiting("after"), "a request still waits");
+        let out = agent.cmd(Command::Answer {
+            entry,
+            option: Some("allow-once".into()),
+        });
+        assert_eq!(moved(&out.events), ["answered", "turn idle", "queue empty", "added user", "turn working"]);
+        assert_eq!(agent.last("session/prompt")["params"]["prompt"][0]["text"], json!("after"));
+    }
+
+    #[test]
+    fn an_exit_a_fault_and_a_hang_up_end_the_agents_turn() {
+        let mut agent = Agent::ready();
+        agent.feed(&active());
+        let out = agent.exit();
+        assert!(moved(&out.events).contains(&"agent turn idle".to_owned()), "{:?}", moved(&out.events));
+        let mut agent = Agent::ready();
+        agent.feed(&active());
+        let out = agent.step(Input::Fault {
+            reason: "panicked".into(),
+        });
+        assert!(moved(&out.events).contains(&"agent turn idle".to_owned()), "{:?}", moved(&out.events));
+        let mut agent = Agent::ready_with_methods();
+        let id = agent.turn("one");
+        agent.feed(&error(id, AUTH_REQUIRED, "expired"));
+        agent.feed(&active());
+        assert_eq!(agent.s.transcript.agent_turn(), AgentTurn::Running);
+        let out = agent.step(Input::Restart);
+        assert!(out.hang_up);
+        assert!(moved(&out.events).contains(&"agent turn idle".to_owned()), "{:?}", moved(&out.events));
+    }
 }
