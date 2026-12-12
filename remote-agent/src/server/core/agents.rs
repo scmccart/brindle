@@ -618,6 +618,19 @@ impl AgentCommand {
         }
     }
 
+    /// `AGENT_REPLY`: answer a waiting question (OpenSpec change
+    /// `agents-form-elicitation`, decision 5).
+    pub(super) fn reply(reply: client::AgentReply) -> Self {
+        Self {
+            req: Some(reply.req),
+            session: reply.session,
+            command: Command::Reply {
+                entry: EntryId(reply.entry),
+                reply: reply.reply,
+            },
+        }
+    }
+
     /// `AGENT_CLEAR` (OpenSpec change `agents-clear-rename`).
     pub(super) fn clear(clear: client::AgentClear) -> Self {
         Self {

@@ -56,6 +56,8 @@ mod directory_picker;
 mod fake_acp;
 #[path = "agents/file_mentions.rs"]
 mod file_mentions;
+#[path = "agents/form_elicitation.rs"]
+mod form_elicitation;
 #[path = "agents/ignore_files.rs"]
 mod ignore_files;
 #[path = "agents/log_paging.rs"]

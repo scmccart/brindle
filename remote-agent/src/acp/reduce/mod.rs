@@ -661,10 +661,6 @@ pub enum Command {
     Clear,
     /// `AGENT_REPLY`: answer waiting question `entry` (OpenSpec change
     /// `agents-form-elicitation`, decision 5).
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "sent by agents-form-elicitation's task 3.1")
-    )]
     Reply { entry: EntryId, reply: Reply },
 }
 
