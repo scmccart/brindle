@@ -12,7 +12,15 @@ pub mod lock;
 // Its items are the platform's (`platform::spawn_piped`); `platform::piped`
 // is the neutral module of what they decide.
 mod piped;
-pub use piped::{DIRECTORY_STYLE, PipeCommand, Piped, agent_directory, agent_home, required_directory, spawn_piped};
+pub use piped::{
+    DIRECTORY_STYLE,
+    PipeCommand,
+    Piped,
+    agent_directory,
+    agent_home,
+    required_directory,
+    spawn_piped,
+};
 pub mod pty;
 pub mod store;
 pub mod sys;

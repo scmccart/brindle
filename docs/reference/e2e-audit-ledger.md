@@ -210,7 +210,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 ### agent-pointer-turn
 - Asserts: with one agent zone split into two, both asking permission: `--click @permission:3:allow-once` answers the first zone's request and `@2/permission:3:allow-once` the second's (`outcome=selected:allow-once`), both spinning; `@1/stop` ends the first zone's turn `ended:cancelled` while the second's spinner stays; `@stop`, the only stop painted, ends the second's and makes it active; no spinner is left, no refusal shows beside the first zone's prompt, and each agent was sent one `session/cancel`.
 - Verdict: KEEP
-- Why: The debug hook across zones (`ZONE/NAME`, and an unqualified name resolving to the only one painted) in the launched window, over two real agent processes in the terminal server: it found the core answering every `AGENT_CANCEL` with an `ERROR` the zone showed as a refusal (now `remote-agent/tests/agents.rs::a_cancel_holds_the_waiting_prompt_before_the_turn_ends` too). What a press on permission and stop does in one zone is `src/agent/view/tests.rs`'s.
+- Why: The debug hook across zones (`ZONE/NAME`, and an unqualified name resolving to the only one painted) in the launched window, over two real agent processes in the terminal server: it found the core answering every `AGENT_CANCEL` with an `ERROR` the zone showed as a refusal (now `remote-agent/tests/agents/scenarios.rs::a_cancel_holds_the_waiting_prompt_before_the_turn_ends` too). What a press on permission and stop does in one zone is `src/agent/view/tests.rs`'s.
 - Lower tier: none
 - Harness: n/a
 - Join held by: n/a
