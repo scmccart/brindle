@@ -207,6 +207,18 @@ pub enum Scan {
     NotFound,
 }
 
+/// What a found record keeps in the conversation's `files`, under
+/// `codex`: `{"rate_limits": …, "timestamp": …}`, the time left out when
+/// the record had none.
+pub fn entry(rate_limits: Map<String, Value>, timestamp: Option<String>) -> Map<String, Value> {
+    let mut entry = Map::new();
+    entry.insert("rate_limits".into(), Value::Object(rate_limits));
+    if let Some(timestamp) = timestamp {
+        entry.insert("timestamp".into(), Value::String(timestamp));
+    }
+    entry
+}
+
 /// The newest `token_count` record with `rate_limits` in `tail`, the last
 /// bytes of a rollout; `from_start` when they begin at its first byte.
 ///
@@ -455,6 +467,16 @@ mod tests {
         let two: Vec<&str> = C1.lines().take(2).collect();
         let scan = newest_limits(format!("{}\n", two.join("\n")).as_bytes(), true);
         assert_eq!(found(&scan).1, Some("2026-12-11T14:22:52.331Z"));
+    }
+
+    #[test]
+    fn the_entry_holds_the_limits_and_their_time() {
+        let mut limits = Map::new();
+        limits.insert("plan_type".into(), Value::from("free"));
+        let kept = entry(limits.clone(), Some("t".into()));
+        assert_eq!(kept["rate_limits"]["plan_type"], "free");
+        assert_eq!(kept["timestamp"], "t");
+        assert!(entry(limits, None).get("timestamp").is_none());
     }
 
     #[test]

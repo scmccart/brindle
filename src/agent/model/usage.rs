@@ -6,7 +6,7 @@
 //!
 //! Pure: numbers in, texts out.
 
-use crate::agent::transcript::{ContextUsage, Cost};
+use crate::agent::transcript::{ContextUsage, Cost, SessionDetails};
 
 use super::ChatModel;
 use super::limits::{EpochSeconds, LimitSection, ShownLimit, limit_sections, limits_note};
@@ -74,23 +74,65 @@ pub struct ContextShown {
     /// High when the window or any limit section warns.
     pub level: UsageLevel,
     pub window: Option<WindowShown>,
-    /// The card's `Cost` row (a Brindle addition, G10).
+    /// The card's `Cost` row (a Brindle addition, G10): the agent's cost,
+    /// or Copilot's AI credits (`agents-usage-copilot`).
     pub cost: Option<String>,
     /// The card's limit sections (a Brindle addition, G10).
     pub limits: Vec<LimitSection>,
 }
 
-/// The Context a conversation shows for its `usage`, `cost` and the
+/// What a conversation has spent, as the card's `Cost` row shows it
+/// (OpenSpec change `agents-usage-copilot`, decision 8): the agent's own
+/// cost, or Copilot's AI credits read beside it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Spend {
+    Cost(Cost),
+    /// Billionths of an AI credit, summed from Copilot's usage records.
+    Credits { nano: u64 },
+}
+
+/// The conversation's spend: the cost the agent sent when it sent one,
+/// else Copilot's credits when the server read at least one usage record
+/// (`files.copilot` an object with `records` and `credits_nano` whole
+/// numbers, `records` at least 1); none otherwise.
+pub fn conversation_spend(details: &SessionDetails) -> Option<Spend> {
+    if let Some(cost) = &details.cost {
+        return Some(Spend::Cost(cost.clone()));
+    }
+    let copilot = details.files.get("copilot")?.as_object()?;
+    let records = copilot.get("records")?.as_u64()?;
+    let nano = copilot.get("credits_nano")?.as_u64()?;
+    (records >= 1).then_some(Spend::Credits { nano })
+}
+
+/// The spend, short: a cost as [`cost_label`]; credits as AI credits to
+/// two decimals (`1.25 AI credits`), rounded half up in integers, and an
+/// amount under half a hundredth but above nothing as `<0.01 AI credits`.
+pub fn spend_label(spend: &Spend) -> String {
+    match spend {
+        Spend::Cost(cost) => cost_label(cost),
+        Spend::Credits { nano } => {
+            // Hundredths of a credit: 10^7 nano each, half up.
+            let hundredths = (u128::from(*nano) + 5_000_000) / 10_000_000;
+            if *nano > 0 && hundredths == 0 {
+                return "<0.01 AI credits".into();
+            }
+            format!("{}.{:02} AI credits", hundredths / 100, hundredths % 100)
+        }
+    }
+}
+
+/// The Context a conversation shows for its `usage`, `spend` and the
 /// account's `limits` (sections and the nearest one, from
 /// [`super::limits`]); none with none of them.
 pub fn context_of(
     usage: Option<ContextUsage>,
-    cost: Option<&Cost>,
+    spend: Option<&Spend>,
     limits: Vec<LimitSection>,
     nearest: Option<&ShownLimit>,
 ) -> Option<ContextShown> {
     let window = usage.map(window_shown);
-    let cost = cost.map(cost_label);
+    let cost = spend.map(spend_label);
     let trigger = match (&window, &cost, nearest) {
         (Some(window), _, _) => match window.percent {
             Some(percent) => format!("{percent}% context"),
@@ -158,7 +200,8 @@ impl ChatModel {
         let limits = self.limits();
         let sections = limits.as_ref().map(|limits| limit_sections(limits, now)).unwrap_or_default();
         let nearest = limits.as_ref().and_then(|limits| limits_note(limits, now).shown);
-        context_of(conversation.usage, conversation.details.cost.as_ref(), sections, nearest.as_ref())
+        let spend = conversation_spend(&conversation.details);
+        context_of(conversation.usage, spend.as_ref(), sections, nearest.as_ref())
     }
 }
 
@@ -260,7 +303,7 @@ mod tests {
     fn the_cost_is_a_row_of_the_card_or_the_trigger_alone_and_never_warns() {
         let used = ContextUsage { used: 340_000, size: 400_000 };
         let usage = Some(used);
-        let usd = cost(0.2040919, "USD");
+        let usd = Spend::Cost(cost(0.2040919, "USD"));
         assert_eq!(context_of(None, None, Vec::new(), None), None);
         assert_eq!(
             context_of(usage, Some(&usd), Vec::new(), None),
@@ -272,9 +315,90 @@ mod tests {
                 limits: Vec::new(),
             })
         );
-        let alone = context_of(None, Some(&cost(0.25, "USD")), Vec::new(), None).unwrap();
+        let alone = context_of(None, Some(&Spend::Cost(cost(0.25, "USD"))), Vec::new(), None).unwrap();
         assert_eq!((alone.trigger.as_str(), alone.level, alone.window), ("$0.25", UsageLevel::Normal, None));
-        assert_eq!(context_of(None, Some(&cost(0.2, "EUR")), Vec::new(), None).unwrap().trigger, "0.20 EUR");
+        assert_eq!(context_of(None, Some(&Spend::Cost(cost(0.2, "EUR"))), Vec::new(), None).unwrap().trigger, "0.20 EUR");
+    }
+
+    fn details(cost: Option<Cost>, files: serde_json::Value) -> SessionDetails {
+        let serde_json::Value::Object(files) = files else {
+            panic!("an object");
+        };
+        SessionDetails { cost, files, ..SessionDetails::default() }
+    }
+
+    fn credits(nano: u64) -> Spend {
+        Spend::Credits { nano }
+    }
+
+    /// `agents-usage-copilot`, decision 8: Copilot's credits when the
+    /// agent sent no cost and the server read a usage record.
+    #[test]
+    fn the_spend_is_the_agents_cost_else_copilots_credits() {
+        let copilot = |entry: serde_json::Value| details(None, serde_json::json!({"copilot": entry}));
+        let read = copilot(serde_json::json!({"credits_nano": 1_250_000_000_u64, "cost": 1.33, "records": 2, "status": "complete"}));
+        assert_eq!(conversation_spend(&read), Some(credits(1_250_000_000)));
+        // The agent's own cost first.
+        let both = SessionDetails { cost: Some(cost(0.25, "USD")), ..read.clone() };
+        assert_eq!(conversation_spend(&both), Some(Spend::Cost(cost(0.25, "USD"))));
+        // Credits of 0 from records read as such.
+        assert_eq!(conversation_spend(&copilot(serde_json::json!({"credits_nano": 0, "records": 1}))), Some(credits(0)));
+        // No record read, or an entry of another shape: nothing.
+        for entry in [
+            serde_json::json!({"credits_nano": 0, "cost": 0.0, "records": 0}),
+            serde_json::json!({"credits_nano": "1250000000", "records": 2}),
+            serde_json::json!({"credits_nano": 1.5, "records": 2}),
+            serde_json::json!({"credits_nano": 5, "records": "2"}),
+            serde_json::json!({"credits_nano": 5}),
+            serde_json::json!([1, 2]),
+            serde_json::json!(7),
+        ] {
+            assert_eq!(conversation_spend(&copilot(entry.clone())), None, "{entry}");
+        }
+        assert_eq!(conversation_spend(&details(None, serde_json::json!({}))), None);
+        // Codex's entry is no spend.
+        let codex = details(None, serde_json::json!({"codex": {"rate_limits": {}}}));
+        assert_eq!(conversation_spend(&codex), None);
+    }
+
+    #[test]
+    fn credits_read_to_the_hundredth_rounded_half_up() {
+        for (nano, text) in [
+            (1_250_000_000, "1.25 AI credits"),
+            (3_000_000_000, "3.00 AI credits"),
+            (1_000_000, "<0.01 AI credits"),
+            (4_999_999, "<0.01 AI credits"),
+            (5_000_000, "0.01 AI credits"),
+            (0, "0.00 AI credits"),
+            (208_996_000, "0.21 AI credits"),
+            (230_286_000, "0.23 AI credits"),
+            (14_994_999_999, "14.99 AI credits"),
+            (14_995_000_000, "15.00 AI credits"),
+            (u64::MAX, "18446744073.71 AI credits"),
+        ] {
+            assert_eq!(spend_label(&credits(nano)), text, "{nano}");
+        }
+        assert_eq!(spend_label(&Spend::Cost(cost(0.25, "USD"))), "$0.25", "Claude's cost unchanged");
+    }
+
+    /// Every scenario of "Copilot's AI credits under the prompt input".
+    #[test]
+    fn copilots_credits_are_the_cost_row_and_never_warn() {
+        let usage = Some(ContextUsage { used: 29_754, size: 400_000 });
+        let with = context_of(usage, Some(&credits(1_250_000_000)), Vec::new(), None).unwrap();
+        assert_eq!((with.trigger.as_str(), with.cost.as_deref(), with.level), ("7% context", Some("1.25 AI credits"), UsageLevel::Normal));
+        let alone = context_of(None, Some(&credits(3_000_000_000)), Vec::new(), None).unwrap();
+        assert_eq!((alone.trigger.as_str(), alone.level), ("3.00 AI credits", UsageLevel::Normal));
+        let sliver = context_of(None, Some(&credits(1_000_000)), Vec::new(), None).unwrap();
+        assert_eq!(sliver.trigger, "<0.01 AI credits");
+        // The agent's own cost first.
+        let both = details(Some(cost(0.25, "USD")), serde_json::json!({"copilot": {"credits_nano": 1_250_000_000_u64, "records": 2}}));
+        let first = context_of(usage, conversation_spend(&both).as_ref(), Vec::new(), None).unwrap();
+        assert_eq!(first.cost.as_deref(), Some("$0.25"));
+        // 0 records: no `Cost` row.
+        let none = details(None, serde_json::json!({"copilot": {"credits_nano": 0, "cost": 0.0, "records": 0, "status": "complete"}}));
+        let shown = context_of(usage, conversation_spend(&none).as_ref(), Vec::new(), None).unwrap();
+        assert_eq!(shown.cost, None);
     }
 
     /// G10: the limit sections are the card's, a warning one warns the

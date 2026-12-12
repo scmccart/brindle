@@ -1006,6 +1006,23 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                 },
             },
         ),
+        // Added by `agents-usage-copilot` (its design decision 6), with no
+        // change to the format: Copilot's sums under `files`, as the server
+        // keeps them from capture P1's three records.
+        (
+            "conversation-files-copilot",
+            Event::Conversation {
+                conversation: Conversation {
+                    details: Box::new(SessionDetails {
+                        files: object(json!({"copilot": {
+                            "credits_nano": 230_286_000_u64, "cost": 3.0, "records": 3,
+                            "status": "complete", "timestamp": "2026-12-11T14:40:41.988Z"}})),
+                        ..SessionDetails::default()
+                    }),
+                    ..conversation_of("00000000-0000-4000-8000-000000000001", Continuation::Load)
+                },
+            },
+        ),
         // Added by `agents-log-paging`, within protocol 4 before it shipped
         // (its design decision 2): a page's window.
         (

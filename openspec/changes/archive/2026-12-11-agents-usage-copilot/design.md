@@ -4,7 +4,7 @@
 
 See proposal.md for why. This change builds on `agents-usage-codex` (design and tasks in its change folder), which lands first and gives:
 - **`brindle-remote-agent`'s `src/agent_files/`** (pure, Band 2 helper module): `enum Source { Codex }`, `Source::of(&forms::AgentInfo)`, `Source::key`, and Codex's decoder.
-- **The reducer's read triggers** (`src/acp/reduce/files.rs`): `Output::read: Option<ReadRequest { source, session_id }>` when the session becomes ready, at each turn's end, and once at `SETTLE` after it; one read in flight and one pending per session; `Input::Files { source, value }` replacing `details.files[source.key()]` whole when it differs, bounded by `MAX_FILES_ENTRY` (4 KiB), and sending the conversation through `Step::renamed`.
+- **The reducer's read triggers** (`src/acp/reduce/files.rs`): `Output::read: Option<ReadRequest { source, session_id }>` when the session becomes ready and at each turn's end (its planned `SETTLE` re-read was dropped by its capture C2); one read in flight and one pending per session; `Input::Files { source, value }` replacing `details.files[source.key()]` whole when it differs, bounded by `MAX_FILES_ENTRY` (4 KiB), and sending the conversation through `Step::renamed`.
 - **The core's read** (`src/server/core/agent_files.rs`): a worker on the finder's places (`files::MAX_SEARCHES`), under `catch_unwind`, returning `Read { path, outcome }`; only a found value steps the reducer, every other outcome is one log line naming the session.
 - **The agent's home** (`platform::agent_home(env)`, both `server/platform/{unix,windows}/piped.rs`), and the checkpoint base's `files_home` (Codex's sessions folder, resolved at `SPAWN_AGENT` and each restart).
 - **`SessionDetails.files`** (`transcript/src/event.rs`): a map by source, kept in the log and the checkpoint, sent in the conversation event over client protocol 4, ignored by older clients.
@@ -35,9 +35,9 @@ What exists in Brindle today:
 
 | Part | Kind | Crate and module |
 | --- | --- | --- |
-| `Source::Copilot`; Copilot's folder (`copilot_session_file`); the session id as a file name; the line scanner and sums (`Scanner`, `Sums`); where a read starts (`Cursor::start`) | pure | `brindle-remote-agent`, `src/agent_files/mod.rs` and a new `src/agent_files/copilot.rs` |
+| `Source::Copilot`; Copilot's folder (`copilot_session_file`); the session id as a file name; the line scanner and sums (`Scanner`, `Sums`); where a read starts and the cursor it goes on from (`Cursor::start`, `Cursor::resume`); how a read ended (`Cursor::ending`, `Ending`) | pure | `brindle-remote-agent`, `src/agent_files/mod.rs` and a new `src/agent_files/copilot.rs` |
 | Asking for reads (unchanged), and asking again at once while a read is behind | pure (the reducer) | `src/acp/reduce/files.rs` |
-| Copilot's home kept across a core restart | pure (the checkpoint) | `src/acp/checkpoint/state.rs`: `copilot_home` |
+| Copilot's home kept across a core restart | pure (the checkpoint) | `src/acp/checkpoint/state.rs`: the `copilot` key of `agents-usage-codex`'s `files_home` map (no code change there) |
 | Reading forward from the cursor on a worker; the cursor kept per session | shell | `src/server/core/agent_files.rs` |
 | The credits label, `Spend`, and which spend shows | pure | `brindle`, `src/agent/model/usage.rs` |
 | `credits=` in the dump | pure | `src/agent/model/dump.rs` |
@@ -54,22 +54,24 @@ Alternatives considered: the title or a case-insensitive match, which would also
 
 `copilot_session_file(home: &Path, session_id: &str) -> Option<PathBuf>`, pure: `<home>/session-state/<id>/events.jsonl`, or `None` when the id isn't a single file name: empty, `.` or `..`, or holding `/`, `\`, `:` or a NUL (`types R6`, parse at the boundary). The id comes from the agent, so this is the guard that keeps the read inside Copilot's folder. No directory walk is needed.
 
-`<home>` is `copilot_home(env, agent_home) -> Option<PathBuf>`, pure: the folder named by Copilot's home variable when capture P2 finds one and it is set and not empty, else `.copilot` in the agent's home (`platform::agent_home`, `ports R7`). The core resolves it at `SPAWN_AGENT` and at each restart beside Codex's, for every agent (which agent it is is known only after `initialize`), keeps it on `AgentSession`, and writes it in the checkpoint's base as `copilot_home`: a path of at most `MAX_PATH`, left out when `None`. A base without it (written before this change) adopts with `.copilot` in the core's own home, as Codex's does.
+`<home>` is `copilot_home(env, agent_home) -> Option<PathBuf>`, pure: the folder named by `COPILOT_HOME` (capture P2) when it is set, not empty and absolute, else `.copilot` in the agent's home (`platform::agent_home`, `ports R7`). A relative `COPILOT_HOME` names no folder the server can know for certain, so it reads nothing, as a relative `CODEX_HOME` does; `XDG_CONFIG_HOME` and `XDG_STATE_HOME` don't move Copilot's home (`copilot help environment`, 1.0.124), so they aren't read. It is `Source::home(Copilot)`, so `agents-usage-codex`'s `files_homes` resolves it at `SPAWN_AGENT` and at each restart beside Codex's, for every agent (which agent it is is known only after `initialize`), keeps it on `AgentSession` and writes it in the checkpoint's `files_home` map under `copilot` (each path at most `MAX_PATH`; a source with no folder left out). **Amended at implementation:** this design first planned a `copilot_home` field of its own, written when `files_home` was thought shipped; `agents-usage-codex` landed it as a map by source for this change to join, unshipped, so Copilot adds a key, not a field, and no checkpoint code changes. A state with no `files_home` (written before `agents-usage-codex`) adopts with `.copilot` in the core's own home, as Codex's does.
 
 Alternatives considered:
-- **Generalising Codex's `files_home` into a map by source.** Cleaner, but it changes a field another change shipped; whether that field has shipped by then isn't known here, and an added field is additive either way (`process R5`).
-- **Keeping the agent's whole environment in the checkpoint** to resolve homes later: it is kept only for sessions that offered terminals, for a reason of its own, and holds far more than two paths.
+- **A `copilot_home` field of its own** (this design's first plan): a second field and restore path for what the map already holds.
+- **Keeping the agent's whole environment in the checkpoint** to resolve homes later: it is kept only for sessions that offered terminals, for a reason of its own, and holds far more than a few paths.
 - **`session-store.db`**: a SQLite reader is outside the helper's closed dependency list (`ports R3`).
 
 ### 4. Reading forward from a cursor, not a tail
 
 Codex's limits are the newest record's, so its read takes the file's end. Copilot's spend is a sum over every record, so its read takes the whole file once and then only what was appended.
 
-The core keeps, per session, in memory, `Cursor { path, offset, scanner: Scanner }`. `Cursor::start(&self, len: u64) -> Start`, pure, says where a read begins:
+The core keeps, per session, in memory, `Cursor { path, offset, scanner: Scanner }`. `Cursor::start(&self, path: &Path, len: u64) -> Start`, pure, says where a read of the file at `path`, now `len` bytes long, begins:
 - `Start::From(offset)` when the path is the same and `len >= offset`;
-- `Start::Over` (offset 0, an empty `Scanner`) with no cursor, another path, or a file shorter than the offset (replaced or truncated).
+- `Start::Over` (offset 0, an empty `Scanner`) with another path, or a file shorter than the offset (replaced or truncated).
 
-The worker opens the file, takes its length `len` once, reads from the start in 1 MiB chunks into `Scanner::feed`, and stops at `len` or after `MAX_READ` (64 MiB). It returns the new cursor and `enum Outcome { Sums { sums, behind: bool }, NoFile, Failed(io::ErrorKind) }` (Codex's `Read` gains the `Sums` arm; `railway R3`). With `behind`, the core keeps the cursor and starts the next read at once as the session's pending read (decision 6), without stepping the reducer, so a sum of part of the file never reaches the conversation. A core restart loses the cursor, so the new core reads from the start and the sums come out the same; replacing the entry whole (decision 6) means nothing is counted twice.
+`Cursor::resume(kept: Option<Cursor>, path, len) -> Cursor`, pure, is the cursor the read goes on from: the kept one when `start` says `From`, else a new one at offset 0 (no cursor kept, or `Over`).
+
+The worker refuses a session file that isn't a regular file before opening it (a FIFO would block the open with no writer, past `READ_TIME`; amended at review, and Codex's tail read gets the same check), opens the file, takes its length `len` once, reads from where the cursor stopped in 1 MiB chunks into `Scanner::feed`, and stops at `len`, after `MAX_READ` (64 MiB), or once `agents-usage-codex`'s `READ_TIME` (1 s) has passed after at least one chunk, so a slow home holds a worker place no longer than Codex's walk does (`process R8`; amended at implementation). A `read` that returns nothing before `len` is the end of what can be read (a file that shrank, or one that reports more than it holds, such as a link to a sysfs or FUSE file), not a bound. `Cursor::ending(&self, from, len, gave_out) -> Ending`, pure, decides how the read ended: `Behind` only when it stopped short of `len` at a bound and moved forward from `from`, else `Found` or `NoRecords` by the sums. So a read that goes on as the session's next always makes progress, and a file that reports more than it holds can't re-queue reads forever (amended at review). It returns the new cursor and an outcome: Codex's `Outcome` serves, its `Found(entry)` carrying `Sums::entry` for a read that reached the end, and gains `Behind` (a read that a bound stopped short), `NoRecords` (a file read whose sums hold no usage record yet: an ordinary answer logged once, stepping nothing, as Codex's `NoLimits`), `BadId` (decision 3's refused id) and `NotAFile` (a session file that isn't a regular file, logged and not opened; Codex's read returns it too), beside its `NoFile`, `NoHome`, `Failed(io::ErrorKind)` and `Panicked` (`railway R3`). When `Behind`, the core keeps the cursor and starts the next read at once as the session's pending read (decision 6), without stepping the reducer, so a sum of part of the file never reaches the conversation. A core restart loses the cursor, so the new core reads from the start and the sums come out the same; replacing the entry whole (decision 6) means nothing is counted twice.
 
 Alternatives considered:
 - **A tail read like Codex's**, keeping a running total in the conversation and adding each new tail: a record would be counted twice whenever two reads overlap, and every read after a core restart would need the old offset in the checkpoint.
@@ -97,12 +99,12 @@ Each record adds one to `records`. A field missing or of another type adds nothi
 
 `files["copilot"]` holds `Sums::entry`, replaced whole when it differs (`agents-usage-codex` decision 6). Nothing changes on the wire, in the transcript or in the client protocol: the map, its version rules and its fixture are Codex's (`process R4`–`R6`). A transcript fixture with a `copilot` entry is added beside Codex's (`transcript/tests/fixtures/v4/conversation-files-copilot.json`) so the shape the client reads is pinned.
 
-The reducer's part is unchanged, but for the read that is behind: the core handles it (decision 4) by keeping the read as its pending one, which `agents-usage-codex` decision 4 already allows. Copilot reads use the same triggers: ready (a `session/load` continue shows the sums before any prompt), each turn's end, and `SETTLE` after it, set from capture P3.
+The reducer's part is unchanged, but for the read that is behind: the core handles it (decision 4) by keeping the read as its pending one, which `agents-usage-codex` decision 4 already allows. Copilot reads use the same triggers: ready (a `session/load` continue shows the sums before any prompt) and each turn's end. No `SETTLE` read: capture P3 found each turn's record on disk 823–959 ms before the prompt's answer, and `agents-usage-codex` dropped `SETTLE` for the same finding about Codex (its capture C2).
 
 Through restarts and upgrades (`process R1`–`R3`, `R12`):
-- **Core restart or upgrade:** the sums are in the log and adopted with the checkpoint; `copilot_home` is in the base; the cursor is memory only, so the next read starts over and replaces the entry with the same or larger sums.
+- **Core restart or upgrade:** the sums are in the log and adopted with the checkpoint; Copilot's home is in the state's `files_home` map; the cursor is memory only, so the next read starts over and replaces the entry with the same or larger sums.
 - **Brindle crash:** nothing changes on the server; a client attaching again gets the conversation with its `files`.
-- **Agent exit and continue:** the sums stay with the conversation. A continue loads the same ACP session, whose folder Copilot appends to (capture P1 confirms that a load doesn't rewrite or replay usage records into the file).
+- **Agent exit and continue:** the sums stay with the conversation. A continue loads the same ACP session, whose folder Copilot appends to (capture P1 found that a `session/load` in a new agent appends, and replays no usage record into the file, so the cursor needs no first-line hash).
 - **A read in flight** when the core stops is lost with its worker and its cursor.
 - **The holder** is untouched (`process R1`).
 
@@ -110,7 +112,8 @@ Through restarts and upgrades (`process R1`–`R3`, `R12`):
 
 - **`request_multiplier`** is only in `session-store.db` (decision 3's SQLite reason). The premium-request weight it gives isn't shown.
 - **Tokens, models, latencies, `finishReason` and `reasoningEffort`** are per-record detail for `agents-usage-ledger`.
-- **`aiCreditsStatus`** is kept (newest) and dumped; its values and meaning are unknown until P1. Not shown.
+- **`aiCreditsStatus`** is kept (newest) and dumped; P1 saw only `complete`, so what other values mean is still unknown. Not shown.
+- **`cost`** is summed, kept and dumped, not shown: P1 found it equal to `request_multiplier` (1.0 a request on `auto`), so it is premium requests, not money (Open Questions 1).
 
 ### 8. The client: one spend, the agent's own first
 
@@ -148,9 +151,9 @@ No new gap to approve (`design R2`, `R3`, `R8`).
 
 ### 12. Tests in the layers `testing` names
 
-- **Unit, `agent_files/copilot.rs`:** `Source::of` for `Copilot`, `copilot`, `GitHub Copilot`; `copilot_home` with the variable (after P2) set, empty and unset, and no home; `copilot_session_file` for a UUID, and refusing `""`, `.`, `..`, `a/b`, `a\b`, `c:x` and a NUL; `Cursor::start` for no cursor, the same path, another path and a shorter file; `Scanner` over P1's fixture, over the same bytes fed in every split, a cut last line finished later, a long line mentioning `session.usage_record`, odd types, non-JSON, saturation; a fuzz test of random and truncated bytes asserting no panic and the same sums for any split.
-- **Unit, checkpoint:** `copilot_home` round trip; a base without it; an over-long path refused as `Unreadable::Field`.
-- **Unit, core:** the behind read kept as the pending one, the sums not stepped until caught up.
+- **Unit, `agent_files/copilot.rs`:** `Source::of` for `Copilot`, `copilot`, `GitHub Copilot`; `copilot_home` with the variable (after P2) set, empty and unset, and no home; `copilot_session_file` for a UUID, and refusing `""`, `.`, `..`, `a/b`, `a\b`, `c:x` and a NUL; `Cursor::start` and `Cursor::resume` for no cursor, the same path, another path and a shorter file; `Cursor::ending` for a read to the end, one stopped at a bound, one that gave out before its length, and one with no progress; `Scanner` over P1's fixture, over the same bytes fed in every split, a cut last line finished later, a long line mentioning `session.usage_record`, odd types, non-JSON, saturation; a fuzz test of random and truncated bytes asserting no panic and the same sums for any split.
+- **Unit, checkpoint:** `files_home`'s `copilot` key round trip (the map's own tests, from `agents-usage-codex`, cover a state without it and an over-long path).
+- **Unit, core:** `files_homes` with `COPILOT_HOME` set, relative and unset; the forward read from the cursor, a shorter file starting over, a read past `MAX_READ` or `READ_TIME` behind (a file over two chunks long); a FIFO or folder at the session's file, and at a Codex rollout, refused without opening it (Linux); the behind read kept as the pending one, the sums not stepped until caught up.
 - **Transcript:** the `copilot` entry fixture.
 - **Real-process, `remote-agent/tests/agents.rs`:** the fake ACP agent named `Copilot`, its environment's home (`HOME`, `USERPROFILE`) in the test's folder, the test writing `events.jsonl`: two turns, a cut line, no file then a file, a replaced shorter file, `../x` as the session id, `Fake Agent` with a matching folder, a log over `MAX_READ`, and the core killed and adopted.
 - **Unit, client:** `conversation_spend`, `spend_label`, `context_of` with credits, the dump's `credits=`.
@@ -166,10 +169,23 @@ These need a real Copilot CLI and its files. Each runs on A8 (Linux) or brindle-
 - **P2, Copilot's home** (task 2.2). On A8, with the same version: whether `COPILOT_HOME` (or `XDG_CONFIG_HOME`, or another variable Copilot's `--help` or docs name) moves `~/.copilot/session-state`; then the same on brindle-windows (`%USERPROFILE%\.copilot\…` or elsewhere). Paths only.
 - **P3, when the record lands** (decides `SETTLE` for Copilot, task 3.3). During P1's prompts, run Copilot under `scripts/acp-log-wrapper.py --log FILE`, timestamp each logged line as it lands (`tail -F FILE | ts '%.s'`, moreutils), and log `events.jsonl`'s size with `date +%s.%N` every 20 ms. Afterwards find the byte offset where each turn's last `session.usage_record` line ends, and record per turn whether the file had reached it before the `session/prompt` answer was logged, and by how many milliseconds. Times and sizes only.
 
+
+Captured 2026-12-11 on brindle-windows by `scripts/capture-copilot-usage.py` (Copilot CLI 1.0.124, Copilot Free, `copilot --acp --model auto`), in throwaway directories; the files are in `remote-agent/tests/fixtures/agent-files/copilot/`:
+
+| Request | Finding |
+| --- | --- |
+| P1, the folder | `%USERPROFILE%\.copilot\session-state\<id>\events.jsonl`, `<id>` the ACP session id. |
+| P1, the continue | `session/load` in a new agent **appended to the same file**: one `session.start`, a `session.resume`, two `session.shutdown`s. The earlier `session.usage_record` lines weren't replayed: 3 records for 3 turns. |
+| P1, the records | One `session.usage_record` per turn: `{type, data: {apiCallIdFromUsageId, usage: {accounting {sourceSessionId, sequence, usageId}, model, modelDisplayName, provider {id, kind, label}, initiator, aiCreditsStatus ("complete"), copilotUsage {tokenDetails [{batchSize, costPerBatch, tokenCount, tokenType, model}], totalNanoAiu}, cost, duration, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens, timeToFirstTokenMs, …, reasoningEffort, finishReason}}, id, timestamp, parentId}`. |
+| P1, units | `totalNanoAiu` is billionths of an AI Credit: turns 1 and 2 sum to 208,996,000 and Copilot's `/usage` said "0.21 AI Credits"; after the continue's turn (+21,290,000) it said 0.23, so `/usage` totals the whole conversation across the continue. `cost` (1.0 in each) equals `assistant_usage_events.request_multiplier` (1.0), and the rows' `total_nano_aiu` equal the records'. |
+| P1, models | No premium/included pair on the Free plan: `session/new` with `--model claude-sonnet-5.5` failed (`-32603`, "Model \"claude-sonnet-5.5\" is not available."), and `/model gpt-6-luna` answered "only Auto mode is available on your plan". All three turns ran on `auto`, which picked `mai-code-2-flash`, multiplier 1.0. A multiplier-0 record still needs a paid plan. |
+| P2, the home | On Windows, `COPILOT_HOME` set in the agent's environment moves everything (`config.json`, `logs`, `session-state\<id>\events.jsonl`, `session-store.db`); the default home got nothing, and the login still worked (it isn't kept in the home). Linux not run here; `copilot help environment` (1.0.124) says `COPILOT_HOME` (default `$HOME/.copilot`) holds settings and sessions and that `XDG_CONFIG_HOME` and `XDG_STATE_HOME` don't move them. |
+| P3, when the record lands | In all 3 turns the file had reached the end of the turn's last `session.usage_record` line **before** the `session/prompt` answer arrived: 906, 823 and 959 ms before (sampled every 20 ms). |
+
 ## Risks / Trade-offs
 
 - **[Copilot changes the record's shape or the folder]** → The scanner adds nothing for what it can't read and counts `odd`; the zone shows nothing new; the fixtures pin each version seen.
-- **[A continue rewrites the log with the same length or longer]** → A shorter file starts over; a rewrite of equal or greater length would be read on from the old offset and miss or misplace records. P1 checks what a continue does; if it rewrites, the cursor also keeps the first line's bytes' hash and starts over when it differs (task 3.3 says so).
+- **[A continue rewrites the log with the same length or longer]** → A shorter file starts over; a rewrite of equal or greater length would be read on from the old offset and miss or misplace records. P1 found that a continue appends (1.0.124), so the cursor keeps no first-line hash; a version that rewrites would need one (task 3.3).
 - **[`totalNanoAiu` isn't nano AI credits]** → P1 compares the sum with Copilot's own display; the label's scale changes in task 4.1 before the change is archived, and the spec scenario with it.
 - **[A long log on a slow or network home]** → Reads run on a bounded worker, at most `MAX_READ` each, and after the first only what was appended.
 - **[Reading a file that holds whole conversations]** → Only lines naming `session.usage_record` are decoded, only sums are kept, nothing from the file is logged, and only the session's own file is opened.
@@ -180,5 +196,5 @@ None: no config key and no state file. Sessions adopted from a checkpoint writte
 
 ## Open Questions
 
-1. **Showing `cost`.** Its unit is unknown: the survey saw small numbers that could be dollars or premium requests. Recommendation: dump only until P1's comparison with `request_multiplier` and Copilot's `/usage` names it; if it is premium requests, a follow-up shows it as `N premium requests` in the `Cost` row instead of credits only when the account bills by them, with its design system entry.
-2. **`aiCreditsStatus` in the zone.** Recommendation: dump only until P1 shows its values; a value meaning "credits exhausted" could later warn the `Cost` row, which would be a new look for the user to approve.
+1. **Showing `cost`.** P1 named its unit: it equals `request_multiplier`, so it is premium requests (each record 1.0 on the Free plan's `auto`), and Copilot's own `/usage` shows AI credits, not requests. Recommendation: dump only; a follow-up may show it as `N premium requests` in the `Cost` row instead of credits only when the account bills by them, with its design system entry. A multiplier-0 record (an included model) still needs a paid plan to capture.
+2. **`aiCreditsStatus` in the zone.** P1 saw only `complete`. Recommendation: dump only until a capture shows another value; a value meaning "credits exhausted" could later warn the `Cost` row, which would be a new look for the user to approve.
