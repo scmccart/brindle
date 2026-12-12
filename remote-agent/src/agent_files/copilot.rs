@@ -241,6 +241,35 @@ impl Cursor {
         self.scanner.feed(bytes);
         self.offset = self.offset.saturating_add(bytes.len() as u64);
     }
+
+    /// How a read that began at `from`, of a log `len` bytes long when
+    /// opened, ended with this cursor. `gave_out` says a read returned
+    /// nothing before `len`: that is the end of what can be read (a file
+    /// that shrank, or one that reports more than it holds, such as a
+    /// link to a sysfs or FUSE file), not a bound. Behind only when the
+    /// read stopped short of `len` at a bound ([`MAX_READ`] or the time)
+    /// and moved forward, so a read that goes on as the session's next
+    /// always makes progress (`process R8`).
+    pub fn ending(&self, from: u64, len: u64, gave_out: bool) -> Ending {
+        if !gave_out && self.offset < len && self.offset > from {
+            Ending::Behind
+        } else if self.scanner.sums().records == 0 {
+            Ending::NoRecords
+        } else {
+            Ending::Found
+        }
+    }
+}
+
+/// How a read of a session's log ended ([`Cursor::ending`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ending {
+    /// Read to its end: the sums are the whole log's.
+    Found,
+    /// Read to its end, with no usage record in it.
+    NoRecords,
+    /// Stopped at a bound, after some progress: the next read goes on.
+    Behind,
 }
 
 #[cfg(test)]
@@ -438,6 +467,30 @@ mod tests {
         // Going on adds only what was appended.
         cursor.feed(record("2", "1", "t2").as_bytes());
         assert_eq!((cursor.scanner.sums().credits_nano, cursor.scanner.sums().records), (3, 2));
+    }
+
+    #[test]
+    fn a_read_is_behind_only_when_a_bound_stopped_it_after_progress() {
+        let path = Path::new(ABSOLUTE).join("events.jsonl");
+        let empty = Cursor::new(path.clone());
+        let mut summed = Cursor::new(path);
+        summed.feed(record("1", "1", "t1").as_bytes());
+        let at = summed.offset;
+        // Read to the length it had when opened: the end.
+        assert_eq!(summed.ending(0, at, false), Ending::Found);
+        assert_eq!(empty.ending(0, 0, false), Ending::NoRecords);
+        // Stopped short at a bound, having read some: behind.
+        assert_eq!(summed.ending(0, at + 100, false), Ending::Behind);
+        // A file that reports more than it holds (a link to a sysfs or
+        // FUSE file): the read gives out before its length, and each read
+        // after it would too. That is the end, never behind, so no read
+        // goes on as the next without progress.
+        assert_eq!(summed.ending(at, at + 4096, true), Ending::Found);
+        assert_eq!(empty.ending(0, 4096, true), Ending::NoRecords);
+        assert_eq!(summed.ending(0, at + 4096, true), Ending::Found, "gave out after some progress");
+        // No progress at all, whatever stopped it: not behind either.
+        assert_eq!(summed.ending(at, at + 100, false), Ending::Found);
+        assert_eq!(empty.ending(0, 100, false), Ending::NoRecords);
     }
 
     /// A fixed-seed xorshift, so the fuzz run is the same every time.

@@ -21,9 +21,12 @@
 //! ([`copilot::copilot_session_file`]) is read from where the last read
 //! stopped, its kept [`copilot::Cursor`] (memory only, so a new core reads
 //! from the start), in [`copilot::CHUNK`]s, up to the length it had when
-//! opened, [`copilot::MAX_READ`] or [`READ_TIME`]. A read that stopped
-//! short is behind: nothing is stepped, and the session's next read starts
-//! at once, so a sum of part of the file never reaches the conversation.
+//! opened, [`copilot::MAX_READ`] or [`READ_TIME`]. A read that one of
+//! those bounds stopped short, after some progress, is behind
+//! ([`Cursor::ending`]): nothing is stepped, and the session's next read
+//! starts at once, so a sum of part of the file never reaches the
+//! conversation. Either source's file is opened only when it is a
+//! regular file ([`open_regular`]).
 //!
 //! [`Output::read`]: crate::acp::reduce::Output::read
 
@@ -88,6 +91,9 @@ enum Outcome {
     /// No file of the session: no rollout in the folders looked in, no
     /// `events.jsonl` in its folder.
     NoFile,
+    /// The session's file is not a regular file (a FIFO, a device, a
+    /// folder): it isn't opened, so it can't block the worker.
+    NotAFile,
     /// No folder to look in: no home, nor an absolute `CODEX_HOME` or
     /// `COPILOT_HOME`.
     NoHome,
@@ -281,6 +287,7 @@ impl<L: EventLoop> Core<L> {
                 // Read on at once: not a line per megabyte.
                 Outcome::Behind => {}
                 Outcome::NoFile => log!("session {id}: no {source} file of its conversation was found"),
+                Outcome::NotAFile => log!("session {id}: its {source} file is not a regular file; none is read"),
                 Outcome::NoHome => log!("session {id}: there is no folder to read its {source} files in"),
                 Outcome::BadId => log!("session {id}: its ACP session id names no {source} file; none is read"),
                 Outcome::TimedOut => log!(
@@ -338,7 +345,8 @@ fn read_codex(
         return (Some(path), Outcome::TimedOut);
     }
     match tail(&path) {
-        Ok((bytes, from_start)) => {
+        Ok(None) => (None, Outcome::NotAFile),
+        Ok(Some((bytes, from_start))) => {
             let outcome = match codex::newest_limits(&bytes, from_start) {
                 codex::Scan::Found { rate_limits, timestamp } => Outcome::Found(codex::entry(rate_limits, timestamp)),
                 codex::Scan::NotFound => Outcome::NoLimits,
@@ -370,9 +378,9 @@ fn read_copilot(
     let Some(path) = copilot::copilot_session_file(home, session) else {
         return (None, Outcome::BadId);
     };
-    let opened = File::open(&path).and_then(|file| Ok((file.metadata()?.len(), file)));
-    let (len, mut file) = match opened {
-        Ok(opened) => opened,
+    let (len, mut file) = match open_regular(&path) {
+        Ok(Some(opened)) => opened,
+        Ok(None) => return (None, Outcome::NotAFile),
         Err(error) if error.kind() == io::ErrorKind::NotFound => return (None, Outcome::NoFile),
         Err(error) => return (kept, Outcome::Failed(error.kind())),
     };
@@ -380,8 +388,10 @@ fn read_copilot(
     if let Err(error) = file.seek(SeekFrom::Start(cursor.offset)) {
         return (Some(cursor), Outcome::Failed(error.kind()));
     }
+    let from = cursor.offset;
     let stop = len.min(cursor.offset.saturating_add(max_read));
     let mut chunk = vec![0; copilot::CHUNK];
+    let mut gave_out = false;
     while cursor.offset < stop {
         let want = usize::try_from(stop - cursor.offset).map_or(copilot::CHUNK, |left| left.min(copilot::CHUNK));
         let read = match file.read(&mut chunk[..want]) {
@@ -389,9 +399,11 @@ fn read_copilot(
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => return (Some(cursor), Outcome::Failed(error.kind())),
         };
-        // Shorter than when opened: the next read finds it so, and starts
-        // over.
+        // Nothing more before its length (it shrank, or reports more than
+        // it holds): the end of what can be read, not a bound. A shrink is
+        // found by the next read, which starts over.
         if read == 0 {
+            gave_out = true;
             break;
         }
         cursor.feed(&chunk[..read]);
@@ -399,14 +411,27 @@ fn read_copilot(
             break;
         }
     }
-    let outcome = if cursor.offset < len {
-        Outcome::Behind
-    } else if cursor.scanner.sums().records == 0 {
-        Outcome::NoRecords
-    } else {
-        Outcome::Found(cursor.scanner.sums().entry())
+    let outcome = match cursor.ending(from, len, gave_out) {
+        copilot::Ending::Behind => Outcome::Behind,
+        copilot::Ending::NoRecords => Outcome::NoRecords,
+        copilot::Ending::Found => Outcome::Found(cursor.scanner.sums().entry()),
     };
     (Some(cursor), outcome)
+}
+
+/// The file at `path` opened, with its length, when it is a regular file
+/// (a link followed); none when it is anything else. A FIFO would block
+/// the open until a writer came, past any [`READ_TIME`], and a device or
+/// a folder holds no log (`process R8`). The check comes before the open,
+/// so a FIFO put in the file's place between the two can still block one
+/// worker: that takes a writer racing the check in the agent's own home.
+fn open_regular(path: &Path) -> io::Result<Option<(u64, File)>> {
+    if !fs::metadata(path)?.is_file() {
+        return Ok(None);
+    }
+    let file = File::open(path)?;
+    let metadata = file.metadata()?;
+    Ok(metadata.is_file().then_some((metadata.len(), file)))
 }
 
 /// At most `limit` names in `dir`, those that are UTF-8; none when it
@@ -422,15 +447,17 @@ fn names(dir: &Path, limit: usize) -> Vec<String> {
 }
 
 /// At most [`codex::TAIL`] bytes from the end of the file at `path`, and
-/// whether they start at its first byte.
-fn tail(path: &Path) -> io::Result<(Vec<u8>, bool)> {
-    let mut file = File::open(path)?;
-    let len = file.metadata()?.len();
+/// whether they start at its first byte; none when it isn't a regular
+/// file ([`open_regular`]).
+fn tail(path: &Path) -> io::Result<Option<(Vec<u8>, bool)>> {
+    let Some((len, mut file)) = open_regular(path)? else {
+        return Ok(None);
+    };
     let start = len.saturating_sub(codex::TAIL);
     file.seek(SeekFrom::Start(start))?;
     let mut bytes = Vec::new();
     file.take(codex::TAIL).read_to_end(&mut bytes)?;
-    Ok((bytes, start == 0))
+    Ok(Some((bytes, start == 0)))
 }
 
 #[cfg(test)]
@@ -487,7 +514,7 @@ mod tests {
         let older = C1.lines().next().unwrap_or_default();
         let contents = format!("{older}\n{}{}", filler.repeat(1100), C1.lines().nth(1).unwrap_or_default());
         let path = write_rollout(&sessions, "2026/12/11", &format!("{contents}\n"));
-        let (bytes, from_start) = tail(&path).expect("the tail");
+        let (bytes, from_start) = tail(&path).expect("the tail").expect("a regular file");
         assert_eq!(bytes.len() as u64, codex::TAIL);
         assert!(!from_start);
         // The older record is out of reach; the newer one found.
@@ -588,10 +615,15 @@ mod tests {
     fn a_long_copilot_log_is_read_in_parts_and_summed_whole() {
         let temp = TempDir::new("agent-files-copilot-long");
         let (home, log) = copilot_log(&temp);
-        let filler = format!("{{\"type\":\"tool.output\",\"pad\":\"{}\"}}\n", "x".repeat(1000));
-        let text = P1.lines().map(|line| format!("{line}\n{}", filler.repeat(3))).collect::<String>();
+        // Over a chunk of filler after each record: more than two chunks
+        // in all, so a read stopped by the time is behind.
+        let filler = format!("{{\"type\":\"tool.output\",\"pad\":\"{}\"}}\n", "x".repeat(32 * 1024));
+        let lines = copilot::CHUNK / filler.len() + 1;
+        let text = P1.lines().map(|line| format!("{line}\n{}", filler.repeat(lines))).collect::<String>();
         append(&log, &text);
         let len = text.len() as u64;
+        let big = copilot::CHUNK as u64;
+        assert!(len > 2 * big, "{len}");
         // A read of a third of it at most: behind, twice, then the whole.
         let part = len / 3 + 1;
         let (cursor, outcome) = read_copilot(Some(&home), None, COPILOT_ID, part, never);
@@ -603,11 +635,51 @@ mod tests {
         assert_eq!(cursor.map(|cursor| cursor.offset), Some(len));
         // Time up after the first chunk: behind, but a chunk read.
         let (cursor, outcome) = read_copilot(Some(&home), None, COPILOT_ID, copilot::MAX_READ, || true);
-        let big = copilot::CHUNK as u64;
-        if len > big {
-            assert!(matches!(outcome, Outcome::Behind), "{outcome:?}");
-        }
-        assert_eq!(cursor.map(|cursor| cursor.offset), Some(len.min(big)));
+        assert!(matches!(outcome, Outcome::Behind), "{outcome:?}");
+        assert_eq!(cursor.as_ref().map(|cursor| cursor.offset), Some(big));
+        // And the next goes on from there, a chunk further.
+        let (cursor, outcome) = read_copilot(Some(&home), cursor, COPILOT_ID, copilot::MAX_READ, || true);
+        assert!(matches!(outcome, Outcome::Behind), "{outcome:?}");
+        assert_eq!(cursor.map(|cursor| cursor.offset), Some(2 * big));
+    }
+
+    /// Makes a FIFO at `path`. Its readers here must refuse it before
+    /// opening it: an open of one with no writer would block the worker
+    /// (and the test) for good.
+    #[cfg(target_os = "linux")]
+    fn make_fifo(path: &Path) {
+        use std::os::unix::ffi::OsStrExt as _;
+        let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("a path without NUL");
+        // SAFETY: `c_path` is a NUL-terminated path that outlives the call.
+        let result = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
+        assert_eq!(result, 0, "mkfifo: {}", io::Error::last_os_error());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_fifo_in_the_logs_place_is_not_opened() {
+        let temp = TempDir::new("agent-files-copilot-fifo");
+        let (home, log) = copilot_log(&temp);
+        make_fifo(&log);
+        let (cursor, outcome) = read_copilot(Some(&home), None, COPILOT_ID, copilot::MAX_READ, never);
+        assert!(cursor.is_none());
+        assert!(matches!(outcome, Outcome::NotAFile), "{outcome:?}");
+        // A folder in its place is no log either.
+        fs::remove_file(&log).expect("the FIFO removed");
+        fs::create_dir(&log).expect("a folder");
+        assert!(matches!(read_copilot(Some(&home), None, COPILOT_ID, copilot::MAX_READ, never).1, Outcome::NotAFile));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_fifo_in_the_rollouts_place_is_not_opened() {
+        let temp = TempDir::new("agent-files-fifo");
+        let sessions = temp.path().join("sessions");
+        let path = write_rollout(&sessions, "2026/12/11", "");
+        fs::remove_file(&path).expect("the file removed");
+        make_fifo(&path);
+        assert!(matches!(tail(&path), Ok(None)));
+        assert!(matches!(read_codex(Some(&sessions), None, ID, never), (None, Outcome::NotAFile)));
     }
 
     #[test]

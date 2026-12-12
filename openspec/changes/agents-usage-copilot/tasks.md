@@ -28,7 +28,7 @@ The repository isn't rustfmt-formatted: never run `cargo fmt`. This change start
 
 ## 5. Integration and manual checks
 
-- [ ] 5.1 Run `cargo test --workspace`, `cargo clippy --locked --workspace --all-targets -- -D warnings` and `cargo test -p brindle --test architecture`; all pass.
+- [x] 5.1 Run `cargo test --workspace`, `cargo clippy --locked --workspace --all-targets -- -D warnings` and `cargo test -p brindle --test architecture`; all pass.
 - [x] 5.2 Add to `docs/manual-checks/README.md`: a real Copilot zone shows `AI credits` in the Context card's `Cost` row after its first turn, matching Copilot's own `/usage`, locally on Linux, over an SSH profile, and on Windows (the folder P2 found); and after quitting and continuing the conversation the credits are the same before the next prompt and grow after it.
 
 ## Workflow follow-up
