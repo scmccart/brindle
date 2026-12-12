@@ -578,7 +578,8 @@ fn marked(input: &Input<'_>, marker: Option<&[u8]>) -> bool {
             | Command::SetTitle { .. }
             | Command::DismissPlan { .. }
             | Command::Retry { .. }
-            | Command::Clear,
+            | Command::Clear
+            | Command::Reply { .. },
         )
         | Input::Fault { .. }
         | Input::Terminal { .. }

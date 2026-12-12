@@ -1512,7 +1512,7 @@ pub enum TurnState {
     #[default]
     Idle,
     Working,
-    /// Waiting on a permission request.
+    /// Waiting on a person: a permission request or a question.
     Blocked,
     /// A cancel was sent; the agent hasn't answered the prompt yet.
     Cancelling,

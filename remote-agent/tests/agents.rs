@@ -210,12 +210,14 @@ fn agent_core(tag: &str, env: &[(&str, &str)]) -> (TempDir, TestClient) {
 /// The client capabilities `initialize` offers: terminal logins, boolean
 /// session options and the newer plan forms (`agents-plans`), ACP's
 /// compaction and prompt suggestions, and the AIR declaration
-/// (`agents-air-extensions`, decision 1).
+/// (`agents-air-extensions`, decision 1), and form elicitation
+/// (`agents-form-elicitation`, decision 2).
 fn capabilities() -> Value {
     json!({
         "auth": {"terminal": true},
         "session": {"configOptions": {"boolean": {}}, "compaction": {}, "promptSuggestions": {}},
         "plan": {},
+        "elicitation": {"form": {}},
         "_meta": {"jetbrains": {"air": {"version": 1,
             "capabilities": ["diffPatch", "sessionFailure", "recommendedValue", "loadReplayEnd", "planContentDelta"]}}},
     })

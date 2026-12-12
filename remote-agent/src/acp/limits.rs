@@ -33,6 +33,9 @@
 //! | `ToolOutput` | a piece or the filter's held line, a [`SIGNAL_RESERVE`] name | 2T + 128 + F |
 //! | `Added` of a permission | call, title, an AIR description of [`FIELD_LIMIT`], [`MAX_PERMISSION_OPTIONS`] options of [`MAX_PERMISSION_ID`] and [`MAX_PERMISSION_NAME`] | [`PERMISSION_EVENT`] |
 //! | `Answered` | an option id | 2 × [`MAX_PERMISSION_ID`] + F |
+//! | `Added` of a question (`agents-form-elicitation`, decision 6) | the entry measured within [`FORM_LIMIT`] (call, message of [`MAX_FORM_MESSAGE`], [`MAX_FORM_FIELDS`] fields of a [`MAX_FORM_KEY`] key, [`MAX_FORM_TITLE`] titles, [`MAX_FORM_DESCRIPTION`] descriptions, a [`MAX_FORM_PATTERN`] pattern, [`MAX_FORM_CHOICES`] options of a [`MAX_CHOICE_VALUE`] value and a [`MAX_FORM_PREVIEW`] preview), and in a replay its outcome: choice values within the form's encoding again, a [`MAX_ANSWER_TEXT`] typed value and its key a field | [`QUESTION_EVENT`] |
+//! | `Replied` | an outcome as above | [`REPLIED_EVENT`] |
+//! | `AgentTurn` (decision 14) | a state's name | [`AGENT_TURN_EVENT`] |
 //! | `Cited` | a [`MAX_CITATION_URI`] URI and three [`MAX_CITATION_TEXT`] texts; at most [`MAX_CITATIONS`] an agent message, together [`CITATIONS_LEN`] (`agents-ui-reference-gaps`) | [`CITED_EVENT`] |
 //! | `Queue` | a [`MAX_PROMPT`] prompt, a held slot's [`FIELD_LIMIT`] stop name, its attachments | [`QUEUE_EVENT`] |
 //! | `Added` of a prompt's user entry | one `chunks` piece, [`MAX_ATTACHMENTS`] attachments of a [`MAX_PATH`] path and a [`MAX_ATTACHMENT_NAME`] name ([`ATTACHMENTS_LEN`]) | [`PROMPT_ADDED_EVENT`] |
@@ -70,7 +73,7 @@
 //! `MAX_OPTION_ID`, `MAX_OPTION_NAME`, `MAX_OPTION_DESCRIPTION`,
 //! `MAX_SESSION_TITLE`, `MAX_LISTED*`, `MAX_CURSOR` and `MAX_OPEN_OUTPUTS`
 //! (`acp::reduce`); the login methods' bounds (`acp::forms`);
-//! `MAX_PENDING_PERMISSIONS` (`acp::rpc`); `MAX_ID_LEN` (`acp::envelope`);
+//! `MAX_WAITING` (`acp::rpc`); `MAX_ID_LEN` (`acp::envelope`);
 //! `MAX_LINE` (`acp::lines`); `MAX_DIFF_LINES` (`acp::diff`);
 //! `MAX_PATCH` (`acp::patch`, which a line's `MAX_LINE` already bounds);
 //! `plain::MAX_STRING`; and the frame, envelopes, checkpoint and tails
@@ -94,6 +97,7 @@ use brindle_transcript::{
     MAX_ITEMS, MAX_LOCATIONS, MAX_PATH, MAX_PLAN_ITEMS, PLAN_ITEM_TEXT, PLAN_TEXT, PLANS_LIMIT,
     MAX_CITATIONS, PROMPT_IMAGES, RAW_LIMIT, SIGNAL_RESERVE, TEXT_CHUNK,
 };
+pub use brindle_transcript::form::{MAX_ANSWER_TEXT, MAX_FORM_PATTERN};
 
 use super::envelope::MAX_ID_LEN;
 use super::forms::MAX_LOGIN_METHODS_LEN;
@@ -233,7 +237,7 @@ pub const TERMINALS_STATE: usize =
 
 /// What a whole checkpoint holds beside the log, the partial line, the
 /// login methods and the open outputs: the state events, the phase with its
-/// greeting, login and conversation, the pending permissions' ids, the run,
+/// greeting, login and conversation, the waiting requests' ids, the run,
 /// the lines' state, the option keys and modes, the attachment store (three
 /// paths of at most `MAX_PATH` bytes, set at the spawn) and the prompt
 /// support, the headers.
@@ -292,6 +296,57 @@ pub const PERMISSION_EVENT: usize = 2 * FIELD_LIMIT
     + 2 * MAX_PERMISSION_ID
     + 48
     + EVENT_FIELDS;
+
+/// The most fields a form shows, its custom-answer fields included
+/// (OpenSpec change `agents-form-elicitation`, decision 6): past it the
+/// form is declined. Each bound below declines the form whole, since a cut
+/// title or option would draw a form the agent didn't ask.
+pub const MAX_FORM_FIELDS: usize = 32;
+
+/// The most options one select offers.
+pub const MAX_FORM_CHOICES: usize = 32;
+
+/// The longest property key: an answer sends it back, so it is never cut;
+/// it must be non-empty and hold no control character.
+pub const MAX_FORM_KEY: usize = 256;
+
+/// The longest option value, sent back as a permission option's id is.
+pub const MAX_CHOICE_VALUE: usize = MAX_PERMISSION_ID;
+
+/// The longest title of the form, a field or an option.
+pub const MAX_FORM_TITLE: usize = 1024;
+
+/// The longest description, and a text field's default.
+pub const MAX_FORM_DESCRIPTION: usize = 4 * 1024;
+
+/// The longest message a form asks with.
+pub const MAX_FORM_MESSAGE: usize = 16 * 1024;
+
+/// The longest preview of one option (Claude's
+/// `_claude/askUserQuestionOption`).
+pub const MAX_FORM_PREVIEW: usize = 16 * 1024;
+
+/// The most a question entry encodes to: its call, message and form,
+/// measured encoded on the whole entry.
+pub const FORM_LIMIT: usize = 192 * 1024;
+
+/// What one answered field adds to an outcome at most: a typed value of
+/// [`MAX_ANSWER_TEXT`] and its [`MAX_FORM_KEY`] key, each escaped, with
+/// their punctuation. A choice's value is among the form's, so it is
+/// counted in the form's own measure instead.
+const ANSWER_FIELD: usize = 2 * MAX_ANSWER_TEXT + 2 * MAX_FORM_KEY + 64;
+
+/// The most a question's `Added` encodes to (in a replay, its outcome
+/// included): the entry within [`FORM_LIMIT`], its answer's choice values
+/// within what the form's own encode to, and every field's typed answer.
+pub const QUESTION_EVENT: usize = FORM_LIMIT + FORM_LIMIT + MAX_FORM_FIELDS * ANSWER_FIELD + EVENT_FIELDS;
+
+/// The most a `Replied` encodes to: the choice values within what the form
+/// encodes to, and every field's typed answer.
+pub const REPLIED_EVENT: usize = FORM_LIMIT + MAX_FORM_FIELDS * ANSWER_FIELD + EVENT_FIELDS;
+
+/// The most an `AgentTurn` encodes to (decision 14): a state's name.
+pub const AGENT_TURN_EVENT: usize = EVENT_FIELDS;
 
 /// The most a prompt's attachments encode to (OpenSpec change
 /// `agents-prompt-context`): [`MAX_ATTACHMENTS`] links of a [`MAX_PATH`]
@@ -389,6 +444,14 @@ const _: () = assert!(2 * TEXT_CHUNK + 128 + EVENT_FIELDS <= MAX_EVENT);
 const _: () = assert!(TOOL_HEADER_EVENT <= MAX_EVENT);
 const _: () = assert!(TOOL_ITEMS_EVENT <= MAX_EVENT);
 const _: () = assert!(PERMISSION_EVENT <= MAX_EVENT);
+const _: () = assert!(QUESTION_EVENT <= MAX_EVENT);
+const _: () = assert!(REPLIED_EVENT <= MAX_EVENT);
+const _: () = assert!(AGENT_TURN_EVENT <= MAX_EVENT);
+// A form's fields at all their bounds pass `FORM_LIMIT`, so the entry is
+// measured whole, not summed; a question is far below the largest entry
+// (I2).
+const _: () = assert!(FORM_LIMIT <= LARGEST_ENTRY);
+const _: () = assert!(MAX_FORM_PATTERN <= MAX_FORM_DESCRIPTION);
 const _: () = assert!(QUEUE_EVENT <= MAX_EVENT);
 const _: () = assert!(PROMPT_ADDED_EVENT <= MAX_EVENT);
 const _: () = assert!(CONVERSATION_EVENT <= MAX_EVENT);
@@ -426,7 +489,9 @@ mod tests {
         PermissionKind, PermissionOption, PermissionOutcome, Slot, StopReason, ToolItem, ToolKind,
         ToolStatus, Transcript, TurnState, CompactionFacts, CompactionStatus, CompactionTrigger,
         Failure, FailureAction, FailureCategory, Severity, ToolHint,
+        Choice, Field, FieldKind, Form, FormValue, QuestionOutcome,
     };
+    use brindle_remote_protocol::client::Reply;
 
     use super::super::checkpoint;
     use super::super::lines::{Lines, Partial};
@@ -536,6 +601,102 @@ mod tests {
             assert_fits("a compaction's replay", &event);
             assert!(event.encoded_len() <= COMPACTION_EVENT, "{} bytes", event.encoded_len());
         }
+    }
+
+    /// `agents-form-elicitation` task 2.3, the derivation's extremes: a
+    /// question entry measured at [`FORM_LIMIT`] (every field's key at
+    /// [`MAX_FORM_KEY`], half the fields text answered at
+    /// [`MAX_ANSWER_TEXT`], half multi-selects answered with every choice,
+    /// each escaping to twice its bytes) within [`QUESTION_EVENT`] in a
+    /// replay, and its `Replied` within [`REPLIED_EVENT`].
+    #[test]
+    fn a_question_at_its_bounds_fits_its_rows() {
+        let key = |n: usize| format!("{}{n:02}", quotes(MAX_FORM_KEY - 2));
+        let fields: Vec<Field> = (0..MAX_FORM_FIELDS)
+            .map(|n| Field {
+                key: key(n),
+                title: Some(quotes(64)),
+                description: None,
+                required: true,
+                kind: if n % 2 == 0 {
+                    FieldKind::Text {
+                        format: None,
+                        min_length: None,
+                        max_length: None,
+                        pattern: None,
+                        default: None,
+                    }
+                } else {
+                    FieldKind::Multi {
+                        choices: (0..MAX_FORM_CHOICES)
+                            .map(|c| Choice {
+                                value: format!("{}{c:02}", quotes(98)),
+                                title: String::new(),
+                                description: None,
+                                preview: None,
+                            })
+                            .collect(),
+                        min_items: None,
+                        max_items: None,
+                        default: Vec::new(),
+                        other: None,
+                    }
+                },
+            })
+            .collect();
+        let question = |message: String, form: Form, outcome| Entry::Question {
+            call: Some(quotes(FIELD_LIMIT / 64)),
+            message,
+            form,
+            outcome,
+        };
+        let form = Form {
+            title: Some(quotes(MAX_FORM_TITLE)),
+            description: Some(quotes(MAX_FORM_DESCRIPTION)),
+            fields,
+        };
+        let measure = |entry: &Entry| brindle_remote_protocol::serde_json::to_vec(entry).map_or(usize::MAX, |e| e.len());
+        // The message pads the entry to its bound.
+        let bare = measure(&question(String::new(), form.clone(), None));
+        assert!(bare < FORM_LIMIT, "{bare}");
+        let message = quotes((FORM_LIMIT - bare) / 2);
+        let entry = question(message.clone(), form.clone(), None);
+        let measured = measure(&entry);
+        assert!(measured <= FORM_LIMIT && measured + 2 > FORM_LIMIT, "{measured}");
+        let values: BTreeMap<String, FormValue> = form
+            .fields
+            .iter()
+            .map(|field| {
+                let value = match &field.kind {
+                    FieldKind::Multi { choices, .. } => {
+                        FormValue::Many(choices.iter().map(|choice| choice.value.clone()).collect())
+                    }
+                    FieldKind::Text { .. }
+                    | FieldKind::Number { .. }
+                    | FieldKind::Integer { .. }
+                    | FieldKind::Boolean { .. }
+                    | FieldKind::Single { .. } => FormValue::Text(quotes(MAX_ANSWER_TEXT)),
+                };
+                (field.key.clone(), value)
+            })
+            .collect();
+        let outcome = QuestionOutcome::Answered { values };
+        let added = Event::Added {
+            id: EntryId(u64::MAX),
+            entry: question(message, form, Some(outcome.clone())),
+        };
+        assert_fits("question", &added);
+        assert!(added.encoded_len() <= QUESTION_EVENT, "{}", added.encoded_len());
+        let replied = Event::Replied {
+            id: EntryId(u64::MAX),
+            outcome,
+        };
+        assert_fits("replied", &replied);
+        assert!(replied.encoded_len() <= REPLIED_EVENT, "{}", replied.encoded_len());
+        let turn = Event::AgentTurn {
+            state: brindle_transcript::AgentTurn::Stopping,
+        };
+        assert!(turn.encoded_len() <= AGENT_TURN_EVENT, "{}", turn.encoded_len());
     }
 
     fn assert_fits(name: &str, event: &Event) {
@@ -1088,9 +1249,12 @@ mod tests {
     /// With `air`, one move in three is one of AIR's records, and a
     /// prompt's answer may carry a failure record
     /// (`agents-air-extensions`); without, the moves are as they were.
-    fn adversarial(rng: &mut XorShift, prompt: Option<u64>, asked: &mut u64, air: bool) -> Move {
+    fn adversarial(rng: &mut XorShift, prompt: Option<u64>, asked: &mut u64, air: bool, forms: bool) -> Move {
         rng.1 = rng.below(8) == 0;
         let call = format!("c{}", rng.below(8));
+        if forms && rng.below(3) == 0 {
+            return form_move(rng, &call, asked);
+        }
         if air && rng.below(3) == 0 {
             return air_move(rng, &call, asked);
         }
@@ -1302,6 +1466,145 @@ mod tests {
         Move::Line(update(sent))
     }
 
+    /// Text an answer can send back (no control character), quote- and
+    /// backslash-heavy, of `len` bytes or a little more.
+    fn sendable(rng: &mut XorShift, len: usize) -> String {
+        const CHARS: [&str; 4] = ["\"", "\\", "é", "a"];
+        let piece: String = (0..8).map(|_| CHARS[rng.below(CHARS.len())]).collect();
+        let mut text = piece.repeat(len / piece.len() + 1);
+        let mut end = len.max(1).min(text.len());
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+        text
+    }
+
+    /// A key or choice value up to `bound` bytes, now and then one past it
+    /// or holding a control character.
+    fn sent_back(rng: &mut XorShift, n: usize, bound: usize) -> String {
+        match rng.below(12) {
+            0 => sendable(rng, bound + 1),
+            1 => format!("v{n}\u{1}"),
+            2 => format!("{}{n}", sendable(rng, bound.saturating_sub(4))),
+            _ => {
+                let len = rng.below(64);
+                format!("{}{n}", sendable(rng, len))
+            }
+        }
+    }
+
+    /// A select's options, as `oneOf` (or a multi-select's `anyOf`)
+    /// entries with titles and Claude's previews, or as a plain `enum`.
+    fn options(rng: &mut XorShift) -> (bool, Vec<Value>) {
+        let titled = rng.below(2) == 0;
+        let options = (0..rng.count(MAX_FORM_CHOICES + 2))
+            .map(|n| {
+                let value = sent_back(rng, n, MAX_CHOICE_VALUE);
+                if titled {
+                    json!({"const": value, "title": rng.sized(MAX_FORM_TITLE + 8),
+                        "description": rng.sized(MAX_FORM_DESCRIPTION),
+                        "_meta": {"_claude/askUserQuestionOption": {"preview": rng.sized(MAX_FORM_PREVIEW + 8)}}})
+                } else {
+                    json!(value)
+                }
+            })
+            .collect();
+        (titled, options)
+    }
+
+    /// An `elicitation/create` with adversarial params (OpenSpec change
+    /// `agents-form-elicitation`, decision 6): every property kind at any
+    /// size, a type Brindle doesn't show, contradicting bounds, custom
+    /// answers in both shapes, other modes and request scope.
+    fn form_move(rng: &mut XorShift, call: &str, asked: &mut u64) -> Move {
+        *asked += 1;
+        let mut properties = brindle_remote_protocol::serde_json::Map::new();
+        let mut selects: Vec<String> = Vec::new();
+        for n in 0..rng.count(MAX_FORM_FIELDS + 2) {
+            let key = if rng.below(10) == 0 { sent_back(rng, n, MAX_FORM_KEY) } else { format!("f{n}") };
+            let mut property = match rng.below(9) {
+                0 => json!({"type": "string", "maxLength": rng.below(MAX_ANSWER_TEXT * 2),
+                    "pattern": if rng.below(4) == 0 { rng.sized(MAX_FORM_PATTERN + 8) } else { "^.*$".to_owned() },
+                    "default": rng.sized(MAX_FORM_DESCRIPTION + 8)}),
+                1 => json!({"type": "number", "minimum": -1.5, "maximum": rng.below(1 << 20), "default": 2.5}),
+                2 => json!({"type": "integer", "minimum": rng.below(4), "maximum": rng.below(4), "default": 1}),
+                3 => json!({"type": "boolean", "default": true}),
+                4 => {
+                    let kind = ["string", "color", "object"][rng.below(3)];
+                    json!({"type": kind, "format": "colour"})
+                }
+                5 | 6 => {
+                    let (titled, options) = options(rng);
+                    selects.push(key.clone());
+                    if titled { json!({"type": "string", "oneOf": options}) } else { json!({"type": "string", "enum": options}) }
+                }
+                7 => {
+                    let (titled, options) = options(rng);
+                    selects.push(key.clone());
+                    let items = if titled { json!({"anyOf": options}) } else { json!({"type": "string", "enum": options}) };
+                    json!({"type": "array", "items": items, "minItems": rng.below(3), "maxItems": rng.below(40)})
+                }
+                _ => {
+                    // A custom answer for an earlier select, in either shape.
+                    let question = selects.last().cloned().unwrap_or_else(|| "nobody".to_owned());
+                    let meta = if rng.below(2) == 0 {
+                        json!({"_askUserQuestionCustomAnswer": {"questionId": question, "isCustomAnswer": true}})
+                    } else {
+                        json!({"codex": {"questionId": question}, "jetbrains": {"air": {"version": 1, "customAnswer": true}}})
+                    };
+                    json!({"type": "string", "_meta": meta})
+                }
+            };
+            property["title"] = json!(rng.sized(MAX_FORM_TITLE + 8));
+            property["description"] = json!(rng.sized(MAX_FORM_DESCRIPTION + 8));
+            properties.insert(key, property);
+        }
+        let required: Vec<&String> = properties.keys().filter(|_| rng.below(2) == 0).collect();
+        let schema = json!({"type": "object", "title": rng.sized(MAX_FORM_TITLE + 8),
+            "description": rng.sized(MAX_FORM_DESCRIPTION + 8), "properties": properties, "required": required});
+        let params = match rng.below(12) {
+            0 => json!({"sessionId": "s1", "mode": "url", "message": "m", "url": "https://x", "elicitationId": "e"}),
+            1 => json!({"requestId": 1, "mode": "form", "message": "m", "requestedSchema": schema}),
+            2 => json!({"sessionId": "s1", "mode": 7}),
+            _ => json!({"sessionId": "s1", "mode": "form", "message": rng.sized(MAX_FORM_MESSAGE + 8),
+                "toolCallId": call, "requestedSchema": schema}),
+        };
+        Move::Line(line(json!({"jsonrpc": "2.0", "id": format!("q{asked}"), "method": "elicitation/create",
+            "params": params})))
+    }
+
+    /// The largest answer to `form` a person could send: every text at
+    /// [`MAX_ANSWER_TEXT`], every choice of a multi-select, a single
+    /// select's first choice, an "Other" answer beside each select.
+    fn fullest_answer(form: &Form) -> BTreeMap<String, Value> {
+        let text = "\"".repeat(MAX_ANSWER_TEXT);
+        let mut values = BTreeMap::new();
+        for field in &form.fields {
+            let (own, other) = match &field.kind {
+                FieldKind::Text { .. } => (Some(json!(text)), None),
+                FieldKind::Number { minimum, .. } => (minimum.clone().map(Value::Number), None),
+                FieldKind::Integer { minimum, .. } => (minimum.map(Value::from), None),
+                FieldKind::Boolean { .. } => (Some(json!(true)), None),
+                FieldKind::Single { choices, other, .. } => match other {
+                    Some(other) => (None, Some(other.key.clone())),
+                    None => (choices.first().map(|choice| json!(choice.value)), None),
+                },
+                FieldKind::Multi { choices, other, .. } => (
+                    Some(Value::Array(choices.iter().map(|choice| json!(choice.value)).collect())),
+                    other.as_ref().map(|other| other.key.clone()),
+                ),
+            };
+            if let Some(own) = own {
+                values.insert(field.key.clone(), own);
+            }
+            if let Some(other) = other {
+                values.insert(other, json!(text));
+            }
+        }
+        values
+    }
+
     /// The tool entry an event may change.
     fn touched(event: &Event) -> Option<EntryId> {
         match event {
@@ -1361,7 +1664,7 @@ mod tests {
     /// it ends the session.
     #[test]
     fn every_event_fits_a_frame_over_adversarial_agent_output() {
-        let kinds = adversarial_run(0xeb_0005_2000, STEPS, false);
+        let kinds = adversarial_run(0xeb_0005_2000, STEPS, false, false);
         for kind in ["trimmed", "tool_items", "tool_output", "answered", "turn", "queue", "plan", "plan_removed"] {
             assert!(kinds.get(kind).is_some_and(|n| *n > 0), "no {kind} event in {kinds:?}");
         }
@@ -1378,8 +1681,25 @@ mod tests {
     /// permission's presentation, at every size.
     #[test]
     fn every_air_event_fits_a_frame_over_adversarial_agent_output() {
-        let kinds = adversarial_run(0x5eed_0a1e_0003, AIR_STEPS, true);
+        let kinds = adversarial_run(0x5eed_0a1e_0003, AIR_STEPS, true, false);
         for kind in ["added", "revised", "compacted", "suggested", "tool_changed", "answered", "plan_appended", "commands"] {
+            assert!(kinds.get(kind).is_some_and(|n| *n > 0), "no {kind} event in {kinds:?}");
+        }
+    }
+
+    /// How many steps [`every_form_event_fits_a_frame_over_adversarial_agent_output`]
+    /// takes.
+    const FORM_STEPS: usize = 160;
+
+    /// The same property with adversarial forms among the moves and the
+    /// fullest answers to them (OpenSpec change `agents-form-elicitation`,
+    /// task 2.3): every question's `Added` within [`QUESTION_EVENT`], its
+    /// entry within [`FORM_LIMIT`], every `Replied` within
+    /// [`REPLIED_EVENT`], and at most [`MAX_WAITING`] waiting at once.
+    #[test]
+    fn every_form_event_fits_a_frame_over_adversarial_agent_output() {
+        let kinds = adversarial_run(0xf0_4a5e_0007, FORM_STEPS, false, true);
+        for kind in ["added", "replied", "replied answered", "answered"] {
             assert!(kinds.get(kind).is_some_and(|n| *n > 0), "no {kind} event in {kinds:?}");
         }
     }
@@ -1387,7 +1707,12 @@ mod tests {
     /// [`STEPS`]-like seeded steps from `seed`, checked as
     /// [`every_event_fits_a_frame_over_adversarial_agent_output`] says;
     /// the events by kind.
-    fn adversarial_run(seed: u64, steps: usize, air: bool) -> std::collections::BTreeMap<&'static str, usize> {
+    fn adversarial_run(
+        seed: u64,
+        steps: usize,
+        air: bool,
+        forms: bool,
+    ) -> std::collections::BTreeMap<&'static str, usize> {
         let now = Instant::now();
         let mut s = AgentSession::new("/w".into(), "0.3.0".into(), PathStyle::Posix);
         assert!(s.offer_terminals(Some(&BTreeMap::from([("HOME".to_owned(), "/h".to_owned())]))));
@@ -1405,7 +1730,7 @@ mod tests {
         // Events by kind, to show the run reached what it is for.
         let mut kinds = std::collections::BTreeMap::<&str, usize>::new();
         for at in 0..steps {
-            let out = match adversarial(&mut rng, prompt, &mut asked, air) {
+            let out = match adversarial(&mut rng, prompt, &mut asked, air, forms) {
                 Move::Line(bytes) => step(&mut s, Input::Stdout(&bytes), now),
                 Move::Answer(answer) => {
                     prompt = None;
@@ -1415,6 +1740,20 @@ mod tests {
                 // held by an unknown stop reason let go, so turns keep
                 // coming.
                 Move::Prompt(text) => {
+                    // A waiting question is answered whole, or skipped
+                    // when its fullest answer is refused.
+                    let question = s.transcript().entries().find_map(|(id, entry)| match entry {
+                        Entry::Question { form, outcome: None, .. } => Some((id, fullest_answer(form))),
+                        Entry::User { .. }
+                        | Entry::Agent { .. }
+                        | Entry::Thought { .. } | Entry::Relayed { .. }
+                        | Entry::Tool { .. }
+                        | Entry::Permission { .. }
+                        | Entry::Question { .. }
+                        | Entry::Notice { .. }
+                        | Entry::Failure(_)
+                        | Entry::Compaction { .. } => None,
+                    });
                     let waiting = s.transcript().entries().find_map(|(id, entry)| match entry {
                         Entry::Permission { options, outcome: None, .. } => {
                             Some((id, options.first().map(|option| option.id.clone())))
@@ -1434,7 +1773,19 @@ mod tests {
                         (None, Slot::Held { .. }) => Command::Unqueue,
                         (None, Slot::Empty | Slot::Waiting { .. }) => Command::prompt(text),
                     };
-                    step(&mut s, Input::Command(command), now)
+                    match question {
+                        Some((entry, values)) => {
+                            let reply = |reply| Input::Command(Command::Reply { entry, reply });
+                            let out = step(&mut s, reply(Reply::Submit { values }), now);
+                            let out = match out.reply {
+                                Some(Ok(())) => out,
+                                Some(Err(_)) | None => step(&mut s, reply(Reply::Skip), now),
+                            };
+                            assert_eq!(out.reply, Some(Ok(())), "step {at}");
+                            out
+                        }
+                        None => step(&mut s, Input::Command(command), now),
+                    }
                 }
                 Move::Command(terminal, what) => {
                     let event = match &what {
@@ -1459,7 +1810,19 @@ mod tests {
             all_fit(&format!("step {at}"), &out.events);
             for event in &out.events {
                 *kinds.entry(event.kind()).or_default() += 1;
+                if let Event::Added { entry: entry @ Entry::Question { .. }, .. } = event {
+                    assert!(event.encoded_len() <= QUESTION_EVENT, "step {at}");
+                    let measured = brindle_remote_protocol::serde_json::to_vec(entry).map_or(usize::MAX, |e| e.len());
+                    assert!(measured <= FORM_LIMIT, "step {at}: {measured}");
+                }
+                if let Event::Replied { outcome, .. } = event {
+                    assert!(event.encoded_len() <= REPLIED_EVENT, "step {at}");
+                    if let QuestionOutcome::Answered { .. } = outcome {
+                        *kinds.entry("replied answered").or_default() += 1;
+                    }
+                }
             }
+            assert!(s.rpc().waiting().len() <= super::super::rpc::MAX_WAITING, "step {at}");
             let values: Vec<Value> = out.events.iter().map(Event::to_value).collect();
             assert!(values.is_empty() || pack_transcript(1, values).is_ok(), "step {at}");
             let log = s.transcript();

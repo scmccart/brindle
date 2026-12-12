@@ -14,6 +14,8 @@
 //! `session.compaction` and `session.promptSuggestions`, and always
 //! declares JetBrains' AIR extensions ([`AIR`]) in `_meta`, whatever the
 //! profile or agent: an agent that doesn't know them ignores the key.
+//! Since `agents-form-elicitation` (its decision 2) it offers
+//! `{"elicitation":{"form":{}}}`, forms alone: no URL mode.
 //! Every string goes through
 //! JSON's own escaping, so no line holds a raw newline, and a request id
 //! from the agent is echoed as it was sent.
@@ -53,7 +55,7 @@ pub fn encode(request: Request<'_>) -> Vec<u8> {
                 id,
                 "initialize",
                 &format!(
-                    r#"{{"protocolVersion":{VERSION},"clientCapabilities":{{"auth":{{"terminal":true}},"session":{{"configOptions":{{"boolean":{{}}}},"compaction":{{}},"promptSuggestions":{{}}}},"plan":{{}}{terminal},{AIR}}},"clientInfo":{{"name":"brindle","version":{}}}}}"#,
+                    r#"{{"protocolVersion":{VERSION},"clientCapabilities":{{"auth":{{"terminal":true}},"session":{{"configOptions":{{"boolean":{{}}}},"compaction":{{}},"promptSuggestions":{{}}}},"plan":{{}},"elicitation":{{"form":{{}}}}{terminal},{AIR}}},"clientInfo":{{"name":"brindle","version":{}}}}}"#,
                     quote(version)
                 ),
             )

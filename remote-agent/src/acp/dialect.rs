@@ -10,7 +10,7 @@ use brindle_remote_protocol::serde_json::Value;
 
 use super::envelope::{BadParams, Id, RpcError};
 use super::forms::{
-    Answered, Continued, Failure, Initialized, Listing, Methods, NewSession, NotificationKind, Offered, OfferedOption, OptionKey,
+    Answered, Continued, Elicitation, Failure, Initialized, Listing, Methods, NewSession, NotificationKind, Offered, OfferedOption, OptionKey,
     PermissionRequest, Request, RequestKind, SessionUpdate, TerminalMethod, TerminalRequest,
 };
 use super::v1;
@@ -181,6 +181,14 @@ impl Dialect {
     ) -> Result<TerminalRequest, BadParams> {
         match self {
             Self::V1 => v1::decode::terminal_request(method, params),
+        }
+    }
+
+    /// An `elicitation/create` request's params (OpenSpec change
+    /// `agents-form-elicitation`, decision 2).
+    pub fn elicitation(self, params: Value) -> Result<Elicitation, BadParams> {
+        match self {
+            Self::V1 => v1::decode::elicitation(params),
         }
     }
 

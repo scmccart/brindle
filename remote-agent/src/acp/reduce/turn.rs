@@ -1,7 +1,7 @@
 use brindle_remote_protocol::serde_json::Value;
 use brindle_transcript::{
     Attachment, Entry, EntryId, Event, Failure as FailureRecord, HoldReason, MAX_ATTACHMENTS, NoticeLevel,
-    NoticeWeight, PermissionOutcome, Severity, Slot, StopReason, TurnState, clean,
+    NoticeWeight, QuestionOutcome, Severity, Slot, StopReason, TurnState, clean,
 };
 
 use crate::acp::air::AirRecord;
@@ -255,12 +255,9 @@ impl Step<'_> {
                 .dialect()
                 .encode(Request::Cancel { session: &session }),
         );
-        for (entry, answer) in self.s.rpc.cancel_permissions() {
-            self.out.stdin.extend(answer);
-            self.emit(Event::Answered {
-                id: entry,
-                outcome: PermissionOutcome::Cancelled,
-            });
+        for cancelled in self.s.rpc.cancel_waiting() {
+            self.out.stdin.extend(cancelled.answer);
+            let _moment = self.record_cancelled(cancelled.entry, cancelled.ask, QuestionOutcome::Cancelled);
         }
         if self.prompt_awaited() {
             self.turn(TurnState::Cancelling);
@@ -307,6 +304,7 @@ fn hold_reason(ending: &Ending, cancelling: bool) -> HoldReason {
 #[cfg(test)]
 mod tests {
     use brindle_remote_protocol::serde_json::json;
+    use brindle_transcript::PermissionOutcome;
 
     use super::super::harness::*;
     use super::super::*;

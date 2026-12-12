@@ -84,7 +84,9 @@ use crate::acp::forms::{
 };
 use brindle_transcript::Continuation;
 use brindle_transcript::{ItemStatus, Plan, PlanBody, PlanItem, Priority};
+use brindle_transcript::{Choice, FieldKind, TextFormat};
 use crate::acp::forms::PlanChange;
+use crate::acp::forms::{AskedForm, AskedProperty, Elicitation, KnownProperty};
 
 pub fn request_kind(method: &str) -> RequestKind {
     match method {
@@ -94,7 +96,206 @@ pub fn request_kind(method: &str) -> RequestKind {
         "terminal/wait_for_exit" => RequestKind::Terminal(TerminalMethod::Wait),
         "terminal/kill" => RequestKind::Terminal(TerminalMethod::Kill),
         "terminal/release" => RequestKind::Terminal(TerminalMethod::Release),
+        "elicitation/create" => RequestKind::Elicitation,
         _ => RequestKind::Unoffered,
+    }
+}
+
+/// The key of Claude's option preview in an option's `_meta`
+/// (`agents-form-elicitation`, decision 2).
+const OPTION_PREVIEW: &str = "_claude/askUserQuestionOption";
+
+/// An `elicitation/create` request's params (OpenSpec change
+/// `agents-form-elicitation`, decision 2), read by hand around the schema
+/// crate's types: the scope first (a request scope is refused in any mode),
+/// then the mode, then a form's schema, whose properties are walked in the
+/// line's order (the crate's schema type sorts them) and each decoded as an
+/// `ElicitationPropertySchema`. A number's bounds and default are taken
+/// from the line as sent, so they go back as they came.
+pub fn elicitation(params: Value) -> Result<Elicitation, BadParams> {
+    let Value::Object(params) = params else {
+        return Err(BadParams("params are not an object".into()));
+    };
+    let session_id = match (params.get("sessionId"), params.get("requestId")) {
+        (Some(Value::String(session)), _) => session.clone(),
+        (Some(_), _) => return Err(BadParams("sessionId is not a string".into())),
+        (None, Some(_)) => return Ok(Elicitation::RequestScoped),
+        (None, None) => return Err(BadParams::missing("sessionId")),
+    };
+    match params.get("mode") {
+        Some(Value::String(mode)) if mode == "form" => {}
+        Some(Value::String(mode)) if mode == "url" => return Ok(Elicitation::Url),
+        Some(Value::String(mode)) => return Ok(Elicitation::OtherMode { mode: mode.clone() }),
+        Some(_) => return Err(BadParams("mode is not a string".into())),
+        None => return Err(BadParams::missing("mode")),
+    }
+    let message = params
+        .get("message")
+        .and_then(Value::as_str)
+        .ok_or_else(|| BadParams::missing("message"))?
+        .to_owned();
+    let call = params.get("toolCallId").and_then(Value::as_str).map(str::to_owned);
+    let Some(Value::Object(schema)) = params.get("requestedSchema") else {
+        return Err(BadParams::missing("requestedSchema"));
+    };
+    let text = |key: &str| schema.get(key).and_then(Value::as_str).map(str::to_owned);
+    let required = match schema.get("required") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(names)) => names.iter().filter_map(Value::as_str).map(str::to_owned).collect(),
+        Some(_) => return Err(BadParams("required is not a list".into())),
+    };
+    let properties = match schema.get("properties") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Object(properties)) => properties
+            .iter()
+            .map(|(key, property)| {
+                asked_property(property)
+                    .map(|property| (key.clone(), property))
+                    .map_err(|why| BadParams(format!("property {key:?}: {}", why.0)))
+            })
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err(BadParams("properties is not an object".into())),
+    };
+    Ok(Elicitation::Form(AskedForm {
+        session_id,
+        call,
+        message,
+        title: text("title"),
+        description: text("description"),
+        required,
+        properties,
+    }))
+}
+
+/// One property of a form's schema, in Brindle's words; a type it doesn't
+/// show is [`AskedProperty::Unknown`], by its name.
+fn asked_property(raw: &Value) -> Result<AskedProperty, BadParams> {
+    let read = |error: serde_json::Error| BadParams::from_serde(&error);
+    // A string format ACP v1 doesn't name is a kind Brindle can't check,
+    // so the form is declined naming it, rather than refused as unreadable.
+    if raw.get("type").and_then(Value::as_str) == Some("string")
+        && let Some(format) = raw.get("format").and_then(Value::as_str)
+        && !["email", "uri", "date", "date-time"].contains(&format)
+    {
+        return Ok(AskedProperty::Unknown { kind: format!("string ({format})") });
+    }
+    let property: acp::ElicitationPropertySchema = serde_json::from_value(raw.clone()).map_err(read)?;
+    let custom = raw.get("_meta").map_or(AirRecord::Absent, air::custom_answer);
+    let number = |key: &str| raw.get(key).and_then(Value::as_number).cloned();
+    let count = |count: Option<u64>| count.map(|count| u32::try_from(count).unwrap_or(u32::MAX));
+    let (title, description, kind) = match property {
+        acp::ElicitationPropertySchema::String(string) => {
+            let kind = match (string.one_of, string.enum_values) {
+                (Some(options), _) => FieldKind::Single {
+                    choices: options.into_iter().map(choice).collect(),
+                    default: string.default,
+                    other: None,
+                },
+                (None, Some(values)) => FieldKind::Single {
+                    choices: values.into_iter().map(plain_choice).collect(),
+                    default: string.default,
+                    other: None,
+                },
+                (None, None) => FieldKind::Text {
+                    format: string.format.and_then(text_format),
+                    min_length: string.min_length,
+                    max_length: string.max_length,
+                    pattern: string.pattern,
+                    default: string.default,
+                },
+            };
+            (string.title, string.description, kind)
+        }
+        acp::ElicitationPropertySchema::Number(schema) => (
+            schema.title,
+            schema.description,
+            FieldKind::Number {
+                minimum: number("minimum"),
+                maximum: number("maximum"),
+                default: number("default"),
+            },
+        ),
+        acp::ElicitationPropertySchema::Integer(schema) => (
+            schema.title,
+            schema.description,
+            FieldKind::Integer {
+                minimum: schema.minimum,
+                maximum: schema.maximum,
+                default: schema.default,
+            },
+        ),
+        acp::ElicitationPropertySchema::Boolean(schema) => {
+            (schema.title, schema.description, FieldKind::Boolean { default: schema.default })
+        }
+        acp::ElicitationPropertySchema::Array(schema) => {
+            let choices = match schema.items {
+                acp::MultiSelectItems::Titled(items) => items.options.into_iter().map(choice).collect(),
+                acp::MultiSelectItems::String(items) => items.values.into_iter().map(plain_choice).collect(),
+                acp::MultiSelectItems::Other(items) => {
+                    return Ok(AskedProperty::Unknown { kind: format!("array of {}", items.type_) });
+                }
+                _ => return Ok(AskedProperty::Unknown { kind: "array".into() }),
+            };
+            (
+                schema.title,
+                schema.description,
+                FieldKind::Multi {
+                    choices,
+                    min_items: count(schema.min_items),
+                    max_items: count(schema.max_items),
+                    default: schema.default.unwrap_or_default(),
+                    other: None,
+                },
+            )
+        }
+        acp::ElicitationPropertySchema::Other(other) => return Ok(AskedProperty::Unknown { kind: other.type_ }),
+        _ => {
+            let kind = raw.get("type").and_then(Value::as_str).unwrap_or("unknown");
+            return Ok(AskedProperty::Unknown { kind: kind.to_owned() });
+        }
+    };
+    Ok(AskedProperty::Known(KnownProperty {
+        title,
+        description,
+        kind,
+        custom,
+    }))
+}
+
+/// A titled option, with Claude's preview when it is a string.
+fn choice(option: acp::EnumOption) -> Choice {
+    let preview = option
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.get(OPTION_PREVIEW))
+        .and_then(|record| record.get("preview"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    Choice {
+        value: option.value,
+        title: option.title,
+        description: option.description,
+        preview,
+    }
+}
+
+/// An untitled option: titled by its value.
+fn plain_choice(value: String) -> Choice {
+    Choice {
+        title: value.clone(),
+        value,
+        description: None,
+        preview: None,
+    }
+}
+
+fn text_format(format: acp::StringFormat) -> Option<TextFormat> {
+    match format {
+        acp::StringFormat::Email => Some(TextFormat::Email),
+        acp::StringFormat::Uri => Some(TextFormat::Uri),
+        acp::StringFormat::Date => Some(TextFormat::Date),
+        acp::StringFormat::DateTime => Some(TextFormat::DateTime),
+        _ => None,
     }
 }
 
@@ -1679,14 +1880,261 @@ mod tests {
             request_kind("session/request_permission"),
             RequestKind::Permission
         );
-        for method in [
-            "fs/read_text_file",
-            "terminal/resize",
-            "elicitation/create",
-            "_x/y",
-        ] {
+        for method in ["fs/read_text_file", "terminal/resize", "elicitation/complete", "_x/y"] {
             assert_eq!(request_kind(method), RequestKind::Unoffered, "{method}");
         }
+        assert_eq!(request_kind("elicitation/create"), RequestKind::Elicitation);
+    }
+
+    // --- elicitation (agents-form-elicitation) ---------------------------
+
+    /// A form request's params around `properties`.
+    fn form_params(properties: Value) -> Value {
+        json!({"sessionId": "s1", "mode": "form", "message": "Pick", "toolCallId": "call_1",
+               "requestedSchema": {"type": "object", "title": "T", "description": "D",
+                                   "properties": properties, "required": ["a", "nope"]}})
+    }
+
+    fn asked(params: Value) -> AskedForm {
+        match elicitation(params) {
+            Ok(Elicitation::Form(form)) => form,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn known(property: &AskedProperty) -> &KnownProperty {
+        match property {
+            AskedProperty::Known(known) => known,
+            AskedProperty::Unknown { kind } => panic!("unknown {kind}"),
+        }
+    }
+
+    /// The properties keep the line's order past ten (the schema crate's
+    /// map would put `question_10` before `question_2`), and the form keeps
+    /// its words, call and `required` list as sent.
+    #[test]
+    fn a_forms_properties_keep_the_lines_order() {
+        let text = format!(
+            "{{{}}}",
+            (0..12)
+                .map(|n| format!(r#""question_{n}":{{"type":"string","title":"Q{n}"}}"#))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        let properties: Value = serde_json::from_str(&text).unwrap();
+        let form = asked(form_params(properties));
+        let keys: Vec<&str> = form.properties.iter().map(|(key, _)| key.as_str()).collect();
+        let expected: Vec<String> = (0..12).map(|n| format!("question_{n}")).collect();
+        assert_eq!(keys, expected.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(keys[10], "question_10");
+        assert_eq!(form.session_id, "s1");
+        assert_eq!(form.call.as_deref(), Some("call_1"));
+        assert_eq!(form.message, "Pick");
+        assert_eq!((form.title.as_deref(), form.description.as_deref()), (Some("T"), Some("D")));
+        assert_eq!(form.required, ["a", "nope"]);
+    }
+
+    /// Each kind reads with its bounds and default; a number's as sent.
+    #[test]
+    fn each_property_kind_reads_with_its_bounds() {
+        let form = asked(form_params(json!({
+            "name": {"type": "string", "title": "Name", "description": "Yours", "minLength": 1,
+                     "maxLength": 9, "pattern": "^a", "format": "email", "default": "a@b.c"},
+            "ratio": {"type": "number", "minimum": 0.5, "maximum": 10, "default": 2.25},
+            "workers": {"type": "integer", "minimum": 1, "maximum": 8, "default": 4},
+            "tests": {"type": "boolean", "default": true},
+            "colour": {"type": "string", "enum": ["red", "blue"], "default": "red"},
+            "many": {"type": "array", "minItems": 1, "maxItems": 2, "default": ["x"],
+                     "items": {"type": "string", "enum": ["x", "y", "z"]}},
+        })));
+        let kinds: Vec<&FieldKind> = form.properties.iter().map(|(_, p)| &known(p).kind).collect();
+        assert_eq!(known(&form.properties[0].1).title.as_deref(), Some("Name"));
+        assert_eq!(known(&form.properties[0].1).description.as_deref(), Some("Yours"));
+        assert_eq!(
+            kinds[0],
+            &FieldKind::Text {
+                format: Some(TextFormat::Email),
+                min_length: Some(1),
+                max_length: Some(9),
+                pattern: Some("^a".into()),
+                default: Some("a@b.c".into()),
+            }
+        );
+        let number = |text: &str| serde_json::from_str::<serde_json::Number>(text).unwrap();
+        assert_eq!(
+            kinds[1],
+            &FieldKind::Number { minimum: Some(number("0.5")), maximum: Some(number("10")), default: Some(number("2.25")) }
+        );
+        assert_eq!(kinds[2], &FieldKind::Integer { minimum: Some(1), maximum: Some(8), default: Some(4) });
+        assert_eq!(kinds[3], &FieldKind::Boolean { default: Some(true) });
+        let plain = |value: &str| Choice { value: value.into(), title: value.into(), description: None, preview: None };
+        assert_eq!(
+            kinds[4],
+            &FieldKind::Single { choices: vec![plain("red"), plain("blue")], default: Some("red".into()), other: None }
+        );
+        assert_eq!(
+            kinds[5],
+            &FieldKind::Multi {
+                choices: vec![plain("x"), plain("y"), plain("z")],
+                min_items: Some(1),
+                max_items: Some(2),
+                default: vec!["x".into()],
+                other: None,
+            }
+        );
+        for format in ["uri", "date", "date-time"] {
+            let form = asked(form_params(json!({"a": {"type": "string", "format": format}})));
+            assert!(matches!(known(&form.properties[0].1).kind, FieldKind::Text { format: Some(_), .. }), "{format}");
+        }
+    }
+
+    /// Claude's option previews are read from each option's `_meta`; one
+    /// that isn't a string is left out.
+    #[test]
+    fn an_options_preview_is_its_string() {
+        let option = |value: &str, preview: Value| {
+            json!({"const": value, "title": value.to_uppercase(), "description": "d",
+                   "_meta": {"_claude/askUserQuestionOption": {"preview": preview}}})
+        };
+        let form = asked(form_params(json!({
+            "one": {"type": "string", "oneOf": [option("a", json!("set number")), option("b", json!(3)),
+                                                {"const": "c", "title": "C"}]},
+            "many": {"type": "array", "items": {"anyOf": [option("x", json!("x = 1")), option("y", json!(null))]}},
+        })));
+        let previews = |kind: &FieldKind| -> Vec<Option<String>> {
+            match kind {
+                FieldKind::Single { choices, .. } | FieldKind::Multi { choices, .. } => {
+                    choices.iter().map(|choice| choice.preview.clone()).collect()
+                }
+                FieldKind::Text { .. } | FieldKind::Number { .. } | FieldKind::Integer { .. } | FieldKind::Boolean { .. } => {
+                    panic!("{kind:?}")
+                }
+            }
+        };
+        assert_eq!(previews(&known(&form.properties[0].1).kind), [Some("set number".into()), None, None]);
+        assert_eq!(previews(&known(&form.properties[1].1).kind), [Some("x = 1".into()), None]);
+        let FieldKind::Single { choices, .. } = &known(&form.properties[0].1).kind else { panic!() };
+        assert_eq!((choices[0].title.as_str(), choices[0].description.as_deref()), ("A", Some("d")));
+    }
+
+    /// A type Brindle doesn't show is unknown by its name, as is a string
+    /// format ACP v1 doesn't name and an array of anything but strings.
+    #[test]
+    fn an_unknown_property_type_is_kept_by_its_name() {
+        let form = asked(form_params(json!({
+            "colour": {"type": "color"},
+            "host": {"type": "string", "format": "hostname"},
+            "nums": {"type": "array", "items": {"type": "number"}},
+            "ok": {"type": "boolean"},
+        })));
+        let kinds: Vec<&AskedProperty> = form.properties.iter().map(|(_, p)| p).collect();
+        assert_eq!(kinds[0], &AskedProperty::Unknown { kind: "color".into() });
+        assert_eq!(kinds[1], &AskedProperty::Unknown { kind: "string (hostname)".into() });
+        assert_eq!(kinds[2], &AskedProperty::Unknown { kind: "array of number".into() });
+        assert!(matches!(kinds[3], AskedProperty::Known(_)));
+    }
+
+    /// The custom-answer mark, in both spellings and both shapes, rides on
+    /// the property it marks.
+    #[test]
+    fn a_custom_answer_mark_rides_on_its_property() {
+        let claude = json!({"questionId": "question_0", "isCustomAnswer": true});
+        let form = asked(form_params(json!({
+            "question_0": {"type": "string", "oneOf": [{"const": "a", "title": "A"}],
+                           "_meta": {"codex": {"isOther": true, "isSecret": false}}},
+            "question_0_custom": {"type": "string", "title": "Other",
+                                  "_meta": {"jetbrains": {"air": {"version": 1, "customAnswer": claude}}}},
+            "question_0_root": {"type": "string", "_meta": {"_askUserQuestionCustomAnswer": claude}},
+            "question_0_note": {"type": "string", "_meta": {"codex": {"questionId": "question_0", "role": "user_note"},
+                                "_askUserQuestionCustomAnswer": true, "jetbrains": {"air": {"version": 1, "customAnswer": true}}}},
+            "lonely": {"type": "string", "_meta": {"_askUserQuestionCustomAnswer": true}},
+        })));
+        let custom: Vec<Option<String>> =
+            form.properties.iter().map(|(_, p)| known(p).custom.clone().read().map(|c| c.question)).collect();
+        let q = Some("question_0".to_owned());
+        assert_eq!(custom, [None, q.clone(), q.clone(), q, None]);
+        assert!(matches!(known(&form.properties[4].1).custom, AirRecord::Unread { .. }));
+    }
+
+    /// Each mode and scope: a form, URL and unknown modes, a request scope
+    /// in any mode; and params that don't read.
+    #[test]
+    fn each_mode_and_scope_reads() {
+        assert_eq!(
+            elicitation(json!({"sessionId": "s1", "mode": "url", "message": "m", "url": "https://x", "elicitationId": "e"})),
+            Ok(Elicitation::Url)
+        );
+        assert_eq!(
+            elicitation(json!({"sessionId": "s1", "mode": "telepathy", "message": "m"})),
+            Ok(Elicitation::OtherMode { mode: "telepathy".into() })
+        );
+        for mode in ["form", "url", "other"] {
+            assert_eq!(
+                elicitation(json!({"requestId": 4, "mode": mode, "message": "m", "requestedSchema": {"properties": {}}})),
+                Ok(Elicitation::RequestScoped),
+                "{mode}"
+            );
+        }
+        // A form with no properties, no call and no `required`.
+        let form = asked(json!({"sessionId": "s1", "mode": "form", "message": "m", "requestedSchema": {}}));
+        assert_eq!((form.call, form.properties.len(), form.required.len()), (None, 0, 0));
+        for bad in [
+            json!(null),
+            json!([]),
+            json!({"mode": "form", "message": "m", "requestedSchema": {}}),
+            json!({"sessionId": 3, "mode": "form", "message": "m", "requestedSchema": {}}),
+            json!({"sessionId": "s1", "message": "m", "requestedSchema": {}}),
+            json!({"sessionId": "s1", "mode": 1, "message": "m", "requestedSchema": {}}),
+            json!({"sessionId": "s1", "mode": "form", "requestedSchema": {}}),
+            json!({"sessionId": "s1", "mode": "form", "message": "m"}),
+            json!({"sessionId": "s1", "mode": "form", "message": "m", "requestedSchema": []}),
+            json!({"sessionId": "s1", "mode": "form", "message": "m", "requestedSchema": {"properties": []}}),
+            json!({"sessionId": "s1", "mode": "form", "message": "m", "requestedSchema": {"required": "a"}}),
+            form_params(json!({"a": {"title": "no type"}})),
+            form_params(json!({"a": {"type": "string", "minLength": "x"}})),
+            form_params(json!({"a": {"type": "array", "items": {"type": "string"}}})),
+            form_params(json!({"a": 3})),
+        ] {
+            assert!(elicitation(bad.clone()).is_err(), "{bad}");
+        }
+    }
+
+    /// Every line of the elicitation captures reads, and each form is shown
+    /// whole: every property known, each custom field marked for its select,
+    /// Claude's naming its tool call.
+    #[test]
+    fn every_line_of_the_elicitation_captures_decodes() {
+        let mut forms = 0;
+        for (name, bytes) in ELICITATION_CAPTURES {
+            let (_, decoded) = decode_capture(bytes);
+            for line in decoded {
+                let form = match line {
+                    Ok(Decoded::Bad(why)) => panic!("{name}: {why}"),
+                    Err(malformed) => panic!("{name}: {malformed:?}"),
+                    Ok(Decoded::Elicitation(Elicitation::Form(form))) => form,
+                    Ok(Decoded::Elicitation(other)) => panic!("{name}: {other:?}"),
+                    Ok(_) => continue,
+                };
+                forms += 1;
+                // Codex's plan-mode form names a call id too, of no tool
+                // call the log holds.
+                if name.starts_with("claude") || name.ends_with("-plan") {
+                    assert!(form.call.is_some(), "{name}");
+                } else {
+                    assert_eq!(form.call, None, "{name}");
+                }
+                for (key, property) in &form.properties {
+                    let property = known(property);
+                    let custom = key.ends_with("_custom") || key.ends_with("_note");
+                    assert_eq!(property.custom.clone().read().is_some(), custom, "{name}: {key}");
+                }
+                assert!(
+                    form.properties.iter().any(|(_, p)| matches!(known(p).kind, FieldKind::Single { .. } | FieldKind::Multi { .. })),
+                    "{name}"
+                );
+            }
+        }
+        assert_eq!(forms, 19);
         for (method, kind) in [
             ("terminal/create", TerminalMethod::Create),
             ("terminal/output", TerminalMethod::Output),
@@ -2302,11 +2750,52 @@ mod tests {
         ),
     ];
 
+    /// The elicitation captures (`agents-form-elicitation` task 1.1), apart
+    /// from [`CAPTURES`], whose tests pin what each of those agents' starts
+    /// and turns hold: these sessions cancel, prompt twice and answer
+    /// requests, which the capture script sent as notifications and
+    /// responses.
+    pub(crate) const ELICITATION_CAPTURES: [(&str, &[u8]); 8] = [
+        (
+            "claude-agent-acp-0.117.1-elicitation-single",
+            include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-elicitation-single.log"),
+        ),
+        (
+            "claude-agent-acp-0.117.1-elicitation-multi",
+            include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-elicitation-multi.log"),
+        ),
+        (
+            "claude-agent-acp-0.117.1-elicitation-two",
+            include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-elicitation-two.log"),
+        ),
+        (
+            "codex-acp-2.14.0-elicitation-codex-plan",
+            include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-elicitation-codex-plan.log"),
+        ),
+        (
+            "codex-acp-2.14.0-elicitation-codex-default",
+            include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-elicitation-codex-default.log"),
+        ),
+        (
+            "codex-acp-2.14.0-elicitation-late-cancel",
+            include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-elicitation-late-cancel.log"),
+        ),
+        (
+            "codex-acp-2.14.0-elicitation-late-prompt",
+            include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-elicitation-late-prompt.log"),
+        ),
+        (
+            "codex-acp-2.14.0-elicitation-two-forms",
+            include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-elicitation-two-forms.log"),
+        ),
+    ];
+
     /// What the second step made of a captured line from the agent.
     #[derive(Debug, PartialEq, Eq)]
     enum Decoded {
         Update(Update),
         Permission(PermissionRequest),
+        Elicitation(Elicitation),
         Initialized(Initialized),
         NewSession,
         Stopped(StopReason),
@@ -2348,7 +2837,10 @@ mod tests {
                     Ok(Message::Request { id, method, .. }) => {
                         sent.insert(id.encode(), method);
                     }
-                    Ok(Message::Response { .. }) => {}
+                    // A cancel, and answers to the agent's requests, a
+                    // withdrawn one's `-32800` among them (the elicitation
+                    // captures).
+                    Ok(Message::Response { .. } | Message::Notification { .. } | Message::Error { .. }) => {}
                     other => panic!("client line: {other:?}"),
                 }
                 continue;
@@ -2364,9 +2856,9 @@ mod tests {
                     Message::Request { method, params, .. } => match request_kind(&method) {
                         RequestKind::Permission => permission_request(params)
                             .map_or_else(|e| Decoded::Bad(e.0), Decoded::Permission),
-                        RequestKind::Terminal(_)
-                        | RequestKind::Elicitation
-                        | RequestKind::Unoffered => Decoded::Ignored,
+                        RequestKind::Elicitation => elicitation(params)
+                            .map_or_else(|e| Decoded::Bad(e.0), Decoded::Elicitation),
+                        RequestKind::Terminal(_) | RequestKind::Unoffered => Decoded::Ignored,
                     },
                     Message::Response { id, result } => {
                         match sent.get(&id.encode()).map(String::as_str) {
@@ -2827,7 +3319,7 @@ mod tests {
                         assert!(request.call.is_some(), "{name}: {request:?}");
                         kinds.3 += 1;
                     }
-                    Ok(Decoded::Update(_) | Decoded::NotBrindles | Decoded::Ignored) => {}
+                    Ok(Decoded::Update(_) | Decoded::Elicitation(_) | Decoded::NotBrindles | Decoded::Ignored) => {}
                 }
             }
             assert_eq!((kinds.0, kinds.1, kinds.2), (1, 1, 1), "{name}");
@@ -3034,7 +3526,7 @@ mod tests {
                         kinds.2 += 1;
                     }
                     Ok(Decoded::Permission(request)) => panic!("{name}: {request:?}"),
-                    Ok(Decoded::Update(_) | Decoded::NotBrindles | Decoded::Ignored) => {}
+                    Ok(Decoded::Update(_) | Decoded::Elicitation(_) | Decoded::NotBrindles | Decoded::Ignored) => {}
                 }
             }
             assert_eq!(kinds, (1, 1, 1), "{name}");
@@ -3858,6 +4350,7 @@ mod tests {
                     | Decoded::Stopped(_)
                     | Decoded::NotBrindles
                     | Decoded::Ignored
+                    | Decoded::Elicitation(_)
                     | Decoded::Bad(_) => None,
                 })
                 .collect()
@@ -4132,6 +4625,7 @@ mod tests {
                 | Decoded::Stopped(_)
                 | Decoded::NotBrindles
                 | Decoded::Ignored
+                | Decoded::Elicitation(_)
                 | Decoded::Bad(_) => None,
             })
             .collect()

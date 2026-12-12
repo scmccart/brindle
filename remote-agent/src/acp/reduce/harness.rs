@@ -76,15 +76,20 @@ impl Agent {
         );
         assert_eq!(
             pending_permissions(&self.s.transcript),
-            self.s.rpc.waiting_permissions(),
+            self.s.rpc.waiting_entries(crate::acp::rpc::Ask::Permission),
             "the log's pending permission requests aren't the ones awaited"
+        );
+        assert_eq!(
+            super::question::waiting_questions(&self.s.transcript),
+            self.s.rpc.waiting_entries(crate::acp::rpc::Ask::Question),
+            "the log's waiting questions aren't the ones awaited"
         );
         if matches!(
             self.s.phase,
             Phase::Restarting { .. } | Phase::Refused | Phase::Broken | Phase::Exited | Phase::Lost
         ) {
             assert!(
-                self.s.rpc.permissions().is_empty() && self.s.rpc.listing().is_none(),
+                self.s.rpc.waiting().is_empty() && self.s.rpc.listing().is_none(),
                 "a process the session is done with has requests out: {:?}",
                 self.s.rpc
             );

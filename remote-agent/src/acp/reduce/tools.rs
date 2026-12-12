@@ -1374,7 +1374,7 @@ mod tests {
                         "a permission"
                     }
                     4 => {
-                        let waiting = agent.s.rpc.permissions().keys().last().copied();
+                        let waiting = agent.s.rpc.waiting().keys().last().copied();
                         if let Some(entry) = waiting {
                             agent.cmd(Command::Answer {
                                 entry,

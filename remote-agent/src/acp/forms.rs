@@ -41,7 +41,6 @@ pub enum RequestKind {
     Terminal(TerminalMethod),
     /// `elicitation/create` (OpenSpec change `agents-form-elicitation`):
     /// a form held for a person, other modes and request scope refused.
-    #[allow(dead_code, reason = "read from elicitation/create by agents-form-elicitation's task 2.1")]
     Elicitation,
     /// Anything the core didn't offer (`fs/*`, extensions): answered
     /// `-32601`.
@@ -50,7 +49,6 @@ pub enum RequestKind {
 
 /// An `elicitation/create` request's params, by its mode and scope
 /// (`agents-form-elicitation`, decision 2).
-#[allow(dead_code, reason = "decoded by agents-form-elicitation's task 2.1")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Elicitation {
     /// A form for a session: shown whole, or declined whole.
@@ -66,7 +64,6 @@ pub enum Elicitation {
 
 /// A form an agent asked for, as sent: not yet bounded, checked or
 /// cleaned, which the reducer does (`question::shown`).
-#[allow(dead_code, reason = "decoded by agents-form-elicitation's task 2.1")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AskedForm {
     pub session_id: String,
@@ -85,7 +82,6 @@ pub struct AskedForm {
 }
 
 /// One property of an asked form.
-#[allow(dead_code, reason = "decoded by agents-form-elicitation's task 2.1")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AskedProperty {
     Known(KnownProperty),
@@ -96,7 +92,6 @@ pub enum AskedProperty {
 /// A property of a type Brindle shows: its words, its kind with bounds,
 /// choices (Claude's option previews among them) and default, and AIR's
 /// mark when it is the custom answer of another field.
-#[allow(dead_code, reason = "decoded by agents-form-elicitation's task 2.1")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KnownProperty {
     pub title: Option<String>,
@@ -737,16 +732,8 @@ pub enum Refusal {
     /// `-32602`: an elicitation in a mode Brindle didn't declare (URL, or
     /// one it doesn't know): Brindle offers forms alone
     /// (`agents-form-elicitation`, decision 3).
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "sent by agents-form-elicitation's task 2.5")
-    )]
     FormOnly,
     /// `-32602`: an elicitation whose params don't read.
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "sent by agents-form-elicitation's task 2.5")
-    )]
     InvalidParams,
 }
 
@@ -772,10 +759,6 @@ impl Refusal {
 /// How the person answered an elicitation: the checked values by field
 /// key, declined (skipped, or a form Brindle can't show), or cancelled
 /// (the turn was, or the agent withdrew it).
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "sent by agents-form-elicitation's task 2.5")
-)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answer<'a> {
     Accept(&'a BTreeMap<String, FormValue>),
@@ -901,10 +884,6 @@ pub enum Request<'a> {
     PermissionAnswer { id: &'a Id, option: Option<&'a str> },
     /// Answers elicitation `id` (`agents-form-elicitation`): accepted with
     /// its values, declined, or cancelled.
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "sent by agents-form-elicitation's task 2.5")
-    )]
     ElicitationAnswer { id: &'a Id, answer: Answer<'a> },
     /// An error answering request `id`, or a null id when the request's id
     /// couldn't be read.
