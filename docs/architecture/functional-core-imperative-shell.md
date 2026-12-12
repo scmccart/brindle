@@ -73,6 +73,7 @@ Every line of production code in these is pure. `the_pure_modules_read_nothing_a
 | `term-core/src/context.rs` | a terminal's OSC 3008 context stack after each start or end, its limits, and the badge its notable context gives |
 | `term-core/src/pointer.rs` | a terminal's OSC 22 pointer shape stacks after each set, push or pop, the names Brindle shows, and the reply each query gets |
 | `term-core/src/kitty.rs` | what one OSC 99 chunk says: its id, payload type, metadata and checked payload, or that it is ignored |
+| `term-core/src/directory.rs` | a directory written one way for its host's path style (`normal_dir`), whether two directories are one (`same_dir`), and what lies below one (`dir_within`) |
 | `src/notify/kitty.rs` | how a terminal's OSC 99 chunks come together into notifications, the replies and reports written back byte for byte, what a click or a close writes, and which notifications are open, replaced or closed |
 | `src/grid_size.rs` | grid cell dimensions, limits (`clamped`), and attach sizes (`listed`) shared by terminals and relay requests |
 | `src/icon/model.rs` | the app icon a theme gives (shipped or themed), its SVG, PNGs and `.ico`, a window's icon sizes, the launcher refresh's plan over gathered facts, the render generations, and where `--install-desktop` puts the shortcut's icon (`themed-app-icon`) |

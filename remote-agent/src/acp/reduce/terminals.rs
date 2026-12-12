@@ -704,6 +704,7 @@ mod tests {
     use super::super::harness::*;
     use super::super::{Input, Output};
     use super::*;
+    use brindle_term_core::shell_integration::PathStyle;
     use crate::acp::checkpoint;
 
     /// Ready in `s1`, offered terminals from an environment of `HOME` and
@@ -1023,7 +1024,7 @@ mod tests {
         let bytes = checkpoint::encode(&agent.s).expect("it fits").bytes;
         let restored = checkpoint::decode(&bytes, agent.now).expect("it reads");
         assert_eq!(restored, agent.s);
-        let adopted = checkpoint::adopt(&bytes, false, "/home/u/src", "0.3.0", agent.now);
+        let adopted = checkpoint::adopt(&bytes, false, "/home/u/src", "0.3.0", PathStyle::Posix, agent.now);
         assert!(adopted.session.offers_terminals());
         assert!(adopted.session.terminals.live.is_empty());
         assert_eq!(adopted.session.terminals.next, 2);
@@ -1096,7 +1097,7 @@ mod tests {
 
     #[test]
     fn an_environment_past_the_bound_offers_no_terminals() {
-        let mut session = AgentSession::new("/w".into(), "0.3.0".into());
+        let mut session = AgentSession::new("/w".into(), "0.3.0".into(), PathStyle::Posix);
         assert!(!session.offers_terminals());
         let small = BTreeMap::from([("HOME".to_owned(), "/home/u".to_owned())]);
         assert!(session.offer_terminals(Some(&small)));

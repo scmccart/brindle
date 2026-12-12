@@ -402,6 +402,7 @@ mod tests {
     use super::format::{Limited, RECORD_HEADER_LEN};
     use super::harness::*;
     use super::*;
+    use brindle_term_core::shell_integration::PathStyle;
 
     // --- bounds ---------------------------------------------------------
 
@@ -518,7 +519,7 @@ mod tests {
         let agent = Agent::ready();
         let (mut state, partial) = state_of(&encode(&agent.s).expect("it fits").bytes);
         state["phase"] = json!({"phase": "logging_out", "method": "m"});
-        let adopted = adopt(&rebuild(&state, &partial), false, "/home/u/src", "0.3.0", agent.now);
+        let adopted = adopt(&rebuild(&state, &partial), false, "/home/u/src", "0.3.0", PathStyle::Posix, agent.now);
         assert_eq!(adopted.restored, Err(Unreadable::Field { name: "phase" }));
         assert_not_restored(&adopted);
     }
@@ -527,7 +528,7 @@ mod tests {
     fn a_newer_format_is_adopted_as_a_conversation_that_could_not_be_restored() {
         let mut bytes = encode(&Agent::busy().s).expect("it fits").bytes;
         bytes[4..6].copy_from_slice(&3u16.to_be_bytes());
-        let adopted = adopt(&bytes, false, "/home/u/src", "0.3.0", Instant::now());
+        let adopted = adopt(&bytes, false, "/home/u/src", "0.3.0", PathStyle::Posix, Instant::now());
         assert_eq!(adopted.restored, Err(Unreadable::Format { format: 3 }));
         assert_not_restored(&adopted);
         let entries = entries(&adopted.session);
@@ -549,7 +550,7 @@ mod tests {
                 Unreadable::Format { format: 0 },
             ),
         ] {
-            let adopted = adopt(bytes, false, "/home/u/src", "0.3.0", Instant::now());
+            let adopted = adopt(bytes, false, "/home/u/src", "0.3.0", PathStyle::Posix, Instant::now());
             assert_eq!(adopted.restored, Err(why));
             assert_not_restored(&adopted);
         }
@@ -562,6 +563,7 @@ mod tests {
             false,
             "/home/u/src",
             "0.3.0",
+            PathStyle::Posix,
             Instant::now(),
         );
         let mut session = adopted.session;
@@ -963,7 +965,7 @@ mod tests {
             (base[..base.len() - 1].to_vec(), Unreadable::Truncated),
         ];
         for (bytes, why) in cases {
-            let adopted = adopt(&bytes, false, "/home/u/src", "0.3.0", agent.now);
+            let adopted = adopt(&bytes, false, "/home/u/src", "0.3.0", PathStyle::Posix, agent.now);
             assert_eq!(adopted.restored, Err(why));
             assert_not_restored(&adopted);
         }
@@ -1005,7 +1007,7 @@ mod tests {
         assert_eq!(agent.prompt("hi").reply, Some(Ok(())));
         agent.feed(&auth_error(3, "expired"));
         let bytes = encode(&agent.s).expect("it fits").bytes;
-        let adopted = adopt(&bytes, false, "/home/u/src", "0.3.0", agent.now);
+        let adopted = adopt(&bytes, false, "/home/u/src", "0.3.0", PathStyle::Posix, agent.now);
         assert_eq!(adopted.restored, Ok(()));
         assert_eq!(adopted.session, agent.s);
         assert!(matches!(adopted.session.phase, Phase::LoginRequired(_)));
@@ -1038,7 +1040,7 @@ mod tests {
 
     #[test]
     fn a_small_sessions_format_2_bytes_are_pinned() {
-        let session = AgentSession::new("/w".into(), "0.3.0".into());
+        let session = AgentSession::new("/w".into(), "0.3.0".into(), PathStyle::Posix);
         let bytes = encode(&session).expect("it fits").bytes;
         assert_eq!(hex(&bytes), PINNED);
         assert_eq!(decode(&bytes, Instant::now()), Ok(session));
@@ -1143,7 +1145,7 @@ mod tests {
             decode(&before, Instant::now()),
             Err(Unreadable::Field { name: "tool_epoch" })
         );
-        let adopted = adopt(&before, false, "/w", "0.3.0", Instant::now());
+        let adopted = adopt(&before, false, "/w", "0.3.0", PathStyle::Posix, Instant::now());
         assert_not_restored(&adopted);
         let mut format_1 = before[..PREFIX_LEN].to_vec();
         format_1[5] = 1;
@@ -1810,7 +1812,7 @@ mod tests {
                     bytes
                 }
             };
-            let adopted = adopt(&bytes, round % 2 == 0, "/home/u/src", "0.3.0", now);
+            let adopted = adopt(&bytes, round % 2 == 0, "/home/u/src", "0.3.0", PathStyle::Posix, now);
             if adopted.restored.is_ok() {
                 // What reads encodes again.
                 encode(&adopted.session).expect("it fits");

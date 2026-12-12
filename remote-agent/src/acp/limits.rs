@@ -436,6 +436,7 @@ mod tests {
         AgentSession, Command, CommandEvent, Input, OpenOutput, Terminal, step,
     };
     use super::*;
+    use brindle_term_core::shell_integration::PathStyle;
     use std::collections::BTreeMap;
 
     /// `len` bytes of `"`, which escapes to twice its bytes.
@@ -811,7 +812,7 @@ mod tests {
         // 20-digit ids, 64 open outputs with full held lines, full methods
         // and partial line, and the largest slot, conversation and agent
         // state.
-        let mut session = AgentSession::new(quotes(96 * 1024), "0.3.0".into());
+        let mut session = AgentSession::new(quotes(96 * 1024), "0.3.0".into(), PathStyle::Posix);
         let log = &mut session.transcript;
         log.apply(&Event::Trimmed {
             through: EntryId(10_000_000_000_000_000_000),
@@ -1385,7 +1386,7 @@ mod tests {
     /// the events by kind.
     fn adversarial_run(seed: u64, steps: usize, air: bool) -> std::collections::BTreeMap<&'static str, usize> {
         let now = Instant::now();
-        let mut s = AgentSession::new("/w".into(), "0.3.0".into());
+        let mut s = AgentSession::new("/w".into(), "0.3.0".into(), PathStyle::Posix);
         assert!(s.offer_terminals(Some(&BTreeMap::from([("HOME".to_owned(), "/h".to_owned())]))));
         step(&mut s, Input::Spawned, now);
         step(

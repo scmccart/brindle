@@ -1,5 +1,6 @@
 use std::time::Instant;
 
+use brindle_term_core::shell_integration::PathStyle;
 use brindle_transcript::{AgentState, Entry, EntryId, Event, NoticeLevel, NoticeWeight};
 
 use crate::acp::reduce::{self, AgentSession, BAD_RUN_QUIET, Input, Output, Phase};
@@ -15,9 +16,10 @@ pub const NOT_RESTORED: &str = "the conversation could not be restored";
 /// notice saying why, the agent `Failed` with [`NOT_RESTORED`], and
 /// [`Phase::Broken`], so its lines are ignored, prompts are refused and the
 /// agent runs until the session is closed. `cwd` and `version` are the
-/// session's directory and the core's version, which it never sends.
-pub fn not_restored(why: &Unreadable, cwd: &str, version: &str) -> AgentSession {
-    let mut session = AgentSession::new(cwd.to_owned(), version.to_owned());
+/// session's directory and the core's version, which it never sends, and
+/// `style` its host's way of writing directories.
+pub fn not_restored(why: &Unreadable, cwd: &str, version: &str, style: PathStyle) -> AgentSession {
+    let mut session = AgentSession::new(cwd.to_owned(), version.to_owned(), style);
     session.phase = Phase::Broken;
     let events = [
         Event::Added {
@@ -77,10 +79,11 @@ pub fn adopt(
     truncated: bool,
     cwd: &str,
     version: &str,
+    style: PathStyle,
     now: Instant,
 ) -> Adopted {
     if checkpoint.is_empty() {
-        let mut session = AgentSession::new(cwd.to_owned(), version.to_owned());
+        let mut session = AgentSession::new(cwd.to_owned(), version.to_owned(), style);
         let mut output = Output::default();
         if truncated {
             output = reduce::step(&mut session, Input::OutputLost, now);
@@ -94,6 +97,8 @@ pub fn adopt(
     }
     match decode(checkpoint, now) {
         Ok(mut session) => {
+            // Not checkpointed: the host's, which is this core's.
+            session.style = style;
             let mut output = if truncated {
                 reduce::step(&mut session, Input::OutputLost, now)
             } else {
@@ -118,7 +123,7 @@ pub fn adopt(
             }
         }
         Err(why) => {
-            let mut session = not_restored(&why, cwd, version);
+            let mut session = not_restored(&why, cwd, version, style);
             if truncated {
                 session.process.lines.cut_front();
             }
@@ -150,17 +155,32 @@ mod tests {
     fn an_untruncated_adoption_changes_nothing() {
         let agent = Agent::busy();
         let bytes = encode(&agent.s).expect("it fits").bytes;
-        let adopted = adopt(&bytes, false, "/elsewhere", "9.9.9", agent.now);
+        let adopted = adopt(&bytes, false, "/elsewhere", "9.9.9", PathStyle::Posix, agent.now);
         assert_eq!(adopted.restored, Ok(()));
         assert_eq!(adopted.session, agent.s);
         assert_eq!(adopted.output, Output::default());
+    }
+
+    /// OpenSpec change `directory-normalization`, decision 5: the style
+    /// isn't checkpointed; an adopted session has the adopting core's, read
+    /// or not, checkpointed or not.
+    #[test]
+    fn an_adopted_session_compares_directories_in_the_cores_style() {
+        let agent = Agent::busy();
+        let bytes = encode(&agent.s).expect("it fits").bytes;
+        for style in [PathStyle::Windows, PathStyle::Posix] {
+            for checkpoint in [&bytes[..], &[], b"garbage!!!!!"] {
+                let adopted = adopt(checkpoint, false, "/home/u/src", "0.3.0", style, agent.now);
+                assert_eq!(adopted.session.style, style, "{style:?}, {} bytes", checkpoint.len());
+            }
+        }
     }
 
     #[test]
     fn a_truncated_adoption_fails_the_pending_prompt_and_holds_the_waiting_one() {
         let agent = Agent::busy();
         let bytes = encode(&agent.s).expect("it fits").bytes;
-        let adopted = adopt(&bytes, true, "/home/u/src", "0.3.0", agent.now);
+        let adopted = adopt(&bytes, true, "/home/u/src", "0.3.0", PathStyle::Posix, agent.now);
         assert_eq!(adopted.restored, Ok(()));
         let session = &adopted.session;
         assert_eq!(
@@ -200,7 +220,7 @@ mod tests {
         assert!(matches!(held, Slot::Held { .. }));
         assert_eq!(agent.prompt("third").reply, Some(Ok(())));
         let bytes = encode(&agent.s).expect("it fits").bytes;
-        let adopted = adopt(&bytes, true, "/home/u/src", "0.3.0", agent.now);
+        let adopted = adopt(&bytes, true, "/home/u/src", "0.3.0", PathStyle::Posix, agent.now);
         assert_eq!(*adopted.session.transcript.slot(), held);
         assert!(matches!(
             adopted.session.transcript.turn(),
@@ -217,7 +237,7 @@ mod tests {
 
     #[test]
     fn a_session_never_checkpointed_is_adopted_new_and_started() {
-        let adopted = adopt(&[], false, "/home/u/src", "0.3.0", Instant::now());
+        let adopted = adopt(&[], false, "/home/u/src", "0.3.0", PathStyle::Posix, Instant::now());
         assert_eq!(adopted.restored, Ok(()));
         assert_eq!(adopted.session.phase, Phase::Initializing { start: Start::New });
         assert_eq!(sent(&adopted.output.stdin)[0]["method"], "initialize");
@@ -244,7 +264,7 @@ mod tests {
         assert_eq!(agent.step(Input::Restart).reply, Some(Ok(())));
         let entries = agent.s.transcript.entries().count();
         let bytes = encode(&agent.s).expect("it fits").bytes;
-        let mut adopted = adopt(&bytes, false, "/elsewhere", "0.3.0", agent.now);
+        let mut adopted = adopt(&bytes, false, "/elsewhere", "0.3.0", PathStyle::Posix, agent.now);
         assert_eq!(adopted.restored, Ok(()));
         assert!(matches!(adopted.session.phase, Phase::Initializing { .. }));
         assert_eq!(sent(&adopted.output.stdin)[0]["method"], "initialize");
@@ -271,9 +291,9 @@ mod tests {
             retitle: false,
             details: Default::default(),
         };
-        let fresh = AgentSession::continuing(conversation, "0.3.0".into());
+        let fresh = AgentSession::continuing(conversation, "0.3.0".into(), PathStyle::Posix);
         let bytes = encode(&fresh).expect("it fits").bytes;
-        let mut adopted = adopt(&bytes, false, "/elsewhere", "0.3.0", agent.now);
+        let mut adopted = adopt(&bytes, false, "/elsewhere", "0.3.0", PathStyle::Posix, agent.now);
         assert_eq!(sent(&adopted.output.stdin)[0]["method"], "initialize");
         let out = step(
             &mut adopted.session,
@@ -286,7 +306,7 @@ mod tests {
 
     #[test]
     fn a_session_never_checkpointed_with_a_truncated_tail_says_so_then_starts() {
-        let adopted = adopt(&[], true, "/home/u/src", "0.3.0", Instant::now());
+        let adopted = adopt(&[], true, "/home/u/src", "0.3.0", PathStyle::Posix, Instant::now());
         let notices: Vec<&Event> = adopted
             .output
             .events
@@ -316,6 +336,7 @@ mod tests {
             true,
             "/home/u/src",
             "0.3.0",
+            PathStyle::Posix,
             Instant::now(),
         );
         assert_not_restored(&adopted);

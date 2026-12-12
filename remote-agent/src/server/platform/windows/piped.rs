@@ -52,6 +52,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{PCWSTR, PWSTR};
 
+use brindle_term_core::shell_integration::PathStyle;
+
 use super::super::piped::{self as decide, ChildEnds, CREATION_FLAGS, JOB_LIMITS, STARTUP_FLAGS};
 use super::event_loop::{Source, os_error, win32};
 use super::pipe::Pipe;
@@ -81,6 +83,12 @@ fn request_home(env: &BTreeMap<String, String>) -> Option<std::path::PathBuf> {
         .or_else(|| own.filter(|home| !home.is_empty()).map(std::path::PathBuf::from))
 }
 
+/// How this host writes an agent's directory, which the core gives the
+/// agent and its list filter compares in (OpenSpec change
+/// `directory-normalization`, decision 3). The same item on every
+/// platform (`ports R5`).
+pub const DIRECTORY_STYLE: PathStyle = PathStyle::Windows;
+
 /// The agent's home with environment `env`: the one [`agent_directory`]
 /// expands `~` with ([`request_home`]), where an agent keeps its own files
 /// (`agents-usage-codex`: Codex's `%USERPROFILE%\.codex`, capture C3).
@@ -89,24 +97,36 @@ pub fn agent_home(env: &BTreeMap<String, String>) -> Option<std::path::PathBuf> 
 }
 
 /// The absolute directory an agent session asking for `cwd`, with the
-/// environment `env`, works in (`piped::agent_dir`): `~` is the request's
-/// `USERPROFILE` (else its `HOME`, else this process's `USERPROFILE`), and
-/// with neither a usable directory nor a home it is the core's own
-/// directory.
+/// environment `env`, works in (`piped::agent_dir`, in
+/// [`DIRECTORY_STYLE`]'s normal form): `~` is the request's `USERPROFILE`
+/// (else its `HOME`, else this process's `USERPROFILE`), and with neither
+/// a usable directory nor a home it is the core's own directory.
 pub fn agent_directory(cwd: Option<&str>, env: &BTreeMap<String, String>) -> String {
     let home = request_home(env);
-    decide::agent_dir(cwd, home.as_deref(), decide::Fallback::Home, Path::is_absolute, Path::is_dir)
-        .or_else(|| std::env::current_dir().ok())
-        .map(|dir| dir.to_string_lossy().into_owned())
-        .unwrap_or_default()
+    decide::agent_dir(
+        cwd,
+        home.as_deref(),
+        decide::Fallback::Home,
+        DIRECTORY_STYLE,
+        Path::is_absolute,
+        Path::is_dir,
+    )
+    .or_else(|| std::env::current_dir().ok().map(|dir| dir.to_string_lossy().into_owned()))
+    .unwrap_or_default()
 }
 
 /// The absolute directory `cwd` names on this host, or `None` when it isn't
 /// a directory here (`Fallback::Refuse`, for `SPAWN_AGENT`'s `cwd_required`).
 pub fn required_directory(cwd: Option<&str>, env: &BTreeMap<String, String>) -> Option<String> {
     let home = request_home(env);
-    decide::agent_dir(cwd, home.as_deref(), decide::Fallback::Refuse, Path::is_absolute, Path::is_dir)
-        .map(|dir| dir.to_string_lossy().into_owned())
+    decide::agent_dir(
+        cwd,
+        home.as_deref(),
+        decide::Fallback::Refuse,
+        DIRECTORY_STYLE,
+        Path::is_absolute,
+        Path::is_dir,
+    )
 }
 
 /// The holder's ends of a program's three pipes, overlapped: reads and

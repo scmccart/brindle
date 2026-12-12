@@ -706,7 +706,7 @@ mod tests {
     fn a_new_conversation_removes_the_plans_and_the_records() {
         // A choice of no conversation starts one with `session/new`.
         let mut agent = Agent::new();
-        agent.s = AgentSession::choosing("/home/u/src".into(), "0.3.0".into());
+        agent.s = AgentSession::choosing("/home/u/src".into(), "0.3.0".into(), PathStyle::Posix);
         agent.step(Input::Spawned);
         agent.feed(&initialized(1, json!({"sessionCapabilities": {"list": {}}})));
         // An agent of the session sent plans before (the log holds them
@@ -725,7 +725,7 @@ mod tests {
     #[test]
     fn a_fresh_logs_load_keeps_the_plans_its_replay_brought() {
         let mut agent = Agent::new();
-        agent.s = AgentSession::continuing(conversation_s1(Continuation::Load), "0.3.0".into());
+        agent.s = AgentSession::continuing(conversation_s1(Continuation::Load), "0.3.0".into(), PathStyle::Posix);
         agent.step(Input::Spawned);
         agent.feed(&initialized(1, both()));
         agent.feed(&unnamed(&three()));

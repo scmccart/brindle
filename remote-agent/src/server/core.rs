@@ -1064,6 +1064,7 @@ mod tests {
 
         use brindle_remote_protocol::client as c1;
         use brindle_remote_protocol::holder::{self as h1, SessionMeta, ToHolder};
+        use brindle_term_core::shell_integration::PathStyle;
 
         const SESSION: SessionId = 1;
 
@@ -1084,7 +1085,7 @@ mod tests {
         /// resume, so its conversation can be continued once it ends.
         fn continuable_checkpoint() -> Vec<u8> {
             let now = Instant::now();
-            let mut acp = AgentSession::new("/w".into(), "test".into());
+            let mut acp = AgentSession::new("/w".into(), "test".into(), PathStyle::Posix);
             reduce::step(&mut acp, Input::Spawned, now);
             let lines = [
                 r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}}"#,

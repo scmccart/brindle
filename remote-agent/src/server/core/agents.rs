@@ -110,6 +110,7 @@ use brindle_remote_protocol::client::{self, AgentActivity, AgentInfo, Exit, Json
 use brindle_remote_protocol::holder::{self as h1, ToHolder};
 use brindle_remote_protocol::serde_json;
 use brindle_remote_protocol::{RequestId, SessionId};
+use brindle_term_core::directory::normal_dir;
 use brindle_transcript::{
     Activity, AgentState, Continuation, Conversation, EntryId, Event, Fetched,
 };
@@ -197,7 +198,7 @@ impl Agent {
     /// conversation started with the `starting` values
     /// (`agents-option-defaults`).
     pub(super) fn new(cwd: String, starting: Vec<client::StartingOption>) -> Self {
-        let session = AgentSession::new(cwd, VERSION.to_owned()).with_starting(starting);
+        let session = AgentSession::new(cwd, VERSION.to_owned(), platform::DIRECTORY_STYLE).with_starting(starting);
         Self::with(Acp::Running(Box::new(session)))
     }
 
@@ -205,7 +206,8 @@ impl Agent {
     /// choose a conversation (`agents-session-list` decision 1); a new
     /// one chosen starts with the `starting` values.
     pub(super) fn choosing(cwd: String, starting: Vec<client::StartingOption>) -> Self {
-        let session = AgentSession::choosing(cwd, VERSION.to_owned()).with_starting(starting);
+        let session =
+            AgentSession::choosing(cwd, VERSION.to_owned(), platform::DIRECTORY_STYLE).with_starting(starting);
         Self::with(Acp::Running(Box::new(session)))
     }
 
@@ -228,6 +230,7 @@ impl Agent {
         Self::with(Acp::Running(Box::new(AgentSession::continuing(
             conversation,
             VERSION.to_owned(),
+            platform::DIRECTORY_STYLE,
         ))))
     }
 
@@ -724,7 +727,16 @@ impl<L: EventLoop> Core<L> {
     /// queued for a holder that runs pipe sessions, in the absolute
     /// directory its agent will work in. One that continues a conversation
     /// works in the conversation's directory, which ACP ties it to.
-    pub(super) fn client_spawn_agent(&mut self, client: Token, spawn: client::SpawnAgent) {
+    ///
+    /// A continued conversation's directory is written in this host's
+    /// normal form first (OpenSpec change `directory-normalization`,
+    /// decision 4), so the session, its listing, `session/load` or
+    /// `session/resume` and the transcript all hold one text, whatever
+    /// spelling the client sent.
+    pub(super) fn client_spawn_agent(&mut self, client: Token, mut spawn: client::SpawnAgent) {
+        if let Some(conversation) = spawn.conversation.as_mut() {
+            conversation.cwd = normal_dir(&conversation.cwd, platform::DIRECTORY_STYLE);
+        }
         let refusal = policy::agent_spawn_refusal(&spawn.command, &spawn.options)
             .map(str::to_owned)
             .or_else(|| {
@@ -1376,7 +1388,7 @@ impl<L: EventLoop> Core<L> {
             return;
         };
         let adopted = panic::catch_unwind(AssertUnwindSafe(|| {
-            checkpoint::adopt(stored, truncated, &cwd, VERSION, now)
+            checkpoint::adopt(stored, truncated, &cwd, VERSION, platform::DIRECTORY_STYLE, now)
         }));
         let (acp, stepped) = match adopted {
             Ok(adopted) => {
@@ -1390,7 +1402,7 @@ impl<L: EventLoop> Core<L> {
             Err(payload) => {
                 let reason = fault::describe(&*payload);
                 log!("session {id}: adopting its conversation panicked ({reason})");
-                let mut acp = AgentSession::new(cwd, VERSION.to_owned());
+                let mut acp = AgentSession::new(cwd, VERSION.to_owned(), platform::DIRECTORY_STYLE);
                 let output = match guarded_step(id, &mut acp, Input::Fault { reason }, now) {
                     Stepped::Clean(output) | Stepped::Faulted(output) => output,
                 };
@@ -1572,6 +1584,7 @@ fn failure_line(id: SessionId, events: &[Event]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brindle_term_core::shell_integration::PathStyle;
 
     /// A step whose events fail the agent, a fold error or an event too
     /// large to send among them, logs why, naming the session
@@ -1593,7 +1606,7 @@ mod tests {
         ];
         assert_eq!(failure_line(7, &events), Some(format!("session 7: {message}")));
         assert_eq!(failure_line(7, &events[..1]), None);
-        let mut session = AgentSession::new("/w".into(), "0.3.0".into());
+        let mut session = AgentSession::new("/w".into(), "0.3.0".into(), PathStyle::Posix);
         let output = reduce::step(
             &mut session,
             Input::Fault {
@@ -1655,7 +1668,7 @@ mod tests {
     /// listed, whatever the agent's state.
     #[test]
     fn a_listed_agent_carries_its_conversations_title_after_it_stops() {
-        let mut acp = AgentSession::new("/home/u".into(), "test".into());
+        let mut acp = AgentSession::new("/home/u".into(), "test".into(), PathStyle::Posix);
         let now = Instant::now();
         let lines = [
             r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"fake","version":"1"}}}"#,
@@ -1687,7 +1700,7 @@ mod tests {
 
     #[test]
     fn a_fault_fails_the_agent_with_its_reason_and_leaves_it_running() {
-        let mut acp = AgentSession::new("/home/u".into(), "test".into());
+        let mut acp = AgentSession::new("/home/u".into(), "test".into(), PathStyle::Posix);
         let now = Instant::now();
         let Stepped::Clean(output) = guarded_step(1, &mut acp, Input::Spawned, now) else {
             panic!("the start faulted");
