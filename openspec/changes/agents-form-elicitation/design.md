@@ -243,6 +243,15 @@ IME composition in a text field and in the `Other` input, escape during a compos
 
 The pending card isn't tinted: a question isn't a risk, unlike a permission (`agents-zone-attention`), and the zone's dot and the notification carry the attention. Considered and not taken: AI Elements' Confirmation (https://ui.shadcn.com/docs/ai-elements/radix/confirmation), which is an approval with fixed actions and no fields.
 
+## Capture results (task 1.1)
+
+As built, from the logs in `remote-agent/tests/fixtures/acp/` (`claude-agent-acp-0.117.1-elicitation-{single,multi,two}.log`, `codex-acp-2.14.0-elicitation-codex-{plan,default}.log`; `scripts/capture-elicitation.py`, declaring Brindle's `initialize` plus `"elicitation":{"form":{}}`):
+
+- **Claude** sends each AskUserQuestion as one form: `question_<n>` (a `oneOf` string, or an `array` of `anyOf` for a multi-select, with `title` the header and, with two questions, `description` the question) followed by `question_<n>_custom` (title `Other`) carrying both custom-answer marks, and the request's `_meta.jetbrains.air.customAnswerFields`. Previews arrive as `_meta["_claude/askUserQuestionOption"].preview` on each option. Accept with the custom field alone, with two picks and a custom text, and with a pick and a note all end the turn `end_turn`; `decline` too. A `session/cancel` while a form waits is followed at once by `$/cancel_request` for the form's id; the prompt then ends `cancelled` (the capture answered `-32800`).
+- **Codex** never auto-resolved in these captures. In plan mode (`collaboration_mode` `plan`) `request_user_input` comes with `_meta.codex.autoResolutionMs: null`: it waits indefinitely, nothing is withdrawn (180 s watched), and the prompt stays open until the answer. In the default mode it is `request_user_input_async` (`_meta.codex.delivery: "async"`, no `autoResolutionMs`): the turn ends `end_turn` about 6 s after the form arrives while the form stays open, and a later `accept` starts a turn of the agent's own, with `session/update`s and no `session/prompt`. Its fields are keyed by Codex's question id (`fruit` / `question_0`) with a `<id>_note` field (title `Additional answer or note`) carrying the custom-answer marks with `true` as the value, not an object.
+- **The first risk**: no capture reached an auto-resolution, so none showed whether it withdraws. codex-acp 2.14.0's source, when `autoResolutionMs` is a number, aborts the request on the timer, and its connection then sends `$/cancel_request` for the request's id (`prepareRequest`'s `cancel`); the existing withdraw path covers it.
+- **Refusal fallback**: not captured; it needs a model refusal with a fallback model, which a benign prompt doesn't provoke.
+
 ## Risks / Trade-offs
 
 - [codex-acp's auto-resolution might stop waiting without a `$/cancel_request`] → the card would wait until answered, and the late answer would be ignored by the agent. Task 1.1 captures it; if no withdrawal comes, a follow-up decides (no timer in Brindle: the client never sees `autoResolutionMs`).
