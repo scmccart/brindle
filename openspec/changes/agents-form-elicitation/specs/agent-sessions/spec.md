@@ -164,7 +164,7 @@ When a form holds a property of a kind Brindle doesn't know, or one whose bounds
 - **THEN** the agent receives the action `decline`, and the log holds a notice naming the field
 
 ### Requirement: Form elicitations are bounded
-A form SHALL be declined whole, with a notice saying which bound it passed, when it has more than 32 fields, a field with more than 32 options, a property key or option value that is empty, longer than 1 KiB (256 bytes for a key) or holds a control character, a message over 16 KiB, a title over 1 KiB, a description or default text over 4 KiB, a preview over 16 KiB, or more than 192 KiB encoded in all.
+A form SHALL be declined whole, with a notice saying which bound it passed, when it has more than 32 fields, a field with more than 32 options, a property key or option value that is empty, longer than 1 KiB (256 bytes for a key) or holds a control character, a message over 16 KiB, a title or pattern over 1 KiB, a description or default text over 4 KiB, a preview over 16 KiB, or more than 192 KiB encoded in all.
 
 #### Scenario: Too many fields
 - **WHEN** the agent asks a form with 33 boolean fields
@@ -175,7 +175,7 @@ A form SHALL be declined whole, with a notice saying which bound it passed, when
 - **THEN** the agent receives the action `decline`, and no question is added
 
 ### Requirement: A form answer is checked
-The server SHALL check a client's submit against the form: every required field answered, each value of its field's kind and within its bounds, formats and options, a text value at most 4 KiB, and no key the form doesn't hold. A submit that fails SHALL be refused with an error naming the first failing field, and the form SHALL stay waiting. An answer to a question already answered SHALL be refused with an error.
+The server SHALL check a client's submit against the form: every required field answered, each value of its field's kind and within its bounds, formats, patterns, and options, a text value at most 4 KiB, and no key the form doesn't hold. A submit that fails SHALL be refused with an error naming the first failing field, and the form SHALL stay waiting. An answer to a question already answered SHALL be refused with an error.
 
 #### Scenario: A missing required field
 - **WHEN** a client submits a form whose required field `name` it left out
@@ -188,6 +188,14 @@ The server SHALL check a client's submit against the form: every required field 
 #### Scenario: An invalid date
 - **WHEN** a client submits `2026-02-30` for a text field of format `date`
 - **THEN** the client gets an error naming the field
+
+#### Scenario: A text value that doesn't match the pattern
+- **WHEN** a client submits `9lives` for a text field whose pattern is `^[a-z_][a-z0-9_]*$`
+- **THEN** the client gets an error naming the field, and the question still waits
+
+#### Scenario: A pattern Brindle can't compile
+- **WHEN** the agent asks a form whose text field `name` has the pattern `^(?!admin).*$`
+- **THEN** the form is shown, the log holds a notice that the pattern for `name` can't be checked, and any text within the field's other bounds is accepted
 
 #### Scenario: Answered twice
 - **WHEN** a client answers a question that was already answered

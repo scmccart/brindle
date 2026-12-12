@@ -3,7 +3,7 @@
 **Depends on:** nothing unbuilt. It builds on the permission flow as it is on main (`agents-sessions`, `agents-process-lifecycle`, `agents-event-bounds`, `agents-zone-attention`).
 **Next:** `agents-url-elicitation` (proposal only) reuses this change's card, entry and message for ACP's URL mode. `agents-acp-v2` declares the same capability on v2 when it lands.
 
-**Status: designed (2026-12-12).** The user's decisions of 2026-12-12 are the design; the open questions are in `design.md`, and its gaps G27, G28 and G29 are approved.
+**Status: designed (2026-12-12).** The user's decisions of 2026-12-12 are the design; its open questions are settled and its gaps G27, G28 and G29 are approved.
 
 ## Why
 

@@ -25,7 +25,6 @@ Designed changes beside this one: `agents-air-session-management` claims client 
 **Non-Goals:**
 
 - URL mode (`agents-url-elicitation`), request-scoped elicitations, and any mode Brindle doesn't know.
-- Checking a text field's `pattern` (open question 1).
 - Keeping a half-filled form across a Brindle crash: drafts live in the zone (decision 9).
 - ACP v2: `agents-acp-v2` maps its elicitation onto the same forms.
 
@@ -34,7 +33,7 @@ Designed changes beside this one: `agents-air-session-management` claims client 
 | Part | Kind | Crate and module |
 | --- | --- | --- |
 | `Entry::Question`, `Form`, `Field`, `FieldKind`, `Choice`, `OtherAnswer`, `TextFormat`, `FormValue`, `QuestionOutcome`; `Event::Replied` | pure, shared contract | `brindle-transcript`, `transcript/src/event.rs` |
-| The answer check, the format checks, `FieldProblem`, the summary lines | pure, shared by core and Brindle | `brindle-transcript`, `transcript/src/form.rs` (new) |
+| The answer check, the format and pattern checks, `FieldProblem`, the summary lines | pure, shared by core and Brindle | `brindle-transcript`, `transcript/src/form.rs` (new) |
 | The fold, replay and pages of a question | pure, shared contract | `transcript/src/{lib, fold, page, fuzz}.rs` |
 | `AGENT_REPLY` (77), `AgentReply`, `Reply::{Submit, Skip}` | wire codec, shared contract | `brindle-remote-protocol`, `remote-protocol/src/client.rs` (+ `fuzz.rs`) |
 | The forms: `RequestKind::Elicitation`, `Elicitation`, `AskedForm`, `AskedProperty`, `Request::ElicitationAnswer`, `Refusal::{FormOnly, InvalidParams}` | pure, plain data | `brindle-remote-agent`, `acp/forms.rs` |
@@ -69,7 +68,7 @@ Entry::Question {
 struct Form { title: Option<String>, description: Option<String>, fields: Vec<Field> }
 struct Field { key: String, title: Option<String>, description: Option<String>, required: bool, kind: FieldKind }
 enum FieldKind {
-    Text { format: Option<TextFormat>, min_length: Option<u32>, max_length: Option<u32>, default: Option<String> },
+    Text { format: Option<TextFormat>, min_length: Option<u32>, max_length: Option<u32>, pattern: Option<String>, default: Option<String> },
     Number { minimum: Option<Number>, maximum: Option<Number>, default: Option<Number> },
     Integer { minimum: Option<i64>, maximum: Option<i64>, default: Option<i64> },
     Boolean { default: Option<bool> },
@@ -110,7 +109,7 @@ or an error for params that don't read. `AskedForm` is plain data in Brindle's w
 | Form mode, session scope | held (decision 5) or declined (decision 4) | offered |
 | URL mode, session scope | error `-32602`, "Brindle offers form elicitation only" | Brindle declared `form` alone, so a URL request breaks the capability contract. ACP names no code; MCP, whose elicitation ACP follows, answers an undeclared mode with `-32602`. A `decline` would tell the model the person refused, which no one did. |
 | An unknown mode | the same `-32602` | the same reasons |
-| Request scope (any mode) | error `-32601`, as today | the user's decision: out of scope and unchanged (open question 2) |
+| Request scope (any mode) | error `-32601`, as today | the user's decision (2026-12-12): out of scope, refused as before |
 | Params that don't read | error `-32602`, with a notice | not a person's refusal either |
 
 Each goes through `Refusal`, which gains `FormOnly` and `InvalidParams` (both `-32602`, each its own message), and none adds an entry.
@@ -148,6 +147,7 @@ The core checks the values itself even though Brindle checked them: the core is 
 | `MAX_FORM_KEY` (a property key; sent back, never cut) | 256 bytes, non-empty, no control character | declined |
 | `MAX_CHOICE_VALUE` (an option's value; sent back, never cut) | 1 KiB (`MAX_PERMISSION_ID`), non-empty, no control character | declined |
 | `MAX_FORM_TITLE` (the form's, a field's, an option's title) | 1 KiB | declined |
+| `MAX_FORM_PATTERN` (a text field's pattern) | 1 KiB; compiled under `MAX_PATTERN_PROGRAM`, 1 MiB | declined past 1 KiB; past the program limit or not compilable, the field is left unchecked with a notice |
 | `MAX_FORM_DESCRIPTION` (descriptions; a default text) | 4 KiB | declined |
 | `MAX_FORM_MESSAGE` | 16 KiB | declined |
 | `MAX_FORM_PREVIEW` (one option's preview) | 16 KiB | declined |
@@ -187,9 +187,11 @@ Each gets its row in the module's table, a `const` assertion, an extreme in the 
 - `placement(width) -> Placement::{Beside, Below}`: beside the options from 720 px of conversation width, below under it (the width is the one the view laid out last, passed in).
 - `summary(form, outcome) -> Summary::{Values(Vec<(String, String)>), Skipped, Cancelled, NoLongerNeeded}`, with option titles for values, a multi-select's titles joined by `, `, typed text whole.
 
-The drafts sit in the chat model by entry and are dropped when the entry gets its outcome, which is also how another client's answer collapses this one's card. `FieldProblem` is a closed enum in `form.rs` (`Missing`, `TooShort { min }`, `TooLong { max }`, `NotANumber`, `NotAnInteger`, `Below { min }`, `Above { max }`, `NotEmail`, `NotUri`, `NotDate`, `NotDateTime`, `NotAChoice`, `TooFewChoices { min }`, `TooManyChoices { max }`, `UnknownField`) with its words beside it.
+The drafts sit in the chat model by entry and are dropped when the entry gets its outcome, which is also how another client's answer collapses this one's card. `FieldProblem` is a closed enum in `form.rs` (`Missing`, `TooShort { min }`, `TooLong { max }`, `NotANumber`, `NotAnInteger`, `Below { min }`, `Above { max }`, `NotEmail`, `NotUri`, `NotDate`, `NotDateTime`, `NoPatternMatch`, `NotAChoice`, `TooFewChoices { min }`, `TooManyChoices { max }`, `UnknownField`) with its words beside it.
 
 The format checks are hand-written in `form.rs`, with no new dependency: `email` (one `@`, non-empty sides, no whitespace, no empty domain label), `uri` (an RFC 3986 scheme, `:`, no whitespace or control character), `date` (RFC 3339 `full-date`, with the month's real last day) and `date-time` (RFC 3339 `date-time`, `T`, seconds, an optional fraction, `Z` or an offset). Lengths count characters, as JSON Schema does.
+
+A text field's `pattern` is checked (the user's decision, 2026-12-12; ACP v1's `StringPropertySchema.pattern`, which v2's schema drops). It is compiled with the `regex` crate, which joins `brindle-transcript`'s closed list (`ports R3`): `regex` 1.13.2 is already in `Cargo.lock` through gpui, so it adds no new crate to the build, and `docs/architecture/README.md` and `tests/architecture.rs` change in the same commit. The match is a search, unanchored, as JSON Schema's is, so `^…$` in the pattern anchors it. `regex` runs in linear time, so a hostile pattern can't stall the check; it is compiled with a size limit (`MAX_PATTERN_PROGRAM`, 1 MiB) and a pattern over 1 KiB is past a bound (the form is declined, decision 6). JSON Schema's ECMA-262 syntax and `regex`'s mostly agree; a pattern `regex` can't compile (lookaround, backreferences) or that passes the size limit leaves its field unchecked, and the log gets a detail notice naming the field ("the agent's pattern for field `name` can't be checked"); the form is still shown, and the agent can refuse the answer itself. A default that doesn't match is dropped, as other invalid defaults are.
 
 `attention.rs` counts a waiting question as blocking, and its notice is titled ` needs an answer`, its body the message's first line and the field titles (`question_body`). `steps.rs` makes a question a step, and a group holding a waiting one open. The focus stops gain each waiting question's field stops, then `Skip`, then `Submit`, after the permissions' and before the newest failure's. `Facts` records which tool entry each waiting question stands in for, as for permissions, so the call's line isn't drawn while it waits.
 
@@ -244,7 +246,7 @@ The pending card isn't tinted: a question isn't a risk, unlike a permission (`ag
 ## Risks / Trade-offs
 
 - [codex-acp's auto-resolution might stop waiting without a `$/cancel_request`] → the card would wait until answered, and the late answer would be ignored by the agent. Task 1.1 captures it; if no withdrawal comes, a follow-up decides (no timer in Brindle: the client never sees `autoResolutionMs`).
-- [A `pattern` isn't checked] → the agent can refuse the answer itself; neither Claude nor Codex sends one today (open question 1).
+- [A pattern in ECMA-262 syntax `regex` doesn't accept goes unchecked] → the notice names the field, and the agent can refuse the answer itself; neither Claude nor Codex sends a pattern today.
 - [Declining a form for one unknown property hides a form that was mostly showable] → the user's rule (never drawn in part); the notice names the field, so a capture can show what to add.
 - [Claude reads `decline` as "the person skipped", so a form Brindle couldn't show reads to the model as skipped] → the user's decision; the notice tells the person.
 - [A half-typed answer is lost when Brindle crashes] → drafts would need a new client-side state file; the form itself survives.
@@ -256,6 +258,7 @@ Nothing to migrate: protocol 4 and the checkpoint format are unreleased and amen
 
 ## Open Questions
 
-1. **Patterns.** Checking `pattern` needs `regex` (already in `Cargo.lock` at 1.13.2 through gpui) on `brindle-transcript`'s closed list (`ports R3`), and JSON Schema's ECMA-262 syntax differs from `regex`'s. *Recommended:* not until an agent sends one; then a pattern that doesn't compile is left unchecked with a detail notice.
-2. **Request-scoped elicitations.** The user kept them at `-32601`; once `elicitation` is declared, `-32602` would match the URL-mode answer. *Recommended:* keep `-32601` until an agent sends one.
-3. **The gaps G27, G28 and G29** were approved by the user on 2026-12-12.
+None. Settled by the user on 2026-12-12:
+1. **Patterns** are checked, as "The answer check" says.
+2. **Request-scoped elicitations** are refused with `-32601`, as before.
+3. **The gaps G27, G28 and G29** are approved.
