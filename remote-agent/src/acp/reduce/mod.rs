@@ -2237,7 +2237,7 @@ mod tests {
     fn a_codex_loads_replayed_messages_keep_their_phase() {
         let log: &[u8] = include_bytes!("../../../tests/fixtures/acp/codex-acp-2.13.0-air-load-phases-load.log");
         let mut agent = Agent::new();
-        agent.s = AgentSession::continuing(conversation_s1(Continuation::Load), "0.3.0".into());
+        agent.s = AgentSession::continuing(conversation_s1(Continuation::Load), "0.3.0".into(), PathStyle::Posix);
         agent.step(Input::Spawned);
         agent.feed(&initialized(1, load_only()));
         for line in log.split(|b| *b == b'\n') {
