@@ -34,6 +34,8 @@ use support::fake_agent::{
 };
 use support::*;
 
+#[path = "agents/agent_turn.rs"]
+mod agent_turn;
 #[path = "agents/air_extensions.rs"]
 mod air_extensions;
 #[path = "agents/checkpoint_deltas.rs"]
