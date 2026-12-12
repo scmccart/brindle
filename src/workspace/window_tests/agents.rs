@@ -674,7 +674,7 @@ const LONG_TITLE: &str = "A long conversation";
 /// `agent-earlier-page`'s tab share: a zone whose conversation is replayed,
 /// as an attach replays it, is titled with the conversation's title, which
 /// every page carries. (The newest page with its count is
-/// `remote-agent/tests/agents.rs::a_long_session_attaches_with_its_newest_page_and_fetches_the_rest_back`,
+/// `remote-agent/tests/agents/log_paging.rs::a_long_session_attaches_with_its_newest_page_and_fetches_the_rest_back`,
 /// and a relaunch restoring it `agent-earlier-scroll`.)
 #[test]
 fn a_replayed_conversation_titles_its_tab() {

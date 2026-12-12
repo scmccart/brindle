@@ -3,7 +3,7 @@
 //! paste or drop), sent to the agent as image content, on Windows; a
 //! restore. A 1 MiB output kept whole is three lower-tier tests now
 //! (`src/terminal/mod.rs`'s read, `src/server/client/session.rs`'s two
-//! pieces, and `remote-agent/tests/agents.rs`'s 3 MiB text kept and
+//! pieces, and `remote-agent/tests/agents/prompt_context.rs`'s 3 MiB text kept and
 //! linked: e2e-move-down task 8.4). An image waiting with its
 //! prompt, and the Linux image send's client share, are
 //! `src/agent/view/tests/real_core/images.rs`'s, and the image bounds

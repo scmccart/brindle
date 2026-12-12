@@ -148,7 +148,7 @@ scripts/run-throwaway.ps1 -Config C:/Temp/agents-check.toml -Log
   - It opens with its picture, sized before it decodes, so nothing jumps, and another press closes it.
   - Check it in brindle-light, brindle-dark and solarized-dark.
 - **A large output.**
-  - Covered by `terminal::tests::a_1_mib_output_inside_the_scrollback_is_sent_whole` (a 1 MiB command output is read whole), `server::client::session::tests::a_text_past_one_piece_goes_out_as_two_pieces_then_the_end` (it goes to the core as two pieces then the end), and `remote-agent/tests/agents.rs::a_3_mib_text_is_kept_exactly_as_sent_and_linked` (the core keeps it exactly and links it to the agent).
+  - Covered by `terminal::tests::a_1_mib_output_inside_the_scrollback_is_sent_whole` (a 1 MiB command output is read whole), `server::client::session::tests::a_text_past_one_piece_goes_out_as_two_pieces_then_the_end` (it goes to the core as two pieces then the end), and `remote-agent/tests/agents/prompt_context.rs::a_3_mib_text_is_kept_exactly_as_sent_and_linked` (the core keeps it exactly and links it to the agent).
   - Covered by `agent::model::attach::tests::a_long_texts_row_shows_its_first_256_kib`: a 3 MiB text's row shows its first 256 KiB, cut at a whole character, and says how long the whole is.
   - Covered by `progress_and_the_long_text_line_read_as_sizes`: the line reads "the first 256 KiB of 3 MiB".
   - Covered by `workspace::window_tests::agents::a_ninth_attachment_and_an_output_over_5_mib_are_refused_on_the_notice_line`: an output over 5 MiB is refused on the notice line with its size and the limit, the terminal keeping focus.
@@ -158,7 +158,7 @@ scripts/run-throwaway.ps1 -Config C:/Temp/agents-check.toml -Log
   - Covered by `progress_and_the_long_text_line_read_as_sizes`: the text reads "sending attachments: 1 MiB of 5 MiB".
   - Covered by `a_stop_mid_upload_ends_the_send_and_keeps_the_draft`: a stop mid-piece ends the send and keeps the draft.
   - Covered by `server::client::upload::tests::a_stop_ends_an_upload_at_any_point`.
-  - Covered by the helper's upload tests in `server/core/attachments.rs` and `remote-agent/tests/agents.rs`: pieces, ends, abandoned uploads and a core restart.
+  - Covered by the helper's upload tests in `server/core/attachments.rs` and `remote-agent/tests/agents/prompt_context.rs`: pieces, ends, abandoned uploads and a core restart.
   - Covered by `workspace::window_tests::agents::an_image_past_the_bounds_is_refused_on_the_notice_line_and_a_tiff_is_a_link`: an image over 5 MiB, and a prompt over 8 MiB, are refused.
 - [ ] **A slow send over a real slow link.** Over SSH on a slow link, send about 8 MiB of images.
   - The progress line shows and advances.
