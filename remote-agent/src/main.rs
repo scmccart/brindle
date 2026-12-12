@@ -3,6 +3,7 @@
 #![cfg_attr(not(test), warn(clippy::wildcard_enum_match_arm))]
 
 mod acp;
+mod agent_files;
 mod conpty;
 #[cfg(target_os = "linux")]
 mod liveness;

@@ -976,9 +976,33 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                             "_claude/origin": {"kind": "human"},
                             "_claude/rateLimit": {"status": "allowed_warning", "resetsAt": 1796356800,
                                 "rateLimitType": "seven_day", "utilization": 0.59}}})),
+                        files: serde_json::Map::new(),
                         omitted: 2,
                     }),
                     ..conversation_of("sess-8", Continuation::ResumeAndLoad)
+                },
+            },
+        ),
+        // Added by `agents-usage-codex`, within protocol 4 before it
+        // shipped (its design decision 6): what the server read beside the
+        // agent, Codex's `rate_limits` as capture C1 recorded them.
+        (
+            "conversation-files",
+            Event::Conversation {
+                conversation: Conversation {
+                    details: Box::new(SessionDetails {
+                        files: object(json!({"codex": {
+                            "rate_limits": {
+                                "limit_id": "codex", "limit_name": null,
+                                "primary": {"used_percent": 9.0, "window_minutes": 43200, "resets_at": 1798167105},
+                                "secondary": null,
+                                "credits": {"has_credits": false, "unlimited": false, "balance": null},
+                                "individual_limit": null, "spend_control_reached": null,
+                                "plan_type": "free", "rate_limit_reached_type": null},
+                            "timestamp": "2026-12-11T14:23:10.029Z"}})),
+                        ..SessionDetails::default()
+                    }),
+                    ..conversation_of("01a2238d-b7e9-7032-a977-e0b568f07971", Continuation::Resume)
                 },
             },
         ),
@@ -1826,9 +1850,11 @@ fn every_form_appears_in_a_fixture() {
 const MAP_FIELDS: [&str; 1] = ["env"];
 
 /// The fields of a conversation's `details` that hold what the agent sent
-/// as it sent it (`agents-session-info` decision 14): raw JSON, every key
-/// and string the agent's, so neither a field nor an enum value.
-const RAW_FIELDS: [&str; 2] = ["info", "usage"];
+/// as it sent it (`agents-session-info` decision 14), or what the server
+/// read beside the agent as it read it (`files`, `agents-usage-codex`):
+/// raw JSON, every key and string the agent's, so neither a field nor an
+/// enum value.
+const RAW_FIELDS: [&str; 3] = ["info", "usage", "files"];
 
 /// Whether `key` in an object under `parent` is a map or raw JSON.
 fn opaque(parent: &str, key: &str) -> bool {

@@ -146,12 +146,13 @@ fn usage_line(conversation: &Conversation) -> String {
 }
 
 /// The `--- limits` line and a `--- limit` line per window (OpenSpec change
-/// `agents-usage-claude`, decision 6), when the conversation holds limits:
-/// the level and label the zone shows at `now`, the overage as sent, then
-/// each window in order with its percent, reset, status, and whether it is
-/// shown or expired.
+/// `agents-usage-claude`, decision 6), when the conversation holds limits
+/// (Claude's, else Codex's: `agents-usage-codex`, decision 9): the level
+/// and label the zone shows at `now`, the overage as sent, then each window
+/// in order with its length when it says one, its percent, reset, status,
+/// and whether it is shown or expired.
 fn limits_lines(conversation: &Conversation, now: EpochSeconds) -> String {
-    let Some(limits) = super::limits::claude_limits(&conversation.details.usage) else {
+    let Some(limits) = super::limits::conversation_limits(&conversation.details) else {
         return String::new();
     };
     let view = super::limits::limits_note(&limits, now);
@@ -175,11 +176,11 @@ fn limits_lines(conversation: &Conversation, now: EpochSeconds) -> String {
     for (index, window) in limits.windows.iter().enumerate() {
         let percent = window.used.map_or_else(|| "none".to_string(), |used| used.percent().to_string());
         let resets = window.resets_at.map_or_else(|| "none".to_string(), |at| at.0.to_string());
-        out.push_str(&format!(
-            "--- limit window={} percent={percent} resets={resets} status={}",
-            window.name.0,
-            window.status.word()
-        ));
+        out.push_str(&format!("--- limit window={}", window.name.0));
+        if let Some(minutes) = window.minutes {
+            out.push_str(&format!(" minutes={minutes}"));
+        }
+        out.push_str(&format!(" percent={percent} resets={resets} status={}", window.status.word()));
         if view.shown.as_ref().is_some_and(|shown| shown.index == index) {
             out.push_str(" shown");
         }
@@ -195,17 +196,19 @@ fn limits_lines(conversation: &Conversation, now: EpochSeconds) -> String {
 /// of its session beyond its title, usage and cost: `updated="TIME"`, then
 /// what it sent that Brindle keeps as sent, as compact JSON with its keys
 /// in order (`info=` from `session_info_update`, `usage=` from
-/// `usage_update`), then how many keys the bound left out.
+/// `usage_update`, `files=` what the server read of the session from the
+/// agent's own files, `agents-usage-codex` decision 9), then how many keys
+/// the bound left out.
 fn session_info_line(details: &SessionDetails) -> String {
-    let SessionDetails { updated_at, cost: _, info, usage, omitted } = details;
-    if updated_at.is_none() && info.is_empty() && usage.is_empty() && *omitted == 0 {
+    let SessionDetails { updated_at, cost: _, info, usage, files, omitted } = details;
+    if updated_at.is_none() && info.is_empty() && usage.is_empty() && files.is_empty() && *omitted == 0 {
         return String::new();
     }
     let mut line = String::from("--- session-info");
     if let Some(time) = updated_at {
         line.push_str(&format!(" updated={time:?}"));
     }
-    for (name, map) in [("info", info), ("usage", usage)] {
+    for (name, map) in [("info", info), ("usage", usage), ("files", files)] {
         if !map.is_empty() {
             line.push_str(&format!(" {name}={}", sorted_json(&serde_json::Value::Object(map.clone()))));
         }
@@ -1616,6 +1619,7 @@ mod tests {
              --- session-info usage="
         );
         assert!(dump.contains(&expected), "{dump}");
+        assert!(!dump.contains(" minutes=") && !dump.contains(" files="), "Claude's lines unchanged, nothing read: {dump}");
         let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
         assert!(wait.contains("--- limits level=high label=\"Week 81% · resets 2d\" "), "--wait-for matches it: {wait}");
 
@@ -1628,6 +1632,50 @@ mod tests {
              --- limit window=seven_day percent=81 resets={week} status=warning expired\n"
         );
         assert!(dump.contains(&expected), "{dump}");
+    }
+
+    /// OpenSpec change `agents-usage-codex` decision 9, the spec's "Codex's
+    /// windows" and "What the server read": Codex's windows with their
+    /// lengths, and its entry on the `--- session-info` line as read, with
+    /// its keys in order, even when the agent said nothing else.
+    #[test]
+    fn the_dump_shows_codexs_windows_and_what_the_server_read() {
+        let mut zone = Zone::ready();
+        let (five, week) = (DUMP_NOW.0 + 3 * 3_600 + 20 * 60, DUMP_NOW.0 + 2 * 86_400 + 5 * 3_600);
+        let mut details = SessionDetails::default();
+        details.files.insert(
+            "codex".into(),
+            serde_json::json!({
+                "timestamp": "2026-12-11T14:23:05.123Z",
+                "rate_limits": {
+                    "limit_id": "codex",
+                    "primary": {"used_percent": 42.0, "window_minutes": 300, "resets_at": five},
+                    "secondary": {"used_percent": 81.0, "window_minutes": 10_080, "resets_at": week},
+                    "credits": {"has_credits": false, "unlimited": false, "balance": null},
+                    "plan_type": "plus"
+                }
+            }),
+        );
+        zone.feed(&[Event::Conversation { conversation: Conversation { details: Box::new(details), ..conversation(Continuation::Resume) } }]);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        let expected = format!(
+            "--- limits level=high label=\"Week 81% · resets 2d\"\n\
+             --- limit window=primary minutes=300 percent=42 resets={five} status=allowed\n\
+             --- limit window=secondary minutes=10080 percent=81 resets={week} status=allowed shown\n\
+             --- session-info files={{\"codex\":{{\"rate_limits\":{{\"credits\":{{\"balance\":null,\"has_credits\":false,\"unlimited\":false}},\"limit_id\":\"codex\",\"plan_type\":\"plus\",\"primary\":{{\"resets_at\":{five},\"used_percent\":42.0,\"window_minutes\":300}},\"secondary\":{{\"resets_at\":{week},\"used_percent\":81.0,\"window_minutes\":10080}}}},\"timestamp\":\"2026-12-11T14:23:05.123Z\"}}}}\n"
+        );
+        assert!(dump.contains(&expected), "{dump}");
+        let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
+        assert!(wait.contains(" files={\"codex\":{\"rate_limits\":{"), "--wait-for matches it: {wait}");
+
+        // After `usage=` and before `omitted=`.
+        let mut details = SessionDetails { omitted: 1, ..SessionDetails::default() };
+        details.usage.insert("used".into(), serde_json::json!(5));
+        details.files.insert("codex".into(), serde_json::json!({"rate_limits": "busy"}));
+        zone.feed(&[Event::Conversation { conversation: Conversation { details: Box::new(details), ..conversation(Continuation::Resume) } }]);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        assert!(dump.contains("--- session-info usage={\"used\":5} files={\"codex\":{\"rate_limits\":\"busy\"}} omitted=1\n"), "{dump}");
+        assert!(!dump.contains("--- limits"), "unreadable limits, no lines: {dump}");
     }
 
     /// OpenSpec change `agents-air-extensions` task 4.6: failure records,

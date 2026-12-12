@@ -55,7 +55,7 @@ use std::time::{Duration, Instant};
 
 use brindle_remote_protocol::RequestId;
 use brindle_remote_protocol::client::{OptionValue, StartingOption, Suggestions};
-use brindle_remote_protocol::serde_json::Value;
+use brindle_remote_protocol::serde_json::{Map, Value};
 use brindle_transcript::{
     AgentState, Attachment, AttachmentId, Citation, Conversation, Entry, EntryId, Event, LoginMethod,
     MAX_CITATIONS, NoticeLevel, NoticeWeight, Plan, Slot, Transcript, TurnState, chunks, clean,
@@ -70,6 +70,7 @@ use super::forms::{
 use super::limits::{ENTRY_LIMIT, LOG_LIMIT, LOG_TRIM_TO, MAX_PROMPT};
 use super::lines::{Lines, Piece};
 use super::rpc::{Purpose, Rpc};
+use crate::agent_files::Source;
 
 use text::bound;
 use tools::placeholder;
@@ -80,6 +81,7 @@ pub mod attach;
 mod clear;
 mod compaction;
 mod failures;
+mod files;
 mod info;
 mod lifecycle;
 mod list;
@@ -289,6 +291,35 @@ pub struct AgentSession {
     /// At most `MAX_UNPLACED_PLANS`, each within `MAX_PLAN_ID`; not
     /// checkpointed, so a restart may warn once more.
     pub(super) unplaced: BTreeSet<String>,
+    /// Whose files beside the agent the server reads (OpenSpec change
+    /// `agents-usage-codex`, decision 2): from the name in each agent's
+    /// `initialize` answer, read again at every start, checkpointed.
+    pub(super) files_source: Option<Source>,
+    /// Where each source keeps its files for this agent (Codex's sessions
+    /// folder), resolved by the core's shell from the agent's environment
+    /// at the spawn and each restart (decision 7), checkpointed. `None`
+    /// until a spawn or restart resolved them (a state written before this
+    /// change), which reads from the core's own home; a source absent from
+    /// a resolved map has none, and reads nothing.
+    pub(super) files_home: Option<BTreeMap<Source, String>>,
+    /// The last entry left out of `files` for its size, by source, as a
+    /// hash of its encoding (decision 6): the same one read again is
+    /// nothing new, so it isn't counted or sent again. Memory only: a new
+    /// core counts it once more.
+    pub(super) files_omitted: BTreeMap<Source, u64>,
+}
+
+/// Where a source keeps its files for an agent
+/// ([`AgentSession::files_home`]; `agents-usage-codex`, decision 7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilesHome<'a> {
+    /// No spawn or restart resolved it: a session adopted from a state
+    /// written before this change. Read from the core's own home.
+    Unresolved,
+    /// Resolved from the agent's environment: the folder, or none (a
+    /// relative `CODEX_HOME`, no home, or a path past `MAX_PATH` or not
+    /// UTF-8), which reads nothing.
+    Resolved(Option<&'a str>),
 }
 
 impl AgentSession {
@@ -343,6 +374,24 @@ impl AgentSession {
             terminals: Terminals::default(),
             dismissed: BTreeMap::new(),
             unplaced: BTreeSet::new(),
+            files_source: None,
+            files_home: None,
+            files_omitted: BTreeMap::new(),
+        }
+    }
+
+    /// Where each source keeps its files for this agent, as the core's
+    /// shell resolved them from its environment (`agents-usage-codex`,
+    /// decision 7): set at the spawn and each restart.
+    pub fn set_files_home(&mut self, homes: BTreeMap<Source, String>) {
+        self.files_home = Some(homes);
+    }
+
+    /// Where `source` keeps its files for this agent.
+    pub fn files_home(&self, source: Source) -> FilesHome<'_> {
+        match &self.files_home {
+            None => FilesHome::Unresolved,
+            Some(homes) => FilesHome::Resolved(homes.get(&source).map(String::as_str)),
         }
     }
 
@@ -527,6 +576,24 @@ pub enum Input<'a> {
     TerminalsLost,
     /// Time passed (at the [`Output::wake`] asked for).
     Tick,
+    /// What the core's shell read of ACP session `session` from `source`'s
+    /// files beside the agent, for an [`Output::read`] (OpenSpec change
+    /// `agents-usage-codex`, decision 6): the source's whole entry in the
+    /// conversation's `files`.
+    Files {
+        source: Source,
+        session: &'a str,
+        value: Map<String, Value>,
+    },
+}
+
+/// A read of the agent's own files the core's shell runs for the reducer
+/// (OpenSpec change `agents-usage-codex`, decision 4): `source`'s files
+/// of ACP session `session`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadRequest {
+    pub source: Source,
+    pub session: String,
 }
 
 /// A client's command for an agent session (client protocol 4).
@@ -799,6 +866,10 @@ pub enum Moment {
     /// A client dismissed a plan: the record that keeps it away survives a
     /// restart (OpenSpec change `agents-plans`, decision 12).
     Dismissed,
+    /// What the server read beside the agent changed the conversation
+    /// (OpenSpec change `agents-usage-codex`): kept through a core restart
+    /// that follows, as the turn's end before it was.
+    Read,
 }
 
 impl Moment {
@@ -839,13 +910,17 @@ pub struct Output {
     /// What to do with the agent's commands, in order, after its stdin
     /// (OpenSpec change `agents-client-terminals`).
     pub terminals: Vec<TerminalOp>,
+    /// A read of the agent's own files to run (OpenSpec change
+    /// `agents-usage-codex`, decision 4): asked when the session becomes
+    /// ready and at each turn's end, for an agent whose files are read.
+    pub read: Option<ReadRequest>,
 }
 
 impl Output {
     /// This output and then `later`'s, as one: the events and stdin
-    /// appended, the later reply, wake and list answer (the earlier reply
-    /// and list answer when the later has none), the checkpoint by
-    /// [`Moment::wins`], and a hang-up from either.
+    /// appended, the later reply, wake, list answer and read (the earlier
+    /// reply, list answer and read when the later has none), the
+    /// checkpoint by [`Moment::wins`], and a hang-up from either.
     pub fn then(self, later: Output) -> Output {
         let Output {
             events,
@@ -856,6 +931,7 @@ impl Output {
             wake,
             listed,
             terminals,
+            read,
         } = later;
         let mut both = self;
         both.events.extend(events);
@@ -867,6 +943,7 @@ impl Output {
             hang_up: both.hang_up || hang_up,
             wake,
             listed: listed.or(both.listed),
+            read: read.or(both.read),
             ..both
         }
     }
@@ -918,6 +995,10 @@ fn run(session: &mut AgentSession, input: Input<'_>, now: Instant, event_limit: 
         Input::Terminal { terminal, event } => step.command_event(terminal, event),
         Input::TerminalsLost => step.terminals_lost(),
         Input::Tick => step.tick(),
+        Input::Files { source, session, value } => {
+            step.flush_bad();
+            step.files_read(source, session, value);
+        }
     }
     step.finish()
 }
@@ -940,6 +1021,7 @@ impl Step<'_> {
             // writes nothing it asked for; `fail`'s answers are all the
             // agent gets.
             self.out.stdin.clear();
+            self.out.read = None;
             self.fail(&reason);
         }
         self.trim();
@@ -4952,6 +5034,10 @@ mod tests {
             terminals: vec![TerminalOp::End {
                 terminal: "brindle-1".into(),
             }],
+            read: Some(ReadRequest {
+                source: Source::Codex,
+                session: "s1".into(),
+            }),
         };
         let later = Output {
             events: vec![Event::Turn {
@@ -4966,8 +5052,10 @@ mod tests {
             terminals: vec![TerminalOp::End {
                 terminal: "brindle-2".into(),
             }],
+            read: None,
         };
         let both = earlier.clone().then(later);
+        assert_eq!(both.read, earlier.read, "the earlier read, the later asking none");
         assert_eq!(both.events.len(), 2);
         assert_eq!(both.terminals.len(), 2, "both outputs' terminal ops, in order");
         assert_eq!(both.stdin, b"one\ntwo\n");

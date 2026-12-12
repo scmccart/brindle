@@ -23,6 +23,11 @@
 //! the search under `catch_unwind`, so a panic answers `ERROR` and frees
 //! its place (`process R3`). Nothing of a search is kept: a core restart
 //! or an upgrade loses those in flight with their connections.
+//!
+//! The reads of an agent's own files (OpenSpec change `agents-usage-codex`,
+//! `agent_files.rs`: Codex's rollout, found within `dirs::DIR_ENTRIES`
+//! names and read at most 1 MiB from its end) take the same places
+//! ([`Finder::take_place`]), and wait for one when all are taken.
 
 use std::fs;
 use std::io::{self, Read};
@@ -75,6 +80,35 @@ impl Default for Finder {
             sender,
             done,
         }
+    }
+}
+
+impl Finder {
+    /// Takes a place for a read of an agent's own files
+    /// (`agents-usage-codex`, `core/agent_files.rs`), which shares the
+    /// searches' places; `false` when all are taken.
+    pub(super) fn take_place(&mut self) -> bool {
+        let free = self.running < files::MAX_SEARCHES;
+        if free {
+            self.running += 1;
+        }
+        free
+    }
+
+    /// Frees a place [`Finder::take_place`] took.
+    pub(super) fn free_place(&mut self) {
+        self.running = self.running.saturating_sub(1);
+    }
+
+    /// As if a lookup ended, for a test: its answer goes to no client.
+    #[cfg(test)]
+    pub(super) fn end_one_for_test(&self) {
+        let done = Done {
+            client: Token::MAX,
+            req: 0,
+            result: Ended::Lookup(Err("a test's lookup".into())),
+        };
+        let _ = self.sender.send(done);
     }
 }
 
@@ -173,9 +207,12 @@ impl<L: EventLoop> Core<L> {
     }
 
     /// Each turn: the searches and lookups that ended are answered, to
-    /// clients still connected.
+    /// clients still connected, and the reads waiting for a place start
+    /// on those they freed (`agents-usage-codex`).
     pub(super) fn answer_searches(&mut self) {
+        let mut ended = false;
         while let Ok(done) = self.finder.done.try_recv() {
+            ended = true;
             self.finder.running = self.finder.running.saturating_sub(1);
             let Done { client, req, result } = done;
             let answer = match result {
@@ -201,6 +238,9 @@ impl<L: EventLoop> Core<L> {
                 }
             };
             self.send_client(client, answer);
+        }
+        if ended {
+            self.start_reads();
         }
     }
 }

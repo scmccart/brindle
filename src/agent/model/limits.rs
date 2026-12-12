@@ -4,11 +4,13 @@
 //! under the prompt input shows.
 //!
 //! The model names no agent (decision 1): `claude_limits` fills it from
-//! Claude's `_meta["_claude/rateLimit"]`, and another agent's parser can
-//! fill the same. Pure: values and `now` in, a note out (`fcis R2`).
+//! Claude's `_meta["_claude/rateLimit"]`, and `codex_limits` from Codex's
+//! `rate_limits` as the server read them (OpenSpec change
+//! `agents-usage-codex`). Pure: values and `now` in, a note out (`fcis R2`).
 
 use super::ChatModel;
 use super::usage::{HIGH_USAGE_PERCENT, UsageLevel};
+use crate::agent::transcript::SessionDetails;
 
 /// A moment as whole seconds since the Unix epoch: a window's reset, or
 /// the caller's `now`. Its own type, so a reset time meets neither a token
@@ -45,18 +47,6 @@ impl Share {
 /// A window's name as the agent sent it, such as `five_hour`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct WindowName(pub String);
-
-impl WindowName {
-    /// The name as it reads under the prompt input: `5h`, `Week`, else the
-    /// name as sent.
-    pub fn short(&self) -> &str {
-        match self.0.as_str() {
-            "five_hour" => "5h",
-            "seven_day" => "Week",
-            name => name,
-        }
-    }
-}
 
 /// What the agent says of a window.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,6 +94,36 @@ pub struct LimitWindow {
     /// What the agent says of it. A window sent without a status reads as
     /// `Allowed`, so only its share can make it warn.
     pub status: WindowStatus,
+    /// How long it is, in minutes, when the agent says (Codex's
+    /// `window_minutes`; Claude names its windows instead).
+    pub minutes: Option<u64>,
+}
+
+const MINUTES_PER_HOUR: u64 = 60;
+const MINUTES_PER_DAY: u64 = 24 * MINUTES_PER_HOUR;
+const MINUTES_PER_WEEK: u64 = 7 * MINUTES_PER_DAY;
+
+impl LimitWindow {
+    /// The window as it reads under the prompt input (OpenSpec change
+    /// `agents-usage-codex`, decision 8): by its length when it says one
+    /// (`Week` for 10080 minutes, whole hours under a day as `Nh`, whole
+    /// days as `Nd`), else by its name (`five_hour` as `5h`, `seven_day`
+    /// as `Week`), else the name as sent.
+    pub fn short(&self) -> String {
+        match self.minutes {
+            Some(MINUTES_PER_WEEK) => return "Week".into(),
+            Some(minutes) if minutes > 0 && minutes < MINUTES_PER_DAY && minutes % MINUTES_PER_HOUR == 0 => {
+                return format!("{}h", minutes / MINUTES_PER_HOUR);
+            }
+            Some(minutes) if minutes > 0 && minutes % MINUTES_PER_DAY == 0 => return format!("{}d", minutes / MINUTES_PER_DAY),
+            Some(_) | None => {}
+        }
+        match self.name.0.as_str() {
+            "five_hour" => "5h".into(),
+            "seven_day" => "Week".into(),
+            name => name.into(),
+        }
+    }
 }
 
 /// What the agent says of use past the limits (overage, extra usage), as
@@ -169,7 +189,59 @@ fn window_of(name: WindowName, fields: &serde_json::Map<String, serde_json::Valu
         .get("status")
         .and_then(serde_json::Value::as_str)
         .map_or(WindowStatus::Allowed, WindowStatus::parse);
-    LimitWindow { name, used, resets_at, status }
+    LimitWindow { name, used, resets_at, status, minutes: None }
+}
+
+/// The limits Codex wrote in its rollout, as the server read them into the
+/// conversation's `files` (OpenSpec change `agents-usage-codex`, decision
+/// 8): `files["codex"]["rate_limits"]`'s `primary` then `secondary`, each
+/// read on its own when it is an object. `None` when `rate_limits` isn't an
+/// object or holds neither window. A window's share is `used_percent` / 100,
+/// its reset `resets_at` when a whole number of seconds, its length
+/// `window_minutes`; it is `Rejected` at 100% or more, else `Allowed`, as
+/// Codex sends no status of its own. Never panics.
+pub fn codex_limits(files: &serde_json::Map<String, serde_json::Value>) -> Option<Limits> {
+    let limits = files.get("codex")?.as_object()?.get("rate_limits")?.as_object()?;
+    let windows: Vec<LimitWindow> = ["primary", "secondary"]
+        .into_iter()
+        .filter_map(|name| {
+            let fields = limits.get(name)?.as_object()?;
+            let used = fields
+                .get("used_percent")
+                .and_then(serde_json::Value::as_f64)
+                .and_then(|percent| Share::from_fraction(percent / 100.0));
+            let status = if used.is_some_and(|used| used.percent() >= 100) { WindowStatus::Rejected } else { WindowStatus::Allowed };
+            Some(LimitWindow {
+                name: WindowName(name.into()),
+                used,
+                resets_at: fields.get("resets_at").and_then(whole_number).map(EpochSeconds),
+                status,
+                minutes: fields.get("window_minutes").and_then(whole_number),
+            })
+        })
+        .collect();
+    if windows.is_empty() {
+        return None;
+    }
+    Some(Limits { windows, nearest_kind: None, overage: None })
+}
+
+/// The conversation's account limits (decision 8): Claude's when its usage
+/// holds them, else Codex's from what the server read of its files. The
+/// zone and the dump both read them here, so the two can't disagree.
+pub fn conversation_limits(details: &SessionDetails) -> Option<Limits> {
+    claude_limits(&details.usage).or_else(|| codex_limits(&details.files))
+}
+
+/// A non-negative whole number: an integer, or a number with no fraction
+/// (`300.0`); a fraction or anything else is `None`.
+fn whole_number(value: &serde_json::Value) -> Option<u64> {
+    if let Some(number) = value.as_u64() {
+        return Some(number);
+    }
+    let number = value.as_f64().filter(|number| number.is_finite() && *number >= 0.0 && number.fract() == 0.0)?;
+    // Past `u64::MAX` it isn't a moment or a length this reads.
+    (number < u64::MAX as f64).then_some(number as u64)
 }
 
 /// A time in epoch seconds: a whole number, or a non-negative fraction
@@ -252,7 +324,7 @@ pub fn limits_note(limits: &Limits, now: EpochSeconds) -> LimitsView {
         return LimitsView { shown: None, expired, next_change: None };
     };
     let (count, unit, step) = time_left(reset.0 - now.0);
-    let short = window.name.short();
+    let short = window.short();
     let (brief, label) = match window.status {
         WindowStatus::Rejected => (format!("{short} limit reached"), format!("{short} limit reached · resets {count}{unit}")),
         WindowStatus::Allowed | WindowStatus::Warning | WindowStatus::Other(_) => {
@@ -310,7 +382,7 @@ pub fn limit_sections(limits: &Limits, now: EpochSeconds) -> Vec<LimitSection> {
                 }
             };
             Some(LimitSection {
-                name: window.name.short().to_string(),
+                name: window.short(),
                 percent: used.percent(),
                 label,
                 level: window_level(window, used),
@@ -324,7 +396,7 @@ impl ChatModel {
     /// reattach, a respawn and a stopped agent keep them; none while the
     /// agent hasn't sent any.
     pub fn limits(&self) -> Option<Limits> {
-        claude_limits(&self.conversation.as_ref()?.details.usage)
+        conversation_limits(&self.conversation.as_ref()?.details)
     }
 
     /// What the limits show at `now`, beside [`Self::usage_note`].
@@ -355,6 +427,7 @@ mod tests {
             used: used.and_then(Share::from_fraction),
             resets_at: resets.map(EpochSeconds),
             status,
+            minutes: None,
         }
     }
 
@@ -461,11 +534,210 @@ mod tests {
         assert_eq!(Share::from_fraction(1e300), Some(Share(u64::MAX)));
     }
 
+    /// Claude's windows, with no length, read by their names as before.
     #[test]
     fn short_names() {
-        assert_eq!(WindowName("five_hour".into()).short(), "5h");
-        assert_eq!(WindowName("seven_day".into()).short(), "Week");
-        assert_eq!(WindowName("seven_day_opus".into()).short(), "seven_day_opus");
+        let short = |name: &str| window(name, None, None, WindowStatus::Allowed).short();
+        assert_eq!(short("five_hour"), "5h");
+        assert_eq!(short("seven_day"), "Week");
+        assert_eq!(short("seven_day_opus"), "seven_day_opus");
+    }
+
+    /// The spec's "A limit window is named by its length": minutes first,
+    /// then the name.
+    #[test]
+    fn a_window_with_a_length_is_named_by_it() {
+        let short = |name: &str, minutes: u64| LimitWindow { minutes: Some(minutes), ..window(name, None, None, WindowStatus::Allowed) }.short();
+        for (minutes, text) in [
+            (300, "5h"),
+            (10_080, "Week"),
+            (60, "1h"),
+            (1_380, "23h"),
+            (1_440, "1d"),
+            (2_880, "2d"),
+            (43_200, "30d"),
+            (20_160, "14d"),
+            (90, "primary"),
+            (1, "primary"),
+            (1_500, "primary"),
+            (0, "primary"),
+        ] {
+            assert_eq!(short("primary", minutes), text, "{minutes} minutes");
+        }
+        assert_eq!(short("five_hour", 10_080), "Week", "the length wins over the name");
+        assert_eq!(short("five_hour", 90), "5h", "an odd length falls back to the name's short form");
+    }
+
+    /// Codex's entry in the conversation's `files`, `rate_limits` as given.
+    fn codex(rate_limits: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+        let serde_json::Value::Object(files) =
+            serde_json::json!({"codex": {"rate_limits": rate_limits, "timestamp": "2026-12-11T14:23:05.123Z"}})
+        else {
+            unreachable!()
+        };
+        files
+    }
+
+    fn codex_window(percent: f64, minutes: u64, resets: u64) -> serde_json::Value {
+        serde_json::json!({"used_percent": percent, "window_minutes": minutes, "resets_at": resets})
+    }
+
+    fn sections(limits: &Limits, now: EpochSeconds) -> Vec<(String, String, UsageLevel)> {
+        limit_sections(limits, now).into_iter().map(|section| (section.name, section.label, section.level)).collect()
+    }
+
+    /// The spec's "Shown": both windows, each named by its length, the
+    /// weekly one nearest its limit and warning.
+    #[test]
+    fn codexs_two_windows_show() {
+        let files = codex(serde_json::json!({
+            "limit_id": "codex",
+            "primary": codex_window(42.0, 300, NOW.0 + 3 * HOUR + 20 * MINUTE),
+            "secondary": codex_window(81.0, 10_080, NOW.0 + DAYS_2_HOURS_5),
+            "plan_type": "plus"
+        }));
+        let read = codex_limits(&files).expect("limits");
+        assert_eq!(
+            read,
+            Limits {
+                windows: vec![
+                    LimitWindow { minutes: Some(300), ..window("primary", Some(0.42), at(3 * HOUR + 20 * MINUTE), WindowStatus::Allowed) },
+                    LimitWindow { minutes: Some(10_080), ..window("secondary", Some(0.81), at(DAYS_2_HOURS_5), WindowStatus::Allowed) },
+                ],
+                nearest_kind: None,
+                overage: None,
+            }
+        );
+        assert_eq!(shown(&read, NOW), Some((1, "Week 81% · resets 2d".into(), UsageLevel::High)));
+        assert_eq!(
+            sections(&read, NOW),
+            vec![
+                ("5h".into(), "42% · resets 3h".into(), UsageLevel::Normal),
+                ("Week".into(), "81% · resets 2d".into(), UsageLevel::High),
+            ]
+        );
+    }
+
+    /// The spec's "Reached", and a share past 100%.
+    #[test]
+    fn codex_at_or_past_its_limit_reads_reached() {
+        for percent in [100.0, 120.0] {
+            let files = codex(serde_json::json!({"primary": codex_window(percent, 300, NOW.0 + 50 * MINUTE), "secondary": null}));
+            let read = codex_limits(&files).expect("limits");
+            assert_eq!(read.windows[0].status, WindowStatus::Rejected, "{percent}");
+            assert_eq!(shown(&read, NOW), Some((0, "5h limit reached · resets 50m".into(), UsageLevel::High)), "{percent}");
+            assert_eq!(sections(&read, NOW), vec![("5h".into(), "limit reached · resets 50m".into(), UsageLevel::High)]);
+        }
+        let files = codex(serde_json::json!({"primary": codex_window(99.9, 300, NOW.0 + 50 * MINUTE)}));
+        assert_eq!(codex_limits(&files).expect("limits").windows[0].status, WindowStatus::Allowed, "99.9% is short of it");
+    }
+
+    /// The spec's "Only one window".
+    #[test]
+    fn codex_with_one_window_shows_it_alone() {
+        let files = codex(serde_json::json!({"primary": codex_window(20.0, 300, NOW.0 + 4 * HOUR), "secondary": null}));
+        let read = codex_limits(&files).expect("limits");
+        assert_eq!(read.windows.len(), 1);
+        assert_eq!(sections(&read, NOW), vec![("5h".into(), "20% · resets 4h".into(), UsageLevel::Normal)]);
+        assert_eq!(shown(&read, NOW).map(|shown| shown.1).as_deref(), Some("5h 20% · resets 4h"));
+    }
+
+    /// The spec's "Unreadable", both windows `null`, and no entry at all.
+    #[test]
+    fn unreadable_codex_limits_are_none() {
+        assert_eq!(codex_limits(&codex(serde_json::json!("busy"))), None);
+        assert_eq!(codex_limits(&codex(serde_json::json!(null))), None);
+        assert_eq!(codex_limits(&codex(serde_json::json!([]))), None);
+        assert_eq!(codex_limits(&codex(serde_json::json!({"primary": null, "secondary": null}))), None, "both windows null");
+        assert_eq!(codex_limits(&codex(serde_json::json!({"primary": "x", "secondary": 3}))), None);
+        assert_eq!(codex_limits(&serde_json::Map::new()), None);
+        let serde_json::Value::Object(odd) = serde_json::json!({"codex": "x"}) else { unreachable!() };
+        assert_eq!(codex_limits(&odd), None);
+        let serde_json::Value::Object(other) = serde_json::json!({"copilot": {"rate_limits": {"primary": {"used_percent": 1}}}}) else {
+            unreachable!()
+        };
+        assert_eq!(codex_limits(&other), None, "another source's entry");
+    }
+
+    /// The spec's "Other lengths" and "An odd length".
+    #[test]
+    fn codexs_windows_read_by_their_length() {
+        let files = codex(serde_json::json!({
+            "primary": codex_window(10.0, 60, NOW.0 + 30 * MINUTE),
+            "secondary": codex_window(5.0, 43_200, NOW.0 + 20 * DAY)
+        }));
+        let names: Vec<String> = sections(&codex_limits(&files).expect("limits"), NOW).into_iter().map(|section| section.0).collect();
+        assert_eq!(names, vec!["1h", "30d"]);
+        let files = codex(serde_json::json!({"primary": codex_window(10.0, 90, NOW.0 + 30 * MINUTE)}));
+        assert_eq!(shown(&codex_limits(&files).expect("limits"), NOW).map(|shown| shown.1).as_deref(), Some("primary 10% · resets 30m"));
+    }
+
+    /// Each field on its own: a wrong type leaves it `None`, a fractional
+    /// or string reset is unread, a float length with no fraction is read.
+    #[test]
+    fn a_bad_codex_field_leaves_its_window_without_it() {
+        let files = codex(serde_json::json!({
+            "primary": {"used_percent": "high", "window_minutes": "300", "resets_at": "soon"},
+            "secondary": {"used_percent": 40, "window_minutes": 10_080.0, "resets_at": 1_800_000_000.5}
+        }));
+        let read = codex_limits(&files).expect("limits");
+        assert_eq!(
+            read.windows,
+            vec![
+                window("primary", None, None, WindowStatus::Allowed),
+                LimitWindow { minutes: Some(10_080), ..window("secondary", Some(0.4), None, WindowStatus::Allowed) },
+            ]
+        );
+        assert_eq!(limits_note(&read, NOW).shown, None, "no window with both a share and a reset");
+        let files = codex(serde_json::json!({"primary": {"used_percent": 7.5, "resets_at": 1_800_003_600.0, "window_minutes": -5}}));
+        let read = codex_limits(&files).expect("limits");
+        assert_eq!(read.windows[0].resets_at, Some(EpochSeconds(1_800_003_600)), "a whole float");
+        assert_eq!(read.windows[0].minutes, None, "a negative length");
+        assert_eq!(read.windows[0].used.map(Share::percent), Some(7), "rounded down");
+        assert_eq!(read.windows[0].short(), "primary");
+    }
+
+    /// The value captured from codex-cli 0.172.0 on the ChatGPT free plan:
+    /// one 30-day window, a float share, the rest unread here.
+    #[test]
+    fn codexs_captured_free_plan_limits() {
+        let rate_limits: serde_json::Value = serde_json::from_str(
+            r#"{"limit_id":"codex","limit_name":null,"primary":{"used_percent":9.0,"window_minutes":43200,"resets_at":1798167105},"secondary":null,"credits":{"has_credits":false,"unlimited":false,"balance":null},"individual_limit":null,"spend_control_reached":null,"plan_type":"free","rate_limit_reached_type":null}"#,
+        )
+        .expect("json");
+        let read = codex_limits(&codex(rate_limits)).expect("limits");
+        assert_eq!(
+            read,
+            Limits {
+                windows: vec![LimitWindow { minutes: Some(43_200), ..window("primary", Some(0.09), Some(1_798_167_105), WindowStatus::Allowed) }],
+                nearest_kind: None,
+                overage: None,
+            }
+        );
+        let now = EpochSeconds(1_796_000_000);
+        assert_eq!(shown(&read, now), Some((0, "30d 9% · resets 25d".into(), UsageLevel::Normal)));
+        assert_eq!(limits_note(&read, now).shown.map(|shown| shown.brief).as_deref(), Some("30d 9%"));
+    }
+
+    fn details(usage: serde_json::Value, files: serde_json::Map<String, serde_json::Value>) -> SessionDetails {
+        let serde_json::Value::Object(usage) = usage else { unreachable!() };
+        SessionDetails { usage, files, ..SessionDetails::default() }
+    }
+
+    /// Claude's when its usage holds them (as before, and over Codex's when
+    /// both are present), else Codex's; neither, none.
+    #[test]
+    fn the_conversations_limits_are_claudes_else_codexs() {
+        let claude = serde_json::json!({"_meta": {"_claude/rateLimit": {"rateLimitType": "five_hour", "utilization": 0.3, "resetsAt": NOW.0 + HOUR}}});
+        let files = codex(serde_json::json!({"primary": codex_window(42.0, 300, NOW.0 + HOUR)}));
+        let claudes = claude_limits(&usage(&format!(r#"{{"rateLimitType":"five_hour","utilization":0.3,"resetsAt":{}}}"#, NOW.0 + HOUR)));
+        assert_eq!(conversation_limits(&details(claude.clone(), serde_json::Map::new())), claudes, "Claude's as before");
+        assert_eq!(conversation_limits(&details(claude, files.clone())), claudes, "Claude's preferred");
+        assert_eq!(conversation_limits(&details(serde_json::json!({}), files.clone())), codex_limits(&files));
+        assert!(codex_limits(&files).is_some());
+        assert_eq!(conversation_limits(&SessionDetails::default()), None);
+        let unreadable = serde_json::json!({"_meta": {"_claude/rateLimit": "busy"}});
+        assert_eq!(conversation_limits(&details(unreadable, files.clone())), codex_limits(&files), "unreadable Claude limits fall through");
     }
 
     const NOW: EpochSeconds = EpochSeconds(1_800_000_000);

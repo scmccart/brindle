@@ -25,6 +25,10 @@ For an agent session whose agent names itself `codex-acp` in `initialize`, the s
 - **WHEN** an agent named `Fake Agent` answers a prompt, and a rollout file named by its session id holds `rate_limits` in its Codex home
 - **THEN** the conversation holds nothing under `codex`
 
+#### Scenario: A relative Codex home
+- **WHEN** a Codex agent's `CODEX_HOME` is a relative path, and a turn ends
+- **THEN** no folder is read, neither one relative to the server nor `.codex` in a home, and the conversation holds nothing under `codex`
+
 ### Requirement: The server reads only what it needs of a rollout
 The server SHALL read only the rollout file named by the session's own ACP session id, only from its end (at most 1 MiB), and keep only a `token_count` record's `rate_limits` and time. It SHALL never send, log or keep any other part of the file.
 
@@ -37,7 +41,7 @@ The server SHALL read only the rollout file named by the session's own ACP sessi
 - **THEN** the conversation holds the `rate_limits` and the record's time, and nothing of the messages or output
 
 ### Requirement: An unreadable rollout changes nothing else
-A rollout file that is missing or can't be read, or whose end holds no `token_count` record with `rate_limits` the server can read, SHALL leave the conversation's kept limits as they are, and the session SHALL go on. The server SHALL try again at the next turn's end, never remembering the failure.
+A rollout file that is missing, can't be read or isn't found within the read's time bound, or whose end holds no `token_count` record with `rate_limits` the server can read, SHALL leave the conversation's kept limits as they are, and the session SHALL go on. The server SHALL try again at the next turn's end, never remembering the failure.
 
 #### Scenario: No file
 - **WHEN** a Codex session's turn ends and its Codex home has no rollout file for it
@@ -61,6 +65,10 @@ A `rate_limits` value that encodes to more than 4 KiB SHALL be left out, the kep
 #### Scenario: Too large
 - **WHEN** the newest `token_count` record's `rate_limits` holds a 5 KiB string
 - **THEN** the conversation keeps what it held under `codex` and counts one key left out
+
+#### Scenario: Too large, read again
+- **WHEN** the next turn ends and the newest record is the same one, still past 4 KiB
+- **THEN** the client receives nothing for it, and the count stays at one
 
 ### Requirement: A conversation keeps Codex's limits
 What the server read of a conversation SHALL survive a core restart and an upgrade, the agent's exit, and an agent restart that continues the same ACP session, as the usage does. A new ACP session SHALL start with nothing read.

@@ -47,6 +47,13 @@ pub fn agent_directory(cwd: Option<&str>, env: &BTreeMap<String, String>) -> Str
         .unwrap_or_else(|| "/".to_owned())
 }
 
+/// The agent's home with environment `env`: the one [`agent_directory`]
+/// expands `~` with ([`crate::pty::home_dir`]), where an agent keeps its
+/// own files (`agents-usage-codex`: Codex's `~/.codex`).
+pub fn agent_home(env: &BTreeMap<String, String>) -> Option<std::path::PathBuf> {
+    home_dir(env)
+}
+
 /// The absolute directory `cwd` names on this host, with `~` the
 /// environment's home, or `None` when it isn't a directory here
 /// (`Fallback::Refuse`, for `SPAWN_AGENT`'s `cwd_required`).
