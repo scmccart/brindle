@@ -580,7 +580,8 @@ def goal_claude(run):
 def bg_terminal(run):
     run.start()
     run.new()
-    start, _ = prompt_then(run, "Start `ping -n 60 127.0.0.1` as a background terminal and end your turn.", wait=5)
+    start, _ = prompt_then(run, "Run `ping -n 60 127.0.0.1` in your shell tool with a short yield time, so it keeps running "
+                              "as a background terminal session; don't use Start-Process and don't wait for it. End your turn.", wait=5)
     tasks = task_ids(run, start)
     print("  tasks:", tasks)
     stop_task(run, tasks[0] if tasks else "missing", "stop")
