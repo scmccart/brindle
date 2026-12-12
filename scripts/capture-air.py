@@ -554,12 +554,19 @@ def forked_skill(run):
 def subagent_cancel(run):
     run.start()
     run.new()
-    start, _ = prompt_then(run, "Start `ping -n 60 127.0.0.1` in the background with Bash's run_in_background, then start a background Explore subagent (run_in_background) to count the lines of every file here, and end your turn without waiting.")
-    run.client.pump(lambda: any(sid != run.session or u.get("sessionUpdate") == "subagent_spawned"
-                                for sid, u in run.client.session_updates[start:]), timeout=60)
-    print("  session/cancel at update #%d" % len(run.client.session_updates))
+    start = len(run.client.session_updates)
+    rid = run.send_prompt("Start `ping -n 60 127.0.0.1` in the background with Bash's run_in_background. Then start a background "
+                          "general-purpose subagent (run_in_background) that runs `ping -n 40 127.0.0.1` with Bash and then "
+                          "reports how many files are here. End your turn without waiting for either.")
+    # No settle after the answer: the cancel goes out while the child runs.
+    if not run.client.pump(lambda: rid in run.client.answered, timeout=420):
+        raise SystemExit("timed out")
+    print("prompt ->", shown(run.client.answered.pop(rid))[:300])
+    running = [u.get("subagentSessionId") for _, u in run.client.session_updates[start:] if u.get("sessionUpdate") == "subagent_spawned"]
+    ended = [u.get("subagentSessionId") for _, u in run.client.session_updates[start:] if u.get("sessionUpdate") == "subagent_state_update"]
+    print("  session/cancel at update #%d; children spawned %s, with a state update %s" % (len(run.client.session_updates), running, ended))
     run.client.notify("session/cancel", {"sessionId": run.session})
-    run.client.pump(timeout=30)
+    run.client.pump(timeout=75)
     timeline(run, start)
     run.finish()
 

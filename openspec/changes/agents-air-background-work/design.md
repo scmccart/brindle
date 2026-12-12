@@ -294,6 +294,47 @@ Real agents aren't run here. Each request is for the brindle-windows session wit
 - **B12 `goal`** (Codex; task 3.7). `/goal …` as a prompt, then `_session/goal` `pause`, `resume`, `clear`. Needed: each snapshot and answer.
 - **B13 `others`** (Copilot, Antigravity; task 1.2). The `bash` and `suggestion` scenarios with this declaration. Needed: that they ignore the new capabilities, as they ignored the last ones.
 
+### Capture results (2026-12-11)
+
+Captured by `scripts/capture-air.py --declare background` against claude-agent-acp 0.117.1, codex-acp 2.14.0, Copilot 1.0.124 and Antigravity 1.5.27. The logs are `remote-agent/tests/fixtures/acp/<agent>-<version>-air-<scenario>.log`. B7 is `…-air-subagent-load.log`. B13 is `…-air-background-bash.log` and `…-air-background-suggestion.log`, named apart from the older `bash` and `suggestion` captures. The account's default mode was `auto`, and B3 asked for Bash through a project `.claude/settings.json` with `permissions.ask: ["Bash"]`. The findings that differ from the design, or that it left open:
+
+- **B1 spawn (Claude).** In order, a background Bash sends:
+  - `tool_call`, then `tool_call_update` with `_meta.jetbrains.air.commandTitle`;
+  - `async_task_spawned {asyncTaskId, name, taskType: "shell", description, showInTranscript: false, canStop: true, toolCallId}`;
+  - `async_task_progress {asyncTaskId, outputFilePath}` (no output text);
+  - the `tool_call_update` marked `_meta.jetbrains.air.asyncTasks.backgrounded: true`, with status `completed`.
+  The marker comes after the spawn. When the command ends, out of a turn: `async_task_state_update {state: "completed"}`, then `async_task_spawned {asyncTaskId: "autonomous-turn-…", taskType: "turn", name: "Claude is working", description: "Background command … completed (exit code 0)"}`, that turn's tool calls and text, and its `async_task_state_update {state: "completed"}`.
+- **B2 stop (Claude).** `_session/async_task/stop` answers `{"stopped": true}`, then `async_task_state_update {state: "stopped"}` and a chunk. Again for the same id, and for `nope`, it answers `{"stopped": false}`, **not an error**.
+- **B3 subagent (Claude).**
+  - **The Agent call is not reported on the root session at all** (no `tool_call`, no update).
+  - `subagent_spawned {subagentSessionId, name, task, prompt, capabilities: {}}` carries `prompt`, the same text as `task`, and no tool call id.
+  - The child's updates come on the child's own `sessionId`. Each carries `_meta.claudeCode.parentToolUseId` (the unreported Agent call's id) from its second update on; the first, a `config_option_update`, has none.
+  - A child's permission request carries the **child's** `sessionId`, the parent's the root's.
+  - `subagent_state_update {state: "completed"}` comes on the root before the parent's next tool call. Both are before the prompt's answer.
+- **B4 background subagent (Claude).** The prompt answers before the child ends; the child's traffic and its `subagent_state_update` follow it. The follow-up is framed by an `autonomous-turn-…` task whose description names the handback ("This agent's report was delivered to you as a message from …").
+- **B5 parallel (Claude).** Two `subagent_spawned`, each child on its own session with its own `parentToolUseId`. Since neither Agent call is reported, the link is the child's session id only.
+- **B6 forked skill (Claude).**
+  - Typed as `/tally`, it gives `subagent_spawned {name: "/tally", task: "Base directory for this skill: …"}`, whose children carry `parentToolUseId: "forked-command-tally"`, a made-up id. Nothing names a Skill call, and the turn's usage is all zeros.
+  - Run through the Skill tool, the root gets a `tool_call` named `Skill` (`_meta.jetbrains.air.skill {name, path}`). The child's `parentToolUseId` is that Skill call's id, and the call ends with `_meta.claudeCode.toolResponse.status: "forked"`.
+- **B7 load (Claude).**
+  - The replay sends `subagent_spawned` with a made-up id `ROOT:replay-subagent:TOOLUSEID`, and the child's history (with its user message) on that id.
+  - The child's `subagent_state_update {completed}` is replayed **at the end**, after the root's later calls, right before `loadReplayEnd`; it is not in the child's place.
+  - The Agent call isn't replayed either.
+- **B8 cancel (Claude).** `session/cancel` sent right after the answer, with the child running: the child gets `subagent_state_update {state: "cancelled"}`. The background `ping` keeps running, ends `completed`, and starts an autonomous turn. The first try of the background Agent call came back as a root `tool_call` with status `failed` and `_meta.claudeCode.nonExecutionKind: "automode-unavailable"`; it is the only Agent call ever reported, and Claude retried unreported.
+- **B9 goal (Claude).**
+  - `_session/goal` and `/goal` are advertised. The snapshot is `session_info_update._meta.jetbrains.air.goal {objective, status: "active", controlMethod}` only: **no `iterations` or `lastReason`**.
+  - The goal was met in the first turn, and the snapshot stayed `active` until `clear`, which sends `goal: null`.
+  - `pause` is `-32602` "goal action must be \"set\" or \"clear\"".
+- **B10 background terminal (Codex).**
+  - Asked by its shell's yield (a plain "background terminal" prompt got a detached `Start-Process`), Codex sends, after the turn's idle `threadStatus`, the `tool_call_update` marker `asyncTasks.backgrounded: true` and then `async_task_spawned {asyncTaskId: toolCallId, name: COMMAND, taskType: "shell", showInTranscript: false, canStop: true, toolCallId}`. **The marker comes before the spawn**, the reverse of Claude, and there is no `async_task_progress`.
+  - Stop answers `{"stopped": true}`, then `async_task_state_update {state: "stopped"}` and the call's `tool_call_update {status: "failed", _meta.terminal_exit.exit_code: -1}`.
+- **B11 subagent (Codex).** `subagent_spawned {subagentSessionId, name: "List files", task: "Delegated task for List files", capabilities: {}}`: `task` is a placeholder, and there is no `prompt`. Nothing links the child to a spawn call. The child's command is a `tool_call` on the child session, and `subagent_state_update {completed}` comes on the root.
+- **B12 goal (Codex).**
+  - Snapshots are `session_info_update._meta.jetbrains.air.goal {objective, status, tokenBudget, tokensUsed, timeUsedSeconds, createdAt, updatedAt, controlMethod}`.
+  - `pause`, `resume` and `clear` each answer `{}` with a snapshot (`paused`, `active`, `null`). Resume runs a turn, which sends `complete`.
+  - After that turn's idle, **an older `active` snapshot (earlier `updatedAt`) came again**, so a reader should order snapshots by `updatedAt`.
+- **B13.** Copilot and Antigravity run `bash` and `suggestion` with this declaration as before, with no async-task or subagent updates.
+
 ## Risks / Trade-offs
 
 - [The AIR doc is experimental, and the subagent draft may be dropped for the revised RFD] → the model is the RFD's (decision 2); a change of form is a decoder change behind `forms::Update`, pinned by captures of a named adapter version.
