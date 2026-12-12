@@ -5,7 +5,7 @@ Never run `cargo fmt` (the repository isn't rustfmt-formatted). A task that cons
 ## 0. Answers and captures
 
 - [ ] 0.1 Put the open questions for the user (design.md, 1–10) to the user one at a time; record each answer in design.md and `decisions.md`, change only the tasks an answer names, and verify `openspec validate agents-air-session-management --strict` passes.
-- [ ] 0.2 Add the scenarios `cursors`, `rewind`, `fork`, `index` and `others` to `scripts/capture-air.py` (the declaration of design decision 1, the scrubbing the design lists), hand capture requests R1–R6 to the brindle-windows session, and verify each log lands under `remote-agent/tests/fixtures/acp/` with its scrubbing checked by reading it.
+- [x] 0.2 Add the scenarios `cursors`, `rewind`, `fork`, `index` and `others` to `scripts/capture-air.py` (the declaration of design decision 1, the scrubbing the design lists), hand capture requests R1–R6 to the brindle-windows session, and verify each log lands under `remote-agent/tests/fixtures/acp/` with its scrubbing checked by reading it.
 
 ## 1. Shared contracts
 

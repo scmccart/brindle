@@ -401,6 +401,36 @@ No subagent runs a real agent. claude-agent-acp ≥ 0.117 and codex-acp ≥ 2.13
 
 Tasks 2.2, 2.3, 3.1–3.8 and 4.4 consume these captures. Until a capture exists, each task builds from the docs' shapes, with hand-written fixtures marked `handwritten-*`, and is not checked off until its capture replays.
 
+### Capture results (2026-12-11)
+
+Captured by `scripts/capture-air.py --declare session` against claude-agent-acp 0.117.1, codex-acp 2.14.0, Copilot 1.0.124 and Antigravity 1.5.27. The logs are `remote-agent/tests/fixtures/acp/<agent>-<version>-air-<scenario>[-<step>].log`; a step is a later process of the same scenario (`-load`, `-load-N`, `-setup`, `-load-archived`, `-running`). The findings that differ from the design, or that it left open:
+
+- **R1 live cursors.** Both adapters anchor every live cursor `after` the last agent message, and no live prompt is echoed as a `user_message_chunk`. Each prompt's `before:` cursor (fork, rewind) and the previous turn's `after:` end cursor (fork only) share that anchor; decision 3's `after` rule places them. The end cursor comes first.
+- **R1 replay.** Both replay each user message with a `messageId`, and anchor each `before:` cursor `before` it. The end cursor is anchored `after` the last agent message. The first prompt has no cursor in either form. Claude's cursor id is `before:` + the user message's `messageId`; Codex's ids differ from the message ids.
+- **R1 without `session.cursors`.** Claude sends no `cursor_update`, live or replayed (`-cursors-nocursors`). Codex wasn't run without it.
+- **R2 rewind.**
+  - Idle, both answer `{"rewound": true}`. Claude then sends `config_option_update`, its "Remote Control connected" chunk and `available_commands_update`; Codex sends `session_info_update`. Neither sends a `cursor_update` or a replay.
+  - Busy, both answer `{"rewound": false, "reason": "busy"}`.
+  - Background work: Claude answers `{"rewound": false, "reason": "backgroundWork"}`. Codex ran `ping` detached through `Start-Process` rather than as a background terminal, and rewound (`{"rewound": true}`), so its `backgroundWork` case is not captured.
+  - Before a compaction, Claude answers `{"rewound": false, "reason": "beforeCompaction"}`.
+  - A made-up cursor and the cursor just rewound to are both `-32602`, with `data.cursorId`.
+  - The next prompt after a rewind gets a fresh `before:` cursor, and the list shows the cut conversation as usual.
+- **R3 fork.**
+  - Claude sends the new session `available_commands_update`, `session_info_update` and its "Remote Control connected" chunk before the answer. Codex sends it nothing.
+  - Both answer `session/close` of the fork with `{}`.
+  - A fork at the cursor before prompt 2 replays prompt 1 and an end cursor only.
+  - Claude lists forks as `TITLE (fork)` with `_meta…forkedFrom`.
+  - Copilot advertises no `fork`. Antigravity advertises it and forks the whole conversation; it sends no cursors, so `cursorId` was sent as `null`.
+- **R4 index.**
+  - Both page with `limit: 2` and an opaque `nextCursor`; Codex's starts `air-list:`. Both cursors carry the directory path in base64, scrubbed and re-encoded in the logs.
+  - An empty archived list is `{"sessions": []}` from Claude and adds `"nextCursor": null` from Codex.
+  - Rows: Claude's `_meta.jetbrains.air` has `archived`, `lastPromptAt`, `model`, `state` (`running` while another process runs the conversation, else `idle`), `lastTurnEndedAt`, and `cost` only for a conversation this connection ran. Codex's has `archived`, `lastPromptAt` and `model`, and **no `state`**, even while another process runs it.
+  - Renaming an archived conversation: Codex refuses as decision 7 says (`-32600`, `data.reason: "archived"`), but **Claude renames it**.
+  - Loading an archived conversation: Codex refuses with **`-32603`** and `data.details` ("is archived. Run `codex unarchive …`"), not a specific code. **Claude loads it.**
+  - An unknown id is `-32002` from both.
+- **R5.** No `session/delete` went out in any log.
+- **R6.** Copilot and Antigravity start, answer, list and send no `cursor_update` with this declaration. Antigravity's list ignores `cwd`; its other conversations are `redacted-N` rows.
+
 ## Risks / Trade-offs
 
 - [The AIR docs and the cursors RFD are experimental and unstable] → every record is versioned and read leniently, cursors are read by hand and ignored when unreadable, and the captures pin named adapter versions. A changed shape is a reviewable decoder change.
