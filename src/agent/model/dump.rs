@@ -126,10 +126,12 @@ fn tool_lines(id: EntryId, entry: &Entry) -> String {
 /// or a cost: `used=U size=S percent=P` for the usage, `cost=AMOUNT
 /// currency="C"` for the cost, then the level and the Context trigger's
 /// text (OpenSpec change `agents-ui-ai-elements`, decision 13), both of
-/// the usage and cost alone (the limits have their own lines).
+/// the usage and cost alone (the limits have their own lines). Copilot's
+/// AI credits, when they are the spend shown, take the cost's place as
+/// `credits=NANO` (OpenSpec change `agents-usage-copilot`, decision 10).
 fn usage_line(conversation: &Conversation) -> String {
-    let cost = conversation.details.cost.as_ref();
-    let Some(note) = super::usage::context_of(conversation.usage, cost, Vec::new(), None) else {
+    let spend = super::usage::conversation_spend(&conversation.details);
+    let Some(note) = super::usage::context_of(conversation.usage, spend.as_ref(), Vec::new(), None) else {
         return String::new();
     };
     let mut line = String::from("--- usage");
@@ -138,8 +140,12 @@ fn usage_line(conversation: &Conversation) -> String {
         let percent = percent.map_or_else(|| "none".to_string(), |percent| percent.to_string());
         line.push_str(&format!(" used={} size={} percent={percent}", usage.used, usage.size));
     }
-    if let Some(cost) = cost {
-        line.push_str(&format!(" cost={} currency={:?}", cost.amount, cost.currency));
+    match &spend {
+        Some(super::usage::Spend::Cost(cost)) => {
+            line.push_str(&format!(" cost={} currency={:?}", cost.amount, cost.currency));
+        }
+        Some(super::usage::Spend::Credits { nano }) => line.push_str(&format!(" credits={nano}")),
+        None => {}
     }
     line.push_str(&format!(" level={} label={:?}\n", note.level.name(), note.trigger));
     line
@@ -1576,6 +1582,35 @@ mod tests {
         zone.feed(&[with(None, &SessionDetails::default())]);
         let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
         assert!(!wait.contains("--- usage") && !wait.contains("--- session-info"), "{wait}");
+
+        // Copilot's credits (`agents-usage-copilot`, decision 10): the
+        // line alone for them, `credits=` in the cost's place, and the
+        // sums as read on `--- session-info`.
+        let copilot = |entry: serde_json::Value| {
+            let mut details = SessionDetails::default();
+            details.files.insert("copilot".into(), entry);
+            details
+        };
+        let sums = copilot(serde_json::json!({"credits_nano": 1_250_000_000_u64, "cost": 1.33, "records": 2, "status": "complete"}));
+        zone.feed(&[with(None, &sums)]);
+        let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
+        assert!(wait.contains("--- usage credits=1250000000 level=normal label=\"1.25 AI credits\"\n"), "{wait}");
+        assert!(
+            wait.contains("files={\"copilot\":{\"cost\":1.33,\"credits_nano\":1250000000,\"records\":2,\"status\":\"complete\"}}"),
+            "{wait}"
+        );
+        zone.feed(&[with(Some(ContextUsage { used: 29_754, size: 400_000 }), &sums)]);
+        let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
+        let line = "--- usage used=29754 size=400000 percent=7 credits=1250000000 level=normal label=\"7% context\"\n";
+        assert!(wait.contains(line), "{wait}");
+        // No record read: no credits, so no line.
+        zone.feed(&[with(None, &copilot(serde_json::json!({"credits_nano": 0, "records": 0})))]);
+        let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
+        assert!(!wait.contains("--- usage"), "{wait}");
+        // Not Copilot: never `credits=`.
+        zone.feed(&[with(Some(ContextUsage { used: 29_754, size: 400_000 }), &details)]);
+        let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
+        assert!(wait.contains("--- usage ") && !wait.contains("credits="), "{wait}");
 
         // An agent with no options has the line alone.
         let mut plain = Zone::ready();

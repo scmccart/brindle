@@ -178,3 +178,81 @@ fn codex_rate_limits_show_by_their_length() {
     assert_eq!(real.prompts_sent(), ["one", "two"]);
     real.stop();
 }
+
+/// OpenSpec change `agents-usage-copilot`, task 4.3: an agent named
+/// `Copilot`, its home (`HOME`, `USERPROFILE`) in the test's folder, and
+/// its `events.jsonl` written there with two usage records before the
+/// first prompt's answer: the core sums them at the turn's end, and the
+/// zone's button reads the credits, with no usage, as the `--- usage`
+/// line says; the `--- session-info` line holds the sums as read. A second
+/// turn's record moves the credits.
+#[test]
+fn copilot_credits_show_in_the_cost_row() {
+    let Some(core) = RealCore::new("copilot-credits") else {
+        return;
+    };
+    let files = Files { work: core.work().to_path_buf() };
+    let home = files.work.join("home");
+    let script = core.agent_script(&[
+        format!("record {}", files.received().display()),
+        "expect initialize".into(),
+        r#"respond {"protocolVersion":1,"agentInfo":{"name":"Copilot","title":"Copilot","version":"1.0.124"}}"#.into(),
+        "expect session/new".into(),
+        r#"respond {"sessionId":"s1"}"#.into(),
+        "expect session/prompt".into(),
+        wait_file(&files.gate("first")),
+        says("one done"),
+        stop("end_turn"),
+        "expect session/prompt".into(),
+        wait_file(&files.gate("second")),
+        says("two done"),
+        stop("end_turn"),
+        wait_file(&files.gate("never")),
+    ]);
+    let mut request = core.agent_request(&script);
+    request.env.insert("HOME".into(), home.display().to_string());
+    request.env.insert("USERPROFILE".into(), home.display().to_string());
+    let mut real = Real::with_request(core, files, request, Some("one"), None);
+    real.until_running();
+
+    let dir = home.join(".copilot").join("session-state").join("s1");
+    std::fs::create_dir_all(&dir).unwrap();
+    let log = dir.join("events.jsonl");
+    let record = |nano: u64, cost: &str| {
+        format!(
+            r#"{{"type":"session.usage_record","data":{{"usage":{{"model":"mai-code-2-flash","aiCreditsStatus":"complete","copilotUsage":{{"totalNanoAiu":{nano}}},"cost":{cost}}}}},"id":"x","timestamp":"2026-12-11T14:40:04.786Z"}}"#
+        ) + "\n"
+    };
+    let append = |text: String| {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&log).unwrap();
+        file.write_all(text.as_bytes()).unwrap();
+    };
+    append(record(500_000_000, "1.0") + &record(750_000_000, "0.33"));
+    real.open("first");
+    let dump = real.until(&[ENDED, "credits="]);
+    assert_eq!(
+        line(&dump, "--- usage "),
+        Some("--- usage credits=1250000000 level=normal label=\"1.25 AI credits\""),
+        "{dump}"
+    );
+    let info = line(&dump, "--- session-info ").unwrap_or_default();
+    assert!(
+        info.contains("files={\"copilot\":{\"cost\":1.33,\"credits_nano\":1250000000,\"records\":2,\"status\":\"complete\",\"timestamp\":\"2026-12-11T14:40:04.786Z\"}}"),
+        "{dump}"
+    );
+
+    append(record(250_000_000, "1.0"));
+    real.cx.simulate_input("two");
+    real.cx.simulate_keystrokes("enter");
+    real.until(&["turn=working"]);
+    real.open("second");
+    let dump = real.until(&["credits=1500000000"]);
+    assert_eq!(
+        line(&dump, "--- usage "),
+        Some("--- usage credits=1500000000 level=normal label=\"1.50 AI credits\""),
+        "{dump}"
+    );
+    assert_eq!(real.prompts_sent(), ["one", "two"]);
+    real.stop();
+}
