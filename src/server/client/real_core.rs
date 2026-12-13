@@ -1040,4 +1040,45 @@ mod tests {
         real.stop();
         assert!(!script.exists() && !real.work().exists());
     }
+
+    /// `agents-usage-ledger` 5.1: the real core's `WELCOME` offers `USAGE`,
+    /// and a turn the fake agent answers with its usage is the ledger's
+    /// row, under the spawn's profile, the agent's name and the model the
+    /// answer named, asked through Brindle's connection.
+    #[test]
+    fn a_fake_agents_turn_is_a_row_of_the_ledger_brindle_asks_for() {
+        let Some(mut real) = RealCore::new("usage") else { return };
+        let lines = [
+            "expect initialize",
+            r#"respond {"protocolVersion":1,"agentInfo":{"name":"fake","version":"1.0"}}"#,
+            "expect session/new",
+            r#"respond {"sessionId":"s1"}"#,
+            "expect session/prompt",
+            r#"respond {"stopReason":"end_turn","usage":{"inputTokens":1200,"outputTokens":80},"_meta":{"quota":{"model_usage":[{"model":"m1","token_count":{"inputTokens":1200,"outputTokens":80}}]}}}"#,
+        ];
+        let script = real.agent_script(&lines.map(String::from));
+        let connection = real.connect("real-usage", OFFER);
+        let limit = Some(HEARD_LIMIT);
+        let empty = connection.usage_within(None, limit).expect("the core keeps a ledger");
+        assert!(empty.rows.is_empty() && empty.conversations == 0, "{empty:?}");
+
+        let (tx, running) = mpsc::channel();
+        let session = real.spawn_agent(&connection, &script, Box::new(Running(tx)));
+        until("the agent session running", HEARD_LIMIT, || running.try_recv().ok());
+        session.prompt("hi").expect("the session runs");
+        let ledger = until("the ledger holds the turn", HEARD_LIMIT, || {
+            connection.usage_within(None, limit).ok().filter(|ledger| !ledger.rows.is_empty())
+        });
+        let row = client::UsageRow {
+            profile: Some("Fake".into()),
+            agent: "fake".into(),
+            title: None,
+            model: Some("m1".into()),
+            figures: client::UsageFigures { input: Some(1200), output: Some(80), turns: Some(1), ..Default::default() },
+        };
+        assert_eq!(ledger.rows, [row]);
+        assert_eq!(ledger.conversations, 1);
+        assert_eq!((ledger.kept_aside, ledger.unsaved), (None, None));
+        real.stop();
+    }
 }

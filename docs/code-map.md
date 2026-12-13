@@ -714,6 +714,7 @@ Data flows **terminal server session → `Terminal` (model) → `TerminalView` (
   A core that refuses this Brindle (`Refused`) ends a connection that isn't eager;
   an eager one reports the endpoint offline with the refusal, fails new tabs' requests with it and retries at most `Timings::eager_cap` apart.
   **Directory lookups:** `Connection::find_dirs_within(check, complete, limit)` sends `FIND_DIRS` through `ask` and routes the `DIRS` answer by request id (an answer for another request is ignored; `DirsError::NotOffered` when the core lacks `find_dirs`);
+  **The usage ledger (OpenSpec change `agents-usage-ledger`):** `Connection::usage_within(since, limit)` sends `USAGE` the same way and routes `USAGE_LEDGER` by request id (`UsageError::NotOffered` when the link's `Negotiated` lacks `usage`, `UsageError::Failed` for the core's `ERROR` or the link's failure);
   `AgentSpawnRequest::required(dir)` sets `cwd_required`.
   - **Agent sessions (OpenSpec change `agents-profiles`, section 4):** `server::agent_link` (`src/server/mod.rs`, the platform-neutral seam `src/agent/` uses) starts an agent session (`AgentStart::Spawn` → `Session::start_agent`, `SPAWN_AGENT` with the `detach` policy) or attaches one (`AgentStart::Attach`, at 0×0) and gives an `AgentLink` over the `Session`.
     The writer checks `server::agent::agent_start` on the link's negotiated protocol just before it writes `SPAWN_AGENT`: below 4 nothing is sent and the spawn fails with `StartFailure::TooOld`;

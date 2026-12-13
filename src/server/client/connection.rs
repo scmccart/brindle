@@ -353,6 +353,10 @@ enum Waiting {
     List(Reply<Vec<SessionInfo>>),
     /// `DIRS` (OpenSpec change `agents-directory-picker`).
     Dirs(Reply<client::Dirs>),
+    /// `USAGE_LEDGER` (OpenSpec change `agents-usage-ledger`).
+    // Asked by the Usage section from `agents-usage-ledger` task 6.2 on.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Usage(Reply<client::UsageLedger>),
     /// `OK`.
     Done(Reply<()>),
     /// The `OK` or `ERROR` answering an agent session's request `req`
@@ -367,6 +371,17 @@ enum Waiting {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DirsError {
     /// The core's `WELCOME` didn't offer `FIND_DIRS` (an older helper).
+    NotOffered,
+    /// The core refused it, or the link failed, saying why.
+    Failed(String),
+}
+
+/// Why a [`Connection::usage_within`] gave no answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub enum UsageError {
+    /// The core's `WELCOME` didn't offer `USAGE`: an older helper, or a
+    /// core that keeps no ledger.
     NotOffered,
     /// The core refused it, or the link failed, saying why.
     Failed(String),
@@ -392,6 +407,7 @@ impl Waiting {
             Self::Attach { reply, .. } => reply.try_send(Err(anyhow::Error::msg(message))).ok(),
             Self::List(reply) => reply.try_send(Err(anyhow::Error::msg(message))).ok(),
             Self::Dirs(reply) => reply.try_send(Err(anyhow::Error::msg(message))).ok(),
+            Self::Usage(reply) => reply.try_send(Err(anyhow::Error::msg(message))).ok(),
             Self::Done(reply) => reply.try_send(Err(anyhow::Error::msg(message))).ok(),
             Self::Agent { req, session, sink, .. } => {
                 reply_to(session, &sink, req, Err(ReplyError::Failed(message)));
@@ -407,7 +423,9 @@ impl Waiting {
     fn unanswered(self, message: String) {
         match self {
             Self::Agent { req, session, sink, .. } => reply_to(session, &sink, req, Err(ReplyError::Unanswered(message))),
-            other @ (Self::Spawn { .. } | Self::Attach { .. } | Self::List(_) | Self::Dirs(_) | Self::Done(_)) => other.fail(message),
+            other @ (Self::Spawn { .. } | Self::Attach { .. } | Self::List(_) | Self::Dirs(_) | Self::Usage(_) | Self::Done(_)) => {
+                other.fail(message)
+            }
         }
     }
 }
@@ -498,7 +516,10 @@ impl Pending {
             (Waiting::Agent { carry: Carry::Never, .. }, Sent::Queued) => true,
             (Waiting::Agent { carry: Carry::Never, .. }, Sent::Written | Sent::Carried)
             | (Waiting::Agent { carry: Carry::NextLink, .. }, Sent::Queued | Sent::Written | Sent::Carried)
-            | (Waiting::Spawn { .. } | Waiting::Attach { .. } | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Done(_), _) => false,
+            | (
+                Waiting::Spawn { .. } | Waiting::Attach { .. } | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_) | Waiting::Done(_),
+                _,
+            ) => false,
         }
     }
 
@@ -509,7 +530,9 @@ impl Pending {
                 Awaits::Listing => true,
                 Awaits::Replay => false,
             },
-            Waiting::Spawn { .. } | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Done(_) | Waiting::Agent { .. } => false,
+            Waiting::Spawn { .. } | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_) | Waiting::Done(_) | Waiting::Agent { .. } => {
+                false
+            }
         }
     }
 }
@@ -607,17 +630,26 @@ struct Negotiated {
     /// `WELCOME.clear`: the core takes `AGENT_CLEAR` (OpenSpec change
     /// `agents-clear-rename`).
     clear: bool,
+    /// `WELCOME.usage`: the core keeps a usage ledger and takes `USAGE`
+    /// (OpenSpec change `agents-usage-ledger`).
+    usage: bool,
 }
 
 impl Negotiated {
     fn of(welcome: &client::Welcome) -> Self {
-        Self { protocol: welcome.protocol, find_files: welcome.find_files, find_dirs: welcome.find_dirs, clear: welcome.clear }
+        Self {
+            protocol: welcome.protocol,
+            find_files: welcome.find_files,
+            find_dirs: welcome.find_dirs,
+            clear: welcome.clear,
+            usage: welcome.usage,
+        }
     }
 
     /// A link on `protocol` that offers no optional request.
     #[cfg(test)]
     fn on(protocol: u32) -> Self {
-        Self { protocol, find_files: false, find_dirs: false, clear: false }
+        Self { protocol, find_files: false, find_dirs: false, clear: false, usage: false }
     }
 
     /// Whether the core takes `SET_LAYOUT`, which client protocol 3 added.
@@ -889,7 +921,7 @@ impl State {
                 }
                 Waiting::Spawn { .. }
                 | Waiting::Attach { .. }
-                | Waiting::List(_) | Waiting::Dirs(_)
+                | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_)
                 | Waiting::Done(_)
                 | Waiting::Agent { .. } => None,
             })
@@ -1005,7 +1037,7 @@ impl State {
                 let displaced = self.show(session, Shown::new(sink.clone(), key.clone()));
                 Routed::Shown { sink, reply, answer: Started { session, pid: spawned.pid, key }, displaced }
             }
-            Some(other @ (Waiting::Attach { .. } | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Done(_) | Waiting::Agent { .. })) => {
+            Some(other @ (Waiting::Attach { .. } | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_) | Waiting::Done(_) | Waiting::Agent { .. })) => {
                 Routed::Close { session, fail: Some((other, "answered with SPAWNED")) }
             }
             None => Routed::Close { session, fail: None },
@@ -1022,7 +1054,7 @@ impl State {
                 let displaced = self.show(session, Shown::new(sink.clone(), key));
                 Routed::Shown { sink, reply, answer: pid, displaced }
             }
-            Some(other @ (Waiting::Spawn { .. } | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Done(_) | Waiting::Agent { .. })) => {
+            Some(other @ (Waiting::Spawn { .. } | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_) | Waiting::Done(_) | Waiting::Agent { .. })) => {
                 Routed::Detach { session, fail: Some((other, "answered with REPLAY_START")) }
             }
             None => Routed::Detach { session, fail: None },
@@ -1439,7 +1471,7 @@ impl Connection {
             };
             match state.requests.get(&req).map(|pending| &pending.waiting) {
                 Some(Waiting::Agent { session, sink, .. }) => Some((*session, sink.clone(), sent)),
-                Some(Waiting::Spawn { .. } | Waiting::Attach { .. } | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Done(_)) | None => None,
+                Some(Waiting::Spawn { .. } | Waiting::Attach { .. } | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_) | Waiting::Done(_)) | None => None,
             }
         };
         if let Some((session, sink, sent)) = told {
@@ -1706,6 +1738,24 @@ impl Connection {
             (Waiting::Dirs(reply), Some(ToCore::FindDirs(client::FindDirs { req, check, complete })))
         })
         .map_err(|failure| DirsError::Failed(format!("{failure:#}")))
+    }
+
+    /// The core's usage ledger since UTC day `since`, or for all time
+    /// without it (`USAGE`, OpenSpec change `agents-usage-ledger`, decision
+    /// 13), waiting at most `limit` (a relay otherwise waits through
+    /// reconnects). [`UsageError::NotOffered`] when the link's `WELCOME`
+    /// didn't say the core takes it; any other failure is the core's
+    /// `ERROR` or the link's, as text. Blocks: not on the UI thread.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn usage_within(&self, since: Option<u32>, limit: Option<Duration>) -> Result<client::UsageLedger, UsageError> {
+        match self.state.lock().link {
+            LinkPhase::Up(Negotiated { usage: false, .. }) => return Err(UsageError::NotOffered),
+            LinkPhase::Up(Negotiated { usage: true, .. }) | LinkPhase::NeverUp | LinkPhase::Down(_) => {}
+        }
+        self.ask("read its usage ledger", None, limit, |req, reply| {
+            (Waiting::Usage(reply), Some(ToCore::Usage(client::Usage { req, since })))
+        })
+        .map_err(|failure| UsageError::Failed(format!("{failure:#}")))
     }
 
     #[cfg(test)]
@@ -2029,11 +2079,14 @@ impl Connection {
                     None => {}
                 }
             }
-            // No request waits for one yet (`agents-usage-ledger` task 5.1).
             ToClient::UsageLedger(ledger) => {
                 let pending = self.state.lock().requests.remove(&ledger.req);
-                if let Some(pending) = pending {
-                    pending.waiting.fail("answered with USAGE_LEDGER".into());
+                match pending.map(|pending| pending.waiting) {
+                    Some(Waiting::Usage(reply)) => {
+                        reply.try_send(Ok(ledger)).ok();
+                    }
+                    Some(other) => other.fail("answered with USAGE_LEDGER".into()),
+                    None => {}
                 }
             }
             ToClient::Sessions(sessions) if self.state.lock().list.is_none_or(|listing| listing.req != sessions.req) => {
@@ -2200,7 +2253,7 @@ impl Connection {
                             Waiting::Agent { .. }
                             | Waiting::Spawn { .. }
                             | Waiting::Attach { .. }
-                            | Waiting::List(_) | Waiting::Dirs(_)
+                            | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_)
                             | Waiting::Done(_),
                         )
                         | None => None,
@@ -2225,7 +2278,7 @@ impl Connection {
                             Waiting::Agent { .. }
                             | Waiting::Spawn { .. }
                             | Waiting::Attach { .. }
-                            | Waiting::List(_) | Waiting::Dirs(_)
+                            | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_)
                             | Waiting::Done(_),
                         )
                         | None => None,
@@ -2250,7 +2303,7 @@ impl Connection {
                             Waiting::Agent { .. }
                             | Waiting::Spawn { .. }
                             | Waiting::Attach { .. }
-                            | Waiting::List(_) | Waiting::Dirs(_)
+                            | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_)
                             | Waiting::Done(_),
                         )
                         | None => None,
@@ -2272,7 +2325,7 @@ impl Connection {
                             Waiting::Agent { .. }
                             | Waiting::Spawn { .. }
                             | Waiting::Attach { .. }
-                            | Waiting::List(_) | Waiting::Dirs(_)
+                            | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_)
                             | Waiting::Done(_),
                         )
                         | None => None,
@@ -2425,7 +2478,7 @@ impl Connection {
             },
             Waiting::Attach { .. }
             | Waiting::Spawn { .. }
-            | Waiting::List(_) | Waiting::Dirs(_)
+            | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_)
             | Waiting::Done(_)
             | Waiting::Agent { .. } => None,
         })?;
@@ -4576,7 +4629,7 @@ mod tests {
         assert_eq!(running.find_files("ma"), Err(NotSent::NotOffered));
         assert!(connection.state.lock().requests.is_empty(), "nothing waits");
 
-        connection.state.lock().link = LinkPhase::Up(Negotiated { protocol: 4, find_files: true, find_dirs: false, clear: false });
+        connection.state.lock().link = LinkPhase::Up(Negotiated { protocol: 4, find_files: true, find_dirs: false, clear: false, usage: false });
         let req = running.find_files("ma").expect("offered");
         let ToCore::AgentFindFiles(find) = far.next() else { panic!("not AGENT_FIND_FILES") };
         assert_eq!((find.req, find.session, find.query.as_str()), (req, running.id(), "ma"));
@@ -4589,7 +4642,7 @@ mod tests {
             format!("reply {refused} Err(Failed(\"session 11: too many file searches are running\"))")
         );
 
-        connection.state.lock().link = LinkPhase::Down(Negotiated { protocol: 4, find_files: true, find_dirs: false, clear: false });
+        connection.state.lock().link = LinkPhase::Down(Negotiated { protocol: 4, find_files: true, find_dirs: false, clear: false, usage: false });
         assert_eq!(running.find_files("ma"), Err(NotSent::LinkDown), "never held for the next link");
     }
 
@@ -4628,7 +4681,7 @@ mod tests {
         );
         assert!(connection.state.lock().requests.is_empty(), "nothing waits");
 
-        connection.state.lock().link = LinkPhase::Up(Negotiated { protocol: 4, find_files: false, find_dirs: true, clear: false });
+        connection.state.lock().link = LinkPhase::Up(Negotiated { protocol: 4, find_files: false, find_dirs: true, clear: false, usage: false });
         let answered = connection.find_dirs_within(vec!["/a".into(), "/b".into()], None, limit).unwrap();
         assert_eq!(answered.checked, [Some("/a".to_string()), Some("/b".to_string())]);
         let find = loop {
@@ -4641,7 +4694,7 @@ mod tests {
         assert!(connection.state.lock().requests.is_empty(), "answered");
 
         // The link came up while the first lookup waited, with the fake core's `WELCOME`.
-        connection.state.lock().link = LinkPhase::Up(Negotiated { protocol: 4, find_files: false, find_dirs: true, clear: false });
+        connection.state.lock().link = LinkPhase::Up(Negotiated { protocol: 4, find_files: false, find_dirs: true, clear: false, usage: false });
         let refused = connection.find_dirs_within(Vec::new(), Some("/bad".into()), limit);
         assert_eq!(refused, Err(DirsError::Failed("/bad isn't an absolute path".into())));
     }
@@ -4659,8 +4712,59 @@ mod tests {
             clear: false,
             usage: false,
         };
-        assert_eq!(Negotiated::of(&welcome(true)), Negotiated { protocol: 4, find_files: true, find_dirs: false, clear: false });
+        assert_eq!(Negotiated::of(&welcome(true)), Negotiated { protocol: 4, find_files: true, find_dirs: false, clear: false, usage: false });
         assert_eq!(Negotiated::of(&welcome(false)), Negotiated::on(4));
+        let ledger = client::Welcome { usage: true, ..welcome(false) };
+        assert_eq!(Negotiated::of(&ledger), Negotiated { usage: true, ..Negotiated::on(4) });
+    }
+
+    /// `agents-usage-ledger` 5.1: a usage request goes only on a link whose
+    /// `WELCOME` offered it, its `USAGE_LEDGER` is the request's answer (one
+    /// for another request is ignored), and an `ERROR` is its failure.
+    #[test]
+    fn a_usage_request_goes_only_where_it_is_offered_and_is_answered_by_its_request() {
+        let (connection, plan) = relay("A8");
+        let (link, far) = fake::link(&[], |message, out| match message {
+            ToCore::Usage(usage) if usage.since == Some(1) => {
+                out.send(ToClient::Error(client::ErrorMessage {
+                    req: Some(usage.req),
+                    session: None,
+                    message: "this host keeps no usage ledger".into(),
+                }));
+            }
+            ToCore::Usage(usage) => {
+                // An answer to some other request comes first and waits for no one.
+                out.send(ToClient::UsageLedger(client::UsageLedger { req: usage.req + 1000, ..Default::default() }));
+                out.send(ToClient::UsageLedger(client::UsageLedger {
+                    req: usage.req,
+                    conversations: usage.since.unwrap_or(7),
+                    ..Default::default()
+                }));
+            }
+            _ => fake::spawning(message, out),
+        });
+        plan.link(link);
+        let limit = Some(Duration::from_secs(10));
+        connection.state.lock().link = LinkPhase::Up(Negotiated::on(4));
+        assert_eq!(connection.usage_within(None, limit), Err(UsageError::NotOffered), "the fake core's WELCOME offers none");
+        assert!(connection.state.lock().requests.is_empty(), "nothing waits");
+
+        connection.state.lock().link = LinkPhase::Up(Negotiated { usage: true, ..Negotiated::on(4) });
+        let answered = connection.usage_within(Some(20_430), limit).unwrap();
+        assert_eq!(answered.conversations, 20_430, "the answer to its own request");
+        let usage = loop {
+            // The link's own first messages come before it.
+            if let ToCore::Usage(usage) = far.next() {
+                break usage;
+            }
+        };
+        assert_eq!(usage.since, Some(20_430));
+        assert!(connection.state.lock().requests.is_empty(), "answered");
+
+        // The link came up while the first request waited, with the fake core's `WELCOME`.
+        connection.state.lock().link = LinkPhase::Up(Negotiated { usage: true, ..Negotiated::on(4) });
+        let refused = connection.usage_within(Some(1), limit);
+        assert_eq!(refused, Err(UsageError::Failed("this host keeps no usage ledger".into())));
     }
 
     /// meanwhile goes out after the reconnect, and only the session the
@@ -6287,7 +6391,7 @@ mod tests {
         fn awaits(&self, req: RequestId) -> Option<Awaits> {
             match &self.requests.get(&req)?.waiting {
                 Waiting::Attach { awaits, .. } => Some(*awaits),
-                Waiting::Spawn { .. } | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Done(_) | Waiting::Agent { .. } => None,
+                Waiting::Spawn { .. } | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_) | Waiting::Done(_) | Waiting::Agent { .. } => None,
             }
         }
     }
@@ -6295,7 +6399,7 @@ mod tests {
     fn req_of(pending: &Pending) -> RequestId {
         match &pending.waiting {
             Waiting::Attach { attach, .. } => attach.req,
-            Waiting::Spawn { .. } | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Done(_) | Waiting::Agent { .. } => {
+            Waiting::Spawn { .. } | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_) | Waiting::Done(_) | Waiting::Agent { .. } => {
                 panic!("not an attach")
             }
         }
@@ -6434,6 +6538,7 @@ mod tests {
             Waiting::Attach { .. } => "attach",
             Waiting::List(_) => "list",
             Waiting::Dirs(_) => "dirs",
+            Waiting::Usage(_) => "usage",
             Waiting::Done(_) => "done",
             Waiting::Agent { .. } => "agent",
         }
