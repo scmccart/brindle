@@ -1401,8 +1401,9 @@ pub struct UsageLedger {
     /// How many conversations the ledger counted.
     #[serde(default)]
     pub conversations: u32,
+    /// Boxed, so `ToClient` stays small.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub more: Option<UsageMore>,
+    pub more: Option<Box<UsageMore>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept_aside: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2469,10 +2470,10 @@ pub(crate) mod samples {
                 value: serde_json::json!({"rateLimitType": "five_hour", "resetsAt": 1_765_010_000, "utilization": 0.42}),
             }],
             conversations: 3,
-            more: Some(UsageMore {
+            more: Some(Box::new(UsageMore {
                 rows: 2,
                 figures: UsageFigures { credits_nano: Some(1_250_000_000), premium_milli: Some(3000), ..Default::default() },
-            }),
+            })),
             kept_aside: Some("usage-ledger-1f2e.unread-1765000000.json".into()),
             unsaved: Some("No space left on device (os error 28)".into()),
         }

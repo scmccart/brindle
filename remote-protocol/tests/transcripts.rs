@@ -1856,10 +1856,10 @@ fn usage_transcripts() -> Vec<Transcript> {
                         },
                     ],
                     conversations: 4,
-                    more: Some(client::UsageMore {
+                    more: Some(Box::new(client::UsageMore {
                         rows: 1,
                         figures: client::UsageFigures { turns: Some(5), ..Default::default() },
-                    }),
+                    })),
                     kept_aside: Some("usage-ledger-9c3e5a17.unread-1764900000.json".into()),
                     unsaved: Some("No space left on device (os error 28)".into()),
                 })),
