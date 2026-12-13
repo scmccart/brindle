@@ -6,7 +6,7 @@ use crate::agent::shared::StatusFrom;
 use crate::agent::transcript::{Activity, AgentState, AgentTurn, Conversation, Slot, TurnState};
 
 use super::change::SessionCopy;
-use super::facts::Rows;
+use super::list::facts::Rows;
 use super::{Absorbed, AgentTurnEnd, ChatModel, Due, RequestId, StartFailure, too_old_text};
 use super::ledger::{Sent, Taken};
 use super::queue::{CHOOSING, EXITED, LOGGING_IN, NEEDS_LOGIN};

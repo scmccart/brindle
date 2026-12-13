@@ -20,14 +20,14 @@ use crate::agent::transcript::{AgentState, Entry, EntryId, SessionOption, SlashC
 use brindle_term_core::status::State;
 
 use attention::AgentNotice;
-use blocks::Rich;
-use change::Undrawn;
+use list::blocks::{self, Rich};
+use list::change::Undrawn;
 use choosing::Choosing;
-use facts::{Facts, Rows};
+use list::facts::{Facts, Rows};
 #[cfg(test)]
 use crate::agent::transcript::Transcript;
 #[cfg(test)]
-use blocks::render_entry;
+use list::blocks::render_entry;
 use ledger::Uncertain;
 use notices::Details;
 use paging::Paging;
@@ -42,14 +42,13 @@ use prompt::Early;
 
 mod attach;
 mod attention;
-mod blocks;
 mod change;
 mod choosing;
 mod dump;
-mod facts;
 mod failure;
 mod ledger;
 mod limits;
+mod list;
 mod login;
 mod notices;
 mod mention;
@@ -63,7 +62,6 @@ mod question;
 mod recovery;
 mod sheet;
 mod startup;
-mod steps;
 mod suggestion;
 mod usage;
 #[cfg(test)]
@@ -78,13 +76,13 @@ pub use attention::WorkingRow;
 #[cfg(test)]
 pub use attention::{PROMPT_PLACEHOLDER, QUESTION_PLACEHOLDER, QUEUED_UNTIL_ANSWERED};
 pub use sheet::{Direction, ZoneSheet};
-pub use blocks::{Block, BlockBody, CompactionTone, Inset, ShownPart, Splice, TailItem, ToolSheet, line_summary};
-pub use steps::SummaryTone;
+pub use list::blocks::{Block, BlockBody, CompactionTone, Inset, ShownPart, Splice, TailItem, ToolSheet, line_summary};
+pub use list::steps::SummaryTone;
 pub use failure::{ShownAction, ZoneNow, shown_actions};
 pub use suggestion::{shown_suggestion, suggestion_label};
-pub use change::Due;
+pub use list::change::Due;
 #[cfg(test)]
-pub(crate) use change::RENDER_PROBE;
+pub(crate) use list::change::RENDER_PROBE;
 pub use choosing::{Choose, LaunchChoice, Leaving, ListDone, ListFor, ListerState, OnChoosing, ZoneChoice};
 pub use crate::server::agent::{LINK_DOWN, NotSent, ReplyError, StartFailure, too_old_text};
 pub use ledger::{Replied, Sent};

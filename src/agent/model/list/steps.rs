@@ -11,7 +11,7 @@ use crate::agent::transcript::{Entry, EntryId, MessagePhase, ToolStatus};
 
 /// What an entry is to a run of steps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Role {
+pub(in crate::agent::model) enum Role {
     /// A step: a tool call, a thought, a relayed text, a permission request
     /// or a question. `drawn` when it has a line of its own (a call a
     /// pending request or a waiting question stands in for, and an answered
@@ -36,7 +36,7 @@ pub enum Ask {
 /// What the turn is doing, for the newest run: over, working (or waiting
 /// on a permission), or stopping.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Live {
+pub(in crate::agent::model) enum Live {
     Over,
     Working,
     Stopping,
@@ -67,7 +67,7 @@ impl RunState {
 
 /// One run of consecutive steps of a turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct StepRun {
+pub(in crate::agent::model) struct StepRun {
     /// Its first entry's id: what a user's choice to open or close it is
     /// kept by.
     pub key: EntryId,
@@ -119,7 +119,7 @@ fn failed(entry: &Entry) -> bool {
 /// entries follows it. Otherwise (a turn stopped, failed or ended on
 /// commentary) it isn't, and is drawn as a message. A turn ends at the next
 /// user entry.
-pub(super) fn commentary_steps(
+pub(in crate::agent::model) fn commentary_steps(
     entries: &[(EntryId, Entry)],
     live: Live,
     skipped: impl Fn(EntryId, &Entry) -> bool,
@@ -165,7 +165,7 @@ fn commentary_is_step(entries: &[(EntryId, Entry)], id: EntryId, live: Live) -> 
 /// says: consecutive steps, cut by any other entry. The newest run is live
 /// when nothing but skipped entries follows it and `live` says the turn
 /// works; every other run is over.
-pub(super) fn step_runs(entries: &[(EntryId, Entry)], role: impl Fn(EntryId, &Entry) -> Role, live: Live) -> Vec<StepRun> {
+pub(in crate::agent::model) fn step_runs(entries: &[(EntryId, Entry)], role: impl Fn(EntryId, &Entry) -> Role, live: Live) -> Vec<StepRun> {
     let mut runs = Vec::new();
     let mut open: Option<StepRun> = None;
     for (id, entry) in entries {
@@ -232,7 +232,7 @@ pub enum SummaryTone {
 /// an answer` when its newest pending ask is a question); once over `Took N
 /// steps`, `, M failed` after it when M of its tool calls failed, with its
 /// file changes' `+a −r` as the description when there are any.
-pub(super) fn summary(state: RunState) -> (String, Option<String>, SummaryTone) {
+pub(in crate::agent::model) fn summary(state: RunState) -> (String, Option<String>, SummaryTone) {
     match state {
         RunState::Live => ("Working\u{2026}".into(), None, SummaryTone::Running),
         RunState::Stopping => ("Stopping\u{2026}".into(), None, SummaryTone::Running),

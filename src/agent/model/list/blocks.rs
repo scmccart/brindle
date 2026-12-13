@@ -16,15 +16,16 @@ use crate::agent::transcript::{
     PermissionOption, PermissionOutcome, Severity, ToolKind, ToolStatus,
 };
 
-use super::attach::AttachedState;
-use super::failure::ShownAction;
+use super::super::attach::AttachedState;
+use super::super::failure::ShownAction;
 use super::facts::Rows;
-use super::question;
-use super::startup::{Step, StepState};
+use super::super::question;
+use super::super::startup::{Step, StepState};
 use super::steps::{self, Ask, Live, Role, SummaryTone};
-use super::attention::WorkingRow;
-use super::phase::SessionLife;
-use super::{AgentPhase, AgentState, BLOCK_LIMIT, ChatModel, Due, TurnState};
+use super::super::attention::WorkingRow;
+use super::super::phase::SessionLife;
+use super::change::Due;
+use super::super::{AgentPhase, AgentState, BLOCK_LIMIT, ChatModel, TurnState};
 
 /// One of a permission request's buttons, keyed by its entry and `id`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,12 +93,12 @@ pub enum BlockBody {
     /// while it waits (`summary` none) its card, whose form, draft,
     /// problems and previews the view reads from the model as it draws;
     /// once answered one row, the message over `summary`
-    /// ([`super::question::summary_words`]).
+    /// ([`super::super::question::summary_words`]).
     Question { message: SharedString, summary: Option<SharedString> },
     /// A failure the agent reported (OpenSpec change
     /// `agents-air-extensions`, decision 7), drawn as an alert at every
     /// transcript level: how bad it is, its title and details, and the
-    /// buttons it shows now ([`super::shown_actions`]).
+    /// buttons it shows now ([`super::super::shown_actions`]).
     Failure { severity: Severity, title: SharedString, details: Option<SharedString>, actions: Vec<ShownAction> },
     /// A compaction of the conversation (decision 11): one marker line
     /// ([`compaction_line`]) in its tone, a press opening its summary in
@@ -150,7 +151,7 @@ pub struct ToolSheet {
 /// itself: a tool row's state; a permission's tool entry and that entry's
 /// detail.
 #[derive(Debug, Clone, Default)]
-pub(super) struct ToolDraw {
+pub(in crate::agent::model) struct ToolDraw {
     state: Option<RowState>,
     detail: Vec<ShownPart>,
     shows: Option<EntryId>,
@@ -218,9 +219,9 @@ pub fn compaction_line(status: &CompactionStatus, facts: &CompactionFacts, error
             }
             match (facts.before, facts.after) {
                 (Some(before), Some(after)) => {
-                    words.push(format!("{} \u{2192} {} tokens", super::usage::tokens(before), super::usage::tokens(after)));
+                    words.push(format!("{} \u{2192} {} tokens", super::super::usage::tokens(before), super::super::usage::tokens(after)));
                 }
-                (None, Some(after)) => words.push(format!("{} tokens", super::usage::tokens(after))),
+                (None, Some(after)) => words.push(format!("{} tokens", super::super::usage::tokens(after))),
                 (Some(_), None) | (None, None) => {}
             }
             words.extend(facts.took_ms.map(seconds));
@@ -240,7 +241,7 @@ pub fn compaction_line(status: &CompactionStatus, facts: &CompactionFacts, error
 /// place while it waits, and once answered the call's line carries the
 /// answer.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) enum Place {
+pub(in crate::agent::model) enum Place {
     /// Its own line.
     #[default]
     Own,
@@ -264,7 +265,7 @@ pub fn line_summary(answer: Option<&SharedString>, summary: Option<&SharedString
 /// What an answered permission request's call line says first: the chosen
 /// option's name (its id when the request lists none by it), or
 /// `Cancelled`; `None` for a request not answered.
-pub(super) fn answer_words(entry: &Entry) -> Option<SharedString> {
+pub(in crate::agent::model) fn answer_words(entry: &Entry) -> Option<SharedString> {
     let Entry::Permission { options, outcome: Some(outcome), .. } = entry else { return None };
     Some(match outcome {
         PermissionOutcome::Selected { option } => match options.iter().find(|own| own.id == *option) {
@@ -279,7 +280,7 @@ pub(super) fn answer_words(entry: &Entry) -> Option<SharedString> {
 /// tool call, permission or thought after its turn's user message, else
 /// that user message; `None` when neither is held before it (the turn's
 /// prompt is above the page).
-pub(super) fn relayed_parent(entries: &[(EntryId, Entry)], id: EntryId) -> Option<EntryId> {
+pub(in crate::agent::model) fn relayed_parent(entries: &[(EntryId, Entry)], id: EntryId) -> Option<EntryId> {
     let before = entries.partition_point(|(own, _)| *own < id);
     entries[..before].iter().rev().find_map(|(own, entry)| match entry {
         Entry::Tool { .. } | Entry::Permission { .. } | Entry::Question { .. } | Entry::Thought { .. } | Entry::User { .. } => {
@@ -323,7 +324,7 @@ pub enum Inset {
 /// How a step of a grouped run is drawn: the group's summary when it is
 /// the group's first drawn step, whether the group is open, and its inset.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct StepDraw {
+pub(in crate::agent::model) struct StepDraw {
     summary: Option<BlockBody>,
     open: bool,
     inset: Inset,
@@ -366,7 +367,7 @@ pub enum TailItem {
 /// and nothing is spliced when only the words of a row changed.
 /// `ChatModel::finish` puts it after the blocks' splices, which all fall
 /// within the blocks (`agents-zone-focus-and-scroll`, decision 5).
-pub(super) fn tail_splice(before: &[TailItem], after: &[TailItem], len: usize) -> Option<Splice> {
+pub(in crate::agent::model) fn tail_splice(before: &[TailItem], after: &[TailItem], len: usize) -> Option<Splice> {
     let same = before.iter().zip(after).take_while(|(old, new)| old == new).count();
     (same < before.len() || same < after.len())
         .then(|| Splice { range: len + same..len + before.len(), count: after.len() - same })
@@ -423,7 +424,7 @@ fn is_allow(kind: PermissionKind) -> bool {
 /// A permission request's buttons: reject kinds first, then allow kinds,
 /// each in the agent's order (OpenSpec change `agents-zone-attention`,
 /// decision 4), so the keyboard reaches the safe answer first.
-pub(super) fn buttons(options: &[PermissionOption]) -> Vec<PermissionButton> {
+pub(in crate::agent::model) fn buttons(options: &[PermissionOption]) -> Vec<PermissionButton> {
     let reject = options.iter().filter(|o| !is_allow(o.kind));
     let allow = options.iter().filter(|o| is_allow(o.kind));
     reject
@@ -434,7 +435,7 @@ pub(super) fn buttons(options: &[PermissionOption]) -> Vec<PermissionButton> {
 
 /// The blocks of user message `id`, from its part `part` starting at byte
 /// `from` of its text (0 and 0 for the whole message).
-pub(super) fn user_blocks(id: EntryId, text: &str, part: usize, from: usize) -> Vec<Block> {
+pub(in crate::agent::model) fn user_blocks(id: EntryId, text: &str, part: usize, from: usize) -> Vec<Block> {
     let ranges = parts(text, from);
     let count = ranges.len();
     ranges
@@ -455,7 +456,7 @@ pub(super) fn user_blocks(id: EntryId, text: &str, part: usize, from: usize) -> 
 /// ([`parts`]) or per rendered part of an agent message (`rendered`), else
 /// one; a thought holds its `rendered` blocks and is drawn open when
 /// `thought_open`.
-pub(super) fn blocks_of(id: EntryId, entry: &Entry, rendered: &[Part], thought_open: bool, draw: ToolDraw) -> Vec<Block> {
+pub(in crate::agent::model) fn blocks_of(id: EntryId, entry: &Entry, rendered: &[Part], thought_open: bool, draw: ToolDraw) -> Vec<Block> {
     let one = |body| vec![Block { entry: id, part: 0, start: 0, last: true, body, inset: Inset::None }];
     match entry {
         Entry::User { text, attachments } if attachments.is_empty() => user_blocks(id, text, 0, 0),
@@ -558,7 +559,7 @@ pub(super) fn blocks_of(id: EntryId, entry: &Entry, rendered: &[Part], thought_o
 /// An agent message's or thought's text rendered ([`markdown::render`]),
 /// and whether the renderer panicked, when its text is shown as one plain
 /// paragraph instead; `None` for the entries that aren't Markdown.
-pub(super) fn render_entry(entry: &Entry) -> Option<(Vec<Part>, bool)> {
+pub(in crate::agent::model) fn render_entry(entry: &Entry) -> Option<(Vec<Part>, bool)> {
     // A thought is one list item (a collapsible can't span items), so its
     // long tables and lists stay whole.
     // An agent message's citations are placed in it (OpenSpec change
@@ -615,7 +616,7 @@ impl ChatModel {
 
     /// Draws entry `id` again, splicing only the blocks that differ (a
     /// common start and end kept).
-    pub(super) fn redraw(&mut self, id: EntryId) -> Option<Splice> {
+    pub(in crate::agent::model) fn redraw(&mut self, id: EntryId) -> Option<Splice> {
         let index = self.entries.binary_search_by_key(&id, |(own, _)| *own).ok()?;
         let entry = &self.entries[index].1;
         let fresh = self.draw_entry(id, entry, self.thought_open(id));
@@ -625,7 +626,7 @@ impl ChatModel {
 
     /// Replaces the blocks in `range` (one entry's) with `fresh`, splicing
     /// only those that differ.
-    pub(super) fn splice_entry(&mut self, range: Range<usize>, fresh: Vec<Block>) -> Option<Splice> {
+    pub(in crate::agent::model) fn splice_entry(&mut self, range: Range<usize>, fresh: Vec<Block>) -> Option<Splice> {
         let old = &self.blocks[range.clone()];
         let head = old.iter().zip(&fresh).take_while(|(old, new)| old == new).count();
         if head == old.len() && head == fresh.len() {
@@ -641,7 +642,7 @@ impl ChatModel {
     }
 
     /// How tool entry `id`'s row is drawn now.
-    pub(super) fn tool_state(&self, id: EntryId, entry: &Entry) -> RowState {
+    pub(in crate::agent::model) fn tool_state(&self, id: EntryId, entry: &Entry) -> RowState {
         let Entry::Tool { .. } = entry else { return RowState::Nothing };
         tool::row_state(entry, self.facts.shown_by_permission(id))
     }
@@ -723,7 +724,7 @@ impl ChatModel {
     /// for is hidden, as is an answered request whose call is held; a
     /// call's line carries its newest
     /// answered request's words.
-    pub(super) fn place(&self, id: EntryId, entry: &Entry) -> Place {
+    pub(in crate::agent::model) fn place(&self, id: EntryId, entry: &Entry) -> Place {
         match entry {
             Entry::Tool { .. } => {
                 if let Some(by) = self.facts.showing(id).first() {
@@ -756,7 +757,7 @@ impl ChatModel {
     }
 
     /// Held entry `id`.
-    pub(super) fn held(&self, id: EntryId) -> Option<&Entry> {
+    pub(in crate::agent::model) fn held(&self, id: EntryId) -> Option<&Entry> {
         let index = self.entries.binary_search_by_key(&id, |(own, _)| *own).ok()?;
         Some(&self.entries[index].1)
     }
@@ -765,7 +766,7 @@ impl ChatModel {
     /// and each permission among them whose shown tool entry changed (a
     /// turn's end, a user message, a permission answered or added). A change names the rows it can move (OpenSpec
     /// change `agents-absorb-cost`, decision 7); the rest can't have.
-    pub(super) fn refresh_rows(&mut self, rows: Rows) -> Vec<Splice> {
+    pub(in crate::agent::model) fn refresh_rows(&mut self, rows: Rows) -> Vec<Splice> {
         let ids: Vec<EntryId> = match rows {
             Rows::All => self.entries.iter().map(|(id, _)| *id).collect(),
             Rows::Only(ids) => ids.into_iter().collect(),
@@ -819,7 +820,7 @@ impl ChatModel {
     /// shows now (OpenSpec change `agents-air-extensions`, decision 7): a
     /// turn starting or ending, the agent's state, or a newer failure moves
     /// them.
-    pub(super) fn refresh_failures(&mut self) -> Vec<Splice> {
+    pub(in crate::agent::model) fn refresh_failures(&mut self) -> Vec<Splice> {
         let stale: Vec<EntryId> = self
             .facts
             .failures
@@ -879,7 +880,7 @@ impl ChatModel {
             .as_ref()
             .map(tool::review_words)
             .or_else(|| tool::summary(held))
-            .or_else(|| super::attention::kind_word(*kind).map(SharedString::from));
+            .or_else(|| super::super::attention::kind_word(*kind).map(SharedString::from));
         Some(ToolSheet {
             title: title.clone().into(),
             command: matches!(kind, ToolKind::Execute),
@@ -931,7 +932,7 @@ impl ChatModel {
 
     /// Keeps entry `id`'s rendered parts (`None`: it has none), logging the
     /// renderer's first panic.
-    pub(super) fn keep_render(&mut self, id: EntryId, render: Option<(Vec<Part>, bool)>) {
+    pub(in crate::agent::model) fn keep_render(&mut self, id: EntryId, render: Option<(Vec<Part>, bool)>) {
         match render {
             Some((parts, panicked)) => {
                 if panicked && !self.render_failed {
@@ -947,7 +948,7 @@ impl ChatModel {
     }
 
     /// The blocks entry `id` is drawn as, from its cached parts.
-    pub(super) fn draw_entry(&self, id: EntryId, entry: &Entry, thought_open: bool) -> Vec<Block> {
+    pub(in crate::agent::model) fn draw_entry(&self, id: EntryId, entry: &Entry, thought_open: bool) -> Vec<Block> {
         if self.notice_hidden(entry) {
             return Vec::new();
         }
@@ -971,7 +972,7 @@ impl ChatModel {
 
     /// Entry `id`'s own first block, past the step group's summary it may
     /// draw first, and its index.
-    pub(super) fn own_block(&self, id: EntryId) -> Option<(usize, &BlockBody)> {
+    pub(in crate::agent::model) fn own_block(&self, id: EntryId) -> Option<(usize, &BlockBody)> {
         let range = self.entry_blocks(id);
         let start = range.start;
         self.blocks[range]
@@ -1059,7 +1060,7 @@ impl ChatModel {
     }
 
     /// Takes the groups as they are now, for a draw of every entry.
-    pub(super) fn take_steps(&mut self) {
+    pub(in crate::agent::model) fn take_steps(&mut self) {
         let now = self.step_draws();
         self.steps = now.draws;
         self.step_heads = now.heads;
@@ -1070,13 +1071,13 @@ impl ChatModel {
     /// Redraws each step whose group's drawing changed: a run grown, cut or
     /// over, opened or closed (OpenSpec change `agents-tool-steps`,
     /// decision 2).
-    pub(super) fn refresh_steps(&mut self) -> Vec<Splice> {
+    pub(in crate::agent::model) fn refresh_steps(&mut self) -> Vec<Splice> {
         self.refresh_steps_but(&BTreeSet::new())
     }
 
     /// As [`Self::refresh_steps`], leaving `undrawn` (entries not drawn
     /// yet, which are drawn as the groups now say) alone.
-    pub(super) fn refresh_steps_but(&mut self, undrawn: &BTreeSet<EntryId>) -> Vec<Splice> {
+    pub(in crate::agent::model) fn refresh_steps_but(&mut self, undrawn: &BTreeSet<EntryId>) -> Vec<Splice> {
         let mut now = self.step_draws();
         // An entry a settled draw left waits for the next whole one, drawn
         // as it was: its group's change is found then.
@@ -1139,11 +1140,11 @@ impl ChatModel {
     }
 
     /// The blocks of entry `id`.
-    pub(super) fn entry_blocks(&self, id: EntryId) -> Range<usize> {
+    pub(in crate::agent::model) fn entry_blocks(&self, id: EntryId) -> Range<usize> {
         self.blocks.partition_point(|b| b.entry < id)..self.blocks.partition_point(|b| b.entry <= id)
     }
 
-    pub(super) fn thought_open(&self, id: EntryId) -> bool {
+    pub(in crate::agent::model) fn thought_open(&self, id: EntryId) -> bool {
         self.toggled.get(&id).copied().unwrap_or(self.auto_open == Some(id))
     }
 
@@ -1156,7 +1157,7 @@ impl ChatModel {
     }
 
     /// Redraws the thoughts whose openness changed (`all`: every one).
-    pub(super) fn update_thoughts(&mut self, all: bool) -> Vec<Splice> {
+    pub(in crate::agent::model) fn update_thoughts(&mut self, all: bool) -> Vec<Splice> {
         let before = self.auto_open;
         self.auto_open = self.wanted_auto_open();
         let ids: Vec<EntryId> = if all {
@@ -1309,7 +1310,7 @@ impl ChatModel {
     /// The text each copy of the conversation the zone holds keeps, in
     /// bytes (OpenSpec change `agents-absorb-cost`, decision 8's table).
     #[cfg(test)]
-    pub(super) fn held_text(&self) -> HeldText {
+    pub(in crate::agent::model) fn held_text(&self) -> HeldText {
         use crate::agent::transcript::ToolItem;
         let rich = |blocks: &[Arc<RichBlock>]| blocks.iter().map(|block| markdown::shown_text(block).len()).sum::<usize>();
         let mut held = HeldText::default();
@@ -1360,7 +1361,7 @@ impl ChatModel {
 /// What [`ChatModel::held_text`] counts: each copy's bytes of text.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct HeldText {
+pub(in crate::agent::model) struct HeldText {
     /// The zone's copy of the entries (`ChatModel.entries`).
     pub entries: usize,
     /// The shown text of the rendered agent messages and thoughts.
@@ -1375,8 +1376,8 @@ pub(super) struct HeldText {
 mod tests {
     use crate::agent::transcript::{Event, Exit, FileOp, StopReason, ToolItem, Transcript};
 
-    use super::super::harness::*;
-    use super::super::*;
+    use super::super::super::harness::*;
+    use super::super::super::*;
     use super::*;
 
     /// Decision 8: a message splits at blank lines and, past 4 KiB, at the
@@ -1586,7 +1587,7 @@ mod tests {
     #[test]
     fn the_startup_steps_splice_from_where_the_tail_first_differs() {
         use TailItem::Step as S;
-        use super::super::startup::{Step::*, StepState::*};
+        use super::super::super::startup::{Step::*, StepState::*};
         let (connecting, running) = ([S(Connecting, Running)], [S(Connecting, Done), S(Launching, Running)]);
         assert_eq!(tail_splice(&[], &connecting, 2), Some(Splice { range: 2..2, count: 1 }));
         assert_eq!(tail_splice(&connecting, &running, 2), Some(Splice { range: 2..3, count: 2 }), "from the first change");
@@ -2327,8 +2328,8 @@ mod air {
         CompactionFacts, CompactionStatus, CompactionTrigger, Event, FailureAction, Severity, StopReason, ToolHint,
     };
 
-    use super::super::harness::*;
-    use super::super::*;
+    use super::super::super::harness::*;
+    use super::super::super::*;
     use super::*;
 
     fn failure_body(model: &ChatModel, id: u64) -> BlockBody {
@@ -2540,8 +2541,8 @@ mod air {
 mod step_groups {
     use crate::agent::transcript::{StopReason, ToolKind, ToolStatus};
 
-    use super::super::harness::*;
-    use super::super::*;
+    use super::super::super::harness::*;
+    use super::super::super::*;
     use super::*;
 
     fn read(call: &str) -> Entry {

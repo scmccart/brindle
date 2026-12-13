@@ -17,7 +17,7 @@ use crate::agent::transcript::{
 };
 use brindle_remote_protocol::client::{PromptAttachment, UploadKind};
 
-use super::change::Mark;
+use super::list::change::Mark;
 use super::sheet::{self, Direction, ZoneSheet};
 use super::{ChatModel, RequestId};
 

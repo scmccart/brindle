@@ -956,7 +956,7 @@ mod tests {
         zone.feed(&[replied(3, QuestionOutcome::Skipped)]);
         assert_eq!(place(&zone, 2), Place::Own);
         assert!(zone.model.blocks().iter().any(|block| block.entry == EntryId(2)), "the call's line again");
-        assert_eq!(zone.model.facts, super::super::facts::Facts::read(&zone.model.entries), "kept as read");
+        assert_eq!(zone.model.facts, super::super::list::facts::Facts::read(&zone.model.entries), "kept as read");
     }
 
     /// The spec's "Answered", "Withdrawn" and "A note beside a pick": the
