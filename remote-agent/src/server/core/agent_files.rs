@@ -962,7 +962,8 @@ mod tests {
                 panic!("another core holds the lock");
             };
             let ev = Loop::new().expect("the loop");
-            let mut core = Core::new(ev, temp.0.clone(), paths, lock, "test".into(), Identity::own()).expect("the core");
+            let usage = crate::server::core::usage::Usage::open(&temp.0, None, 0);
+            let mut core = Core::new(ev, temp.0.clone(), paths, lock, "test".into(), Identity::own(), usage).expect("the core");
             let held = HeldSession {
                 session: SESSION,
                 pid: 42,

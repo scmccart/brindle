@@ -403,13 +403,11 @@ impl AgentSession {
     /// by the core's shell at each start of an agent process
     /// (`SPAWN_AGENT`, `AGENT_RESTART`, and a restart the reducer asks
     /// for, such as a clear's).
-    #[cfg_attr(not(test), allow(dead_code, reason = "the core mints runs from agents-usage-ledger task 4.1"))]
     pub fn set_usage_run(&mut self, run: crate::usage::RunId) {
         self.usage.run = Some(run);
     }
 
     /// The run of the session's agent process, if one was set.
-    #[cfg_attr(not(test), allow(dead_code, reason = "the core mints runs from agents-usage-ledger task 4.1"))]
     pub fn usage_run(&self) -> Option<crate::usage::RunId> {
         self.usage.run
     }

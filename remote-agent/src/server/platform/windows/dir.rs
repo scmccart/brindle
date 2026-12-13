@@ -37,7 +37,6 @@ pub fn resolve_from_env() -> io::Result<PathBuf> {
 
 /// Where this user's durable state goes, without creating it:
 /// `%LOCALAPPDATA%\brindle\state`; `None` without it.
-#[cfg_attr(not(test), allow(dead_code, reason = "the core's ledger reads it from agents-usage-ledger task 4.1"))]
 pub fn state_directory() -> Option<PathBuf> {
     state_directory_from(std::env::var_os("LOCALAPPDATA"))
 }

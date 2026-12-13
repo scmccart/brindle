@@ -1113,6 +1113,14 @@ pub(super) fn offers_clear(protocol: u32) -> bool {
     protocol >= AGENT_PROTOCOL
 }
 
+/// Whether a connection that negotiated `protocol` is told the core takes
+/// `USAGE` (`WELCOME`'s `usage`, OpenSpec change `agents-usage-ledger`,
+/// decision 11): only on [`AGENT_PROTOCOL`] and later, by a core that
+/// `keeps` a ledger.
+pub(super) fn offers_usage(protocol: u32, keeps: bool) -> bool {
+    keeps && protocol >= AGENT_PROTOCOL
+}
+
 /// What [`attach_refusal`] and [`returning`] read of a session.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct SessionView<'a> {
@@ -2002,6 +2010,8 @@ mod tests {
     fn file_searches_are_offered_on_protocol_4_alone() {
         assert_eq!((1..=4).map(offers_file_search).collect::<Vec<_>>(), [false, false, false, true]);
         assert_eq!((1..=4).map(offers_dir_lookup).collect::<Vec<_>>(), [false, false, false, true]);
+        assert_eq!((1..=4).map(|protocol| offers_usage(protocol, true)).collect::<Vec<_>>(), [false, false, false, true]);
+        assert!(!offers_usage(4, false), "a core with no ledger offers none");
         assert_eq!((1..=4).map(offers_clear).collect::<Vec<_>>(), [false, false, false, true]);    }
 
     #[test]

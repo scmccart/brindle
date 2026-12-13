@@ -13,10 +13,6 @@ mod pty;
 mod server;
 #[cfg(test)]
 mod test_support;
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "the core holds, folds into and saves the ledger from agents-usage-ledger task 4.1")
-)]
 mod usage;
 
 use std::env;

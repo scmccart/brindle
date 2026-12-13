@@ -206,9 +206,7 @@ impl<L: EventLoop> Core<L> {
                 find_files: policy::offers_file_search(protocol),
                 find_dirs: policy::offers_dir_lookup(protocol),
                 clear: policy::offers_clear(protocol),
-                // Set once the core keeps a ledger (`agents-usage-ledger`
-                // task 4.1).
-                usage: false,
+                usage: policy::offers_usage(protocol, self.usage.keeps()),
             }),
         );
         let ClientOptions {
@@ -418,12 +416,12 @@ impl<L: EventLoop> Core<L> {
             ToCore::AgentReply(reply) => {
                 self.client_agent_command(client, AgentCommand::reply(reply))
             }
-            // Its `WELCOME` offers no ledger yet (`agents-usage-ledger`
-            // task 4.1), so a correct client doesn't send it.
-            ToCore::Usage(usage) => self.send_client(
-                client,
-                error(Some(usage.req), None, "this terminal server keeps no usage ledger"),
-            ),
+            // The ledger's totals, or why this host keeps none
+            // (`agents-usage-ledger`, decision 11).
+            ToCore::Usage(usage) => {
+                let answer = self.usage.answer(usage.req, usage.since);
+                self.send_client(client, answer);
+            }
         }
     }
 

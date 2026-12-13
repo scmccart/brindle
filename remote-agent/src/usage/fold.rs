@@ -249,6 +249,12 @@ impl Ledger {
         run
     }
 
+    /// A run a session already has (one adopted from its checkpoint): the
+    /// counter moves past it, so a run minted later is never the same.
+    pub fn note_run(&mut self, run: RunId) {
+        self.next_run = self.next_run.max(run.0.saturating_add(1));
+    }
+
     /// Folds `report` into the ledger on UTC day `day`, the day the shell
     /// read from the wall clock as it applied it.
     pub fn apply(&mut self, report: UsageReport, day: Day) -> Applied {
@@ -703,6 +709,20 @@ pub(super) mod tests {
         // The first run reporting its same total again adds nothing.
         ledger.apply(report("s1", first, None, usd(9_000_000)), DAY);
         assert_eq!(usd_of(&all_time(&ledger)), Some(14_000_000));
+    }
+
+    /// A run adopted from a checkpoint moves the counter past it; one
+    /// behind it changes nothing.
+    #[test]
+    fn a_noted_run_is_never_minted_again() {
+        let mut ledger = Ledger::default();
+        assert_eq!(ledger.new_run(), RunId(0));
+        ledger.note_run(RunId(7));
+        assert_eq!(ledger.new_run(), RunId(8));
+        ledger.note_run(RunId(2));
+        assert_eq!(ledger.new_run(), RunId(9));
+        ledger.note_run(RunId(u64::MAX));
+        assert_eq!(ledger.new_run(), RunId(u64::MAX));
     }
 
     /// Spec "Codex's rollout total": the turn's figures give way to the

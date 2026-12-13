@@ -28,8 +28,9 @@
 //! `agent_files.rs`: Codex's rollout, found within `dirs::DIR_ENTRIES`
 //! names and read at most 1 MiB from its end; and Copilot's event log,
 //! `agents-usage-copilot`, read forward from where the last read stopped,
-//! at most 64 MiB a read) take the same places ([`Finder::take_place`]),
-//! and wait for one when all are taken.
+//! at most 64 MiB a read; and Claude's transcript, `agents-usage-ledger`)
+//! take the same places ([`Finder::take_place`]), and wait for one when
+//! all are taken; so do the usage ledger's saves (`usage.rs`).
 
 use std::fs;
 use std::io::{self, Read};

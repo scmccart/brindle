@@ -89,6 +89,7 @@ pub struct RowKey {
 pub struct Nano(u64);
 
 impl Nano {
+    #[cfg(test)]
     pub const fn new(nano: u64) -> Nano {
         Nano(nano)
     }
