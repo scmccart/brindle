@@ -4,7 +4,11 @@
 //! elevated process's `run-elevated` for Administrators and SYSTEM only,
 //! held open while the role runs. It holds locks and logs; the pipes are
 //! named from it and protected on their own.
+//!
+//! The state directory (OpenSpec change `agents-usage-ledger`, design
+//! decision 2), for what outlives a reboot: `%LOCALAPPDATA%\brindle\state`.
 
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -29,6 +33,22 @@ pub fn resolve_from_env() -> io::Result<PathBuf> {
         std::env::var_os("LOCALAPPDATA"),
         win::is_elevated()?,
     )
+}
+
+/// Where this user's durable state goes, without creating it:
+/// `%LOCALAPPDATA%\brindle\state`; `None` without it.
+#[cfg_attr(not(test), allow(dead_code, reason = "the core's ledger reads it from agents-usage-ledger task 4.1"))]
+pub fn state_directory() -> Option<PathBuf> {
+    state_directory_from(std::env::var_os("LOCALAPPDATA"))
+}
+
+/// [`state_directory`] from `LOCALAPPDATA`'s value; an empty or relative
+/// one is as unset.
+fn state_directory_from(local_app_data: Option<OsString>) -> Option<PathBuf> {
+    local_app_data
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("brindle").join("state"))
 }
 
 /// Whether this process is elevated, read once: an elevated role opens its
@@ -226,6 +246,20 @@ mod tests {
     fn private(path: &Path) -> bool {
         let dacl = Dacl::of_path(path).unwrap();
         dacl.allows_only(&[&own_sid().unwrap(), SYSTEM_SID])
+    }
+
+    #[test]
+    fn the_state_directory_is_under_local_app_data() {
+        assert_eq!(
+            state_directory_from(Some(r"C:\Users\u\AppData\Local".into())),
+            Some(PathBuf::from(r"C:\Users\u\AppData\Local\brindle\state"))
+        );
+        // Unset, empty or relative is none.
+        assert_eq!(state_directory_from(None), None);
+        assert_eq!(state_directory_from(Some("".into())), None);
+        assert_eq!(state_directory_from(Some(r"AppData\Local".into())), None);
+        // This process's own is absolute, whatever its variables.
+        assert!(state_directory().is_none_or(|dir| dir.is_absolute() && dir.ends_with(r"brindle\state")));
     }
 
     #[test]
