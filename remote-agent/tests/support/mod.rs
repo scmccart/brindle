@@ -1199,6 +1199,7 @@ impl TestClient {
                 ToClient::Attachment(attachment) => attachment.req == req,
                 ToClient::AgentFiles(files) => files.req == req,
                 ToClient::Dirs(dirs) => dirs.req == req,
+                ToClient::UsageLedger(ledger) => ledger.req == req,
                 _ => false,
             };
             if matches {
@@ -1636,6 +1637,16 @@ impl TestClient {
             ToClient::Dirs(answer) => Ok(answer),
             ToClient::Error(error) => Err(error),
             other => panic!("expected DIRS or ERROR, got {other:?}"),
+        }
+    }
+
+    /// `USAGE`: the usage ledger's totals since UTC day `since` (days since
+    /// 1970-01-01), or for all time (OpenSpec change `agents-usage-ledger`).
+    pub fn usage(&mut self, since: Option<u32>) -> Result<client::UsageLedger, client::ErrorMessage> {
+        match self.request(|req| client::ToCore::Usage(client::Usage { req, since })) {
+            ToClient::UsageLedger(answer) => Ok(answer),
+            ToClient::Error(error) => Err(error),
+            other => panic!("expected USAGE_LEDGER or ERROR, got {other:?}"),
         }
     }
 

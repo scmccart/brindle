@@ -86,10 +86,14 @@ mod session_list;
 mod terminal_login;
 #[path = "agents/tool_content.rs"]
 mod tool_content;
+#[path = "agents/usage_claude.rs"]
+mod usage_claude;
 #[path = "agents/usage_codex.rs"]
 mod usage_codex;
 #[path = "agents/usage_copilot.rs"]
 mod usage_copilot;
+#[path = "agents/usage_ledger.rs"]
+mod usage_ledger;
 
 /// A fake agent run on a script, its output read line by line.
 struct Agent {

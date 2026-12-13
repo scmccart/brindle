@@ -4,10 +4,10 @@
 use super::*;
 
 /// A UUIDv7 ACP session id (2026-11-28 UTC), as codex-acp gives.
-const CODEX_SESSION: &str = "01a2238d-b7e9-7032-a977-e0b568f07971";
+pub(super) const CODEX_SESSION: &str = "01a2238d-b7e9-7032-a977-e0b568f07971";
 
 /// A detached `SPAWN_AGENT` of `script` with `CODEX_HOME` set to `home`.
-fn with_codex_home(script: &Path, home: &Path) -> client::SpawnAgent {
+pub(super) fn with_codex_home(script: &Path, home: &Path) -> client::SpawnAgent {
     let mut spawn = detached(script);
     spawn.env.insert("CODEX_HOME".into(), home.display().to_string());
     spawn
@@ -24,7 +24,7 @@ fn token_count(primary: u64, pad: usize) -> String {
 
 /// Appends `text` to session `session`'s rollout under Codex's home
 /// `home`, in its day folder, and gives the file.
-fn append_rollout(home: &Path, session: &str, text: &str) -> PathBuf {
+pub(super) fn append_rollout(home: &Path, session: &str, text: &str) -> PathBuf {
     let day = home.join("sessions").join("2026").join("11").join("28");
     std::fs::create_dir_all(&day).expect("the day folder");
     let path = day.join(format!("rollout-2026-11-28T14-06-59-{session}.jsonl"));
@@ -34,7 +34,7 @@ fn append_rollout(home: &Path, session: &str, text: &str) -> PathBuf {
 }
 
 /// What the conversation holds under `files.codex`, when anything.
-fn codex_files(log: &Transcript) -> Option<Value> {
+pub(super) fn codex_files(log: &Transcript) -> Option<Value> {
     log.conversation().and_then(|conversation| conversation.details.files.get("codex").cloned())
 }
 
