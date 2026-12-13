@@ -348,6 +348,10 @@ pub struct ChatModel {
     /// field key and option value (decision 10): rendered once with its
     /// draft, so the card draws them without rendering.
     previews: BTreeMap<EntryId, BTreeMap<(String, String), blocks::Rich>>,
+    /// Why the server refused a waiting question's last reply, by entry
+    /// (decision 11): shown beside its card's buttons until the next press
+    /// sends again, dropped with its draft.
+    reply_refusals: BTreeMap<EntryId, String>,
     /// The agent's own turn, as the transcript last had it (decision 14).
     agent_turn: AgentTurn,
     /// How the agent's own turn last ended, until a turn starts again:
@@ -447,6 +451,7 @@ impl ChatModel {
             clear: options::ClearProgress::None,
             drafts: BTreeMap::new(),
             previews: BTreeMap::new(),
+            reply_refusals: BTreeMap::new(),
             agent_turn: AgentTurn::Idle,
             agent_turn_end: None,
         }

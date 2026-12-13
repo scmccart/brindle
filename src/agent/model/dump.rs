@@ -667,7 +667,7 @@ impl ChatModel {
 
     /// A question's card lines (OpenSpec change `agents-form-elicitation`,
     /// task 4.4). While it waits: the `--- card` line (whether `Submit` is
-    /// enabled), a `--- field` line per field with its kind, flags, draft
+    /// enabled, and why its last reply was refused), a `--- field` line per field with its kind, flags, draft
     /// value and the problem shown, and a `--- preview` line per select
     /// showing one. Once it has its outcome: a `--- summary` line per
     /// answered field, or one saying how it ended.
@@ -690,7 +690,11 @@ impl ChatModel {
         }
         let Some(draft) = self.question_draft(id) else { return out };
         let submit = if self.question_submits(id) { "enabled" } else { "disabled" };
-        out.push_str(&format!("--- card entry={id} submit={submit}\n"));
+        out.push_str(&format!("--- card entry={id} submit={submit}"));
+        if let Some(why) = self.question_refusal(id) {
+            out.push_str(&format!(" refused={why:?}"));
+        }
+        out.push('\n');
         let problems = self.question_problems(id);
         for field in &form.fields {
             let kind = match &field.kind {
@@ -1119,6 +1123,12 @@ mod tests {
         .join("\n");
         assert!(dump.contains(&card), "{dump}");
         assert!(!dump.contains("s3cret"), "a secret never shows: {dump}");
+
+        // A refused reply's reason is on the card's line.
+        zone.model.sent(7, super::super::ledger::Sent::Reply(EntryId(2)));
+        zone.model.replied(7, Err(crate::server::agent::ReplyError::Failed("question 2: no".into())));
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        assert!(dump.contains("--- card entry=2 submit=disabled refused=\"question 2: no\"\n"), "{dump}");
 
         let values = BTreeMap::from([
             ("size".to_string(), FormValue::Text("l".into())),

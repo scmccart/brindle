@@ -271,6 +271,31 @@ fn a_focused_question_control_is_revealed_and_given_back() {
     assert!(!f.calls().iter().any(|call| matches!(call, Call::Reply(..))), "nothing answered");
 }
 
+/// Decision 11: a refused reply's reason shows beside the card's buttons,
+/// not beside the prompt input, and goes when a press sends again.
+#[test]
+fn a_refused_reply_shows_its_reason_beside_the_cards_buttons() {
+    let mut f = Fixture::active();
+    f.feed(&[ready(), added(1, user("hi")), working(), said(), added(3, ask(None, vec![db()]))]);
+    assert!(f.cx.debug_bounds("field-error").is_none());
+    let skip = f.question_handle(3, QuestionPart::Skip).expect("Skip");
+    f.focus(&skip);
+    f.cx.simulate_keystrokes("enter");
+    f.settle();
+    assert_eq!(f.calls(), [Call::Reply(3, Reply::Skip)]);
+    let why = "session 8: question 3 can't be answered now";
+    f.zone.sink.reply(1, Err(crate::server::agent::ReplyError::Failed(why.into())));
+    f.settle();
+    let error = f.cx.debug_bounds("field-error").expect("the reason is drawn");
+    let card = f.cx.debug_bounds("agent-question 3").expect("the card");
+    assert!(card.contains(&error.center()), "in the card: {error:?} in {card:?}");
+    assert_eq!(f.reason(), None, "not beside the prompt input");
+    f.view.read_with(f.cx, |view, cx| assert_eq!(view.agent.read(cx).model().question_refusal(EntryId(3)), Some(why)));
+    f.cx.simulate_keystrokes("enter");
+    f.settle();
+    assert!(f.cx.debug_bounds("field-error").is_none(), "sent again");
+}
+
 /// The spec's "Answered", "Withdrawn" and "Turn stopped": an answered
 /// question is a summary row, its call's line shown again; each ending's
 /// words.

@@ -539,10 +539,13 @@ pub(super) fn card(view: &WeakEntity<AgentView>, this: &AgentView, entry: EntryI
         .on_click(move |_, _, cx| {
             submitter.update(cx, |view, cx| view.reply(entry, true, cx)).ok();
         });
+    // A refused reply's reason, beside the buttons (decision 11).
+    let refused = model.question_refusal(entry).map(|why| FieldError::new(why.to_string()));
     let buttons = Field::new()
         .orientation(FieldOrientation::Horizontal)
         .child(skip.hit_target(name(QuestionPart::Skip)))
-        .child(submit.hit_target(name(QuestionPart::Submit)));
+        .child(submit.hit_target(name(QuestionPart::Submit)))
+        .children(refused);
     let set = FieldSet::new(("agent-question", entry.0 as usize))
         .name(message.clone())
         .child(FieldLegend::new(message.clone()))

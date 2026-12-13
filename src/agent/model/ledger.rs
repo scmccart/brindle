@@ -546,8 +546,14 @@ impl ChatModel {
                 self.refusal = Some(why);
                 Replied::Nothing
             }
-            (Sent::Resend | Sent::Unqueue | Sent::Answer(_) | Sent::Reply(_), Err(why)) => {
+            (Sent::Resend | Sent::Unqueue | Sent::Answer(_), Err(why)) => {
                 self.refusal = Some(why);
+                Replied::Nothing
+            }
+            // Beside the question's card while it waits (OpenSpec change
+            // `agents-form-elicitation`, decision 11).
+            (Sent::Reply(entry), Err(why)) => {
+                self.reply_refused(entry, why);
                 Replied::Nothing
             }
             // The draft is the person's: neither answer touches it.

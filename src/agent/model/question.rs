@@ -453,6 +453,7 @@ impl ChatModel {
         let waiting = &self.facts.questions;
         self.drafts.retain(|id, _| waiting.contains_key(id));
         self.previews.retain(|id, _| waiting.contains_key(id));
+        self.reply_refusals.retain(|id, _| waiting.contains_key(id));
         let new: Vec<EntryId> = waiting.keys().filter(|id| !self.drafts.contains_key(id)).copied().collect();
         for id in new {
             if let Some(Entry::Question { form, .. }) = self.held(id) {
@@ -564,12 +565,34 @@ impl ChatModel {
             return None;
         }
         let form = self.waiting(entry).map(|(form, _)| form.clone())?;
-        if !submit {
-            return Some(QuestionReply::Skip);
+        let reply = if submit {
+            let draft = self.drafts.get_mut(&entry)?;
+            draft.submitted = true;
+            can_submit(&form, draft).then(|| QuestionReply::Submit(values(&form, draft)))?
+        } else {
+            QuestionReply::Skip
+        };
+        // Sent again: the last refusal's reason goes.
+        self.reply_refusals.remove(&entry);
+        Some(reply)
+    }
+
+    /// The server refused the reply to question `entry` for `why` (decision
+    /// 11): said beside its card's buttons while it still waits, else
+    /// beside the prompt input, as any refused request is, since no card
+    /// is left to say it.
+    pub(super) fn reply_refused(&mut self, entry: EntryId, why: String) {
+        if self.waiting(entry).is_some() {
+            self.reply_refusals.insert(entry, why);
+        } else {
+            self.refusal = Some(why);
         }
-        let draft = self.drafts.get_mut(&entry)?;
-        draft.submitted = true;
-        can_submit(&form, draft).then(|| QuestionReply::Submit(values(&form, draft)))
+    }
+
+    /// Why the server refused waiting question `entry`'s last reply, shown
+    /// beside its card's buttons.
+    pub fn question_refusal(&self, entry: EntryId) -> Option<&str> {
+        self.reply_refusals.get(&entry).map(String::as_str)
     }
 
     /// What answered question `entry`'s row reads; none while it waits.
@@ -878,6 +901,38 @@ mod tests {
         assert_eq!(zone.model.question_reply(EntryId(9), false), None, "no such question");
         zone.model.set_link(super::super::Link::Reconnecting);
         assert_eq!(zone.model.question_reply(EntryId(1), false), None, "the link is down");
+    }
+
+    /// Decision 11: a refused reply's reason is the waiting question's,
+    /// beside its card, not the prompt input's; the next press that sends
+    /// clears it, and it goes with the question's outcome. A refusal for a
+    /// question no longer waiting is the prompt input's, as any request's.
+    #[test]
+    fn a_refused_reply_is_said_beside_its_card() {
+        use super::super::harness::*;
+        use super::super::ledger::Sent;
+        use crate::server::agent::ReplyError;
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, question(None, "Which size?")), added(2, question(None, "Again?"))]);
+        let why = "session 8: question 1: field `size` is required";
+        zone.model.sent(7, Sent::Reply(EntryId(1)));
+        zone.model.replied(7, Err(ReplyError::Failed(why.into())));
+        assert_eq!(zone.model.question_refusal(EntryId(1)), Some(why));
+        assert_eq!(zone.model.question_refusal(EntryId(2)), None, "its own question's");
+        assert_eq!(zone.model.refusal(), None, "not beside the prompt input");
+        zone.model.edit_question(EntryId(1), "size", FieldEdit::Picked("l".into()));
+        assert_eq!(zone.model.question_refusal(EntryId(1)), Some(why), "kept until it sends again");
+        assert!(zone.model.question_reply(EntryId(1), true).is_some());
+        assert_eq!(zone.model.question_refusal(EntryId(1)), None, "sent again");
+
+        zone.model.sent(8, Sent::Reply(EntryId(1)));
+        zone.model.replied(8, Err(ReplyError::Failed("again".into())));
+        zone.feed(&[replied(1, QuestionOutcome::Skipped)]);
+        assert_eq!(zone.model.question_refusal(EntryId(1)), None, "gone with its outcome");
+        assert!(zone.model.reply_refusals.is_empty());
+        zone.model.sent(9, Sent::Reply(EntryId(1)));
+        zone.model.replied(9, Err(ReplyError::Failed("session 8: question 1 was already answered".into())));
+        assert_eq!(zone.model.refusal(), Some("session 8: question 1 was already answered"), "no card left to say it");
     }
 
     /// Decision 9's `Facts`: a waiting question stands in for the tool call
