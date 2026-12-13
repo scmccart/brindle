@@ -2029,6 +2029,13 @@ impl Connection {
                     None => {}
                 }
             }
+            // No request waits for one yet (`agents-usage-ledger` task 5.1).
+            ToClient::UsageLedger(ledger) => {
+                let pending = self.state.lock().requests.remove(&ledger.req);
+                if let Some(pending) = pending {
+                    pending.waiting.fail("answered with USAGE_LEDGER".into());
+                }
+            }
             ToClient::Sessions(sessions) if self.state.lock().list.is_none_or(|listing| listing.req != sessions.req) => {
                 let pending = self.state.lock().requests.remove(&sessions.req);
                 match pending.map(|pending| pending.waiting) {
@@ -2732,7 +2739,8 @@ impl Connection {
             | ToCore::AgentDismissPlan(client::AgentDismissPlan { req, .. })
             | ToCore::AgentRetry(client::AgentRetry { req, .. })
             | ToCore::AgentClear(client::AgentClear { req, .. })
-            | ToCore::AgentReply(client::AgentReply { req, .. }) => Some(*req),
+            | ToCore::AgentReply(client::AgentReply { req, .. })
+            | ToCore::Usage(client::Usage { req, .. }) => Some(*req),
             // No request id the link has to keep: no answer, or one the
             // management requests wait for themselves.
             ToCore::Hello(_)
@@ -3099,6 +3107,7 @@ fn session_of(message: &ToCore) -> Option<(SessionId, &'static str)> {
         | ToCore::AgentRetry(_)
         | ToCore::AgentClear(_)
         | ToCore::AgentReply(_)
+        | ToCore::Usage(_)
         | ToCore::Hello(_)
         | ToCore::Spawn(_)
         | ToCore::Attach(_)
@@ -3856,6 +3865,7 @@ pub(super) mod fake {
                         find_files: false,
                         find_dirs: false,
                         clear: false,
+                        usage: false,
                     };
                     far.send(ToClient::Welcome(welcome));
                     welcomed = true;
@@ -4647,6 +4657,7 @@ mod tests {
             find_files,
             find_dirs: false,
             clear: false,
+            usage: false,
         };
         assert_eq!(Negotiated::of(&welcome(true)), Negotiated { protocol: 4, find_files: true, find_dirs: false, clear: false });
         assert_eq!(Negotiated::of(&welcome(false)), Negotiated::on(4));

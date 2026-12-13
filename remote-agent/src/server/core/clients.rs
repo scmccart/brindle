@@ -206,6 +206,9 @@ impl<L: EventLoop> Core<L> {
                 find_files: policy::offers_file_search(protocol),
                 find_dirs: policy::offers_dir_lookup(protocol),
                 clear: policy::offers_clear(protocol),
+                // Set once the core keeps a ledger (`agents-usage-ledger`
+                // task 4.1).
+                usage: false,
             }),
         );
         let ClientOptions {
@@ -415,6 +418,12 @@ impl<L: EventLoop> Core<L> {
             ToCore::AgentReply(reply) => {
                 self.client_agent_command(client, AgentCommand::reply(reply))
             }
+            // Its `WELCOME` offers no ledger yet (`agents-usage-ledger`
+            // task 4.1), so a correct client doesn't send it.
+            ToCore::Usage(usage) => self.send_client(
+                client,
+                error(Some(usage.req), None, "this terminal server keeps no usage ledger"),
+            ),
         }
     }
 
@@ -591,6 +600,7 @@ pub(super) fn unsendable(message: &ToClient, failure: &io::Error) -> ToClient {
         ToClient::Attachment(m) => (Some(m.req), Some(m.session)),
         ToClient::AgentFiles(m) => (Some(m.req), Some(m.session)),
         ToClient::Dirs(m) => (Some(m.req), None),
+        ToClient::UsageLedger(m) => (Some(m.req), None),
     };
     error(req, session, unsendable_text(message, failure))
 }
@@ -614,6 +624,7 @@ fn unsendable_text(message: &ToClient, failure: &io::Error) -> String {
         ToClient::Attachment(_) => "attached text",
         ToClient::AgentFiles(_) => "list of files",
         ToClient::Dirs(_) => "list of directories",
+        ToClient::UsageLedger(_) => "usage ledger",
     };
     format!("the terminal server couldn't send its {what}: {failure}")
 }

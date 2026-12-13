@@ -939,6 +939,8 @@ pub(super) enum AgentRequest {
     Clear,
     /// `AGENT_REPLY` (OpenSpec change `agents-form-elicitation`).
     Reply,
+    /// `USAGE` (OpenSpec change `agents-usage-ledger`).
+    Usage,
 }
 
 impl AgentRequest {
@@ -967,6 +969,7 @@ impl AgentRequest {
             Self::Retry => "AGENT_RETRY",
             Self::Clear => "AGENT_CLEAR",
             Self::Reply => "AGENT_REPLY",
+            Self::Usage => "USAGE",
         }
     }
 }
@@ -1083,6 +1086,7 @@ pub(super) fn agent_request(message: &ToCore) -> Option<Gated> {
         ToCore::AgentReply(reply) => {
             gated(AgentRequest::Reply, Some(reply.req), Some(reply.session))
         }
+        ToCore::Usage(usage) => gated(AgentRequest::Usage, Some(usage.req), None),
     }
 }
 
@@ -1981,6 +1985,7 @@ mod tests {
             (AgentRequest::Retry, "AGENT_RETRY needs client protocol 4"),
             (AgentRequest::Clear, "AGENT_CLEAR needs client protocol 4"),
             (AgentRequest::Reply, "AGENT_REPLY needs client protocol 4"),
+            (AgentRequest::Usage, "USAGE needs client protocol 4"),
         ];
         for (request, text) in cases {
             for protocol in 1..AGENT_PROTOCOL {
@@ -2073,6 +2078,7 @@ mod tests {
                 Some(5),
                 None,
             ),
+            (ToCore::Usage(client::Usage { req: 5, since: None }), AgentRequest::Usage, Some(5), None),
             (
                 ToCore::AgentCancel(SessionRef { session: 9 }),
                 AgentRequest::Cancel,

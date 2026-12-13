@@ -604,6 +604,44 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
             client::MSG_AGENT_REPLY,
             format!(r#"{{"req":1,"session":1,"entry":1,"reply":{{"action":"submit","values":{value}}}}}"#),
         ));
+        // Usage (`agents-usage-ledger`).
+        cases.push((client::MSG_USAGE, format!(r#"{{"req":{value},"since":{value}}}"#)));
+        cases.push((
+            client::MSG_USAGE_LEDGER,
+            format!(
+                r#"{{"req":{value},"rows":{value},"limits":{value},"conversations":{value},"more":{value},"kept_aside":{value},"unsaved":{value}}}"#
+            ),
+        ));
+        cases.push((
+            client::MSG_USAGE_LEDGER,
+            format!(
+                r#"{{"req":1,"rows":[{{"profile":{value},"agent":{value},"title":{value},"model":{value},"figures":{value}}}]}}"#
+            ),
+        ));
+        cases.push((
+            client::MSG_USAGE_LEDGER,
+            format!(
+                r#"{{"req":1,"rows":[{{"agent":"a","figures":{{"input":{value},"thinking":{value},"credits_nano":{value},"cost":{value}}}}}]}}"#
+            ),
+        ));
+        cases.push((
+            client::MSG_USAGE_LEDGER,
+            format!(r#"{{"req":1,"rows":[{{"agent":"a","figures":{{"cost":{{"USD":{value}}}}}}}]}}"#),
+        ));
+        cases.push((
+            client::MSG_USAGE_LEDGER,
+            format!(
+                r#"{{"req":1,"limits":[{{"profile":{value},"agent":{value},"source":{value},"reported_at":{value},"value":{value}}}]}}"#
+            ),
+        ));
+        cases.push((
+            client::MSG_USAGE_LEDGER,
+            format!(r#"{{"req":1,"more":{{"rows":{value},"figures":{value}}}}}"#),
+        ));
+        cases.push((
+            client::MSG_WELCOME,
+            format!(r#"{{"protocol":4,"core_version":"v","pid":1,"usage":{value}}}"#),
+        ));
     }
     // A value of `suggestions` other than `on` and `off` is refused, as is
     // a reply with no action, an unknown one, or a submit without values.
