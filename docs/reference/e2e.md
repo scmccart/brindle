@@ -150,6 +150,7 @@ what a press on each element does is a view or `Workspace` test.
 `agent-pointer-links`: links opened by a ctrl-press through a recording `BRINDLE_LINK_OPENER`, none by a plain press, and the `mailto:` link's confirmation closed by Cancel, the backdrop and enter,
 then opened.
 `agent-pointer-turn`: two agent zones' permission requests answered and their turns stopped by name (`@1/stop`, `@stop`).
+`agent-question-answered` (OpenSpec change `agents-form-elicitation`): the fake agent's form (a single-select with previews and an `Other` answer, a required text field and a boolean) answered by presses on its card's controls (`@question:2:option:question_0=tracing`, `@question:2:note:question_0`, `@question:2:field:name`, `@question:2:submit`) and `--key`s typed into its inputs, the agent's `expect-response` reading the `accept`; `agent-question-withdrawn`: a form outliving its turn, withdrawn by the agent's `$/cancel_request` once the next prompt reaches it, its row reading `no-longer-needed`.
 `windows-agent-pointer` (`win.rs`): a copy pasted, a link's confirmation and a permission's option, on Windows.
 
 ## Waits

@@ -58,8 +58,8 @@ Before starting:
 
 ## 6. End to end and manual checks
 
-- [ ] 6.1 Add the e2e case `agent_question_answered` (`tests/e2e/cases/agent.rs`): the fake agent's script sends a form with a single-select with previews and an `Other`, a required text field and a boolean; the case answers with `--key` and `--click @NAME`, the script gates on the `accept` it expects, and `--dump-screen-after` shows the summary. Verify it passes under `scripts/with-xvfb` inside `systemd-run --user --scope`.
-- [ ] 6.2 Add the e2e case `agent_question_withdrawn`: the script sends `$/cancel_request` for its waiting form, and the dump shows `No longer needed`. Verify as 6.1.
+- [x] 6.1 Add the e2e case `agent_question_answered` (`tests/e2e/cases/agent.rs`): the fake agent's script sends a form with a single-select with previews and an `Other`, a required text field and a boolean; the case answers with `--key` and `--click @NAME`, the script gates on the `accept` it expects, and `--dump-screen-after` shows the summary. Verify it passes under `scripts/with-xvfb` inside `systemd-run --user --scope`.
+- [x] 6.2 Add the e2e case `agent_question_withdrawn`: the script sends `$/cancel_request` for its waiting form, and the dump shows `No longer needed`. Verify as 6.1.
 - [ ] 6.3 Add the manual checks to `docs/manual-checks/README.md` (IME in a text field and in `Other`, escape during a composition, a real pointer on rows, checkboxes and `Other`, Orca reading fields and errors) with a throwaway script that plays the fake agent's form. Verify by running the script once on a desktop the user has said is free, or handing it to the user.
 
 ## 7. Integration

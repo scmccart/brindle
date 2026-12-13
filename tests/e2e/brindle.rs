@@ -1017,7 +1017,7 @@ pub struct Grid {
 }
 
 /// The first words of an agent zone's dump lines ([`Dump::agent`]).
-const AGENT_LINES: [&str; 30] = [
+const AGENT_LINES: [&str; 34] = [
     "agent ",
     "startup ",
     "pending-option ",
@@ -1043,6 +1043,12 @@ const AGENT_LINES: [&str; 30] = [
     "hunk ",
     "location ",
     "raw ",
+    // A question's card and its summary (OpenSpec change
+    // `agents-form-elicitation`).
+    "card ",
+    "field ",
+    "preview ",
+    "summary ",
     "working ",
     "queued ",
     "notices-hidden ",
@@ -1153,8 +1159,9 @@ pub struct Dump {
     /// (`--- dump-when timeout "TEXT"`).
     pub dump_when_timeouts: Vec<String>,
     /// An active agent zone's block (`--- agent …`, `--- note …`, `--- entry …`,
-    /// `--- queued …`, `--- conversation …`, `--- prompt …`), in place of a
-    /// screen: one line each without the `--- `.
+    /// a question's `--- card …` and `--- summary …`, `--- queued …`,
+    /// `--- conversation …`, `--- prompt …`), in place of a screen: one line
+    /// each without the `--- `.
     pub agent: Vec<String>,
     /// The completion list's rows after `--- completion …`, in order, in
     /// the palette rows' form (OpenSpec change `agents-commands`).
