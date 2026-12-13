@@ -101,6 +101,9 @@ impl Step<'_> {
         }
         let omitted = merge(&mut next.details.usage, rest);
         next.details.omitted = next.details.omitted.saturating_add(omitted);
+        // The cost and Claude's limits for the ledger
+        // (`agents-usage-ledger`, decision 6), when they changed.
+        self.report_usage_update(&current, &next);
         self.renamed(current, next);
     }
 

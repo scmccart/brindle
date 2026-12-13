@@ -100,6 +100,7 @@ mod terminals;
 mod text;
 mod tools;
 mod turn;
+mod usage;
 
 #[cfg(test)]
 mod harness;
@@ -112,6 +113,7 @@ pub use login::{AfterLogin, Login};
 pub use terminals::{COMMAND_COLS, COMMAND_ROWS, CommandEvent, TerminalOp};
 pub(in crate::acp) use terminals::{Offer, Terminal, Terminals, env_len};
 pub use tools::{MAX_OPEN_OUTPUTS, OpenOutput};
+pub(in crate::acp) use usage::UsageFacts;
 pub(super) use tools::{ToolBook, tool_index};
 
 #[cfg(test)]
@@ -315,6 +317,11 @@ pub struct AgentSession {
     /// nothing new, so it isn't counted or sent again. Memory only: a new
     /// core counts it once more.
     pub(super) files_omitted: BTreeMap<Source, u64>,
+    /// What the usage ledger's reports name (OpenSpec change
+    /// `agents-usage-ledger`, decisions 4 and 6): the agent process's run,
+    /// the agent's name and title, and whether the conversation was
+    /// continued. Checkpointed.
+    pub(super) usage: UsageFacts,
 }
 
 /// Where a source keeps its files for an agent
@@ -387,7 +394,24 @@ impl AgentSession {
             files_source: None,
             files_home: None,
             files_omitted: BTreeMap::new(),
+            usage: UsageFacts::default(),
         }
+    }
+
+    /// The run of the agent process now starting (OpenSpec change
+    /// `agents-usage-ledger`, decision 4), from the ledger's counter: set
+    /// by the core's shell at each start of an agent process
+    /// (`SPAWN_AGENT`, `AGENT_RESTART`, and a restart the reducer asks
+    /// for, such as a clear's).
+    #[cfg_attr(not(test), allow(dead_code, reason = "the core mints runs from agents-usage-ledger task 4.1"))]
+    pub fn set_usage_run(&mut self, run: crate::usage::RunId) {
+        self.usage.run = Some(run);
+    }
+
+    /// The run of the session's agent process, if one was set.
+    #[cfg_attr(not(test), allow(dead_code, reason = "the core mints runs from agents-usage-ledger task 4.1"))]
+    pub fn usage_run(&self) -> Option<crate::usage::RunId> {
+        self.usage.run
     }
 
     /// Where each source keeps its files for this agent, as the core's
@@ -951,11 +975,15 @@ pub struct Output {
     /// `agents-usage-codex`, decision 4): asked when the session becomes
     /// ready and at each turn's end, for an agent whose files are read.
     pub read: Option<ReadRequest>,
+    /// What the agent reported for the usage ledger, in order (OpenSpec
+    /// change `agents-usage-ledger`, decision 6), for the core's shell to
+    /// fold with the session's profile and the wall clock's day.
+    pub usage: Vec<crate::usage::UsageReport>,
 }
 
 impl Output {
-    /// This output and then `later`'s, as one: the events and stdin
-    /// appended, the later reply, wake, list answer and read (the earlier
+    /// This output and then `later`'s, as one: the events, stdin,
+    /// terminal operations and usage reports appended, the later reply, wake, list answer and read (the earlier
     /// reply, list answer and read when the later has none), the
     /// checkpoint by [`Moment::wins`], and a hang-up from either.
     pub fn then(self, later: Output) -> Output {
@@ -969,11 +997,13 @@ impl Output {
             listed,
             terminals,
             read,
+            usage,
         } = later;
         let mut both = self;
         both.events.extend(events);
         both.stdin.extend(stdin);
         both.terminals.extend(terminals);
+        both.usage.extend(usage);
         Output {
             reply: reply.or(both.reply),
             checkpoint: Moment::wins(both.checkpoint, checkpoint),
@@ -1059,6 +1089,7 @@ impl Step<'_> {
             // agent gets.
             self.out.stdin.clear();
             self.out.read = None;
+            self.out.usage.clear();
             self.fail(&reason);
         }
         self.trim();
@@ -5109,6 +5140,16 @@ mod tests {
         assert_eq!(Moment::wins(None, None), None);
     }
 
+    fn limits_report(agent: &str) -> crate::usage::UsageReport {
+        crate::usage::UsageReport::Limits(crate::usage::LimitsReport {
+            profile: None,
+            agent: agent.into(),
+            source: crate::usage::LimitSource::Claude,
+            value: Value::Null,
+            reported_at: 0,
+        })
+    }
+
     #[test]
     fn then_keeps_the_later_reply_and_wake() {
         let now = Instant::now();
@@ -5132,6 +5173,7 @@ mod tests {
                 source: Source::Codex,
                 session: "s1".into(),
             }),
+            usage: vec![limits_report("one")],
         };
         let later = Output {
             events: vec![Event::Turn {
@@ -5147,9 +5189,11 @@ mod tests {
                 terminal: "brindle-2".into(),
             }],
             read: None,
+            usage: vec![limits_report("two")],
         };
         let both = earlier.clone().then(later);
         assert_eq!(both.read, earlier.read, "the earlier read, the later asking none");
+        assert_eq!(both.usage, [limits_report("one"), limits_report("two")], "both outputs' reports, in order");
         assert_eq!(both.events.len(), 2);
         assert_eq!(both.terminals.len(), 2, "both outputs' terminal ops, in order");
         assert_eq!(both.stdin, b"one\ntwo\n");

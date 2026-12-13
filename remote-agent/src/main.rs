@@ -15,7 +15,7 @@ mod server;
 mod test_support;
 #[cfg_attr(
     not(test),
-    allow(dead_code, reason = "the reducer and the core use it from agents-usage-ledger tasks 2.4 and 4.1")
+    allow(dead_code, reason = "the core holds, folds into and saves the ledger from agents-usage-ledger task 4.1")
 )]
 mod usage;
 

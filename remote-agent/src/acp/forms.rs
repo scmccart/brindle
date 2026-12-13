@@ -440,11 +440,41 @@ pub struct CompactionForm {
 }
 
 /// A prompt's answer (`agents-air-extensions`, decision 7): its stop
-/// reason, and the AIR failure record it carries, if any.
+/// reason, the AIR failure record it carries, if any, and the usage it
+/// reports (`agents-usage-ledger`, decision 6).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Answered {
     pub stop: StopReason,
     pub failure: AirRecord<FailureRecord>,
+    pub usage: AnswerUsage,
+}
+
+/// The most models of an answer's `_meta.quota.model_usage` kept; the rest
+/// are counted in [`AnswerUsage::odd`].
+pub const MAX_ANSWER_MODELS: usize = 16;
+
+/// Tokens an agent reported, each a non-negative whole number as sent, or
+/// absent: absent is not zero (`types R7`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Tokens {
+    pub input: Option<u64>,
+    pub output: Option<u64>,
+    pub cache_read: Option<u64>,
+    pub cache_write: Option<u64>,
+    pub thinking: Option<u64>,
+}
+
+/// The usage a prompt's answer reports (`agents-usage-ledger`, decision
+/// 6): its `usage` (`None` when the answer has none), the turn's tokens
+/// per model from `_meta.quota.model_usage` (empty when it has none), and
+/// how many fields were there but not readable (a token count that isn't
+/// a non-negative whole number, a model entry without a model). Not yet
+/// bounded or cleaned.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AnswerUsage {
+    pub tokens: Option<Tokens>,
+    pub models: Vec<(String, Tokens)>,
+    pub odd: u64,
 }
 
 /// What an update says of one of the agent's plans.

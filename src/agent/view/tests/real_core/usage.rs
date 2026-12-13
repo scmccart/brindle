@@ -238,7 +238,7 @@ fn copilot_credits_show_in_the_cost_row() {
     );
     let info = line(&dump, "--- session-info ").unwrap_or_default();
     assert!(
-        info.contains("files={\"copilot\":{\"cost\":1.33,\"credits_nano\":1250000000,\"records\":2,\"status\":\"complete\",\"timestamp\":\"2026-12-11T14:40:04.786Z\"}}"),
+        info.contains("files={\"copilot\":{\"cost\":1.33,\"credits_nano\":1250000000,\"model\":\"mai-code-2-flash\",\"records\":2,\"status\":\"complete\",\"timestamp\":\"2026-12-11T14:40:04.786Z\"}}"),
         "{dump}"
     );
 

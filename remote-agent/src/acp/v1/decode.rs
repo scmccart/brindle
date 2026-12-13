@@ -86,6 +86,7 @@ use brindle_transcript::Continuation;
 use brindle_transcript::{ItemStatus, Plan, PlanBody, PlanItem, Priority};
 use brindle_transcript::{Choice, FieldKind, TextFormat};
 use crate::acp::forms::PlanChange;
+use crate::acp::forms::{AnswerUsage, MAX_ANSWER_MODELS, Tokens};
 use crate::acp::forms::{Activity, AskedForm, AskedProperty, Elicitation, KnownProperty};
 
 pub fn request_kind(method: &str) -> RequestKind {
@@ -637,7 +638,76 @@ pub fn prompt_result(result: &Value) -> Result<Answered, BadParams> {
         },
     };
     let failure = result.get("_meta").map_or(AirRecord::Absent, air::session_failure);
-    Ok(Answered { stop, failure })
+    let usage = answer_usage(result);
+    Ok(Answered { stop, failure, usage })
+}
+
+/// A prompt answer's `usage` and `_meta.quota.model_usage`
+/// (`agents-usage-ledger`, decision 6), tolerant per field: a field that
+/// isn't a non-negative whole number is absent and counted in `odd`, and
+/// so is a `usage` that isn't an object or a model entry without a model
+/// name and a `token_count` object; an answer without either reports
+/// none (`railway R5`). ACP's `usage` names `cachedReadTokens`,
+/// `cachedWriteTokens` and `thoughtTokens`; the adapters' `token_count`
+/// names `cachedInputTokens`, `reasoningOutputTokens`, and the cache
+/// write `cachedWriteTokens` (Claude's) or `cacheWriteInputTokens`
+/// (Codex's).
+fn answer_usage(result: &Value) -> AnswerUsage {
+    let mut odd = 0u64;
+    let tokens = match result.get("usage") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(usage)) => Some(Tokens {
+            input: count(usage, &["inputTokens"], &mut odd),
+            output: count(usage, &["outputTokens"], &mut odd),
+            cache_read: count(usage, &["cachedReadTokens"], &mut odd),
+            cache_write: count(usage, &["cachedWriteTokens"], &mut odd),
+            thinking: count(usage, &["thoughtTokens"], &mut odd),
+        }),
+        Some(Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_)) => {
+            odd += 1;
+            None
+        }
+    };
+    let mut models = Vec::new();
+    let listed = result.get("_meta").and_then(|meta| meta.get("quota")).and_then(|quota| quota.get("model_usage"));
+    match listed {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(entries)) => {
+            for entry in entries {
+                let model = entry.get("model").and_then(Value::as_str);
+                let Some((model, Value::Object(counts))) = model.zip(entry.get("token_count")) else {
+                    odd += 1;
+                    continue;
+                };
+                if models.len() == MAX_ANSWER_MODELS {
+                    odd += 1;
+                    continue;
+                }
+                let tokens = Tokens {
+                    input: count(counts, &["inputTokens"], &mut odd),
+                    output: count(counts, &["outputTokens"], &mut odd),
+                    cache_read: count(counts, &["cachedInputTokens"], &mut odd),
+                    cache_write: count(counts, &["cachedWriteTokens", "cacheWriteInputTokens"], &mut odd),
+                    thinking: count(counts, &["reasoningOutputTokens"], &mut odd),
+                };
+                models.push((model.to_owned(), tokens));
+            }
+        }
+        Some(Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Object(_)) => odd += 1,
+    }
+    AnswerUsage { tokens, models, odd }
+}
+
+/// The first of `keys` present in `object`, when it is a non-negative
+/// whole number; `null` is absent, and one of another type is absent and
+/// counted in `odd`.
+fn count(object: &Map<String, Value>, keys: &[&str], odd: &mut u64) -> Option<u64> {
+    let value = keys.iter().find_map(|key| object.get(*key)).filter(|value| !value.is_null())?;
+    let read = value.as_u64();
+    if read.is_none() {
+        *odd += 1;
+    }
+    read
 }
 
 pub fn session_update(mut params: Value) -> Result<SessionUpdate, BadParams> {
@@ -2199,9 +2269,97 @@ mod tests {
             Ok(Answered {
                 stop: StopReason::Cancelled,
                 failure: AirRecord::Absent,
+                usage: AnswerUsage::default(),
             })
         );
         assert!(prompt_result(&json!({})).is_err());
+    }
+
+    /// The `session/prompt` answer to request `id` in a captured log.
+    fn captured_answer(log: &str, id: u64) -> Value {
+        log.lines()
+            .filter_map(|line| line.strip_prefix("a>c\t"))
+            .filter_map(|json| serde_json::from_str::<Value>(json).ok())
+            .find(|message| message["id"] == json!(id) && message["result"].get("stopReason").is_some())
+            .map(|message| message["result"].clone())
+            .expect("the prompt's answer")
+    }
+
+    fn tokens(input: u64, output: u64, cache_read: u64, cache_write: u64, thinking: Option<u64>) -> Tokens {
+        Tokens {
+            input: Some(input),
+            output: Some(output),
+            cache_read: Some(cache_read),
+            cache_write: Some(cache_write),
+            thinking,
+        }
+    }
+
+    /// `agents-usage-ledger` decision 6: Claude's answer, its `usage` and
+    /// the turn's tokens per model, the background model beside the main
+    /// one, under Claude's cache-write key.
+    #[test]
+    fn claudes_answer_reports_its_usage_and_each_models() {
+        const LOG: &str = include_str!("../../../tests/fixtures/acp/claude-agent-acp-0.113.0-usage-cost.log");
+        let usage = prompt_result(&captured_answer(LOG, 3)).unwrap().usage;
+        assert_eq!(usage.tokens, Some(tokens(2, 4, 18047, 25608, None)));
+        assert_eq!(
+            usage.models,
+            [
+                ("claude-haiku-5-5".to_owned(), tokens(1179, 16, 0, 0, Some(0))),
+                ("claude-sonnet-5-5".to_owned(), tokens(2, 4, 18047, 25608, Some(0))),
+            ]
+        );
+        assert_eq!(usage.odd, 0);
+    }
+
+    /// Codex's answer: `thoughtTokens`, and the model's tokens under
+    /// Codex's cache-write key.
+    #[test]
+    fn codexs_answer_reports_its_usage_and_its_models() {
+        const LOG: &str = include_str!("../../../tests/fixtures/acp/codex-2.12.1-attach-link-at-home.log");
+        let usage = prompt_result(&captured_answer(LOG, 3)).unwrap().usage;
+        assert_eq!(usage.tokens, Some(tokens(3411, 7, 11008, 0, Some(0))));
+        assert_eq!(usage.models, [("gpt-6-luna".to_owned(), tokens(3411, 7, 11008, 0, Some(0)))]);
+        assert_eq!(usage.odd, 0);
+    }
+
+    /// Antigravity's and Copilot's answers: `usage` alone, no models.
+    #[test]
+    fn antigravitys_and_copilots_answers_report_their_usage_alone() {
+        const AGY: &str = include_str!("../../../tests/fixtures/acp/agy-1.5.17-usage-cost.log");
+        const COPILOT: &str = include_str!("../../../tests/fixtures/acp/copilot-1.0.117-usage-cost.log");
+        let agy = prompt_result(&captured_answer(AGY, 3)).unwrap().usage;
+        assert_eq!(agy, AnswerUsage { tokens: Some(tokens(11312, 30, 0, 0, Some(25))), models: vec![], odd: 0 });
+        let copilot = prompt_result(&captured_answer(COPILOT, 4)).unwrap().usage;
+        assert_eq!(copilot, AnswerUsage { tokens: Some(tokens(33456, 10, 15872, 0, Some(0))), models: vec![], odd: 0 });
+    }
+
+    /// An answer without usage reports none; each field of the wrong type
+    /// is absent and counted, the rest read.
+    #[test]
+    fn odd_usage_fields_are_absent_and_counted() {
+        let usage = |result: Value| prompt_result(&result).unwrap().usage;
+        assert_eq!(usage(json!({"stopReason": "end_turn"})), AnswerUsage::default());
+        assert_eq!(usage(json!({"stopReason": "end_turn", "usage": null})), AnswerUsage::default());
+        let odd = usage(json!({"stopReason": "end_turn",
+            "usage": {"inputTokens": -1, "outputTokens": 1.5, "cachedReadTokens": "3", "cachedWriteTokens": null, "thoughtTokens": 4}}));
+        assert_eq!(odd.tokens, Some(Tokens { thinking: Some(4), ..Tokens::default() }));
+        assert_eq!(odd.odd, 3);
+        assert_eq!(usage(json!({"stopReason": "end_turn", "usage": [1]})).odd, 1);
+        let models = usage(json!({"stopReason": "end_turn", "_meta": {"quota": {"model_usage": [
+            {"model": "m", "token_count": {"inputTokens": 1, "outputTokens": true}},
+            {"model": 7, "token_count": {}},
+            {"model": "n"},
+            {"token_count": {}}
+        ]}}}));
+        assert_eq!(models.tokens, None);
+        assert_eq!(models.models, [("m".to_owned(), Tokens { input: Some(1), ..Tokens::default() })]);
+        assert_eq!(models.odd, 4);
+        assert_eq!(usage(json!({"stopReason": "end_turn", "_meta": {"quota": {"model_usage": {}}}})).odd, 1);
+        let many: Vec<Value> = (0..20).map(|n| json!({"model": format!("m{n}"), "token_count": {}})).collect();
+        let many = usage(json!({"stopReason": "end_turn", "_meta": {"quota": {"model_usage": many}}}));
+        assert_eq!((many.models.len(), many.odd), (MAX_ANSWER_MODELS, 4));
     }
 
     /// `agents-air-extensions` decision 7: the answer's failure record,

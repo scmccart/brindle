@@ -1123,6 +1123,9 @@ impl<L: EventLoop> Core<L> {
             listed,
             terminals,
             read,
+            // Folded into the ledger once the core holds one
+            // (`agents-usage-ledger`, task 4.1).
+            usage: _,
         } = output;
         if let Some(answer) = listed {
             self.send_listed(id, answer);

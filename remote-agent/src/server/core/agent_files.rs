@@ -4,7 +4,8 @@
 //! (`finder`, `files::MAX_SEARCHES`), that finds the session's rollout
 //! with [`codex::find_rollout`] within [`dirs::DIR_ENTRIES`] names, reads at
 //! most [`codex::TAIL`] from its end and decodes it with
-//! [`codex::newest_limits`]. Its outcome comes back on a channel with the
+//! [`codex::tail_entry`] (the newest limits, and the conversation's token
+//! total and model for the usage ledger). Its outcome comes back on a channel with the
 //! loop's [`Waker`](crate::server::event_loop) woken; a found record is
 //! stepped as [`Input::Files`], anything else is one log line naming the
 //! session and the outcome, never the file's content.
@@ -79,9 +80,11 @@ enum ReadState {
 #[derive(Debug)]
 enum Outcome {
     /// The source's entry for the conversation: the newest `token_count`
-    /// record's (Codex), or the sums of every usage record (Copilot).
+    /// record's and model (Codex), or the sums of every usage record
+    /// (Copilot).
     Found(Map<String, Value>),
-    /// The rollout's tail holds no record with limits.
+    /// The rollout's tail holds no record with limits, a token total or a
+    /// model.
     NoLimits,
     /// Copilot's log, read to its end, holds no usage record yet.
     NoRecords,
@@ -347,9 +350,9 @@ fn read_codex(
     match tail(&path) {
         Ok(None) => (None, Outcome::NotAFile),
         Ok(Some((bytes, from_start))) => {
-            let outcome = match codex::newest_limits(&bytes, from_start) {
-                codex::Scan::Found { rate_limits, timestamp } => Outcome::Found(codex::entry(rate_limits, timestamp)),
-                codex::Scan::NotFound => Outcome::NoLimits,
+            let outcome = match codex::tail_entry(&bytes, from_start) {
+                Some(entry) => Outcome::Found(entry),
+                None => Outcome::NoLimits,
             };
             (Some(path), outcome)
         }

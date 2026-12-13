@@ -71,6 +71,15 @@ impl Step<'_> {
             self.s.files_omitted.remove(&source);
             next.details.files = files;
         }
+        if next != current
+            && let Value::Object(after) = &value
+            && next.details.files.get(source.key()) == Some(&value)
+        {
+            // What the read changed, for the ledger (`agents-usage-ledger`,
+            // decision 6).
+            let before = current.details.files.get(source.key()).and_then(Value::as_object);
+            self.report_files(source, before, after);
+        }
         if next != current {
             self.emit(brindle_transcript::Event::Conversation { conversation: next });
             self.mark(Moment::Read);

@@ -10,6 +10,7 @@ use crate::acp::envelope::RpcError;
 use crate::acp::forms::{Continued, Failure, Offered};
 use crate::acp::limits::MAX_SESSION_ID;
 use crate::agent_files::Source;
+use crate::usage::{Origin, bounded};
 
 use super::clear::{self, Clearing, Via};
 use super::list::MAX_LISTED_ID;
@@ -600,6 +601,16 @@ impl Step<'_> {
                 // Whose files are read is the agent's own name's
                 // (`agents-usage-codex`, decision 2), not its readable one.
                 self.s.files_source = initialized.agent.as_ref().and_then(|agent| Source::of(&agent.name));
+                // The ledger's agent is the name too, its title beside it
+                // (`agents-usage-ledger`, decision 3): empty when none,
+                // each cut as the ledger keeps it.
+                self.s.usage.agent = initialized.agent.as_ref().map_or_else(String::new, |agent| bounded(&agent.name));
+                self.s.usage.title = initialized
+                    .agent
+                    .as_ref()
+                    .and_then(|agent| agent.title.as_deref())
+                    .map(bounded)
+                    .filter(|title| !title.trim().is_empty());
                 let (name, version) = initialized.agent.map_or((None, None), |agent| {
                     (Some(agent_name(&agent)), Some(bound(clean(&agent.version))))
                 });
@@ -627,6 +638,14 @@ impl Step<'_> {
     /// continue falls back to `session/new`.
     pub(super) fn start(&mut self, start: Start, greeting: Greeting) {
         let directories = self.directories();
+        // How the session comes to run its conversation, for the ledger
+        // (`agents-usage-ledger`, decision 5): a continue's first figures
+        // may have been counted before.
+        self.s.usage.origin = match &start {
+            Start::New | Start::Clear(_) => Origin::New,
+            Start::Continue { .. } => Origin::Continued,
+            Start::Choose => self.s.usage.origin,
+        };
         let (conversation, log) = match start {
             Start::New => {
                 let line = self.s.rpc.new_session(&self.s.cwd, &directories, self.s.suggestions);
