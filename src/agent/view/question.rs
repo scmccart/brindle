@@ -33,7 +33,7 @@ use brindle_ui::{
 use super::{AgentView, hit_name, response};
 use crate::actions::AgentCancel;
 use crate::agent::model::{self, FieldDraft, FieldEdit, Placement, SingleChoice};
-use crate::agent::transcript::form::FieldProblem;
+use crate::agent::transcript::form::{FieldProblem, MAX_ANSWER_TEXT};
 use crate::agent::transcript::{EntryId, Field as FormField, FieldKind, Form, TextFormat};
 use crate::pointer_hook::{AgentStop, QuestionPart};
 use crate::settings::Settings;
@@ -267,7 +267,8 @@ impl QuestionCard {
 }
 
 /// A text input named `name`, holding `text`, with `placeholder`, masked
-/// for a secret field.
+/// for a secret field, stopping at [`MAX_ANSWER_TEXT`] (decision 6: the
+/// core refuses a longer value, so the input never holds one).
 fn text_input(
     text: &str,
     name: &str,
@@ -277,7 +278,7 @@ fn text_input(
 ) -> Entity<TextInput> {
     let (text, name) = (text.to_string(), name.to_string());
     cx.new(|cx| {
-        let input = TextInput::new(&text, cx).with_name(name);
+        let input = TextInput::new(&text, cx).with_name(name).max_len(MAX_ANSWER_TEXT);
         let input = if secret { input.masked() } else { input };
         match placeholder {
             Some(placeholder) => input.with_placeholder(placeholder),

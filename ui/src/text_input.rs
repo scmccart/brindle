@@ -72,6 +72,9 @@ pub struct EditState {
     /// Text an input method is composing.
     marked: Option<Range<usize>>,
     lines: Lines,
+    /// The most bytes an edit may leave (shadcn's Input with `maxLength`):
+    /// typing, pasting and composing stop there ([`EditState::limit`]).
+    max_len: Option<usize>,
 }
 
 /// Input text is a single line: line breaks become spaces and other control
@@ -150,7 +153,26 @@ impl EditState {
     pub fn with_lines(text: &str, lines: Lines) -> Self {
         let text = lines.normalize(text);
         let end = text.len();
-        Self { text, anchor: end, head: end, marked: None, lines }
+        Self { text, anchor: end, head: end, marked: None, lines, max_len: None }
+    }
+
+    /// Stops edits at `max_len` bytes: what is typed, pasted or composed
+    /// past it is cut at the last whole character that fits. Text already
+    /// held, and text the owner sets, is kept as it is.
+    pub fn limit(&mut self, max_len: usize) {
+        self.max_len = Some(max_len);
+    }
+
+    /// The part of `new` that fits in place of `range` under the limit.
+    fn fit<'a>(&self, range: &Range<usize>, new: &'a str) -> &'a str {
+        let Some(max) = self.max_len else { return new };
+        let kept = self.text.len() - (range.end - range.start);
+        let room = max.saturating_sub(kept);
+        if new.len() <= room {
+            return new;
+        }
+        let end = (0..=room).rev().find(|&at| new.is_char_boundary(at)).unwrap_or(0);
+        &new[..end]
     }
 
     pub fn lines(&self) -> Lines {
@@ -265,6 +287,7 @@ impl EditState {
         let new = self.lines.normalize(new);
         let start = self.clamp(range.start);
         let range = start..self.clamp(range.end).max(start);
+        let new = self.fit(&range, &new).to_string();
         self.text.replace_range(range.clone(), &new);
         self.move_to(range.start + new.len(), false);
         self.marked = None;
@@ -283,10 +306,12 @@ impl EditState {
         let range = range.or_else(|| self.marked.clone()).unwrap_or_else(|| self.selection());
         let new = self.lines.normalize(new);
         let start = self.clamp(range.start);
-        self.replace(start..range.end, &new);
+        let range = start..self.clamp(range.end).max(start);
+        let new = self.fit(&range, &new).to_string();
+        self.replace(range, &new);
         self.marked = (!new.is_empty()).then(|| start..start + new.len());
         match selected {
-            Some(sel) => self.select(start + sel.start..start + sel.end, false),
+            Some(sel) => self.select(start + sel.start.min(new.len())..start + sel.end.min(new.len()), false),
             None => self.move_to(start + new.len(), false),
         }
     }
@@ -670,6 +695,14 @@ impl TextInput {
     /// the same way, and never copied or cut.
     pub fn masked(mut self) -> Self {
         self.masked = true;
+        self
+    }
+
+    /// An input that stops at `max_len` bytes (shadcn's Input with
+    /// `maxLength`): what is typed, pasted or composed past it is cut
+    /// ([`EditState::limit`]).
+    pub fn max_len(mut self, max_len: usize) -> Self {
+        self.state.limit(max_len);
         self
     }
 
@@ -1186,6 +1219,29 @@ mod tests {
         let search = text_input_semantics(InputNode::Search, Some(&name), "", &placeholder).expect("a node");
         assert_eq!(search.role, Role::SearchInput);
         assert_eq!(text_input_semantics(InputNode::Host, Some(&name), "", &placeholder), None);
+    }
+
+    /// A limited input stops at its bytes: typing, a paste and a
+    /// composition are cut at the last whole character that fits, a
+    /// replaced selection makes room, and nothing past the limit goes in.
+    #[test]
+    fn a_limited_input_stops_at_its_bytes() {
+        let mut state = EditState::new("ab");
+        state.limit(5);
+        state.insert("cdefg");
+        assert_eq!((state.text(), state.cursor()), ("abcde", 5));
+        state.insert("x");
+        assert_eq!(state.text(), "abcde", "full");
+        state.select(0..2, false);
+        state.insert("é€");
+        assert_eq!(state.text(), "écde", "`€` is three bytes and doesn't fit beside `é`");
+        state.select(0..2, false);
+        state.replace_and_mark(None, "xyz", Some(0..3));
+        assert_eq!((state.text(), state.marked()), ("xycde", Some(0..2)));
+        assert_eq!(state.selection(), 0..2, "the selection cut with the composition");
+        let mut unlimited = EditState::new("");
+        unlimited.insert(&"x".repeat(10_000));
+        assert_eq!(unlimited.text().len(), 10_000);
     }
 
     /// A masked input draws a mask per character, and offsets map both

@@ -324,7 +324,10 @@ rule, not a convenience.
   buttons, the caption buttons, a trigger's close button and an icon badge. Other icons
   keep lucide's weight.
 - **`TextInput`** (`text_input.rs`) and **`filter`** (`fuzzy_match`, the
-  case-insensitive subsequence match palettes use).
+  case-insensitive subsequence match palettes use). `max_len(bytes)`
+  (shadcn's Input with `maxLength`) stops typing, pasting and composing
+  there, cut at the last whole character; an agent's question card stops
+  each input at `MAX_ANSWER_TEXT`.
 - **`TextArea`** (`text_area.rs`), the multi-line text input: the same
   `EditState` in `Lines::Many` (`\r\n` and `\r` become `\n`, tab stays,
   other controls go), wrapped at its width with gpui's `shape_text`, growing

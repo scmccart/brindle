@@ -344,6 +344,29 @@ fn a_date_shows_its_format_and_a_secret_is_masked() {
     assert_eq!(placeholder(&mut f, "token"), (String::new(), true));
 }
 
+/// Decision 6's bounds table: a card's input stops at `MAX_ANSWER_TEXT`
+/// (4 KiB), a text field's and an `Other` row's alike, so the draft never
+/// holds a value the core would refuse.
+#[test]
+fn a_cards_inputs_stop_at_the_answer_bound() {
+    use crate::agent::transcript::form::MAX_ANSWER_TEXT;
+    let mut f = Fixture::active();
+    let fields = vec![field("about", "About", false, text(None, None)), db()];
+    f.feed(&[ready(), added(1, user("hi")), working(), said(), added(3, ask(None, fields))]);
+    let long = "é".repeat(MAX_ANSWER_TEXT);
+    let (Some(about), _) = f.inputs(3, "about") else { panic!("a text field's input") };
+    f.type_into(&about, &long);
+    let Some(FieldDraft::Text(held)) = f.draft_of(3, "about") else { panic!("a text draft") };
+    assert_eq!(held.len(), MAX_ANSWER_TEXT, "whole characters up to the bound");
+    f.cx.simulate_input("x");
+    f.settle();
+    assert_eq!(f.draft_of(3, "about"), Some(FieldDraft::Text(held)), "nothing past it");
+    let (Some(typed), _) = f.inputs(3, "db") else { panic!("the Other input") };
+    f.type_into(&typed, &"x".repeat(MAX_ANSWER_TEXT + 10));
+    let Some(FieldDraft::Single(Some(SingleChoice::Other(other)))) = f.draft_of(3, "db") else { panic!("Other chosen") };
+    assert_eq!(other.len(), MAX_ANSWER_TEXT);
+}
+
 /// A view in an 800-pixel-wide zone, or half of one when split.
 fn split_view() -> (Zone, Entity<SplitHost>, Entity<AgentView>, &'static mut VisualTestContext) {
     let mut app = app();
