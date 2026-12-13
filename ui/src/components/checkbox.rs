@@ -36,6 +36,7 @@ use crate::components::{CHECKBOX_KEYS, DISABLED_OPACITY, FocusRing, Input, activ
 use crate::text_input::TextInput;
 use crate::icon::Icon;
 use crate::primitives::focus_visible::{focus_from_pointer, modality, shows_ring};
+use crate::primitives::hit_targets::HitTargetExt;
 use crate::style::{CHECKBOX_RADIUS, CHECKBOX_SIZE, CHECKBOX_TICK_SIZE, checkbox_style, focus_ring};
 use crate::theme::ActiveTheme;
 
@@ -202,18 +203,28 @@ pub struct CheckboxOther {
     checkbox: Checkbox,
     label: SharedString,
     input: Entity<TextInput>,
+    hit_targets: Option<(SharedString, SharedString)>,
 }
 
 impl CheckboxOther {
     /// The row of `checkbox` (its id, name, state, focus and handler the
     /// owner's), labelled `label`, with `input` after the label.
     pub fn new(checkbox: Checkbox, label: impl Into<SharedString>, input: &Entity<TextInput>) -> Self {
-        Self { checkbox, label: label.into(), input: input.clone() }
+        Self { checkbox, label: label.into(), input: input.clone(), hit_targets: None }
+    }
+
+    /// Records the checkbox and the input as hit targets under these names
+    /// (`primitives::hit_targets`, test instrumentation: nothing drawn
+    /// changes).
+    pub fn hit_targets(mut self, checkbox: impl Into<SharedString>, input: impl Into<SharedString>) -> Self {
+        self.hit_targets = Some((checkbox.into(), input.into()));
+        self
     }
 }
 
 impl RenderOnce for CheckboxOther {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let (checkbox_name, input_name) = self.hit_targets.unzip();
         div()
             .debug_selector(|| "checkbox-other".into())
             .flex()
@@ -222,9 +233,9 @@ impl RenderOnce for CheckboxOther {
             .gap_3()
             .w_full()
             .min_w_0()
-            .child(self.checkbox)
+            .child(self.checkbox.maybe_hit_target(checkbox_name))
             .child(div().flex_none().text_size(rems(0.875)).font_weight(gpui::FontWeight::MEDIUM).child(self.label))
-            .child(div().flex_1().min_w_0().child(Input::new(&self.input)))
+            .child(div().flex_1().min_w_0().child(Input::new(&self.input).maybe_hit_target(input_name)))
     }
 }
 
@@ -310,7 +321,7 @@ mod tests {
         assert!(host.read_with(cx, |host, _| host.checked), "space checks it");
         cx.simulate_keystrokes("space");
         assert!(!host.read_with(cx, |host, _| host.checked), "and unchecks it");
-        let handle = input.read_with(cx, |input, cx| gpui::Focusable::focus_handle(input, cx));
+        let handle = input.read_with(cx, gpui::Focusable::focus_handle);
         cx.update(|window, cx| window.focus(&handle, cx));
         cx.simulate_input("BSD");
         assert!(host.read_with(cx, |host, _| host.checked), "typing checks it");

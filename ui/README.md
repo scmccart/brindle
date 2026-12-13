@@ -372,7 +372,9 @@ rule, not a convenience.
     the list's first item, which the owner's indices don't count, so a page
     up from the first item's top scrolls it into view.
     `top_row_in_view()` says whether the last frame showed it, and
-    `on_top_row_view(callback)` is told when that changes. (GPUI's list
+    `on_top_row_view(callback)` is told when that changes;
+    `on_width(callback)` is told the view's width after each frame that
+    laid it out at a new one. (GPUI's list
     draws its top padding above whichever item is at its scroll position,
     so the row can't live in the padding.) Where the view is as items
     change, its rules (OpenSpec change `agents-zone-focus-and-scroll`):
@@ -1422,7 +1424,10 @@ string; without one nothing is recorded, and with recording off (no
   line's action.
 - `Confirmation::hit_targets(|key| …)` and `Alert::hit_targets(|key| …)`:
   each action's button, by the action's key.
-- `RadioGroup::hit_targets(|value| …)`: each row, by its value.
+- `RadioGroup::hit_targets(|value| …)`: each row, by its value, and the
+  `Other` row's input by its `RadioOther::input_key`.
+- `CheckboxOther::hit_targets(checkbox, input)`: the `Other` row's
+  checkbox and its input.
 - `TraceLine::hit_target(name)`, and `Tool::hit_target` and
   `ChainOfThought::hit_target`, which pass it on: the part a press acts on
   (icon, title, description and chevron), not the row's empty end.

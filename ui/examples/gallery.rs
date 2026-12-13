@@ -6566,7 +6566,7 @@ mod check {
         c.key("tab").await?;
         ensure!(c.focused(&stops[1])?, "Tab from send again didn't reach discard");
         c.key("enter").await?;
-        let waiting = Queued::Waiting { text: "next".into() };
+        let waiting = Queued::waiting("next");
         c.with(move |gallery, _, cx| gallery.prompt.update(cx, |prompt, cx| prompt.set_queued(Some(waiting), cx)))?;
         c.tick().await;
         let stops = c.with(|gallery, _, cx| gallery.prompt.read(cx).row_stops())?;

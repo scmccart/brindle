@@ -218,6 +218,11 @@ impl TextArea {
         cx.notify();
     }
 
+    /// The placeholder shown while the area is empty.
+    pub fn placeholder(&self) -> &SharedString {
+        &self.placeholder
+    }
+
     /// The most rows it grows to before it scrolls (at least one).
     pub fn with_max_lines(mut self, max_lines: usize) -> Self {
         self.max_lines = max_lines.max(1);

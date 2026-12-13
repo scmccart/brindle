@@ -76,12 +76,14 @@ pub fn radio_focused(enabled: &[bool], chosen: Option<usize>) -> Option<usize> {
 type OnChoose = Rc<dyn Fn(&SharedString, &mut Window, &mut App) + 'static>;
 
 /// The `Other` row ending a radio group (G28): its key, its label, and the
-/// owner's input drawn inline after the label.
+/// owner's input drawn inline after the label, recorded as a hit target
+/// under the name the group's namer gives `input_key`.
 #[derive(Clone)]
 pub struct RadioOther {
     pub key: SharedString,
     pub label: SharedString,
     pub input: Entity<TextInput>,
+    pub input_key: SharedString,
 }
 
 /// A radio group.
@@ -210,6 +212,7 @@ impl RenderOnce for RadioGroup {
             let (focus, choose, key) = (self.focus.clone(), on_choose.clone(), other.key.clone());
             let (assistive_choose, assistive_key) = (on_choose.clone(), other.key.clone());
             let name = self.hit_targets.as_ref().map(|name| name(&other.key));
+            let input_name = self.hit_targets.as_ref().map(|name| name(&other.input_key));
             // The radio and its label choose the row; a press in the input
             // focuses the input alone.
             let choice = div()
@@ -240,7 +243,7 @@ impl RenderOnce for RadioGroup {
                 .gap_3()
                 .min_w_0()
                 .child(choice)
-                .child(div().flex_1().min_w_0().child(Input::new(&other.input)))
+                .child(div().flex_1().min_w_0().child(Input::new(&other.input).maybe_hit_target(input_name)))
         });
         let rows = self.items.into_iter().enumerate().map(|(ix, item)| {
             let chosen = chosen_at == Some(ix);
@@ -450,7 +453,12 @@ mod tests {
                 .to_vec();
             let (chose, moved) = (self.log.clone(), self.log.clone());
             let this = cx.weak_entity();
-            let other = RadioOther { key: "custom".into(), label: "Other".into(), input: self.input.clone() };
+            let other = RadioOther {
+                key: "custom".into(),
+                label: "Other".into(),
+                input: self.input.clone(),
+                input_key: "custom-input".into(),
+            };
             div().w(px(300.)).child(
                 RadioGroup::new("group", "Size", &self.focus, items)
                     .other(other)

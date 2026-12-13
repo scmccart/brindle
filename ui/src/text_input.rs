@@ -765,6 +765,17 @@ impl TextInput {
         self.state.describe()
     }
 
+    /// Whether it is a password input ([`TextInput::masked`]).
+    pub fn is_masked(&self) -> bool {
+        self.masked
+    }
+
+    /// Whether an input method's composition is under way (marked text):
+    /// its owner leaves keys such as escape to it then.
+    pub fn composing(&self) -> bool {
+        self.state.marked().is_some()
+    }
+
     /// Runs an edit, redraws, and reports a change of text.
     fn edit(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut EditState)) {
         let old = self.state.text().to_string();
