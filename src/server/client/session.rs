@@ -504,6 +504,12 @@ impl Session {
         self.running(|running| running.answer(entry, option))
     }
 
+    /// Answers the question in entry `entry` with `reply`, its values or a
+    /// skip (`AGENT_REPLY`), as [`Session::prompt`].
+    pub fn reply(&self, entry: u64, reply: brindle_remote_protocol::client::Reply) -> Result<RequestId, NotSent> {
+        self.running(|running| running.reply(entry, reply))
+    }
+
     /// Cancels the running turn (`AGENT_CANCEL`) while the session runs,
     /// or says why it wasn't sent.
     pub fn cancel(&self) -> Result<(), NotSent> {
@@ -686,7 +692,8 @@ mod tests {
     use crate::agent::model::ReplyError;
     use crate::agent::sink::{AgentEvent, Feed, Sink as AgentSink};
     use crate::agent::transcript::{
-        AgentState, Entry, EntryId, Event, HoldReason, PermissionOutcome, Slot, StopReason, Transcript, TurnState,
+        AgentState, Entry, EntryId, Event, Form, HoldReason, PermissionOutcome, QuestionOutcome, Slot, StopReason, Transcript,
+        TurnState,
     };
     use crate::server::client::real_core::RealCore;
     use crate::server::client::sys::Listener;
@@ -1722,6 +1729,9 @@ mod tests {
         running: bool,
         slot: Slot,
         next: u64,
+        /// The questions waiting ("question" asks one, OpenSpec change
+        /// `agents-form-elicitation`): a reply to any other is refused.
+        questions: std::collections::BTreeSet<u64>,
     }
 
     impl MiniAgent {
@@ -1743,6 +1753,16 @@ mod tests {
                     let title = "Write a file".to_string();
                     let permission = Entry::Permission { call: Some("call_1".into()), title, description: None, options: Vec::new(), outcome: None };
                     events.push(self.added(permission));
+                    events.push(Event::Turn { state: TurnState::Blocked });
+                }
+                "question" => {
+                    let form = Form { title: None, description: None, fields: Vec::new() };
+                    let question = Entry::Question { call: None, message: "Go on?".into(), form, outcome: None };
+                    let entry = self.added(question);
+                    if let Event::Added { id, .. } = &entry {
+                        self.questions.insert(id.0);
+                    }
+                    events.push(entry);
                     events.push(Event::Turn { state: TurnState::Blocked });
                 }
                 _ => {}
@@ -1808,6 +1828,18 @@ mod tests {
                     let answered = Event::Answered { id: EntryId(answer.entry), outcome };
                     transcript(stream, &[answered, Event::Turn { state: TurnState::Working }]);
                 }
+                ToCore::AgentReply(reply) if self.questions.remove(&reply.entry) => {
+                    ok(stream, reply.req);
+                    let outcome = match &reply.reply {
+                        client::Reply::Submit { .. } => QuestionOutcome::Answered { values: BTreeMap::new() },
+                        client::Reply::Skip => QuestionOutcome::Skipped,
+                    };
+                    let replied = Event::Replied { id: EntryId(reply.entry), outcome };
+                    transcript(stream, &[replied, Event::Turn { state: TurnState::Working }]);
+                }
+                ToCore::AgentReply(reply) => {
+                    refuse(stream, reply.req, &format!("session 7: question {} was already answered", reply.entry));
+                }
                 _ => {}
             }
         }
@@ -1856,6 +1888,7 @@ mod tests {
                 | Entry::Relayed { .. }
                 | Entry::Tool { .. }
                 | Entry::Permission { .. }
+                | Entry::Question { .. }
                 | Entry::Notice { .. }
                 | Entry::Failure(_)
                 | Entry::Compaction { .. } => None,
@@ -2392,6 +2425,34 @@ mod tests {
         let sent = settled(&agent.connection, &agent.core);
         let permission = client::AgentPermission { req: answer, session: AGENT, entry, option: Some("allow-once".into()) };
         assert_eq!(sent.last(), Some(&ToCore::AgentPermission(permission)));
+    }
+
+    /// `agents-form-elicitation` 4.1: a question's reply names the entry
+    /// and carries the values, its `OK` comes back under its id and the
+    /// outcome is folded; a second reply to it is refused under its own id.
+    #[test]
+    fn a_question_reply_goes_out_and_a_refusal_comes_back() {
+        let mut agent = agent_session("agent-reply");
+        let asked = agent.session.prompt("question").unwrap();
+        let blocked = |log: &Transcript| *log.turn() == TurnState::Blocked;
+        assert_eq!(shows(&mut agent.feed, "the question", blocked), [reply(asked)]);
+        let values = BTreeMap::from([("name".to_string(), serde_json::json!("Ada"))]);
+        let submit = client::Reply::Submit { values };
+        let answer = agent.session.reply(2, submit.clone()).unwrap();
+        let answered = |log: &Transcript| {
+            log.entries().any(|(id, entry)| {
+                id == EntryId(2) && matches!(entry, Entry::Question { outcome: Some(QuestionOutcome::Answered { .. }), .. })
+            })
+        };
+        assert_eq!(shows(&mut agent.feed, "the answer", answered), [reply(answer)]);
+        let sent = settled(&agent.connection, &agent.core);
+        let expected = client::AgentReply { req: answer, session: AGENT, entry: 2, reply: submit };
+        assert_eq!(sent.last(), Some(&ToCore::AgentReply(expected)));
+
+        let again = agent.session.reply(2, client::Reply::Skip).unwrap();
+        let refused = next_life(&mut agent.feed);
+        let why = "session 7: question 2 was already answered".to_string();
+        assert_eq!(refused, AgentEvent::Reply { request: again, outcome: Err(ReplyError::Failed(why)) });
     }
 
     /// 4.1 and 4.3 against a real core: a connection offering client

@@ -136,6 +136,16 @@ impl AgentLink {
         self.0.answer(entry, option)
     }
 
+    /// Answers the question in entry `entry` with `reply`, its values or a
+    /// skip, as [`AgentLink::prompt`].
+    pub fn reply(
+        &self,
+        entry: u64,
+        reply: brindle_remote_protocol::client::Reply,
+    ) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        self.0.reply(entry, reply)
+    }
+
     /// Runs the session's ended agent again to continue its conversation
     /// (`AGENT_RESTART`), as [`AgentLink::prompt`].
     pub fn restart(&self, request: AgentRestartRequest) -> Result<brindle_remote_protocol::RequestId, NotSent> {
@@ -281,6 +291,14 @@ impl AgentLink {
     }
 
     pub fn answer(&self, _entry: u64, _option: Option<String>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        match *self {}
+    }
+
+    pub fn reply(
+        &self,
+        _entry: u64,
+        _reply: brindle_remote_protocol::client::Reply,
+    ) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         match *self {}
     }
 

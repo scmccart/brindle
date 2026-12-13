@@ -604,13 +604,162 @@ mod tests {
         }
     }
 
+    /// `agents-form-elicitation` task 2.6: a waiting question's id is kept
+    /// in `rpc.questions` and answered after a restore by its own id; a
+    /// checkpoint with no question has no `questions` field.
+    #[test]
+    fn a_waiting_question_round_trips_and_is_answered_by_its_own_id() {
+        let mut agent = Agent::busy();
+        let (state, _) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        assert!(state["rpc"].get("questions").is_none(), "{state}");
+        agent.feed(b"\n");
+        agent.feed(&question(json!("q1")));
+        let (state, _) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        let entry = agent
+            .s
+            .rpc
+            .asked(crate::acp::rpc::Ask::Question)
+            .map(|(entry, _)| entry)
+            .next()
+            .expect("a question");
+        assert_eq!(state["rpc"]["questions"], json!([[entry.0, "q1"]]));
+        let mut restored = agent.round_trip();
+        assert_eq!(restored, agent.s);
+        let out = step(
+            &mut restored,
+            Input::Command(Command::Reply {
+                entry,
+                reply: brindle_remote_protocol::client::Reply::Skip,
+            }),
+            agent.now,
+        );
+        assert_eq!(out.reply, Some(Ok(())));
+        let lines = sent(&out.stdin);
+        assert_eq!(lines[0]["id"], "q1");
+        assert_eq!(lines[0]["result"]["action"], "decline");
+    }
+
+    /// `agents-form-elicitation` decision 15: a secret answer never reaches
+    /// a checkpoint, and the restored log reads it hidden.
+    #[test]
+    fn a_secret_answer_never_reaches_a_checkpoint() {
+        let mut agent = Agent::busy();
+        agent.feed(b"\n");
+        agent.feed(&line(
+            json!({"jsonrpc": "2.0", "id": "q", "method": "elicitation/create",
+                    "params": {"sessionId": "s1", "mode": "form", "message": "Your pin?",
+                               "requestedSchema": {"type": "object", "properties": {
+                                   "pin": {"type": "string", "_meta": {"codex": {"isSecret": true}}}}}}}),
+        ));
+        let entry = agent
+            .s
+            .rpc
+            .asked(crate::acp::rpc::Ask::Question)
+            .map(|(entry, _)| entry)
+            .next()
+            .expect("a question");
+        let mut values = std::collections::BTreeMap::new();
+        values.insert("pin".to_owned(), json!("hunter2"));
+        let out = step(
+            &mut agent.s,
+            Input::Command(Command::Reply {
+                entry,
+                reply: brindle_remote_protocol::client::Reply::Submit { values },
+            }),
+            agent.now,
+        );
+        assert_eq!(out.reply, Some(Ok(())));
+        assert_eq!(sent(&out.stdin)[0]["result"]["content"], json!({"pin": "hunter2"}));
+        let bytes = encode(&agent.s).expect("it fits").bytes;
+        assert!(!bytes.windows(7).any(|window| window == b"hunter2"));
+        let restored = agent.round_trip();
+        let Some(brindle_transcript::Entry::Question { outcome, .. }) = restored.transcript.entry(entry) else {
+            panic!("no question");
+        };
+        assert_eq!(
+            *outcome,
+            Some(brindle_transcript::QuestionOutcome::Answered {
+                values: [("pin".to_owned(), brindle_transcript::FormValue::Hidden)].into_iter().collect()
+            })
+        );
+    }
+
+    /// `agents-form-elicitation` task 2.7: the agent's own turn rides in
+    /// the log, so a checkpoint taken while it runs restores it running,
+    /// and the agent's later `idle` ends it.
+    #[test]
+    fn the_agents_own_turn_round_trips_running() {
+        let status = |kind: &str| {
+            update(json!({"sessionUpdate": "session_info_update",
+                "_meta": {"codex": {"threadStatus": {"type": kind}}}}))
+        };
+        let mut agent = Agent::ready();
+        let out = agent.feed(&status("active"));
+        assert_eq!(out.checkpoint, Some(reduce::Moment::AgentTurn));
+        assert_eq!(agent.s.transcript.agent_turn(), brindle_transcript::AgentTurn::Running);
+        let mut restored = agent.round_trip();
+        assert_eq!(restored, agent.s);
+        let out = step(&mut restored, Input::Stdout(&status("idle")), agent.now);
+        assert!(out.events.contains(&brindle_transcript::Event::AgentTurn {
+            state: brindle_transcript::AgentTurn::Idle
+        }));
+        assert_eq!(restored.transcript.agent_turn(), brindle_transcript::AgentTurn::Idle);
+    }
+
+    #[test]
+    fn a_checkpoint_whose_questions_and_log_disagree_is_unreadable() {
+        let mut agent = Agent::busy();
+        agent.feed(b"\n");
+        agent.feed(&question(json!("q1")));
+        let entry = agent
+            .s
+            .rpc
+            .asked(crate::acp::rpc::Ask::Question)
+            .map(|(entry, _)| entry)
+            .next()
+            .expect("a question");
+        let permission = agent
+            .s
+            .rpc
+            .asked(crate::acp::rpc::Ask::Permission)
+            .map(|(entry, _)| entry)
+            .next()
+            .expect("a permission");
+        let (state, partial) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        // The log's waiting question isn't awaited.
+        let mut forgotten = state.clone();
+        forgotten["rpc"].as_object_mut().expect("rpc").remove("questions");
+        // A question awaited at an entry that isn't one.
+        let mut misplaced = state.clone();
+        misplaced["rpc"]["questions"] = json!([[entry.0, "q1"], [1, "q2"]]);
+        // A permission's entry kept as a question.
+        let mut crossed = state.clone();
+        crossed["rpc"]["permissions"] = json!([]);
+        crossed["rpc"]["questions"] = json!([[permission.0, "p1"], [entry.0, "q1"]]);
+        for (bad, name, at) in [
+            (forgotten, "questions", entry),
+            (misplaced, "questions", EntryId(1)),
+            (crossed, "questions", permission),
+        ] {
+            let refused = decode(&rebuild(&bad, &partial), agent.now);
+            assert_eq!(refused, Err(Unreadable::Entry { name, entry: at }), "{bad}");
+        }
+        // One entry waiting twice isn't a checkpoint this core wrote.
+        let mut twice = state;
+        twice["rpc"]["questions"] = json!([[permission.0, "p1"], [entry.0, "q1"]]);
+        assert_eq!(
+            decode(&rebuild(&twice, &partial), agent.now),
+            Err(Unreadable::Field { name: "questions" })
+        );
+    }
+
     /// The converse of the check above (`agents-process-lifecycle`
     /// decision 3): a pending permission request in the log that `Rpc`
     /// doesn't await could never be answered, so the checkpoint is refused.
     #[test]
     fn a_checkpoint_with_a_pending_permission_rpc_doesnt_await_is_unreadable() {
         let agent = Agent::busy();
-        let entry = *agent.s.rpc.permissions().keys().next().expect("a request");
+        let entry = *agent.s.rpc.waiting().keys().next().expect("a request");
         let (mut state, partial) = state_of(&encode(&agent.s).expect("it fits").bytes);
         state["rpc"]["permissions"] = json!([]);
         let refused = decode(&rebuild(&state, &partial), agent.now);
@@ -719,7 +868,7 @@ mod tests {
         stored.saw(agent.feed(b"{\"jsonrpc\":\"2.0\",\"method\":\"session/up"));
         stored.append(&agent.s);
         assert_eq!(stored.decode(agent.now), agent.s);
-        assert_eq!(stored.decode(agent.now).rpc.permissions().len(), 1);
+        assert_eq!(stored.decode(agent.now).rpc.waiting().len(), 1);
         // The partial line completes, the turn ends and the permission goes:
         // the last record's partial, phase and requests win.
         stored.saw(agent.feed(b"date\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\" done\"}}}}\n"));
@@ -807,6 +956,7 @@ mod tests {
                     | Entry::Thought { .. } | Entry::Relayed { .. }
                     | Entry::Tool { .. }
                     | Entry::Permission { .. }
+                    | Entry::Question { .. }
                     | Entry::Failure(_)
                     | Entry::Compaction { .. } => None,
                 })
@@ -1537,7 +1687,7 @@ mod tests {
     fn invariant(session: &AgentSession) {
         assert_eq!(
             reduce::pending_permissions(session.transcript()),
-            session.rpc.waiting_permissions(),
+            session.rpc.waiting_entries(crate::acp::rpc::Ask::Permission),
             "the log's pending permission requests aren't the ones awaited"
         );
         let closed = match session.phase {
@@ -1555,7 +1705,7 @@ mod tests {
         };
         if closed {
             assert!(
-                session.rpc.waiting_permissions().is_empty() && session.rpc.listing().is_none(),
+                session.rpc.waiting_entries(crate::acp::rpc::Ask::Permission).is_empty() && session.rpc.listing().is_none(),
                 "{:?} left requests out: {:?}",
                 session.phase,
                 session.rpc
@@ -1690,7 +1840,7 @@ mod tests {
                     15 => agent.step(Input::Fault {
                         reason: "random fault".into(),
                     }),
-                    16 => match agent.s.rpc.waiting_permissions().first() {
+                    16 => match agent.s.rpc.waiting_entries(crate::acp::rpc::Ask::Permission).first() {
                         Some(&entry) => agent.step(Input::Command(Command::Answer {
                             entry,
                             option: Some("allow".into()),

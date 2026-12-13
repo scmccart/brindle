@@ -19,11 +19,12 @@ use crate::agent::transcript::{
 use super::attach::AttachedState;
 use super::failure::ShownAction;
 use super::facts::Rows;
+use super::question;
 use super::startup::{Step, StepState};
-use super::steps::{self, Live, Role, SummaryTone};
+use super::steps::{self, Ask, Live, Role, SummaryTone};
 use super::attention::WorkingRow;
 use super::phase::SessionLife;
-use super::{AgentPhase, AgentState, BLOCK_LIMIT, ChatModel, Due, TurnState, running};
+use super::{AgentPhase, AgentState, BLOCK_LIMIT, ChatModel, Due, TurnState};
 
 /// One of a permission request's buttons, keyed by its entry and `id`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +88,12 @@ pub enum BlockBody {
         call: Option<(ToolKind, bool)>,
     },
     Notice { level: NoticeLevel, text: SharedString },
+    /// A question (OpenSpec change `agents-form-elicitation`, decision 10):
+    /// while it waits (`summary` none) its card, whose form, draft,
+    /// problems and previews the view reads from the model as it draws;
+    /// once answered one row, the message over `summary`
+    /// ([`super::question::summary_words`]).
+    Question { message: SharedString, summary: Option<SharedString> },
     /// A failure the agent reported (OpenSpec change
     /// `agents-air-extensions`, decision 7), drawn as an alert at every
     /// transcript level: how bad it is, its title and details, and the
@@ -275,7 +282,9 @@ pub(super) fn answer_words(entry: &Entry) -> Option<SharedString> {
 pub(super) fn relayed_parent(entries: &[(EntryId, Entry)], id: EntryId) -> Option<EntryId> {
     let before = entries.partition_point(|(own, _)| *own < id);
     entries[..before].iter().rev().find_map(|(own, entry)| match entry {
-        Entry::Tool { .. } | Entry::Permission { .. } | Entry::Thought { .. } | Entry::User { .. } => Some(*own),
+        Entry::Tool { .. } | Entry::Permission { .. } | Entry::Question { .. } | Entry::Thought { .. } | Entry::User { .. } => {
+            Some(*own)
+        }
         Entry::Agent { .. } | Entry::Relayed { .. } | Entry::Notice { .. } | Entry::Failure(_) | Entry::Compaction { .. } => None,
     })
 }
@@ -527,6 +536,12 @@ pub(super) fn blocks_of(id: EntryId, entry: &Entry, rendered: &[Part], thought_o
             call: if outcome.is_none() { draw.call } else { None },
         }),
         Entry::Notice { level, text, .. } => one(BlockBody::Notice { level: *level, text: text.clone().into() }),
+        // A question's card while it waits, its summary row once answered
+        // (OpenSpec change `agents-form-elicitation`, decision 10).
+        Entry::Question { message, form, outcome, .. } => one(BlockBody::Question {
+            message: message.clone().into(),
+            summary: outcome.as_ref().map(|outcome| question::summary_words(&question::summary(form, outcome)).into()),
+        }),
         Entry::Failure(failure) => one(BlockBody::Failure {
             severity: failure.severity,
             title: failure.title.clone().into(),
@@ -557,6 +572,7 @@ pub(super) fn render_entry(entry: &Entry) -> Option<(Vec<Part>, bool)> {
         | Entry::Relayed { .. }
         | Entry::Tool { .. }
         | Entry::Permission { .. }
+        | Entry::Question { .. }
         | Entry::Notice { .. }
         | Entry::Failure(_)
         | Entry::Compaction { .. } => return None,
@@ -674,6 +690,7 @@ impl ChatModel {
                     | Entry::Thought { .. }
                     | Entry::Relayed { .. }
                     | Entry::Permission { .. }
+                    | Entry::Question { .. }
                     | Entry::Notice { .. }
                     | Entry::Failure(_)
                     | Entry::Compaction { .. } => None,
@@ -695,19 +712,27 @@ impl ChatModel {
             },
             Entry::Relayed { .. } => ToolDraw { after: relayed_parent(&self.entries, id), ..ToolDraw::default() },
             Entry::Agent { .. } => ToolDraw { commentary: self.commentary_steps.contains(&id), ..ToolDraw::default() },
-            Entry::Thought { .. } | Entry::Notice { .. } | Entry::Compaction { .. } => ToolDraw::default(),
+            Entry::Thought { .. } | Entry::Notice { .. } | Entry::Compaction { .. } | Entry::Question { .. } => {
+                ToolDraw::default()
+            }
         }
     }
 
     /// Where tool call or permission request `id` is drawn now (decision
-    /// 2): a call a pending request shows is hidden, as is an answered
-    /// request whose call is held; a call's line carries its newest
+    /// 2): a call a pending request shows or a waiting question stands in
+    /// for is hidden, as is an answered request whose call is held; a
+    /// call's line carries its newest
     /// answered request's words.
     pub(super) fn place(&self, id: EntryId, entry: &Entry) -> Place {
         match entry {
             Entry::Tool { .. } => {
                 if let Some(by) = self.facts.showing(id).first() {
                     return Place::Hidden { by: *by };
+                }
+                // A waiting question's card stands in for its call
+                // (`agents-form-elicitation`, decision 9).
+                if let Some(by) = self.facts.question_for(id) {
+                    return Place::Hidden { by };
                 }
                 match self.facts.answer_of(id).and_then(|permission| self.held(permission)).and_then(answer_words) {
                     Some(answer) => Place::Answered { answer },
@@ -719,6 +744,7 @@ impl ChatModel {
                 Some(_) | None => Place::Own,
             },
             Entry::Permission { outcome: None, .. }
+            | Entry::Question { .. }
             | Entry::User { .. }
             | Entry::Agent { .. }
             | Entry::Thought { .. }
@@ -773,6 +799,7 @@ impl ChatModel {
                     (
                         Entry::Tool { .. }
                         | Entry::Permission { .. }
+                        | Entry::Question { .. }
                         | Entry::User { .. }
                         | Entry::Agent { .. }
                         | Entry::Thought { .. } | Entry::Relayed { .. }
@@ -820,6 +847,7 @@ impl ChatModel {
             | Entry::Relayed { .. }
             | Entry::Tool { .. }
             | Entry::Permission { .. }
+            | Entry::Question { .. }
             | Entry::Notice { .. }
             | Entry::Failure(_) => None,
         }
@@ -834,6 +862,7 @@ impl ChatModel {
             | Entry::Thought { .. }
             | Entry::Relayed { .. }
             | Entry::Permission { .. }
+            | Entry::Question { .. }
             | Entry::Notice { .. }
             | Entry::Failure(_)
             | Entry::Compaction { .. } => None,
@@ -870,6 +899,7 @@ impl ChatModel {
             | Entry::Relayed { .. }
             | Entry::Tool { .. }
             | Entry::Permission { .. }
+            | Entry::Question { .. }
             | Entry::Notice { .. }
             | Entry::Failure(_)
             | Entry::Compaction { .. } => None,
@@ -885,6 +915,7 @@ impl ChatModel {
             | Entry::Thought { .. }
             | Entry::Tool { .. }
             | Entry::Permission { .. }
+            | Entry::Question { .. }
             | Entry::Notice { .. }
             | Entry::Failure(_)
             | Entry::Compaction { .. } => None,
@@ -952,8 +983,9 @@ impl ChatModel {
 
     /// What entry `id` is to a run of steps (OpenSpec change
     /// `agents-tool-steps`, decision 1): a tool call, permission request,
-    /// thought or relayed text is a step, drawn unless its place is hidden,
-    /// pending while a request waits; a notice the transcript level hides
+    /// question, thought or relayed text is a step, drawn unless its place
+    /// is hidden, pending while a request or question waits; a notice the
+    /// transcript level hides
     /// is passed over; anything else ends a run.
     /// A commentary message is a step when `commentary` holds it (OpenSpec
     /// change `agents-air-codex`, decision 4).
@@ -961,14 +993,21 @@ impl ChatModel {
         match entry {
             Entry::Tool { .. } | Entry::Permission { .. } => Role::Step {
                 drawn: !matches!(self.place(id, entry), Place::Hidden { .. }),
-                pending: self.facts.pending.contains_key(&id),
+                pending: self.facts.pending.contains_key(&id).then_some(Ask::Permission),
             },
-            Entry::Thought { .. } | Entry::Relayed { .. } => Role::Step { drawn: true, pending: false },
-            Entry::Agent { .. } if commentary.contains(&id) => Role::Step { drawn: true, pending: false },
-            Entry::Notice { .. } if self.notice_hidden(entry) => Role::Skip,
-            Entry::User { .. } | Entry::Agent { .. } | Entry::Notice { .. } | Entry::Failure(_) | Entry::Compaction { .. } => {
-                Role::Cut
+            Entry::Thought { .. } | Entry::Relayed { .. } => Role::Step { drawn: true, pending: None },
+            Entry::Agent { .. } if commentary.contains(&id) => Role::Step { drawn: true, pending: None },
+            // A question is a step, as a permission request is, pending
+            // while it waits (`agents-form-elicitation`, decision 9).
+            Entry::Question { .. } => {
+                Role::Step { drawn: true, pending: self.facts.questions.contains_key(&id).then_some(Ask::Question) }
             }
+            Entry::Notice { .. } if self.notice_hidden(entry) => Role::Skip,
+            Entry::User { .. }
+            | Entry::Agent { .. }
+            | Entry::Notice { .. }
+            | Entry::Failure(_)
+            | Entry::Compaction { .. } => Role::Cut,
         }
     }
 
@@ -977,7 +1016,7 @@ impl ChatModel {
     /// blocks it, else over.
     fn steps_turn(&self) -> Live {
         match self.working_row() {
-            Some(WorkingRow::Working) => Live::Working,
+            Some(WorkingRow::Working | WorkingRow::Agent { .. }) => Live::Working,
             Some(WorkingRow::Stopping) => Live::Stopping,
             None => {
                 let ready = matches!(self.phase, AgentPhase::Live(AgentState::Ready { .. })) && self.life == SessionLife::Open;
@@ -993,13 +1032,19 @@ impl ChatModel {
         let commentary = steps::commentary_steps(&self.entries, live, |_, entry| self.notice_hidden(entry));
         let runs = steps::step_runs(&self.entries, |id, entry| self.step_role(id, entry, &commentary), live);
         let mut now = StepsNow { commentary, ..StepsNow::default() };
+        // The agent's own turn's summary reads as its working row does
+        // (`agents-form-elicitation`, decision 14).
+        let agent_row = self.working_row().filter(|row| matches!(row, WorkingRow::Agent { .. }));
         for run in runs.iter().filter(|run| run.grouped()) {
-            // AI Elements' `open ?? running`, held open while a request in
-            // it waits.
-            let open = run.pending || self.steps_toggled.get(&run.key).copied().unwrap_or(run.state.live());
+            // AI Elements' `open ?? running`, held open while a request or
+            // a question in it waits.
+            let open = run.pending.is_some() || self.steps_toggled.get(&run.key).copied().unwrap_or(run.state.live());
             now.live |= run.state.live();
             let (title, description, tone) = steps::summary(run.state);
-            let title: SharedString = title.into();
+            let title: SharedString = match (&agent_row, run.state) {
+                (Some(row), steps::RunState::Live) => row.text(),
+                (Some(_) | None, _) => title.into(),
+            };
             now.heads.insert(run.key, (open, title.clone()));
             let body = BlockBody::Steps { title, description: description.map(Into::into), tone, open, key: run.key };
             let (first, last) = (run.drawn.first(), run.drawn.last());
@@ -1104,7 +1149,7 @@ impl ChatModel {
     /// The thought open on its own: the latest entry, while a turn runs.
     fn wanted_auto_open(&self) -> Option<EntryId> {
         match self.entries.last() {
-            Some((id, Entry::Thought { .. })) if running(&self.turn) => Some(*id),
+            Some((id, Entry::Thought { .. })) if self.turn_running() => Some(*id),
             Some(_) | None => None,
         }
     }
@@ -1179,6 +1224,33 @@ impl ChatModel {
             | BlockBody::Relayed { .. }
             | BlockBody::Commentary { .. }
             | BlockBody::Attached { .. }
+            | BlockBody::Steps { .. }
+            | BlockBody::Question { .. } => None,
+        }
+    }
+
+    /// The block waiting question `entry`'s card is drawn in, or `None`
+    /// when `entry` is no waiting question or its card isn't drawn
+    /// (OpenSpec change `agents-form-elicitation`, decision 10).
+    pub fn question_block(&self, entry: EntryId) -> Option<usize> {
+        if !self.facts.questions.contains_key(&entry) {
+            return None;
+        }
+        let (at, body) = self.own_block(entry)?;
+        match body {
+            BlockBody::Question { summary: None, .. } => Some(at),
+            BlockBody::Question { summary: Some(_), .. }
+            | BlockBody::Permission { .. }
+            | BlockBody::UserText { .. }
+            | BlockBody::AgentPart { .. }
+            | BlockBody::Thought { .. }
+            | BlockBody::Tool { .. }
+            | BlockBody::Notice { .. }
+            | BlockBody::Failure { .. }
+            | BlockBody::Compaction { .. }
+            | BlockBody::Relayed { .. }
+            | BlockBody::Commentary { .. }
+            | BlockBody::Attached { .. }
             | BlockBody::Steps { .. } => None,
         }
     }
@@ -1194,6 +1266,7 @@ impl ChatModel {
             | Entry::Relayed { .. }
             | Entry::Tool { .. }
             | Entry::Permission { .. }
+            | Entry::Question { .. }
             | Entry::Notice { .. }
             | Entry::Failure(_)
             | Entry::Compaction { .. } => None,
@@ -1225,6 +1298,7 @@ impl ChatModel {
             | Entry::Relayed { .. }
             | Entry::Tool { .. }
             | Entry::Permission { .. }
+            | Entry::Question { .. }
             | Entry::Notice { .. }
             | Entry::Failure(_)
             | Entry::Compaction { .. } => None,
@@ -1250,7 +1324,7 @@ impl ChatModel {
                     })
                     .sum(),
                 Entry::Compaction { summary, .. } => summary.len(),
-                Entry::Permission { .. } | Entry::Notice { .. } | Entry::Failure(_) => 0,
+                Entry::Permission { .. } | Entry::Question { .. } | Entry::Notice { .. } | Entry::Failure(_) => 0,
             };
         }
         held.rendered = self.rendered.values().flatten().map(|part| markdown::shown_text(&part.block).len()).sum();
@@ -1266,7 +1340,7 @@ impl ChatModel {
                 }
                 // A failure's and a compaction's words are short and their
                 // own.
-                BlockBody::Failure { .. } | BlockBody::Compaction { .. } => {}
+                BlockBody::Failure { .. } | BlockBody::Compaction { .. } | BlockBody::Question { .. } => {}
                 // A pending permission's detail is its own, not a copy of
                 // an entry's.
                 BlockBody::Attached { .. }
@@ -2490,6 +2564,8 @@ mod step_groups {
                     BlockBody::Relayed { .. } => "relayed".into(),
                     BlockBody::Commentary { .. } => "commentary".into(),
                     BlockBody::Notice { .. } => "notice".into(),
+                    BlockBody::Question { summary: None, .. } => "question".into(),
+                    BlockBody::Question { summary: Some(_), .. } => "answered".into(),
                     BlockBody::Failure { .. } => "failure".into(),
                     BlockBody::Compaction { .. } => "compaction".into(),
                     BlockBody::Attached { .. } => "attached".into(),

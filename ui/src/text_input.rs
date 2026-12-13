@@ -72,6 +72,9 @@ pub struct EditState {
     /// Text an input method is composing.
     marked: Option<Range<usize>>,
     lines: Lines,
+    /// The most bytes an edit may leave (shadcn's Input with `maxLength`):
+    /// typing, pasting and composing stop there ([`EditState::limit`]).
+    max_len: Option<usize>,
 }
 
 /// Input text is a single line: line breaks become spaces and other control
@@ -150,7 +153,26 @@ impl EditState {
     pub fn with_lines(text: &str, lines: Lines) -> Self {
         let text = lines.normalize(text);
         let end = text.len();
-        Self { text, anchor: end, head: end, marked: None, lines }
+        Self { text, anchor: end, head: end, marked: None, lines, max_len: None }
+    }
+
+    /// Stops edits at `max_len` bytes: what is typed, pasted or composed
+    /// past it is cut at the last whole character that fits. Text already
+    /// held, and text the owner sets, is kept as it is.
+    pub fn limit(&mut self, max_len: usize) {
+        self.max_len = Some(max_len);
+    }
+
+    /// The part of `new` that fits in place of `range` under the limit.
+    fn fit<'a>(&self, range: &Range<usize>, new: &'a str) -> &'a str {
+        let Some(max) = self.max_len else { return new };
+        let kept = self.text.len() - (range.end - range.start);
+        let room = max.saturating_sub(kept);
+        if new.len() <= room {
+            return new;
+        }
+        let end = (0..=room).rev().find(|&at| new.is_char_boundary(at)).unwrap_or(0);
+        &new[..end]
     }
 
     pub fn lines(&self) -> Lines {
@@ -265,6 +287,7 @@ impl EditState {
         let new = self.lines.normalize(new);
         let start = self.clamp(range.start);
         let range = start..self.clamp(range.end).max(start);
+        let new = self.fit(&range, &new).to_string();
         self.text.replace_range(range.clone(), &new);
         self.move_to(range.start + new.len(), false);
         self.marked = None;
@@ -283,10 +306,12 @@ impl EditState {
         let range = range.or_else(|| self.marked.clone()).unwrap_or_else(|| self.selection());
         let new = self.lines.normalize(new);
         let start = self.clamp(range.start);
-        self.replace(start..range.end, &new);
+        let range = start..self.clamp(range.end).max(start);
+        let new = self.fit(&range, &new).to_string();
+        self.replace(range, &new);
         self.marked = (!new.is_empty()).then(|| start..start + new.len());
         match selected {
-            Some(sel) => self.select(start + sel.start..start + sel.end, false),
+            Some(sel) => self.select(start + sel.start.min(new.len())..start + sel.end.min(new.len()), false),
             None => self.move_to(start + new.len(), false),
         }
     }
@@ -563,6 +588,28 @@ pub fn first_row_for_cursor(first: usize, cursor_row: usize, visible: usize, tot
     first.min(total.saturating_sub(visible))
 }
 
+/// What a masked input draws for each character of its text (a password
+/// input's, shadcn's Input with `type="password"`: gpui has none).
+pub const MASK: char = '\u{2022}';
+
+/// `text` as a masked input draws it: a [`MASK`] per character.
+pub fn masked(text: &str) -> String {
+    text.chars().map(|_| MASK).collect()
+}
+
+/// The offset in `text`'s masked form ([`masked`]) of byte offset
+/// `offset` in `text`.
+pub fn masked_offset(text: &str, offset: usize) -> usize {
+    text.get(..offset).unwrap_or(text).chars().count() * MASK.len_utf8()
+}
+
+/// The byte offset in `text` of offset `shown` in its masked form, the
+/// character it falls in or before.
+pub fn unmasked_offset(text: &str, shown: usize) -> usize {
+    let chars = shown / MASK.len_utf8();
+    text.char_indices().nth(chars).map_or(text.len(), |(at, _)| at)
+}
+
 // ---- entity -----------------------------------------------------------------
 
 pub enum TextInputEvent {
@@ -587,6 +634,12 @@ pub struct TextInput {
     name: Option<SharedString>,
     /// Who gives the input its node ([`TextInput::hosted`]).
     node: InputNode,
+    /// Its text is drawn masked and never copied ([`TextInput::masked`]).
+    masked: bool,
+    /// Its form needs it answered ([`TextInput::required`]).
+    required: bool,
+    /// Why its form refuses its text ([`TextInput::set_error`]).
+    error: Option<SharedString>,
 }
 
 /// Who carries a text input's accessibility node.
@@ -604,16 +657,24 @@ pub enum InputNode {
 }
 
 /// A single-line input's node: named by its owner, its value the text, the
-/// placeholder kept apart; a search input's role for [`InputNode::Search`].
-/// `None` for [`InputNode::Host`], whose owner carries the node.
-pub fn text_input_semantics(node: InputNode, name: Option<&SharedString>, text: &str, placeholder: &SharedString) -> Option<Semantics> {
+/// placeholder kept apart, required when its form needs it answered; a
+/// search input's role for [`InputNode::Search`]. `None` for
+/// [`InputNode::Host`], whose owner carries the node.
+pub fn text_input_semantics(
+    node: InputNode,
+    name: Option<&SharedString>,
+    text: &str,
+    placeholder: &SharedString,
+    required: bool,
+) -> Option<Semantics> {
     let role = match node {
         InputNode::Own => Role::TextInput,
         InputNode::Search => Role::SearchInput,
         InputNode::Host => return None,
     };
     let placeholder = Some(placeholder.clone()).filter(|placeholder| !placeholder.is_empty());
-    Some(Semantics::new(role).maybe_name(name.cloned()).text(SharedString::from(text.to_string()), placeholder))
+    let semantics = Semantics::new(role).maybe_name(name.cloned()).text(SharedString::from(text.to_string()), placeholder);
+    Some(if required { semantics.required(true) } else { semantics })
 }
 
 impl EventEmitter<TextInputEvent> for TextInput {}
@@ -637,7 +698,43 @@ impl TextInput {
             selecting: false,
             name: None,
             node: InputNode::Own,
+            masked: false,
+            required: false,
+            error: None,
         }
+    }
+
+    /// An input its form needs answered (shadcn's Input with `required`):
+    /// read as required to assistive technology; its label shows the mark.
+    pub fn required(mut self, required: bool) -> Self {
+        self.required = required;
+        self
+    }
+
+    /// A password input (shadcn's Input with `type="password"`): its text
+    /// is drawn as a [`MASK`] per character, read to assistive technology
+    /// the same way, and never copied or cut.
+    pub fn masked(mut self) -> Self {
+        self.masked = true;
+        self
+    }
+
+    /// An input that stops at `max_len` bytes (shadcn's Input with
+    /// `maxLength`): what is typed, pasted or composed past it is cut
+    /// ([`EditState::limit`]).
+    pub fn max_len(mut self, max_len: usize) -> Self {
+        self.state.limit(max_len);
+        self
+    }
+
+    /// The offset in what is drawn of byte offset `offset` in the text.
+    fn shown_offset(&self, offset: usize) -> usize {
+        if self.masked { masked_offset(self.state.text(), offset) } else { offset }
+    }
+
+    /// The byte offset in the text of offset `shown` in what is drawn.
+    fn text_offset(&self, shown: usize) -> usize {
+        if self.masked { unmasked_offset(self.state.text(), shown) } else { shown }
     }
 
     pub fn with_placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
@@ -656,6 +753,16 @@ impl TextInput {
     pub fn set_name(&mut self, name: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.name = Some(name.into());
         cx.notify();
+    }
+
+    /// Why its form refuses the text, as the error under its field shows
+    /// it, or none: read in the description
+    /// ([`crate::a11y::spoken_description`]). Nothing is drawn for it.
+    pub fn set_error(&mut self, error: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.error != error {
+            self.error = error;
+            cx.notify();
+        }
     }
 
     pub fn name(&self) -> Option<&SharedString> {
@@ -720,6 +827,17 @@ impl TextInput {
 
     pub fn describe(&self) -> String {
         self.state.describe()
+    }
+
+    /// Whether it is a password input ([`TextInput::masked`]).
+    pub fn is_masked(&self) -> bool {
+        self.masked
+    }
+
+    /// Whether an input method's composition is under way (marked text):
+    /// its owner leaves keys such as escape to it then.
+    pub fn composing(&self) -> bool {
+        self.state.marked().is_some()
     }
 
     /// Runs an edit, redraws, and reports a change of text.
@@ -789,13 +907,13 @@ impl TextInput {
 
     fn copy(&mut self, _: &TextInputCopy, _: &mut Window, cx: &mut Context<Self>) {
         let text = self.state.selected_text();
-        if !text.is_empty() {
+        if !text.is_empty() && !self.masked {
             cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
         }
     }
     fn cut(&mut self, _: &TextInputCut, _: &mut Window, cx: &mut Context<Self>) {
         let text = self.state.selected_text().to_string();
-        if !text.is_empty() {
+        if !text.is_empty() && !self.masked {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
             self.edit(cx, |s| s.insert(""));
         }
@@ -815,7 +933,7 @@ impl TextInput {
         match hit_for_y(position.y, bounds.top(), bounds.bottom()) {
             Hit::Start => 0,
             Hit::End => self.state.text().len(),
-            Hit::Line => line.closest_index_for_x(position.x - self.text_origin_x),
+            Hit::Line => self.text_offset(line.closest_index_for_x(position.x - self.text_origin_x)),
         }
     }
 
@@ -912,8 +1030,8 @@ impl EntityInputHandler for TextInput {
         let range = self.state.range_from_utf16(&range_utf16);
         let left = self.text_origin_x;
         Some(Bounds::from_corners(
-            point(left + line.x_for_index(range.start), bounds.top()),
-            point(left + line.x_for_index(range.end), bounds.bottom()),
+            point(left + line.x_for_index(self.shown_offset(range.start)), bounds.top()),
+            point(left + line.x_for_index(self.shown_offset(range.end)), bounds.bottom()),
         ))
     }
 
@@ -925,7 +1043,7 @@ impl EntityInputHandler for TextInput {
     ) -> Option<usize> {
         let line = self.last_line.as_ref()?;
         let index = line.index_for_x(position.x - self.text_origin_x)?;
-        Some(self.state.to_utf16(index))
+        Some(self.state.to_utf16(self.text_offset(index)))
     }
 }
 
@@ -963,8 +1081,9 @@ impl Render for TextInput {
             .on_mouse_move(cx.listener(Self::mouse_move))
             .child(TextInputElement { input: cx.entity() });
         // A fixed id: the entity's view scopes it.
-        match text_input_semantics(self.node, self.name.as_ref(), self.state.text(), &self.placeholder) {
-            Some(semantics) => input.id("ui-text-input").semantics(&semantics).into_any_element(),
+        let shown = if self.masked { masked(self.state.text()) } else { self.state.text().to_string() };
+        match text_input_semantics(self.node, self.name.as_ref(), &shown, &self.placeholder, self.required) {
+            Some(semantics) => input.id("ui-text-input").semantics(&semantics.error(self.error.clone())).into_any_element(),
             None => input.into_any_element(),
         }
     }
@@ -1026,6 +1145,8 @@ impl Element for TextInputElement {
         let placeholder = state.shows_placeholder();
         let (text, text_color): (SharedString, _) = if placeholder {
             (input.placeholder.clone(), color.opacity(0.45))
+        } else if input.masked {
+            (masked(state.text()).into(), color)
         } else {
             (state.text().to_string().into(), color)
         };
@@ -1040,11 +1161,17 @@ impl Element for TextInputElement {
         let runs: Vec<TextRun> = if placeholder {
             vec![run]
         } else {
+            let mut start = 0;
             state
                 .run_lens()
                 .into_iter()
                 .map(|(len, underline)| TextRun {
-                    len,
+                    // A masked run is as long as its masks.
+                    len: {
+                        let (from, to) = (input.shown_offset(start), input.shown_offset(start + len));
+                        start += len;
+                        to - from
+                    },
                     underline: match underline {
                         Underline::None => None,
                         Underline::Composition => {
@@ -1058,7 +1185,7 @@ impl Element for TextInputElement {
         let font_size = style.font_size.to_pixels(window.rem_size());
         let line = window.text_system().shape_line(text, font_size, &runs, None);
 
-        let caret_x = if placeholder { px(0.0) } else { line.x_for_index(state.cursor()) };
+        let caret_x = if placeholder { px(0.0) } else { line.x_for_index(input.shown_offset(state.cursor())) };
         let scroll = scroll_for_caret(input.scroll_x, caret_x.into(), bounds.size.width.into(), line.width.into());
         let origin_x = bounds.left() - px(scroll);
 
@@ -1066,8 +1193,8 @@ impl Element for TextInputElement {
         let selection = (!selection.is_empty()).then(|| {
             fill(
                 Bounds::from_corners(
-                    point(origin_x + line.x_for_index(selection.start), bounds.top()),
-                    point(origin_x + line.x_for_index(selection.end), bounds.bottom()),
+                    point(origin_x + line.x_for_index(input.shown_offset(selection.start)), bounds.top()),
+                    point(origin_x + line.x_for_index(input.shown_offset(selection.end)), bounds.bottom()),
                 ),
                 color.opacity(0.28),
             )
@@ -1118,11 +1245,54 @@ mod tests {
     #[test]
     fn an_inputs_node_follows_who_carries_it() {
         let (name, placeholder) = (SharedString::from("Find"), SharedString::from("Find"));
-        let own = text_input_semantics(InputNode::Own, Some(&name), "abc", &placeholder).expect("a node");
-        assert_eq!((own.role, own.name.as_deref()), (Role::TextInput, Some("Find")));
-        let search = text_input_semantics(InputNode::Search, Some(&name), "", &placeholder).expect("a node");
+        let own = text_input_semantics(InputNode::Own, Some(&name), "abc", &placeholder, false).expect("a node");
+        assert_eq!((own.role, own.name.as_deref(), own.state.required), (Role::TextInput, Some("Find"), None));
+        let search = text_input_semantics(InputNode::Search, Some(&name), "", &placeholder, false).expect("a node");
         assert_eq!(search.role, Role::SearchInput);
-        assert_eq!(text_input_semantics(InputNode::Host, Some(&name), "", &placeholder), None);
+        assert_eq!(text_input_semantics(InputNode::Host, Some(&name), "", &placeholder, true), None);
+        let required = text_input_semantics(InputNode::Own, Some(&name), "", &placeholder, true).expect("a node");
+        assert_eq!(required.state.required, Some(true));
+    }
+
+    /// A limited input stops at its bytes: typing, a paste and a
+    /// composition are cut at the last whole character that fits, a
+    /// replaced selection makes room, and nothing past the limit goes in.
+    #[test]
+    fn a_limited_input_stops_at_its_bytes() {
+        let mut state = EditState::new("ab");
+        state.limit(5);
+        state.insert("cdefg");
+        assert_eq!((state.text(), state.cursor()), ("abcde", 5));
+        state.insert("x");
+        assert_eq!(state.text(), "abcde", "full");
+        state.select(0..2, false);
+        state.insert("é€");
+        assert_eq!(state.text(), "écde", "`€` is three bytes and doesn't fit beside `é`");
+        state.select(0..2, false);
+        state.replace_and_mark(None, "xyz", Some(0..3));
+        assert_eq!((state.text(), state.marked()), ("xycde", Some(0..2)));
+        assert_eq!(state.selection(), 0..2, "the selection cut with the composition");
+        let mut unlimited = EditState::new("");
+        unlimited.insert(&"x".repeat(10_000));
+        assert_eq!(unlimited.text().len(), 10_000);
+    }
+
+    /// A masked input draws a mask per character, and offsets map both
+    /// ways between the text and the masks, whatever a character's width.
+    #[test]
+    fn a_masked_text_is_a_mask_per_character() {
+        assert_eq!(masked("s3cré"), "\u{2022}".repeat(5));
+        assert_eq!(masked(""), "");
+        let text = "aé b";
+        assert_eq!(masked_offset(text, 0), 0);
+        assert_eq!(masked_offset(text, 1), 3, "after `a`");
+        assert_eq!(masked_offset(text, 3), 6, "after `é`, two bytes");
+        assert_eq!(masked_offset(text, text.len()), 12);
+        assert_eq!(unmasked_offset(text, 0), 0);
+        assert_eq!(unmasked_offset(text, 6), 3);
+        assert_eq!(unmasked_offset(text, 7), 3, "inside a mask, its character's start");
+        assert_eq!(unmasked_offset(text, 12), text.len());
+        assert_eq!(unmasked_offset(text, 99), text.len());
     }
 
     /// A state with the cursor at the `|` in `marked`.

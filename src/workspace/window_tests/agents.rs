@@ -767,6 +767,48 @@ fn an_agents_permission_and_done_notify_as_the_settings_say() {
     }
 }
 
+/// `agents-form-elicitation` 4.3 and 4.6: in a background tab a question
+/// notifies `Fake needs an answer` once, with its message and its fields'
+/// titles, and a replayed one doesn't; the agent's own turn ending
+/// notifies `Done` once, and a replayed one doesn't.
+#[test]
+fn a_question_and_the_agents_own_turn_notify_in_a_background_tab() {
+    use crate::agent::transcript::{AgentTurn, Choice, Field, FieldKind, Form, QuestionOutcome};
+    let field = |key: &str, title: &str| Field {
+        key: key.into(),
+        title: Some(title.into()),
+        description: None,
+        required: false,
+        secret: false,
+        kind: FieldKind::Single {
+            choices: vec![Choice { value: "a".into(), title: "A".into(), description: None, preview: None }],
+            default: None,
+            other: None,
+        },
+    };
+    let form = Form { title: None, description: None, fields: vec![field("engine", "Engine"), field("version", "Version")] };
+    let question = Entry::Question { call: None, message: "Which database?".into(), form, outcome: None };
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.w.activate();
+    f.w.launch_agent("Fake", "hi");
+    f.feed(0, &[ready(), added(1, user("hi")), working()]);
+    f.calls(0);
+    f.w.action("activate_tab_1");
+    f.feed(0, &[added(2, question.clone()), Event::Turn { state: TurnState::Blocked }]);
+    assert_eq!(f.w.notices(), ["agent\tFake needs an answer\tWhich database? Engine · Version"], "background: the question");
+    f.replay(0, &[ready(), added(1, user("hi")), working(), added(2, question), Event::Turn { state: TurnState::Blocked }]);
+    assert_eq!(f.w.notices(), Vec::<String>::new(), "a replayed question");
+    f.feed(0, &[Event::Replied { id: crate::agent::transcript::EntryId(2), outcome: QuestionOutcome::Skipped }, ended()]);
+    assert_eq!(f.w.notices(), [DONE_NOTICE], "the turn's end");
+
+    f.feed(0, &[Event::AgentTurn { state: AgentTurn::Running }]);
+    assert_eq!(f.w.notices(), Vec::<String>::new(), "working");
+    f.feed(0, &[Event::AgentTurn { state: AgentTurn::Idle }]);
+    assert_eq!(f.w.notices(), [DONE_NOTICE], "the agent's own turn's end");
+    f.replay(0, &[ready(), Event::AgentTurn { state: AgentTurn::Running }, Event::AgentTurn { state: AgentTurn::Idle }]);
+    assert_eq!(f.w.notices(), Vec::<String>::new(), "a replayed turn");
+}
+
 /// The title an agent gives its conversation in `agent-session-title`.
 const NAMED: &str = "Hello.txt file creation";
 
@@ -2855,6 +2897,7 @@ fn hit_kind(name: &crate::pointer_hook::HitName) -> &'static str {
                 AgentStop::Sheet => "sheet",
                 AgentStop::SheetClose => "sheet:close",
                 AgentStop::Attachment(..) => "attachment",
+                AgentStop::Question(..) => "question",
                 AgentStop::Stop => "stop",
             },
             AgentHit::Entry(_) => "entry",

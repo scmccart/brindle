@@ -9,3 +9,6 @@ publish = false
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.145"
+# A form's pattern (OpenSpec change `agents-form-elicitation`, decision 9);
+# already in the build through gpui, so it adds no crate.
+regex = "1.13.2"

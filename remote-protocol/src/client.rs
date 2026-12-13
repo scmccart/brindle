@@ -47,6 +47,7 @@
 //! |   67 | `FIND_DIRS`     | client → core | `req, check?, complete?` (protocol 4)                          |
 //! |   68 | `AGENT_RETRY`   | client → core | `req, session, entry` (protocol 4)                             |
 //! |   69 | `AGENT_CLEAR`   | client → core | `req, session, command, args, env, terminals?, suggestions?` (protocol 4) |
+//! |   77 | `AGENT_REPLY`   | client → core | `req, session, entry, reply` (protocol 4)                      |
 //! |   32 | `WELCOME`      | core → client | `protocol, core_version, core_build, pid, holder_protocols, find_files?, find_dirs?, clear?` |
 //! |   33 | `ERROR`         | core → client | `req?, session?, message`                                      |
 //! |   34 | `SPAWNED`       | core → client | `req, session, pid, key?`                                      |
@@ -269,6 +270,16 @@
 //!   `AGENT_RESTART` does (command, arguments, environment, terminals,
 //!   suggestions): an agent that refuses a second conversation is started
 //!   again with them, and the new one opened there.
+//! - Questions (OpenSpec change `agents-form-elicitation`, its design
+//!   decision 7, amending protocol 4 in place before it shipped): the
+//!   transcript gains the question entry and the `replied` event, which
+//!   this crate carries without reading. `AGENT_REPLY` → `OK` or `ERROR`
+//!   answers waiting question `entry` with `reply` ([`Reply`]): `submit`
+//!   with the values by field key, or `skip`. It is refused with the reason
+//!   when the entry isn't a waiting question, a value doesn't fit its form,
+//!   or the agent can't take answers; only the client that has the session
+//!   attached may send it. `WELCOME` gains no flag: Brindle and its core
+//!   are always the same build's.
 //!
 //! A client below 4 isn't shown agent sessions, and is refused an `ATTACH`
 //! of one with an `ERROR` naming the session. Nothing else differs from
@@ -354,6 +365,9 @@ pub const MSG_AGENT_RETRY: u8 = 68;
 /// Protocol 4 (`agents-clear-rename`), sent only to a core whose `WELCOME`
 /// has `clear`.
 pub const MSG_AGENT_CLEAR: u8 = 69;
+/// Protocol 4 (`agents-form-elicitation`): the first client number free
+/// after the designed changes' claims (70 to 76).
+pub const MSG_AGENT_REPLY: u8 = 77;
 pub const MSG_WELCOME: u8 = 32;
 pub const MSG_ERROR: u8 = 33;
 pub const MSG_SPAWNED: u8 = 34;
@@ -919,6 +933,25 @@ pub struct AgentRetry {
     pub req: RequestId,
     pub session: SessionId,
     pub entry: u64,
+}
+
+/// `AGENT_REPLY` (protocol 4, OpenSpec change `agents-form-elicitation`,
+/// decision 7): the answer to waiting question `entry`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentReply {
+    pub req: RequestId,
+    pub session: SessionId,
+    pub entry: u64,
+    pub reply: Reply,
+}
+
+/// What an `AGENT_REPLY` answers: the values by field key, which the core
+/// checks against the question's form, or the question skipped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum Reply {
+    Submit { values: BTreeMap<String, serde_json::Value> },
+    Skip,
 }
 
 /// `AGENT_CLEAR` (protocol 4, OpenSpec change `agents-clear-rename`,
@@ -1703,6 +1736,8 @@ pub enum ToCore {
     AgentRetry(AgentRetry),
     /// Protocol 4, to a core that offers it: start a new conversation.
     AgentClear(AgentClear),
+    /// Protocol 4: answer a question the agent asked.
+    AgentReply(AgentReply),
 }
 
 impl ToCore {
@@ -1744,6 +1779,7 @@ impl ToCore {
             Self::FindDirs(m) => wire::json(MSG_FIND_DIRS, m),
             Self::AgentRetry(m) => wire::json(MSG_AGENT_RETRY, m),
             Self::AgentClear(m) => wire::json(MSG_AGENT_CLEAR, m),
+            Self::AgentReply(m) => wire::json(MSG_AGENT_REPLY, m),
         }
     }
 
@@ -1797,6 +1833,7 @@ impl ToCore {
             MSG_FIND_DIRS => Self::FindDirs(wire::from_json("FIND_DIRS", frame)?),
             MSG_AGENT_RETRY => Self::AgentRetry(wire::from_json("AGENT_RETRY", frame)?),
             MSG_AGENT_CLEAR => Self::AgentClear(wire::from_json("AGENT_CLEAR", frame)?),
+            MSG_AGENT_REPLY => Self::AgentReply(wire::from_json("AGENT_REPLY", frame)?),
             other => return Err(wire::unknown_type("client-to-core", other)),
         })
     }
@@ -2233,6 +2270,22 @@ pub(crate) mod samples {
                 terminals: true,
                 suggestions: Suggestions::Off,
             }),
+            ToCore::AgentReply(AgentReply {
+                req: 34,
+                session: 9,
+                entry: 6,
+                reply: Reply::Submit {
+                    values: BTreeMap::from([
+                        ("name".into(), serde_json::json!("Ada")),
+                        ("count".into(), serde_json::json!(3)),
+                        ("ratio".into(), serde_json::json!(0.5)),
+                        ("ok".into(), serde_json::json!(true)),
+                        ("pick".into(), serde_json::json!("a")),
+                        ("picks".into(), serde_json::json!(["a", "b"])),
+                    ]),
+                },
+            }),
+            ToCore::AgentReply(AgentReply { req: 35, session: 9, entry: 6, reply: Reply::Skip }),
         ]
     }
 
@@ -2823,6 +2876,18 @@ mod tests {
         .encode()
         .unwrap();
         assert_eq!(frame.payload, br#"{"req":3,"session":2,"entry":7}"#);
+        // A reply's action tags it (`agents-form-elicitation`).
+        let frame = ToCore::AgentReply(AgentReply {
+            req: 4,
+            session: 2,
+            entry: 8,
+            reply: Reply::Submit { values: BTreeMap::from([("n".into(), serde_json::json!(2))]) },
+        })
+        .encode()
+        .unwrap();
+        assert_eq!(frame.payload, br#"{"req":4,"session":2,"entry":8,"reply":{"action":"submit","values":{"n":2}}}"#);
+        let frame = ToCore::AgentReply(AgentReply { req: 5, session: 2, entry: 8, reply: Reply::Skip }).encode().unwrap();
+        assert_eq!(frame.payload, br#"{"req":5,"session":2,"entry":8,"reply":{"action":"skip"}}"#);
         let frame = ToCore::SpawnAgent(SpawnAgent {
             req: 1,
             command: "agent".into(),

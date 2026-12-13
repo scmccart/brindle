@@ -24,6 +24,8 @@ fn the_agent_is_initialized_and_given_a_session_in_an_absolute_directory() {
     for capability in ["fs", "terminal"] {
         assert!(offers_nothing(&capabilities[capability]), "{capability} offered: {init}");
     }
+    // Form elicitation alone (`agents-form-elicitation`, decision 2).
+    assert_eq!(capabilities["elicitation"], json!({"form": {}}), "{init}");
     assert_eq!(init["clientInfo"]["name"], json!("brindle"));
     assert!(init["clientInfo"]["version"].is_string(), "{init}");
     let new = &sent[1]["params"];

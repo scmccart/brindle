@@ -15,6 +15,10 @@ use crate::agent::transcript::{
 /// The zone over Brindle's client and a real core.
 mod real_core;
 
+/// A question's card, its row, and the agent's own turn (OpenSpec change
+/// `agents-form-elicitation`, tasks 5.2 to 5.7).
+mod question;
+
 struct Fixture {
     zone: Zone,
     view: Entity<AgentView>,
@@ -538,7 +542,7 @@ fn enter_during_a_turn_queues_and_with_the_slot_taken_keeps_the_text() {
     f.zone.sink.reply(1, Ok(()));
     f.feed(&[slot(waiting())]);
     assert_eq!(f.draft(), "", "the taken prompt left the input");
-    assert_eq!(f.queued(), Some(Queued::Waiting { text: "next".into() }));
+    assert_eq!(f.queued(), Some(Queued::waiting("next")));
 
     f.cx.simulate_input("third");
     f.cx.simulate_keystrokes("enter");
@@ -882,9 +886,11 @@ fn the_prompt_state_follows_the_model() {
     assert_eq!(bubble_part(0, false), BubblePart::First);
     assert_eq!(bubble_part(1, false), BubblePart::Middle);
     assert_eq!(bubble_part(2, true), BubblePart::Last);
-    assert_eq!(queued_of(&QueueRow::Waiting { text: "a".into(), attachments: 0 }), Some(Queued::Waiting { text: "a".into() }));
-    let counted = queued_of(&QueueRow::Waiting { text: "next".into(), attachments: 2 });
-    assert_eq!(counted, Some(Queued::Waiting { text: "next · 2 attachments".into() }));
+    assert_eq!(queued_of(&QueueRow::Waiting { text: "a".into(), attachments: 0 }, None), Some(Queued::waiting("a")));
+    let counted = queued_of(&QueueRow::Waiting { text: "next".into(), attachments: 2 }, None);
+    assert_eq!(counted, Some(Queued::waiting("next · 2 attachments")));
+    let until = queued_of(&QueueRow::Waiting { text: "next".into(), attachments: 0 }, Some(model::QUEUED_UNTIL_ANSWERED));
+    assert_eq!(until.map(|row| row.label()), Some("queued · until the question is answered".into()));
     // The draft's items, keyed by their draft keys (agents-prompt-context
     // 6.1): a text with its size, a link with its path, an image with its
     // type and size and its picture once it is built (agents-prompt-images).

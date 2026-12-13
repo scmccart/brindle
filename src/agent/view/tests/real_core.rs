@@ -57,6 +57,8 @@ mod images;
 mod air;
 /// `agents-air-codex` task 5.1's: Codex's commentary and `/plan`.
 mod codex;
+/// `agents-form-elicitation` tasks 4.1 and 4.3: an agent's form answered.
+mod questions;
 
 /// The kinds of the transcript events the client delivered, in order.
 type Kinds = Arc<Mutex<Vec<String>>>;

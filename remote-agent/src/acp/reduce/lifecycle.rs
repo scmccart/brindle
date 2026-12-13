@@ -1,7 +1,7 @@
 use brindle_remote_protocol::client::{OptionValue, Suggestions};
 use brindle_remote_protocol::serde_json::Value;
 use brindle_transcript::{
-    AgentState, Continuation, Conversation, Event, HoldReason, NoticeLevel, NoticeWeight, PermissionOutcome, Slot,
+    AgentState, Continuation, Conversation, Event, HoldReason, NoticeLevel, NoticeWeight, QuestionOutcome, Slot,
     StartStage, StopReason, TurnState, clean,
 };
 
@@ -496,16 +496,16 @@ impl Step<'_> {
             Closing::Gone => false,
             Closing::LeftRunning => true,
         });
-        for (entry, answer) in self.s.rpc.close() {
-            self.emit(Event::Answered {
-                id: entry,
-                outcome: PermissionOutcome::Cancelled,
-            });
+        for cancelled in self.s.rpc.close() {
+            let _moment = self.record_cancelled(cancelled.entry, cancelled.ask, QuestionOutcome::Cancelled);
             match closing {
                 Closing::Gone => {}
-                Closing::LeftRunning => self.out.stdin.extend(answer),
+                Closing::LeftRunning => self.out.stdin.extend(cancelled.answer),
             }
         }
+        // Its own turn ends with it (`agents-form-elicitation`, decision
+        // 14).
+        self.end_agent_turn();
     }
 
     /// The core's handling failed (decision 13): the agent fails, a waiting
@@ -1069,7 +1069,7 @@ impl Step<'_> {
 #[cfg(test)]
 mod tests {
     use brindle_remote_protocol::serde_json::{self, json};
-    use brindle_transcript::Activity;
+    use brindle_transcript::{Activity, PermissionOutcome};
 
     use super::super::harness::*;
     use super::super::*;
@@ -1083,7 +1083,7 @@ mod tests {
         let out = agent.step(Input::Spawned);
         assert_eq!(
             out.stdin,
-            b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"auth\":{\"terminal\":true},\"session\":{\"configOptions\":{\"boolean\":{}},\"compaction\":{},\"promptSuggestions\":{}},\"plan\":{},\"_meta\":{\"jetbrains\":{\"air\":{\"version\":1,\"capabilities\":[\"diffPatch\",\"sessionFailure\",\"recommendedValue\",\"loadReplayEnd\",\"planContentDelta\"]}}}},\"clientInfo\":{\"name\":\"brindle\",\"version\":\"0.3.0\"}}}\n"
+            b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"auth\":{\"terminal\":true},\"session\":{\"configOptions\":{\"boolean\":{}},\"compaction\":{},\"promptSuggestions\":{}},\"plan\":{},\"elicitation\":{\"form\":{}},\"_meta\":{\"jetbrains\":{\"air\":{\"version\":1,\"capabilities\":[\"diffPatch\",\"sessionFailure\",\"recommendedValue\",\"loadReplayEnd\",\"planContentDelta\"]}}}},\"clientInfo\":{\"name\":\"brindle\",\"version\":\"0.3.0\"}}}\n"
         );
         assert_eq!(out.checkpoint, Some(Moment::BeforeRequest));
         assert_eq!(*agent.s.phase(), Phase::Initializing { start: Start::New });
@@ -1240,8 +1240,10 @@ mod tests {
             | Event::ToolItems { .. }
             | Event::ToolOutput { .. }
             | Event::Answered { .. }
+            | Event::Replied { .. }
             | Event::Queue { .. }
             | Event::Turn { .. }
+            | Event::AgentTurn { .. }
             | Event::Conversation { .. }
             | Event::Trimmed { .. }
             | Event::Cleared { .. }
@@ -2134,7 +2136,7 @@ mod tests {
         agent.feed(&initialized(id, both()));
         agent.feed(&result(id + 1, json!({})));
         assert!(cancelled(&agent));
-        assert!(agent.s.rpc().permissions().is_empty());
+        assert!(agent.s.rpc().waiting().is_empty());
         assert!(
             agent.sent_since(before).iter().all(|line| line.get("result").is_none()),
             "no answer to the old request"

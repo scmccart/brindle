@@ -26,7 +26,7 @@ The server SHALL answer every request the agent sends. A request for a method th
 - **THEN** it receives no error, and the request waits as a question in the log
 
 ### Requirement: The transcript log
-The server SHALL keep each agent session's conversation as a log of entries, whether or not a client is attached: user messages, agent messages, thoughts, tool calls, permission requests with their outcome, questions (form elicitations) with their outcome, and notices, each with an id that stays the same for the session's life, plus the turn state and the agent's state. Streamed chunks SHALL merge into one entry, and a tool call's updates SHALL change its entry.
+The server SHALL keep each agent session's conversation as a log of entries, whether or not a client is attached: user messages, agent messages, thoughts, tool calls, permission requests with their outcome, questions (form elicitations) with their outcome, and notices, each with an id that stays the same for the session's life, plus the turn state, the agent's own turn and the agent's state. Streamed chunks SHALL merge into one entry, and a tool call's updates SHALL change its entry.
 
 #### Scenario: Chunks merge
 - **WHEN** the agent sends three `agent_message_chunk` updates `Hel`, `lo` and `!` in one turn
@@ -45,7 +45,7 @@ The server SHALL keep each agent session's conversation as a log of entries, whe
 - **THEN** the log holds one question entry with the form and the values the client sent
 
 ### Requirement: Agent sessions survive core restarts and upgrades
-A core restart or an upgrade SHALL keep every agent session with its agent's pid, its log and its entry ids, its turn state, its queue slot (a waiting or held prompt), its pending permission requests and its waiting forms, including a turn in flight. Output the agent wrote while no core was running SHALL be applied when a core adopts the session.
+A core restart or an upgrade SHALL keep every agent session with its agent's pid, its log and its entry ids, its turn state, the agent's own turn, its queue slot (a waiting or held prompt), its pending permission requests and its waiting forms, including a turn in flight. Output the agent wrote while no core was running SHALL be applied when a core adopts the session.
 
 #### Scenario: Core killed mid-turn
 - **WHEN** the core is killed with SIGKILL while an agent session streams a turn, and the agent finishes the turn before a new core adopts the holder
@@ -62,6 +62,10 @@ A core restart or an upgrade SHALL keep every agent session with its agent's pid
 #### Scenario: Waiting form across a core restart
 - **WHEN** the core is killed with SIGKILL while an agent waits on a form elicitation, and a new core adopts the holder
 - **THEN** a client attaching afterwards is shown the same waiting form, and the agent has received no answer for it
+
+#### Scenario: The agent's own turn across a core restart
+- **WHEN** the core is killed with SIGKILL while the agent runs a turn of its own, and the agent reports itself idle before a new core adopts the holder
+- **THEN** after the client reconnects, the agent's own turn has ended, and a prompt that waited through it has been sent
 
 #### Scenario: Queued prompt across a core restart
 - **WHEN** the core is killed with SIGKILL while a turn runs with a prompt waiting, a new core adopts the holder, and the turn ends with `end_turn`
@@ -98,6 +102,21 @@ Output from an agent SHALL NOT end the core, the holder or another session. A li
 - **WHEN** a form elicitation waits and handling the session's output then fails
 - **THEN** the agent receives the action `cancel` for it, and the question is recorded as cancelled
 
+### Requirement: Cancelling a turn
+A client attached to an agent session SHALL be able to cancel the running turn. The server SHALL first hold a waiting prompt, then send `session/cancel`, answer each of the session's pending permission requests with the `cancelled` outcome and record that outcome, and end the turn when the agent answers the prompt. While the agent is logging in, a cancel SHALL cancel the login instead (see "A login can be cancelled"). A cancel with no turn, agent's own turn or login running SHALL do nothing.
+
+#### Scenario: Cancel while waiting for permission
+- **WHEN** a turn is waiting on a permission request and the client cancels
+- **THEN** the agent receives `session/cancel` and the `cancelled` outcome for that request, and the turn ends with stop reason `cancelled` once the agent answers
+
+#### Scenario: Cancel holds the waiting prompt
+- **WHEN** a turn is running with a prompt waiting, and the client cancels
+- **THEN** the client is told the prompt is held because the turn was cancelled, with its text, before the turn ends, and the agent never receives it
+
+#### Scenario: Cancel while logging in
+- **WHEN** the agent is logging in and the client cancels
+- **THEN** the agent receives `$/cancel_request` and no `session/cancel`, and the agent state is "login required"
+
 ## ADDED Requirements
 
 ### Requirement: The server offers form elicitation
@@ -122,8 +141,12 @@ A form elicitation for the agent's session SHALL be added to the log as a questi
 - **WHEN** the agent asks a form in a detached session and no client attaches for a minute
 - **THEN** the agent has received no answer, and the session is listed as blocked
 
+#### Scenario: The same form twice
+- **WHEN** the agent sends two identical form elicitations, as request ids 4 and 5
+- **THEN** the log holds two questions, and answering one leaves the other waiting
+
 ### Requirement: A waiting form blocks the session
-While a form waits, the turn SHALL be blocked and the session list SHALL show the session's activity as `blocked`, as for a pending permission request. Once no permission request or form waits, the turn SHALL work again, or be idle with no prompt out.
+While a form waits, the session list SHALL show the session's activity as `blocked`, as for a pending permission request, and a turn running SHALL be blocked. Once no permission request or form waits, the turn SHALL work again, or be idle with no prompt out. When the agent answers the prompt while a form still waits, the turn SHALL end by the answer's stop reason and the form SHALL keep waiting.
 
 #### Scenario: Blocked on a form
 - **WHEN** an agent session waits on a form elicitation
@@ -136,6 +159,10 @@ While a form waits, the turn SHALL be blocked and the session list SHALL show th
 #### Scenario: Answered after attaching
 - **WHEN** a client attaches a session whose agent waits on a form, and submits it
 - **THEN** the replay showed the waiting form, and the agent receives the client's values
+
+#### Scenario: A form that outlives its turn
+- **WHEN** a form waits and the agent answers the prompt with `end_turn`
+- **THEN** the turn has ended, the form still waits, the session is listed as `blocked`, and a prompt the client sends then goes to the agent at once
 
 ### Requirement: What a form can ask
 A form SHALL be shown when each of its properties is one of ACP's known kinds: a text field (with an optional format of `email`, `uri`, `date` or `date-time`, and length bounds), a number or an integer (with bounds), a boolean, a single-select (`enum` or `oneOf`) or a multi-select (an array of `enum` or `anyOf` items, with item-count bounds). A property listed in `required` SHALL need an answer.
@@ -212,6 +239,10 @@ The server SHALL answer a waiting form `cancel` and record it as cancelled when 
 - **WHEN** a form waits as request id 9 and the agent sends `$/cancel_request` for id 9
 - **THEN** the question is recorded as withdrawn, the agent receives the action `cancel` for id 9, and the turn is working again
 
+#### Scenario: Withdrawn after a cancel
+- **WHEN** a form waits as request id 9, the client cancels the turn, and the agent then sends `$/cancel_request` for id 9
+- **THEN** the agent receives the action `cancel` for id 9 once, and the question stays recorded as cancelled
+
 #### Scenario: Past the cap
 - **WHEN** 10 permission requests and 6 forms wait, and the agent asks another form
 - **THEN** the new form is answered `cancel` at once and recorded as cancelled, and the log holds a notice saying more than 16 requests were waiting
@@ -243,14 +274,35 @@ A question entry SHALL hold the form's message, its fields with their kinds, bou
 - **THEN** the question names no tool call
 
 ### Requirement: Custom answer fields
-A text field that carries AIR's custom-answer mark (`_meta.jetbrains.air.customAnswer` with a `questionId` naming a single-select or multi-select field of the same form) SHALL be recorded as that select's "Other" answer, keeping its own key. A submit SHALL send its typed text under its own key. A mark naming no select of the form SHALL leave the field an ordinary text field.
+A text field that carries AIR's custom-answer mark (`_meta.jetbrains.air.customAnswer`, or the root `_askUserQuestionCustomAnswer`) naming a single-select or multi-select field of the same form SHALL be recorded as that select's "Other" answer, keeping its own key and title. A mark naming no select of the form SHALL leave the field an ordinary text field.
+
+#### Scenario: A mark naming nothing
+- **WHEN** a text field is marked as the custom answer of `question_5`, which the form doesn't hold
+- **THEN** the question records it as an ordinary text field
+
+### Requirement: An "Other" answer is sent under its own key
+A submit SHALL send a select's "Other" answer as its typed text under the custom field's own key.
 
 #### Scenario: Claude's "Other"
 - **WHEN** the agent asks a form with single-select `question_0` and text field `question_0_custom` marked as `question_0`'s custom answer, and the client submits `Redis` as the "Other" answer
 - **THEN** the agent receives content `{"question_0_custom":"Redis"}` with no `question_0`
 
-#### Scenario: A mark naming nothing
-- **WHEN** a text field is marked as the custom answer of `question_5`, which the form doesn't hold
+### Requirement: A note beside a single-select's pick
+A single-select's pick submitted with custom text SHALL be accepted, the text then a note beside the pick, and SHALL be sent under both keys.
+
+#### Scenario: A note beside a pick
+- **WHEN** the agent asks a form with single-select `question_0` offering `Postgres`, with `question_0_custom` marked as its custom answer, and the client submits `{"question_0":"Postgres","question_0_custom":"only for tests"}`
+- **THEN** the submit is accepted, the agent receives that content, and the summary reads `Postgres (note: only for tests)`
+
+### Requirement: Custom answer marks in either shape
+A custom-answer mark that is an object SHALL name its select by its `questionId`. A mark that is `true` SHALL name the select given by the same field's `_meta.codex.questionId`. A `true` with no `_meta.codex.questionId`, and a mark of any other shape, SHALL name nothing.
+
+#### Scenario: Codex's note
+- **WHEN** the agent asks a form with single-select `question_0` and text field `question_0_note` titled `Additional answer or note`, marked `true` with `_meta.codex.questionId` `question_0`, and the client submits `Quinces` as the "Other" answer
+- **THEN** the question records `question_0_note` as `question_0`'s "Other" answer with its title, and the agent receives content `{"question_0_note":"Quinces"}`
+
+#### Scenario: A bare `true`
+- **WHEN** a text field's mark is `true` and it carries no `_meta.codex.questionId`
 - **THEN** the question records it as an ordinary text field
 
 ### Requirement: Option previews are kept
@@ -259,3 +311,39 @@ An option's preview, sent as `_meta["_claude/askUserQuestionOption"].preview` on
 #### Scenario: A preview
 - **WHEN** the agent asks a single-select whose option `Grid` carries a preview holding a fenced code block
 - **THEN** the question records the preview's text with option `Grid`
+
+### Requirement: The agent's own turn
+The server SHALL keep whether the agent runs a turn of its own: running, stopping or idle. A `session_info_update` whose `_meta.codex.threadStatus` has type `active`, while no prompt of Brindle's is out and the agent's own turn is idle, SHALL start it. A `threadStatus` of any other type SHALL end it. A `threadStatus` while a prompt of Brindle's is out SHALL change nothing. A replay and a page SHALL carry it.
+
+#### Scenario: A late answer
+- **WHEN** a form outlived its turn, the client then submits it, and the agent reports `threadStatus` `active`, then streams text, then reports `idle`
+- **THEN** the agent's own turn runs from `active` to `idle`, the text is in the log, and the turn's state is unchanged
+
+#### Scenario: Two late answers
+- **WHEN** two forms outlived their turn and the client answers each, the agent reporting `active` and then `idle` after each answer
+- **THEN** the agent's own turn runs twice
+
+#### Scenario: During a prompt
+- **WHEN** a prompt is out and the agent reports `threadStatus` `active` and then `idle` before answering it
+- **THEN** the agent's own turn stays idle
+
+### Requirement: The agent's own turn ends with its agent
+The agent process ending or being hung up to start again, a handling fault, and a clear SHALL end the agent's own turn, in the same step as they record the waiting requests' outcomes.
+
+#### Scenario: The agent exits
+- **WHEN** the agent's own turn runs and the agent process exits
+- **THEN** the agent's own turn ends in the same step
+
+### Requirement: Cancelling the agent's own turn
+A cancel while the agent's own turn runs SHALL hold a waiting prompt, send `session/cancel` with no prompt out, answer each pending permission request `cancelled` and each waiting form `cancel` and record those outcomes, and make the agent's own turn stopping until the agent reports itself idle. A cancel while it is stopping SHALL do nothing. A clear while it runs SHALL cancel it so, then send `session/new` without waiting.
+
+#### Scenario: Cancel during the agent's own turn
+- **WHEN** the agent runs a turn of its own, with no prompt out, and the client cancels
+- **THEN** the agent receives `session/cancel`, the agent's own turn is stopping, and it ends when the agent reports itself idle, with no stop reason
+
+### Requirement: A prompt during the agent's own turn
+A prompt sent while the agent's own turn runs or stops SHALL wait in the session's queue slot, as during a turn, and SHALL be sent when the agent's own turn ends with the agent ready and no clear waiting, or, if a permission request or form with no prompt out still waits then, once it is answered. A cancel during the agent's own turn SHALL hold it, as a cancel during a turn does.
+
+#### Scenario: Waits for the agent
+- **WHEN** the agent runs a turn of its own and the client sends `what is 2 + 2?`
+- **THEN** the client is told the prompt is waiting, and the agent receives it only after it reports itself idle

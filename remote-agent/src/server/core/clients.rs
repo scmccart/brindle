@@ -412,6 +412,9 @@ impl<L: EventLoop> Core<L> {
                 self.client_agent_command(client, AgentCommand::retry(retry))
             }
             ToCore::AgentClear(clear) => self.client_agent_clear(client, clear),
+            ToCore::AgentReply(reply) => {
+                self.client_agent_command(client, AgentCommand::reply(reply))
+            }
         }
     }
 

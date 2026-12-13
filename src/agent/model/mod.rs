@@ -17,7 +17,7 @@ use crate::agent::login::AgentCommand;
 use crate::agent::markdown::Part;
 use crate::agent::shared::StatusFrom;
 use crate::agent::transcript::{
-    Activity, AgentState, Conversation, Entry, EntryId, SessionOption, Slot, SlashCommand, TurnState, Window,
+    Activity, AgentState, AgentTurn, Conversation, Entry, EntryId, SessionOption, Slot, SlashCommand, TurnState, Window,
 };
 use brindle_term_core::status::State;
 
@@ -55,6 +55,7 @@ mod phase;
 mod plan;
 mod prompt;
 mod queue;
+mod question;
 mod recovery;
 mod sheet;
 mod startup;
@@ -70,6 +71,8 @@ pub use attach::{
     UNDRAWABLE, image_size, loading_text, long_text_line, sending_text, size,
 };
 pub use attention::WorkingRow;
+#[cfg(test)]
+pub use attention::{PROMPT_PLACEHOLDER, QUESTION_PLACEHOLDER, QUEUED_UNTIL_ANSWERED};
 pub use sheet::{Direction, ZoneSheet};
 pub use blocks::{Block, BlockBody, CompactionTone, Inset, ShownPart, Splice, TailItem, ToolSheet, line_summary};
 pub use steps::SummaryTone;
@@ -92,6 +95,7 @@ pub use startup::{PendingOption, Start, StepRow, StepState};
 pub use phase::DisabledWhy;
 #[cfg(test)]
 pub use prompt::{ALREADY_QUEUED, UNSENT};
+pub use question::{FieldDraft, FieldEdit, Placement, QuestionDraft, QuestionReply, SingleChoice, placement};
 pub use queue::{QueueRow, Resend, Unqueue, attachment_count};
 pub use recovery::{NoOffer, Offer, ProfileFound};
 pub use limits::EpochSeconds;
@@ -167,6 +171,7 @@ impl RenderStats {
             | Entry::Relayed { .. }
             | Entry::Tool { .. }
             | Entry::Permission { .. }
+            | Entry::Question { .. }
             | Entry::Notice { .. }
             | Entry::Failure(_)
             | Entry::Compaction { .. } => {}
@@ -335,6 +340,33 @@ pub struct ChatModel {
     /// change `agents-air-extensions`, decision 8).
     suggestion: Option<String>,
     suggestions: crate::config::Suggestions,
+    /// Each waiting question's draft, by entry (OpenSpec change
+    /// `agents-form-elicitation`, decision 9): made when the question is
+    /// seen waiting, dropped when it gets its outcome.
+    drafts: BTreeMap<EntryId, QuestionDraft>,
+    /// Each waiting question's option previews rendered, by entry, then by
+    /// field key and option value (decision 10): rendered once with its
+    /// draft, so the card draws them without rendering.
+    previews: BTreeMap<EntryId, BTreeMap<(String, String), blocks::Rich>>,
+    /// Why the server refused a waiting question's last reply, by entry
+    /// (decision 11): shown beside its card's buttons until the next press
+    /// sends again, dropped with its draft.
+    reply_refusals: BTreeMap<EntryId, String>,
+    /// The agent's own turn, as the transcript last had it (decision 14).
+    agent_turn: AgentTurn,
+    /// How the agent's own turn last ended, until a turn starts again:
+    /// what the zone's status shows after it.
+    agent_turn_end: Option<AgentTurnEnd>,
+}
+
+/// How the agent's own turn ended (OpenSpec change
+/// `agents-form-elicitation`, decision 14): on its own, which shows `done`
+/// as a prompt's turn ending normally does, or after the person stopped
+/// it, which shows `idle` as a cancelled turn does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AgentTurnEnd {
+    Done,
+    Stopped,
 }
 
 fn running(turn: &TurnState) -> bool {
@@ -345,6 +377,12 @@ fn running(turn: &TurnState) -> bool {
 }
 
 impl ChatModel {
+    /// Whether a turn runs: Brindle's prompt's, or the agent's own
+    /// (OpenSpec change `agents-form-elicitation`, decision 14).
+    pub(super) fn turn_running(&self) -> bool {
+        running(&self.turn) || !matches!(self.agent_turn, AgentTurn::Idle)
+    }
+
     /// A zone of `profile`'s agent, with a launch's `first` prompt (only a
     /// launch has one: a restored or attached zone never does).
     pub fn new(profile: impl Into<String>, first: Option<FirstPrompt>) -> Self {
@@ -411,6 +449,11 @@ impl ChatModel {
             suggestions: crate::config::Suggestions::On,
             clears: false,
             clear: options::ClearProgress::None,
+            drafts: BTreeMap::new(),
+            previews: BTreeMap::new(),
+            reply_refusals: BTreeMap::new(),
+            agent_turn: AgentTurn::Idle,
+            agent_turn_end: None,
         }
     }
 
@@ -436,7 +479,7 @@ impl ChatModel {
 
     /// What the failure alerts' actions read of the zone now.
     pub(super) fn zone_now(&self) -> ZoneNow {
-        ZoneNow { running: running(&self.turn), ready: suggestion::agent_ready(&self.phase) }
+        ZoneNow { running: self.turn_running(), ready: suggestion::agent_ready(&self.phase) }
     }
 
     /// The buttons failure entry `entry`'s alert shows now

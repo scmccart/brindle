@@ -1,5 +1,5 @@
 use brindle_remote_protocol::serde_json::{self, json};
-use brindle_transcript::{Activity, Continuation, LoginKind, StopReason, ToolItem};
+use brindle_transcript::{Activity, AgentTurn, Continuation, LoginKind, StopReason, ToolItem};
 
 use super::list::Page;
 use super::*;
@@ -76,15 +76,20 @@ impl Agent {
         );
         assert_eq!(
             pending_permissions(&self.s.transcript),
-            self.s.rpc.waiting_permissions(),
+            self.s.rpc.waiting_entries(crate::acp::rpc::Ask::Permission),
             "the log's pending permission requests aren't the ones awaited"
+        );
+        assert_eq!(
+            super::question::waiting_questions(&self.s.transcript),
+            self.s.rpc.waiting_entries(crate::acp::rpc::Ask::Question),
+            "the log's waiting questions aren't the ones awaited"
         );
         if matches!(
             self.s.phase,
             Phase::Restarting { .. } | Phase::Refused | Phase::Broken | Phase::Exited | Phase::Lost
         ) {
             assert!(
-                self.s.rpc.permissions().is_empty() && self.s.rpc.listing().is_none(),
+                self.s.rpc.waiting().is_empty() && self.s.rpc.listing().is_none(),
                 "a process the session is done with has requests out: {:?}",
                 self.s.rpc
             );
@@ -182,6 +187,7 @@ impl Agent {
                 | Entry::Thought { .. } | Entry::Relayed { .. }
                 | Entry::Tool { .. }
                 | Entry::Permission { .. }
+                | Entry::Question { .. }
                 | Entry::Failure(_)
                 | Entry::Compaction { .. } => None,
             })
@@ -274,12 +280,14 @@ pub(super) fn shape(events: &[Event]) -> Vec<String> {
             Event::ToolItems { .. } => "tool items".into(),
             Event::ToolOutput { .. } => "tool output".into(),
             Event::Answered { .. } => "answered".into(),
+            Event::Replied { .. } => "replied".into(),
             Event::Queue { slot } => match slot {
                 Slot::Empty => "queue empty".into(),
                 Slot::Waiting { .. } => "queue waiting".into(),
                 Slot::Held { .. } => "queue held".into(),
             },
             Event::Turn { state } => format!("turn {}", turn_name(state)),
+            Event::AgentTurn { state } => format!("agent turn {}", agent_turn_name(*state)),
             Event::Agent { state } => format!("agent {}", agent_name(state)),
             Event::Conversation { .. } => "conversation".into(),
             Event::Trimmed { .. } => "trimmed".into(),
@@ -306,6 +314,7 @@ pub(super) fn entry_kind(entry: &Entry) -> &'static str {
         Entry::Relayed { .. } => "relayed",
         Entry::Tool { .. } => "tool",
         Entry::Permission { .. } => "permission",
+        Entry::Question { .. } => "question",
         Entry::Notice { .. } => "notice",
         Entry::Failure(_) => "failure",
         Entry::Compaction { .. } => "compaction",
@@ -320,6 +329,14 @@ pub(super) fn turn_name(state: &TurnState) -> &'static str {
         TurnState::Cancelling => "cancelling",
         TurnState::Ended { .. } => "ended",
         TurnState::Failed { .. } => "failed",
+    }
+}
+
+pub(super) fn agent_turn_name(state: AgentTurn) -> &'static str {
+    match state {
+        AgentTurn::Idle => "idle",
+        AgentTurn::Running => "running",
+        AgentTurn::Stopping => "stopping",
     }
 }
 

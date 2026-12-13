@@ -189,6 +189,8 @@ fn unix() -> Vec<Case> {
         display("agent-pointer-copy", agent::pointer_copy).needs_fake_agent(),
         display("agent-pointer-links", agent::pointer_links).needs_fake_agent(),
         display("agent-pointer-turn", agent::pointer_turn).needs_fake_agent(),
+        display("agent-question-answered", agent::question_answered).needs_fake_agent(),
+        display("agent-question-withdrawn", agent::question_withdrawn).needs_fake_agent(),
         display("agent-settings-profile-new", agent_settings::new_profile).needs_fake_agent(),
         display("agent-settings-profile-zones", agent_settings::zones).needs_fake_agent(),
         display("agent-directory-palette", agent_directory::palette).needs_fake_agent(),

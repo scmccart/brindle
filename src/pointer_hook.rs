@@ -181,8 +181,71 @@ pub enum AgentStop {
     SheetClose,
     /// `attachment:N:I`: entry N's I-th attachment row.
     Attachment(u64, usize),
+    /// `question:N:PART`: a control of entry N's waiting question's card
+    /// (OpenSpec change `agents-form-elicitation`).
+    Question(u64, QuestionPart),
     /// `stop`: the prompt input's stop button.
     Stop,
+}
+
+/// A control of a question's card, by its field's key: `skip`, `submit`,
+/// `field:KEY` (a text, number or boolean field, or a select's group with
+/// no option focused), `option:KEY=VALUE` (a select's option; the key
+/// ends at the first `=`), `other:KEY` (a select's `Other` input),
+/// `other-row:KEY` (its `Other` row) and `note:KEY` (the note beside a
+/// single-select's pick).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum QuestionPart {
+    Skip,
+    Submit,
+    Field(String),
+    Option(String, String),
+    Other(String),
+    OtherRow(String),
+    Note(String),
+}
+
+impl fmt::Display for QuestionPart {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            QuestionPart::Skip => f.write_str("skip"),
+            QuestionPart::Submit => f.write_str("submit"),
+            QuestionPart::Field(key) => write!(f, "field:{key}"),
+            QuestionPart::Option(key, value) => write!(f, "option:{key}={value}"),
+            QuestionPart::Other(key) => write!(f, "other:{key}"),
+            QuestionPart::OtherRow(key) => write!(f, "other-row:{key}"),
+            QuestionPart::Note(key) => write!(f, "note:{key}"),
+        }
+    }
+}
+
+impl FromStr for QuestionPart {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let (part, key) = match text.split_once(':') {
+            Some((part, key)) => (part, Some(key).filter(|key| !key.is_empty())),
+            None => (text, None),
+        };
+        let key = |part: &str| key.map(str::to_string).ok_or_else(|| format!("question:N:{part} needs a field's key"));
+        match part {
+            "skip" if key("skip").is_err() => Ok(QuestionPart::Skip),
+            "submit" if key("submit").is_err() => Ok(QuestionPart::Submit),
+            "field" => Ok(QuestionPart::Field(key(part)?)),
+            "option" => match key(part)?.split_once('=') {
+                Some((key, value)) if !key.is_empty() && !value.is_empty() => {
+                    Ok(QuestionPart::Option(key.to_string(), value.to_string()))
+                }
+                Some(_) | None => Err("question:N:option needs KEY=VALUE".into()),
+            },
+            "other" => Ok(QuestionPart::Other(key(part)?)),
+            "other-row" => Ok(QuestionPart::OtherRow(key(part)?)),
+            "note" => Ok(QuestionPart::Note(key(part)?)),
+            other => Err(format!(
+                "question:N:{other} isn't skip, submit, field:KEY, option:KEY=VALUE, other:KEY, other-row:KEY or note:KEY"
+            )),
+        }
+    }
 }
 
 impl fmt::Display for AgentStop {
@@ -205,6 +268,7 @@ impl fmt::Display for AgentStop {
             AgentStop::Sheet => f.write_str("sheet"),
             AgentStop::SheetClose => f.write_str("sheet:close"),
             AgentStop::Attachment(entry, index) => write!(f, "attachment:{}:{index}", entry),
+            AgentStop::Question(entry, part) => write!(f, "question:{entry}:{part}"),
             AgentStop::Stop => f.write_str("stop"),
         }
     }
@@ -466,6 +530,10 @@ impl FromStr for HitName {
             "attachment" => {
                 let (entry, index) = entry_and("n:i")?;
                 Ok(stop(AgentStop::Attachment(entry, number(index)?)))
+            }
+            "question" => {
+                let (entry, part) = entry_and("n:part")?;
+                Ok(stop(AgentStop::Question(entry, part.parse()?)))
             }
             "stop" => none(stop(AgentStop::Stop)),
             "entry" => Ok(agent(AgentHit::Entry(entry("n")?))),
@@ -893,6 +961,13 @@ mod tests {
             (stop(AgentStop::Sheet), "sheet"),
             (stop(AgentStop::SheetClose), "sheet:close"),
             (stop(AgentStop::Attachment(6, 1)), "attachment:6:1"),
+            (stop(AgentStop::Question(3, QuestionPart::Skip)), "question:3:skip"),
+            (stop(AgentStop::Question(3, QuestionPart::Submit)), "question:3:submit"),
+            (stop(AgentStop::Question(3, QuestionPart::Field("name".into()))), "question:3:field:name"),
+            (stop(AgentStop::Question(3, QuestionPart::Option("size".into(), "l".into()))), "question:3:option:size=l"),
+            (stop(AgentStop::Question(3, QuestionPart::Other("db".into()))), "question:3:other:db"),
+            (stop(AgentStop::Question(3, QuestionPart::OtherRow("db".into()))), "question:3:other-row:db"),
+            (stop(AgentStop::Question(3, QuestionPart::Note("db".into()))), "question:3:note:db"),
             (stop(AgentStop::Stop), "stop"),
             (agent(AgentHit::Entry(2)), "entry:2"),
             (agent(AgentHit::CopyMessage(2)), "copy-message:2"),
@@ -970,6 +1045,12 @@ mod tests {
             "failure:2",
             "attachment:2:x",
             "attachment:2",
+            "question:2",
+            "question:2:later",
+            "question:2:skip:x",
+            "question:2:field:",
+            "question:2:option:size",
+            "question:2:option:=l",
             "queued:later",
             "confirm:maybe",
             "sheet:open",

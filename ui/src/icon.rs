@@ -98,6 +98,9 @@ pub enum Icon {
     Sparkles,
     /// A commentary step's line (OpenSpec change `agents-air-codex`).
     MessageSquare,
+    /// An answered question's row (OpenSpec change
+    /// `agents-form-elicitation`).
+    MessageCircle,
 }
 
 /// One stroke of an icon, in unit coordinates.
@@ -530,6 +533,43 @@ const SPARKLES: &[Stroke] = &[
         radius: 2. / GRID,
     },
 ];
+// lucide `message-circle`: M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29
+// a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0
+// -4.777-4.719 (an answered question's row), the large arc every 15
+// degrees or so and the small ones as one chord each way
+const MESSAGE_CIRCLE: &[Stroke] = &[Stroke::Polyline(&[
+    p(2.992, 16.342),
+    p(3.12, 16.92),
+    p(3.086, 17.509),
+    p(2.021, 20.799),
+    p(2.45, 21.75),
+    p(3.257, 21.967),
+    p(6.67, 20.969),
+    p(7.23, 20.94),
+    p(7.769, 21.061),
+    p(10.186, 21.834),
+    p(12.720, 21.974),
+    p(15.208, 21.472),
+    p(17.489, 20.359),
+    p(19.416, 18.708),
+    p(20.866, 16.625),
+    p(21.745, 14.244),
+    p(21.996, 11.719),
+    p(21.603, 9.211),
+    p(20.592, 6.884),
+    p(19.027, 4.886),
+    p(17.010, 3.346),
+    p(14.670, 2.363),
+    p(12.158, 2.001),
+    p(9.636, 2.283),
+    p(7.266, 3.191),
+    p(5.201, 4.667),
+    p(3.574, 6.614),
+    p(2.490, 8.909),
+    p(2.018, 11.402),
+    p(2.189, 13.935),
+    p(2.992, 16.342),
+])];
 // lucide `message-square`: M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586
 // l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z
 // (a commentary step's line), its corners every 22.5 degrees
@@ -559,7 +599,7 @@ const MESSAGE_SQUARE: &[Stroke] = &[Stroke::Polyline(&[
 ])];
 
 impl Icon {
-    pub const ALL: [Icon; 44] = [
+    pub const ALL: [Icon; 45] = [
         Icon::Check,
         Icon::ChevronDown,
         Icon::ChevronUp,
@@ -604,6 +644,7 @@ impl Icon {
         Icon::Plug,
         Icon::Sparkles,
         Icon::MessageSquare,
+        Icon::MessageCircle,
     ];
 
     pub(crate) fn strokes(self) -> &'static [Stroke] {
@@ -652,6 +693,7 @@ impl Icon {
             Icon::Plug => PLUG,
             Icon::Sparkles => SPARKLES,
             Icon::MessageSquare => MESSAGE_SQUARE,
+            Icon::MessageCircle => MESSAGE_CIRCLE,
         }
     }
 

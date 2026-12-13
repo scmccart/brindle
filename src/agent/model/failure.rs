@@ -66,6 +66,7 @@ pub fn shown_actions(entry: EntryId, log: &[(EntryId, Entry)], zone: ZoneNow) ->
         | Entry::Relayed { .. }
         | Entry::Tool { .. }
         | Entry::Permission { .. }
+        | Entry::Question { .. }
         | Entry::Notice { .. }
         | Entry::Failure(_)
         | Entry::Compaction { .. } => None,

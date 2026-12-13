@@ -52,6 +52,15 @@ pub(super) fn permission(id: Value) -> Vec<u8> {
     )
 }
 
+/// A form of one boolean field, `elicitation/create` with request id `id`.
+pub(super) fn question(id: Value) -> Vec<u8> {
+    line(
+        json!({"jsonrpc": "2.0", "id": id, "method": "elicitation/create",
+        "params": {"sessionId": "s1", "mode": "form", "message": "Go on?",
+            "requestedSchema": {"type": "object", "properties": {"go": {"type": "boolean"}}}}}),
+    )
+}
+
 /// The JSON lines in `stdin`.
 pub(super) fn sent(stdin: &[u8]) -> Vec<Value> {
     stdin

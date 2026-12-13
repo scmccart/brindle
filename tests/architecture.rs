@@ -35,7 +35,7 @@ const ALLOWED: [(&str, &[&str]); 5] = [
         &["alacritty_terminal", "base64", "parking_lot"],
     ),
     ("remote-protocol", &["serde", "serde_json", "windows"]),
-    ("transcript", &["serde", "serde_json"]),
+    ("transcript", &["regex", "serde", "serde_json"]),
     (
         "remote-agent",
         &[
@@ -1466,6 +1466,7 @@ const PURE_MODULES: &[&str] = &[
     "term-core/src/pointer.rs",
     "term-core/src/kitty.rs",
     "term-core/src/directory.rs",
+    "transcript/src/form.rs",
     "src/notify/kitty.rs",
     "src/grid_size.rs",
     "src/tab_note.rs",
@@ -1516,6 +1517,7 @@ const PURE_MODULES: &[&str] = &[
     "src/agent/model/usage.rs",
     "src/agent/model/limits.rs",
     "src/agent/model/plan.rs",
+    "src/agent/model/question.rs",
     "src/agent/conversations.rs",
     "src/agent/commands.rs",
     "src/layout.rs",
@@ -1593,6 +1595,7 @@ const PURE_MODULES: &[&str] = &[
     "remote-agent/src/acp/reduce/terminals.rs",
     "remote-agent/src/acp/reduce/rename.rs",
     "remote-agent/src/acp/reduce/info.rs",
+    "remote-agent/src/acp/reduce/question.rs",
     "remote-agent/src/acp/checkpoint/mod.rs",
     "remote-agent/src/acp/checkpoint/format.rs",
     "remote-agent/src/acp/checkpoint/state.rs",

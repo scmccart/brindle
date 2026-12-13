@@ -8,6 +8,8 @@ use crate::agent::transcript::{
     ItemStatus, ModeKind, NoticeLevel, NoticeWeight, OptionCategory, OptionControl, PermissionOutcome, PlanBody, Priority, SessionDetails,
     Severity, ToolHint, ToolItem, ToolKind, ToolStatus, TurnState, status_of,
 };
+use crate::agent::transcript::form::Summary as AnswerSummary;
+use crate::agent::transcript::{AgentTurn, FieldKind, QuestionOutcome};
 use brindle_term_core::status::State;
 use crate::links::Plan;
 
@@ -20,6 +22,39 @@ use super::login::LoginRow;
 use super::paging::Earlier;
 use super::phase::{AgentPhase, Link, PromptStatus, SessionLife};
 use super::plan::{Plans, Summary};
+use super::question::{FieldDraft, SingleChoice};
+
+/// A `--- field` line's `value=`: a typed text, a number as typed and a
+/// note or `Other` text quoted, a boolean `yes` or `no`, a select's pick
+/// by its value (`none` before one), a multi-select's checked values as a
+/// list, and a secret field's value `hidden` once it holds one, never the
+/// value itself (decision 15).
+fn field_value(secret: bool, value: &FieldDraft) -> String {
+    let empty = match value {
+        FieldDraft::Text(text) | FieldDraft::Number(text) => text.is_empty(),
+        FieldDraft::Boolean(_) => false,
+        FieldDraft::Single(choice) => choice.is_none(),
+        FieldDraft::Multi { checked, other } => checked.is_empty() && other.is_none(),
+    };
+    if secret && !empty {
+        return "hidden".to_string();
+    }
+    match value {
+        FieldDraft::Text(text) | FieldDraft::Number(text) => format!("{text:?}"),
+        FieldDraft::Boolean(checked) => if *checked { "yes" } else { "no" }.to_string(),
+        FieldDraft::Single(None) => "none".to_string(),
+        FieldDraft::Single(Some(SingleChoice::Option { value, note })) if note.is_empty() => format!("{value:?}"),
+        FieldDraft::Single(Some(SingleChoice::Option { value, note })) => format!("{value:?} note={note:?}"),
+        FieldDraft::Single(Some(SingleChoice::Other(text))) => format!("other={text:?}"),
+        FieldDraft::Multi { checked, other } => {
+            let mut out = format!("{:?}", checked.iter().collect::<Vec<_>>());
+            if let Some(other) = other {
+                out.push_str(&format!(" other={other:?}"));
+            }
+            out
+        }
+    }
+}
 
 /// What an `--- attached` line adds for its row's state: how much has
 /// arrived while it loads; a text shown, with its whole length when only
@@ -468,7 +503,7 @@ impl ChatModel {
             out.push_str(&format!(" name={name:?}"));
         }
         let live = matches!(self.phase, AgentPhase::Live(_));
-        let activity = if live { status_of(self.activity).name() } else { "none" };
+        let activity = if live { status_of(self.activity()).name() } else { "none" };
         let status = self.shown_status().map_or("none", State::name);
         let link = match self.link {
             Link::Up => "up",
@@ -492,6 +527,13 @@ impl ChatModel {
             out.push_str(&format!(" cwd={directory:?}"));
         }
         out.push('\n');
+        // The agent's own turn while it runs (`agents-form-elicitation`,
+        // decision 14), so the line above reads as before when it doesn't.
+        match self.agent_turn {
+            AgentTurn::Idle => {}
+            AgentTurn::Running => out.push_str("--- agent-turn state=running\n"),
+            AgentTurn::Stopping => out.push_str("--- agent-turn state=stopping\n"),
+        }
         // The start's steps and the profile's options not yet replaced
         // (`agents-fast-start`, decisions 8 and 9).
         for row in self.startup_steps() {
@@ -522,6 +564,7 @@ impl ChatModel {
             out.push_str(&self.part_lines(*id, plan));
             out.push_str(&self.attached_lines(*id, entry));
             out.push_str(&tool_lines(*id, entry));
+            out.push_str(&self.question_lines(*id, entry));
         }
         let hidden = self.notices_hidden();
         if hidden > 0 {
@@ -618,6 +661,68 @@ impl ChatModel {
                 Attachment::Link { path, name } => out.push_str(&format!("kind=link path={path:?} name={name:?}")),
             }
             out.push('\n');
+        }
+        out
+    }
+
+    /// A question's card lines (OpenSpec change `agents-form-elicitation`,
+    /// task 4.4). While it waits: the `--- card` line (whether `Submit` is
+    /// enabled, and why its last reply was refused), a `--- field` line per field with its kind, flags, draft
+    /// value and the problem shown, and a `--- preview` line per select
+    /// showing one. Once it has its outcome: a `--- summary` line per
+    /// answered field, or one saying how it ended.
+    fn question_lines(&self, id: EntryId, entry: &Entry) -> String {
+        let Entry::Question { form, outcome, .. } = entry else { return String::new() };
+        let mut out = String::new();
+        if outcome.is_some() {
+            match self.question_summary(id) {
+                Some(AnswerSummary::Values(lines)) => {
+                    for (label, value) in lines {
+                        out.push_str(&format!("--- summary entry={id} {label:?} {value:?}\n"));
+                    }
+                }
+                Some(AnswerSummary::Skipped) => out.push_str(&format!("--- summary entry={id} skipped\n")),
+                Some(AnswerSummary::Cancelled) => out.push_str(&format!("--- summary entry={id} cancelled\n")),
+                Some(AnswerSummary::NoLongerNeeded) => out.push_str(&format!("--- summary entry={id} no-longer-needed\n")),
+                None => {}
+            }
+            return out;
+        }
+        let Some(draft) = self.question_draft(id) else { return out };
+        let submit = if self.question_submits(id) { "enabled" } else { "disabled" };
+        out.push_str(&format!("--- card entry={id} submit={submit}"));
+        if let Some(why) = self.question_refusal(id) {
+            out.push_str(&format!(" refused={why:?}"));
+        }
+        out.push('\n');
+        let problems = self.question_problems(id);
+        for field in &form.fields {
+            let kind = match &field.kind {
+                FieldKind::Text { .. } => "text",
+                FieldKind::Number { .. } => "number",
+                FieldKind::Integer { .. } => "integer",
+                FieldKind::Boolean { .. } => "boolean",
+                FieldKind::Single { .. } => "single",
+                FieldKind::Multi { .. } => "multi",
+            };
+            out.push_str(&format!("--- field entry={id} key={:?} kind={kind}", field.key));
+            if field.required {
+                out.push_str(" required");
+            }
+            if field.secret {
+                out.push_str(" secret");
+            }
+            let value = draft.fields.get(&field.key).map_or_else(|| "none".to_string(), |value| field_value(field.secret, value));
+            out.push_str(&format!(" value={value}"));
+            if let Some(problem) = problems.get(&field.key) {
+                out.push_str(&format!(" problem={:?}", problem.to_string()));
+            }
+            out.push_str(&format!(" {:?}\n", field.label()));
+        }
+        for field in &form.fields {
+            if let Some(preview) = self.question_preview(id, &field.key) {
+                out.push_str(&format!("--- preview entry={id} key={:?} {preview:?}\n", field.key));
+            }
         }
         out
     }
@@ -836,6 +941,19 @@ impl ChatModel {
                 let description = description.as_ref().map(|d| format!(" description={d:?}")).unwrap_or_default();
                 format!("permission{call} options={} outcome={outcome}{shown}{description} {title:?}", options.join("|"))
             }
+            // Its outcome and message; the card's lines come with it
+            // (`agents-form-elicitation`, task 4.4).
+            Entry::Question { call, message, outcome, .. } => {
+                let outcome = match outcome {
+                    None => "waiting",
+                    Some(QuestionOutcome::Answered { .. }) => "answered",
+                    Some(QuestionOutcome::Skipped) => "skipped",
+                    Some(QuestionOutcome::Cancelled) => "cancelled",
+                    Some(QuestionOutcome::Withdrawn) => "withdrawn",
+                };
+                let call = call.as_ref().map(|call| format!(" call={call:?}")).unwrap_or_default();
+                format!("question{call} outcome={outcome} {message:?}")
+            }
             Entry::Notice { level, weight, text } => {
                 let level = match level {
                     NoticeLevel::Info => "info",
@@ -957,6 +1075,101 @@ mod tests {
         );
         assert!(dump.contains("--- entry 2 notice level=warn \"a line was lost\"\n"), "{dump}");
         assert!(!dump.contains("notices-hidden"), "{dump}");
+    }
+
+    /// `agents-form-elicitation` 4.4: a waiting question's card, each
+    /// field with its kind, flags, value and the problem shown, a secret's
+    /// value hidden, and the preview shown; once answered, its summary.
+    #[test]
+    fn the_dump_shows_a_questions_card_and_its_summary() {
+        use super::super::question::FieldEdit;
+        use crate::agent::transcript::{Field, FormValue};
+        let mut asked = question(Some("call_1"), "Which size?");
+        if let Entry::Question { form, .. } = &mut asked {
+            form.fields.push(Field {
+                key: "token".into(),
+                title: Some("Token".into()),
+                description: None,
+                required: false,
+                secret: true,
+                kind: FieldKind::Text { format: None, min_length: None, max_length: None, pattern: None, default: None },
+            });
+        }
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, user("go")), turn(TurnState::Working), added(2, asked), turn(TurnState::Blocked)]);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        let card = [
+            "--- entry 2 question call=\"call_1\" outcome=waiting \"Which size?\"",
+            "--- card entry=2 submit=disabled",
+            "--- field entry=2 key=\"size\" kind=single required value=none \"Size\"",
+            "--- field entry=2 key=\"name\" kind=text value=\"\" \"Name\"",
+            "--- field entry=2 key=\"token\" kind=text secret value=\"\" \"Token\"",
+        ]
+        .join("\n");
+        assert!(dump.contains(&format!("{card}\n--- conversation")), "{dump}");
+
+        zone.model.edit_question(EntryId(2), "size", FieldEdit::Picked("l".into()));
+        zone.model.edit_question(EntryId(2), "name", FieldEdit::Typed("Ada Lovelace".into()));
+        zone.model.leave_field(EntryId(2), "name");
+        zone.model.edit_question(EntryId(2), "token", FieldEdit::Typed("s3cret".into()));
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        let card = [
+            "--- card entry=2 submit=disabled",
+            "--- field entry=2 key=\"size\" kind=single required value=\"l\" \"Size\"",
+            "--- field entry=2 key=\"name\" kind=text value=\"Ada Lovelace\" problem=\"takes at most 8 characters\" \"Name\"",
+            "--- field entry=2 key=\"token\" kind=text secret value=hidden \"Token\"",
+            "--- preview entry=2 key=\"size\" \"Large preview\"",
+        ]
+        .join("\n");
+        assert!(dump.contains(&card), "{dump}");
+        assert!(!dump.contains("s3cret"), "a secret never shows: {dump}");
+
+        // A refused reply's reason is on the card's line.
+        zone.model.sent(7, super::super::ledger::Sent::Reply(EntryId(2)));
+        zone.model.replied(7, Err(crate::server::agent::ReplyError::Failed("question 2: no".into())));
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        assert!(dump.contains("--- card entry=2 submit=disabled refused=\"question 2: no\"\n"), "{dump}");
+
+        let values = BTreeMap::from([
+            ("size".to_string(), FormValue::Text("l".into())),
+            ("token".to_string(), FormValue::Hidden),
+        ]);
+        zone.feed(&[replied(2, QuestionOutcome::Answered { values })]);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        let summary = [
+            "--- entry 2 question call=\"call_1\" outcome=answered \"Which size?\"",
+            "--- summary entry=2 \"Size\" \"Large\"",
+            "--- summary entry=2 \"Token\" \"answered, hidden\"",
+        ]
+        .join("\n");
+        assert!(dump.contains(&summary), "{dump}");
+        assert!(!dump.contains("--- card"), "{dump}");
+        zone.feed(&[added(3, question(None, "And?")), replied(3, QuestionOutcome::Withdrawn)]);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        assert!(dump.contains("--- entry 3 question outcome=withdrawn \"And?\"\n--- summary entry=3 no-longer-needed\n"), "{dump}");
+    }
+
+    /// `agents-form-elicitation` 4.6: the agent's own turn's line, after the
+    /// `--- agent` line, only while it runs.
+    #[test]
+    fn the_dump_shows_the_agents_own_turn() {
+        let mut zone = Zone::ready();
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        assert!(!dump.contains("agent-turn"), "{dump}");
+        zone.feed(&[agent_turn(AgentTurn::Running)]);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        let mut lines = dump.lines();
+        assert!(lines.next().unwrap().contains(" activity=working status=working "), "{dump}");
+        assert_eq!(lines.next(), Some("--- agent-turn state=running"), "{dump}");
+        assert!(dump.contains("--- working \"Fake is working\"\n"), "{dump}");
+        zone.feed(&[agent_turn(AgentTurn::Stopping)]);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        assert!(dump.contains("--- agent-turn state=stopping\n"), "{dump}");
+        assert!(dump.contains("--- working \"Stopping…\"\n"), "{dump}");
+        zone.feed(&[agent_turn(AgentTurn::Idle)]);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        assert!(!dump.contains("agent-turn"), "{dump}");
+        assert!(dump.lines().next().unwrap().contains(" status=idle "), "{dump}");
     }
 
     /// Decision 15: the dump's lines, and what `--wait-for` matches.

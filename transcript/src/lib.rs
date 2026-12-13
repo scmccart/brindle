@@ -35,8 +35,10 @@
 //!   `agents-air-codex`, its design decision 7: the optional
 //!   [`MessagePhase`] `phase` on an [`Entry::Agent`], the optional
 //!   [`SetsOption`] `sets` on a command, and [`Event::PlanAppended`];
-//!   the latest, `agents-usage-codex`, its design decision 6: the optional
-//!   `files` map in a conversation's [`SessionDetails`]).
+//!   `agents-usage-codex`, its design decision 6: the optional
+//!   `files` map in a conversation's [`SessionDetails`]; the latest,
+//!   `agents-form-elicitation`, its design decision 7: [`Entry::Question`]
+//!   and [`Event::Replied`], and, its decision 14, [`Event::AgentTurn`]).
 //!   Once shipped, an event may only gain
 //!   optional fields, defaulted and omitted when unset;
 //!   [`Event::from_value`] ignores fields it doesn't know, and an unknown
@@ -57,6 +59,7 @@ use std::collections::VecDeque;
 
 mod event;
 mod fold;
+pub mod form;
 mod output;
 mod page;
 
@@ -66,7 +69,7 @@ mod fuzz;
 mod harness;
 
 pub use event::{
-    AgentState, StartStage, Attachment, AttachmentId, IMAGE_HEAD, IMAGE_LIMIT, ImageType, MAX_ATTACHMENT_NAME,
+    AgentState, AgentTurn, StartStage, Attachment, AttachmentId, IMAGE_HEAD, IMAGE_LIMIT, ImageType, MAX_ATTACHMENT_NAME,
     MAX_ATTACHMENTS, PROMPT_IMAGES, UPLOAD_LIMIT, image_type,
     CALL_LIMIT, Citation, MAX_CITATIONS, OptionDefault, ContentBudget, ContextUsage, Continuation, Conversation, Cost, DecodeError, DiffLine,
     ENTRY_FRAMING, Entry, EntryId, Event, Exit, FileChange, FileOp, HUNK_FRAMING, HoldReason, Hunk,
@@ -80,8 +83,8 @@ pub use event::{
     ChoiceEfforts, CompactionFacts, CompactionStatus, CompactionTrigger, Failure, FailureAction,
     FailureCategory, ModeKind, Severity, SkillMark, ToolHint,
     MessagePhase, SetsOption,
-};
-pub use fold::{Activity, FoldError, chunks, escaped_len};
+    Choice, Field, FieldKind, Form, FormValue, OtherAnswer, QuestionOutcome, TextFormat,
+};pub use fold::{Activity, FoldError, chunks, escaped_len};
 pub use output::{Output, OutputText};
 pub use page::{Fetched, PAGE_BYTES, ReplayRef, Window};
 
@@ -118,6 +121,8 @@ pub struct Transcript {
     next: EntryId,
     slot: Slot,
     turn: TurnState,
+    /// Set by [`Event::AgentTurn`], and back to idle by [`Event::Cleared`].
+    agent_turn: AgentTurn,
     agent: AgentState,
     /// Set by [`Event::Conversation`]; `None` until the agent gave one.
     conversation: Option<Conversation>,
@@ -147,6 +152,7 @@ impl Default for Transcript {
             next: EntryId::FIRST,
             slot: Slot::Empty,
             turn: TurnState::Idle,
+            agent_turn: AgentTurn::Idle,
             agent: AgentState::starting(),
             conversation: None,
             trimmed: None,
