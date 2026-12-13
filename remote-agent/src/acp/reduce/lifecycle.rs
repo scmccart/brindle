@@ -38,21 +38,25 @@ pub enum Phase {
     /// `session/resume` of conversation `conversation` is sent and not
     /// answered (OpenSpec change `agents-session-recovery`, decision 2).
     /// `log` says whether the log holds the conversation's earlier
-    /// messages: a fresh one gets a notice that it doesn't.
+    /// messages: a fresh one gets a notice that it doesn't. `origin` is
+    /// the continue's (OpenSpec change `agents-reducer-phase-flags`,
+    /// decision 2).
     Resuming {
         greeting: Greeting,
         conversation: String,
         log: Log,
+        origin: ContinueOrigin,
     },
     /// `session/load` of conversation `conversation` is sent and not
     /// answered: the agent replays it first, muted or shown, until `end`
     /// says the replay is over (OpenSpec change `agents-air-extensions`,
-    /// decision 10).
+    /// decision 10). `origin` is the continue's, as in `Resuming`.
     Loading {
         greeting: Greeting,
         conversation: String,
         replay: Replay,
         end: ReplayEnd,
+        origin: ContinueOrigin,
     },
     /// A new conversation's starting values are being set before the agent
     /// is ready in the ACP session `session` (OpenSpec change
@@ -131,10 +135,11 @@ pub enum Start {
     New,
     /// `session/resume` or `session/load` of `conversation`, whichever the
     /// new agent offers, into the log kept from its earlier agent or into a
-    /// fresh one.
+    /// fresh one. `origin` says who asked for it.
     Continue {
         conversation: Conversation,
         log: Log,
+        origin: ContinueOrigin,
     },
     /// Nothing after `initialize`: the session waits in
     /// [`Phase::Choosing`] (`agents-session-list`).
@@ -142,6 +147,23 @@ pub enum Start {
     /// `session/new` for a clear (OpenSpec change `agents-clear-rename`,
     /// decision 3): its answer cuts the log, and the values are carried.
     Clear(Clearing),
+}
+
+/// Who asked for a continue: it decides what the agent's refusal of it
+/// does (`agents-session-list` decision 11). It travels with the continue
+/// ([`Start::Continue`], [`Phase::Resuming`], [`Phase::Loading`], and a
+/// login's [`AfterLogin::Start`]), so no phase without a continue out can
+/// claim one was chosen (OpenSpec change `agents-reducer-phase-flags`,
+/// decision 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContinueOrigin {
+    /// A client picked it in [`Phase::Choosing`]: a refusal returns there,
+    /// with the agent's message. Only a choice makes it, always into the
+    /// choosing session's fresh log.
+    Chosen,
+    /// The spawn, a restart or a login's restart named it: a refusal
+    /// fails the agent.
+    Named,
 }
 
 /// Whether a continued conversation's log is the session's own, kept from
@@ -391,6 +413,7 @@ impl Step<'_> {
         self.respawn(Start::Continue {
             conversation,
             log: Log::Kept,
+            origin: ContinueOrigin::Named,
         });
         self.notice(NoticeLevel::Info, NoticeWeight::Normal, RESTARTED.to_owned());
         self.agent(AgentState::starting());
@@ -443,6 +466,7 @@ impl Step<'_> {
                         details: Box::default(),
                     },
                     log: Log::Kept,
+                    origin: ContinueOrigin::Named,
                 }
             }
         };
@@ -646,7 +670,7 @@ impl Step<'_> {
             Start::Continue { .. } => Origin::Continued,
             Start::Choose => self.s.usage.origin,
         };
-        let (conversation, log) = match start {
+        let (conversation, log, origin) = match start {
             Start::New => {
                 let line = self.s.rpc.new_session(&self.s.cwd, &directories, self.s.suggestions);
                 self.agent(AgentState::starting_in(StartStage::Opening));
@@ -676,7 +700,11 @@ impl Step<'_> {
                 self.mark(Moment::BeforeRequest);
                 return;
             }
-            Start::Continue { conversation, log } => (conversation, log),
+            Start::Continue {
+                conversation,
+                log,
+                origin,
+            } => (conversation, log, origin),
             Start::Choose => return self.wait_for_choice(greeting, None),
         };
         let line = match choose(log, greeting.continuation) {
@@ -687,6 +715,7 @@ impl Step<'_> {
                     greeting,
                     conversation: conversation.id,
                     log,
+                    origin,
                 };
                 line
             }
@@ -701,26 +730,23 @@ impl Step<'_> {
                     conversation: conversation.id,
                     replay,
                     end: ReplayEnd::Open,
+                    origin,
                 };
                 line
             }
-            Choice::Neither if self.s.chose => {
-                return self.wait_for_choice(greeting, Some(CANT_CONTINUE.to_owned()));
-            }
-            Choice::Neither => return self.refuse(CANT_CONTINUE.to_owned()),
+            Choice::Neither => return self.continue_refused(origin, greeting, CANT_CONTINUE.to_owned()),
         };
         self.out.stdin.extend(line);
         self.mark(Moment::BeforeRequest);
     }
 
-    /// A continue the agent refused: a chosen one returns to choosing with
-    /// the reason (`agents-session-list` decision 11, flag 5), any other
-    /// fails the agent.
-    fn continue_refused(&mut self, greeting: Greeting, message: String) {
-        if self.s.chose {
-            self.wait_for_choice(greeting, Some(message));
-        } else {
-            self.refuse(message);
+    /// A continue the agent refused, or one it offers no way to make: a
+    /// chosen one returns to choosing with the reason (`agents-session-list`
+    /// decision 11, flag 5), a named one fails the agent.
+    fn continue_refused(&mut self, origin: ContinueOrigin, greeting: Greeting, message: String) {
+        match origin {
+            ContinueOrigin::Chosen => self.wait_for_choice(greeting, Some(message)),
+            ContinueOrigin::Named => self.refuse(message),
         }
     }
 
@@ -728,7 +754,6 @@ impl Step<'_> {
     /// after `initialize`, after a login that interrupted a list, or after
     /// the agent refused the conversation chosen, with its `message`.
     fn wait_for_choice(&mut self, greeting: Greeting, message: Option<String>) {
-        self.s.chose = false;
         self.s.phase = Phase::Choosing { greeting };
         self.agent(AgentState::Choosing {
             message: message.map(bound),
@@ -761,21 +786,19 @@ impl Step<'_> {
                     len: id.len(),
                 });
             }
-            Some(id) => {
-                self.s.chose = true;
-                Start::Continue {
-                    conversation: Conversation {
-                        id,
-                        cwd: self.s.cwd.clone(),
-                        continuation: greeting.continuation,
-                        title: None,
-                        usage: None,
-                        retitle: false,
-                        details: Box::default(),
-                    },
-                    log: Log::Fresh,
-                }
-            }
+            Some(id) => Start::Continue {
+                conversation: Conversation {
+                    id,
+                    cwd: self.s.cwd.clone(),
+                    continuation: greeting.continuation,
+                    title: None,
+                    usage: None,
+                    retitle: false,
+                    details: Box::default(),
+                },
+                log: Log::Fresh,
+                origin: ContinueOrigin::Chosen,
+            },
             None => Start::New,
         };
         self.start(start, greeting);
@@ -869,22 +892,24 @@ impl Step<'_> {
     /// ACP session, with the notice its way calls for; `-32000` needs a
     /// login; any other error, or an answer Brindle can't read, fails it.
     pub(super) fn continued(&mut self, result: Result<Value, &RpcError>) {
-        let (greeting, conversation, log, notice, how) = match &self.s.phase {
+        let (greeting, conversation, log, origin, notice, how) = match &self.s.phase {
             Phase::Resuming {
                 greeting,
                 conversation,
                 log,
+                origin,
             } => {
                 let notice = match log {
                     Log::Kept => None,
                     Log::Fresh => Some((NoticeLevel::Warning, NOT_REPLAYED.to_owned())),
                 };
-                (greeting, conversation, *log, notice, Continued::Resume)
+                (greeting, conversation, *log, *origin, notice, Continued::Resume)
             }
             Phase::Loading {
                 greeting,
                 conversation,
                 replay,
+                origin,
                 ..
             } => {
                 let (notice, log) = match replay {
@@ -893,7 +918,7 @@ impl Step<'_> {
                     }
                     Replay::Shown => (None, Log::Fresh),
                 };
-                (greeting, conversation, log, notice, Continued::Load)
+                (greeting, conversation, log, *origin, notice, Continued::Load)
             }
             Phase::Spawning { .. }
             | Phase::Initializing { .. }
@@ -928,6 +953,8 @@ impl Step<'_> {
                         details: Box::default(),
                     },
                     log,
+                    // A login interrupts a choice and doesn't replace it.
+                    origin,
                 };
                 return self.login_required(error, greeting, AfterLogin::Start(start));
             }
@@ -936,7 +963,7 @@ impl Step<'_> {
                     "the agent couldn't continue the conversation: {}",
                     clean(&error.message)
                 );
-                return self.continue_refused(greeting, message);
+                return self.continue_refused(origin, greeting, message);
             }
         };
         let Some(offered) = offered else {
@@ -944,9 +971,8 @@ impl Step<'_> {
             let message = format!(
                 "the agent couldn't continue the conversation: its answer to {method} isn't one Brindle can read"
             );
-            return self.continue_refused(greeting, message);
+            return self.continue_refused(origin, greeting, message);
         };
-        self.s.chose = false;
         // The replay's last chunk is no run a live chunk extends.
         self.s.process.run = None;
         self.ready(conversation, greeting, notice, offered, Opened::Continued);
@@ -1955,6 +1981,7 @@ mod tests {
                 AfterLogin::Start(Start::Continue {
                     conversation: conversation_s1(continuation),
                     log: Log::Kept,
+                    origin: ContinueOrigin::Named,
                 })
             );
             assert_eq!(agent.last(method)["params"]["sessionId"], json!("s1"));
@@ -2276,6 +2303,115 @@ mod tests {
         let id = agent.restart();
         agent.feed(&initialized(id, load_only()));
         assert_eq!(agent.last("session/load")["params"]["sessionId"], "s1");
+    }
+
+    // --- a continue's origin (agents-reducer-phase-flags) ----------------
+
+    /// Decision 2: a choice, the only maker of a chosen continue, always
+    /// continues into the choosing session's fresh log.
+    #[test]
+    fn a_chosen_conversation_continues_with_a_chosen_origin_into_a_fresh_log() {
+        // Offering both, a fresh log loads it, its replay shown.
+        let mut loading = Agent::choosing_offering(listing_offered());
+        loading.choose(Some("s7"));
+        assert!(matches!(
+            loading.s.phase(),
+            Phase::Loading {
+                replay: Replay::Shown,
+                origin: ContinueOrigin::Chosen,
+                ..
+            }
+        ));
+        // Offering resume alone, it resumes into the fresh log.
+        let mut resuming = Agent::choosing_offering(json!({"sessionCapabilities": {"resume": {}, "list": {}}}));
+        resuming.choose(Some("s7"));
+        assert!(matches!(
+            resuming.s.phase(),
+            Phase::Resuming {
+                log: Log::Fresh,
+                origin: ContinueOrigin::Chosen,
+                ..
+            }
+        ));
+        // A spawn naming a conversation is no choice.
+        assert!(matches!(
+            Agent::shown_load().s.phase(),
+            Phase::Loading {
+                origin: ContinueOrigin::Named,
+                ..
+            }
+        ));
+    }
+
+    /// A login interrupts a choice and doesn't replace it: the agent
+    /// started again for the login still returns to choosing when it
+    /// can't continue the conversation chosen (decision 2).
+    #[test]
+    fn a_chosen_continue_refused_after_a_restart_for_a_login_returns_to_choosing() {
+        let mut agent = Agent::choosing_offering(json!({"sessionCapabilities": {"resume": {}, "list": {}}}));
+        agent.choose(Some("s7"));
+        let id = agent.last("session/resume")["id"].as_u64().expect("an id");
+        agent.feed(&error(id, AUTH_REQUIRED, "log in first"));
+        assert!(matches!(agent.s.phase(), Phase::LoginRequired(_)));
+        assert_eq!(agent.step(Input::Restart).reply, Some(Ok(())));
+        assert!(matches!(
+            agent.s.phase(),
+            Phase::Restarting {
+                start: Start::Continue {
+                    origin: ContinueOrigin::Chosen,
+                    ..
+                }
+            }
+        ));
+        // Its exit: the core steps the restart again.
+        agent.step(Input::Restart);
+        agent.step(Input::Spawned);
+        let id = agent.last("initialize")["id"].as_u64().expect("an id");
+        // The new agent offers neither resume nor load.
+        let out = agent.feed(&initialized(id, json!({"sessionCapabilities": {"list": {}}})));
+        assert!(!out.hang_up, "the agent stays to choose again");
+        assert!(matches!(agent.s.phase(), Phase::Choosing { .. }));
+        assert_eq!(
+            *agent.agent_state(),
+            AgentState::Choosing {
+                message: Some(CANT_CONTINUE.into())
+            }
+        );
+    }
+
+    /// The same path from a kept log's restart: a named continue's refusal
+    /// fails the agent (decision 2).
+    #[test]
+    fn a_named_continue_refused_after_a_restart_for_a_login_fails_the_agent() {
+        let mut agent = Agent::ended();
+        let id = agent.restart();
+        agent.feed(&initialized(id, resume_only()));
+        let resume = agent.last("session/resume")["id"].as_u64().expect("an id");
+        agent.feed(&error(resume, AUTH_REQUIRED, "log in first"));
+        assert!(matches!(agent.s.phase(), Phase::LoginRequired(_)));
+        assert_eq!(agent.step(Input::Restart).reply, Some(Ok(())));
+        assert!(matches!(
+            agent.s.phase(),
+            Phase::Restarting {
+                start: Start::Continue {
+                    log: Log::Kept,
+                    origin: ContinueOrigin::Named,
+                    ..
+                }
+            }
+        ));
+        agent.step(Input::Restart);
+        agent.step(Input::Spawned);
+        let id = agent.last("initialize")["id"].as_u64().expect("an id");
+        let out = agent.feed(&initialized(id, json!({})));
+        assert!(out.hang_up, "the agent is hung up");
+        assert_eq!(*agent.s.phase(), Phase::Refused);
+        assert_eq!(
+            *agent.agent_state(),
+            AgentState::Failed {
+                message: CANT_CONTINUE.into()
+            }
+        );
     }
 
     // --- closing what a process left open (agents-process-lifecycle) -----

@@ -106,7 +106,7 @@ mod usage;
 mod harness;
 
 pub use clear::{Clearing, Via};
-pub use lifecycle::{Applied, Greeting, Log, Phase, Replay, ReplayEnd, Start};
+pub use lifecycle::{Applied, ContinueOrigin, Greeting, Log, Phase, Replay, ReplayEnd, Start};
 pub use restore::KeptValue;
 pub use list::ListAnswer;
 pub use login::{AfterLogin, Login};
@@ -226,14 +226,18 @@ pub struct AgentSession {
     /// Brindle's version, for `initialize`'s `clientInfo`.
     pub(super) version: String,
     /// The login methods the agent's `initialize` advertised, in its order
-    /// (`agents-login` decision 3), sent with every `LoginRequired`.
+    /// (`agents-login` decision 3), sent with every `LoginRequired`. The
+    /// agent process's, not the phase's: replaced by each `initialize`
+    /// answer, and read in [`Phase::Ready`] (after a prompt's `-32000`),
+    /// which carries no greeting to hold them (OpenSpec change
+    /// `agents-reducer-phase-flags`, decision 1).
     pub(super) methods: Vec<LoginMethod>,
     /// Whether the agent's `initialize` offered a list of its
-    /// conversations (`agents-session-list` decision 2).
+    /// conversations (`agents-session-list` decision 2). The agent
+    /// process's, as `methods` is: replaced by each `initialize` answer,
+    /// and read in [`Phase::Ready`], which carries no greeting
+    /// (`agents-reducer-phase-flags`, decision 1).
     pub(super) lists: bool,
-    /// Whether the continue out was chosen in [`Phase::Choosing`]: its
-    /// refusal returns there, with the agent's message (decision 11).
-    pub(super) chose: bool,
     /// Whether the agent's predicted next prompt is asked for and kept
     /// (OpenSpec change `agents-air-extensions`, decision 8): set by the
     /// spawn, a choice and a restart, checkpointed.
@@ -353,6 +357,7 @@ impl AgentSession {
         let start = Start::Continue {
             conversation,
             log: Log::Fresh,
+            origin: ContinueOrigin::Named,
         };
         Self::starting(start, cwd, version, style)
     }
@@ -374,7 +379,6 @@ impl AgentSession {
             version,
             methods: Vec::new(),
             lists: false,
-            chose: false,
             suggestions: Suggestions::On,
             keys: BTreeMap::new(),
             modes: BTreeMap::new(),

@@ -207,7 +207,6 @@ mod tests {
         agent.feed(&result(id, json!({})));
         assert_eq!(*agent.s.phase(), Phase::Ready { session: "c7".into() });
         assert_eq!(agent.s.transcript.conversation().map(|c| c.id.as_str()), Some("c7"));
-        assert!(!agent.s.chose, "a continue done is no longer a choice");
         // Resume-only agents resume it, with the notice that nothing shows.
         let mut resuming = Agent::choosing_offering(json!({"sessionCapabilities": {"resume": {}, "list": {}}}));
         resuming.choose(Some("c8"));
