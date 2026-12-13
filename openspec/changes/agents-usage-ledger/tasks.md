@@ -42,8 +42,8 @@ Before starting, re-check the claimed numbers: client message 78, core message 4
 
 ## 7. Integration and manual checks
 
-- [ ] 7.1 Run `cargo test --workspace`, `cargo clippy --locked --workspace --all-targets -- -D warnings` and `cargo test -p brindle --test architecture`; all pass.
-- [ ] 7.2 Add to `docs/manual-checks/README.md`: real Claude, Codex, Copilot and Antigravity conversations appear in the Usage section with figures matching each agent's own display (Claude's cost per agent process, Copilot's `/usage` credits), locally on Linux and Windows and over an SSH profile; a continue adds only the new turn; the section read with a pointer and at a large font size.
+- [x] 7.1 Run `cargo test --workspace`, `cargo clippy --locked --workspace --all-targets -- -D warnings` and `cargo test -p brindle --test architecture`; all pass.
+- [x] 7.2 Add to `docs/manual-checks/README.md`: real Claude, Codex, Copilot and Antigravity conversations appear in the Usage section with figures matching each agent's own display (Claude's cost per agent process, Copilot's `/usage` credits), locally on Linux and Windows and over an SSH profile; a continue adds only the new turn; the section read with a pointer and at a large font size.
 
 ## Workflow follow-up
 

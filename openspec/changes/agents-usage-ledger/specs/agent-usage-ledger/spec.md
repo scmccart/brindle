@@ -62,8 +62,8 @@ Figures from the agent's own records of each response SHALL count only for a fig
 The ledger SHALL keep, per agent profile and agent, the last limit figures the agent reported (each window's share, reset time and status, and any credit balance), with the time they were reported. It SHALL NOT compute, estimate or correct them from its own counts.
 
 #### Scenario: Claude's windows
-- **WHEN** a Claude agent reports its five-hour window at 42% resetting at 15:00
-- **THEN** the ledger keeps that window at 42% resetting at 15:00 with the report's time, whatever its token counts
+- **WHEN** a Claude agent reports its five-hour window at 42% resetting at 15:00 UTC
+- **THEN** the ledger keeps that window at 42% resetting at 15:00 UTC with the report's time, whatever its token counts
 
 ### Requirement: The ledger survives the server's restarts
 The ledger SHALL survive client exits, Brindle crashes, core restarts, upgrades and the machine's reboots. A core restart, an upgrade or a read of the agent's files again SHALL NOT count a figure twice. A core killed without warning MAY lose the last second of figures.

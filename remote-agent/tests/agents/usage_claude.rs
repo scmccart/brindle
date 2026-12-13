@@ -130,6 +130,8 @@ fn claude_transcripts_sums_are_read_at_a_turns_end_and_survive_a_core_kill() {
 /// Spec "Another agent", "An id that names another folder" and "No file":
 /// no transcript is read for an agent that isn't Claude or for an id that
 /// isn't a single file name, and a missing one leaves the session going on.
+/// And the ledger's "A conversation Brindle didn't start": the transcript
+/// in `projects/` that no session of this core started counts nothing.
 #[test]
 fn claude_another_agent_an_id_naming_another_folder_and_no_file_read_no_transcript() {
     let (mut dir, mut client) = agent_core("claude-other", &[]);
