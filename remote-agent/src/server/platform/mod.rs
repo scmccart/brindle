@@ -18,7 +18,9 @@
 //!   `required_directory` and `DIRECTORY_STYLE`, the
 //!   `brindle_term_core` path style an agent's directory is written and
 //!   compared in;
-//! - `dir`: finding and securing the server directory;
+//! - `dir`: finding and securing the server directory, and
+//!   `state_directory`, where durable state such as the usage ledger goes
+//!   (OpenSpec change `agents-usage-ledger`);
 //! - `sys`: the running binary and random numbers;
 //! - `store`: the attachment store's files (OpenSpec change
 //!   `agents-prompt-context`): private directories, texts written once

@@ -1,0 +1,673 @@
+//! The core's shell for the usage ledger (OpenSpec change
+//! `agents-usage-ledger`, design decisions 2, 9, 11 and 12): it reads the
+//! ledger file at the core's start, folds each report the reducer makes
+//! ([`Output::usage`]) with the wall clock's UTC day and the session's
+//! profile, mints the run of each agent process, saves the ledger, and
+//! answers `USAGE`. What a report does to the ledger is decided by the
+//! pure `crate::usage`; this module reads the clock and the file and
+//! applies.
+//!
+//! - **Where:** `usage::file::ledger_path` from the server directory,
+//!   whether `BRINDLE_SERVER_DIR` named it, and the platform's state
+//!   directory; none is a host with no ledger, which answers `USAGE` with
+//!   `ERROR` and offers none in `WELCOME`.
+//! - **Reading:** once, before the core serves, at most `MAX_LEDGER` and
+//!   only a regular file. An unreadable one is renamed aside, never
+//!   overwritten or deleted, and named in each reply (`kept_aside`) until
+//!   the core restarts; one that can't be read or set aside isn't saved
+//!   over, and each reply says why (`unsaved`).
+//! - **Saving:** a changed ledger is encoded on the loop and written at
+//!   most once a [`SAVE_EVERY`] on a worker, on `finder`'s places (waiting
+//!   for one when all are taken), through a temporary file in the same
+//!   folder and a rename. The folder is private to the user (0700, or the
+//!   private DACL on Windows) and the temporary file is made new and
+//!   private (0600) after a stale one is removed, so a planted link is
+//!   never followed: `process R8`'s stated exception, bounded by
+//!   `MAX_LEDGER` bytes and one save at a time, under `catch_unwind`. A
+//!   failed save leaves the ledger in memory, saved again at the next
+//!   change, and each reply says why until a save succeeds. The core saves
+//!   once more, on the loop, as it exits (after a step-down's checkpoints,
+//!   before its lock goes), so a graceful stop or an upgrade loses nothing;
+//!   a SIGKILL loses at most the last [`SAVE_EVERY`].
+//!
+//! [`Output::usage`]: crate::acp::reduce::Output::usage
+
+use std::fs::{self, File};
+use std::io::{self, Read as _};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use brindle_remote_protocol::SessionId;
+use brindle_remote_protocol::client::{ToClient, UsageLedger};
+use brindle_remote_protocol::RequestId;
+
+use super::clients::error;
+use super::{Core, log};
+use crate::server::event_loop::EventLoop;
+use crate::server::platform::store;
+use crate::usage::fold::{Applied, Ledger};
+use crate::usage::{Day, RunId, UsageReport, file};
+
+/// The most often a save starts.
+pub(super) const SAVE_EVERY: Duration = Duration::from_secs(1);
+
+/// How long the exit's save waits for a save still running on its worker.
+const SAVE_WAIT: Duration = Duration::from_secs(5);
+
+/// When the ledger is saved: changed since the last save started, one
+/// running, when the last one started, and whether the file lags the
+/// ledger. Pure: it takes `now`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Schedule {
+    changed: bool,
+    saving: bool,
+    last_start: Option<Instant>,
+    /// What the file holds isn't what the ledger holds.
+    behind: bool,
+}
+
+impl Schedule {
+    /// The ledger changed.
+    pub(super) fn change(&mut self) {
+        self.changed = true;
+        self.behind = true;
+    }
+
+    /// Whether a save is due at `now`: changed since the last one started,
+    /// none running, and the last one started at least [`SAVE_EVERY`] ago.
+    pub(super) fn due(&self, now: Instant) -> bool {
+        self.changed
+            && !self.saving
+            && self.last_start.is_none_or(|last| now.saturating_duration_since(last) >= SAVE_EVERY)
+    }
+
+    /// A save started at `now`, with what the ledger holds now.
+    pub(super) fn started(&mut self, now: Instant) {
+        self.changed = false;
+        self.saving = true;
+        self.last_start = Some(now);
+    }
+
+    /// The running save ended; `saved` when its file was written. A failed
+    /// save is tried again at the next change, not at once.
+    pub(super) fn ended(&mut self, saved: bool) {
+        self.saving = false;
+        if saved && !self.changed {
+            self.behind = false;
+        }
+    }
+
+    /// Whether the exit's save has anything to write.
+    pub(super) fn behind(&self) -> bool {
+        self.behind
+    }
+}
+
+/// Where the ledger is kept.
+#[derive(Debug, Clone)]
+struct Place {
+    /// The ledger file.
+    path: PathBuf,
+    /// The temporary file a save writes first, beside it.
+    temporary: PathBuf,
+    /// The folder a save makes private first: the state folder, or `None`
+    /// when the ledger is in the server directory, which the core already
+    /// keeps private.
+    folder: Option<PathBuf>,
+}
+
+/// What reading the ledger at the core's start found.
+#[derive(Debug)]
+enum Opened {
+    Read(Ledger),
+    /// No file yet.
+    Fresh,
+    /// Unreadable, and renamed aside under this name.
+    KeptAside { name: String, why: String },
+    /// Unreadable or unread, and left in place: saving over it would lose
+    /// it.
+    Held(String),
+}
+
+/// The core's ledger and its file.
+pub(super) struct Usage {
+    /// `None`: a host with no ledger, for this reason.
+    place: Result<Place, String>,
+    ledger: Ledger,
+    kept_aside: Option<String>,
+    /// Why the last save failed, or why none is made.
+    unsaved: Option<String>,
+    /// Saving is held off for good (the file there couldn't be read or set
+    /// aside).
+    held: bool,
+    schedule: Schedule,
+    over_bound_said: bool,
+    sender: Sender<Result<(), String>>,
+    done: Receiver<Result<(), String>>,
+}
+
+/// Seconds since the epoch by the wall clock.
+pub(super) fn epoch_seconds() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs())
+}
+
+impl Usage {
+    /// The ledger of server directory `server_dir` at `path`
+    /// (`usage::file::ledger_path`), read now, an unreadable one kept aside
+    /// under a name with `epoch` in it; `None` is a host with no ledger.
+    pub(super) fn open(server_dir: &Path, path: Option<PathBuf>, epoch: u64) -> Usage {
+        let (sender, done) = mpsc::channel();
+        let mut usage = Usage {
+            place: Err("this host keeps no usage ledger: it has no home directory".into()),
+            ledger: Ledger::default(),
+            kept_aside: None,
+            unsaved: None,
+            held: false,
+            schedule: Schedule::default(),
+            over_bound_said: false,
+            sender,
+            done,
+        };
+        let Some(path) = path else {
+            log!("no usage ledger: there is no folder for it");
+            return usage;
+        };
+        let aside = path.with_file_name(file::kept_aside_name(server_dir, epoch));
+        match read(&path, &aside) {
+            Opened::Read(ledger) => {
+                log!("usage ledger read from {}", path.display());
+                usage.ledger = ledger;
+            }
+            Opened::Fresh => log!("usage ledger starts at {}", path.display()),
+            Opened::KeptAside { name, why } => {
+                log!("usage ledger at {}: {why}; kept aside as {name}, and a new one starts", path.display());
+                usage.kept_aside = Some(name);
+            }
+            Opened::Held(why) => {
+                log!("usage ledger at {}: {why}; it isn't saved over", path.display());
+                usage.unsaved = Some(why);
+                usage.held = true;
+            }
+        }
+        let temporary = path.with_file_name(file::temporary_name(server_dir));
+        let folder = path.parent().filter(|folder| *folder != server_dir).map(Path::to_path_buf);
+        usage.place = Ok(Place { path, temporary, folder });
+        usage
+    }
+
+    /// Whether this host keeps a ledger (`WELCOME.usage`).
+    pub(super) fn keeps(&self) -> bool {
+        self.place.is_ok()
+    }
+
+    /// The run of an agent process starting now, from the ledger's counter.
+    /// Minting alone starts no save: the counter is saved with the first
+    /// report that changes the ledger, and a run no saved report names can
+    /// be minted again after a crash without harm, since the ledger keeps
+    /// nothing of it (and an adopted session's run is noted, so the counter
+    /// moves past it). So a spawn doesn't take one of `finder`'s places.
+    pub(super) fn mint_run(&mut self) -> RunId {
+        self.ledger.new_run()
+    }
+
+    /// A run an adopted session already has: never minted again.
+    pub(super) fn note_run(&mut self, run: RunId) {
+        self.ledger.note_run(run);
+    }
+
+    /// Folds agent session `id`'s `reports` into the ledger, each named
+    /// with the session's `profile` and the wall clock's time and day. A
+    /// fold that panics fails that report only (`process R3`).
+    pub(super) fn fold(&mut self, id: SessionId, reports: Vec<UsageReport>, profile: Option<String>, epoch: u64) {
+        let day = Day::of(epoch);
+        for mut report in reports {
+            match &mut report {
+                UsageReport::Figures(figures) => figures.profile.clone_from(&profile),
+                UsageReport::Limits(limits) => {
+                    limits.profile.clone_from(&profile);
+                    limits.reported_at = epoch;
+                }
+            }
+            let ledger = &mut self.ledger;
+            match catch_unwind(AssertUnwindSafe(|| ledger.apply(report, day))) {
+                Ok(Applied::Changed) => self.schedule.change(),
+                Ok(Applied::Unchanged) => {}
+                Ok(Applied::Refused(refusal)) => log!("session {id}: a usage report wasn't kept: {refusal}"),
+                Err(_) => log!("session {id}: folding a usage report into the ledger failed"),
+            }
+        }
+        if self.ledger.over_bound() && !self.over_bound_said {
+            self.over_bound_said = true;
+            log!("the usage ledger holds more rows than its bound with only recent days; it is saved over the bound");
+        }
+    }
+
+    /// The answer to `USAGE` `req` for the days from `since`, or for all
+    /// time.
+    pub(super) fn answer(&self, req: RequestId, since: Option<u32>) -> ToClient {
+        if let Err(why) = &self.place {
+            return error(Some(req), None, why.clone());
+        }
+        let totals = self.ledger.query(since.map(Day::new));
+        ToClient::UsageLedger(UsageLedger {
+            req,
+            rows: totals.rows,
+            limits: totals.limits,
+            conversations: totals.conversations,
+            more: totals.more.map(Box::new),
+            kept_aside: self.kept_aside.clone(),
+            unsaved: self.unsaved.clone(),
+        })
+    }
+
+    /// Whether a save would start at `now`: one is due, and the ledger is
+    /// saved here.
+    fn wants_save(&self, now: Instant) -> bool {
+        self.place.is_ok() && !self.held && self.schedule.due(now)
+    }
+
+    /// The bytes to save and where, when a save is due at `now`; the save
+    /// counts as started. `None` when none is due, the ledger isn't saved
+    /// here, or it encodes past `MAX_LEDGER` (said in each reply).
+    fn take_save(&mut self, now: Instant) -> Option<(Place, Vec<u8>)> {
+        if !self.wants_save(now) {
+            return None;
+        }
+        let place = self.place.as_ref().ok()?;
+        self.schedule.started(now);
+        match file::encode(&self.ledger) {
+            Ok(bytes) => Some((place.clone(), bytes)),
+            Err(why) => {
+                self.schedule.ended(false);
+                log!("the usage ledger isn't saved: {why}");
+                self.unsaved = Some(why);
+                None
+            }
+        }
+    }
+
+    /// A save on a worker ended with `result`.
+    fn saved(&mut self, result: Result<(), String>) {
+        let saved = result.is_ok();
+        self.schedule.ended(saved);
+        match result {
+            Ok(()) => self.unsaved = None,
+            Err(why) => {
+                if self.unsaved.as_ref() != Some(&why) {
+                    log!("the usage ledger couldn't be saved: {why}; it is kept in memory and saved at the next change");
+                }
+                self.unsaved = Some(why);
+            }
+        }
+    }
+
+    /// The exit's save, on the loop: after the save running on a worker,
+    /// if any, ends (at most [`SAVE_WAIT`]), the ledger written when the
+    /// file lags it.
+    pub(super) fn save_now(&mut self) {
+        if self.schedule.saving {
+            match self.done.recv_timeout(SAVE_WAIT) {
+                Ok(result) => self.saved(result),
+                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {
+                    return log!("the usage ledger's last save is still running; the exit's save is skipped");
+                }
+            }
+        }
+        let Ok(place) = &self.place else {
+            return;
+        };
+        if self.held || !self.schedule.behind() {
+            return;
+        }
+        let result = file::encode(&self.ledger).and_then(|bytes| write(place, &bytes));
+        match result {
+            Ok(()) => log!("usage ledger saved to {}", place.path.display()),
+            Err(why) => log!("the usage ledger couldn't be saved as the core exits: {why}"),
+        }
+    }
+}
+
+/// Reads the ledger at `path`, renaming an unreadable one to `aside`.
+fn read(path: &Path, aside: &Path) -> Opened {
+    let unreadable = |why: String| match fs::rename(path, aside) {
+        Ok(()) => Opened::KeptAside {
+            name: aside.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
+            why,
+        },
+        Err(error) => Opened::Held(format!("{why}, and it couldn't be kept aside: {error}")),
+    };
+    let metadata = match fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Opened::Fresh,
+        Err(error) => return Opened::Held(format!("the ledger couldn't be read: {error}")),
+    };
+    // A FIFO would block the open; a folder holds no ledger.
+    if !metadata.is_file() {
+        return unreadable("the ledger isn't a regular file".into());
+    }
+    let mut bytes = Vec::new();
+    let limit = u64::try_from(file::MAX_LEDGER).unwrap_or(u64::MAX).saturating_add(1);
+    if let Err(error) = File::open(path).and_then(|opened| opened.take(limit).read_to_end(&mut bytes)) {
+        return Opened::Held(format!("the ledger couldn't be read: {error}"));
+    }
+    match file::decode(&bytes) {
+        Ok(ledger) => Opened::Read(ledger),
+        Err(why) => unreadable(why.to_string()),
+    }
+}
+
+/// Writes `bytes` to the ledger's temporary file, then renames it over the
+/// ledger. The ledger holds conversation titles, session ids, and profile
+/// names, so its folder is made (or checked) private to the user first,
+/// and the temporary file is made new and private after any stale one is
+/// removed, so a link planted at its name is never followed.
+fn write(place: &Place, bytes: &[u8]) -> Result<(), String> {
+    let written = (|| {
+        if let Some(folder) = &place.folder {
+            store::make_private(folder)?;
+        }
+        store::remove(&place.temporary)?;
+        store::write_new(&place.temporary, bytes)?;
+        fs::rename(&place.temporary, &place.path)
+    })();
+    written.map_err(|error| format!("can't write {}: {error}", place.path.display()))
+}
+
+impl<L: EventLoop> Core<L> {
+    /// Each turn: a save that ended is taken, and a due one starts on a
+    /// worker when a place is free (else it waits for the next turn).
+    pub(super) fn tend_ledger(&mut self, now: Instant) {
+        let mut freed = false;
+        while let Ok(result) = self.usage.done.try_recv() {
+            self.finder.free_place();
+            freed = true;
+            self.usage.saved(result);
+        }
+        if freed {
+            self.start_reads();
+        }
+        if !self.usage.wants_save(now) || !self.finder.take_place() {
+            return;
+        }
+        let Some((place, bytes)) = self.usage.take_save(now) else {
+            self.finder.free_place();
+            return;
+        };
+        let sender = self.usage.sender.clone();
+        let waker = self.ev.waker();
+        let worker = std::thread::Builder::new().name("usage-save".into()).spawn(move || {
+            let result = catch_unwind(AssertUnwindSafe(|| write(&place, &bytes)))
+                .unwrap_or_else(|_| Err("the save failed".into()));
+            // A core that went has nothing to note.
+            if sender.send(result).is_ok() {
+                let _ = waker.wake();
+            }
+        });
+        if let Err(failure) = worker {
+            self.finder.free_place();
+            self.usage.saved(Err(format!("can't start a save: {failure}")));
+        }
+    }
+
+    /// The run of agent session `id`'s agent process, starting now: minted
+    /// at each [`Input::Spawned`](crate::acp::reduce::Input::Spawned), so a
+    /// spawn, a restart and a clear's new agent each get one.
+    pub(super) fn mint_usage_run(&mut self, id: SessionId) {
+        let usage = &mut self.usage;
+        if let Some(acp) = self.sessions.get_mut(&id).and_then(|session| session.agent()).and_then(|agent| agent.running()) {
+            acp.set_usage_run(usage.mint_run());
+        }
+    }
+
+    /// Agent session `id` was adopted: its saved run moves the counter past
+    /// it, and one whose saved state has none (written before the ledger,
+    /// or before its first checkpoint) gets one.
+    pub(super) fn adopt_usage_run(&mut self, id: SessionId) {
+        let usage = &mut self.usage;
+        if let Some(acp) = self.sessions.get_mut(&id).and_then(|session| session.agent()).and_then(|agent| agent.running()) {
+            match acp.usage_run() {
+                Some(run) => usage.note_run(run),
+                None => acp.set_usage_run(usage.mint_run()),
+            }
+        }
+    }
+
+    /// Folds what agent session `id`'s step reported into the ledger.
+    pub(super) fn fold_usage(&mut self, id: SessionId, reports: Vec<UsageReport>) {
+        if reports.is_empty() {
+            return;
+        }
+        let profile = self.sessions.get(&id).and_then(|session| session.meta.profile.clone());
+        self.usage.fold(id, reports, profile, epoch_seconds());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use brindle_remote_protocol::serde_json::json;
+
+    use super::*;
+    use crate::test_support::TempDir;
+    use crate::usage::{ConversationRef, Figures, FiguresReport, Kind, LimitSource, LimitsReport, Origin, Scope};
+
+    #[test]
+    fn a_save_starts_at_most_once_a_second_and_only_after_a_change() {
+        let t0 = Instant::now();
+        let mut schedule = Schedule::default();
+        assert!(!schedule.due(t0), "nothing changed");
+        schedule.change();
+        assert!(schedule.due(t0), "the first save goes at once");
+        schedule.started(t0);
+        assert!(!schedule.due(t0), "one at a time");
+        schedule.change();
+        assert!(!schedule.due(t0 + SAVE_EVERY), "the first is still running");
+        schedule.ended(true);
+        assert!(schedule.behind(), "a change came after the save began");
+        assert!(!schedule.due(t0 + SAVE_EVERY / 2), "within the second");
+        assert!(schedule.due(t0 + SAVE_EVERY), "a second after the last began");
+        schedule.started(t0 + SAVE_EVERY);
+        schedule.ended(true);
+        assert!(!schedule.behind() && !schedule.due(t0 + 5 * SAVE_EVERY), "saved, nothing new");
+        // A failed save waits for the next change, and the file still lags.
+        schedule.change();
+        schedule.started(t0 + 5 * SAVE_EVERY);
+        schedule.ended(false);
+        assert!(schedule.behind());
+        assert!(!schedule.due(t0 + 9 * SAVE_EVERY));
+        schedule.change();
+        assert!(schedule.due(t0 + 9 * SAVE_EVERY));
+    }
+
+    fn turn(session: &str) -> UsageReport {
+        UsageReport::Figures(FiguresReport {
+            conversation: ConversationRef { agent: "Fake Agent".into(), title: None, session: session.into() },
+            profile: None,
+            origin: Origin::New,
+            model: Some("m".into()),
+            scope: Scope::Whole,
+            kind: Kind::Turn,
+            figures: Figures { input: Some(5), turns: Some(1), ..Figures::default() },
+        })
+    }
+
+    fn ledger_in(temp: &TempDir) -> Option<PathBuf> {
+        file::ledger_path(temp.path(), true, None)
+    }
+
+    /// The run counter goes on in the file, and a noted run is never
+    /// minted again.
+    #[test]
+    fn runs_go_on_from_the_saved_counter() {
+        let temp = TempDir::new("usage-runs");
+        let mut usage = Usage::open(temp.path(), ledger_in(&temp), 1);
+        assert_eq!(usage.mint_run(), RunId(0));
+        usage.note_run(RunId(4));
+        assert_eq!(usage.mint_run(), RunId(5));
+        // Minting alone saves nothing; the counter goes with a report.
+        assert!(!usage.schedule.behind());
+        usage.save_now();
+        assert!(!ledger_in(&temp).is_some_and(|path| path.exists()));
+        usage.fold(1, vec![turn("s1")], None, 1);
+        usage.save_now();
+        let mut again = Usage::open(temp.path(), ledger_in(&temp), 2);
+        assert_eq!(again.mint_run(), RunId(6));
+    }
+
+    /// Reports are named with the session's profile and the time; the
+    /// ledger answers `USAGE` with them, and a saved one is read back.
+    #[test]
+    fn a_folded_report_is_answered_and_saved() {
+        let temp = TempDir::new("usage-fold");
+        let mut usage = Usage::open(temp.path(), ledger_in(&temp), 1);
+        assert!(usage.keeps());
+        let limits = UsageReport::Limits(LimitsReport {
+            profile: None,
+            agent: "Fake Agent".into(),
+            source: LimitSource::Claude,
+            value: json!({"status": "allowed"}),
+            reported_at: 0,
+        });
+        // 2026-12-13, mid-day.
+        let epoch = 1_797_120_000 + 43_200;
+        usage.fold(3, vec![turn("s1"), limits], Some("work".into()), epoch);
+        let ToClient::UsageLedger(answer) = usage.answer(9, Some(20_800)) else {
+            panic!("a ledger");
+        };
+        assert_eq!((answer.req, answer.conversations, answer.rows.len()), (9, 1, 1));
+        assert_eq!((answer.rows[0].profile.as_deref(), answer.rows[0].figures.input), (Some("work"), Some(5)));
+        assert_eq!((answer.limits[0].profile.as_deref(), answer.limits[0].reported_at), (Some("work"), epoch));
+        let ToClient::UsageLedger(later) = usage.answer(9, Some(20_801)) else {
+            panic!("a ledger");
+        };
+        assert!(later.rows.is_empty(), "the day after: nothing");
+        usage.save_now();
+        let again = Usage::open(temp.path(), ledger_in(&temp), 2);
+        let ToClient::UsageLedger(read) = again.answer(1, None) else {
+            panic!("a ledger");
+        };
+        assert_eq!(read.rows, answer.rows);
+        assert_eq!((read.kept_aside, read.unsaved), (None, None));
+    }
+
+    /// Spec "An unreadable ledger": kept aside under another name, a new
+    /// ledger starts, and each reply names it.
+    #[test]
+    fn an_unreadable_ledger_is_kept_aside() {
+        let temp = TempDir::new("usage-unreadable");
+        let path = ledger_in(&temp).expect("a path");
+        fs::write(&path, b"not a ledger").expect("written");
+        let mut usage = Usage::open(temp.path(), Some(path.clone()), 42);
+        let aside = file::kept_aside_name(temp.path(), 42);
+        assert_eq!(fs::read(path.with_file_name(&aside)).expect("kept"), b"not a ledger");
+        assert!(!path.exists(), "a new ledger starts");
+        let ToClient::UsageLedger(answer) = usage.answer(1, None) else {
+            panic!("a ledger");
+        };
+        assert_eq!(answer.kept_aside.as_deref(), Some(aside.as_str()));
+        // Saving writes the new ledger; the one kept aside stays.
+        usage.fold(1, vec![turn("s1")], None, 1);
+        usage.save_now();
+        assert!(path.exists());
+        assert_eq!(fs::read(path.with_file_name(&aside)).expect("kept"), b"not a ledger");
+        // Of a format this build doesn't know: kept aside too.
+        fs::write(&path, br#"{"format": 99}"#).expect("written");
+        let usage = Usage::open(temp.path(), Some(path.clone()), 43);
+        assert!(usage.kept_aside.is_some());
+    }
+
+    /// A folder in the ledger's place can't be read: kept aside as well.
+    #[test]
+    fn a_folder_in_the_ledgers_place_is_kept_aside() {
+        let temp = TempDir::new("usage-folder");
+        let path = ledger_in(&temp).expect("a path");
+        fs::create_dir(&path).expect("a folder");
+        let usage = Usage::open(temp.path(), Some(path.clone()), 7);
+        assert!(usage.kept_aside.is_some());
+        assert!(path.with_file_name(file::kept_aside_name(temp.path(), 7)).is_dir());
+    }
+
+    /// No folder: no ledger, `USAGE` refused with why, nothing saved.
+    #[test]
+    fn a_host_with_no_folder_keeps_no_ledger() {
+        let temp = TempDir::new("usage-none");
+        let mut usage = Usage::open(temp.path(), None, 1);
+        assert!(!usage.keeps());
+        let ToClient::Error(refusal) = usage.answer(4, None) else {
+            panic!("an error");
+        };
+        assert_eq!(refusal.req, Some(4));
+        assert!(refusal.message.contains("keeps no usage ledger"), "{}", refusal.message);
+        usage.fold(1, vec![turn("s1")], None, 1);
+        usage.save_now();
+        assert!(fs::read_dir(temp.path()).expect("listed").next().is_none(), "nothing written");
+    }
+
+    /// A save that fails says why in each reply until one succeeds.
+    #[test]
+    fn a_failed_save_is_said_until_one_succeeds() {
+        let temp = TempDir::new("usage-save");
+        let state = temp.path().join("state").join("brindle");
+        let path = file::ledger_path(temp.path(), false, Some(&state));
+        let mut usage = Usage::open(temp.path(), path.clone(), 1);
+        usage.fold(1, vec![turn("s1")], None, 1);
+        let Some((place, bytes)) = usage.take_save(Instant::now()) else {
+            panic!("a save is due");
+        };
+        // The temporary file's name taken by a folder: the write fails.
+        store::make_private(&state).expect("made");
+        fs::create_dir(&place.temporary).expect("in the way");
+        usage.saved(write(&place, &bytes));
+        let ToClient::UsageLedger(answer) = usage.answer(1, None) else {
+            panic!("a ledger");
+        };
+        assert!(answer.unsaved.is_some());
+        fs::remove_dir(&place.temporary).expect("cleared");
+        usage.save_now();
+        assert!(path.is_some_and(|path| path.is_file()), "saved at the exit");
+    }
+
+    /// The ledger holds conversation titles, session ids, and profile
+    /// names: its state folder is made 0700 and the file is 0600, and a
+    /// link planted at the temporary file's name is removed, not followed.
+    #[cfg(unix)]
+    #[test]
+    fn the_saved_ledger_and_its_folder_are_private_and_a_planted_link_is_not_followed() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let temp = TempDir::new("usage-private");
+        let state = temp.path().join("state").join("brindle");
+        let path = file::ledger_path(temp.path(), false, Some(&state)).expect("a place");
+        let mut usage = Usage::open(temp.path(), Some(path.clone()), 1);
+        usage.fold(1, vec![turn("s1")], None, 1);
+        let Some((place, bytes)) = usage.take_save(Instant::now()) else {
+            panic!("a save is due");
+        };
+        fs::create_dir_all(&state).expect("made");
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).expect("private");
+        let target = temp.path().join("target");
+        fs::write(&target, b"theirs").expect("written");
+        symlink(&target, &place.temporary).expect("planted");
+        usage.saved(write(&place, &bytes));
+        let ToClient::UsageLedger(answer) = usage.answer(1, None) else {
+            panic!("a ledger");
+        };
+        assert_eq!(answer.unsaved, None);
+        assert_eq!(fs::read(&target).expect("read"), b"theirs", "the link isn't followed");
+        assert!(fs::symlink_metadata(&path).expect("saved").is_file());
+        assert_eq!(fs::metadata(&path).expect("saved").permissions().mode() & 0o777, 0o600);
+        assert_eq!(fs::metadata(&state).expect("made").permissions().mode() & 0o777, 0o700);
+
+        // A missing folder is made 0700, the file 0600.
+        fs::remove_dir_all(temp.path().join("state")).expect("cleared");
+        usage.fold(1, vec![turn("s2")], None, 2);
+        usage.save_now();
+        assert_eq!(fs::metadata(&path).expect("saved").permissions().mode() & 0o777, 0o600);
+        assert_eq!(fs::metadata(&state).expect("made").permissions().mode() & 0o777, 0o700);
+
+        // A state folder others can enter isn't written into.
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o755)).expect("opened");
+        let refused = write(&place, &bytes).expect_err("refused");
+        assert!(refused.contains("0700"), "{refused}");
+    }
+}

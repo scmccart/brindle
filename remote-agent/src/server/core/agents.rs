@@ -1071,6 +1071,12 @@ impl<L: EventLoop> Core<L> {
         input: Input<'_>,
     ) -> Option<Result<(), Refused>> {
         let now = Instant::now();
+        // Each agent process is a run of its conversation, for the usage
+        // ledger (`agents-usage-ledger`, decision 4): a spawn, a restart
+        // and a clear's new agent all start with `Spawned`.
+        if matches!(input, Input::Spawned) {
+            self.mint_usage_run(id);
+        }
         let agent = self.sessions.get_mut(&id)?.agent()?;
         let Acp::Running(acp) = &mut agent.acp else {
             return None;
@@ -1123,7 +1129,10 @@ impl<L: EventLoop> Core<L> {
             listed,
             terminals,
             read,
+            usage,
         } = output;
+        // What the agent reported for the usage ledger (`agents-usage-ledger`).
+        self.fold_usage(id, usage);
         if let Some(answer) = listed {
             self.send_listed(id, answer);
         }
@@ -1431,6 +1440,8 @@ impl<L: EventLoop> Core<L> {
         }
         agent.checkpointed = acp.lines().covers();
         agent.acp = Acp::Running(Box::new(acp));
+        // Its run for the usage ledger, kept or minted (`agents-usage-ledger`).
+        self.adopt_usage_run(id);
         // Its store is known again, and its queued prompt's texts read,
         // before the tail can send that prompt (`agents-prompt-context`).
         self.store_adopted(id);

@@ -2,13 +2,17 @@
 //!
 //! `Card` and `CardHeader`: shadcn's Card, compact, for a titled pane.
 //! `CardContent` is shadcn's padded content, for a card holding a form or
-//! a preview (an agent's question, `agents-form-elicitation`).
+//! a preview (an agent's question, `agents-form-elicitation`), and
+//! `CardDescription` its muted line, under the title in the header
+//! ([`CardHeader::description`]; a host's in the settings dialog's Usage
+//! section, `agents-usage-ledger`).
 //!
 //! A `RenderOnce` builder, like the other components: the owner passes the
 //! header, the content and the colours on each render. A card is a
-//! bordered, rounded surface (`card_style`) with an optional one-line
-//! header (a leading adornment, the title, an action slot) over its
-//! content, which fills the rest of the card with no padding of its own.
+//! bordered, rounded surface (`card_style`) with an optional header (a
+//! one-line row of a leading adornment, the title, and an action slot, and
+//! under it an optional description) over its content, which fills the
+//! rest of the card with no padding of its own.
 //! It knows nothing of what it holds: an app drawing a terminal in it
 //! passes the terminal's colours ([`Card::colors`]).
 //!
@@ -56,6 +60,7 @@ pub struct CardHeader {
     actions: Vec<AnyElement>,
     edge_bar: Option<EdgeBar>,
     badge: Option<Badge>,
+    description: Option<CardDescription>,
 }
 
 impl CardHeader {
@@ -69,7 +74,15 @@ impl CardHeader {
             actions: Vec::new(),
             edge_bar: None,
             badge: None,
+            description: None,
         }
+    }
+
+    /// shadcn's `CardDescription` under the title row, wrapping; the header
+    /// grows to hold it.
+    pub fn description(mut self, description: CardDescription) -> Self {
+        self.description = Some(description);
+        self
     }
 
     /// A badge right after the title, cut only once the title is down to
@@ -117,31 +130,46 @@ impl CardHeader {
 
     /// The header row in style `s`.
     fn build(self, s: &CardStyle, window: &mut Window, cx: &App) -> Stateful<Div> {
-        let Self { mut base, leading, title, title_muted, actions, edge_bar, badge } = self;
+        let Self { mut base, leading, title, title_muted, actions, edge_bar, badge, description } = self;
         let text = TitleText { size: s.text_size, weight: FontWeight::NORMAL };
         let (title, badge) = title_and_badge(title, badge, text, window, cx);
         // The owner's refinements (a cursor), applied over the header's own.
         let owner = std::mem::take(base.style());
-        let mut header = base
-            .flex()
+        let mut row: Vec<AnyElement> = leading;
+        row.push(title.debug_selector(|| "card-title".into()).into_any_element());
+        row.extend(badge);
+        if !actions.is_empty() {
+            // At the end, whether the title fills the row or (beside a
+            // badge) only its own width.
+            row.push(
+                div().flex().flex_none().ml_auto().items_center().gap_0p5().text_color(s.muted).children(actions).into_any_element(),
+            );
+        }
+        let header = match description {
+            // The one compact row.
+            None => base.flex().items_center().h(s.header_height).gap(s.header_gap).children(row),
+            // The row, then the description under it (shadcn's header
+            // grid's second row), as far from the end as the row's start
+            // is from the start, and as far from the line below.
+            Some(description) => base
+                .flex()
+                .flex_col()
+                .child(div().flex().flex_none().items_center().h(s.header_height).gap(s.header_gap).children(row))
+                .child(
+                    div()
+                        .pr(s.header_padding_left - s.header_padding_right)
+                        .pb(s.header_padding_left)
+                        .child(description.element(s.muted)),
+                ),
+        };
+        let mut header = header
             .flex_none()
-            .items_center()
-            .h(s.header_height)
             .pl(s.header_padding_left)
             .pr(s.header_padding_right)
-            .gap(s.header_gap)
             .border_b(s.border_width)
             .border_color(s.border)
             .text_size(s.text_size)
             .text_color(if title_muted { s.muted } else { s.text })
-            .children(leading)
-            .child(title.debug_selector(|| "card-title".into()))
-            .children(badge)
-            .when(!actions.is_empty(), |d| {
-                // At the end, whether the title fills the row or (beside a
-                // badge) only its own width.
-                d.child(div().flex().flex_none().ml_auto().items_center().gap_0p5().text_color(s.muted).children(actions))
-            })
             // Over the bottom edge, above the border line; the header's
             // bottom corners are square.
             .when_some(edge_bar, |d, bar| d.relative().child(bar.element(px(0.))));
@@ -316,6 +344,22 @@ impl RenderOnce for CardContent {
             .w_full()
             .min_w_0()
             .children(self.children)
+    }
+}
+
+/// shadcn's `CardDescription` (`cn-card-description`: muted `text-sm`),
+/// wrapping. As in shadcn's anatomy it sits in the header under the title
+/// ([`CardHeader::description`]), so it is no element of its own.
+pub struct CardDescription(SharedString);
+
+impl CardDescription {
+    pub fn new(text: impl Into<SharedString>) -> Self {
+        Self(text.into())
+    }
+
+    /// The description in the card's muted colour.
+    fn element(self, muted: Hsla) -> Div {
+        div().debug_selector(|| "card-description".into()).w_full().min_w_0().text_sm().text_color(muted).child(self.0)
     }
 }
 
@@ -521,6 +565,39 @@ mod tests {
         assert!(action.right() <= header.right(), "{action:?} in {header:?}");
         assert_eq!(narrow, drawn_first(TITLE, 160.));
         assert_eq!(redraw(&view, cx, 600.), wide);
+    }
+
+    /// A header with a title, an action, and a description.
+    struct Described;
+
+    impl gpui::Render for Described {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let action = div().debug_selector(|| "card-action".into()).w(px(24.)).h(px(24.));
+            let header = CardHeader::new("header")
+                .debug_selector(|| "card-header".into())
+                .title("Host")
+                .action(action)
+                .description(CardDescription::new("A description long enough to wrap onto more than one line here."));
+            div().w(px(200.)).child(Card::new("card").header(header).child(div().debug_selector(|| "card-body".into()).h(px(10.))))
+        }
+    }
+
+    /// As in shadcn's anatomy, the description is in the header, under the
+    /// title row (which keeps its height) and before the content; it wraps
+    /// and the header grows to hold it.
+    #[test]
+    fn a_description_is_in_the_header_under_the_title() {
+        let mut app = crate::test_support::app();
+        let (_, cx) = app.add_window_view(|_, _| Described);
+        let [title, header, action] = laid(cx);
+        let description = cx.debug_bounds("card-description").expect("drawn");
+        let body = cx.debug_bounds("card-body").expect("drawn");
+        assert!(header.contains(&description.origin) && description.bottom() <= header.bottom(), "{description:?} in {header:?}");
+        assert!(description.top() >= title.bottom() && description.top() >= action.bottom(), "{description:?} under {title:?}");
+        assert!(body.top() >= header.bottom(), "{body:?} after {header:?}");
+        assert!(header.size.height > crate::CARD_HEADER_HEIGHT + description.size.height / 2., "{header:?} grew");
+        assert!(description.size.height > title.size.height * 1.5, "wraps: {description:?}");
+        assert_eq!(description.left(), title.left(), "starts where the title does");
     }
 
     /// Cut at 160px, whole at 600px.

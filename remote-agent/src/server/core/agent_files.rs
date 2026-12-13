@@ -4,7 +4,8 @@
 //! (`finder`, `files::MAX_SEARCHES`), that finds the session's rollout
 //! with [`codex::find_rollout`] within [`dirs::DIR_ENTRIES`] names, reads at
 //! most [`codex::TAIL`] from its end and decodes it with
-//! [`codex::newest_limits`]. Its outcome comes back on a channel with the
+//! [`codex::tail_entry`] (the newest limits, and the conversation's token
+//! total and model for the usage ledger). Its outcome comes back on a channel with the
 //! loop's [`Waker`](crate::server::event_loop) woken; a found record is
 //! stepped as [`Input::Files`], anything else is one log line naming the
 //! session and the outcome, never the file's content.
@@ -20,13 +21,22 @@
 //! 5) goes forward instead: the session's `events.jsonl`
 //! ([`copilot::copilot_session_file`]) is read from where the last read
 //! stopped, its kept [`copilot::Cursor`] (memory only, so a new core reads
-//! from the start), in [`copilot::CHUNK`]s, up to the length it had when
-//! opened, [`copilot::MAX_READ`] or [`READ_TIME`]. A read that one of
+//! from the start), in [`CHUNK`]s, up to the length it had when
+//! opened, [`MAX_READ`] or [`READ_TIME`]. A read that one of
 //! those bounds stopped short, after some progress, is behind
 //! ([`Cursor::ending`]): nothing is stepped, and the session's next read
 //! starts at once, so a sum of part of the file never reaches the
-//! conversation. Either source's file is opened only when it is a
+//! conversation. Each source's file is opened only when it is a
 //! regular file ([`open_regular`]).
+//!
+//! Claude's read (OpenSpec change `agents-usage-ledger`, decision 7) takes
+//! the same forward read ([`read_forward`], over the shared
+//! `agent_files/forward.rs` cursor): the transcript
+//! ([`claude::claude_transcript`], from the session's resolved home and
+//! its conversation's directory), else the path the last read found, else
+//! the first `<id>.jsonl` in a folder of `projects/`, looked for within
+//! [`dirs::DIR_ENTRIES`] names and [`READ_TIME`]. Its outcomes are
+//! Copilot's.
 //!
 //! [`Output::read`]: crate::acp::reduce::Output::read
 
@@ -44,8 +54,8 @@ use brindle_transcript::MAX_PATH;
 
 use super::{Core, dirs, log};
 use crate::acp::reduce::{FilesHome, Input, ReadRequest};
-use crate::agent_files::copilot::{self, Cursor};
-use crate::agent_files::{Source, codex};
+use crate::agent_files::forward::{CHUNK, Cursor, Ending, MAX_READ, Scan};
+use crate::agent_files::{Source, claude, codex, copilot};
 use crate::server::event_loop::EventLoop;
 use crate::server::platform;
 
@@ -62,7 +72,31 @@ pub(super) const READ_TIME: Duration = Duration::from_secs(1);
 pub(super) struct Reads {
     state: ReadState,
     found: Option<PathBuf>,
-    cursor: Option<Cursor>,
+    cursor: Option<Kept>,
+}
+
+/// Where a forward read stopped, by its source: a session reads one
+/// source, so one is kept.
+#[derive(Debug, Clone, PartialEq)]
+enum Kept {
+    Copilot(copilot::Cursor),
+    Claude(claude::Cursor),
+}
+
+impl Kept {
+    fn copilot(kept: Option<Kept>) -> Option<copilot::Cursor> {
+        match kept {
+            Some(Kept::Copilot(cursor)) => Some(cursor),
+            Some(Kept::Claude(_)) | None => None,
+        }
+    }
+
+    fn claude(kept: Option<Kept>) -> Option<claude::Cursor> {
+        match kept {
+            Some(Kept::Claude(cursor)) => Some(cursor),
+            Some(Kept::Copilot(_)) | None => None,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -79,13 +113,15 @@ enum ReadState {
 #[derive(Debug)]
 enum Outcome {
     /// The source's entry for the conversation: the newest `token_count`
-    /// record's (Codex), or the sums of every usage record (Copilot).
+    /// record's and model (Codex), or the sums of every usage record
+    /// (Copilot).
     Found(Map<String, Value>),
-    /// The rollout's tail holds no record with limits.
+    /// The rollout's tail holds no record with limits, a token total or a
+    /// model.
     NoLimits,
     /// Copilot's log, read to its end, holds no usage record yet.
     NoRecords,
-    /// Copilot's log was read only in part ([`copilot::MAX_READ`] or
+    /// Copilot's log was read only in part ([`MAX_READ`] or
     /// [`READ_TIME`]): the next read goes on at once, nothing stepped.
     Behind,
     /// No file of the session: no rollout in the folders looked in, no
@@ -113,7 +149,7 @@ struct Done {
     id: SessionId,
     request: ReadRequest,
     path: Option<PathBuf>,
-    cursor: Option<Cursor>,
+    cursor: Option<Kept>,
     outcome: Outcome,
 }
 
@@ -213,6 +249,7 @@ impl<L: EventLoop> Core<L> {
         // Moved to the worker and back: one read runs per session.
         let cursor = agent.reads.cursor.take();
         let session = request.session.clone();
+        let cwd = request.cwd.clone();
         let sender = self.reader.sender.clone();
         let waker = self.ev.waker();
         let job = request.clone();
@@ -226,8 +263,12 @@ impl<L: EventLoop> Core<L> {
                     (path, None, outcome)
                 }
                 Source::Copilot => {
-                    let (cursor, outcome) = read_copilot(home, cursor, &session, copilot::MAX_READ, expired);
-                    (None, cursor, outcome)
+                    let (cursor, outcome) = read_copilot(home, Kept::copilot(cursor), &session, MAX_READ, expired);
+                    (None, cursor.map(Kept::Copilot), outcome)
+                }
+                Source::Claude => {
+                    let read = read_claude(home, found, Kept::claude(cursor), &session, &cwd, MAX_READ, expired);
+                    (read.path, read.cursor.map(Kept::Claude), read.outcome)
                 }
             }))
             .unwrap_or((None, None, Outcome::Panicked));
@@ -347,9 +388,9 @@ fn read_codex(
     match tail(&path) {
         Ok(None) => (None, Outcome::NotAFile),
         Ok(Some((bytes, from_start))) => {
-            let outcome = match codex::newest_limits(&bytes, from_start) {
-                codex::Scan::Found { rate_limits, timestamp } => Outcome::Found(codex::entry(rate_limits, timestamp)),
-                codex::Scan::NotFound => Outcome::NoLimits,
+            let outcome = match codex::tail_entry(&bytes, from_start) {
+                Some(entry) => Outcome::Found(entry),
+                None => Outcome::NoLimits,
             };
             (Some(path), outcome)
         }
@@ -367,33 +408,117 @@ fn read_codex(
 /// failed, none when there is no file.
 fn read_copilot(
     home: Option<&Path>,
-    kept: Option<Cursor>,
+    kept: Option<copilot::Cursor>,
     session: &str,
     max_read: u64,
-    mut expired: impl FnMut() -> bool,
-) -> (Option<Cursor>, Outcome) {
+    expired: impl FnMut() -> bool,
+) -> (Option<copilot::Cursor>, Outcome) {
     let Some(home) = home else {
         return (None, Outcome::NoHome);
     };
     let Some(path) = copilot::copilot_session_file(home, session) else {
         return (None, Outcome::BadId);
     };
-    let (len, mut file) = match open_regular(&path) {
+    read_forward(&path, kept, max_read, expired)
+}
+
+/// What Claude's read found: the transcript's path, kept to try first next
+/// time; the cursor to go on from; and the outcome.
+struct ClaudeRead {
+    path: Option<PathBuf>,
+    cursor: Option<claude::Cursor>,
+    outcome: Outcome,
+}
+
+/// Claude's read, on the worker (`agents-usage-ledger`, decision 7): the
+/// session's transcript in Claude's `home`, at
+/// `projects/<cwd's folder>/<id>.jsonl`; when that isn't there, the path
+/// the last read found, then each folder of `projects/` looked in for
+/// `<id>.jsonl`, within [`dirs::DIR_ENTRIES`] names and until `expired()`
+/// ([`READ_TIME`]). Then read forward as Copilot's log is
+/// ([`read_forward`]), from where `kept` stopped while it is the same
+/// file.
+fn read_claude(
+    home: Option<&Path>,
+    found: Option<PathBuf>,
+    kept: Option<claude::Cursor>,
+    session: &str,
+    cwd: &str,
+    max_read: u64,
+    mut expired: impl FnMut() -> bool,
+) -> ClaudeRead {
+    let ended = |cursor, outcome| ClaudeRead { path: None, cursor, outcome };
+    let Some(home) = home else {
+        return ended(None, Outcome::NoHome);
+    };
+    let (Some(name), Some(named)) = (claude::transcript_name(session), claude::claude_transcript(home, cwd, session)) else {
+        return ended(None, Outcome::BadId);
+    };
+    let projects = home.join("projects");
+    let exists = |path: &Path| fs::symlink_metadata(path).is_ok();
+    let path = if exists(&named) {
+        Some(named)
+    } else {
+        found
+            .filter(|path| path.parent().and_then(Path::parent) == Some(projects.as_path()))
+            .filter(|path| path.file_name().and_then(|file| file.to_str()) == Some(name.as_str()))
+            .filter(|path| exists(path))
+            .or_else(|| {
+                let look = |folder: &str| {
+                    let path = projects.join(folder).join(&name);
+                    exists(&path).then_some(path)
+                };
+                let mut hit = None;
+                for folder in names(&projects, dirs::DIR_ENTRIES) {
+                    if expired() {
+                        break;
+                    }
+                    hit = look(&folder);
+                    if hit.is_some() {
+                        break;
+                    }
+                }
+                hit
+            })
+    };
+    let Some(path) = path else {
+        return ended(None, if expired() { Outcome::TimedOut } else { Outcome::NoFile });
+    };
+    let (cursor, outcome) = read_forward(&path, kept, max_read, expired);
+    let path = cursor.is_some().then_some(path);
+    ClaudeRead { path, cursor, outcome }
+}
+
+/// The forward read of the log at `path` (`agent_files/forward.rs`),
+/// shared by Copilot's log and Claude's transcript: from where `kept`
+/// stopped while it is the same file and hasn't shrunk, else from its
+/// start, up to the length it had when opened, `max_read` bytes, or until
+/// `expired()` after a chunk ([`READ_TIME`]), whichever comes first. A
+/// read stopped short at a bound after some progress is behind. Returns
+/// the cursor to go on from: the one it stopped at, the kept one when the
+/// read failed, none when there is no file.
+fn read_forward<S: Scan>(
+    path: &Path,
+    kept: Option<Cursor<S>>,
+    max_read: u64,
+    mut expired: impl FnMut() -> bool,
+) -> (Option<Cursor<S>>, Outcome) {
+    let (len, mut file) = match open_regular(path) {
         Ok(Some(opened)) => opened,
         Ok(None) => return (None, Outcome::NotAFile),
         Err(error) if error.kind() == io::ErrorKind::NotFound => return (None, Outcome::NoFile),
         Err(error) => return (kept, Outcome::Failed(error.kind())),
     };
-    let mut cursor = Cursor::resume(kept, &path, len);
+    let mut cursor = Cursor::resume(kept, path, len);
     if let Err(error) = file.seek(SeekFrom::Start(cursor.offset)) {
         return (Some(cursor), Outcome::Failed(error.kind()));
     }
     let from = cursor.offset;
     let stop = len.min(cursor.offset.saturating_add(max_read));
-    let mut chunk = vec![0; copilot::CHUNK];
+    let mut chunk = vec![0; CHUNK];
     let mut gave_out = false;
     while cursor.offset < stop {
-        let want = usize::try_from(stop - cursor.offset).map_or(copilot::CHUNK, |left| left.min(copilot::CHUNK));
+        let want = usize::try_from(stop - cursor.offset).map_or(CHUNK, |left| left.min(CHUNK));
         let read = match file.read(&mut chunk[..want]) {
             Ok(read) => read,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
@@ -412,9 +537,9 @@ fn read_copilot(
         }
     }
     let outcome = match cursor.ending(from, len, gave_out) {
-        copilot::Ending::Behind => Outcome::Behind,
-        copilot::Ending::NoRecords => Outcome::NoRecords,
-        copilot::Ending::Found => Outcome::Found(cursor.scanner.sums().entry()),
+        Ending::Behind => Outcome::Behind,
+        Ending::NoRecords => Outcome::NoRecords,
+        Ending::Found => Outcome::Found(cursor.scanner.entry()),
     };
     (Some(cursor), outcome)
 }
@@ -581,32 +706,32 @@ mod tests {
         let (home, log) = copilot_log(&temp);
         let mut lines = P1.lines().map(|line| format!("{line}\n"));
         append(&log, "{\"type\":\"session.start\",\"data\":{}}\n");
-        let (cursor, outcome) = read_copilot(Some(&home), None, COPILOT_ID, copilot::MAX_READ, never);
+        let (cursor, outcome) = read_copilot(Some(&home), None, COPILOT_ID, MAX_READ, never);
         assert!(matches!(outcome, Outcome::NoRecords), "{outcome:?}");
         append(&log, &lines.next().unwrap_or_default());
         append(&log, &lines.next().unwrap_or_default());
-        let (cursor, outcome) = read_copilot(Some(&home), cursor, COPILOT_ID, copilot::MAX_READ, never);
+        let (cursor, outcome) = read_copilot(Some(&home), cursor, COPILOT_ID, MAX_READ, never);
         assert_eq!(found_entry(&outcome)["credits_nano"], 208_996_000);
         assert_eq!(found_entry(&outcome)["records"], 2);
         // Nothing new: the same sums, read from the end.
         let at = cursor.as_ref().map(|cursor| cursor.offset);
-        let (cursor, outcome) = read_copilot(Some(&home), cursor, COPILOT_ID, copilot::MAX_READ, never);
+        let (cursor, outcome) = read_copilot(Some(&home), cursor, COPILOT_ID, MAX_READ, never);
         assert_eq!(cursor.as_ref().map(|cursor| cursor.offset), at);
         assert_eq!(found_entry(&outcome)["records"], 2);
         // A third record half written, then finished: counted once.
         let third = lines.next().unwrap_or_default();
         let (head, tail) = third.split_at(100);
         append(&log, head);
-        let (cursor, outcome) = read_copilot(Some(&home), cursor, COPILOT_ID, copilot::MAX_READ, never);
+        let (cursor, outcome) = read_copilot(Some(&home), cursor, COPILOT_ID, MAX_READ, never);
         assert_eq!(found_entry(&outcome)["records"], 2);
         append(&log, tail);
-        let (cursor, outcome) = read_copilot(Some(&home), cursor, COPILOT_ID, copilot::MAX_READ, never);
+        let (cursor, outcome) = read_copilot(Some(&home), cursor, COPILOT_ID, MAX_READ, never);
         assert_eq!(found_entry(&outcome)["credits_nano"], 230_286_000);
         assert_eq!(found_entry(&outcome)["records"], 3);
         // Replaced by a shorter file: over, from its start.
         let first = P1.lines().next().unwrap_or_default();
         fs::write(&log, format!("{first}\n")).expect("replaced");
-        let (_, outcome) = read_copilot(Some(&home), cursor, COPILOT_ID, copilot::MAX_READ, never);
+        let (_, outcome) = read_copilot(Some(&home), cursor, COPILOT_ID, MAX_READ, never);
         assert_eq!(found_entry(&outcome)["credits_nano"], 179_850_000);
         assert_eq!(found_entry(&outcome)["records"], 1);
     }
@@ -618,11 +743,11 @@ mod tests {
         // Over a chunk of filler after each record: more than two chunks
         // in all, so a read stopped by the time is behind.
         let filler = format!("{{\"type\":\"tool.output\",\"pad\":\"{}\"}}\n", "x".repeat(32 * 1024));
-        let lines = copilot::CHUNK / filler.len() + 1;
+        let lines = CHUNK / filler.len() + 1;
         let text = P1.lines().map(|line| format!("{line}\n{}", filler.repeat(lines))).collect::<String>();
         append(&log, &text);
         let len = text.len() as u64;
-        let big = copilot::CHUNK as u64;
+        let big = CHUNK as u64;
         assert!(len > 2 * big, "{len}");
         // A read of a third of it at most: behind, twice, then the whole.
         let part = len / 3 + 1;
@@ -634,11 +759,11 @@ mod tests {
         assert_eq!(found_entry(&outcome)["credits_nano"], 230_286_000);
         assert_eq!(cursor.map(|cursor| cursor.offset), Some(len));
         // Time up after the first chunk: behind, but a chunk read.
-        let (cursor, outcome) = read_copilot(Some(&home), None, COPILOT_ID, copilot::MAX_READ, || true);
+        let (cursor, outcome) = read_copilot(Some(&home), None, COPILOT_ID, MAX_READ, || true);
         assert!(matches!(outcome, Outcome::Behind), "{outcome:?}");
         assert_eq!(cursor.as_ref().map(|cursor| cursor.offset), Some(big));
         // And the next goes on from there, a chunk further.
-        let (cursor, outcome) = read_copilot(Some(&home), cursor, COPILOT_ID, copilot::MAX_READ, || true);
+        let (cursor, outcome) = read_copilot(Some(&home), cursor, COPILOT_ID, MAX_READ, || true);
         assert!(matches!(outcome, Outcome::Behind), "{outcome:?}");
         assert_eq!(cursor.map(|cursor| cursor.offset), Some(2 * big));
     }
@@ -661,13 +786,13 @@ mod tests {
         let temp = TempDir::new("agent-files-copilot-fifo");
         let (home, log) = copilot_log(&temp);
         make_fifo(&log);
-        let (cursor, outcome) = read_copilot(Some(&home), None, COPILOT_ID, copilot::MAX_READ, never);
+        let (cursor, outcome) = read_copilot(Some(&home), None, COPILOT_ID, MAX_READ, never);
         assert!(cursor.is_none());
         assert!(matches!(outcome, Outcome::NotAFile), "{outcome:?}");
         // A folder in its place is no log either.
         fs::remove_file(&log).expect("the FIFO removed");
         fs::create_dir(&log).expect("a folder");
-        assert!(matches!(read_copilot(Some(&home), None, COPILOT_ID, copilot::MAX_READ, never).1, Outcome::NotAFile));
+        assert!(matches!(read_copilot(Some(&home), None, COPILOT_ID, MAX_READ, never).1, Outcome::NotAFile));
     }
 
     #[cfg(target_os = "linux")]
@@ -686,10 +811,10 @@ mod tests {
     fn copilots_ordinary_outcomes() {
         let temp = TempDir::new("agent-files-copilot-none");
         let (home, _) = copilot_log(&temp);
-        assert!(matches!(read_copilot(None, None, COPILOT_ID, copilot::MAX_READ, never), (None, Outcome::NoHome)));
-        assert!(matches!(read_copilot(Some(&home), None, COPILOT_ID, copilot::MAX_READ, never), (None, Outcome::NoFile)));
+        assert!(matches!(read_copilot(None, None, COPILOT_ID, MAX_READ, never), (None, Outcome::NoHome)));
+        assert!(matches!(read_copilot(Some(&home), None, COPILOT_ID, MAX_READ, never), (None, Outcome::NoFile)));
         for id in ["../x", "..", "", "a/b"] {
-            assert!(matches!(read_copilot(Some(&home), None, id, copilot::MAX_READ, never), (None, Outcome::BadId)), "{id}");
+            assert!(matches!(read_copilot(Some(&home), None, id, MAX_READ, never), (None, Outcome::BadId)), "{id}");
         }
     }
     fn never() -> bool {
@@ -731,6 +856,87 @@ mod tests {
         assert!(matches!(outcome, Outcome::Found(_)), "{outcome:?}");
     }
 
+    const CLAUDE_ID: &str = "8c66e1bb-6d76-4da2-8b46-bbce7ef74e35";
+    const U1: &str = include_str!("../../../tests/fixtures/agent-files/claude/claude-code-2.1.341-usage.jsonl");
+
+    /// Claude's home in `temp`, and the folder its transcripts of `cwd`
+    /// go in.
+    fn claude_folder(temp: &TempDir, cwd: &str) -> (PathBuf, PathBuf) {
+        let home = temp.path().join(".claude");
+        let dir = home.join("projects").join(claude::claude_project_folder(cwd));
+        fs::create_dir_all(&dir).expect("the project folder");
+        (home, dir)
+    }
+
+    fn read_claude_now(home: Option<&Path>, found: Option<PathBuf>, kept: Option<claude::Cursor>, id: &str, cwd: &str) -> ClaudeRead {
+        read_claude(home, found, kept, id, cwd, MAX_READ, never)
+    }
+
+    /// `agents-usage-ledger`, decision 7: the transcript in the folder its
+    /// conversation's directory names, read forward from where it stopped.
+    #[test]
+    fn claudes_transcript_is_read_forward_from_where_it_stopped() {
+        let temp = TempDir::new("agent-files-claude");
+        let cwd = "/w/my project.v2";
+        let (home, dir) = claude_folder(&temp, cwd);
+        let log = dir.join(format!("{CLAUDE_ID}.jsonl"));
+        let mut lines = U1.lines().map(|line| format!("{line}\n"));
+        append(&log, "{\"type\":\"user\",\"message\":{\"content\":\"<redacted>\"}}\n");
+        let read = read_claude_now(Some(&home), None, None, CLAUDE_ID, cwd);
+        assert!(matches!(read.outcome, Outcome::NoRecords), "{:?}", read.outcome);
+        assert_eq!(read.path.as_deref(), Some(log.as_path()));
+        append(&log, &lines.next().unwrap_or_default());
+        append(&log, &lines.next().unwrap_or_default());
+        let read = read_claude_now(Some(&home), read.path, read.cursor, CLAUDE_ID, cwd);
+        assert_eq!(found_entry(&read.outcome)["requests"], 2);
+        // The rest, appended by a continue in a new agent (U1): counted on.
+        for line in lines {
+            append(&log, &line);
+        }
+        let read = read_claude_now(Some(&home), read.path, read.cursor, CLAUDE_ID, cwd);
+        assert_eq!(found_entry(&read.outcome)["requests"], 4);
+        assert_eq!(found_entry(&read.outcome)["models"]["claude-opus-5-5"]["cache_read"], 120_384);
+    }
+
+    /// The transcript in a folder the rule doesn't name is found by a look
+    /// through `projects/`, and kept for next time.
+    #[test]
+    fn claudes_transcript_in_another_folder_is_looked_for() {
+        let temp = TempDir::new("agent-files-claude-look");
+        let (home, _) = claude_folder(&temp, "/w/elsewhere");
+        fs::create_dir_all(home.join("projects").join("unrelated")).expect("another folder");
+        let (_, dir) = claude_folder(&temp, "/w/truncated-by-claude");
+        let log = dir.join(format!("{CLAUDE_ID}.jsonl"));
+        append(&log, U1);
+        let read = read_claude_now(Some(&home), None, None, CLAUDE_ID, "/w/somewhere/else");
+        assert_eq!(found_entry(&read.outcome)["requests"], 4);
+        assert_eq!(read.path.as_deref(), Some(log.as_path()));
+        // The kept path is tried first: no look needed, even when the time
+        // is up at once.
+        let again = read_claude(Some(&home), read.path, read.cursor, CLAUDE_ID, "/w/somewhere/else", MAX_READ, || true);
+        assert_eq!(found_entry(&again.outcome)["requests"], 4);
+        // The time up before the look: nothing found yet.
+        let late = read_claude(Some(&home), None, None, CLAUDE_ID, "/w/somewhere/else", MAX_READ, || true);
+        assert!(matches!(late.outcome, Outcome::TimedOut), "{:?}", late.outcome);
+    }
+
+    /// The spec's "No file", "An id that names another folder", and no
+    /// home: ordinary outcomes, nothing opened outside Claude's folder.
+    #[test]
+    fn claudes_ordinary_outcomes() {
+        let temp = TempDir::new("agent-files-claude-none");
+        let (home, _) = claude_folder(&temp, "/w");
+        assert!(matches!(read_claude_now(None, None, None, CLAUDE_ID, "/w").outcome, Outcome::NoHome));
+        assert!(matches!(read_claude_now(Some(&home), None, None, CLAUDE_ID, "/w").outcome, Outcome::NoFile));
+        // A file one folder up from `projects/` named as the id would reach.
+        fs::write(home.join("other.jsonl"), U1).expect("a file outside");
+        for id in ["../other", "..", "", "a/b", r"a\b", "c:x"] {
+            let read = read_claude_now(Some(&home), None, None, id, "/w");
+            assert!(matches!(read.outcome, Outcome::BadId), "{id}: {:?}", read.outcome);
+            assert!(read.cursor.is_none() && read.path.is_none());
+        }
+    }
+
     /// The core's side: a read that found no free place starts when a
     /// file search or lookup frees one (design, Risks), not only when
     /// another read ends.
@@ -756,7 +962,8 @@ mod tests {
                 panic!("another core holds the lock");
             };
             let ev = Loop::new().expect("the loop");
-            let mut core = Core::new(ev, temp.0.clone(), paths, lock, "test".into(), Identity::own()).expect("the core");
+            let usage = crate::server::core::usage::Usage::open(&temp.0, None, 0);
+            let mut core = Core::new(ev, temp.0.clone(), paths, lock, "test".into(), Identity::own(), usage).expect("the core");
             let held = HeldSession {
                 session: SESSION,
                 pid: 42,
@@ -791,6 +998,7 @@ mod tests {
                 ReadRequest {
                     source: Source::Codex,
                     session: ID.into(),
+                    cwd: "/w".into(),
                 },
             );
             assert!(matches!(state(&mut core), ReadState::Waiting(_)), "{:?}", state(&mut core));
@@ -814,8 +1022,9 @@ mod tests {
             let request = ReadRequest {
                 source: Source::Copilot,
                 session: COPILOT_ID.into(),
+                cwd: "/w".into(),
             };
-            let cursor = Cursor::new(temp.0.join("events.jsonl"));
+            let cursor = Kept::Copilot(copilot::Cursor::new(temp.0.join("events.jsonl")));
             let ended = |outcome, cursor| Done {
                 id: SESSION,
                 request: request.clone(),

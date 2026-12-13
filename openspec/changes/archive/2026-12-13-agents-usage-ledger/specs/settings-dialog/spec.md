@@ -84,11 +84,11 @@ The section SHALL list each remote host the process has a connection to, and thi
 - **THEN** the section lists the host as keeping no usage ledger
 
 ### Requirement: Usage section keeps Brindle's count apart from the agents' figures
-The section SHALL label its totals as Brindle's count of the conversations it started. It SHALL show each profile's last reported limits apart from them, as the agent reported them and with the time of the report, and SHALL NOT reconcile the two: where an agent's own figure and Brindle's count differ, each is shown as it is.
+The section SHALL label its totals as Brindle's count of the conversations it started. It SHALL show each profile's last reported limits apart from them, as the agent reported them and with the time of the report in UTC (with its date when it isn't today's), and SHALL NOT reconcile the two: where an agent's own figure and Brindle's count differ, each is shown as it is.
 
 #### Scenario: Limits as reported
-- **WHEN** a Claude profile's last report put its five-hour window at 42%, reported at 13:02
-- **THEN** the section shows that window at 42% as reported at 13:02, apart from the totals
+- **WHEN** a Claude profile's last report put its five-hour window at 42%, reported today at 13:02 UTC
+- **THEN** the section shows that window at 42% as reported at "13:02 UTC", apart from the totals
 
 #### Scenario: A conversation's cost in its zone
 - **WHEN** a Claude conversation was continued once, its zone shows the cost its current agent process reports, and the ledger holds the cost of both processes

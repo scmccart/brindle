@@ -342,8 +342,9 @@ pub fn limits_note(limits: &Limits, now: EpochSeconds) -> LimitsView {
 
 /// `left` seconds as the reset reads them: whole minutes under an hour (at
 /// least one), whole hours under a day, else whole days; with the unit's
-/// length in seconds.
-fn time_left(left: u64) -> (u64, &'static str, u64) {
+/// length in seconds. The settings dialog's Usage section reads a reported
+/// window's reset the same way.
+pub fn time_left(left: u64) -> (u64, &'static str, u64) {
     if left < HOUR {
         ((left / MINUTE).max(1), "m", MINUTE)
     } else if left < DAY {

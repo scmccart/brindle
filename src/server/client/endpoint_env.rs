@@ -76,7 +76,8 @@ pub fn start_of(message: &ToCore) -> Option<Start> {
         // A retry sends a prompt to the running agent, and a reply answers
         // its question; neither starts anything.
         | ToCore::AgentRetry(_)
-        | ToCore::AgentReply(_) => None,
+        | ToCore::AgentReply(_)
+        | ToCore::Usage(_) => None,
     }
 }
 
@@ -213,7 +214,8 @@ pub fn over_endpoint(message: &ToCore, endpoint: &EndpointEnv) -> Option<(ToCore
         | ToCore::AgentSetTitle(_)
         | ToCore::AgentDismissPlan(_)
         | ToCore::AgentRetry(_)
-        | ToCore::AgentReply(_) => return None,
+        | ToCore::AgentReply(_)
+        | ToCore::Usage(_) => return None,
     };
     Some((message, fallback))
 }

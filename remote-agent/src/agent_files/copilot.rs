@@ -21,12 +21,13 @@ use brindle_remote_protocol::serde_json::{self, Map, Number, Value};
 /// about 2 KiB, and a long line is a message or a tool's output.
 pub const MAX_LINE: usize = 64 * 1024;
 
-/// The most one read takes of a log; a read that stops short of the end it
-/// saw is behind, and the next one goes on from where it stopped.
-pub const MAX_READ: u64 = 64 * 1024 * 1024;
+#[cfg(test)]
+use super::forward::{Ending, Start};
 
-/// How much a read takes of the file at a time.
-pub const CHUNK: usize = 1024 * 1024;
+/// Where the last read of a session's log stopped: the forward read's
+/// cursor (`forward.rs`, shared with Claude's transcript) over Copilot's
+/// [`Scanner`].
+pub type Cursor = super::forward::Cursor<Scanner>;
 
 /// The longest `aiCreditsStatus` or `timestamp` kept, in bytes.
 pub const MAX_TEXT: usize = 64;
@@ -55,11 +56,7 @@ pub fn copilot_home(env: &BTreeMap<String, String>, agent_home: Option<&Path>) -
 /// NUL), so an id from the agent never reads outside Copilot's folder
 /// (`types R6`).
 pub fn copilot_session_file(home: &Path, session_id: &str) -> Option<PathBuf> {
-    let refused = session_id.is_empty()
-        || session_id == "."
-        || session_id == ".."
-        || session_id.contains(['/', '\\', ':', '\0']);
-    (!refused).then(|| home.join("session-state").join(session_id).join("events.jsonl"))
+    super::one_file_name(session_id).then(|| home.join("session-state").join(session_id).join("events.jsonl"))
 }
 
 /// What a log's usage records add up to.
@@ -76,15 +73,46 @@ pub struct Sums {
     pub status: Option<String>,
     /// The newest record's `timestamp`, when one was readable.
     pub timestamp: Option<String>,
+    /// The records' tokens, each kind summed as reported, absent until a
+    /// record reports it (`agents-usage-ledger`, decision 6).
+    pub tokens: Tokens,
+    /// The newest record's `model`, when one was readable.
+    pub model: Option<String>,
     /// Records with any field that couldn't be read.
     pub odd: u64,
 }
 
+/// A usage record's tokens, summed: `inputTokens` (which holds the cached
+/// input, as Copilot counts it), `outputTokens`, `cacheReadTokens`,
+/// `cacheWriteTokens` and `reasoningTokens`, each saturating.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Tokens {
+    pub input: Option<u64>,
+    pub output: Option<u64>,
+    pub cache_read: Option<u64>,
+    pub cache_write: Option<u64>,
+    pub thinking: Option<u64>,
+}
+
+impl Tokens {
+    /// Each kind's key in the entry and in a record, and its sum.
+    fn kinds(&mut self) -> [(&'static str, &'static str, &mut Option<u64>); 5] {
+        [
+            ("input", "inputTokens", &mut self.input),
+            ("output", "outputTokens", &mut self.output),
+            ("cache_read", "cacheReadTokens", &mut self.cache_read),
+            ("cache_write", "cacheWriteTokens", &mut self.cache_write),
+            ("thinking", "reasoningTokens", &mut self.thinking),
+        ]
+    }
+}
+
 impl Sums {
     /// What the conversation keeps under `copilot`: `credits_nano`,
-    /// `cost`, `records`, then `status`, `timestamp` and `odd` when set;
-    /// `cost` left out when the sum isn't finite. Bounded by construction:
-    /// three numbers and two strings of at most [`MAX_TEXT`].
+    /// `cost`, `records`, then `status`, `timestamp`, `tokens` (each kind
+    /// reported), `model` and `odd` when set; `cost` left out when the sum
+    /// isn't finite. Bounded by construction: eight numbers and three
+    /// strings of at most [`MAX_TEXT`].
     pub fn entry(&self) -> Map<String, Value> {
         let mut entry = Map::new();
         entry.insert("credits_nano".into(), Value::from(self.credits_nano));
@@ -97,6 +125,18 @@ impl Sums {
         }
         if let Some(timestamp) = &self.timestamp {
             entry.insert("timestamp".into(), Value::from(timestamp.as_str()));
+        }
+        let mut tokens = self.tokens.clone();
+        let tokens: Map<String, Value> = tokens
+            .kinds()
+            .into_iter()
+            .filter_map(|(key, _, sum)| sum.map(|sum| (key.to_owned(), Value::from(sum))))
+            .collect();
+        if !tokens.is_empty() {
+            entry.insert("tokens".into(), Value::Object(tokens));
+        }
+        if let Some(model) = &self.model {
+            entry.insert("model".into(), Value::from(model.as_str()));
         }
         if self.odd > 0 {
             entry.insert("odd".into(), Value::from(self.odd));
@@ -121,7 +161,26 @@ impl Sums {
         let text = |value: Option<&Value>| value.and_then(Value::as_str).filter(|text| text.len() <= MAX_TEXT).map(str::to_owned);
         let status = text(field("aiCreditsStatus"));
         let timestamp = text(record.get("timestamp"));
-        let odd = credits.is_none() || cost.is_none() || status.is_none() || timestamp.is_none();
+        let mut odd = credits.is_none() || cost.is_none() || status.is_none() || timestamp.is_none();
+        // The tokens and model: absent ones add nothing and aren't odd
+        // (a record before `agents-usage-ledger` read none), one of
+        // another shape is.
+        for (_, name, sum) in self.tokens.kinds() {
+            match field(name) {
+                None | Some(Value::Null) => {}
+                Some(value) => match value.as_u64() {
+                    Some(count) => *sum = Some(sum.unwrap_or(0).saturating_add(count)),
+                    None => odd = true,
+                },
+            }
+        }
+        match field("model") {
+            None | Some(Value::Null) => {}
+            model @ Some(_) => match text(model) {
+                Some(model) => self.model = Some(model),
+                None => odd = true,
+            },
+        }
         if let Some(credits) = credits {
             self.credits_nano = self.credits_nano.saturating_add(credits);
         }
@@ -191,85 +250,18 @@ impl Scanner {
     }
 }
 
-/// Where the last read of a session's log stopped: its path, how many
-/// bytes were fed, and the scanner they were fed to. Kept by the core in
-/// memory, so a new core reads from the start.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Cursor {
-    pub path: PathBuf,
-    pub offset: u64,
-    pub scanner: Scanner,
-}
-
-/// Where a read begins.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Start {
-    /// Where the last one stopped.
-    From(u64),
-    /// From the start, with nothing summed.
-    Over,
-}
-
-impl Cursor {
-    /// A cursor at the start of the log at `path`.
-    pub fn new(path: PathBuf) -> Cursor {
-        Cursor {
-            path,
-            offset: 0,
-            scanner: Scanner::default(),
-        }
+impl super::forward::Scan for Scanner {
+    fn feed(&mut self, bytes: &[u8]) {
+        Scanner::feed(self, bytes);
     }
 
-    /// Where a read of the log at `path`, now `len` bytes long, begins:
-    /// where this one stopped when it is the same path and the file hasn't
-    /// shrunk, else over (another file, or one replaced or truncated).
-    pub fn start(&self, path: &Path, len: u64) -> Start {
-        if self.path == path && len >= self.offset { Start::From(self.offset) } else { Start::Over }
+    fn records(&self) -> u64 {
+        self.sums().records
     }
 
-    /// The cursor a read of the log at `path`, `len` bytes long, goes on
-    /// from: `kept` when [`Cursor::start`] says so, else a new one.
-    pub fn resume(kept: Option<Cursor>, path: &Path, len: u64) -> Cursor {
-        match kept {
-            Some(kept) if kept.start(path, len) != Start::Over => kept,
-            Some(_) | None => Cursor::new(path.to_path_buf()),
-        }
+    fn entry(&self) -> Map<String, Value> {
+        self.sums().entry()
     }
-
-    /// Feeds `bytes`, the next ones after [`Cursor::offset`].
-    pub fn feed(&mut self, bytes: &[u8]) {
-        self.scanner.feed(bytes);
-        self.offset = self.offset.saturating_add(bytes.len() as u64);
-    }
-
-    /// How a read that began at `from`, of a log `len` bytes long when
-    /// opened, ended with this cursor. `gave_out` says a read returned
-    /// nothing before `len`: that is the end of what can be read (a file
-    /// that shrank, or one that reports more than it holds, such as a
-    /// link to a sysfs or FUSE file), not a bound. Behind only when the
-    /// read stopped short of `len` at a bound ([`MAX_READ`] or the time)
-    /// and moved forward, so a read that goes on as the session's next
-    /// always makes progress (`process R8`).
-    pub fn ending(&self, from: u64, len: u64, gave_out: bool) -> Ending {
-        if !gave_out && self.offset < len && self.offset > from {
-            Ending::Behind
-        } else if self.scanner.sums().records == 0 {
-            Ending::NoRecords
-        } else {
-            Ending::Found
-        }
-    }
-}
-
-/// How a read of a session's log ended ([`Cursor::ending`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Ending {
-    /// Read to its end: the sums are the whole log's.
-    Found,
-    /// Read to its end, with no usage record in it.
-    NoRecords,
-    /// Stopped at a bound, after some progress: the next read goes on.
-    Behind,
 }
 
 #[cfg(test)]
@@ -343,10 +335,40 @@ mod tests {
         // The first two, before the continue: `/usage` read 0.21.
         let two: String = P1.lines().take(2).map(|line| format!("{line}\n")).collect();
         assert_eq!(sums_of(two.as_bytes()).credits_nano, 208_996_000);
+        // The tokens as reported, and the newest model
+        // (`agents-usage-ledger`, decision 6).
+        assert_eq!(sums.tokens, Tokens {
+            input: Some(54_288),
+            output: Some(15),
+            cache_read: Some(34_816),
+            cache_write: Some(0),
+            thinking: Some(0),
+        });
+        assert_eq!(sums.model.as_deref(), Some("mai-code-2-flash"));
         let entry = sums.entry();
         assert_eq!(Value::Object(entry), serde_json::json!({
             "credits_nano": 230_286_000_u64, "cost": 3.0, "records": 3,
-            "status": "complete", "timestamp": "2026-12-11T14:40:41.988Z"}));
+            "status": "complete", "timestamp": "2026-12-11T14:40:41.988Z",
+            "tokens": {"input": 54_288, "output": 15, "cache_read": 34_816, "cache_write": 0, "thinking": 0},
+            "model": "mai-code-2-flash"}));
+    }
+
+    #[test]
+    fn tokens_absent_add_nothing_and_of_another_shape_are_odd() {
+        // `record`'s lines report no tokens: none kept, none odd.
+        let sums = sums_of(record("1", "1", "t").as_bytes());
+        assert_eq!((sums.tokens.clone(), sums.model.as_deref(), sums.odd), (Tokens::default(), Some("m"), 0));
+        assert!(sums.entry().get("tokens").is_none());
+        let with = |fields: &str| record("1", "1", "t").replace(r#""model":"m","#, fields);
+        let sums = sums_of(with(r#""model":"n","inputTokens":5,"outputTokens":null,"#).as_bytes());
+        assert_eq!((sums.tokens.input, sums.tokens.output, sums.odd), (Some(5), None, 0));
+        assert_eq!(sums.entry()["tokens"], serde_json::json!({"input": 5}));
+        let sums = sums_of(with(r#""model":7,"inputTokens":-5,"#).as_bytes());
+        assert_eq!((sums.tokens.input, sums.model, sums.odd), (None, None, 1));
+        // The newest readable model; the sum saturates.
+        let bytes = with(r#""model":"a","inputTokens":18446744073709551615,"#) + &with(r#""model":"b","inputTokens":9,"#);
+        let sums = sums_of(bytes.as_bytes());
+        assert_eq!((sums.tokens.input, sums.model.as_deref()), (Some(u64::MAX), Some("b")));
     }
 
     #[test]

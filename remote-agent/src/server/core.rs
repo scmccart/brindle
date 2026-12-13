@@ -44,6 +44,11 @@
 //! - **Directory lookups** ([`dirs`], run by `finder`'s workers): `FIND_DIRS`
 //!   checks paths and lists a typed path's folders for a client's directory
 //!   picker, one directory per lookup, with no session and no state kept.
+//! - **The usage ledger** ([`usage`], OpenSpec change
+//!   `agents-usage-ledger`): read before the core serves, each agent
+//!   session's usage reports folded in with the wall clock's UTC day, saved
+//!   at most once a second on a worker on `finder`'s places and once more as
+//!   the core exits, and answered to `USAGE`.
 //! - **Process info** ([`process`]): clients that negotiated protocol 2 and
 //!   asked are told of their sessions' foreground programs (`PROCESS`),
 //!   looked at once a second in sessions that had output or input. A
@@ -73,6 +78,7 @@ mod policy;
 mod process;
 mod screen;
 mod sessions;
+mod usage;
 
 use std::collections::{BTreeMap, HashMap};
 use std::io;
@@ -171,7 +177,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
         log!("{note}");
     }
     let ev = Loop::new().map_err(|error| format!("can't create the event loop: {error}"))?;
-    let core = Core::new(ev, dir, paths, lock, build, Identity::own()).map_err(|error| {
+    // The usage ledger, read before the core serves (`agents-usage-ledger`,
+    // decision 12): in the server directory when `BRINDLE_SERVER_DIR`
+    // named it, else in the state directory.
+    let state = dir::state_directory();
+    let ledger = crate::usage::file::ledger_path(&dir, dir::named_by_env(), state.as_deref());
+    let ledger = usage::Usage::open(&dir, ledger, usage::epoch_seconds());
+    let core = Core::new(ev, dir, paths, lock, build, Identity::own(), ledger).map_err(|error| {
         log!("can't start: {error}");
         format!("can't start the core: {error}")
     })?;
@@ -322,6 +334,9 @@ pub(super) struct Core<L: EventLoop> {
     /// The reads of agents' own files coming back (OpenSpec change
     /// `agents-usage-codex`), on the finder's places.
     reader: agent_files::Reader,
+    /// The usage ledger and its file (OpenSpec change
+    /// `agents-usage-ledger`), saved on the finder's places.
+    usage: usage::Usage,
 }
 
 impl<L: EventLoop> Core<L> {
@@ -332,6 +347,7 @@ impl<L: EventLoop> Core<L> {
         lock: Lock,
         build: String,
         identity: Identity,
+        usage: usage::Usage,
     ) -> io::Result<Self> {
         // The lock is ours, so any socket at this path is stale.
         let listener = Listener::bind(&paths.endpoint, identity)?;
@@ -370,6 +386,7 @@ impl<L: EventLoop> Core<L> {
             swept: false,
             finder: finder::Finder::default(),
             reader: agent_files::Reader::default(),
+            usage,
         })
     }
 
@@ -397,6 +414,7 @@ impl<L: EventLoop> Core<L> {
         }
         self.answer_searches();
         self.take_reads();
+        self.tend_ledger(Instant::now());
         self.reap_starters();
         self.tick(Instant::now());
         self.reconcile_stores();
@@ -643,6 +661,10 @@ impl<L: EventLoop> Core<L> {
                 log!("a holder didn't take its checkpoints: {error}");
             }
         }
+        // The usage ledger, after the checkpoints and before the lock goes,
+        // so the next core reads all of it (`agents-usage-ledger`,
+        // decision 12).
+        self.usage.save_now();
         let stopped = self.stopping.take();
         if let Some(answer) = stopped.as_ref().or(stepped_down.as_ref()) {
             self.send_client(answer.client, ToClient::Ok(Request { req: answer.req }));
@@ -688,7 +710,7 @@ mod tests {
             panic!("another core holds the lock");
         };
         let ev = Loop::new().unwrap();
-        Core::new(ev, temp.0.clone(), paths, lock, "test".into(), identity).unwrap()
+        Core::new(ev, temp.0.clone(), paths, lock, "test".into(), identity, usage::Usage::open(&temp.0, None, 0)).unwrap()
     }
 
     #[cfg(unix)]

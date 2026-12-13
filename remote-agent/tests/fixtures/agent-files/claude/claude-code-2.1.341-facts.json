@@ -1,0 +1,44 @@
+{
+  "cwd": "~\\AppData\\Local\\Temp\\brindle usage.ledger-a22n_f7a",
+  "session": "8c66e1bb-6d76-4da2-8b46-bbce7ef74e35",
+  "adapter": {
+    "name": "@agentclientprotocol/claude-agent-acp",
+    "title": "Claude Agent",
+    "version": "0.117.1"
+  },
+  "files": [
+    {
+      "folder": "C--Users-user-AppData-Local-Temp-brindle-usage-ledger-a22n-f7a",
+      "name": "<session>.jsonl"
+    }
+  ],
+  "claude_code_versions": [
+    "2.1.341"
+  ],
+  "usage_lines": 4,
+  "usage_line_types": {
+    "assistant": 4
+  },
+  "lines_per_request": {
+    "req-1": 1,
+    "req-2": 1,
+    "req-3": 1,
+    "req-4": 1
+  },
+  "thinking_tokens": true,
+  "folder_matches": "C--Users-user-AppData-Local-Temp-brindle-usage-ledger-a22n-f7a",
+  "folder_rule": "the working directory with every character but [A-Za-z0-9] replaced by '-' (here 'C:\\', '\\', ' ', '.' and '_')",
+  "continue": "session/resume in a new agent appended to the same <session>.jsonl; no other file was written",
+  "claude_config_dir": {
+    "note": "a run with CLAUDE_CONFIG_DIR set to a new directory (not signed in there, so the prompt was refused 'Authentication required'); the transcript still went under it, and none to ~/.claude/projects",
+    "paths_made": [
+      ".claude.json",
+      ".last-cleanup",
+      "backups/.claude.json.backup.<n>",
+      "plugins/store/<file>.json",
+      "projects/C--Users-user-AppData-Local-Temp-brindle-usage-ledger-<suffix>/<session>.jsonl",
+      "sessions/<pid>.<hash>.key",
+      "sessions/<pid>.json"
+    ]
+  }
+}

@@ -50,7 +50,7 @@ mod upgrade;
 mod upload;
 
 pub use connection::{
-    AttachRequest, Attaching, Connection, DirsError, Foreground, ListingHook, Report, SpawnRequest,
+    AttachRequest, Attaching, Connection, DirsError, Foreground, ListingHook, Report, SpawnRequest, UsageError,
 };
 pub use super::SessionSink;
 pub use super::Host;
@@ -1380,6 +1380,7 @@ mod tests {
                 find_files: false,
                 find_dirs: false,
                 clear: false,
+                usage: false,
             };
             ToClient::Welcome(welcome).encode().unwrap().write_to(&mut stream).unwrap();
             let mut got = Vec::new();

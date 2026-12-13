@@ -55,7 +55,7 @@ forms!(to_core_form, TO_CORE_FORMS, client::ToCore, "client::ToCore::":
     Reparent, SetLayout, SpawnAgent, AgentPrompt, AgentCancel, AgentPermission, AgentUnqueue,
     AgentResend, AgentRestart, AgentLogin, AgentFetch, AgentList, AgentChoose, AgentSetOption,
     AgentReadAttachment, AgentUploadBegin, AgentUploadChunk, AgentUploadEnd, AgentFindFiles,
-    AgentSetTitle, AgentDismissPlan, FindDirs, AgentRetry, AgentClear, AgentReply);
+    AgentSetTitle, AgentDismissPlan, FindDirs, AgentRetry, AgentClear, AgentReply, Usage);
 forms!(reply_form, REPLY_FORMS, client::Reply, "client::Reply::": Submit, Skip);
 forms!(suggestions_form, SUGGESTIONS_FORMS, client::Suggestions, "client::Suggestions::": On, Off);
 forms!(option_value_form, OPTION_VALUE_FORMS, client::OptionValue, "client::OptionValue::":
@@ -66,7 +66,7 @@ forms!(upload_kind_form, UPLOAD_KIND_FORMS, client::UploadKind, "client::UploadK
     Text, Png, Jpeg, Gif, Webp);
 forms!(to_client_form, TO_CLIENT_FORMS, client::ToClient, "client::ToClient::":
     Welcome, Error, Spawned, Data, Exit, ReplayStart, ReplayEnd, Sessions, ServerStatus, Ok,
-    Process, Transcript, AgentPage, AgentConversations, Attachment, AgentFiles, Dirs);
+    Process, Transcript, AgentPage, AgentConversations, Attachment, AgentFiles, Dirs, UsageLedger);
 forms!(to_holder_form, TO_HOLDER_FORMS, holder::ToHolder, "holder::ToHolder::":
     Hello, Spawn, Input, Resize, Hangup, CheckpointBegin, CheckpointChunk, CheckpointEnd, Drain,
     Goodbye, Reparent, Pause, Resume, SetMeta, SpawnPipes, CheckpointAppend);
@@ -110,6 +110,51 @@ fn clear_form(welcome: &client::Welcome) -> &'static str {
     }
 }
 const CLEAR_FORMS: &[&str] = &["client::Welcome.clear=true", "client::Welcome.clear=false"];
+
+/// Whether a `WELCOME` keeps a usage ledger (`agents-usage-ledger`).
+fn usage_form(welcome: &client::Welcome) -> &'static str {
+    match welcome.usage {
+        true => "client::Welcome.usage=true",
+        false => "client::Welcome.usage=false",
+    }
+}
+const USAGE_FORMS: &[&str] = &["client::Welcome.usage=true", "client::Welcome.usage=false"];
+
+/// Whether a `USAGE` asks since a day or for all time.
+fn usage_since_form(usage: &client::Usage) -> &'static str {
+    match usage.since {
+        Some(_) => "client::Usage.since=Some",
+        None => "client::Usage.since=None",
+    }
+}
+const USAGE_SINCE_FORMS: &[&str] = &["client::Usage.since=Some", "client::Usage.since=None"];
+
+/// Which of a `USAGE_LEDGER`'s optional parts it has: rows past the bound,
+/// a ledger kept aside, a failed save.
+fn usage_ledger_forms(ledger: &client::UsageLedger) -> [&'static str; 3] {
+    [
+        match ledger.more {
+            Some(_) => "client::UsageLedger.more=Some",
+            None => "client::UsageLedger.more=None",
+        },
+        match ledger.kept_aside {
+            Some(_) => "client::UsageLedger.kept_aside=Some",
+            None => "client::UsageLedger.kept_aside=None",
+        },
+        match ledger.unsaved {
+            Some(_) => "client::UsageLedger.unsaved=Some",
+            None => "client::UsageLedger.unsaved=None",
+        },
+    ]
+}
+const USAGE_LEDGER_FORMS: &[&str] = &[
+    "client::UsageLedger.more=Some",
+    "client::UsageLedger.more=None",
+    "client::UsageLedger.kept_aside=Some",
+    "client::UsageLedger.kept_aside=None",
+    "client::UsageLedger.unsaved=Some",
+    "client::UsageLedger.unsaved=None",
+];
 
 /// Whether a `SPAWN_AGENT` requires its directory (`agents-directory-picker`).
 fn cwd_required_form(spawn: &client::SpawnAgent) -> &'static str {
@@ -238,6 +283,9 @@ fn expected_forms() -> Vec<&'static str> {
         DISMISS_FORMS,
         SUGGESTIONS_FORMS,
         REPLY_FORMS,
+        USAGE_FORMS,
+        USAGE_SINCE_FORMS,
+        USAGE_LEDGER_FORMS,
     ]
     .concat()
 }
@@ -328,6 +376,9 @@ impl Step {
                 if let client::ToCore::AgentReply(reply) = message {
                     forms.push(reply_form(&reply.reply));
                 }
+                if let client::ToCore::Usage(usage) = message {
+                    forms.push(usage_since_form(usage));
+                }
                 forms
             }
             Self::CoreToClient(message) => {
@@ -339,6 +390,10 @@ impl Step {
                     forms.push(find_files_form(welcome));
                     forms.push(find_dirs_form(welcome));
                     forms.push(clear_form(welcome));
+                    forms.push(usage_form(welcome));
+                }
+                if let client::ToClient::UsageLedger(ledger) = message {
+                    forms.extend(usage_ledger_forms(ledger));
                 }
                 if let client::ToClient::Dirs(dirs) = message
                     && let Some(completion) = &dirs.complete
@@ -728,6 +783,7 @@ fn welcome_2() -> Step {
         find_files: false,
         find_dirs: false,
         clear: false,
+        usage: false,
     }))
 }
 
@@ -752,6 +808,7 @@ fn welcome() -> Step {
         find_files: false,
         find_dirs: false,
         clear: false,
+        usage: false,
     }))
 }
 
@@ -1037,6 +1094,7 @@ fn transcripts() -> Vec<Transcript> {
                         find_files: false,
                         find_dirs: false,
                         clear: false,
+                        usage: false,
                     })),
                     c(client::ToCore::SetLayout(client::SetLayout { session: 1, layout: Some(layout(0)) })),
                     c(client::ToCore::SetLayout(client::SetLayout { session: 1, layout: Some(layout(1)) })),
@@ -1678,7 +1736,176 @@ fn transcripts() -> Vec<Transcript> {
     .chain(air_transcripts())
     .chain(clear_transcripts())
     .chain(reply_transcripts())
+    .chain(usage_transcripts())
     .collect()
+}
+
+fn usage(req: u64, since: Option<u32>) -> Step {
+    c(client::ToCore::Usage(client::Usage { req, since }))
+}
+
+/// A protocol 4 `WELCOME` from a core that keeps a usage ledger.
+fn welcome_4_usage() -> Step {
+    s(client::ToClient::Welcome(client::Welcome {
+        protocol: 4,
+        core_version: "0.6.0".into(),
+        core_build: "e4a3".into(),
+        pid: 4242,
+        holder_protocols: vec![3],
+        find_files: true,
+        find_dirs: true,
+        clear: true,
+        usage: true,
+    }))
+}
+
+const CLAUDE_AGENT: &str = "@agentclientprotocol/claude-agent-acp";
+
+/// Added by `agents-usage-ledger`, within protocol 4 before it shipped
+/// (its design decision 11).
+fn usage_transcripts() -> Vec<Transcript> {
+    vec![
+        Transcript {
+            name: "client-usage",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 usage: a core that keeps a ledger says so in its WELCOME; USAGE since a UTC day is answered with rows by profile, agent and model (absent figures left out, a cost per currency), the agents' limits as reported, the rows past the bound summed in more, a ledger kept aside and a save that failed; USAGE for all time on an empty ledger.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4_usage(),
+                usage(1, Some(20_430)),
+                s(client::ToClient::UsageLedger(client::UsageLedger {
+                    req: 1,
+                    rows: vec![
+                        // No profile and an agent that sent no name sort
+                        // first.
+                        client::UsageRow {
+                            profile: None,
+                            agent: String::new(),
+                            title: None,
+                            model: None,
+                            figures: client::UsageFigures {
+                                turns: Some(1),
+                                cost: BTreeMap::from([("EUR".into(), 2_500_000), ("USD".into(), 1_000_000)]),
+                                ..Default::default()
+                            },
+                        },
+                        client::UsageRow {
+                            profile: Some("Claude".into()),
+                            agent: CLAUDE_AGENT.into(),
+                            title: Some("Claude Agent".into()),
+                            model: Some("claude-haiku-5-5".into()),
+                            figures: client::UsageFigures {
+                                input: Some(1195),
+                                output: Some(12),
+                                ..Default::default()
+                            },
+                        },
+                        client::UsageRow {
+                            profile: Some("Claude".into()),
+                            agent: CLAUDE_AGENT.into(),
+                            title: Some("Claude Agent".into()),
+                            model: Some("claude-sonnet-5-5".into()),
+                            figures: client::UsageFigures {
+                                input: Some(1200),
+                                output: Some(80),
+                                cache_read: Some(14_007),
+                                cache_write: Some(2210),
+                                requests: Some(3),
+                                turns: Some(2),
+                                cost: BTreeMap::from([("USD".into(), 14_000_000)]),
+                                ..Default::default()
+                            },
+                        },
+                        client::UsageRow {
+                            profile: Some("Copilot".into()),
+                            agent: "Copilot".into(),
+                            title: None,
+                            model: Some("gpt-5.4".into()),
+                            figures: client::UsageFigures {
+                                input: Some(16_661),
+                                thinking: Some(0),
+                                turns: Some(1),
+                                credits_nano: Some(1_250_000_000),
+                                premium_milli: Some(1000),
+                                ..Default::default()
+                            },
+                        },
+                    ],
+                    limits: vec![
+                        client::UsageLimits {
+                            profile: Some("Claude".into()),
+                            agent: CLAUDE_AGENT.into(),
+                            source: "claude".into(),
+                            reported_at: 1_765_000_000,
+                            value: sorted(json!({
+                                "rateLimitType": "five_hour",
+                                "resetsAt": 1_765_010_000,
+                                "status": "allowed",
+                                "utilization": 0.42,
+                            })),
+                        },
+                        client::UsageLimits {
+                            profile: Some("Codex".into()),
+                            agent: "codex-acp".into(),
+                            source: "codex".into(),
+                            reported_at: 1_765_000_300,
+                            value: sorted(json!({
+                                "credits": {"balance": "12.5", "has_credits": true},
+                                "primary": {"resets_at": 1_765_018_000, "used_percent": 7.0, "window_minutes": 300},
+                            })),
+                        },
+                    ],
+                    conversations: 4,
+                    more: Some(Box::new(client::UsageMore {
+                        rows: 1,
+                        figures: client::UsageFigures { turns: Some(5), ..Default::default() },
+                    })),
+                    kept_aside: Some("usage-ledger-9c3e5a17.unread-1764900000.json".into()),
+                    unsaved: Some("No space left on device (os error 28)".into()),
+                })),
+                usage(2, None),
+                s(client::ToClient::UsageLedger(client::UsageLedger { req: 2, ..Default::default() })),
+            ],
+        },
+        Transcript {
+            name: "client-usage-no-ledger",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 usage on a host with no folder for a ledger: USAGE is refused with an ERROR naming why.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4_usage(),
+                usage(1, Some(20_424)),
+                error(Some(1), None, "this host keeps no usage ledger: it has no home directory"),
+            ],
+        },
+        Transcript {
+            name: "client-usage-old-client",
+            protocol: Protocol::Client3,
+            about: "A protocol 3 client sending USAGE is refused, and a protocol 3 WELCOME offers no usage ledger.",
+            steps: vec![
+                c(client::ToCore::Hello(client::Hello {
+                    min: 1,
+                    max: 3,
+                    client_version: "0.5.0".into(),
+                    client_token: TOKEN.into(),
+                    ..Default::default()
+                })),
+                s(client::ToClient::Welcome(client::Welcome {
+                    protocol: 3,
+                    core_version: "0.6.0".into(),
+                    core_build: "e4a3".into(),
+                    pid: 4242,
+                    holder_protocols: vec![3],
+                    find_files: false,
+                    find_dirs: false,
+                    clear: false,
+                    usage: false,
+                })),
+                usage(2, None),
+                error(Some(2), None, "USAGE needs client protocol 4"),
+            ],
+        },
+    ]
 }
 
 fn reply(req: u64, session: u32, entry: u64, reply: client::Reply) -> Step {
@@ -1814,6 +2041,7 @@ fn reply_transcripts() -> Vec<Transcript> {
                     find_files: false,
                     find_dirs: false,
                     clear: false,
+                    usage: false,
                 })),
                 reply(2, 2, 1, client::Reply::Skip),
                 error(Some(2), Some(2), "AGENT_REPLY needs client protocol 4"),
@@ -1853,6 +2081,7 @@ fn clear_transcripts() -> Vec<Transcript> {
                     find_files: true,
                     find_dirs: true,
                     clear: true,
+                    usage: false,
                 })),
                 c(client::ToCore::SpawnAgent(client::SpawnAgent {
                     req: 1,
@@ -1912,6 +2141,7 @@ fn clear_transcripts() -> Vec<Transcript> {
                     find_files: false,
                     find_dirs: false,
                     clear: false,
+                    usage: false,
                 })),
                 clear(2, 2),
                 error(Some(2), Some(2), "AGENT_CLEAR needs client protocol 4"),
@@ -2063,6 +2293,7 @@ fn air_transcripts() -> Vec<Transcript> {
                     find_files: false,
                     find_dirs: false,
                     clear: false,
+                    usage: false,
                 })),
                 retry(2, 2, 1),
                 error(Some(2), Some(2), "AGENT_RETRY needs client protocol 4"),
@@ -2162,6 +2393,7 @@ fn plan_transcripts() -> Vec<Transcript> {
                     find_files: false,
                     find_dirs: false,
                     clear: false,
+                    usage: false,
                 })),
                 dismiss_plan(2, 2, None),
                 error(Some(2), Some(2), "AGENT_DISMISS_PLAN needs client protocol 4"),
@@ -2619,6 +2851,7 @@ fn welcome_4_files() -> Step {
         find_files: true,
         find_dirs: false,
         clear: false,
+        usage: false,
     }))
 }
 
@@ -2708,6 +2941,7 @@ fn file_search_transcripts() -> Vec<Transcript> {
                     find_files: false,
                     find_dirs: false,
                     clear: false,
+                    usage: false,
                 })),
                 find(2, 2, "ma"),
                 error(Some(2), Some(2), "AGENT_FIND_FILES needs client protocol 4"),
@@ -2752,6 +2986,7 @@ fn welcome_4_dirs() -> Step {
         find_files: true,
         find_dirs: true,
         clear: false,
+        usage: false,
     }))
 }
 
@@ -2816,6 +3051,7 @@ fn directory_transcripts() -> Vec<Transcript> {
                     find_files: false,
                     find_dirs: false,
                     clear: false,
+                    usage: false,
                 })),
                 find_dirs(2, &["/home/u"], None),
                 error(Some(2), None, "FIND_DIRS needs client protocol 4"),
@@ -2956,6 +3192,7 @@ fn title_transcripts() -> Vec<Transcript> {
                     find_files: false,
                     find_dirs: false,
                     clear: false,
+                    usage: false,
                 })),
                 set_title(2, 2, "Build"),
                 error(Some(2), Some(2), "AGENT_SET_TITLE needs client protocol 4"),
@@ -3174,6 +3411,7 @@ fn options_transcripts() -> Vec<Transcript> {
                     find_files: false,
                     find_dirs: false,
                     clear: false,
+                    usage: false,
                 })),
                 set_option(2, 2, "mode", choice_value("plan")),
                 error(Some(2), Some(2), "AGENT_SET_OPTION needs client protocol 4"),
@@ -3428,6 +3666,7 @@ fn session_list_transcripts() -> Vec<Transcript> {
                     find_files: false,
                     find_dirs: false,
                     clear: false,
+                    usage: false,
                 })),
                 list(2, 2, None),
                 error(Some(2), Some(2), "AGENT_LIST needs client protocol 4"),
@@ -3495,6 +3734,7 @@ fn welcome_4() -> Step {
         find_files: false,
         find_dirs: false,
         clear: false,
+        usage: false,
     }))
 }
 
@@ -3775,6 +4015,7 @@ fn paging_transcripts() -> Vec<Transcript> {
                     find_files: false,
                     find_dirs: false,
                     clear: false,
+                    usage: false,
                 })),
                 fetch(2, 2, 5, 262_144),
                 error(Some(2), Some(2), "AGENT_FETCH needs client protocol 4"),
@@ -4290,6 +4531,7 @@ fn agent_transcripts() -> Vec<Transcript> {
                     find_files: false,
                     find_dirs: false,
                     clear: false,
+                    usage: false,
                 })),
                 c(client::ToCore::List(client::Request { req: 1 })),
                 s(client::ToClient::Sessions(client::Sessions {

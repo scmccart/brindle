@@ -17,7 +17,10 @@ impl Step<'_> {
     pub(super) fn prompted(&mut self, result: Result<Value, &RpcError>) {
         match result {
             Ok(result) => match self.s.rpc.dialect().prompt_result(&result) {
-                Ok(Answered { stop, failure }) => {
+                Ok(Answered { stop, failure, usage }) => {
+                    // The turn's usage for the ledger (`agents-usage-ledger`,
+                    // decision 6), before anything the turn's end sends.
+                    self.report_answer(usage);
                     let stop = match stop {
                         StopReason::Other { name } => StopReason::Other {
                             name: bound(clean(&name)),

@@ -939,6 +939,8 @@ pub(super) enum AgentRequest {
     Clear,
     /// `AGENT_REPLY` (OpenSpec change `agents-form-elicitation`).
     Reply,
+    /// `USAGE` (OpenSpec change `agents-usage-ledger`).
+    Usage,
 }
 
 impl AgentRequest {
@@ -967,6 +969,7 @@ impl AgentRequest {
             Self::Retry => "AGENT_RETRY",
             Self::Clear => "AGENT_CLEAR",
             Self::Reply => "AGENT_REPLY",
+            Self::Usage => "USAGE",
         }
     }
 }
@@ -1083,6 +1086,7 @@ pub(super) fn agent_request(message: &ToCore) -> Option<Gated> {
         ToCore::AgentReply(reply) => {
             gated(AgentRequest::Reply, Some(reply.req), Some(reply.session))
         }
+        ToCore::Usage(usage) => gated(AgentRequest::Usage, Some(usage.req), None),
     }
 }
 
@@ -1107,6 +1111,14 @@ pub(super) fn offers_dir_lookup(protocol: u32) -> bool {
 /// later.
 pub(super) fn offers_clear(protocol: u32) -> bool {
     protocol >= AGENT_PROTOCOL
+}
+
+/// Whether a connection that negotiated `protocol` is told the core takes
+/// `USAGE` (`WELCOME`'s `usage`, OpenSpec change `agents-usage-ledger`,
+/// decision 11): only on [`AGENT_PROTOCOL`] and later, by a core that
+/// `keeps` a ledger.
+pub(super) fn offers_usage(protocol: u32, keeps: bool) -> bool {
+    keeps && protocol >= AGENT_PROTOCOL
 }
 
 /// What [`attach_refusal`] and [`returning`] read of a session.
@@ -1981,6 +1993,7 @@ mod tests {
             (AgentRequest::Retry, "AGENT_RETRY needs client protocol 4"),
             (AgentRequest::Clear, "AGENT_CLEAR needs client protocol 4"),
             (AgentRequest::Reply, "AGENT_REPLY needs client protocol 4"),
+            (AgentRequest::Usage, "USAGE needs client protocol 4"),
         ];
         for (request, text) in cases {
             for protocol in 1..AGENT_PROTOCOL {
@@ -1997,6 +2010,8 @@ mod tests {
     fn file_searches_are_offered_on_protocol_4_alone() {
         assert_eq!((1..=4).map(offers_file_search).collect::<Vec<_>>(), [false, false, false, true]);
         assert_eq!((1..=4).map(offers_dir_lookup).collect::<Vec<_>>(), [false, false, false, true]);
+        assert_eq!((1..=4).map(|protocol| offers_usage(protocol, true)).collect::<Vec<_>>(), [false, false, false, true]);
+        assert!(!offers_usage(4, false), "a core with no ledger offers none");
         assert_eq!((1..=4).map(offers_clear).collect::<Vec<_>>(), [false, false, false, true]);    }
 
     #[test]
@@ -2073,6 +2088,7 @@ mod tests {
                 Some(5),
                 None,
             ),
+            (ToCore::Usage(client::Usage { req: 5, since: None }), AgentRequest::Usage, Some(5), None),
             (
                 ToCore::AgentCancel(SessionRef { session: 9 }),
                 AgentRequest::Cancel,

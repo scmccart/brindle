@@ -4,11 +4,11 @@
 use super::*;
 
 /// A UUIDv4 ACP session id, as Copilot gives.
-const COPILOT_SESSION: &str = "00000000-0000-4000-8000-000000000001";
+pub(super) const COPILOT_SESSION: &str = "00000000-0000-4000-8000-000000000001";
 
 /// A detached `SPAWN_AGENT` of `script` whose home (`HOME`, and
 /// `USERPROFILE` on Windows) is `home`, so Copilot's is `home/.copilot`.
-fn with_home(script: &Path, home: &Path) -> client::SpawnAgent {
+pub(super) fn with_home(script: &Path, home: &Path) -> client::SpawnAgent {
     let mut spawn = detached(script);
     spawn.env.insert("HOME".into(), home.display().to_string());
     spawn.env.insert("USERPROFILE".into(), home.display().to_string());
@@ -17,20 +17,20 @@ fn with_home(script: &Path, home: &Path) -> client::SpawnAgent {
 
 /// A `session.usage_record` line as capture P1's, with `nano` AI credits
 /// (`totalNanoAiu`) and `cost`.
-fn usage_record(nano: u64, cost: f64) -> String {
+pub(super) fn usage_record(nano: u64, cost: f64) -> String {
     format!(
         r#"{{"type":"session.usage_record","data":{{"apiCallIdFromUsageId":true,"usage":{{"model":"mai-code-2-flash","aiCreditsStatus":"complete","copilotUsage":{{"tokenDetails":[],"totalNanoAiu":{nano}}},"cost":{cost},"inputTokens":17960,"outputTokens":5}}}},"id":"<redacted>","timestamp":"2026-12-11T14:40:04.786Z","parentId":"<redacted>"}}"#
     ) + "\n"
 }
 
 /// Session `session`'s `events.jsonl` in Copilot's home under `home`.
-fn copilot_log(home: &Path, session: &str) -> PathBuf {
+pub(super) fn copilot_log(home: &Path, session: &str) -> PathBuf {
     let dir = home.join(".copilot").join("session-state").join(session);
     std::fs::create_dir_all(&dir).expect("the session's folder");
     dir.join("events.jsonl")
 }
 
-fn append_to(path: &Path, text: &str) {
+pub(super) fn append_to(path: &Path, text: &str) {
     let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path).expect("the log");
     file.write_all(text.as_bytes()).expect("the log's lines");
 }
@@ -87,10 +87,13 @@ fn copilots_credits_are_summed_at_each_turns_end_and_survive_a_core_kill() {
     let copilot = copilot_files(&log).expect("Copilot's entry");
     assert_eq!(copilot["cost"].as_f64(), Some(1.33));
     assert_eq!(copilot["status"], json!("complete"));
-    // Only the sums: nothing of the messages or the records' tokens.
+    // Only the sums and the newest model: nothing of the messages, and of
+    // the records' tokens only their sums (`agents-usage-ledger`).
     let mut keys: Vec<&str> = copilot.as_object().map(|entry| entry.keys().map(String::as_str).collect()).unwrap_or_default();
     keys.sort_unstable();
-    assert_eq!(keys, ["cost", "credits_nano", "records", "status", "timestamp"]);
+    assert_eq!(keys, ["cost", "credits_nano", "model", "records", "status", "timestamp", "tokens"]);
+    assert_eq!(copilot["tokens"], json!({"input": 35_920, "output": 10}));
+    assert_eq!(copilot["model"], json!("mai-code-2-flash"));
     // A round trip: the read's checkpoint is in the holder's connection.
     listed(&mut client, id);
 

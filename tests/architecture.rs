@@ -1534,6 +1534,7 @@ const PURE_MODULES: &[&str] = &[
     "src/palette_rows.rs",
     "src/picker/sessions.rs",
     "src/settings_dialog/themes.rs",
+    "src/settings_dialog/usage_model.rs",
     "ui/src/filter.rs",
     "ui/src/primitives/placement.rs",
     "remote-protocol/src/client.rs",
@@ -1573,6 +1574,12 @@ const PURE_MODULES: &[&str] = &[
     "remote-agent/src/agent_files/mod.rs",
     "remote-agent/src/agent_files/codex.rs",
     "remote-agent/src/agent_files/copilot.rs",
+    "remote-agent/src/agent_files/claude.rs",
+    "remote-agent/src/agent_files/forward.rs",
+    "remote-agent/src/usage/mod.rs",
+    "remote-agent/src/usage/fold.rs",
+    "remote-agent/src/usage/file.rs",
+    "remote-agent/src/usage/query.rs",
     "remote-agent/src/acp/uri.rs",
     "remote-agent/src/acp/base64.rs",
     "remote-agent/src/acp/plain.rs",
@@ -1596,6 +1603,7 @@ const PURE_MODULES: &[&str] = &[
     "remote-agent/src/acp/reduce/rename.rs",
     "remote-agent/src/acp/reduce/info.rs",
     "remote-agent/src/acp/reduce/question.rs",
+    "remote-agent/src/acp/reduce/usage.rs",
     "remote-agent/src/acp/checkpoint/mod.rs",
     "remote-agent/src/acp/checkpoint/format.rs",
     "remote-agent/src/acp/checkpoint/state.rs",
@@ -3533,6 +3541,7 @@ const HELPER_BANDS: &[(&str, usize)] = &[
     ("agent_files", 2),
     ("conpty", 2),
     ("liveness", 2),
+    ("usage", 2),
     ("pty", 3),
 ];
 
@@ -4363,10 +4372,10 @@ fn styling_lines(text: &str) -> Vec<usize> {
 
 /// The views `design R5` binds; the rest are on the exceptions table in
 /// `docs/architecture/README.md` until they are next changed.
-const COMPOSING_VIEWS: [&str; 1] = ["src/agent/view.rs"];
+const COMPOSING_VIEWS: [&str; 2] = ["src/agent/view.rs", "src/settings_dialog/usage.rs"];
 
-/// design R5: the agent view composes `brindle-ui` components and sets no
-/// styling of its own.
+/// design R5: the agent view and the settings dialog's Usage section
+/// compose `brindle-ui` components and set no styling of their own.
 #[test]
 fn agent_views_compose_only() {
     let mut files: Vec<PathBuf> = COMPOSING_VIEWS.iter().map(PathBuf::from).collect();

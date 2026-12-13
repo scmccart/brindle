@@ -1,0 +1,6 @@
+# Claude Code transcript usage fixtures
+
+Made by the brindle-windows session on 2026-12-13 with `scripts/capture-usage-ledger.py claude-transcript` (and `claude-config-dir`) against claude-agent-acp 0.117.1 (Claude Code 2.1.341, the version its transcript lines name), declared as Brindle's `initialize`, in a working directory whose path holds a space and a dot (OpenSpec change `agents-usage-ledger`, capture request U1). The conversation: two prompts in a new session (the second ran the Read tool), the agent ended, `session/resume` in a new agent, one more prompt. Driven over ACP by the script, as Brindle's agent zone drives the adapter, not through Brindle's window.
+
+- `claude-code-2.1.341-usage.jsonl`: the lines of `~/.claude/projects/<folder>/<session>.jsonl` holding `"usage"`, redacted as the design's U1 says: every string except `type`, `model`, `requestId` (replaced by `req-1`, `req-2`, … consistently) and `timestamp` is `"<redacted>"`; numbers, booleans and nulls kept. No other line was copied.
+- `claude-code-2.1.341-facts.json`: the session id, the working directory and project folder (user name replaced), the folder rule, whether the continue appended, the lines per request, whether `thinking_tokens` appears, and the paths a run with `CLAUDE_CONFIG_DIR` made (paths only).

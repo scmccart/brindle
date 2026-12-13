@@ -787,6 +787,7 @@ mod tests {
                 find_files: false,
                 find_dirs: false,
                 clear: false,
+                usage: false,
             };
             ToClient::Welcome(welcome).encode().unwrap().write_to(&mut stream).unwrap();
             while let Ok(frame) = Frame::read_from(&mut stream) {
@@ -840,6 +841,7 @@ mod tests {
                 find_files: protocol >= 4,
                 find_dirs: false,
                 clear: false,
+                usage: false,
             };
             send(&mut stream, ToClient::Welcome(welcome));
             while let Ok(frame) = Frame::read_from(&mut stream) {
@@ -991,6 +993,7 @@ mod tests {
                     find_files: false,
                     find_dirs: false,
                     clear: false,
+                    usage: false,
                 };
                 send(stream, ToClient::Welcome(welcome));
             };

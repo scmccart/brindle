@@ -26,6 +26,8 @@ use crate::acp::reduce::{
     tool_index,
 };
 use crate::acp::rpc::{Ask, Purpose, Rpc, Waiting};
+use crate::acp::reduce::UsageFacts;
+use crate::usage::{MAX_TEXT, Origin, RunId};
 
 use super::format::{Limited, Unreadable};
 
@@ -229,6 +231,15 @@ pub(super) fn write_state(
             .map(|(source, home)| (source.key().to_owned(), Value::from(home.as_str())))
             .collect();
         state.value("files_home", &Value::Object(homes))?;
+    }
+    // What the usage ledger's reports name (OpenSpec change
+    // `agents-usage-ledger`, decision 4), so a core restart keeps the
+    // agent process's run: small, whole in every record, left out when
+    // nothing is set, so a state written before reads as a session with no
+    // run, an unnamed agent and a new conversation.
+    let usage = usage_value(&session.usage);
+    if !usage.is_empty() {
+        state.value("usage", &Value::Object(usage))?;
     }
     // Left out when on (`agents-air-extensions`, decision 8).
     if session.suggestions == Suggestions::Off {
@@ -903,6 +914,7 @@ pub(super) fn restore(
     let (lists, chose, closes) = (flag("lists")?, flag("chose")?, flag("closes")?);
     let pending_clear = flag("pending_clear")?;
     let (files_source, files_home) = restore_files(state)?;
+    let usage = restore_usage(state)?;
     let suggestions = if flag("suggestions_off")? { Suggestions::Off } else { Suggestions::On };
     let mut keys = BTreeMap::new();
     if let Some(stored) = state.get("option_keys") {
@@ -1085,7 +1097,59 @@ pub(super) fn restore(
         files_home,
         files_omitted: BTreeMap::new(),
         unplaced: BTreeSet::new(),
+        usage,
     })
+}
+
+/// The usage facts as the state's `usage` object: `run`, `agent`, `title`
+/// and `continued`, each left out when unset.
+fn usage_value(usage: &UsageFacts) -> Map<String, Value> {
+    let mut value = Map::new();
+    if let Some(RunId(run)) = usage.run {
+        value.insert("run".into(), Value::from(run));
+    }
+    if !usage.agent.is_empty() {
+        value.insert("agent".into(), Value::from(usage.agent.as_str()));
+    }
+    if let Some(title) = &usage.title {
+        value.insert("title".into(), Value::from(title.as_str()));
+    }
+    match usage.origin {
+        Origin::New => {}
+        Origin::Continued => {
+            value.insert("continued".into(), Value::Bool(true));
+        }
+    }
+    value
+}
+
+/// The state's `usage` (OpenSpec change `agents-usage-ledger`, decision
+/// 4): absent, no run, an unnamed agent and a new conversation (a state
+/// written before this change); a field of the wrong type, or a name past
+/// the ledger's [`MAX_TEXT`], is refused.
+fn restore_usage(state: &Map<String, Value>) -> Result<UsageFacts, Unreadable> {
+    let Some(stored) = state.get("usage") else {
+        return Ok(UsageFacts::default());
+    };
+    let refused = Unreadable::Field { name: "usage" };
+    let stored = object(stored, "usage")?;
+    let run = match stored.get("run") {
+        None => None,
+        Some(run) => Some(RunId(run.as_u64().ok_or(refused.clone())?)),
+    };
+    let text = |key: &str| match stored.get(key) {
+        None => Ok(None),
+        Some(Value::String(text)) if text.len() <= MAX_TEXT => Ok(Some(text.clone())),
+        Some(_) => Err(refused.clone()),
+    };
+    let agent = text("agent")?.unwrap_or_default();
+    let title = text("title")?;
+    let origin = match stored.get("continued") {
+        None | Some(Value::Bool(false)) => Origin::New,
+        Some(Value::Bool(true)) => Origin::Continued,
+        Some(_) => return Err(refused),
+    };
+    Ok(UsageFacts { run, agent, title, origin })
 }
 
 /// The state's `files_source` and `files_home` (OpenSpec change
@@ -3130,6 +3194,43 @@ mod tests {
         let (state, _) = state_of(&encode(&none.s).expect("it fits").bytes);
         assert_eq!(state["files_home"], json!({}));
         assert_eq!(none.round_trip().files_home(Source::Codex), FilesHome::Resolved(None));
+    }
+
+    /// `agents-usage-ledger`, decision 4: the agent process's run, the
+    /// agent's name and title, and a continue, through the checkpoint; a
+    /// state without them reads with none, and bad ones don't read.
+    #[test]
+    fn the_usage_facts_round_trip() {
+        let mut agent = codex_agent();
+        agent.s.set_usage_run(RunId(7));
+        let (state, partial) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        assert_eq!(state["usage"], json!({"run": 7, "agent": "@agentclientprotocol/codex-acp", "title": "Codex"}));
+        let back = agent.round_trip();
+        assert_eq!(back, agent.s);
+        assert_eq!(back.usage_run(), Some(RunId(7)));
+        // A continue is kept as one.
+        let mut continued = agent.s.clone();
+        continued.usage.origin = Origin::Continued;
+        let (state_continued, _) = state_of(&encode(&continued).expect("it fits").bytes);
+        assert_eq!(state_continued["usage"]["continued"], json!(true));
+        // A state written before: no run, an unnamed agent, a new
+        // conversation.
+        let mut before = state.clone();
+        before.as_object_mut().map(|state| state.remove("usage"));
+        let decoded = decode(&rebuild(&before, &partial), agent.now).expect("it reads");
+        assert_eq!(decoded.usage, UsageFacts::default());
+        assert_eq!(decoded.usage_run(), None);
+        // Nothing set: left out.
+        let mut bare = agent.s.clone();
+        bare.usage = UsageFacts::default();
+        let (state_bare, _) = state_of(&encode(&bare).expect("it fits").bytes);
+        assert!(state_bare.get("usage").is_none());
+        for bad in [json!(7), json!({"run": -1}), json!({"run": "7"}), json!({"agent": 3}),
+            json!({"title": "x".repeat(MAX_TEXT + 1)}), json!({"continued": "yes"})] {
+            let mut odd = state.clone();
+            odd["usage"] = bad.clone();
+            assert_eq!(decode(&rebuild(&odd, &partial), agent.now), Err(Unreadable::Field { name: "usage" }), "{bad}");
+        }
     }
 
     /// `agents-usage-copilot`, decision 3: Copilot's home is a key of the

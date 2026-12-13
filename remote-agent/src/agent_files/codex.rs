@@ -9,7 +9,9 @@
 //! "token_count", "info", "rate_limits"}}` line, written before the
 //! prompt's answer (capture C2). The rollout holds whole conversations, so
 //! only a line that mentions `"token_count"` is decoded, and only its
-//! `rate_limits` and time are kept.
+//! `rate_limits` and time are kept, with, for the usage ledger
+//! (`agents-usage-ledger`, decision 6), its `info.total_token_usage` and
+//! the newest `turn_context` line's model.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -266,6 +268,97 @@ fn record(line: &[u8]) -> Option<Scan> {
         Some(Value::Object(rate_limits)) => Some(Scan::Found { rate_limits, timestamp }),
         Some(Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_)) | None => None,
     }
+}
+
+/// The longest model name kept from a `turn_context` line, in bytes.
+pub const MAX_MODEL: usize = 256;
+
+/// The most whole-number fields kept of a `total_token_usage`.
+const MAX_TOTAL_FIELDS: usize = 16;
+
+/// What a rollout's tail says of the conversation's usage
+/// (`agents-usage-ledger`, decision 6): the newest `token_count` record's
+/// `info.total_token_usage` (the conversation's running total, its
+/// whole-number fields as read) and the newest `turn_context` line's
+/// `payload.model` (capture U4, codex-cli 0.176.1).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Usage {
+    pub total: Option<Map<String, Value>>,
+    pub model: Option<String>,
+}
+
+/// The newest `total_token_usage` and model in `tail`, read as
+/// [`newest_limits`] reads: complete lines from the end, the first only
+/// when `from_start`, a line past [`MAX_RECORD_LINE`] skipped unread, and
+/// only one that holds the bytes `"token_count"` or `"turn_context"`
+/// decoded. A model past [`MAX_MODEL`] isn't kept. Never panics, on any
+/// bytes (`railway R5`).
+pub fn newest_usage(tail: &[u8], from_start: bool) -> Usage {
+    let mut lines: Vec<&[u8]> = tail.split(|byte| *byte == b'\n').collect();
+    lines.pop();
+    let complete = if from_start { &lines[..] } else { lines.get(1..).unwrap_or(&[]) };
+    let mut usage = Usage::default();
+    for line in complete.iter().rev() {
+        if usage.total.is_some() && usage.model.is_some() {
+            break;
+        }
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if line.len() > MAX_RECORD_LINE {
+            continue;
+        }
+        let counts = usage.total.is_none() && contains(line, b"\"token_count\"");
+        let context = usage.model.is_none() && contains(line, b"\"turn_context\"");
+        if !counts && !context {
+            continue;
+        }
+        let Ok(Value::Object(record)) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        let kind = record.get("type").and_then(Value::as_str);
+        let payload = record.get("payload");
+        if counts
+            && kind == Some("event_msg")
+            && payload.and_then(|payload| payload.get("type")).and_then(Value::as_str) == Some("token_count")
+            && let Some(Value::Object(total)) =
+                payload.and_then(|payload| payload.get("info")).and_then(|info| info.get("total_token_usage"))
+        {
+            let whole: Map<String, Value> = total
+                .iter()
+                .filter(|(key, value)| key.len() <= MAX_MODEL && value.is_u64())
+                .take(MAX_TOTAL_FIELDS)
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            usage.total = Some(whole);
+        }
+        if context
+            && kind == Some("turn_context")
+            && let Some(model) = payload.and_then(|payload| payload.get("model")).and_then(Value::as_str)
+            && model.len() <= MAX_MODEL
+        {
+            usage.model = Some(model.to_owned());
+        }
+    }
+    usage
+}
+
+/// What a read of a rollout's `tail` keeps in the conversation's `files`,
+/// under `codex`: the newest limits' [`entry`], with the conversation's
+/// `total_token_usage` and `model` ([`newest_usage`]) beside them, or
+/// `None` when the tail holds none of them.
+pub fn tail_entry(tail: &[u8], from_start: bool) -> Option<Map<String, Value>> {
+    let Usage { total, model } = newest_usage(tail, from_start);
+    let mut kept = match newest_limits(tail, from_start) {
+        Scan::Found { rate_limits, timestamp } => entry(rate_limits, timestamp),
+        Scan::NotFound if total.is_none() && model.is_none() => return None,
+        Scan::NotFound => Map::new(),
+    };
+    if let Some(total) = total {
+        kept.insert("total_token_usage".into(), Value::Object(total));
+    }
+    if let Some(model) = model {
+        kept.insert("model".into(), Value::String(model));
+    }
+    Some(kept)
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
@@ -553,6 +646,63 @@ mod tests {
         assert_eq!(newest_limits(b"\n\n\n", false), Scan::NotFound);
     }
 
+    /// A `turn_context` line in capture U4's shape (codex-cli 0.176.1: its
+    /// payload keys, the model under `model`), values made up.
+    fn turn_context(model: &str) -> String {
+        format!(
+            r#"{{"timestamp":"t","type":"turn_context","payload":{{"turn_id":"u","root_turn_id":"u","cwd":"/w","approval_policy":"never","approvals_reviewer":"user","sandbox_policy":{{"type":"read-only"}},"file_system_sandbox_policy":null,"permission_profile":null,"model":"{model}","effort":"medium","summary":"auto","comp_hash":"h","disabled_plugin_ids":[],"multi_agent_version":1,"realtime_active":false}}}}"#
+        )
+    }
+
+    /// `agents-usage-ledger` decision 6: capture C1's newest running
+    /// total, its whole-number fields as read, and the newest
+    /// `turn_context`'s model.
+    #[test]
+    fn the_tail_gives_the_newest_total_and_model() {
+        let usage = newest_usage(C1.as_bytes(), true);
+        let total = usage.total.expect("a total");
+        assert_eq!(total["input_tokens"], 42861);
+        assert_eq!(total["cached_input_tokens"], 36096);
+        assert_eq!(total["output_tokens"], 25);
+        assert_eq!(total["reasoning_output_tokens"], 8);
+        assert_eq!(total["total_tokens"], 42886);
+        assert_eq!(total.len(), 6);
+        assert_eq!(usage.model, None);
+        let tail = format!("{}\n{}\n{}\n{}\n", turn_context("gpt-old"), C1.trim_end(), turn_context("gpt-6-luna"), "{}");
+        let usage = newest_usage(tail.as_bytes(), true);
+        assert_eq!(usage.model.as_deref(), Some("gpt-6-luna"));
+        assert_eq!(usage.total.map(|total| total["total_tokens"].clone()), Some(Value::from(42886)));
+        // A record with `info` null, and odd fields, are passed over.
+        let null = r#"{"type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":null}}"#;
+        let odd = r#"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":-1,"output_tokens":"2","total_tokens":3}}}}"#;
+        let usage = newest_usage(format!("{odd}\n{null}\n").as_bytes(), true);
+        assert_eq!(Value::Object(usage.total.expect("a total")), serde_json::json!({"total_tokens": 3}));
+        let long = turn_context(&"m".repeat(MAX_MODEL + 1));
+        assert_eq!(newest_usage(format!("{long}\n").as_bytes(), true), Usage::default());
+        let wrong = r#"{"type":"turn_context","payload":{"model":7}}"#;
+        assert_eq!(newest_usage(format!("{wrong}\n").as_bytes(), true), Usage::default());
+        // The first line only from the file's start.
+        let one = format!("{}\n", turn_context("m"));
+        assert_eq!(newest_usage(one.as_bytes(), false), Usage::default());
+    }
+
+    #[test]
+    fn the_tail_entry_holds_limits_total_and_model() {
+        let tail = format!("{}\n{}\n", turn_context("gpt-6-luna"), C1.trim_end());
+        let kept = tail_entry(tail.as_bytes(), true).expect("an entry");
+        assert_eq!(kept["rate_limits"]["plan_type"], "free");
+        assert_eq!(kept["timestamp"], "2026-12-11T14:23:10.029Z");
+        assert_eq!(kept["total_token_usage"]["total_tokens"], 42886);
+        assert_eq!(kept["model"], "gpt-6-luna");
+        // Within the reader's bound on an entry.
+        assert!(serde_json::to_vec(&kept).unwrap().len() < 4 * 1024);
+        // A total without limits; nothing at all.
+        let bare = r#"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":3}},"rate_limits":null}}"#;
+        let kept = tail_entry(format!("{bare}\n").as_bytes(), true).expect("an entry");
+        assert_eq!(Value::Object(kept), serde_json::json!({"total_token_usage": {"total_tokens": 3}}));
+        assert_eq!(tail_entry(b"{}\n", true), None);
+    }
+
     /// A fixed-seed xorshift, so the fuzz run is the same every time.
     struct XorShift(u64);
 
@@ -576,7 +726,7 @@ mod tests {
     #[test]
     fn no_bytes_make_the_decoder_panic() {
         let mut rng = XorShift(0x5eed_c0de_1234_5678);
-        let pieces: [&[u8]; 6] = [b"\n", b"\"token_count\"", b"{", b"}", b"\r", C1.as_bytes()];
+        let pieces: [&[u8]; 7] = [b"\n", b"\"token_count\"", b"{", b"}", b"\r", C1.as_bytes(), b"\"turn_context\""];
         for _ in 0..4000 {
             let mut bytes = Vec::new();
             for _ in 0..rng.below(12) {
@@ -588,6 +738,7 @@ mod tests {
             let cut = rng.below(bytes.len() + 1);
             let _ = newest_limits(&bytes[..cut], rng.below(2) == 0);
             let _ = newest_limits(&bytes[cut..], rng.below(2) == 0);
+            let _ = tail_entry(&bytes[..cut], rng.below(2) == 0);
         }
         let all = C1.as_bytes();
         for cut in 0..all.len() {

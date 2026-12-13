@@ -3,9 +3,9 @@
 //! "Theme" (pick a theme with a live preview on the tabs behind the dialog,
 //! and create, edit, rename or delete custom themes), "Fonts" (the
 //! terminal font's family, size and line height and the chrome's family,
-//! previewed as they change) and "Clipboard" (copy on select and
-//! right-click paste). Changes are written to the config file with
-//! `config_edit`.
+//! previewed as they change), "Clipboard" (copy on select and
+//! right-click paste) and "Usage" (each host's usage ledger, read only).
+//! Changes are written to the config file with `config_edit`.
 //!
 //! [`Model`] holds the state and all the logic and has no GPUI dependency,
 //! so it is unit-tested. Each section is a model of its own
@@ -51,6 +51,8 @@ mod clipboard;
 mod fonts;
 mod profiles;
 mod themes;
+mod usage;
+mod usage_model;
 
 use crate::config::{FontConfig, Profile, UiFontConfig};
 use crate::config_edit::ClipboardValues;
@@ -59,6 +61,7 @@ use clipboard::{ClipboardField, ClipboardState};
 use fonts::FontsState;
 use profiles::ProfilesState;
 use themes::{Editor, FieldId, SLOTS, ThemesState};
+use usage_model::UsageModel;
 
 /// The dialog's sections, in the order they are listed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,9 +70,10 @@ pub enum Section {
     Theme,
     Fonts,
     Clipboard,
+    Usage,
 }
 
-const SECTIONS: [Section; 4] = [Section::Profiles, Section::Theme, Section::Fonts, Section::Clipboard];
+const SECTIONS: [Section; 5] = [Section::Profiles, Section::Theme, Section::Fonts, Section::Clipboard, Section::Usage];
 
 /// The section list's node: a vertical tab list.
 pub fn sections_semantics() -> Semantics {
@@ -90,6 +94,7 @@ impl Section {
             Section::Theme => "Theme",
             Section::Fonts => "Fonts",
             Section::Clipboard => "Clipboard",
+            Section::Usage => "Usage",
         }
     }
 }
@@ -106,13 +111,14 @@ pub enum ListMode {
 }
 
 /// What the dialog shows: a section, and its list's mode for the two that
-/// have one. The Fonts and Clipboard sections are forms, always.
+/// have one. The Fonts, Clipboard and Usage sections are forms, always.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
     Profiles(ListMode),
     Theme(ListMode),
     Fonts,
     Clipboard,
+    Usage,
 }
 
 impl View {
@@ -122,6 +128,7 @@ impl View {
             View::Theme(_) => Section::Theme,
             View::Fonts => Section::Fonts,
             View::Clipboard => Section::Clipboard,
+            View::Usage => Section::Usage,
         }
     }
 
@@ -132,7 +139,7 @@ impl View {
                 ListMode::Editor => ModeKind::Editor,
                 ListMode::ConfirmDelete => ModeKind::ConfirmDelete,
             },
-            View::Fonts | View::Clipboard => ModeKind::Form,
+            View::Fonts | View::Clipboard | View::Usage => ModeKind::Form,
         }
     }
 }
@@ -253,6 +260,8 @@ pub struct Model {
     profiles: ProfilesState,
     fonts: FontsState,
     clipboard: ClipboardState,
+    /// The Usage section's period, hosts and answers; it writes nothing.
+    usage: UsageModel,
     /// The last failure to show (save errors, refused deletes).
     error: Option<String>,
 }
@@ -273,7 +282,16 @@ impl Model {
         let profiles = ProfilesState::new(&config_path, text, fallback_profiles, fallback_default);
         let fonts = FontsState::new(text, (FontConfig::default(), UiFontConfig::default()), Vec::new());
         let clipboard = ClipboardState::new(text, ClipboardValues::default());
-        Self { config_path, section: Section::Profiles, themes, profiles, fonts, clipboard, error: None }
+        Self {
+            config_path,
+            section: Section::Profiles,
+            themes,
+            profiles,
+            fonts,
+            clipboard,
+            usage: UsageModel::default(),
+            error: None,
+        }
     }
 
     /// The Fonts section's fonts, from `text`: `fallback`, the loaded
@@ -321,7 +339,7 @@ impl Model {
     pub fn move_selection(&mut self, forward: bool) {
         match self.section {
             // The form's fields are focus stops: the view moves focus.
-            Section::Fonts | Section::Clipboard => {}
+            Section::Fonts | Section::Clipboard | Section::Usage => {}
             Section::Profiles => {
                 self.profiles.move_selection(forward);
                 self.error = None;
@@ -347,13 +365,13 @@ impl Model {
                 let reply = self.themes.select_edge(last);
                 self.reply(reply);
             }
-            Section::Fonts | Section::Clipboard => {}
+            Section::Fonts | Section::Clipboard | Section::Usage => {}
         }
     }
 
     pub fn select(&mut self, ix: usize) {
         match self.section {
-            Section::Fonts | Section::Clipboard => {}
+            Section::Fonts | Section::Clipboard | Section::Usage => {}
             Section::Profiles => {
                 self.profiles.select(ix);
                 self.error = None;
@@ -366,11 +384,13 @@ impl Model {
     }
 
     /// Enter: apply in the theme list, edit in the profile list, save in an
-    /// editor, delete when confirming, apply the Fonts or Clipboard form.
+    /// editor, delete when confirming, apply the Fonts or Clipboard form;
+    /// nothing in the Usage section, which applies nothing.
     pub fn confirm(&mut self) -> Step {
         let reply = match self.section {
             Section::Fonts => self.fonts.apply().into(),
             Section::Clipboard => self.clipboard.apply().into(),
+            Section::Usage => Reply::Quiet,
             Section::Profiles => match self.profiles.list_mode() {
                 ListMode::List => {
                     let themes = self.themes.theme_names();
@@ -388,7 +408,7 @@ impl Model {
     /// the editor or the confirmation for the list.
     pub fn cancel(&mut self) -> Step {
         match self.section {
-            Section::Fonts | Section::Clipboard => Step::Close,
+            Section::Fonts | Section::Clipboard | Section::Usage => Step::Close,
             Section::Profiles => {
                 self.error = None;
                 self.profiles.cancel()
@@ -420,7 +440,7 @@ impl Model {
     /// New: a copy of the selected theme, or a new profile.
     pub fn start_new(&mut self) {
         match self.section {
-            Section::Fonts | Section::Clipboard => {}
+            Section::Fonts | Section::Clipboard | Section::Usage => {}
             Section::Profiles => {
                 if self.profiles.list_mode() == ListMode::List {
                     let themes = self.themes.theme_names();
@@ -438,7 +458,7 @@ impl Model {
     /// Edit: the selected custom theme (a built-in is refused) or profile.
     pub fn start_edit(&mut self) {
         match self.section {
-            Section::Fonts | Section::Clipboard => {}
+            Section::Fonts | Section::Clipboard | Section::Usage => {}
             Section::Profiles => {
                 if self.profiles.list_mode() == ListMode::List {
                     let themes = self.themes.theme_names();
@@ -467,7 +487,7 @@ impl Model {
     /// what still refers to a theme.
     pub fn request_delete(&mut self, text: &FileText) {
         match self.section {
-            Section::Fonts | Section::Clipboard => {}
+            Section::Fonts | Section::Clipboard | Section::Usage => {}
             Section::Profiles => {
                 if self.profiles.list_mode() == ListMode::List {
                     let reply = self.profiles.request_delete().map(|()| Step::Nothing).into();
@@ -526,6 +546,7 @@ impl Model {
             Section::Profiles => View::Profiles(self.profiles.list_mode()),
             Section::Fonts => View::Fonts,
             Section::Clipboard => View::Clipboard,
+            Section::Usage => View::Usage,
         }
     }
 
@@ -542,6 +563,8 @@ impl Model {
     /// Theme drops an unapplied preview: its selection goes back to the
     /// active theme. Leaving Fonts or Clipboard drops its unapplied
     /// changes; neither has an editor, so neither holds the section.
+    /// Leaving Usage drops the answers it still waits for; the view asks
+    /// anew when it is shown again.
     /// Profiles, Fonts and Clipboard are reread from `text`, the file as it
     /// reads now, to pick up edits made elsewhere since the dialog opened.
     pub fn select_section(&mut self, section: Section, text: &FileText) -> bool {
@@ -551,7 +574,7 @@ impl Model {
         let dirty = match self.section {
             Section::Theme => self.themes.dirty(),
             Section::Profiles => self.profiles.editor().is_some_and(|e| e.dirty()),
-            Section::Fonts | Section::Clipboard => false,
+            Section::Fonts | Section::Clipboard | Section::Usage => false,
         };
         if dirty {
             self.error = Some("Save or discard the edits first".into());
@@ -566,19 +589,20 @@ impl Model {
             }
             Section::Fonts => self.fonts.reset(),
             Section::Clipboard => self.clipboard.reset(),
+            Section::Usage => self.usage.leave(),
         }
         match section {
             Section::Profiles => self.profiles.reload(&self.config_path, text, None),
             Section::Fonts => self.fonts.reload(text),
             Section::Clipboard => self.clipboard.reload(text),
-            Section::Theme => {}
+            Section::Theme | Section::Usage => {}
         }
         self.section = section;
         // A section's note on the file, if it has one.
         self.error = match section {
             Section::Theme => self.themes.note().cloned(),
             Section::Clipboard => self.clipboard.note().cloned(),
-            Section::Profiles | Section::Fonts => None,
+            Section::Profiles | Section::Fonts | Section::Usage => None,
         };
         true
     }
@@ -648,6 +672,8 @@ impl Model {
             Section::Profiles => self.profiles.enabled(b),
             Section::Fonts => self.fonts.enabled(b),
             Section::Clipboard => self.clipboard.enabled(b),
+            // It shows no button.
+            Section::Usage => false,
         }
     }
 
@@ -695,6 +721,7 @@ impl Model {
             Section::Clipboard => self.clipboard.describe(&self.error, field),
             Section::Profiles => self.profiles.describe(&self.error, field),
             Section::Theme => self.themes.describe(&self.error, field),
+            Section::Usage => self.usage.describe(&self.profiles.profile_names(), field, &self.error),
         }
     }
 }
@@ -802,6 +829,8 @@ impl Btn {
 fn footer_buttons(view: View) -> &'static [Btn] {
     match view {
         View::Fonts | View::Clipboard => &[Btn::Cancel, Btn::Apply],
+        // Read only: escape or the close `X` leaves it.
+        View::Usage => &[],
         View::Theme(ListMode::ConfirmDelete) | View::Profiles(ListMode::ConfirmDelete) => {
             &[Btn::Keep, Btn::ConfirmDelete]
         }
@@ -866,6 +895,11 @@ pub struct SettingsDialog {
     font_previewed: Option<FontPreview>,
     /// The Clipboard section's switches, one handle each.
     clipboard_handles: Vec<(ClipboardField, FocusHandle)>,
+    /// The Usage section's period choice, and what it reports.
+    usage_period: Entity<Select>,
+    _usage_subscription: Subscription,
+    /// The Usage section's scroll position.
+    usage_scroll: ScrollHandle,
     /// The view focus was last placed for.
     placed_for: View,
     /// The focused handle an editor last scrolled into view.
@@ -900,6 +934,7 @@ impl FocusStops for SettingsDialog {
             View::Profiles(ListMode::Editor) => stops.extend(self.profile_field_stops(cx)),
             View::Fonts => stops.extend(self.font_field_stops(cx)),
             View::Clipboard => stops.extend(self.clipboard_field_stops()),
+            View::Usage => stops.extend(self.usage_field_stops(cx)),
             View::Theme(ListMode::ConfirmDelete) | View::Profiles(ListMode::ConfirmDelete) => {}
         }
         stops.extend(footer_buttons(view).iter().filter(|b| self.model.enabled(**b)).map(|b| self.button_handle(*b)));
@@ -923,6 +958,7 @@ impl SettingsDialog {
             list_scroll.scroll_to_item(ix);
         }
         let placed_for = model.view();
+        let (usage_period, _usage_subscription) = usage::period_select(cx);
         Self {
             focus_handle: cx.focus_handle(),
             close_handle: cx.focus_handle(),
@@ -951,6 +987,9 @@ impl SettingsDialog {
             _font_subscriptions: Vec::new(),
             font_previewed: None,
             clipboard_handles: clipboard::CLIPBOARD_FIELDS.iter().map(|&f| (f, cx.focus_handle())).collect(),
+            usage_period,
+            _usage_subscription,
+            usage_scroll: ScrollHandle::new(),
             placed_for,
             scrolled_to: None,
         }
@@ -1029,6 +1068,9 @@ impl SettingsDialog {
         if let Some(field) = self.focused_clipboard_field(window) {
             return Some(field.label());
         }
+        if select_focused(&self.usage_period) {
+            return Some(usage::PERIOD);
+        }
         if self.default_handle.is_focused(window) {
             return Some(profiles::Field::Default.label());
         }
@@ -1073,6 +1115,7 @@ impl SettingsDialog {
             View::Profiles(ListMode::Editor) => self.profile_field_stops(cx),
             View::Fonts => self.font_field_stops(cx),
             View::Clipboard => self.clipboard_field_stops(),
+            View::Usage => self.usage_field_stops(cx),
             View::Theme(ListMode::List | ListMode::ConfirmDelete)
             | View::Profiles(ListMode::List | ListMode::ConfirmDelete) => Vec::new(),
         }
@@ -1093,7 +1136,9 @@ impl SettingsDialog {
     /// Whether a select's menu or a family list is open; it holds focus
     /// while it is.
     fn menu_open(&self, cx: &App) -> bool {
-        self.profile_selects.iter().any(|(_, s)| s.read(cx).is_open()) || self.font_list_open(cx)
+        self.profile_selects.iter().any(|(_, s)| s.read(cx).is_open())
+            || self.font_list_open(cx)
+            || self.usage_period.read(cx).is_open()
     }
 
     /// Moves focus where [`focus_target`] says, once the model changed.
@@ -1134,7 +1179,8 @@ impl SettingsDialog {
             View::Theme(ListMode::Editor | ListMode::ConfirmDelete)
             | View::Profiles(ListMode::Editor | ListMode::ConfirmDelete)
             | View::Fonts
-            | View::Clipboard => {}
+            | View::Clipboard
+            | View::Usage => {}
         }
         cx.notify();
     }
@@ -1278,7 +1324,11 @@ impl SettingsDialog {
         cx: &mut Context<Self>,
     ) {
         let text = config_edit::read_text(self.model.config_path());
+        let before = self.model.section();
         switch(&mut self.model, &text);
+        if before != Section::Usage && self.model.section() == Section::Usage {
+            self.ask_usage(cx);
+        }
         self.changed(window, cx);
     }
 
@@ -1692,6 +1742,7 @@ impl Render for SettingsDialog {
             },
             Section::Fonts => self.render_fonts(cx),
             Section::Clipboard => self.render_clipboard(cx),
+            Section::Usage => self.render_usage(),
         };
         let current = self.model.section();
         // The section list is a vertical tab list: one Tab stop whose
@@ -1962,13 +2013,41 @@ background = "nope"
         assert!(f.next(&mut model, true));
         assert_eq!(model.section(), Section::Clipboard);
         assert!(f.next(&mut model, true));
+        assert_eq!(model.section(), Section::Usage);
+        assert!(f.next(&mut model, true));
         assert_eq!(model.section(), Section::Profiles);
         assert!(f.next(&mut model, false));
-        assert_eq!(model.section(), Section::Clipboard);
+        assert_eq!(model.section(), Section::Usage);
         assert!(f.edge(&mut model, false));
         assert_eq!(model.section(), Section::Profiles);
+        // The spec's "End reaches Usage".
         assert!(f.edge(&mut model, true));
-        assert_eq!(model.section(), Section::Clipboard);
+        assert_eq!(model.section(), Section::Usage);
+    }
+
+    /// The Usage section is a read-only form: enter does nothing, escape
+    /// closes, no button is enabled, and leaving it drops the hosts it
+    /// listed, so a late answer changes nothing (spec "Leave Usage while a
+    /// host answers").
+    #[test]
+    fn the_usage_section_applies_nothing_and_leaving_drops_its_answers() {
+        use crate::server::Host;
+        use usage_model::HostAnswer;
+        let f = File::new(CONFIG);
+        let mut model = f.opened("mine");
+        assert!(f.edge(&mut model, true));
+        assert_eq!((model.view(), model.mode_kind()), (View::Usage, ModeKind::Form));
+        assert_eq!(model.confirm(), Step::Nothing);
+        assert!(BUTTONS.iter().all(|b| !model.enabled(*b)) && footer_buttons(View::Usage).is_empty());
+        let asked = model.usage.ask(vec![(Host::Local, HostAnswer::Waiting)]);
+        assert!(model.describe("Period").starts_with(
+            "--- settings section=Usage mode=form period=\"7 days\" hosts=[\"this machine=waiting\"] rows=[] sum=[] covered=0/1 field=\"Period\""
+        ));
+        assert!(f.section(&mut model, Section::Profiles));
+        assert!(!model.usage.answer(asked, &Host::Local, HostAnswer::NoLedger), "the late answer is dropped");
+        assert!(model.usage.hosts().is_empty());
+        assert!(f.section(&mut model, Section::Usage));
+        assert_eq!(model.cancel(), Step::Close);
     }
 
     #[test]
@@ -2292,7 +2371,7 @@ background = "nope"
         let f = File::new(CONFIG);
         let mut model = f.opened("mine");
         assert_eq!(model.section(), Section::Profiles);
-        assert_eq!(SECTIONS.map(Section::label), ["Profiles", "Theme", "Fonts", "Clipboard"]);
+        assert_eq!(SECTIONS.map(Section::label), ["Profiles", "Theme", "Fonts", "Clipboard", "Usage"]);
         assert!(model.in_list());
         assert!(f.next(&mut model, true));
         assert_eq!(model.section(), Section::Theme);
@@ -2304,11 +2383,14 @@ background = "nope"
         assert!(f.next(&mut model, true));
         assert_eq!(model.section(), Section::Clipboard);
         assert_eq!(model.mode_kind(), ModeKind::Form);
+        assert!(f.next(&mut model, true));
+        assert_eq!(model.section(), Section::Usage);
+        assert_eq!(model.mode_kind(), ModeKind::Form);
         // The spec's "Last section wraps".
         assert!(f.next(&mut model, true));
         assert_eq!(model.section(), Section::Profiles);
         assert!(f.next(&mut model, false));
-        assert_eq!(model.section(), Section::Clipboard);
+        assert_eq!(model.section(), Section::Usage);
         assert_eq!(f.text(), CONFIG);
     }
 

@@ -1139,6 +1139,12 @@ impl ProfilesState {
         self.selected.as_ref()?.find(self.names())
     }
 
+    /// The listed profiles' names: the current profiles, which the Usage
+    /// section's rows are checked against.
+    pub fn profile_names(&self) -> Vec<String> {
+        self.names().map(str::to_string).collect()
+    }
+
     /// The listed profiles.
     #[cfg(test)]
     pub fn entries(&self) -> &[ProfileEntry] {

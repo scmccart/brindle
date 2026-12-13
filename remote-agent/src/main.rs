@@ -13,6 +13,7 @@ mod pty;
 mod server;
 #[cfg(test)]
 mod test_support;
+mod usage;
 
 use std::env;
 use std::process::ExitCode;

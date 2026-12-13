@@ -5,7 +5,11 @@
 //! ([`TabTrigger::badge`](crate::TabTrigger::badge)) or a card header's
 //! title ([`CardHeader::badge`](crate::CardHeader::badge)). An icon badge
 //! ([`Badge::icon`]) is the icon alone in that colour, with no border, and
-//! either kind can carry a tooltip.
+//! either kind can carry a tooltip. [`Badge::outline`] is the reference's
+//! outline badge (Vega's `cn-badge cn-badge-variant-outline`: `h-5 px-2
+//! py-0.5 rounded-4xl`, `text-xs font-medium`, `border-border
+//! text-foreground`), and a badge drawn on its own (a table cell's) is an
+//! element.
 //!
 //! Beside a title it gives way in two steps: the title is cut first, down
 //! to its first [`TITLE_KEEPS`] characters, and only then is a label badge
@@ -18,8 +22,8 @@
 //! owner's to state.
 
 use gpui::{
-    AnyElement, App, Div, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Rems, SharedString,
-    Styled, TextRun, Window, div, font, px, rems,
+    AnyElement, App, Div, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Rems, RenderOnce,
+    SharedString, Styled, TextRun, Window, div, font, px, rems,
 };
 
 use crate::components::tabs::one_line;
@@ -50,23 +54,30 @@ pub enum BadgeContent {
     Icon(Icon),
 }
 
-/// A badge's content, colour and optional tooltip.
-#[derive(Clone, Debug, PartialEq)]
+/// A badge's content, colour (the tokens' when `None`) and optional
+/// tooltip.
+#[derive(Clone, Debug, PartialEq, IntoElement)]
 pub struct Badge {
     content: BadgeContent,
-    color: Hsla,
+    color: Option<Hsla>,
     tooltip: Option<SharedString>,
 }
 
 impl Badge {
     /// A badge reading `label`, its text and border in `color`.
     pub fn new(label: impl Into<SharedString>, color: impl Into<Hsla>) -> Self {
-        Self { content: BadgeContent::Label(label.into()), color: color.into(), tooltip: None }
+        Self { content: BadgeContent::Label(label.into()), color: Some(color.into()), tooltip: None }
+    }
+
+    /// shadcn's outline badge reading `label`: its border in the tokens'
+    /// `border`, its text in their `foreground`.
+    pub fn outline(label: impl Into<SharedString>) -> Self {
+        Self { content: BadgeContent::Label(label.into()), color: None, tooltip: None }
     }
 
     /// A badge that is `icon` alone, drawn in `color`.
     pub fn icon(icon: Icon, color: impl Into<Hsla>) -> Self {
-        Self { content: BadgeContent::Icon(icon), color: color.into(), tooltip: None }
+        Self { content: BadgeContent::Icon(icon), color: Some(color.into()), tooltip: None }
     }
 
     /// A tooltip shown while the pointer rests on the badge.
@@ -79,7 +90,8 @@ impl Badge {
         &self.content
     }
 
-    pub fn color(&self) -> Hsla {
+    /// The owner's colour; `None` for an outline badge in the tokens'.
+    pub fn color(&self) -> Option<Hsla> {
         self.color
     }
 
@@ -92,21 +104,25 @@ impl Badge {
     /// badge keeps its size.
     pub(crate) fn element(self, cx: &App) -> AnyElement {
         let Self { content, color, tooltip } = self;
+        let t = cx.ui_theme();
+        let (border, text) = color.map_or((t.border, t.foreground), |color| (color, color));
         let element = match content {
             BadgeContent::Label(label) => {
                 let mut element = div();
                 element.style().flex_shrink = Some(BADGE_SHRINK);
+                let element = element.flex().min_w_0().overflow_hidden().items_center();
+                let element = match color {
+                    // The reference's outline badge: `h-5 px-2 py-0.5
+                    // rounded-4xl` (a pill).
+                    None => element.h(rems(1.25)).px(rems(0.5)).py(rems(0.125)).rounded_full(),
+                    // The compact badge beside a title, which keeps a 28px
+                    // header and a 30px face from growing.
+                    Some(_) => element.px(rems(0.375)).py(px(1.)).rounded(t.radius_md()),
+                };
                 element
-                    .flex()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .items_center()
-                    .px(rems(0.375))
-                    .py(px(1.))
-                    .rounded(cx.ui_theme().radius_md())
                     .border_1()
-                    .border_color(color)
-                    .text_color(color)
+                    .border_color(border)
+                    .text_color(text)
                     .text_size(rems(0.75))
                     .line_height(rems(1.))
                     .font_weight(FontWeight::MEDIUM)
@@ -116,7 +132,7 @@ impl Badge {
                 .flex()
                 .flex_none()
                 .items_center()
-                .child(icon.size(BADGE_ICON_SIZE).color(color).min_stroke(LEGIBLE_ICON_STROKE)),
+                .child(icon.size(BADGE_ICON_SIZE).color(text).min_stroke(LEGIBLE_ICON_STROKE)),
         };
         // Drawn in the theme scope the badge is drawn in, if any.
         let scope = cx.scoped_theme();
@@ -128,6 +144,13 @@ impl Badge {
                 .into_any_element(),
             None => element.into_any_element(),
         }
+    }
+}
+
+/// A badge drawn on its own, at its own width.
+impl RenderOnce for Badge {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        div().flex().flex_none().max_w_full().child(self.element(cx))
     }
 }
 
@@ -208,11 +231,14 @@ mod tests {
     fn a_badge_keeps_its_content_colour_and_tooltip() {
         let badge = Badge::new("web", gpui::red());
         assert_eq!(badge.content(), &BadgeContent::Label("web".into()));
-        assert_eq!(badge.color(), gpui::red());
+        assert_eq!(badge.color(), Some(gpui::red()));
         assert_eq!(badge.tooltip_text(), None);
         let warning = Badge::icon(Icon::TriangleAlert, gpui::yellow()).tooltip("Running as root");
         assert_eq!(warning.content(), &BadgeContent::Icon(Icon::TriangleAlert));
-        assert_eq!(warning.color(), gpui::yellow());
+        assert_eq!(warning.color(), Some(gpui::yellow()));
+        // The outline badge takes the tokens' colours.
+        let outline = Badge::outline("No current profile");
+        assert_eq!((outline.content(), outline.color()), (&BadgeContent::Label("No current profile".into()), None));
         assert_eq!(warning.tooltip_text().map(|text| text.as_ref()), Some("Running as root"));
     }
 }

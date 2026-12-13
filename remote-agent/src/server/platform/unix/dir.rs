@@ -2,7 +2,12 @@
 //! `$XDG_RUNTIME_DIR/brindle`, else `~/.cache/brindle/run`, created with
 //! mode 0700. An existing directory is used only when it belongs to this
 //! user and no one else can enter it.
+//!
+//! The state directory (OpenSpec change `agents-usage-ledger`, design
+//! decision 2), for what outlives a reboot: `$XDG_STATE_HOME/brindle`, else
+//! `~/.local/state/brindle`.
 
+use std::ffi::OsString;
 use std::fs::{self, DirBuilder};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
@@ -19,6 +24,23 @@ pub fn resolve_from_env() -> io::Result<PathBuf> {
         std::env::var_os("XDG_RUNTIME_DIR"),
         crate::pty::home_dir(&Default::default()),
     )
+}
+
+/// Where this user's durable state goes, without creating it:
+/// `$XDG_STATE_HOME/brindle`, else `brindle` in the home directory's
+/// `.local/state`; `None` with neither.
+pub fn state_directory() -> Option<PathBuf> {
+    state_directory_from(std::env::var_os("XDG_STATE_HOME"), super::files::home_directory())
+}
+
+/// [`state_directory`] from the variable's value and the home directory.
+/// An empty or relative `XDG_STATE_HOME` is ignored, as the XDG base
+/// directory specification says.
+fn state_directory_from(state_home: Option<OsString>, home: Option<PathBuf>) -> Option<PathBuf> {
+    match state_home.map(PathBuf::from).filter(|dir| dir.is_absolute()) {
+        Some(dir) => Some(dir.join("brindle")),
+        None => home.map(|home| home.join(".local/state/brindle")),
+    }
 }
 
 pub(super) fn own_uid() -> u32 {
@@ -96,6 +118,29 @@ mod tests {
 
     use super::*;
     use crate::server::dir::tests::TempDir;
+
+    #[test]
+    fn the_state_directory_is_xdg_state_home_else_the_home_directorys() {
+        let home = Some(PathBuf::from("/home/u"));
+        assert_eq!(
+            state_directory_from(Some("/var/state".into()), home.clone()),
+            Some(PathBuf::from("/var/state/brindle"))
+        );
+        assert_eq!(state_directory_from(None, home.clone()), Some(PathBuf::from("/home/u/.local/state/brindle")));
+        // Empty or relative is as unset.
+        assert_eq!(
+            state_directory_from(Some("".into()), home.clone()),
+            Some(PathBuf::from("/home/u/.local/state/brindle"))
+        );
+        assert_eq!(
+            state_directory_from(Some("state".into()), home),
+            Some(PathBuf::from("/home/u/.local/state/brindle"))
+        );
+        assert_eq!(state_directory_from(Some("/var/state".into()), None), Some(PathBuf::from("/var/state/brindle")));
+        assert_eq!(state_directory_from(None, None), None);
+        // This process's own is absolute, whatever its variables.
+        assert!(state_directory().is_none_or(|dir| dir.is_absolute() && dir.ends_with("brindle")));
+    }
 
     #[test]
     fn a_new_directory_is_user_only() {

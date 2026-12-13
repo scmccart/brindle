@@ -48,7 +48,8 @@
 //! |   68 | `AGENT_RETRY`   | client → core | `req, session, entry` (protocol 4)                             |
 //! |   69 | `AGENT_CLEAR`   | client → core | `req, session, command, args, env, terminals?, suggestions?` (protocol 4) |
 //! |   77 | `AGENT_REPLY`   | client → core | `req, session, entry, reply` (protocol 4)                      |
-//! |   32 | `WELCOME`      | core → client | `protocol, core_version, core_build, pid, holder_protocols, find_files?, find_dirs?, clear?` |
+//! |   78 | `USAGE`         | client → core | `req, since?` (protocol 4)                                     |
+//! |   32 | `WELCOME`      | core → client | `protocol, core_version, core_build, pid, holder_protocols, find_files?, find_dirs?, clear?, usage?` |
 //! |   33 | `ERROR`         | core → client | `req?, session?, message`                                      |
 //! |   34 | `SPAWNED`       | core → client | `req, session, pid, key?`                                      |
 //! |   35 | `EXIT`          | core → client | `session, code?`                                               |
@@ -63,6 +64,7 @@
 //! |   44 | `ATTACHMENT`    | core → client | session, req, id, offset, total, bytes (binary; protocol 4)    |
 //! |   45 | `AGENT_CONVERSATIONS` | core → client | `req, session, conversations: [{id, title?, updated?}], next?` (protocol 4) |
 //! |   46 | `AGENT_FILES`   | core → client | `req, session, query, paths, partial?` (protocol 4)            |
+//! |   49 | `USAGE_LEDGER`  | core → client | `req, rows, limits, conversations, more?, kept_aside?, unsaved?` (protocol 4) |
 //!
 //! The two directions share one number space: clients' messages are below
 //! 32 and from 64, the core's from 32 to 63.
@@ -280,6 +282,21 @@
 //!   or the agent can't take answers; only the client that has the session
 //!   attached may send it. `WELCOME` gains no flag: Brindle and its core
 //!   are always the same build's.
+//! - Usage (OpenSpec change `agents-usage-ledger`, its design decision 11,
+//!   amending protocol 4 in place before it shipped): a core that keeps a
+//!   usage ledger says so with `WELCOME`'s `usage`, set only on a
+//!   connection that negotiated 4, and a client sends `USAGE` only to such
+//!   a core. `USAGE` → `USAGE_LEDGER` or `ERROR` asks, with no session, for
+//!   the ledger's totals since UTC day `since` (days since 1970-01-01), or
+//!   for all time without it: `rows` ([`UsageRow`]) by profile, agent and
+//!   model, sorted so, at most [`MAX_USAGE_ROWS`], with `more` giving how
+//!   many were left out and their summed figures; `limits`
+//!   ([`UsageLimits`]), the last limits each profile's agent reported, as it
+//!   sent them; `conversations`, how many the ledger counted; `kept_aside`,
+//!   the name an unreadable ledger file was kept under; and `unsaved`, why
+//!   the ledger couldn't be saved. A figure no agent reported is left out
+//!   ([`UsageFigures`]), never zero, and a cost is per currency. `ERROR`
+//!   answers a host with no ledger (no folder to keep it in).
 //!
 //! A client below 4 isn't shown agent sessions, and is refused an `ATTACH`
 //! of one with an `ERROR` naming the session. Nothing else differs from
@@ -368,6 +385,9 @@ pub const MSG_AGENT_CLEAR: u8 = 69;
 /// Protocol 4 (`agents-form-elicitation`): the first client number free
 /// after the designed changes' claims (70 to 76).
 pub const MSG_AGENT_REPLY: u8 = 77;
+/// Protocol 4 (`agents-usage-ledger`), sent only to a core whose `WELCOME`
+/// has `usage`.
+pub const MSG_USAGE: u8 = 78;
 pub const MSG_WELCOME: u8 = 32;
 pub const MSG_ERROR: u8 = 33;
 pub const MSG_SPAWNED: u8 = 34;
@@ -391,6 +411,9 @@ pub const MSG_AGENT_CONVERSATIONS: u8 = 45;
 pub const MSG_AGENT_FILES: u8 = 46;
 /// Protocol 4 (`agents-directory-picker`).
 pub const MSG_DIRS: u8 = 47;
+/// Protocol 4 (`agents-usage-ledger`): the first core number free after
+/// `agents-air-session-management`'s claim (48).
+pub const MSG_USAGE_LEDGER: u8 = 49;
 
 /// Bytes for one session: input from the client, output from the core.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -447,6 +470,11 @@ pub struct Welcome {
     /// `agents-clear-rename`); set only on a connection that negotiated 4.
     #[serde(default, skip_serializing_if = "is_false")]
     pub clear: bool,
+    /// The core keeps a usage ledger and takes `USAGE` (protocol 4,
+    /// OpenSpec change `agents-usage-ledger`); set only on a connection
+    /// that negotiated 4.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub usage: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1344,6 +1372,114 @@ pub struct DirCompletion {
     pub partial: bool,
 }
 
+/// The most rows a `USAGE_LEDGER` holds; past it, `more` sums the rest.
+pub const MAX_USAGE_ROWS: usize = 2048;
+
+/// `USAGE` (protocol 4, OpenSpec change `agents-usage-ledger`, decision
+/// 11): the ledger's totals since UTC day `since` (days since 1970-01-01),
+/// or for all time without it, answered by `USAGE_LEDGER` or `ERROR`. Sent
+/// only to a core whose `WELCOME` has `usage`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Usage {
+    pub req: RequestId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<u32>,
+}
+
+/// `USAGE_LEDGER` (protocol 4, `agents-usage-ledger`): the answer to a
+/// `USAGE`. `rows` are sorted by profile, agent and model, at most
+/// [`MAX_USAGE_ROWS`]; `more` counts and sums the rows left out, so the sum
+/// stays whole. `kept_aside` names the file an unreadable ledger was kept
+/// under, and `unsaved` says why the ledger couldn't be saved.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageLedger {
+    pub req: RequestId,
+    #[serde(default)]
+    pub rows: Vec<UsageRow>,
+    #[serde(default)]
+    pub limits: Vec<UsageLimits>,
+    /// How many conversations the ledger counted.
+    #[serde(default)]
+    pub conversations: u32,
+    /// Boxed, so `ToClient` stays small.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub more: Option<Box<UsageMore>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_aside: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsaved: Option<String>,
+}
+
+/// One profile's agent and model in a `USAGE_LEDGER`: `profile` as the
+/// client named it when the conversation started, `agent` the agent's
+/// name (`agentInfo.name`, empty when it sent none) and `title` its
+/// display name, and `model` the model the figures name.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageRow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub agent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub figures: UsageFigures,
+}
+
+/// The rows a `USAGE_LEDGER` left out: how many, and their figures summed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageMore {
+    pub rows: u32,
+    #[serde(default)]
+    pub figures: UsageFigures,
+}
+
+/// The figures of a ledger row, each left out when no agent reported it
+/// (absent is not zero). AI credits are Copilot's nano-AIU, premium
+/// requests thousandths, and `cost` one whole nano amount per currency,
+/// never summed across them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageFigures {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requests: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turns: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credits_nano: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub premium_milli: Option<u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cost: BTreeMap<String, u64>,
+}
+
+/// The last limits a profile's agent reported, as it sent them: `source`
+/// says whose shape `value` has (`claude` for Claude's `_claude/rateLimit`,
+/// `codex` for Codex's `rate_limits`), and `reported_at` is when, in unix
+/// seconds. The ledger never computes a share, a reset or a balance.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageLimits {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub agent: String,
+    pub source: String,
+    pub reported_at: u64,
+    #[serde(default)]
+    pub value: serde_json::Value,
+}
+
 /// `AGENT_PERMISSION` (protocol 4): the answer to the permission request in
 /// entry `entry`, the option chosen, or none to answer it cancelled.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1738,6 +1874,8 @@ pub enum ToCore {
     AgentClear(AgentClear),
     /// Protocol 4: answer a question the agent asked.
     AgentReply(AgentReply),
+    /// Protocol 4, to a core that offers it: read the usage ledger.
+    Usage(Usage),
 }
 
 impl ToCore {
@@ -1780,6 +1918,7 @@ impl ToCore {
             Self::AgentRetry(m) => wire::json(MSG_AGENT_RETRY, m),
             Self::AgentClear(m) => wire::json(MSG_AGENT_CLEAR, m),
             Self::AgentReply(m) => wire::json(MSG_AGENT_REPLY, m),
+            Self::Usage(m) => wire::json(MSG_USAGE, m),
         }
     }
 
@@ -1834,6 +1973,7 @@ impl ToCore {
             MSG_AGENT_RETRY => Self::AgentRetry(wire::from_json("AGENT_RETRY", frame)?),
             MSG_AGENT_CLEAR => Self::AgentClear(wire::from_json("AGENT_CLEAR", frame)?),
             MSG_AGENT_REPLY => Self::AgentReply(wire::from_json("AGENT_REPLY", frame)?),
+            MSG_USAGE => Self::Usage(wire::from_json("USAGE", frame)?),
             other => return Err(wire::unknown_type("client-to-core", other)),
         })
     }
@@ -1868,6 +2008,8 @@ pub enum ToClient {
     AgentFiles(AgentFiles),
     /// Protocol 4: the answer to a `FIND_DIRS`.
     Dirs(Dirs),
+    /// Protocol 4: the answer to a `USAGE`.
+    UsageLedger(UsageLedger),
 }
 
 impl ToClient {
@@ -1898,6 +2040,7 @@ impl ToClient {
             Self::Attachment(m) => m.encode(),
             Self::AgentFiles(m) => wire::json(MSG_AGENT_FILES, m),
             Self::Dirs(m) => wire::json(MSG_DIRS, m),
+            Self::UsageLedger(m) => wire::json(MSG_USAGE_LEDGER, m),
         }
     }
 
@@ -1930,6 +2073,7 @@ impl ToClient {
             MSG_ATTACHMENT => Self::Attachment(AttachmentPiece::decode(frame)?),
             MSG_AGENT_FILES => Self::AgentFiles(wire::from_json("AGENT_FILES", frame)?),
             MSG_DIRS => Self::Dirs(wire::from_json("DIRS", frame)?),
+            MSG_USAGE_LEDGER => Self::UsageLedger(wire::from_json("USAGE_LEDGER", frame)?),
             other => return Err(wire::unknown_type("core-to-client", other)),
         })
     }
@@ -2286,7 +2430,53 @@ pub(crate) mod samples {
                 },
             }),
             ToCore::AgentReply(AgentReply { req: 35, session: 9, entry: 6, reply: Reply::Skip }),
+            ToCore::Usage(Usage { req: 36, since: Some(20_430) }),
+            ToCore::Usage(Usage { req: 37, since: None }),
         ]
+    }
+
+    /// A `USAGE_LEDGER` with every field (`agents-usage-ledger`).
+    pub fn usage_ledger() -> UsageLedger {
+        UsageLedger {
+            req: 36,
+            rows: vec![
+                UsageRow {
+                    profile: Some("Claude".into()),
+                    agent: "@agentclientprotocol/claude-agent-acp".into(),
+                    title: Some("Claude Agent".into()),
+                    model: Some("claude-sonnet-5-5".into()),
+                    figures: UsageFigures {
+                        input: Some(1200),
+                        output: Some(80),
+                        cache_read: Some(11_008),
+                        turns: Some(1),
+                        cost: BTreeMap::from([("USD".into(), 9_030_000)]),
+                        ..Default::default()
+                    },
+                },
+                UsageRow {
+                    profile: None,
+                    agent: String::new(),
+                    title: None,
+                    model: None,
+                    figures: UsageFigures { turns: Some(0), ..Default::default() },
+                },
+            ],
+            limits: vec![UsageLimits {
+                profile: Some("Claude".into()),
+                agent: "@agentclientprotocol/claude-agent-acp".into(),
+                source: "claude".into(),
+                reported_at: 1_765_000_000,
+                value: serde_json::json!({"rateLimitType": "five_hour", "resetsAt": 1_765_010_000, "utilization": 0.42}),
+            }],
+            conversations: 3,
+            more: Some(Box::new(UsageMore {
+                rows: 2,
+                figures: UsageFigures { credits_nano: Some(1_250_000_000), premium_milli: Some(3000), ..Default::default() },
+            })),
+            kept_aside: Some("usage-ledger-1f2e.unread-1765000000.json".into()),
+            unsaved: Some("No space left on device (os error 28)".into()),
+        }
     }
 
     pub fn to_client() -> Vec<ToClient> {
@@ -2300,6 +2490,7 @@ pub(crate) mod samples {
                 find_files: false,
                 find_dirs: false,
                 clear: false,
+                usage: false,
             }),
             ToClient::Welcome(Welcome {
                 protocol: 4,
@@ -2310,6 +2501,7 @@ pub(crate) mod samples {
                 find_files: true,
                 find_dirs: true,
                 clear: true,
+                usage: true,
             }),
             ToClient::Error(ErrorMessage {
                 req: Some(2),
@@ -2516,6 +2708,8 @@ pub(crate) mod samples {
                 name: None,
                 cwd: None,
             }),
+            ToClient::UsageLedger(usage_ledger()),
+            ToClient::UsageLedger(UsageLedger { req: 37, ..Default::default() }),
         ]
     }
 }
@@ -2545,6 +2739,7 @@ mod tests {
         for expected in (MSG_DATA..=MSG_AGENT_UPLOAD_END)
             .filter(|kind| *kind != 25)
             .chain([MSG_AGENT_LIST, MSG_AGENT_CHOOSE, MSG_AGENT_FIND_FILES, MSG_AGENT_DISMISS_PLAN, MSG_FIND_DIRS])
+            .chain([MSG_AGENT_RETRY, MSG_AGENT_CLEAR, MSG_AGENT_REPLY, MSG_USAGE])
         {
             assert!(types.contains(&expected), "no sample of type {expected}");
         }
@@ -2559,7 +2754,8 @@ mod tests {
             assert_eq!(&ToClient::decode(&frame).unwrap(), message);
         }
         assert!(types.contains(&MSG_DATA));
-        for expected in MSG_WELCOME..=MSG_DIRS {
+        // 48 is claimed by `agents-air-session-management`.
+        for expected in (MSG_WELCOME..=MSG_DIRS).chain([MSG_USAGE_LEDGER]) {
             assert!(types.contains(&expected), "no sample of type {expected}");
         }
     }
@@ -2782,7 +2978,7 @@ mod tests {
 
     #[test]
     fn unknown_and_wrong_direction_types_are_invalid_data() {
-        for msg_type in [0, 23, 25, 30, MSG_WELCOME, MSG_OK, MSG_PROCESS, MSG_TRANSCRIPT, 43, MSG_ATTACHMENT, 45, 46, 63, 66, 255] {
+        for msg_type in [0, 23, 25, 30, MSG_WELCOME, MSG_OK, MSG_PROCESS, MSG_TRANSCRIPT, 43, MSG_ATTACHMENT, 45, 46, MSG_USAGE_LEDGER, 63, 66, 255] {
             let frame = Frame::new(msg_type, b"{}".to_vec()).unwrap();
             let error = ToCore::decode(&frame).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::InvalidData);
@@ -2806,11 +3002,60 @@ mod tests {
             MSG_AGENT_FIND_FILES,
             MSG_AGENT_DISMISS_PLAN,
             MSG_FIND_DIRS,
+            MSG_USAGE,
             43,
             255,
         ] {
             let frame = Frame::new(msg_type, b"{}".to_vec()).unwrap();
             assert!(ToClient::decode(&frame).is_err());
+        }
+    }
+
+    /// `agents-usage-ledger` decision 11: absent figures and fields are
+    /// left out, a cost is a map of currency to nano amount, and `since` is
+    /// optional.
+    #[test]
+    fn usage_messages_use_the_documented_field_names() {
+        assert_eq!(ToCore::Usage(Usage { req: 3, since: None }).encode().unwrap().payload, br#"{"req":3}"#);
+        assert_eq!(
+            ToCore::Usage(Usage { req: 3, since: Some(20_430) }).encode().unwrap().payload,
+            br#"{"req":3,"since":20430}"#
+        );
+        assert_eq!(
+            ToClient::UsageLedger(UsageLedger { req: 3, ..Default::default() }).encode().unwrap().payload,
+            br#"{"req":3,"rows":[],"limits":[],"conversations":0}"#
+        );
+        let row = UsageLedger {
+            req: 4,
+            rows: vec![UsageRow {
+                profile: Some("Codex".into()),
+                agent: "codex-acp".into(),
+                title: None,
+                model: None,
+                figures: UsageFigures {
+                    input: Some(0),
+                    turns: Some(2),
+                    cost: BTreeMap::from([("USD".into(), 5), ("EUR".into(), 7)]),
+                    ..Default::default()
+                },
+            }],
+            conversations: 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            ToClient::UsageLedger(row.clone()).encode().unwrap().payload,
+            br#"{"req":4,"rows":[{"profile":"Codex","agent":"codex-acp","figures":{"input":0,"turns":2,"cost":{"EUR":7,"USD":5}}}],"limits":[],"conversations":1}"#
+        );
+        // Everything but `req` may be left out by the core.
+        let bare = Frame::new(MSG_USAGE_LEDGER, br#"{"req":4}"#.to_vec()).unwrap();
+        assert_eq!(ToClient::decode(&bare).unwrap(), ToClient::UsageLedger(UsageLedger { req: 4, ..Default::default() }));
+        for payload in [&br#"{}"#[..], br#"{"req":4,"rows":[{"figures":{"input":-1}}]}"#, br#"{"req":4,"limits":[{"agent":"a"}]}"#] {
+            let frame = Frame::new(MSG_USAGE_LEDGER, payload.to_vec()).unwrap();
+            assert!(ToClient::decode(&frame).is_err(), "{}", String::from_utf8_lossy(payload));
+        }
+        for payload in [&br#"{}"#[..], br#"{"req":3,"since":-1}"#, br#"{"req":3,"since":"20430"}"#] {
+            let frame = Frame::new(MSG_USAGE, payload.to_vec()).unwrap();
+            assert!(ToCore::decode(&frame).is_err(), "{}", String::from_utf8_lossy(payload));
         }
     }
 
@@ -3248,6 +3493,7 @@ mod tests {
             find_files,
             find_dirs: false,
             clear: false,
+            usage: false,
         };
         assert_eq!(
             ToClient::Welcome(welcome(false)).encode().unwrap().payload,
@@ -3291,6 +3537,12 @@ mod tests {
             let frame = Frame::new(MSG_AGENT_CLEAR, payload.to_vec()).unwrap();
             assert!(ToCore::decode(&frame).is_err());
         }
+        // `usage` (`agents-usage-ledger`) is left out when false.
+        let ledgered = ToClient::Welcome(Welcome { usage: true, ..welcome(false) }).encode().unwrap();
+        assert_eq!(
+            ledgered.payload,
+            br#"{"protocol":4,"core_version":"0.4.0","core_build":"b","pid":1,"holder_protocols":[3],"usage":true}"#
+        );
         // A query left out is empty; the ids are required.
         let frame = Frame::new(MSG_AGENT_FIND_FILES, br#"{"req":4,"session":5}"#.to_vec()).unwrap();
         assert_eq!(

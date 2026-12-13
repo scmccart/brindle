@@ -193,7 +193,11 @@ rule, not a convenience.
       ellipsis once the title beside it is down to what it keeps.
       `Badge::icon(Icon::TriangleAlert, color)` is an icon alone (16px, a
       2px stroke) in that colour, with no box, and isn't cut. Either takes a
-      `tooltip(text)`.
+      `tooltip(text)`. `Badge::outline(label)` is the reference's outline
+      badge (Vega's `h-5 px-2 py-0.5 rounded-4xl`, a pill) in the tokens'
+      colours (`border-border text-foreground`), and a
+      badge is an element of its own where no trigger or header places it
+      (a table cell).
     - `Separator` (`Separator::horizontal()` / `vertical()`): a one-pixel
       rule in the border colour that takes no focus and no pointer events.
     - `Kbd` (`Kbd::new("ctrl-shift-t")`): keycaps from a keymap string, one
@@ -213,7 +217,9 @@ rule, not a convenience.
       optional `edge_bar` (an `EdgeBar`, as a tab trigger's) along its
       bottom edge, above the line, and an optional `badge` after the title
       (cut as on a tab trigger; the actions then keep to the end through an
-      auto margin). The slot's
+      auto margin). `description(CardDescription::new(text))` puts
+      shadcn's muted `text-sm` description under that row, wrapping, and
+      the header grows to hold it. The slot's
       text colour is the muted one, which a `Button` takes only when given
       it (`text_color`), since a button sets its own. It is a stateful element, so the owner gives it handlers
       (a press, `on_context_menu`); `Card::on_header_bounds` reports where it
@@ -702,6 +708,22 @@ rule, not a convenience.
     track on `muted`, its indicator in `primary` filling the owner's share
     from the start, clamped to the track (`progress_share`); a progress
     indicator node reading the share as 0 to 100.
+  - `table::Table` (`components/table.rs`, shadcn's Table, gap G30 of
+    `agents-usage-ledger`, `Table::new(id, name)`): `TableHeader`,
+    `TableBody` and `TableFooter` of `TableRow`s keyed by their item,
+    each of `TableHead` and `TableCell` cells (a cell's text, then the
+    owner's elements after it, `.align(ColumnAlign)` for a number's
+    column), and a `TableCaption`. `text-sm`; a `border-b` line under
+    every row but the body's last and the footer's last (`row_look`); a
+    row on `muted/50` under the pointer; the footer on `muted/50` with a
+    line over it, `font-medium`; head cells `h-10 px-2 font-medium`, body
+    cells `p-2`; the caption muted `text-sm` `mt-4` under it, centred.
+    Columns are equal-width, as many as the widest row's cells
+    (`table_columns`), a shorter row padded. A `table` node named by the
+    owner and described by the caption, with its row and column counts; a
+    `row` node per row at its index; a `columnheader` or `cell` node per
+    cell, named by its text or `.name(..)`, at its row and column. Named
+    from `brindle_ui::table`: the top-level `Table` is Response's.
   - `HoverCard` and `HoverCardState` (`components/hover_card.rs`,
     shadcn's Hover Card): the card, drawn above its trigger and
     end-aligned (`side="top"`, `align="end"`, 4px away) on the popover's
@@ -1204,15 +1226,16 @@ content below it. The differences, mostly what a terminal pane needs:
   cells and a shadow would fall on the neighbour.
 - **Compact and flush.** shadcn's card is `py-6 gap-6` with `px-6`
   sections; here the content has no padding at all and the header is one
-  28px `text-xs` row (`pl-2.5 pr-0.5 gap-1.5`). Reason: the content is a
+  28px `text-xs` row (`pl-2.5 pr-0.5 gap-1.5`), with a description, when
+  given, under it (`pr-2.5 pb-2.5` round it). Reason: the content is a
   terminal, whose own padding is the inset.
 - **The header always has a border line under it.** shadcn draws one only
   with `.border-b` on the header. Reason: the header and a terminal's
   first row would otherwise run together.
-- **No `CardDescription`, `CardFooter` or separate `CardTitle`/
-  `CardContent`.** The title is a `CardHeader` property, laid out with
-  plain truncation (one line, ellipsis), and the content is the card's
-  children. Missing features nothing needs yet.
+- **No `CardFooter` or separate `CardTitle`.** The title is a
+  `CardHeader` property, laid out with plain truncation (one line,
+  ellipsis), and the content is the card's children (`CardContent` for
+  shadcn's padded content). Missing features nothing needs yet.
 - **A leading adornment** (an addition): before the title, a status dot.
 - **An edge bar** (an addition): `CardHeader::edge_bar`, the tab trigger's
   `EdgeBar` along the header's bottom edge, above its line, taking no room.
@@ -1302,6 +1325,12 @@ forces it), an *approved gap* (naming the change and gap id), or a
 - **Table columns are equal-width** (a browser sizes them to their
   content), and cells wrap; gpui 0.3.0 has no table layout (its grid sizes
   columns to content, not adopted yet).
+- **`table::Table`'s columns are equal-width and its cells wrap**, as
+  Response's tables: the reference keeps a cell on one line
+  (`whitespace-nowrap`) in a container that scrolls sideways, and gpui
+  0.3.0 has no table layout to size columns to their content, so a long
+  cell wraps rather than pushing past the table; a head cell is at least
+  `h-10` rather than exactly.
 - **A trace line's in-progress plan step is lucide `circle-dot`**, a still
   shape: icons are strokes, and the owner's clock moves only spinners and
   shimmers.
@@ -1366,6 +1395,11 @@ forces it), an *approved gap* (naming the change and gap id), or a
   format as the placeholder (`YYYY-MM-DD`, `YYYY-MM-DDThh:mm:ssZ`) and the
   format check, rather than shadcn's Date Picker (a Calendar in a Popover,
   which `brindle-ui` lacks).
+- **G30, a table** (`agents-usage-ledger`, approved by the user
+  2026-12-13): `brindle-ui` had no Table, and the settings dialog's Usage
+  section compares nine figures across hosts, profiles and models, which
+  rows of `Item`s read poorly; `table::Table` follows shadcn's Table, with
+  the constraints listed above.
 
 *Defects* (to be fixed by `agents-ui-ai-elements`, its task named):
 
@@ -1519,7 +1553,8 @@ id and a role; everything else is layout.
   AccessKit's in one match, and a `Semantics` value (role, name,
   description, error, `Value::Text { text, placeholder }` or
   `Value::Range`, selected, expanded, checked, required, place in its
-  set, orientation, active descendant). gpui 0.3.0 has no setter for
+  set, a table's counts or a row's or cell's place in it (`TablePlace`),
+  orientation, active descendant). gpui 0.3.0 has no setter for
   AccessKit's `required`, `invalid` or error message, so the applier
   reads them in the description (`spoken_description`), each part after
   a full stop and in this order: `Required` for a required control, then
@@ -1691,7 +1726,9 @@ in an agent's bubble with every block kind (headings, every inline style,
 links with and without tooltips, nested numbered and bulleted lists, task
 marks, a quote, a labelled and an unlabelled code block, a rule, a table
 with each alignment and a short row, an image's text) beside a code block
-on its own, and under it a table drawn in three pieces.
+on its own, and under it a table drawn in three pieces; and a
+`table::Table` (G30) with a header, a body row holding an outline badge,
+a short row, a footer and a caption.
 
 `--check` drives the scenarios of the `ui-components` spec (the Verify
 clauses of the change's tasks 4.x and 5.1–5.7) and prints one `ok NAME`,

@@ -76,6 +76,16 @@ pub fn create(file: &Path) -> io::Result<()> {
     OpenOptions::new().write(true).create_new(true).open(file).map(drop)
 }
 
+/// Writes `bytes` to `file`, which must not exist yet (a link there is
+/// refused, never followed), with its directory's private DACL, and
+/// flushed to disk: the usage ledger's temporary file (OpenSpec change
+/// `agents-usage-ledger`).
+pub fn write_new(file: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut out = OpenOptions::new().write(true).create_new(true).open(file)?;
+    out.write_all(bytes)?;
+    out.sync_all()
+}
+
 /// Appends `bytes` to an upload's `file`, refusing a link or a file that
 /// isn't there.
 pub fn append(file: &Path, bytes: &[u8]) -> io::Result<()> {
