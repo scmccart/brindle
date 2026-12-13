@@ -170,6 +170,24 @@ pub struct State {
     pub selected: Option<bool>,
     pub expanded: Option<bool>,
     pub checked: Option<Checked>,
+    /// A form control that needs an answer (`aria-required`). gpui 0.3.0
+    /// has no setter for AccessKit's `required`, so the applier reads it in
+    /// the description ([`spoken_description`]).
+    pub required: Option<bool>,
+}
+
+/// What a required control's description starts with.
+pub const REQUIRED: &str = "Required";
+
+/// The description a node is given: its own, after [`REQUIRED`] when its
+/// state says it is required. gpui 0.3.0 can't set AccessKit's `required`,
+/// so a screen reader hears it read after the name, role and value.
+pub fn spoken_description(s: &Semantics) -> Option<SharedString> {
+    match (s.state.required, &s.description) {
+        (Some(true), Some(description)) => Some(format!("{REQUIRED}. {description}").into()),
+        (Some(true), None) => Some(REQUIRED.into()),
+        (Some(false) | None, description) => description.clone(),
+    }
 }
 
 /// A range's value, `min <= now <= max` ([`Range::new`] clamps `now`).
@@ -322,6 +340,12 @@ impl Semantics {
         self
     }
 
+    /// Whether the control needs an answer ([`State::required`]).
+    pub fn required(mut self, required: bool) -> Self {
+        self.state.required = Some(required);
+        self
+    }
+
     pub fn set(mut self, set: Option<SetPosition>) -> Self {
         self.set = set;
         self
@@ -382,8 +406,8 @@ pub trait Semantic: StatefulInteractiveElement + Sized {
         if let Some(name) = &s.name {
             element = element.aria_label(name.clone());
         }
-        if let Some(description) = &s.description {
-            element = element.aria_description(description.clone());
+        if let Some(description) = spoken_description(s) {
+            element = element.aria_description(description);
         }
         match &s.value {
             Some(Value::Text { text, placeholder }) => {
@@ -514,10 +538,23 @@ mod tests {
         assert_eq!(s.name.as_deref(), Some("build"));
         // An empty description is none.
         assert_eq!(s.description, None);
-        assert_eq!(s.state, State { selected: Some(true), expanded: None, checked: None });
+        assert_eq!(s.state, State { selected: Some(true), expanded: None, checked: None, required: None });
         assert_eq!(s.set, SetPosition::new(2, 3));
         let s = Semantics::new(Role::Switch).checked(true);
         assert_eq!(s.state.checked, Some(Checked::On));
         assert_eq!(Checked::from(false), Checked::Off);
+    }
+
+    /// A required control's description starts `Required`, its own after
+    /// it; one not required, or saying nothing, keeps its own.
+    #[test]
+    fn a_required_control_says_so_in_its_description() {
+        let input = Semantics::new(Role::TextInput).name("Name");
+        assert_eq!(spoken_description(&input.clone().required(true)).as_deref(), Some("Required"));
+        assert_eq!(spoken_description(&input.clone().required(true).description("Your full name")).as_deref(), Some("Required. Your full name"));
+        assert_eq!(spoken_description(&input.clone().required(false).description("Your full name")).as_deref(), Some("Your full name"));
+        assert_eq!(spoken_description(&input.clone().required(false)), None);
+        assert_eq!(spoken_description(&input), None);
+        assert_eq!(input.required(true).state.required, Some(true));
     }
 }

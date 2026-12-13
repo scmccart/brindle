@@ -37,12 +37,20 @@ pub struct FieldSet {
     id: ElementId,
     name: Option<SharedString>,
     choices: bool,
+    required: bool,
     children: Vec<AnyElement>,
 }
 
 impl FieldSet {
     pub fn new(id: impl Into<ElementId>) -> Self {
-        Self { id: id.into(), name: None, choices: false, children: Vec::new() }
+        Self { id: id.into(), name: None, choices: false, required: false, children: Vec::new() }
+    }
+
+    /// A named set its form needs answered (a required checkbox group):
+    /// read as required to assistive technology. Nothing is drawn for it.
+    pub fn required(mut self, required: bool) -> Self {
+        self.required = required;
+        self
     }
 
     /// What assistive technology calls the set: its legend's text. A named
@@ -66,14 +74,14 @@ impl ParentElement for FieldSet {
     }
 }
 
-/// A named field set's node: a group named by its legend.
-pub fn field_set_semantics(name: &SharedString) -> Semantics {
-    Semantics::new(Role::Group).name(name.clone())
+/// A named field set's node: a group named by its legend, required or not.
+pub fn field_set_semantics(name: &SharedString, required: bool) -> Semantics {
+    Semantics::new(Role::Group).name(name.clone()).required(required)
 }
 
 impl RenderOnce for FieldSet {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let semantics = self.name.as_ref().map(field_set_semantics);
+        let semantics = self.name.as_ref().map(|name| field_set_semantics(name, self.required));
         let set = div()
             .id(self.id)
             .debug_selector(|| "field-set".into())
@@ -366,12 +374,13 @@ mod tests {
         assert!(control.bottom() <= error.top(), "{control:?} over {error:?}");
     }
 
-    /// A named set is a group named by its legend; a required label's text
-    /// ends with its mark.
+    /// A named set is a group named by its legend, read required when its
+    /// form needs it answered; a required label's text ends with its mark.
     #[test]
     fn a_named_set_is_a_group_and_a_required_label_is_marked() {
-        let set = field_set_semantics(&"Targets".into());
-        assert_eq!((set.role, set.name.as_deref()), (Role::Group, Some("Targets")));
+        let set = field_set_semantics(&"Targets".into(), false);
+        assert_eq!((set.role, set.name.as_deref(), set.state.required), (Role::Group, Some("Targets"), Some(false)));
+        assert_eq!(field_set_semantics(&"Targets".into(), true).state.required, Some(true));
         assert_eq!(label_text("Name", true), "Name *");
         assert_eq!(label_text("Name", false), "Name");
     }

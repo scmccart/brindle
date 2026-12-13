@@ -392,6 +392,28 @@ fn a_cards_inputs_stop_at_the_answer_bound() {
     assert_eq!(other.len(), MAX_ANSWER_TEXT);
 }
 
+/// Decision 10's accessibility: the card is a group named by the message;
+/// each control is named by its field's label and read required when its
+/// field is (gpui 0.3.0 has no `required` setter, so the description says
+/// it), an optional one not.
+#[test]
+fn the_cards_controls_read_their_required_state() {
+    use crate::test_support::a11y::{self as tree, A11yTree};
+    use brindle_ui::a11y::{REQUIRED, Role};
+    let mut f = Fixture::active();
+    let fields = vec![name(), db(), targets(), field("ok", "Agree", true, FieldKind::Boolean { default: None })];
+    f.feed(&[ready(), added(1, user("hi")), working(), said(), added(3, ask(None, fields))]);
+    tree::activate(f.cx);
+    let tree = A11yTree::read(f.cx);
+    tree.find(Role::Group, "Which database?");
+    let description = |role: Role, name: &str| tree.find(role, name).description.clone();
+    assert_eq!(description(Role::TextInput, "Name").as_deref(), Some(REQUIRED), "{}", tree.outline());
+    assert_eq!(description(Role::RadioGroup, "Database").as_deref(), Some(REQUIRED));
+    assert_eq!(description(Role::CheckBox, "Agree").as_deref(), Some(REQUIRED));
+    assert_eq!(description(Role::Group, "Targets"), None, "optional");
+    assert_eq!(description(Role::TextInput, "Other"), None, "an Other input isn't a field of its own");
+}
+
 /// A view in an 800-pixel-wide zone, or half of one when split.
 fn split_view() -> (Zone, Entity<SplitHost>, Entity<AgentView>, &'static mut VisualTestContext) {
     let mut app = app();

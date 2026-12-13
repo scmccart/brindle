@@ -122,13 +122,13 @@ impl QuestionCard {
             let control = match &field.kind {
                 FieldKind::Text { format, .. } => {
                     let text = draft.text(&key);
-                    let input = text_input(text, field.label(), text_placeholder(*format), field.secret, cx);
+                    let input = text_input(text, field.label(), text_placeholder(*format), field.secret, field.required, cx);
                     watch_text(&input, entry, &key, FieldEdit::Typed, &mut subscriptions, cx);
                     leave_on_blur(&input.focus_handle(cx), entry, &key, &mut subscriptions, window, cx);
                     Control::Text(input)
                 }
                 FieldKind::Number { .. } | FieldKind::Integer { .. } => {
-                    let input = text_input(draft.text(&key), field.label(), None, field.secret, cx);
+                    let input = text_input(draft.text(&key), field.label(), None, field.secret, field.required, cx);
                     watch_text(&input, entry, &key, FieldEdit::Typed, &mut subscriptions, cx);
                     leave_on_blur(&input.focus_handle(cx), entry, &key, &mut subscriptions, window, cx);
                     Control::Text(input)
@@ -157,10 +157,10 @@ impl QuestionCard {
                         });
                     }));
                     let other = other.as_ref().map(|other| {
-                        let typed = text_input(draft.other_text(&key), &other.title, None, field.secret, cx);
+                        let typed = text_input(draft.other_text(&key), &other.title, None, field.secret, false, cx);
                         watch_text(&typed, entry, &key, FieldEdit::OtherTyped, &mut subscriptions, cx);
                         leave_on_blur(&typed.focus_handle(cx), entry, &key, &mut subscriptions, window, cx);
-                        let note = text_input(draft.note(&key), ADD_A_NOTE, None, field.secret, cx);
+                        let note = text_input(draft.note(&key), ADD_A_NOTE, None, field.secret, false, cx);
                         watch_text(&note, entry, &key, FieldEdit::Noted, &mut subscriptions, cx);
                         (typed, note)
                     });
@@ -187,7 +187,7 @@ impl QuestionCard {
                     let other = other.as_ref().map(|other| {
                         let handle = cx.focus_handle();
                         leave_on_blur(&handle, entry, &key, &mut subscriptions, window, cx);
-                        let typed = text_input(draft.other_text(&key), &other.title, None, field.secret, cx);
+                        let typed = text_input(draft.other_text(&key), &other.title, None, field.secret, false, cx);
                         watch_text(&typed, entry, &key, FieldEdit::OtherTyped, &mut subscriptions, cx);
                         leave_on_blur(&typed.focus_handle(cx), entry, &key, &mut subscriptions, window, cx);
                         (handle, typed)
@@ -267,18 +267,20 @@ impl QuestionCard {
 }
 
 /// A text input named `name`, holding `text`, with `placeholder`, masked
-/// for a secret field, stopping at [`MAX_ANSWER_TEXT`] (decision 6: the
-/// core refuses a longer value, so the input never holds one).
+/// for a secret field, read as required for a required one, stopping at
+/// [`MAX_ANSWER_TEXT`] (decision 6: the core refuses a longer value, so the
+/// input never holds one).
 fn text_input(
     text: &str,
     name: &str,
     placeholder: Option<&'static str>,
     secret: bool,
+    required: bool,
     cx: &mut gpui::Context<AgentView>,
 ) -> Entity<TextInput> {
     let (text, name) = (text.to_string(), name.to_string());
     cx.new(|cx| {
-        let input = TextInput::new(&text, cx).with_name(name).max_len(MAX_ANSWER_TEXT);
+        let input = TextInput::new(&text, cx).with_name(name).required(required).max_len(MAX_ANSWER_TEXT);
         let input = if secret { input.masked() } else { input };
         match placeholder {
             Some(placeholder) => input.with_placeholder(placeholder),
@@ -332,6 +334,12 @@ fn after_draw(
     cx.defer_in(window, move |view, _, cx| f(view, cx));
 }
 
+/// The id of field `key`'s `part` in question `entry`'s card: keyed by the
+/// field, since gpui rejects two nodes with one id among siblings.
+fn field_id(part: &str, entry: EntryId, key: &str) -> gpui::ElementId {
+    gpui::ElementId::Name(format!("{part}-{}-{key}", entry.0).into())
+}
+
 /// A field's label, required or not.
 fn label(field: &FormField) -> FieldLabel {
     FieldLabel::new(field.label().to_string()).required(field.required)
@@ -369,8 +377,9 @@ pub(super) fn card(view: &WeakEntity<AgentView>, this: &AgentView, entry: EntryI
             Control::Boolean(handle) => {
                 let checked = matches!(draft.fields.get(&key), Some(FieldDraft::Boolean(true)));
                 let (view, edited) = (view.clone(), key.clone());
-                let checkbox = Checkbox::new(("agent-question-check", entry.0 as usize), field.label().to_string(), checked)
+                let checkbox = Checkbox::new(field_id("agent-question-check", entry, &key), field.label().to_string(), checked)
                     .description(field.description.clone())
+                    .required(field.required)
                     .focus(handle)
                     .on_click(move |value, _, cx| {
                         let value = *value;
@@ -401,8 +410,9 @@ pub(super) fn card(view: &WeakEntity<AgentView>, this: &AgentView, entry: EntryI
                 };
                 let (chooser, focuser, named) = (view.clone(), view.clone(), key.clone());
                 let (choose_key, focus_key) = (key.clone(), key.clone());
-                let mut radio = RadioGroup::new(("agent-question-group", entry.0 as usize), field.label().to_string(), group, items)
+                let mut radio = RadioGroup::new(field_id("agent-question-group", entry, &key), field.label().to_string(), group, items)
                     .chosen(chosen)
+                    .required(field.required)
                     .hit_targets(move |row| {
                         let part = match row.as_ref() {
                             OTHER_ROW => QuestionPart::OtherRow(named.clone()),
@@ -435,7 +445,7 @@ pub(super) fn card(view: &WeakEntity<AgentView>, this: &AgentView, entry: EntryI
                     })
                 });
                 let choices = match preview {
-                    Some(preview) => ChoicePreview::new(("agent-question-preview", entry.0 as usize), list)
+                    Some(preview) => ChoicePreview::new(field_id("agent-question-preview", entry, &key), list)
                         .preview(preview)
                         .placement(preview_placement(this.placement))
                         .into_any_element(),
@@ -447,7 +457,7 @@ pub(super) fn card(view: &WeakEntity<AgentView>, this: &AgentView, entry: EntryI
                         .child(FieldLabel::new(ADD_A_NOTE))
                         .child(Input::new(note).hit_target(name(QuestionPart::Note(key.clone()))))
                 });
-                FieldSet::new(("agent-question-set", entry.0 as usize))
+                FieldSet::new(field_id("agent-question-set", entry, &key))
                     .name(field.label().to_string())
                     .choices(true)
                     .child(FieldLegend::new(field.label().to_string()).variant(FieldLegendVariant::Label))
@@ -509,14 +519,15 @@ pub(super) fn card(view: &WeakEntity<AgentView>, this: &AgentView, entry: EntryI
                     })
                 });
                 let choices = match preview {
-                    Some(preview) => ChoicePreview::new(("agent-question-preview", entry.0 as usize), group)
+                    Some(preview) => ChoicePreview::new(field_id("agent-question-preview", entry, &key), group)
                         .preview(preview)
                         .placement(preview_placement(this.placement))
                         .into_any_element(),
                     None => group.into_any_element(),
                 };
-                FieldSet::new(("agent-question-set", entry.0 as usize))
+                FieldSet::new(field_id("agent-question-set", entry, &key))
                     .name(field.label().to_string())
+                    .required(field.required)
                     .choices(true)
                     .child(FieldLegend::new(field.label().to_string()).variant(FieldLegendVariant::Label))
                     .children(description)

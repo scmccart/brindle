@@ -636,6 +636,8 @@ pub struct TextInput {
     node: InputNode,
     /// Its text is drawn masked and never copied ([`TextInput::masked`]).
     masked: bool,
+    /// Its form needs it answered ([`TextInput::required`]).
+    required: bool,
 }
 
 /// Who carries a text input's accessibility node.
@@ -653,16 +655,24 @@ pub enum InputNode {
 }
 
 /// A single-line input's node: named by its owner, its value the text, the
-/// placeholder kept apart; a search input's role for [`InputNode::Search`].
-/// `None` for [`InputNode::Host`], whose owner carries the node.
-pub fn text_input_semantics(node: InputNode, name: Option<&SharedString>, text: &str, placeholder: &SharedString) -> Option<Semantics> {
+/// placeholder kept apart, required when its form needs it answered; a
+/// search input's role for [`InputNode::Search`]. `None` for
+/// [`InputNode::Host`], whose owner carries the node.
+pub fn text_input_semantics(
+    node: InputNode,
+    name: Option<&SharedString>,
+    text: &str,
+    placeholder: &SharedString,
+    required: bool,
+) -> Option<Semantics> {
     let role = match node {
         InputNode::Own => Role::TextInput,
         InputNode::Search => Role::SearchInput,
         InputNode::Host => return None,
     };
     let placeholder = Some(placeholder.clone()).filter(|placeholder| !placeholder.is_empty());
-    Some(Semantics::new(role).maybe_name(name.cloned()).text(SharedString::from(text.to_string()), placeholder))
+    let semantics = Semantics::new(role).maybe_name(name.cloned()).text(SharedString::from(text.to_string()), placeholder);
+    Some(if required { semantics.required(true) } else { semantics })
 }
 
 impl EventEmitter<TextInputEvent> for TextInput {}
@@ -687,7 +697,15 @@ impl TextInput {
             name: None,
             node: InputNode::Own,
             masked: false,
+            required: false,
         }
+    }
+
+    /// An input its form needs answered (shadcn's Input with `required`):
+    /// read as required to assistive technology; its label shows the mark.
+    pub fn required(mut self, required: bool) -> Self {
+        self.required = required;
+        self
     }
 
     /// A password input (shadcn's Input with `type="password"`): its text
@@ -1051,7 +1069,7 @@ impl Render for TextInput {
             .child(TextInputElement { input: cx.entity() });
         // A fixed id: the entity's view scopes it.
         let shown = if self.masked { masked(self.state.text()) } else { self.state.text().to_string() };
-        match text_input_semantics(self.node, self.name.as_ref(), &shown, &self.placeholder) {
+        match text_input_semantics(self.node, self.name.as_ref(), &shown, &self.placeholder, self.required) {
             Some(semantics) => input.id("ui-text-input").semantics(&semantics).into_any_element(),
             None => input.into_any_element(),
         }
@@ -1214,11 +1232,13 @@ mod tests {
     #[test]
     fn an_inputs_node_follows_who_carries_it() {
         let (name, placeholder) = (SharedString::from("Find"), SharedString::from("Find"));
-        let own = text_input_semantics(InputNode::Own, Some(&name), "abc", &placeholder).expect("a node");
-        assert_eq!((own.role, own.name.as_deref()), (Role::TextInput, Some("Find")));
-        let search = text_input_semantics(InputNode::Search, Some(&name), "", &placeholder).expect("a node");
+        let own = text_input_semantics(InputNode::Own, Some(&name), "abc", &placeholder, false).expect("a node");
+        assert_eq!((own.role, own.name.as_deref(), own.state.required), (Role::TextInput, Some("Find"), None));
+        let search = text_input_semantics(InputNode::Search, Some(&name), "", &placeholder, false).expect("a node");
         assert_eq!(search.role, Role::SearchInput);
-        assert_eq!(text_input_semantics(InputNode::Host, Some(&name), "", &placeholder), None);
+        assert_eq!(text_input_semantics(InputNode::Host, Some(&name), "", &placeholder, true), None);
+        let required = text_input_semantics(InputNode::Own, Some(&name), "", &placeholder, true).expect("a node");
+        assert_eq!(required.state.required, Some(true));
     }
 
     /// A limited input stops at its bytes: typing, a paste and a

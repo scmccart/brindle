@@ -98,6 +98,7 @@ pub struct RadioGroup {
     on_choose: Option<OnChoose>,
     on_focus_row: Option<OnChoose>,
     hit_targets: Option<KeyNamer>,
+    required: bool,
 }
 
 /// How an owner names the rows it keyed, as hit targets.
@@ -117,7 +118,15 @@ impl RadioGroup {
             on_choose: None,
             on_focus_row: None,
             hit_targets: None,
+            required: false,
         }
+    }
+
+    /// A group its form needs answered: read as required to assistive
+    /// technology (its legend shows the mark). Nothing is drawn for it.
+    pub fn required(mut self, required: bool) -> Self {
+        self.required = required;
+        self
     }
 
     /// Ends the group with an `Other` row (G28), chosen by `other.key`.
@@ -155,9 +164,10 @@ impl RadioGroup {
     }
 }
 
-/// The group's node: Radix's `radiogroup`, named by its owner.
-pub fn radio_group_semantics(name: &SharedString) -> Semantics {
-    Semantics::new(Role::RadioGroup).name(name.clone())
+/// The group's node: Radix's `radiogroup`, named by its owner, required or
+/// not.
+pub fn radio_group_semantics(name: &SharedString, required: bool) -> Semantics {
+    Semantics::new(Role::RadioGroup).name(name.clone()).required(required)
 }
 
 /// A row's node: Radix's `radio`, named by its label, checked when chosen,
@@ -303,7 +313,7 @@ impl RenderOnce for RadioGroup {
         let group_focus = self.focus.clone();
         div()
             .id(self.id)
-            .semantics(&radio_group_semantics(&self.name))
+            .semantics(&radio_group_semantics(&self.name, self.required))
             .debug_selector(|| "radio-group".into())
             .track_focus(&self.focus)
             .flex()
@@ -367,7 +377,8 @@ mod tests {
     #[test]
     fn rows_are_radios_at_their_place_in_a_named_group() {
         use crate::a11y::Checked;
-        assert_eq!(radio_group_semantics(&"Shell".into()).name.as_deref(), Some("Shell"));
+        assert_eq!(radio_group_semantics(&"Shell".into(), false).name.as_deref(), Some("Shell"));
+        assert_eq!(radio_group_semantics(&"Shell".into(), true).state.required, Some(true));
         let s = radio_semantics(&"fish".into(), true, true, 1, 3);
         assert_eq!((s.role, s.name.as_deref(), s.state.checked), (Role::RadioButton, Some("fish"), Some(Checked::On)));
         assert_eq!((s.set, s.active_descendant), (SetPosition::new(2, 3), true));

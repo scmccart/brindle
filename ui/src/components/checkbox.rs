@@ -52,12 +52,20 @@ pub struct Checkbox {
     description: Option<SharedString>,
     checked: bool,
     disabled: bool,
+    required: bool,
     focus: Option<FocusHandle>,
     on_click: Option<ToggleHandler>,
     style: StyleRefinement,
 }
 
 impl Checkbox {
+    /// A checkbox its form needs answered: read as required to assistive
+    /// technology (its label shows the mark). Nothing is drawn for it.
+    pub fn required(mut self, required: bool) -> Self {
+        self.required = required;
+        self
+    }
+
     /// What assistive technology reads after the name: its field's note
     /// (gpui has no described-by). Nothing is drawn for it.
     pub fn description(mut self, description: Option<impl Into<SharedString>>) -> Self {
@@ -75,6 +83,7 @@ impl Checkbox {
             description: None,
             checked,
             disabled: false,
+            required: false,
             focus: None,
             on_click: None,
             style: StyleRefinement::default(),
@@ -139,14 +148,14 @@ pub(crate) fn click_key(event: &ClickEvent) -> Option<KeyboardButton> {
 }
 
 /// A checkbox's node: Radix's `checkbox`, named by its owner, checked or
-/// not, with its owner's description.
-pub fn checkbox_semantics(name: &SharedString, description: Option<SharedString>, checked: bool) -> Semantics {
-    Semantics::new(Role::CheckBox).name(name.clone()).maybe_description(description).checked(checked)
+/// not, required or not, with its owner's description.
+pub fn checkbox_semantics(name: &SharedString, description: Option<SharedString>, checked: bool, required: bool) -> Semantics {
+    Semantics::new(Role::CheckBox).name(name.clone()).maybe_description(description).checked(checked).required(required)
 }
 
 impl RenderOnce for Checkbox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let semantics = checkbox_semantics(&self.name, self.description.clone(), self.checked);
+        let semantics = checkbox_semantics(&self.name, self.description.clone(), self.checked, self.required);
         let t = &cx.ui_theme();
         let (ring, ring_color) = (t.ring, focus_ring(t));
         let style = checkbox_style(self.checked, t);
@@ -269,10 +278,11 @@ mod tests {
     #[test]
     fn a_checkbox_is_named_by_its_owner_and_reads_its_state() {
         use crate::a11y::Checked;
-        let s = checkbox_semantics(&"Run commands".into(), Some("Asks first".into()), true);
+        let s = checkbox_semantics(&"Run commands".into(), Some("Asks first".into()), true, false);
         assert_eq!((s.role, s.name.as_deref(), s.state.checked), (Role::CheckBox, Some("Run commands"), Some(Checked::On)));
-        assert_eq!(s.description.as_deref(), Some("Asks first"));
-        assert_eq!(checkbox_semantics(&"x".into(), None, false).state.checked, Some(Checked::Off));
+        assert_eq!((s.description.as_deref(), s.state.required), (Some("Asks first"), Some(false)));
+        let s = checkbox_semantics(&"x".into(), None, false, true);
+        assert_eq!((s.state.checked, s.state.required), (Some(Checked::Off), Some(true)));
     }
 
     struct OtherHost {
