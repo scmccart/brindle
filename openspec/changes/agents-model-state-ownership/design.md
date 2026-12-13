@@ -183,3 +183,7 @@ Code-only and internal: no state, wire or config migration, nothing to roll back
 ## Open Questions
 
 None that changes the approach or the tasks. The exact reader names (`entries()`, `holds`, `take_launch`) are the implementer's within decision 2's types.
+
+## As built
+
+- Group 2: `harness.rs` is not in `PURE_MODULES` or fcis's table. It is the test `Zone`, declared `#[cfg(test)] mod harness;`, so it has no production code, and `the_neutral_code_is_never_gated` requires every whole pure module to be declared by a production `mod` line. The ambient-read walk found nothing in `change.rs`, `facts.rs`, `steps.rs` or `notices.rs`.

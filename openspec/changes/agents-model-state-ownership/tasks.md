@@ -8,7 +8,7 @@ No behaviour changes: every existing test in `src/agent/model/` and `src/agent/t
 
 ## 2. The pure-module check covers every model file
 
-- [ ] 2.1 Add `src/agent/model/{change,facts,steps,notices,harness}.rs` to `tests/architecture.rs`'s `PURE_MODULES` and to `docs/architecture/functional-core-imperative-shell.md`'s "Whole pure modules" row for `src/agent/model/`, in the same commit (design 4). If `the_pure_modules_read_nothing_ambient` reports a read in them, pass the value in as an argument (`fcis R2`, `R3`) rather than exempting the file. Verify with `cargo test -p brindle --test architecture` (`the_pure_module_list_matches_the_fcis_table` and `the_pure_modules_read_nothing_ambient` pass).
+- [x] 2.1 Add `src/agent/model/{change,facts,steps,notices,harness}.rs` to `tests/architecture.rs`'s `PURE_MODULES` and to `docs/architecture/functional-core-imperative-shell.md`'s "Whole pure modules" row for `src/agent/model/`, in the same commit (design 4). If `the_pure_modules_read_nothing_ambient` reports a read in them, pass the value in as an argument (`fcis R2`, `R3`) rather than exempting the file. Verify with `cargo test -p brindle --test architecture` (`the_pure_module_list_matches_the_fcis_table` and `the_pure_modules_read_nothing_ambient` pass).
 
 ## 3. `Session`: the shared facts
 
