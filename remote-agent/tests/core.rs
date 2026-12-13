@@ -2415,9 +2415,13 @@ mod on_windows {
         let core_pid = stalled.core_pid();
         let file = numbered_lines(&dir.path, 20_000);
         let flooding = dir.path.join("flooding");
+        let stop = dir.path.join("stop");
+        // It floods until `stop` exists, then says so and ends. What it says
+        // isn't in its command line, which the console may show as a title.
         let (flood, flood_pid) = stalled.spawn(client_shell(&format!(
-            "type nul>{}& for /l %i in (0,0,1) do @type {}",
+            "set said=flood& type nul>{}& for /l %i in (0,0,1) do @if exist {} (echo !said! stopped& exit 0) else type {}",
             flooding.display(),
+            stop.display(),
             file.display()
         )));
         // From here on it stops reading.
@@ -2441,28 +2445,19 @@ mod on_windows {
         let held = working_set_kib(core_pid);
         assert!(held < 128 * 1024, "the core holds {held} KiB");
 
-        // Once the stalled client reads again, its session flows again. Two
-        // things say so, and neither is an amount within a time, which the
-        // pseudoconsole's rate would decide (under 0.5 MB/s on a slow CI
-        // runner): more of the flood arrives than the holder had read at all
-        // while the session was paused, so the holder reads the console
-        // again and the core passes it on, and the program writes again.
-        let queued = bytes_read(holder).expect("the holder") as usize;
-        let blocked_at = io_calls(flood_pid).expect("the flooding program");
-        let writes_again = || io_calls(flood_pid).is_some_and(|calls| calls != blocked_at);
-        let mut received = 0usize;
-        let deadline = Instant::now() + TIMEOUT;
-        while received <= queued || !writes_again() {
-            assert!(
-                Instant::now() < deadline,
-                "only {received} bytes resumed, with {queued} queued (writing again: {})",
-                writes_again()
-            );
-            match stalled.recv() {
-                ToClient::Data(data) if data.session == flood => received += data.bytes.len(),
-                _ => {}
-            }
-        }
+        // Once the stalled client reads again, its session flows again: the
+        // program, blocked in a write until now, finishes it, sees `stop`
+        // and ends, and the client gets what it wrote last and then its
+        // end, which the core sends only after every byte the holder read.
+        // No amount within a time, which the pseudoconsole's rate would
+        // decide (under 0.5 MB/s on a slow CI runner), and no count of the
+        // holder's reads, which take in its own binary (for its build id)
+        // and the core's checkpoints too.
+        fs::write(&stop, "").unwrap();
+        let (output, code) = stalled.output_and_exit(flood);
+        assert_eq!(code, Some(0));
+        let tail = String::from_utf8_lossy(&output[output.len().saturating_sub(4096)..]);
+        assert!(tail.contains("flood stopped"), "{tail:?}");
     }
 
     /// The console host passes a colour query through to the terminal, and
