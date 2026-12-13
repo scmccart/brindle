@@ -1,6 +1,6 @@
 # Tasks
 
-The repository isn't rustfmt-formatted: never run `cargo fmt`. Captures U1–U4 are in design.md, "Capture requests", for the brindle-windows session; a task that consumes one says so, and the rest don't wait for it. Group 6's `Table` waits for the user's answer on G30; its fallback needs none.
+The repository isn't rustfmt-formatted: never run `cargo fmt`. Captures U1–U4 are in design.md, "Capture requests", for the brindle-windows session; a task that consumes one says so, and the rest don't wait for it. The user approved G30 (group 6's `Table`) on 2026-12-13.
 
 Before starting, re-check the claimed numbers: client message 78, core message 49 and gap G30 must still be free (`agents-air-session-management` claims client 70–73 and core 48, `agents-air-background-work` client 74–76, `agents-form-elicitation` client 77 and G27–G29). If one is taken, use the next free one and update design.md and this file.
 
@@ -36,8 +36,8 @@ Before starting, re-check the claimed numbers: client message 78, core message 4
 
 ## 6. The Usage section (UI)
 
-- [ ] 6.1 **Only once the user approves G30:** build `brindle-ui`'s `Table` in `ui/src/components/table.rs` following shadcn's Table (https://ui.shadcn.com/docs/components/table: Table, TableHeader, TableBody, TableFooter, TableRow, TableHead, TableCell, TableCaption) at the pinned reference, starting `//! Gap: G30` naming this change, equal-width columns as Response's tables, table semantics through `a11y::Semantic` (`design R6`, `R9`), listed in `ui/README.md`, with its gallery story and a tree test. If G30 is declined, skip this task and use the `Item` fallback in 6.2. Verify with `cargo test -p brindle-ui` and `cargo test -p brindle --test architecture`.
-- [ ] 6.2 Add `Section::Usage` after Clipboard in `src/settings_dialog.rs` and create `src/settings_dialog/usage.rs` composing `brindle-ui`'s `Select` (the period), a `Card` per host and one for the sum (CardHeader, CardTitle, CardDescription "Brindle's count…", CardContent), `Table` (or, without G30, an `Item` per row), `Spinner` while a host answers, `Alert` for an offline, refusing, ledgerless, unsaved or kept-aside host, `Badge` (outline) for "No current profile", `Empty` for no usage, and an `Item` with `Progress` per reported limit window with its time (design decision 14). It sets no styling and joins the compose-only check in `tests/architecture.rs`. Asks run on the background executor; the host list comes from `Hosts`, remote hosts asked only through `client::existing`. Verify with `cargo test -p brindle --test architecture`.
+- [ ] 6.1 Build `brindle-ui`'s `Table` in `ui/src/components/table.rs` following shadcn's Table (https://ui.shadcn.com/docs/components/table: Table, TableHeader, TableBody, TableFooter, TableRow, TableHead, TableCell, TableCaption) at the pinned reference, starting `//! Gap: G30` naming this change, equal-width columns as Response's tables, table semantics through `a11y::Semantic` (`design R6`, `R9`), listed in `ui/README.md`, with its gallery story and a tree test. Verify with `cargo test -p brindle-ui` and `cargo test -p brindle --test architecture`.
+- [ ] 6.2 Add `Section::Usage` after Clipboard in `src/settings_dialog.rs` and create `src/settings_dialog/usage.rs` composing `brindle-ui`'s `Select` (the period), a `Card` per host and one for the sum (CardHeader, CardTitle, CardDescription "Brindle's count…", CardContent), `Table`, `Spinner` while a host answers, `Alert` for an offline, refusing, ledgerless, unsaved or kept-aside host, `Badge` (outline) for "No current profile", `Empty` for no usage, and an `Item` with `Progress` per reported limit window with its time (design decision 14). It sets no styling and joins the compose-only check in `tests/architecture.rs`. Asks run on the background executor; the host list comes from `Hosts`, remote hosts asked only through `client::existing`. Verify with `cargo test -p brindle --test architecture`.
 - [ ] 6.3 Add view tests in a GPUI test window on a real core: the section list's five sections and End reaching Usage; the Usage section showing this machine's totals after a fake agent's turn, the period change, a listed offline host not in the sum, and leaving while an answer is pending ("Leave Usage while a host answers"); and the existing section-list tests updated for the fifth section. Verify with `cargo test -p brindle settings_dialog`.
 
 ## 7. Integration and manual checks
@@ -48,5 +48,4 @@ Before starting, re-check the claimed numbers: client message 78, core message 4
 ## Workflow follow-up
 
 - Captures U1–U4 with the brindle-windows session before tasks 2.2, 2.4, 3.2 and 3.3 close.
-- The user's answer on G30 before task 6.1; Open Question 1 (the ledger's place) before task 4.1 if the user wants it changed.
 - Open the PR, wait for its checks, archive the change on the same PR, and the user merges.

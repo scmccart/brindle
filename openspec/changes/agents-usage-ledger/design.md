@@ -51,7 +51,7 @@ See proposal.md for why and for the user's five decisions of 2026-12-13, which b
 | The connection's request | shell | `brindle`, `src/server/client/connection.rs`: `usage_within` |
 | The section's model: period, hosts and their answers, grouping, sums, labels | pure | `brindle`, `src/settings_dialog/usage_model.rs` (new) |
 | The section's view and its asks | shell | `src/settings_dialog/usage.rs` (new), `src/settings_dialog.rs` (`Section::Usage`) |
-| `Table` (if G30 is approved) | component | `brindle-ui`, `ui/src/components/table.rs` (new) |
+| `Table` (G30) | component | `brindle-ui`, `ui/src/components/table.rs` (new) |
 
 `usage` is a new helper module in Band 2 beside `acp` and `agent_files` (`ports R15`): the reducer (`acp`) and the core (`server`) name it, and it names neither, taking the source, the agent's name and the profile as plain values. It joins `HELPER_BANDS` in `tests/architecture.rs`, `ports R15`'s band list, `PURE_MODULES` and `fcis`'s first table, in the same change, as do `agent_files/claude.rs`, `agent_files/forward.rs` and `src/settings_dialog/usage_model.rs`. No new crate dependency (`ports R3`): `serde_json` is on both lists. The settings dialog (Band 3) names `agent::model::limits` (Band 4) and `server` (Band 6), both lower.
 
@@ -63,7 +63,7 @@ The core holds the ledger in memory and persists it to one file, `usage-ledger-<
 - with `BRINDLE_SERVER_DIR` set, the server directory itself, so each test's ledger is its own (`testing R4`);
 - else the state directory from the new seam item `platform::state_directory()`: `$XDG_STATE_HOME/brindle`, else `~/.local/state/brindle` (Unix); `%LOCALAPPDATA%\brindle\state` (Windows). The seam reads the variables (`ports R7`, `fcis R3`); the pure `usage::ledger_path(server_dir, explicit, state_dir) -> Option<PathBuf>` chooses. No folder (no home) is a host with no ledger: `USAGE` is answered with `ERROR` naming why, and the section shows it.
 
-Why not the server directory or the holders, "beside the checkpoint" in decision 1's words: on Linux the server directory is under `$XDG_RUNTIME_DIR` (tmpfs) and the checkpoints are bytes in the holders' memory; both are gone at a reboot, so a 90-day period would end at every reboot. The state file outlives clients, cores, upgrades and reboots. This reading of decision 1 is Open Question 1.
+Why not the server directory or the holders, "beside the checkpoint" in decision 1's words: on Linux the server directory is under `$XDG_RUNTIME_DIR` (tmpfs) and the checkpoints are bytes in the holders' memory; both are gone at a reboot, so a 90-day period would end at every reboot. The state file outlives clients, cores, upgrades and reboots. The user confirmed this reading of decision 1 on 2026-12-13.
 
 The holder is untouched (`process R1`): the ledger is the core's interpretation, and a host-wide file isn't a session's state.
 
@@ -210,21 +210,21 @@ What it shows: the totals labelled "Brindle's count of the conversations it star
 
 ### 14. Design system
 
-The section composes existing `brindle-ui` components, with one gap: a table for the totals. Composing `Item`s (one per row, the figures in its description) was considered and reads poorly: nine numeric columns across hosts, profiles and models need aligned columns to compare. Recommendation: build shadcn's Table (G30). If the user declines, the fallback is one `Item` per profile and model, title `Profile · model`, description the figures in one line, which needs no gap.
+The section composes existing `brindle-ui` components, with one gap: a table for the totals. Composing `Item`s (one per row, the figures in its description) was considered and reads poorly: nine numeric columns across hosts, profiles and models need aligned columns to compare. So the section uses shadcn's Table (G30, approved by the user on 2026-12-13).
 
 | Part | Follows | Difference | Kind |
 | --- | --- | --- | --- |
 | The "Usage" entry in the section list | Tabs, https://ui.shadcn.com/docs/components/tabs (as the dialog's vertical list today) | none | — |
 | The period choice | Select, https://ui.shadcn.com/docs/components/select | none | — |
 | A host's block (name, state, "Brindle's count" description) | Card, https://ui.shadcn.com/docs/components/card (CardHeader, CardTitle, CardDescription, CardContent) | none | — |
-| The totals per profile, agent and model, and the sum | Table, https://ui.shadcn.com/docs/components/table (Table, TableHeader, TableRow, TableHead, TableBody, TableCell, TableFooter for the sum, TableCaption) | `brindle-ui` has no Table; equal-width columns as Response's tables (gpui 0.3.0 has no table layout, `ui/README.md`) | **gap to approve, G30** (awaiting the user's approval) |
+| The totals per profile, agent and model, and the sum | Table, https://ui.shadcn.com/docs/components/table (Table, TableHeader, TableRow, TableHead, TableBody, TableCell, TableFooter for the sum, TableCaption) | `brindle-ui` has no Table; equal-width columns as Response's tables (gpui 0.3.0 has no table layout, `ui/README.md`) | **gap G30, approved by the user 2026-12-13** |
 | A host still answering | Spinner, https://ui.shadcn.com/docs/components/spinner | none | — |
 | A host offline, refusing, without a ledger, or with an unsaved or kept-aside ledger | Alert, https://ui.shadcn.com/docs/components/alert, inside the host's Card | none | — |
 | "No current profile" on a row | Badge, https://ui.shadcn.com/docs/components/badge (outline) | none | — |
 | No usage in the period | Empty, https://ui.shadcn.com/docs/components/empty | none | — |
 | Each reported limit window, with its time | Item, https://ui.shadcn.com/docs/components/item, holding Progress, https://ui.shadcn.com/docs/components/progress | none | — |
 
-`src/settings_dialog/usage.rs` sets no styling (`design R5`) and joins the compose-only check in `tests/architecture.rs` (`agent_views_compose_only`'s list, renamed or extended in the same change). `Table`, if approved, starts `//! Gap: G30` naming this change (`design R6`), and takes `a11y::Semantic` table semantics (`design R9`).
+`src/settings_dialog/usage.rs` sets no styling (`design R5`) and joins the compose-only check in `tests/architecture.rs` (`agent_views_compose_only`'s list, renamed or extended in the same change). `Table` starts `//! Gap: G30` naming this change (`design R6`), and takes `a11y::Semantic` table semantics (`design R9`).
 
 ### 15. Tests in the layers `testing` names
 
@@ -264,5 +264,7 @@ None to run. The first core of this build finds no ledger file and starts one; c
 
 ## Open Questions
 
-1. **The ledger's place.** Decision 1 says "beside the checkpoint"; the checkpoints live in the holders' memory and Linux's server directory is on tmpfs, both lost at a reboot. This design keeps the ledger in a state folder outside the server directory (decision 2) so it survives reboots. If the user meant it to end with the server's state, only `ledger_path` changes.
-2. **G30, the Table component** (design system table): awaiting the user's approval; the `Item` fallback is ready if declined.
+None. Both were answered by the user on 2026-12-13:
+
+1. **The ledger's place:** the durable state folder (decision 2), so the totals survive reboots.
+2. **G30, the Table component:** approved. The `Item` fallback is not needed.

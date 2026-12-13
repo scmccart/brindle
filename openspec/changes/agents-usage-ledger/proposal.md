@@ -3,7 +3,7 @@
 **Depends on:** `agents-usage-claude`, `agents-usage-codex`, `agents-usage-copilot` (all archived).
 **Next:** `agents-usage-outside-sessions` (proposal only) would count conversations Brindle didn't start.
 
-**Status: designed (2026-12-13).** Split out of `agents-usage-limits` (#177) on 2026-11-30; the user's decisions of 2026-12-13 settle its open questions (below) and are the design's. Gap G30 (a `Table` component) awaits the user's approval; captures U1–U4 (design.md) are for the brindle-windows session.
+**Status: designed (2026-12-13).** Split out of `agents-usage-limits` (#177) on 2026-11-30; the user's decisions of 2026-12-13 settle its open questions (below) and are the design's. Gap G30 (a `Table` component) and the ledger's durable state folder were approved by the user on 2026-12-13; captures U1–U4 (design.md) are for the brindle-windows session.
 
 ## Why
 
@@ -47,5 +47,5 @@ Nothing keeps usage across conversations, so there is no answer to "how much hav
 
 - `brindle-remote-agent`: a new pure helper module `usage/` (Band 2), the ACP v1 prompt answer's `usage`, a reducer output for usage reports, `agent_files/claude.rs`, the core's ledger shell (`server/core/usage.rs`) and its state file, a seam item for the state directory.
 - `brindle-remote-protocol`: `USAGE` (client message 78) and `USAGE_LEDGER` (core message 49) in protocol 4, `WELCOME`'s `usage`, transcript tests.
-- `brindle`: the connection's request, a pure model for the section, the section's view, and, if G30 is approved, `brindle-ui`'s `Table`.
+- `brindle`: the connection's request, a pure model for the section, the section's view, and `brindle-ui`'s `Table` (G30).
 - No config key. A new state file, `usage-ledger.json`.
