@@ -354,8 +354,6 @@ enum Waiting {
     /// `DIRS` (OpenSpec change `agents-directory-picker`).
     Dirs(Reply<client::Dirs>),
     /// `USAGE_LEDGER` (OpenSpec change `agents-usage-ledger`).
-    // Asked by the Usage section from `agents-usage-ledger` task 6.2 on.
-    #[cfg_attr(not(test), allow(dead_code))]
     Usage(Reply<client::UsageLedger>),
     /// `OK`.
     Done(Reply<()>),
@@ -378,7 +376,6 @@ pub enum DirsError {
 
 /// Why a [`Connection::usage_within`] gave no answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub enum UsageError {
     /// The core's `WELCOME` didn't offer `USAGE`: an older helper, or a
     /// core that keeps no ledger.
@@ -1746,7 +1743,6 @@ impl Connection {
     /// reconnects). [`UsageError::NotOffered`] when the link's `WELCOME`
     /// didn't say the core takes it; any other failure is the core's
     /// `ERROR` or the link's, as text. Blocks: not on the UI thread.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn usage_within(&self, since: Option<u32>, limit: Option<Duration>) -> Result<client::UsageLedger, UsageError> {
         match self.state.lock().link {
             LinkPhase::Up(Negotiated { usage: false, .. }) => return Err(UsageError::NotOffered),

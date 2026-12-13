@@ -101,6 +101,7 @@ The close confirmation adds `--- confirm close target=zone:ID|tab:N busy=ID:work
 
 An open overlay adds its `--- palette` or `--- settings` line (the settings dialog's Fonts section's is `--- settings section=Fonts mode=form terminal=… size=… line_height=… ui=… field=… invalid=[…] can_apply=… error=…`, plus ` open=… query=… highlighted=…` while a family list is open;
 the Clipboard section's is `--- settings section=Clipboard mode=form copy_on_select=… right_click=… field=… can_apply=… error=…`;
+the Usage section's is `--- settings section=Usage mode=form period=… hosts=["NAME=waiting|answered|offline|no-ledger|failed", …] rows=["HOST PROFILE (no current profile)? AGENT MODEL FIGURE=VALUE …", …] sum=[FIGURE=VALUE …] covered=N/M field=… error=…` (a row and the sum print only the figures they report);
 the Profiles list's is `--- settings section=Profiles mode=list selected=… default=… profiles=[…] agent=[…] error=…`, `agent` naming the agent profiles, and its editor's is `--- settings section=Profiles mode=editor name=… field=… theme=… default=… remote=… connect_at_launch=… kind=terminal|agent terminals=on|off|- options=[KEY=VALUE, …]|- invalid=[…] can_save=… error=…` (`field=` names an option row's controls `option N key`, `option N value` and `option N remove`, and the button `Add option`; `invalid=` names a row's problem `option N key` or `option N value`);
 a palette list's is `--- palette list query=… highlighted=N|none`, `N` the highlighted row's index among the rows printed after it, from 0, or `none`;
 rows print as `label  detail  [shortcut]`;

@@ -150,7 +150,8 @@ fn the_settings_dialog_opens_by_action_walks_its_stops_and_closes() {
 /// `settings-sections`: the dialog opens on Profiles with the profile list
 /// focused, and nothing in its state names tmux; ctrl-tab, through the
 /// keymap, shows Theme, then Fonts with focus on its first field, then
-/// Clipboard with focus on its first switch, then wraps to Profiles.
+/// Clipboard with focus on its first switch, then Usage with focus on its
+/// period, then wraps to Profiles.
 #[test]
 fn the_dialog_opens_on_profiles_and_ctrl_tab_steps_through_its_sections() {
     let mut w = opened(CONFIG);
@@ -175,7 +176,11 @@ fn the_dialog_opens_on_profiles_and_ctrl_tab_steps_through_its_sections() {
     assert_eq!(w.stop().as_deref(), Some("Copy on select"), "focus on Clipboard");
     w.keys("ctrl-tab");
     let shown = w.shown();
-    assert!(shown.starts_with("section=Profiles mode=list"), "ctrl-tab four times: {shown}");
+    assert!(shown.starts_with("section=Usage mode=form period=\"7 days\""), "ctrl-tab four times: {shown}");
+    assert_eq!(w.stop().as_deref(), Some("Period"), "focus on Usage");
+    w.keys("ctrl-tab");
+    let shown = w.shown();
+    assert!(shown.starts_with("section=Profiles mode=list"), "ctrl-tab five times: {shown}");
 }
 
 /// `settings-tab-wrap`: in the profile editor, shift-tab from the name
@@ -330,25 +335,28 @@ fn a_built_in_theme_refuses_edit_and_delete_and_a_custom_one_edits() {
 /// family combobox, the Size field, and two switches.
 #[test]
 fn the_section_keys_switch_sections_from_every_kind_of_stop() {
-    // Fonts, the section before the last, with focus on its first field.
-    const FONTS: [&str; 3] = ["open_settings", "settings_section_last", "settings_section_prev"];
-    let cases: [(&str, &[&str], &str, &str, &str); 10] = [
+    // Fonts, two sections before the last, with focus on its first field;
+    // Clipboard, the one before the last.
+    const FONTS: [&str; 4] = ["open_settings", "settings_section_last", "settings_section_prev", "settings_section_prev"];
+    const CLIPBOARD: [&str; 3] = ["open_settings", "settings_section_last", "settings_section_prev"];
+    let cases: [(&str, &[&str], &str, &str, &str); 11] = [
         ("profile-list", &["open_settings"], "list", "ctrl-tab", "Theme"),
         ("select", &["open_settings", "settings_edit", "settings_next_field"], "Remote", "ctrl-tab", "Theme"),
         ("text-field", &["open_settings", "settings_edit"], "Name", "ctrl-pagedown", "Theme"),
         ("theme-list", &["open_settings", "settings_section_next"], "list", "ctrl-shift-tab", "Profiles"),
         ("theme-list-next", &["open_settings", "settings_section_next"], "list", "ctrl-pagedown", "Fonts"),
-        ("button", &["open_settings", "settings_next_field"], "New", "ctrl-pageup", "Clipboard"),
+        ("button", &["open_settings", "settings_next_field"], "New", "ctrl-pageup", "Usage"),
         ("combobox", &FONTS, "Terminal font", "ctrl-tab", "Clipboard"),
-        ("size-field", &[FONTS[0], FONTS[1], FONTS[2], "settings_next_field"], "Size", "ctrl-shift-tab", "Theme"),
-        ("switch", &["open_settings", "settings_section_last"], "Copy on select", "ctrl-tab", "Profiles"),
+        ("size-field", &[FONTS[0], FONTS[1], FONTS[2], FONTS[3], "settings_next_field"], "Size", "ctrl-shift-tab", "Theme"),
+        ("switch", &CLIPBOARD, "Copy on select", "ctrl-tab", "Usage"),
         (
             "next-switch",
-            &["open_settings", "settings_section_last", "settings_next_field"],
+            &[CLIPBOARD[0], CLIPBOARD[1], CLIPBOARD[2], "settings_next_field"],
             "Right-click pastes",
             "ctrl-pageup",
             "Fonts",
         ),
+        ("period", &["open_settings", "settings_section_last"], "Period", "ctrl-tab", "Profiles"),
     ];
     for (label, actions, stop, key, want) in cases {
         let mut w = Window::new(CONFIG);
@@ -594,7 +602,7 @@ fn the_close_button_closes_the_dialog_from_an_editor_and_the_delete_question() {
 /// section list is the dialog's first stop, keys through the keymap:
 /// shift-tab from the profile list reaches it; down shows Theme with focus
 /// staying on it, and tab goes into the theme list; end, home, and up wrap
-/// to Clipboard; an editor with unsaved edits holds the section; leaving
+/// to Usage; an editor with unsaved edits holds the section; leaving
 /// Theme ends its preview without writing.
 #[test]
 fn the_section_list_switches_sections_by_key_unless_an_editor_holds_it() {
@@ -612,7 +620,7 @@ fn the_section_list_switches_sections_by_key_unless_an_editor_holds_it() {
     let mut w = opened(CONFIG);
     w.keys("shift-tab end home up");
     assert_eq!(w.stop().as_deref(), Some("sections"), "end, home, up");
-    assert_eq!(w.section(), "Clipboard", "up from Profiles wraps to Clipboard");
+    assert_eq!(w.section(), "Usage", "up from Profiles wraps to Usage");
 
     let mut w = editing_shell(CONFIG);
     w.action("text_input_select_home");
@@ -901,7 +909,7 @@ fn the_clipboard_section_writes_right_click_paste_and_the_tab_then_pastes() {
     let original = format!("{COMMENT}{CONFIG}");
     let open_section = || {
         let mut w = opened(&original);
-        w.action("settings_section_last");
+        w.actions(&["settings_section_last", "settings_section_prev"]);
         w
     };
     let mut w = open_section();
@@ -961,14 +969,14 @@ fn choosing_a_section_selects_its_tab_and_names_the_panel() {
     let list = tree.descendants_of(dialog).into_iter().find(|node| node.is(Role::TabList)).expect("the section list");
     assert_eq!(list.orientation.as_deref(), Some("Vertical"));
     let tabs: Vec<&str> = tree.descendants_of(list).into_iter().filter(|node| node.is(Role::Tab)).map(|node| node.name()).collect();
-    assert_eq!(tabs, ["Profiles", "Theme", "Fonts", "Clipboard"]);
+    assert_eq!(tabs, ["Profiles", "Theme", "Fonts", "Clipboard", "Usage"]);
     tree.find(Role::TabPanel, "Profiles");
 
     w.actions(&["settings_section_next", "settings_section_next"]);
     assert_eq!(w.section(), "Fonts");
     let tree = crate::test_support::a11y::A11yTree::read(w.cx);
     let fonts = tree.find(Role::Tab, "Fonts");
-    assert_eq!((fonts.selected, fonts.set()), (Some(true), Some((3, 4))));
+    assert_eq!((fonts.selected, fonts.set()), (Some(true), Some((3, 5))));
     assert_eq!(tree.find(Role::Tab, "Profiles").selected, Some(false));
     tree.find(Role::TabPanel, "Fonts");
 }
@@ -980,7 +988,7 @@ fn choosing_a_section_selects_its_tab_and_names_the_panel() {
 fn the_copy_on_select_switch_is_named_and_reads_its_value() {
     use brindle_ui::a11y::Role;
     let mut w = opened(CONFIG);
-    w.action("settings_section_last");
+    w.actions(&["settings_section_last", "settings_section_prev"]);
     assert_eq!(w.stop().as_deref(), Some("Copy on select"), "focus on Clipboard");
     let tree = w.tree();
     let focused = tree.focused().unwrap_or_else(|| panic!("a focused node: {}", tree.outline()));
@@ -988,4 +996,158 @@ fn the_copy_on_select_switch_is_named_and_reads_its_value() {
     assert_eq!((focused.name(), focused.checked()), ("Copy on select", Some(false)));
     let right_click = tree.with_role(Role::Switch).into_iter().find(|node| node.name() != "Copy on select").expect("the other switch");
     assert!(right_click.description.as_deref().is_some_and(|note| note.starts_with("Clears any selection")), "{right_click:?}");
+}
+
+// ---- the Usage section on a real core (`agents-usage-ledger`, task 6.3) ----
+
+mod usage {
+    use std::sync::mpsc;
+
+    use super::*;
+    use crate::config::RemoteTarget;
+    use crate::server::SessionSink;
+    use crate::server::client::real_core::{HEARD_LIMIT, OFFER, RealCore};
+    use crate::server::hosts::{Hosts, LinkState};
+    use crate::test_support::wait::until;
+
+    /// An agent session's sink that says when it runs.
+    struct Running(mpsc::Sender<()>);
+
+    impl SessionSink for Running {
+        fn output(&mut self, _: &[u8]) {}
+        fn note(&mut self, _: &str) {}
+        fn replay(&mut self, _: bool) {}
+        fn exited(&mut self, _: Option<i32>) {}
+        fn lost(&mut self, _: &str) {}
+        fn failed(&mut self, error: &anyhow::Error) {
+            panic!("the agent session failed: {error:#}");
+        }
+        fn broken(&mut self, _: &str) {}
+        fn running(&mut self) {
+            self.0.send(()).ok();
+        }
+    }
+
+    /// A remote endpoint no test reaches.
+    fn offline_host() -> Host {
+        Host::Remote(RemoteTarget::Ssh {
+            host: "e2e-nonexistent.invalid".into(),
+            user: None,
+            port: None,
+            identity_file: None,
+            ssh_args: Vec::new(),
+            connect_at_launch: false,
+            attachments_dir: None,
+        })
+    }
+
+    /// A real core whose ledger holds one turn the fake agent answered
+    /// with its usage (1,200 input and 80 output tokens on model `m1`,
+    /// under profile `Fake`), and a window on that core as this machine's
+    /// server, under [`CONFIG`] (whose only profile is `Shell`).
+    fn after_a_turn(tag: &str) -> Option<(RealCore, Window)> {
+        let core = RealCore::new(tag)?;
+        let lines = [
+            "expect initialize",
+            r#"respond {"protocolVersion":1,"agentInfo":{"name":"fake","version":"1.0"}}"#,
+            "expect session/new",
+            r#"respond {"sessionId":"s1"}"#,
+            "expect session/prompt",
+            r#"respond {"stopReason":"end_turn","usage":{"inputTokens":1200,"outputTokens":80},"_meta":{"quota":{"model_usage":[{"model":"m1","token_count":{"inputTokens":1200,"outputTokens":80}}]}}}"#,
+        ];
+        let script = core.agent_script(&lines.map(String::from));
+        let connection = core.connect(&format!("usage-{tag}-{}", std::process::id()), OFFER);
+        let (tx, running) = mpsc::channel();
+        let session = core.spawn_agent(&connection, &script, Box::new(Running(tx)));
+        until("the agent session running", HEARD_LIMIT, || running.try_recv().ok());
+        session.prompt("hi").expect("the session runs");
+        until("the ledger holds the turn", HEARD_LIMIT, || {
+            connection.usage_within(None, Some(HEARD_LIMIT)).ok().filter(|ledger| !ledger.rows.is_empty())
+        });
+        let launch = Launch::Attach { session: 1, target: Box::new(Err("first".into())) };
+        let w = Window::launched_on(CONFIG, launch, Starts::Server, core.local_server());
+        Some((core, w))
+    }
+
+    /// The Usage section's host counts: how many it lists now.
+    fn hosts_listed(w: &mut Window) -> usize {
+        w.ws.read_with(w.cx, |ws, cx| ws.settings.view().expect("the dialog is open").read(cx).usage_hosts_listed())
+    }
+
+    const TOTALS: &str = "rows=[\"this machine Fake (no current profile) fake m1 input=1,200 output=80 turns=1\"] \
+                          sum=[input=1,200 output=80 turns=1]";
+
+    /// The spec's "End reaches Usage" and "Usage section totals": end on
+    /// the section list shows Usage, focus staying on the list; the section
+    /// asks this machine's core, which answers with the fake agent's turn
+    /// under `Fake`, marked as no current profile, and the sum covers it;
+    /// choosing "30 days" asks again and shows the same turn.
+    #[test]
+    fn the_usage_section_shows_this_machines_totals_and_asks_again_for_a_period() {
+        let Some((mut core, mut w)) = after_a_turn("usage-view") else { return };
+        w.action("open_settings");
+        w.keys("shift-tab end");
+        assert_eq!(w.stop().as_deref(), Some("sections"), "focus after end");
+        let shown = w.shown();
+        assert!(shown.starts_with("section=Usage mode=form period=\"7 days\" hosts=[\"this machine=answered\"]"), "{shown}");
+        assert!(shown.contains(&format!("{TOTALS} covered=1/1")), "the totals: {shown}\n{}", core.logs());
+
+        w.keys("tab");
+        assert_eq!(w.stop().as_deref(), Some("Period"), "tab into the section");
+        w.keys("down down enter");
+        let shown = w.shown();
+        assert!(shown.starts_with("section=Usage mode=form period=\"30 days\" hosts=[\"this machine=answered\"]"), "{shown}");
+        assert!(shown.contains(TOTALS), "the totals over 30 days: {shown}");
+        drop(w);
+        core.stop();
+    }
+
+    /// The spec's "An offline host": a remote endpoint the process knows as
+    /// offline is listed with why and not asked, and the sum covers this
+    /// machine alone.
+    #[test]
+    fn an_offline_host_is_listed_and_left_out_of_the_sum() {
+        let Some((mut core, mut w)) = after_a_turn("usage-offline") else { return };
+        let offline = offline_host();
+        w.cx.update(|_, cx| {
+            cx.update_global::<Hosts, _>(|hosts, _| hosts.apply(&offline, 1, LinkState::Offline("ssh: no route".into())));
+        });
+        w.actions(&["open_settings", "settings_section_last"]);
+        let shown = w.shown();
+        assert!(
+            shown.contains("hosts=[\"this machine=answered\", \"e2e-nonexistent.invalid=offline\"]"),
+            "the hosts: {shown}"
+        );
+        assert!(shown.contains(&format!("{TOTALS} covered=1/2")), "the sum: {shown}");
+        drop(w);
+        core.stop();
+    }
+
+    /// The spec's "Leave Usage while a host answers": Usage asks and is
+    /// left for Profiles before the answer comes; the answer changes
+    /// nothing (the section lists no host while it is away), and Usage
+    /// shown again asks anew and shows the totals.
+    #[test]
+    fn leaving_usage_while_its_host_answers_drops_the_answer() {
+        let Some((mut core, mut w)) = after_a_turn("usage-leave") else { return };
+        w.action("open_settings");
+        let (last, first) = (
+            crate::actions::action_by_name("settings_section_last").expect("the action"),
+            crate::actions::action_by_name("settings_section_first").expect("the action"),
+        );
+        // Both before the window runs the ask.
+        w.cx.update(|window, cx| {
+            window.dispatch_action(last, cx);
+            window.dispatch_action(first, cx);
+        });
+        w.settle();
+        assert!(w.shown().starts_with("section=Profiles mode=list"), "after leaving: {}", w.shown());
+        assert_eq!(hosts_listed(&mut w), 0, "the late answer listed a host");
+
+        w.action("settings_section_last");
+        let shown = w.shown();
+        assert!(shown.contains(&format!("{TOTALS} covered=1/1")), "shown again: {shown}");
+        drop(w);
+        core.stop();
+    }
 }

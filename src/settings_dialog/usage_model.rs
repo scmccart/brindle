@@ -14,10 +14,11 @@ use std::collections::BTreeMap;
 use brindle_remote_protocol::client::{UsageFigures, UsageLedger, UsageLimits};
 
 use crate::agent::model::{
-    EpochSeconds, LimitWindow, Spend, claude_limits, codex_limits, cost_label, spend_label,
+    EpochSeconds, LimitWindow, Spend, WindowStatus, claude_limits, codex_limits, cost_label, spend_label, time_left,
 };
 use crate::agent::transcript::Cost;
 use crate::server::Host;
+use crate::server::hosts::HostState;
 use crate::server::client::UsageError;
 
 /// What an absent figure shows: no agent reported it, which is not zero.
@@ -447,6 +448,221 @@ fn cost_of(currency: &str, nano: u64) -> String {
     }
 }
 
+/// The hosts an ask lists, with each one's first state: this machine,
+/// asked; then each remote endpoint the process knows (`Hosts`), a
+/// connected one asked and a connecting or offline one listed with why and
+/// not asked, as the section never connects to read a ledger.
+pub fn first_answers(remotes: Vec<(Host, HostState)>) -> Vec<(Host, HostAnswer)> {
+    let remotes = remotes.into_iter().filter(|(host, _)| !host.is_local()).map(|(host, state)| {
+        let answer = match state {
+            HostState::Connected => HostAnswer::Waiting,
+            HostState::Connecting => HostAnswer::Offline("still connecting".into()),
+            HostState::Offline(why) => HostAnswer::Offline(why),
+        };
+        (host, answer)
+    });
+    std::iter::once((Host::Local, HostAnswer::Waiting)).chain(remotes).collect()
+}
+
+impl HostAnswer {
+    /// The answer as the dump names it.
+    pub fn word(&self) -> &'static str {
+        match self {
+            Self::Waiting => "waiting",
+            Self::Answered(_) => "answered",
+            Self::Offline(_) => "offline",
+            Self::NoLedger => "no-ledger",
+            Self::Failed(_) => "failed",
+        }
+    }
+}
+
+/// A column of figures in the section's tables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Figure {
+    Input,
+    Output,
+    CacheRead,
+    CacheWrite,
+    Thinking,
+    Requests,
+    Turns,
+    Cost,
+    Credits,
+    Premium,
+}
+
+impl Figure {
+    pub const ALL: [Self; 10] = [
+        Self::Input,
+        Self::Output,
+        Self::CacheRead,
+        Self::CacheWrite,
+        Self::Thinking,
+        Self::Requests,
+        Self::Turns,
+        Self::Cost,
+        Self::Credits,
+        Self::Premium,
+    ];
+
+    /// The column's head.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Input => "Input",
+            Self::Output => "Output",
+            Self::CacheRead => "Cache read",
+            Self::CacheWrite => "Cache write",
+            Self::Thinking => "Thinking",
+            Self::Requests => "Requests",
+            Self::Turns => "Turns",
+            Self::Cost => "Cost",
+            Self::Credits => "AI credits",
+            Self::Premium => "Premium requests",
+        }
+    }
+
+    /// The dump's name for it.
+    fn key(self) -> &'static str {
+        match self {
+            Self::Input => "input",
+            Self::Output => "output",
+            Self::CacheRead => "cache_read",
+            Self::CacheWrite => "cache_write",
+            Self::Thinking => "thinking",
+            Self::Requests => "requests",
+            Self::Turns => "turns",
+            Self::Cost => "cost",
+            Self::Credits => "credits",
+            Self::Premium => "premium",
+        }
+    }
+
+    /// This figure of `figures`, as shown.
+    pub fn of(self, figures: &ShownFigures) -> &str {
+        match self {
+            Self::Input => &figures.input,
+            Self::Output => &figures.output,
+            Self::CacheRead => &figures.cache_read,
+            Self::CacheWrite => &figures.cache_write,
+            Self::Thinking => &figures.thinking,
+            Self::Requests => &figures.requests,
+            Self::Turns => &figures.turns,
+            Self::Cost => &figures.cost,
+            Self::Credits => &figures.credits,
+            Self::Premium => &figures.premium,
+        }
+    }
+}
+
+/// The columns the tables show: each figure that some of `figures` (the
+/// rows and the sum) reports, in [`Figure::ALL`]'s order. A figure no
+/// agent reported anywhere would be a column of dashes in a dialog too
+/// narrow for all ten.
+pub fn figure_columns<'a>(figures: impl IntoIterator<Item = &'a ShownFigures>) -> Vec<Figure> {
+    let figures: Vec<&ShownFigures> = figures.into_iter().collect();
+    Figure::ALL.into_iter().filter(|figure| figures.iter().any(|shown| figure.of(shown) != ABSENT)).collect()
+}
+
+/// A report's time: `13:02 UTC` on `now`'s UTC day, else with its date,
+/// `2026-12-10 13:02 UTC`. UTC, as the section's days are.
+pub fn reported_label(at: EpochSeconds, now: EpochSeconds) -> String {
+    let (day, seconds) = (at.0 / SECONDS_PER_DAY, at.0 % SECONDS_PER_DAY);
+    let time = format!("{:02}:{:02} UTC", seconds / 3_600, seconds % 3_600 / 60);
+    if day == now.0 / SECONDS_PER_DAY {
+        return time;
+    }
+    let (year, month, date) = civil_date(day);
+    format!("{year}-{month:02}-{date:02} {time}")
+}
+
+/// The proleptic Gregorian date of `days` since 1970-01-01 (Howard
+/// Hinnant's `civil_from_days`).
+fn civil_date(days: u64) -> (u64, u64, u64) {
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let date = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + u64::from(month <= 2);
+    (year, month, date)
+}
+
+/// A reported limit window as the section's item shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WindowItem {
+    /// The window as the zone names it (`5h`, `Week`).
+    pub title: String,
+    /// Its share and reset at `now`, as reported.
+    pub description: String,
+    /// The share for its bar (0 to 1, past 1 when over), when the agent
+    /// sent one.
+    pub share: Option<f32>,
+}
+
+/// `window` at `now`: its share as reported and when it resets, or that
+/// its reset has passed (the share then is the agent's last, not today's).
+pub fn window_item(window: &ShownWindow, now: EpochSeconds) -> WindowItem {
+    let used = window.window.used.map(|used| used.percent());
+    let share = used.map(|percent| percent as f32 / 100.);
+    let reached = matches!(window.window.status, WindowStatus::Rejected);
+    let amount = match (reached, used) {
+        (true, _) => "limit reached".to_string(),
+        (false, Some(percent)) => format!("{percent}%"),
+        (false, None) => "no share reported".to_string(),
+    };
+    let description = match window.window.resets_at {
+        _ if window.expired => format!("{amount} when reported · reset passed"),
+        Some(reset) => {
+            let (count, unit, _) = time_left(reset.0.saturating_sub(now.0));
+            format!("{amount} · resets in {count}{unit}")
+        }
+        None => amount,
+    };
+    WindowItem { title: window.window.short(), description, share }
+}
+
+impl UsageModel {
+    /// The section's `--- settings` line: the period, each host's answer,
+    /// the rows with the figures they report, the sum's, how many hosts it
+    /// covers, the focused control and the error line.
+    pub fn describe(&self, profiles: &[String], field: &str, error: &Option<String>) -> String {
+        let reported = |figures: &ShownFigures| -> Vec<String> {
+            Figure::ALL
+                .into_iter()
+                .filter(|figure| figure.of(figures) != ABSENT)
+                .map(|figure| format!("{}={}", figure.key(), figure.of(figures)))
+                .collect()
+        };
+        let hosts: Vec<String> = self.hosts.iter().map(|host| format!("{}={}", host.name, host.answer.word())).collect();
+        let rows: Vec<String> = self
+            .rows(profiles)
+            .iter()
+            .map(|row| {
+                let label = match &row.label {
+                    RowLabel::Row { profile, no_current_profile, agent, model } => {
+                        let mark = if *no_current_profile { " (no current profile)" } else { "" };
+                        format!("{profile}{mark} {agent} {model}")
+                    }
+                    RowLabel::More { rows } => format!("{rows} more"),
+                };
+                format!("{} {label} {}", self.hosts[row.host].name, reported(&row.figures).join(" "))
+            })
+            .collect();
+        let sum = self.sum();
+        format!(
+            "--- settings section=Usage mode=form period={:?} hosts={hosts:?} rows={rows:?} sum=[{}] covered={}/{} field={field:?} error={error:?}\n",
+            self.period.label(),
+            reported(&sum.figures).join(" "),
+            sum.covered,
+            sum.listed,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use brindle_remote_protocol::client::{UsageMore, UsageRow};
@@ -687,5 +903,76 @@ mod tests {
 
         assert_eq!(limits[2].read, LimitsRead::Unread { source: "next".into() }, "a source this build doesn't know");
         assert_eq!(limits[3].read, LimitsRead::Unread { source: "claude".into() });
+
+        // Each window as its item reads: the share and the reset ahead, a
+        // passed reset said, a reached limit said.
+        let LimitsRead::Read { windows, .. } = &limits[0].read else { panic!() };
+        let items: Vec<WindowItem> = windows.iter().map(|window| window_item(window, NOW)).collect();
+        assert_eq!(items[0], WindowItem { title: "5h".into(), description: "42% · resets in 3h".into(), share: Some(0.42) });
+        assert_eq!(items[1].description, "81% when reported · reset passed");
+        let LimitsRead::Read { windows, .. } = &limits[1].read else { panic!() };
+        assert_eq!(window_item(&windows[0], NOW).description, "limit reached · resets in 3h");
+    }
+
+    /// The spec's "Limits as reported": the time a report was made, in
+    /// UTC, with its date when it isn't today's.
+    #[test]
+    fn a_report_reads_its_time_and_its_date_when_not_today() {
+        assert_eq!(reported_label(EpochSeconds(NOW.0 - 2 * 3_600 + 120), NOW), "13:02 UTC");
+        assert_eq!(reported_label(EpochSeconds(NOW.0 - 3 * 86_400), NOW), "2026-12-10 15:00 UTC");
+        assert_eq!(reported_label(EpochSeconds(0), NOW), "1970-01-01 00:00 UTC");
+        assert_eq!(reported_label(EpochSeconds(951_782_400), NOW), "2000-02-29 00:00 UTC", "a leap day");
+    }
+
+    /// This machine first and asked; a connected endpoint asked, a
+    /// connecting or offline one listed and not asked (spec "An offline
+    /// host"); this machine never twice.
+    #[test]
+    fn this_machine_and_connected_hosts_are_asked_the_rest_listed() {
+        let first = first_answers(vec![
+            (ssh("up"), HostState::Connected),
+            (ssh("down"), HostState::Offline("ssh: no route".into())),
+            (ssh("new"), HostState::Connecting),
+            (Host::Local, HostState::Connected),
+        ]);
+        assert_eq!(first, [
+            (Host::Local, HostAnswer::Waiting),
+            (ssh("up"), HostAnswer::Waiting),
+            (ssh("down"), HostAnswer::Offline("ssh: no route".into())),
+            (ssh("new"), HostAnswer::Offline("still connecting".into())),
+        ]);
+        assert_eq!(first_answers(Vec::new()), [(Host::Local, HostAnswer::Waiting)]);
+    }
+
+    /// The tables show the figures something reported, in order.
+    #[test]
+    fn only_reported_figures_are_columns() {
+        let mut model = UsageModel::default();
+        let asked = model.ask(vec![(Host::Local, HostAnswer::Waiting)]);
+        let figures = UsageFigures { input: Some(5), turns: Some(1), ..output(3) };
+        model.answer(asked, &Host::Local, HostAnswer::Answered(ledger(vec![row(Some("A"), "a", None, figures)])));
+        let rows = model.rows(&[]);
+        let sum = model.sum();
+        let columns = figure_columns(rows.iter().map(|row| &row.figures).chain([&sum.figures]));
+        assert_eq!(columns, [Figure::Input, Figure::Output, Figure::Turns]);
+        assert_eq!(columns.iter().map(|figure| figure.of(&sum.figures)).collect::<Vec<_>>(), ["5", "3", "1"]);
+        assert!(figure_columns([]).is_empty());
+        assert_eq!(Figure::ALL.map(Figure::label)[9], "Premium requests");
+    }
+
+    #[test]
+    fn the_dump_line_names_the_period_hosts_rows_and_sum() {
+        let mut model = UsageModel::default();
+        let asked = model.ask(vec![(Host::Local, HostAnswer::Waiting), (ssh("A8"), HostAnswer::Offline("down".into()))]);
+        assert!(model.describe(&[], "", &None).contains(" hosts=[\"this machine=waiting\", \"A8=offline\"] rows=[] sum=[] covered=0/2 "));
+        model.answer(asked, &Host::Local, HostAnswer::Answered(ledger(vec![row(Some("Work"), "fake", Some("m1"), output(80))])));
+        assert_eq!(
+            model.describe(&profiles(&["Fake"]), "Period", &None),
+            "--- settings section=Usage mode=form period=\"7 days\" hosts=[\"this machine=answered\", \"A8=offline\"] \
+             rows=[\"this machine Work (no current profile) fake m1 output=80\"] sum=[output=80] covered=1/2 \
+             field=\"Period\" error=None\n"
+        );
+        assert_eq!(HostAnswer::NoLedger.word(), "no-ledger");
+        assert_eq!(HostAnswer::Failed("x".into()).word(), "failed");
     }
 }

@@ -101,9 +101,9 @@ pub use recovery::{NoOffer, Offer, ProfileFound};
 pub use limits::EpochSeconds;
 // The settings dialog's Usage section reads a ledger's limits and figures
 // as the zone does (OpenSpec change `agents-usage-ledger`, decision 8).
-pub use limits::{LimitWindow, claude_limits, codex_limits};
+pub use limits::{LimitWindow, WindowStatus, claude_limits, codex_limits, time_left};
 #[cfg(test)]
-pub use limits::{LimitSection, WindowStatus};
+pub use limits::LimitSection;
 #[cfg(test)]
 pub use usage::WindowShown;
 pub use usage::{ContextShown, Spend, UsageLevel, cost_label, spend_label};

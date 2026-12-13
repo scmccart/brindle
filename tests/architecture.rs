@@ -4372,10 +4372,10 @@ fn styling_lines(text: &str) -> Vec<usize> {
 
 /// The views `design R5` binds; the rest are on the exceptions table in
 /// `docs/architecture/README.md` until they are next changed.
-const COMPOSING_VIEWS: [&str; 1] = ["src/agent/view.rs"];
+const COMPOSING_VIEWS: [&str; 2] = ["src/agent/view.rs", "src/settings_dialog/usage.rs"];
 
-/// design R5: the agent view composes `brindle-ui` components and sets no
-/// styling of its own.
+/// design R5: the agent view and the settings dialog's Usage section
+/// compose `brindle-ui` components and set no styling of their own.
 #[test]
 fn agent_views_compose_only() {
     let mut files: Vec<PathBuf> = COMPOSING_VIEWS.iter().map(PathBuf::from).collect();
