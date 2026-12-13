@@ -4,7 +4,7 @@
 //! `usage_update` whose typed cost changed (the cost, and Claude's
 //! `_claude/rateLimit`), and at each read beside the agent that changed
 //! the conversation (Codex's rollout total and `rate_limits`, Copilot's
-//! sums). What each figure is comes from [`usage::kind_of`]; the reducer
+//! sums, Claude's sums per model). What each figure is comes from [`usage::kind_of`]; the reducer
 //! keeps no running totals, the ledger holds the last values. Pure, as the
 //! rest of the reducer.
 //!
@@ -165,12 +165,50 @@ impl Step<'_> {
                 let model = model(after).or_else(|| self.option_model());
                 self.report_figures(model, kind, figures);
             }
+            Source::Claude => {
+                // Each model's sums cover that model alone (`Scope::ThisModel`),
+                // one report per model whose sums changed (decision 7).
+                let Some(kind) = usage::kind_of(Some(source), Reported::Records).kind(self.s.usage.run) else {
+                    return;
+                };
+                let models = |entry: &Map<String, Value>| entry.get("models").and_then(Value::as_object).cloned();
+                let Some(after_models) = models(after) else {
+                    return;
+                };
+                let before_models = before.and_then(models).unwrap_or_default();
+                let holds = usage::input_holds_cache(Some(source), Reported::Records);
+                for (model, sums) in &after_models {
+                    if before_models.get(model) == Some(sums) {
+                        continue;
+                    }
+                    let field = |key: &str| sums.get(key).and_then(Value::as_u64);
+                    let cache_write = match (field("cache_write_5m"), field("cache_write_1h")) {
+                        (None, None) => None,
+                        (short, long) => Some(short.unwrap_or(0).saturating_add(long.unwrap_or(0))),
+                    };
+                    let mut figures = usage::token_figures(
+                        field("input"),
+                        field("output"),
+                        field("cache_read"),
+                        cache_write,
+                        field("thinking"),
+                        holds,
+                    );
+                    figures.requests = field("requests");
+                    self.report_scoped(Some(model.clone()), Scope::ThisModel, kind, figures);
+                }
+            }
         }
     }
 
     /// One report of `figures` of `kind` for the log's conversation, on
     /// `model`'s row; nothing before the conversation is known.
     fn report_figures(&mut self, model: Option<String>, kind: Kind, figures: Figures) {
+        self.report_scoped(model, Scope::Whole, kind, figures);
+    }
+
+    /// [`Step::report_figures`] for figures covering `scope`.
+    fn report_scoped(&mut self, model: Option<String>, scope: Scope, kind: Kind, figures: Figures) {
         if figures.is_empty() {
             return;
         }
@@ -187,7 +225,7 @@ impl Step<'_> {
             profile: None,
             origin: facts.origin,
             model,
-            scope: Scope::Whole,
+            scope,
             kind,
             figures,
         }));
@@ -518,6 +556,50 @@ mod tests {
             (Some("mai-code-2-flash"), Kind::Records, &expected)
         );
         assert!(limits_reports(&out).is_empty());
+    }
+
+    /// Claude's transcript sums (capture U1's, and a second model beside
+    /// them) are records of each model alone: one report per model whose
+    /// sums changed, its requests and tokens, both cache writes as one.
+    #[test]
+    fn claudes_sums_are_reported_per_model_as_records() {
+        let mut agent = named("@agentclientprotocol/claude-agent-acp", json!({}));
+        let opus = json!({"requests": 4, "input": 12, "output": 168, "cache_read": 120_384, "cache_write_5m": 0,
+            "cache_write_1h": 74_157, "thinking": 0, "web_search": 0, "web_fetch": 0});
+        let haiku = json!({"requests": 1, "input": 1179, "output": 16});
+        let entry = |models: Value| object(json!({"requests": 5, "models": models, "timestamp": "2026-12-13T16:35:58.588Z"}));
+        let read = |agent: &mut Agent, value: Map<String, Value>| {
+            agent.step(Input::Files { source: Source::Claude, session: "s1", value })
+        };
+        let out = read(&mut agent, entry(json!({"claude-opus-5-5": opus, "claude-haiku-5-5": haiku})));
+        let reports = figures_reports(&out);
+        let mut expected_opus = tokens(12, 168, 120_384, 74_157, Some(0));
+        expected_opus.requests = Some(4);
+        let expected_haiku = Figures {
+            input: Some(1179),
+            output: Some(16),
+            requests: Some(1),
+            ..Figures::default()
+        };
+        let summary: Vec<(Option<&str>, Scope, Kind, &Figures)> =
+            reports.iter().map(|report| (report.model.as_deref(), report.scope, report.kind, &report.figures)).collect();
+        assert_eq!(
+            summary,
+            [
+                (Some("claude-opus-5-5"), Scope::ThisModel, Kind::Records, &expected_opus),
+                (Some("claude-haiku-5-5"), Scope::ThisModel, Kind::Records, &expected_haiku),
+            ]
+        );
+        // One model's sums moved: only its report.
+        let moved = json!({"requests": 2, "input": 1200, "output": 20});
+        let out = read(&mut agent, entry(json!({"claude-opus-5-5": opus, "claude-haiku-5-5": moved})));
+        let reports = figures_reports(&out);
+        assert_eq!(reports.len(), 1);
+        assert_eq!((reports[0].model.as_deref(), reports[0].figures.requests), (Some("claude-haiku-5-5"), Some(2)));
+        // Only the time moved: nothing.
+        let mut later = entry(json!({"claude-opus-5-5": opus, "claude-haiku-5-5": moved}));
+        later.insert("timestamp".into(), json!("later"));
+        assert!(read(&mut agent, later).usage.is_empty());
     }
 
     /// How the session came to run its conversation: new, continued by

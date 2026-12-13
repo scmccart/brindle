@@ -24,6 +24,7 @@ impl Step<'_> {
             self.out.read = Some(ReadRequest {
                 source,
                 session: session.clone(),
+                cwd: self.s.cwd.clone(),
             });
         }
     }
@@ -114,6 +115,7 @@ mod tests {
         Some(ReadRequest {
             source: Source::Codex,
             session: session.into(),
+            cwd: "/home/u/src".into(),
         })
     }
 
@@ -190,6 +192,7 @@ mod tests {
             Some(ReadRequest {
                 source: Source::Copilot,
                 session: session.into(),
+                cwd: "/home/u/src".into(),
             })
         };
         let (mut agent, ready) = ready_named("Copilot", load_only());
@@ -213,6 +216,28 @@ mod tests {
             value: sums,
         });
         assert_eq!(conversation(&out).details.files["copilot"]["credits_nano"], 1_250_000_000_u64);
+    }
+
+    /// `agents-usage-ledger`, decision 7: Claude's adapter asks for its
+    /// transcript, naming the conversation's directory, whose folder holds
+    /// it.
+    #[test]
+    fn a_claude_agent_asks_with_its_conversations_directory() {
+        let (mut agent, ready) = ready_named("@agentclientprotocol/claude-agent-acp", json!({}));
+        let claude = Some(ReadRequest {
+            source: Source::Claude,
+            session: "s1".into(),
+            cwd: "/home/u/src".into(),
+        });
+        assert_eq!(ready.read, claude);
+        let id = agent.turn("hi");
+        assert_eq!(agent.end(id, "end_turn").read, claude);
+        let mut elsewhere = Agent::in_dir("/w/my project.v2");
+        elsewhere.step(Input::Spawned);
+        elsewhere.feed(&result(1, json!({"protocolVersion": 1, "agentCapabilities": {},
+            "agentInfo": {"name": "@zed-industries/claude-code-acp", "version": "0.5.0"}})));
+        let ready = elsewhere.feed(&result(2, json!({"sessionId": "s2"})));
+        assert_eq!(ready.read.map(|read| (read.source, read.cwd)), Some((Source::Claude, "/w/my project.v2".into())));
     }
 
     #[test]

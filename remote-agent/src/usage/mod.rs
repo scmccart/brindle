@@ -385,7 +385,7 @@ pub fn kind_of(source: Option<Source>, reported: Reported) -> Meaning {
             // Copilot's only grows within a process and starts again in a
             // new one, after a `session/load` too (capture U2).
             Some(Source::Copilot) => Meaning::RunTotal,
-            Some(Source::Codex) | None => Meaning::Turn,
+            Some(Source::Codex | Source::Claude) | None => Meaning::Turn,
         },
         // Goes on across a resume in a new process (capture C1).
         Reported::RolloutTotal => Meaning::ConversationTotal,
@@ -407,7 +407,9 @@ pub fn input_holds_cache(source: Option<Source>, reported: Reported) -> bool {
     match (reported, source) {
         (Reported::RolloutTotal, _) => true,
         (Reported::PromptUsage | Reported::Records, Some(Source::Copilot)) => true,
-        (Reported::PromptUsage | Reported::Records, Some(Source::Codex) | None) => false,
+        // Claude's transcript counts `input_tokens` apart from the cache,
+        // as Anthropic's API does (capture U1: 2 input beside 23078 read).
+        (Reported::PromptUsage | Reported::Records, Some(Source::Codex | Source::Claude) | None) => false,
         (Reported::Cost | Reported::Turns, _) => false,
     }
 }
@@ -648,7 +650,7 @@ mod tests {
     /// Design decision 4's table, per agent and figure.
     #[test]
     fn each_agents_figures_have_their_kind() {
-        let agents = [None, Some(Source::Codex), Some(Source::Copilot)];
+        let agents = [None, Some(Source::Codex), Some(Source::Copilot), Some(Source::Claude)];
         for source in agents {
             // ACP's cumulative cost: Claude's starts again in a new
             // process (`claude-agent-acp-0.113.0-option-restore.log`;
@@ -666,6 +668,7 @@ mod tests {
         // (`codex-acp-2.13.0-air-edit-write.log` 95113 then 41046).
         assert_eq!(kind_of(None, Reported::PromptUsage), Meaning::Turn);
         assert_eq!(kind_of(Some(Source::Codex), Reported::PromptUsage), Meaning::Turn);
+        assert_eq!(kind_of(Some(Source::Claude), Reported::PromptUsage), Meaning::Turn);
         // Copilot's only grows within a process
         // (`copilot-1.0.117-usage-cost.log` 16661, 33466, 50415) and
         // starts again after a `session/load` in a new one (capture U2,
@@ -683,6 +686,8 @@ mod tests {
         assert!(input_holds_cache(Some(Source::Copilot), Reported::PromptUsage));
         assert!(input_holds_cache(Some(Source::Copilot), Reported::Records));
         assert!(!input_holds_cache(Some(Source::Codex), Reported::PromptUsage));
+        assert!(!input_holds_cache(Some(Source::Claude), Reported::PromptUsage));
+        assert!(!input_holds_cache(Some(Source::Claude), Reported::Records));
         assert!(!input_holds_cache(None, Reported::PromptUsage));
         // Codex's rollout: 14269 of which 11008 cached
         // (`codex-0.172.0-token-count.jsonl`), 3261 + 11008.

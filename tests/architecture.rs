@@ -1573,6 +1573,8 @@ const PURE_MODULES: &[&str] = &[
     "remote-agent/src/agent_files/mod.rs",
     "remote-agent/src/agent_files/codex.rs",
     "remote-agent/src/agent_files/copilot.rs",
+    "remote-agent/src/agent_files/claude.rs",
+    "remote-agent/src/agent_files/forward.rs",
     "remote-agent/src/usage/mod.rs",
     "remote-agent/src/usage/fold.rs",
     "remote-agent/src/usage/file.rs",

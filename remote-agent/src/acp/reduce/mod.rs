@@ -623,11 +623,14 @@ pub enum Input<'a> {
 
 /// A read of the agent's own files the core's shell runs for the reducer
 /// (OpenSpec change `agents-usage-codex`, decision 4): `source`'s files
-/// of ACP session `session`.
+/// of ACP session `session`, whose conversation works in `cwd` (Claude's
+/// transcript is in a folder named for it; `agents-usage-ledger`, decision
+/// 7).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadRequest {
     pub source: Source,
     pub session: String,
+    pub cwd: String,
 }
 
 /// A client's command for an agent session (client protocol 4).
@@ -5172,6 +5175,7 @@ mod tests {
             read: Some(ReadRequest {
                 source: Source::Codex,
                 session: "s1".into(),
+                cwd: "/w".into(),
             }),
             usage: vec![limits_report("one")],
         };

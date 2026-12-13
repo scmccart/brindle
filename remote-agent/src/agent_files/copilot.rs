@@ -21,12 +21,13 @@ use brindle_remote_protocol::serde_json::{self, Map, Number, Value};
 /// about 2 KiB, and a long line is a message or a tool's output.
 pub const MAX_LINE: usize = 64 * 1024;
 
-/// The most one read takes of a log; a read that stops short of the end it
-/// saw is behind, and the next one goes on from where it stopped.
-pub const MAX_READ: u64 = 64 * 1024 * 1024;
+#[cfg(test)]
+use super::forward::{Ending, Start};
 
-/// How much a read takes of the file at a time.
-pub const CHUNK: usize = 1024 * 1024;
+/// Where the last read of a session's log stopped: the forward read's
+/// cursor (`forward.rs`, shared with Claude's transcript) over Copilot's
+/// [`Scanner`].
+pub type Cursor = super::forward::Cursor<Scanner>;
 
 /// The longest `aiCreditsStatus` or `timestamp` kept, in bytes.
 pub const MAX_TEXT: usize = 64;
@@ -55,11 +56,7 @@ pub fn copilot_home(env: &BTreeMap<String, String>, agent_home: Option<&Path>) -
 /// NUL), so an id from the agent never reads outside Copilot's folder
 /// (`types R6`).
 pub fn copilot_session_file(home: &Path, session_id: &str) -> Option<PathBuf> {
-    let refused = session_id.is_empty()
-        || session_id == "."
-        || session_id == ".."
-        || session_id.contains(['/', '\\', ':', '\0']);
-    (!refused).then(|| home.join("session-state").join(session_id).join("events.jsonl"))
+    super::one_file_name(session_id).then(|| home.join("session-state").join(session_id).join("events.jsonl"))
 }
 
 /// What a log's usage records add up to.
@@ -253,85 +250,18 @@ impl Scanner {
     }
 }
 
-/// Where the last read of a session's log stopped: its path, how many
-/// bytes were fed, and the scanner they were fed to. Kept by the core in
-/// memory, so a new core reads from the start.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Cursor {
-    pub path: PathBuf,
-    pub offset: u64,
-    pub scanner: Scanner,
-}
-
-/// Where a read begins.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Start {
-    /// Where the last one stopped.
-    From(u64),
-    /// From the start, with nothing summed.
-    Over,
-}
-
-impl Cursor {
-    /// A cursor at the start of the log at `path`.
-    pub fn new(path: PathBuf) -> Cursor {
-        Cursor {
-            path,
-            offset: 0,
-            scanner: Scanner::default(),
-        }
+impl super::forward::Scan for Scanner {
+    fn feed(&mut self, bytes: &[u8]) {
+        Scanner::feed(self, bytes);
     }
 
-    /// Where a read of the log at `path`, now `len` bytes long, begins:
-    /// where this one stopped when it is the same path and the file hasn't
-    /// shrunk, else over (another file, or one replaced or truncated).
-    pub fn start(&self, path: &Path, len: u64) -> Start {
-        if self.path == path && len >= self.offset { Start::From(self.offset) } else { Start::Over }
+    fn records(&self) -> u64 {
+        self.sums().records
     }
 
-    /// The cursor a read of the log at `path`, `len` bytes long, goes on
-    /// from: `kept` when [`Cursor::start`] says so, else a new one.
-    pub fn resume(kept: Option<Cursor>, path: &Path, len: u64) -> Cursor {
-        match kept {
-            Some(kept) if kept.start(path, len) != Start::Over => kept,
-            Some(_) | None => Cursor::new(path.to_path_buf()),
-        }
+    fn entry(&self) -> Map<String, Value> {
+        self.sums().entry()
     }
-
-    /// Feeds `bytes`, the next ones after [`Cursor::offset`].
-    pub fn feed(&mut self, bytes: &[u8]) {
-        self.scanner.feed(bytes);
-        self.offset = self.offset.saturating_add(bytes.len() as u64);
-    }
-
-    /// How a read that began at `from`, of a log `len` bytes long when
-    /// opened, ended with this cursor. `gave_out` says a read returned
-    /// nothing before `len`: that is the end of what can be read (a file
-    /// that shrank, or one that reports more than it holds, such as a
-    /// link to a sysfs or FUSE file), not a bound. Behind only when the
-    /// read stopped short of `len` at a bound ([`MAX_READ`] or the time)
-    /// and moved forward, so a read that goes on as the session's next
-    /// always makes progress (`process R8`).
-    pub fn ending(&self, from: u64, len: u64, gave_out: bool) -> Ending {
-        if !gave_out && self.offset < len && self.offset > from {
-            Ending::Behind
-        } else if self.scanner.sums().records == 0 {
-            Ending::NoRecords
-        } else {
-            Ending::Found
-        }
-    }
-}
-
-/// How a read of a session's log ended ([`Cursor::ending`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Ending {
-    /// Read to its end: the sums are the whole log's.
-    Found,
-    /// Read to its end, with no usage record in it.
-    NoRecords,
-    /// Stopped at a bound, after some progress: the next read goes on.
-    Behind,
 }
 
 #[cfg(test)]
