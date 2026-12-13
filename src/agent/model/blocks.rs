@@ -20,7 +20,7 @@ use super::attach::AttachedState;
 use super::failure::ShownAction;
 use super::facts::Rows;
 use super::startup::{Step, StepState};
-use super::steps::{self, Live, Role, SummaryTone};
+use super::steps::{self, Ask, Live, Role, SummaryTone};
 use super::attention::WorkingRow;
 use super::phase::SessionLife;
 use super::{AgentPhase, AgentState, BLOCK_LIMIT, ChatModel, Due, TurnState};
@@ -983,13 +983,15 @@ impl ChatModel {
         match entry {
             Entry::Tool { .. } | Entry::Permission { .. } => Role::Step {
                 drawn: !matches!(self.place(id, entry), Place::Hidden { .. }),
-                pending: self.facts.pending.contains_key(&id),
+                pending: self.facts.pending.contains_key(&id).then_some(Ask::Permission),
             },
-            Entry::Thought { .. } | Entry::Relayed { .. } => Role::Step { drawn: true, pending: false },
-            Entry::Agent { .. } if commentary.contains(&id) => Role::Step { drawn: true, pending: false },
+            Entry::Thought { .. } | Entry::Relayed { .. } => Role::Step { drawn: true, pending: None },
+            Entry::Agent { .. } if commentary.contains(&id) => Role::Step { drawn: true, pending: None },
             // A question is a step, as a permission request is, pending
             // while it waits (`agents-form-elicitation`, decision 9).
-            Entry::Question { .. } => Role::Step { drawn: true, pending: self.facts.questions.contains_key(&id) },
+            Entry::Question { .. } => {
+                Role::Step { drawn: true, pending: self.facts.questions.contains_key(&id).then_some(Ask::Question) }
+            }
             Entry::Notice { .. } if self.notice_hidden(entry) => Role::Skip,
             Entry::User { .. }
             | Entry::Agent { .. }
@@ -1026,7 +1028,7 @@ impl ChatModel {
         for run in runs.iter().filter(|run| run.grouped()) {
             // AI Elements' `open ?? running`, held open while a request or
             // a question in it waits.
-            let open = run.pending || self.steps_toggled.get(&run.key).copied().unwrap_or(run.state.live());
+            let open = run.pending.is_some() || self.steps_toggled.get(&run.key).copied().unwrap_or(run.state.live());
             now.live |= run.state.live();
             let (title, description, tone) = steps::summary(run.state);
             let title: SharedString = match (&agent_row, run.state) {

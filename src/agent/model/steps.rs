@@ -16,13 +16,21 @@ pub(super) enum Role {
     /// or a question. `drawn` when it has a line of its own (a call a
     /// pending request or a waiting question stands in for, and an answered
     /// request whose call carries its answer, have none); `pending` for a
-    /// request or a question not yet answered.
-    Step { drawn: bool, pending: bool },
+    /// request or a question not yet answered, saying which.
+    Step { drawn: bool, pending: Option<Ask> },
     /// Any other entry: it ends a run.
     Cut,
     /// An entry that draws nothing and isn't a step (a notice the
     /// transcript level hides): runs go on through it.
     Skip,
+}
+
+/// What a pending step asks of the person: a permission, or an answer to
+/// a question (OpenSpec change `agents-form-elicitation`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ask {
+    Permission,
+    Question,
 }
 
 /// What the turn is doing, for the newest run: over, working (or waiting
@@ -35,13 +43,14 @@ pub(super) enum Live {
 }
 
 /// A run's state (decision 1): the newest thing of a working turn
-/// (`Live`), the same with a request in it pending (`Waiting`) or a cancel
-/// under way (`Stopping`), or over (`Done`), with its drawn steps, its
-/// failed tool calls and its file changes' lines summed.
+/// (`Live`), the same with a request or a question in it pending
+/// (`Waiting`, on its newest ask) or a cancel under way (`Stopping`), or
+/// over (`Done`), with its drawn steps, its failed tool calls and its file
+/// changes' lines summed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunState {
     Live,
-    Waiting,
+    Waiting(Ask),
     Stopping,
     Done { steps: usize, failed: usize, added: usize, removed: usize },
 }
@@ -50,7 +59,7 @@ impl RunState {
     /// Whether the run is the newest thing of a working turn.
     pub fn live(self) -> bool {
         match self {
-            Self::Live | Self::Waiting | Self::Stopping => true,
+            Self::Live | Self::Waiting(_) | Self::Stopping => true,
             Self::Done { .. } => false,
         }
     }
@@ -66,8 +75,8 @@ pub(super) struct StepRun {
     pub members: Vec<EntryId>,
     /// Its steps that have a line of their own, in order.
     pub drawn: Vec<EntryId>,
-    /// A request in it is pending.
-    pub pending: bool,
+    /// What its newest pending request or question asks, if one is pending.
+    pub pending: Option<Ask>,
     pub state: RunState,
 }
 
@@ -168,14 +177,14 @@ pub(super) fn step_runs(entries: &[(EntryId, Entry)], role: impl Fn(EntryId, &En
                     key: *id,
                     members: Vec::new(),
                     drawn: Vec::new(),
-                    pending: false,
+                    pending: None,
                     state: RunState::Done { steps: 0, failed: 0, added: 0, removed: 0 },
                 });
                 run.members.push(*id);
                 if drawn {
                     run.drawn.push(*id);
                 }
-                run.pending |= pending;
+                run.pending = pending.or(run.pending);
             }
         }
     }
@@ -184,12 +193,11 @@ pub(super) fn step_runs(entries: &[(EntryId, Entry)], role: impl Fn(EntryId, &En
     runs.extend(newest);
     for (index, run) in runs.iter_mut().enumerate() {
         let newest = index == at;
-        run.state = match (newest, live) {
-            (true, Live::Working) if run.pending => RunState::Waiting,
-            (true, Live::Stopping) if run.pending => RunState::Waiting,
-            (true, Live::Working) => RunState::Live,
-            (true, Live::Stopping) => RunState::Stopping,
-            (true, Live::Over) | (false, _) => {
+        run.state = match (newest, live, run.pending) {
+            (true, Live::Working | Live::Stopping, Some(ask)) => RunState::Waiting(ask),
+            (true, Live::Working, None) => RunState::Live,
+            (true, Live::Stopping, None) => RunState::Stopping,
+            (true, Live::Over, _) | (false, _, _) => {
                 let tools = run
                     .members
                     .iter()
@@ -220,14 +228,16 @@ pub enum SummaryTone {
 }
 
 /// A run's summary line (decisions 3 and 4): the working row's words while
-/// live (`Working…`, `Stopping…`, `Waiting for approval`); once over `Took N
+/// live (`Working…`, `Stopping…`, `Waiting for approval`, or `Waiting for
+/// an answer` when its newest pending ask is a question); once over `Took N
 /// steps`, `, M failed` after it when M of its tool calls failed, with its
 /// file changes' `+a −r` as the description when there are any.
 pub(super) fn summary(state: RunState) -> (String, Option<String>, SummaryTone) {
     match state {
         RunState::Live => ("Working\u{2026}".into(), None, SummaryTone::Running),
         RunState::Stopping => ("Stopping\u{2026}".into(), None, SummaryTone::Running),
-        RunState::Waiting => ("Waiting for approval".into(), None, SummaryTone::Waiting),
+        RunState::Waiting(Ask::Permission) => ("Waiting for approval".into(), None, SummaryTone::Waiting),
+        RunState::Waiting(Ask::Question) => ("Waiting for an answer".into(), None, SummaryTone::Waiting),
         RunState::Done { steps, failed, added, removed } => {
             let mut title = format!("Took {steps} {}", if steps == 1 { "step" } else { "steps" });
             if failed > 0 {
@@ -280,9 +290,11 @@ mod tests {
     /// pending request a step of its own, the rest by kind.
     fn plain(_: EntryId, entry: &Entry) -> Role {
         match entry {
-            Entry::Tool { .. } | Entry::Thought { .. } | Entry::Relayed { .. } => Role::Step { drawn: true, pending: false },
-            Entry::Permission { outcome, .. } => Role::Step { drawn: true, pending: outcome.is_none() },
-            Entry::Question { outcome, .. } => Role::Step { drawn: true, pending: outcome.is_none() },
+            Entry::Tool { .. } | Entry::Thought { .. } | Entry::Relayed { .. } => Role::Step { drawn: true, pending: None },
+            Entry::Permission { outcome, .. } => {
+                Role::Step { drawn: true, pending: outcome.is_none().then_some(Ask::Permission) }
+            }
+            Entry::Question { outcome, .. } => Role::Step { drawn: true, pending: outcome.is_none().then_some(Ask::Question) },
             Entry::User { .. }
             | Entry::Agent { .. }
             | Entry::Notice { .. }
@@ -372,8 +384,8 @@ mod tests {
         let request = Entry::Permission { call: None, title: "Run?".into(), description: None, options: Vec::new(), outcome: None };
         let entries = log(vec![tool(ToolStatus::InProgress), request]);
         let runs = step_runs(&entries, plain, Live::Working);
-        assert_eq!(runs[0].state, RunState::Waiting);
-        assert!(runs[0].pending);
+        assert_eq!(runs[0].state, RunState::Waiting(Ask::Permission));
+        assert_eq!(runs[0].pending, Some(Ask::Permission));
         let entries = log(vec![tool(ToolStatus::InProgress)]);
         assert_eq!(step_runs(&entries, plain, Live::Stopping)[0].state, RunState::Stopping);
     }
@@ -393,15 +405,33 @@ mod tests {
         let entries = log(vec![user("go"), tool(ToolStatus::Completed), question(None), tool(ToolStatus::InProgress)]);
         let runs = step_runs(&entries, plain, Live::Working);
         assert_eq!(members(&runs), [vec![2, 3, 4]], "no cut");
-        assert_eq!(runs[0].state, RunState::Waiting);
-        assert!(runs[0].pending);
+        assert_eq!(runs[0].state, RunState::Waiting(Ask::Question));
+        assert_eq!(runs[0].pending, Some(Ask::Question));
         let runs = step_runs(&entries, plain, Live::Over);
-        assert!(runs[0].pending, "held open past the turn");
+        assert!(runs[0].pending.is_some(), "held open past the turn");
         assert!(matches!(runs[0].state, RunState::Done { steps: 3, .. }));
         let entries = log(vec![tool(ToolStatus::Completed), question(Some(QuestionOutcome::Skipped))]);
         let runs = step_runs(&entries, plain, Live::Over);
         assert_eq!(members(&runs), [vec![1, 2]]);
-        assert!(!runs[0].pending);
+        assert_eq!(runs[0].pending, None);
+    }
+
+    /// A group waiting on a question titles itself `Waiting for an answer`,
+    /// one waiting on a permission `Waiting for approval`; with both, the
+    /// newest pending ask names it.
+    #[test]
+    fn a_group_waiting_on_a_question_waits_for_an_answer() {
+        use crate::agent::transcript::Form;
+        let question =
+            Entry::Question { call: None, message: "Which?".into(), form: Form { title: None, description: None, fields: Vec::new() }, outcome: None };
+        let request = Entry::Permission { call: None, title: "Run?".into(), description: None, options: Vec::new(), outcome: None };
+        let entries = log(vec![tool(ToolStatus::Completed), question.clone()]);
+        let runs = step_runs(&entries, plain, Live::Working);
+        assert_eq!(summary(runs[0].state).0, "Waiting for an answer");
+        let entries = log(vec![question.clone(), request.clone()]);
+        assert_eq!(summary(step_runs(&entries, plain, Live::Working)[0].state).0, "Waiting for approval", "the newest ask");
+        let entries = log(vec![request, question]);
+        assert_eq!(summary(step_runs(&entries, plain, Live::Working)[0].state).0, "Waiting for an answer", "the newest ask");
     }
 
     /// A step with no line of its own (a call a pending request stands in
@@ -410,7 +440,7 @@ mod tests {
     fn a_step_with_no_line_isnt_counted() {
         let entries = log(vec![tool(ToolStatus::Completed), tool(ToolStatus::Completed), agent("ok")]);
         let role = |id: EntryId, entry: &Entry| match id {
-            EntryId(1) => Role::Step { drawn: false, pending: false },
+            EntryId(1) => Role::Step { drawn: false, pending: None },
             _ => plain(id, entry),
         };
         let runs = step_runs(&entries, role, Live::Over);
@@ -492,6 +522,7 @@ mod tests {
         assert_eq!(summary(state), ("Took 2 steps".into(), Some("+16 \u{2212}4".into()), SummaryTone::Done));
         assert_eq!(summary(RunState::Live).0, "Working\u{2026}");
         assert_eq!(summary(RunState::Stopping).0, "Stopping\u{2026}");
-        assert_eq!(summary(RunState::Waiting), ("Waiting for approval".into(), None, SummaryTone::Waiting));
+        assert_eq!(summary(RunState::Waiting(Ask::Permission)), ("Waiting for approval".into(), None, SummaryTone::Waiting));
+        assert_eq!(summary(RunState::Waiting(Ask::Question)), ("Waiting for an answer".into(), None, SummaryTone::Waiting));
     }
 }

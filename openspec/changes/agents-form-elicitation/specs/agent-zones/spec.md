@@ -173,11 +173,22 @@ When a select's options carry previews, the card SHALL show the preview of the f
 - **THEN** the preview shows below the options
 
 ### Requirement: An "Other" answer
-A select with a custom-answer field SHALL show `Other` as its last option with a text input inline in that row. In a single-select, choosing `Other` SHALL deselect the other options and send the typed text as the custom field's value with no value for the select; once a real option is picked, an `Add a note` text box SHALL show under the choices, and its non-empty text SHALL be sent as the custom field's value beside the pick; in a multi-select, `Other` SHALL be one more checkbox whose typed text is sent beside the checked options. An unmarked text field SHALL be an ordinary text field.
+A select with a custom-answer field SHALL show `Other` as its last option with a text input inline in that row. In a single-select, choosing `Other` SHALL deselect the other options and send the typed text as the custom field's value with no value for the select. In a multi-select, `Other` SHALL be one more checkbox whose typed text is sent beside the checked options. An unmarked text field SHALL be an ordinary text field.
 
 #### Scenario: Typing another answer
 - **WHEN** a single-select offers `Postgres` and `SQLite` with a custom-answer field, and the user chooses `Other`, types `Redis` and submits
 - **THEN** the agent receives the custom field's value `Redis` and no value for the select, and the summary row reads the select's title with `Redis`
+
+#### Scenario: Another answer beside checked options
+- **WHEN** a multi-select offers `Linux` and `Windows` with a custom-answer field, and the user checks `Linux`, types `BSD` in the `Other` row and submits
+- **THEN** the agent receives `Linux` for the select and `BSD` as the custom field's value
+
+### Requirement: A note beside a pick
+Once a real option of a single-select with a custom-answer field is picked, an `Add a note` text box SHALL show under the choices, and its non-empty text SHALL be sent as the custom field's value beside the pick. Choosing `Other` SHALL hide the box.
+
+#### Scenario: No note box before a pick
+- **WHEN** a single-select with a custom-answer field has nothing picked
+- **THEN** no `Add a note` box shows
 
 #### Scenario: A note beside a pick
 - **WHEN** a single-select `question_0` offers `Postgres` and `SQLite` with custom-answer field `question_0_custom`, and the user picks `Postgres`, types `only for tests` in the `Add a note` box and submits
@@ -195,11 +206,15 @@ While a question waits, the prompt input SHALL stay usable. While a question wai
 - **THEN** the placeholder was the usual one, and `use sqlite` is sent to the agent at once
 
 ### Requirement: Questions in step groups
-A question SHALL be a step of a step group, as a permission request is. A group holding a waiting question SHALL be open whatever the user chose.
+A question SHALL be a step of a step group, as a permission request is. A group holding a waiting question SHALL be open whatever the user chose. While the turn runs, a group whose newest waiting request or question is a question SHALL be titled `Waiting for an answer`; a group whose newest is a permission request stays `Waiting for approval`.
 
 #### Scenario: A question in a closed group
 - **WHEN** the user has closed a running group and the agent asks a question naming a call in it
 - **THEN** the group opens and shows the question card
+
+#### Scenario: Waiting for an answer
+- **WHEN** a running group holds a waiting question and no later waiting permission request
+- **THEN** the group's summary line reads `Waiting for an answer`
 
 ### Requirement: A focused question control is in view
 When keyboard focus moves with tab or shift-tab onto a control of a question card that isn't wholly in view, the conversation SHALL scroll the least distance that shows the control's field. When a question control has focus and the user scrolls its card wholly out of view, focus SHALL go back to the prompt input and the question SHALL stay waiting, its typed values kept.
