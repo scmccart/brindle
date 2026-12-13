@@ -395,13 +395,16 @@ fn a_cards_inputs_stop_at_the_answer_bound() {
 /// Decision 10's accessibility: the card is a group named by the message;
 /// each control is named by its field's label and read required when its
 /// field is (gpui 0.3.0 has no `required` setter, so the description says
-/// it), an optional one not.
+/// it), an optional one not; once a field's error shows, its control reads
+/// it after `Required`.
 #[test]
-fn the_cards_controls_read_their_required_state() {
+fn the_cards_controls_read_their_required_state_and_errors() {
     use crate::test_support::a11y::{self as tree, A11yTree};
     use brindle_ui::a11y::{REQUIRED, Role};
     let mut f = Fixture::active();
-    let fields = vec![name(), db(), targets(), field("ok", "Agree", true, FieldKind::Boolean { default: None })];
+    let systems = FieldKind::Multi { choices: vec![choice("mac", "macOS")], min_items: None, max_items: None, default: Vec::new(), other: None };
+    let fields =
+        vec![name(), db(), targets(), field("os", "Systems", true, systems), field("ok", "Agree", true, FieldKind::Boolean { default: None })];
     f.feed(&[ready(), added(1, user("hi")), working(), said(), added(3, ask(None, fields))]);
     tree::activate(f.cx);
     let tree = A11yTree::read(f.cx);
@@ -410,8 +413,37 @@ fn the_cards_controls_read_their_required_state() {
     assert_eq!(description(Role::TextInput, "Name").as_deref(), Some(REQUIRED), "{}", tree.outline());
     assert_eq!(description(Role::RadioGroup, "Database").as_deref(), Some(REQUIRED));
     assert_eq!(description(Role::CheckBox, "Agree").as_deref(), Some(REQUIRED));
+    assert_eq!(description(Role::Group, "Systems").as_deref(), Some(REQUIRED));
     assert_eq!(description(Role::Group, "Targets"), None, "optional");
     assert_eq!(description(Role::TextInput, "Other"), None, "an Other input isn't a field of its own");
+    // Leave the name too long, and the select and the multi-select
+    // unanswered (a checkbox always holds an answer).
+    let (Some(name), _) = f.inputs(3, "name") else { panic!("a text field's input") };
+    f.type_into(&name, "Ada Lovelace");
+    // The select's group stop is named by its focused row.
+    let group = f.view.read_with(f.cx, |view, cx| {
+        let stops = view.question_stops(cx);
+        let is_db = |stop: &AgentStop| matches!(stop, AgentStop::Question(3, QuestionPart::Option(key, _) | QuestionPart::Field(key)) if key == "db");
+        stops.into_iter().find(|(stop, _)| is_db(stop)).map(|(_, handle)| handle)
+    });
+    let mac = f.question_handle(3, QuestionPart::Option("os".into(), "mac".into()));
+    let skip = f.question_handle(3, QuestionPart::Skip);
+    for handle in [group, mac, skip] {
+        f.focus(&handle.expect("a stop"));
+        f.settle();
+    }
+    let tree = A11yTree::read(f.cx);
+    let description = |role: Role, name: &str| tree.find(role, name).description.clone();
+    assert_eq!(
+        description(Role::TextInput, "Name").as_deref(),
+        Some("Required. Name takes at most 8 characters"),
+        "{}",
+        tree.outline()
+    );
+    assert_eq!(description(Role::RadioGroup, "Database").as_deref(), Some("Required. Database is required"));
+    assert_eq!(description(Role::Group, "Systems").as_deref(), Some("Required. Systems is required"));
+    assert_eq!(description(Role::CheckBox, "Agree").as_deref(), Some(REQUIRED), "a checkbox has no problem");
+    assert_eq!(description(Role::Group, "Targets"), None, "optional, so no error");
 }
 
 /// A view in an 800-pixel-wide zone, or half of one when split.

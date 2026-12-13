@@ -345,9 +345,10 @@ fn label(field: &FormField) -> FieldLabel {
     FieldLabel::new(field.label().to_string()).required(field.required)
 }
 
-/// A field's error line: its label, then why (`Name is required`).
-fn error(field: &FormField, problems: &std::collections::BTreeMap<String, FieldProblem>) -> Option<FieldError> {
-    problems.get(&field.key).map(|problem| FieldError::new(format!("{} {problem}", field.label())))
+/// A field's error: its label, then why (`Name is required`), shown under
+/// the field and read in its control's description (decision 10).
+fn error_text(field: &FormField, problems: &std::collections::BTreeMap<String, FieldProblem>) -> Option<SharedString> {
+    problems.get(&field.key).map(|problem| format!("{} {problem}", field.label()).into())
 }
 
 /// The card of waiting question `entry` whose message is `message`, as the
@@ -364,7 +365,8 @@ pub(super) fn card(view: &WeakEntity<AgentView>, this: &AgentView, entry: EntryI
     let name = |part: QuestionPart| hit_name(AgentStop::Question(entry.0, part));
     let fields = form.fields.iter().zip(&card.fields).map(|(field, controls)| {
         let key = field.key.clone();
-        let error = error(field, &problems);
+        let error_text = error_text(field, &problems);
+        let error = error_text.clone().map(FieldError::new);
         let invalid = error.is_some();
         let description = field.description.clone().map(FieldDescription::new);
         match &controls.control {
@@ -380,6 +382,7 @@ pub(super) fn card(view: &WeakEntity<AgentView>, this: &AgentView, entry: EntryI
                 let checkbox = Checkbox::new(field_id("agent-question-check", entry, &key), field.label().to_string(), checked)
                     .description(field.description.clone())
                     .required(field.required)
+                    .error(error_text)
                     .focus(handle)
                     .on_click(move |value, _, cx| {
                         let value = *value;
@@ -413,6 +416,7 @@ pub(super) fn card(view: &WeakEntity<AgentView>, this: &AgentView, entry: EntryI
                 let mut radio = RadioGroup::new(field_id("agent-question-group", entry, &key), field.label().to_string(), group, items)
                     .chosen(chosen)
                     .required(field.required)
+                    .error(error_text)
                     .hit_targets(move |row| {
                         let part = match row.as_ref() {
                             OTHER_ROW => QuestionPart::OtherRow(named.clone()),
@@ -528,6 +532,7 @@ pub(super) fn card(view: &WeakEntity<AgentView>, this: &AgentView, entry: EntryI
                 FieldSet::new(field_id("agent-question-set", entry, &key))
                     .name(field.label().to_string())
                     .required(field.required)
+                    .error(error_text)
                     .choices(true)
                     .child(FieldLegend::new(field.label().to_string()).variant(FieldLegendVariant::Label))
                     .children(description)
@@ -629,6 +634,30 @@ impl AgentView {
             };
             let card = QuestionCard::new(entry, &form, &draft, window, cx);
             self.questions.push(card);
+            self.read_question_errors(entry, cx);
+        }
+    }
+
+    /// Question `entry`'s text inputs read their fields' shown errors in
+    /// their descriptions (decision 10); the other controls take theirs as
+    /// the card draws them.
+    fn read_question_errors(&mut self, entry: EntryId, cx: &mut gpui::Context<Self>) {
+        let model = self.agent.read(cx).model();
+        let (Some(form), Some(card)) = (model.question_form(entry), self.questions.iter().find(|card| card.entry == entry)) else {
+            return;
+        };
+        let problems = model.question_problems(entry);
+        let errors: Vec<(Entity<TextInput>, Option<SharedString>)> = form
+            .fields
+            .iter()
+            .zip(&card.fields)
+            .filter_map(|(field, controls)| match &controls.control {
+                Control::Text(input) => Some((input.clone(), error_text(field, &problems))),
+                Control::Boolean(_) | Control::Single { .. } | Control::Multi { .. } => None,
+            })
+            .collect();
+        for (input, error) in errors {
+            input.update(cx, |input, cx| input.set_error(error, cx));
         }
     }
 
@@ -652,8 +681,10 @@ impl AgentView {
     }
 
     /// Measures question `entry`'s card again, after a change of what it
-    /// shows (a value, a problem, the note box, the preview).
+    /// shows (a value, a problem, the note box, the preview), its text
+    /// inputs reading their errors first.
     pub(super) fn remeasure_question(&mut self, entry: EntryId, cx: &mut gpui::Context<Self>) {
+        self.read_question_errors(entry, cx);
         if let Some(ix) = self.agent.read(cx).model().question_block(entry) {
             self.scroller.update(cx, |scroller, cx| scroller.splice(ix..ix + 1, 1, cx));
         }

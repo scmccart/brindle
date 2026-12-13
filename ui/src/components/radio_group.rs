@@ -99,6 +99,7 @@ pub struct RadioGroup {
     on_focus_row: Option<OnChoose>,
     hit_targets: Option<KeyNamer>,
     required: bool,
+    error: Option<SharedString>,
 }
 
 /// How an owner names the rows it keyed, as hit targets.
@@ -119,6 +120,7 @@ impl RadioGroup {
             on_focus_row: None,
             hit_targets: None,
             required: false,
+            error: None,
         }
     }
 
@@ -126,6 +128,14 @@ impl RadioGroup {
     /// technology (its legend shows the mark). Nothing is drawn for it.
     pub fn required(mut self, required: bool) -> Self {
         self.required = required;
+        self
+    }
+
+    /// Why its form refuses the choice, as its field's error shows it: read
+    /// in the description ([`crate::a11y::spoken_description`]). Nothing is
+    /// drawn for it.
+    pub fn error(mut self, error: Option<SharedString>) -> Self {
+        self.error = error;
         self
     }
 
@@ -313,7 +323,7 @@ impl RenderOnce for RadioGroup {
         let group_focus = self.focus.clone();
         div()
             .id(self.id)
-            .semantics(&radio_group_semantics(&self.name, self.required))
+            .semantics(&radio_group_semantics(&self.name, self.required).error(self.error))
             .debug_selector(|| "radio-group".into())
             .track_focus(&self.focus)
             .flex()

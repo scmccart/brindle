@@ -179,14 +179,19 @@ pub struct State {
 /// What a required control's description starts with.
 pub const REQUIRED: &str = "Required";
 
-/// The description a node is given: its own, after [`REQUIRED`] when its
-/// state says it is required. gpui 0.3.0 can't set AccessKit's `required`,
-/// so a screen reader hears it read after the name, role and value.
+/// The description a node is given: [`REQUIRED`] when its state says it is
+/// required, then its error ([`Semantics::error`]), then its own, each
+/// after a full stop (`Required. Name needs at least 3 characters. Your
+/// full name`). gpui 0.3.0 can't set AccessKit's `required`, `invalid` or
+/// error message, so a screen reader hears them read after the name, role
+/// and value; the error comes before the field's note, which can be long.
 pub fn spoken_description(s: &Semantics) -> Option<SharedString> {
-    match (s.state.required, &s.description) {
-        (Some(true), Some(description)) => Some(format!("{REQUIRED}. {description}").into()),
-        (Some(true), None) => Some(REQUIRED.into()),
-        (Some(false) | None, description) => description.clone(),
+    let required = (s.state.required == Some(true)).then_some(REQUIRED);
+    let lead: Vec<&str> = required.into_iter().chain(s.error.as_deref()).collect();
+    match (lead.is_empty(), &s.description) {
+        (true, description) => description.clone(),
+        (false, Some(description)) => Some(format!("{}. {description}", lead.join(". ")).into()),
+        (false, None) => Some(lead.join(". ").into()),
     }
 }
 
@@ -263,6 +268,10 @@ pub struct Semantics {
     pub role: Role,
     pub name: Option<SharedString>,
     pub description: Option<SharedString>,
+    /// Why a form control's value is refused, as shown under it
+    /// (`aria-errormessage`): read in the description
+    /// ([`spoken_description`]).
+    pub error: Option<SharedString>,
     pub value: Option<Value>,
     pub state: State,
     pub set: Option<SetPosition>,
@@ -279,6 +288,7 @@ impl Semantics {
             role,
             name: None,
             description: None,
+            error: None,
             value: None,
             state: State::default(),
             set: None,
@@ -343,6 +353,13 @@ impl Semantics {
     /// Whether the control needs an answer ([`State::required`]).
     pub fn required(mut self, required: bool) -> Self {
         self.state.required = Some(required);
+        self
+    }
+
+    /// Why the control's value is refused ([`Semantics::error`]); an
+    /// empty one is none.
+    pub fn error(mut self, error: Option<SharedString>) -> Self {
+        self.error = error.filter(|error| !error.is_empty());
         self
     }
 
@@ -556,5 +573,29 @@ mod tests {
         assert_eq!(spoken_description(&input.clone().required(false)), None);
         assert_eq!(spoken_description(&input), None);
         assert_eq!(input.required(true).state.required, Some(true));
+    }
+
+    /// A control's error is read in its description: after `Required`,
+    /// before its own; an empty error is none.
+    #[test]
+    fn a_controls_error_is_read_in_its_description() {
+        let input = Semantics::new(Role::TextInput).name("Name");
+        let error = || Some(SharedString::from("Name needs at least 3 characters"));
+        let spoken = |s: Semantics| spoken_description(&s).map(|s| s.to_string());
+        assert_eq!(spoken(input.clone().error(error())).as_deref(), Some("Name needs at least 3 characters"));
+        assert_eq!(
+            spoken(input.clone().required(true).error(error())).as_deref(),
+            Some("Required. Name needs at least 3 characters")
+        );
+        assert_eq!(
+            spoken(input.clone().required(true).error(error()).description("Your full name")).as_deref(),
+            Some("Required. Name needs at least 3 characters. Your full name")
+        );
+        assert_eq!(
+            spoken(input.clone().error(error()).description("Your full name")).as_deref(),
+            Some("Name needs at least 3 characters. Your full name")
+        );
+        assert_eq!(input.clone().error(Some("".into())).error, None);
+        assert_eq!(spoken(input.error(None)), None);
     }
 }

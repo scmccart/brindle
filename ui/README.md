@@ -1517,13 +1517,19 @@ id and a role; everything else is layout.
 
 - **The primitive** (`a11y.rs`): a closed `Role` enum mapped to
   AccessKit's in one match, and a `Semantics` value (role, name,
-  description, `Value::Text { text, placeholder }` or `Value::Range`,
-  selected, expanded, checked, required, place in its set, orientation,
-  active descendant). gpui 0.3.0 has no setter for AccessKit's
-  `required`, so the applier starts a required control's description
-  with `Required` (`spoken_description`); `TextInput`, `Checkbox`,
-  `RadioGroup` and a named `FieldSet` take `.required(..)`, as an agent's
-  question card sets them for its required fields. A component builds it with a pure function next to it
+  description, error, `Value::Text { text, placeholder }` or
+  `Value::Range`, selected, expanded, checked, required, place in its
+  set, orientation, active descendant). gpui 0.3.0 has no setter for
+  AccessKit's `required`, `invalid` or error message, so the applier
+  reads them in the description (`spoken_description`), each part after
+  a full stop and in this order: `Required` for a required control, then
+  its error as its `FieldError` shows it, then its own description
+  (`Required. Name takes at most 8 characters. Your full name`). The
+  error comes before the note, which can be long. `TextInput`,
+  `Checkbox`, `RadioGroup` and a named `FieldSet` take `.required(..)`
+  and an error (`TextInput::set_error`, else `.error(..)`), as an agent's
+  question card sets them for its required fields and its shown
+  problems. A component builds it with a pure function next to it
   (`button_semantics`, `option_semantics`, `progress_semantics`, …, unit
   tested) and applies it with `a11y::Semantic::semantics`, the only code
   that calls gpui's `aria_*` setters (`design R9`, checked by

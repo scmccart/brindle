@@ -53,6 +53,7 @@ pub struct Checkbox {
     checked: bool,
     disabled: bool,
     required: bool,
+    error: Option<SharedString>,
     focus: Option<FocusHandle>,
     on_click: Option<ToggleHandler>,
     style: StyleRefinement,
@@ -63,6 +64,14 @@ impl Checkbox {
     /// technology (its label shows the mark). Nothing is drawn for it.
     pub fn required(mut self, required: bool) -> Self {
         self.required = required;
+        self
+    }
+
+    /// Why its form refuses the value, as its field's error shows it: read
+    /// in the description ([`crate::a11y::spoken_description`]). Nothing is
+    /// drawn for it.
+    pub fn error(mut self, error: Option<SharedString>) -> Self {
+        self.error = error;
         self
     }
 
@@ -84,6 +93,7 @@ impl Checkbox {
             checked,
             disabled: false,
             required: false,
+            error: None,
             focus: None,
             on_click: None,
             style: StyleRefinement::default(),
@@ -155,7 +165,8 @@ pub fn checkbox_semantics(name: &SharedString, description: Option<SharedString>
 
 impl RenderOnce for Checkbox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let semantics = checkbox_semantics(&self.name, self.description.clone(), self.checked, self.required);
+        let semantics =
+            checkbox_semantics(&self.name, self.description.clone(), self.checked, self.required).error(self.error.clone());
         let t = &cx.ui_theme();
         let (ring, ring_color) = (t.ring, focus_ring(t));
         let style = checkbox_style(self.checked, t);

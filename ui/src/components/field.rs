@@ -38,18 +38,27 @@ pub struct FieldSet {
     name: Option<SharedString>,
     choices: bool,
     required: bool,
+    error: Option<SharedString>,
     children: Vec<AnyElement>,
 }
 
 impl FieldSet {
     pub fn new(id: impl Into<ElementId>) -> Self {
-        Self { id: id.into(), name: None, choices: false, required: false, children: Vec::new() }
+        Self { id: id.into(), name: None, choices: false, required: false, error: None, children: Vec::new() }
     }
 
     /// A named set its form needs answered (a required checkbox group):
     /// read as required to assistive technology. Nothing is drawn for it.
     pub fn required(mut self, required: bool) -> Self {
         self.required = required;
+        self
+    }
+
+    /// Why its form refuses a named set's value, as its `FieldError` shows
+    /// it: read in the description ([`crate::a11y::spoken_description`]).
+    /// Nothing is drawn for it.
+    pub fn error(mut self, error: Option<SharedString>) -> Self {
+        self.error = error;
         self
     }
 
@@ -81,7 +90,7 @@ pub fn field_set_semantics(name: &SharedString, required: bool) -> Semantics {
 
 impl RenderOnce for FieldSet {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let semantics = self.name.as_ref().map(|name| field_set_semantics(name, self.required));
+        let semantics = self.name.as_ref().map(|name| field_set_semantics(name, self.required).error(self.error.clone()));
         let set = div()
             .id(self.id)
             .debug_selector(|| "field-set".into())

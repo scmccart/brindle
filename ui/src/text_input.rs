@@ -638,6 +638,8 @@ pub struct TextInput {
     masked: bool,
     /// Its form needs it answered ([`TextInput::required`]).
     required: bool,
+    /// Why its form refuses its text ([`TextInput::set_error`]).
+    error: Option<SharedString>,
 }
 
 /// Who carries a text input's accessibility node.
@@ -698,6 +700,7 @@ impl TextInput {
             node: InputNode::Own,
             masked: false,
             required: false,
+            error: None,
         }
     }
 
@@ -750,6 +753,16 @@ impl TextInput {
     pub fn set_name(&mut self, name: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.name = Some(name.into());
         cx.notify();
+    }
+
+    /// Why its form refuses the text, as the error under its field shows
+    /// it, or none: read in the description
+    /// ([`crate::a11y::spoken_description`]). Nothing is drawn for it.
+    pub fn set_error(&mut self, error: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.error != error {
+            self.error = error;
+            cx.notify();
+        }
     }
 
     pub fn name(&self) -> Option<&SharedString> {
@@ -1070,7 +1083,7 @@ impl Render for TextInput {
         // A fixed id: the entity's view scopes it.
         let shown = if self.masked { masked(self.state.text()) } else { self.state.text().to_string() };
         match text_input_semantics(self.node, self.name.as_ref(), &shown, &self.placeholder, self.required) {
-            Some(semantics) => input.id("ui-text-input").semantics(&semantics).into_any_element(),
+            Some(semantics) => input.id("ui-text-input").semantics(&semantics.error(self.error.clone())).into_any_element(),
             None => input.into_any_element(),
         }
     }
