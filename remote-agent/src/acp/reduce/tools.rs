@@ -89,6 +89,7 @@ pub(in crate::acp) fn tool_index(transcript: &Transcript, epoch: EntryId) -> BTr
             | Entry::Agent { .. }
             | Entry::Thought { .. } | Entry::Relayed { .. }
             | Entry::Permission { .. }
+            | Entry::Question { .. }
             | Entry::Notice { .. }
             | Entry::Failure(_)
             | Entry::Compaction { .. } => None,
@@ -1208,8 +1209,10 @@ mod tests {
                 | Event::ToolItems { .. }
                 | Event::ToolOutput { .. }
                 | Event::Answered { .. }
+                | Event::Replied { .. }
                 | Event::Queue { .. }
                 | Event::Turn { .. }
+                | Event::AgentTurn { .. }
                 | Event::Agent { .. }
                 | Event::Conversation { .. }
                 | Event::Trimmed { .. }
@@ -1371,7 +1374,7 @@ mod tests {
                         "a permission"
                     }
                     4 => {
-                        let waiting = agent.s.rpc.permissions().keys().last().copied();
+                        let waiting = agent.s.rpc.waiting().keys().last().copied();
                         if let Some(entry) = waiting {
                             agent.cmd(Command::Answer {
                                 entry,

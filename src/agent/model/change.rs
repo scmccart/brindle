@@ -14,14 +14,14 @@ use crate::agent::markdown;
 use crate::agent::shared::{Changes, Dirty};
 use crate::agent::tool::{self, DetailPart};
 use crate::agent::transcript::{
-    Activity, AgentState, Conversation, Entry, EntryId, Exit, Plan, SessionOption, Slot, SlashCommand, ToolItem,
+    Activity, AgentState, AgentTurn, Conversation, Entry, EntryId, Exit, Plan, SessionOption, Slot, SlashCommand, ToolItem,
     Transcript, TurnState, Window,
 };
 
 use super::blocks::{Block, BlockBody, ShownPart, Splice, render_entry, tail_splice};
 use super::facts::{Facts, Rows};
 use super::ledger::Sent;
-use super::{Absorbed, AgentPhase, ChatModel};
+use super::{Absorbed, AgentPhase, AgentTurnEnd, ChatModel};
 
 /// What the first half copied under the lock: the changes as taken, the
 /// entries that changed, and the session's values when they may have
@@ -73,6 +73,9 @@ pub enum Copied {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionCopy {
     turn: TurnState,
+    /// The agent's own turn (OpenSpec change `agents-form-elicitation`,
+    /// decision 14).
+    agent_turn: AgentTurn,
     activity: Activity,
     agent: AgentState,
     conversation: Option<Conversation>,
@@ -258,6 +261,7 @@ impl ChatModel {
         }
         let session = (changes.reset || changes.turn_or_agent || changes.added_from.is_some()).then(|| SessionCopy {
             turn: transcript.turn().clone(),
+            agent_turn: transcript.agent_turn(),
             activity: transcript.activity(),
             agent: transcript.agent().clone(),
             conversation: transcript.conversation().cloned(),
@@ -316,6 +320,7 @@ impl ChatModel {
     /// the rest with the next [`draw`](Self::draw).
     pub fn absorb(&mut self, taken: ChangeCopy) -> Absorbed {
         let before = self.before();
+        let activity = self.activity();
         let offers = self.zone_offers();
         let ChangeCopy { changes, entries, session, slot, window, lists, plans, suggestion } = taken;
         if let Some(suggestion) = suggestion {
@@ -347,6 +352,7 @@ impl ChatModel {
                     | Entry::Agent { .. }
                     | Entry::Thought { .. } | Entry::Relayed { .. }
                     | Entry::Permission { .. }
+                    | Entry::Question { .. }
                     | Entry::Notice { .. }
                     | Entry::Failure(_)
                     | Entry::Compaction { .. } => Vec::new(),
@@ -368,14 +374,21 @@ impl ChatModel {
                 self.undrawn.rows = Rows::All;
             }
         }
-        if let Some(SessionCopy { turn, activity, agent, conversation }) = session {
+        if let Some(SessionCopy { turn, agent_turn, activity, agent, conversation }) = session {
             if turn != self.turn {
                 self.undrawn.rows.extend(self.facts.unfinished.iter().copied());
+                // A turn of Brindle's moved on: the agent's own turn's end
+                // no longer says what the zone shows.
+                self.agent_turn_end = None;
             }
             self.turn = turn;
-            if activity != self.activity {
-                self.seen = false;
-            }
+            self.agent_turn_end = match (self.agent_turn, agent_turn) {
+                (AgentTurn::Running, AgentTurn::Idle) => Some(AgentTurnEnd::Done),
+                (AgentTurn::Stopping, AgentTurn::Idle) => Some(AgentTurnEnd::Stopped),
+                (_, AgentTurn::Running | AgentTurn::Stopping) => None,
+                (AgentTurn::Idle, AgentTurn::Idle) => self.agent_turn_end,
+            };
+            self.agent_turn = agent_turn;
             self.activity = activity;
             // A clear the server took ends when the agent settles again,
             // whether or not it cut (`agents-clear-rename`).
@@ -424,6 +437,14 @@ impl ChatModel {
         // lost with the link was taken (decision 5).
         let replied =
             if changes.reset { self.uncertain.take().map(|uncertain| self.settle_uncertain(uncertain, None)) } else { None };
+        // Each waiting question has a draft, and an answered one none
+        // (`agents-form-elicitation`, decision 9).
+        self.follow_drafts();
+        // What the zone shows changed: a `done` or `error` seen before is
+        // news again.
+        if self.activity() != activity {
+            self.seen = false;
+        }
         Absorbed { replied, plans_changed, cleared: changes.cleared, ..self.finish(before, splices, changes.status_from) }
     }
 
@@ -465,6 +486,10 @@ impl ChatModel {
                 }
                 if let Some(tool) = self.facts.answered.get(&id) {
                     self.undrawn.rows.add(*tool);
+                }
+                // A waiting question hides the call it stands in for.
+                if let Some(tool) = self.facts.questions.get(&id).copied().flatten() {
+                    self.undrawn.rows.add(tool);
                 }
                 self.entries.insert(at, (id, entry));
                 self.undrawn.outputs.remove(&id);
@@ -525,6 +550,7 @@ impl ChatModel {
             }
             (Copied::Whole(entry), own) => {
                 let old_tool = self.facts.pending.get(&id).and_then(|pending| pending.tool);
+                let old_question_tool = self.facts.questions.get(&id).copied().flatten();
                 if let (Entry::Tool { content: old, .. }, Entry::Tool { content: new, .. }) = (&*own, &entry) {
                     let due = texts_due(&mut self.texts, id, old, new, 0);
                     self.undrawn.texts.extend(due);
@@ -534,7 +560,9 @@ impl ChatModel {
                 self.facts.replaced(id, &entry);
                 *own = entry;
                 let new_tool = self.facts.pending.get(&id).and_then(|pending| pending.tool);
-                self.undrawn.rows.extend(old_tool.into_iter().chain(new_tool));
+                // An answered question's call shows its line again.
+                let new_question_tool = self.facts.questions.get(&id).copied().flatten();
+                self.undrawn.rows.extend(old_tool.into_iter().chain(new_tool).chain(old_question_tool).chain(new_question_tool));
                 self.undrawn.outputs.remove(&id);
                 Mark::Changed
             }
@@ -696,6 +724,7 @@ impl ChatModel {
                 | Entry::Thought { .. }
                 | Entry::Relayed { .. }
                 | Entry::Permission { .. }
+                | Entry::Question { .. }
                 | Entry::Notice { .. }
                 | Entry::Failure(_)
                 | Entry::Compaction { .. },
@@ -767,6 +796,7 @@ impl ChatModel {
             Entry::User { .. }
             | Entry::Thought { .. }
             | Entry::Relayed { .. }
+            | Entry::Question { .. }
             | Entry::Notice { .. }
             | Entry::Failure(_)
             | Entry::Compaction { .. } => {

@@ -668,6 +668,7 @@ mod tests {
                 "auth": {"terminal": true},
                 "session": {"configOptions": {"boolean": {}}, "compaction": {}, "promptSuggestions": {}},
                 "plan": {},
+                "elicitation": {"form": {}},
                 "_meta": {"jetbrains": {"air": {"version": 1, "capabilities": ["diffPatch", "sessionFailure", "recommendedValue", "loadReplayEnd", "planContentDelta"]}}}
             })
         );

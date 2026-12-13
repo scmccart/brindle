@@ -1,0 +1,1 @@
+{"event":"replied","id":7,"outcome":{"outcome":"answered","values":{"email":{"kind":"text","value":"ada@example.com"},"question_0_custom":{"kind":"text","value":"Redis"},"question_1":{"kind":"many","value":["billing","auth"]},"ratio":{"kind":"number","value":0.75},"tests":{"kind":"boolean","value":false},"workers":{"kind":"integer","value":8}}}}

@@ -4,15 +4,17 @@
 //! message into these and encodes each [`Request`] as that version's line.
 //! Plain data, with no ACP method or field name in it.
 
+use std::collections::BTreeMap;
+
 use brindle_remote_protocol::client::{OptionValue, Suggestions};
 use brindle_remote_protocol::serde_json::{Map, Number, Value};
 use brindle_transcript::{
     CompactionFacts, CompactionStatus, ContextUsage, Continuation, Exit, Failure as FailureRecord,
-    ImageType, Location, LoginMethod, MessagePhase, PermissionKind, Plan, SessionOption, SlashCommand,
-    StopReason, ToolHint, ToolKind, ToolStatus,
+    FieldKind, FormValue, ImageType, Location, LoginMethod, MessagePhase, PermissionKind, Plan,
+    SessionOption, SlashCommand, StopReason, ToolHint, ToolKind, ToolStatus,
 };
 
-use super::air::{AirRecord, Presentation};
+use super::air::{AirRecord, CustomAnswer, Presentation};
 use super::envelope::Id;
 
 /// What an agent's error answer means to the core, whatever its version's
@@ -37,9 +39,68 @@ pub enum RequestKind {
     /// `agents-client-terminals`): answered as the session's terminals say
     /// when it offered them, `-32601` otherwise.
     Terminal(TerminalMethod),
-    /// Anything the core didn't offer (`fs/*`, elicitation, extensions):
-    /// answered `-32601`.
+    /// `elicitation/create` (OpenSpec change `agents-form-elicitation`):
+    /// a form held for a person, other modes and request scope refused.
+    Elicitation,
+    /// Anything the core didn't offer (`fs/*`, extensions): answered
+    /// `-32601`.
     Unoffered,
+}
+
+/// An `elicitation/create` request's params, by its mode and scope
+/// (`agents-form-elicitation`, decision 2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Elicitation {
+    /// A form for a session: shown whole, or declined whole.
+    Form(AskedForm),
+    /// URL mode, refused `-32602` ([`Refusal::FormOnly`]).
+    Url,
+    /// A mode ACP v1 doesn't name, kept as sent, refused as URL mode is.
+    OtherMode { mode: String },
+    /// A request scoped to a request rather than a session, in any mode:
+    /// refused `-32601`, as before the change.
+    RequestScoped,
+}
+
+/// A form an agent asked for, as sent: not yet bounded, checked or
+/// cleaned, which the reducer does (`question::shown`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AskedForm {
+    pub session_id: String,
+    /// The tool call it asks for, when it names one.
+    pub call: Option<String>,
+    pub message: String,
+    /// The schema's title and description.
+    pub title: Option<String>,
+    pub description: Option<String>,
+    /// The schema's `required` list, as sent: a name that isn't a property
+    /// is ignored.
+    pub required: Vec<String>,
+    /// The properties by key, in the line's order (ACP v1's schema type
+    /// sorts them, so the decoder walks the line's object).
+    pub properties: Vec<(String, AskedProperty)>,
+}
+
+/// One property of an asked form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AskedProperty {
+    Known(KnownProperty),
+    /// A type Brindle doesn't show, by its name: the form is declined.
+    Unknown { kind: String },
+}
+
+/// A property of a type Brindle shows: its words, its kind with bounds,
+/// choices (Claude's option previews among them) and default, and AIR's
+/// mark when it is the custom answer of another field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnownProperty {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub kind: FieldKind,
+    pub custom: AirRecord<CustomAnswer>,
+    /// Codex's `_meta.codex.isSecret` (decision 15): `true` alone marks
+    /// it; absent or anything else doesn't.
+    pub secret: bool,
 }
 
 /// A terminal method, by what it asks.
@@ -422,6 +483,20 @@ pub struct InfoUpdate {
     pub replay_end: AirRecord<()>,
     /// AIR's predicted prompt (decision 8): `Read(None)` clears.
     pub suggestion: AirRecord<Option<String>>,
+    /// Whether the agent says it is working, from Codex's
+    /// `_meta.codex.threadStatus` (OpenSpec change `agents-form-elicitation`,
+    /// decision 14), which stays in `rest` too; `None` when absent or
+    /// unreadable.
+    pub activity: Option<Activity>,
+}
+
+/// What an agent says of its own work, read from a session info update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Activity {
+    /// Working (Codex's `active`).
+    Active,
+    /// Any other status (`idle` in every capture).
+    Inactive,
 }
 
 /// What a `usage_update` says.
@@ -671,6 +746,12 @@ pub enum Refusal {
     /// `-32600`: a request the core can't read, such as one with an id
     /// over 1 KiB, answered with a null id.
     InvalidRequest,
+    /// `-32602`: an elicitation in a mode Brindle didn't declare (URL, or
+    /// one it doesn't know): Brindle offers forms alone
+    /// (`agents-form-elicitation`, decision 3).
+    FormOnly,
+    /// `-32602`: an elicitation whose params don't read.
+    InvalidParams,
 }
 
 impl Refusal {
@@ -678,6 +759,7 @@ impl Refusal {
         match self {
             Self::MethodNotFound => -32601,
             Self::InvalidRequest => -32600,
+            Self::FormOnly | Self::InvalidParams => -32602,
         }
     }
 
@@ -685,8 +767,20 @@ impl Refusal {
         match self {
             Self::MethodNotFound => "Method not found",
             Self::InvalidRequest => "Invalid Request",
+            Self::FormOnly => "Brindle offers form elicitation only",
+            Self::InvalidParams => "Invalid params",
         }
     }
+}
+
+/// How the person answered an elicitation: the checked values by field
+/// key, declined (skipped, or a form Brindle can't show), or cancelled
+/// (the turn was, or the agent withdrew it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer<'a> {
+    Accept(&'a BTreeMap<String, FormValue>),
+    Decline,
+    Cancel,
 }
 
 /// What an agent takes in a prompt beside text, from `initialize`
@@ -805,6 +899,9 @@ pub enum Request<'a> {
     /// Answers permission request `id`: the option chosen, or `cancelled`
     /// with none.
     PermissionAnswer { id: &'a Id, option: Option<&'a str> },
+    /// Answers elicitation `id` (`agents-form-elicitation`): accepted with
+    /// its values, declined, or cancelled.
+    ElicitationAnswer { id: &'a Id, answer: Answer<'a> },
     /// An error answering request `id`, or a null id when the request's id
     /// couldn't be read.
     Error {

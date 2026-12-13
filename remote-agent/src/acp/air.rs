@@ -70,6 +70,17 @@ pub struct Presentation {
     pub description: Option<String>,
 }
 
+/// AIR's custom-answer mark on an elicitation's property (OpenSpec change
+/// `agents-form-elicitation`, decision 2): the property is the free-text
+/// answer of the select keyed `question`. Read by [`custom_answer`] from
+/// either spelling, in either shape: Claude's object names the select
+/// itself, Codex's `true` leaves it to the property's
+/// `_meta.codex.questionId`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomAnswer {
+    pub question: String,
+}
+
 /// The value of `key` in the AIR namespace of `meta`.
 fn record<'a>(meta: &'a Value, key: &str) -> AirRecord<&'a Value> {
     let Some(air) = meta.get("jetbrains").and_then(|jetbrains| jetbrains.get("air")) else {
@@ -496,6 +507,56 @@ pub fn plan_delta(meta: &Value) -> AirRecord<String> {
     }
 }
 
+/// An elicitation property's custom-answer mark (`agents-form-elicitation`,
+/// decision 2), from the property's own `meta`: the namespace's
+/// `customAnswer`, else the root `_askUserQuestionCustomAnswer` released AIR
+/// versions read. Either is Claude's object `{questionId, isCustomAnswer:
+/// true}`, naming the select, or Codex's `true`, whose select is the
+/// property's `_meta.codex.questionId`. A `true` with no `questionId` names
+/// nothing, and like any other value is unread, which leaves the field
+/// ordinary. Codex's `isOther` on the select and Claude's request-level
+/// `customAnswerFields` say the same as the mark and aren't read.
+pub fn custom_answer(meta: &Value) -> AirRecord<CustomAnswer> {
+    let read = |mark: &Value| match mark {
+        Value::Object(mark) => match (
+            mark.get("questionId").and_then(Value::as_str),
+            mark.get("isCustomAnswer"),
+        ) {
+            (Some(question), Some(Value::Bool(true))) if !question.is_empty() => {
+                AirRecord::Read(CustomAnswer {
+                    question: question.to_owned(),
+                })
+            }
+            (Some(_) | None, _) => AirRecord::malformed("customAnswer"),
+        },
+        Value::Bool(true) => match meta
+            .get("codex")
+            .and_then(|codex| codex.get("questionId"))
+            .and_then(Value::as_str)
+        {
+            Some(question) if !question.is_empty() => AirRecord::Read(CustomAnswer {
+                question: question.to_owned(),
+            }),
+            Some(_) | None => AirRecord::malformed("customAnswer questionId"),
+        },
+        Value::Null | Value::Bool(false) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
+            AirRecord::malformed("customAnswer")
+        }
+    };
+    let namespaced = match record(meta, "customAnswer") {
+        AirRecord::Read(mark) => match read(mark) {
+            AirRecord::Read(answer) => return AirRecord::Read(answer),
+            unread @ (AirRecord::Absent | AirRecord::Unread { .. }) => unread,
+        },
+        AirRecord::Absent => AirRecord::Absent,
+        AirRecord::Unread { why } => AirRecord::Unread { why },
+    };
+    match meta.get("_askUserQuestionCustomAnswer") {
+        Some(mark) => read(mark),
+        None => namespaced,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use brindle_remote_protocol::serde_json::{self, json};
@@ -894,6 +955,109 @@ mod tests {
         assert_eq!(why(plan_delta(&air_v2(json!({"contentDelta": "x"})))), NAMESPACE);
     }
 
+    /// `agents-form-elicitation`, decision 2: both spellings, in Claude's
+    /// shape and Codex's.
+    #[test]
+    fn a_custom_answer_names_its_select_in_either_spelling_and_shape() {
+        let read = |question: &str| AirRecord::Read(CustomAnswer { question: question.into() });
+        let object = json!({"questionId": "question_0", "isCustomAnswer": true});
+        // Claude's object, in the namespace, at the root, and in both.
+        assert_eq!(custom_answer(&air(json!({"customAnswer": object}))), read("question_0"));
+        assert_eq!(custom_answer(&json!({"_askUserQuestionCustomAnswer": object})), read("question_0"));
+        let mut both = air(json!({"customAnswer": object}));
+        both["_askUserQuestionCustomAnswer"] = object.clone();
+        assert_eq!(custom_answer(&both), read("question_0"));
+        // Codex's `true`, its select beside it under `codex`.
+        let codex = |mark: Value| {
+            let mut meta = air(json!({"customAnswer": mark.clone()}));
+            meta["_askUserQuestionCustomAnswer"] = mark;
+            meta["codex"] = json!({"questionId": "fruit", "role": "user_note", "isSecret": false});
+            meta
+        };
+        assert_eq!(custom_answer(&codex(json!(true))), read("fruit"));
+        let mut root_only = json!({"_askUserQuestionCustomAnswer": true});
+        root_only["codex"] = json!({"questionId": "fruit"});
+        assert_eq!(custom_answer(&root_only), read("fruit"));
+        // A `true` with no `questionId` names nothing.
+        assert!(malformed(custom_answer(&json!({"_askUserQuestionCustomAnswer": true}))));
+        assert!(malformed(custom_answer(&air(json!({"customAnswer": true})))));
+        let mut empty = json!({"_askUserQuestionCustomAnswer": true});
+        empty["codex"] = json!({"questionId": ""});
+        assert!(malformed(custom_answer(&empty)));
+        // Any other value.
+        for other in [
+            json!(false),
+            json!("question_0"),
+            json!(1),
+            json!(null),
+            json!([]),
+            json!({"questionId": "question_0"}),
+            json!({"questionId": "question_0", "isCustomAnswer": false}),
+            json!({"questionId": 3, "isCustomAnswer": true}),
+            json!({"questionId": "", "isCustomAnswer": true}),
+        ] {
+            assert!(malformed(custom_answer(&json!({"_askUserQuestionCustomAnswer": other}))), "{other}");
+            assert!(malformed(custom_answer(&air(json!({"customAnswer": other})))), "{other}");
+        }
+        // An unread namespace falls back to the root spelling.
+        assert_eq!(why(custom_answer(&air_v2(json!({"customAnswer": object})))), NAMESPACE);
+        let mut fallback = air_v2(json!({"customAnswer": object}));
+        fallback["_askUserQuestionCustomAnswer"] = object.clone();
+        assert_eq!(custom_answer(&fallback), read("question_0"));
+        assert_eq!(custom_answer(&json!({})), AirRecord::Absent);
+        assert_eq!(custom_answer(&air(json!({}))), AirRecord::Absent);
+    }
+
+    /// The elicitation captures (`agents-form-elicitation`, task 1.1): every
+    /// custom field's mark reads, Claude's naming its select by object and
+    /// Codex's by `true` and its `questionId`, and nothing else is marked.
+    #[test]
+    fn the_elicitation_captures_custom_answers_read() {
+        let logs: [(&str, &[u8]); 8] = [
+            ("single", include_bytes!("../../tests/fixtures/acp/claude-agent-acp-0.117.1-elicitation-single.log")),
+            ("multi", include_bytes!("../../tests/fixtures/acp/claude-agent-acp-0.117.1-elicitation-multi.log")),
+            ("two", include_bytes!("../../tests/fixtures/acp/claude-agent-acp-0.117.1-elicitation-two.log")),
+            ("plan", include_bytes!("../../tests/fixtures/acp/codex-acp-2.14.0-elicitation-codex-plan.log")),
+            ("default", include_bytes!("../../tests/fixtures/acp/codex-acp-2.14.0-elicitation-codex-default.log")),
+            ("late-cancel", include_bytes!("../../tests/fixtures/acp/codex-acp-2.14.0-elicitation-late-cancel.log")),
+            ("late-prompt", include_bytes!("../../tests/fixtures/acp/codex-acp-2.14.0-elicitation-late-prompt.log")),
+            ("two-forms", include_bytes!("../../tests/fixtures/acp/codex-acp-2.14.0-elicitation-two-forms.log")),
+        ];
+        let (mut claude, mut codex) = (0, 0);
+        for (name, log) in logs {
+            for line in log.split(|b| *b == b'\n') {
+                let Some(body) = line.strip_prefix(b"a>c\t") else { continue };
+                let Ok(message) = serde_json::from_slice::<Value>(body) else { continue };
+                if message["method"] != "elicitation/create" {
+                    continue;
+                }
+                let Some(properties) = message["params"]["requestedSchema"]["properties"].as_object() else {
+                    panic!("{name}: no properties");
+                };
+                for (key, property) in properties {
+                    let mark = custom_answer(property.get("_meta").unwrap_or(&Value::Null));
+                    let custom = key.ends_with("_custom") || key.ends_with("_note");
+                    match mark {
+                        AirRecord::Read(CustomAnswer { question }) => {
+                            assert!(custom, "{name}: {key}");
+                            assert!(properties.contains_key(&question), "{name}: {key} names {question}");
+                            assert!(key.starts_with(&question), "{name}: {key} names {question}");
+                            if key.ends_with("_custom") {
+                                claude += 1;
+                            } else {
+                                codex += 1;
+                            }
+                        }
+                        AirRecord::Absent => assert!(!custom, "{name}: {key}"),
+                        AirRecord::Unread { why } => panic!("{name}: {key}: {why:?}"),
+                    }
+                }
+            }
+        }
+        assert!(claude >= 4, "{claude} of Claude's marks");
+        assert!(codex >= 5, "{codex} of Codex's marks");
+    }
+
     /// Codex's AIR captures (`agents-air-codex`): every agent chunk has a
     /// phase, `/plan` sets `collaboration_mode` and `/goal` prefixes, and a
     /// streamed plan's later updates carry their appended text.
@@ -1002,7 +1166,8 @@ mod tests {
         }
     }
 
-    const KEYS: [&str; 36] = [
+    const KEYS: [&str; 41] = [
+        "customAnswer", "_askUserQuestionCustomAnswer", "questionId", "isCustomAnswer", "codex",
         "jetbrains", "air", "version", "diffPatch", "format", "text", "permission", "title",
         "description", "recommendedValue", "reasoningEfforts", "values", "recommended",
         "sessionFailure", "id", "revision", "category", "severity", "actions", "contextCompaction",
@@ -1061,6 +1226,7 @@ mod tests {
             let _ = message_phase(&meta);
             let _ = command_action(&meta);
             let _ = plan_delta(&meta);
+            let _ = custom_answer(&meta);
         }
     }
 }

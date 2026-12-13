@@ -67,7 +67,7 @@ use crate::FirstPrompt;
 use crate::agent::login::{AgentCommand, TerminalLogin};
 use crate::agent::model::{
     Absorbed, AfterLogin, CancelLogin, ChatModel, Due, Fetch, First, KeyOutcome, LaunchChoice, Leaving, Link, ListDone,
-    ListFor, Choose, LoginChoice, LoginZoneEnd, NotSent, Offer, OnChoosing, ProfileFound, Replied, Sent, Splice,
+    ListFor, Choose, LoginChoice, LoginZoneEnd, NotSent, Offer, OnChoosing, ProfileFound, QuestionReply, Replied, Sent, Splice,
     Submit, Unqueue,
 };
 use crate::agent::commands::{CompletionKey, RenameRoute, ZoneCommand, ZoneRun};
@@ -78,7 +78,7 @@ use crate::agent::spawn::{AgentRestartRequest, OpenedBy, agent_spawn_request, co
 use crate::agent::transcript::{Conversation, EntryId};
 use crate::config::{Config, Profile, Suggestions};
 use crate::notify::osc::{Notice, Source};
-use brindle_remote_protocol::client::{OptionValue, PromptAttachment, UploadKind};
+use brindle_remote_protocol::client::{OptionValue, PromptAttachment, Reply, UploadKind};
 use brindle_remote_protocol::{RequestId, SessionId};
 use crate::server::{AgentStart, Host, SessionKey, Unsupported};
 use crate::settings::Settings;
@@ -116,6 +116,9 @@ pub trait Requests {
     fn resend(&self) -> Result<RequestId, NotSent>;
     fn unqueue(&self) -> Result<RequestId, NotSent>;
     fn answer(&self, entry: u64, option: Option<String>) -> Result<RequestId, NotSent>;
+    /// `AGENT_REPLY` (OpenSpec change `agents-form-elicitation`): the
+    /// question in entry `entry` answered with its values, or skipped.
+    fn reply(&self, entry: u64, reply: Reply) -> Result<RequestId, NotSent>;
     /// `AGENT_CANCEL`, which has no answer.
     fn cancel(&self) -> Result<(), NotSent>;
     fn close(&self);
@@ -221,6 +224,10 @@ impl Requests for crate::server::AgentLink {
 
     fn answer(&self, entry: u64, option: Option<String>) -> Result<RequestId, NotSent> {
         crate::server::AgentLink::answer(self, entry, option)
+    }
+
+    fn reply(&self, entry: u64, reply: Reply) -> Result<RequestId, NotSent> {
+        crate::server::AgentLink::reply(self, entry, reply)
     }
 
     fn cancel(&self) -> Result<(), NotSent> {
@@ -1629,6 +1636,52 @@ impl Agent {
             let option = option.to_string();
             self.send(Sent::Answer(entry), |requests| requests.answer(entry.0, Some(option)), cx);
         }
+    }
+
+    /// A press on waiting question `entry`'s `Submit` (`submit`) or `Skip`
+    /// (OpenSpec change `agents-form-elicitation`): sends the card's values
+    /// or a skip (`AGENT_REPLY`) off the UI thread; a submit while a field
+    /// breaks its rules shows every field's problem and sends nothing.
+    pub fn reply(&mut self, entry: EntryId, submit: bool, cx: &mut Context<Self>) {
+        let reply = match self.model.question_reply(entry, submit) {
+            Some(QuestionReply::Submit(values)) => Reply::Submit { values },
+            Some(QuestionReply::Skip) => Reply::Skip,
+            None => {
+                cx.notify();
+                return;
+            }
+        };
+        self.send(Sent::Reply(entry), |requests| requests.reply(entry.0, reply), cx);
+    }
+
+    /// The card edited field `key` of waiting question `entry`: whether its
+    /// draft changed (OpenSpec change `agents-form-elicitation`).
+    pub fn edit_question(&mut self, entry: EntryId, key: &str, edit: model::FieldEdit, cx: &mut Context<Self>) -> bool {
+        let changed = self.model.edit_question(entry, key, edit);
+        if changed {
+            cx.notify();
+        }
+        changed
+    }
+
+    /// Focus left field `key` of waiting question `entry`: its problem
+    /// shows from now on.
+    pub fn leave_field(&mut self, entry: EntryId, key: &str, cx: &mut Context<Self>) -> bool {
+        let changed = self.model.leave_field(entry, key);
+        if changed {
+            cx.notify();
+        }
+        changed
+    }
+
+    /// The card's focus is on option `focused` (its field's key and its
+    /// value) of waiting question `entry`, or on none: the preview follows.
+    pub fn focus_option(&mut self, entry: EntryId, focused: Option<(String, String)>, cx: &mut Context<Self>) -> bool {
+        let changed = self.model.focus_option(entry, focused);
+        if changed {
+            cx.notify();
+        }
+        changed
     }
 
     /// The user typed into the prompt input: a `done` or `error` showing

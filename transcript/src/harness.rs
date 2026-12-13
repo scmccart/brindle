@@ -65,6 +65,115 @@ pub(crate) fn permission() -> Entry {
     }
 }
 
+fn choice(value: &str, title: &str, preview: Option<&str>) -> Choice {
+    Choice {
+        value: value.into(),
+        title: title.into(),
+        description: Some(format!("{title}, described")),
+        preview: preview.map(Into::into),
+    }
+}
+
+/// A form with a field of every kind and every bound, an "Other" answer
+/// on each select, and previews (OpenSpec change `agents-form-elicitation`).
+pub(crate) fn form_of_every_kind() -> Form {
+    let field = |key: &str, required: bool, kind: FieldKind| Field {
+        key: key.into(),
+        title: Some(format!("The {key}")),
+        description: None,
+        required,
+        secret: false,
+        kind,
+    };
+    Form {
+        title: Some("Set up".into()),
+        description: Some("A few questions".into()),
+        fields: vec![
+            field(
+                "email",
+                true,
+                FieldKind::Text {
+                    format: Some(TextFormat::Email),
+                    min_length: Some(3),
+                    max_length: Some(64),
+                    pattern: Some("^[a-z]".into()),
+                    default: Some("ada@example.com".into()),
+                },
+            ),
+            field(
+                "ratio",
+                false,
+                FieldKind::Number {
+                    minimum: serde_json::Number::from_f64(-0.5),
+                    maximum: Some(serde_json::Number::from(u64::MAX)),
+                    default: serde_json::Number::from_f64(0.25),
+                },
+            ),
+            field(
+                "count",
+                false,
+                FieldKind::Integer {
+                    minimum: Some(i64::MIN),
+                    maximum: Some(10),
+                    default: Some(-3),
+                },
+            ),
+            field("confirm", false, FieldKind::Boolean { default: Some(true) }),
+            field(
+                "db",
+                true,
+                FieldKind::Single {
+                    choices: vec![
+                        choice("pg", "PostgreSQL", Some("```sql\nselect 1;\n```")),
+                        choice("lite", "SQLite", None),
+                    ],
+                    default: Some("pg".into()),
+                    other: Some(OtherAnswer {
+                        key: "db_custom".into(),
+                        title: "Other".into(),
+                        description: Some("Name it".into()),
+                    }),
+                },
+            ),
+            field(
+                "tags",
+                false,
+                FieldKind::Multi {
+                    choices: vec![choice("a", "Alpha", None), choice("b", "Beta", Some("**b**"))],
+                    min_items: Some(1),
+                    max_items: Some(2),
+                    default: vec!["a".into()],
+                    other: None,
+                },
+            ),
+        ],
+    }
+}
+
+/// A waiting question with a field of every kind, standing in for `call`.
+pub(crate) fn question(call: Option<&str>) -> Entry {
+    Entry::Question {
+        call: call.map(Into::into),
+        message: "Which database?".into(),
+        form: form_of_every_kind(),
+        outcome: None,
+    }
+}
+
+/// An answer to [`form_of_every_kind`] with a value of every kind.
+pub(crate) fn answered() -> QuestionOutcome {
+    QuestionOutcome::Answered {
+        values: BTreeMap::from([
+            ("email".into(), FormValue::Text("ada@example.com".into())),
+            ("ratio".into(), FormValue::Number(serde_json::Number::from_f64(1.5e300).unwrap_or(0.into()))),
+            ("count".into(), FormValue::Integer(i64::MIN)),
+            ("confirm".into(), FormValue::Boolean(false)),
+            ("db_custom".into(), FormValue::Text("Redis".into())),
+            ("tags".into(), FormValue::Many(vec!["b".into(), "a".into()])),
+        ]),
+    }
+}
+
 pub(crate) fn fold(events: &[Event]) -> Result<Transcript, FoldError> {
     let mut transcript = Transcript::new();
     for event in events {

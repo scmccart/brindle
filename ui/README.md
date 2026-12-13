@@ -324,7 +324,10 @@ rule, not a convenience.
   buttons, the caption buttons, a trigger's close button and an icon badge. Other icons
   keep lucide's weight.
 - **`TextInput`** (`text_input.rs`) and **`filter`** (`fuzzy_match`, the
-  case-insensitive subsequence match palettes use).
+  case-insensitive subsequence match palettes use). `max_len(bytes)`
+  (shadcn's Input with `maxLength`) stops typing, pasting and composing
+  there, cut at the last whole character; an agent's question card stops
+  each input at `MAX_ANSWER_TEXT`.
 - **`TextArea`** (`text_area.rs`), the multi-line text input: the same
   `EditState` in `Lines::Many` (`\r\n` and `\r` become `\n`, tab stays,
   other controls go), wrapped at its width with gpui's `shape_text`, growing
@@ -372,7 +375,9 @@ rule, not a convenience.
     the list's first item, which the owner's indices don't count, so a page
     up from the first item's top scrolls it into view.
     `top_row_in_view()` says whether the last frame showed it, and
-    `on_top_row_view(callback)` is told when that changes. (GPUI's list
+    `on_top_row_view(callback)` is told when that changes;
+    `on_width(callback)` is told the view's width after each frame that
+    laid it out at a new one. (GPUI's list
     draws its top padding above whichever item is at its scroll position,
     so the row can't live in the padding.) Where the view is as items
     change, its rules (OpenSpec change `agents-zone-focus-and-scroll`):
@@ -541,6 +546,17 @@ rule, not a convenience.
     space chooses the focused row, and a press chooses its row; every
     choice asks the owner (`on_choose(key)`). The agent zone's login
     questionnaire (G1) is a group of the methods and a `Log in` button.
+    An agent's question adds the row its focus moves to
+    (`on_focus_row`, G27) and a last `Other` row with an inline input
+    (`RadioOther`, G28); a checkbox group's `Other` row is `CheckboxOther`
+    (G28).
+  - `ChoicePreview` (`components/choice_preview.rs`, gap G27): the owner's
+    choice list with a `Card` (`CardContent`, shadcn's padded content)
+    holding the owner's preview beside it, or below it
+    (`PreviewPlacement::Below`); no card without a preview.
+  - A password input (`TextInput::masked`, shadcn's Input with
+    `type="password"`): its text drawn and read as a bullet per character
+    and never copied or cut. Constraint: gpui has no password input.
   - `Marker` (`components/marker.rs`, the Chat pattern's marker): one
     line of muted `text-xs` in a conversation, with an optional `.spinner`
     and a `.shimmer`ing text, `MarkerVariant::Default` or `Separator` (the
@@ -668,9 +684,15 @@ rule, not a convenience.
     context), the close button and a press on the overlay ask the owner
     through `.on_close`; the owner keeps Tab among the sheet's stops and
     gives focus back on closing (`.focus`, `.close_focus`).
-  - `FieldError` (`components/field.rs`, shadcn's Field error): a
-    wrapping line in `destructive` at `text-sm`. The rest of Field isn't
-    built.
+  - Field (`components/field.rs`, shadcn's Field): `FieldSet` (a column
+    under its legend, `gap-6`, `gap-3` holding choices; a named set is a
+    group), `FieldLegend` (`font-medium`, `text-base` or `text-sm` as a
+    label), `FieldGroup` (`gap-7`, `gap-3` as a checkbox group), `Field`
+    (the label over the control, `gap-3`, or a checkbox's row beside it),
+    `FieldLabel` (`text-sm font-medium`, ` *` after a required field's),
+    `FieldDescription` (muted `text-sm`) and `FieldError` (`destructive`
+    `text-sm`), each wrapping. The owner names a field's control by its
+    label (gpui has no `aria-labelledby`).
   - `Empty` (`components/empty.rs`, shadcn's Empty): centred in its area,
     an optional media icon in a `size-10` square on `muted`, the title
     (`text-lg font-medium`), an optional muted description, then the
@@ -1327,6 +1349,23 @@ forces it), an *approved gap* (naming the change and gap id), or a
   zone's dock holds a row of its own there, with nothing but the dock's
   spacing, a `Breadcrumb` of the zone's directory at its start and its end
   left free (for the background-work list of subagents).
+- **G27, a choice list with a preview** (`agents-form-elicitation`,
+  approved by the user 2026-12-12): shadcn has no choice list with a
+  preview, so `ChoicePreview` lays the list and a `Card` holding the
+  preview side by side, or the card below when the owner says the area is
+  narrow; the card shows the focused choice's preview, else the chosen
+  one's (`RadioGroup::on_focus_row` tells the owner the focused row).
+- **G28, an `Other` row with an inline input** (`agents-form-elicitation`,
+  approved 2026-12-12, widened to a note beside a pick): a radio group's or
+  checkbox group's last `Other` row holds an `Input` after its label, as
+  the Claude CLI's picker does, and typing chooses or checks the row
+  (`RadioGroup::other`, `CheckboxOther`). The note beside a single-select's
+  pick is an ordinary `Field` with an `Input` under the group.
+- **G29, a date as text** (`agents-form-elicitation`, approved
+  2026-12-12): a `date` or `date-time` field is a text `Input` with its
+  format as the placeholder (`YYYY-MM-DD`, `YYYY-MM-DDThh:mm:ssZ`) and the
+  format check, rather than shadcn's Date Picker (a Calendar in a Popover,
+  which `brindle-ui` lacks).
 
 *Defects* (to be fixed by `agents-ui-ai-elements`, its task named):
 
@@ -1388,7 +1427,10 @@ string; without one nothing is recorded, and with recording off (no
   line's action.
 - `Confirmation::hit_targets(|key| …)` and `Alert::hit_targets(|key| …)`:
   each action's button, by the action's key.
-- `RadioGroup::hit_targets(|value| …)`: each row, by its value.
+- `RadioGroup::hit_targets(|value| …)`: each row, by its value, and the
+  `Other` row's input by its `RadioOther::input_key`.
+- `CheckboxOther::hit_targets(checkbox, input)`: the `Other` row's
+  checkbox and its input.
 - `TraceLine::hit_target(name)`, and `Tool::hit_target` and
   `ChainOfThought::hit_target`, which pass it on: the part a press acts on
   (icon, title, description and chevron), not the row's empty end.
@@ -1457,6 +1499,15 @@ the additions listed for it.
 - `FooterTone::Destructive` (G22): a footer select's value
   (`FooterItem::Select`'s `tone`) in the destructive colour, its label
   muted (an agent's full access mode, `agents-air-extensions`).
+- `RadioGroup::on_focus_row` (G27): the group telling its owner the row
+  its focus moves to, for a `ChoicePreview` (an agent's question,
+  `agents-form-elicitation`).
+- `RadioGroup::other` (G28): a last `Other` row holding an input inline
+  after its label, its own stop after the group; the owner chooses the row
+  as the input's text changes.
+- `CheckboxOther` (G28): a checkbox group's last `Other` row, its checkbox,
+  its label and an input inline after the label; the owner checks the row
+  as the input's text changes.
 
 ## Accessibility
 
@@ -1466,9 +1517,19 @@ id and a role; everything else is layout.
 
 - **The primitive** (`a11y.rs`): a closed `Role` enum mapped to
   AccessKit's in one match, and a `Semantics` value (role, name,
-  description, `Value::Text { text, placeholder }` or `Value::Range`,
-  selected, expanded, checked, place in its set, orientation, active
-  descendant). A component builds it with a pure function next to it
+  description, error, `Value::Text { text, placeholder }` or
+  `Value::Range`, selected, expanded, checked, required, place in its
+  set, orientation, active descendant). gpui 0.3.0 has no setter for
+  AccessKit's `required`, `invalid` or error message, so the applier
+  reads them in the description (`spoken_description`), each part after
+  a full stop and in this order: `Required` for a required control, then
+  its error as its `FieldError` shows it, then its own description
+  (`Required. Name takes at most 8 characters. Your full name`). The
+  error comes before the note, which can be long. `TextInput`,
+  `Checkbox`, `RadioGroup` and a named `FieldSet` take `.required(..)`
+  and an error (`TextInput::set_error`, else `.error(..)`), as an agent's
+  question card sets them for its required fields and its shown
+  problems. A component builds it with a pure function next to it
   (`button_semantics`, `option_semantics`, `progress_semantics`, …, unit
   tested) and applies it with `a11y::Semantic::semantics`, the only code
   that calls gpui's `aria_*` setters (`design R9`, checked by

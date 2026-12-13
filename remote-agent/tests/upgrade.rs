@@ -28,7 +28,7 @@ use brindle_transcript::{
 };
 
 use support::fake_agent::{
-    LISTS, LOAD_ONLY, NEITHER, TWO_LOGINS, ask, initialized, methods, offering_logins, prompts, recorded,
+    LISTS, LOAD_ONLY, NEITHER, TWO_LOGINS, ask, elicit, fruit_form, initialized, methods, offering_logins, prompts, recorded,
     responses, said, started, stop, update, user_said,
 };
 use support::programs::{self, ENTER, say};
@@ -527,6 +527,7 @@ fn says(log: &Transcript) -> Vec<String> {
             | Entry::Relayed { .. }
             | Entry::Tool { .. }
             | Entry::Permission { .. }
+            | Entry::Question { .. }
             | Entry::Notice { .. }
             | Entry::Failure(_)
             | Entry::Compaction { .. } => None,
@@ -746,6 +747,7 @@ fn an_upgrade_keeps_a_tool_calls_file_change_and_its_open_output() {
             | Entry::Thought { .. }
             | Entry::Relayed { .. }
             | Entry::Permission { .. }
+            | Entry::Question { .. }
             | Entry::Notice { .. }
             | Entry::Failure(_)
             | Entry::Compaction { .. } => None,
@@ -852,6 +854,42 @@ fn a_pending_permission_survives_an_upgrade_and_is_answered_with_the_agents_id()
     let answer = until("the agent is answered", TIMEOUT, || responses(&record).pop());
     assert_eq!(answer["id"], json!("the-agents-own-id"));
     assert_eq!(answer["result"]["outcome"], json!({"outcome": "selected", "optionId": "allow-once"}));
+    client.transcript_until(id, "has the turn's end", |log| {
+        matches!(log.turn(), TurnState::Ended { stop: StopReason::EndTurn })
+    });
+}
+
+/// OpenSpec change `agents-form-elicitation`, task 3.2: a waiting form
+/// moves to the next core with the request id the agent sent, and the
+/// reply after the upgrade answers it.
+#[test]
+fn a_waiting_form_survives_an_upgrade_and_is_answered_with_the_agents_id() {
+    let (mut dir, mut client) = agent_core("agent-upgrade-form");
+    let (mut script, record) = started(&dir.path, "form");
+    script
+        .step("expect session/prompt")
+        .step(elicit("the-agents-own-id", fruit_form()))
+        .step(r#"expect-response "the-agents-own-id""#)
+        .step(said("picked"))
+        .step(stop("end_turn"));
+    let (id, pid) = client.spawn_agent(client_agent(&script.write()));
+    dir.track(pid);
+    client.transcript_until(id, "is ready", agent_ready);
+    client.prompt(id, "ask").unwrap();
+    client.transcript_until(id, "waits on the question", |log| *log.turn() == TurnState::Blocked);
+
+    let mut client = upgraded(&mut dir, &mut client, id, pid);
+    let log = client.transcript(id);
+    assert_eq!(*log.turn(), TurnState::Blocked);
+    let entry = log
+        .entries()
+        .find_map(|(entry, kept)| matches!(kept, Entry::Question { outcome: None, .. }).then_some(entry.0))
+        .expect("the question, still waiting");
+    let values = [("fruit".to_owned(), json!("pear"))].into_iter().collect();
+    client.answer_question(id, entry, client::Reply::Submit { values }).unwrap();
+    let answer = until("the agent is answered", TIMEOUT, || responses(&record).pop());
+    assert_eq!(answer["id"], json!("the-agents-own-id"));
+    assert_eq!(answer["result"], json!({"action": "accept", "content": {"fruit": "pear"}}));
     client.transcript_until(id, "has the turn's end", |log| {
         matches!(log.turn(), TurnState::Ended { stop: StopReason::EndTurn })
     });
@@ -986,6 +1024,7 @@ fn an_upgrade_mid_load_leaves_the_next_core_to_finish_it() {
             | Entry::Relayed { .. }
             | Entry::Tool { .. }
             | Entry::Permission { .. }
+            | Entry::Question { .. }
             | Entry::Failure(_)
             | Entry::Compaction { .. } => None,
         })

@@ -170,6 +170,29 @@ pub struct State {
     pub selected: Option<bool>,
     pub expanded: Option<bool>,
     pub checked: Option<Checked>,
+    /// A form control that needs an answer (`aria-required`). gpui 0.3.0
+    /// has no setter for AccessKit's `required`, so the applier reads it in
+    /// the description ([`spoken_description`]).
+    pub required: Option<bool>,
+}
+
+/// What a required control's description starts with.
+pub const REQUIRED: &str = "Required";
+
+/// The description a node is given: [`REQUIRED`] when its state says it is
+/// required, then its error ([`Semantics::error`]), then its own, each
+/// after a full stop (`Required. Name needs at least 3 characters. Your
+/// full name`). gpui 0.3.0 can't set AccessKit's `required`, `invalid` or
+/// error message, so a screen reader hears them read after the name, role
+/// and value; the error comes before the field's note, which can be long.
+pub fn spoken_description(s: &Semantics) -> Option<SharedString> {
+    let required = (s.state.required == Some(true)).then_some(REQUIRED);
+    let lead: Vec<&str> = required.into_iter().chain(s.error.as_deref()).collect();
+    match (lead.is_empty(), &s.description) {
+        (true, description) => description.clone(),
+        (false, Some(description)) => Some(format!("{}. {description}", lead.join(". ")).into()),
+        (false, None) => Some(lead.join(". ").into()),
+    }
 }
 
 /// A range's value, `min <= now <= max` ([`Range::new`] clamps `now`).
@@ -245,6 +268,10 @@ pub struct Semantics {
     pub role: Role,
     pub name: Option<SharedString>,
     pub description: Option<SharedString>,
+    /// Why a form control's value is refused, as shown under it
+    /// (`aria-errormessage`): read in the description
+    /// ([`spoken_description`]).
+    pub error: Option<SharedString>,
     pub value: Option<Value>,
     pub state: State,
     pub set: Option<SetPosition>,
@@ -261,6 +288,7 @@ impl Semantics {
             role,
             name: None,
             description: None,
+            error: None,
             value: None,
             state: State::default(),
             set: None,
@@ -319,6 +347,19 @@ impl Semantics {
 
     pub fn checked(mut self, checked: impl Into<Checked>) -> Self {
         self.state.checked = Some(checked.into());
+        self
+    }
+
+    /// Whether the control needs an answer ([`State::required`]).
+    pub fn required(mut self, required: bool) -> Self {
+        self.state.required = Some(required);
+        self
+    }
+
+    /// Why the control's value is refused ([`Semantics::error`]); an
+    /// empty one is none.
+    pub fn error(mut self, error: Option<SharedString>) -> Self {
+        self.error = error.filter(|error| !error.is_empty());
         self
     }
 
@@ -382,8 +423,8 @@ pub trait Semantic: StatefulInteractiveElement + Sized {
         if let Some(name) = &s.name {
             element = element.aria_label(name.clone());
         }
-        if let Some(description) = &s.description {
-            element = element.aria_description(description.clone());
+        if let Some(description) = spoken_description(s) {
+            element = element.aria_description(description);
         }
         match &s.value {
             Some(Value::Text { text, placeholder }) => {
@@ -514,10 +555,47 @@ mod tests {
         assert_eq!(s.name.as_deref(), Some("build"));
         // An empty description is none.
         assert_eq!(s.description, None);
-        assert_eq!(s.state, State { selected: Some(true), expanded: None, checked: None });
+        assert_eq!(s.state, State { selected: Some(true), expanded: None, checked: None, required: None });
         assert_eq!(s.set, SetPosition::new(2, 3));
         let s = Semantics::new(Role::Switch).checked(true);
         assert_eq!(s.state.checked, Some(Checked::On));
         assert_eq!(Checked::from(false), Checked::Off);
+    }
+
+    /// A required control's description starts `Required`, its own after
+    /// it; one not required, or saying nothing, keeps its own.
+    #[test]
+    fn a_required_control_says_so_in_its_description() {
+        let input = Semantics::new(Role::TextInput).name("Name");
+        assert_eq!(spoken_description(&input.clone().required(true)).as_deref(), Some("Required"));
+        assert_eq!(spoken_description(&input.clone().required(true).description("Your full name")).as_deref(), Some("Required. Your full name"));
+        assert_eq!(spoken_description(&input.clone().required(false).description("Your full name")).as_deref(), Some("Your full name"));
+        assert_eq!(spoken_description(&input.clone().required(false)), None);
+        assert_eq!(spoken_description(&input), None);
+        assert_eq!(input.required(true).state.required, Some(true));
+    }
+
+    /// A control's error is read in its description: after `Required`,
+    /// before its own; an empty error is none.
+    #[test]
+    fn a_controls_error_is_read_in_its_description() {
+        let input = Semantics::new(Role::TextInput).name("Name");
+        let error = || Some(SharedString::from("Name needs at least 3 characters"));
+        let spoken = |s: Semantics| spoken_description(&s).map(|s| s.to_string());
+        assert_eq!(spoken(input.clone().error(error())).as_deref(), Some("Name needs at least 3 characters"));
+        assert_eq!(
+            spoken(input.clone().required(true).error(error())).as_deref(),
+            Some("Required. Name needs at least 3 characters")
+        );
+        assert_eq!(
+            spoken(input.clone().required(true).error(error()).description("Your full name")).as_deref(),
+            Some("Required. Name needs at least 3 characters. Your full name")
+        );
+        assert_eq!(
+            spoken(input.clone().error(error()).description("Your full name")).as_deref(),
+            Some("Name needs at least 3 characters. Your full name")
+        );
+        assert_eq!(input.clone().error(Some("".into())).error, None);
+        assert_eq!(spoken(input.error(None)), None);
     }
 }

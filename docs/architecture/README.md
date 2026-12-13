@@ -10,7 +10,7 @@ These are the normative architecture docs for Brindle, a GPU-accelerated termina
 brindle (src/)  ─────────┬──▶ brindle-ui (ui/)                            ──▶ gpui
                          ├──▶ brindle-term-core (term-core/)              ──▶ alacritty_terminal
 brindle-remote-agent ────┼──▶ brindle-remote-protocol (remote-protocol/)  ──▶ serde
-(remote-agent/)          ├──▶ brindle-transcript (transcript/)            ──▶ serde
+(remote-agent/)          ├──▶ brindle-transcript (transcript/)            ──▶ serde, regex
                          │
                          references point only rightward
 ```
@@ -21,7 +21,7 @@ brindle-remote-agent ────┼──▶ brindle-remote-protocol (remote-pr
 - **`brindle-ui`**: components and tokens on `gpui` (and the `log` facade). It knows nothing of terminals, config or the `ACTIONS` table.
 - **`brindle-term-core`**: the pure terminal state both sides share (parser, marks, status records, replay, emulator). No IO, no clock, no threads.
 - **`brindle-remote-protocol`**: frames, messages and versions (pure codecs), plus the small platform helpers both sides must agree on (server directory, endpoint names, access checks, scopes).
-- **`brindle-transcript`**: the agent transcript's events and their fold, which Brindle and the server core share; client protocol 4 carries the events as JSON values the protocol crate doesn't interpret. Pure as a crate (no IO, no clock, no threads), with `serde` and `serde_json` as its closed list.
+- **`brindle-transcript`**: the agent transcript's events and their fold, which Brindle and the server core share; client protocol 4 carries the events as JSON values the protocol crate doesn't interpret. Pure as a crate (no IO, no clock, no threads), with `serde`, `serde_json`, and `regex` (a form field's pattern, OpenSpec change `agents-form-elicitation`) as its closed list.
 - **The shared crates never reference each other**, and each has a closed list of dependencies (`ports R3`).
 
 ## Read by layer

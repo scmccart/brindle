@@ -257,6 +257,7 @@ type RenderItem = dyn FnMut(usize, &mut Window, &mut App) -> AnyElement;
 type RenderTop = dyn FnMut(&mut Window, &mut App) -> AnyElement;
 type TopRowView = dyn Fn(bool, &mut App);
 type ItemsView = dyn Fn(Range<usize>, &mut App);
+type ViewWidth = dyn Fn(Pixels, &mut App);
 
 /// Where the last frame drew the view and the items in it.
 #[derive(Default)]
@@ -287,6 +288,7 @@ pub struct MessageScroller {
     /// The owner's items in view in the last frame, as last told.
     items_in_view: Option<Range<usize>>,
     on_items_view: Option<Rc<ItemsView>>,
+    on_width: Option<Rc<ViewWidth>>,
     /// A revealed item below the view (list index), put at the view's top
     /// for the next frame to measure; while it waits the owner isn't told
     /// what is in view, since the view is still moving.
@@ -337,6 +339,7 @@ impl MessageScroller {
             anchor: None,
             items_in_view: None,
             on_items_view: None,
+            on_width: None,
             revealing: None,
             end_target: None,
             name: None,
@@ -359,6 +362,13 @@ impl MessageScroller {
     /// after each frame that changed them.
     pub fn on_items_view(mut self, on_view: impl Fn(Range<usize>, &mut App) + 'static) -> Self {
         self.on_items_view = Some(Rc::new(on_view));
+        self
+    }
+
+    /// Calls `on_width` with the view's width after each frame that laid it
+    /// out at a new width (the first frame included).
+    pub fn on_width(mut self, on_width: impl Fn(Pixels, &mut App) + 'static) -> Self {
+        self.on_width = Some(Rc::new(on_width));
         self
     }
 
@@ -717,6 +727,7 @@ impl Render for MessageScroller {
         let settling = self.anchor.is_some();
         let told = self.items_in_view.clone();
         let on_items_view = self.on_items_view.clone();
+        let on_width = self.on_width.clone();
         let revealing = self.revealing;
         // The bar from the last layout's offsets (OpenSpec change
         // `agents-ui-reference-gaps`, decision 9), in a gutter kept always.
@@ -743,6 +754,13 @@ impl Render for MessageScroller {
                     move |bounds, _, cx| {
                         let (last_bottom, top_in_view, in_view) = {
                             let mut drawn = drawn.borrow_mut();
+                            let width_was = drawn.viewport.map(|viewport| viewport.size.width);
+                            if width_was != Some(bounds.size.width)
+                                && let Some(on_width) = on_width.clone()
+                            {
+                                let width = bounds.size.width;
+                                cx.defer(move |cx| on_width(width, cx));
+                            }
                             drawn.viewport = Some(bounds);
                             let last_bottom = drawn
                                 .items
@@ -904,6 +922,52 @@ mod tests {
         let cx: &'static mut VisualTestContext = Box::leak(Box::new(cx.clone()));
         cx.run_until_parked();
         (scroller, cx)
+    }
+
+    /// A scroller as wide as its host's `width`, telling its widths.
+    struct WidthHost {
+        scroller: Entity<MessageScroller>,
+        width: f32,
+    }
+
+    impl Render for WidthHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(self.width)).h(px(300.)).flex().flex_col().child(self.scroller.clone())
+        }
+    }
+
+    /// The owner is told the view's width after the first frame and after
+    /// each frame that changed it, not after one that kept it.
+    #[test]
+    fn the_owner_is_told_each_new_width() {
+        let mut app = test_support::app();
+        let seen: Rc<RefCell<Vec<f32>>> = Rc::default();
+        let widths = seen.clone();
+        let (host, cx) = app.add_window_view(move |_, cx| {
+            let widths = widths.clone();
+            let scroller = cx.new(|cx| {
+                MessageScroller::new(1, |_, _, _| div().h(px(20.)).w_full().into_any_element(), cx)
+                    .on_width(move |width, _| widths.borrow_mut().push(f32::from(width)))
+            });
+            WidthHost { scroller, width: 400. }
+        });
+        cx.run_until_parked();
+        let first = seen.borrow().clone();
+        assert_eq!(first.len(), 1, "the first frame: {first:?}");
+        let scroller = host.read_with(cx, |host, _| host.scroller.clone());
+        cx.update(|_, cx| scroller.update(cx, |_, cx| cx.notify()));
+        cx.run_until_parked();
+        assert_eq!(seen.borrow().len(), 1, "the same width");
+        cx.update(|_, cx| {
+            host.update(cx, |host, cx| {
+                host.width = 300.;
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        let widths = seen.borrow().clone();
+        assert_eq!(widths.len(), 2, "{widths:?}");
+        assert!(widths[1] < widths[0], "narrower: {widths:?}");
     }
 
     fn item_bounds(scroller: &Entity<MessageScroller>, ix: usize, cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> {

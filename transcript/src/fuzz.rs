@@ -99,6 +99,114 @@ fn outcome(rng: &mut XorShift) -> PermissionOutcome {
     }
 }
 
+const TEXT_FORMATS: [TextFormat; 4] = [TextFormat::Email, TextFormat::Uri, TextFormat::Date, TextFormat::DateTime];
+
+/// A number of any of serde_json's three kinds.
+fn number(rng: &mut XorShift) -> serde_json::Number {
+    match rng.below(3) {
+        0 => serde_json::Number::from(rng.next()),
+        1 => serde_json::Number::from(-(rng.below(1000) as i64)),
+        _ => serde_json::Number::from_f64(rng.below(1000) as f64 / 7.0).unwrap_or_else(|| 0.into()),
+    }
+}
+
+fn choices(rng: &mut XorShift) -> Vec<Choice> {
+    (0..rng.below(4))
+        .map(|_| Choice {
+            value: short_text(rng),
+            title: short_text(rng),
+            description: rng.chance(3).then(|| short_text(rng)),
+            preview: rng.chance(3).then(|| text(rng)),
+        })
+        .collect()
+}
+
+fn other_answer(rng: &mut XorShift) -> Option<OtherAnswer> {
+    rng.chance(2).then(|| OtherAnswer {
+        key: short_text(rng),
+        title: short_text(rng),
+        description: rng.chance(2).then(|| short_text(rng)),
+    })
+}
+
+/// A field of any kind (OpenSpec change `agents-form-elicitation`), with
+/// or without each bound; not necessarily one the core would show.
+fn field_kind(rng: &mut XorShift) -> FieldKind {
+    match rng.below(6) {
+        0 => FieldKind::Text {
+            format: rng.chance(2).then(|| TEXT_FORMATS[rng.below(TEXT_FORMATS.len())]),
+            min_length: rng.chance(3).then(|| rng.below(10) as u32),
+            max_length: rng.chance(3).then(|| rng.below(100) as u32),
+            pattern: rng.chance(3).then(|| short_text(rng)),
+            default: rng.chance(3).then(|| text(rng)),
+        },
+        1 => FieldKind::Number {
+            minimum: rng.chance(2).then(|| number(rng)),
+            maximum: rng.chance(2).then(|| number(rng)),
+            default: rng.chance(2).then(|| number(rng)),
+        },
+        2 => FieldKind::Integer {
+            minimum: rng.chance(2).then(|| -(rng.below(100) as i64)),
+            maximum: rng.chance(2).then(|| rng.next() as i64),
+            default: rng.chance(2).then(|| rng.below(100) as i64),
+        },
+        3 => FieldKind::Boolean {
+            default: rng.chance(2).then(|| rng.chance(2)),
+        },
+        4 => FieldKind::Single {
+            choices: choices(rng),
+            default: rng.chance(3).then(|| short_text(rng)),
+            other: other_answer(rng),
+        },
+        _ => FieldKind::Multi {
+            choices: choices(rng),
+            min_items: rng.chance(3).then(|| rng.below(3) as u32),
+            max_items: rng.chance(3).then(|| rng.below(5) as u32),
+            default: (0..rng.below(3)).map(|_| short_text(rng)).collect(),
+            other: other_answer(rng),
+        },
+    }
+}
+
+pub(crate) fn form(rng: &mut XorShift) -> Form {
+    Form {
+        title: rng.chance(2).then(|| short_text(rng)),
+        description: rng.chance(3).then(|| text(rng)),
+        fields: (0..rng.below(5))
+            .map(|_| Field {
+                key: short_text(rng),
+                title: rng.chance(2).then(|| short_text(rng)),
+                description: rng.chance(3).then(|| short_text(rng)),
+                required: rng.chance(2),
+                secret: rng.chance(4),
+                kind: field_kind(rng),
+            })
+            .collect(),
+    }
+}
+
+fn form_value(rng: &mut XorShift) -> FormValue {
+    match rng.below(6) {
+        0 => FormValue::Text(text(rng)),
+        1 => FormValue::Number(number(rng)),
+        2 => FormValue::Integer(rng.next() as i64),
+        3 => FormValue::Boolean(rng.chance(2)),
+        4 => FormValue::Hidden,
+        _ => FormValue::Many((0..rng.below(3)).map(|_| short_text(rng)).collect()),
+    }
+}
+
+pub(crate) fn question_outcome(rng: &mut XorShift) -> QuestionOutcome {
+    match rng.below(4) {
+        0 => QuestionOutcome::Answered {
+            values: (0..rng.below(4)).map(|_| (short_text(rng), form_value(rng))).collect(),
+        },
+        1 => QuestionOutcome::Skipped,
+        2 => QuestionOutcome::Cancelled,
+        _ => QuestionOutcome::Withdrawn,
+    }
+}
+
 /// A citation at a character boundary of `text` (its end included), with
 /// or without its optional fields.
 fn citation(rng: &mut XorShift, text: &str) -> Citation {
@@ -228,6 +336,14 @@ fn entry(rng: &mut XorShift) -> Entry {
             input: rng.chance(2).then(|| text(rng)),
             result: rng.chance(3).then(|| text(rng)),
             hint: rng.chance(3).then(|| tool_hint(rng)),
+        },
+        // A question in the notice's share too (`agents-form-elicitation`).
+        5 if rng.chance(2) => Entry::Question {
+            // Mostly naming a call, so pages reach back for questions too.
+            call: (!rng.chance(4)).then(|| CALLS[rng.below(CALLS.len())].to_string()),
+            message: text(rng),
+            form: form(rng),
+            outcome: rng.chance(3).then(|| question_outcome(rng)),
         },
         4 => Entry::Permission {
             call: rng
@@ -407,6 +523,14 @@ fn turn(rng: &mut XorShift) -> TurnState {
         3 => TurnState::Cancelling,
         4 => TurnState::Ended { stop: stop(rng) },
         _ => TurnState::Failed { message: text(rng) },
+    }
+}
+
+fn agent_turn(rng: &mut XorShift) -> AgentTurn {
+    match rng.below(3) {
+        0 => AgentTurn::Idle,
+        1 => AgentTurn::Running,
+        _ => AgentTurn::Stopping,
     }
 }
 
@@ -678,7 +802,12 @@ fn suggested(rng: &mut XorShift) -> Event {
 /// Any event, with ids near the log's, valid or not.
 fn event(rng: &mut XorShift, near: u64) -> Event {
     let id = EntryId(near.saturating_sub(3) + rng.below(6) as u64);
-    match rng.below(23) {
+    match rng.below(25) {
+        23 => Event::AgentTurn { state: agent_turn(rng) },
+        22 => Event::Replied {
+            id,
+            outcome: question_outcome(rng),
+        },
         20 => Event::Cleared { through: id, listed: rng.chance(2) },
         21 => Event::PlanAppended {
             id: plan_id(rng),
@@ -852,12 +981,19 @@ fn step(rng: &mut XorShift, transcript: &mut Transcript) -> Option<Event> {
             }
         }
         5 => {
-            let (id, _) = ids
-                .iter()
-                .find(|(_, entry)| matches!(entry, Entry::Permission { outcome: None, .. }))?;
-            Event::Answered {
-                id: *id,
-                outcome: outcome(rng),
+            let (id, entry) = ids.iter().find(|(_, entry)| {
+                matches!(entry, Entry::Permission { outcome: None, .. } | Entry::Question { outcome: None, .. })
+            })?;
+            if matches!(entry, Entry::Question { .. }) {
+                Event::Replied {
+                    id: *id,
+                    outcome: question_outcome(rng),
+                }
+            } else {
+                Event::Answered {
+                    id: *id,
+                    outcome: outcome(rng),
+                }
             }
         }
         6 => match rng.below(4) {
@@ -887,6 +1023,17 @@ fn step(rng: &mut XorShift, transcript: &mut Transcript) -> Option<Event> {
             _ => Event::Queue { slot: slot(rng) },
         },
         7 => match rng.below(7) {
+            // The agent's own turn (`agents-form-elicitation`) takes a third
+            // of the turn's draws, chosen by the log's length so the
+            // generator's sequence, and the logs other properties count,
+            // stay as they were.
+            0 if transcript.next_id().0 % 3 == 1 => {
+                let _drawn = turn(rng);
+                Event::AgentTurn {
+                    state: [AgentTurn::Idle, AgentTurn::Running, AgentTurn::Stopping]
+                        [transcript.entries().count() % 3],
+                }
+            }
             0 => Event::Turn { state: turn(rng) },
             1 => Event::Agent { state: agent(rng) },
             2 => Event::Commands {
@@ -1076,6 +1223,38 @@ const WORDS: &[&str] = &[
     "mcp",
     "command",
     "server",
+    "question",
+    "replied",
+    "agent_turn",
+    "running",
+    "stopping",
+    "form",
+    "fields",
+    "key",
+    "required",
+    "single",
+    "multi",
+    "number",
+    "integer",
+    "boolean",
+    "format",
+    "email",
+    "uri",
+    "date",
+    "date_time",
+    "min_length",
+    "max_length",
+    "pattern",
+    "minimum",
+    "maximum",
+    "min_items",
+    "max_items",
+    "default",
+    "preview",
+    "answered",
+    "skipped",
+    "withdrawn",
+    "many",
 ];
 
 fn random_json(rng: &mut XorShift, depth: usize) -> Value {
@@ -1276,6 +1455,7 @@ fn a_page_folds_to_the_logs_suffix_and_holds_what_it_must() {
     let mut tools = 0usize;
     let mut listed = 0usize;
     let mut suggested = 0usize;
+    let mut questions = 0usize;
     for _ in 0..LOGS {
         let log = random_transcript(&mut rng);
         for budget in budgets(&mut rng, &log) {
@@ -1284,7 +1464,8 @@ fn a_page_folds_to_the_logs_suffix_and_holds_what_it_must() {
             let from = held_from(&copy);
             assert_eq!(copy, log.suffix(from));
             paged += usize::from(copy.window().is_some());
-            // Every pending permission, the tool entry each names and the
+            // Every pending permission and waiting question
+            // (`agents-form-elicitation`), the tool entry each names and the
             // newest entry are held.
             let mut lowest = None;
             for (id, entry) in log.entries() {
@@ -1292,9 +1473,15 @@ fn a_page_folds_to_the_logs_suffix_and_holds_what_it_must() {
                     outcome: None,
                     call,
                     ..
+                }
+                | Entry::Question {
+                    outcome: None,
+                    call,
+                    ..
                 } = entry
                 {
-                    assert!(copy.entry(id).is_some(), "pending permission {id}");
+                    questions += usize::from(matches!(entry, Entry::Question { .. }));
+                    assert!(copy.entry(id).is_some(), "pending permission or question {id}");
                     lowest = lowest.min(Some(id)).or(Some(id));
                     let tool = call.as_ref().and_then(|call| {
                         log.entries()
@@ -1338,7 +1525,8 @@ fn a_page_folds_to_the_logs_suffix_and_holds_what_it_must() {
         }
     }
     assert!(paged > LOGS / 2, "only {paged} pages had a window");
-    assert!(tools > LOGS / 20, "only {tools} pending permissions named a tool entry");
+    assert!(tools > LOGS / 20, "only {tools} pending permissions or questions named a tool entry");
+    assert!(questions > LOGS / 20, "only {questions} pages were checked for a waiting question");
     assert!(listed > 0, "no paged log held both commands and options");
     // `agents-air-extensions`: a predicted prompt rides in pages that hold a
     // window too.

@@ -578,7 +578,8 @@ fn marked(input: &Input<'_>, marker: Option<&[u8]>) -> bool {
             | Command::SetTitle { .. }
             | Command::DismissPlan { .. }
             | Command::Retry { .. }
-            | Command::Clear,
+            | Command::Clear
+            | Command::Reply { .. },
         )
         | Input::Fault { .. }
         | Input::Terminal { .. }
@@ -613,6 +614,19 @@ impl AgentCommand {
             command: Command::Answer {
                 entry: EntryId(answer.entry),
                 option: answer.option,
+            },
+        }
+    }
+
+    /// `AGENT_REPLY`: answer a waiting question (OpenSpec change
+    /// `agents-form-elicitation`, decision 5).
+    pub(super) fn reply(reply: client::AgentReply) -> Self {
+        Self {
+            req: Some(reply.req),
+            session: reply.session,
+            command: Command::Reply {
+                entry: EntryId(reply.entry),
+                reply: reply.reply,
             },
         }
     }

@@ -54,14 +54,15 @@ use std::fmt;
 use std::time::{Duration, Instant};
 
 use brindle_remote_protocol::RequestId;
-use brindle_remote_protocol::client::{OptionValue, StartingOption, Suggestions};
+use brindle_remote_protocol::client::{OptionValue, Reply, StartingOption, Suggestions};
 use brindle_remote_protocol::serde_json::{Map, Value};
 use brindle_term_core::shell_integration::PathStyle;
 use brindle_transcript::{
     AgentState, Attachment, AttachmentId, Citation, Conversation, Entry, EntryId, Event, LoginMethod,
     MAX_CITATIONS, NoticeLevel, NoticeWeight, Plan, Slot, Transcript, TurnState, chunks, clean,
 };
-use brindle_transcript::{HoldReason, MAX_EVENT, MessagePhase};
+use brindle_transcript::{AgentTurn, HoldReason, MAX_EVENT, MessagePhase};
+use brindle_transcript::form::FieldProblem;
 
 use super::envelope::{self, Malformed, Message, RpcError};
 use super::forms::{
@@ -70,7 +71,7 @@ use super::forms::{
 };
 use super::limits::{ENTRY_LIMIT, LOG_LIMIT, LOG_TRIM_TO, MAX_PROMPT};
 use super::lines::{Lines, Piece};
-use super::rpc::{Purpose, Rpc};
+use super::rpc::{Ask, Purpose, Rpc};
 use crate::agent_files::Source;
 
 use text::bound;
@@ -90,6 +91,7 @@ mod login;
 mod options;
 mod permission;
 mod plans;
+mod question;
 mod rename;
 mod restore;
 mod starting;
@@ -657,6 +659,9 @@ pub enum Command {
     /// `AGENT_CLEAR`: a new conversation with the running agent (OpenSpec
     /// change `agents-clear-rename`, decision 3).
     Clear,
+    /// `AGENT_REPLY`: answer waiting question `entry` (OpenSpec change
+    /// `agents-form-elicitation`, decision 5).
+    Reply { entry: EntryId, reply: Reply },
 }
 
 impl Command {
@@ -764,6 +769,18 @@ pub enum Refused {
     ClearBusy,
     /// An `AGENT_CLEAR` while the agent starts or opens its conversation.
     ClearNotReady,
+    /// An `AGENT_REPLY` naming an entry that isn't a question
+    /// (`agents-form-elicitation`, decision 5).
+    NotAQuestion { entry: EntryId },
+    /// An `AGENT_REPLY` to a question no longer waiting.
+    AlreadyReplied { entry: EntryId },
+    /// An `AGENT_REPLY` whose values `form::check` refuses, at the first
+    /// failing field.
+    BadReply {
+        entry: EntryId,
+        field: String,
+        problem: FieldProblem,
+    },
 }
 
 impl fmt::Display for Refused {
@@ -845,6 +862,13 @@ impl fmt::Display for Refused {
             Self::TurnRunning => f.write_str("a turn is running"),
             Self::ClearBusy => f.write_str("a clear is under way"),
             Self::ClearNotReady => f.write_str("the agent isn't ready to start a new conversation"),
+            Self::NotAQuestion { entry } => write!(f, "entry {entry} isn't a question"),
+            Self::AlreadyReplied { entry } => write!(f, "question {entry} was already answered"),
+            Self::BadReply {
+                entry,
+                field,
+                problem,
+            } => write!(f, "question {entry}: field `{field}` {problem}"),
         }
     }
 }
@@ -862,6 +886,11 @@ pub enum Moment {
     QueueChanged,
     /// A permission request arrived, or was answered.
     Permission,
+    /// A form arrived as a question, or was answered (OpenSpec change
+    /// `agents-form-elicitation`, decision 8).
+    Question,
+    /// The agent's own turn started, was stopped or ended (decision 14).
+    AgentTurn,
     /// The agent stopped being usable: it failed or exited.
     Stopped,
     /// A login's state changed: it succeeded, failed or was cancelled
@@ -1226,6 +1255,13 @@ impl Step<'_> {
         running(self.s.transcript.turn())
     }
 
+    /// Whether a turn runs, Brindle's prompt's or the agent's own
+    /// (`agents-form-elicitation`, decision 14): a prompt waits in the
+    /// slot, and a retry is refused.
+    fn occupied(&self) -> bool {
+        self.running() || self.s.transcript.agent_turn() != AgentTurn::Idle
+    }
+
     fn prompt_awaited(&self) -> bool {
         self.s
             .rpc
@@ -1479,6 +1515,7 @@ impl Step<'_> {
                 match self.s.rpc.dialect().request_kind(&method) {
                     RequestKind::Permission => self.permission(id, params),
                     RequestKind::Terminal(method) => self.terminal_request(id, method, params),
+                    RequestKind::Elicitation => self.question(id, params),
                     RequestKind::Unoffered => {
                         self.out
                             .stdin
@@ -1783,6 +1820,7 @@ impl Step<'_> {
             Command::DismissPlan { plan } => self.dismiss_plan(plan),
             Command::Retry { entry } => self.retry(entry),
             Command::Clear => self.clear(),
+            Command::Reply { entry, reply } => self.reply(entry, reply),
         };
         self.out.reply = Some(reply);
     }
@@ -1791,8 +1829,8 @@ impl Step<'_> {
 
     /// Once the log passes [`LOG_LIMIT`] (decision 14), drops the oldest
     /// entries down to [`LOG_TRIM_TO`], and what pointed at them: the tool
-    /// ids, the chunk run, and a permission request still waiting, which is
-    /// answered `cancelled`.
+    /// ids, the chunk run, and a request still waiting on a person, which
+    /// is answered as its kind is cancelled.
     fn trim(&mut self) {
         if self.s.transcript.encoded_len() <= LOG_LIMIT {
             return;
@@ -1808,8 +1846,10 @@ impl Step<'_> {
             | Event::ToolItems { .. }
             | Event::ToolOutput { .. }
             | Event::Answered { .. }
+            | Event::Replied { .. }
             | Event::Queue { .. }
             | Event::Turn { .. }
+            | Event::AgentTurn { .. }
             | Event::Agent { .. }
             | Event::Conversation { .. }
             | Event::Cleared { .. }
@@ -1828,29 +1868,41 @@ impl Step<'_> {
         if self.s.process.run.is_some_and(|run| run.entry <= through) {
             self.s.process.run = None;
         }
+        // The entries are gone, so nothing is recorded: the answers alone.
         let dropped: Vec<EntryId> = self
             .s
             .rpc
-            .permissions()
+            .waiting()
             .keys()
             .copied()
             .filter(|entry| *entry <= through)
             .collect();
+        let mut questions = 0usize;
         for entry in &dropped {
-            if let Some(answer) = self.s.rpc.answer_permission(*entry, None) {
-                self.out.stdin.extend(answer);
+            if let Some(cancelled) = self.s.rpc.cancel_one(*entry) {
+                self.out.stdin.extend(cancelled.answer);
+                match cancelled.ask {
+                    Ask::Permission => {}
+                    Ask::Question => questions += 1,
+                }
             }
         }
-        if !dropped.is_empty() {
+        let permissions = dropped.len() - questions;
+        if permissions > 0 {
             self.notice(
                 NoticeLevel::Warning, NoticeWeight::Normal,
-                format!(
-                    "{} waiting permission request(s) left the log and were answered cancelled",
-                    dropped.len()
-                ),
+                format!("{permissions} waiting permission request(s) left the log and were answered cancelled"),
             );
+        }
+        if questions > 0 {
+            self.notice(
+                NoticeLevel::Warning, NoticeWeight::Normal,
+                format!("{questions} waiting question(s) left the log and were answered cancel"),
+            );
+        }
+        if !dropped.is_empty() {
             self.unblock();
-            self.mark(Moment::Permission);
+            self.mark(if questions > 0 { Moment::Question } else { Moment::Permission });
         }
     }
 }
@@ -1897,11 +1949,13 @@ fn oversized(event: &Event, len: usize, limit: usize) -> String {
         | Event::ToolItems { id, .. }
         | Event::ToolOutput { id, .. }
         | Event::Answered { id, .. }
+        | Event::Replied { id, .. }
         | Event::Revised { id, .. }
         | Event::Compacted { id, .. } => Some((*id, None)),
         Event::Suggested { .. }
         | Event::Queue { .. }
         | Event::Turn { .. }
+        | Event::AgentTurn { .. }
         | Event::Agent { .. }
         | Event::Conversation { .. }
         | Event::Trimmed { .. }
@@ -1931,7 +1985,12 @@ fn text_len(entry: &Entry) -> Option<usize> {
         Entry::User { text, .. } | Entry::Agent { text, .. } | Entry::Thought { text } | Entry::Relayed { text } => Some(text.len()),
         // A compaction's summary grows by its own updates, never the chunk
         // run (`compaction.rs`).
-        Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } | Entry::Failure(_) | Entry::Compaction { .. } => None,
+        Entry::Tool { .. }
+        | Entry::Permission { .. }
+        | Entry::Question { .. }
+        | Entry::Notice { .. }
+        | Entry::Failure(_)
+        | Entry::Compaction { .. } => None,
     }
 }
 
@@ -2703,9 +2762,35 @@ mod tests {
             answered,
             b"{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"outcome\":{\"outcome\":\"cancelled\"}}}\n"
         );
-        assert!(agent.s.rpc().permissions().is_empty());
+        assert!(agent.s.rpc().waiting().is_empty());
         assert!(agent.s.process.book.tools.is_empty());
         assert_eq!(*agent.turn_state(), TurnState::Working);
+    }
+
+    /// `agents-form-elicitation` decision 5: a trim that drops a waiting
+    /// question answers its form `cancel`, saying so.
+    #[test]
+    fn trimming_answers_a_waiting_question_it_drops_cancel() {
+        let mut agent = Agent::ready();
+        agent.turn("one");
+        agent.feed(
+            &json!({"jsonrpc": "2.0", "id": "q", "method": "elicitation/create",
+                    "params": {"sessionId": "s1", "mode": "form", "message": "Pick",
+                               "requestedSchema": {"type": "object", "properties": {"b": {"type": "boolean"}}}}})
+            .to_string(),
+        );
+        assert_eq!(*agent.turn_state(), TurnState::Blocked);
+        let outs = fill(&mut agent);
+        let answered: Vec<u8> = outs.iter().flat_map(|out| out.stdin.clone()).collect();
+        assert_eq!(answered, b"{\"jsonrpc\":\"2.0\",\"id\":\"q\",\"result\":{\"action\":\"cancel\"}}\n");
+        assert!(agent.s.rpc().waiting().is_empty());
+        assert_eq!(*agent.turn_state(), TurnState::Working);
+        assert!(
+            agent
+                .notices()
+                .iter()
+                .any(|notice| notice == "1 waiting question(s) left the log and were answered cancel")
+        );
     }
 
     /// The client's copy and a checkpoint's segments fold what the reducer
@@ -2990,9 +3075,9 @@ mod tests {
                         let entry = *agent
                             .s
                             .rpc()
-                            .permissions()
+                            .waiting()
                             .iter()
-                            .find(|(_, waiting)| **waiting == wire)
+                            .find(|(_, waiting)| waiting.id == wire)
                             .expect("a waiting request")
                             .0;
                         let Some(Entry::Permission { options, .. }) =
@@ -3443,6 +3528,7 @@ mod tests {
                 | Entry::Thought { .. }
                 | Entry::Relayed { .. }
                 | Entry::Tool { .. }
+                | Entry::Question { .. }
                 | Entry::Notice { .. }
                 | Entry::Failure(_)
                 | Entry::Compaction { .. } => None,

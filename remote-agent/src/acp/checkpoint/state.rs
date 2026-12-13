@@ -25,7 +25,7 @@ use crate::acp::reduce::{
     ReplayEnd, Run, Process, RunKind, StandardSeen, Start, Store, Terminal, Terminals, ToolBook, Via, env_len,
     tool_index,
 };
-use crate::acp::rpc::{Purpose, Rpc};
+use crate::acp::rpc::{Ask, Purpose, Rpc, Waiting};
 
 use super::format::{Limited, Unreadable};
 
@@ -617,12 +617,50 @@ fn rpc_value(rpc: &Rpc) -> Value {
         .iter()
         .filter_map(|(id, purpose)| Some(json!([id, purpose_name(purpose)?])))
         .collect();
-    let permissions: Vec<Value> = rpc
-        .permissions()
-        .iter()
-        .map(|(entry, id)| json!([entry.0, id.to_value()]))
-        .collect();
-    json!({ "next_id": rpc.next_id(), "outgoing": outgoing, "permissions": permissions })
+    let asked = |ask| -> Vec<Value> {
+        rpc.asked(ask)
+            .map(|(entry, id)| json!([entry.0, id.to_value()]))
+            .collect()
+    };
+    let mut value = json!({
+        "next_id": rpc.next_id(),
+        "outgoing": outgoing,
+        "permissions": asked(Ask::Permission),
+    });
+    // Left out when empty (`agents-form-elicitation` decision 7), so a
+    // checkpoint with no question encodes as before.
+    let questions = asked(Ask::Question);
+    if !questions.is_empty() {
+        value["questions"] = Value::Array(questions);
+    }
+    value
+}
+
+/// The checkpoint's list of the waiting requests of kind `ask`.
+fn ask_name(ask: Ask) -> &'static str {
+    match ask {
+        Ask::Permission => "permissions",
+        Ask::Question => "questions",
+    }
+}
+
+/// The kind of request `entry` shows waiting on a person; none when it
+/// shows none, or one already answered.
+fn waiting_shown(entry: &Entry) -> Option<Ask> {
+    match entry {
+        Entry::Permission { outcome: None, .. } => Some(Ask::Permission),
+        Entry::Question { outcome: None, .. } => Some(Ask::Question),
+        Entry::Permission { outcome: Some(_), .. }
+        | Entry::Question { outcome: Some(_), .. }
+        | Entry::User { .. }
+        | Entry::Agent { .. }
+        | Entry::Thought { .. }
+        | Entry::Relayed { .. }
+        | Entry::Tool { .. }
+        | Entry::Notice { .. }
+        | Entry::Failure(_)
+        | Entry::Compaction { .. } => None,
+    }
 }
 
 /// A state's bytes as its JSON object.
@@ -981,13 +1019,10 @@ pub(super) fn restore(
             });
         }
     }
-    for entry in rpc.permissions().keys() {
-        if !matches!(
-            transcript.entry(*entry),
-            Some(Entry::Permission { outcome: None, .. })
-        ) {
+    for (entry, waiting) in rpc.waiting() {
+        if transcript.entry(*entry).and_then(waiting_shown) != Some(waiting.ask) {
             return Err(Unreadable::Entry {
-                name: "permissions",
+                name: ask_name(waiting.ask),
                 entry: *entry,
             });
         }
@@ -996,11 +1031,11 @@ pub(super) fn restore(
     // request the log shows is one `Rpc` awaits, or no answer to it could
     // ever be sent.
     for (entry, kept) in transcript.entries() {
-        if matches!(kept, Entry::Permission { outcome: None, .. })
-            && !rpc.permissions().contains_key(&entry)
+        if let Some(ask) = waiting_shown(kept)
+            && rpc.waiting().get(&entry).map(|waiting| waiting.ask) != Some(ask)
         {
             return Err(Unreadable::Entry {
-                name: "permissions",
+                name: ask_name(ask),
                 entry,
             });
         }
@@ -1384,15 +1419,27 @@ fn restore_rpc(parts: &Map<String, Value>) -> Result<Rpc, Unreadable> {
         };
         outgoing.insert(id, purpose);
     }
-    let mut permissions = BTreeMap::new();
-    for value in array(parts, "permissions")? {
-        let name = "permissions";
-        let (entry, id) = pair(value, name)?;
-        let entry = EntryId(entry.as_u64().ok_or(Unreadable::Field { name })?);
-        let id = Id::parse(id).ok_or(Unreadable::Field { name })?;
-        permissions.insert(entry, id);
+    let mut waiting = BTreeMap::new();
+    let questions = match parts.get("questions") {
+        None => &[][..],
+        Some(_) => array(parts, "questions")?,
+    };
+    let asks = [
+        ("permissions", Ask::Permission, array(parts, "permissions")?),
+        ("questions", Ask::Question, questions),
+    ];
+    for (name, ask, values) in asks {
+        for value in values {
+            let (entry, id) = pair(value, name)?;
+            let entry = EntryId(entry.as_u64().ok_or(Unreadable::Field { name })?);
+            let id = Id::parse(id).ok_or(Unreadable::Field { name })?;
+            // One entry waiting twice is no checkpoint this core wrote.
+            if waiting.insert(entry, Waiting { id, ask }).is_some() {
+                return Err(Unreadable::Field { name });
+            }
+        }
     }
-    Rpc::from_parts(next_id, outgoing, permissions).map_err(|parts| Unreadable::Rpc { parts })
+    Rpc::from_parts(next_id, outgoing, waiting).map_err(|parts| Unreadable::Rpc { parts })
 }
 
 fn restore_run(run: &Map<String, Value>) -> Result<Run, Unreadable> {
@@ -1450,7 +1497,7 @@ mod tests {
     #[test]
     fn a_session_mid_turn_round_trips_whole() {
         let agent = Agent::busy();
-        assert_eq!(agent.s.rpc.permissions().len(), 1);
+        assert_eq!(agent.s.rpc.waiting().len(), 1);
         assert!(matches!(agent.s.transcript.slot(), Slot::Waiting { .. }));
         assert!(agent.s.process.run.is_none(), "the tool call ended the run");
         assert_eq!(agent.round_trip(), agent.s);
@@ -2033,7 +2080,7 @@ mod tests {
         assert!(out.events.iter().any(|event| matches!(event,
             Event::Added { entry: Entry::Notice { text, .. }, .. }
                 if text == "conversation continued; the agent's replay of 2 updates wasn't shown")));
-        assert_eq!(restored.rpc.permissions().len(), 1, "the request still waits");
+        assert_eq!(restored.rpc.waiting().len(), 1, "the request still waits");
     }
 
     #[test]
@@ -2154,7 +2201,7 @@ mod tests {
     fn a_restored_session_answers_the_permission_request_by_its_own_id() {
         let agent = Agent::busy();
         let mut restored = agent.round_trip();
-        let entry = *restored.rpc.permissions().keys().next().expect("a request");
+        let entry = *restored.rpc.waiting().keys().next().expect("a request");
         let out = step(
             &mut restored,
             Input::Command(Command::Answer {
@@ -2174,7 +2221,7 @@ mod tests {
         let agent = Agent::busy();
         let mut restored = agent.round_trip();
         let mut original = agent.s.clone();
-        let entry = *original.rpc.permissions().keys().next().expect("a request");
+        let entry = *original.rpc.waiting().keys().next().expect("a request");
         let answer = || {
             Input::Command(Command::Answer {
                 entry,

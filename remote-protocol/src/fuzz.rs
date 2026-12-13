@@ -591,12 +591,30 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
             client::MSG_AGENT_RESTART,
             format!(r#"{{"req":1,"session":1,"command":"a","suggestions":{value}}}"#),
         ));
+        // Replies (`agents-form-elicitation`).
+        cases.push((
+            client::MSG_AGENT_REPLY,
+            format!(r#"{{"req":{value},"session":{value},"entry":{value},"reply":{value}}}"#),
+        ));
+        cases.push((
+            client::MSG_AGENT_REPLY,
+            format!(r#"{{"req":1,"session":1,"entry":1,"reply":{{"action":{value}}}}}"#),
+        ));
+        cases.push((
+            client::MSG_AGENT_REPLY,
+            format!(r#"{{"req":1,"session":1,"entry":1,"reply":{{"action":"submit","values":{value}}}}}"#),
+        ));
     }
-    // A value of `suggestions` other than `on` and `off` is refused.
+    // A value of `suggestions` other than `on` and `off` is refused, as is
+    // a reply with no action, an unknown one, or a submit without values.
     for (msg_type, payload) in [
         (client::MSG_SPAWN_AGENT, r#"{"req":1,"command":"a","suggestions":"later"}"#),
         (client::MSG_AGENT_CHOOSE, r#"{"req":1,"session":1,"suggestions":"OFF"}"#),
         (client::MSG_AGENT_RESTART, r#"{"req":1,"session":1,"suggestions":""}"#),
+        (client::MSG_AGENT_REPLY, r#"{"req":1,"session":1,"entry":1,"reply":{}}"#),
+        (client::MSG_AGENT_REPLY, r#"{"req":1,"session":1,"entry":1,"reply":{"action":"accept"}}"#),
+        (client::MSG_AGENT_REPLY, r#"{"req":1,"session":1,"entry":1,"reply":{"action":"submit"}}"#),
+        (client::MSG_AGENT_REPLY, r#"{"req":1,"session":1,"entry":1}"#),
     ] {
         let frame = Frame {
             msg_type,

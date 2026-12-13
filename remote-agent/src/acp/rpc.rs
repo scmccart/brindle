@@ -1,9 +1,10 @@
 //! The core's side of the JSON-RPC conversation with an agent (design
 //! decisions 4, 8 and 11): [`Rpc`] keeps the next outgoing id, the core's
 //! requests still awaiting a response and what each was for, and the
-//! agent's permission requests still waiting for a person, by the
-//! transcript entry that shows each, with the JSON-RPC id to answer it by.
-//! It also keeps the session's [`Dialect`], which writes each line
+//! agent's requests still waiting for a person (its permission requests
+//! and its forms, OpenSpec change `agents-form-elicitation` decision 5),
+//! by the transcript entry that shows each, with the JSON-RPC id to answer
+//! it by. It also keeps the session's [`Dialect`], which writes each line
 //! (`ports R14`): no ACP version is named here.
 
 use std::collections::BTreeMap;
@@ -14,11 +15,39 @@ use brindle_transcript::EntryId;
 
 use super::dialect::Dialect;
 use super::envelope::Id;
-use super::forms::{Continued, OptionKey, PromptPart, Request};
+use super::forms::{Answer, Continued, OptionKey, PromptPart, Request};
 
-/// The most permission requests an agent may have waiting at once; one
-/// past it is answered `cancelled` at once, with a notice (decision 4).
-pub const MAX_PENDING_PERMISSIONS: usize = 16;
+/// The most requests an agent may have waiting on a person at once,
+/// permission requests and forms together; one past it is answered
+/// `cancelled` (a form `cancel`) at once, with a notice (decision 4).
+pub const MAX_WAITING: usize = 16;
+
+/// What kind of request waits on a person, which says how it is answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Ask {
+    /// `session/request_permission`, answered with an option or
+    /// `cancelled`.
+    Permission,
+    /// `elicitation/create`, answered `accept`, `decline` or `cancel`.
+    Question,
+}
+
+/// One request waiting on a person: the id to answer it by, and its kind.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Waiting {
+    pub id: Id,
+    pub ask: Ask,
+}
+
+/// A waiting request answered without a person, as its kind is (a
+/// permission `cancelled`, a form `cancel`): the entry that shows it, its
+/// kind, and the answer's bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cancelled {
+    pub entry: EntryId,
+    pub ask: Ask,
+    pub answer: Vec<u8>,
+}
 
 /// What one of the core's requests was for, which says how its response
 /// is read.
@@ -56,8 +85,8 @@ pub enum Purpose {
     Close,
 }
 
-/// The cap of [`MAX_PENDING_PERMISSIONS`] is reached: answer this request
-/// `cancelled` ([`Request::PermissionAnswer`] with no option).
+/// The cap of [`MAX_WAITING`] is reached: answer this request as its kind
+/// is cancelled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Full;
 
@@ -67,7 +96,7 @@ pub enum BadParts {
     /// An outgoing id at or past the next id, which a later request would
     /// reuse.
     IdNotBelowNext,
-    /// More pending permission requests than the cap.
+    /// More waiting requests than the cap.
     TooManyPending,
 }
 
@@ -76,7 +105,7 @@ pub enum BadParts {
 pub struct Rpc {
     next_id: u64,
     outgoing: BTreeMap<u64, Purpose>,
-    permissions: BTreeMap<EntryId, Id>,
+    waiting: BTreeMap<EntryId, Waiting>,
     dialect: Dialect,
 }
 
@@ -93,7 +122,7 @@ impl Rpc {
         Self {
             next_id: 1,
             outgoing: BTreeMap::new(),
-            permissions: BTreeMap::new(),
+            waiting: BTreeMap::new(),
             dialect: Dialect::newest(),
         }
     }
@@ -103,18 +132,18 @@ impl Rpc {
     pub fn from_parts(
         next_id: u64,
         outgoing: BTreeMap<u64, Purpose>,
-        permissions: BTreeMap<EntryId, Id>,
+        waiting: BTreeMap<EntryId, Waiting>,
     ) -> Result<Self, BadParts> {
         if outgoing.keys().any(|id| *id >= next_id) {
             return Err(BadParts::IdNotBelowNext);
         }
-        if permissions.len() > MAX_PENDING_PERMISSIONS {
+        if waiting.len() > MAX_WAITING {
             return Err(BadParts::TooManyPending);
         }
         Ok(Self {
             next_id,
             outgoing,
-            permissions,
+            waiting,
             dialect: Dialect::newest(),
         })
     }
@@ -129,9 +158,17 @@ impl Rpc {
         &self.outgoing
     }
 
-    /// The agent's permission requests awaiting an answer, by entry.
-    pub fn permissions(&self) -> &BTreeMap<EntryId, Id> {
-        &self.permissions
+    /// The agent's requests waiting on a person, by entry.
+    pub fn waiting(&self) -> &BTreeMap<EntryId, Waiting> {
+        &self.waiting
+    }
+
+    /// The waiting requests of kind `ask`, in entry order, each with its id.
+    pub fn asked(&self, ask: Ask) -> impl Iterator<Item = (EntryId, &Id)> {
+        self.waiting
+            .iter()
+            .filter(move |(_, waiting)| waiting.ask == ask)
+            .map(|(entry, waiting)| (*entry, &waiting.id))
     }
 
     /// The ACP version the session speaks, which writes every line.
@@ -369,72 +406,105 @@ impl Rpc {
             .find_map(|(id, awaited)| (*awaited == purpose).then_some(*id))
     }
 
-    /// Forgets every request awaited and takes every permission request
-    /// waiting, in entry order, each with its `cancelled` answer's bytes;
-    /// the next id is kept. For an agent process this session is done with
+    /// Forgets every request awaited and takes every request waiting on a
+    /// person, in entry order, each with its cancelled answer's bytes; the
+    /// next id is kept. For an agent process this session is done with
     /// (OpenSpec change `agents-process-lifecycle`, decision 1): its
     /// requests mean nothing to a new one, whose ids must not repeat them.
-    pub fn close(&mut self) -> Vec<(EntryId, Vec<u8>)> {
+    pub fn close(&mut self) -> Vec<Cancelled> {
         self.outgoing.clear();
-        self.cancel_permissions()
+        self.cancel_waiting()
     }
 
-    /// Keeps a permission request, shown as `entry`, until it is answered.
-    /// Past the cap it isn't kept, and the caller answers it `cancelled`.
-    pub fn hold_permission(&mut self, entry: EntryId, id: Id) -> Result<(), Full> {
-        if self.permissions.len() >= MAX_PENDING_PERMISSIONS {
+    /// Keeps a request of kind `ask`, shown as `entry`, until it is
+    /// answered. Past the cap, for both kinds together, it isn't kept, and
+    /// the caller answers it as its kind is cancelled.
+    pub fn hold(&mut self, entry: EntryId, id: Id, ask: Ask) -> Result<(), Full> {
+        if self.waiting.len() >= MAX_WAITING {
             return Err(Full);
         }
-        self.permissions.insert(entry, id);
+        self.waiting.insert(entry, Waiting { id, ask });
         Ok(())
+    }
+
+    /// Takes the waiting request shown as `entry` when it is of kind `ask`.
+    fn take(&mut self, entry: EntryId, ask: Ask) -> Option<Id> {
+        match self.waiting.get(&entry) {
+            Some(waiting) if waiting.ask == ask => self.waiting.remove(&entry).map(|waiting| waiting.id),
+            Some(_) | None => None,
+        }
     }
 
     /// Answers the permission request shown as `entry` with `option`, or
     /// `cancelled` with none; `None` when it isn't waiting (answered,
     /// withdrawn, or never one).
     pub fn answer_permission(&mut self, entry: EntryId, option: Option<&str>) -> Option<Vec<u8>> {
-        let id = self.permissions.remove(&entry)?;
+        let id = self.take(entry, Ask::Permission)?;
         Some(
             self.dialect
                 .encode(Request::PermissionAnswer { id: &id, option }),
         )
     }
 
-    /// Answers every waiting permission request `cancelled` (after a
+    /// Answers the form shown as `entry` with `answer`; `None` when it
+    /// isn't waiting (answered, withdrawn, or never one).
+    pub fn answer_question(&mut self, entry: EntryId, answer: Answer<'_>) -> Option<Vec<u8>> {
+        let id = self.take(entry, Ask::Question)?;
+        Some(
+            self.dialect
+                .encode(Request::ElicitationAnswer { id: &id, answer }),
+        )
+    }
+
+    /// Answers the waiting request shown as `entry` as its kind is
+    /// cancelled; `None` when nothing waits there.
+    pub fn cancel_one(&mut self, entry: EntryId) -> Option<Cancelled> {
+        let waiting = self.waiting.remove(&entry)?;
+        Some(cancelled(self.dialect, entry, waiting))
+    }
+
+    /// Answers every waiting request as its kind is cancelled (after a
     /// `session/cancel`), in entry order.
-    pub fn cancel_permissions(&mut self) -> Vec<(EntryId, Vec<u8>)> {
+    pub fn cancel_waiting(&mut self) -> Vec<Cancelled> {
         let dialect = self.dialect;
-        std::mem::take(&mut self.permissions)
+        std::mem::take(&mut self.waiting)
             .into_iter()
-            .map(|(entry, id)| {
-                let answer = dialect.encode(Request::PermissionAnswer {
-                    id: &id,
-                    option: None,
-                });
-                (entry, answer)
-            })
+            .map(|(entry, waiting)| cancelled(dialect, entry, waiting))
             .collect()
     }
 
-    /// The entries of the permission requests waiting, in entry order: one
-    /// side of the reducer's invariant that the log's pending permission
-    /// requests are exactly these (`agents-process-lifecycle` decision 3).
+    /// The entries of the requests of kind `ask` waiting, in entry order:
+    /// one side of the reducer's invariant that the log's pending
+    /// permission requests and waiting questions are exactly these
+    /// (`agents-process-lifecycle` decision 3).
     #[cfg(test)]
-    pub fn waiting_permissions(&self) -> Vec<EntryId> {
-        self.permissions.keys().copied().collect()
+    pub fn waiting_entries(&self, ask: Ask) -> Vec<EntryId> {
+        self.asked(ask).map(|(entry, _)| entry).collect()
     }
 
-    /// The agent's `$/cancel_request` for one of its permission requests:
-    /// answers it `cancelled` and says which entry it was; `None` when no
-    /// waiting request has that id.
-    pub fn withdraw(&mut self, id: &Id) -> Option<(EntryId, Vec<u8>)> {
+    /// The agent's `$/cancel_request` for one of its waiting requests:
+    /// answers it as its kind is cancelled and says which entry and kind it
+    /// was; `None` when no waiting request has that id.
+    pub fn withdraw(&mut self, id: &Id) -> Option<Cancelled> {
         let entry = self
-            .permissions
+            .waiting
             .iter()
-            .find_map(|(entry, waiting)| (waiting == id).then_some(*entry))?;
-        self.answer_permission(entry, None)
-            .map(|answer| (entry, answer))
+            .find_map(|(entry, waiting)| (waiting.id == *id).then_some(*entry))?;
+        self.cancel_one(entry)
     }
+}
+
+/// `waiting`, shown as `entry`, answered as its kind is cancelled.
+fn cancelled(dialect: Dialect, entry: EntryId, waiting: Waiting) -> Cancelled {
+    let Waiting { id, ask } = waiting;
+    let answer = match ask {
+        Ask::Permission => dialect.encode(Request::PermissionAnswer { id: &id, option: None }),
+        Ask::Question => dialect.encode(Request::ElicitationAnswer {
+            id: &id,
+            answer: Answer::Cancel,
+        }),
+    };
+    Cancelled { entry, ask, answer }
 }
 
 #[cfg(test)]
@@ -443,6 +513,7 @@ mod tests {
     use crate::acp::envelope::{Message, decode};
     use crate::acp::forms::Refusal;
     use brindle_remote_protocol::serde_json::{self, Value, json};
+    use brindle_transcript::FormValue;
 
     // The lines the core writes outside `Rpc`, in the dialect it speaks.
     fn cancel(session: &str) -> Vec<u8> {
@@ -455,6 +526,13 @@ mod tests {
 
     fn permission_answer(id: &Id, option: Option<&str>) -> Vec<u8> {
         Dialect::newest().encode(Request::PermissionAnswer { id, option })
+    }
+
+    fn form_cancel(id: &Id) -> Vec<u8> {
+        Dialect::newest().encode(Request::ElicitationAnswer {
+            id,
+            answer: Answer::Cancel,
+        })
     }
 
     fn error(id: Option<&Id>, refusal: Refusal) -> Vec<u8> {
@@ -496,7 +574,7 @@ mod tests {
         let plain = text(&Rpc::new().initialize_offering("0.3.0", false)).to_owned();
         assert_eq!(
             offered,
-            plain.replace(r#""plan":{},"_meta""#, r#""plan":{},"terminal":true,"_meta""#)
+            plain.replace(r#""elicitation":{"form":{}},"_meta""#, r#""elicitation":{"form":{}},"terminal":true,"_meta""#)
         );
         assert_ne!(offered, plain);
         assert_eq!(plain, text(&Rpc::new().initialize("0.3.0")));
@@ -517,14 +595,14 @@ mod tests {
             text(&rpc.initialize("0.3.0")),
             earlier.replace(
                 r#"{"auth":{"terminal":true}}"#,
-                r#"{"auth":{"terminal":true},"session":{"configOptions":{"boolean":{}},"compaction":{},"promptSuggestions":{}},"plan":{},"_meta":{"jetbrains":{"air":{"version":1,"capabilities":["diffPatch","sessionFailure","recommendedValue","loadReplayEnd","planContentDelta"]}}}}"#
+                r#"{"auth":{"terminal":true},"session":{"configOptions":{"boolean":{}},"compaction":{},"promptSuggestions":{}},"plan":{},"elicitation":{"form":{}},"_meta":{"jetbrains":{"air":{"version":1,"capabilities":["diffPatch","sessionFailure","recommendedValue","loadReplayEnd","planContentDelta"]}}}}"#
             )
         );
         assert_eq!(
             text(&Rpc::new().initialize("1.2.3")),
             "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\
              \"clientCapabilities\":{\"auth\":{\"terminal\":true},\
-             \"session\":{\"configOptions\":{\"boolean\":{}},\"compaction\":{},\"promptSuggestions\":{}},\"plan\":{},\
+             \"session\":{\"configOptions\":{\"boolean\":{}},\"compaction\":{},\"promptSuggestions\":{}},\"plan\":{},\"elicitation\":{\"form\":{}},\
              \"_meta\":{\"jetbrains\":{\"air\":{\"version\":1,\
              \"capabilities\":[\"diffPatch\",\"sessionFailure\",\"recommendedValue\",\"loadReplayEnd\",\"planContentDelta\"]}}}},\
              \"clientInfo\":{\"name\":\"brindle\",\"version\":\"1.2.3\"}}}\n"
@@ -857,7 +935,7 @@ mod tests {
     #[test]
     fn a_held_permission_is_answered_once_by_its_entry() {
         let mut rpc = Rpc::new();
-        assert_eq!(rpc.hold_permission(EntryId(4), Id::number(0)), Ok(()));
+        assert_eq!(rpc.hold(EntryId(4), Id::number(0), Ask::Permission), Ok(()));
         assert_eq!(
             rpc.answer_permission(EntryId(4), Some("allow")).as_deref(),
             Some(&b"{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"outcome\":{\"outcome\":\"selected\",\"optionId\":\"allow\"}}}\n"[..])
@@ -867,42 +945,87 @@ mod tests {
     }
 
     #[test]
-    fn permissions_past_16_are_refused_and_answering_one_makes_room() {
+    fn a_held_question_is_answered_once_by_its_entry_and_only_as_a_question() {
+        let mut rpc = Rpc::new();
+        assert_eq!(rpc.hold(EntryId(4), Id::number(0), Ask::Question), Ok(()));
+        assert_eq!(rpc.answer_permission(EntryId(4), Some("allow")), None, "not a permission");
+        let values = BTreeMap::from([("n".to_owned(), FormValue::Integer(2))]);
+        assert_eq!(
+            text(&rpc.answer_question(EntryId(4), Answer::Accept(&values)).unwrap_or_default()),
+            "{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"action\":\"accept\",\"content\":{\"n\":2}}}\n"
+        );
+        assert_eq!(rpc.answer_question(EntryId(4), Answer::Decline), None);
+        assert_eq!(rpc.hold(EntryId(5), Id::number(1), Ask::Permission), Ok(()));
+        assert_eq!(rpc.answer_question(EntryId(5), Answer::Decline), None, "not a question");
+        assert_eq!(rpc.waiting_entries(Ask::Permission), [EntryId(5)]);
+    }
+
+    #[test]
+    fn ten_permissions_and_six_questions_fill_the_cap_and_answering_one_makes_room() {
         let mut rpc = Rpc::new();
         for n in 0..16 {
-            assert_eq!(rpc.hold_permission(EntryId(n + 1), Id::number(n)), Ok(()));
+            let ask = if n < 10 { Ask::Permission } else { Ask::Question };
+            assert_eq!(rpc.hold(EntryId(n + 1), Id::number(n), ask), Ok(()));
         }
-        assert_eq!(rpc.hold_permission(EntryId(17), Id::number(16)), Err(Full));
-        assert_eq!(rpc.permissions().len(), MAX_PENDING_PERMISSIONS);
-        assert!(rpc.answer_permission(EntryId(1), None).is_some());
-        assert_eq!(rpc.hold_permission(EntryId(17), Id::number(16)), Ok(()));
+        assert_eq!(rpc.hold(EntryId(17), Id::number(16), Ask::Question), Err(Full));
+        assert_eq!(rpc.hold(EntryId(17), Id::number(16), Ask::Permission), Err(Full));
+        assert_eq!(rpc.waiting().len(), MAX_WAITING);
+        assert_eq!(rpc.waiting_entries(Ask::Question).len(), 6);
+        assert!(rpc.answer_question(EntryId(16), Answer::Decline).is_some());
+        assert_eq!(rpc.hold(EntryId(17), Id::number(16), Ask::Permission), Ok(()));
     }
 
     #[test]
-    fn a_cancel_answers_every_waiting_permission_cancelled_in_entry_order() {
+    fn a_cancel_answers_every_waiting_request_by_its_kind_in_entry_order() {
         let mut rpc = Rpc::new();
         let string = Id::parse(&json!("b")).unwrap_or_else(|| panic!("not an id"));
-        assert_eq!(rpc.hold_permission(EntryId(9), string.clone()), Ok(()));
-        assert_eq!(rpc.hold_permission(EntryId(3), Id::number(1)), Ok(()));
+        assert_eq!(rpc.hold(EntryId(9), string.clone(), Ask::Permission), Ok(()));
+        assert_eq!(rpc.hold(EntryId(3), Id::number(1), Ask::Question), Ok(()));
         assert_eq!(
-            rpc.cancel_permissions(),
+            rpc.cancel_waiting(),
             [
-                (EntryId(3), permission_answer(&Id::number(1), None)),
-                (EntryId(9), permission_answer(&string, None)),
+                Cancelled {
+                    entry: EntryId(3),
+                    ask: Ask::Question,
+                    answer: form_cancel(&Id::number(1)),
+                },
+                Cancelled {
+                    entry: EntryId(9),
+                    ask: Ask::Permission,
+                    answer: permission_answer(&string, None),
+                },
             ]
         );
-        assert!(rpc.permissions().is_empty());
+        assert!(rpc.waiting().is_empty());
+        assert_eq!(
+            text(&form_cancel(&Id::number(1))),
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"action\":\"cancel\"}}\n"
+        );
     }
 
     #[test]
-    fn a_withdrawn_permission_is_answered_cancelled_and_names_its_entry() {
+    fn a_withdrawn_request_is_answered_by_its_kind_and_names_its_entry_and_kind() {
         let mut rpc = Rpc::new();
-        assert_eq!(rpc.hold_permission(EntryId(2), Id::number(0)), Ok(()));
+        assert_eq!(rpc.hold(EntryId(2), Id::number(0), Ask::Permission), Ok(()));
+        assert_eq!(rpc.hold(EntryId(3), Id::number(1), Ask::Question), Ok(()));
         assert_eq!(
             rpc.withdraw(&Id::number(0)),
-            Some((EntryId(2), permission_answer(&Id::number(0), None)))
+            Some(Cancelled {
+                entry: EntryId(2),
+                ask: Ask::Permission,
+                answer: permission_answer(&Id::number(0), None),
+            })
         );
         assert_eq!(rpc.withdraw(&Id::number(0)), None);
+        assert_eq!(
+            rpc.withdraw(&Id::number(1)),
+            Some(Cancelled {
+                entry: EntryId(3),
+                ask: Ask::Question,
+                answer: form_cancel(&Id::number(1)),
+            })
+        );
+        assert_eq!(rpc.withdraw(&Id::number(1)), None);
     }
 
     #[test]
@@ -911,18 +1034,26 @@ mod tests {
         rpc.initialize("0.3.0");
         say(&mut rpc, "s", "hi");
         let string = Id::parse(&json!("p4")).unwrap_or_else(|| panic!("not an id"));
-        assert_eq!(rpc.hold_permission(EntryId(4), string.clone()), Ok(()));
-        assert_eq!(rpc.hold_permission(EntryId(1), Id::number(0)), Ok(()));
-        // The waiting permissions come back in entry order, each with its
-        // cancelled answer.
+        assert_eq!(rpc.hold(EntryId(4), string.clone(), Ask::Question), Ok(()));
+        assert_eq!(rpc.hold(EntryId(1), Id::number(0), Ask::Permission), Ok(()));
+        // The waiting requests come back in entry order, each with its
+        // cancelled answer by its kind.
         assert_eq!(
             rpc.close(),
             [
-                (EntryId(1), permission_answer(&Id::number(0), None)),
-                (EntryId(4), permission_answer(&string, None)),
+                Cancelled {
+                    entry: EntryId(1),
+                    ask: Ask::Permission,
+                    answer: permission_answer(&Id::number(0), None),
+                },
+                Cancelled {
+                    entry: EntryId(4),
+                    ask: Ask::Question,
+                    answer: form_cancel(&string),
+                },
             ]
         );
-        assert!(rpc.outgoing().is_empty() && rpc.permissions().is_empty());
+        assert!(rpc.outgoing().is_empty() && rpc.waiting().is_empty());
         assert!(rpc.close().is_empty(), "nothing is closed twice");
         assert_eq!(rpc.answered(&Id::number(2)), None);
         assert_eq!(rpc.next_id(), 3);
@@ -934,18 +1065,24 @@ mod tests {
     fn parts_round_trip_and_bad_parts_are_refused() {
         let mut rpc = Rpc::new();
         rpc.initialize("0.3.0");
-        assert_eq!(rpc.hold_permission(EntryId(1), Id::number(0)), Ok(()));
+        assert_eq!(rpc.hold(EntryId(1), Id::number(0), Ask::Permission), Ok(()));
+        assert_eq!(rpc.hold(EntryId(2), Id::number(1), Ask::Question), Ok(()));
         let rebuilt = Rpc::from_parts(
             rpc.next_id(),
             rpc.outgoing().clone(),
-            rpc.permissions().clone(),
+            rpc.waiting().clone(),
         );
         assert_eq!(rebuilt, Ok(rpc.clone()));
         assert_eq!(
             Rpc::from_parts(1, rpc.outgoing().clone(), BTreeMap::new()),
             Err(BadParts::IdNotBelowNext)
         );
-        let many = (0..17).map(|n| (EntryId(n + 1), Id::number(n))).collect();
+        let many = (0..17)
+            .map(|n| {
+                let ask = if n % 2 == 0 { Ask::Permission } else { Ask::Question };
+                (EntryId(n + 1), Waiting { id: Id::number(n), ask })
+            })
+            .collect();
         assert_eq!(
             Rpc::from_parts(2, BTreeMap::new(), many),
             Err(BadParts::TooManyPending)

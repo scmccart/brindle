@@ -3,7 +3,8 @@
 use super::test_support::{Call, FAKE_PROFILE, Start, Zone, added, agent, app, ready, set_config, settle, user};
 use super::*;
 use crate::agent::model::{AgentPhase, NoOffer, NotSent, UNSENT};
-use crate::agent::transcript::{AgentState, Continuation, Entry, Event, NoticeLevel, Slot, TurnState};
+use crate::agent::transcript::{AgentState, Continuation, Entry, EntryId, Event, NoticeLevel, Slot, TurnState};
+use brindle_remote_protocol::client::Reply;
 
 fn drained<T>(rx: &mut futures::channel::mpsc::UnboundedReceiver<T>) -> Vec<T> {
     std::iter::from_fn(|| rx.try_recv().ok()).collect()
@@ -203,6 +204,123 @@ fn events_through_the_sink_reach_the_model_and_the_first_prompt_goes_once() {
     settle(&cx);
     assert!(zone.take_calls().is_empty(), "the first prompt went once");
     assert_eq!(zone.agent.read_with(&cx, |agent, _| agent.model().blocks().len()), 2);
+}
+
+/// The question the entity tests ask (OpenSpec change
+/// `agents-form-elicitation`): `Which database?`, a required single-select
+/// `Engine` and an optional text field `Version`.
+fn database_question() -> Entry {
+    use crate::agent::transcript::{Choice, Field, FieldKind, Form};
+    let choice = |value: &str| Choice { value: value.into(), title: value.into(), description: None, preview: None };
+    let engine = Field {
+        key: "engine".into(),
+        title: Some("Engine".into()),
+        description: None,
+        required: true,
+        secret: false,
+        kind: FieldKind::Single { choices: vec![choice("Postgres"), choice("SQLite")], default: None, other: None },
+    };
+    let version = Field {
+        key: "version".into(),
+        title: Some("Version".into()),
+        description: None,
+        required: false,
+        secret: false,
+        kind: FieldKind::Text { format: None, min_length: None, max_length: None, pattern: None, default: None },
+    };
+    let form = Form { title: None, description: None, fields: vec![engine, version] };
+    Entry::Question { call: None, message: "Which database?".into(), form, outcome: None }
+}
+
+/// `agents-form-elicitation` 4.1 and 4.3: a question blocks the zone and
+/// notifies once, live, with its message and its fields' titles; a replay
+/// raises none. A skip goes out as `AGENT_REPLY` for its entry, a submit
+/// only once the draft is valid, and a refusal shows beside its card.
+#[test]
+fn a_question_blocks_and_notifies_and_its_reply_goes_out() {
+    let mut cx = app();
+    let mut zone = Zone::new(None, &mut cx);
+    let mut terminal_events = cx.events::<ZoneEvent, _>(&zone.agent);
+    zone.feed(&[ready(), added(1, user("hi")), Event::Turn { state: TurnState::Working }]);
+    settle(&cx);
+    drained(&mut terminal_events);
+    zone.feed(&[added(2, database_question())]);
+    settle(&cx);
+    let events = drained(&mut terminal_events);
+    let [ZoneEvent::Status(Some(notice))] = events.as_slice() else { panic!("a question's notice: {events:?}") };
+    assert_eq!((notice.title.as_str(), notice.body.as_str()), ("Fake needs an answer", "Which database?\nEngine · Version"));
+    zone.agent.read_with(&cx, |agent, _| assert_eq!(agent.status(), Some(State::Blocked)));
+
+    // The required engine isn't picked: a submit sends nothing.
+    zone.agent.update(&mut cx, |agent, cx| agent.reply(EntryId(2), true, cx));
+    assert!(zone.take_calls().is_empty(), "an invalid draft sends nothing");
+    zone.agent.update(&mut cx, |agent, cx| agent.reply(EntryId(2), false, cx));
+    assert_eq!(zone.take_calls(), [Call::Reply(2, Reply::Skip)]);
+    zone.sink.reply(1, Err("session 7: question 2 was already answered".into()));
+    settle(&cx);
+    zone.agent.read_with(&cx, |agent, _| {
+        // Still waiting here: beside its card (decision 11).
+        assert_eq!(agent.model().question_refusal(EntryId(2)), Some("session 7: question 2 was already answered"));
+        assert_eq!(agent.model().refusal(), None);
+    });
+
+    // A reattach's replay of the same waiting question raises no notice.
+    zone.sink.replay(true);
+    zone.feed(&[ready(), added(1, user("hi")), Event::Turn { state: TurnState::Working }, added(2, database_question())]);
+    zone.sink.replay(false);
+    settle(&cx);
+    let events = drained(&mut terminal_events);
+    assert!(events.iter().all(|event| matches!(event, ZoneEvent::Status(None))), "no notice from a replay: {events:?}");
+    zone.agent.read_with(&cx, |agent, _| assert_eq!(agent.status(), Some(State::Blocked)));
+}
+
+/// `agents-form-elicitation` 4.6 (decision 14): the agent's own turn shows
+/// working and ends done, notifying as a turn of Brindle's does; one the
+/// user stopped ends idle, with no notice, and a replay raises none.
+#[test]
+fn the_agents_own_turn_works_and_ends_done() {
+    use crate::agent::transcript::AgentTurn;
+    let mut cx = app();
+    let mut zone = Zone::new(None, &mut cx);
+    let mut terminal_events = cx.events::<ZoneEvent, _>(&zone.agent);
+    zone.feed(&[ready()]);
+    settle(&cx);
+    drained(&mut terminal_events);
+    zone.feed(&[Event::AgentTurn { state: AgentTurn::Running }]);
+    settle(&cx);
+    assert_eq!(drained(&mut terminal_events), [ZoneEvent::Status(None)], "working");
+    zone.agent.read_with(&cx, |agent, _| {
+        assert_eq!(agent.status(), Some(State::Working));
+        assert_eq!(agent.model().working_row(), Some(model::WorkingRow::Agent { profile: "Fake".into() }));
+        assert!(agent.model().cancel(), "the agent's own turn can be stopped");
+    });
+    zone.feed(&[Event::AgentTurn { state: AgentTurn::Idle }]);
+    settle(&cx);
+    let events = drained(&mut terminal_events);
+    let [ZoneEvent::Status(Some(notice))] = events.as_slice() else { panic!("a done notice: {events:?}") };
+    assert_eq!((notice.title.as_str(), notice.body.as_str()), ("Fake", "Done"));
+    zone.agent.read_with(&cx, |agent, _| assert_eq!(agent.status(), Some(State::Done)));
+
+    // Stopped: idle, no notice.
+    zone.feed(&[Event::AgentTurn { state: AgentTurn::Running }]);
+    zone.feed(&[Event::AgentTurn { state: AgentTurn::Stopping }]);
+    settle(&cx);
+    zone.agent.read_with(&cx, |agent, _| {
+        assert_eq!(agent.model().working_row(), Some(model::WorkingRow::Stopping));
+        assert!(!agent.model().cancel(), "stopping already");
+    });
+    zone.feed(&[Event::AgentTurn { state: AgentTurn::Idle }]);
+    settle(&cx);
+    assert!(drained(&mut terminal_events).iter().all(|event| matches!(event, ZoneEvent::Status(None))), "no notice");
+    zone.agent.read_with(&cx, |agent, _| assert_eq!(agent.status(), Some(State::Idle)));
+
+    // A replay of a turn that ran and ended raises none.
+    zone.sink.replay(true);
+    zone.feed(&[ready(), Event::AgentTurn { state: AgentTurn::Running }, Event::AgentTurn { state: AgentTurn::Idle }]);
+    zone.sink.replay(false);
+    settle(&cx);
+    let events = drained(&mut terminal_events);
+    assert!(events.iter().all(|event| matches!(event, ZoneEvent::Status(None))), "no notice from a replay: {events:?}");
 }
 
 /// A prompt goes through the model's decision; its answer clears the draft

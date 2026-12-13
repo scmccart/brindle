@@ -19,3 +19,14 @@ A question notification's body SHALL be the question's message, cut to its first
 #### Scenario: Two fields
 - **WHEN** the agent asks `Which database?` with fields `Engine` and `Version`, and nothing else waits
 - **THEN** the notification's body is `Which database?` then `Engine · Version`
+
+### Requirement: The agent's own turn notifies as a turn does
+When the agent's own turn ends without a stop, its zone SHALL raise the notification a turn ending normally raises, with the body `Done`, subject to the same focus rule, rate limits and replay rule. One the user stopped SHALL raise none, as a cancelled turn raises none.
+
+#### Scenario: Done in a background tab
+- **WHEN** the agent of profile `Codex`, in a background tab, runs a turn of its own after a late answer and reports itself idle
+- **THEN** a notification appears titled `Codex` with the body `Done`
+
+#### Scenario: Stopped
+- **WHEN** the user stops the agent's own turn and the agent reports itself idle
+- **THEN** no notification appears

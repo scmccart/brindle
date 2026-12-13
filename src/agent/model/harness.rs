@@ -168,6 +168,51 @@ pub(super) fn permission(title: &str) -> Entry {
     }
 }
 
+/// A question (OpenSpec change `agents-form-elicitation`) naming tool call
+/// `call`, asking `message` with a required single-select `size` (`Small`,
+/// `Large`, with previews) and an optional text field `name`, waiting.
+pub(super) fn question(call: Option<&str>, message: &str) -> Entry {
+    use crate::agent::transcript::{Choice, Field, FieldKind, Form};
+    let choice = |value: &str, title: &str| Choice {
+        value: value.into(),
+        title: title.into(),
+        description: None,
+        preview: Some(format!("{title} preview")),
+    };
+    let size = Field {
+        key: "size".into(),
+        title: Some("Size".into()),
+        description: None,
+        required: true,
+        secret: false,
+        kind: FieldKind::Single { choices: vec![choice("s", "Small"), choice("l", "Large")], default: None, other: None },
+    };
+    let name = Field {
+        key: "name".into(),
+        title: Some("Name".into()),
+        description: None,
+        required: false,
+        secret: false,
+        kind: FieldKind::Text { format: None, min_length: None, max_length: Some(8), pattern: None, default: None },
+    };
+    Entry::Question {
+        call: call.map(Into::into),
+        message: message.into(),
+        form: Form { title: None, description: None, fields: vec![size, name] },
+        outcome: None,
+    }
+}
+
+/// Question `id` got `outcome`.
+pub(super) fn replied(id: u64, outcome: crate::agent::transcript::QuestionOutcome) -> Event {
+    Event::Replied { id: EntryId(id), outcome }
+}
+
+/// The agent's own turn is now `state` (decision 14).
+pub(super) fn agent_turn(state: crate::agent::transcript::AgentTurn) -> Event {
+    Event::AgentTurn { state }
+}
+
 pub(super) fn waiting() -> Slot {
     Slot::waiting("next")
 }
@@ -187,6 +232,8 @@ pub(super) fn texts(model: &ChatModel) -> Vec<String> {
             | BlockBody::Commentary { line: text }
             | BlockBody::Failure { title: text, .. }
             | BlockBody::Compaction { line: text, .. } => text.to_string(),
+            BlockBody::Question { message, summary: None } => message.to_string(),
+            BlockBody::Question { message, summary: Some(summary) } => format!("{message} — {summary}"),
             BlockBody::AgentPart { block, .. } => markdown::shown_text(block),
             BlockBody::Thought { blocks, .. } => {
                 blocks.iter().map(|block| markdown::shown_text(block)).collect::<Vec<_>>().join("\n\n")
@@ -413,6 +460,7 @@ pub(super) fn in_step(model: &ChatModel) {
             | Entry::Relayed { .. }
             | Entry::Tool { .. }
             | Entry::Permission { .. }
+            | Entry::Question { .. }
             | Entry::Notice { .. }
             | Entry::Failure(_)
             | Entry::Compaction { .. } => {}

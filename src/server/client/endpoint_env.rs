@@ -73,8 +73,10 @@ pub fn start_of(message: &ToCore) -> Option<Start> {
         | ToCore::FindDirs(_)
         | ToCore::AgentSetTitle(_)
         | ToCore::AgentDismissPlan(_)
-        // A retry sends a prompt to the running agent; it starts nothing.
-        | ToCore::AgentRetry(_) => None,
+        // A retry sends a prompt to the running agent, and a reply answers
+        // its question; neither starts anything.
+        | ToCore::AgentRetry(_)
+        | ToCore::AgentReply(_) => None,
     }
 }
 
@@ -210,7 +212,8 @@ pub fn over_endpoint(message: &ToCore, endpoint: &EndpointEnv) -> Option<(ToCore
         | ToCore::FindDirs(_)
         | ToCore::AgentSetTitle(_)
         | ToCore::AgentDismissPlan(_)
-        | ToCore::AgentRetry(_) => return None,
+        | ToCore::AgentRetry(_)
+        | ToCore::AgentReply(_) => return None,
     };
     Some((message, fallback))
 }

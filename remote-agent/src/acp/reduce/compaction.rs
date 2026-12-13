@@ -87,6 +87,7 @@ pub(super) fn find(log: &Transcript, id: &str) -> Option<EntryId> {
         | Entry::Relayed { .. }
         | Entry::Tool { .. }
         | Entry::Permission { .. }
+        | Entry::Question { .. }
         | Entry::Notice { .. }
         | Entry::Failure(_)
         | Entry::Compaction { .. } => None,

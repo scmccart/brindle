@@ -1832,6 +1832,19 @@ impl TestClient {
         self.agent_reply(req)
     }
 
+    /// `AGENT_REPLY` (OpenSpec change `agents-form-elicitation`): question
+    /// `entry` answered with `reply`, a submit's values or a skip.
+    pub fn answer_question(
+        &mut self,
+        session: SessionId,
+        entry: u64,
+        reply: client::Reply,
+    ) -> Result<(), client::ErrorMessage> {
+        let req = self.take_req();
+        self.send(client::ToCore::AgentReply(client::AgentReply { req, session, entry, reply }));
+        self.agent_reply(req)
+    }
+
     /// `AGENT_FETCH` (OpenSpec change `agents-log-paging`): the entries
     /// before `before` within `max_bytes`, as the `AGENT_PAGE` frames
     /// answering it carry them, and whether more are earlier; or the

@@ -147,23 +147,31 @@ pub enum Resend {
 /// A text queued apart from the draft, shown in a row above it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Queued {
-    /// Waiting to be sent: a remove button.
-    Waiting { text: SharedString },
+    /// Waiting to be sent, until `until` when the owner says what it waits
+    /// for: a remove button.
+    Waiting { text: SharedString, until: Option<SharedString> },
     /// Not sent, for `reason`: send-again and discard buttons.
     Held { text: SharedString, reason: SharedString, resend: Resend },
 }
 
 impl Queued {
+    /// A text waiting to be sent, for no reason the owner names.
+    pub fn waiting(text: impl Into<SharedString>) -> Self {
+        Queued::Waiting { text: text.into(), until: None }
+    }
+
     pub fn text(&self) -> &SharedString {
         match self {
-            Queued::Waiting { text } | Queued::Held { text, .. } => text,
+            Queued::Waiting { text, .. } | Queued::Held { text, .. } => text,
         }
     }
 
-    /// The row's label: `queued`, or `not sent · ` and the reason (G6).
+    /// The row's label: `queued`, `queued · ` and what it waits for, or
+    /// `not sent · ` and the reason (G6).
     pub fn label(&self) -> SharedString {
         match self {
-            Queued::Waiting { .. } => "queued".into(),
+            Queued::Waiting { until: None, .. } => "queued".into(),
+            Queued::Waiting { until: Some(until), .. } => format!("queued · {until}").into(),
             Queued::Held { reason, .. } => format!("not sent · {reason}").into(),
         }
     }
@@ -1384,8 +1392,10 @@ mod tests {
     fn the_row_shows_the_first_line_and_the_label() {
         assert_eq!(first_line("next\nand more"), "next");
         assert_eq!(first_line(""), "");
-        let waiting = Queued::Waiting { text: "next".into() };
+        let waiting = Queued::waiting("next");
         assert_eq!(waiting.label(), "queued");
+        let until = Queued::Waiting { text: "next".into(), until: Some("after the question is answered".into()) };
+        assert_eq!(until.label(), "queued · after the question is answered");
         let held =
             Queued::Held { text: "next".into(), reason: "the turn was stopped".into(), resend: Resend::Available };
         assert_eq!((held.text().as_ref(), held.label().as_ref()), ("next", "not sent · the turn was stopped"));
@@ -1531,7 +1541,7 @@ mod tests {
     fn a_queued_row_asks_to_remove() {
         let (_, input, events, cx) = host();
         cx.simulate_input("draft");
-        update(&input, cx, |input, cx| input.set_queued(Some(Queued::Waiting { text: "next".into() }), cx));
+        update(&input, cx, |input, cx| input.set_queued(Some(Queued::waiting("next")), cx));
         let row = bounds("prompt-queue-row", cx).expect("the row shows");
         let area = bounds("prompt-area", cx).expect("drawn");
         assert!(row.bottom() <= area.top(), "{row:?} above {area:?}");
@@ -1570,7 +1580,7 @@ mod tests {
     fn the_attachments_row_asks_the_owner_to_remove_and_takes_no_stop() {
         let (_, input, events, cx) = host();
         cx.simulate_input("draft");
-        update(&input, cx, |input, cx| input.set_queued(Some(Queued::Waiting { text: "next".into() }), cx));
+        update(&input, cx, |input, cx| input.set_queued(Some(Queued::waiting("next")), cx));
         let stops = input.read_with(cx, |input, _| input.row_stops()).len();
         let long = "cargo test --workspace --locked -- --nocapture and a great deal more besides";
         let items = vec![item("a", long, Some("12 KiB")), item("b", "main.rs", None)];
@@ -2244,7 +2254,7 @@ mod tests {
             let ultra = FooterItem::OnOff { key: "ultra".into(), label: "Ultracode".into(), on: false, pending: false };
             input.set_footer(vec![model, ultra], cx);
             input.set_actions(vec![PromptAction { key: "continue".into(), label: "Continue".into() }], cx);
-            input.set_queued(Some(Queued::Waiting { text: "next".into() }), cx);
+            input.set_queued(Some(Queued::waiting("next")), cx);
             input
         });
         app.update(|cx| cx.subscribe(&input, move |_, event: &PromptInputEvent, _| sink.borrow_mut().push(event.clone())).detach());

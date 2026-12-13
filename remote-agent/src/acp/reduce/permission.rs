@@ -1,7 +1,7 @@
 use brindle_remote_protocol::serde_json::Value;
 use brindle_transcript::{
-    Entry, EntryId, Event, NoticeLevel, NoticeWeight, PermissionOption, PermissionOutcome, ToolKind, ToolStatus,
-    TurnState, clean,
+    Entry, EntryId, Event, NoticeLevel, NoticeWeight, PermissionOption, PermissionOutcome, QuestionOutcome,
+    ToolKind, ToolStatus, TurnState, clean,
 };
 #[cfg(test)]
 use brindle_transcript::Transcript;
@@ -10,7 +10,7 @@ use crate::acp::air::{AirRecord, Presentation};
 use crate::acp::envelope::Id;
 use crate::acp::forms::{OptionKind, Patch, Request, ToolChange, ToolDetail};
 use crate::acp::limits::{FIELD_LIMIT, MAX_PERMISSION_NAME, MAX_PERMISSION_OPTIONS};
-use crate::acp::rpc;
+use crate::acp::rpc::{self, Ask};
 
 use super::lifecycle::Phase;
 use super::text::{bound, cut_at, sendable_id};
@@ -115,6 +115,7 @@ impl Step<'_> {
                     | Entry::Agent { .. }
                     | Entry::Thought { .. } | Entry::Relayed { .. }
                     | Entry::Permission { .. }
+                    | Entry::Question { .. }
                     | Entry::Notice { .. }
                     | Entry::Failure(_)
                     | Entry::Compaction { .. } => None,
@@ -165,13 +166,13 @@ impl Step<'_> {
             );
         } else if *self.s.transcript.turn() == TurnState::Cancelling {
             self.cancel_now(entry, &id);
-        } else if self.s.rpc.hold_permission(entry, id.clone()).is_err() {
+        } else if self.s.rpc.hold(entry, id.clone(), Ask::Permission).is_err() {
             self.cancel_now(entry, &id);
             self.notice(
                 NoticeLevel::Warning, NoticeWeight::Normal,
                 format!(
-                    "more than {} permission requests were waiting, so request {entry} was answered cancelled",
-                    rpc::MAX_PENDING_PERMISSIONS
+                    "more than {} requests were waiting on a person, so permission request {entry} was answered cancelled",
+                    rpc::MAX_WAITING
                 ),
             );
         } else if *self.s.transcript.turn() != TurnState::Blocked {
@@ -194,29 +195,50 @@ impl Step<'_> {
         });
     }
 
-    /// `$/cancel_request` for one of the agent's permission requests.
+    /// `$/cancel_request` for one of the agent's requests waiting on a
+    /// person: a permission recorded `cancelled`, a question `withdrawn`
+    /// (`agents-form-elicitation` decision 5). One already answered (a
+    /// cancel answers a form before Claude withdraws it) is ignored.
     pub(super) fn withdraw(&mut self, id: &Id) {
-        if let Some((entry, answer)) = self.s.rpc.withdraw(id) {
-            self.out.stdin.extend(answer);
-            self.emit(Event::Answered {
-                id: entry,
-                outcome: PermissionOutcome::Cancelled,
-            });
+        if let Some(cancelled) = self.s.rpc.withdraw(id) {
+            self.out.stdin.extend(cancelled.answer);
+            let moment = self.record_cancelled(cancelled.entry, cancelled.ask, QuestionOutcome::Withdrawn);
             self.unblock();
-            self.mark(Moment::Permission);
+            self.mark(moment);
         }
     }
 
-    /// With no permission request left waiting, a blocked turn works again
-    /// (or, with no prompt out, is idle).
+    /// Records waiting request `entry`, of kind `ask`, answered without a
+    /// person: a permission `cancelled`, a question with `outcome`
+    /// (`cancelled`, or `withdrawn` by the agent). The moment its kind
+    /// checkpoints at, which the caller marks when nothing else does.
+    pub(super) fn record_cancelled(&mut self, entry: EntryId, ask: Ask, outcome: QuestionOutcome) -> Moment {
+        match ask {
+            Ask::Permission => {
+                self.emit(Event::Answered {
+                    id: entry,
+                    outcome: PermissionOutcome::Cancelled,
+                });
+                Moment::Permission
+            }
+            Ask::Question => {
+                self.emit(Event::Replied { id: entry, outcome });
+                Moment::Question
+            }
+        }
+    }
+
+    /// With nothing left waiting on a person, a blocked turn works again
+    /// (or, with no prompt out, is idle, and a prompt waiting in the slot
+    /// is sent: `agents-form-elicitation` decision 14).
     pub(super) fn unblock(&mut self) {
-        if self.s.rpc.permissions().is_empty() && *self.s.transcript.turn() == TurnState::Blocked {
-            let state = if self.prompt_awaited() {
-                TurnState::Working
+        if self.s.rpc.waiting().is_empty() && *self.s.transcript.turn() == TurnState::Blocked {
+            if self.prompt_awaited() {
+                self.turn(TurnState::Working);
             } else {
-                TurnState::Idle
-            };
-            self.turn(state);
+                self.turn(TurnState::Idle);
+                self.send_waiting();
+            }
         }
     }
 
@@ -517,7 +539,7 @@ mod tests {
             out.stdin,
             b"{\"jsonrpc\":\"2.0\",\"id\":16,\"result\":{\"outcome\":{\"outcome\":\"cancelled\"}}}\n"
         );
-        assert_eq!(agent.s.rpc().permissions().len(), 16);
+        assert_eq!(agent.s.rpc().waiting().len(), 16);
     }
 
     #[test]

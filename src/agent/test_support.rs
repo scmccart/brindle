@@ -21,7 +21,7 @@ use crate::agent::{Agent, Connect, Requests};
 use crate::config::{Config, ConfigReport, Profile};
 use crate::server::{AgentStart, Host};
 use crate::server::SessionKey;
-use brindle_remote_protocol::client::{OptionValue, PromptAttachment, UploadKind};
+use brindle_remote_protocol::client::{OptionValue, PromptAttachment, Reply, UploadKind};
 use brindle_remote_protocol::{RequestId, SessionId};
 use crate::settings::Settings;
 
@@ -82,6 +82,9 @@ pub enum Call {
     Resend,
     Unqueue,
     Answer(u64, Option<String>),
+    /// `AGENT_REPLY` to a question (OpenSpec change
+    /// `agents-form-elicitation`).
+    Reply(u64, Reply),
     Cancel,
     Close,
     Detach(Option<serde_json::Value>),
@@ -163,6 +166,10 @@ impl Requests for FakeRequests {
 
     fn answer(&self, entry: u64, option: Option<String>) -> Result<RequestId, NotSent> {
         self.record(Call::Answer(entry, option))
+    }
+
+    fn reply(&self, entry: u64, reply: Reply) -> Result<RequestId, NotSent> {
+        self.record(Call::Reply(entry, reply))
     }
 
     fn cancel(&self) -> Result<(), NotSent> {

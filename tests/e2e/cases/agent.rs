@@ -1855,3 +1855,137 @@ pub fn pointer_turn(ctx: &Ctx) -> Result<Outcome> {
     ensure!(cancels == 2, "the agents were sent {cancels} cancels, want one each:\n{sent}");
     Ok(Outcome::Pass)
 }
+
+/// A `send` step of the agent's form `id` (OpenSpec change
+/// `agents-form-elicitation`, in the shape claude-agent-acp's captures
+/// have): a single-select `question_0` whose two options carry previews,
+/// with `question_0_custom` its `Other` answer; a required text field
+/// `name`; and a boolean `confirm`.
+fn asks_form(id: &str) -> String {
+    let params = serde_json::json!({"mode": "form", "sessionId": "s1", "message": "Which logging library?", "requestedSchema": {
+        "type": "object",
+        "properties": {
+            "question_0": {"type": "string", "title": "Logging", "oneOf": [
+                {"const": "log", "title": "log", "description": "A facade.",
+                 "_meta": {"_claude/askUserQuestionOption": {"preview": "use log::info;"}}},
+                {"const": "tracing", "title": "tracing", "description": "Spans.",
+                 "_meta": {"_claude/askUserQuestionOption": {"preview": "use tracing::info;"}}},
+            ]},
+            "question_0_custom": {"type": "string", "title": "Other", "description": "Your own answer, or a note.",
+                "_meta": {"_askUserQuestionCustomAnswer": {"questionId": "question_0", "isCustomAnswer": true}}},
+            "name": {"type": "string", "title": "Name"},
+            "confirm": {"type": "boolean", "title": "Confirm"},
+        },
+        "required": ["name"],
+    }});
+    format!("send {}", serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "elicitation/create", "params": params}))
+}
+
+/// The response the agent recorded to its own request `id`.
+fn response_to(received: &Path, id: &str) -> Result<serde_json::Value> {
+    let text = std::fs::read_to_string(received).map_err(|e| format!("reading {}: {e}", received.display()))?;
+    let responses: Vec<serde_json::Value> = text
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|value| value["id"] == id && value.get("method").is_none())
+        .collect();
+    match responses.as_slice() {
+        [response] => Ok(response.clone()),
+        _ => Err(format!("responses to {id}: {responses:?}")),
+    }
+}
+
+/// `agent-question-answered` (task 6.1): the agent's form shows as a card;
+/// the case picks `tracing` by a press on its row (its preview shows),
+/// types a note beside it and the required name with `--key`, checks the
+/// box, and presses Submit. The script's `expect-response` gates the rest
+/// of the turn on the answer, which reaches the agent as `accept` with
+/// every value, and the dump's summary replaces the card.
+pub fn question_answered(ctx: &Ctx) -> Result<Outcome> {
+    let received = ctx.dir.join("question.jsonl");
+    std::fs::remove_file(&received).ok();
+    let profile = Script::ready(&received)
+        .step("expect session/prompt")
+        .step(asks_form("q1"))
+        .step(r#"expect-response "q1""#)
+        .step(says("Thanks"))
+        .step(stop("end_turn"))
+        .profile(ctx, "question")?;
+    let out = Run::new(ctx, "run")
+        .config(&profile)
+        .agent("Fake")
+        .first_prompt("hi")
+        .wait_for_dump("--- card entry=2 submit=disabled")
+        .click_element("question:2:option:question_0=tracing")
+        .wait_for_dump("--- preview entry=2 key=\"question_0\" \"use tracing::info;\"")
+        .click_element("question:2:note:question_0")
+        .key("o")
+        .key("k")
+        .wait_for_dump("value=\"tracing\" note=\"ok\"")
+        .click_element("question:2:field:name")
+        .key("a")
+        .key("d")
+        .key("a")
+        .wait_for_dump("key=\"name\" kind=text required value=\"ada\"")
+        .click_element("question:2:field:confirm")
+        .wait_for_dump("key=\"confirm\" kind=boolean value=yes")
+        .click_element("question:2:submit")
+        .dump_when("--- summary entry=2 \"Name\" \"ada\"")
+        .dump_when(ENDED)
+        .dump_at(40.0)
+        .run()?;
+    waited(&out)?;
+    let summary: Vec<&str> = out.dump.agent.iter().filter_map(|line| line.strip_prefix("summary entry=2 ")).collect();
+    ensure!(
+        summary == [r#""Logging" "tracing (note: ok)""#, r#""Name" "ada""#, r#""Confirm" "Yes""#],
+        "the summary: {summary:?} in {:?}",
+        out.dump.agent
+    );
+    ensure!(!out.dump.agent.iter().any(|line| line.starts_with("card ")), "the card is still drawn: {:?}", out.dump.agent);
+    let response = response_to(&received, "q1")?;
+    let content = serde_json::json!({"question_0": "tracing", "question_0_custom": "ok", "name": "ada", "confirm": true});
+    ensure!(
+        response["result"] == serde_json::json!({"action": "accept", "content": content}),
+        "the agent was answered {response}"
+    );
+    Ok(Outcome::Pass)
+}
+
+/// `agent-question-withdrawn` (task 6.2): the agent's form outlives its
+/// turn; the case's next prompt goes at once (no turn runs), and the
+/// agent, reading it, withdraws the form with `$/cancel_request`. The card
+/// becomes the row reading `No longer needed`, and the form is answered
+/// nothing more.
+pub fn question_withdrawn(ctx: &Ctx) -> Result<Outcome> {
+    let received = ctx.dir.join("withdrawn.jsonl");
+    std::fs::remove_file(&received).ok();
+    let profile = Script::ready(&received)
+        .step("expect session/prompt")
+        .step(asks_form("q1"))
+        .step(stop("end_turn"))
+        .step("expect session/prompt")
+        .step(r#"send {"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":"q1"}}"#)
+        .step(says("Never mind."))
+        .step(stop("end_turn"))
+        .profile(ctx, "withdrawn")?;
+    let out = Run::new(ctx, "run")
+        .config(&profile)
+        .agent("Fake")
+        .first_prompt("hi")
+        .wait_for_dump("--- card entry=2 submit=disabled")
+        .wait_for(ENDED)
+        .send("go on")
+        .key("enter")
+        .dump_when("--- summary entry=2 no-longer-needed")
+        .dump_when("agent \"Never mind.\"")
+        .dump_at(30.0)
+        .run()?;
+    waited(&out)?;
+    let entry = out.dump.agent_entry(2).unwrap_or_default();
+    ensure!(entry.contains("question outcome=withdrawn"), "the question: {entry:?} in {:?}", out.dump.agent);
+    ensure!(!out.dump.agent.iter().any(|line| line.starts_with("card ")), "the card is still drawn: {:?}", out.dump.agent);
+    ensure!(prompts_sent(&received)? == ["hi", "go on"], "prompts sent: {:?}", prompts_sent(&received));
+    let text = std::fs::read_to_string(&received).map_err(|e| format!("reading {}: {e}", received.display()))?;
+    ensure!(!text.lines().any(|line| line.contains("\"id\":\"q1\"")), "the withdrawn form was answered:\n{text}");
+    Ok(Outcome::Pass)
+}

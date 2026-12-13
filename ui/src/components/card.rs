@@ -1,6 +1,8 @@
 //! Follows: https://ui.shadcn.com/docs/components/card
 //!
 //! `Card` and `CardHeader`: shadcn's Card, compact, for a titled pane.
+//! `CardContent` is shadcn's padded content, for a card holding a form or
+//! a preview (an agent's question, `agents-form-elicitation`).
 //!
 //! A `RenderOnce` builder, like the other components: the owner passes the
 //! header, the content and the colours on each render. A card is a
@@ -280,6 +282,40 @@ impl RenderOnce for Card {
         // The owner's layout refinements win over the component's.
         card.style().refine(&self.style);
         card.focus_ring(self.ring, s.ring, window)
+    }
+}
+
+/// shadcn's `CardContent`: a card's content with the card's padding
+/// (`px-6`, and the card's own `py-6`, which this card leaves to its
+/// content), its parts a column `gap-6` apart.
+#[derive(IntoElement, Default)]
+pub struct CardContent {
+    children: Vec<AnyElement>,
+}
+
+impl CardContent {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl ParentElement for CardContent {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for CardContent {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        div()
+            .debug_selector(|| "card-content".into())
+            .flex()
+            .flex_col()
+            .gap_6()
+            .p_6()
+            .w_full()
+            .min_w_0()
+            .children(self.children)
     }
 }
 

@@ -1506,6 +1506,29 @@ impl Gallery {
                     .child(label("Invalid", cx))
                     .child(div().w(px(260.)).child(Input::new(&self.email).invalid(true))),
             )
+            // shadcn's Field parts: a set under its legend, a required
+            // field's label, description, input and error, and a checkbox's
+            // field in a row.
+            .child(
+                div().w(px(320.)).child(
+                    brindle_ui::FieldSet::new("demo-field-set")
+                        .name("Account")
+                        .child(brindle_ui::FieldLegend::new("Account"))
+                        .child(
+                            brindle_ui::Field::new()
+                                .child(brindle_ui::FieldLabel::new("Email").required(true))
+                                .child(brindle_ui::FieldDescription::new("Where the receipts go"))
+                                .child(Input::new(&self.email).invalid(true))
+                                .child(brindle_ui::FieldError::new("must be an email address")),
+                        )
+                        .child(
+                            brindle_ui::Field::new()
+                                .orientation(brindle_ui::FieldOrientation::Horizontal)
+                                .child(brindle_ui::Checkbox::new("demo-field-check", "Send receipts", true))
+                                .child(brindle_ui::FieldLabel::new("Send receipts")),
+                        ),
+                ),
+            )
     }
 
     fn toggles_section(&self, cx: &mut Context<Self>) -> Div {
@@ -6543,7 +6566,7 @@ mod check {
         c.key("tab").await?;
         ensure!(c.focused(&stops[1])?, "Tab from send again didn't reach discard");
         c.key("enter").await?;
-        let waiting = Queued::Waiting { text: "next".into() };
+        let waiting = Queued::waiting("next");
         c.with(move |gallery, _, cx| gallery.prompt.update(cx, |prompt, cx| prompt.set_queued(Some(waiting), cx)))?;
         c.tick().await;
         let stops = c.with(|gallery, _, cx| gallery.prompt.read(cx).row_stops())?;

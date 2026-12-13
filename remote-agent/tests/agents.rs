@@ -34,6 +34,8 @@ use support::fake_agent::{
 };
 use support::*;
 
+#[path = "agents/agent_turn.rs"]
+mod agent_turn;
 #[path = "agents/air_extensions.rs"]
 mod air_extensions;
 #[path = "agents/checkpoint_deltas.rs"]
@@ -56,6 +58,8 @@ mod directory_picker;
 mod fake_acp;
 #[path = "agents/file_mentions.rs"]
 mod file_mentions;
+#[path = "agents/form_elicitation.rs"]
+mod form_elicitation;
 #[path = "agents/ignore_files.rs"]
 mod ignore_files;
 #[path = "agents/log_paging.rs"]
@@ -210,12 +214,14 @@ fn agent_core(tag: &str, env: &[(&str, &str)]) -> (TempDir, TestClient) {
 /// The client capabilities `initialize` offers: terminal logins, boolean
 /// session options and the newer plan forms (`agents-plans`), ACP's
 /// compaction and prompt suggestions, and the AIR declaration
-/// (`agents-air-extensions`, decision 1).
+/// (`agents-air-extensions`, decision 1), and form elicitation
+/// (`agents-form-elicitation`, decision 2).
 fn capabilities() -> Value {
     json!({
         "auth": {"terminal": true},
         "session": {"configOptions": {"boolean": {}}, "compaction": {}, "promptSuggestions": {}},
         "plan": {},
+        "elicitation": {"form": {}},
         "_meta": {"jetbrains": {"air": {"version": 1,
             "capabilities": ["diffPatch", "sessionFailure", "recommendedValue", "loadReplayEnd", "planContentDelta"]}}},
     })
@@ -244,6 +250,7 @@ fn says(log: &Transcript) -> Vec<String> {
             | Entry::Relayed { .. }
             | Entry::Tool { .. }
             | Entry::Permission { .. }
+            | Entry::Question { .. }
             | Entry::Notice { .. }
             | Entry::Failure(_)
             | Entry::Compaction { .. } => None,
@@ -329,6 +336,7 @@ fn shape(event: &Event) -> String {
             Entry::Relayed { text } => format!("relayed {text}"),
             Entry::Tool { call, .. } => format!("tool {call}"),
             Entry::Permission { title, .. } => format!("permission {title}"),
+            Entry::Question { message, .. } => format!("question {message}"),
             Entry::Notice { text, .. } => format!("notice {text}"),
             Entry::Failure(failure) => format!("failure {}", failure.title),
             Entry::Compaction { compaction, .. } => format!("compaction {compaction}"),
@@ -339,12 +347,14 @@ fn shape(event: &Event) -> String {
         Event::ToolItems { from, items, .. } => format!("tool items {from} {}", items.len()),
         Event::ToolOutput { text, .. } => format!("tool output {text}"),
         Event::Answered { outcome, .. } => format!("answered {outcome:?}"),
+        Event::Replied { outcome, .. } => format!("replied {outcome:?}"),
         Event::Queue { slot } => match slot {
             Slot::Empty => "queue empty".into(),
             Slot::Waiting { text, .. } => format!("queue waiting {text}"),
             Slot::Held { text, reason, .. } => format!("queue held {text} {reason:?}"),
         },
         Event::Turn { state } => format!("turn {state:?}"),
+        Event::AgentTurn { state } => format!("agent turn {state:?}"),
         Event::Agent { state } => format!("state {state:?}"),
         Event::Conversation { conversation } => format!("conversation {}", conversation.id),
         Event::Trimmed { dropped, .. } => format!("trimmed {dropped}"),
@@ -566,8 +576,10 @@ fn kind(event: &Event) -> &'static str {
         Event::ToolItems { .. } => "tool_items",
         Event::ToolOutput { .. } => "tool_output",
         Event::Answered { .. } => "answered",
+        Event::Replied { .. } => "replied",
         Event::Queue { .. } => "queue",
         Event::Turn { .. } => "turn",
+        Event::AgentTurn { .. } => "agent_turn",
         Event::Agent { .. } => "agent",
         Event::Conversation { .. } => "conversation",
         Event::Trimmed { .. } => "trimmed",

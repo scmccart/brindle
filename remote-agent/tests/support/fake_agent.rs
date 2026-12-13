@@ -356,3 +356,38 @@ pub fn ask(id: &str) -> String {
 pub fn stop(stop: &str) -> String {
     format!(r#"respond {{"stopReason":"{stop}"}}"#)
 }
+
+/// A `send` step of an `elicitation/create` with the JSON-RPC id `id` and
+/// `params` (OpenSpec change `agents-form-elicitation`).
+pub fn elicit(id: &str, params: Value) -> String {
+    let message = json!({"jsonrpc": "2.0", "id": id, "method": "elicitation/create", "params": params});
+    format!("send {message}")
+}
+
+/// A session form's `params` for `s1`: the message `Pick a fruit`, one
+/// required single-select `fruit` (`apple` or `pear`) and an optional
+/// text field `note`.
+pub fn fruit_form() -> Value {
+    json!({"sessionId": "s1", "mode": "form", "message": "Pick a fruit", "requestedSchema": {
+        "type": "object",
+        "properties": {
+            "fruit": {"type": "string", "title": "Fruit",
+                      "oneOf": [{"const": "apple", "title": "Apple"}, {"const": "pear", "title": "Pear"}]},
+            "note": {"type": "string", "title": "Note"},
+        },
+        "required": ["fruit"],
+    }})
+}
+
+/// A `send` step of the agent's `$/cancel_request` for its request `id`.
+pub fn cancel_request(id: &str) -> String {
+    let message = json!({"jsonrpc": "2.0", "method": "$/cancel_request", "params": {"requestId": id}});
+    format!("send {message}")
+}
+
+/// A `send` step of Codex's `session_info_update` saying its thread is
+/// `status` (`active` or `idle`), as `codex-acp` 2.14 writes it: the
+/// agent's own turn (`agents-form-elicitation`, decision 14).
+pub fn thread_status(status: &str) -> String {
+    update(json!({"sessionUpdate": "session_info_update", "_meta": {"codex": {"threadStatus": {"type": status}}}}))
+}
