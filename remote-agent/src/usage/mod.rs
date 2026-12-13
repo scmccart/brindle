@@ -16,7 +16,9 @@
 //!
 //! A Band 2 helper module beside `acp` and `agent_files` (`ports R15`):
 //! `acp` and `server` name it, and it names neither, taking the agent's
-//! name, the profile and the conversation as plain values.
+//! name, the profile and the conversation as plain values. It names
+//! `agent_files`, beside it, for whose files a figure's agent is read as
+//! ([`kind_of`]).
 
 pub mod file;
 pub mod fold;
@@ -26,6 +28,7 @@ use std::collections::BTreeMap;
 
 use brindle_remote_protocol::serde_json;
 
+use crate::agent_files::Source;
 use fold::Ledger;
 
 /// Seconds in a day.
@@ -326,6 +329,125 @@ pub enum Kind {
     Records,
 }
 
+/// Where a figure the reducer reports comes from: the rows of design
+/// decision 4's table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Reported {
+    /// `usage_update`'s typed `cost`.
+    Cost,
+    /// A prompt answer's `usage`, and its `_meta.quota.model_usage`.
+    PromptUsage,
+    /// Codex's rollout `token_count.info.total_token_usage`.
+    RolloutTotal,
+    /// The sums of the agent's own per-response records, read beside it
+    /// (Copilot's `events.jsonl`, Claude's transcript).
+    Records,
+    /// Brindle's count of prompt answers.
+    Turns,
+}
+
+/// What a figure is, before the run a running total belongs to is known
+/// ([`Kind`] without its [`RunId`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Meaning {
+    RunTotal,
+    ConversationTotal,
+    Turn,
+    Records,
+}
+
+impl Meaning {
+    /// The kind of a figure of this meaning reported by the agent process
+    /// `run`: `None` for a running total with no run known (a session
+    /// adopted from a state written before the ledger), which can't be
+    /// told from another process's and isn't counted.
+    pub fn kind(self, run: Option<RunId>) -> Option<Kind> {
+        match self {
+            Meaning::RunTotal => run.map(Kind::RunTotal),
+            Meaning::ConversationTotal => Some(Kind::ConversationTotal),
+            Meaning::Turn => Some(Kind::Turn),
+            Meaning::Records => Some(Kind::Records),
+        }
+    }
+}
+
+/// What a figure from `reported` is for the agent whose files are read as
+/// `source` (none for any other agent): design decision 4's table, with
+/// ACP's meaning for every agent not named, so a new agent counts
+/// correctly if it follows ACP and one that doesn't is named here with the
+/// capture that pins it.
+pub fn kind_of(source: Option<Source>, reported: Reported) -> Meaning {
+    match reported {
+        // ACP calls it the session's cumulative cost; Claude's starts
+        // again in a new process (capture U3).
+        Reported::Cost => Meaning::RunTotal,
+        Reported::PromptUsage => match source {
+            // Copilot's only grows within a process and starts again in a
+            // new one, after a `session/load` too (capture U2).
+            Some(Source::Copilot) => Meaning::RunTotal,
+            Some(Source::Codex) | None => Meaning::Turn,
+        },
+        // Goes on across a resume in a new process (capture C1).
+        Reported::RolloutTotal => Meaning::ConversationTotal,
+        Reported::Records => Meaning::Records,
+        Reported::Turns => Meaning::Turn,
+    }
+}
+
+/// Whether the input tokens of a figure from `reported`, for the agent
+/// read as `source`, hold its cached input, which the ledger keeps apart
+/// (`input` is the input not read from the cache, as ACP's `inputTokens`
+/// is for Claude, Codex and Antigravity). Codex's rollout counts
+/// `input_tokens` with `cached_input_tokens` inside it (14269 of which
+/// 11008, decision 5), and Copilot's answers and records count
+/// `inputTokens` with the cache read inside it (their `totalTokens` is
+/// input and output alone: `copilot-1.0.125-usage-continue.log` 18119 +
+/// 20 = 18139 with 1536 read from the cache).
+pub fn input_holds_cache(source: Option<Source>, reported: Reported) -> bool {
+    match (reported, source) {
+        (Reported::RolloutTotal, _) => true,
+        (Reported::PromptUsage | Reported::Records, Some(Source::Copilot)) => true,
+        (Reported::PromptUsage | Reported::Records, Some(Source::Codex) | None) => false,
+        (Reported::Cost | Reported::Turns, _) => false,
+    }
+}
+
+/// Reported token counts as the ledger's figures, each absent when not
+/// reported: `input` less `cache_read` (saturating) when the agent's input
+/// holds its cached input ([`input_holds_cache`]), so the ledger's `input`
+/// and `cache_read` never overlap. The one crossing from an agent's token
+/// counts to the ledger's (`types R5`); thinking is kept as reported and
+/// never added to output.
+pub fn token_figures(
+    input: Option<u64>,
+    output: Option<u64>,
+    cache_read: Option<u64>,
+    cache_write: Option<u64>,
+    thinking: Option<u64>,
+    holds_cache: bool,
+) -> Figures {
+    let input = match (input, cache_read) {
+        (Some(input), Some(cached)) if holds_cache => Some(input.saturating_sub(cached)),
+        (input, _) => input,
+    };
+    Figures {
+        input,
+        output,
+        cache_read,
+        cache_write,
+        thinking,
+        ..Figures::default()
+    }
+}
+
+/// Copilot's premium requests (its records' summed `cost`, the request
+/// multiplier) in whole thousandths, rounded half up; `None` for a
+/// negative, non-finite or too large sum.
+pub fn premium_milli(cost: f64) -> Option<u64> {
+    let milli = (cost * 1000.0).round();
+    (milli.is_finite() && milli >= 0.0 && milli < u64::MAX as f64).then_some(milli as u64)
+}
+
 /// What a report's figures cover (`agents-usage-ledger` task 2.1, beside
 /// decision 5): the whole conversation or run, counted on the report's
 /// model's row, or the report's model alone, so reports of several models
@@ -358,6 +480,9 @@ pub struct ConversationRef {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FiguresReport {
     pub conversation: ConversationRef,
+    /// The session's profile (`SPAWN_AGENT.profile`), which the reducer
+    /// doesn't hold: it reports none, and the core's shell names the
+    /// session's as it applies the report.
     pub profile: Option<String>,
     pub origin: Origin,
     pub model: Option<String>,
@@ -394,10 +519,13 @@ impl LimitSource {
 /// (design decision 8).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LimitsReport {
+    /// As [`FiguresReport::profile`]: named by the core's shell.
     pub profile: Option<String>,
     pub agent: String,
     pub source: LimitSource,
     pub value: serde_json::Value,
+    /// The reducer reads no clock and reports 0; the core's shell sets
+    /// the wall clock's time as it applies the report.
     pub reported_at: u64,
 }
 
@@ -410,7 +538,7 @@ pub enum UsageReport {
 
 /// `text` cut to at most [`MAX_TEXT`] bytes at a character, with control
 /// characters replaced, so what the ledger keeps is bounded and prints.
-fn bounded(text: &str) -> String {
+pub fn bounded(text: &str) -> String {
     let mut kept = String::new();
     for c in text.chars().map(|c| if c.is_control() { '\u{fffd}' } else { c }) {
         if kept.len() + c.len_utf8() > MAX_TEXT {
@@ -515,6 +643,77 @@ mod tests {
         assert_eq!((sum.input, sum.output, sum.thinking), (Some(0), Some(0), None));
         assert_eq!(sum.get(&Figure::Cost(usd)), Some(10));
         assert_eq!(sum.get(&Figure::Cost(eur)), Some(6));
+    }
+
+    /// Design decision 4's table, per agent and figure.
+    #[test]
+    fn each_agents_figures_have_their_kind() {
+        let agents = [None, Some(Source::Codex), Some(Source::Copilot)];
+        for source in agents {
+            // ACP's cumulative cost: Claude's starts again in a new
+            // process (`claude-agent-acp-0.113.0-option-restore.log`;
+            // capture U3, `claude-agent-acp-0.117.1-usage-cost-resume.log`
+            // 0.0101 after 0.4553), and every other agent's is read as
+            // ACP says.
+            assert_eq!(kind_of(source, Reported::Cost), Meaning::RunTotal, "{source:?}");
+            assert_eq!(kind_of(source, Reported::RolloutTotal), Meaning::ConversationTotal, "{source:?}");
+            assert_eq!(kind_of(source, Reported::Records), Meaning::Records, "{source:?}");
+            assert_eq!(kind_of(source, Reported::Turns), Meaning::Turn, "{source:?}");
+        }
+        // The turn's own: Claude's and Antigravity's (no source) rise and
+        // fall between turns (`claude-agent-acp-0.115.1-air-edit-write.log`
+        // 140708 then 94664), and so do Codex's
+        // (`codex-acp-2.13.0-air-edit-write.log` 95113 then 41046).
+        assert_eq!(kind_of(None, Reported::PromptUsage), Meaning::Turn);
+        assert_eq!(kind_of(Some(Source::Codex), Reported::PromptUsage), Meaning::Turn);
+        // Copilot's only grows within a process
+        // (`copilot-1.0.117-usage-cost.log` 16661, 33466, 50415) and
+        // starts again after a `session/load` in a new one (capture U2,
+        // `copilot-1.0.125-usage-continue-load.log`).
+        assert_eq!(kind_of(Some(Source::Copilot), Reported::PromptUsage), Meaning::RunTotal);
+    }
+
+    #[test]
+    fn codexs_rollout_and_copilots_input_hold_the_cache_read() {
+        for source in [None, Some(Source::Codex), Some(Source::Copilot)] {
+            assert!(input_holds_cache(source, Reported::RolloutTotal));
+            assert!(!input_holds_cache(source, Reported::Cost));
+            assert!(!input_holds_cache(source, Reported::Turns));
+        }
+        assert!(input_holds_cache(Some(Source::Copilot), Reported::PromptUsage));
+        assert!(input_holds_cache(Some(Source::Copilot), Reported::Records));
+        assert!(!input_holds_cache(Some(Source::Codex), Reported::PromptUsage));
+        assert!(!input_holds_cache(None, Reported::PromptUsage));
+        // Codex's rollout: 14269 of which 11008 cached
+        // (`codex-0.172.0-token-count.jsonl`), 3261 + 11008.
+        let codex = token_figures(Some(14269), Some(5), Some(11008), Some(0), Some(0), true);
+        assert_eq!((codex.input, codex.cache_read, codex.output, codex.thinking), (Some(3261), Some(11008), Some(5), Some(0)));
+        let kept = token_figures(Some(2), Some(4), Some(18047), Some(25608), None, false);
+        assert_eq!((kept.input, kept.cache_read, kept.cache_write, kept.thinking), (Some(2), Some(18047), Some(25608), None));
+        assert_eq!(token_figures(Some(5), None, Some(9), None, None, true).input, Some(0));
+        assert_eq!(token_figures(Some(5), None, None, None, None, true).input, Some(5));
+        assert!(token_figures(None, None, None, None, None, true).is_empty());
+    }
+
+    #[test]
+    fn premium_requests_are_thousandths() {
+        assert_eq!(premium_milli(3.0), Some(3000));
+        assert_eq!(premium_milli(0.33), Some(330));
+        assert_eq!(premium_milli(0.0005), Some(1));
+        assert_eq!(premium_milli(0.0), Some(0));
+        for bad in [-1.0, f64::NAN, f64::INFINITY, 1e300] {
+            assert_eq!(premium_milli(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_running_total_needs_its_run() {
+        let run = Some(RunId(3));
+        assert_eq!(Meaning::RunTotal.kind(run), Some(Kind::RunTotal(RunId(3))));
+        assert_eq!(Meaning::RunTotal.kind(None), None);
+        assert_eq!(Meaning::ConversationTotal.kind(None), Some(Kind::ConversationTotal));
+        assert_eq!(Meaning::Turn.kind(run), Some(Kind::Turn));
+        assert_eq!(Meaning::Records.kind(None), Some(Kind::Records));
     }
 
     #[test]
