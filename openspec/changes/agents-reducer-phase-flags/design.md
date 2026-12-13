@@ -94,7 +94,12 @@ Decision 1 records that `lists` and `methods` are the honest shape: state of the
 
 ### Re-read on main
 
-(Filled in by task 1.1.)
+Read again on `origin/main` at `6c1c6e4e` (2026-12-13), with `agents-air-codex` and `agents-usage-codex` archived (2026-12-11) and `agents-usage-ledger` landed after them.
+
+- **Readers and writers of `chose`**: the same as Context. In `reduce/lifecycle.rs`, `start`'s `Choice::Neither` guard and `continue_refused` read it; `choose_conversation` sets it; `wait_for_choice` and `continued` clear it. In `reduce/mod.rs`, the field and its `false` in `AgentSession::starting`. In `checkpoint/state.rs`, the top-level write in the encoder, the `flag("chose")` read and the record's initialiser. Tests: `list.rs`'s `a_chosen_conversation_continues_by_what_the_agent_offers_into_the_fresh_log` and `state.rs`'s `a_choosing_session_round_trips_without_its_list`. Docs: `checkpoint/mod.rs`'s flags paragraph and its segment table's "always, whole" row.
+- **`Start::Continue` constructors** and their origin: `AgentSession::continuing` (`Named`), `restart` (`Named`), `restart_for_login`'s `AfterLogin::Ready` arm (`Named`), `choose_conversation` (`Chosen`), `continued`'s `-32000` arm (the phase's), and the checkpoint's `restore_start` (as recorded). Tests build it in `login.rs` and `state.rs`'s `continuing` helper, and match it in `lifecycle.rs`. None is new.
+- **Phases that carry a continue**: none added. `Spawning`, `Initializing` and `Restarting` with a start, `Resuming`, `Loading`, and both login phases' `AfterLogin::Start`, as in Context.
+- **One thing new, a name**: `agents-usage-ledger` added `crate::usage::Origin { New, Continued }`, which `start` sets from the `Start` and `checkpoint/state.rs` reads and writes. Two types named `Origin` in `lifecycle.rs` and `state.rs` would read as one, so decision 2's enum is named `ContinueOrigin` (`Chosen`, `Named`); everything else in decision 2 stands as written.
 
 ## Rules
 

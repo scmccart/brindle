@@ -4,7 +4,7 @@ No behaviour changes (design decision 2). All the work is in the pure modules `r
 
 ## 1. Re-read on main
 
-- [ ] 1.1 Confirm `agents-air-codex` and `agents-usage-codex` have merged (if either hasn't, stop and wait), then rebase this branch on `origin/main`. Read `reduce/lifecycle.rs`, `reduce/mod.rs` (`AgentSession`, `continuing`), `reduce/login.rs` (`AfterLogin`, `restart_for_login`'s callers) and `checkpoint/state.rs` (`phase_value`, `with_start`, `restore_start`, the flags) again, and record under design.md's "Re-read on main", with the base commit: every reader and writer of `chose`, every `Start::Continue` constructor and which origin it gets, and any phase added since that carries a continue. Verify: `git grep -n 'chose' remote-agent/src` matches the list, and `git log -1 --oneline origin/main` names the base recorded.
+- [x] 1.1 Confirm `agents-air-codex` and `agents-usage-codex` have merged (if either hasn't, stop and wait), then rebase this branch on `origin/main`. Read `reduce/lifecycle.rs`, `reduce/mod.rs` (`AgentSession`, `continuing`), `reduce/login.rs` (`AfterLogin`, `restart_for_login`'s callers) and `checkpoint/state.rs` (`phase_value`, `with_start`, `restore_start`, the flags) again, and record under design.md's "Re-read on main", with the base commit: every reader and writer of `chose`, every `Start::Continue` constructor and which origin it gets, and any phase added since that carries a continue. Verify: `git grep -n 'chose' remote-agent/src` matches the list, and `git log -1 --oneline origin/main` names the base recorded.
 
 ## 2. The origin in the reducer
 
