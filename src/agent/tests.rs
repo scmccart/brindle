@@ -235,7 +235,7 @@ fn database_question() -> Entry {
 /// `agents-form-elicitation` 4.1 and 4.3: a question blocks the zone and
 /// notifies once, live, with its message and its fields' titles; a replay
 /// raises none. A skip goes out as `AGENT_REPLY` for its entry, a submit
-/// only once the draft is valid, and a refusal shows on the notice line.
+/// only once the draft is valid, and a refusal shows beside its card.
 #[test]
 fn a_question_blocks_and_notifies_and_its_reply_goes_out() {
     let mut cx = app();
@@ -259,7 +259,9 @@ fn a_question_blocks_and_notifies_and_its_reply_goes_out() {
     zone.sink.reply(1, Err("session 7: question 2 was already answered".into()));
     settle(&cx);
     zone.agent.read_with(&cx, |agent, _| {
-        assert_eq!(agent.model().refusal(), Some("session 7: question 2 was already answered"));
+        // Still waiting here: beside its card (decision 11).
+        assert_eq!(agent.model().question_refusal(EntryId(2)), Some("session 7: question 2 was already answered"));
+        assert_eq!(agent.model().refusal(), None);
     });
 
     // A reattach's replay of the same waiting question raises no notice.
