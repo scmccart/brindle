@@ -13,17 +13,27 @@
 //! [`Icon::Check`] in the primary foreground; the ring shows when it is
 //! focused from the keyboard.
 //!
+//! Brindle addition (G28): `CheckboxOther`, a checkbox group's last `Other` row: its checkbox, its label and an input inline after the label.
+//!
+//! [`CheckboxOther`] (OpenSpec change `agents-form-elicitation`, G28) is a
+//! checkbox's row in a checkbox group (Field's horizontal orientation)
+//! whose label is followed by the owner's `TextInput`, its own keyboard
+//! stop after the checkbox; the owner checks the row when the input's text
+//! changes (its `TextInputEvent::Changed`), so typing checks it.
+//!
 //! [`Switch`]: crate::components::Switch
 
 use gpui::{
-    App, ClickEvent, ElementId, FocusHandle, InteractiveElement, IntoElement, KeyboardButton, MouseButton,
+    App, ClickEvent, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement, KeyboardButton, MouseButton,
     ParentElement, Refineable, RenderOnce, SharedString, StyleRefinement, Styled, Window, div, prelude::FluentBuilder,
+    rems,
 };
 // (`on_click` and the key-down come through `activates`, so the stateful
 // trait isn't named here.)
 
 use crate::a11y::{Role, Semantic as _, Semantics};
-use crate::components::{CHECKBOX_KEYS, DISABLED_OPACITY, FocusRing, activates, inert_press, interaction};
+use crate::components::{CHECKBOX_KEYS, DISABLED_OPACITY, FocusRing, Input, activates, inert_press, interaction};
+use crate::text_input::TextInput;
 use crate::icon::Icon;
 use crate::primitives::focus_visible::{focus_from_pointer, modality, shows_ring};
 use crate::style::{CHECKBOX_RADIUS, CHECKBOX_SIZE, CHECKBOX_TICK_SIZE, checkbox_style, focus_ring};
@@ -185,6 +195,39 @@ impl RenderOnce for Checkbox {
     }
 }
 
+/// A checkbox group's `Other` row (G28): a checkbox named and labelled
+/// `label`, and the owner's input inline after the label.
+#[derive(IntoElement)]
+pub struct CheckboxOther {
+    checkbox: Checkbox,
+    label: SharedString,
+    input: Entity<TextInput>,
+}
+
+impl CheckboxOther {
+    /// The row of `checkbox` (its id, name, state, focus and handler the
+    /// owner's), labelled `label`, with `input` after the label.
+    pub fn new(checkbox: Checkbox, label: impl Into<SharedString>, input: &Entity<TextInput>) -> Self {
+        Self { checkbox, label: label.into(), input: input.clone() }
+    }
+}
+
+impl RenderOnce for CheckboxOther {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        div()
+            .debug_selector(|| "checkbox-other".into())
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .w_full()
+            .min_w_0()
+            .child(self.checkbox)
+            .child(div().flex_none().text_size(rems(0.875)).font_weight(gpui::FontWeight::MEDIUM).child(self.label))
+            .child(div().flex_1().min_w_0().child(Input::new(&self.input)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -219,6 +262,58 @@ mod tests {
         assert_eq!((s.role, s.name.as_deref(), s.state.checked), (Role::CheckBox, Some("Run commands"), Some(Checked::On)));
         assert_eq!(s.description.as_deref(), Some("Asks first"));
         assert_eq!(checkbox_semantics(&"x".into(), None, false).state.checked, Some(Checked::Off));
+    }
+
+    struct OtherHost {
+        focus: gpui::FocusHandle,
+        input: Entity<TextInput>,
+        checked: bool,
+    }
+
+    impl gpui::Render for OtherHost {
+        fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            let this = cx.weak_entity();
+            let checkbox = Checkbox::new("other", "Other", self.checked).focus(&self.focus).on_click(move |checked, _, cx| {
+                let checked = *checked;
+                this.update(cx, |host, cx| {
+                    host.checked = checked;
+                    cx.notify();
+                })
+                .ok();
+            });
+            div().w(gpui::px(300.)).child(CheckboxOther::new(checkbox, "Other", &self.input))
+        }
+    }
+
+    /// The `Other` row (G28): the checkbox, its label, then the input in
+    /// the same row; space on the checkbox asks to check it, and typing in
+    /// the input, the owner's, checks it.
+    #[test]
+    fn the_other_row_holds_its_input_beside_its_label() {
+        use gpui::AppContext as _;
+        let mut app = crate::test_support::app();
+        let (host, cx) = app.add_window_view(|_, cx| {
+            let input = cx.new(|cx| TextInput::new("", cx).with_name("Other"));
+            cx.subscribe(&input, |host: &mut OtherHost, _, _: &crate::text_input::TextInputEvent, cx| {
+                host.checked = true;
+                cx.notify();
+            })
+            .detach();
+            OtherHost { focus: cx.focus_handle(), input, checked: false }
+        });
+        cx.run_until_parked();
+        let row = cx.debug_bounds("checkbox-other").expect("the row");
+        assert!(row.size.height < gpui::px(40.), "one row: {row:?}");
+        let (focus, input) = host.read_with(cx, |host, _| (host.focus.clone(), host.input.clone()));
+        cx.update(|window, cx| window.focus(&focus, cx));
+        cx.simulate_keystrokes("space");
+        assert!(host.read_with(cx, |host, _| host.checked), "space checks it");
+        cx.simulate_keystrokes("space");
+        assert!(!host.read_with(cx, |host, _| host.checked), "and unchecks it");
+        let handle = input.read_with(cx, |input, cx| gpui::Focusable::focus_handle(input, cx));
+        cx.update(|window, cx| window.focus(&handle, cx));
+        cx.simulate_input("BSD");
+        assert!(host.read_with(cx, |host, _| host.checked), "typing checks it");
     }
 
     /// A keyboard click carries its key, a mouse click none.

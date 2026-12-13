@@ -563,6 +563,28 @@ pub fn first_row_for_cursor(first: usize, cursor_row: usize, visible: usize, tot
     first.min(total.saturating_sub(visible))
 }
 
+/// What a masked input draws for each character of its text (a password
+/// input's, shadcn's Input with `type="password"`: gpui has none).
+pub const MASK: char = '\u{2022}';
+
+/// `text` as a masked input draws it: a [`MASK`] per character.
+pub fn masked(text: &str) -> String {
+    text.chars().map(|_| MASK).collect()
+}
+
+/// The offset in `text`'s masked form ([`masked`]) of byte offset
+/// `offset` in `text`.
+pub fn masked_offset(text: &str, offset: usize) -> usize {
+    text.get(..offset).unwrap_or(text).chars().count() * MASK.len_utf8()
+}
+
+/// The byte offset in `text` of offset `shown` in its masked form, the
+/// character it falls in or before.
+pub fn unmasked_offset(text: &str, shown: usize) -> usize {
+    let chars = shown / MASK.len_utf8();
+    text.char_indices().nth(chars).map_or(text.len(), |(at, _)| at)
+}
+
 // ---- entity -----------------------------------------------------------------
 
 pub enum TextInputEvent {
@@ -587,6 +609,8 @@ pub struct TextInput {
     name: Option<SharedString>,
     /// Who gives the input its node ([`TextInput::hosted`]).
     node: InputNode,
+    /// Its text is drawn masked and never copied ([`TextInput::masked`]).
+    masked: bool,
 }
 
 /// Who carries a text input's accessibility node.
@@ -637,7 +661,26 @@ impl TextInput {
             selecting: false,
             name: None,
             node: InputNode::Own,
+            masked: false,
         }
+    }
+
+    /// A password input (shadcn's Input with `type="password"`): its text
+    /// is drawn as a [`MASK`] per character, read to assistive technology
+    /// the same way, and never copied or cut.
+    pub fn masked(mut self) -> Self {
+        self.masked = true;
+        self
+    }
+
+    /// The offset in what is drawn of byte offset `offset` in the text.
+    fn shown_offset(&self, offset: usize) -> usize {
+        if self.masked { masked_offset(self.state.text(), offset) } else { offset }
+    }
+
+    /// The byte offset in the text of offset `shown` in what is drawn.
+    fn text_offset(&self, shown: usize) -> usize {
+        if self.masked { unmasked_offset(self.state.text(), shown) } else { shown }
     }
 
     pub fn with_placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
@@ -789,13 +832,13 @@ impl TextInput {
 
     fn copy(&mut self, _: &TextInputCopy, _: &mut Window, cx: &mut Context<Self>) {
         let text = self.state.selected_text();
-        if !text.is_empty() {
+        if !text.is_empty() && !self.masked {
             cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
         }
     }
     fn cut(&mut self, _: &TextInputCut, _: &mut Window, cx: &mut Context<Self>) {
         let text = self.state.selected_text().to_string();
-        if !text.is_empty() {
+        if !text.is_empty() && !self.masked {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
             self.edit(cx, |s| s.insert(""));
         }
@@ -815,7 +858,7 @@ impl TextInput {
         match hit_for_y(position.y, bounds.top(), bounds.bottom()) {
             Hit::Start => 0,
             Hit::End => self.state.text().len(),
-            Hit::Line => line.closest_index_for_x(position.x - self.text_origin_x),
+            Hit::Line => self.text_offset(line.closest_index_for_x(position.x - self.text_origin_x)),
         }
     }
 
@@ -912,8 +955,8 @@ impl EntityInputHandler for TextInput {
         let range = self.state.range_from_utf16(&range_utf16);
         let left = self.text_origin_x;
         Some(Bounds::from_corners(
-            point(left + line.x_for_index(range.start), bounds.top()),
-            point(left + line.x_for_index(range.end), bounds.bottom()),
+            point(left + line.x_for_index(self.shown_offset(range.start)), bounds.top()),
+            point(left + line.x_for_index(self.shown_offset(range.end)), bounds.bottom()),
         ))
     }
 
@@ -925,7 +968,7 @@ impl EntityInputHandler for TextInput {
     ) -> Option<usize> {
         let line = self.last_line.as_ref()?;
         let index = line.index_for_x(position.x - self.text_origin_x)?;
-        Some(self.state.to_utf16(index))
+        Some(self.state.to_utf16(self.text_offset(index)))
     }
 }
 
@@ -963,7 +1006,8 @@ impl Render for TextInput {
             .on_mouse_move(cx.listener(Self::mouse_move))
             .child(TextInputElement { input: cx.entity() });
         // A fixed id: the entity's view scopes it.
-        match text_input_semantics(self.node, self.name.as_ref(), self.state.text(), &self.placeholder) {
+        let shown = if self.masked { masked(self.state.text()) } else { self.state.text().to_string() };
+        match text_input_semantics(self.node, self.name.as_ref(), &shown, &self.placeholder) {
             Some(semantics) => input.id("ui-text-input").semantics(&semantics).into_any_element(),
             None => input.into_any_element(),
         }
@@ -1026,6 +1070,8 @@ impl Element for TextInputElement {
         let placeholder = state.shows_placeholder();
         let (text, text_color): (SharedString, _) = if placeholder {
             (input.placeholder.clone(), color.opacity(0.45))
+        } else if input.masked {
+            (masked(state.text()).into(), color)
         } else {
             (state.text().to_string().into(), color)
         };
@@ -1040,11 +1086,17 @@ impl Element for TextInputElement {
         let runs: Vec<TextRun> = if placeholder {
             vec![run]
         } else {
+            let mut start = 0;
             state
                 .run_lens()
                 .into_iter()
                 .map(|(len, underline)| TextRun {
-                    len,
+                    // A masked run is as long as its masks.
+                    len: {
+                        let (from, to) = (input.shown_offset(start), input.shown_offset(start + len));
+                        start += len;
+                        to - from
+                    },
                     underline: match underline {
                         Underline::None => None,
                         Underline::Composition => {
@@ -1058,7 +1110,7 @@ impl Element for TextInputElement {
         let font_size = style.font_size.to_pixels(window.rem_size());
         let line = window.text_system().shape_line(text, font_size, &runs, None);
 
-        let caret_x = if placeholder { px(0.0) } else { line.x_for_index(state.cursor()) };
+        let caret_x = if placeholder { px(0.0) } else { line.x_for_index(input.shown_offset(state.cursor())) };
         let scroll = scroll_for_caret(input.scroll_x, caret_x.into(), bounds.size.width.into(), line.width.into());
         let origin_x = bounds.left() - px(scroll);
 
@@ -1066,8 +1118,8 @@ impl Element for TextInputElement {
         let selection = (!selection.is_empty()).then(|| {
             fill(
                 Bounds::from_corners(
-                    point(origin_x + line.x_for_index(selection.start), bounds.top()),
-                    point(origin_x + line.x_for_index(selection.end), bounds.bottom()),
+                    point(origin_x + line.x_for_index(input.shown_offset(selection.start)), bounds.top()),
+                    point(origin_x + line.x_for_index(input.shown_offset(selection.end)), bounds.bottom()),
                 ),
                 color.opacity(0.28),
             )
@@ -1123,6 +1175,24 @@ mod tests {
         let search = text_input_semantics(InputNode::Search, Some(&name), "", &placeholder).expect("a node");
         assert_eq!(search.role, Role::SearchInput);
         assert_eq!(text_input_semantics(InputNode::Host, Some(&name), "", &placeholder), None);
+    }
+
+    /// A masked input draws a mask per character, and offsets map both
+    /// ways between the text and the masks, whatever a character's width.
+    #[test]
+    fn a_masked_text_is_a_mask_per_character() {
+        assert_eq!(masked("s3cré"), "\u{2022}".repeat(5));
+        assert_eq!(masked(""), "");
+        let text = "aé b";
+        assert_eq!(masked_offset(text, 0), 0);
+        assert_eq!(masked_offset(text, 1), 3, "after `a`");
+        assert_eq!(masked_offset(text, 3), 6, "after `é`, two bytes");
+        assert_eq!(masked_offset(text, text.len()), 12);
+        assert_eq!(unmasked_offset(text, 0), 0);
+        assert_eq!(unmasked_offset(text, 6), 3);
+        assert_eq!(unmasked_offset(text, 7), 3, "inside a mask, its character's start");
+        assert_eq!(unmasked_offset(text, 12), text.len());
+        assert_eq!(unmasked_offset(text, 99), text.len());
     }
 
     /// A state with the cursor at the `|` in `marked`.

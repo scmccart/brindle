@@ -541,6 +541,17 @@ rule, not a convenience.
     space chooses the focused row, and a press chooses its row; every
     choice asks the owner (`on_choose(key)`). The agent zone's login
     questionnaire (G1) is a group of the methods and a `Log in` button.
+    An agent's question adds the row its focus moves to
+    (`on_focus_row`, G27) and a last `Other` row with an inline input
+    (`RadioOther`, G28); a checkbox group's `Other` row is `CheckboxOther`
+    (G28).
+  - `ChoicePreview` (`components/choice_preview.rs`, gap G27): the owner's
+    choice list with a `Card` (`CardContent`, shadcn's padded content)
+    holding the owner's preview beside it, or below it
+    (`PreviewPlacement::Below`); no card without a preview.
+  - A password input (`TextInput::masked`, shadcn's Input with
+    `type="password"`): its text drawn and read as a bullet per character
+    and never copied or cut. Constraint: gpui has no password input.
   - `Marker` (`components/marker.rs`, the Chat pattern's marker): one
     line of muted `text-xs` in a conversation, with an optional `.spinner`
     and a `.shimmer`ing text, `MarkerVariant::Default` or `Separator` (the
@@ -1333,6 +1344,23 @@ forces it), an *approved gap* (naming the change and gap id), or a
   zone's dock holds a row of its own there, with nothing but the dock's
   spacing, a `Breadcrumb` of the zone's directory at its start and its end
   left free (for the background-work list of subagents).
+- **G27, a choice list with a preview** (`agents-form-elicitation`,
+  approved by the user 2026-12-12): shadcn has no choice list with a
+  preview, so `ChoicePreview` lays the list and a `Card` holding the
+  preview side by side, or the card below when the owner says the area is
+  narrow; the card shows the focused choice's preview, else the chosen
+  one's (`RadioGroup::on_focus_row` tells the owner the focused row).
+- **G28, an `Other` row with an inline input** (`agents-form-elicitation`,
+  approved 2026-12-12, widened to a note beside a pick): a radio group's or
+  checkbox group's last `Other` row holds an `Input` after its label, as
+  the Claude CLI's picker does, and typing chooses or checks the row
+  (`RadioGroup::other`, `CheckboxOther`). The note beside a single-select's
+  pick is an ordinary `Field` with an `Input` under the group.
+- **G29, a date as text** (`agents-form-elicitation`, approved
+  2026-12-12): a `date` or `date-time` field is a text `Input` with its
+  format as the placeholder (`YYYY-MM-DD`, `YYYY-MM-DDThh:mm:ssZ`) and the
+  format check, rather than shadcn's Date Picker (a Calendar in a Popover,
+  which `brindle-ui` lacks).
 
 *Defects* (to be fixed by `agents-ui-ai-elements`, its task named):
 
@@ -1463,6 +1491,15 @@ the additions listed for it.
 - `FooterTone::Destructive` (G22): a footer select's value
   (`FooterItem::Select`'s `tone`) in the destructive colour, its label
   muted (an agent's full access mode, `agents-air-extensions`).
+- `RadioGroup::on_focus_row` (G27): the group telling its owner the row
+  its focus moves to, for a `ChoicePreview` (an agent's question,
+  `agents-form-elicitation`).
+- `RadioGroup::other` (G28): a last `Other` row holding an input inline
+  after its label, its own stop after the group; the owner chooses the row
+  as the input's text changes.
+- `CheckboxOther` (G28): a checkbox group's last `Other` row, its checkbox,
+  its label and an input inline after the label; the owner checks the row
+  as the input's text changes.
 
 ## Accessibility
 

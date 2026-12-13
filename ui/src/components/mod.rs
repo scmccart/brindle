@@ -43,6 +43,7 @@ pub mod button;
 pub mod card;
 pub mod chain_of_thought;
 pub mod checkbox;
+pub mod choice_preview;
 pub mod code_block;
 pub mod combobox;
 pub mod command;
@@ -122,8 +123,9 @@ pub use code_block::{
 pub use tool::Tool;
 pub use plan::{DISMISS_PLAN, Plan, PlanItem, PlanStatus};
 pub use button::Button;
-pub use card::{Card, CardHeader, CornerCutout, corner_cutouts};
-pub use checkbox::{Checkbox, toggle_request, toggles};
+pub use card::{Card, CardContent, CardHeader, CornerCutout, corner_cutouts};
+pub use checkbox::{Checkbox, CheckboxOther, toggle_request, toggles};
+pub use choice_preview::{ChoicePreview, PreviewPlacement};
 pub use combobox::{
     Combobox, ComboboxEvent, TriggerKey, checked_groups, key_at, option_at, panel_width, trigger_key,
 };
@@ -163,7 +165,7 @@ pub use prompt_input::{
     escape_stops, first_line, is_blank,
 };
 pub use progress::{Progress, progress_share};
-pub use radio_group::{RadioGroup, RadioItem, radio_focused, radio_step};
+pub use radio_group::{RadioGroup, RadioItem, RadioOther, radio_focused, radio_step};
 pub use popover::{Popover, PopoverContent, PopoverTrigger, TriggerAction, follows_trigger, trigger_action};
 pub use select::{
     Activation, DRAG_THRESHOLD, ListKey, MenuRelease, ReleaseOver, Select, SelectEvent, SelectOption, Selection,

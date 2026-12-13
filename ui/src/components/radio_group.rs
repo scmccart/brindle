@@ -12,16 +12,27 @@
 //! choose it ([`radio_step`]); space chooses the focused row. A press on
 //! an enabled row focuses the group and chooses that row. The owner holds
 //! the choice: every choice asks it ([`RadioGroup::on_choose`]).
+//!
+//! Brindle addition (G27): `RadioGroup::on_focus_row`, the group telling its owner the row its focus moved to, for a choice preview (`ChoicePreview`).
+//! Brindle addition (G28): `RadioGroup::other`, a last `Other` row holding an input inline after its label.
+//!
+//! The `Other` row ([`RadioOther`], OpenSpec change
+//! `agents-form-elicitation`, G28) is the last row, reached by the arrows
+//! like any other and chosen by its key; its input, the owner's
+//! `TextInput`, is its own keyboard stop after the group, and a press in it
+//! focuses the input alone. The owner chooses the row when the input's text
+//! changes (its `TextInputEvent::Changed`), so typing chooses it.
 
 use std::rc::Rc;
 
 use gpui::{
-    App, ElementId, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, RenderOnce,
-    SharedString, Styled, Window, div, prelude::FluentBuilder, rems,
+    App, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement,
+    RenderOnce, SharedString, Styled, Window, div, prelude::FluentBuilder, rems,
 };
 
 use crate::a11y::{Assistive, Role, Semantic as _, Semantics, SetPosition};
-use crate::components::FocusRing;
+use crate::components::{FocusRing, Input};
+use crate::text_input::TextInput;
 use crate::primitives::focus_visible::{focus_from_pointer, modality, shows_ring};
 use crate::primitives::hit_targets::HitTargetExt;
 use crate::style::focus_ring;
@@ -64,6 +75,15 @@ pub fn radio_focused(enabled: &[bool], chosen: Option<usize>) -> Option<usize> {
 
 type OnChoose = Rc<dyn Fn(&SharedString, &mut Window, &mut App) + 'static>;
 
+/// The `Other` row ending a radio group (G28): its key, its label, and the
+/// owner's input drawn inline after the label.
+#[derive(Clone)]
+pub struct RadioOther {
+    pub key: SharedString,
+    pub label: SharedString,
+    pub input: Entity<TextInput>,
+}
+
 /// A radio group.
 #[derive(IntoElement)]
 pub struct RadioGroup {
@@ -71,8 +91,10 @@ pub struct RadioGroup {
     name: SharedString,
     focus: FocusHandle,
     items: Vec<RadioItem>,
+    other: Option<RadioOther>,
     chosen: Option<SharedString>,
     on_choose: Option<OnChoose>,
+    on_focus_row: Option<OnChoose>,
     hit_targets: Option<KeyNamer>,
 }
 
@@ -88,10 +110,26 @@ impl RadioGroup {
             name: name.into(),
             focus: focus.clone(),
             items,
+            other: None,
             chosen: None,
             on_choose: None,
+            on_focus_row: None,
             hit_targets: None,
         }
+    }
+
+    /// Ends the group with an `Other` row (G28), chosen by `other.key`.
+    pub fn other(mut self, other: RadioOther) -> Self {
+        self.other = Some(other);
+        self
+    }
+
+    /// Told the key of the row the group's focus moves to as the arrows
+    /// move it (G27), before the row is chosen; with focus coming into the
+    /// group, the focused row is [`radio_focused`]'s.
+    pub fn on_focus_row(mut self, on_focus_row: impl Fn(&SharedString, &mut Window, &mut App) + 'static) -> Self {
+        self.on_focus_row = Some(Rc::new(on_focus_row));
+        self
     }
 
     /// Records each row as a hit target under the name `name` gives its
@@ -134,17 +172,21 @@ pub fn radio_semantics(label: &SharedString, chosen: bool, focused: bool, ix: us
 impl RenderOnce for RadioGroup {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = cx.ui_theme();
-        let count = self.items.len();
-        let enabled: Vec<bool> = self.items.iter().map(|item| !item.disabled).collect();
-        let chosen_at = self.chosen.as_ref().and_then(|key| self.items.iter().position(|item| item.key == *key));
+        let mut keys: Vec<SharedString> = self.items.iter().map(|item| item.key.clone()).collect();
+        let mut enabled: Vec<bool> = self.items.iter().map(|item| !item.disabled).collect();
+        // The `Other` row (G28) is the last, always enabled.
+        if let Some(other) = &self.other {
+            keys.push(other.key.clone());
+            enabled.push(true);
+        }
+        let count = keys.len();
+        let chosen_at = self.chosen.as_ref().and_then(|key| keys.iter().position(|own| own == key));
         let focused_at = radio_focused(&enabled, chosen_at);
         let ring = shows_ring(self.focus.is_focused(window), modality(window, cx), true);
-        let keys: Vec<SharedString> = self.items.iter().map(|item| item.key.clone()).collect();
         let on_choose = self.on_choose.clone();
-        let rows = self.items.into_iter().enumerate().map(|(ix, item)| {
+        let radio = |ix: usize, window: &mut Window| {
             let chosen = chosen_at == Some(ix);
-            let selector: SharedString = format!("radio-item-{ix}").into();
-            let radio = div()
+            div()
                 .flex()
                 .flex_none()
                 .items_center()
@@ -158,7 +200,52 @@ impl RenderOnce for RadioGroup {
                 .when(chosen, |d| {
                     d.child(div().debug_selector(|| "radio-indicator".into()).size(rems(0.5)).rounded_full().bg(t.primary))
                 })
-                .focus_ring(ring && focused_at == Some(ix), focus_ring(&t), window);
+                .focus_ring(ring && focused_at == Some(ix), focus_ring(&t), window)
+        };
+        let label = |text: SharedString| div().text_size(rems(0.875)).font_weight(gpui::FontWeight::MEDIUM).child(text);
+        let other_row = self.other.clone().map(|other| {
+            let ix = count - 1;
+            let chosen = chosen_at == Some(ix);
+            let semantics = radio_semantics(&other.label, chosen, focused_at == Some(ix), ix, count);
+            let (focus, choose, key) = (self.focus.clone(), on_choose.clone(), other.key.clone());
+            let (assistive_choose, assistive_key) = (on_choose.clone(), other.key.clone());
+            let name = self.hit_targets.as_ref().map(|name| name(&other.key));
+            // The radio and its label choose the row; a press in the input
+            // focuses the input alone.
+            let choice = div()
+                .id(ElementId::Name(format!("radio-{}", other.key).into()))
+                .semantics(&semantics)
+                .when_some(assistive_choose, |d, on_choose| {
+                    d.on_assistive(Assistive::Click, move |window, cx| on_choose(&assistive_key, window, cx))
+                })
+                .flex()
+                .flex_none()
+                .items_start()
+                .gap_3()
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    focus_from_pointer(&focus, window, cx);
+                    if let Some(on_choose) = &choose {
+                        on_choose(&key, window, cx);
+                    }
+                    cx.stop_propagation();
+                })
+                .child(radio(ix, window))
+                .child(label(other.label.clone()))
+                .maybe_hit_target(name);
+            div()
+                .debug_selector(|| "radio-other".into())
+                .flex()
+                .items_center()
+                .gap_3()
+                .min_w_0()
+                .child(choice)
+                .child(div().flex_1().min_w_0().child(Input::new(&other.input)))
+        });
+        let rows = self.items.into_iter().enumerate().map(|(ix, item)| {
+            let chosen = chosen_at == Some(ix);
+            let selector: SharedString = format!("radio-item-{ix}").into();
+            let radio = radio(ix, window);
             // Grows into the row: a `min-w-0` column left at its content
             // size is laid out at no width in some hosts (a fixed column
             // in a flex row), its label a letter a line.
@@ -168,7 +255,7 @@ impl RenderOnce for RadioGroup {
                 .flex_1()
                 .gap_1()
                 .min_w_0()
-                .child(div().text_size(rems(0.875)).font_weight(gpui::FontWeight::MEDIUM).child(item.label.clone()))
+                .child(label(item.label.clone()))
                 .when_some(item.description, |d, description| {
                     d.child(
                         div().text_size(rems(0.875)).text_color(t.muted_foreground).whitespace_normal().child(description),
@@ -209,7 +296,8 @@ impl RenderOnce for RadioGroup {
                 .child(text)
                 .maybe_hit_target(name)
         });
-        let on_key = self.on_choose;
+        let (on_key, on_focus_row) = (self.on_choose, self.on_focus_row);
+        let group_focus = self.focus.clone();
         div()
             .id(self.id)
             .semantics(&radio_group_semantics(&self.name))
@@ -220,7 +308,8 @@ impl RenderOnce for RadioGroup {
             .gap_3()
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
                 let keystroke = &event.keystroke;
-                if keystroke.modifiers.modified() {
+                // The `Other` row's input keeps its own keys.
+                if keystroke.modifiers.modified() || !group_focus.is_focused(window) {
                     return;
                 }
                 let target = match keystroke.key.as_str() {
@@ -229,12 +318,19 @@ impl RenderOnce for RadioGroup {
                     "space" => focused_at,
                     _ => return,
                 };
+                // G27: the owner hears where the focus went first.
+                if let (Some(at), Some(on_focus_row)) = (target, &on_focus_row)
+                    && target != focused_at
+                {
+                    on_focus_row(&keys[at], window, cx);
+                }
                 if let (Some(at), Some(on_choose)) = (target, &on_key) {
                     on_choose(&keys[at], window, cx);
                 }
                 cx.stop_propagation();
             })
             .children(rows)
+            .children(other_row)
     }
 }
 
@@ -242,7 +338,7 @@ impl RenderOnce for RadioGroup {
 mod tests {
     use std::cell::RefCell;
 
-    use gpui::{Context, Focusable, Render, px};
+    use gpui::{AppContext as _, Context, Focusable, Render, px};
 
     use super::*;
     use crate::test_support;
@@ -338,6 +434,82 @@ mod tests {
         cx.simulate_click(third.center(), gpui::Modifiers::none());
         assert_eq!(log.borrow().last().map(|k| k.as_ref()), Some("c"));
         assert!(cx.debug_bounds("radio-indicator").is_some());
+    }
+
+    struct OtherHost {
+        focus: FocusHandle,
+        input: Entity<TextInput>,
+        chosen: Option<SharedString>,
+        log: std::rc::Rc<RefCell<Vec<String>>>,
+    }
+
+    impl Render for OtherHost {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let items = ["small", "large"]
+                .map(|key| RadioItem { key: key.into(), label: key.to_uppercase().into(), description: None, disabled: false })
+                .to_vec();
+            let (chose, moved) = (self.log.clone(), self.log.clone());
+            let this = cx.weak_entity();
+            let other = RadioOther { key: "custom".into(), label: "Other".into(), input: self.input.clone() };
+            div().w(px(300.)).child(
+                RadioGroup::new("group", "Size", &self.focus, items)
+                    .other(other)
+                    .chosen(self.chosen.clone())
+                    .on_focus_row(move |key, _, _| moved.borrow_mut().push(format!("focus {key}")))
+                    .on_choose(move |key, _, cx| {
+                        chose.borrow_mut().push(format!("choose {key}"));
+                        let key = key.clone();
+                        this.update(cx, |host, cx| {
+                            host.chosen = Some(key);
+                            cx.notify();
+                        })
+                        .ok();
+                    }),
+            )
+        }
+    }
+
+    /// The spec's "Focus moves" and "Typing chooses the row" (G27, G28):
+    /// the arrows tell the owner the row focus moves to, then choose it,
+    /// the `Other` row among them; the row's input is its own stop, which
+    /// takes the arrows and space as text keys, and the owner chooses the
+    /// row as its text changes; a press on the row's radio chooses it.
+    #[test]
+    fn the_other_row_is_chosen_by_its_key_and_its_input_keeps_its_keys() {
+        let mut app = test_support::app();
+        let log = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let (host, cx) = app.add_window_view({
+            let log = log.clone();
+            move |_, cx| {
+                let input = cx.new(|cx| TextInput::new("", cx).with_name("Other"));
+                cx.subscribe(&input, move |host: &mut OtherHost, _, _: &crate::text_input::TextInputEvent, cx| {
+                    host.chosen = Some("custom".into());
+                    cx.notify();
+                })
+                .detach();
+                OtherHost { focus: cx.focus_handle(), input, chosen: Some("small".into()), log }
+            }
+        });
+        let (focus, input) = host.read_with(cx, |host, _| (host.focus.clone(), host.input.clone()));
+        cx.update(|window, cx| window.focus(&focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down");
+        assert_eq!(log.borrow().as_slice(), ["focus large", "choose large"]);
+        cx.simulate_keystrokes("down");
+        assert_eq!(log.borrow().last().map(String::as_str), Some("choose custom"), "the Other row is the last");
+        cx.simulate_keystrokes("down");
+        assert_eq!(log.borrow().last().map(String::as_str), Some("choose small"), "wrapping");
+        assert!(cx.debug_bounds("radio-other").is_some(), "the Other row");
+
+        // Its input: a stop of its own whose keys are text keys.
+        let handle = input.read_with(cx, |input, cx| input.focus_handle(cx));
+        cx.update(|window, cx| window.focus(&handle, cx));
+        let before = log.borrow().len();
+        cx.simulate_input("Huge");
+        cx.simulate_keystrokes("space left");
+        assert_eq!(log.borrow().len(), before, "the group took no key from the input");
+        assert_eq!(input.read_with(cx, |input, _| input.text().to_string()), "Huge ");
+        assert_eq!(host.read_with(cx, |host, _| host.chosen.clone()), Some("custom".into()), "typing chose it");
     }
 
     struct LoginHost(FocusHandle);
