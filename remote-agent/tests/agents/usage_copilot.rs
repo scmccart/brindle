@@ -87,10 +87,13 @@ fn copilots_credits_are_summed_at_each_turns_end_and_survive_a_core_kill() {
     let copilot = copilot_files(&log).expect("Copilot's entry");
     assert_eq!(copilot["cost"].as_f64(), Some(1.33));
     assert_eq!(copilot["status"], json!("complete"));
-    // Only the sums: nothing of the messages or the records' tokens.
+    // Only the sums and the newest model: nothing of the messages, and of
+    // the records' tokens only their sums (`agents-usage-ledger`).
     let mut keys: Vec<&str> = copilot.as_object().map(|entry| entry.keys().map(String::as_str).collect()).unwrap_or_default();
     keys.sort_unstable();
-    assert_eq!(keys, ["cost", "credits_nano", "records", "status", "timestamp"]);
+    assert_eq!(keys, ["cost", "credits_nano", "model", "records", "status", "timestamp", "tokens"]);
+    assert_eq!(copilot["tokens"], json!({"input": 35_920, "output": 10}));
+    assert_eq!(copilot["model"], json!("mai-code-2-flash"));
     // A round trip: the read's checkpoint is in the holder's connection.
     listed(&mut client, id);
 

@@ -65,8 +65,10 @@ fn codexs_limits_are_read_at_each_turns_end_and_survive_a_core_kill() {
     assert_eq!(codex["timestamp"], json!("2026-12-11T14:22:42.000Z"));
     assert_eq!(codex["rate_limits"]["plan_type"], json!("plus"));
     assert_eq!(codex["rate_limits"]["credits"]["has_credits"], json!(false));
-    // Only the limits and their time: nothing of the record's `info`.
-    assert_eq!(codex.as_object().map(|entry| entry.len()), Some(2));
+    // The limits and their time, and of the record's `info` only the
+    // running total, for the usage ledger (`agents-usage-ledger`).
+    assert_eq!(codex["total_token_usage"], json!({"total_tokens": 14274}));
+    assert_eq!(codex.as_object().map(|entry| entry.len()), Some(3));
 
     // The record's line ends: a newer one replaces it.
     append_rollout(&home, CODEX_SESSION, "\n");
