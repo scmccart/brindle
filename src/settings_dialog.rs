@@ -51,6 +51,9 @@ mod clipboard;
 mod fonts;
 mod profiles;
 mod themes;
+// The Usage section's view takes it up in `agents-usage-ledger` task 6.2.
+#[cfg_attr(not(test), allow(dead_code))]
+mod usage_model;
 
 use crate::config::{FontConfig, Profile, UiFontConfig};
 use crate::config_edit::ClipboardValues;

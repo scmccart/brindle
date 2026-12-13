@@ -99,11 +99,14 @@ pub use question::{FieldDraft, FieldEdit, Placement, QuestionDraft, QuestionRepl
 pub use queue::{QueueRow, Resend, Unqueue, attachment_count};
 pub use recovery::{NoOffer, Offer, ProfileFound};
 pub use limits::EpochSeconds;
+// The settings dialog's Usage section reads a ledger's limits and figures
+// as the zone does (OpenSpec change `agents-usage-ledger`, decision 8).
+pub use limits::{LimitWindow, claude_limits, codex_limits};
 #[cfg(test)]
-pub use limits::LimitSection;
+pub use limits::{LimitSection, WindowStatus};
 #[cfg(test)]
 pub use usage::WindowShown;
-pub use usage::{ContextShown, UsageLevel};
+pub use usage::{ContextShown, Spend, UsageLevel, cost_label, spend_label};
 
 /// A request's id on the session's connection (the client protocol's
 /// `req`), which its `OK` or `ERROR` names.

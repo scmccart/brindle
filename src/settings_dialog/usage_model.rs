@@ -1,0 +1,691 @@
+//! The settings dialog's Usage section, its model (OpenSpec change
+//! `agents-usage-ledger`, decision 13): the period, the hosts asked and
+//! their answers, the rows each host's ledger gives, the sum of the hosts
+//! that answered, and the limits each profile's agent last reported.
+//!
+//! Pure (`fcis R1`): the view gathers the hosts, asks each on the
+//! background executor and hands the answers in with the ask they answer;
+//! today and `now` come in as arguments. The figures are Brindle's count;
+//! the limits are the agents' own, parsed by the zone's `claude_limits` and
+//! `codex_limits` and shown as reported, never recomputed (decision 5).
+
+use std::collections::BTreeMap;
+
+use brindle_remote_protocol::client::{UsageFigures, UsageLedger, UsageLimits};
+
+use crate::agent::model::{
+    EpochSeconds, LimitWindow, Spend, claude_limits, codex_limits, cost_label, spend_label,
+};
+use crate::agent::transcript::Cost;
+use crate::server::Host;
+use crate::server::client::UsageError;
+
+/// What an absent figure shows: no agent reported it, which is not zero.
+pub const ABSENT: &str = "\u{2014}";
+
+const SECONDS_PER_DAY: u64 = 86_400;
+
+/// A UTC day, as days since 1970-01-01: what `USAGE.since` counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Day(pub u32);
+
+impl Day {
+    /// The UTC day `now` falls in.
+    pub fn of(now: EpochSeconds) -> Self {
+        Self(u32::try_from(now.0 / SECONDS_PER_DAY).unwrap_or(u32::MAX))
+    }
+}
+
+/// The period the totals cover (decision 10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Period {
+    #[default]
+    Days7,
+    Days30,
+    Days90,
+    AllTime,
+}
+
+impl Period {
+    pub const ALL: [Self; 4] = [Self::Days7, Self::Days30, Self::Days90, Self::AllTime];
+
+    /// The period as the choice names it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Days7 => "7 days",
+            Self::Days30 => "30 days",
+            Self::Days90 => "90 days",
+            Self::AllTime => "All time",
+        }
+    }
+
+    /// The first day of the period ending on `today`: N days are the N UTC
+    /// days ending today. All time has none, and includes the rows merged
+    /// past the ledger's bound.
+    pub fn since(self, today: Day) -> Option<Day> {
+        let days = match self {
+            Self::Days7 => 7,
+            Self::Days30 => 30,
+            Self::Days90 => 90,
+            Self::AllTime => return None,
+        };
+        Some(Day(today.0.saturating_sub(days - 1)))
+    }
+}
+
+/// Where a host's answer stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostAnswer {
+    /// Asked, not answered yet.
+    Waiting,
+    Answered(UsageLedger),
+    /// Not asked: offline or connecting, with why. The section never
+    /// connects to read a ledger.
+    Offline(String),
+    /// Its server keeps no ledger (an older one, or no state folder).
+    NoLedger,
+    /// It refused, or the link failed or took too long, saying why.
+    Failed(String),
+}
+
+impl HostAnswer {
+    /// The answer a connection's request gave.
+    pub fn of(result: Result<UsageLedger, UsageError>) -> Self {
+        match result {
+            Ok(ledger) => Self::Answered(ledger),
+            Err(UsageError::NotOffered) => Self::NoLedger,
+            Err(UsageError::Failed(why)) => Self::Failed(why),
+        }
+    }
+}
+
+/// A host the section lists, and its answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostUsage {
+    pub host: Host,
+    /// The host as the section names it (`this machine`, `dev@A8`).
+    pub name: String,
+    pub answer: HostAnswer,
+}
+
+/// The section's state: the period, which ask is current, and the hosts.
+#[derive(Debug, Clone, Default)]
+pub struct UsageModel {
+    period: Period,
+    /// The current ask; an answer to an earlier one is dropped.
+    asked: u64,
+    hosts: Vec<HostUsage>,
+}
+
+/// A row's figures as the table shows them, each [`ABSENT`] when no agent
+/// reported it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShownFigures {
+    pub input: String,
+    pub output: String,
+    pub cache_read: String,
+    pub cache_write: String,
+    pub thinking: String,
+    pub requests: String,
+    pub turns: String,
+    /// One amount per currency, never summed across them, joined by `, `.
+    pub cost: String,
+    /// Copilot's AI credits.
+    pub credits: String,
+    /// Copilot's premium requests.
+    pub premium: String,
+}
+
+/// What a row of the table is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RowLabel {
+    /// A profile's agent and model.
+    Row {
+        /// The profile the conversations were started with, else
+        /// `No profile`.
+        profile: String,
+        /// The name is no current profile (renamed or deleted).
+        no_current_profile: bool,
+        /// The agent's title, else its name, else `Unknown agent`.
+        agent: String,
+        /// The model, else `Unknown model`.
+        model: String,
+    },
+    /// The rows the host's reply left out, summed (its `more`).
+    More { rows: u32 },
+}
+
+/// A row of the totals table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShownRow {
+    /// The host's index in [`UsageModel::hosts`].
+    pub host: usize,
+    pub label: RowLabel,
+    pub figures: ShownFigures,
+}
+
+/// The sum of the hosts that answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShownSum {
+    pub figures: ShownFigures,
+    /// How many hosts answered, and so count in it.
+    pub covered: usize,
+    /// How many hosts the section lists.
+    pub listed: usize,
+}
+
+/// A limit window as the agent reported it, and whether its reset has
+/// passed (the zone drops such a window; the section marks it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShownWindow {
+    pub window: LimitWindow,
+    pub expired: bool,
+}
+
+/// What the section could read of a reported limits value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LimitsRead {
+    /// Its windows, in the agent's order, and Codex's credit balance when
+    /// it is a number (as sent).
+    Read { windows: Vec<ShownWindow>, balance: Option<String> },
+    /// A source this build doesn't know, or a value its parser reads
+    /// nothing from, named by its source.
+    Unread { source: String },
+}
+
+/// The limits one profile's agent on one host last reported.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShownLimits {
+    /// The host's index in [`UsageModel::hosts`].
+    pub host: usize,
+    /// The profile, else `No profile`.
+    pub profile: String,
+    /// The agent's title from the host's rows, else its name, else
+    /// `Unknown agent`.
+    pub agent: String,
+    /// When the agent reported them.
+    pub reported_at: EpochSeconds,
+    pub read: LimitsRead,
+}
+
+impl UsageModel {
+    pub fn period(&self) -> Period {
+        self.period
+    }
+
+    /// Changes the period; the caller asks again.
+    pub fn set_period(&mut self, period: Period) {
+        self.period = period;
+    }
+
+    /// The hosts listed, in the order the section shows them.
+    pub fn hosts(&self) -> &[HostUsage] {
+        &self.hosts
+    }
+
+    /// Starts a new ask over `hosts`, each with its first state (`Waiting`
+    /// for one asked, `Offline` for one not): the ask's number, which its
+    /// answers come back with. Answers to earlier asks are dropped from now.
+    pub fn ask(&mut self, hosts: Vec<(Host, HostAnswer)>) -> u64 {
+        self.asked += 1;
+        self.hosts = hosts.into_iter().map(|(host, answer)| HostUsage { name: host.name(), host, answer }).collect();
+        self.asked
+    }
+
+    /// The section is left: what it still waits for is dropped, and it
+    /// asks anew when shown again.
+    pub fn leave(&mut self) {
+        self.asked += 1;
+        self.hosts.clear();
+    }
+
+    /// `host`'s answer to ask `asked`; ignored when a later ask (or leaving
+    /// the section) replaced it, or the host isn't listed. Says whether it
+    /// changed the model.
+    pub fn answer(&mut self, asked: u64, host: &Host, answer: HostAnswer) -> bool {
+        if asked != self.asked {
+            return false;
+        }
+        let Some(listed) = self.hosts.iter_mut().find(|listed| listed.host == *host) else {
+            return false;
+        };
+        listed.answer = answer;
+        true
+    }
+
+    /// The table's rows: per host in the listed order, the answered ones'
+    /// rows by profile, agent and model (rows the reply repeats merged),
+    /// then the rows it left out, summed. A profile name not among
+    /// `profiles` is marked.
+    pub fn rows(&self, profiles: &[String]) -> Vec<ShownRow> {
+        let mut shown = Vec::new();
+        for (index, host) in self.hosts.iter().enumerate() {
+            let HostAnswer::Answered(ledger) = &host.answer else { continue };
+            let mut grouped: BTreeMap<RowKey<'_>, (Option<&str>, UsageFigures)> = BTreeMap::new();
+            for row in &ledger.rows {
+                let key = (row.profile.as_deref(), row.agent.as_str(), row.model.as_deref());
+                let entry = grouped.entry(key).or_insert((None, UsageFigures::default()));
+                entry.0 = entry.0.or(row.title.as_deref());
+                add_figures(&mut entry.1, &row.figures);
+            }
+            for ((profile, agent, model), (title, figures)) in grouped {
+                let label = RowLabel::Row {
+                    profile: profile_label(profile),
+                    no_current_profile: profile.is_some_and(|name| !profiles.iter().any(|current| current == name)),
+                    agent: agent_label(agent, title),
+                    model: model.unwrap_or("Unknown model").to_string(),
+                };
+                shown.push(ShownRow { host: index, label, figures: shown_figures(&figures) });
+            }
+            if let Some(more) = &ledger.more {
+                shown.push(ShownRow { host: index, label: RowLabel::More { rows: more.rows }, figures: shown_figures(&more.figures) });
+            }
+        }
+        shown
+    }
+
+    /// The sum of the hosts that answered, per figure, each currency apart,
+    /// the rows a reply left out included; with how many of the listed
+    /// hosts it covers.
+    pub fn sum(&self) -> ShownSum {
+        let mut sum = UsageFigures::default();
+        let mut covered = 0;
+        for host in &self.hosts {
+            let HostAnswer::Answered(ledger) = &host.answer else { continue };
+            covered += 1;
+            for row in &ledger.rows {
+                add_figures(&mut sum, &row.figures);
+            }
+            if let Some(more) = &ledger.more {
+                add_figures(&mut sum, &more.figures);
+            }
+        }
+        ShownSum { figures: shown_figures(&sum), covered, listed: self.hosts.len() }
+    }
+
+    /// The limits each profile's agent last reported on each answered host,
+    /// as reported, newest first per host as the reply lists them, each
+    /// window whose reset is at or before `now` marked expired.
+    pub fn limits(&self, now: EpochSeconds) -> Vec<ShownLimits> {
+        let mut shown = Vec::new();
+        for (index, host) in self.hosts.iter().enumerate() {
+            let HostAnswer::Answered(ledger) = &host.answer else { continue };
+            for limits in &ledger.limits {
+                let title = ledger.rows.iter().find(|row| row.agent == limits.agent).and_then(|row| row.title.as_deref());
+                shown.push(ShownLimits {
+                    host: index,
+                    profile: profile_label(limits.profile.as_deref()),
+                    agent: agent_label(&limits.agent, title),
+                    reported_at: EpochSeconds(limits.reported_at),
+                    read: read_limits(limits, now),
+                });
+            }
+        }
+        shown
+    }
+}
+
+/// A reply's row as the table groups it: profile, agent and model.
+type RowKey<'a> = (Option<&'a str>, &'a str, Option<&'a str>);
+
+/// A reported limits value read by the zone's own parser for its source,
+/// given the value in the shape that parser reads: Claude's under
+/// `_meta["_claude/rateLimit"]`, Codex's under `codex.rate_limits`.
+fn read_limits(limits: &UsageLimits, now: EpochSeconds) -> LimitsRead {
+    let unread = || LimitsRead::Unread { source: limits.source.clone() };
+    let mut shape = serde_json::Map::new();
+    let (parsed, balance) = match limits.source.as_str() {
+        "claude" => {
+            shape.insert("_meta".into(), serde_json::json!({ "_claude/rateLimit": limits.value }));
+            (claude_limits(&shape), None)
+        }
+        "codex" => {
+            shape.insert("codex".into(), serde_json::json!({ "rate_limits": limits.value }));
+            let balance = limits.value.get("credits").and_then(|credits| credits.get("balance"));
+            (codex_limits(&shape), balance.filter(|balance| balance.is_number()).map(ToString::to_string))
+        }
+        _ => return unread(),
+    };
+    let Some(parsed) = parsed else { return unread() };
+    let windows = parsed
+        .windows
+        .into_iter()
+        .map(|window| ShownWindow { expired: window.resets_at.is_some_and(|reset| reset <= now), window })
+        .collect();
+    LimitsRead::Read { windows, balance }
+}
+
+fn profile_label(profile: Option<&str>) -> String {
+    profile.unwrap_or("No profile").to_string()
+}
+
+fn agent_label(agent: &str, title: Option<&str>) -> String {
+    match (title, agent) {
+        (Some(title), _) if !title.is_empty() => title.to_string(),
+        (_, "") => "Unknown agent".to_string(),
+        (_, agent) => agent.to_string(),
+    }
+}
+
+/// `a` plus `b`, absent only when both are.
+fn add(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (None, None) => None,
+        (a, b) => Some(a.unwrap_or(0).saturating_add(b.unwrap_or(0))),
+    }
+}
+
+/// Adds `more` to `sum`, figure by figure and currency by currency.
+fn add_figures(sum: &mut UsageFigures, more: &UsageFigures) {
+    sum.input = add(sum.input, more.input);
+    sum.output = add(sum.output, more.output);
+    sum.cache_read = add(sum.cache_read, more.cache_read);
+    sum.cache_write = add(sum.cache_write, more.cache_write);
+    sum.thinking = add(sum.thinking, more.thinking);
+    sum.requests = add(sum.requests, more.requests);
+    sum.turns = add(sum.turns, more.turns);
+    sum.credits_nano = add(sum.credits_nano, more.credits_nano);
+    sum.premium_milli = add(sum.premium_milli, more.premium_milli);
+    for (currency, amount) in &more.cost {
+        let total = sum.cost.entry(currency.clone()).or_default();
+        *total = total.saturating_add(*amount);
+    }
+}
+
+/// The figures as the table shows them.
+fn shown_figures(figures: &UsageFigures) -> ShownFigures {
+    let count = |figure: Option<u64>| figure.map_or_else(|| ABSENT.to_string(), thousands);
+    let cost = if figures.cost.is_empty() {
+        ABSENT.to_string()
+    } else {
+        figures.cost.iter().map(|(currency, nano)| cost_of(currency, *nano)).collect::<Vec<_>>().join(", ")
+    };
+    ShownFigures {
+        input: count(figures.input),
+        output: count(figures.output),
+        cache_read: count(figures.cache_read),
+        cache_write: count(figures.cache_write),
+        thinking: count(figures.thinking),
+        requests: count(figures.requests),
+        turns: count(figures.turns),
+        cost,
+        credits: figures.credits_nano.map_or_else(|| ABSENT.to_string(), |nano| spend_label(&Spend::Credits { nano })),
+        premium: figures.premium_milli.map_or_else(|| ABSENT.to_string(), thousandths),
+    }
+}
+
+/// A whole number with thousands separators: `1,234,567`.
+fn thousands(count: u64) -> String {
+    let digits = count.to_string();
+    let mut text = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
+}
+
+/// Thousandths as a decimal, trailing zeros dropped: `1,500` reads `1.5`.
+fn thousandths(milli: u64) -> String {
+    let (whole, part) = (milli / 1_000, milli % 1_000);
+    if part == 0 {
+        return thousands(whole);
+    }
+    let part = format!("{part:03}");
+    format!("{}.{}", thousands(whole), part.trim_end_matches('0'))
+}
+
+/// A whole nano amount in `currency` as the zone's `cost_label` shows it.
+fn cost_of(currency: &str, nano: u64) -> String {
+    let amount = nano as f64 / 1e9;
+    match serde_json::Number::from_f64(amount) {
+        Some(amount) => cost_label(&Cost { amount, currency: currency.to_string() }),
+        // Unreachable for a finite amount; the nanos as they came.
+        None => format!("{nano}e-9 {currency}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use brindle_remote_protocol::client::{UsageMore, UsageRow};
+    use serde_json::json;
+
+    use super::*;
+    use crate::config::RemoteTarget;
+    use crate::agent::model::WindowStatus;
+
+    fn ssh(host: &str) -> Host {
+        Host::Remote(RemoteTarget::Ssh {
+            host: host.into(),
+            user: None,
+            port: None,
+            identity_file: None,
+            ssh_args: Vec::new(),
+            connect_at_launch: false,
+            attachments_dir: None,
+        })
+    }
+
+    fn row(profile: Option<&str>, agent: &str, model: Option<&str>, figures: UsageFigures) -> UsageRow {
+        UsageRow { profile: profile.map(Into::into), agent: agent.into(), title: None, model: model.map(Into::into), figures }
+    }
+
+    fn output(tokens: u64) -> UsageFigures {
+        UsageFigures { output: Some(tokens), ..UsageFigures::default() }
+    }
+
+    fn ledger(rows: Vec<UsageRow>) -> UsageLedger {
+        UsageLedger { rows, ..UsageLedger::default() }
+    }
+
+    fn profiles(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| name.to_string()).collect()
+    }
+
+    /// 2026-12-13, 15:00 UTC.
+    const NOW: EpochSeconds = EpochSeconds(1_797_174_000);
+
+    #[test]
+    fn each_period_is_the_utc_days_ending_today() {
+        let today = Day::of(NOW);
+        assert_eq!(today, Day(20_800));
+        assert_eq!(Day::of(EpochSeconds(20_800 * 86_400)), today, "UTC midnight starts the day");
+        assert_eq!(Day::of(EpochSeconds(20_800 * 86_400 - 1)), Day(20_799), "a second before is the day before");
+        assert_eq!(Period::Days7.since(today), Some(Day(20_794)));
+        assert_eq!(Period::Days30.since(today), Some(Day(20_771)));
+        assert_eq!(Period::Days90.since(today), Some(Day(20_711)));
+        assert_eq!(Period::AllTime.since(today), None);
+        assert_eq!(Period::Days90.since(Day(3)), Some(Day(0)), "never before the epoch");
+        assert_eq!(Period::default(), Period::Days7, "7 days when first shown");
+        assert_eq!(Period::ALL.map(Period::label), ["7 days", "30 days", "90 days", "All time"]);
+    }
+
+    #[test]
+    fn rows_are_grouped_per_host_by_profile_agent_and_model() {
+        let mut model = UsageModel::default();
+        let asked = model.ask(vec![(Host::Local, HostAnswer::Waiting), (ssh("A8"), HostAnswer::Waiting)]);
+        let mut titled = row(Some("Claude"), "@agentclientprotocol/claude-agent-acp", Some("opus"), output(10));
+        titled.title = Some("Claude Code".into());
+        let local = UsageLedger {
+            rows: vec![
+                row(Some("Work"), "codex-acp", None, output(5)),
+                titled,
+                row(Some("Claude"), "@agentclientprotocol/claude-agent-acp", Some("opus"), output(1)),
+                row(None, "", Some("m"), output(2)),
+            ],
+            more: Some(Box::new(UsageMore { rows: 3, figures: output(7) })),
+            ..UsageLedger::default()
+        };
+        assert!(model.answer(asked, &Host::Local, HostAnswer::Answered(local)));
+        assert!(model.answer(asked, &ssh("A8"), HostAnswer::of(Ok(ledger(vec![row(Some("Codex"), "codex-acp", Some("gpt"), output(3))])))));
+
+        let rows = model.rows(&profiles(&["Claude", "Work", "Codex"]));
+        let labels: Vec<(usize, RowLabel, String)> = rows.iter().map(|row| (row.host, row.label.clone(), row.figures.output.clone())).collect();
+        let label = |profile: &str, agent: &str, model: &str| RowLabel::Row {
+            profile: profile.into(),
+            no_current_profile: false,
+            agent: agent.into(),
+            model: model.into(),
+        };
+        assert_eq!(
+            labels,
+            [
+                (0, label("No profile", "Unknown agent", "m"), "2".to_string()),
+                (0, label("Claude", "Claude Code", "opus"), "11".to_string()),
+                (0, label("Work", "codex-acp", "Unknown model"), "5".to_string()),
+                (0, RowLabel::More { rows: 3 }, "7".to_string()),
+                (1, label("Codex", "codex-acp", "gpt"), "3".to_string()),
+            ]
+        );
+        assert_eq!(model.hosts()[1].name, "A8");
+    }
+
+    #[test]
+    fn the_sum_covers_the_hosts_that_answered_and_keeps_currencies_apart() {
+        let mut model = UsageModel::default();
+        let asked = model.ask(vec![
+            (Host::Local, HostAnswer::Waiting),
+            (ssh("A8"), HostAnswer::Waiting),
+            (ssh("down"), HostAnswer::Offline("ssh: connect to host down: refused".into())),
+            (ssh("old"), HostAnswer::Waiting),
+        ]);
+        let usd = |nano: u64| UsageFigures { cost: BTreeMap::from([("USD".to_string(), nano)]), ..output(1000) };
+        let mut eur = usd(1_250_000_000);
+        eur.cost.insert("EUR".into(), 500_000_000);
+        eur.output = Some(500);
+        model.answer(asked, &Host::Local, HostAnswer::Answered(ledger(vec![row(Some("Claude"), "claude", None, usd(200_000_000))])));
+        model.answer(asked, &ssh("A8"), HostAnswer::Answered(ledger(vec![row(Some("Codex"), "codex", None, eur)])));
+        model.answer(asked, &ssh("old"), HostAnswer::of(Err(UsageError::NotOffered)));
+        assert_eq!(model.hosts()[3].answer, HostAnswer::NoLedger, "an older server keeps no ledger");
+
+        let sum = model.sum();
+        assert_eq!((sum.covered, sum.listed), (2, 4), "the offline host and the one without a ledger don't count");
+        assert_eq!(sum.figures.output, "1,500");
+        assert_eq!(sum.figures.cost, "0.50 EUR, $1.45", "each currency apart, never summed across");
+        assert_eq!(sum.figures.input, ABSENT, "no host reported it");
+
+        let empty = UsageModel::default().sum();
+        assert_eq!((empty.covered, empty.listed, empty.figures.output.as_str()), (0, 0, ABSENT));
+    }
+
+    #[test]
+    fn an_absent_figure_shows_a_dash_and_a_reported_zero_shows_zero() {
+        let figures = UsageFigures {
+            input: Some(1_234_567),
+            turns: Some(0),
+            credits_nano: Some(1_250_000_000),
+            premium_milli: Some(1_500),
+            cost: BTreeMap::from([("USD".to_string(), 1_000_000)]),
+            ..UsageFigures::default()
+        };
+        let shown = shown_figures(&figures);
+        assert_eq!(shown.input, "1,234,567");
+        assert_eq!(shown.turns, "0", "a reported 0 is 0");
+        assert_eq!(shown.output, ABSENT);
+        assert_eq!(shown.cache_read, ABSENT);
+        assert_eq!(shown.credits, "1.25 AI credits");
+        assert_eq!(shown.premium, "1.5");
+        assert_eq!(shown.cost, "<$0.01");
+        assert_eq!(shown_figures(&UsageFigures::default()).cost, ABSENT);
+        assert_eq!((thousands(0), thousands(999), thousands(1_000), thousands(12_345)), ("0".into(), "999".into(), "1,000".into(), "12,345".into()));
+        assert_eq!((thousandths(2_000), thousandths(1_234), thousandths(1_000_010)), ("2".into(), "1.234".into(), "1,000.01".into()));
+    }
+
+    #[test]
+    fn a_name_no_current_profile_has_is_marked() {
+        let mut model = UsageModel::default();
+        let asked = model.ask(vec![(Host::Local, HostAnswer::Waiting)]);
+        let rows = vec![row(Some("Work"), "claude", None, output(1)), row(Some("Claude"), "claude", None, output(1)), row(None, "claude", None, output(1))];
+        model.answer(asked, &Host::Local, HostAnswer::Answered(ledger(rows)));
+        let marks: Vec<(String, bool)> = model
+            .rows(&profiles(&["Claude"]))
+            .into_iter()
+            .filter_map(|row| match row.label {
+                RowLabel::Row { profile, no_current_profile, .. } => Some((profile, no_current_profile)),
+                RowLabel::More { .. } => None,
+            })
+            .collect();
+        assert_eq!(
+            marks,
+            [("No profile".to_string(), false), ("Claude".to_string(), false), ("Work".to_string(), true)],
+            "a session started without a profile names none"
+        );
+    }
+
+    #[test]
+    fn a_late_answer_is_dropped() {
+        let mut model = UsageModel::default();
+        let first = model.ask(vec![(Host::Local, HostAnswer::Waiting), (ssh("A8"), HostAnswer::Waiting)]);
+        model.set_period(Period::Days30);
+        let second = model.ask(vec![(Host::Local, HostAnswer::Waiting), (ssh("A8"), HostAnswer::Waiting)]);
+        assert!(!model.answer(first, &Host::Local, HostAnswer::Answered(ledger(vec![row(None, "a", None, output(1))]))), "the period changed");
+        assert_eq!(model.hosts()[0].answer, HostAnswer::Waiting);
+        assert!(model.answer(second, &Host::Local, HostAnswer::of(Err(UsageError::Failed("no answer in 5 s".into())))));
+        assert_eq!(model.hosts()[0].answer, HostAnswer::Failed("no answer in 5 s".into()));
+        assert!(!model.answer(second, &ssh("elsewhere"), HostAnswer::NoLedger), "a host not listed");
+
+        model.leave();
+        assert!(!model.answer(second, &ssh("A8"), HostAnswer::NoLedger), "the section was left");
+        assert!(model.hosts().is_empty());
+        assert_eq!(model.period(), Period::Days30, "the period is kept");
+    }
+
+    #[test]
+    fn limits_are_shown_as_reported_with_an_expired_window_marked() {
+        let (past, ahead) = (NOW.0 - 60, NOW.0 + 3 * 3_600);
+        let claude = json!({
+            "status": "allowed", "rateLimitType": "five_hour", "utilization": 0.42, "resetsAt": ahead,
+            "unifiedWindows": {
+                "five_hour": {"utilization": 0.42, "resetsAt": ahead, "status": "allowed"},
+                "seven_day": {"utilization": 0.81, "resetsAt": past, "status": "allowed_warning"},
+            },
+        });
+        let codex = json!({
+            "primary": {"used_percent": 100.0, "window_minutes": 300, "resets_at": ahead},
+            "credits": {"has_credits": true, "unlimited": false, "balance": 12.5},
+        });
+        let mut titled = row(Some("Claude"), "claude-acp", None, output(1));
+        titled.title = Some("Claude Code".into());
+        let reported = |profile: &str, agent: &str, source: &str, value: serde_json::Value| UsageLimits {
+            profile: Some(profile.into()),
+            agent: agent.into(),
+            source: source.into(),
+            reported_at: NOW.0 - 7_200,
+            value,
+        };
+        let answered = UsageLedger {
+            rows: vec![titled],
+            limits: vec![
+                reported("Claude", "claude-acp", "claude", claude),
+                reported("Codex", "codex-acp", "codex", codex),
+                reported("New", "next-acp", "next", json!({"share": 1})),
+                reported("Odd", "claude-acp", "claude", json!("not an object")),
+            ],
+            ..UsageLedger::default()
+        };
+        let mut model = UsageModel::default();
+        let asked = model.ask(vec![(Host::Local, HostAnswer::Waiting), (ssh("A8"), HostAnswer::Waiting)]);
+        model.answer(asked, &Host::Local, HostAnswer::Answered(answered));
+
+        let limits = model.limits(NOW);
+        assert_eq!(limits.len(), 4, "only the host that answered");
+        assert_eq!((limits[0].profile.as_str(), limits[0].agent.as_str()), ("Claude", "Claude Code"));
+        assert_eq!(limits[0].reported_at, EpochSeconds(NOW.0 - 7_200), "with the time of the report");
+        let LimitsRead::Read { windows, balance } = &limits[0].read else { panic!("{:?}", limits[0].read) };
+        let read: Vec<(&str, Option<u64>, bool)> =
+            windows.iter().map(|shown| (shown.window.name.0.as_str(), shown.window.used.map(|used| used.percent()), shown.expired)).collect();
+        assert_eq!(read, [("five_hour", Some(42), false), ("seven_day", Some(81), true)], "as reported, the past reset marked");
+        assert_eq!(windows[1].window.status, WindowStatus::Warning);
+        assert_eq!(*balance, None);
+
+        let LimitsRead::Read { windows, balance } = &limits[1].read else { panic!("{:?}", limits[1].read) };
+        assert_eq!((windows.len(), windows[0].window.status.clone(), windows[0].expired), (1, WindowStatus::Rejected, false));
+        assert_eq!(balance.as_deref(), Some("12.5"), "Codex's balance when it is a number");
+        assert_eq!(limits[1].agent, "codex-acp");
+
+        assert_eq!(limits[2].read, LimitsRead::Unread { source: "next".into() }, "a source this build doesn't know");
+        assert_eq!(limits[3].read, LimitsRead::Unread { source: "claude".into() });
+    }
+}
