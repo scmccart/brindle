@@ -2,9 +2,9 @@
 
 ## Context
 
-See proposal.md, "Why". The state as of `origin/main` at `09a38877` (re-read in task 1.1 after `agents-air-codex` and `agents-usage-codex` merge):
+See proposal.md, "Why". The state as of `origin/main` at `09a38877`, re-read in task 1.1 at `4354450f` (after `agents-air-codex`, `agents-usage-codex`, `agents-usage-copilot`, `agents-form-elicitation`, `agents-usage-ledger` and `agents-reducer-phase-flags` merged):
 
-- `ChatModel` (`src/agent/model/mod.rs`) has 61 private fields. Its 26 child modules are `impl ChatModel` blocks plus free functions; as children of `model/` they reach every field (`agents-module-structure` decision 21).
+- `ChatModel` (`src/agent/model/mod.rs`) has 67 private fields: the 61 counted at `09a38877`, `commentary_steps` (`agents-air-codex`), and `drafts`, `previews`, `reply_refusals`, `agent_turn` and `agent_turn_end` (`agents-form-elicitation`). `agents-usage-codex`, `agents-usage-copilot`, `agents-usage-ledger` and `agents-reducer-phase-flags` added none. Its 27 child modules (`question.rs`, from `agents-form-elicitation`, is the new one, and already in `PURE_MODULES`) are `impl ChatModel` blocks plus free functions; as children of `model/` they reach every field (`agents-module-structure` decision 21).
 - Who touches which field, from a count of `self.<field>` in each module's production code (test modules left out):
 
 | Field(s) | Read in | Written in |
@@ -22,6 +22,9 @@ See proposal.md, "Why". The state as of `origin/main` at `09a38877` (re-read in 
 | `attached`, `next_draft`, `sending` | `attach.rs`, `ledger.rs`, `phase.rs` | `attach.rs`, `ledger.rs` (a sent prompt takes them), `phase.rs` |
 | `refusal` | `mod`, `dump` | nine modules |
 | `choosing` (`Choosing`, with `pub(super)` fields) | `choosing`, `ledger`, `mod`, `recovery` | `choosing.rs`, `mod.rs` (`finish`), `ledger.rs` |
+| `commentary_steps` (added by `agents-air-codex`) | `blocks.rs` (the step groups, a commentary's draw), `dump.rs` | `blocks.rs` (`take_steps`, `refresh_steps_but`) |
+| `agent_turn`, `agent_turn_end` (added by `agents-form-elicitation`) | `attention` (`working_row`, `activity`), `queue`, `dump`, `mod` (`turn_running`) | `change.rs` (`absorb`, from the `SessionCopy`) only |
+| `drafts`, `previews`, `reply_refusals` (added by `agents-form-elicitation`) | `question.rs` only | `question.rs` only (`follow_drafts` drops all three together for a question no longer waiting) |
 
 - Five model files are missing from `tests/architecture.rs`'s `PURE_MODULES` and from `functional-core-imperative-shell.md`'s "Whole pure modules" table: `change.rs`, `facts.rs`, `steps.rs`, `notices.rs` and `harness.rs`. `the_pure_modules_read_nothing_ambient` doesn't walk them today.
 - `agents-absorb-cost`'s protocol is the one cross-cutting flow: `copy_changes` (first half, under `AgentShared`'s lock, reads the list to size copies), `absorb` (second half: applies entry copies, then the `SessionCopy`, slot, lists, plans and window, then `finish`), `draw(Due)` (renders marked entries). `life_event` draws first, changes the session, refreshes rows, failures and steps, then `finish`.
@@ -66,10 +69,16 @@ pub(super) struct Session {
     conversation: Option<Conversation>,
     /// The agent's name from the last `Ready` that gave one.
     agent_name: Option<String>,
+    /// The agent's own turn and how it last ended (task 1.1: added by
+    /// `agents-form-elicitation`, mirrored from the transcript as `turn`
+    /// is, and read with it by `turn_running`, the working row and the
+    /// activity; the end must agree with the turn it follows).
+    agent_turn: AgentTurn,
+    agent_turn_end: Option<AgentTurnEnd>,
 }
 ```
 
-with readers for each field and writers named for the event that changes them: `apply(SessionCopy) -> Moved { turn: bool, activity: bool }` (what `absorb` does today with the copy, including the `Ready` name and keeping a missing conversation), `set_link`, `set_life`, `set_phase` (the life events), `set_handle`, `set_slot`, `forget_conversation`. `running(&TurnState)` and `agent_ready` become `Session` methods beside their free forms, which stay for the existing tests. `SessionHandle` moves from `mod.rs` to `phase.rs` beside `Link` and `SessionLife`; `mod.rs` re-exports it so its path doesn't change.
+with readers for each field and writers named for the event that changes them: `apply(SessionCopy) -> Moved { turn: bool, activity: bool }` (what `absorb` does today with the copy, including the `Ready` name, keeping a missing conversation, and the agent's own turn and its end), `set_link`, `set_life`, `set_phase` (the life events), `set_handle`, `set_slot`, `forget_conversation`. `running(&TurnState)` and `agent_ready` become `Session` methods beside their free forms, which stay for the existing tests. `SessionHandle` moves from `mod.rs` to `phase.rs` beside `Link` and `SessionLife`; `mod.rs` re-exports it so its path doesn't change.
 
 Concern methods that read the facts take `&Session`; the free functions that already take parts (`queue_row(slot, phase, life)`, `prompt_status`, `shown_suggestion`, `settles_clear`) keep their arguments, so their tests don't move. Only `ChatModel` holds a `&mut Session`, so only it writes the facts.
 
@@ -81,12 +90,13 @@ The rule: a concern becomes a type when two or more of its fields must agree, or
 
 | Type | Module | Fields it takes from `ChatModel` | The invariant it holds |
 |---|---|---|---|
-| `ChatList` | `model/list/mod.rs` (decision 3) | `entries`, `rendered`, `render_failed`, `stats`, `blocks`, `toggled`, `auto_open`, `steps`, `step_heads`, `steps_live`, `steps_toggled`, `texts`, `facts`, `undrawn`, `drawn_tail`, `rows`, `fetched` | every per-entry map holds only held ids (a trim, a reset and a new log drop them together); `rendered`, `texts`, `facts` and `blocks` follow `entries` through `undrawn` (`agents-absorb-cost` decisions 3, 4, 7); `fetched` holds only rows that are `Loading` |
+| `ChatList` | `model/list/mod.rs` (decision 3) | `entries`, `rendered`, `render_failed`, `stats`, `blocks`, `toggled`, `auto_open`, `steps`, `step_heads`, `steps_live`, `commentary_steps` (task 1.1: the commentary drawn as steps, which the step groups take and refresh with `steps`), `steps_toggled`, `texts`, `facts`, `undrawn`, `drawn_tail`, `rows`, `fetched` | every per-entry map holds only held ids (a trim, a reset and a new log drop them together); `rendered`, `texts`, `facts` and `blocks` follow `entries` through `undrawn` (`agents-absorb-cost` decisions 3, 4, 7); `fetched` holds only rows that are `Loading` |
 | `Ledger` | `ledger.rs` | `pending`, `uncertain` | each request id is answered once; a reset drops fetches; an uncertain prompt is settled exactly once (by the replay, or by `nothing_will_replay`) |
 | `Pages` | `paging.rs` | `window`, `paging` (the `Paging` enum stays, as the struct's `before`) | the paging count follows the window; `Earlier::Loading` is derived from the ledger, never stored (`agents-client-state-fixes` decision 7) |
 | `Login` | `login.rs` | `command`, `login_note`, `terminal_login` | the note and the terminal login are forgotten together when the agent no longer needs a login (`finish`) |
 | `Choosing` | `choosing.rs` | (already a type) | its `pub(super)` fields `started`, `launch` and `note` become private behind `conversation_started()`, `take_launch(&Session, replayed, running)` and `set_note`; `finish`'s choosing block moves into `take_launch` |
 | `Outbox` | `attach.rs` | `attached`, `next_draft`, `sending` | each `DraftKey` is given once; a send in progress holds the prompt's attachments until its uploads end or fail; a sent prompt takes them |
+| `Questions` (task 1.1) | `question.rs` | `drafts`, `previews`, `reply_refusals` (added by `agents-form-elicitation`) | a question's previews and its refusal exist only beside its draft, and all three follow the waiting questions together (`follow`): one that got its outcome or went with a trim takes all three |
 
 What stays on `ChatModel`, and why:
 - `early` (`Early`): already one enum with its invariant (`agents-client-state-fixes` decision 3); a wrapper would add nothing (`types R12`).
@@ -95,6 +105,8 @@ What stays on `ChatModel`, and why:
 - `attention.rs`, `recovery.rs`, `queue.rs`, `dump.rs`, `failure.rs`, `suggestion.rs`, `usage.rs`, `limits.rs`, `options.rs`, `mention.rs`, `startup.rs`, `notices.rs`, `sheet.rs`, `plan.rs`: functions over shared facts and the types above; they stay `impl ChatModel` methods, reading through `self.session`, `self.list` and the others' readers.
 
 The other concerns reach a type only through its methods: `choosing.rs`, `login.rs`, `paging.rs` and `attach.rs` call `self.ledger.sent(id, Sent::…)`, `self.ledger.take(id)` and `self.ledger.holds(|sent| …)` instead of the map; `attach.rs` marks a user entry through `self.list.mark_changed(id)`; `sheet.rs` steps over `self.list.entries()`; `ledger::taken` reads `self.list.entries()`, `self.pages.window()` and `self.session.slot()`.
+
+Placing the fields task 1.1 found, by the rule above: `commentary_steps` joins `ChatList` (per-entry, refreshed with the step groups and dropped with them); `agent_turn` and `agent_turn_end` join `Session` (a mirrored fact like `turn`, written only by `apply`, the end agreeing with the turn it follows); `drafts`, `previews` and `reply_refusals` are three per-entry maps that must agree, so they become the `Questions` type in `question.rs` (tasks 7.3 and 7.4) rather than `ChatList` fields, since only `question.rs` reads them and they follow the waiting questions, not every held entry.
 
 `ChatModel`'s public methods, `Absorbed`, `ChangeCopy`, `Copied` and every `pub use` keep their names and paths, so nothing outside `model/` changes except where a test names a field.
 
