@@ -274,19 +274,25 @@ A question entry SHALL hold the form's message, its fields with their kinds, bou
 - **THEN** the question names no tool call
 
 ### Requirement: Custom answer fields
-A text field that carries AIR's custom-answer mark (`_meta.jetbrains.air.customAnswer`, or the root `_askUserQuestionCustomAnswer`) naming a single-select or multi-select field of the same form SHALL be recorded as that select's "Other" answer, keeping its own key and title. A submit SHALL send its typed text under its own key. A single-select's pick submitted with custom text SHALL be accepted, the text then a note beside the pick, and SHALL be sent as both keys. A mark naming no select of the form SHALL leave the field an ordinary text field.
+A text field that carries AIR's custom-answer mark (`_meta.jetbrains.air.customAnswer`, or the root `_askUserQuestionCustomAnswer`) naming a single-select or multi-select field of the same form SHALL be recorded as that select's "Other" answer, keeping its own key and title. A mark naming no select of the form SHALL leave the field an ordinary text field.
+
+#### Scenario: A mark naming nothing
+- **WHEN** a text field is marked as the custom answer of `question_5`, which the form doesn't hold
+- **THEN** the question records it as an ordinary text field
+
+### Requirement: An "Other" answer is sent under its own key
+A submit SHALL send a select's "Other" answer as its typed text under the custom field's own key.
 
 #### Scenario: Claude's "Other"
 - **WHEN** the agent asks a form with single-select `question_0` and text field `question_0_custom` marked as `question_0`'s custom answer, and the client submits `Redis` as the "Other" answer
 - **THEN** the agent receives content `{"question_0_custom":"Redis"}` with no `question_0`
 
+### Requirement: A note beside a single-select's pick
+A single-select's pick submitted with custom text SHALL be accepted, the text then a note beside the pick, and SHALL be sent under both keys.
+
 #### Scenario: A note beside a pick
 - **WHEN** the agent asks a form with single-select `question_0` offering `Postgres`, with `question_0_custom` marked as its custom answer, and the client submits `{"question_0":"Postgres","question_0_custom":"only for tests"}`
 - **THEN** the submit is accepted, the agent receives that content, and the summary reads `Postgres (note: only for tests)`
-
-#### Scenario: A mark naming nothing
-- **WHEN** a text field is marked as the custom answer of `question_5`, which the form doesn't hold
-- **THEN** the question records it as an ordinary text field
 
 ### Requirement: Custom answer marks in either shape
 A custom-answer mark that is an object SHALL name its select by its `questionId`. A mark that is `true` SHALL name the select given by the same field's `_meta.codex.questionId`. A `true` with no `_meta.codex.questionId`, and a mark of any other shape, SHALL name nothing.
