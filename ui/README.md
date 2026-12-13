@@ -194,7 +194,8 @@ rule, not a convenience.
       `Badge::icon(Icon::TriangleAlert, color)` is an icon alone (16px, a
       2px stroke) in that colour, with no box, and isn't cut. Either takes a
       `tooltip(text)`. `Badge::outline(label)` is the reference's outline
-      badge in the tokens' colours (`border-border text-foreground`), and a
+      badge (Vega's `h-5 px-2 py-0.5 rounded-4xl`, a pill) in the tokens'
+      colours (`border-border text-foreground`), and a
       badge is an element of its own where no trigger or header places it
       (a table cell).
     - `Separator` (`Separator::horizontal()` / `vertical()`): a one-pixel
@@ -216,7 +217,9 @@ rule, not a convenience.
       optional `edge_bar` (an `EdgeBar`, as a tab trigger's) along its
       bottom edge, above the line, and an optional `badge` after the title
       (cut as on a tab trigger; the actions then keep to the end through an
-      auto margin). The slot's
+      auto margin). `description(CardDescription::new(text))` puts
+      shadcn's muted `text-sm` description under that row, wrapping, and
+      the header grows to hold it. The slot's
       text colour is the muted one, which a `Button` takes only when given
       it (`text_color`), since a button sets its own. It is a stateful element, so the owner gives it handlers
       (a press, `on_context_menu`); `Card::on_header_bounds` reports where it
@@ -1223,7 +1226,8 @@ content below it. The differences, mostly what a terminal pane needs:
   cells and a shadow would fall on the neighbour.
 - **Compact and flush.** shadcn's card is `py-6 gap-6` with `px-6`
   sections; here the content has no padding at all and the header is one
-  28px `text-xs` row (`pl-2.5 pr-0.5 gap-1.5`). Reason: the content is a
+  28px `text-xs` row (`pl-2.5 pr-0.5 gap-1.5`), with a description, when
+  given, under it (`pr-2.5 pb-2.5` round it). Reason: the content is a
   terminal, whose own padding is the inset.
 - **The header always has a border line under it.** shadcn draws one only
   with `.border-b` on the header. Reason: the header and a terminal's
@@ -1232,10 +1236,6 @@ content below it. The differences, mostly what a terminal pane needs:
   `CardHeader` property, laid out with plain truncation (one line,
   ellipsis), and the content is the card's children (`CardContent` for
   shadcn's padded content). Missing features nothing needs yet.
-- **`CardDescription` is in the content.** shadcn's sits under the title
-  in `CardHeader`; here the header is one compact row (above), so the
-  description (muted `text-sm`) is the first part of the card's
-  `CardContent`. Reason: the compact header, which a terminal pane needs.
 - **A leading adornment** (an addition): before the title, a status dot.
 - **An edge bar** (an addition): `CardHeader::edge_bar`, the tab trigger's
   `EdgeBar` along the header's bottom edge, above its line, taking no room.

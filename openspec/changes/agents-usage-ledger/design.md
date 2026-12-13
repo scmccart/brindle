@@ -234,7 +234,7 @@ The section composes existing `brindle-ui` components, with one gap: a table for
 
 `src/settings_dialog/usage.rs` sets no styling (`design R5`) and joins the compose-only check in `tests/architecture.rs` (`agent_views_compose_only`'s list, renamed or extended in the same change). `Table` starts `//! Gap: G30` naming this change (`design R6`), and takes `a11y::Semantic` table semantics (`design R9`).
 
-As built: `Table` is `brindle_ui::table::Table` (the module isn't re-exported, since `Response` already names a `Table`), read as roles `Table`, `Row`, `ColumnHeader` and `Cell` with row and column counts and indexes (`a11y::TablePlace`), its caption the table's description. Two reference parts `brindle-ui` lacked came with it: `CardDescription` (placed in `CardContent`, the header being one compact row, a deviation `ui/README.md` lists) and `Badge::outline` (drawn in the tokens' border and foreground, since a view can't set the colour).
+As built: `Table` is `brindle_ui::table::Table` (the module isn't re-exported, since `Response` already names a `Table`), read as roles `Table`, `Row`, `ColumnHeader` and `Cell` with row and column counts and indexes (`a11y::TablePlace`), its caption the table's description. Two reference parts `brindle-ui` lacked came with it: `CardDescription`, set in the header under the title as in shadcn's anatomy (`CardHeader::description`; the header grows from its one compact row to hold it), and `Badge::outline`, Vega's outline badge (`h-5 px-2 py-0.5 rounded-4xl`, the tokens' border and foreground, since a view can't set the colour).
 
 ### 15. Tests in the layers `testing` names
 

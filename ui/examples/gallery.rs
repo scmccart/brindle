@@ -1967,6 +1967,11 @@ impl Gallery {
         let square = sized(Card::new("card-plain")).child(
             recorded(div().size_full().bg(rgb(CARD_SQUARE)), "card:plain:content", records).size_full(),
         );
+        let described = Card::new("card-described").w(px(CARD_DEMO_WIDTH)).header(
+            CardHeader::new("card-described-header")
+                .title("A titled card")
+                .description(brindle_ui::CardDescription::new("Its description, under the title, wraps.")),
+        );
         let ring_off = sized(Card::new("card-ring-off")).child(body("Ring off"));
         let ring_on = sized(Card::new("card-ring-on")).ring(true).child(body("Ring on"));
         let row = |name: &'static str| div().flex().items_start().gap_4().child(label(name, cx));
@@ -1988,6 +1993,7 @@ impl Gallery {
                 ),
             )
             .child(row("No header").child(recorded(square, "card:plain", records)))
+            .child(row("Description").child(described))
             .child(
                 row("Ring")
                     .child(recorded(ring_off, "card:ring-off", records))

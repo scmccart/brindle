@@ -143,48 +143,45 @@ impl SettingsDialog {
         let several = usage.hosts().len() > 1;
 
         let hosts = usage.hosts().iter().enumerate().map(|(ix, host)| {
-            let content = CardContent::new()
-                .child(CardDescription::new(
-                    "Brindle's count of the conversations it started on this host. Days are UTC days.",
-                ))
-                .children(host_parts(ix, &host.answer, &rows, &columns));
+            let content = CardContent::new().children(host_parts(ix, &host.answer, &rows, &columns));
             Card::new(("usage-host", ix))
                 .flex_none()
-                .header(CardHeader::new(("usage-host-header", ix)).title(host.name.clone()))
+                .header(CardHeader::new(("usage-host-header", ix)).title(host.name.clone()).description(
+                    CardDescription::new("Brindle's count of the conversations it started on this host. Days are UTC days."),
+                ))
                 .child(content)
         });
 
         let sum_card = Card::new("usage-sum")
             .flex_none()
-            .header(CardHeader::new("usage-sum-header").title("All hosts"))
-            .child(
-                CardContent::new()
-                    .child(CardDescription::new(format!(
-                        "The sum of the {} of {} hosts listed that answered.",
-                        sum.covered, sum.listed
-                    )))
-                    .when(sum.covered > 0, |d| {
-                        d.child(
-                            Table::new("usage-sum-table", "All hosts")
-                                .header(TableHeader::new().row(head_row(&columns)))
-                                .footer(TableFooter::new().row(figures_row(
-                                    "sum",
-                                    TableCell::new("Sum"),
-                                    String::new(),
-                                    &sum.figures,
-                                    &columns,
-                                ))),
-                        )
-                    }),
-            );
+            .header(CardHeader::new("usage-sum-header").title("All hosts").description(CardDescription::new(format!(
+                "The sum of the {} of {} hosts listed that answered.",
+                sum.covered, sum.listed
+            ))))
+            // Nothing under the description while no host has answered.
+            .when(sum.covered > 0, |card| {
+                card.child(
+                    CardContent::new().child(
+                        Table::new("usage-sum-table", "All hosts")
+                            .header(TableHeader::new().row(head_row(&columns)))
+                            .footer(TableFooter::new().row(figures_row(
+                                "sum",
+                                TableCell::new("Sum"),
+                                String::new(),
+                                &sum.figures,
+                                &columns,
+                            ))),
+                    ),
+                )
+            });
 
         let limits = usage.limits(now);
         let limits_card = (!limits.is_empty()).then(|| {
-            Card::new("usage-limits").flex_none().header(CardHeader::new("usage-limits-header").title("Reported by the agents")).child(
+            let header = CardHeader::new("usage-limits-header").title("Reported by the agents").description(
+                CardDescription::new("Each profile's last reported limits, as its agent sent them, with when it sent them."),
+            );
+            Card::new("usage-limits").flex_none().header(header).child(
                 CardContent::new()
-                    .child(CardDescription::new(
-                        "Each profile's last reported limits, as its agent sent them, with when it sent them.",
-                    ))
                     .children(limits.iter().enumerate().flat_map(|(ix, shown)| {
                         let host = several.then(|| usage.hosts()[shown.host].name.as_str());
                         limit_items(ix, shown, host, now)

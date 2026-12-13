@@ -6,8 +6,10 @@
 //! title ([`CardHeader::badge`](crate::CardHeader::badge)). An icon badge
 //! ([`Badge::icon`]) is the icon alone in that colour, with no border, and
 //! either kind can carry a tooltip. [`Badge::outline`] is the reference's
-//! outline badge in the tokens' colours (`border-border text-foreground`),
-//! and a badge drawn on its own (a table cell's) is an element.
+//! outline badge (Vega's `cn-badge cn-badge-variant-outline`: `h-5 px-2
+//! py-0.5 rounded-4xl`, `text-xs font-medium`, `border-border
+//! text-foreground`), and a badge drawn on its own (a table cell's) is an
+//! element.
 //!
 //! Beside a title it gives way in two steps: the title is cut first, down
 //! to its first [`TITLE_KEEPS`] characters, and only then is a label badge
@@ -108,14 +110,16 @@ impl Badge {
             BadgeContent::Label(label) => {
                 let mut element = div();
                 element.style().flex_shrink = Some(BADGE_SHRINK);
+                let element = element.flex().min_w_0().overflow_hidden().items_center();
+                let element = match color {
+                    // The reference's outline badge: `h-5 px-2 py-0.5
+                    // rounded-4xl` (a pill).
+                    None => element.h(rems(1.25)).px(rems(0.5)).py(rems(0.125)).rounded_full(),
+                    // The compact badge beside a title, which keeps a 28px
+                    // header and a 30px face from growing.
+                    Some(_) => element.px(rems(0.375)).py(px(1.)).rounded(t.radius_md()),
+                };
                 element
-                    .flex()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .items_center()
-                    .px(rems(0.375))
-                    .py(px(1.))
-                    .rounded(t.radius_md())
                     .border_1()
                     .border_color(border)
                     .text_color(text)
