@@ -64,7 +64,7 @@ Before starting:
 
 ## 7. Integration
 
-- [ ] 7.1 Run `cargo test --workspace`, `cargo clippy --locked --workspace --all-targets -- -D warnings` and `openspec validate agents-form-elicitation --strict`, and verify each passes.
+- [x] 7.1 Run `cargo test --workspace`, `cargo clippy --locked --workspace --all-targets -- -D warnings` and `openspec validate agents-form-elicitation --strict`, and verify each passes.
 
 ## Workflow follow-up
 
