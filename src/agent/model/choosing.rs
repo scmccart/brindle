@@ -153,12 +153,13 @@ impl ChatModel {
     /// or another listed one: the conversation it knew is no longer its
     /// own, so nothing continues it or titles the zone.
     pub fn forget_conversation(&mut self) {
-        self.conversation = None;
+        self.session.forget_conversation();
     }
 
     /// Whether the agent is choosing on an open session.
     pub fn is_choosing(&self) -> bool {
-        matches!(self.phase, AgentPhase::Live(AgentState::Choosing { .. })) && self.life == SessionLife::Open
+        matches!(self.session.phase(), AgentPhase::Live(AgentState::Choosing { .. }))
+            && self.session.life() == SessionLife::Open
     }
 
     /// Whether the session was started to choose and no conversation has
@@ -178,7 +179,7 @@ impl ChatModel {
     /// choice, else a list's (none to continue, a refusal), else the
     /// screen's own.
     pub fn choosing_reason(&self) -> String {
-        match &self.phase {
+        match self.session.phase() {
             AgentPhase::Live(AgentState::Choosing { message: Some(message) }) => message.clone(),
             AgentPhase::Live(_) | AgentPhase::Connecting | AgentPhase::NotStarted(_) | AgentPhase::Lost { .. } | AgentPhase::Broken { .. } => {
                 self.choosing.note.clone().unwrap_or_else(|| CHOOSING.into())
@@ -199,11 +200,11 @@ impl ChatModel {
         match offer {
             Offer::Restart | Offer::Respawn { .. } => [vec![ZoneChoice::Continue], list(self.choosing.unlisted)].concat(),
             // An agent that never started keeps its own reason, alone.
-            Offer::None(NoOffer::NoConversation) if matches!(self.phase, AgentPhase::NotStarted(_)) => Vec::new(),
+            Offer::None(NoOffer::NoConversation) if matches!(self.session.phase(), AgentPhase::NotStarted(_)) => Vec::new(),
             Offer::None(NoOffer::NoConversation | NoOffer::NotOffered) => list(self.choosing.unlisted),
             Offer::None(NoOffer::ProfileGone { .. }) => Vec::new(),
             // A choosing session that ended is stopped too.
-            Offer::None(NoOffer::NotEnded) if matches!(self.phase, AgentPhase::Live(AgentState::Choosing { .. })) => {
+            Offer::None(NoOffer::NotEnded) if matches!(self.session.phase(), AgentPhase::Live(AgentState::Choosing { .. })) => {
                 list(self.choosing.unlisted)
             }
             Offer::None(NoOffer::NotEnded) => Vec::new(),
@@ -215,8 +216,8 @@ impl ChatModel {
     #[cfg(test)]
     pub fn can_choose(&self) -> bool {
         self.is_choosing()
-            && self.link == Link::Up
-            && self.handle == SessionHandle::Running
+            && self.session.link() == Link::Up
+            && self.session.handle() == SessionHandle::Running
             && !self.pending.values().any(|sent| *sent == Sent::Choose)
     }
 
@@ -225,11 +226,11 @@ impl ChatModel {
     pub fn choose(&mut self) -> Choose {
         let why = if !self.is_choosing() {
             NOT_CHOOSING
-        } else if self.link == Link::Reconnecting {
+        } else if self.session.link() == Link::Reconnecting {
             CHOICE_LINK_DOWN
         } else if self.pending.values().any(|sent| *sent == Sent::Choose) {
             CHOICE_PENDING
-        } else if self.handle == SessionHandle::Starting {
+        } else if self.session.handle() == SessionHandle::Starting {
             STARTING
         } else {
             self.choosing.note = None;
@@ -250,8 +251,8 @@ impl ChatModel {
     /// on a link that is up.
     #[cfg(test)]
     pub fn can_list(&self) -> bool {
-        let live = matches!(self.phase, AgentPhase::Live(AgentState::Ready { .. } | AgentState::Choosing { .. }));
-        live && self.life == SessionLife::Open && self.link == Link::Up
+        let live = matches!(self.session.phase(), AgentPhase::Live(AgentState::Ready { .. } | AgentState::Choosing { .. }));
+        live && self.session.life() == SessionLife::Open && self.session.link() == Link::Up
     }
 
     /// `AGENT_CONVERSATIONS` answered the list `request` with `page`.
@@ -294,8 +295,8 @@ impl ChatModel {
     /// What the conversations plans see the zone's agent do (OpenSpec
     /// change `agents-session-list` decisions 3 and 5).
     pub fn zone_run(&self) -> ZoneRun {
-        match &self.phase {
-            AgentPhase::Live(AgentState::Ready { .. }) => match (self.life, self.link) {
+        match self.session.phase() {
+            AgentPhase::Live(AgentState::Ready { .. }) => match (self.session.life(), self.session.link()) {
                 (SessionLife::Open, Link::Up) => ZoneRun::Ready,
                 (SessionLife::Open, Link::Reconnecting) => ZoneRun::Busy,
                 (SessionLife::Ended, _) => ZoneRun::Stopped,
@@ -322,10 +323,10 @@ impl ChatModel {
     /// decision 2), since no list can go before. `command` and `endpoint`
     /// are what the alert names.
     pub fn lister_state(&self, command: &str, endpoint: &str) -> ListerState {
-        match &self.phase {
+        match self.session.phase() {
             AgentPhase::Connecting | AgentPhase::Live(AgentState::Starting { .. }) => ListerState::Starting,
-            AgentPhase::Live(AgentState::Choosing { .. } | AgentState::Ready { .. }) if self.life == SessionLife::Open => {
-                match self.handle {
+            AgentPhase::Live(AgentState::Choosing { .. } | AgentState::Ready { .. }) if self.session.life() == SessionLife::Open => {
+                match self.session.handle() {
                     SessionHandle::Starting => ListerState::Starting,
                     SessionHandle::Running => ListerState::Lists,
                 }

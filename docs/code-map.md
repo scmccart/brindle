@@ -857,9 +857,9 @@ Data flows **terminal server session → `Terminal` (model) → `TerminalView` (
     `paging`,
     `attention` (status, the working row, permissions, questions, the agent's own turn, notices),
     `question` (a waiting question's draft, problems, values and preview, and an answered one's summary),
-    `dump` and `options` (slash commands, session options, the completion list), with the shared test helpers in the test-only `harness.rs`) holds the zone's copy of the entries as `Block`s, the phase (`AgentPhase`),
-    `Link`,
-    `SessionLife`, the queue row (`QueueRow` from the server's slot) and the request ledger, and decides everything: `submit`,
+    `dump` and `options` (slash commands, session options, the completion list), with the shared test helpers in the test-only `harness.rs`) holds the zone's copy of the entries as `Block`s,
+    the session's facts as one `Session` (`phase.rs`, OpenSpec change `agents-model-state-ownership` decision 1: the phase (`AgentPhase`), `Link`, `SessionLife`, `SessionHandle`, the turn, the activity, the slot, the conversation, the agent's name, and the agent's own turn and its end), which the concerns read through its readers and only `ChatModel` writes, through the writers named for their events (`apply` with an absorb's `SessionCopy`, `set_phase`, `set_link`, `set_life`, `set_handle`, `set_slot`, `forget_conversation`, `start_over` for a respawn),
+    the queue row (`QueueRow` from the server's slot) and the request ledger, and decides everything: `submit`,
     `unqueue`,
     `resend`,
     `cancel`,
@@ -913,7 +913,7 @@ Data flows **terminal server session → `Terminal` (model) → `TerminalView` (
     `attention.rs`'s `activity()` (the dump's `activity`, and `shown_status`'s input) reads `blocked` while a question waits, even after its turn ended, and `blocked_body` names the notice from the newest ask, a question's or a permission's;
     `question_holds_prompts`, `prompt_placeholder` and `queue_waits_for` say whether a prompt now waits for the answer (decision 10), only while a turn runs, and the view sets the prompt's placeholder and the queue row's `queued · until the question is answered` from them;
     the dump prints a waiting question's `--- card`, `--- field` and `--- preview` lines, and an answered one's `--- summary` lines, a secret field's value never shown.
-    **The agent's own turn (decision 14):** `ChatModel.agent_turn` follows the transcript's `AgentTurn`, and `agent_turn_end` remembers how its last one ended (`AgentTurnEnd::{Done, Stopped}`, from `Running` or `Stopping` to `Idle`), so `activity()` reads `working` while it runs and `done` or `idle` after;
+    **The agent's own turn (decision 14):** the model's `Session` follows the transcript's `AgentTurn` (`agent_turn()`), and `agent_turn_end()` remembers how its last one ended (`AgentTurnEnd::{Done, Stopped}`, from `Running` or `Stopping` to `Idle`), so `activity()` reads `working` while it runs and `done` or `idle` after;
     `turn_running()` (Brindle's turn or the agent's) drives the prompt status, the auto-open rule and the zone's motion, `cancel()` offers the stop while it is `Running`, and `AgentShared` marks its events `status_from`, so a replayed one notifies nothing;
     the dump adds `--- agent-turn state=running|stopping` after the `--- agent` line while it runs.
     **Permission rows:** the model orders the buttons reject kinds first,
@@ -942,7 +942,7 @@ Data flows **terminal server session → `Terminal` (model) → `TerminalView` (
     the width rule, OpenSpec change `agents-markdown-layout-fixes`: every part of an agent message fills the conversation's row, so the parts line up into one bubble with straight edges, while a user message fits its text up to four fifths of the row) and a thought's blocks as one `Response` in `Reasoning`, with the terminal's family as the code font, `link_modifiers(ctrl)`, its code blocks' copy buttons writing the clipboard, and `on_link` → `AgentView::press_link`: `link_press` (the gesture, then `link_action` on `plan_here`) and `link_step` decide, and the view opens (`links::open_reporting`, a failure emitted as `LinkFailed`), emits `LinkFailed` with `failure_text` for a refusal, or emits `ConfirmLink { uri, back }` for the window's link confirmation (see `workspace.rs`).
     It redraws on a modifiers change so a still pointer's hand follows ctrl.
   - **Continuing a conversation (OpenSpec change `agents-session-recovery`, section 4):** an agent that exits or is lost with its holder (`AgentState::Lost`, reason `DisabledWhy::HolderLost`, dump word `holder-lost`) leaves its session open when the server keeps it for a continue (no `EXIT`), so the zone stays `SessionLife::Open`.
-    `ChatModel` keeps the last `Event::Conversation` it saw (`conversation`, kept while a new session's transcript has none yet).
+    `ChatModel` keeps the last `Event::Conversation` it saw (its `Session`'s `conversation()`, kept while a new session's transcript has none yet).
     The pure `continue_offer(phase, life, conversation, profile) -> Offer::{Restart, Respawn { conversation }, None(NoOffer::{NotEnded, NoConversation, NotOffered, ProfileGone { name }})}` decides: `Restart` for `Live(Exited | Lost)` on an open session, `Respawn` when the server no longer has it (`AgentPhase::Lost`, an `EXIT`ed exit, or a respawn that didn't start), each needing a continuable `Continuation` and the profile;
     `NoOffer::text`/`word` and `Offer::word` are the reason line's and the dump's words.
     The profile is found by the name the session was started with (`spawn::continuing_profile`: an agent profile of that name, ignoring case): the zone's own (following renames), or, for a zone attached under a substitute, the listing's `SessionInfo.profile` or the restored tab's missing profile (`Agent::attach`'s `started_with`, `Agent.session_profile`), which a substitute's config doesn't have, so `ProfileFound::Gone`.

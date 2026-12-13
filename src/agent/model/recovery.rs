@@ -123,13 +123,13 @@ pub fn continue_offer(
 impl ChatModel {
     /// The agent's conversation as the zone last knew it.
     pub fn conversation(&self) -> Option<&Conversation> {
-        self.conversation.as_ref()
+        self.session.conversation()
     }
 
     /// What continuing the conversation would do now, with the zone's
     /// agent profile as `profile` ([`continue_offer`]).
     pub fn offer(&self, profile: &ProfileFound) -> Offer {
-        continue_offer(&self.phase, self.life, self.conversation.as_ref(), profile)
+        continue_offer(self.session.phase(), self.session.life(), self.session.conversation(), profile)
     }
 
     /// Whether the zone's session is one a quit leaves for the next launch
@@ -139,7 +139,7 @@ impl ChatModel {
     /// server keeps that session for a continue (`agents-session-recovery`
     /// decision 10: the quit's `DETACH` ends it).
     pub fn keeps_session(&self) -> bool {
-        let phase = match &self.phase {
+        let phase = match self.session.phase() {
             AgentPhase::Connecting
             | AgentPhase::Live(
                 AgentState::Starting { .. }
@@ -156,7 +156,7 @@ impl ChatModel {
             | AgentPhase::Lost { .. }
             | AgentPhase::Broken { .. } => false,
         };
-        phase && self.life == SessionLife::Open
+        phase && self.session.life() == SessionLife::Open
     }
 }
 

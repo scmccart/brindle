@@ -91,15 +91,15 @@ impl ChatModel {
 
     /// The page before the window, when one can be asked for now.
     fn fetch(&self) -> Option<Fetch> {
-        let live = match &self.phase {
+        let live = match self.session.phase() {
             AgentPhase::Live(_) => true,
             AgentPhase::Connecting | AgentPhase::NotStarted(_) | AgentPhase::Lost { .. } | AgentPhase::Broken { .. } => false,
         };
-        let up = match self.link {
+        let up = match self.session.link() {
             Link::Up => true,
             Link::Reconnecting => false,
         };
-        let running = match self.handle {
+        let running = match self.session.handle() {
             SessionHandle::Running => true,
             SessionHandle::Starting => false,
         };

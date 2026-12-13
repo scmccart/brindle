@@ -21,7 +21,7 @@ use crate::agent::transcript::{
 use super::blocks::{Block, BlockBody, ShownPart, Splice, render_entry, tail_splice};
 use super::facts::{Facts, Rows};
 use super::ledger::Sent;
-use super::{Absorbed, AgentPhase, AgentTurnEnd, ChatModel};
+use super::{Absorbed, ChatModel};
 
 /// What the first half copied under the lock: the changes as taken, the
 /// entries that changed, and the session's values when they may have
@@ -72,13 +72,13 @@ pub enum Copied {
 /// The session's values an absorb copies.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionCopy {
-    turn: TurnState,
+    pub(super) turn: TurnState,
     /// The agent's own turn (OpenSpec change `agents-form-elicitation`,
     /// decision 14).
-    agent_turn: AgentTurn,
-    activity: Activity,
-    agent: AgentState,
-    conversation: Option<Conversation>,
+    pub(super) agent_turn: AgentTurn,
+    pub(super) activity: Activity,
+    pub(super) agent: AgentState,
+    pub(super) conversation: Option<Conversation>,
 }
 
 /// How a drawn entry changed since it was drawn (decision 4).
@@ -374,36 +374,16 @@ impl ChatModel {
                 self.undrawn.rows = Rows::All;
             }
         }
-        if let Some(SessionCopy { turn, agent_turn, activity, agent, conversation }) = session {
-            if turn != self.turn {
-                self.undrawn.rows.extend(self.facts.unfinished.iter().copied());
-                // A turn of Brindle's moved on: the agent's own turn's end
-                // no longer says what the zone shows.
-                self.agent_turn_end = None;
-            }
-            self.turn = turn;
-            self.agent_turn_end = match (self.agent_turn, agent_turn) {
-                (AgentTurn::Running, AgentTurn::Idle) => Some(AgentTurnEnd::Done),
-                (AgentTurn::Stopping, AgentTurn::Idle) => Some(AgentTurnEnd::Stopped),
-                (_, AgentTurn::Running | AgentTurn::Stopping) => None,
-                (AgentTurn::Idle, AgentTurn::Idle) => self.agent_turn_end,
-            };
-            self.agent_turn = agent_turn;
-            self.activity = activity;
+        if let Some(copy) = session {
             // A clear the server took ends when the agent settles again,
             // whether or not it cut (`agents-clear-rename`).
-            if self.clear == super::options::ClearProgress::Accepted && super::options::settles_clear(&self.phase, &agent) {
+            if self.clear == super::options::ClearProgress::Accepted
+                && super::options::settles_clear(self.session.phase(), &copy.agent)
+            {
                 self.clear = super::options::ClearProgress::None;
             }
-            match &self.phase {
-                AgentPhase::Connecting | AgentPhase::Live(_) => self.phase = AgentPhase::Live(agent),
-                AgentPhase::NotStarted(_) | AgentPhase::Lost { .. } | AgentPhase::Broken { .. } => {}
-            }
-            if let AgentPhase::Live(AgentState::Ready { name: Some(name), .. }) = &self.phase {
-                self.agent_name = Some(name.clone());
-            }
-            if let Some(conversation) = conversation {
-                self.conversation = Some(conversation);
+            if self.session.apply(copy).turn {
+                self.undrawn.rows.extend(self.facts.unfinished.iter().copied());
             }
         }
         // The cut ends a clear; so does a replay, which says where the
@@ -423,7 +403,7 @@ impl ChatModel {
             if matches!(slot, Slot::Empty) && self.refusal.as_deref() == Some(super::prompt::ALREADY_QUEUED) {
                 self.refusal = None;
             }
-            self.slot = slot;
+            self.session.set_slot(slot);
         }
         if let Some((commands, options)) = lists {
             self.commands = commands;

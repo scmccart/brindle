@@ -16,9 +16,7 @@ use crate::agent::commands::Completion;
 use crate::agent::login::AgentCommand;
 use crate::agent::markdown::Part;
 use crate::agent::shared::StatusFrom;
-use crate::agent::transcript::{
-    Activity, AgentState, AgentTurn, Conversation, Entry, EntryId, SessionOption, Slot, SlashCommand, TurnState, Window,
-};
+use crate::agent::transcript::{AgentState, Entry, EntryId, SessionOption, SlashCommand, TurnState, Window};
 use brindle_term_core::status::State;
 
 use attention::AgentNotice;
@@ -33,6 +31,12 @@ use blocks::render_entry;
 use ledger::Uncertain;
 use notices::Details;
 use paging::Paging;
+use phase::Session;
+// The tests name these through `super::*`, as they did while the model
+// held the session's facts itself.
+#[cfg(test)]
+use crate::agent::transcript::{Activity, AgentTurn, Conversation, Slot};
+#[cfg(test)]
 use phase::SessionLife;
 use prompt::Early;
 
@@ -87,7 +91,7 @@ pub use ledger::{Replied, Sent};
 pub use login::{AfterLogin, CancelLogin, LoginChoice, LoginRow, LoginZoneEnd, MethodChoice, kept_login_choice};
 pub use options::KeyOutcome;
 pub use paging::{Earlier, Fetch};
-pub use phase::{AgentPhase, Link, PromptStatus};
+pub use phase::{AgentPhase, Link, PromptStatus, SessionHandle};
 pub use plan::{PlanParts, Plans, left_out, plan_status};
 pub use prompt::{First, Submit};
 pub use startup::{PendingOption, Start, StepRow, StepState};
@@ -116,14 +120,6 @@ pub type RequestId = u64;
 /// line break, so a long pasted prompt lays out in pieces. Agent messages
 /// are cut at their top-level Markdown blocks instead.
 pub const BLOCK_LIMIT: usize = 4 * 1024;
-
-/// Whether the session's thread has handed the zone the running session
-/// (decision 2): until it has, nothing can be sent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SessionHandle {
-    Starting,
-    Running,
-}
 
 /// What a change to the model asks of the view.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -195,15 +191,9 @@ pub struct ChatModel {
     /// The profile's name, the title until the agent names the
     /// conversation.
     profile: String,
-    /// The agent's own name, from the last `Ready` that gave one: the
-    /// failure texts' (`agent_label`), never the title.
-    agent_name: Option<String>,
-    phase: AgentPhase,
-    link: Link,
-    life: SessionLife,
-    turn: TurnState,
-    activity: Activity,
-    slot: Slot,
+    /// The session's facts the concerns read, which only the model writes
+    /// (OpenSpec change `agents-model-state-ownership`, decision 1).
+    session: Session,
     queue: QueueRow,
     /// The zone's copy of the kept entries, in id order.
     entries: Vec<(EntryId, Entry)>,
@@ -247,9 +237,6 @@ pub struct ChatModel {
     /// The requests on their way, by id: the only record of a fetch in
     /// flight ([`Self::earlier`]).
     pending: BTreeMap<RequestId, Sent>,
-    /// Whether the session's thread handed over the running session
-    /// ([`Self::session_running`]); a respawn starts it over.
-    handle: SessionHandle,
     /// A prompt whose answer was lost with the link, until the reconnect's
     /// replay settles it.
     uncertain: Option<Uncertain>,
@@ -261,9 +248,6 @@ pub struct ChatModel {
     /// The endpoint's note, shown below a restore's: the agent got the SSH
     /// session's environment because the login shell's wasn't read.
     endpoint_note: Option<String>,
-    /// The agent's conversation as the zone last knew it: the transcript's,
-    /// kept while a new session's transcript has none yet.
-    conversation: Option<Conversation>,
     /// The agent profile's command, which a terminal login runs again.
     command: AgentCommand,
     /// Where the session was started, as its host spells it, for the dump.
@@ -355,11 +339,6 @@ pub struct ChatModel {
     /// (decision 11): shown beside its card's buttons until the next press
     /// sends again, dropped with its draft.
     reply_refusals: BTreeMap<EntryId, String>,
-    /// The agent's own turn, as the transcript last had it (decision 14).
-    agent_turn: AgentTurn,
-    /// How the agent's own turn last ended, until a turn starts again:
-    /// what the zone's status shows after it.
-    agent_turn_end: Option<AgentTurnEnd>,
 }
 
 /// How the agent's own turn ended (OpenSpec change
@@ -383,7 +362,7 @@ impl ChatModel {
     /// Whether a turn runs: Brindle's prompt's, or the agent's own
     /// (OpenSpec change `agents-form-elicitation`, decision 14).
     pub(super) fn turn_running(&self) -> bool {
-        running(&self.turn) || !matches!(self.agent_turn, AgentTurn::Idle)
+        self.session.turn_running()
     }
 
     /// A zone of `profile`'s agent, with a launch's `first` prompt (only a
@@ -391,13 +370,7 @@ impl ChatModel {
     pub fn new(profile: impl Into<String>, first: Option<FirstPrompt>) -> Self {
         Self {
             profile: profile.into(),
-            agent_name: None,
-            phase: AgentPhase::Connecting,
-            link: Link::Up,
-            life: SessionLife::Open,
-            turn: TurnState::Idle,
-            activity: Activity::Idle,
-            slot: Slot::Empty,
+            session: Session::new(),
             queue: QueueRow::None,
             entries: Vec::new(),
             rendered: BTreeMap::new(),
@@ -415,13 +388,11 @@ impl ChatModel {
             start: None,
             starting_options: Vec::new(),
             pending: BTreeMap::new(),
-            handle: SessionHandle::Starting,
             uncertain: None,
             refusal: None,
             seen: false,
             note: None,
             endpoint_note: None,
-            conversation: None,
             command: AgentCommand::default(),
             directory: None,
             login_note: None,
@@ -455,15 +426,13 @@ impl ChatModel {
             drafts: BTreeMap::new(),
             previews: BTreeMap::new(),
             reply_refusals: BTreeMap::new(),
-            agent_turn: AgentTurn::Idle,
-            agent_turn_end: None,
         }
     }
 
     /// The predicted next prompt its button shows now
     /// ([`shown_suggestion`]), whole.
     pub fn suggestion(&self) -> Option<&str> {
-        shown_suggestion(&self.turn, &self.phase, &self.queue, self.suggestions, self.suggestion.as_deref())
+        shown_suggestion(self.session.turn(), self.session.phase(), &self.queue, self.suggestions, self.suggestion.as_deref())
     }
 
     /// `[agent] prompt_suggestions` from a config load: `true` when it
@@ -482,7 +451,7 @@ impl ChatModel {
 
     /// What the failure alerts' actions read of the zone now.
     pub(super) fn zone_now(&self) -> ZoneNow {
-        ZoneNow { running: self.turn_running(), ready: suggestion::agent_ready(&self.phase) }
+        ZoneNow { running: self.turn_running(), ready: suggestion::agent_ready(self.session.phase()) }
     }
 
     /// The buttons failure entry `entry`'s alert shows now
@@ -525,24 +494,24 @@ impl ChatModel {
     }
 
     pub fn phase(&self) -> &AgentPhase {
-        &self.phase
+        self.session.phase()
     }
 
     /// The link, which only tests read: the entity's replay end goes through
     /// [`replay_ended`](Self::replay_ended).
     #[cfg(test)]
     pub fn link(&self) -> Link {
-        self.link
+        self.session.link()
     }
 
     #[cfg(test)]
     pub fn life(&self) -> SessionLife {
-        self.life
+        self.session.life()
     }
 
     #[cfg(test)]
     pub fn turn(&self) -> &TurnState {
-        &self.turn
+        self.session.turn()
     }
 
     pub fn blocks(&self) -> &[Block] {
@@ -580,8 +549,8 @@ impl ChatModel {
     /// 5): the title the agent gave the conversation the zone last knew,
     /// else the profile's name. The agent's own name never titles it.
     pub fn title(&self) -> String {
-        self.conversation
-            .as_ref()
+        self.session
+            .conversation()
             .and_then(|conversation| conversation.title.clone())
             .unwrap_or_else(|| self.profile.clone())
     }
@@ -591,7 +560,7 @@ impl ChatModel {
     /// only while the agent is ready, when its conversation takes a title,
     /// and when `title` isn't the conversation's already.
     pub fn retitle(&self, title: &str) -> bool {
-        let ready = match &self.phase {
+        let ready = match self.session.phase() {
             AgentPhase::Live(AgentState::Ready { .. }) => true,
             AgentPhase::Live(
                 AgentState::Starting { .. }
@@ -607,7 +576,7 @@ impl ChatModel {
             | AgentPhase::Lost { .. }
             | AgentPhase::Broken { .. } => false,
         };
-        let Some(conversation) = self.conversation.as_ref().filter(|_| ready) else { return false };
+        let Some(conversation) = self.session.conversation().filter(|_| ready) else { return false };
         conversation.retitle && !title.trim().is_empty() && conversation.title.as_deref() != Some(title)
     }
 
@@ -615,7 +584,7 @@ impl ChatModel {
     /// last `Ready` that gave one (kept after it exits or fails), else the
     /// profile's.
     pub fn agent_label(&self) -> String {
-        self.agent_name.clone().unwrap_or_else(|| self.profile.clone())
+        self.session.agent_name().map_or_else(|| self.profile.clone(), str::to_string)
     }
 
     /// How much the zone has rendered so far.
@@ -634,18 +603,18 @@ impl ChatModel {
         // A search sent before is an earlier session's, whose answer may
         // never come (OpenSpec change `agents-file-mentions`).
         self.mentions.new_session();
-        self.life_event(|model| model.handle = SessionHandle::Running)
+        self.life_event(|model| model.session.set_handle(SessionHandle::Running))
     }
 
     /// The link to the endpoint went down or came back.
     pub fn set_link(&mut self, link: Link) -> Absorbed {
-        self.life_event(|model| model.link = link)
+        self.life_event(|model| model.session.set_link(link))
     }
 
     /// A replay ended: it ends a reconnect, bringing the link back up; a
     /// replay on a link already up (an attach's) changes nothing.
     pub fn replay_ended(&mut self) -> Option<Absorbed> {
-        match self.link {
+        match self.session.link() {
             Link::Reconnecting => Some(self.set_link(Link::Up)),
             Link::Up => None,
         }
@@ -673,7 +642,7 @@ impl ChatModel {
     /// launch's choice.
     fn finish(&mut self, before: Before, splices: Vec<Splice>, status_from: StatusFrom) -> Absorbed {
         let replayed = status_from == StatusFrom::Replay;
-        let running = self.handle == SessionHandle::Running;
+        let running = self.session.handle() == SessionHandle::Running;
         // Before the queue row, which shows a launch's prompt only while it
         // is held.
         let first = self.settle_early(status_from);
@@ -693,7 +662,7 @@ impl ChatModel {
         // The working row's splice comes with the draw (`ChatModel::working`,
         // OpenSpec change `agents-absorb-cost` decision 4).
         // A conversation started: the session is an ordinary one now.
-        if matches!(self.phase, AgentPhase::Live(AgentState::Ready { .. })) {
+        if matches!(self.session.phase(), AgentPhase::Live(AgentState::Ready { .. })) {
             self.choosing.started = false;
             self.choosing.note = None;
         }

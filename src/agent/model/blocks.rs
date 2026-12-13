@@ -1019,8 +1019,9 @@ impl ChatModel {
             Some(WorkingRow::Working | WorkingRow::Agent { .. }) => Live::Working,
             Some(WorkingRow::Stopping) => Live::Stopping,
             None => {
-                let ready = matches!(self.phase, AgentPhase::Live(AgentState::Ready { .. })) && self.life == SessionLife::Open;
-                if ready && matches!(self.turn, TurnState::Blocked) { Live::Working } else { Live::Over }
+                let ready = matches!(self.session.phase(), AgentPhase::Live(AgentState::Ready { .. }))
+                    && self.session.life() == SessionLife::Open;
+                if ready && matches!(self.session.turn(), TurnState::Blocked) { Live::Working } else { Live::Over }
             }
         }
     }

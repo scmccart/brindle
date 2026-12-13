@@ -475,8 +475,8 @@ impl ChatModel {
         if let Some(zone) = zone {
             out.push_str(&format!(" zone={zone}"));
         }
-        out.push_str(&format!(" state={}", state_word(&self.phase)));
-        match &self.phase {
+        out.push_str(&format!(" state={}", state_word(self.session.phase())));
+        match self.session.phase() {
             AgentPhase::Live(
                 AgentState::LoginRequired { message, .. }
                 | AgentState::Failed { message }
@@ -499,23 +499,23 @@ impl ChatModel {
             | AgentPhase::Lost { .. }
             | AgentPhase::Broken { .. } => {}
         }
-        if let AgentPhase::Live(AgentState::Ready { name: Some(name), .. }) = &self.phase {
+        if let AgentPhase::Live(AgentState::Ready { name: Some(name), .. }) = self.session.phase() {
             out.push_str(&format!(" name={name:?}"));
         }
-        let live = matches!(self.phase, AgentPhase::Live(_));
+        let live = matches!(self.session.phase(), AgentPhase::Live(_));
         let activity = if live { status_of(self.activity()).name() } else { "none" };
         let status = self.shown_status().map_or("none", State::name);
-        let link = match self.link {
+        let link = match self.session.link() {
             Link::Up => "up",
             Link::Reconnecting => "reconnecting",
         };
-        let session = match self.life {
+        let session = match self.session.life() {
             SessionLife::Open => "open",
             SessionLife::Ended => "ended",
         };
         out.push_str(&format!(
             " turn={} activity={activity} status={status} link={link} session={session} continue={}",
-            turn_word(&self.turn),
+            turn_word(self.session.turn()),
             offer.word()
         ));
         // `[agent] prompt_suggestions`, only when off (`agents-air-extensions`).
@@ -529,7 +529,7 @@ impl ChatModel {
         out.push('\n');
         // The agent's own turn while it runs (`agents-form-elicitation`,
         // decision 14), so the line above reads as before when it doesn't.
-        match self.agent_turn {
+        match self.session.agent_turn() {
             AgentTurn::Idle => {}
             AgentTurn::Running => out.push_str("--- agent-turn state=running\n"),
             AgentTurn::Stopping => out.push_str("--- agent-turn state=stopping\n"),
@@ -811,7 +811,7 @@ impl ChatModel {
         // With the session's cost (decision 15), and then everything else
         // the agent said of the session (decision 14). The account's limits
         // between them (`agents-usage-claude`, decision 6).
-        if let Some(conversation) = self.conversation.as_ref() {
+        if let Some(conversation) = self.session.conversation() {
             out.push_str(&usage_line(conversation));
             out.push_str(&limits_lines(conversation, now));
             out.push_str(&session_info_line(&conversation.details));

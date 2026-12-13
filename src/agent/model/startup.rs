@@ -347,10 +347,10 @@ impl ChatModel {
     /// The line to log, once, when the start is over (`zone` its number).
     pub fn progress(&mut self, now: Instant, zone: u64) -> Option<String> {
         let start = self.start.as_mut()?;
-        if self.handle == SessionHandle::Running && !start.clearing {
+        if self.session.handle() == SessionHandle::Running && !start.clearing {
             start.stamp(Mark::Running, now);
         }
-        match &self.phase {
+        match self.session.phase() {
             AgentPhase::Connecting => {}
             AgentPhase::Live(AgentState::Starting { stage }) => start.starting(stage, now),
             AgentPhase::Live(AgentState::Ready { .. }) => {
@@ -367,7 +367,7 @@ impl ChatModel {
                 start.finish(false, now);
             }
         }
-        if self.life == SessionLife::Ended {
+        if self.session.life() == SessionLife::Ended {
             start.finish(false, now);
         }
         start.log_line(zone)
@@ -376,7 +376,7 @@ impl ChatModel {
     /// The steps the startup block draws at `now`: only while the zone is
     /// connecting or its agent is starting.
     pub fn startup_rows(&self, now: Instant) -> Vec<StepRow> {
-        match (&self.start, &self.phase, self.life) {
+        match (&self.start, self.session.phase(), self.session.life()) {
             (Some(start), AgentPhase::Connecting | AgentPhase::Live(AgentState::Starting { .. }), SessionLife::Open) => {
                 rows(start, now)
             }

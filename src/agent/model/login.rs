@@ -89,7 +89,7 @@ impl ChatModel {
     /// Whether the agent needs a login, or is logging in, on an open
     /// session.
     pub(super) fn needs_login(&self) -> bool {
-        let phase = match &self.phase {
+        let phase = match self.session.phase() {
             AgentPhase::Live(AgentState::LoginRequired { .. } | AgentState::LoggingIn { .. }) => true,
             AgentPhase::Live(
                 AgentState::Starting { .. }
@@ -104,7 +104,7 @@ impl ChatModel {
             | AgentPhase::Lost { .. }
             | AgentPhase::Broken { .. } => false,
         };
-        phase && self.life == SessionLife::Open
+        phase && self.session.life() == SessionLife::Open
     }
 
     /// The login row for the agent's phase (decision 6): the methods in
@@ -119,11 +119,11 @@ impl ChatModel {
         if let Some((id, name)) = &self.terminal_login {
             return LoginRow::Running { method: id.clone().into(), name: name.clone().into(), terminal: true };
         }
-        match self.handle {
+        match self.session.handle() {
             SessionHandle::Starting => return LoginRow::None,
             SessionHandle::Running => {}
         }
-        match &self.phase {
+        match self.session.phase() {
             AgentPhase::Live(AgentState::LoggingIn { method, name }) => {
                 LoginRow::Running { method: method.clone().into(), name: name.clone().into(), terminal: false }
             }
@@ -158,7 +158,7 @@ impl ChatModel {
     /// Whether the agent needs a login it offers a method for that Brindle
     /// can run.
     pub(super) fn logins_usable(&self) -> bool {
-        match &self.phase {
+        match self.session.phase() {
             AgentPhase::Live(AgentState::LoginRequired { methods, .. }) => {
                 methods.iter().any(|method| login::offer(&self.command, method).usable())
             }
@@ -180,7 +180,7 @@ impl ChatModel {
 
     /// Whether a login runs: the agent's, or a terminal login's program.
     pub(super) fn logging_in(&self) -> bool {
-        self.terminal_login.is_some() || matches!(self.phase, AgentPhase::Live(AgentState::LoggingIn { .. }))
+        self.terminal_login.is_some() || matches!(self.session.phase(), AgentPhase::Live(AgentState::LoggingIn { .. }))
     }
 
     /// What beside the login row says: a refused `AGENT_LOGIN`, or how a
@@ -220,7 +220,7 @@ impl ChatModel {
         if self.terminal_login.take().is_some() {
             return CancelLogin::CloseZone;
         }
-        match &self.phase {
+        match self.session.phase() {
             AgentPhase::Live(AgentState::LoggingIn { .. }) if self.can_send() => CancelLogin::Send,
             AgentPhase::Live(_)
             | AgentPhase::Connecting

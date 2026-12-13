@@ -181,7 +181,7 @@ impl ChatModel {
     /// prompt held for it would never go ([`ChatModel::settle_early`]'s
     /// rule for a login).
     fn login_strands(&self) -> bool {
-        matches!(self.phase, AgentPhase::Live(AgentState::LoginRequired { .. })) && !self.logins_usable()
+        matches!(self.session.phase(), AgentPhase::Live(AgentState::LoginRequired { .. })) && !self.logins_usable()
     }
 
     /// Settles a prompt whose answer was lost with the link: as
@@ -189,7 +189,7 @@ impl ChatModel {
     /// holds ([`taken`]).
     pub(super) fn settle_uncertain(&mut self, uncertain: Uncertain, decided: Option<Taken>) -> Replied {
         let Uncertain { sent, first } = uncertain;
-        let taken = decided.unwrap_or_else(|| taken(&sent, &self.entries, self.window, &self.slot));
+        let taken = decided.unwrap_or_else(|| taken(&sent, &self.entries, self.window, self.session.slot()));
         let draft = |text: String| if first { Replied::SetDraft(text) } else { Replied::Nothing };
         match taken {
             Taken::Yes => {
@@ -382,7 +382,7 @@ impl ChatModel {
     /// says for a restart. Nothing was recorded for it ([`Self::restarting`]
     /// comes only once one went), so the agent shown stays as it is.
     pub fn restart_not_sent(&mut self, why: NotSent) -> Replied {
-        let was = match &self.phase {
+        let was = match self.session.phase() {
             AgentPhase::Live(state) => state.clone(),
             AgentPhase::Connecting | AgentPhase::NotStarted(_) | AgentPhase::Lost { .. } | AgentPhase::Broken { .. } => {
                 AgentState::starting()
@@ -534,8 +534,8 @@ impl ChatModel {
             // Refused, nothing started: the ended agent shows again, unless
             // the server's events moved it on meanwhile.
             (Sent::Restart { was }, Err(why)) => {
-                if self.phase == AgentPhase::Live(AgentState::starting()) {
-                    self.phase = AgentPhase::Live(was);
+                if *self.session.phase() == AgentPhase::Live(AgentState::starting()) {
+                    self.session.set_phase(AgentPhase::Live(was));
                     self.queue = self.queue_now();
                 }
                 self.refusal = Some(why);

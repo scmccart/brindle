@@ -69,7 +69,7 @@ impl ChatModel {
             (true, ClearProgress::Asked | ClearProgress::Accepted) => ClearOffer::UnderWay,
             (true, ClearProgress::None) => ClearOffer::Offered,
         };
-        ZoneOffers { clear, rename: commands::rename_route(self.conversation.as_ref(), &self.commands) }
+        ZoneOffers { clear, rename: commands::rename_route(self.session.conversation(), &self.commands) }
     }
 
     /// Whether the session's core takes `AGENT_CLEAR`, as its link last
