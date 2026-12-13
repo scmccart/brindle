@@ -26,7 +26,10 @@
 //! straight into the record), the ACP version (`acp`, always 1 here), the
 //! cwd and version, the [`Phase`] (with the ACP session id once ready,
 //! what a spawn starts or continues, what `initialize` offered, a load's
-//! muted count, and a login's message and what follows it), the [`Rpc`]
+//! muted count, and a login's message and what follows it; a continue a
+//! client picked carries `"chosen": true` on its `start` or its resuming or
+//! loading phase, left out otherwise: OpenSpec change
+//! `agents-reducer-phase-flags`, which amended format 2 in place), the [`Rpc`]
 //! parts (the next outgoing id, the core's requests awaiting a response
 //! and what each was for, the agent's waiting permission requests by entry
 //! with their JSON-RPC ids as sent), the chunk run, `tool_epoch` (the first
@@ -37,7 +40,7 @@
 //! bad-line run not yet written as a notice, the [`Lines`] state (which
 //! partial it is and `covers`, every stdout byte fed, the partial line's
 //! included), the login methods the agent advertised (`methods`, left out
-//! when there are none), `lists` and `chose` (left out when false), and
+//! when there are none), `lists` (left out when false), and
 //! each held option's key by its id (`option_keys`) and the mode values
 //! last in effect (`modes`), each left out when empty; the commands and
 //! options themselves are log events, and a set of an option out isn't
@@ -55,7 +58,7 @@
 //! | --- | --- |
 //! | `events` | always |
 //! | `lines` and the partial's bytes | always; the bytes as a delta (below) |
-//! | `tool_epoch`, `acp`, `cwd`, `version`, `phase`, `rpc`, `run`, `bad_lines`, `lists`, `chose`, `option_keys`, `modes`, `files_source` and `files_home` (whose files beside the agent are read and where, by source: OpenSpec change `agents-usage-codex`), and `usage` (the agent process's run, the agent's name and title, and whether the conversation was continued: `agents-usage-ledger`) | always, whole |
+//! | `tool_epoch`, `acp`, `cwd`, `version`, `phase`, `rpc`, `run`, `bad_lines`, `lists`, `option_keys`, `modes`, `files_source` and `files_home` (whose files beside the agent are read and where, by source: OpenSpec change `agents-usage-codex`), and `usage` (the agent process's run, the agent's name and title, and whether the conversation was continued: `agents-usage-ledger`) | always, whole |
 //! | `methods` | only when they changed since the last record; `[]` when emptied |
 //! | `dismissed` (the plans a client dismissed, OpenSpec change `agents-plans`) | only when they changed since the last record; `[]` when emptied |
 //! | `outputs` | a patch: `{terminal: output}` for each one opened or changed, `{terminal: null}` for each one closed; left out when none changed |

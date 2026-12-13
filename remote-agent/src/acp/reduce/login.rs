@@ -699,6 +699,7 @@ mod tests {
                 start: Start::Continue {
                     conversation: conversation_s1(Continuation::ResumeAndLoad),
                     log: Log::Kept,
+                    origin: ContinueOrigin::Named,
                 }
             }
         );

@@ -191,7 +191,7 @@ Read after `agents-commands` (PR #151) merged as `ba18a14`: all seven designs an
 **Open questions.** Each of the nine designs ends with its own (some with none), about 15 in all since the review's decisions settled three, each with a recommendation; none blocks the change it is in.
 
 ## Not planned
-- **`chose`, `lists` and `methods` moved into the phase and the greeting** (`a.md`, observation 5). It changes what a checkpoint records in three phases, so it is not a move, and no written change takes it. It is kept as the proposal-only change `agents-reducer-phase-flags`.
+- **`chose`, `lists` and `methods` moved into the phase and the greeting** (`a.md`, observation 5). It changes what a checkpoint records in three phases, so it is not a move, and no written change takes it. It was kept as the proposal-only change `agents-reducer-phase-flags`, since done: the reducer's continue-was-chosen flag became `ContinueOrigin` on the continue itself (its start, and the resuming and loading phases), and `lists` and `methods` stayed where they are, as facts about the agent process that `Phase::Ready`, which has no greeting, reads too.
 - **Model modules that own their fields** (`d.md`, observation 1). `agents-module-structure` moves the model's methods into modules and leaves the fields on `ChatModel`. The rest is kept as the proposal-only change `agents-model-state-ownership`.
 
 - **`agents-commands` (PR #151)** was not reviewed. Its reducer and model additions join the modules of change 5 when that change is implemented.

@@ -21,7 +21,7 @@ use crate::acp::limits::{
     MAX_TERMINAL_ENV, MAX_TERMINAL_ID_LEN, MAX_TERMINAL_REQUESTS, MAX_TERMINALS,
 };
 use crate::acp::reduce::{
-    AfterLogin, AgentSession, Applied, BadRun, Clearing, Greeting, KeptValue, Log, Login, Offer, OpenOutput, Phase, Replay,
+    AfterLogin, AgentSession, Applied, BadRun, Clearing, ContinueOrigin, Greeting, KeptValue, Log, Login, Offer, OpenOutput, Phase, Replay,
     ReplayEnd, Run, Process, RunKind, StandardSeen, Start, Store, Terminal, Terminals, ToolBook, Via, env_len,
     tool_index,
 };
@@ -205,9 +205,6 @@ pub(super) fn write_state(
     // `agents-session-list` reads as one whose agent lists nothing.
     if session.lists {
         state.value("lists", &json!(true))?;
-    }
-    if session.chose {
-        state.value("chose", &json!(true))?;
     }
     // Left out when false (`agents-clear-rename`).
     if session.closes {
@@ -412,10 +409,12 @@ fn phase_value(phase: &Phase) -> Value {
             greeting,
             conversation,
             log,
+            origin,
         } => {
             let mut value = greeting_value("resuming", greeting);
             value["conversation"] = json!(conversation);
             value["log"] = json!(log_name(*log));
+            with_origin(&mut value, *origin);
             value
         }
         Phase::Loading {
@@ -423,9 +422,11 @@ fn phase_value(phase: &Phase) -> Value {
             conversation,
             replay,
             end,
+            origin,
         } => {
             let mut value = greeting_value("loading", greeting);
             value["conversation"] = json!(conversation);
+            with_origin(&mut value, *origin);
             match replay {
                 Replay::Muted { updates } => {
                     value["replay"] = json!("muted");
@@ -484,16 +485,33 @@ fn phase_value(phase: &Phase) -> Value {
 fn with_start(mut value: Value, start: &Start) -> Value {
     match start {
         Start::New => {}
-        Start::Continue { conversation, log } => {
-            value["start"] = json!({
+        Start::Continue {
+            conversation,
+            log,
+            origin,
+        } => {
+            let mut start = json!({
                 "conversation": conversation_value(conversation),
                 "log": log_name(*log),
             });
+            with_origin(&mut start, *origin);
+            value["start"] = start;
         }
         Start::Choose => value["start"] = json!("choose"),
         Start::Clear(clearing) => value["start"] = json!({ "clear": clearing_value(clearing) }),
     }
     value
+}
+
+/// A continue's origin, on its start or its resuming or loading phase:
+/// `"chosen": true` for a chosen one, left out for a named one, so every
+/// continue but a choice encodes as before (OpenSpec change
+/// `agents-reducer-phase-flags`, decision 3).
+fn with_origin(value: &mut Value, origin: ContinueOrigin) {
+    match origin {
+        ContinueOrigin::Chosen => value["chosen"] = json!(true),
+        ContinueOrigin::Named => {}
+    }
 }
 
 /// A clear under way (`agents-clear-rename`): the old ACP session, the
@@ -911,7 +929,13 @@ pub(super) fn restore(
         None => Ok(false),
         Some(value) => value.as_bool().ok_or(Unreadable::Field { name }),
     };
-    let (lists, chose, closes) = (flag("lists")?, flag("chose")?, flag("closes")?);
+    // A development build before `agents-reducer-phase-flags` kept a
+    // choice out as a top-level flag; refused rather than misread, since
+    // reading it as named would fail a refused choice (decision 3).
+    if state.contains_key("chose") {
+        return Err(Unreadable::Field { name: "chose" });
+    }
+    let (lists, closes) = (flag("lists")?, flag("closes")?);
     let pending_clear = flag("pending_clear")?;
     let (files_source, files_home) = restore_files(state)?;
     let usage = restore_usage(state)?;
@@ -1077,7 +1101,6 @@ pub(super) fn restore(
         version,
         methods,
         lists,
-        chose,
         suggestions,
         keys,
         modes,
@@ -1310,27 +1333,44 @@ fn restore_phase(phase: &Map<String, Value>) -> Result<Phase, Unreadable> {
             greeting: restore_greeting(phase)?,
             clearing: phase.get("clearing").map(restore_clearing).transpose()?,
         },
-        "resuming" => Phase::Resuming {
-            greeting: restore_greeting(phase)?,
-            conversation: text(phase, "conversation")?.to_owned(),
-            log: restore_log_kind(text(phase, "log")?)?,
-        },
-        "loading" => Phase::Loading {
-            greeting: restore_greeting(phase)?,
-            conversation: text(phase, "conversation")?.to_owned(),
-            replay: match text(phase, "replay")? {
+        "resuming" => {
+            let greeting = restore_greeting(phase)?;
+            let conversation = text(phase, "conversation")?.to_owned();
+            let log = restore_log_kind(text(phase, "log")?)?;
+            Phase::Resuming {
+                greeting,
+                conversation,
+                log,
+                origin: restore_origin(phase, log)?,
+            }
+        }
+        "loading" => {
+            let greeting = restore_greeting(phase)?;
+            let conversation = text(phase, "conversation")?.to_owned();
+            let replay = match text(phase, "replay")? {
                 "muted" => Replay::Muted {
                     updates: number(phase, "updates")?,
                 },
                 "shown" => Replay::Shown,
                 _ => return Err(Unreadable::Field { name: "replay" }),
-            },
-            end: match phase.get("replay_end") {
-                None => ReplayEnd::Open,
-                Some(Value::Bool(true)) => ReplayEnd::Seen,
-                Some(_) => return Err(Unreadable::Field { name: "replay_end" }),
-            },
-        },
+            };
+            // A muted replay is a kept log's.
+            let log = match replay {
+                Replay::Muted { .. } => Log::Kept,
+                Replay::Shown => Log::Fresh,
+            };
+            Phase::Loading {
+                greeting,
+                conversation,
+                replay,
+                end: match phase.get("replay_end") {
+                    None => ReplayEnd::Open,
+                    Some(Value::Bool(true)) => ReplayEnd::Seen,
+                    Some(_) => return Err(Unreadable::Field { name: "replay_end" }),
+                },
+                origin: restore_origin(phase, log)?,
+            }
+        }
         "ready" => Phase::Ready {
             session: text(phase, "session")?.to_owned(),
         },
@@ -1378,21 +1418,37 @@ fn restore_start(phase: &Map<String, Value>) -> Result<Start, Unreadable> {
         return Ok(Start::Clear(restore_clearing(clearing)?));
     }
     let conversation = object(field(start, "conversation")?, "conversation")?;
+    let conversation = Conversation {
+        id: text(conversation, "id")?.to_owned(),
+        cwd: text(conversation, "cwd")?.to_owned(),
+        continuation: restore_continuation(Some(field(conversation, "continuation")?))?,
+        // A start names the session to take up; its title and usage
+        // are the log's (`agents-session-title` decision 3), and
+        // whether it takes a title is the next greeting's.
+        title: None,
+        usage: None,
+        retitle: false,
+        details: Box::default(),
+    };
+    let log = restore_log_kind(text(start, "log")?)?;
     Ok(Start::Continue {
-        conversation: Conversation {
-            id: text(conversation, "id")?.to_owned(),
-            cwd: text(conversation, "cwd")?.to_owned(),
-            continuation: restore_continuation(Some(field(conversation, "continuation")?))?,
-            // A start names the session to take up; its title and usage
-            // are the log's (`agents-session-title` decision 3), and
-            // whether it takes a title is the next greeting's.
-            title: None,
-            usage: None,
-            retitle: false,
-            details: Box::default(),
-        },
-        log: restore_log_kind(text(start, "log")?)?,
+        conversation,
+        log,
+        origin: restore_origin(start, log)?,
     })
+}
+
+/// A continue's origin ([`with_origin`]): no `chosen` is a named one, and
+/// `true` a chosen one, which only a choice makes, into a fresh log; any
+/// other value, or a chosen continue of a kept log, is refused
+/// (`agents-reducer-phase-flags`, decision 3).
+fn restore_origin(value: &Map<String, Value>, log: Log) -> Result<ContinueOrigin, Unreadable> {
+    let name = "chosen";
+    match (value.get(name), log) {
+        (None, Log::Kept | Log::Fresh) => Ok(ContinueOrigin::Named),
+        (Some(Value::Bool(true)), Log::Fresh) => Ok(ContinueOrigin::Chosen),
+        (Some(_), Log::Kept | Log::Fresh) => Err(Unreadable::Field { name }),
+    }
 }
 
 /// A login phase's [`Login`]: with a `session`, ready again in it after the
@@ -1603,6 +1659,20 @@ mod tests {
                 details: Box::default(),
             },
             log,
+            origin: ContinueOrigin::Named,
+        }
+    }
+
+    /// A continue a client picked, as `choose_conversation` makes it: into
+    /// a fresh log (`agents-reducer-phase-flags`).
+    fn chosen() -> Start {
+        match continuing(Log::Fresh) {
+            Start::Continue { conversation, log, .. } => Start::Continue {
+                conversation,
+                log,
+                origin: ContinueOrigin::Chosen,
+            },
+            Start::New | Start::Choose | Start::Clear(_) => unreachable!("a continue"),
         }
     }
 
@@ -1681,23 +1751,27 @@ mod tests {
                 greeting: greeting(Some("fake"), Some("1.0"), Continuation::Resume),
                 conversation: "s1".into(),
                 log: Log::Kept,
+                origin: ContinueOrigin::Named,
             },
             Phase::Resuming {
                 greeting: greeting(None, None, Continuation::ResumeAndLoad),
                 conversation: "s1".into(),
                 log: Log::Fresh,
+                origin: ContinueOrigin::Named,
             },
             Phase::Loading {
                 greeting: greeting(Some("Copilot"), None, Continuation::Load),
                 conversation: "s1".into(),
                 replay: Replay::Muted { updates: 7 },
                 end: ReplayEnd::Open,
+                origin: ContinueOrigin::Named,
             },
             Phase::Loading {
                 greeting: greeting(None, None, Continuation::ResumeAndLoad),
                 conversation: "s1".into(),
                 replay: Replay::Shown,
                 end: ReplayEnd::Open,
+                origin: ContinueOrigin::Named,
             },
             // Past the replay's end (`agents-air-extensions`, decision 10).
             Phase::Loading {
@@ -1705,12 +1779,37 @@ mod tests {
                 conversation: "s1".into(),
                 replay: Replay::Muted { updates: 3 },
                 end: ReplayEnd::Seen,
+                origin: ContinueOrigin::Named,
             },
             Phase::Loading {
                 greeting: greeting(None, None, Continuation::Load),
                 conversation: "s1".into(),
                 replay: Replay::Shown,
                 end: ReplayEnd::Seen,
+                origin: ContinueOrigin::Named,
+            },
+            // A chosen continue, wherever it is out
+            // (`agents-reducer-phase-flags`, decision 3).
+            Phase::Spawning { start: chosen() },
+            Phase::Initializing { start: chosen() },
+            Phase::Restarting { start: chosen() },
+            Phase::Resuming {
+                greeting: greeting(Some("fake"), Some("1.0"), Continuation::ResumeAndLoad),
+                conversation: "c7".into(),
+                log: Log::Fresh,
+                origin: ContinueOrigin::Chosen,
+            },
+            Phase::Loading {
+                greeting: greeting(Some("fake"), Some("1.0"), Continuation::Load),
+                conversation: "c7".into(),
+                replay: Replay::Shown,
+                end: ReplayEnd::Open,
+                origin: ContinueOrigin::Chosen,
+            },
+            Phase::LoginRequired(login(AfterLogin::Start(chosen()))),
+            Phase::LoggingIn {
+                login: login(AfterLogin::Start(chosen())),
+                method: "oauth-personal".into(),
             },
             Phase::Ready {
                 session: "s1".into(),
@@ -1836,8 +1935,9 @@ mod tests {
     // agents-login 3.4: the login methods and phases.
 
     /// `agents-session-list`: a choosing session keeps that its agent
-    /// lists and that a continue out was chosen; a list out isn't kept, so
-    /// its late answer is ignored (flag 4).
+    /// lists, and a continue out keeps that it was chosen, on its phase
+    /// (`agents-reducer-phase-flags`); a list out isn't kept, so its late
+    /// answer is ignored (flag 4).
     #[test]
     fn a_choosing_session_round_trips_without_its_list() {
         let mut agent = Agent {
@@ -1870,8 +1970,17 @@ mod tests {
             conversation: Some("c1".into()),
             suggestions: Suggestions::On,
         }));
-        assert!(agent.s.chose);
-        assert!(agent.round_trip().chose);
+        assert!(matches!(
+            agent.s.phase,
+            Phase::Loading {
+                origin: ContinueOrigin::Chosen,
+                ..
+            }
+        ));
+        assert_eq!(agent.round_trip().phase, agent.s.phase);
+        let (state, _) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        assert_eq!(state["phase"]["chosen"], json!(true), "on the continue's phase");
+        assert!(state.get("chose").is_none(), "no longer a flag beside it");
         // A state written before reads as an agent that lists nothing.
         let (mut state, partial) = state_of(&encode(&agent.s).expect("it fits").bytes);
         state.as_object_mut().unwrap().remove("lists");
@@ -1881,6 +1990,116 @@ mod tests {
             decode(&rebuild(&state, &partial), agent.now),
             Err(Unreadable::Field { name: "lists" })
         );
+    }
+
+    /// `agents-reducer-phase-flags` decision 3: only a fresh log's continue
+    /// can be chosen, so `chosen` on a kept log's start or resuming phase,
+    /// or on a muted load, is refused, as is any `chosen` but `true`.
+    #[test]
+    fn a_chosen_origin_that_contradicts_its_log_is_unreadable() {
+        let kept = match continuing(Log::Kept) {
+            Start::Continue { conversation, log, .. } => Start::Continue {
+                conversation,
+                log,
+                origin: ContinueOrigin::Chosen,
+            },
+            Start::New | Start::Choose | Start::Clear(_) => unreachable!("a continue"),
+        };
+        let contradictions = [
+            Phase::Spawning { start: kept.clone() },
+            Phase::LoginRequired(login(AfterLogin::Start(kept))),
+            Phase::Resuming {
+                greeting: greeting(Some("fake"), None, Continuation::Resume),
+                conversation: "s1".into(),
+                log: Log::Kept,
+                origin: ContinueOrigin::Chosen,
+            },
+            Phase::Loading {
+                greeting: greeting(Some("fake"), None, Continuation::Load),
+                conversation: "s1".into(),
+                replay: Replay::Muted { updates: 2 },
+                end: ReplayEnd::Open,
+                origin: ContinueOrigin::Chosen,
+            },
+        ];
+        for phase in contradictions {
+            let value = phase_value(&phase);
+            assert_eq!(
+                restore_phase(value.as_object().unwrap()),
+                Err(Unreadable::Field { name: "chosen" }),
+                "{value}"
+            );
+        }
+        // Only `true` is written; anything else is refused.
+        let mut start = phase_value(&Phase::Spawning { start: chosen() });
+        start["start"]["chosen"] = json!(false);
+        assert_eq!(restore_phase(start.as_object().unwrap()), Err(Unreadable::Field { name: "chosen" }));
+        let mut resuming = phase_value(&Phase::Resuming {
+            greeting: greeting(None, None, Continuation::Resume),
+            conversation: "c7".into(),
+            log: Log::Fresh,
+            origin: ContinueOrigin::Chosen,
+        });
+        resuming["chosen"] = json!("yes");
+        assert_eq!(restore_phase(resuming.as_object().unwrap()), Err(Unreadable::Field { name: "chosen" }));
+    }
+
+    /// `agents-reducer-phase-flags` decision 3: a development build's
+    /// top-level `chose` is refused rather than read as a named continue,
+    /// which would fail a refused choice.
+    #[test]
+    fn a_state_with_the_earlier_chose_key_is_unreadable() {
+        let agent = Agent::ready();
+        let (mut state, partial) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        assert!(decode(&rebuild(&state, &partial), agent.now).is_ok());
+        state["chose"] = json!(true);
+        assert_eq!(
+            decode(&rebuild(&state, &partial), agent.now),
+            Err(Unreadable::Field { name: "chose" })
+        );
+    }
+
+    /// `agents-reducer-phase-flags` decision 3: a named continue, which is
+    /// every continue but a choice, encodes without `chosen`, as before the
+    /// change.
+    #[test]
+    fn a_named_continue_encodes_as_before() {
+        let start = json!({
+            "conversation": {"id": "s1", "cwd": "/home/u/src", "continuation": "load"},
+            "log": "kept",
+        });
+        assert_eq!(
+            phase_value(&Phase::Spawning {
+                start: continuing(Log::Kept)
+            }),
+            json!({"phase": "spawning", "start": start})
+        );
+        assert_eq!(
+            phase_value(&Phase::Resuming {
+                greeting: greeting(Some("fake"), None, Continuation::Resume),
+                conversation: "s1".into(),
+                log: Log::Fresh,
+                origin: ContinueOrigin::Named,
+            }),
+            json!({"phase": "resuming", "name": "fake", "version": null, "continuation": "resume",
+                "conversation": "s1", "log": "fresh"})
+        );
+        assert_eq!(
+            phase_value(&Phase::Loading {
+                greeting: greeting(None, None, Continuation::Load),
+                conversation: "s1".into(),
+                replay: Replay::Shown,
+                end: ReplayEnd::Open,
+                origin: ContinueOrigin::Named,
+            }),
+            json!({"phase": "loading", "name": null, "version": null, "continuation": "load",
+                "conversation": "s1", "replay": "shown"})
+        );
+        // A chosen one differs by `chosen` alone.
+        let mut chosen_start = phase_value(&Phase::Spawning { start: chosen() });
+        assert_eq!(chosen_start["start"]["chosen"], json!(true));
+        chosen_start["start"].as_object_mut().unwrap().remove("chosen");
+        assert_eq!(chosen_start, phase_value(&Phase::Spawning { start: continuing(Log::Fresh) }));
     }
 
     /// `agents-air-extensions` decision 8: the predictions' setting
@@ -1911,6 +2130,7 @@ mod tests {
             conversation: "s1".into(),
             replay: Replay::Muted { updates: 2 },
             end,
+            origin: ContinueOrigin::Named,
         };
         let open = phase_value(&phase(ReplayEnd::Open));
         assert!(open.get("replay_end").is_none());
