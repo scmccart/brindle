@@ -12,17 +12,20 @@
 //! sides.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
+use brindle_ui::{Inline, RichBlock};
 use serde_json::Value;
 
+use crate::agent::markdown;
 use crate::agent::transcript::form::{self, FieldProblem, Summary};
 use crate::agent::transcript::{Entry, EntryId, Field, FieldKind, Form, QuestionOutcome};
 
 use super::ChatModel;
+use super::blocks::Rich;
 
 /// The conversation width, in pixels, from which an option's preview sits
 /// beside the options rather than below them (decision 9).
-#[cfg_attr(not(test), allow(dead_code))] // The card's (task 5.5).
 pub const PREVIEW_BESIDE_FROM: f32 = 720.0;
 
 /// What the person has chosen in a single-select: one of its options, with
@@ -149,6 +152,51 @@ impl QuestionDraft {
     /// The person left field `key`: its problem shows from now on.
     pub fn touch(&mut self, key: &str) -> bool {
         self.fields.contains_key(key) && self.touched.insert(key.to_string())
+    }
+
+    /// Text, number or integer field `key`'s text as typed; empty for any
+    /// other kind.
+    pub fn text(&self, key: &str) -> &str {
+        match self.fields.get(key) {
+            Some(FieldDraft::Text(text) | FieldDraft::Number(text)) => text,
+            Some(FieldDraft::Boolean(_) | FieldDraft::Single(_) | FieldDraft::Multi { .. }) | None => "",
+        }
+    }
+
+    /// Select `key`'s `Other` text, empty while its row isn't chosen or
+    /// checked.
+    pub fn other_text(&self, key: &str) -> &str {
+        match self.fields.get(key) {
+            Some(FieldDraft::Single(Some(SingleChoice::Other(text)))) | Some(FieldDraft::Multi { other: Some(text), .. }) => text,
+            Some(
+                FieldDraft::Single(Some(SingleChoice::Option { .. }) | None)
+                | FieldDraft::Multi { other: None, .. }
+                | FieldDraft::Text(_)
+                | FieldDraft::Number(_)
+                | FieldDraft::Boolean(_),
+            )
+            | None => "",
+        }
+    }
+
+    /// The note beside single-select `key`'s pick, empty with none.
+    pub fn note(&self, key: &str) -> &str {
+        match self.fields.get(key) {
+            Some(FieldDraft::Single(Some(SingleChoice::Option { note, .. }))) => note,
+            Some(
+                FieldDraft::Single(Some(SingleChoice::Other(_)) | None)
+                | FieldDraft::Text(_)
+                | FieldDraft::Number(_)
+                | FieldDraft::Boolean(_)
+                | FieldDraft::Multi { .. },
+            )
+            | None => "",
+        }
+    }
+
+    /// Whether single-select `key`'s `Other` row is chosen.
+    pub fn other_chosen(&self, key: &str) -> bool {
+        matches!(self.fields.get(key), Some(FieldDraft::Single(Some(SingleChoice::Other(_)))))
     }
 
     /// The option chosen in single-select `key`, if one is.
@@ -315,9 +363,20 @@ pub fn shown_preview<'a>(form: &'a Form, field: &str, focused: Option<&str>, cho
     choices.iter().find(|choice| choice.value == value)?.preview.as_deref()
 }
 
+/// The row single-select `field` of `form`'s radio group has focus on, as
+/// the group puts it ([`brindle_ui::radio_focused`]): the chosen option,
+/// none while the `Other` row is chosen, else the first option.
+pub fn focused_row(form: &Form, draft: &QuestionDraft, field: &str) -> Option<String> {
+    let own = form.fields.iter().find(|own| own.key == field)?;
+    let FieldKind::Single { choices, .. } = &own.kind else { return None };
+    if draft.other_chosen(field) {
+        return None;
+    }
+    draft.chosen(field).map(str::to_string).or_else(|| choices.first().map(|choice| choice.value.clone()))
+}
+
 /// Where a select's previews sit: beside its options, or below them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))] // The card's (task 5.5).
 pub enum Placement {
     Beside,
     Below,
@@ -326,15 +385,55 @@ pub enum Placement {
 /// Where the previews sit at the conversation width `width` the view laid
 /// out last, in pixels: beside the options from [`PREVIEW_BESIDE_FROM`],
 /// below them under it.
-#[cfg_attr(not(test), allow(dead_code))] // The card's (task 5.5).
 pub fn placement(width: f32) -> Placement {
     if width >= PREVIEW_BESIDE_FROM { Placement::Beside } else { Placement::Below }
+}
+
+/// Every option preview of `form`, rendered as Markdown whole (decision
+/// 10), by field key and option value. The renderer runs under
+/// `catch_unwind`, as for messages: a panic shows the preview plain.
+fn rendered_previews(form: &Form) -> BTreeMap<(String, String), Rich> {
+    let mut rendered = BTreeMap::new();
+    for field in &form.fields {
+        let choices = match &field.kind {
+            FieldKind::Single { choices, .. } | FieldKind::Multi { choices, .. } => choices,
+            FieldKind::Text { .. } | FieldKind::Number { .. } | FieldKind::Integer { .. } | FieldKind::Boolean { .. } => continue,
+        };
+        for choice in choices {
+            let Some(source) = &choice.preview else { continue };
+            let blocks: Rich = match std::panic::catch_unwind(|| markdown::render_whole(source)) {
+                Ok(parts) => parts.into_iter().map(|part| part.block).collect(),
+                Err(_) => {
+                    log::warn!("the Markdown renderer panicked on an option's preview; showing it plain");
+                    Arc::from([Arc::new(RichBlock::Paragraph(Inline::plain(source.clone())))])
+                }
+            };
+            rendered.insert((field.key.clone(), choice.value.clone()), blocks);
+        }
+    }
+    rendered
 }
 
 /// What an answered or ended question's row reads (decision 9), as both
 /// sides word it ([`form::summary`]).
 pub fn summary(form: &Form, outcome: &QuestionOutcome) -> Summary {
     form::summary(form, outcome)
+}
+
+/// An answered question's row's description (decision 10): each field's
+/// `Label: value`, joined by ` · ` (`Size: Large · Targets: Linux, macOS`),
+/// `Answered` when every field was left empty, or `Skipped`, `Cancelled`
+/// or `No longer needed`.
+pub fn summary_words(summary: &Summary) -> String {
+    match summary {
+        Summary::Values(values) if values.is_empty() => "Answered".into(),
+        Summary::Values(values) => {
+            values.iter().map(|(label, value)| format!("{label}: {value}")).collect::<Vec<_>>().join(" \u{b7} ")
+        }
+        Summary::Skipped => "Skipped".into(),
+        Summary::Cancelled => "Cancelled".into(),
+        Summary::NoLongerNeeded => "No longer needed".into(),
+    }
 }
 
 /// What a press on a question card's `Submit` or `Skip` sends: the checked
@@ -353,11 +452,14 @@ impl ChatModel {
     pub(super) fn follow_drafts(&mut self) {
         let waiting = &self.facts.questions;
         self.drafts.retain(|id, _| waiting.contains_key(id));
+        self.previews.retain(|id, _| waiting.contains_key(id));
         let new: Vec<EntryId> = waiting.keys().filter(|id| !self.drafts.contains_key(id)).copied().collect();
         for id in new {
             if let Some(Entry::Question { form, .. }) = self.held(id) {
                 let draft = QuestionDraft::new(form);
+                let previews = rendered_previews(form);
                 self.drafts.insert(id, draft);
+                self.previews.insert(id, previews);
             }
         }
     }
@@ -383,6 +485,11 @@ impl ChatModel {
     /// The waiting questions, in the conversation's order.
     pub fn waiting_questions(&self) -> Vec<EntryId> {
         self.facts.questions.keys().copied().collect()
+    }
+
+    /// Waiting question `entry`'s form, which its card draws.
+    pub fn question_form(&self, entry: EntryId) -> Option<&Form> {
+        self.waiting(entry).map(|(form, _)| form)
     }
 
     /// Waiting question `entry`'s draft.
@@ -412,6 +519,13 @@ impl ChatModel {
         changed
     }
 
+    /// The row single-select `key` of waiting question `entry` has focus
+    /// on while its group has focus ([`focused_row`]).
+    pub fn question_focused_row(&self, entry: EntryId, key: &str) -> Option<String> {
+        let (form, draft) = self.waiting(entry)?;
+        focused_row(form, draft, key)
+    }
+
     /// The problems waiting question `entry`'s card shows, by field
     /// ([`shown_problems`]).
     pub fn question_problems(&self, entry: EntryId) -> BTreeMap<String, FieldProblem> {
@@ -429,6 +543,16 @@ impl ChatModel {
         let (form, draft) = self.waiting(entry)?;
         let focused = draft.focused.as_ref().filter(|(field, _)| field == key).map(|(_, value)| value.as_str());
         shown_preview(form, key, focused, draft.chosen(key))
+    }
+
+    /// The preview select `key` of waiting question `entry` shows now
+    /// ([`Self::question_preview`]), rendered as the card draws it.
+    pub fn question_preview_blocks(&self, entry: EntryId, key: &str) -> Option<Rich> {
+        let (form, draft) = self.waiting(entry)?;
+        let focused = draft.focused.as_ref().filter(|(field, _)| field == key).map(|(_, value)| value.as_str());
+        let value = focused.or(draft.chosen(key))?;
+        shown_preview(form, key, focused, draft.chosen(key))?;
+        self.previews.get(&entry)?.get(&(key.to_string(), value.to_string())).cloned()
     }
 
     /// What a press on waiting question `entry`'s `Submit` (`submit`) or
@@ -702,7 +826,10 @@ mod tests {
         assert_eq!(zone.model.question_preview(EntryId(2), "size"), Some("Large preview"), "the chosen one's");
         assert!(zone.model.focus_option(EntryId(2), Some(("size".into(), "s".into()))));
         assert_eq!(zone.model.question_preview(EntryId(2), "size"), Some("Small preview"), "the focused one's");
+        let rendered = zone.model.question_preview_blocks(EntryId(2), "size").unwrap();
+        assert_eq!(rendered.iter().map(|block| markdown::shown_text(block)).collect::<Vec<_>>(), ["Small preview"], "rendered once");
         assert_eq!(zone.model.question_preview(EntryId(3), "size"), None, "nothing focused or chosen");
+        assert_eq!(zone.model.question_preview_blocks(EntryId(3), "size"), None);
 
         // Another client answered question 2: its draft goes, the card with
         // it.
@@ -800,5 +927,39 @@ mod tests {
         assert_eq!(summary(&form, &QuestionOutcome::Skipped), Summary::Skipped);
         assert_eq!(summary(&form, &QuestionOutcome::Cancelled), Summary::Cancelled);
         assert_eq!(summary(&form, &QuestionOutcome::Withdrawn), Summary::NoLongerNeeded);
+    }
+
+    /// What the card's controls read of a draft: the typed text, the
+    /// `Other` text, the note, and the row a single-select's group has
+    /// focus on (the chosen option, none on `Other`, else the first).
+    #[test]
+    fn the_card_reads_its_controls_from_the_draft() {
+        let form = form(vec![field("name", "Name", true, text(Some("Ada"))), databases(), targets(Vec::new())]);
+        let mut draft = QuestionDraft::new(&form);
+        assert_eq!((draft.text("name"), draft.text("question_0"), draft.text("nope")), ("Ada", "", ""));
+        assert_eq!(focused_row(&form, &draft, "question_0").as_deref(), Some("pg"), "the first option");
+        assert_eq!(focused_row(&form, &draft, "name"), None, "not a single-select");
+        draft.edit(&form, "question_0", FieldEdit::Picked("sqlite".into()));
+        draft.edit(&form, "question_0", FieldEdit::Noted("why".into()));
+        assert_eq!(focused_row(&form, &draft, "question_0").as_deref(), Some("sqlite"), "the chosen one");
+        assert_eq!((draft.note("question_0"), draft.other_text("question_0")), ("why", ""));
+        draft.edit(&form, "question_0", FieldEdit::OtherTyped("Redis".into()));
+        assert!(draft.other_chosen("question_0"));
+        assert_eq!(focused_row(&form, &draft, "question_0"), None, "on the Other row");
+        assert_eq!((draft.note("question_0"), draft.other_text("question_0")), ("", "Redis"));
+        draft.edit(&form, "targets", FieldEdit::OtherTyped("BSD".into()));
+        assert_eq!(draft.other_text("targets"), "BSD");
+    }
+
+    /// Decision 10's row: each field's `Label: value` joined by ` · `, or
+    /// the ending's words.
+    #[test]
+    fn the_summary_rows_words() {
+        let values = Summary::Values(vec![("Size".into(), "Large".into()), ("Targets".into(), "Linux, macOS".into())]);
+        assert_eq!(summary_words(&values), "Size: Large \u{b7} Targets: Linux, macOS");
+        assert_eq!(summary_words(&Summary::Values(Vec::new())), "Answered", "every field left empty");
+        assert_eq!(summary_words(&Summary::Skipped), "Skipped");
+        assert_eq!(summary_words(&Summary::Cancelled), "Cancelled");
+        assert_eq!(summary_words(&Summary::NoLongerNeeded), "No longer needed");
     }
 }

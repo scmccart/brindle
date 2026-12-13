@@ -1654,6 +1654,36 @@ impl Agent {
         self.send(Sent::Reply(entry), |requests| requests.reply(entry.0, reply), cx);
     }
 
+    /// The card edited field `key` of waiting question `entry`: whether its
+    /// draft changed (OpenSpec change `agents-form-elicitation`).
+    pub fn edit_question(&mut self, entry: EntryId, key: &str, edit: model::FieldEdit, cx: &mut Context<Self>) -> bool {
+        let changed = self.model.edit_question(entry, key, edit);
+        if changed {
+            cx.notify();
+        }
+        changed
+    }
+
+    /// Focus left field `key` of waiting question `entry`: its problem
+    /// shows from now on.
+    pub fn leave_field(&mut self, entry: EntryId, key: &str, cx: &mut Context<Self>) -> bool {
+        let changed = self.model.leave_field(entry, key);
+        if changed {
+            cx.notify();
+        }
+        changed
+    }
+
+    /// The card's focus is on option `focused` (its field's key and its
+    /// value) of waiting question `entry`, or on none: the preview follows.
+    pub fn focus_option(&mut self, entry: EntryId, focused: Option<(String, String)>, cx: &mut Context<Self>) -> bool {
+        let changed = self.model.focus_option(entry, focused);
+        if changed {
+            cx.notify();
+        }
+        changed
+    }
+
     /// The user typed into the prompt input: a `done` or `error` showing
     /// is seen.
     pub fn seen(&mut self, cx: &mut Context<Self>) {

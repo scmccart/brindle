@@ -22,6 +22,11 @@ pub const PROMPT_PLACEHOLDER: &str = "Message the agent";
 /// (OpenSpec change `agents-form-elicitation`, decision 10).
 pub const QUESTION_PLACEHOLDER: &str = "Answer the question above first; a message now waits until then";
 
+/// What the queue row says a waiting prompt waits for while a question
+/// waits during a turn (decision 10): `queued · until the question is
+/// answered`.
+pub const QUEUED_UNTIL_ANSWERED: &str = "until the question is answered";
+
 /// What the working row at the end of the conversation says while a turn
 /// runs (decision 2): it isn't an entry and is never copied.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -243,6 +248,12 @@ impl ChatModel {
         if self.question_holds_prompts() { QUESTION_PLACEHOLDER } else { PROMPT_PLACEHOLDER }
     }
 
+    /// What a prompt waiting in the queue row waits for, when the row
+    /// should say: while [`Self::question_holds_prompts`], the answer.
+    pub fn queue_waits_for(&self) -> Option<&'static str> {
+        self.question_holds_prompts().then_some(QUEUED_UNTIL_ANSWERED)
+    }
+
     /// Whether closing the zone asks first ([`crate::agent::close`]): a
     /// busy agent does, but a login running doesn't count, since choosing
     /// again redoes all it holds (decision 7).
@@ -422,6 +433,7 @@ mod tests {
         assert_eq!(zone.model.shown_status(), Some(State::Blocked));
         assert!(zone.model.question_holds_prompts());
         assert_eq!(zone.model.prompt_placeholder(), QUESTION_PLACEHOLDER);
+        assert_eq!(zone.model.queue_waits_for(), Some(QUEUED_UNTIL_ANSWERED));
         assert_eq!(zone.model.working_row(), None, "the card stands in for the working row");
 
         // A permission request after it: the newest ask names the notice.
@@ -429,6 +441,7 @@ mod tests {
         assert_eq!(zone.model.shown_status(), Some(State::Blocked), "a question outlives its turn");
         assert!(!zone.model.question_holds_prompts(), "a prompt now goes at once");
         assert_eq!(zone.model.prompt_placeholder(), PROMPT_PLACEHOLDER);
+        assert_eq!(zone.model.queue_waits_for(), None);
         zone.feed(&[added(3, user("again")), turn(TurnState::Working)]);
         let absorbed = zone.feed(&[added(4, permission("Run cargo test?")), turn(TurnState::Blocked)]);
         assert_eq!(absorbed.notice, None, "blocked already");

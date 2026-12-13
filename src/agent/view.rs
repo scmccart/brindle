@@ -147,7 +147,8 @@ pub fn item_padding(block: &Block) -> (bool, bool) {
         | BlockBody::Failure { .. }
         | BlockBody::Relayed { .. }
         | BlockBody::Commentary { .. }
-        | BlockBody::Compaction { .. } => (true, true),
+        | BlockBody::Compaction { .. }
+        | BlockBody::Question { .. } => (true, true),
         // An open group's first step's inset sets it apart from its summary.
         BlockBody::Steps { open, .. } => (true, !open),
     }
@@ -322,7 +323,7 @@ pub fn prompt_state(model: &ChatModel, offer: &Offer) -> PromptState {
         }
     };
     let warning = reason.as_ref().is_some_and(|shown| model.refusal() == Some(shown.as_ref()));
-    PromptState { status, queued: queued_of(model.queue()), reason, warning, actions: model.zone_choices(offer) }
+    PromptState { status, queued: queued_of(model.queue(), model.queue_waits_for()), reason, warning, actions: model.zone_choices(offer) }
 }
 
 /// The prompt input's suggestions for the model's completion list (OpenSpec
@@ -591,11 +592,15 @@ fn counted(text: &SharedString, attachments: usize) -> SharedString {
     }
 }
 
-/// The prompt input's queue row for the model's [`QueueRow`].
-pub fn queued_of(row: &QueueRow) -> Option<Queued> {
+/// The prompt input's queue row for the model's [`QueueRow`], a waiting
+/// prompt's row saying what it waits for when `until` does
+/// (`agents-form-elicitation`, decision 10).
+pub fn queued_of(row: &QueueRow, until: Option<&'static str>) -> Option<Queued> {
     match row {
         QueueRow::None => None,
-        QueueRow::Waiting { text, attachments } => Some(Queued::Waiting { text: counted(text, *attachments) }),
+        QueueRow::Waiting { text, attachments } => {
+            Some(Queued::Waiting { text: counted(text, *attachments), until: until.map(SharedString::from) })
+        }
         QueueRow::Held { text, attachments, why, resend, reason: _ } => Some(Queued::Held {
             text: counted(text, *attachments),
             reason: why.clone(),
@@ -659,6 +664,7 @@ pub fn part_gap(block: &Block) -> PartGap {
         | BlockBody::Notice { .. }
         | BlockBody::Failure { .. }
         | BlockBody::Compaction { .. }
+        | BlockBody::Question { .. }
         | BlockBody::Steps { .. } => PartGap::Block,
     }
 }
@@ -760,6 +766,13 @@ pub struct AgentView {
     /// `agents-air-extensions`, decision 7), keyed by entry and action
     /// (`types R3`): stops after the pending permissions'.
     failures: Vec<((EntryId, ShownAction), FocusHandle)>,
+    /// The waiting questions' cards' controls, in the conversation's order
+    /// (OpenSpec change `agents-form-elicitation`, decision 10): their stops
+    /// come after the pending permissions' and before the failure's.
+    questions: Vec<question::QuestionCard>,
+    /// Where the cards' previews sit, for the conversation's width the
+    /// last frame laid out.
+    placement: model::Placement,
     /// The predicted prompt's button (decision 8), a stop right after the
     /// prompt input while it shows.
     suggestion_focus: FocusHandle,
@@ -857,6 +870,7 @@ impl FocusStops for AgentView {
         stops.extend(prompt.row_stops());
         stops.extend(self.login_stops());
         stops.extend(self.permissions.iter().map(|(_, handle)| handle.clone()));
+        stops.extend(self.question_stops(cx).into_iter().map(|(_, handle)| handle));
         stops.extend(self.failures.iter().map(|(_, handle)| handle.clone()));
         stops.extend(prompt.stop_button());
         stops
@@ -873,13 +887,12 @@ impl AgentView {
     ) -> Self {
         let prompt = cx.new(|cx| PromptInput::new(cx).hit_targets(prompt_target_name));
         prompt.update(cx, |prompt, cx| {
-            prompt.set_placeholder("Message the agent", cx);
             prompt.set_held_color(theme.ansi[3].hsla(), cx);
             prompt.set_add_items(add_items(), cx);
         });
         let count = agent.read(cx).model().item_count();
         let view = cx.weak_entity();
-        let (top, told, gave) = (view.clone(), view.clone(), view.clone());
+        let (top, told, gave, widened) = (view.clone(), view.clone(), view.clone(), view.clone());
         let window_handle = window.window_handle();
         let scroller = cx.new(|cx| {
             let mut scroller =
@@ -900,6 +913,11 @@ impl AgentView {
                     window_handle
                         .update(cx, |_, window, cx| gave.update(cx, |this, cx| this.give_back(in_view, window, cx)))
                         .ok();
+                })
+                // A question card's previews go below its options in a
+                // narrow conversation.
+                .on_width(move |width, cx| {
+                    widened.update(cx, |this, cx| this.follow_placement(width, cx)).ok();
                 })
         });
         let sheet_view = cx.weak_entity();
@@ -941,6 +959,8 @@ impl AgentView {
             #[cfg(test)]
             permission_rebuilds: 0,
             failures: Vec::new(),
+            questions: Vec::new(),
+            placement: model::Placement::Beside,
             suggestion_focus: cx.focus_handle(),
             suggestion: None,
             crumb_root: None,
@@ -971,6 +991,7 @@ impl AgentView {
             _subscriptions: subscriptions,
         };
         this.refresh(cx);
+        this.sync_questions(window, cx);
         this.sync_sheet(cx);
         this.follow_earlier(cx);
         this.refresh_motion(cx);
@@ -1068,6 +1089,9 @@ impl AgentView {
         }
         if let Some(((entry, action), _)) = self.failures.iter().find(|(_, handle)| handle.is_focused(window)) {
             return Some(AgentStop::Failure(entry.0, failure_word(*action)));
+        }
+        if let Some((stop, _)) = self.question_stops(cx).into_iter().find(|(_, handle)| handle.is_focused(window)) {
+            return Some(stop);
         }
         self.permissions
             .iter()
@@ -1409,6 +1433,7 @@ impl AgentView {
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let before = self.stops(cx);
         self.refresh(cx);
+        self.sync_questions(window, cx);
         self.sync_sheet(cx);
         self.follow_earlier(cx);
         // The working row came or went.
@@ -1483,6 +1508,9 @@ impl AgentView {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let agent = self.agent.read(cx);
         let state = prompt_state(agent.model(), &agent.offer(cx));
+        // While a question holds prompts, the placeholder says a message
+        // waits (OpenSpec change `agents-form-elicitation`, decision 10).
+        let placeholder = agent.model().prompt_placeholder();
         let choosing = agent.model().is_choosing();
         let login = agent.model().login_row();
         let choice = model::kept_login_choice(self.login_choice.as_ref(), &login);
@@ -1514,6 +1542,9 @@ impl AgentView {
         }
         self.crumb_root = crumb_root;
         self.prompt.update(cx, |prompt, cx| {
+            if prompt.area().read(cx).placeholder().as_ref() != placeholder {
+                prompt.set_placeholder(placeholder, cx);
+            }
             prompt.set_status(state.status, cx);
             prompt.set_queued(state.queued, cx);
             prompt.set_attachments(attachments, cx);
@@ -1573,22 +1604,34 @@ impl AgentView {
         self.permissions.iter().find(|(_, own)| own == handle).map(|((entry, _), _)| *entry)
     }
 
-    /// Brings the block of the permission button Tab just focused into
-    /// view; any other stop is in the prompt area, always shown.
+    /// Brings the block of the permission button or question control Tab
+    /// just focused into view (a question's whole card, or its top when it
+    /// is taller than the view); any other stop is in the prompt area,
+    /// always shown.
     fn reveal_permission(&mut self, handle: &FocusHandle, cx: &mut Context<Self>) {
-        let Some(entry) = self.permission_of(handle) else { return };
-        if let Some(block) = self.agent.read(cx).model().permission_block(entry) {
+        let model = self.agent.read(cx).model();
+        let block = match (self.permission_of(handle), self.question_of(handle, cx)) {
+            (Some(entry), _) => model.permission_block(entry),
+            (None, Some(entry)) => model.question_block(entry),
+            (None, None) => return,
+        };
+        if let Some(block) = block {
             self.scroller.update(cx, |scroller, cx| scroller.reveal(block, cx));
         }
     }
 
     /// A frame changed the items in view to `in_view`: a focused permission
-    /// button whose block left the view gives focus to the prompt, as a
-    /// stop that left the model does (`sync`). Nothing is answered.
+    /// button or question control whose block left the view gives focus to
+    /// the prompt, as a stop that left the model does (`sync`). Nothing is
+    /// answered, and a question's values are kept.
     fn give_back(&mut self, in_view: Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(focused) = window.focused(cx) else { return };
-        let Some(entry) = self.permission_of(&focused) else { return };
-        let block = self.agent.read(cx).model().permission_block(entry);
+        let model = self.agent.read(cx).model();
+        let block = match (self.permission_of(&focused), self.question_of(&focused, cx)) {
+            (Some(entry), _) => model.permission_block(entry),
+            (None, Some(entry)) => model.question_block(entry),
+            (None, None) => return,
+        };
         if gives_back(block, &in_view) {
             let prompt = self.prompt.read(cx).focus_handle(cx);
             window.focus(&prompt, cx);
@@ -2118,7 +2161,14 @@ fn render_block(view: &WeakEntity<AgentView>, ix: usize, a11y_active: bool, cx: 
     let (agent, text) = (model.agent_label(), model.message_text(block.entry));
     let speech = |from| message_speech(from, &agent, block.part == 0, a11y_active, text);
     let speech = (speech(MessageFrom::User), speech(MessageFrom::Assistant));
-    let body = block_element(
+    // A waiting question's card, from the view's controls (OpenSpec change
+    // `agents-form-elicitation`, decision 10).
+    let card = if let BlockBody::Question { message, summary: None } = &block.body {
+        Some(question::card(view, this, block.entry, message, cx))
+    } else {
+        None
+    };
+    let body = card.unwrap_or_else(|| block_element(
         view.clone(),
         &block,
         &handles,
@@ -2134,7 +2184,7 @@ fn render_block(view: &WeakEntity<AgentView>, ix: usize, a11y_active: bool, cx: 
             this.open_citation((block.entry, block.part)),
             places,
         ),
-    );
+    ));
     let (top, bottom) = item_padding(&block);
     // An open step group's steps, each inset on its own (decision 5).
     let body = match block.inset {
@@ -2610,6 +2660,11 @@ fn block_element(
             })
             .hit_target(hit_name(AgentHit::Commentary(entry.0)))
             .into_any_element(),
+        // An answered question's row (OpenSpec change
+        // `agents-form-elicitation`, decision 10); a waiting one's card is
+        // drawn by `render_block`, from the view's controls.
+        BlockBody::Question { message, summary: Some(summary) } => question::summary_row(entry, message, summary),
+        BlockBody::Question { summary: None, .. } => div().into_any_element(),
     }
 }
 
@@ -2938,6 +2993,8 @@ impl Render for AgentView {
             .children(sheet)
     }
 }
+
+mod question;
 
 #[cfg(test)]
 mod tests;

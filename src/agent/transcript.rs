@@ -26,11 +26,11 @@ pub use brindle_transcript::{
 pub use brindle_transcript::{MessagePhase, SetsOption};
 /// A question, its form, its outcome and the answer check both sides share,
 /// and the agent's own turn (OpenSpec change `agents-form-elicitation`).
-pub use brindle_transcript::{AgentTurn, Field, FieldKind, Form, QuestionOutcome, form};
+pub use brindle_transcript::{AgentTurn, Field, FieldKind, Form, QuestionOutcome, TextFormat, form};
 /// What the zone's tests build forms with; the app reads them inside a
 /// [`Form`].
 #[cfg(test)]
-pub use brindle_transcript::{Choice, FormValue, OtherAnswer, TextFormat};
+pub use brindle_transcript::{Choice, FormValue, OtherAnswer};
 /// What the zone's tests build AIR's records with; the app reads them
 /// inside an [`Entry`] or a [`SessionOption`].
 #[cfg(test)]

@@ -71,6 +71,8 @@ pub use attach::{
     UNDRAWABLE, image_size, loading_text, long_text_line, sending_text, size,
 };
 pub use attention::WorkingRow;
+#[cfg(test)]
+pub use attention::{PROMPT_PLACEHOLDER, QUESTION_PLACEHOLDER, QUEUED_UNTIL_ANSWERED};
 pub use sheet::{Direction, ZoneSheet};
 pub use blocks::{Block, BlockBody, CompactionTone, Inset, ShownPart, Splice, TailItem, ToolSheet, line_summary};
 pub use steps::SummaryTone;
@@ -93,8 +95,7 @@ pub use startup::{PendingOption, Start, StepRow, StepState};
 pub use phase::DisabledWhy;
 #[cfg(test)]
 pub use prompt::{ALREADY_QUEUED, UNSENT};
-pub use question::QuestionReply;
-use question::QuestionDraft;
+pub use question::{FieldDraft, FieldEdit, Placement, QuestionDraft, QuestionReply, SingleChoice, placement};
 pub use queue::{QueueRow, Resend, Unqueue, attachment_count};
 pub use recovery::{NoOffer, Offer, ProfileFound};
 pub use limits::EpochSeconds;
@@ -343,6 +344,10 @@ pub struct ChatModel {
     /// `agents-form-elicitation`, decision 9): made when the question is
     /// seen waiting, dropped when it gets its outcome.
     drafts: BTreeMap<EntryId, QuestionDraft>,
+    /// Each waiting question's option previews rendered, by entry, then by
+    /// field key and option value (decision 10): rendered once with its
+    /// draft, so the card draws them without rendering.
+    previews: BTreeMap<EntryId, BTreeMap<(String, String), blocks::Rich>>,
     /// The agent's own turn, as the transcript last had it (decision 14).
     agent_turn: AgentTurn,
     /// How the agent's own turn last ended, until a turn starts again:
@@ -441,6 +446,7 @@ impl ChatModel {
             clears: false,
             clear: options::ClearProgress::None,
             drafts: BTreeMap::new(),
+            previews: BTreeMap::new(),
             agent_turn: AgentTurn::Idle,
             agent_turn_end: None,
         }

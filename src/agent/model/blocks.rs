@@ -19,6 +19,7 @@ use crate::agent::transcript::{
 use super::attach::AttachedState;
 use super::failure::ShownAction;
 use super::facts::Rows;
+use super::question;
 use super::startup::{Step, StepState};
 use super::steps::{self, Ask, Live, Role, SummaryTone};
 use super::attention::WorkingRow;
@@ -87,6 +88,12 @@ pub enum BlockBody {
         call: Option<(ToolKind, bool)>,
     },
     Notice { level: NoticeLevel, text: SharedString },
+    /// A question (OpenSpec change `agents-form-elicitation`, decision 10):
+    /// while it waits (`summary` none) its card, whose form, draft,
+    /// problems and previews the view reads from the model as it draws;
+    /// once answered one row, the message over `summary`
+    /// ([`super::question::summary_words`]).
+    Question { message: SharedString, summary: Option<SharedString> },
     /// A failure the agent reported (OpenSpec change
     /// `agents-air-extensions`, decision 7), drawn as an alert at every
     /// transcript level: how bad it is, its title and details, and the
@@ -529,9 +536,12 @@ pub(super) fn blocks_of(id: EntryId, entry: &Entry, rendered: &[Part], thought_o
             call: if outcome.is_none() { draw.call } else { None },
         }),
         Entry::Notice { level, text, .. } => one(BlockBody::Notice { level: *level, text: text.clone().into() }),
-        // Until the question card (OpenSpec change `agents-form-elicitation`,
-        // tasks 5.2 and 5.3), a question shows its message as a notice.
-        Entry::Question { message, .. } => one(BlockBody::Notice { level: NoticeLevel::Info, text: message.clone().into() }),
+        // A question's card while it waits, its summary row once answered
+        // (OpenSpec change `agents-form-elicitation`, decision 10).
+        Entry::Question { message, form, outcome, .. } => one(BlockBody::Question {
+            message: message.clone().into(),
+            summary: outcome.as_ref().map(|outcome| question::summary_words(&question::summary(form, outcome)).into()),
+        }),
         Entry::Failure(failure) => one(BlockBody::Failure {
             severity: failure.severity,
             title: failure.title.clone().into(),
@@ -1214,6 +1224,33 @@ impl ChatModel {
             | BlockBody::Relayed { .. }
             | BlockBody::Commentary { .. }
             | BlockBody::Attached { .. }
+            | BlockBody::Steps { .. }
+            | BlockBody::Question { .. } => None,
+        }
+    }
+
+    /// The block waiting question `entry`'s card is drawn in, or `None`
+    /// when `entry` is no waiting question or its card isn't drawn
+    /// (OpenSpec change `agents-form-elicitation`, decision 10).
+    pub fn question_block(&self, entry: EntryId) -> Option<usize> {
+        if !self.facts.questions.contains_key(&entry) {
+            return None;
+        }
+        let (at, body) = self.own_block(entry)?;
+        match body {
+            BlockBody::Question { summary: None, .. } => Some(at),
+            BlockBody::Question { summary: Some(_), .. }
+            | BlockBody::Permission { .. }
+            | BlockBody::UserText { .. }
+            | BlockBody::AgentPart { .. }
+            | BlockBody::Thought { .. }
+            | BlockBody::Tool { .. }
+            | BlockBody::Notice { .. }
+            | BlockBody::Failure { .. }
+            | BlockBody::Compaction { .. }
+            | BlockBody::Relayed { .. }
+            | BlockBody::Commentary { .. }
+            | BlockBody::Attached { .. }
             | BlockBody::Steps { .. } => None,
         }
     }
@@ -1303,7 +1340,7 @@ impl ChatModel {
                 }
                 // A failure's and a compaction's words are short and their
                 // own.
-                BlockBody::Failure { .. } | BlockBody::Compaction { .. } => {}
+                BlockBody::Failure { .. } | BlockBody::Compaction { .. } | BlockBody::Question { .. } => {}
                 // A pending permission's detail is its own, not a copy of
                 // an entry's.
                 BlockBody::Attached { .. }
@@ -2527,6 +2564,8 @@ mod step_groups {
                     BlockBody::Relayed { .. } => "relayed".into(),
                     BlockBody::Commentary { .. } => "commentary".into(),
                     BlockBody::Notice { .. } => "notice".into(),
+                    BlockBody::Question { summary: None, .. } => "question".into(),
+                    BlockBody::Question { summary: Some(_), .. } => "answered".into(),
                     BlockBody::Failure { .. } => "failure".into(),
                     BlockBody::Compaction { .. } => "compaction".into(),
                     BlockBody::Attached { .. } => "attached".into(),

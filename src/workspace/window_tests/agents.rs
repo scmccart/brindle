@@ -2897,6 +2897,7 @@ fn hit_kind(name: &crate::pointer_hook::HitName) -> &'static str {
                 AgentStop::Sheet => "sheet",
                 AgentStop::SheetClose => "sheet:close",
                 AgentStop::Attachment(..) => "attachment",
+                AgentStop::Question(..) => "question",
                 AgentStop::Stop => "stop",
             },
             AgentHit::Entry(_) => "entry",

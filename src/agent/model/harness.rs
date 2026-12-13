@@ -232,6 +232,8 @@ pub(super) fn texts(model: &ChatModel) -> Vec<String> {
             | BlockBody::Commentary { line: text }
             | BlockBody::Failure { title: text, .. }
             | BlockBody::Compaction { line: text, .. } => text.to_string(),
+            BlockBody::Question { message, summary: None } => message.to_string(),
+            BlockBody::Question { message, summary: Some(summary) } => format!("{message} — {summary}"),
             BlockBody::AgentPart { block, .. } => markdown::shown_text(block),
             BlockBody::Thought { blocks, .. } => {
                 blocks.iter().map(|block| markdown::shown_text(block)).collect::<Vec<_>>().join("\n\n")
