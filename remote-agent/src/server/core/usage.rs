@@ -19,7 +19,10 @@
 //! - **Saving:** a changed ledger is encoded on the loop and written at
 //!   most once a [`SAVE_EVERY`] on a worker, on `finder`'s places (waiting
 //!   for one when all are taken), through a temporary file in the same
-//!   folder and a rename: `process R8`'s stated exception, bounded by
+//!   folder and a rename. The folder is private to the user (0700, or the
+//!   private DACL on Windows) and the temporary file is made new and
+//!   private (0600) after a stale one is removed, so a planted link is
+//!   never followed: `process R8`'s stated exception, bounded by
 //!   `MAX_LEDGER` bytes and one save at a time, under `catch_unwind`. A
 //!   failed save leaves the ledger in memory, saved again at the next
 //!   change, and each reply says why until a save succeeds. The core saves
@@ -30,7 +33,7 @@
 //! [`Output::usage`]: crate::acp::reduce::Output::usage
 
 use std::fs::{self, File};
-use std::io::{self, Read as _, Write as _};
+use std::io::{self, Read as _};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -43,6 +46,7 @@ use brindle_remote_protocol::RequestId;
 use super::clients::error;
 use super::{Core, log};
 use crate::server::event_loop::EventLoop;
+use crate::server::platform::store;
 use crate::usage::fold::{Applied, Ledger};
 use crate::usage::{Day, RunId, UsageReport, file};
 
@@ -108,6 +112,10 @@ struct Place {
     path: PathBuf,
     /// The temporary file a save writes first, beside it.
     temporary: PathBuf,
+    /// The folder a save makes private first: the state folder, or `None`
+    /// when the ledger is in the server directory, which the core already
+    /// keeps private.
+    folder: Option<PathBuf>,
 }
 
 /// What reading the ledger at the core's start found.
@@ -184,7 +192,8 @@ impl Usage {
             }
         }
         let temporary = path.with_file_name(file::temporary_name(server_dir));
-        usage.place = Ok(Place { path, temporary });
+        let folder = path.parent().filter(|folder| *folder != server_dir).map(Path::to_path_buf);
+        usage.place = Ok(Place { path, temporary, folder });
         usage
     }
 
@@ -350,16 +359,17 @@ fn read(path: &Path, aside: &Path) -> Opened {
 }
 
 /// Writes `bytes` to the ledger's temporary file, then renames it over the
-/// ledger, its folder made first.
+/// ledger. The ledger holds conversation titles, session ids, and profile
+/// names, so its folder is made (or checked) private to the user first,
+/// and the temporary file is made new and private after any stale one is
+/// removed, so a link planted at its name is never followed.
 fn write(place: &Place, bytes: &[u8]) -> Result<(), String> {
     let written = (|| {
-        if let Some(folder) = place.path.parent() {
-            fs::create_dir_all(folder)?;
+        if let Some(folder) = &place.folder {
+            store::make_private(folder)?;
         }
-        let mut file = File::create(&place.temporary)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
+        store::remove(&place.temporary)?;
+        store::write_new(&place.temporary, bytes)?;
         fs::rename(&place.temporary, &place.path)
     })();
     written.map_err(|error| format!("can't write {}: {error}", place.path.display()))
@@ -594,10 +604,9 @@ mod tests {
         assert!(fs::read_dir(temp.path()).expect("listed").next().is_none(), "nothing written");
     }
 
-    /// A save that fails says why in each reply until one succeeds, and a
-    /// missing state folder is made.
+    /// A save that fails says why in each reply until one succeeds.
     #[test]
-    fn a_failed_save_is_said_and_a_missing_folder_made() {
+    fn a_failed_save_is_said_until_one_succeeds() {
         let temp = TempDir::new("usage-save");
         let state = temp.path().join("state").join("brindle");
         let path = file::ledger_path(temp.path(), false, Some(&state));
@@ -607,7 +616,8 @@ mod tests {
             panic!("a save is due");
         };
         // The temporary file's name taken by a folder: the write fails.
-        fs::create_dir_all(&place.temporary).expect("in the way");
+        store::make_private(&state).expect("made");
+        fs::create_dir(&place.temporary).expect("in the way");
         usage.saved(write(&place, &bytes));
         let ToClient::UsageLedger(answer) = usage.answer(1, None) else {
             panic!("a ledger");
@@ -615,6 +625,49 @@ mod tests {
         assert!(answer.unsaved.is_some());
         fs::remove_dir(&place.temporary).expect("cleared");
         usage.save_now();
-        assert!(path.is_some_and(|path| path.is_file()), "saved at the exit, the folder made");
+        assert!(path.is_some_and(|path| path.is_file()), "saved at the exit");
+    }
+
+    /// The ledger holds conversation titles, session ids, and profile
+    /// names: its state folder is made 0700 and the file is 0600, and a
+    /// link planted at the temporary file's name is removed, not followed.
+    #[cfg(unix)]
+    #[test]
+    fn the_saved_ledger_and_its_folder_are_private_and_a_planted_link_is_not_followed() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let temp = TempDir::new("usage-private");
+        let state = temp.path().join("state").join("brindle");
+        let path = file::ledger_path(temp.path(), false, Some(&state)).expect("a place");
+        let mut usage = Usage::open(temp.path(), Some(path.clone()), 1);
+        usage.fold(1, vec![turn("s1")], None, 1);
+        let Some((place, bytes)) = usage.take_save(Instant::now()) else {
+            panic!("a save is due");
+        };
+        fs::create_dir_all(&state).expect("made");
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).expect("private");
+        let target = temp.path().join("target");
+        fs::write(&target, b"theirs").expect("written");
+        symlink(&target, &place.temporary).expect("planted");
+        usage.saved(write(&place, &bytes));
+        let ToClient::UsageLedger(answer) = usage.answer(1, None) else {
+            panic!("a ledger");
+        };
+        assert_eq!(answer.unsaved, None);
+        assert_eq!(fs::read(&target).expect("read"), b"theirs", "the link isn't followed");
+        assert!(fs::symlink_metadata(&path).expect("saved").is_file());
+        assert_eq!(fs::metadata(&path).expect("saved").permissions().mode() & 0o777, 0o600);
+        assert_eq!(fs::metadata(&state).expect("made").permissions().mode() & 0o777, 0o700);
+
+        // A missing folder is made 0700, the file 0600.
+        fs::remove_dir_all(temp.path().join("state")).expect("cleared");
+        usage.fold(1, vec![turn("s2")], None, 2);
+        usage.save_now();
+        assert_eq!(fs::metadata(&path).expect("saved").permissions().mode() & 0o777, 0o600);
+        assert_eq!(fs::metadata(&state).expect("made").permissions().mode() & 0o777, 0o700);
+
+        // A state folder others can enter isn't written into.
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o755)).expect("opened");
+        let refused = write(&place, &bytes).expect_err("refused");
+        assert!(refused.contains("0700"), "{refused}");
     }
 }

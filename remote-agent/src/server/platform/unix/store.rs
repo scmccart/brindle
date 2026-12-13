@@ -61,6 +61,21 @@ pub fn create(file: &Path) -> io::Result<()> {
         .map(drop)
 }
 
+/// Writes `bytes` to `file`, which must not exist yet (a link there is
+/// refused, never followed), the user's alone (0600), and flushed to disk:
+/// the usage ledger's temporary file (OpenSpec change
+/// `agents-usage-ledger`).
+pub fn write_new(file: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut out = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(file)?;
+    out.write_all(bytes)?;
+    out.sync_all()
+}
+
 /// Appends `bytes` to an upload's `file`, refusing a link or a file that
 /// isn't there.
 pub fn append(file: &Path, bytes: &[u8]) -> io::Result<()> {
