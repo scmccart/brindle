@@ -487,6 +487,58 @@ mod status {
     }
 }
 
+mod table {
+    use super::*;
+    use brindle_ui::table::{Table, TableBody, TableCaption, TableCell, TableFooter, TableHead, TableHeader, TableRow};
+    use brindle_ui::{Badge, ColumnAlign};
+
+    /// `agents-usage-ledger` 6.1 (G30): a table is a named `Table` node
+    /// with its rows and columns counted and its caption as its
+    /// description; each row a `Row` at its index (the header's first, the
+    /// footer's last), each head cell a `ColumnHeader` and each other cell
+    /// a `Cell`, named by its text or its own name, at its row and column;
+    /// a short row's missing cells have no node; the badge none.
+    #[test]
+    fn a_table_reads_as_rows_of_headed_cells() {
+        let (_, cx) = open(|_, _, _| {
+            Table::new("usage", "Usage")
+                .header(TableHeader::new().row(
+                    TableRow::new("head").cell(TableHead::new("Profile")).cell(TableHead::new("Output").align(ColumnAlign::End)),
+                ))
+                .body(TableBody::new().rows([
+                    TableRow::new("claude").cell(TableCell::new("Claude")).cell(TableCell::new("1,000")),
+                    TableRow::new("work").cell(
+                        TableCell::new("Work").name("Work, no current profile").child(Badge::outline("No current profile")),
+                    ),
+                ]))
+                .footer(TableFooter::new().row(TableRow::new("sum").cell(TableCell::new("Sum")).cell(TableCell::new("1,000"))))
+                .caption(TableCaption::new("Days are UTC days."))
+                .into_any_element()
+        });
+        let tree = A11yTree::read(cx);
+        let table = tree.find(Role::Table, "Usage");
+        assert_eq!(table.description.as_deref(), Some("Days are UTC days."));
+        assert_eq!((table.row_count, table.column_count), (Some(4), Some(2)));
+        let rows = tree.children_of(table);
+        assert_eq!(rows.iter().map(|row| (row.role.as_str(), row.row_index)).collect::<Vec<_>>(), [
+            ("Row", Some(0)),
+            ("Row", Some(1)),
+            ("Row", Some(2)),
+            ("Row", Some(3)),
+        ]);
+        let cells = |row: &super::super::Node| -> Vec<String> {
+            tree.children_of(row)
+                .iter()
+                .map(|cell| format!("{} {} {:?},{:?}", cell.role, cell.name(), cell.row_index, cell.column_index))
+                .collect()
+        };
+        assert_eq!(cells(rows[0]), ["ColumnHeader Profile Some(0),Some(0)", "ColumnHeader Output Some(0),Some(1)"]);
+        assert_eq!(cells(rows[1]), ["Cell Claude Some(1),Some(0)", "Cell 1,000 Some(1),Some(1)"]);
+        assert_eq!(cells(rows[2]), ["Cell Work, no current profile Some(2),Some(0)"]);
+        assert_eq!(cells(rows[3]), ["Cell Sum Some(3),Some(0)", "Cell 1,000 Some(3),Some(1)"]);
+    }
+}
+
 mod conversation {
     use super::*;
     use brindle_ui::{Message, MessageFrom, MessageScroller};

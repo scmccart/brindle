@@ -44,6 +44,7 @@ use brindle_ui::{Attachment, AttachmentSize, AttachmentState, Sheet};
 use brindle_ui::{ChainOfThought, StepInset};
 use brindle_ui::{Breadcrumb, BreadcrumbItem};
 use brindle_ui::suggestion::{Suggestion, Suggestions};
+use brindle_ui::table::{self, TableBody, TableCaption, TableCell, TableFooter, TableHead, TableHeader, TableRow};
 use brindle_ui::{
     Code, CodeBlock, ColumnAlign, HeadingLevel, Inline, InlineLink, ListItem, ListKind, Piece as TablePiece, Response, RichBlock,
     RunStyle, Table, Task,
@@ -2407,6 +2408,41 @@ impl Gallery {
                                             .description("PNG · 2 KiB")
                                             .child("The attachment, whole."),
                                     ),
+                            )
+                            // A table (G30): a header, two body rows
+                            // (one with an outline badge, one short), a
+                            // footer summing them, and a caption.
+                            .child(
+                                table::Table::new("demo-table", "Usage")
+                                    .header(TableHeader::new().row(
+                                        TableRow::new("head")
+                                            .cell(TableHead::new("Profile"))
+                                            .cell(TableHead::new("Model"))
+                                            .cell(TableHead::new("Output").align(ColumnAlign::End))
+                                            .cell(TableHead::new("Cost").align(ColumnAlign::End)),
+                                    ))
+                                    .body(TableBody::new().rows([
+                                        TableRow::new("claude")
+                                            .cell(TableCell::new("Claude"))
+                                            .cell(TableCell::new("opus"))
+                                            .cell(TableCell::new("12,400").align(ColumnAlign::End))
+                                            .cell(TableCell::new("$1.20").align(ColumnAlign::End)),
+                                        TableRow::new("work")
+                                            .cell(
+                                                TableCell::new("Work")
+                                                    .name("Work, no current profile")
+                                                    .child(Badge::outline("No current profile")),
+                                            )
+                                            .cell(TableCell::new("gpt-5")),
+                                    ]))
+                                    .footer(TableFooter::new().row(
+                                        TableRow::new("sum")
+                                            .cell(TableCell::new("Sum"))
+                                            .cell(TableCell::new(""))
+                                            .cell(TableCell::new("12,400").align(ColumnAlign::End))
+                                            .cell(TableCell::new("$1.20").align(ColumnAlign::End)),
+                                    ))
+                                    .caption(TableCaption::new("Days are UTC days.")),
                             )
                             .child(
                                 div().h(px(160.)).child(

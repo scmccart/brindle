@@ -31,7 +31,9 @@ pub enum Role {
     Alert,
     Article,
     Button,
+    Cell,
     CheckBox,
+    ColumnHeader,
     ComboBox,
     Dialog,
     Group,
@@ -50,6 +52,7 @@ pub enum Role {
     RadioButton,
     RadioGroup,
     Region,
+    Row,
     Search,
     SearchInput,
     Splitter,
@@ -58,6 +61,7 @@ pub enum Role {
     Tab,
     TabList,
     TabPanel,
+    Table,
     TextInput,
     Toolbar,
     Tooltip,
@@ -65,11 +69,13 @@ pub enum Role {
 
 impl Role {
     /// Every role, for the mapping's test.
-    pub const ALL: [Role; 33] = [
+    pub const ALL: [Role; 37] = [
         Role::Alert,
         Role::Article,
         Role::Button,
+        Role::Cell,
         Role::CheckBox,
+        Role::ColumnHeader,
         Role::ComboBox,
         Role::Dialog,
         Role::Group,
@@ -88,6 +94,7 @@ impl Role {
         Role::RadioButton,
         Role::RadioGroup,
         Role::Region,
+        Role::Row,
         Role::Search,
         Role::SearchInput,
         Role::Splitter,
@@ -96,6 +103,7 @@ impl Role {
         Role::Tab,
         Role::TabList,
         Role::TabPanel,
+        Role::Table,
         Role::TextInput,
         Role::Toolbar,
         Role::Tooltip,
@@ -107,7 +115,9 @@ impl Role {
             Role::Alert => accesskit::Role::Alert,
             Role::Article => accesskit::Role::Article,
             Role::Button => accesskit::Role::Button,
+            Role::Cell => accesskit::Role::Cell,
             Role::CheckBox => accesskit::Role::CheckBox,
+            Role::ColumnHeader => accesskit::Role::ColumnHeader,
             Role::ComboBox => accesskit::Role::ComboBox,
             Role::Dialog => accesskit::Role::Dialog,
             Role::Group => accesskit::Role::Group,
@@ -126,6 +136,7 @@ impl Role {
             Role::RadioButton => accesskit::Role::RadioButton,
             Role::RadioGroup => accesskit::Role::RadioGroup,
             Role::Region => accesskit::Role::Region,
+            Role::Row => accesskit::Role::Row,
             Role::Search => accesskit::Role::Search,
             Role::SearchInput => accesskit::Role::SearchInput,
             Role::Splitter => accesskit::Role::Splitter,
@@ -134,6 +145,7 @@ impl Role {
             Role::Tab => accesskit::Role::Tab,
             Role::TabList => accesskit::Role::TabList,
             Role::TabPanel => accesskit::Role::TabPanel,
+            Role::Table => accesskit::Role::Table,
             Role::TextInput => accesskit::Role::TextInput,
             Role::Toolbar => accesskit::Role::Toolbar,
             Role::Tooltip => accesskit::Role::Tooltip,
@@ -262,6 +274,17 @@ impl SetPosition {
     }
 }
 
+/// A table's size, or a row's or a cell's place in its table, 0-based as
+/// AccessKit counts them: a table says how many rows (its header's and
+/// footer's included) and columns it has, a row its index, a cell its row
+/// and column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TablePlace {
+    Table { rows: usize, columns: usize },
+    Row { row: usize },
+    Cell { row: usize, column: usize },
+}
+
 /// What a node says to assistive technology.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Semantics {
@@ -275,6 +298,8 @@ pub struct Semantics {
     pub value: Option<Value>,
     pub state: State,
     pub set: Option<SetPosition>,
+    /// A table's size, or a row's or cell's place in it.
+    pub table: Option<TablePlace>,
     pub orientation: Option<Orientation>,
     /// Report this node as the focused one while an ancestor has focus
     /// (gpui's `aria_active_descendant`): a list's highlighted option.
@@ -292,6 +317,7 @@ impl Semantics {
             value: None,
             state: State::default(),
             set: None,
+            table: None,
             orientation: None,
             active_descendant: false,
         }
@@ -365,6 +391,11 @@ impl Semantics {
 
     pub fn set(mut self, set: Option<SetPosition>) -> Self {
         self.set = set;
+        self
+    }
+
+    pub fn table(mut self, place: TablePlace) -> Self {
+        self.table = Some(place);
         self
     }
 
@@ -452,6 +483,12 @@ pub trait Semantic: StatefulInteractiveElement + Sized {
         }
         if let Some(set) = s.set {
             element = element.aria_position_in_set(set.position).aria_size_of_set(set.size);
+        }
+        match s.table {
+            Some(TablePlace::Table { rows, columns }) => element = element.aria_row_count(rows).aria_column_count(columns),
+            Some(TablePlace::Row { row }) => element = element.aria_row_index(row),
+            Some(TablePlace::Cell { row, column }) => element = element.aria_row_index(row).aria_column_index(column),
+            None => {}
         }
         if let Some(orientation) = s.orientation {
             element = element.aria_orientation(orientation);

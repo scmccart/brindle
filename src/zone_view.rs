@@ -2413,7 +2413,7 @@ mod tests {
         let root = badge(b"start=a;type=elevate;targetuser=root");
         let drawn = ui_badge(&root, &theme);
         assert_eq!(drawn.content(), &BadgeContent::Icon(Icon::TriangleAlert));
-        assert_eq!(drawn.color(), theme.badge_color(BadgeKind::Privileged));
+        assert_eq!(drawn.color(), Some(theme.badge_color(BadgeKind::Privileged)));
         assert_eq!(drawn.tooltip_text().map(|text| text.as_ref()), Some("Running as root"));
         assert_eq!(describe_badge(&root), "kind=privileged label=\"root\" draw=icon");
         let chpriv = badge(b"start=b;type=chpriv;targetuser=postgres");
@@ -2423,7 +2423,7 @@ mod tests {
         let web = badge(b"start=c;type=container;container=web");
         let drawn = ui_badge(&web, &theme);
         assert_eq!(drawn.content(), &BadgeContent::Label("web".into()));
-        assert_eq!(drawn.color(), theme.badge_color(BadgeKind::Elsewhere));
+        assert_eq!(drawn.color(), Some(theme.badge_color(BadgeKind::Elsewhere)));
         assert_eq!(drawn.tooltip_text(), None);
         assert_eq!(describe_badge(&web), "kind=elsewhere label=\"web\" draw=text");
     }

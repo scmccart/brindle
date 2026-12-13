@@ -2,7 +2,9 @@
 //!
 //! `Card` and `CardHeader`: shadcn's Card, compact, for a titled pane.
 //! `CardContent` is shadcn's padded content, for a card holding a form or
-//! a preview (an agent's question, `agents-form-elicitation`).
+//! a preview (an agent's question, `agents-form-elicitation`), and
+//! `CardDescription` its muted line (a host's in the settings dialog's
+//! Usage section, `agents-usage-ledger`).
 //!
 //! A `RenderOnce` builder, like the other components: the owner passes the
 //! header, the content and the colours on each render. A card is a
@@ -316,6 +318,31 @@ impl RenderOnce for CardContent {
             .w_full()
             .min_w_0()
             .children(self.children)
+    }
+}
+
+/// shadcn's `CardDescription` (`cn-card-description`: muted `text-sm`),
+/// wrapping. The header here is one compact row holding the title, so the
+/// description is the first part of the card's `CardContent` rather than
+/// a second line of its header (`ui/README.md`).
+#[derive(IntoElement)]
+pub struct CardDescription(SharedString);
+
+impl CardDescription {
+    pub fn new(text: impl Into<SharedString>) -> Self {
+        Self(text.into())
+    }
+}
+
+impl RenderOnce for CardDescription {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        div()
+            .debug_selector(|| "card-description".into())
+            .w_full()
+            .min_w_0()
+            .text_sm()
+            .text_color(cx.ui_theme().muted_foreground)
+            .child(self.0)
     }
 }
 

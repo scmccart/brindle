@@ -19,7 +19,8 @@
 //!                      "selected": true, "expanded": false, "toggled": "True",
 //!                      "orientation": "Vertical", "numeric_value": 40.0,
 //!                      "min_numeric_value": 0.0, "max_numeric_value": 100.0,
-//!                      "position_in_set": 2, "size_of_set": 3 } },
+//!                      "position_in_set": 2, "size_of_set": 3, "row_count": 3,
+//!                      "column_count": 4, "row_index": 1, "column_index": 2 } },
 //!     "b": { "accesskit_id": "0", "children": ["a"], "aria": { "role": "Window" } } } }
 //! ```
 //!
@@ -68,6 +69,11 @@ pub struct Node {
     pub max_numeric_value: Option<f64>,
     pub position_in_set: Option<u64>,
     pub size_of_set: Option<u64>,
+    /// A table's counts, and a row's or cell's place in it.
+    pub row_count: Option<u64>,
+    pub column_count: Option<u64>,
+    pub row_index: Option<u64>,
+    pub column_index: Option<u64>,
     /// The actions it offers: `Click`, `Focus`, `Expand`.
     pub actions: Vec<String>,
     /// Its children's keys, in order.
@@ -287,6 +293,10 @@ fn parse_node(key: &str, node: &Json) -> Node {
         max_numeric_value: number("max_numeric_value"),
         position_in_set: count("position_in_set"),
         size_of_set: count("size_of_set"),
+        row_count: count("row_count"),
+        column_count: count("column_count"),
+        row_index: count("row_index"),
+        column_index: count("column_index"),
         actions: strings(aria.get("on_action")),
         children: strings(node.get("children")),
     }
