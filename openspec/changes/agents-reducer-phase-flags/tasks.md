@@ -21,8 +21,8 @@ No behaviour changes (design decision 2). All the work is in the pure modules `r
 
 ## 4. Docs and the whole check
 
-- [ ] 4.1 In `docs/code-map.md`'s reducer entry, name `Start::Continue`'s `Origin` and that `Resuming` and `Loading` carry it, beside the phase list; in `docs/architecture/audits/2026-11-26-agents-remediation.md`'s "Not planned", say the change moved `chose` and kept `lists` and `methods` where they are, with this change's name. Verify: both files name `Origin` or the change, and neither names `chose` as a field of `AgentSession`.
-- [ ] 4.2 Run the checks CI runs. Verify: `cargo test --workspace` (the architecture test included) and `cargo clippy --locked --workspace --all-targets -- -D warnings` pass.
+- [x] 4.1 In `docs/code-map.md`'s reducer entry, name `Start::Continue`'s `Origin` and that `Resuming` and `Loading` carry it, beside the phase list; in `docs/architecture/audits/2026-11-26-agents-remediation.md`'s "Not planned", say the change moved `chose` and kept `lists` and `methods` where they are, with this change's name. Verify: both files name `Origin` or the change, and neither names `chose` as a field of `AgentSession`.
+- [x] 4.2 Run the checks CI runs. Verify: `cargo test --workspace` (the architecture test included) and `cargo clippy --locked --workspace --all-targets -- -D warnings` pass.
 
 ## Workflow follow-up
 
