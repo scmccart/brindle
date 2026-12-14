@@ -1722,6 +1722,66 @@ fn live_points_and_rewinds_after_a_page_keep_the_copy_equal_to_the_servers_suffi
     assert!(rewinds > 300 && below > 20 && points > 100, "{rewinds} {below} {points}");
 }
 
+/// Rewinds from anywhere near a paged copy's entries, on windows that name
+/// as many earlier entries as the log keeps, fewer, or more (a page may
+/// carry any window), with entries added after each cut: every rewind
+/// folds or is refused leaving the copy as it was, and the copy always
+/// rebuilds from its replay. It has a generator of its own, so the other
+/// properties' sequences stay as they were.
+#[test]
+fn rewinds_on_any_window_keep_a_copy_that_rebuilds_from_its_replay() {
+    let mut rng = XorShift::new(0x7e57_0a16);
+    let (mut emptied, mut moved, mut unnamed) = (0usize, 0usize, 0usize);
+    for _ in 0..LOGS {
+        let log = random_transcript(&mut rng);
+        let budget = budgets(&mut rng, &log)[rng.below(2)];
+        let mut page = log.page(budget);
+        for event in &mut page {
+            if let Event::Window { earlier, .. } = event {
+                *earlier = match rng.below(3) {
+                    0 => *earlier,
+                    1 => 1 + rng.below(*earlier as usize) as u64,
+                    _ => *earlier + 1 + rng.below(3) as u64,
+                };
+            }
+        }
+        let mut copy = folded(&page);
+        for _ in 0..rng.below(8) {
+            let near = copy.window().map_or(copy.next_id().0, |window| window.from.0);
+            let event = if rng.chance(3) {
+                Event::Added {
+                    id: copy.next_id(),
+                    entry: entry(&mut rng),
+                }
+            } else {
+                Event::Rewound {
+                    from: EntryId(near.saturating_sub(4) + rng.below(8) as u64),
+                }
+            };
+            let (before, window) = (copy.clone(), copy.window());
+            match copy.apply(&event) {
+                Ok(()) => {
+                    if let (Event::Rewound { from }, Some(window)) = (&event, window)
+                        && *from < window.from
+                    {
+                        if copy.window().is_some() {
+                            moved += 1;
+                        } else {
+                            emptied += 1;
+                        }
+                    }
+                }
+                Err(error) => {
+                    assert_eq!(copy, before, "{error}");
+                    unnamed += usize::from(matches!(error, FoldError::RewindUnnamed { .. }));
+                }
+            }
+            assert_eq!(folded(&copy.replay()), copy, "{event:?}");
+        }
+    }
+    assert!(emptied > 20 && moved > 20 && unnamed > 20, "{emptied} {moved} {unnamed}");
+}
+
 #[test]
 fn a_trim_between_fetches_never_makes_a_fold_error() {
     let mut rng = XorShift::new(0x7e57_0006);
