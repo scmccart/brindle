@@ -72,6 +72,8 @@ mod login;
 mod option_defaults;
 #[path = "agents/option_restore.rs"]
 mod option_restore;
+#[path = "agents/option_restore_fresh.rs"]
+mod option_restore_fresh;
 #[path = "agents/plans.rs"]
 mod plans;
 #[path = "agents/process_lifecycle.rs"]

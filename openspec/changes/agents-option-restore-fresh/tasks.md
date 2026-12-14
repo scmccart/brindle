@@ -18,7 +18,7 @@ Docs only until applied. Never run `cargo fmt` (the repository isn't rustfmt-for
 
 ## 4. The server's shell
 
-- [ ] 4.1 Seed the session from `SPAWN_AGENT`'s `conversation.kept` in `Agent::continuing` (`server/core/agents.rs`), and add real-role tests with the fake ACP agent (`remote-agent/tests/agents.rs`): a spawn continuing a conversation with kept values gets them set back before ready; a choose with them likewise; one with values the agent kept sends no set; a spawn past a bound is refused with nothing listed. Verify with `cargo test -p brindle-remote-agent --test agents`.
+- [x] 4.1 Seed the session from `SPAWN_AGENT`'s `conversation.kept` in `Agent::continuing` (`server/core/agents.rs`), and add real-role tests with the fake ACP agent (`remote-agent/tests/agents.rs`): a spawn continuing a conversation with kept values gets them set back before ready; a choose with them likewise; one with values the agent kept sends no set; a spawn past a bound is refused with nothing listed. Verify with `cargo test -p brindle-remote-agent --test agents`.
 
 ## 5. Brindle
 
