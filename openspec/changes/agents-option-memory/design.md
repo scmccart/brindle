@@ -97,9 +97,11 @@ options = { model = "opus", mode = "plan" }   # most recently chosen last
 - **Renames:** `Workspace::apply_config`'s `renames` move a profile's entry to its new name (`Remembered::rename`, case ignored). A name changed by hand in the file is a new profile; the old entry stays until trimmed, and comes back if the name does.
 - **The merged bound:** the profile's values (≤ 32) and the remembered ones (≤ 32) can together exceed 32. `starting_options` keeps every launch value, drops the profile's entries that no later layer names from the end of the table, then, if still over, the least recently chosen remembered values, logging how many at debug. A launch is still refused only when its own values and the profile's exceed 32 (`agents-option-flags` decision 5): the remembered values, which the person can't see from the command line, never fail a launch.
 
-### 9. Safety: a remembered mode (**UX**, flagged)
+### 9. Safety: a remembered mode (**UX**)
 
-A person who switches to a permissive mode (Claude's `bypassPermissions`, Copilot's `allow_all` on) in one conversation of a remembering profile starts its later conversations in it. That is what opting in asks for, and every starting mode already adds the `Mode: NAME` notice to the conversation (`agents-option-defaults` decision 4), so it is never silent. Should that prove too easy to miss, a list form `remember_options = ["model", "thought_level"]` is an additive later change.
+A person who switches to a permissive mode (Claude's `bypassPermissions`, Copilot's `allow_all` on) in one conversation of a remembering profile starts its later conversations in it. That is what opting in asks for, and every starting mode already adds the `Mode: NAME` notice to the conversation (`agents-option-defaults` decision 4), so it is never silent.
+
+- **Answered (2026-12-14), the user's decision:** a remembering profile remembers whatever the person selected, a permissive mode included. No mode is left out, and no list form is planned.
 
 ### 10. Types and failures (`types R1`, `R6`; `railway R1`, `R6`, `R10`)
 
