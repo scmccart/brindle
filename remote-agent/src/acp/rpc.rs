@@ -589,22 +589,24 @@ mod tests {
         // The capture's line, from before the boolean capability
         // (`agents-commands`), the plan one (`agents-plans`), and the
         // compaction, predicted prompt and AIR ones
-        // (`agents-air-extensions`), with them added beside `auth`.
+        // (`agents-air-extensions`), and the session cursors and AIR's index
+        // and rewind (`agents-air-session-management`), with them added
+        // beside `auth`.
         let earlier = captured(CLAUDE_AUTH, r#"{"jsonrpc":"2.0","id":1,"method":"initialize""#);
         assert_eq!(
             text(&rpc.initialize("0.3.0")),
             earlier.replace(
                 r#"{"auth":{"terminal":true}}"#,
-                r#"{"auth":{"terminal":true},"session":{"configOptions":{"boolean":{}},"compaction":{},"promptSuggestions":{}},"plan":{},"elicitation":{"form":{}},"_meta":{"jetbrains":{"air":{"version":1,"capabilities":["diffPatch","sessionFailure","recommendedValue","loadReplayEnd","planContentDelta"]}}}}"#
+                r#"{"auth":{"terminal":true},"session":{"configOptions":{"boolean":{}},"compaction":{},"promptSuggestions":{},"cursors":{}},"plan":{},"elicitation":{"form":{}},"_meta":{"jetbrains":{"air":{"version":1,"capabilities":["diffPatch","sessionFailure","recommendedValue","loadReplayEnd","planContentDelta","sessionIndex","sessionRewind"]}}}}"#
             )
         );
         assert_eq!(
             text(&Rpc::new().initialize("1.2.3")),
             "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\
              \"clientCapabilities\":{\"auth\":{\"terminal\":true},\
-             \"session\":{\"configOptions\":{\"boolean\":{}},\"compaction\":{},\"promptSuggestions\":{}},\"plan\":{},\"elicitation\":{\"form\":{}},\
+             \"session\":{\"configOptions\":{\"boolean\":{}},\"compaction\":{},\"promptSuggestions\":{},\"cursors\":{}},\"plan\":{},\"elicitation\":{\"form\":{}},\
              \"_meta\":{\"jetbrains\":{\"air\":{\"version\":1,\
-             \"capabilities\":[\"diffPatch\",\"sessionFailure\",\"recommendedValue\",\"loadReplayEnd\",\"planContentDelta\"]}}}},\
+             \"capabilities\":[\"diffPatch\",\"sessionFailure\",\"recommendedValue\",\"loadReplayEnd\",\"planContentDelta\",\"sessionIndex\",\"sessionRewind\"]}}}},\
              \"clientInfo\":{\"name\":\"brindle\",\"version\":\"1.2.3\"}}}\n"
         );
         let value: Value = serde_json::from_str(text(&Rpc::new().initialize("1.2.3"))).unwrap_or_default();

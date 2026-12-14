@@ -223,11 +223,12 @@ fn agent_core(tag: &str, env: &[(&str, &str)]) -> (TempDir, TestClient) {
 fn capabilities() -> Value {
     json!({
         "auth": {"terminal": true},
-        "session": {"configOptions": {"boolean": {}}, "compaction": {}, "promptSuggestions": {}},
+        "session": {"configOptions": {"boolean": {}}, "compaction": {}, "promptSuggestions": {}, "cursors": {}},
         "plan": {},
         "elicitation": {"form": {}},
         "_meta": {"jetbrains": {"air": {"version": 1,
-            "capabilities": ["diffPatch", "sessionFailure", "recommendedValue", "loadReplayEnd", "planContentDelta"]}}},
+            "capabilities": ["diffPatch", "sessionFailure", "recommendedValue", "loadReplayEnd", "planContentDelta",
+                "sessionIndex", "sessionRewind"]}}},
     })
 }
 

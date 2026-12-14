@@ -79,10 +79,10 @@ No crate reference changes (`ports R1`–`R3`). ACP names stay in `acp/v1/` and 
 ### 1. What Brindle declares
 
 `initialize` changes in two places:
-- The AIR capabilities become `["diffPatch","sessionFailure","recommendedValue","loadReplayEnd","sessionIndex","sessionRewind"]`.
+- The AIR capabilities become `["diffPatch","sessionFailure","recommendedValue","loadReplayEnd","planContentDelta","sessionIndex","sessionRewind"]`.
 - `clientCapabilities.session` gains `"cursors": {}`.
 
-The line stays one hand-written constant with its bytes pinned by a test. `agents-air-codex` adds `planContentDelta` to the same constant, and whichever lands second rebases it.
+The line stays one hand-written constant with its bytes pinned by a test. `agents-air-codex` landed first with `planContentDelta`, which stays, before the two new names. *Chosen in implementation:* `clientCapabilities.session` became a second constant, `SESSION`, beside `AIR`, both pinned byte for byte.
 
 What each one changes for every Claude and Codex user, whether or not they rewind or archive:
 - **`sessionIndex`:** `session/list` answers in pages (Claude 50, Codex 50 by default) ordered by last prompt, with AIR row records. The palette's "More…" row already pages. Claude's list without the index came as one answer of up to 188 conversations (`agents-session-list` decision 15), so a user now presses More… where they scrolled before. Brindle sends `limit: 100` (decision 8), which both adapters accept.

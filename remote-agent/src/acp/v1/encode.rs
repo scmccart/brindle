@@ -15,7 +15,10 @@
 //! declares JetBrains' AIR extensions ([`AIR`]) in `_meta`, whatever the
 //! profile or agent: an agent that doesn't know them ignores the key.
 //! Since `agents-form-elicitation` (its decision 2) it offers
-//! `{"elicitation":{"form":{}}}`, forms alone: no URL mode.
+//! `{"elicitation":{"form":{}}}`, forms alone: no URL mode. Since
+//! `agents-air-session-management` (its decision 1) it offers
+//! `session.cursors` ([`SESSION`]) and declares AIR's `sessionIndex` and
+//! `sessionRewind`.
 //! Every string goes through
 //! JSON's own escaping, so no line holds a raw newline, and a request id
 //! from the agent is echoed as it was sent.
@@ -34,8 +37,18 @@ use crate::acp::limits::{MAX_TERMINAL_REQUESTS, MAX_TERMINALS};
 /// (`agents-air-extensions` decision 1; the doc is
 /// https://github.com/agentclientprotocol/claude-agent-acp/blob/main/docs/air-extensions.md),
 /// and `planContentDelta`, whose appended plan text the core reads
-/// (`agents-air-codex` decision 1; codex-acp's doc).
-pub const AIR: &str = r#""_meta":{"jetbrains":{"air":{"version":1,"capabilities":["diffPatch","sessionFailure","recommendedValue","loadReplayEnd","planContentDelta"]}}}"#;
+/// (`agents-air-codex` decision 1; codex-acp's doc), and `sessionIndex`
+/// and `sessionRewind`, the agent's conversation index and its rewind
+/// (`agents-air-session-management` decision 1).
+pub const AIR: &str = r#""_meta":{"jetbrains":{"air":{"version":1,"capabilities":["diffPatch","sessionFailure","recommendedValue","loadReplayEnd","planContentDelta","sessionIndex","sessionRewind"]}}}"#;
+
+/// `initialize`'s `clientCapabilities.session`: boolean options
+/// (`agents-commands`), compaction and predicted prompts
+/// (`agents-air-extensions`), and ACP's session cursors, without which
+/// neither adapter sends a `cursor_update` (`agents-air-session-management`
+/// decision 1).
+pub const SESSION: &str =
+    r#""session":{"configOptions":{"boolean":{}},"compaction":{},"promptSuggestions":{},"cursors":{}}"#;
 
 /// The ACP version this module speaks.
 pub const VERSION: u16 = 1;
@@ -55,7 +68,7 @@ pub fn encode(request: Request<'_>) -> Vec<u8> {
                 id,
                 "initialize",
                 &format!(
-                    r#"{{"protocolVersion":{VERSION},"clientCapabilities":{{"auth":{{"terminal":true}},"session":{{"configOptions":{{"boolean":{{}}}},"compaction":{{}},"promptSuggestions":{{}}}},"plan":{{}},"elicitation":{{"form":{{}}}}{terminal},{AIR}}},"clientInfo":{{"name":"brindle","version":{}}}}}"#,
+                    r#"{{"protocolVersion":{VERSION},"clientCapabilities":{{"auth":{{"terminal":true}},{SESSION},"plan":{{}},"elicitation":{{"form":{{}}}}{terminal},{AIR}}},"clientInfo":{{"name":"brindle","version":{}}}}}"#,
                     quote(version)
                 ),
             )
@@ -725,6 +738,39 @@ mod tests {
         assert_eq!(
             text(encode(Request::Error { id: Some(&id), refusal: Refusal::InvalidParams })),
             "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32602,\"message\":\"Invalid params\"}}\n"
+        );
+    }
+
+    /// `agents-air-session-management` task 2.1: the declaration's two
+    /// constants, byte for byte, are the ones the captures R1 to R6 sent
+    /// (with `agents-air-codex`'s `planContentDelta` beside them), and the
+    /// line carries both.
+    #[test]
+    fn the_declaration_offers_cursors_and_declares_the_index_and_rewind() {
+        assert_eq!(
+            AIR,
+            r#""_meta":{"jetbrains":{"air":{"version":1,"capabilities":["diffPatch","sessionFailure","recommendedValue","loadReplayEnd","planContentDelta","sessionIndex","sessionRewind"]}}}"#
+        );
+        assert_eq!(
+            SESSION,
+            r#""session":{"configOptions":{"boolean":{}},"compaction":{},"promptSuggestions":{},"cursors":{}}"#
+        );
+        let line = text(encode(Request::Initialize { id: 1, version: "0.3.0", terminals: false }));
+        assert!(line.contains(AIR) && line.contains(SESSION), "{line}");
+        let value: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
+        let offered = &value["params"]["clientCapabilities"];
+        assert_eq!(offered["session"]["cursors"], serde_json::json!({}));
+        assert_eq!(
+            offered["_meta"]["jetbrains"]["air"]["capabilities"],
+            serde_json::json!([
+                "diffPatch",
+                "sessionFailure",
+                "recommendedValue",
+                "loadReplayEnd",
+                "planContentDelta",
+                "sessionIndex",
+                "sessionRewind"
+            ])
         );
     }
 }
