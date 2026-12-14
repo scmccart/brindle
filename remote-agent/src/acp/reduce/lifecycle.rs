@@ -1043,8 +1043,13 @@ impl Step<'_> {
             Opened::New => same != Some(true),
             Opened::Continued => same == Some(false),
         };
+        // A load's replay is over once it is answered: its muted
+        // subagents' ids name nothing any more (`agents-air-background-work`).
+        self.s.children.muted.clear();
         if other_conversation {
             self.drop_plans();
+            // So are its subagents (`agents-air-background-work`).
+            self.forget_children();
             // The old conversation's message ids and cursors aren't this
             // one's (`agents-air-session-management`, decision 3).
             self.s.anchors.clear();

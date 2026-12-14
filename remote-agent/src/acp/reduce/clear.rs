@@ -212,6 +212,9 @@ impl Step<'_> {
             self.s.process.book.forget_through(through);
         }
         self.s.anchors.clear();
+        // The old conversation's subagents: the clear took their records,
+        // and their logs and ids go (`agents-air-background-work`).
+        self.forget_children();
         if let Some(notice) = clearing.notice {
             self.notice(NoticeLevel::Info, NoticeWeight::Normal, notice);
         }

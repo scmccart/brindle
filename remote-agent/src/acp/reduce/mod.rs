@@ -1272,6 +1272,7 @@ impl Step<'_> {
             self.fail(&reason);
         }
         self.trim();
+        self.trim_children();
         self.out.wake = self.s.process.bad.map(|bad| bad.last + BAD_RUN_QUIET);
         self.out
     }
@@ -1933,18 +1934,10 @@ impl Step<'_> {
         }
     }
 
-    fn update(&mut self, update: forms::SessionUpdate) {
-        // An announced subagent's go to its log (`agents-air-background-work`,
-        // decision 3); a muted replay's subagent's are counted.
-        if let Some(child) = self.child_of(&update.session_id) {
-            return self.child_update(child, update.update);
-        }
-        if self.s.children.muted.contains(&update.session_id) {
-            self.mute();
-            return;
-        }
-        // Only the conversation's own updates count once it is known.
-        let own = match &self.s.phase {
+    /// The ACP session of the conversation, once known: the one whose
+    /// updates are the log's own.
+    fn conversation_id(&self) -> Option<&str> {
+        match &self.s.phase {
             Phase::Ready { session: id }
             | Phase::Applying { session: id, .. }
             | Phase::Resuming {
@@ -1952,7 +1945,7 @@ impl Step<'_> {
             }
             | Phase::Loading {
                 conversation: id, ..
-            } => *id == update.session_id,
+            } => Some(id),
             Phase::Spawning { .. }
             | Phase::Initializing { .. }
             | Phase::Creating { .. }
@@ -1963,8 +1956,27 @@ impl Step<'_> {
             | Phase::Refused
             | Phase::Broken
             | Phase::Exited
-            | Phase::Lost => true,
-        };
+            | Phase::Lost => None,
+        }
+    }
+
+    fn update(&mut self, update: forms::SessionUpdate) {
+        // Only the conversation's own updates count once it is known; the
+        // root's are taken as its own first, so no announced id can claim
+        // them (`agents-air-background-work`, decision 3).
+        let root = self.conversation_id();
+        let own = root.is_none_or(|id| id == update.session_id);
+        if root != Some(update.session_id.as_str()) {
+            // An announced subagent's go to its log; a muted replay's
+            // subagent's are counted.
+            if let Some(child) = self.child_of(&update.session_id) {
+                return self.child_update(child, update.update);
+            }
+            if self.s.children.muted.contains(&update.session_id) {
+                self.mute();
+                return;
+            }
+        }
         if !own {
             return;
         }
@@ -2016,7 +2028,7 @@ impl Step<'_> {
             // the live ones, under other ids (`agents-air-background-work`,
             // decision 14). Its traffic is counted.
             if let Update::SubagentSpawned(form) = update {
-                self.s.children.mute(form.child);
+                self.mute_child(form.child);
             }
             return;
         }

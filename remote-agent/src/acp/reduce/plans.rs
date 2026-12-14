@@ -9,11 +9,11 @@
 
 use brindle_transcript::{
     Event, ItemStatus, MAX_PATH, MAX_PLAN_ITEMS, NoticeLevel, NoticeWeight, PLAN_ITEM_TEXT, PLAN_TEXT,
-    PLANS_LIMIT, Plan, PlanBody, PlanItem, Priority, chunks, clean,
+    PLANS_LIMIT, Plan, PlanBody, PlanItem, Priority, Thread, ThreadId, chunks, clean,
 };
 
 use crate::acp::forms::PlanChange;
-use crate::acp::limits::{MAX_PLAN_ID, MAX_PLAN_NAME, MAX_UNPLACED_PLANS};
+use crate::acp::limits::{CHILD_PLANS_LIMIT, MAX_PLAN_ID, MAX_PLAN_NAME, MAX_UNPLACED_PLANS};
 
 use super::text::cut_at;
 use super::{Moment, Phase, Refused, Replay, ReplayEnd, Step};
@@ -253,6 +253,87 @@ impl Step<'_> {
         }
     }
 
+    /// A plan subagent `thread` sent or removed (a subagent's TodoWrite;
+    /// OpenSpec change `agents-air-background-work`, decisions 3 and 4):
+    /// kept in its log as the main log's are, bounded the same way, within
+    /// [`CHILD_PLANS_LIMIT`] for the log's plans together. A plan past it
+    /// isn't kept, and the log says so; text for no Markdown plan the log
+    /// holds is dropped. Nothing is dismissed in a subagent's log.
+    pub(super) fn child_plan(&mut self, thread: ThreadId, change: PlanChange) {
+        let child = Thread::Child(thread);
+        let Some(log) = self.log(child) else {
+            return;
+        };
+        let at_limit = || {
+            format!(
+                "the agent's plan wasn't kept: this subagent's plans are at their limit of {} KiB",
+                CHILD_PLANS_LIMIT / 1024
+            )
+        };
+        match change {
+            PlanChange::Set { plan, .. } => {
+                if plan.id.len() > MAX_PLAN_ID || plan.id.chars().any(char::is_control) {
+                    return;
+                }
+                let (plan, _) = bounded(plan);
+                if log.transcript.plan(&plan.id) == Some(&plan) {
+                    return;
+                }
+                let others = others_len(log.transcript.plans(), &plan.id);
+                if others.saturating_add(plan_len(&plan)) > CHILD_PLANS_LIMIT {
+                    self.notice_in(child, NoticeLevel::Warning, NoticeWeight::Normal, at_limit());
+                    return;
+                }
+                self.emit_in(child, Event::Plan { plan });
+            }
+            PlanChange::Append { id, text } => {
+                let Some(Plan {
+                    body: PlanBody::Markdown { text: held, path, cut: false },
+                    ..
+                }) = log.transcript.plan(&id).cloned()
+                else {
+                    return;
+                };
+                let (kept, was_cut) = cleaned_within(&text, PLAN_TEXT.saturating_sub(held.len()));
+                if kept.is_empty() && !was_cut {
+                    return;
+                }
+                let grown = Plan {
+                    id: id.clone(),
+                    body: PlanBody::Markdown { text: format!("{held}{kept}"), path, cut: was_cut },
+                };
+                if others_len(log.transcript.plans(), &id).saturating_add(plan_len(&grown)) > CHILD_PLANS_LIMIT {
+                    self.notice_in(child, NoticeLevel::Warning, NoticeWeight::Normal, at_limit());
+                    return;
+                }
+                let pieces: Vec<&str> = chunks(&kept).collect();
+                let last = pieces.len().saturating_sub(1);
+                for (at, piece) in pieces.into_iter().enumerate() {
+                    self.emit_in(
+                        child,
+                        Event::PlanAppended {
+                            id: id.clone(),
+                            text: piece.to_owned(),
+                            cut: was_cut && at == last,
+                        },
+                    );
+                }
+            }
+            PlanChange::Removed { id } => {
+                if log.transcript.plan(&id).is_some() {
+                    self.emit_in(child, Event::PlanRemoved { id });
+                }
+            }
+            PlanChange::Unreadable { what } => {
+                self.notice_in(
+                    child,
+                    NoticeLevel::Warning, NoticeWeight::Normal,
+                    format!("the agent sent a plan Brindle can't read: {what}"),
+                );
+            }
+        }
+    }
+
     /// Whether the agent replays a conversation whose updates aren't
     /// shown: its plans still apply (decision 11), its notices don't.
     fn muted(&self) -> bool {
@@ -271,6 +352,11 @@ impl Step<'_> {
 /// encoded.
 pub(super) fn plan_len(plan: &Plan) -> usize {
     Event::Plan { plan: plan.clone() }.encoded_len()
+}
+
+/// What the plans in `plans` other than `id` take of a plans limit.
+fn others_len(plans: &[Plan], id: &str) -> usize {
+    plans.iter().filter(|other| other.id != id).map(plan_len).sum()
 }
 
 /// `plan` as the session keeps it (decision 3), and how many items it was

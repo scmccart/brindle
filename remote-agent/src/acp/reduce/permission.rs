@@ -69,6 +69,22 @@ impl Step<'_> {
         let thread = self
             .child_of(&request.session_id)
             .map_or(Thread::Main, Thread::Child);
+        // One whose log was dropped (decision 4) has nowhere to be shown
+        // or answered from: answered cancelled at once.
+        if self.log(thread).is_none() {
+            self.out
+                .stdin
+                .extend(self.s.rpc.dialect().encode(Request::PermissionAnswer {
+                    id: &id,
+                    option: None,
+                }));
+            self.notice(
+                NoticeLevel::Warning, NoticeWeight::Normal,
+                "a subagent whose conversation wasn't kept asked for a permission, which was answered cancelled"
+                    .to_owned(),
+            );
+            return;
+        }
         // At most `MAX_PERMISSION_OPTIONS`, each with an id an answer can
         // send back as it came (`agents-event-bounds` decision 3): one that
         // is empty, past `MAX_PERMISSION_ID` or holds a control character

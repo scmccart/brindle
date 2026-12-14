@@ -115,6 +115,9 @@ impl Step<'_> {
     fn replay_ended(&mut self) {
         if let Phase::Loading { end, .. } = &mut self.s.phase {
             *end = ReplayEnd::Seen;
+            // The replay's subagents are done with
+            // (`agents-air-background-work`, decision 14).
+            self.s.children.muted.clear();
         }
     }
 
