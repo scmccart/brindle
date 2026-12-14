@@ -27,7 +27,7 @@ use std::rc::Rc;
 
 use brindle_ui::{
     ActiveTheme, Button, ButtonSize, ButtonVariant, Card, CardColors, CardHeader, Checkbox, Combobox, ComboboxEvent, Command,
-    CommandEvent, CommandGroup, CommandItem,
+    CommandEvent, CommandGroup, CommandItem, ItemMenuVia,
     Badge, ContextMenu, ContextMenuTarget, Dialog, Dismiss, DropdownMenu, DropdownTrigger, EdgeBar, FocusScope, FocusStops, Icon, Input, ItemKey, Kbd,
     MenuEntry, MenuEvent, MenuItem, Modality, Overlay, Popover, PopoverContent, Select, SelectEvent, SelectOption,
     Separator,
@@ -861,7 +861,13 @@ impl Gallery {
                 .with_search_placeholder("Search fonts…")
                 .with_empty_message("No font found.")
         });
-        let command = cx.new(|cx| Command::new(command_groups(), cx).with_name("Commands", cx));
+        // Its items take a menu (G24): the tab menu's entries, logged as
+        // the context menu's.
+        let command = cx.new(|cx| {
+            let mut command = Command::new(command_groups(), cx).with_name("Commands", cx);
+            command.set_item_menus(true);
+            command
+        });
         let conversation_items = Rc::new(RefCell::new(demo_conversation()));
         let conversation = {
             let count = conversation_items.borrow().len();
@@ -1006,13 +1012,23 @@ impl Gallery {
                 }
                 cx.notify();
             }),
-            cx.subscribe(&command, |this, command, event: &CommandEvent, cx| {
+            cx.subscribe_in(&command, window, |this, command, event: &CommandEvent, window, cx| {
+                let label = |ix: usize| command.read(cx).item(ix).map(|item| item.label.to_string()).unwrap_or_default();
                 let entry = match event {
-                    CommandEvent::Confirmed(ix) => {
-                        let label = command.read(cx).item(*ix).map(|item| item.label.to_string()).unwrap_or_default();
-                        format!("confirmed:{label}")
-                    }
+                    CommandEvent::Confirmed(ix) => format!("confirmed:{}", label(*ix)),
                     CommandEvent::Cancelled => "cancelled".to_string(),
+                    CommandEvent::ItemMenu { item, via } => {
+                        let (at, item_label) = (via.at(), label(*item));
+                        let press = match via {
+                            ItemMenuVia::Press(event) => Some(event.clone()),
+                            ItemMenuVia::Key(_) => None,
+                        };
+                        this.context_menu.update(cx, |menu, cx| match &press {
+                            Some(event) => menu.open_on_press(event, context_entries(), window, cx),
+                            None => menu.open(at, context_entries(), window, cx),
+                        });
+                        format!("menu:{item_label}")
+                    }
                 };
                 this.command_log.push(entry);
                 cx.notify();
@@ -3037,6 +3053,8 @@ impl CommandHost {
                 }
             }
             CommandEvent::Cancelled => cx.emit(DismissEvent),
+            // This list takes no item menus.
+            CommandEvent::ItemMenu { .. } => {}
         });
         Self { focus: cx.focus_handle(), command, chrome, confirmed, _subscription: subscription }
     }
@@ -3909,6 +3927,8 @@ mod check {
         c.run_check("command-separator-spans-the-list-between-groups", check).await;
         let check = command_enter_and_escape_inline(&mut c).await;
         c.run_check("command-inline-enter-confirms-escape-cancels", check).await;
+        let check = command_item_menu_by_key(&mut c).await;
+        c.run_check("command-shift-f10-opens-the-highlighted-items-menu-and-escape-gives-focus-back", check).await;
         let check = command_dialog(&mut c).await;
         c.run_check("command-in-dialog-escape-and-enter", check).await;
         let check = command_popover_hazard(&mut c).await;
@@ -5311,6 +5331,26 @@ mod check {
         let log = c.with(|gallery, _, _| gallery.command_log.clone())?;
         ensure!(log.last().map(String::as_str) == Some("cancelled"), "escape reported {:?}", log.last());
         ensure!(c.layers()? == 0, "an inline command list opened a layer");
+        Ok(())
+    }
+
+    /// G24: shift-F10 on the inline list's highlighted item (Close Tab,
+    /// one down) tells the gallery, which opens its context menu for it,
+    /// focused and highlighting nothing; escape closes it, and focus goes
+    /// back to the filter.
+    async fn command_item_menu_by_key(c: &mut Checker) -> Check {
+        let command = command_focused(c).await?;
+        c.key("down").await?;
+        c.key("shift-f10").await?;
+        let log = c.with(|gallery, _, _| gallery.command_log.clone())?;
+        ensure!(log.last().map(String::as_str) == Some("menu:Close Tab"), "shift-f10 reported {:?}", log.last());
+        let open = c.with(|gallery, _, cx| gallery.context_menu.read(cx).is_open())?;
+        ensure!(open, "the item's menu didn't open");
+        c.key("escape").await?;
+        let open = c.with(|gallery, _, cx| gallery.context_menu.read(cx).is_open())?;
+        ensure!(!open, "escape didn't close the item's menu");
+        let filter = c.read(&command, |command, cx| command.focus_handle(cx))?;
+        ensure!(c.focused(&filter)?, "focus didn't go back to the filter");
         Ok(())
     }
 

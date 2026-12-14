@@ -27,6 +27,15 @@
 //! (`ListState::scroll_to_reveal_item` on the row [`CommandRows::row_of`]
 //! gives). Enter or a click confirms the highlighted item.
 //!
+//! Brindle addition (G24): `Command::set_item_menus`, an item's Context Menu: the owner is told of a secondary press on an item, shift-F10 on the highlighted one, or assistive technology's context-menu request on one, and opens a `ContextMenu` for it.
+//!
+//! G24 was approved in OpenSpec change `agents-air-session-management`:
+//! the reference's items have one action and no menu, so an owner that
+//! takes item menus ([`Command::set_item_menus`]) gets
+//! [`CommandEvent::ItemMenu`] and opens shadcn's Context Menu
+//! ([`ContextMenu`](crate::components::context_menu::ContextMenu)) on the
+//! item.
+//!
 //! Escape is bound to `Dismiss` in the `UiCommand` context, nearer the focus
 //! than an overlay's `UiLayer` binding, so the command list alone sees it and
 //! emits `Cancelled`; a hosting `ManagedView` emits `DismissEvent` in
@@ -36,17 +45,19 @@
 //!
 //! [`filter`]: crate::filter::filter
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement,
-    IntoElement, ListAlignment, ListSizingBehavior, ListState, MouseButton, MouseMoveEvent, ParentElement, Pixels,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, list, prelude::FluentBuilder,
-    px, rems,
+    AnyElement, App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    InteractiveElement, IntoElement, ListAlignment, ListSizingBehavior, ListState, MouseButton, MouseDownEvent,
+    MouseMoveEvent, ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window, div, list, prelude::FluentBuilder, px, rems,
 };
 
-use crate::actions::{Dismiss, ListConfirm, ListDown, ListFirst, ListLast, ListUp};
-use crate::a11y::{Role, Semantic as _, Semantics};
+use crate::actions::{Dismiss, ListConfirm, ListDown, ListFirst, ListItemMenu, ListLast, ListUp};
+use crate::a11y::{Assistive, Role, Semantic as _, Semantics};
 use crate::components::select::{option_id, option_semantics};
 use crate::components::{DISABLED_OPACITY, ItemKey, inert_press};
 use crate::filter::filter;
@@ -363,12 +374,45 @@ impl CommandRows {
 // ---- entity ------------------------------------------------------------------
 
 /// What a command list tells its owner.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub enum CommandEvent {
     /// Enter, or a click, on the item with this index across the groups.
     Confirmed(usize),
     /// Escape.
     Cancelled,
+    /// The menu of the item with this index across the groups was asked
+    /// for (G24), in a list whose owner takes item menus
+    /// ([`Command::set_item_menus`]): the owner opens its
+    /// [`ContextMenu`](crate::components::context_menu::ContextMenu) for
+    /// that item, or nothing.
+    ItemMenu { item: usize, via: ItemMenuVia },
+}
+
+/// How an item's menu was asked for (G24).
+#[derive(Clone, Debug)]
+pub enum ItemMenuVia {
+    /// A secondary press on the item, for a context menu opened on it
+    /// ([`ContextMenu::open_on_press`]), whose release ends the gesture.
+    ///
+    /// [`ContextMenu::open_on_press`]: crate::components::context_menu::ContextMenu::open_on_press
+    Press(MouseDownEvent),
+    /// Shift-F10 on the highlighted item ([`ListItemMenu`]), or assistive
+    /// technology's context-menu request on an item: the item's bounds as
+    /// last laid out, in window coordinates, for a menu at their bottom
+    /// left (`None` before the item was first drawn).
+    Key(Option<Bounds<Pixels>>),
+}
+
+impl ItemMenuVia {
+    /// Where a menu opened from this goes: at the pointer for a press,
+    /// below the item's start for a key (the window's corner before the
+    /// item was drawn).
+    pub fn at(&self) -> Point<Pixels> {
+        match self {
+            ItemMenuVia::Press(event) => event.position,
+            ItemMenuVia::Key(bounds) => bounds.map_or_else(Point::default, |bounds| bounds.bottom_left()),
+        }
+    }
 }
 
 /// The filter's node: cmdk's `combobox` input, named by the owner, its
@@ -405,6 +449,12 @@ pub struct Command {
     empty_message: SharedString,
     /// How the owner names the item rows as hit targets.
     targets: Option<CommandTargets>,
+    /// Whether the owner takes item menus (G24): a secondary press or
+    /// shift-F10 on an item tells it ([`CommandEvent::ItemMenu`]).
+    item_menus: bool,
+    /// Each drawn item's bounds as last laid out, by its rank among the
+    /// matches, for a menu asked for by a key.
+    item_bounds: Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>,
     _filter_changes: Subscription,
 }
 
@@ -439,8 +489,21 @@ impl Command {
             reveal_pending: None,
             empty_message: EMPTY_MESSAGE.into(),
             targets: None,
+            item_menus: false,
+            item_bounds: Rc::default(),
             _filter_changes: subscription,
         }
+    }
+
+    /// Whether the owner takes item menus (gap G24, OpenSpec change
+    /// `agents-air-session-management`): a secondary press on an enabled
+    /// item, shift-F10 on the highlighted one ([`ListItemMenu`]) or
+    /// assistive technology's context-menu request on one emits
+    /// [`CommandEvent::ItemMenu`], and the owner opens a
+    /// [`ContextMenu`](crate::components::context_menu::ContextMenu) for
+    /// it. Off by default: a list without menus ignores all three.
+    pub fn set_item_menus(&mut self, on: bool) {
+        self.item_menus = on;
     }
 
     /// Records each item row drawn, as a hit target, under the name `name`
@@ -560,6 +623,7 @@ impl Command {
     fn rebuild(&mut self, keep: Option<usize>, cx: &mut Context<Self>) {
         let query = self.filter.read(cx).text().to_string();
         self.rows = CommandRows::build(&self.groups, &query, keep);
+        self.item_bounds.borrow_mut().clear();
         self.list.reset(self.rows.len());
         self.reveal_pending = None;
         cx.notify();
@@ -602,6 +666,19 @@ impl Command {
         cx.emit(CommandEvent::Cancelled);
     }
 
+    /// Shift-F10: the highlighted item's menu, below it, in a list that
+    /// takes item menus.
+    fn item_menu(&mut self, _: &ListItemMenu, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.item_menus {
+            cx.propagate();
+            return;
+        }
+        let (Some(item), Some(rank)) = (self.rows.highlighted_item(), self.rows.highlight()) else { return };
+        set_modality(window, Modality::Keyboard, cx);
+        let bounds = self.item_bounds.borrow().get(&rank).copied();
+        cx.emit(CommandEvent::ItemMenu { item, via: ItemMenuVia::Key(bounds) });
+    }
+
     /// The pointer over the match ranked `rank` highlights it.
     fn hover(&mut self, rank: usize, cx: &mut Context<Self>) {
         if self.rows.set_highlight(rank) {
@@ -628,11 +705,24 @@ impl Command {
             return div().into_any_element();
         };
         let insets = command_row_insets(first, last);
+        // An item's bounds, kept for a menu asked for by a key.
+        let rank = match self.rows.rows().get(row) {
+            Some(CommandRow::Item { rank, .. }) if self.item_menus => Some(*rank),
+            Some(CommandRow::Item { .. } | CommandRow::Heading(_) | CommandRow::Separator(_)) | None => None,
+        };
+        let item_bounds = self.item_bounds.clone();
         div()
             .w_full()
             .px(insets.x)
             .pt(insets.top)
             .pb(insets.bottom)
+            .when_some(rank, |d, rank| {
+                d.on_children_prepainted(move |laid_out, _, _| {
+                    if let Some(bounds) = laid_out.first() {
+                        item_bounds.borrow_mut().insert(rank, *bounds);
+                    }
+                })
+            })
             .child(self.render_row_content(row, window, cx))
             .into_any_element()
     }
@@ -698,6 +788,34 @@ impl Command {
                                 window.prevent_default();
                             })
                             .on_click(cx.listener(move |_, _, _, cx| cx.emit(CommandEvent::Confirmed(item_ix))))
+                    })
+                    // G24: the item's menu, by a secondary press (the item
+                    // highlighted, as the pointer over it already has it)
+                    // or assistive technology's request.
+                    .when(!disabled && self.item_menus, |d| {
+                        let this = cx.entity().downgrade();
+                        let item_bounds = self.item_bounds.clone();
+                        d.on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                set_modality(window, Modality::Pointer, cx);
+                                window.prevent_default();
+                                cx.stop_propagation();
+                                this.rows.set_highlight(rank);
+                                cx.emit(CommandEvent::ItemMenu { item: item_ix, via: ItemMenuVia::Press(event.clone()) });
+                                cx.notify();
+                            }),
+                        )
+                        .on_assistive(Assistive::ShowContextMenu, move |window, cx| {
+                            set_modality(window, Modality::Keyboard, cx);
+                            let bounds = item_bounds.borrow().get(&rank).copied();
+                            this.update(cx, |this, cx| {
+                                this.rows.set_highlight(rank);
+                                cx.emit(CommandEvent::ItemMenu { item: item_ix, via: ItemMenuVia::Key(bounds) });
+                                cx.notify();
+                            })
+                            .ok();
+                        })
                     })
                     .child(
                         div()
@@ -775,6 +893,7 @@ impl Render for Command {
         div()
             .key_context("UiCommand")
             .on_action(cx.listener(Self::cancel))
+            .on_action(cx.listener(Self::item_menu))
             .flex()
             .flex_col()
             .w_full()
@@ -884,6 +1003,58 @@ mod tests {
             cx.run_until_parked();
             let highlight = cx.update(|_, cx| (command.read(cx).rows().highlight(), command.read(cx).highlighted()));
             assert_eq!(highlight, (Some(1), Some(3)));
+        }
+    }
+
+    /// G24: in a list whose owner takes item menus, a right press on an
+    /// item highlights it and asks for its menu at the pointer, and
+    /// shift-F10 asks for the highlighted item's menu below it, with its
+    /// bounds as drawn. A list without item menus asks nothing.
+    #[test]
+    fn a_right_press_or_shift_f10_asks_for_an_items_menu_only_when_menus_are_taken() {
+        use crate::primitives::hit_targets::{enable_hit_targets, hit_targets};
+        for menus in [true, false] {
+            let mut app = crate::test_support::app();
+            app.update(enable_hit_targets);
+            let command = app.new(|cx| {
+                let mut command = Command::new(groups(), cx);
+                command.set_hit_targets(|rank| format!("row:{rank}").into());
+                command.set_item_menus(menus);
+                command
+            });
+            let asked: Rc<RefCell<Vec<CommandEvent>>> = Rc::default();
+            let (held, log) = (command.clone(), asked.clone());
+            let (_, cx) = app.add_window_view(move |window, cx| {
+                cx.subscribe(&held, move |_, _, event: &CommandEvent, _| log.borrow_mut().push(event.clone())).detach();
+                window.focus(&held.read(cx).focus_handle(cx), cx);
+                Host { command: held }
+            });
+            cx.run_until_parked();
+            let records = cx.update(|window, cx| hit_targets(window, cx));
+            // Rank 2 is Split Right, item 2.
+            let row = records.iter().find(|r| r.name.as_ref() == "row:2").expect("Split Right drawn").bounds;
+            cx.simulate_mouse_down(row.center(), MouseButton::Right, gpui::Modifiers::none());
+            cx.run_until_parked();
+            if !menus {
+                cx.simulate_keystrokes("shift-f10");
+                assert!(asked.borrow().is_empty(), "{:?}", asked.borrow());
+                continue;
+            }
+            assert_eq!(cx.update(|_, cx| command.read(cx).highlighted()), Some(2), "the press highlights it");
+            let pressed = asked.borrow_mut().pop();
+            match pressed {
+                Some(CommandEvent::ItemMenu { item: 2, via: ItemMenuVia::Press(event) }) => {
+                    assert_eq!(event.position, row.center());
+                }
+                other => panic!("the right press asked {other:?}"),
+            }
+            cx.simulate_keystrokes("down shift-f10");
+            let keyed = asked.borrow_mut().pop();
+            let Some(CommandEvent::ItemMenu { item: 3, via: via @ ItemMenuVia::Key(Some(_)) }) = keyed else {
+                panic!("shift-f10 asked {keyed:?}");
+            };
+            let below = records.iter().find(|r| r.name.as_ref() == "row:3").expect("Split Down drawn").bounds;
+            assert_eq!(via.at().y, below.bottom(), "below the item");
         }
     }
 

@@ -547,16 +547,18 @@ impl FocusStops for ComboboxPanel {
 
 impl ComboboxPanel {
     fn new(command: Entity<Command>, width: Pixels, name: SharedString, cx: &mut Context<Self>) -> Self {
-        let events = cx.subscribe(&command, |_, command, event: &CommandEvent, cx| match *event {
+        let events = cx.subscribe(&command, |_, command, event: &CommandEvent, cx| match event {
             // The index is the command list's, valid in this update only.
             CommandEvent::Confirmed(ix) => {
-                if let Some(key) = command.read(cx).item(ix).map(|item| item.key.clone()) {
+                if let Some(key) = command.read(cx).item(*ix).map(|item| item.key.clone()) {
                     cx.emit(PanelEvent::Picked(key));
                 }
             }
             // Escape, or an outside press (which asks the focused search
             // to dismiss): close without a change.
             CommandEvent::Cancelled => cx.emit(DismissEvent),
+            // A combobox's list takes no item menus.
+            CommandEvent::ItemMenu { .. } => {}
         });
         Self { command, width, name, _events: events }
     }

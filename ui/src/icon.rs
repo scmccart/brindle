@@ -101,6 +101,10 @@ pub enum Icon {
     /// An answered question's row (OpenSpec change
     /// `agents-form-elicitation`).
     MessageCircle,
+    /// A user message's Rewind and Fork (OpenSpec change
+    /// `agents-air-session-management`).
+    Undo2,
+    GitFork,
 }
 
 /// One stroke of an icon, in unit coordinates.
@@ -597,9 +601,47 @@ const MESSAGE_SQUARE: &[Stroke] = &[Stroke::Polyline(&[
     p(22., 5.),
     p(22., 17.),
 ])];
+// lucide `undo-2`: M9 14 4 9l5-5, M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5 5.5 5.5 0
+// 0 1-5.5 5.5H11 (a user message's Rewind), the half circle about
+// (14.5, 14.5) every 22.5 degrees
+const UNDO_2: &[Stroke] = &[
+    Stroke::Polyline(&[p(9., 14.), p(4., 9.), p(9., 4.)]),
+    Stroke::Polyline(&[
+        p(4., 9.),
+        p(14.5, 9.),
+        p(16.605, 9.419),
+        p(18.389, 10.611),
+        p(19.581, 12.395),
+        p(20., 14.5),
+        p(19.581, 16.605),
+        p(18.389, 18.389),
+        p(16.605, 19.581),
+        p(14.5, 20.),
+        p(11., 20.),
+    ]),
+];
+// lucide `git-fork`: circle cx=12 cy=18 r=3, circle cx=6 cy=6 r=3, circle
+// cx=18 cy=6 r=3, M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9, M12 12v3 (a user
+// message's Fork), each corner's curve as two chords
+const GIT_FORK: &[Stroke] = &[
+    Stroke::Circle { center: p(12., 18.), radius: 3. / GRID },
+    Stroke::Circle { center: p(6., 6.), radius: 3. / GRID },
+    Stroke::Circle { center: p(18., 6.), radius: 3. / GRID },
+    Stroke::Polyline(&[
+        p(18., 9.),
+        p(18., 11.),
+        p(17.725, 11.725),
+        p(17., 12.),
+        p(7., 12.),
+        p(6.275, 11.725),
+        p(6., 11.),
+        p(6., 9.),
+    ]),
+    Stroke::Polyline(&[p(12., 12.), p(12., 15.)]),
+];
 
 impl Icon {
-    pub const ALL: [Icon; 45] = [
+    pub const ALL: [Icon; 47] = [
         Icon::Check,
         Icon::ChevronDown,
         Icon::ChevronUp,
@@ -645,6 +687,8 @@ impl Icon {
         Icon::Sparkles,
         Icon::MessageSquare,
         Icon::MessageCircle,
+        Icon::Undo2,
+        Icon::GitFork,
     ];
 
     pub(crate) fn strokes(self) -> &'static [Stroke] {
@@ -694,6 +738,8 @@ impl Icon {
             Icon::Sparkles => SPARKLES,
             Icon::MessageSquare => MESSAGE_SQUARE,
             Icon::MessageCircle => MESSAGE_CIRCLE,
+            Icon::Undo2 => UNDO_2,
+            Icon::GitFork => GIT_FORK,
         }
     }
 
