@@ -67,8 +67,8 @@ use brindle_transcript::form::FieldProblem;
 use super::air::AgentAir;
 use super::envelope::{self, Malformed, Message, RpcError};
 use super::forms::{
-    self, Content, ContentKind, NotificationKind, OptionKey, PromptSupport, Refusal, Request,
-    RequestKind, Update,
+    self, BackgroundKind, Content, ContentKind, NotificationKind, OptionKey, PromptSupport, Refusal,
+    Request, RequestKind, Update,
 };
 use super::limits::{ENTRY_LIMIT, LOG_LIMIT, LOG_TRIM_TO, MAX_PROMPT};
 use super::lines::{Lines, Piece};
@@ -136,6 +136,11 @@ pub const BAD_RUN_QUIET: Duration = Duration::from_secs(1);
 fn muted_notice(updates: u64) -> String {
     let plural = if updates == 1 { "" } else { "s" };
     format!("conversation continued; the agent's replay of {updates} update{plural} wasn't shown")
+}
+
+/// The notice for the first unreadable background-work update of `kind`.
+fn unread_background(kind: BackgroundKind) -> String {
+    format!("the agent sent a {} update Brindle couldn't read; it was ignored", kind.name())
 }
 
 /// The kind of text entry a run of chunks grows.
@@ -327,6 +332,11 @@ pub struct AgentSession {
     /// At most `MAX_UNPLACED_PLANS`, each within `MAX_PLAN_ID`; not
     /// checkpointed, so a restart may warn once more.
     pub(super) unplaced: BTreeSet<String>,
+    /// The background-work update kinds an unreadable one of was warned
+    /// about (OpenSpec change `agents-air-background-work`, decision 14),
+    /// so each is warned about once a session; not checkpointed, so a
+    /// restart may warn once more, as `unplaced`.
+    pub(super) unread_background: BTreeSet<BackgroundKind>,
     /// Whose files beside the agent the server reads (OpenSpec change
     /// `agents-usage-codex`, decision 2): from the name in each agent's
     /// `initialize` answer, read again at every start, checkpointed.
@@ -420,6 +430,7 @@ impl AgentSession {
             terminals: Terminals::default(),
             dismissed: BTreeMap::new(),
             unplaced: BTreeSet::new(),
+            unread_background: BTreeSet::new(),
             files_source: None,
             files_home: None,
             files_omitted: BTreeMap::new(),
@@ -1850,6 +1861,12 @@ impl Step<'_> {
             | Update::Compaction(_)
             | Update::CompactionChunk { .. }
             | Update::Suggested { .. }
+            | Update::SubagentSpawned(_)
+            | Update::SubagentState { .. }
+            | Update::TaskSpawned(_)
+            | Update::TaskProgress(_)
+            | Update::TaskState { .. }
+            | Update::Unreadable { .. }
             | Update::Ignored { .. }) => update,
         };
         if self.mute() {
@@ -1880,6 +1897,19 @@ impl Step<'_> {
             Update::Compaction(form) => self.compaction(form),
             Update::CompactionChunk { compaction, content } => self.compaction_chunk(&compaction, content),
             Update::Suggested { text, from } => self.suggested(text, from),
+            // Said once a session per kind (`agents-air-background-work`,
+            // decision 14), never a failure.
+            Update::Unreadable { kind } => {
+                if self.s.unread_background.insert(kind) {
+                    self.notice(NoticeLevel::Warning, NoticeWeight::Normal, unread_background(kind));
+                }
+            }
+            // Read, and applied from `agents-air-background-work`'s group 3.
+            Update::SubagentSpawned(_)
+            | Update::SubagentState { .. }
+            | Update::TaskSpawned(_)
+            | Update::TaskProgress(_)
+            | Update::TaskState { .. } => {}
             // Applied above.
             Update::SessionInfo(_)
             | Update::Commands { .. }
@@ -3542,6 +3572,28 @@ mod tests {
             let failed = agent.entries().iter().any(|entry| matches!(entry, Entry::Failure(_)));
             assert!(!failed, "{name}");
         }
+    }
+
+    /// `agents-air-background-work` tasks 2.2 and 2.3: an unreadable
+    /// background-work update is ignored with one notice per kind, never a
+    /// bad line, and the readable ones change nothing until group 3.
+    #[test]
+    fn an_unreadable_background_update_is_noticed_once_per_kind() {
+        let said = |kind: &str| format!("the agent sent a {kind} update Brindle couldn't read; it was ignored");
+        let mut agent = Agent::ready();
+        let before = agent.entries().len();
+        for _ in 0..3 {
+            agent.feed(&update(json!({"sessionUpdate": "subagent_spawned", "name": "n", "task": "t"})));
+            agent.feed(&update(json!({"sessionUpdate": "async_task_state_update", "asyncTaskId": "b1", "state": "exploded"})));
+        }
+        assert_eq!(agent.notices(), [said("subagent_spawned"), said("async_task_state_update")]);
+        agent.feed(&update(json!({"sessionUpdate": "async_task_progress"})));
+        assert_eq!(agent.notices().len(), 3);
+        assert_eq!(agent.notices()[2], said("async_task_progress"));
+        agent.feed(&update(json!({"sessionUpdate": "subagent_spawned", "subagentSessionId": "c1", "name": "n", "task": "t"})));
+        agent.feed(&update(json!({"sessionUpdate": "async_task_spawned", "asyncTaskId": "b1", "name": "n", "taskType": "shell"})));
+        assert_eq!(agent.entries().len(), before + 3);
+        assert!(matches!(agent.s.phase(), Phase::Ready { .. }));
     }
 
     /// Capture B7 (`agents-air-background-work`): `session/load` of B3's

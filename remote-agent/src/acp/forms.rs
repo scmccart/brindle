@@ -9,9 +9,10 @@ use std::collections::BTreeMap;
 use brindle_remote_protocol::client::{OptionValue, Suggestions};
 use brindle_remote_protocol::serde_json::{Map, Number, Value};
 use brindle_transcript::{
-    CompactionFacts, CompactionStatus, ContextUsage, Continuation, Exit, Failure as FailureRecord,
-    FieldKind, FormValue, ImageType, Location, LoginMethod, MessagePhase, PermissionKind, Plan,
-    SessionOption, SlashCommand, StopReason, ToolHint, ToolKind, ToolStatus,
+    ChildEnd, CompactionFacts, CompactionStatus, ContextUsage, Continuation, Exit,
+    Failure as FailureRecord, FieldKind, FormValue, ImageType, Location, LoginMethod, MessagePhase,
+    PermissionKind, Plan, SessionOption, SlashCommand, StopReason, TaskKind, TaskState, ToolHint,
+    ToolKind, ToolStatus,
 };
 
 use super::air::{AgentAir, AirRecord, CustomAnswer, GoalSnapshot, ListRow, Presentation};
@@ -440,8 +441,90 @@ pub enum Update {
         text: Option<String>,
         from: SuggestionForm,
     },
+    /// AIR's `subagent_spawned` (OpenSpec change
+    /// `agents-air-background-work`, decisions 2 to 4).
+    SubagentSpawned(SpawnForm),
+    /// AIR's `subagent_state_update`: the child session's end, an unknown
+    /// state as `Other`, its name not yet bounded.
+    SubagentState { child: String, end: ChildEnd },
+    /// AIR's `async_task_spawned` (decision 7).
+    TaskSpawned(TaskForm),
+    /// AIR's `async_task_progress`: only the fields it carries.
+    TaskProgress(ProgressForm),
+    /// AIR's `async_task_state_update` with a state Brindle knows, and
+    /// its summary when sent.
+    TaskState {
+        id: String,
+        state: TaskState,
+        summary: Option<String>,
+    },
+    /// One of the five above that doesn't read, or a task state Brindle
+    /// doesn't know: ignored, with one notice per kind (decisions 7 and
+    /// 14).
+    Unreadable { kind: BackgroundKind },
     /// Any other kind, known or not.
     Ignored { kind: String },
+}
+
+/// AIR's background-work session update kinds
+/// (`agents-air-background-work`), for the notice an unreadable one gets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum BackgroundKind {
+    SubagentSpawned,
+    SubagentState,
+    TaskSpawned,
+    TaskProgress,
+    TaskState,
+}
+
+impl BackgroundKind {
+    /// Its `sessionUpdate` name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::SubagentSpawned => "subagent_spawned",
+            Self::SubagentState => "subagent_state_update",
+            Self::TaskSpawned => "async_task_spawned",
+            Self::TaskProgress => "async_task_progress",
+            Self::TaskState => "async_task_state_update",
+        }
+    }
+}
+
+/// What a `subagent_spawned` says: the child's ACP session id, its name
+/// and task, and the prompt its parent gave it when sent (Claude's live
+/// children; decision 3). Not yet bounded or cleaned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpawnForm {
+    pub child: String,
+    pub name: String,
+    pub task: String,
+    pub prompt: Option<String>,
+}
+
+/// What an `async_task_spawned` says (decision 7): the task's id, name
+/// and kind, its description, output file and tool call id when sent,
+/// and whether it can be stopped. `showInTranscript` is read and not
+/// kept. Not yet bounded or cleaned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskForm {
+    pub id: String,
+    pub name: String,
+    pub kind: TaskKind,
+    pub description: Option<String>,
+    pub output: Option<String>,
+    pub call: Option<String>,
+    pub stoppable: bool,
+}
+
+/// What an `async_task_progress` says: each field it carries, `None` for
+/// one it doesn't. `usage` and `lastToolName` are read and not kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgressForm {
+    pub id: String,
+    pub description: Option<String>,
+    pub summary: Option<String>,
+    pub output: Option<String>,
+    pub call: Option<String>,
 }
 
 /// Which conversations a list with AIR's index asks for

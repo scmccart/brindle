@@ -1289,6 +1289,7 @@ pub(super) fn restore(
         files_home,
         files_omitted: BTreeMap::new(),
         unplaced: BTreeSet::new(),
+        unread_background: BTreeSet::new(),
         usage,
     })
 }
