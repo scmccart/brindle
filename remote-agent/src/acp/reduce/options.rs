@@ -915,6 +915,80 @@ mod tests {
         assert_eq!(agent.notices().last().map(String::as_str), Some("Mode: yolo"));
     }
 
+    /// `agents-commands` task 1.5, over the captures of claude-code-acp
+    /// 0.16.2's `session/set_model` (`claude-code-acp-0.16.2-set-model.log`
+    /// and `-set-model-unlisted.log`, origin/capture/set-model 298eedb). The
+    /// agent answers `{}` for a listed model and an unlisted one alike and
+    /// sends no model update after; the unlisted one fails only at the next
+    /// prompt, with `-32603`. Brindle sends the listed set as the capture did
+    /// and takes the empty answer as the value; the unlisted one it refuses
+    /// before anything is sent, so that failure never comes.
+    #[test]
+    fn claude_code_acps_empty_set_model_answer_sets_a_listed_model() {
+        const LISTED: &str =
+            include_str!("../../../tests/fixtures/acp/claude-code-acp-0.16.2-set-model.log");
+        const UNLISTED: &str =
+            include_str!("../../../tests/fixtures/acp/claude-code-acp-0.16.2-set-model-unlisted.log");
+        for (capture, listed) in [(LISTED, true), (UNLISTED, false)] {
+            let lines: Vec<(&str, Value)> = capture
+                .lines()
+                .map(|line| {
+                    let (way, json) = line.split_once('\t').unwrap_or_else(|| panic!("{line}"));
+                    (way, serde_json::from_str(json).unwrap_or_else(|e| panic!("{e}")))
+                })
+                .collect();
+            let sent = |method: &str| {
+                lines
+                    .iter()
+                    .find(|(way, line)| *way == "c>a" && line["method"] == method)
+                    .map(|(_, line)| line.clone())
+                    .unwrap_or_else(|| panic!("no {method}"))
+            };
+            let answer = |method: &str| {
+                let id = sent(method)["id"].clone();
+                lines
+                    .iter()
+                    .find(|(way, line)| *way == "a>c" && line["id"] == id && line.get("method").is_none())
+                    .map(|(_, line)| line.clone())
+                    .unwrap_or_else(|| panic!("no answer to {method}"))
+            };
+            let mut agent = Agent::new();
+            agent.step(Input::Spawned);
+            for method in ["initialize", "session/new"] {
+                let id = agent.last(method)["id"].as_u64().expect("an id");
+                agent.feed(&result(id, answer(method)["result"].clone()));
+            }
+            assert_eq!(current_value(&agent, "model"), "sonnet");
+            // What the agent did: `{}` for the set, and no model update
+            // between it and the prompt.
+            assert_eq!(answer("session/set_model")["result"], json!({}));
+            assert!(!lines.iter().any(|(_, line)| {
+                let update = &line["params"]["update"]["sessionUpdate"];
+                *update == "config_option_update" || *update == "current_model_update"
+            }));
+            let set = sent("session/set_model");
+            let model = set["params"]["modelId"].as_str().expect("a model");
+            let out = agent.set("model", choice(model));
+            if listed {
+                assert_eq!(out.reply, Some(Ok(())));
+                let line = agent.last("session/set_model").clone();
+                assert_eq!(line["params"], set["params"]);
+                let id = line["id"].as_u64().expect("an id");
+                agent.feed(&result(id, answer("session/set_model")["result"].clone()));
+                assert_eq!(current_value(&agent, "model"), model);
+                assert_eq!(answer("session/prompt")["result"]["stopReason"], "end_turn");
+            } else {
+                let Some(Err(refused)) = out.reply else {
+                    panic!("{:?}", out.reply);
+                };
+                assert_eq!(refused.to_string(), format!("option \"model\" offers no choice \"{model}\""));
+                assert!(out.stdin.is_empty());
+                assert_eq!(current_value(&agent, "model"), "sonnet");
+                assert_eq!(answer("session/prompt")["error"]["code"], -32603);
+            }
+        }
+    }
+
     #[test]
     fn a_mode_update_changes_nothing_when_a_config_option_is_the_mode() {
         let mut agent = Agent::new();

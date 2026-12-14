@@ -636,14 +636,17 @@ mod tests {
     }
 
     /// The captured `session/set_mode` and `session/set_model` lines (Codex
-    /// 2.12, Antigravity 1.5.16, claude-code-acp 0.16.2's `set_mode`) are
-    /// the ones Brindle writes.
+    /// 2.12, Antigravity 1.5.16, claude-code-acp 0.16.2's `set_mode`, and
+    /// its `set_model` of a listed and an unlisted model) are the ones
+    /// Brindle writes.
     #[test]
     fn the_captured_sets_are_written_as_brindle_writes_them() {
         let captures = [
             include_str!("../../../tests/fixtures/acp/codex-acp-2.12.0-list.log"),
             include_str!("../../../tests/fixtures/acp/antigravity-1.5.16-reject.log"),
             include_str!("../../../tests/fixtures/acp/claude-code-acp-0.16.2-reject.log"),
+            include_str!("../../../tests/fixtures/acp/claude-code-acp-0.16.2-set-model.log"),
+            include_str!("../../../tests/fixtures/acp/claude-code-acp-0.16.2-set-model-unlisted.log"),
         ];
         let mut seen = Vec::new();
         for capture in captures {
