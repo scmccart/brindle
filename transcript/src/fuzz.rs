@@ -36,7 +36,7 @@ impl XorShift {
     /// after the properties' sequences were fixed: it leaves the logs they
     /// walk as they were (`agents-air-background-work`).
     fn peek_chance(&self, one_in: u64) -> bool {
-        self.0.rotate_right(7) % one_in.max(1) == 0
+        self.0.rotate_right(7).is_multiple_of(one_in.max(1))
     }
 }
 
@@ -1188,7 +1188,7 @@ fn step(rng: &mut XorShift, transcript: &mut Transcript) -> Option<Event> {
             // The background work (`agents-air-background-work`) takes half
             // the conversation's draws, chosen by the log's length and drawn
             // from a generator of its own, so the main sequence stays.
-            6 if transcript.next_id().0 % 2 == 0 => {
+            6 if transcript.next_id().0.is_multiple_of(2) => {
                 let _drawn = conversation(rng);
                 let seed = transcript.encoded_len() as u64 ^ transcript.next_id().0.rotate_left(17);
                 background_event(&mut XorShift::new(seed))
