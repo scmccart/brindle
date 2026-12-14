@@ -298,7 +298,11 @@ rule, not a convenience.
       `ContextMenu::open_on_press(event, entries, …)`, or at a point from a
       key or code with `open(at, entries, …)`. The menu's corner goes at the
       pointer, flipping to its left near the window's right edge and shifted
-      up near the bottom.
+      up near the bottom. On a Command item (G24, `agents-air-session-management`)
+      the owner opens it from `CommandEvent::ItemMenu`: at the pointer for a
+      right press, below the item's start for shift-F10 (a
+      conversations-palette row's Rename… and Archive, Unarchive on the
+      archived stage).
     - `DropdownMenu::new(trigger, entries)`: renders its trigger from the
       closure (a `Button` with no `on_click`, and a focus handle for the
       keys) and opens the menu below it, start-aligned and 4px away, on a
