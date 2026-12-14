@@ -10,6 +10,7 @@ mod agent;
 mod agent_directory;
 mod agent_exit;
 mod agent_clear_rename;
+mod agent_air_sessions;
 mod agent_start;
 mod agent_plans;
 mod agent_settings;
@@ -212,6 +213,12 @@ fn unix() -> Vec<Case> {
         display("agent-rename-title", agent_clear_rename::rename_title).needs_fake_agent(),
         display("agent-rename-command", agent_clear_rename::rename_command).needs_fake_agent(),
         display("agent-rename-none", agent_clear_rename::rename_none).needs_fake_agent(),
+        display("agent-rewind", agent_air_sessions::rewind).needs_fake_agent(),
+        display("agent-rewind-refused", agent_air_sessions::rewind_refused).needs_fake_agent(),
+        display("agent-fork-message", agent_air_sessions::fork_message).needs_fake_agent(),
+        display("agent-fork-whole", agent_air_sessions::fork_whole).needs_fake_agent(),
+        display("agent-conversations-archived", agent_air_sessions::conversations_archived).needs_fake_agent(),
+        display("agent-conversations-archive-rename", agent_air_sessions::conversations_archive_rename).needs_fake_agent(),
         display("agent-attach-restore", attach::restore).needs_fake_agent(),
         display("agent-image-restore", images::restore).needs_fake_agent(),
     ]

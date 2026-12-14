@@ -163,6 +163,37 @@ impl AgentLink {
         self.0.offers_clear()
     }
 
+    /// Whether the session's core takes `AGENT_REWIND`, `AGENT_FORK`,
+    /// `AGENT_ARCHIVE` and `AGENT_RENAME` (OpenSpec change
+    /// `agents-air-session-management`).
+    pub fn offers_manage(&self) -> bool {
+        self.0.offers_manage()
+    }
+
+    /// Rewinds the conversation to before user entry `entry`
+    /// (`AGENT_REWIND`), as [`AgentLink::clear`].
+    pub fn rewind(&self, entry: u64) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        self.0.rewind(entry)
+    }
+
+    /// Forks the conversation before user entry `entry`, or whole
+    /// (`AGENT_FORK`), as [`AgentLink::clear`].
+    pub fn fork(&self, entry: Option<u64>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        self.0.fork(entry)
+    }
+
+    /// Archives or unarchives a listed conversation (`AGENT_ARCHIVE`), as
+    /// [`AgentLink::clear`].
+    pub fn archive(&self, conversation: &str, archived: bool) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        self.0.archive(conversation, archived)
+    }
+
+    /// Renames a listed conversation (`AGENT_RENAME`), as
+    /// [`AgentLink::clear`].
+    pub fn rename(&self, conversation: &str, title: &str) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        self.0.rename(conversation, title)
+    }
+
     /// Logs the agent in with its login method `method` (`AGENT_LOGIN`), as
     /// [`AgentLink::prompt`].
     pub fn login(&self, method: &str) -> Result<brindle_remote_protocol::RequestId, NotSent> {
@@ -181,9 +212,9 @@ impl AgentLink {
     /// Asks for a page of the agent's conversations after `cursor`
     /// (`AGENT_LIST`, OpenSpec change `agents-session-list`), as
     /// [`AgentLink::prompt`]: the page comes as `AgentEvent::Conversations`,
-    /// a refusal as the reply.
-    pub fn list(&self, cursor: Option<String>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
-        self.0.list(cursor)
+    /// a refusal as the reply; the archived conversations when `archived`.
+    pub fn list(&self, cursor: Option<String>, archived: bool) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        self.0.list(cursor, archived)
     }
 
     /// Ends a choosing agent's wait (`AGENT_CHOOSE`): continues
@@ -314,6 +345,26 @@ impl AgentLink {
         match *self {}
     }
 
+    pub fn offers_manage(&self) -> bool {
+        match *self {}
+    }
+
+    pub fn rewind(&self, _entry: u64) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        match *self {}
+    }
+
+    pub fn fork(&self, _entry: Option<u64>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        match *self {}
+    }
+
+    pub fn archive(&self, _conversation: &str, _archived: bool) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        match *self {}
+    }
+
+    pub fn rename(&self, _conversation: &str, _title: &str) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        match *self {}
+    }
+
     pub fn login(&self, _method: &str) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         match *self {}
     }
@@ -322,7 +373,7 @@ impl AgentLink {
         match *self {}
     }
 
-    pub fn list(&self, _cursor: Option<String>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+    pub fn list(&self, _cursor: Option<String>, _archived: bool) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         match *self {}
     }
 

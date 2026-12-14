@@ -391,3 +391,42 @@ pub fn cancel_request(id: &str) -> String {
 pub fn thread_status(status: &str) -> String {
     update(json!({"sessionUpdate": "session_info_update", "_meta": {"codex": {"threadStatus": {"type": status}}}}))
 }
+
+/// What an agent that manages its conversations offers (OpenSpec change
+/// `agents-air-session-management`), as the captured Claude and Codex
+/// adapters do: both ways to continue, a list, `session/fork` and
+/// `session/close` in `agentCapabilities`.
+pub const MANAGES: &str =
+    r#"{"loadSession":true,"sessionCapabilities":{"resume":{},"list":{},"fork":{},"close":{}}}"#;
+
+/// The AIR capabilities of an agent that manages its conversations, in its
+/// `initialize` answer's own `_meta` (decision 2).
+pub const MANAGES_AIR: &str = r#"{"jetbrains":{"air":{"version":1,"capabilities":["sessionIndex","sessionArchive","sessionRename","sessionRewind"]}}}"#;
+
+/// A script whose agent answers `initialize` as `fake` 1.0 offering
+/// `capabilities` (as [`initialized`]) with `air` as the answer's own
+/// `_meta` (such as [`MANAGES_AIR`]), its record kept; the test adds the
+/// rest. Gives it and the record's path.
+pub fn declaring(dir: &Path, name: &str, capabilities: &str, air: &str) -> (AgentScript, PathBuf) {
+    let mut script = AgentScript::new(dir, name);
+    let record = script.record();
+    script.step("expect initialize").step(format!(
+        r#"respond {{"protocolVersion":1,"agentInfo":{{"name":"fake","version":"1.0"}},"agentCapabilities":{capabilities},"_meta":{air}}}"#
+    ));
+    (script, record)
+}
+
+/// A `send` step of an agent message chunk carrying the agent's message id
+/// `message`, as both adapters send each chunk (decision 3).
+pub fn said_as(message: &str, text: &str) -> String {
+    update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}, "messageId": message}))
+}
+
+/// A `send` step of a `cursor_update` announcing cursor `id`, anchored
+/// after agent message `message`, allowing fork, and rewind when `rewind`:
+/// what both adapters send for a prompt (`rewind`) and at a turn's end.
+pub fn cursor_after(id: &str, message: &str, rewind: bool) -> String {
+    let capabilities = if rewind { json!({"fork": {}, "rewind": {}}) } else { json!({"fork": {}}) };
+    update(json!({"sessionUpdate": "cursor_update", "cursorId": id, "capabilities": capabilities,
+                  "anchor": {"type": "agent_message", "messageId": message, "position": "after"}}))
+}

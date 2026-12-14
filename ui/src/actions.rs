@@ -38,6 +38,9 @@ actions!(
         ListFirst,
         ListLast,
         ListConfirm,
+        // A command list's highlighted item's menu, in a list whose owner
+        // takes item menus (G24).
+        ListItemMenu,
         // Text areas: the shown line's keys and a line break; every other
         // edit is a `TextInput*` action, bound in the `TextArea` context too.
         TextAreaUp,
@@ -119,6 +122,9 @@ pub fn default_bindings() -> Vec<KeyBinding> {
         // turns that into its own dismissal. Being nearer the focus than the
         // layer's binding, it fires alone.
         KeyBinding::new("escape", Dismiss, c),
+        // The highlighted item's menu (G24), the desktop's context-menu
+        // key; a list without item menus passes it on.
+        KeyBinding::new("shift-f10", ListItemMenu, c),
         // A sheet, drawn in its owner's tree rather than a layer, takes
         // escape itself: nearer the focus than the owner's own escape.
         KeyBinding::new("escape", Dismiss, Some(crate::components::SHEET_CONTEXT)),
@@ -212,10 +218,12 @@ mod tests {
         let layer = in_context(&bindings, "UiLayer");
         assert_eq!(layer.len(), 1);
         assert_eq!(layer[0].1, "brindle_ui::Dismiss");
-        // A command list binds escape to the same action, nearer the focus.
+        // A command list binds escape to the same action, nearer the focus,
+        // and shift-F10 to its item menu (G24).
         let command = in_context(&bindings, "UiCommand");
-        assert_eq!(command.len(), 1);
+        assert_eq!(command.len(), 2);
         assert_eq!(command[0], layer[0]);
+        assert_eq!(command[1].1, "brindle_ui::ListItemMenu");
         // And a sheet, drawn in its owner's tree.
         let sheet = in_context(&bindings, "UiSheet");
         assert_eq!(sheet.len(), 1);

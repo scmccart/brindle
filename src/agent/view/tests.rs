@@ -969,6 +969,7 @@ fn conversation(continuation: Continuation) -> Event {
         title: None,
         usage: None,
         retitle: false,
+        fork: false,
         details: Default::default(),
     };
     Event::Conversation { conversation }
@@ -1952,6 +1953,7 @@ fn the_contexts_usage_is_the_prompt_inputs_context() {
             title: None,
             usage: Some(crate::agent::transcript::ContextUsage { used, size }),
             retitle: false,
+            fork: false,
             details: Default::default(),
         },
     };
@@ -2029,6 +2031,7 @@ fn the_limit_follows_the_clock() {
             title: None,
             usage: None,
             retitle: false,
+            fork: false,
             details: Box::new(crate::agent::transcript::SessionDetails { usage, ..Default::default() }),
         },
     }]);
@@ -2335,7 +2338,7 @@ fn closing_an_attachments_sheet_gives_focus_back_to_its_row() {
     use crate::agent::transcript::AttachmentId;
     let mut f = Fixture::new();
     let kept = Attachment::Text { id: AttachmentId(1), name: "out".into(), bytes: 2 };
-    f.feed(&[ready(), added(1, Entry::User { text: "see".into(), attachments: vec![kept] })]);
+    f.feed(&[ready(), added(1, Entry::User { text: "see".into(), attachments: vec![kept], point: None })]);
     let stops = f.tabs(2);
     f.focus_prompt();
     let row = f.cx.debug_bounds("agent-attached-text").expect("the attachment");
@@ -2611,7 +2614,7 @@ fn a_send_with_an_image_lets_the_motion_clock_go_at_the_turns_end() {
     assert_eq!(f.calls(), [Call::PromptWith("what is it?".into(), vec![PromptAttachment::Upload { upload: 1 }])]);
     f.zone.sink.reply(2, Ok(()));
     let image = Attachment::Image { id: AttachmentId(1), name: "shot.png".into(), kind: ImageType::Png, bytes: 166 };
-    f.feed(&[added(1, Entry::User { text: "what is it?".into(), attachments: vec![image] }), working()]);
+    f.feed(&[added(1, Entry::User { text: "what is it?".into(), attachments: vec![image], point: None }), working()]);
     assert!(running(&mut f), "the turn's working row wants the clock");
     f.feed(&[added(2, crate::agent::test_support::agent("A picture.")), ended(StopReason::EndTurn)]);
     assert_eq!(f.draft(), "");
@@ -2842,7 +2845,7 @@ fn a_tool_calls_line_opens_its_whole_detail_in_the_sheet() {
     let mut f = Fixture::new();
     let kept = Attachment::Text { id: AttachmentId(1), name: "out".into(), bytes: 2 };
     let call = call_with("c1", "cargo test", ToolKind::Execute, ToolStatus::Completed, vec![cargo_output(&lines_of(40))]);
-    f.feed(&[ready(), added(1, Entry::User { text: "see".into(), attachments: vec![kept] }), added(2, call)]);
+    f.feed(&[ready(), added(1, Entry::User { text: "see".into(), attachments: vec![kept], point: None }), added(2, call)]);
     f.focus_prompt();
     let items = |f: &mut Fixture| f.view.read_with(f.cx, |view, cx| view.scroller.read(cx).item_count());
     let before = items(&mut f);
@@ -3916,4 +3919,107 @@ mod a11y {
         f.view.update(f.cx, |view, cx| view.scroller.update(cx, |scroller, cx| scroller.scroll_to_end(cx)));
         assert_eq!(last(&A11yTree::read(f.cx)), before, "the last message kept its node");
     }
+}
+
+// `agents-air-session-management` 6.2: Rewind and Fork in a user
+// message's footer.
+
+/// User entry `id` saying `text`, with a point the agent's cursor allows
+/// `uses` at.
+fn pointed(id: u64, text: &str, uses: crate::agent::transcript::PointUse) -> Event {
+    let point = crate::agent::transcript::Point { cursor: format!("c{id}"), uses };
+    added(id, Entry::User { text: text.into(), attachments: Vec::new(), point: Some(point) })
+}
+
+/// The conversation, which forks.
+fn forking() -> Event {
+    let conversation = Conversation {
+        id: "sess-1".into(),
+        cwd: "/home/u/src".into(),
+        continuation: Continuation::Resume,
+        title: None,
+        usage: None,
+        retitle: false,
+        fork: true,
+        details: Default::default(),
+    };
+    Event::Conversation { conversation }
+}
+
+/// Whether user entry `n` shows Rewind and Fork in a frame drawn now.
+fn actions_shown(f: &mut Fixture, n: u64) -> (bool, bool) {
+    (f.hit(&format!("rewind:{n}")).is_ok(), f.hit(&format!("fork:{n}")).is_ok())
+}
+
+/// Decision 10: a pointed user message shows Rewind and Fork in its
+/// footer while the agent is ready, its core manages and no turn runs; a
+/// turn hides both (rather than drawing them disabled), a waiting prompt
+/// hides Rewind alone, and a core without `manage` shows neither. A
+/// message without a point never shows them.
+#[test]
+fn a_user_messages_rewind_and_fork_show_only_while_they_can_run() {
+    use crate::agent::transcript::PointUse;
+    let mut f = Fixture::new();
+    f.zone.manages.set(true);
+    f.feed(&[
+        ready(),
+        forking(),
+        pointed(1, "hi", PointUse::ForkAndRewind),
+        added(2, crate::agent::test_support::agent("Hello!")),
+        added(3, user("no point")),
+        ended(StopReason::EndTurn),
+    ]);
+    assert_eq!(actions_shown(&mut f, 1), (true, true), "idle: both");
+    assert_eq!(actions_shown(&mut f, 3), (false, false), "no point, no actions");
+
+    f.feed(&[working()]);
+    assert_eq!(actions_shown(&mut f, 1), (false, false), "a turn runs: neither");
+    f.feed(&[ended(StopReason::EndTurn), slot(waiting())]);
+    assert_eq!(actions_shown(&mut f, 1), (false, true), "a waiting prompt: Fork alone");
+    f.feed(&[slot(Slot::Empty)]);
+    assert_eq!(actions_shown(&mut f, 1), (true, true), "the slot empty again");
+
+    f.zone.manages.set(false);
+    f.feed(&[ended(StopReason::EndTurn)]);
+    assert_eq!(actions_shown(&mut f, 1), (false, false), "a core without manage");
+}
+
+/// The actions aren't keyboard stops (G9): tab from the prompt never
+/// reaches them, though they are drawn.
+#[test]
+fn the_message_actions_are_not_keyboard_stops() {
+    use crate::agent::transcript::PointUse;
+    let mut f = Fixture::new();
+    f.zone.manages.set(true);
+    f.feed(&[ready(), forking(), pointed(1, "hi", PointUse::ForkAndRewind), ended(StopReason::EndTurn)]);
+    let before = f.tabs(8);
+    f.zone.manages.set(false);
+    f.feed(&[ended(StopReason::EndTurn)]);
+    assert_eq!(actions_shown(&mut f, 1), (false, false));
+    f.focus_prompt();
+    assert_eq!(f.tabs(8), before, "the same stops with the actions drawn as without");
+}
+
+/// A press on Fork sends `AGENT_FORK` before that message at once, and
+/// the fork out hides the actions; a press on Rewind sends nothing, but
+/// asks the window for its confirmation.
+#[test]
+fn a_press_on_fork_forks_at_once_and_rewind_asks_first() {
+    use std::cell::RefCell;
+    use crate::agent::transcript::PointUse;
+    let mut f = Fixture::new();
+    f.zone.manages.set(true);
+    f.feed(&[ready(), forking(), pointed(1, "hi", PointUse::ForkAndRewind), ended(StopReason::EndTurn)]);
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let seen = asked.clone();
+    let agent = f.zone.agent.clone();
+    let _ask = f.cx.update(|_, cx| {
+        cx.subscribe(&agent, move |_, ask: &crate::agent::AgentAsk, _| seen.borrow_mut().push(ask.clone()))
+    });
+    f.press("rewind:1");
+    assert!(f.calls().is_empty(), "nothing sent before the confirmation");
+    assert_eq!(*asked.borrow(), [crate::agent::AgentAsk::ConfirmRewind { entry: EntryId(1) }]);
+    f.press("fork:1");
+    assert_eq!(f.calls(), [Call::Fork(Some(1))]);
+    assert_eq!(actions_shown(&mut f, 1), (false, false), "the fork out hides the actions");
 }

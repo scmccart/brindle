@@ -463,6 +463,7 @@ impl Step<'_> {
                         title: None,
                         usage: None,
                         retitle: false,
+                        fork: false,
                         details: Box::default(),
                     },
                     log: Log::Kept,
@@ -515,6 +516,14 @@ impl Step<'_> {
     /// requests answered only when it runs on. The ids keep counting. The
     /// turn is each caller's to decide.
     fn close_process(&mut self, why: String, closing: Closing) {
+        // A rewind, fork, archive or rename out is answered with why
+        // (`agents-air-session-management`).
+        for req in self.s.rpc.forget_managed() {
+            self.out.managed.push(super::Managed {
+                req,
+                result: Err(why.clone()),
+            });
+        }
         self.drop_list(why);
         // Its commands end with it (`agents-client-terminals` decision 5).
         self.end_terminals(match closing {
@@ -595,7 +604,7 @@ impl Step<'_> {
                     Failure::VersionRefused { supported: None } => {
                         format!("the agent supports no ACP version Brindle speaks ({newest})")
                     }
-                    Failure::AuthRequired | Failure::Other => {
+                    Failure::AuthRequired | Failure::InvalidParams | Failure::Other => {
                         format!("the agent couldn't start: {}", clean(&error.message))
                     }
                 };
@@ -648,6 +657,8 @@ impl Step<'_> {
                 self.s.prompts = initialized.prompts;
                 self.s.directories = initialized.directories;
                 self.s.closes = initialized.closes;
+                self.s.air = initialized.air;
+                self.s.forks = initialized.forks;
                 self.keep_methods(methods);
                 self.start(start, greeting);
             }
@@ -794,6 +805,7 @@ impl Step<'_> {
                     title: None,
                     usage: None,
                     retitle: false,
+                    fork: false,
                     details: Box::default(),
                 },
                 log: Log::Fresh,
@@ -950,6 +962,7 @@ impl Step<'_> {
                         title: None,
                         usage: None,
                         retitle: false,
+                        fork: false,
                         details: Box::default(),
                     },
                     log,
@@ -959,9 +972,12 @@ impl Step<'_> {
                 return self.login_required(error, greeting, AfterLogin::Start(start));
             }
             Err(error) => {
+                // With the error's details: codex-acp says there why an
+                // archived conversation won't load (OpenSpec change
+                // `agents-air-session-management`, decision 11).
                 let message = format!(
                     "the agent couldn't continue the conversation: {}",
-                    clean(&error.message)
+                    super::failures::error_words(error)
                 );
                 return self.continue_refused(origin, greeting, message);
             }
@@ -1029,6 +1045,9 @@ impl Step<'_> {
         };
         if other_conversation {
             self.drop_plans();
+            // The old conversation's message ids and cursors aren't this
+            // one's (`agents-air-session-management`, decision 3).
+            self.s.anchors.clear();
         }
         self.emit(Event::Conversation {
             conversation: Conversation {
@@ -1038,6 +1057,9 @@ impl Step<'_> {
                 title,
                 usage,
                 retitle: greeting.retitle,
+                // `Initialized.forks` (`agents-air-session-management`,
+                // decision 5).
+                fork: self.s.forks,
                 details,
             },
         });
@@ -1128,7 +1150,7 @@ mod tests {
         let out = agent.step(Input::Spawned);
         assert_eq!(
             out.stdin,
-            b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"auth\":{\"terminal\":true},\"session\":{\"configOptions\":{\"boolean\":{}},\"compaction\":{},\"promptSuggestions\":{}},\"plan\":{},\"elicitation\":{\"form\":{}},\"_meta\":{\"jetbrains\":{\"air\":{\"version\":1,\"capabilities\":[\"diffPatch\",\"sessionFailure\",\"recommendedValue\",\"loadReplayEnd\",\"planContentDelta\"]}}}},\"clientInfo\":{\"name\":\"brindle\",\"version\":\"0.3.0\"}}}\n"
+            b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"auth\":{\"terminal\":true},\"session\":{\"configOptions\":{\"boolean\":{}},\"compaction\":{},\"promptSuggestions\":{},\"cursors\":{}},\"plan\":{},\"elicitation\":{\"form\":{}},\"_meta\":{\"jetbrains\":{\"air\":{\"version\":1,\"capabilities\":[\"diffPatch\",\"sessionFailure\",\"recommendedValue\",\"loadReplayEnd\",\"planContentDelta\",\"sessionIndex\",\"sessionRewind\"]}}}},\"clientInfo\":{\"name\":\"brindle\",\"version\":\"0.3.0\"}}}\n"
         );
         assert_eq!(out.checkpoint, Some(Moment::BeforeRequest));
         assert_eq!(*agent.s.phase(), Phase::Initializing { start: Start::New });
@@ -1292,6 +1314,8 @@ mod tests {
             | Event::Conversation { .. }
             | Event::Trimmed { .. }
             | Event::Cleared { .. }
+            | Event::Pointed { .. }
+            | Event::Rewound { .. }
             | Event::Commands { .. }
             | Event::Options { .. }
             | Event::Plan { .. }

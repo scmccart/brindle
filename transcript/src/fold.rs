@@ -45,6 +45,13 @@ pub enum FoldError {
     ClearPastEnd { through: EntryId, next: EntryId },
     /// A `Cleared` before an entry already cleared or trimmed.
     ClearBehind { through: EntryId, gone: EntryId },
+    /// A `Pointed` for an entry that isn't a user message.
+    NotAUserMessage { id: EntryId },
+    /// A `Rewound` from an entry no log has yet.
+    RewindPastEnd { from: EntryId, next: EntryId },
+    /// A `Rewound` from before the log's first entry: one already cleared
+    /// or trimmed, or none ever was.
+    RewindBehind { from: EntryId, start: EntryId },
     /// A `Window` on a transcript that already holds entries.
     WindowAfterEntries,
     /// A `Window` that starts before the next entry's id.
@@ -132,6 +139,15 @@ impl fmt::Display for FoldError {
             Self::ClearBehind { through, gone } => write!(
                 f,
                 "cleared through entry {through}, but entries through {gone} were already gone"
+            ),
+            Self::NotAUserMessage { id } => write!(f, "entry {id} isn't a user message"),
+            Self::RewindPastEnd { from, next } => write!(
+                f,
+                "rewound from entry {from}, but the next entry is {next}"
+            ),
+            Self::RewindBehind { from, start } => write!(
+                f,
+                "rewound from entry {from}, but the log starts at entry {start}"
             ),
             Self::WindowAfterEntries => {
                 f.write_str("a page's window came after entries were already held")
@@ -402,6 +418,15 @@ impl Transcript {
             }
             Event::Trimmed { through, dropped } => self.trim(*through, *dropped)?,
             Event::Cleared { through, .. } => self.clear(*through)?,
+            Event::Pointed { id, point } => {
+                let kept = self.kept_mut(*id)?;
+                let Entry::User { point: own, .. } = &mut kept.entry else {
+                    return Err(FoldError::NotAUserMessage { id: *id });
+                };
+                own.clone_from(point);
+                self.resize_entry(*id);
+            }
+            Event::Rewound { from } => self.rewind(*from)?,
             Event::Commands { commands } => self.commands.clone_from(commands),
             Event::Options { options } => self.options.clone_from(options),
             Event::Plan { plan } => match self.plans.iter_mut().find(|held| held.id == plan.id) {
@@ -567,6 +592,40 @@ impl Transcript {
         self.suggestion = None;
         self.turn = TurnState::Idle;
         self.agent_turn = AgentTurn::Idle;
+        Ok(())
+    }
+
+    /// [`Event::Rewound`]: `from` and every later entry go, and the next
+    /// entry takes `from`'s id. On a paged copy, entries the server kept
+    /// before the window and from `from` on go from what is left to fetch.
+    fn rewind(&mut self, from: EntryId) -> Result<(), FoldError> {
+        let start = self.gone_through().map_or(EntryId::FIRST, EntryId::next);
+        if from < start {
+            return Err(FoldError::RewindBehind { from, start });
+        }
+        if from >= self.next {
+            return Err(FoldError::RewindPastEnd {
+                from,
+                next: self.next,
+            });
+        }
+        while let Some(back) = self.entries.back()
+            && back.id >= from
+        {
+            self.size = self.size.saturating_sub(back.size);
+            self.entries.pop_back();
+        }
+        self.next = from;
+        self.window = self.window.and_then(|window| {
+            if from >= window.from {
+                return Some(window);
+            }
+            // The kept entries before the window run up to it, so those
+            // from `from` on are the window's last `window.from - from`.
+            let earlier = window.earlier.saturating_sub(window.from.0 - from.0);
+            (earlier > 0).then_some(Window { from, earlier })
+        });
+        self.suggestion = None;
         Ok(())
     }
 
@@ -792,7 +851,8 @@ pub(crate) fn entry_change(event: &Event) -> Option<EntryId> {
         | Event::Answered { id, .. }
         | Event::Replied { id, .. }
         | Event::Revised { id, .. }
-        | Event::Compacted { id, .. } => Some(*id),
+        | Event::Compacted { id, .. }
+        | Event::Pointed { id, .. } => Some(*id),
         Event::Added { .. }
         | Event::Queue { .. }
         | Event::Turn { .. }
@@ -801,6 +861,7 @@ pub(crate) fn entry_change(event: &Event) -> Option<EntryId> {
         | Event::Conversation { .. }
         | Event::Trimmed { .. }
         | Event::Cleared { .. }
+        | Event::Rewound { .. }
         | Event::Commands { .. }
         | Event::Options { .. }
         | Event::Plan { .. }
@@ -2220,5 +2281,147 @@ mod tests {
             assert_eq!(transcript.encoded_len(), measured(&transcript));
         }
         assert!(seen > 100, "{seen}");
+    }
+
+    fn point(cursor: &str, uses: PointUse) -> Point {
+        Point {
+            cursor: cursor.into(),
+            uses,
+        }
+    }
+
+    /// OpenSpec change `agents-air-session-management`, task 1.1: a point
+    /// is set, replaced and cleared on a user entry, measured with it, and
+    /// carried by the entry's `Added` in a replay; any other entry, or one
+    /// the log doesn't have, refuses it.
+    #[test]
+    fn a_point_is_set_and_cleared_on_a_user_entry_only() {
+        let mut transcript = fold(&[added(1, Entry::user("Say one")), added(2, agent("One")), added(3, Entry::user("Say two"))]).unwrap();
+        let c2 = point("before:c2", PointUse::ForkAndRewind);
+        transcript.apply(&Event::Pointed { id: EntryId(3), point: Some(c2.clone()) }).unwrap();
+        assert_eq!(transcript.entry(EntryId(3)).and_then(Entry::point), Some(&c2));
+        assert_eq!(transcript.encoded_len(), measured(&transcript));
+        let replay = transcript.replay();
+        assert!(replay.contains(&Event::Added {
+            id: EntryId(3),
+            entry: Entry::User { text: "Say two".into(), attachments: Vec::new(), point: Some(c2) },
+        }));
+        assert!(!replay.iter().any(|event| matches!(event, Event::Pointed { .. })));
+        assert_eq!(fold(&replay).unwrap(), transcript);
+        let c3 = point("before:c3", PointUse::Fork);
+        transcript.apply(&Event::Pointed { id: EntryId(3), point: Some(c3.clone()) }).unwrap();
+        assert_eq!(transcript.entry(EntryId(3)).and_then(Entry::point), Some(&c3));
+        transcript.apply(&Event::Pointed { id: EntryId(3), point: None }).unwrap();
+        assert_eq!(transcript.entry(EntryId(3)).and_then(Entry::point), None);
+        assert_eq!(transcript.encoded_len(), measured(&transcript));
+        for (id, error) in [
+            (2, FoldError::NotAUserMessage { id: EntryId(2) }),
+            (4, FoldError::UnknownEntry { id: EntryId(4) }),
+        ] {
+            let before = transcript.clone();
+            assert_eq!(transcript.apply(&Event::Pointed { id: EntryId(id), point: None }), Err(error));
+            assert_eq!(transcript, before);
+        }
+    }
+
+    /// Task 1.1: a rewind drops `from` and every later entry with their
+    /// points and the predicted prompt, keeps the plans, conversation,
+    /// options, commands, slot and turn, and the next entry takes `from`'s
+    /// id; its replay rebuilds it with no `Rewound`.
+    #[test]
+    fn a_rewind_cuts_the_log_from_its_entry_and_keeps_the_rest() {
+        let plan = Plan {
+            id: String::new(),
+            body: PlanBody::Markdown { text: "1. Read".into(), path: None, cut: false },
+        };
+        let mut transcript = fold(&[
+            added(1, Entry::user("one")),
+            added(2, agent("One")),
+            added(3, Entry::User { text: "two".into(), attachments: Vec::new(), point: Some(point("c2", PointUse::Rewind)) }),
+            added(4, agent("Two")),
+            added(5, Entry::user("three")),
+            added(6, agent("Three")),
+            Event::Conversation { conversation: conversation("s1", Continuation::Resume) },
+            Event::Agent { state: ready() },
+            Event::Turn { state: ended(StopReason::EndTurn) },
+            Event::Plan { plan: plan.clone() },
+            Event::Suggested { text: Some("Say four".into()) },
+            Event::Commands { commands: vec![compact()] },
+        ])
+        .unwrap();
+        transcript.apply(&Event::Rewound { from: EntryId(3) }).unwrap();
+        assert_eq!(transcript.entries().map(|(id, _)| id.0).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(transcript.next_id(), EntryId(3));
+        assert_eq!(transcript.encoded_len(), measured(&transcript));
+        assert_eq!(transcript.plans(), [plan]);
+        assert_eq!(transcript.conversation().map(|c| c.id.as_str()), Some("s1"));
+        assert_eq!(transcript.commands().len(), 1);
+        assert_eq!(transcript.agent(), &ready());
+        assert_eq!(transcript.turn(), &ended(StopReason::EndTurn));
+        assert_eq!(transcript.suggestion(), None, "it predicted a turn that was cut");
+        let replay = transcript.replay();
+        assert!(!replay.iter().any(|event| matches!(event, Event::Rewound { .. })));
+        assert_eq!(fold(&replay).unwrap(), transcript);
+        // The next entry takes the cut one's id.
+        transcript.apply(&added(3, Entry::user("four"))).unwrap();
+        assert_eq!(fold(&transcript.replay()).unwrap(), transcript);
+        // A rewind at the next id, or behind a trim, is refused.
+        for (event, error) in [
+            (Event::Rewound { from: EntryId(4) }, FoldError::RewindPastEnd { from: EntryId(4), next: EntryId(4) }),
+            (Event::Rewound { from: EntryId(9) }, FoldError::RewindPastEnd { from: EntryId(9), next: EntryId(4) }),
+        ] {
+            let before = transcript.clone();
+            assert_eq!(transcript.apply(&event), Err(error));
+            assert_eq!(transcript, before);
+        }
+        transcript.apply(&Event::Trimmed { through: EntryId(1), dropped: 1 }).unwrap();
+        let before = transcript.clone();
+        assert_eq!(
+            transcript.apply(&Event::Rewound { from: EntryId(1) }),
+            Err(FoldError::RewindBehind { from: EntryId(1), start: EntryId(2) })
+        );
+        assert_eq!(transcript, before);
+        let mut fresh = Transcript::new();
+        assert_eq!(
+            fresh.apply(&Event::Rewound { from: EntryId(0) }),
+            Err(FoldError::RewindBehind { from: EntryId(0), start: EntryId::FIRST })
+        );
+        // Rewinding every kept entry leaves the log empty, numbering on.
+        transcript.apply(&Event::Rewound { from: EntryId(2) }).unwrap();
+        assert_eq!(transcript.entries().count(), 0);
+        assert_eq!(transcript.next_id(), EntryId(2));
+        assert_eq!(fold(&transcript.replay()).unwrap(), transcript);
+    }
+
+    /// Task 1.1: on a paged copy, a rewind at or past the window cuts the
+    /// held entries and keeps the window; below it, the window moves to
+    /// the cut with fewer entries left to fetch, and goes when none are.
+    #[test]
+    fn a_rewind_on_a_paged_copy_moves_the_window_to_the_cut() {
+        let at = |from: u64| {
+            let mut copy = paged();
+            copy.apply(&Event::Rewound { from: EntryId(from) }).unwrap();
+            copy
+        };
+        let past = at(7);
+        assert_eq!(past.window(), Some(Window { from: EntryId(5), earlier: 4 }));
+        assert_eq!(past.entries().map(|(id, _)| id.0).collect::<Vec<_>>(), [5, 6]);
+        let on = at(5);
+        assert_eq!(on.window(), Some(Window { from: EntryId(5), earlier: 4 }));
+        assert_eq!((on.entries().count(), on.next_id()), (0, EntryId(5)));
+        let below = at(3);
+        assert_eq!(below.window(), Some(Window { from: EntryId(3), earlier: 2 }));
+        assert_eq!((below.entries().count(), below.next_id()), (0, EntryId(3)));
+        let first = at(1);
+        assert_eq!(first.window(), None);
+        assert_eq!((first.entries().count(), first.next_id()), (0, EntryId(1)));
+        // Each equals the server's log cut the same way, from its window.
+        for from in [7, 5, 3, 1] {
+            let mut server = long(8, 10);
+            server.apply(&Event::Rewound { from: EntryId(from) }).unwrap();
+            let copy = at(from);
+            let held = copy.window().map_or(EntryId(0), |window| window.from);
+            assert_eq!(copy, server.suffix(held), "{from}");
+        }
     }
 }

@@ -211,6 +211,7 @@ impl Step<'_> {
             self.emit(Event::Cleared { through, listed: self.s.lists });
             self.s.process.book.forget_through(through);
         }
+        self.s.anchors.clear();
         if let Some(notice) = clearing.notice {
             self.notice(NoticeLevel::Info, NoticeWeight::Normal, notice);
         }
@@ -230,6 +231,7 @@ impl Step<'_> {
                 title: None,
                 usage: None,
                 retitle: greeting.retitle,
+                fork: self.s.forks,
                 details: Box::default(),
             },
         });

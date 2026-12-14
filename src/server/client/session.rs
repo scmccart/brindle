@@ -445,6 +445,38 @@ impl Session {
         self.running(|running| Ok(running.offers_clear())).unwrap_or(false)
     }
 
+    /// Whether the session's core takes the four management requests
+    /// (`WELCOME.manage`, OpenSpec change `agents-air-session-management`);
+    /// false until it runs.
+    pub fn offers_manage(&self) -> bool {
+        self.running(|running| Ok(running.offers_manage())).unwrap_or(false)
+    }
+
+    /// Rewinds the conversation to before user entry `entry`
+    /// (`AGENT_REWIND`), as [`Session::clear`].
+    pub fn rewind(&self, entry: u64) -> Result<RequestId, NotSent> {
+        self.running(|running| running.rewind(entry))
+    }
+
+    /// Forks the conversation before user entry `entry`, or whole
+    /// (`AGENT_FORK`), as [`Session::clear`]; `AGENT_FORKED` reaches the
+    /// sink in place of a reply.
+    pub fn fork(&self, entry: Option<u64>) -> Result<RequestId, NotSent> {
+        self.running(|running| running.fork(entry))
+    }
+
+    /// Archives or unarchives a listed conversation (`AGENT_ARCHIVE`), as
+    /// [`Session::clear`].
+    pub fn archive(&self, conversation: &str, archived: bool) -> Result<RequestId, NotSent> {
+        self.running(|running| running.archive(conversation, archived))
+    }
+
+    /// Renames a listed conversation (`AGENT_RENAME`), as
+    /// [`Session::clear`].
+    pub fn rename(&self, conversation: &str, title: &str) -> Result<RequestId, NotSent> {
+        self.running(|running| running.rename(conversation, title))
+    }
+
     /// Logs the agent in with its login method `method` (`AGENT_LOGIN`), as
     /// [`Session::prompt`]; [`Session::cancel`] cancels the login.
     pub fn login(&self, method: &str) -> Result<RequestId, NotSent> {
@@ -461,8 +493,8 @@ impl Session {
 
     /// Asks for a page of the agent's conversations (`AGENT_LIST`), as
     /// [`Session::prompt`]; the page reaches the sink in place of a reply.
-    pub fn list(&self, cursor: Option<String>) -> Result<RequestId, NotSent> {
-        self.running(|running| running.list(cursor))
+    pub fn list(&self, cursor: Option<String>, archived: bool) -> Result<RequestId, NotSent> {
+        self.running(|running| running.list(cursor, archived))
     }
 
     /// Ends a choosing agent's wait (`AGENT_CHOOSE`), as [`Session::prompt`].
@@ -788,6 +820,7 @@ mod tests {
                 find_dirs: false,
                 clear: false,
                 usage: false,
+                manage: false,
             };
             ToClient::Welcome(welcome).encode().unwrap().write_to(&mut stream).unwrap();
             while let Ok(frame) = Frame::read_from(&mut stream) {
@@ -842,6 +875,7 @@ mod tests {
                 find_dirs: false,
                 clear: false,
                 usage: false,
+                manage: false,
             };
             send(&mut stream, ToClient::Welcome(welcome));
             while let Ok(frame) = Frame::read_from(&mut stream) {
@@ -994,6 +1028,7 @@ mod tests {
                     find_dirs: false,
                     clear: false,
                     usage: false,
+                    manage: false,
                 };
                 send(stream, ToClient::Welcome(welcome));
             };
@@ -1983,7 +2018,7 @@ mod tests {
         use client::PromptAttachment;
         let kept = Attachment::Text { id: AttachmentId(1), name: "cargo test".into(), bytes: 3 };
         let link = Attachment::Link { path: "src/a.rs".into(), name: "a.rs".into() };
-        let entry = Entry::User { text: "why?".into(), attachments: vec![kept.clone(), link.clone()] };
+        let entry = Entry::User { text: "why?".into(), attachments: vec![kept.clone(), link.clone()], point: None };
         let mut mini = MiniAgent::default();
         let mut agent = agent_session_with("agent-attach", None, move |message, stream| match message {
             ToCore::AgentUploadBegin(begin) => ok(stream, begin.req),
@@ -2030,7 +2065,7 @@ mod tests {
         let ended = |log: &Transcript| *log.turn() == TurnState::Ended { stop: StopReason::EndTurn };
         assert_eq!(shows(&mut agent.feed, "the turn's end", ended), [reply(upload), reply(prompt)]);
         let held: Vec<Entry> = agent.feed.shared.lock().transcript().entries().map(|(_, entry)| entry.clone()).collect();
-        assert_eq!(held, [Entry::User { text: "why?".into(), attachments: vec![kept, link] }]);
+        assert_eq!(held, [Entry::User { text: "why?".into(), attachments: vec![kept, link], point: None }]);
 
         let read = agent.session.read_attachment(1, 0).unwrap();
         let asked = client::AgentReadAttachment { req: read, session: AGENT, id: 1, offset: 0 };
@@ -2159,19 +2194,20 @@ mod tests {
                 transcript(stream, &[Event::Agent { state: ready }]);
             }
             ToCore::AgentList(list) => {
-                let conversations = vec![client::ListedConversation { id: "s1".into(), title: None, updated: None }];
-                let listed = client::AgentConversations { req: list.req, session: AGENT, conversations, next: None };
+                let conversations = vec![client::ListedConversation { id: "s1".into(), ..Default::default() }];
+                let listed = client::AgentConversations { req: list.req, session: AGENT, conversations, ..Default::default() };
                 send(stream, ToClient::AgentConversations(listed));
             }
             ToCore::AgentChoose(choose) => refuse(stream, choose.req, "session 7: the agent isn't choosing"),
             _ => {}
         });
-        let req = agent.session.list(Some("c1".into())).unwrap();
-        let sent = client::AgentList { req, session: AGENT, cursor: Some("c1".into()) };
+        let req = agent.session.list(Some("c1".into()), false).unwrap();
+        let sent = client::AgentList { req, session: AGENT, cursor: Some("c1".into()), archived: false };
         assert_eq!(recv(&agent.core), ToCore::AgentList(sent));
         let page = crate::agent::conversations::Page {
-            conversations: vec![crate::agent::conversations::Listed { id: "s1".into(), title: None, updated: None }],
+            conversations: vec![crate::agent::conversations::Listed { id: "s1".into(), ..Default::default() }],
             next: None,
+            index: false,
         };
         assert_eq!(next_life(&mut agent.feed), AgentEvent::Conversations { request: req, page });
         let chose = agent.session.choose(Some("s1".into()), crate::config::Suggestions::Off).unwrap();
@@ -2265,6 +2301,7 @@ mod tests {
             title: None,
             usage: None,
             retitle: false,
+            fork: false,
             details: Default::default(),
         };
         let request = crate::agent::spawn::continuing(
@@ -2579,7 +2616,7 @@ mod tests {
         let starting = Err(NotSent::Starting);
         assert_eq!(session.prompt("hi"), starting);
         assert_eq!((session.resend(), session.unqueue(), session.answer(1, None)), (starting, starting, starting));
-        assert_eq!((session.fetch(1, 1024), session.list(None), session.choose(None, crate::config::Suggestions::On)), (starting, starting, starting));
+        assert_eq!((session.fetch(1, 1024), session.list(None, false), session.choose(None, crate::config::Suggestions::On)), (starting, starting, starting));
         assert_eq!(session.cancel(), Err(NotSent::Starting));
         release.send(()).unwrap();
         // A connection that fails is no server.

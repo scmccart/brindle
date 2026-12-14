@@ -131,7 +131,8 @@ pub use combobox::{
     Combobox, ComboboxEvent, TriggerKey, checked_groups, key_at, option_at, panel_width, trigger_key,
 };
 pub use command::{
-    Command, CommandEvent, CommandGroup, CommandItem, CommandRow, CommandRows, CommandTargets, Scroll, item_keyed,
+    Command, CommandEvent, CommandGroup, CommandItem, CommandRow, CommandRows, CommandTargets, ItemMenuVia, Scroll,
+    item_keyed,
 };
 pub use context_menu::{ContextMenu, ContextMenuTarget};
 pub use dialog::{Dialog, dialog_width};

@@ -138,7 +138,7 @@ pub fn taken(prompt: &PromptSent, entries: &[(EntryId, Entry)], window: Option<W
     };
     let logged = entries.iter().any(|(id, entry)| {
         prompt.after.is_none_or(|after| *id > after)
-            && matches!(entry, Entry::User { text, attachments } if *text == kept && same_attachments(&prompt.attachments, attachments))
+            && matches!(entry, Entry::User { text, attachments, .. } if *text == kept && same_attachments(&prompt.attachments, attachments))
     });
     if queued || logged {
         return Taken::Yes;
@@ -209,6 +209,30 @@ pub enum Sent {
     /// under way from its sending; a refusal, or one that couldn't go,
     /// goes to the window's notice line.
     Clear,
+    /// `AGENT_REWIND` to user entry `entry`, whose text it keeps
+    /// (OpenSpec change `agents-air-session-management`, decision 4): the
+    /// cut comes as the transcript's `Rewound` before the `OK`, which puts
+    /// the text back into an empty input; a refusal, or one that couldn't
+    /// go, goes to the window's notice line.
+    Rewind { entry: EntryId, text: String },
+    /// `AGENT_FORK` (decision 5): `AGENT_FORKED` answers it in place of
+    /// the reply ([`ChatModel::forked`]); a refusal, or one that couldn't
+    /// go, goes to the window's notice line.
+    Fork,
+    /// `AGENT_ARCHIVE` or `AGENT_RENAME` of a listed conversation, from
+    /// the conversations palette's row menu (decisions 6, 7 and 11): the
+    /// answer goes to the palette, whatever it is.
+    Tidy(Tidy),
+}
+
+/// What a palette's `AGENT_ARCHIVE` or `AGENT_RENAME` asked of a listed
+/// conversation (OpenSpec change `agents-air-session-management`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Tidy {
+    /// Archive conversation `id`, or unarchive it.
+    Archive { id: String, archived: bool },
+    /// Give conversation `id` a title.
+    Rename { id: String },
 }
 
 /// What a reply does to the prompt input.
@@ -216,7 +240,8 @@ pub enum Sent {
 pub enum Replied {
     /// A prompt was accepted: the input empties.
     ClearDraft,
-    /// The first prompt was refused: it becomes the draft.
+    /// The first prompt was refused, or a rewind removed a message the
+    /// empty input takes back: it becomes the draft.
     SetDraft(String),
     /// A list was answered (OpenSpec change `agents-session-list`).
     Listed(ListDone),
@@ -235,6 +260,17 @@ pub enum Replied {
     /// A clear was refused or couldn't go (OpenSpec change
     /// `agents-clear-rename`): this text goes to the window's notice line.
     ClearRefused(String),
+    /// A rewind was refused or couldn't go (OpenSpec change
+    /// `agents-air-session-management`): this text goes to the window's
+    /// notice line.
+    RewindRefused(String),
+    /// A fork was refused or couldn't go (OpenSpec change
+    /// `agents-air-session-management`): this text goes to the window's
+    /// notice line.
+    ForkRefused(String),
+    /// A palette's archive or rename was answered: the palette is told
+    /// what it asked and the outcome, the server's words on a refusal.
+    Tidied(Tidy, Result<(), String>),
     /// The input is left as it is.
     Nothing,
 }
@@ -368,7 +404,9 @@ impl ChatModel {
             Sent::SetTitle => Replied::Nothing,
             // The plan stays, and the notice line says why.
             Sent::DismissPlan => Replied::PlanRefused(format!("{PLAN_NOT_DISMISSED}: {text}")),
-            Sent::Clear => self.answered(sent, Err(ReplyError::Failed(text.into()))),
+            Sent::Clear | Sent::Rewind { .. } | Sent::Fork | Sent::Tidy(_) => {
+                self.answered(sent, Err(ReplyError::Failed(text.into())))
+            }
             Sent::Prompt(_)
             | Sent::FirstPrompt(_)
             | Sent::Resend
@@ -421,6 +459,12 @@ impl ChatModel {
             | Sent::DismissPlan
             | Sent::Suggested(_)
             | Sent::Retry => Replied::Nothing,
+            // Nothing is under way, and nothing was cut: the message
+            // offers Rewind again once the session runs; nothing was
+            // forked either.
+            Sent::Rewind { .. } | Sent::Fork => Replied::Nothing,
+            // The palette says why, as for a refusal.
+            Sent::Tidy(tidy) => Replied::Tidied(tidy, Err(STARTING.into())),
             // Nothing is under way: `/clear` can be sent again once the
             // session runs.
             Sent::Clear => {
@@ -638,6 +682,17 @@ impl ChatModel {
                 self.refresh_completion();
                 Replied::ClearRefused(format!("the conversation wasn't cleared: {}", without_session(&why)))
             }
+            // The cut came before the `OK`: the removed message's text goes
+            // back into the input when it is empty (decision 4).
+            (Sent::Rewind { text, .. }, Ok(())) => {
+                super::points::restored_draft(self.input_text(), &text).map_or(Replied::Nothing, Replied::SetDraft)
+            }
+            (Sent::Rewind { .. }, Err(why)) => Replied::RewindRefused(super::points::rewind_refused(&why)),
+            // `AGENT_FORKED` answers a fork ([`ChatModel::forked`]); an
+            // `OK` answers none.
+            (Sent::Fork, Ok(())) => Replied::Nothing,
+            (Sent::Fork, Err(why)) => Replied::ForkRefused(super::points::fork_refused(&why)),
+            (Sent::Tidy(tidy), outcome) => Replied::Tidied(tidy, outcome.map_err(|why| without_session(&why).to_string())),
         }
     }
 }

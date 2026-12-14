@@ -26,6 +26,7 @@ use crate::agent::model::LoginZoneEnd;
 use crate::agent::conversations::{ZoneAt, ZoneFacts, ZoneRun};
 use crate::agent::{Agent, AgentAsk, AttachRefused, LoginZone, OptionRefused};
 use crate::agent::spawn::OpenedBy;
+use crate::agent::transcript::EntryId;
 use crate::agent::view::{AgentView, ConfirmLink};
 use brindle_ui::FocusStops as _;
 use gpui::Focusable as _;
@@ -254,6 +255,18 @@ pub enum ConversationAsk {
     /// `zone` is its active zone, and the notice line says where the
     /// earlier conversation is when the agent lists them (`listed`).
     Cleared { zone: ZoneId, listed: bool },
+    /// Rewind on user entry `entry` (OpenSpec change
+    /// `agents-air-session-management`, decision 10): the window asks
+    /// first, and rewinds ([`ZoneTreeView::rewind_zone`]) once the user
+    /// confirms.
+    ConfirmRewind { zone: ZoneId, entry: EntryId },
+    /// `agent_rewind` in `zone`: the window's rewind palette.
+    RewindPalette { zone: ZoneId },
+    /// `agent_fork` in `zone`: the window's fork palette.
+    ForkPalette { zone: ZoneId },
+    /// A fork from `zone` made `conversation` in `cwd` (decision 5): the
+    /// window asks where it opens.
+    Forked { zone: ZoneId, conversation: String, cwd: String },
 }
 
 /// What a `--- zone` line says of the zone besides its place: its kind,
@@ -917,6 +930,14 @@ impl ZoneTreeView {
                         cx.emit(ConversationAsk::RenamePrompt { zone: id, initial: initial.clone() })
                     }
                     AgentAsk::Cleared { listed } => cx.emit(ConversationAsk::Cleared { zone: id, listed: *listed }),
+                    // Rewind and Fork (OpenSpec change
+                    // `agents-air-session-management`).
+                    AgentAsk::ConfirmRewind { entry } => cx.emit(ConversationAsk::ConfirmRewind { zone: id, entry: *entry }),
+                    AgentAsk::RewindPalette => cx.emit(ConversationAsk::RewindPalette { zone: id }),
+                    AgentAsk::ForkPalette => cx.emit(ConversationAsk::ForkPalette { zone: id }),
+                    AgentAsk::Forked { id: conversation, cwd } => {
+                        cx.emit(ConversationAsk::Forked { zone: id, conversation: conversation.clone(), cwd: cwd.clone() })
+                    }
                 });
                 // A set the server refused, for the notice line.
                 let refused = cx.subscribe(&agent, |_, _, refused: &OptionRefused, cx| cx.emit(refused.clone()));
@@ -1802,6 +1823,14 @@ impl ZoneTreeView {
     pub fn clear_zone(&mut self, id: ZoneId, cx: &mut Context<Self>) {
         if let Some(agent) = self.agent_of(id, cx) {
             agent.update(cx, |agent, cx| agent.clear(cx));
+        }
+    }
+
+    /// The confirmed rewind of agent zone `id` to user entry `entry`
+    /// (OpenSpec change `agents-air-session-management`).
+    pub fn rewind_zone(&mut self, id: ZoneId, entry: EntryId, cx: &mut Context<Self>) {
+        if let Some(agent) = self.agent_of(id, cx) {
+            agent.update(cx, |agent, cx| agent.rewind(entry, cx));
         }
     }
 
@@ -2771,6 +2800,7 @@ mod tests {
                 title: Some("Old".into()),
                 usage: None,
                 retitle,
+                fork: false,
                 details: Default::default(),
             },
         };

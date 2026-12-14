@@ -121,8 +121,8 @@ use super::relay::{self, Dial, Timings};
 use super::upload::{Answered, Stopped, UploadRequest, Uploads, Written};
 use super::{Connected, Endpoint, Refused, SessionSink};
 use crate::server::agent::{
-    AgentRestartRequest, AgentSpawnRequest, AttachmentChunk, ConversationPage, FoundFiles, LINK_DOWN, NotSent, ReplyError,
-    StartFailure, agent_start,
+    AgentRestartRequest, AgentSpawnRequest, AttachmentChunk, ConversationPage, ForkedConversation, FoundFiles, LINK_DOWN,
+    NotSent, ReplyError, StartFailure, agent_start,
 };
 use crate::server::budget::{Delivery, InputBudget, Offer};
 use brindle_remote_protocol::client::{
@@ -630,6 +630,10 @@ struct Negotiated {
     /// `WELCOME.usage`: the core keeps a usage ledger and takes `USAGE`
     /// (OpenSpec change `agents-usage-ledger`).
     usage: bool,
+    /// `WELCOME.manage`: the core takes `AGENT_REWIND`, `AGENT_FORK`,
+    /// `AGENT_ARCHIVE` and `AGENT_RENAME` (OpenSpec change
+    /// `agents-air-session-management`, decision 13).
+    manage: bool,
 }
 
 impl Negotiated {
@@ -640,13 +644,14 @@ impl Negotiated {
             find_dirs: welcome.find_dirs,
             clear: welcome.clear,
             usage: welcome.usage,
+            manage: welcome.manage,
         }
     }
 
     /// A link on `protocol` that offers no optional request.
     #[cfg(test)]
     fn on(protocol: u32) -> Self {
-        Self { protocol, find_files: false, find_dirs: false, clear: false, usage: false }
+        Self { protocol, find_files: false, find_dirs: false, clear: false, usage: false, manage: false }
     }
 
     /// Whether the core takes `SET_LAYOUT`, which client protocol 3 added.
@@ -2085,6 +2090,37 @@ impl Connection {
                     None => {}
                 }
             }
+            // The answer to an `AGENT_FORK` (`agents-air-session-management`,
+            // decision 5), in place of its `OK`: the asking session's sink
+            // gets the new conversation; any other request it answers
+            // fails.
+            ToClient::AgentForked(forked) => {
+                let (req, session) = (forked.req, forked.session);
+                let waiting = {
+                    let mut state = self.state.lock();
+                    match state.requests.get(&req).map(|pending| &pending.waiting) {
+                        Some(Waiting::Agent { session: asked, .. }) if *asked == session => {
+                            state.requests.remove(&req).map(|pending| pending.waiting)
+                        }
+                        Some(
+                            Waiting::Agent { .. }
+                            | Waiting::Spawn { .. }
+                            | Waiting::Attach { .. }
+                            | Waiting::List(_) | Waiting::Dirs(_) | Waiting::Usage(_)
+                            | Waiting::Done(_),
+                        ) => state.requests.remove(&req).map(|pending| pending.waiting),
+                        None => None,
+                    }
+                };
+                match waiting {
+                    Some(Waiting::Agent { session: asked, sink, .. }) if asked == session => {
+                        let conversation = ForkedConversation { id: forked.conversation.id, cwd: forked.conversation.cwd };
+                        self.deliver(session, &sink, |sink| sink.forked(req, conversation));
+                    }
+                    Some(other) => other.fail("answered with AGENT_FORKED".into()),
+                    None => log::debug!("terminal server: a fork for session {session} answering no request, dropped"),
+                }
+            }
             ToClient::Sessions(sessions) if self.state.lock().list.is_none_or(|listing| listing.req != sessions.req) => {
                 let pending = self.state.lock().requests.remove(&sessions.req);
                 match pending.map(|pending| pending.waiting) {
@@ -2259,7 +2295,7 @@ impl Connection {
                     log::debug!("terminal server: conversations for session {session} answering no list, dropped");
                     return;
                 };
-                let page = ConversationPage { conversations: listed.conversations, next: listed.next };
+                let page = ConversationPage { conversations: listed.conversations, next: listed.next, index: listed.index };
                 self.deliver(session, &sink, |sink| sink.conversations(req, page));
             }
             ToClient::Attachment(piece) => {
@@ -2789,7 +2825,11 @@ impl Connection {
             | ToCore::AgentRetry(client::AgentRetry { req, .. })
             | ToCore::AgentClear(client::AgentClear { req, .. })
             | ToCore::AgentReply(client::AgentReply { req, .. })
-            | ToCore::Usage(client::Usage { req, .. }) => Some(*req),
+            | ToCore::Usage(client::Usage { req, .. })
+            | ToCore::AgentRewind(client::AgentRewind { req, .. })
+            | ToCore::AgentFork(client::AgentFork { req, .. })
+            | ToCore::AgentArchive(client::AgentArchive { req, .. })
+            | ToCore::AgentRename(client::AgentRename { req, .. }) => Some(*req),
             // No request id the link has to keep: no answer, or one the
             // management requests wait for themselves.
             ToCore::Hello(_)
@@ -3157,6 +3197,10 @@ fn session_of(message: &ToCore) -> Option<(SessionId, &'static str)> {
         | ToCore::AgentClear(_)
         | ToCore::AgentReply(_)
         | ToCore::Usage(_)
+        | ToCore::AgentRewind(_)
+        | ToCore::AgentFork(_)
+        | ToCore::AgentArchive(_)
+        | ToCore::AgentRename(_)
         | ToCore::Hello(_)
         | ToCore::Spawn(_)
         | ToCore::Attach(_)
@@ -3540,6 +3584,68 @@ impl Running {
         }
     }
 
+    /// Whether the session's core takes the four management requests
+    /// (`WELCOME.manage`, OpenSpec change `agents-air-session-management`),
+    /// as the link that is up, or was last, said.
+    pub fn offers_manage(&self) -> bool {
+        match self.conn.state.lock().link {
+            LinkPhase::Up(Negotiated { manage, .. }) | LinkPhase::Down(Negotiated { manage, .. }) => manage,
+            LinkPhase::NeverUp => false,
+        }
+    }
+
+    /// One of the four management requests, `make` given its id: only on
+    /// a link whose `WELCOME` offered them ([`NotSent::NotOffered`]
+    /// otherwise), and never held for the next link ([`NotSent::LinkDown`],
+    /// [`Carry::Never`]): each is the person's, asked again.
+    fn managed_request(&self, make: impl FnOnce(RequestId) -> ToCore) -> Result<RequestId, NotSent> {
+        let session = self.id;
+        let mut state = self.conn.state.lock();
+        let sink = state.shown(self.id, self.key.as_ref()).ok_or(NotSent::Gone)?.sink.clone();
+        match state.link {
+            LinkPhase::Up(Negotiated { manage: true, .. }) => {}
+            LinkPhase::Up(Negotiated { manage: false, .. }) => return Err(NotSent::NotOffered),
+            LinkPhase::NeverUp | LinkPhase::Down(_) => return Err(NotSent::LinkDown),
+        }
+        let req = self.conn.req();
+        state.requests.insert(req, Pending::queued(Waiting::Agent { req, session, sink, carry: Carry::Never }));
+        self.conn.send(make(req));
+        Ok(req)
+    }
+
+    /// Rewinds the conversation to before user entry `entry`
+    /// (`AGENT_REWIND`, OpenSpec change `agents-air-session-management`,
+    /// decision 4): the cut comes as transcript events, then the `OK`; a
+    /// refusal as its reply ([`Running::managed_request`]).
+    pub fn rewind(&self, entry: u64) -> Result<RequestId, NotSent> {
+        let session = self.id;
+        self.managed_request(|req| ToCore::AgentRewind(client::AgentRewind { req, session, entry }))
+    }
+
+    /// Forks the conversation before user entry `entry`, or whole with
+    /// `None` (`AGENT_FORK`, decision 5): `AGENT_FORKED` names the new
+    /// conversation ([`SessionSink::forked`]) in place of an `OK`.
+    pub fn fork(&self, entry: Option<u64>) -> Result<RequestId, NotSent> {
+        let session = self.id;
+        self.managed_request(|req| ToCore::AgentFork(client::AgentFork { req, session, entry }))
+    }
+
+    /// Archives listed conversation `conversation`, or unarchives it
+    /// (`AGENT_ARCHIVE`, decision 6): `OK` once the agent answered.
+    pub fn archive(&self, conversation: &str, archived: bool) -> Result<RequestId, NotSent> {
+        let session = self.id;
+        let conversation = conversation.to_string();
+        self.managed_request(|req| ToCore::AgentArchive(client::AgentArchive { req, session, conversation, archived }))
+    }
+
+    /// Gives listed conversation `conversation` the title `title`
+    /// (`AGENT_RENAME`, decision 7): `OK` once the agent answered.
+    pub fn rename(&self, conversation: &str, title: &str) -> Result<RequestId, NotSent> {
+        let session = self.id;
+        let (conversation, title) = (conversation.to_string(), title.to_string());
+        self.managed_request(|req| ToCore::AgentRename(client::AgentRename { req, session, conversation, title }))
+    }
+
     /// Logs the agent in with its login method `method` (`AGENT_LOGIN`):
     /// `OK` once the agent was asked, then the login's states as
     /// transcript events. `AGENT_CANCEL` cancels it ([`Running::cancel`]).
@@ -3606,13 +3712,14 @@ impl Running {
     }
 
     /// Asks the agent for a page of its conversations in the session's
-    /// directory after `cursor` (`AGENT_LIST`, OpenSpec change
-    /// `agents-session-list`): the page comes to the session's sink
+    /// directory after `cursor`, the archived ones when `archived`
+    /// (`AGENT_LIST`, OpenSpec changes `agents-session-list` and
+    /// `agents-air-session-management`): the page comes to the session's sink
     /// ([`SessionSink::conversations`]) in place of an `OK`; a refusal, or
     /// the link's failure, as its reply.
-    pub fn list(&self, cursor: Option<String>) -> Result<RequestId, NotSent> {
+    pub fn list(&self, cursor: Option<String>, archived: bool) -> Result<RequestId, NotSent> {
         let session = self.id;
-        self.agent_request(|req| ToCore::AgentList(client::AgentList { req, session, cursor }))
+        self.agent_request(|req| ToCore::AgentList(client::AgentList { req, session, cursor, archived }))
     }
 
     /// Ends a choosing agent's wait (`AGENT_CHOOSE`): continues the
@@ -3915,6 +4022,7 @@ pub(super) mod fake {
                         find_dirs: false,
                         clear: false,
                         usage: false,
+                        manage: false,
                     };
                     far.send(ToClient::Welcome(welcome));
                     welcomed = true;
@@ -4022,6 +4130,9 @@ pub(super) mod fake {
         }
         fn files(&mut self, request: RequestId, found: FoundFiles) {
             self.0.send(format!("files {request} {:?} {:?} {}", found.query, found.paths, found.partial)).ok();
+        }
+        fn forked(&mut self, request: RequestId, forked: crate::server::agent::ForkedConversation) {
+            self.0.send(format!("forked {request} {:?} {:?}", forked.id, forked.cwd)).ok();
         }
     }
 
@@ -4625,7 +4736,7 @@ mod tests {
         assert_eq!(running.find_files("ma"), Err(NotSent::NotOffered));
         assert!(connection.state.lock().requests.is_empty(), "nothing waits");
 
-        connection.state.lock().link = LinkPhase::Up(Negotiated { protocol: 4, find_files: true, find_dirs: false, clear: false, usage: false });
+        connection.state.lock().link = LinkPhase::Up(Negotiated { find_files: true, ..Negotiated::on(4) });
         let req = running.find_files("ma").expect("offered");
         let ToCore::AgentFindFiles(find) = far.next() else { panic!("not AGENT_FIND_FILES") };
         assert_eq!((find.req, find.session, find.query.as_str()), (req, running.id(), "ma"));
@@ -4638,8 +4749,66 @@ mod tests {
             format!("reply {refused} Err(Failed(\"session 11: too many file searches are running\"))")
         );
 
-        connection.state.lock().link = LinkPhase::Down(Negotiated { protocol: 4, find_files: true, find_dirs: false, clear: false, usage: false });
+        connection.state.lock().link = LinkPhase::Down(Negotiated { find_files: true, ..Negotiated::on(4) });
         assert_eq!(running.find_files("ma"), Err(NotSent::LinkDown), "never held for the next link");
+    }
+
+    /// `agents-air-session-management` 6.2: the four management requests go
+    /// only on a link whose `WELCOME` offered `manage`, never held for the
+    /// next link; a fork's `AGENT_FORKED` reaches the asking session's sink
+    /// in place of an `OK`, and an `ERROR` is a request's refusal.
+    #[test]
+    fn the_management_requests_go_only_where_offered_and_a_fork_is_answered_by_its_conversation() {
+        let (connection, plan) = relay("A8");
+        let (link, far) = fake::link(&[], |message, out| match message {
+            ToCore::AgentFork(fork) => out.send(ToClient::AgentForked(client::AgentForked {
+                req: fork.req,
+                session: fork.session,
+                conversation: client::AgentConversation { id: "fork-1".into(), cwd: "/w".into() },
+            })),
+            ToCore::AgentRewind(rewind) => out.send(ToClient::Error(client::ErrorMessage {
+                req: Some(rewind.req),
+                session: Some(rewind.session),
+                message: "session 11: this message can't be rewound to".into(),
+            })),
+            ToCore::AgentArchive(archive) => out.send(ToClient::Ok(client::Request { req: archive.req })),
+            ToCore::AgentRename(rename) => out.send(ToClient::Ok(client::Request { req: rename.req })),
+            _ => fake::spawning(message, out),
+        });
+        plan.link(link);
+        let (sink, tab) = fake::sink();
+        let running = connection.spawn(spawn_request(&[]), sink, None).unwrap();
+        far.next();
+        // The fake core's WELCOME offers none.
+        assert!(!running.offers_manage());
+        assert_eq!(running.rewind(1), Err(NotSent::NotOffered));
+        assert_eq!(running.fork(None), Err(NotSent::NotOffered));
+        assert_eq!(running.archive("c1", true), Err(NotSent::NotOffered));
+        assert_eq!(running.rename("c1", "T"), Err(NotSent::NotOffered));
+        assert!(connection.state.lock().requests.is_empty(), "nothing waits");
+
+        connection.state.lock().link = LinkPhase::Up(Negotiated { manage: true, ..Negotiated::on(4) });
+        assert!(running.offers_manage());
+        let req = running.fork(Some(3)).expect("offered");
+        let ToCore::AgentFork(fork) = far.next() else { panic!("not AGENT_FORK") };
+        assert_eq!((fork.req, fork.session, fork.entry), (req, running.id(), Some(3)));
+        assert_eq!(seen(&tab), format!("forked {req} \"fork-1\" \"/w\""));
+        let refused = running.rewind(1).expect("offered");
+        let ToCore::AgentRewind(rewind) = far.next() else { panic!("not AGENT_REWIND") };
+        assert_eq!(rewind.entry, 1);
+        assert_eq!(seen(&tab), format!("reply {refused} Err(Failed(\"session 11: this message can't be rewound to\"))"));
+        let archived = running.archive("c1", true).expect("offered");
+        let ToCore::AgentArchive(archive) = far.next() else { panic!("not AGENT_ARCHIVE") };
+        assert_eq!((archive.conversation.as_str(), archive.archived), ("c1", true));
+        assert_eq!(seen(&tab), format!("reply {archived} Ok(())"));
+        let renamed = running.rename("c1", "T").expect("offered");
+        let ToCore::AgentRename(rename) = far.next() else { panic!("not AGENT_RENAME") };
+        assert_eq!((rename.conversation.as_str(), rename.title.as_str()), ("c1", "T"));
+        assert_eq!(seen(&tab), format!("reply {renamed} Ok(())"));
+        assert!(connection.state.lock().requests.is_empty(), "answered");
+
+        connection.state.lock().link = LinkPhase::Down(Negotiated { manage: true, ..Negotiated::on(4) });
+        assert_eq!(running.fork(None), Err(NotSent::LinkDown), "never held for the next link");
     }
 
     /// `agents-directory-picker` 4.1: a lookup goes only on a link whose
@@ -4677,7 +4846,7 @@ mod tests {
         );
         assert!(connection.state.lock().requests.is_empty(), "nothing waits");
 
-        connection.state.lock().link = LinkPhase::Up(Negotiated { protocol: 4, find_files: false, find_dirs: true, clear: false, usage: false });
+        connection.state.lock().link = LinkPhase::Up(Negotiated { find_dirs: true, ..Negotiated::on(4) });
         let answered = connection.find_dirs_within(vec!["/a".into(), "/b".into()], None, limit).unwrap();
         assert_eq!(answered.checked, [Some("/a".to_string()), Some("/b".to_string())]);
         let find = loop {
@@ -4690,7 +4859,7 @@ mod tests {
         assert!(connection.state.lock().requests.is_empty(), "answered");
 
         // The link came up while the first lookup waited, with the fake core's `WELCOME`.
-        connection.state.lock().link = LinkPhase::Up(Negotiated { protocol: 4, find_files: false, find_dirs: true, clear: false, usage: false });
+        connection.state.lock().link = LinkPhase::Up(Negotiated { find_dirs: true, ..Negotiated::on(4) });
         let refused = connection.find_dirs_within(Vec::new(), Some("/bad".into()), limit);
         assert_eq!(refused, Err(DirsError::Failed("/bad isn't an absolute path".into())));
     }
@@ -4707,11 +4876,14 @@ mod tests {
             find_dirs: false,
             clear: false,
             usage: false,
+            manage: false,
         };
-        assert_eq!(Negotiated::of(&welcome(true)), Negotiated { protocol: 4, find_files: true, find_dirs: false, clear: false, usage: false });
+        assert_eq!(Negotiated::of(&welcome(true)), Negotiated { find_files: true, ..Negotiated::on(4) });
         assert_eq!(Negotiated::of(&welcome(false)), Negotiated::on(4));
         let ledger = client::Welcome { usage: true, ..welcome(false) };
         assert_eq!(Negotiated::of(&ledger), Negotiated { usage: true, ..Negotiated::on(4) });
+        let manages = client::Welcome { manage: true, ..welcome(false) };
+        assert_eq!(Negotiated::of(&manages), Negotiated { manage: true, ..Negotiated::on(4) });
     }
 
     /// `agents-usage-ledger` 5.1: a usage request goes only on a link whose

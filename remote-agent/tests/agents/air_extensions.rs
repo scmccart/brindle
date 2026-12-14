@@ -42,7 +42,15 @@ fn air_initialize_carries_the_declaration() {
     assert_eq!(*offered, capabilities());
     assert_eq!(
         offered["_meta"]["jetbrains"]["air"]["capabilities"],
-        json!(["diffPatch", "sessionFailure", "recommendedValue", "loadReplayEnd", "planContentDelta"])
+        json!([
+            "diffPatch",
+            "sessionFailure",
+            "recommendedValue",
+            "loadReplayEnd",
+            "planContentDelta",
+            "sessionIndex",
+            "sessionRewind"
+        ])
     );
 }
 

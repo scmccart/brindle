@@ -38,7 +38,8 @@
 //! | `AgentTurn` (decision 14) | a state's name | [`AGENT_TURN_EVENT`] |
 //! | `Cited` | a [`MAX_CITATION_URI`] URI and three [`MAX_CITATION_TEXT`] texts; at most [`MAX_CITATIONS`] an agent message, together [`CITATIONS_LEN`] (`agents-ui-reference-gaps`) | [`CITED_EVENT`] |
 //! | `Queue` | a [`MAX_PROMPT`] prompt, a held slot's [`FIELD_LIMIT`] stop name, its attachments | [`QUEUE_EVENT`] |
-//! | `Added` of a prompt's user entry | one `chunks` piece, [`MAX_ATTACHMENTS`] attachments of a [`MAX_PATH`] path and a [`MAX_ATTACHMENT_NAME`] name ([`ATTACHMENTS_LEN`]) | [`PROMPT_ADDED_EVENT`] |
+//! | `Added` of a prompt's user entry | one `chunks` piece, [`MAX_ATTACHMENTS`] attachments of a [`MAX_PATH`] path and a [`MAX_ATTACHMENT_NAME`] name ([`ATTACHMENTS_LEN`]), in a replay its point ([`POINT_LEN`], `agents-air-session-management`) | [`PROMPT_ADDED_EVENT`] |
+//! | `Pointed` (`agents-air-session-management`, decision 13) | a point: a [`MAX_CURSOR_ID`] cursor and its uses | [`POINTED_EVENT`] |
 //! | `Turn` | a failure message or stop name | 2T + F |
 //! | `Agent` | `LoginRequired`'s message and `MAX_LOGIN_METHODS_LEN` of methods, or `refuse`'s 6T | 2T + `MAX_LOGIN_METHODS_LEN` + F |
 //! | `Conversation` | a [`MAX_SESSION_ID`] id, the directory the agent was started in (at most 96 KiB as UTF-8), a 256-character title, the usage's two integers and `retitle`, and its details: three maps of at most [`DETAILS_LIMIT`] encoded (`info`, `usage`, and `files`, each of whose entries is at most [`MAX_FILES_ENTRY`]: `agents-usage-codex`), a [`MAX_UPDATED_AT`] time, a cost of a number and a [`MAX_CURRENCY`] code, a count (`agents-session-info`) | [`CONVERSATION_EVENT`] |
@@ -46,7 +47,7 @@
 //! | `Plan` | a [`MAX_PLAN_ID`] id and [`MAX_PLAN_ITEMS`] items of a [`PLAN_ITEM_TEXT`] text and two [`MAX_PLAN_NAME`] names, or a [`PLAN_TEXT`] text and a [`MAX_PATH`] path (`agents-plans`) | [`PLAN_EVENT`] |
 //! | `PlanAppended` | a [`MAX_PLAN_ID`] id and one `chunks` piece of appended text (`agents-air-codex`) | [`PLAN_APPENDED_EVENT`] |
 //! | `PlanRemoved` | a [`MAX_PLAN_ID`] id | 2 × [`MAX_PLAN_ID`] + F |
-//! | `Trimmed`, `Window`; `Cleared` (`agents-clear-rename`) | two integers; one | F |
+//! | `Trimmed`, `Window`; `Cleared` (`agents-clear-rename`), `Rewound` (`agents-air-session-management`) | two integers; one | F |
 //!
 //! A replay sends the same events: text in `chunks` pieces, a tool entry's
 //! items grouped as the live split groups them (`item_pieces`), and the
@@ -63,7 +64,13 @@
 //! measure, since the measure counts `ENTRY_FRAMING` an entry; the rest of
 //! the state is the partial line, the login methods, the open outputs,
 //! the plans held and dismissed (within `PLANS_LIMIT` together, counted
-//! encoded) and [`STATE_SLACK`] for everything else.
+//! encoded) and [`STATE_SLACK`] for everything else. The anchors and
+//! cursors maps (`agents-air-session-management`, decision 3) hold at most
+//! one id per log entry plus 64 each (`acp::reduce::cursors::bound`), of
+//! at most [`MAX_CURSOR_ID`] bytes, and at most [`ANCHORS_LIMIT`] together
+//! (each id's bytes plus [`ANCHOR_OVERHEAD`]), so they encode to at most
+//! twice that; they are trimmed with the log, cut with a rewind and
+//! emptied by a clear.
 //! [`LARGEST_CHECKPOINT`] sums them.
 //!
 //! **Every other bound and its home**: `TEXT_CHUNK`, `ITEM_LIMIT`,
@@ -235,6 +242,19 @@ pub const MAX_TERMINAL_ID_LEN: usize = 32;
 pub const TERMINALS_STATE: usize =
     MAX_TERMINALS * (MAX_TERMINAL_ID_LEN + 64) + MAX_TERMINAL_REQUESTS * (MAX_ID_LEN + 8) + 64;
 
+/// What one id in the anchors or cursors map counts beside its bytes
+/// (OpenSpec change `agents-air-session-management`, decision 13): its
+/// entry's number, quotes, a colon and a comma, at most.
+pub const ANCHOR_OVERHEAD: usize = 32;
+
+/// The most the anchors and cursors maps hold together: each id's bytes
+/// plus [`ANCHOR_OVERHEAD`] (chosen in implementation, beside the bound of
+/// one id per log entry plus 64 in each map, which alone would let ids of
+/// [`MAX_CURSOR_ID`] pass what a checkpoint holds). Past it a new id isn't
+/// kept. The maps encode to at most twice it, since an id escapes to at
+/// most twice its bytes.
+pub const ANCHORS_LIMIT: usize = 1024 * 1024;
+
 /// What a whole checkpoint holds beside the log, the partial line, the
 /// login methods and the open outputs: the state events, the phase with its
 /// greeting, login and conversation, the waiting requests' ids, the run,
@@ -371,9 +391,22 @@ pub const LARGEST_PROMPT_LINE: usize = 2 * MAX_PROMPT
 /// The most a `Queue` event encodes to: the largest of all.
 pub const QUEUE_EVENT: usize = 2 * MAX_PROMPT + 2 * FIELD_LIMIT + ATTACHMENTS_LEN + EVENT_FIELDS;
 
+/// The longest ACP cursor id kept (OpenSpec change
+/// `agents-air-session-management`, design decision 13): a
+/// `cursor_update` with a longer one is ignored, since a cut id would name
+/// another cursor. Claude's are `before:` and a UUID; Codex's are shorter.
+pub const MAX_CURSOR_ID: usize = FIELD_LIMIT;
+
+/// The most a user entry's point encodes to: a [`MAX_CURSOR_ID`] cursor
+/// escaped, its uses' name and the field names.
+pub const POINT_LEN: usize = 2 * MAX_CURSOR_ID + 64;
+
+/// The most a `Pointed` encodes to: an id and a point.
+pub const POINTED_EVENT: usize = POINT_LEN + EVENT_FIELDS;
+
 /// The most a prompt's user entry's `Added` encodes to: a first chunk of
-/// its text and its attachments.
-pub const PROMPT_ADDED_EVENT: usize = 2 * TEXT_CHUNK + ATTACHMENTS_LEN + EVENT_FIELDS;
+/// its text, its attachments and, in a replay, its point.
+pub const PROMPT_ADDED_EVENT: usize = 2 * TEXT_CHUNK + ATTACHMENTS_LEN + POINT_LEN + EVENT_FIELDS;
 
 /// The largest entry the log can hold, measured: a text entry of
 /// [`ENTRY_LIMIT`], escaped, an agent message's citations or a
@@ -434,6 +467,7 @@ pub const LARGEST_CHECKPOINT: u64 = (2 * LOG_LIMIT
     + MAX_OPEN_OUTPUTS * (MAX_TERMINAL_ID + 2 * ITEM_LIMIT + 128)
     + MAX_TERMINAL_ENV
     + TERMINALS_STATE
+    + 2 * ANCHORS_LIMIT
     + STATE_SLACK) as u64;
 
 // I1: one event fits either frame with its envelope, and the largest of
@@ -454,6 +488,10 @@ const _: () = assert!(FORM_LIMIT <= LARGEST_ENTRY);
 const _: () = assert!(MAX_FORM_PATTERN <= MAX_FORM_DESCRIPTION);
 const _: () = assert!(QUEUE_EVENT <= MAX_EVENT);
 const _: () = assert!(PROMPT_ADDED_EVENT <= MAX_EVENT);
+const _: () = assert!(POINTED_EVENT <= MAX_EVENT);
+// A user entry's attachments and point are within what the largest entry
+// allows an entry beside its text, so it stays the largest (I2).
+const _: () = assert!(ATTACHMENTS_LEN + POINT_LEN <= CITATIONS_LEN || ATTACHMENTS_LEN + POINT_LEN <= COMPACTION_FIELDS);
 const _: () = assert!(CONVERSATION_EVENT <= MAX_EVENT);
 const _: () = assert!(MAX_FILES_ENTRY <= DETAILS_LIMIT);
 const _: () = assert!(PLAN_EVENT <= MAX_EVENT);
@@ -507,6 +545,15 @@ mod tests {
     /// `len` bytes of `"`, which escapes to twice its bytes.
     fn quotes(len: usize) -> String {
         "\"".repeat(len)
+    }
+
+    /// A point at its bound, of the longest uses name
+    /// (`agents-air-session-management`, decision 13).
+    fn largest_point() -> brindle_transcript::Point {
+        brindle_transcript::Point {
+            cursor: quotes(MAX_CURSOR_ID),
+            uses: brindle_transcript::PointUse::ForkAndRewind,
+        }
     }
 
     /// A citation with every field at its bound, each escaping to twice
@@ -841,6 +888,7 @@ mod tests {
                     title: Some("\u{10ffff}".repeat(256)),
                     usage: Some(ContextUsage { used: u64::MAX, size: u64::MAX }),
                     retitle: true,
+                    fork: true,
                     details: Box::new(SessionDetails {
                         updated_at: Some(quotes(MAX_UPDATED_AT)),
                         cost: Some(Cost {
@@ -858,9 +906,15 @@ mod tests {
             ("trimmed", Event::Trimmed { through: id, dropped: u64::MAX }),
             ("cleared", Event::Cleared { through: id, listed: true }),
             ("window", Event::Window { from: id, earlier: u64::MAX }),
+            ("rewound", Event::Rewound { from: id }),
+            ("pointed", Event::Pointed { id, point: Some(largest_point()) }),
             ("prompt", Event::Added {
                 id,
-                entry: Entry::User { text: text.clone(), attachments: attachments.clone() },
+                entry: Entry::User {
+                    text: text.clone(),
+                    attachments: attachments.clone(),
+                    point: Some(largest_point()),
+                },
             }),
             ("relayed", Event::Added { id, entry: Entry::Relayed { text: text.clone() } }),
             ("cited", Event::Cited { id, citation: largest_citation() }),
@@ -1041,6 +1095,22 @@ mod tests {
             );
         }
         session.process.lines = Lines::restore(Partial::Collecting(vec![b'"'; MAX_LINE + 1]), u64::MAX);
+        // The anchors and cursors maps at their bound together
+        // (`agents-air-session-management`, decision 13): ids of quotes,
+        // escaping to twice their bytes, each naming the largest entry id.
+        let mut weight = 0;
+        let mut n = 0u64;
+        loop {
+            let id = format!("{n}{}", "\"".repeat(MAX_CURSOR_ID - 24));
+            if weight + id.len() + ANCHOR_OVERHEAD > ANCHORS_LIMIT {
+                break;
+            }
+            weight += id.len() + ANCHOR_OVERHEAD;
+            let map = if n.is_multiple_of(2) { &mut session.anchors.messages } else { &mut session.anchors.cursors };
+            map.insert(id, EntryId(u64::MAX));
+            n += 1;
+        }
+        assert!(n > 8, "{n}");
         let bytes = checkpoint::encode(&session).expect("the largest session fits").bytes;
         assert!(bytes.len() as u64 <= LARGEST_CHECKPOINT, "{}", bytes.len());
 
@@ -1630,6 +1700,8 @@ mod tests {
             | Event::Conversation { .. }
             | Event::Trimmed { .. }
             | Event::Cleared { .. }
+            | Event::Pointed { .. }
+            | Event::Rewound { .. }
             | Event::Window { .. }
             | Event::Commands { .. }
             | Event::Options { .. }

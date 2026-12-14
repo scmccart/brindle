@@ -666,10 +666,10 @@ mod tests {
             init["params"]["clientCapabilities"],
             json!({
                 "auth": {"terminal": true},
-                "session": {"configOptions": {"boolean": {}}, "compaction": {}, "promptSuggestions": {}},
+                "session": {"configOptions": {"boolean": {}}, "compaction": {}, "promptSuggestions": {}, "cursors": {}},
                 "plan": {},
                 "elicitation": {"form": {}},
-                "_meta": {"jetbrains": {"air": {"version": 1, "capabilities": ["diffPatch", "sessionFailure", "recommendedValue", "loadReplayEnd", "planContentDelta"]}}}
+                "_meta": {"jetbrains": {"air": {"version": 1, "capabilities": ["diffPatch", "sessionFailure", "recommendedValue", "loadReplayEnd", "planContentDelta", "sessionIndex", "sessionRewind"]}}}
             })
         );
         agent.feed(&initialized_with_methods(3, both()));

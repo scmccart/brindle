@@ -1,17 +1,136 @@
 //! Naming the conversation from the client (OpenSpec change
 //! `agents-session-info`, decision 8): `AGENT_SET_TITLE`'s checks, the
-//! request out and the agent's answer. Pure, as the rest of the reducer.
+//! request out and the agent's answer. And tidying the agent's other
+//! conversations (OpenSpec change `agents-air-session-management`,
+//! decisions 6 and 7): `AGENT_ARCHIVE` and `AGENT_RENAME` of a listed
+//! conversation, through a ready or choosing session, answered once the
+//! agent has; never checkpointed. Pure, as the rest of the reducer.
 
+use brindle_remote_protocol::RequestId;
 use brindle_remote_protocol::serde_json::Value;
 use brindle_transcript::{Conversation, Event, NoticeLevel, NoticeWeight, clean};
 
 use crate::acp::envelope::RpcError;
 
+use super::failures::error_words;
 use super::lifecycle::Phase;
+use super::list::MAX_LISTED_ID;
 use super::text::session_title;
-use super::{Moment, Refused, Step};
+use super::{Managed, Moment, Refused, Settled, Step};
+
+/// The words when the agent won't rename an archived conversation
+/// (codex-acp's `-32600` with `data.reason` `archived`, capture R4).
+pub const ARCHIVED_RENAME: &str = "an archived conversation can't be renamed";
+
+/// What an archive or rename of a listed conversation is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tidy {
+    Archive,
+    Rename,
+}
 
 impl Step<'_> {
+    /// `AGENT_ARCHIVE` `req` of listed conversation `conversation`, or its
+    /// unarchive when `archived` is false (decision 6).
+    pub(super) fn archive(&mut self, req: RequestId, conversation: &str, archived: bool) -> Result<(), Refused> {
+        self.tidies(Tidy::Archive, conversation)?;
+        let line = self.s.rpc.archive(req, conversation, archived);
+        self.out.stdin.extend(line);
+        // Not kept, but the id it took is (`BeforeRequest`).
+        self.mark(Moment::BeforeRequest);
+        Ok(())
+    }
+
+    /// `AGENT_RENAME` `req` of listed conversation `conversation` to
+    /// `title`, cleaned as the session's own title is (decision 7).
+    pub(super) fn rename(&mut self, req: RequestId, conversation: &str, title: &str) -> Result<(), Refused> {
+        self.tidies(Tidy::Rename, conversation)?;
+        let Some(title) = session_title(title) else {
+            return Err(Refused::NoTitle);
+        };
+        let line = self.s.rpc.rename(req, conversation, &title);
+        self.out.stdin.extend(line);
+        self.mark(Moment::BeforeRequest);
+        Ok(())
+    }
+
+    /// Whether `tidy` of `conversation` may go out now: through a ready or
+    /// choosing agent that serves it, not of the session's own
+    /// conversation, and not beside another archive or rename.
+    fn tidies(&self, tidy: Tidy, conversation: &str) -> Result<(), Refused> {
+        let own = match &self.s.phase {
+            Phase::Ready { session } => Some(session.clone()),
+            Phase::Choosing { .. } => None,
+            Phase::Spawning { .. }
+            | Phase::Initializing { .. }
+            | Phase::Creating { .. }
+            | Phase::Resuming { .. }
+            | Phase::Loading { .. }
+            | Phase::Applying { .. }
+            | Phase::LoginRequired(_)
+            | Phase::LoggingIn { .. }
+            | Phase::Restarting { .. }
+            | Phase::Refused
+            | Phase::Broken
+            | Phase::Exited
+            | Phase::Lost => return Err(self.readiness().err().unwrap_or(Refused::NotReady)),
+        };
+        let offered = match tidy {
+            Tidy::Archive => self.s.air.archive,
+            Tidy::Rename => self.s.air.rename,
+        };
+        if !offered {
+            return Err(match tidy {
+                Tidy::Archive => Refused::ArchiveNotOffered,
+                Tidy::Rename => Refused::RenameNotOffered,
+            });
+        }
+        if conversation.len() > MAX_LISTED_ID {
+            return Err(Refused::TooLongToList {
+                what: "conversation id",
+                len: conversation.len(),
+            });
+        }
+        if own.as_deref() == Some(conversation) {
+            return Err(match tidy {
+                Tidy::Archive => Refused::ArchiveOwn,
+                Tidy::Rename => Refused::RenameOwn,
+            });
+        }
+        if self.s.rpc.managing() {
+            return Err(Refused::ListedBusy);
+        }
+        Ok(())
+    }
+
+    /// The agent's answer to an archive or unarchive for `req`: any result
+    /// is done; an error is refused in the agent's words.
+    pub(super) fn archive_answered(&mut self, req: RequestId, result: Result<Value, &RpcError>) {
+        let result = match result {
+            Ok(_) => Ok(Settled::Done),
+            Err(error) => Err(error_words(error)),
+        };
+        self.out.managed.push(Managed { req, result });
+    }
+
+    /// The agent's answer to a rename for `req`: any result is done; an
+    /// archived conversation's refusal is said so, and any other error in
+    /// the agent's words.
+    pub(super) fn rename_answered(&mut self, req: RequestId, result: Result<Value, &RpcError>) {
+        let result = match result {
+            Ok(_) => Ok(Settled::Done),
+            Err(error) => {
+                let archived = error
+                    .data
+                    .as_ref()
+                    .and_then(|data| data.get("reason"))
+                    .and_then(Value::as_str)
+                    == Some("archived");
+                Err(if archived { ARCHIVED_RENAME.to_owned() } else { error_words(error) })
+            }
+        };
+        self.out.managed.push(Managed { req, result });
+    }
     /// `AGENT_SET_TITLE`: refused unless the agent is ready, takes a title
     /// and none is awaited, and for a title that cleans to nothing; the
     /// conversation's own title is `OK` with nothing sent. Else the rename
@@ -406,5 +525,88 @@ mod tests {
         agent.feed(&result(id, json!({"title": "Build"})));
         agent.feed(&titled(json!("Agent's own")));
         assert_eq!(title_of(&agent), Some("Agent's own"));
+    }
+
+    // --- archive and rename (agents-air-session-management, decisions 6, 7)
+
+    /// A choosing agent that does all of AIR's session management.
+    fn choosing_managing() -> Agent {
+        let mut agent = Agent::new();
+        agent.s = AgentSession::choosing("/home/u/src".into(), "0.3.0".into(), PathStyle::Posix);
+        agent.step(Input::Spawned);
+        agent.feed(&initialized_managing(1));
+        agent
+    }
+
+    #[test]
+    fn an_archive_and_a_rename_go_from_a_ready_or_choosing_agent_and_are_answered() {
+        for mut agent in [Agent::managing(), choosing_managing()] {
+            let out = agent.cmd(Command::Archive { req: 4, conversation: "c9".into(), archived: true });
+            assert_eq!(out.reply, Some(Ok(())));
+            assert_eq!(out.checkpoint, Some(Moment::BeforeRequest), "its id counted");
+            let line = agent.last("_session/archive").clone();
+            assert_eq!(line["params"], json!({"sessionId": "c9"}));
+            let out = agent.feed(&result(line["id"].as_u64().unwrap(), json!({})));
+            assert_eq!(out.managed, [Managed { req: 4, result: Ok(Settled::Done) }]);
+            assert!(out.events.is_empty());
+            agent.cmd(Command::Archive { req: 5, conversation: "c9".into(), archived: false });
+            let line = agent.last("_session/unarchive").clone();
+            agent.feed(&result(line["id"].as_u64().unwrap(), json!({})));
+            let out = agent.cmd(Command::Rename { req: 6, conversation: "c9".into(), title: " New\n name ".into() });
+            assert_eq!(out.reply, Some(Ok(())));
+            let line = agent.last("_session/rename").clone();
+            assert_eq!(line["params"], json!({"sessionId": "c9", "title": "New name"}));
+            let out = agent.feed(&result(line["id"].as_u64().unwrap(), json!({})));
+            assert_eq!(out.managed, [Managed { req: 6, result: Ok(Settled::Done) }]);
+        }
+    }
+
+    #[test]
+    fn an_archive_or_rename_is_refused_without_the_capability_of_its_own_or_beside_another() {
+        let mut agent = Agent::managing();
+        let archive = |conversation: &str| Command::Archive { req: 1, conversation: conversation.into(), archived: true };
+        let rename = |conversation: &str, title: &str| Command::Rename {
+            req: 2,
+            conversation: conversation.into(),
+            title: title.into(),
+        };
+        assert_eq!(agent.cmd(archive("s1")).reply, Some(Err(Refused::ArchiveOwn)));
+        assert_eq!(agent.cmd(rename("s1", "x")).reply, Some(Err(Refused::RenameOwn)));
+        assert_eq!(agent.cmd(rename("c9", " \n ")).reply, Some(Err(Refused::NoTitle)));
+        let long = "x".repeat(super::super::list::MAX_LISTED_ID + 1);
+        assert!(matches!(agent.cmd(archive(&long)).reply, Some(Err(Refused::TooLongToList { .. }))));
+        assert_eq!(agent.cmd(archive("c9")).reply, Some(Ok(())));
+        assert_eq!(agent.cmd(archive("c8")).reply, Some(Err(Refused::ListedBusy)));
+        assert_eq!(agent.cmd(rename("c8", "x")).reply, Some(Err(Refused::ListedBusy)));
+        let mut plain = Agent::ready_offering(listing_offered());
+        assert_eq!(plain.cmd(archive("c9")).reply, Some(Err(Refused::ArchiveNotOffered)));
+        assert_eq!(plain.cmd(rename("c9", "x")).reply, Some(Err(Refused::RenameNotOffered)));
+        let mut starting = Agent::new();
+        assert_eq!(starting.cmd(archive("c9")).reply, Some(Err(Refused::NotReady)));
+    }
+
+    #[test]
+    fn the_agents_errors_come_back_in_words() {
+        let mut agent = Agent::managing();
+        agent.cmd(Command::Rename { req: 6, conversation: "c9".into(), title: "x".into() });
+        let id = agent.last("_session/rename")["id"].as_u64().unwrap();
+        let out = agent.feed(
+            &json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32600,
+                "message": "Invalid request: Session is archived: c9", "data": {"reason": "archived", "sessionId": "c9"}}})
+            .to_string(),
+        );
+        assert_eq!(out.managed, [Managed { req: 6, result: Err(super::ARCHIVED_RENAME.into()) }]);
+        agent.cmd(Command::Archive { req: 7, conversation: "c0".into(), archived: true });
+        let id = agent.last("_session/archive")["id"].as_u64().unwrap();
+        let out = agent.feed(&error(id, -32002, "Session not found: c0"));
+        assert_eq!(out.managed, [Managed { req: 7, result: Err("Session not found: c0".into()) }]);
+    }
+
+    #[test]
+    fn an_archive_out_when_the_agent_ends_is_answered_with_why() {
+        let mut agent = Agent::managing();
+        agent.cmd(Command::Archive { req: 7, conversation: "c0".into(), archived: true });
+        let out = agent.exit();
+        assert_eq!(out.managed.iter().map(|m| m.req).collect::<Vec<_>>(), [7]);
     }
 }

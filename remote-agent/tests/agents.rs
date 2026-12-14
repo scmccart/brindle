@@ -82,6 +82,8 @@ mod recovery;
 mod scenarios;
 #[path = "agents/session_list.rs"]
 mod session_list;
+#[path = "agents/session_management.rs"]
+mod session_management;
 #[path = "agents/terminal_login.rs"]
 mod terminal_login;
 #[path = "agents/tool_content.rs"]
@@ -223,11 +225,12 @@ fn agent_core(tag: &str, env: &[(&str, &str)]) -> (TempDir, TestClient) {
 fn capabilities() -> Value {
     json!({
         "auth": {"terminal": true},
-        "session": {"configOptions": {"boolean": {}}, "compaction": {}, "promptSuggestions": {}},
+        "session": {"configOptions": {"boolean": {}}, "compaction": {}, "promptSuggestions": {}, "cursors": {}},
         "plan": {},
         "elicitation": {"form": {}},
         "_meta": {"jetbrains": {"air": {"version": 1,
-            "capabilities": ["diffPatch", "sessionFailure", "recommendedValue", "loadReplayEnd", "planContentDelta"]}}},
+            "capabilities": ["diffPatch", "sessionFailure", "recommendedValue", "loadReplayEnd", "planContentDelta",
+                "sessionIndex", "sessionRewind"]}}},
     })
 }
 
@@ -363,6 +366,11 @@ fn shape(event: &Event) -> String {
         Event::Conversation { conversation } => format!("conversation {}", conversation.id),
         Event::Trimmed { dropped, .. } => format!("trimmed {dropped}"),
         Event::Cleared { through, listed } => format!("cleared {through}{}", if *listed { " listed" } else { "" }),
+        Event::Pointed { id, point } => match point {
+            Some(point) => format!("pointed {id} {} {}", point.cursor, point.uses.name()),
+            None => format!("pointed {id} none"),
+        },
+        Event::Rewound { from } => format!("rewound {from}"),
         Event::Window { from, earlier } => format!("window {from} {earlier}"),
         Event::Commands { commands } => format!(
             "commands {}",
@@ -597,6 +605,8 @@ fn kind(event: &Event) -> &'static str {
         Event::Revised { .. } => "revised",
         Event::Compacted { .. } => "compacted",
         Event::Suggested { .. } => "suggested",
+        Event::Pointed { .. } => "pointed",
+        Event::Rewound { .. } => "rewound",
     }
 }
 

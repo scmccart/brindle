@@ -1381,6 +1381,7 @@ mod tests {
                 find_dirs: false,
                 clear: false,
                 usage: false,
+                manage: false,
             };
             ToClient::Welcome(welcome).encode().unwrap().write_to(&mut stream).unwrap();
             let mut got = Vec::new();

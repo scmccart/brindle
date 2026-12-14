@@ -73,6 +73,16 @@ impl ToolBook {
         self.outputs.retain(|_, open| open.entry > through);
         self.diffs.forget_through(through);
     }
+
+    /// Forgets the calls, outputs and diffs whose entries are `from` or
+    /// later, as a rewind cuts them (OpenSpec change
+    /// `agents-air-session-management`, decision 4): the next entry takes
+    /// `from`'s id, so none of them may name it.
+    pub(super) fn forget_from(&mut self, from: EntryId) {
+        self.tools.retain(|_, entry| *entry < from);
+        self.outputs.retain(|_, open| open.entry < from);
+        self.diffs.digests.retain(|(entry, _), _| *entry < from);
+    }
 }
 
 /// The tool entries the log keeps from `epoch` on, by their call ids: what
@@ -1217,6 +1227,8 @@ mod tests {
                 | Event::Conversation { .. }
                 | Event::Trimmed { .. }
                 | Event::Cleared { .. }
+                | Event::Pointed { .. }
+                | Event::Rewound { .. }
                 | Event::Commands { .. }
                 | Event::Options { .. }
                 | Event::Plan { .. }

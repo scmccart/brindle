@@ -146,6 +146,14 @@ impl Dialect {
         }
     }
 
+    /// A fork's answer: the new conversation's id (OpenSpec change
+    /// `agents-air-session-management`, decision 5).
+    pub fn fork_result(self, result: &Value) -> Result<String, BadParams> {
+        match self {
+            Self::V1 => v1::decode::fork_result(result),
+        }
+    }
+
     pub fn list_result(self, result: &Value) -> Result<Listing, BadParams> {
         match self {
             Self::V1 => v1::decode::list_result(result),

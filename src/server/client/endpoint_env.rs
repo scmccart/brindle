@@ -77,7 +77,14 @@ pub fn start_of(message: &ToCore) -> Option<Start> {
         // its question; neither starts anything.
         | ToCore::AgentRetry(_)
         | ToCore::AgentReply(_)
-        | ToCore::Usage(_) => None,
+        | ToCore::Usage(_)
+        // The running agent rewinds, forks, archives and renames: none
+        // starts a program (`agents-air-session-management`; a fork opens
+        // in a new session, by its own `SPAWN_AGENT`).
+        | ToCore::AgentRewind(_)
+        | ToCore::AgentFork(_)
+        | ToCore::AgentArchive(_)
+        | ToCore::AgentRename(_) => None,
     }
 }
 
@@ -215,7 +222,11 @@ pub fn over_endpoint(message: &ToCore, endpoint: &EndpointEnv) -> Option<(ToCore
         | ToCore::AgentDismissPlan(_)
         | ToCore::AgentRetry(_)
         | ToCore::AgentReply(_)
-        | ToCore::Usage(_) => return None,
+        | ToCore::Usage(_)
+        | ToCore::AgentRewind(_)
+        | ToCore::AgentFork(_)
+        | ToCore::AgentArchive(_)
+        | ToCore::AgentRename(_) => return None,
     };
     Some((message, fallback))
 }

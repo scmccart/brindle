@@ -55,7 +55,10 @@ forms!(to_core_form, TO_CORE_FORMS, client::ToCore, "client::ToCore::":
     Reparent, SetLayout, SpawnAgent, AgentPrompt, AgentCancel, AgentPermission, AgentUnqueue,
     AgentResend, AgentRestart, AgentLogin, AgentFetch, AgentList, AgentChoose, AgentSetOption,
     AgentReadAttachment, AgentUploadBegin, AgentUploadChunk, AgentUploadEnd, AgentFindFiles,
-    AgentSetTitle, AgentDismissPlan, FindDirs, AgentRetry, AgentClear, AgentReply, Usage);
+    AgentSetTitle, AgentDismissPlan, FindDirs, AgentRetry, AgentClear, AgentReply, Usage,
+    AgentRewind, AgentFork, AgentArchive, AgentRename);
+forms!(row_state_form, ROW_STATE_FORMS, client::RowState, "client::RowState::":
+    Running, Idle, NeedsInput, Reviewing, Failed);
 forms!(reply_form, REPLY_FORMS, client::Reply, "client::Reply::": Submit, Skip);
 forms!(suggestions_form, SUGGESTIONS_FORMS, client::Suggestions, "client::Suggestions::": On, Off);
 forms!(option_value_form, OPTION_VALUE_FORMS, client::OptionValue, "client::OptionValue::":
@@ -66,7 +69,8 @@ forms!(upload_kind_form, UPLOAD_KIND_FORMS, client::UploadKind, "client::UploadK
     Text, Png, Jpeg, Gif, Webp);
 forms!(to_client_form, TO_CLIENT_FORMS, client::ToClient, "client::ToClient::":
     Welcome, Error, Spawned, Data, Exit, ReplayStart, ReplayEnd, Sessions, ServerStatus, Ok,
-    Process, Transcript, AgentPage, AgentConversations, Attachment, AgentFiles, Dirs, UsageLedger);
+    Process, Transcript, AgentPage, AgentConversations, Attachment, AgentFiles, Dirs, UsageLedger,
+    AgentForked);
 forms!(to_holder_form, TO_HOLDER_FORMS, holder::ToHolder, "holder::ToHolder::":
     Hello, Spawn, Input, Resize, Hangup, CheckpointBegin, CheckpointChunk, CheckpointEnd, Drain,
     Goodbye, Reparent, Pause, Resume, SetMeta, SpawnPipes, CheckpointAppend);
@@ -119,6 +123,53 @@ fn usage_form(welcome: &client::Welcome) -> &'static str {
     }
 }
 const USAGE_FORMS: &[&str] = &["client::Welcome.usage=true", "client::Welcome.usage=false"];
+
+/// The forms `agents-air-session-management` adds: whether a `WELCOME`
+/// takes the four requests, a fork names an entry, an archive archives or
+/// unarchives, a list asks for archived conversations, and a reply comes
+/// from an agent's index.
+fn manage_form(welcome: &client::Welcome) -> &'static str {
+    match welcome.manage {
+        true => "client::Welcome.manage=true",
+        false => "client::Welcome.manage=false",
+    }
+}
+fn fork_entry_form(fork: &client::AgentFork) -> &'static str {
+    match fork.entry {
+        Some(_) => "client::AgentFork.entry=Some",
+        None => "client::AgentFork.entry=None",
+    }
+}
+fn archive_form(archive: &client::AgentArchive) -> &'static str {
+    match archive.archived {
+        true => "client::AgentArchive.archived=true",
+        false => "client::AgentArchive.archived=false",
+    }
+}
+fn list_archived_form(list: &client::AgentList) -> &'static str {
+    match list.archived {
+        true => "client::AgentList.archived=true",
+        false => "client::AgentList.archived=false",
+    }
+}
+fn index_form(conversations: &client::AgentConversations) -> &'static str {
+    match conversations.index {
+        true => "client::AgentConversations.index=true",
+        false => "client::AgentConversations.index=false",
+    }
+}
+const MANAGE_FORMS: &[&str] = &[
+    "client::Welcome.manage=true",
+    "client::Welcome.manage=false",
+    "client::AgentFork.entry=Some",
+    "client::AgentFork.entry=None",
+    "client::AgentArchive.archived=true",
+    "client::AgentArchive.archived=false",
+    "client::AgentList.archived=true",
+    "client::AgentList.archived=false",
+    "client::AgentConversations.index=true",
+    "client::AgentConversations.index=false",
+];
 
 /// Whether a `USAGE` asks since a day or for all time.
 fn usage_since_form(usage: &client::Usage) -> &'static str {
@@ -286,6 +337,8 @@ fn expected_forms() -> Vec<&'static str> {
         USAGE_FORMS,
         USAGE_SINCE_FORMS,
         USAGE_LEDGER_FORMS,
+        MANAGE_FORMS,
+        ROW_STATE_FORMS,
     ]
     .concat()
 }
@@ -379,6 +432,15 @@ impl Step {
                 if let client::ToCore::Usage(usage) = message {
                     forms.push(usage_since_form(usage));
                 }
+                if let client::ToCore::AgentFork(fork) = message {
+                    forms.push(fork_entry_form(fork));
+                }
+                if let client::ToCore::AgentArchive(archive) = message {
+                    forms.push(archive_form(archive));
+                }
+                if let client::ToCore::AgentList(list) = message {
+                    forms.push(list_archived_form(list));
+                }
                 forms
             }
             Self::CoreToClient(message) => {
@@ -391,6 +453,11 @@ impl Step {
                     forms.push(find_dirs_form(welcome));
                     forms.push(clear_form(welcome));
                     forms.push(usage_form(welcome));
+                    forms.push(manage_form(welcome));
+                }
+                if let client::ToClient::AgentConversations(conversations) = message {
+                    forms.push(index_form(conversations));
+                    forms.extend(conversations.conversations.iter().filter_map(|row| row.state.as_ref()).map(row_state_form));
                 }
                 if let client::ToClient::UsageLedger(ledger) = message {
                     forms.extend(usage_ledger_forms(ledger));
@@ -784,6 +851,7 @@ fn welcome_2() -> Step {
         find_dirs: false,
         clear: false,
         usage: false,
+        manage: false,
     }))
 }
 
@@ -809,6 +877,7 @@ fn welcome() -> Step {
         find_dirs: false,
         clear: false,
         usage: false,
+        manage: false,
     }))
 }
 
@@ -1095,6 +1164,7 @@ fn transcripts() -> Vec<Transcript> {
                         find_dirs: false,
                         clear: false,
                         usage: false,
+                        manage: false,
                     })),
                     c(client::ToCore::SetLayout(client::SetLayout { session: 1, layout: Some(layout(0)) })),
                     c(client::ToCore::SetLayout(client::SetLayout { session: 1, layout: Some(layout(1)) })),
@@ -1737,6 +1807,7 @@ fn transcripts() -> Vec<Transcript> {
     .chain(clear_transcripts())
     .chain(reply_transcripts())
     .chain(usage_transcripts())
+    .chain(manage_transcripts())
     .collect()
 }
 
@@ -1756,6 +1827,7 @@ fn welcome_4_usage() -> Step {
         find_dirs: true,
         clear: true,
         usage: true,
+        manage: false,
     }))
 }
 
@@ -1900,6 +1972,7 @@ fn usage_transcripts() -> Vec<Transcript> {
                     find_dirs: false,
                     clear: false,
                     usage: false,
+                    manage: false,
                 })),
                 usage(2, None),
                 error(Some(2), None, "USAGE needs client protocol 4"),
@@ -2042,6 +2115,7 @@ fn reply_transcripts() -> Vec<Transcript> {
                     find_dirs: false,
                     clear: false,
                     usage: false,
+                    manage: false,
                 })),
                 reply(2, 2, 1, client::Reply::Skip),
                 error(Some(2), Some(2), "AGENT_REPLY needs client protocol 4"),
@@ -2082,6 +2156,7 @@ fn clear_transcripts() -> Vec<Transcript> {
                     find_dirs: true,
                     clear: true,
                     usage: false,
+                    manage: false,
                 })),
                 c(client::ToCore::SpawnAgent(client::SpawnAgent {
                     req: 1,
@@ -2142,9 +2217,263 @@ fn clear_transcripts() -> Vec<Transcript> {
                     find_dirs: false,
                     clear: false,
                     usage: false,
+                    manage: false,
                 })),
                 clear(2, 2),
                 error(Some(2), Some(2), "AGENT_CLEAR needs client protocol 4"),
+            ],
+        },
+    ]
+}
+
+fn welcome_4_manage() -> Step {
+    s(client::ToClient::Welcome(client::Welcome {
+        protocol: 4,
+        core_version: "0.6.0".into(),
+        core_build: "e4a3".into(),
+        pid: 4242,
+        holder_protocols: vec![3],
+        find_files: true,
+        find_dirs: true,
+        clear: true,
+        usage: true,
+        manage: true,
+    }))
+}
+
+fn rewind(req: u64, session: u32, entry: u64) -> Step {
+    c(client::ToCore::AgentRewind(client::AgentRewind { req, session, entry }))
+}
+
+fn fork(req: u64, session: u32, entry: Option<u64>) -> Step {
+    c(client::ToCore::AgentFork(client::AgentFork { req, session, entry }))
+}
+
+fn forked(req: u64, session: u32, id: &str) -> Step {
+    s(client::ToClient::AgentForked(client::AgentForked {
+        req,
+        session,
+        conversation: client::AgentConversation { id: id.into(), cwd: "/home/u/src".into() },
+    }))
+}
+
+fn archive(req: u64, session: u32, conversation: &str, archived: bool) -> Step {
+    c(client::ToCore::AgentArchive(client::AgentArchive {
+        req,
+        session,
+        conversation: conversation.into(),
+        archived,
+    }))
+}
+
+fn rename(req: u64, session: u32, conversation: &str, title: &str) -> Step {
+    c(client::ToCore::AgentRename(client::AgentRename {
+        req,
+        session,
+        conversation: conversation.into(),
+        title: title.into(),
+    }))
+}
+
+fn indexed(
+    id: &str,
+    title: &str,
+    archived: bool,
+    state: Option<client::RowState>,
+    prompted: Option<&str>,
+) -> client::ListedConversation {
+    client::ListedConversation {
+        id: id.into(),
+        title: Some(title.into()),
+        updated: Some("2026-12-11T23:58:40Z".into()),
+        archived,
+        state,
+        prompted: prompted.map(str::to_owned),
+    }
+}
+
+/// The last page of a list from an agent that serves its index.
+fn index_page(req: u64, session: u32, conversations: Vec<client::ListedConversation>) -> Step {
+    s(client::ToClient::AgentConversations(client::AgentConversations {
+        req,
+        session,
+        conversations,
+        next: None,
+        index: true,
+    }))
+}
+
+/// A user entry with a point (`agents-air-session-management`, decision 3).
+fn pointed_user(text: &str, cursor: &str, uses: &str) -> serde_json::Value {
+    json!({"type": "user", "text": text, "point": {"cursor": cursor, "uses": uses}})
+}
+
+/// Added by `agents-air-session-management`, within protocol 4 before it
+/// shipped (its design decision 13).
+fn manage_transcripts() -> Vec<Transcript> {
+    vec![
+        Transcript {
+            name: "client-agent-rewind-fork",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 rewinds and forks: a core that takes them says so in its WELCOME; a conversation whose agent forks gets a point on its second prompt; AGENT_REWIND to it is answered OK after the rewound event and its notice, and a second to a message without a point is refused; AGENT_FORK before a message and of the whole conversation are each answered with AGENT_FORKED naming the new conversation.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4_manage(),
+                c(client::ToCore::SpawnAgent(client::SpawnAgent {
+                    req: 1,
+                    command: "fake-acp-agent".into(),
+                    args: vec!["--script".into(), "/home/u/cursors.script".into()],
+                    cwd: Some("~/src".into()),
+                    env: BTreeMap::from([("HOME".into(), "/home/u".into())]),
+                    policy: Policy::Detach,
+                    profile: Some("Claude".into()),
+                    ..Default::default()
+                })),
+                spawned(1, 1, 5000),
+                transcript(
+                    1,
+                    vec![
+                        json!({"event": "conversation", "conversation": {"id": CONVERSATION, "cwd": "/home/u/src", "continuation": "resume_and_load", "fork": true}}),
+                        ready(),
+                    ],
+                ),
+                prompt(2, 1, "Say one"),
+                ok(2),
+                transcript(
+                    1,
+                    vec![
+                        added(1, text_entry("user", "Say one")),
+                        turn(json!({"turn": "working"})),
+                        added(2, text_entry("agent", "One")),
+                        turn(json!({"turn": "ended", "stop": {"reason": "end_turn"}})),
+                    ],
+                ),
+                prompt(3, 1, "Say two"),
+                ok(3),
+                transcript(
+                    1,
+                    vec![
+                        added(3, text_entry("user", "Say two")),
+                        json!({"event": "pointed", "id": 3, "point": {"cursor": "before:9a4c5158", "uses": "fork_and_rewind"}}),
+                        turn(json!({"turn": "working"})),
+                        added(4, text_entry("agent", "Two")),
+                        turn(json!({"turn": "ended", "stop": {"reason": "end_turn"}})),
+                    ],
+                ),
+                fork(4, 1, Some(3)),
+                forked(4, 1, "sess-41"),
+                fork(5, 1, None),
+                forked(5, 1, "sess-42"),
+                rewind(6, 1, 3),
+                transcript(
+                    1,
+                    vec![
+                        json!({"event": "rewound", "from": 3}),
+                        added(3, notice("Rewound the conversation. Files the removed turns changed weren't changed back.")),
+                    ],
+                ),
+                ok(6),
+                rewind(7, 1, 1),
+                error(Some(7), Some(1), "session 1: this message can't be rewound to"),
+            ],
+        },
+        Transcript {
+            name: "client-agent-replay-points",
+            protocol: Protocol::Client4,
+            about: "A protocol 4 replay of a conversation with points carries each in its user entry's added event, and a point cleared live is a pointed event without one.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4_manage(),
+                c(client::ToCore::Attach(client::Attach { req: 1, session: 1, cols: 0, rows: 0, page: None })),
+                s(client::ToClient::ReplayStart(client::ReplayStart { req: Some(1), session: 1, pid: 5000 })),
+                transcript(
+                    1,
+                    vec![
+                        json!({"event": "conversation", "conversation": {"id": CONVERSATION, "cwd": "/home/u/src", "continuation": "resume_and_load", "fork": true}}),
+                        ready(),
+                        added(1, text_entry("user", "Say one")),
+                        added(2, text_entry("agent", "One")),
+                        added(3, pointed_user("Say two", "before:9a4c5158", "fork_and_rewind")),
+                        added(4, text_entry("agent", "Two")),
+                        added(5, pointed_user("Say three", "before:01a26784", "fork")),
+                    ],
+                ),
+                s(client::ToClient::ReplayEnd(client::SessionRef { session: 1 })),
+                transcript(1, vec![json!({"event": "pointed", "id": 5})]),
+            ],
+        },
+        Transcript {
+            name: "client-agent-index",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 with an agent's index: a choosing agent's AGENT_LIST is answered with index and rows saying each state, whether archived, and when last prompted; an archived list asks with archived; AGENT_ARCHIVE archives and unarchives, AGENT_RENAME renames, and an archive of the session's own conversation is refused.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4_manage(),
+                spawn_choosing(1),
+                spawned(1, 1, 5000),
+                transcript(1, vec![choosing(None)]),
+                list(2, 1, None),
+                index_page(
+                    2,
+                    1,
+                    vec![
+                        indexed("sess-3c", "Port the parser", false, Some(client::RowState::Running), Some("2026-12-11T23:58:32.697Z")),
+                        indexed("sess-3d", "Fix the upload test", false, Some(client::RowState::Idle), None),
+                        indexed("sess-3e", "Write the docs", false, Some(client::RowState::NeedsInput), None),
+                        indexed("sess-3f", "Review the PR", false, Some(client::RowState::Reviewing), None),
+                        indexed("sess-40", "Run the suite", false, Some(client::RowState::Failed), None),
+                        indexed("sess-44", "Plan the port", false, None, Some("2026-12-10T08:00:00.000Z")),
+                    ],
+                ),
+                c(client::ToCore::AgentList(client::AgentList {
+                    req: 3,
+                    session: 1,
+                    cursor: None,
+                    archived: true,
+                })),
+                index_page(3, 1, vec![indexed("sess-31", "Old spike", true, Some(client::RowState::Idle), None)]),
+                archive(4, 1, "sess-3d", true),
+                ok(4),
+                archive(5, 1, "sess-31", false),
+                ok(5),
+                rename(6, 1, "sess-3c", "Port the lexer"),
+                ok(6),
+                archive(7, 1, "sess-3c", true),
+                error(Some(7), Some(1), "session 1: another archive or rename is out"),
+            ],
+        },
+        Transcript {
+            name: "client-agent-manage-old-client",
+            protocol: Protocol::Client3,
+            about: "A protocol 3 client sending AGENT_REWIND, AGENT_FORK, AGENT_ARCHIVE or AGENT_RENAME is refused, and a protocol 3 WELCOME takes none of them.",
+            steps: vec![
+                c(client::ToCore::Hello(client::Hello {
+                    min: 1,
+                    max: 3,
+                    client_version: "0.5.0".into(),
+                    client_token: TOKEN.into(),
+                    ..Default::default()
+                })),
+                s(client::ToClient::Welcome(client::Welcome {
+                    protocol: 3,
+                    core_version: "0.6.0".into(),
+                    core_build: "e4a3".into(),
+                    pid: 4242,
+                    holder_protocols: vec![3],
+                    find_files: false,
+                    find_dirs: false,
+                    clear: false,
+                    usage: false,
+                    manage: false,
+                })),
+                rewind(2, 2, 3),
+                error(Some(2), Some(2), "AGENT_REWIND needs client protocol 4"),
+                fork(3, 2, None),
+                error(Some(3), Some(2), "AGENT_FORK needs client protocol 4"),
+                archive(4, 2, "sess-3c", true),
+                error(Some(4), Some(2), "AGENT_ARCHIVE needs client protocol 4"),
+                rename(5, 2, "sess-3c", "T"),
+                error(Some(5), Some(2), "AGENT_RENAME needs client protocol 4"),
             ],
         },
     ]
@@ -2294,6 +2623,7 @@ fn air_transcripts() -> Vec<Transcript> {
                     find_dirs: false,
                     clear: false,
                     usage: false,
+                    manage: false,
                 })),
                 retry(2, 2, 1),
                 error(Some(2), Some(2), "AGENT_RETRY needs client protocol 4"),
@@ -2394,6 +2724,7 @@ fn plan_transcripts() -> Vec<Transcript> {
                     find_dirs: false,
                     clear: false,
                     usage: false,
+                    manage: false,
                 })),
                 dismiss_plan(2, 2, None),
                 error(Some(2), Some(2), "AGENT_DISMISS_PLAN needs client protocol 4"),
@@ -2852,6 +3183,7 @@ fn welcome_4_files() -> Step {
         find_dirs: false,
         clear: false,
         usage: false,
+        manage: false,
     }))
 }
 
@@ -2942,6 +3274,7 @@ fn file_search_transcripts() -> Vec<Transcript> {
                     find_dirs: false,
                     clear: false,
                     usage: false,
+                    manage: false,
                 })),
                 find(2, 2, "ma"),
                 error(Some(2), Some(2), "AGENT_FIND_FILES needs client protocol 4"),
@@ -2987,6 +3320,7 @@ fn welcome_4_dirs() -> Step {
         find_dirs: true,
         clear: false,
         usage: false,
+        manage: false,
     }))
 }
 
@@ -3052,6 +3386,7 @@ fn directory_transcripts() -> Vec<Transcript> {
                     find_dirs: false,
                     clear: false,
                     usage: false,
+                    manage: false,
                 })),
                 find_dirs(2, &["/home/u"], None),
                 error(Some(2), None, "FIND_DIRS needs client protocol 4"),
@@ -3193,6 +3528,7 @@ fn title_transcripts() -> Vec<Transcript> {
                     find_dirs: false,
                     clear: false,
                     usage: false,
+                    manage: false,
                 })),
                 set_title(2, 2, "Build"),
                 error(Some(2), Some(2), "AGENT_SET_TITLE needs client protocol 4"),
@@ -3412,6 +3748,7 @@ fn options_transcripts() -> Vec<Transcript> {
                     find_dirs: false,
                     clear: false,
                     usage: false,
+                    manage: false,
                 })),
                 set_option(2, 2, "mode", choice_value("plan")),
                 error(Some(2), Some(2), "AGENT_SET_OPTION needs client protocol 4"),
@@ -3514,6 +3851,7 @@ fn list(req: u64, session: u32, cursor: Option<&str>) -> Step {
         req,
         session,
         cursor: cursor.map(str::to_owned),
+        archived: false,
     }))
 }
 
@@ -3531,6 +3869,7 @@ fn listed(id: &str, title: Option<&str>, updated: Option<&str>) -> client::Liste
         id: id.into(),
         title: title.map(str::to_owned),
         updated: updated.map(str::to_owned),
+        ..Default::default()
     }
 }
 
@@ -3545,6 +3884,7 @@ fn conversations(
         session,
         conversations,
         next: next.map(str::to_owned),
+        index: false,
     }))
 }
 
@@ -3667,6 +4007,7 @@ fn session_list_transcripts() -> Vec<Transcript> {
                     find_dirs: false,
                     clear: false,
                     usage: false,
+                    manage: false,
                 })),
                 list(2, 2, None),
                 error(Some(2), Some(2), "AGENT_LIST needs client protocol 4"),
@@ -3735,6 +4076,7 @@ fn welcome_4() -> Step {
         find_dirs: false,
         clear: false,
         usage: false,
+        manage: false,
     }))
 }
 
@@ -4016,6 +4358,7 @@ fn paging_transcripts() -> Vec<Transcript> {
                     find_dirs: false,
                     clear: false,
                     usage: false,
+                    manage: false,
                 })),
                 fetch(2, 2, 5, 262_144),
                 error(Some(2), Some(2), "AGENT_FETCH needs client protocol 4"),
@@ -4532,6 +4875,7 @@ fn agent_transcripts() -> Vec<Transcript> {
                     find_dirs: false,
                     clear: false,
                     usage: false,
+                    manage: false,
                 })),
                 c(client::ToCore::List(client::Request { req: 1 })),
                 s(client::ToClient::Sessions(client::Sessions {

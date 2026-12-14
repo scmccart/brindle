@@ -6,7 +6,7 @@ use brindle_term_core::shell_integration::PathStyle;
 use brindle_transcript::clean;
 
 use crate::acp::envelope::RpcError;
-use crate::acp::forms::{Failure, Listing};
+use crate::acp::forms::{Failure, ListStage, Listing};
 
 use super::lifecycle::{Phase, Start};
 use super::login::AfterLogin;
@@ -21,8 +21,10 @@ pub const MAX_LISTED: usize = 256;
 pub const MAX_LISTED_ID: usize = 1024;
 /// The longest last-active time kept, in bytes: a longer one is left out.
 pub const MAX_LISTED_TIME: usize = 64;
-/// The longest cursor taken or passed on, in bytes.
-pub const MAX_CURSOR: usize = 1024;
+/// The longest cursor taken or passed on, in bytes: 16 KiB, since
+/// codex-acp's cursors carry the whole index position (OpenSpec change
+/// `agents-air-session-management`, decision 13).
+pub const MAX_CURSOR: usize = 16 * 1024;
 
 /// A page of the agent's conversations for a client's list, bounded and
 /// cleaned, in the agent's order.
@@ -33,6 +35,9 @@ pub struct Page {
     /// The agent's entries in this directory left out as unreadable, for
     /// the core's log.
     pub unreadable: usize,
+    /// Whether the page came from the agent's AIR index, which says each
+    /// row's archive, state and last prompt (decision 8).
+    pub index: bool,
 }
 
 /// The answer to a client's list request `req`: a page, or why there is
@@ -58,7 +63,7 @@ impl Step<'_> {
     /// `AGENT_LIST` (decision 2): taken while the agent is ready or
     /// choosing and offers a list, one at a time; the answer comes as
     /// [`Output::listed`].
-    pub(super) fn list(&mut self, req: RequestId, cursor: Option<String>) -> Result<(), Refused> {
+    pub(super) fn list(&mut self, req: RequestId, cursor: Option<String>, archived: bool) -> Result<(), Refused> {
         match &self.s.phase {
             Phase::Ready { .. } | Phase::Choosing { .. } => {}
             Phase::Spawning { .. }
@@ -78,6 +83,12 @@ impl Step<'_> {
         if !self.s.lists {
             return Err(Refused::NotOffered);
         }
+        // Only AIR's index tells the archived apart (OpenSpec change
+        // `agents-air-session-management`, decision 8): with it every list
+        // names its scope; without, an archived one is refused.
+        if archived && !self.s.air.index {
+            return Err(Refused::ArchivedNotOffered);
+        }
         if self.s.rpc.listing().is_some() {
             return Err(Refused::ListBusy);
         }
@@ -87,7 +98,12 @@ impl Step<'_> {
                 len: cursor.len(),
             });
         }
-        let line = self.s.rpc.list(req, &self.s.cwd, cursor.as_deref());
+        let index = self.s.air.index.then_some(if archived {
+            ListStage::Archived
+        } else {
+            ListStage::Unarchived
+        });
+        let line = self.s.rpc.list(req, &self.s.cwd, cursor.as_deref(), index);
         self.out.stdin.extend(line);
         // The list itself isn't kept (flag 4), but the id it took is: a
         // restored session never sends another request under it, so the
@@ -102,7 +118,10 @@ impl Step<'_> {
     pub(super) fn listed(&mut self, req: RequestId, result: Result<Value, &RpcError>) {
         let result = match result {
             Ok(value) => match self.s.rpc.dialect().list_result(&value) {
-                Ok(listing) => Ok(page(listing, &self.s.cwd, self.s.style)),
+                Ok(listing) => Ok(Page {
+                    index: self.s.air.index,
+                    ..page(listing, &self.s.cwd, self.s.style)
+                }),
                 Err(_) => Err("the agent's answer to the list isn't one Brindle can read".to_owned()),
             },
             // A choosing agent waits for the login, then chooses again
@@ -154,12 +173,19 @@ pub fn page(listing: Listing, cwd: &str, style: PathStyle) -> Page {
         page.conversations.push(ListedConversation {
             id: listed.id,
             title: listed.title.as_deref().and_then(session_title),
-            updated: listed.updated.filter(|time| {
-                !time.is_empty() && time.len() <= MAX_LISTED_TIME && !time.chars().any(char::is_control)
-            }),
+            updated: listed.updated.filter(|time| usable_time(time)),
+            archived: listed.air.archived,
+            state: listed.air.state,
+            prompted: listed.air.prompted.filter(|time| usable_time(time)),
         });
     }
     page
+}
+
+/// Whether a listed time is kept: non-empty, within [`MAX_LISTED_TIME`]
+/// bytes, with no control character.
+fn usable_time(time: &str) -> bool {
+    !time.is_empty() && time.len() <= MAX_LISTED_TIME && !time.chars().any(char::is_control)
 }
 
 #[cfg(test)]
@@ -308,6 +334,7 @@ mod tests {
                 cwd: sent["cwd"].as_str().unwrap().into(),
                 title: sent["title"].as_str().map(str::to_owned),
                 updated: sent["updatedAt"].as_str().map(str::to_owned),
+                ..Listed::default()
             })
             .collect();
         let listing = Listing { conversations, next: None, unreadable: 0 };
@@ -322,7 +349,7 @@ mod tests {
     }
 
     fn listed_in(id: &str, cwd: &str) -> Listed {
-        Listed { id: id.into(), cwd: cwd.into(), title: None, updated: None }
+        Listed { id: id.into(), cwd: cwd.into(), ..Listed::default() }
     }
 
     fn kept(cwds: &[&str], cwd: &str, style: PathStyle) -> Vec<String> {
@@ -369,12 +396,14 @@ mod tests {
                 ListedConversation {
                     id: "a".into(),
                     title: Some("Fix the build".into()),
-                    updated: Some("2026-11-26T18:05:00Z".into())
+                    updated: Some("2026-11-26T18:05:00Z".into()),
+                    ..ListedConversation::default()
                 },
                 ListedConversation {
                     id: "c".into(),
                     title: None,
-                    updated: None
+                    updated: None,
+                    ..ListedConversation::default()
                 },
             ]
         );
@@ -483,13 +512,12 @@ mod tests {
                 id: format!("s{n}"),
                 cwd: "/w".into(),
                 title: Some(format!("t{n}")),
-                updated: None,
+                ..Listed::default()
             })
             .chain([Listed {
                 id: "x".repeat(MAX_LISTED_ID + 1),
                 cwd: "/w".into(),
-                title: None,
-                updated: None,
+                ..Listed::default()
             }])
             .collect();
         let listing = Listing {
@@ -512,12 +540,79 @@ mod tests {
                 id: "a".into(),
                 cwd: "/".into(),
                 title: Some("t".repeat(MAX_SESSION_TITLE * 2)),
-                updated: None,
+                ..Listed::default()
             }],
             ..Listing::default()
         };
         let title = super::page(long_title, "/", PathStyle::Posix).conversations[0].title.clone().unwrap();
         assert_eq!(title.chars().count(), MAX_SESSION_TITLE);
         assert!(title.ends_with('…'));
+    }
+
+    // --- the index (agents-air-session-management, decision 8) -----------
+
+    fn list_archived(agent: &mut Agent, req: RequestId, archived: bool) -> Output {
+        agent.cmd(Command::List { req, cursor: None, archived })
+    }
+
+    #[test]
+    fn an_index_list_names_its_scope_and_its_rows_facts_come_back() {
+        let mut agent = Agent::managing();
+        assert_eq!(list_archived(&mut agent, 9, true).reply, Some(Ok(())));
+        let list = agent.last("session/list").clone();
+        assert_eq!(list["params"]["_meta"]["jetbrains"]["air"]["list"]["archived"], "archived");
+        let out = agent.feed(&result(
+            list["id"].as_u64().unwrap(),
+            json!({"sessions": [
+                {"sessionId": "a", "cwd": "/home/u/src", "_meta": {"jetbrains": {"air": {"version": 1,
+                    "archived": true, "state": "requires_action", "lastPromptAt": "2026-12-11T23:58:01Z"}}}},
+                {"sessionId": "b", "cwd": "/home/u/src", "_meta": {"jetbrains": {"air": {"version": 1,
+                    "lastPromptAt": "x".repeat(MAX_LISTED_TIME + 1)}}}}
+            ], "nextCursor": null}),
+        ));
+        let page = listed_ok(&out);
+        assert!(page.index);
+        assert_eq!(page.next, None, "`null` is no next page");
+        assert_eq!(
+            page.conversations,
+            [
+                ListedConversation {
+                    id: "a".into(),
+                    archived: true,
+                    state: Some(brindle_remote_protocol::client::RowState::NeedsInput),
+                    prompted: Some("2026-12-11T23:58:01Z".into()),
+                    ..ListedConversation::default()
+                },
+                ListedConversation { id: "b".into(), ..ListedConversation::default() },
+            ]
+        );
+        // The other scope says so too.
+        list_archived(&mut agent, 10, false);
+        assert_eq!(agent.last("session/list")["params"]["_meta"]["jetbrains"]["air"]["list"]["archived"], "unarchived");
+    }
+
+    #[test]
+    fn an_archived_list_without_the_index_is_refused_and_a_plain_list_names_no_scope() {
+        let mut agent = Agent::ready_offering(listing_offered());
+        assert_eq!(list_archived(&mut agent, 9, true).reply, Some(Err(Refused::ArchivedNotOffered)));
+        assert_eq!(list_archived(&mut agent, 10, false).reply, Some(Ok(())));
+        let list = agent.last("session/list").clone();
+        assert_eq!(list["params"].get("_meta"), None);
+        let out = agent.feed(&result(list["id"].as_u64().unwrap(), json!({"sessions": []})));
+        assert!(!listed_ok(&out).index);
+    }
+
+    #[test]
+    fn a_cursor_of_16_kib_is_taken_and_passed_on() {
+        assert_eq!(MAX_CURSOR, 16 * 1024);
+        let mut agent = Agent::managing();
+        let cursor = "c".repeat(MAX_CURSOR);
+        let out = agent.cmd(Command::List { req: 9, cursor: Some(cursor.clone()), archived: false });
+        assert_eq!(out.reply, Some(Ok(())));
+        assert_eq!(agent.last("session/list")["params"]["cursor"], cursor.as_str());
+        let longer = "c".repeat(MAX_CURSOR + 1);
+        let mut agent = Agent::managing();
+        let out = agent.cmd(Command::List { req: 9, cursor: Some(longer), archived: false });
+        assert!(matches!(out.reply, Some(Err(Refused::TooLongToList { .. }))));
     }
 }

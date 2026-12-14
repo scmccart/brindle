@@ -298,7 +298,11 @@ rule, not a convenience.
       `ContextMenu::open_on_press(event, entries, …)`, or at a point from a
       key or code with `open(at, entries, …)`. The menu's corner goes at the
       pointer, flipping to its left near the window's right edge and shifted
-      up near the bottom.
+      up near the bottom. On a Command item (G24, `agents-air-session-management`)
+      the owner opens it from `CommandEvent::ItemMenu`: at the pointer for a
+      right press, below the item's start for shift-F10 (a
+      conversations-palette row's Rename… and Archive, Unarchive on the
+      archived stage).
     - `DropdownMenu::new(trigger, entries)`: renders its trigger from the
       closure (a `Button` with no `on_click`, and a focus handle for the
       keys) and opens the menu below it, start-aligned and 4px away, on a
@@ -317,7 +321,7 @@ rule, not a convenience.
   `Lock`, `TriangleAlert`, `ClipboardPaste`, `Ban`, and for the AI elements
   `Send`, `Brain`, `FileText`, `Pencil`, `Trash`, `Move`, `Terminal`,
   `Globe`, `Wrench`, `CircleAlert`, `LoaderCircle`, `ShieldCheck`, `Image`,
-  `Circle`, `CircleDot`, `CircleCheck`, `CircleMinus`, `Info`, `ShieldX`, `Route`, `ChevronRight`, `CornerDownRight`, `Plug`, `Sparkles` and `MessageSquare` (lucide's arcs and
+  `Circle`, `CircleDot`, `CircleCheck`, `CircleMinus`, `Info`, `ShieldX`, `Route`, `ChevronRight`, `CornerDownRight`, `Plug`, `Sparkles`, `MessageSquare`, `MessageCircle`, `Undo2` and `GitFork` (lucide's arcs and
   curves flattened into chords once, the path data quoted beside each).
   `IconElement::turn` (and `Button::icon_turn`) draws one turned about its
   centre, a spinner's frame under gpui's `with_animation`. Strokes have butt caps and miter joins, since
@@ -1293,6 +1297,9 @@ forces it), an *approved gap* (naming the change and gap id), or a
 
 *Constraints:*
 
+- **An agent message's footer actions are ghost `IconXs`** (copy, Rewind,
+  and Fork; AI Elements' `MessageAction` is icon-sm): the user's
+  decision, 2026-12-14 (`agents-air-session-management`).
 - **The scroll button is outline**, not ghost: it floats over the
   messages, which a ghost button's transparent face would show through.
   It takes no focus; the owner's keyboard path is `scroll_to_end`.
@@ -1400,6 +1407,12 @@ forces it), an *approved gap* (naming the change and gap id), or a
   section compares nine figures across hosts, profiles and models, which
   rows of `Item`s read poorly; `table::Table` follows shadcn's Table, with
   the constraints listed above.
+- **G24, a Context Menu on a Command item**
+  (`agents-air-session-management`, approved by the user 2026-12-13):
+  shadcn's Command items have one action, and the reference shows no menu
+  on one, so a conversations-palette row's per-row actions (Rename… and
+  Archive, Unarchive on the archived stage) are a Context Menu on the row,
+  opened by a right press or shift-F10 (`Command::set_item_menus`).
 
 *Defects* (to be fixed by `agents-ui-ai-elements`, its task named):
 
@@ -1542,6 +1555,16 @@ the additions listed for it.
 - `CheckboxOther` (G28): a checkbox group's last `Other` row, its checkbox,
   its label and an input inline after the label; the owner checks the row
   as the input's text changes.
+- `Command::set_item_menus` (G24): an owner that takes item menus is told
+  of a secondary press on an enabled item, shift-F10 on the highlighted
+  one (`ListItemMenu`, bound in `UiCommand`), or assistive technology's
+  context-menu request on one, as `CommandEvent::ItemMenu { item, via }`,
+  and opens a `ContextMenu` for that item: at the pointer for a press
+  (`ItemMenuVia::Press`), below the item's start for a key
+  (`ItemMenuVia::Key`, the item's bounds as last drawn). A right press
+  highlights the item. A list without item menus ignores all three (a
+  conversations-palette row's Rename… and Archive,
+  `agents-air-session-management`).
 
 ## Accessibility
 

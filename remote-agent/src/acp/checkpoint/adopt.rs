@@ -289,6 +289,7 @@ mod tests {
             title: None,
             usage: None,
             retitle: false,
+            fork: false,
             details: Default::default(),
         };
         let fresh = AgentSession::continuing(conversation, "0.3.0".into(), PathStyle::Posix);

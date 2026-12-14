@@ -26,7 +26,7 @@ use serde_json::Value;
 
 use crate::agent::conversations::Page;
 use crate::agent::model::{ReplyError, StartFailure};
-use crate::server::agent::{AttachmentChunk, ConversationPage, FoundFiles};
+use crate::server::agent::{AttachmentChunk, ConversationPage, ForkedConversation, FoundFiles};
 use crate::agent::shared::AgentShared;
 use brindle_remote_protocol::RequestId;
 use crate::zone_feed::events::{Admit, EventGate, Kind, Merge, Recovered};
@@ -64,6 +64,10 @@ pub enum AgentEvent {
     /// (`AGENT_CONVERSATIONS`, OpenSpec change `agents-session-list`), in
     /// place of its reply.
     Conversations { request: RequestId, page: Page },
+    /// The new conversation a fork made, answering the fork `request`
+    /// (`AGENT_FORKED`, OpenSpec change `agents-air-session-management`),
+    /// in place of its reply.
+    Forked { request: RequestId, conversation: ForkedConversation },
     /// A piece of a kept attachment answering the read `request`
     /// (`ATTACHMENT`, OpenSpec changes `agents-prompt-context` and
     /// `agents-prompt-images`), in place of its reply: `data` from
@@ -99,6 +103,7 @@ pub fn kind_of(event: &AgentEvent) -> Kind {
         | AgentEvent::Broken(_)
         | AgentEvent::Reply { .. }
         | AgentEvent::Conversations { .. }
+        | AgentEvent::Forked { .. }
         | AgentEvent::Attachment { .. }
         | AgentEvent::UploadProgress { .. }
         | AgentEvent::Files { .. }
@@ -282,6 +287,12 @@ impl Sink {
         self.send(AgentEvent::Conversations { request, page: Page::of(listed) });
     }
 
+    /// `AGENT_FORKED` answering the fork `request`: the new conversation
+    /// goes to the zone in place of the request's reply.
+    pub fn forked(&mut self, request: RequestId, conversation: ForkedConversation) {
+        self.send(AgentEvent::Forked { request, conversation });
+    }
+
     /// `ATTACHMENT` answering the read `request`: the piece goes to the
     /// zone in place of the request's reply.
     pub fn attachment(&mut self, request: RequestId, piece: AttachmentChunk) {
@@ -393,6 +404,10 @@ impl crate::server::SessionSink for Sink {
 
     fn conversations(&mut self, request: RequestId, listed: ConversationPage) {
         Sink::conversations(self, request, listed);
+    }
+
+    fn forked(&mut self, request: RequestId, forked: ForkedConversation) {
+        Sink::forked(self, request, forked);
     }
 
     fn attachment(&mut self, request: RequestId, piece: AttachmentChunk) {
@@ -547,18 +562,25 @@ mod tests {
         let (mut sink, mut feed) = Sink::with_fault(None);
         let listed = ConversationPage {
             conversations: vec![
-                ListedConversation { id: "b".into(), title: Some("Fix".into()), updated: None },
-                ListedConversation { id: "a".into(), title: None, updated: Some("2026-11-01T00:00:00Z".into()) },
+                ListedConversation { id: "b".into(), title: Some("Fix".into()), updated: None, ..Default::default() },
+                ListedConversation {
+                    id: "a".into(),
+                    title: None,
+                    updated: Some("2026-11-01T00:00:00Z".into()),
+                    ..Default::default()
+                },
             ],
             next: Some("c2".into()),
+            index: false,
         };
         sink.conversations(4, listed);
         let page = Page {
             conversations: vec![
-                Listed { id: "b".into(), title: Some("Fix".into()), updated: None },
-                Listed { id: "a".into(), title: None, updated: Some("2026-11-01T00:00:00Z".into()) },
+                Listed { id: "b".into(), title: Some("Fix".into()), ..Listed::default() },
+                Listed { id: "a".into(), updated: Some("2026-11-01T00:00:00Z".into()), ..Listed::default() },
             ],
             next: Some("c2".into()),
+            index: false,
         };
         assert_eq!(taken(&mut feed), [AgentEvent::Conversations { request: 4, page }]);
     }

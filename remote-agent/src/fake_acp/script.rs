@@ -843,6 +843,54 @@ mod tests {
         }
     }
 
+    /// An agent that manages its conversations (OpenSpec change
+    /// `agents-air-session-management`, task 4.2) needs no step of its own:
+    /// its AIR `initialize` answer, cursors and message ids are `respond`s
+    /// and `send`s of whole lines, and `_session/rewind`, `session/fork`,
+    /// `_session/archive`, `_session/unarchive`, `_session/rename` and the
+    /// index's `session/list` are methods an `expect` names, answered by
+    /// `respond` or `respond-error` with the captured shapes.
+    #[test]
+    fn steps_play_an_agent_that_manages_its_conversations() {
+        let initialize = r#"{"protocolVersion":1,"agentInfo":{"name":"fake","version":"1.0"},"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{},"list":{},"fork":{},"close":{}}},"_meta":{"jetbrains":{"air":{"version":1,"capabilities":["sessionIndex","sessionArchive","sessionRename","sessionRewind"]}}}}"#;
+        assert_eq!(
+            answer(&format!("respond {initialize}")),
+            Step::Respond { result: serde_json::from_str(initialize).expect("JSON") }
+        );
+        let lines = [
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"One"},"messageId":"m1"}}}"#,
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"cursor_update","cursorId":"c2","capabilities":{"fork":{},"rewind":{}},"anchor":{"type":"agent_message","messageId":"m1","position":"after"}}}}"#,
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"cursor_update","cursorId":"c2","capabilities":null}}}"#,
+        ];
+        for line in lines {
+            assert_eq!(one(&format!("send {line}")), Step::Send { line: line.into() });
+        }
+        for method in ["_session/rewind", "session/fork", "_session/archive", "_session/unarchive", "_session/rename", "session/list"] {
+            assert_eq!(one(&format!("expect {method}")), Step::Expect { method: method.into() });
+        }
+        let answers = [
+            (r#"respond {"rewound":true}"#, json!({"rewound": true})),
+            (r#"respond {"rewound":false,"reason":"backgroundWork"}"#, json!({"rewound": false, "reason": "backgroundWork"})),
+            (r#"respond {"sessionId":"f1"}"#, json!({"sessionId": "f1"})),
+            ("respond {}", json!({})),
+            (
+                r#"respond {"sessions":[{"sessionId":"c7","cwd":"/w","_meta":{"jetbrains":{"air":{"version":1,"archived":true,"state":"requires_action"}}}}],"nextCursor":null}"#,
+                json!({"sessions": [{"sessionId": "c7", "cwd": "/w", "_meta": {"jetbrains": {"air": {"version": 1, "archived": true, "state": "requires_action"}}}}], "nextCursor": null}),
+            ),
+        ];
+        for (line, result) in answers {
+            assert_eq!(answer(line), Step::Respond { result });
+        }
+        let refusals = [
+            (r#"respond-error -32602 "Invalid params" {"cursorId":"c2"}"#, -32602, "Invalid params", json!({"cursorId": "c2"})),
+            (r#"respond-error -32600 "Invalid request" {"reason":"archived"}"#, -32600, "Invalid request", json!({"reason": "archived"})),
+            (r#"respond-error -32603 "Internal error" {"details":"session c7 is archived"}"#, -32603, "Internal error", json!({"details": "session c7 is archived"})),
+        ];
+        for (line, code, message, data) in refusals {
+            assert_eq!(answer(line), Step::RespondError { code, message: message.into(), data: Some(data) });
+        }
+    }
+
     #[test]
     fn send_raw_keeps_any_text_even_none() {
         assert_eq!(

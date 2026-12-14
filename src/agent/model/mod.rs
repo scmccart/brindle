@@ -55,6 +55,7 @@ mod options;
 mod paging;
 mod phase;
 mod plan;
+mod points;
 mod prompt;
 mod queue;
 mod question;
@@ -84,7 +85,11 @@ pub use list::change::Due;
 pub(crate) use list::change::RENDER_PROBE;
 pub use choosing::{Choose, LaunchChoice, Leaving, ListDone, ListFor, ListerState, OnChoosing, ZoneChoice};
 pub use crate::server::agent::{LINK_DOWN, NotSent, ReplyError, StartFailure, too_old_text};
-pub use ledger::{Replied, Sent};
+pub use ledger::{Replied, Sent, Tidy};
+pub use points::{
+    ActionsKey, FORK_FROM_HERE, FORK_PALETTE_TITLE, FORK_PLACE_TITLE, FORK_UNOPENED, MessageActions,
+    REWIND_PALETTE_TITLE, REWIND_TO_HERE, confirm_line, rewind_text, user_part,
+};
 pub use login::{AfterLogin, CancelLogin, LoginChoice, LoginRow, LoginZoneEnd, MethodChoice, kept_login_choice};
 pub use options::KeyOutcome;
 pub use paging::{Earlier, Fetch};
@@ -258,6 +263,11 @@ pub struct ChatModel {
     /// change `agents-clear-rename`).
     clears: bool,
     clear: options::ClearProgress,
+    /// Whether the session's core takes `AGENT_REWIND`, `AGENT_FORK`,
+    /// `AGENT_ARCHIVE` and `AGENT_RENAME` (its `WELCOME`'s `manage`;
+    /// OpenSpec change `agents-air-session-management`): a user message
+    /// offers Rewind and Fork only then.
+    manages: bool,
     /// The agent's predicted next prompt, as the transcript last had it,
     /// and whether `[agent] prompt_suggestions` lets it show (OpenSpec
     /// change `agents-air-extensions`, decision 8).
@@ -327,6 +337,7 @@ impl ChatModel {
             suggestions: crate::config::Suggestions::On,
             clears: false,
             clear: options::ClearProgress::None,
+            manages: false,
             questions: question::Questions::default(),
         }
     }

@@ -3,7 +3,7 @@
 
 use brindle_remote_protocol::RequestId;
 
-use super::agent::{AttachmentChunk, ConversationPage, FoundFiles, ReplyError};
+use super::agent::{AttachmentChunk, ConversationPage, ForkedConversation, FoundFiles, ReplyError};
 
 /// Where a session delivers its program's output, replays, exits, failures
 /// and agent answers.
@@ -88,6 +88,13 @@ pub trait SessionSink: Send {
     /// never gets one.
     fn conversations(&mut self, _request: RequestId, listed: ConversationPage) {
         log::debug!("terminal server: {} listed conversations for terminal dropped", listed.conversations.len());
+    }
+    /// `AGENT_FORKED` answering the agent request `request` (an
+    /// `AGENT_FORK`, OpenSpec change `agents-air-session-management`): the
+    /// new conversation, in place of an `OK`. A terminal's sink never gets
+    /// one.
+    fn forked(&mut self, _request: RequestId, forked: ForkedConversation) {
+        log::debug!("terminal server: fork {} for terminal dropped", forked.id);
     }
     /// `ATTACHMENT` answering the agent request `request` (an
     /// `AGENT_READ_ATTACHMENT`, OpenSpec changes `agents-prompt-context`

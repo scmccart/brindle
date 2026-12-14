@@ -27,6 +27,9 @@ pub enum PaletteRole {
     /// Which directory a new agent zone starts in (OpenSpec change
     /// `agents-directory-picker`).
     Directory,
+    /// An agent zone's messages to rewind to or fork, or where a fork
+    /// opens (OpenSpec change `agents-air-session-management`).
+    AgentPoints,
 }
 
 /// An overlay the window shows.
@@ -82,7 +85,8 @@ pub fn toggle(open: Option<OverlayKind>, wanted: OverlayKind, how: Opens) -> Tog
 mod tests {
     use super::*;
 
-    const KINDS: [OverlayKind; 14] = [
+    const KINDS: [OverlayKind; 15] = [
+        OverlayKind::Palette(PaletteRole::AgentPoints),
         OverlayKind::Palette(PaletteRole::NewTab),
         OverlayKind::Palette(PaletteRole::Commands),
         OverlayKind::Palette(PaletteRole::Prompt),

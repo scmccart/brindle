@@ -64,6 +64,7 @@ use brindle_transcript::{
 use brindle_transcript::{AgentTurn, HoldReason, MAX_EVENT, MessagePhase};
 use brindle_transcript::form::FieldProblem;
 
+use super::air::AgentAir;
 use super::envelope::{self, Malformed, Message, RpcError};
 use super::forms::{
     self, Content, ContentKind, NotificationKind, OptionKey, PromptSupport, Refusal, Request,
@@ -82,8 +83,12 @@ pub use attach::Store;
 pub mod attach;
 mod clear;
 mod compaction;
+mod cursors;
+#[cfg(test)]
+mod manage_captures;
 mod failures;
 mod files;
+mod fork;
 mod info;
 mod lifecycle;
 mod list;
@@ -94,6 +99,7 @@ mod plans;
 mod question;
 mod rename;
 mod restore;
+mod rewind;
 mod starting;
 mod suggestion;
 mod terminals;
@@ -106,6 +112,9 @@ mod usage;
 mod harness;
 
 pub use clear::{Clearing, Via};
+pub(in crate::acp) use cursors::{Anchors, bound as anchor_bound, weight as anchor_weight};
+#[cfg(test)]
+pub(in crate::acp) use rewind::REWIND_LOST;
 pub use lifecycle::{Applied, ContinueOrigin, Greeting, Log, Phase, Replay, ReplayEnd, Start};
 pub use restore::KeptValue;
 pub use list::ListAnswer;
@@ -238,6 +247,19 @@ pub struct AgentSession {
     /// and read in [`Phase::Ready`], which carries no greeting
     /// (`agents-reducer-phase-flags`, decision 1).
     pub(super) lists: bool,
+    /// What the agent's `initialize` declared of AIR's session management
+    /// (OpenSpec change `agents-air-session-management`, decision 2): its
+    /// index, archive, rename and rewind. The agent process's, as `lists`
+    /// is, checkpointed.
+    pub(super) air: AgentAir,
+    /// Whether the agent's `initialize` offered to fork a conversation
+    /// (`sessionCapabilities.fork`, the same decision): the conversation's
+    /// `fork`. Checkpointed.
+    pub(super) forks: bool,
+    /// The log's entries by the agent's message ids, and the placed
+    /// cursors by theirs (`agents-air-session-management`, decision 3):
+    /// trimmed with the log, checkpointed.
+    pub(super) anchors: Anchors,
     /// Whether the agent's predicted next prompt is asked for and kept
     /// (OpenSpec change `agents-air-extensions`, decision 8): set by the
     /// spawn, a choice and a restart, checkpointed.
@@ -379,6 +401,9 @@ impl AgentSession {
             version,
             methods: Vec::new(),
             lists: false,
+            air: AgentAir::default(),
+            forks: false,
+            anchors: Anchors::default(),
             suggestions: Suggestions::On,
             keys: BTreeMap::new(),
             modes: BTreeMap::new(),
@@ -660,10 +685,13 @@ pub enum Command {
     /// (`agents-login` decision 4).
     Login { method: String },
     /// `AGENT_LIST` `req`: a page of the agent's conversations after
-    /// `cursor`, answered in [`Output::listed`] (`agents-session-list`).
+    /// `cursor`, answered in [`Output::listed`] (`agents-session-list`);
+    /// the archived ones with `archived`, from an agent that serves AIR's
+    /// index (`agents-air-session-management`, decision 8).
     List {
         req: RequestId,
         cursor: Option<String>,
+        archived: bool,
     },
     /// `AGENT_CHOOSE`: continue `conversation` in the session's directory,
     /// or start a new one with none; `suggestions` as the choice says
@@ -691,6 +719,27 @@ pub enum Command {
     /// `AGENT_REPLY`: answer waiting question `entry` (OpenSpec change
     /// `agents-form-elicitation`, decision 5).
     Reply { entry: EntryId, reply: Reply },
+    /// `AGENT_REWIND` `req`: rewind the conversation to before user entry
+    /// `entry`, answered in [`Output::managed`] (OpenSpec change
+    /// `agents-air-session-management`, decision 4).
+    Rewind { req: RequestId, entry: EntryId },
+    /// `AGENT_FORK` `req`: fork the conversation before user entry `entry`,
+    /// or whole with none, answered in [`Output::managed`] (decision 5).
+    Fork { req: RequestId, entry: Option<EntryId> },
+    /// `AGENT_ARCHIVE` `req`: archive listed conversation `conversation`,
+    /// or unarchive it when `archived` is false (decision 6).
+    Archive {
+        req: RequestId,
+        conversation: String,
+        archived: bool,
+    },
+    /// `AGENT_RENAME` `req`: give listed conversation `conversation` the
+    /// title `title` (decision 7).
+    Rename {
+        req: RequestId,
+        conversation: String,
+        title: String,
+    },
 }
 
 impl Command {
@@ -810,6 +859,36 @@ pub enum Refused {
         field: String,
         problem: FieldProblem,
     },
+    /// An `AGENT_REWIND` or `AGENT_FORK` while a turn runs or a prompt
+    /// waits (OpenSpec change `agents-air-session-management`, decisions 4
+    /// and 5): Brindle never cancels a turn for them.
+    StopTurnFirst,
+    /// An `AGENT_REWIND` or `AGENT_FORK` while a rewind, clear or fork is
+    /// out.
+    ManageBusy,
+    /// An `AGENT_REWIND` of an agent that didn't declare `sessionRewind`.
+    RewindNotOffered,
+    /// An `AGENT_REWIND` naming an entry with no point that allows it.
+    NoRewindPoint { entry: EntryId },
+    /// An `AGENT_FORK` of a conversation the agent can't fork.
+    ForkNotOffered,
+    /// An `AGENT_FORK` naming an entry with no point that allows it.
+    NoForkPoint { entry: EntryId },
+    /// An archived `AGENT_LIST` of an agent without AIR's index (decision
+    /// 8).
+    ArchivedNotOffered,
+    /// An `AGENT_ARCHIVE` of an agent that doesn't archive (decision 6).
+    ArchiveNotOffered,
+    /// An `AGENT_RENAME` of an agent that doesn't rename listed
+    /// conversations (decision 7).
+    RenameNotOffered,
+    /// An `AGENT_ARCHIVE` naming the session's own conversation.
+    ArchiveOwn,
+    /// An `AGENT_RENAME` naming the session's own conversation, which
+    /// `AGENT_SET_TITLE` renames.
+    RenameOwn,
+    /// An `AGENT_ARCHIVE` or `AGENT_RENAME` while another is out.
+    ListedBusy,
 }
 
 impl fmt::Display for Refused {
@@ -898,6 +977,20 @@ impl fmt::Display for Refused {
                 field,
                 problem,
             } => write!(f, "question {entry}: field `{field}` {problem}"),
+            Self::StopTurnFirst => f.write_str("stop the agent's turn first"),
+            Self::ManageBusy => f.write_str("a rewind, clear or fork is under way"),
+            Self::RewindNotOffered => f.write_str("the agent can't rewind conversations"),
+            Self::NoRewindPoint { .. } => f.write_str("this message can't be rewound to"),
+            Self::ForkNotOffered => f.write_str("the agent can't fork conversations"),
+            Self::NoForkPoint { .. } => f.write_str("this message can't be forked from"),
+            Self::ArchivedNotOffered => f.write_str("the agent can't list archived conversations"),
+            Self::ArchiveNotOffered => f.write_str("the agent can't archive conversations"),
+            Self::RenameNotOffered => f.write_str("the agent can't rename its conversations"),
+            Self::ArchiveOwn => f.write_str("close its zone first"),
+            Self::RenameOwn => f.write_str("rename the session's own conversation in its zone"),
+            Self::ListedBusy => {
+                f.write_str("an earlier archive or rename of a conversation hasn't been answered yet")
+            }
         }
     }
 }
@@ -936,6 +1029,10 @@ pub enum Moment {
     /// (OpenSpec change `agents-usage-codex`): kept through a core restart
     /// that follows, as the turn's end before it was.
     Read,
+    /// A rewind was answered (OpenSpec change
+    /// `agents-air-session-management`, decision 4): the cut, or the
+    /// refusal that leaves the log, and the rewind no longer out.
+    Rewound,
 }
 
 impl Moment {
@@ -984,11 +1081,33 @@ pub struct Output {
     /// change `agents-usage-ledger`, decision 6), for the core's shell to
     /// fold with the session's profile and the wall clock's day.
     pub usage: Vec<crate::usage::UsageReport>,
+    /// The answers to clients' rewinds, forks, archives and renames, in
+    /// order (OpenSpec change `agents-air-session-management`), when the
+    /// agent answered them or they can no longer be.
+    pub managed: Vec<Managed>,
+}
+
+/// The answer to a client's rewind, fork, archive or rename `req`: what it
+/// came to, or why it failed, as the `ERROR`'s text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Managed {
+    pub req: RequestId,
+    pub result: Result<Settled, String>,
+}
+
+/// What a rewind, fork, archive or rename came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Settled {
+    /// It is done: `OK`.
+    Done,
+    /// A fork made conversation `id` in `cwd`, which the agent no longer
+    /// holds: `AGENT_FORKED` (decision 5).
+    Forked { id: String, cwd: String },
 }
 
 impl Output {
     /// This output and then `later`'s, as one: the events, stdin,
-    /// terminal operations and usage reports appended, the later reply, wake, list answer and read (the earlier
+    /// terminal operations, usage reports and managed answers appended, the later reply, wake, list answer and read (the earlier
     /// reply, list answer and read when the later has none), the
     /// checkpoint by [`Moment::wins`], and a hang-up from either.
     pub fn then(self, later: Output) -> Output {
@@ -1003,12 +1122,14 @@ impl Output {
             terminals,
             read,
             usage,
+            managed,
         } = later;
         let mut both = self;
         both.events.extend(events);
         both.stdin.extend(stdin);
         both.terminals.extend(terminals);
         both.usage.extend(usage);
+        both.managed.extend(managed);
         Output {
             reply: reply.or(both.reply),
             checkpoint: Moment::wins(both.checkpoint, checkpoint),
@@ -1239,6 +1360,7 @@ impl Step<'_> {
             RunKind::User => Entry::User {
                 text: first,
                 attachments,
+                point: None,
             },
             RunKind::Agent => Entry::agent_in(first, phase),
             RunKind::Thought => Entry::Thought { text: first },
@@ -1296,6 +1418,13 @@ impl Step<'_> {
     /// slot, and a retry is refused.
     fn occupied(&self) -> bool {
         self.running() || self.s.transcript.agent_turn() != AgentTurn::Idle
+    }
+
+    /// Whether a prompt sent now waits in the slot: while a turn runs, or
+    /// a rewind is out (OpenSpec change `agents-air-session-management`,
+    /// decision 4), whose answer sends it.
+    fn holds_prompts(&self) -> bool {
+        self.occupied() || self.s.rpc.rewinding().is_some()
     }
 
     fn prompt_awaited(&self) -> bool {
@@ -1412,6 +1541,9 @@ impl Step<'_> {
             self.mark(Moment::TurnEnded);
             self.clear_after_turn();
         }
+        // A rewind's answer lost with the tail: the log stays, and says so
+        // (`agents-air-session-management`, decision 13).
+        self.rewind_lost();
         // A clear's `session/new` answer lost with the tail: the running
         // agent goes on in the old conversation, uncut, and the clear can
         // be sent again (`agents-clear-rename`, decision 4).
@@ -1707,9 +1839,10 @@ impl Step<'_> {
             Update::Current { key, value } => return self.set_current(&key, value),
             // And the plans (`agents-plans`, decision 11).
             Update::Plan(change) => return self.plan_change(change),
-            update @ (Update::UserChunk(_)
+            update @ (Update::UserChunk { .. }
             | Update::AgentChunk { .. }
-            | Update::ThoughtChunk(_)
+            | Update::ThoughtChunk { .. }
+            | Update::Cursor(_)
             | Update::ToolCall(_)
             | Update::ToolChanged(_)
             | Update::SessionInfo(_)
@@ -1723,14 +1856,25 @@ impl Step<'_> {
             return;
         }
         match update {
-            Update::UserChunk(content) => {
+            // Each chunk's `messageId` names the entry it went to, so a
+            // cursor can be placed beside it (`agents-air-session-management`,
+            // decision 3).
+            Update::UserChunk { content, message } => {
                 // While a prompt Brindle sent runs, user-side text is the
                 // agent's; in a replay it is the person's (decision 1).
                 let kind = if self.relaying() { RunKind::Relayed } else { RunKind::User };
                 self.chunk(kind, None, content);
+                self.identify(kind, message);
             }
-            Update::AgentChunk { content, phase } => self.chunk(RunKind::Agent, phase, content),
-            Update::ThoughtChunk(content) => self.chunk(RunKind::Thought, None, content),
+            Update::AgentChunk { content, phase, message } => {
+                self.chunk(RunKind::Agent, phase, content);
+                self.identify(RunKind::Agent, message);
+            }
+            Update::ThoughtChunk { content, message } => {
+                self.chunk(RunKind::Thought, None, content);
+                self.identify(RunKind::Thought, message);
+            }
+            Update::Cursor(cursor) => self.cursor(cursor),
             Update::ToolCall(call) => self.tool_call(call),
             Update::ToolChanged(change) => self.tool_change(change),
             Update::Compaction(form) => self.compaction(form),
@@ -1830,6 +1974,10 @@ impl Step<'_> {
             // conversation to the agent, as an agent without `close` does
             // (`agents-clear-rename`, decision 3).
             Purpose::Close => {}
+            Purpose::Rewind { req, entry } => self.rewound(req, entry, result),
+            Purpose::Fork { req } => self.forked(req, result),
+            Purpose::Archive { req } => self.archive_answered(req, result),
+            Purpose::Rename { req } => self.rename_answered(req, result),
         }
     }
 
@@ -1846,7 +1994,7 @@ impl Step<'_> {
             }
             Command::Answer { entry, option } => self.answer(entry, option),
             Command::Login { method } => self.login(method),
-            Command::List { req, cursor } => self.list(req, cursor),
+            Command::List { req, cursor, archived } => self.list(req, cursor, archived),
             Command::Choose {
                 conversation,
                 suggestions,
@@ -1857,6 +2005,18 @@ impl Step<'_> {
             Command::Retry { entry } => self.retry(entry),
             Command::Clear => self.clear(),
             Command::Reply { entry, reply } => self.reply(entry, reply),
+            Command::Rewind { req, entry } => self.rewind(req, entry),
+            Command::Fork { req, entry } => self.fork(req, entry),
+            Command::Archive {
+                req,
+                conversation,
+                archived,
+            } => self.archive(req, &conversation, archived),
+            Command::Rename {
+                req,
+                conversation,
+                title,
+            } => self.rename(req, &conversation, &title),
         };
         self.out.reply = Some(reply);
     }
@@ -1889,6 +2049,8 @@ impl Step<'_> {
             | Event::Agent { .. }
             | Event::Conversation { .. }
             | Event::Cleared { .. }
+            | Event::Pointed { .. }
+            | Event::Rewound { .. }
             | Event::Commands { .. }
             | Event::Options { .. }
             | Event::Plan { .. }
@@ -1901,6 +2063,7 @@ impl Step<'_> {
         };
         self.out.events.push(event);
         self.s.process.book.forget_through(through);
+        self.s.anchors.forget_through(through);
         if self.s.process.run.is_some_and(|run| run.entry <= through) {
             self.s.process.run = None;
         }
@@ -1987,8 +2150,10 @@ fn oversized(event: &Event, len: usize, limit: usize) -> String {
         | Event::Answered { id, .. }
         | Event::Replied { id, .. }
         | Event::Revised { id, .. }
-        | Event::Compacted { id, .. } => Some((*id, None)),
+        | Event::Compacted { id, .. }
+        | Event::Pointed { id, .. } => Some((*id, None)),
         Event::Suggested { .. }
+        | Event::Rewound { .. }
         | Event::Queue { .. }
         | Event::Turn { .. }
         | Event::AgentTurn { .. }
@@ -3477,7 +3642,20 @@ mod tests {
     fn the_captures_before_air_emit_the_events_they_did() {
         let mut differ = Vec::new();
         for (name, log, before) in BEFORE_AIR {
-            let now: Vec<Value> = replay_before(log).events.iter().map(Event::to_value).collect();
+            // Whether the conversation forks came later, with
+            // `agents-air-session-management` (decision 5): the snapshots
+            // predate it.
+            let now: Vec<Value> = replay_before(log)
+                .events
+                .iter()
+                .map(|event| {
+                    let mut value = event.to_value();
+                    if let Some(conversation) = value.get_mut("conversation").and_then(Value::as_object_mut) {
+                        conversation.remove("fork");
+                    }
+                    value
+                })
+                .collect();
             let then: Vec<Value> = before
                 .lines()
                 .map(|line| serde_json::from_str(line).expect("a snapshot line"))
@@ -5214,6 +5392,10 @@ mod tests {
                 cwd: "/w".into(),
             }),
             usage: vec![limits_report("one")],
+            managed: vec![Managed {
+                req: 5,
+                result: Ok(Settled::Done),
+            }],
         };
         let later = Output {
             events: vec![Event::Turn {
@@ -5230,8 +5412,13 @@ mod tests {
             }],
             read: None,
             usage: vec![limits_report("two")],
+            managed: vec![Managed {
+                req: 6,
+                result: Err("gone".into()),
+            }],
         };
         let both = earlier.clone().then(later);
+        assert_eq!(both.managed.iter().map(|m| m.req).collect::<Vec<_>>(), [5, 6], "both outputs' answers, in order");
         assert_eq!(both.read, earlier.read, "the earlier read, the later asking none");
         assert_eq!(both.usage, [limits_report("one"), limits_report("two")], "both outputs' reports, in order");
         assert_eq!(both.events.len(), 2);

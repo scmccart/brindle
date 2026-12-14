@@ -19,6 +19,7 @@ mod directory;
 mod launch;
 mod notices;
 mod overlays;
+mod points;
 mod previews;
 mod send_output;
 pub mod tabs;
@@ -78,6 +79,8 @@ use crate::zone_view::{
     ZoneTreeView, describe_badge, ui_badge,
 };
 use crate::agent::close::{BusyAgent, ClosePlan, clear_text, close_plan, close_text, describe_busy};
+use crate::agent::model::{confirm_line, rewind_text};
+use crate::agent::transcript::EntryId;
 use crate::agent::view::ConfirmLink;
 use crate::link_confirm::{self, LinkConfirm, OpenLink};
 use crate::links;
@@ -391,6 +394,19 @@ enum PaletteKind {
     /// Which directory a new agent zone starts in (OpenSpec change
     /// `agents-directory-picker`).
     Directory(Box<directory::DirectoryPalette>),
+    /// Agent zone `from`'s user messages to rewind to (`agent_rewind`,
+    /// OpenSpec change `agents-air-session-management`), by row.
+    AgentRewind { from: ZoneAt, entries: Vec<EntryId> },
+    /// What to fork of agent zone `from` (`agent_fork`), by row: the whole
+    /// conversation (`None`), or before a user message.
+    AgentFork { from: ZoneAt, entries: Vec<Option<EntryId>> },
+    /// Where a fork from `from` opens (decision 5): its conversation, in
+    /// `cwd`, of `profile` on `host`; the rows are [`Place::ALL`].
+    ForkPlace(Box<points::ForkPlace>),
+    /// The "Rename conversation" prompt a conversations palette row's menu
+    /// asked for (G24), over that palette, which comes back when it
+    /// closes.
+    RenameConversation(Box<points::RenameConversation>),
 }
 
 impl PaletteKind {
@@ -398,7 +414,8 @@ impl PaletteKind {
         match self {
             Self::NewTab { .. } => PaletteRole::NewTab,
             Self::Commands { .. } => PaletteRole::Commands,
-            Self::Prompt => PaletteRole::Prompt,
+            Self::Prompt | Self::RenameConversation(_) => PaletteRole::Prompt,
+            Self::AgentRewind { .. } | Self::AgentFork { .. } | Self::ForkPlace(_) => PaletteRole::AgentPoints,
             Self::Sessions { .. } => PaletteRole::Sessions,
             Self::SplitProfile { .. } => PaletteRole::SplitProfile,
             Self::Conversations(_) | Self::ConversationsProfile { .. } => PaletteRole::Conversations,
@@ -447,6 +464,10 @@ enum CloseTarget {
     /// agent is busy (OpenSpec change `agents-clear-rename`), which clears
     /// the conversation once the user confirms.
     Clear { tab: TabId, zone: ZoneId },
+    /// Not a close either: Rewind on user entry `entry` of agent zone
+    /// `zone` (OpenSpec change `agents-air-session-management`, decision
+    /// 10), which rewinds the conversation once the user confirms.
+    Rewind { tab: TabId, zone: ZoneId, entry: EntryId },
 }
 
 impl Overlay {
@@ -1958,6 +1979,7 @@ impl Workspace {
     fn open_close_confirm(&mut self, target: CloseTarget, busy: Vec<BusyAgent>, window: &mut Window, cx: &mut Context<Self>) {
         self.replace_overlay(OverlayKind::CloseConfirm, window, cx);
         let text = match (target, busy.as_slice()) {
+            (CloseTarget::Rewind { tab, zone, .. }, _) => rewind_text(&self.agent_label(tab, zone, cx)),
             (CloseTarget::Clear { .. }, [agent, ..]) => clear_text(agent),
             (CloseTarget::Clear { .. } | CloseTarget::Zone { .. } | CloseTarget::Tab(_), _) => close_text(&busy),
         };
@@ -1998,8 +2020,21 @@ impl Workspace {
                     zones.update(cx, |zones, cx| zones.clear_zone(zone, cx));
                 }
             }
+            CloseTarget::Rewind { tab, zone, entry } => {
+                if let Some(zones) = self.tab_ix(tab).map(|ix| self.tabs[ix].zones.clone()) {
+                    zones.update(cx, |zones, cx| zones.rewind_zone(zone, entry, cx));
+                }
+            }
         }
         cx.notify();
+    }
+
+    /// Agent zone `zone`'s agent's name, as its messages name it (the
+    /// rewind confirmation's body).
+    fn agent_label(&self, tab: TabId, zone: ZoneId, cx: &App) -> String {
+        self.tab_zones(tab)
+            .and_then(|zones| zones.read(cx).agent_of(zone, cx))
+            .map_or_else(|| "The agent".to_string(), |agent| agent.read(cx).model().agent_label().to_string())
     }
 
     /// The close confirmation's target, while it is open and still there.
@@ -2009,7 +2044,7 @@ impl Workspace {
         let Overlay::CloseConfirm { target, .. } = &self.overlay else { return };
         let there = match *target {
             CloseTarget::Tab(id) => self.tab_ix(id).is_some(),
-            CloseTarget::Zone { tab, zone } | CloseTarget::Clear { tab, zone } => {
+            CloseTarget::Zone { tab, zone } | CloseTarget::Clear { tab, zone } | CloseTarget::Rewind { tab, zone, .. } => {
                 self.tab_ix(tab).is_some_and(|ix| self.tabs[ix].zones.read(cx).has_zone(zone))
             }
         };
@@ -2167,6 +2202,17 @@ impl Workspace {
                     self.show_notice(CLEARED_LISTED.to_string(), cx);
                 }
             }
+            // Rewind and Fork (OpenSpec change
+            // `agents-air-session-management`, decisions 5 and 10).
+            ConversationAsk::ConfirmRewind { zone, entry } => {
+                let target = CloseTarget::Rewind { tab, zone: *zone, entry: *entry };
+                self.open_close_confirm(target, Vec::new(), window, cx);
+            }
+            ConversationAsk::RewindPalette { zone } => self.open_rewind_palette(ZoneAt { tab, zone: *zone }, window, cx),
+            ConversationAsk::ForkPalette { zone } => self.open_fork_palette(ZoneAt { tab, zone: *zone }, window, cx),
+            ConversationAsk::Forked { zone, conversation, cwd } => {
+                self.ask_fork_place(ZoneAt { tab, zone: *zone }, conversation.clone(), cwd.clone(), window, cx);
+            }
         }
     }
 
@@ -2311,6 +2357,11 @@ impl Workspace {
     /// focused zone, exactly as its keybinding would (as the command palette
     /// runs one).
     fn context_menu_selected(&mut self, key: &ItemKey, window: &mut Window, cx: &mut Context<Self>) {
+        // A conversations palette row's menu (G24), the palette still
+        // open under it.
+        if self.row_menu_selected(key, window, cx) {
+            return;
+        }
         let Overlay::ContextMenu { menu, on } = std::mem::replace(&mut self.overlay, Overlay::Closed) else {
             return;
         };
@@ -2364,11 +2415,20 @@ impl Workspace {
             .active_tab()
             .and_then(|t| t.zones.read(cx).active_content().and_then(|c| c.agent_view().cloned()))
             .is_some_and(|view| !view.read(cx).agent().read(cx).model().plans().is_empty());
+        // Rewind and Fork, each while its palette has a row (OpenSpec
+        // change `agents-air-session-management`, decision 10).
+        let agent_points = self
+            .active_tab()
+            .and_then(|t| t.zones.read(cx).active_content().and_then(|c| c.agent_view().cloned()))
+            .map(|view| view.read(cx).agent().read(cx).model().palette_actions())
+            .unwrap_or_default();
         let facts = PaletteFacts {
             agent_options,
             agent_modes,
             agent_attachments,
             agent_plans,
+            agent_rewind: agent_points.rewind,
+            agent_fork: agent_points.fork,
             terminal_profiles: profiles.iter().any(|p| p.kind() == ProfileKind::Terminal),
             agent_profiles: profiles.iter().any(|p| p.kind() == ProfileKind::Agent),
             zone: if agent { PaletteZone::Agent } else { PaletteZone::Terminal },
@@ -2446,6 +2506,7 @@ impl Workspace {
             PaletteEvent::Confirmed(ix) => this.palette_confirmed(*ix, window, cx),
             PaletteEvent::Kill(ix) => this.palette_kill(*ix, window, cx),
             PaletteEvent::Complete(ix) => this.directory_complete(*ix, cx),
+            PaletteEvent::RowMenu { row, via } => this.open_row_menu(*row, via, window, cx),
             PaletteEvent::Dismissed => this.palette_dismissed(window, cx),
         });
         self.overlay = Overlay::Palette { kind, _subscription: subscription };
@@ -2456,12 +2517,31 @@ impl Workspace {
     /// Escape (or a click outside) on a palette.
     fn palette_dismissed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Escape at the conversations palette's question goes back to the
-        // list.
-        if self.conversations_palette().is_some_and(|palette| palette.model.back()) {
-            self.show_conversations(false, cx);
+        // list, and at its archived stage to the active list, asked for
+        // again (`agents-air-session-management`, decision 11).
+        let back = self.conversations_palette().map(|palette| palette.model.back());
+        match back {
+            Some(crate::agent::conversations::Back::List) => {
+                self.show_conversations(false, cx);
+                return;
+            }
+            Some(crate::agent::conversations::Back::Relist) => {
+                self.conversations_relisted(window, cx);
+                return;
+            }
+            Some(crate::agent::conversations::Back::Close) | None => {}
+        }
+        // The rename prompt over a conversations palette gives it back
+        // (G24); a fork's question left says where the fork is (decision
+        // 5).
+        if self.rename_prompt_closed(window, cx) {
             return;
         }
+        let fork_left = matches!(&self.overlay, Overlay::Palette { kind: PaletteKind::ForkPlace(_), .. });
         self.dismiss_overlay(window, cx);
+        if fork_left {
+            self.show_notice(crate::agent::model::FORK_UNOPENED.to_string(), cx);
+        }
     }
 
     fn palette_confirmed(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -2469,6 +2549,11 @@ impl Workspace {
         match kind {
             PaletteKind::Conversations(_) => self.conversations_confirmed(ix, window, cx),
             PaletteKind::Directory(_) => self.directory_confirmed(ix, window, cx),
+            PaletteKind::AgentRewind { .. } | PaletteKind::AgentFork { .. } | PaletteKind::ForkPlace(_) => {
+                self.points_confirmed(ix, window, cx);
+            }
+            // A prompt has no rows to confirm.
+            PaletteKind::RenameConversation(_) => {}
             PaletteKind::AgentOptions { from, picks } => {
                 let (from, pick) = (*from, picks.get(ix).cloned());
                 self.agent_options_confirmed(from, pick, window, cx);
@@ -2638,7 +2723,11 @@ impl Workspace {
                     | PaletteKind::ConversationsProfile { .. }
                     | PaletteKind::AgentOptions { .. }
                     | PaletteKind::AgentTarget { .. }
-                    | PaletteKind::Directory(_),
+                    | PaletteKind::Directory(_)
+                    | PaletteKind::AgentRewind { .. }
+                    | PaletteKind::AgentFork { .. }
+                    | PaletteKind::ForkPlace(_)
+                    | PaletteKind::RenameConversation(_),
                 ..
             }
             | Overlay::Settings
@@ -3113,16 +3202,19 @@ impl Workspace {
             out.push_str(&dialog.read(cx).describe(window, cx));
         }
         if let Some(menu) = self.open_menu(cx) {
+            let row = self.row_menu_row();
             let menu = menu.read(cx);
-            out.push_str(&describe_menu(menu.entries(), menu.highlighted()));
+            out.push_str(&describe_menu(menu.entries(), menu.highlighted(), row));
         }
         if let (Overlay::CloseConfirm { target, busy }, true) = (&self.overlay, self.confirm.is_open()) {
-            let (what, target) = match *target {
-                CloseTarget::Zone { zone, .. } => ("close", format!("zone:{}", zone.0)),
-                CloseTarget::Tab(id) => ("close", format!("tab:{}", self.tab_ix(id).map_or(0, |ix| ix + 1))),
-                CloseTarget::Clear { zone, .. } => ("clear", format!("zone:{}", zone.0)),
-            };
-            out.push_str(&format!("--- confirm {what} target={target} busy={}\n", describe_busy(busy)));
+            let close = |what: &str, target: String| format!("--- confirm {what} target={target} busy={}\n", describe_busy(busy));
+            out.push_str(&match *target {
+                CloseTarget::Zone { zone, .. } => close("close", format!("zone:{}", zone.0)),
+                CloseTarget::Tab(id) => close("close", format!("tab:{}", self.tab_ix(id).map_or(0, |ix| ix + 1))),
+                CloseTarget::Clear { zone, .. } => close("clear", format!("zone:{}", zone.0)),
+                // Its own line (`agents-air-session-management`, decision 10).
+                CloseTarget::Rewind { zone, entry, .. } => confirm_line(zone.0, entry),
+            });
         }
         if let (Overlay::LinkConfirm { uri, .. }, true) = (&self.overlay, self.link_confirm.is_open()) {
             out.push_str(&link_confirm::describe(uri));
@@ -3941,7 +4033,11 @@ fn describe_motion(running: bool) -> String {
 /// `N` is the highlighted entry's index from 0, separators counted (as
 /// `MenuEvent::Selected` counts), or `none`. Then each item on a line of
 /// its own as the palette prints its rows: `label  description  [keys]`.
-fn describe_menu(entries: &[MenuEntry], highlighted: Option<usize>) -> String {
+///
+/// A menu on a palette row, the conversations palette's row menu (G24,
+/// OpenSpec change `agents-air-session-management`), names it: ` row=N`
+/// after the highlight.
+fn describe_menu(entries: &[MenuEntry], highlighted: Option<usize>, row: Option<usize>) -> String {
     let items: Vec<String> = entries
         .iter()
         .map(|entry| match entry.item() {
@@ -3951,7 +4047,8 @@ fn describe_menu(entries: &[MenuEntry], highlighted: Option<usize>) -> String {
         })
         .collect();
     let highlighted = highlighted.map_or_else(|| "none".to_string(), |ix| ix.to_string());
-    let mut out = format!("--- menu items={} highlighted={highlighted}\n", items.join("|"));
+    let row = row.map(|row| format!(" row={row}")).unwrap_or_default();
+    let mut out = format!("--- menu items={} highlighted={highlighted}{row}\n", items.join("|"));
     for item in entries.iter().filter_map(MenuEntry::item) {
         out.push_str(&item.label);
         if let Some(description) = &item.description {
@@ -4813,10 +4910,12 @@ mod tests {
             MenuItem::new("htop").into(),
         ];
         assert_eq!(
-            describe_menu(&entries, None),
+            describe_menu(&entries, None, None),
             "--- menu items=Shell|[Off]|-|htop highlighted=none\nShell  bash  [ctrl-alt-1]\nOff\nhtop\n"
         );
-        assert!(describe_menu(&entries, Some(3)).starts_with("--- menu items=Shell|[Off]|-|htop highlighted=3\n"));
+        assert!(describe_menu(&entries, Some(3), None).starts_with("--- menu items=Shell|[Off]|-|htop highlighted=3\n"));
+        // A palette row's menu names its row.
+        assert!(describe_menu(&entries, Some(0), Some(2)).starts_with("--- menu items=Shell|[Off]|-|htop highlighted=0 row=2\n"));
     }
 
     #[test]
@@ -4901,7 +5000,7 @@ mod tests {
         let shortcuts: Vec<Option<SharedString>> =
             rows.iter().map(|row| row.action().and_then(|action| tab_keys(&keymap, action))).collect();
         let menu = ActionMenu::new(rows, &shortcuts);
-        describe_menu(&menu.entries, None)
+        describe_menu(&menu.entries, None, None)
     }
 
     /// A zone's menu is drawn in the set its request carries (an agent
