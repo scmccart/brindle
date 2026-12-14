@@ -38,6 +38,8 @@ use support::*;
 mod agent_turn;
 #[path = "agents/air_extensions.rs"]
 mod air_extensions;
+#[path = "agents/background_work.rs"]
+mod background_work;
 #[path = "agents/checkpoint_deltas.rs"]
 mod checkpoint_deltas;
 #[path = "agents/clear_rename.rs"]

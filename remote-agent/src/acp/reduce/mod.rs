@@ -544,6 +544,19 @@ impl AgentSession {
         &self.transcript
     }
 
+    /// Subagent thread `thread`'s log, which a watch pages and a thread's
+    /// fetch reads (OpenSpec change `agents-air-background-work`, decision
+    /// 14), or why there is none: no record names the thread, or its log
+    /// wasn't kept (decision 4).
+    pub fn thread_log(&self, thread: ThreadId) -> Result<&Transcript, ThreadGone> {
+        let child = self.transcript.children().iter().find(|child| child.thread == thread);
+        match (child, self.children.log(thread)) {
+            (None, _) => Err(ThreadGone::Unknown),
+            (Some(_), None) => Err(ThreadGone::Dropped),
+            (Some(_), Some(log)) => Ok(&log.transcript),
+        }
+    }
+
     /// Where the session keeps attached text.
     pub fn store(&self) -> &Store {
         &self.store
@@ -738,7 +751,6 @@ pub enum Command {
     /// `AGENT_PERMISSION` with a `thread`: the answer to a permission
     /// request in subagent `thread`'s log, whose entry ids are its own
     /// (OpenSpec change `agents-air-background-work`, decision 3).
-    #[cfg_attr(not(test), allow(dead_code, reason = "sent by the core from task 4.2"))]
     AnswerSubagent {
         thread: ThreadId,
         entry: EntryId,
@@ -805,10 +817,8 @@ pub enum Command {
     },
     /// `AGENT_STOP_TASK` `req`: stop background task `task` (OpenSpec
     /// change `agents-air-background-work`, decision 8).
-    #[cfg_attr(not(test), allow(dead_code, reason = "sent by the core from task 4.3"))]
     StopTask { req: RequestId, task: String },
     /// `AGENT_GOAL` `req`: `action` the agent's goal (decision 12).
-    #[cfg_attr(not(test), allow(dead_code, reason = "sent by the core from task 4.3"))]
     Goal { req: RequestId, action: GoalAction },
 }
 
@@ -821,6 +831,17 @@ impl Command {
             attachments: Vec::new(),
         }
     }
+}
+
+/// Why a subagent thread has no log to watch or fetch from
+/// ([`AgentSession::thread_log`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThreadGone {
+    /// No subagent record names it: never announced, or forgotten by a
+    /// clear, a new conversation or a rewind.
+    Unknown,
+    /// Its record says its log wasn't kept (`ChildLog::Dropped`).
+    Dropped,
 }
 
 /// Why a client's command was refused; its text is the `ERROR`'s, which

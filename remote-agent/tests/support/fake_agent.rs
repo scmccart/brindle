@@ -430,3 +430,75 @@ pub fn cursor_after(id: &str, message: &str, rewind: bool) -> String {
     update(json!({"sessionUpdate": "cursor_update", "cursorId": id, "capabilities": capabilities,
                   "anchor": {"type": "agent_message", "messageId": message, "position": "after"}}))
 }
+
+/// The AIR declarations of an agent with background work (OpenSpec change
+/// `agents-air-background-work`), in its `initialize` answer's own
+/// `_meta`: async tasks, native and background subagents, and a goal
+/// control taking every action, as codex-acp 2.14 advertises it (B12).
+pub const BACKGROUND_AIR: &str = r#"{"jetbrains":{"air":{"version":1,"capabilities":["asyncTasks","nativeSubagentSessions","backgroundSubagents"],"goal":{"version":1,"controlMethod":"_session/goal","actions":["set","pause","resume","clear"]}}}}"#;
+
+/// A `send` step of a `session/update` for ACP session `session` with
+/// `update`: a subagent's own traffic comes on its session (B3).
+pub fn update_on(session: &str, update: Value) -> String {
+    let message = json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": update}});
+    format!("send {message}")
+}
+
+/// A `send` step of `subagent_spawned` on `s1` announcing child session
+/// `child` named `name`, its `task` the prompt it relays, as Claude sends
+/// one (B3).
+pub fn subagent(child: &str, name: &str, prompt: &str) -> String {
+    update(json!({"sessionUpdate": "subagent_spawned", "subagentSessionId": child, "name": name,
+                  "task": prompt, "prompt": prompt, "capabilities": {}}))
+}
+
+/// A `send` step of an agent message chunk on child session `child`.
+pub fn child_said(child: &str, text: &str) -> String {
+    update_on(child, json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}))
+}
+
+/// A `send` step of a permission request with the JSON-RPC id `id` on child
+/// session `child` about its tool call `call`, offering `allow-once` and
+/// `reject`, as Claude's subagent asks (B3).
+pub fn child_ask(child: &str, id: &str, call: &str) -> String {
+    let message = json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": {
+        "toolCall": {"toolCallId": call, "title": "echo child"},
+        "options": [
+            {"optionId": "allow-once", "name": "Yes", "kind": "allow_once"},
+            {"optionId": "reject", "name": "No", "kind": "reject_once"},
+        ],
+        "sessionId": child,
+    }});
+    format!("send {message}")
+}
+
+/// A `send` step of `subagent_state_update` on `s1` ending child session
+/// `child` with `state`.
+pub fn subagent_ended(child: &str, state: &str) -> String {
+    update(json!({"sessionUpdate": "subagent_state_update", "subagentSessionId": child, "state": state}))
+}
+
+/// A `send` step of `async_task_spawned` on `s1`: shell task `id` named
+/// `name`, stoppable, as Claude's background Bash publishes one (B1).
+pub fn task_spawned(id: &str, name: &str) -> String {
+    update(json!({"sessionUpdate": "async_task_spawned", "asyncTaskId": id, "name": name, "taskType": "shell",
+                  "description": name, "showInTranscript": false, "canStop": true}))
+}
+
+/// A `send` step of `async_task_state_update` on `s1` setting task `id`
+/// to `state`.
+pub fn task_state(id: &str, state: &str) -> String {
+    update(json!({"sessionUpdate": "async_task_state_update", "asyncTaskId": id, "state": state}))
+}
+
+/// A `send` step of Codex's goal snapshot on `s1` (B12): `objective` with
+/// `status`, updated at `updated` (milliseconds since the epoch); or the
+/// goal cleared, `null`, with no objective.
+pub fn goal(snapshot: Option<(&str, &str, u64)>) -> String {
+    let goal = snapshot.map_or(Value::Null, |(objective, status, updated)| {
+        json!({"objective": objective, "status": status, "tokenBudget": null, "tokensUsed": 6149,
+               "timeUsedSeconds": 17, "createdAt": 1_797_033_871_000_u64, "updatedAt": updated,
+               "controlMethod": "_session/goal"})
+    });
+    update(json!({"sessionUpdate": "session_info_update", "_meta": {"jetbrains": {"air": {"version": 1, "goal": goal}}}}))
+}

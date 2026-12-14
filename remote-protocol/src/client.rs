@@ -1908,24 +1908,31 @@ impl JsonObject {
 
 /// The `TRANSCRIPT` frames [`pack_transcript`] would make for the events
 /// `events` encode, from their bytes: the same grouping and the same
-/// payload, `{"session":N,"events":[…]}`, refused as it refuses.
-pub fn transcript_frames(session: SessionId, events: &[JsonObject]) -> io::Result<Vec<Frame>> {
+/// payload, `{"session":N,"events":[…]}`, refused as it refuses. A
+/// subagent `thread`'s carry it after the session, as [`Transcript`]
+/// encodes it (`agents-air-background-work`).
+pub fn transcript_frames(
+    session: SessionId,
+    thread: Option<u32>,
+    events: &[JsonObject],
+) -> io::Result<Vec<Frame>> {
     let lens: Vec<usize> = events.iter().map(JsonObject::len).collect();
+    let head = format!("{{\"session\":{session}{},\"events\":[", thread_field(thread));
     group_events(session, &lens, TRANSCRIPT_ENVELOPE)?
         .into_iter()
-        .map(|group| {
-            let head = format!("{{\"session\":{session},\"events\":[");
-            frame_of(MSG_TRANSCRIPT, &head, &events[group], "]}")
-        })
+        .map(|group| frame_of(MSG_TRANSCRIPT, &head, &events[group], "]}"))
         .collect()
 }
 
 /// The `AGENT_PAGE` frames [`pack_page`] would make for fetch `req`'s
 /// events `events`, from their bytes: `last` on the final one, and one
-/// frame with no events for an empty page.
+/// frame with no events for an empty page. A subagent `thread`'s carry it
+/// after the session, as [`AgentPage`] encodes it, for a thread's fetch
+/// and a watch's answer (`agents-air-background-work`).
 pub fn page_frames(
     req: RequestId,
     session: SessionId,
+    thread: Option<u32>,
     events: &[JsonObject],
     more: bool,
 ) -> io::Result<Vec<Frame>> {
@@ -1935,7 +1942,7 @@ pub fn page_frames(
         groups.push(0..0);
     }
     let last = groups.len() - 1;
-    let head = format!("{{\"req\":{req},\"session\":{session},\"events\":[");
+    let head = format!("{{\"req\":{req},\"session\":{session}{},\"events\":[", thread_field(thread));
     groups
         .into_iter()
         .enumerate()
@@ -1948,6 +1955,12 @@ pub fn page_frames(
             frame_of(MSG_AGENT_PAGE, &head, &events[group], &tail)
         })
         .collect()
+}
+
+/// A frame's `,"thread":N` for a subagent thread, nothing for the main
+/// conversation, as `skip_serializing_if` leaves it out.
+fn thread_field(thread: Option<u32>) -> String {
+    thread.map(|thread| format!(",\"thread\":{thread}")).unwrap_or_default()
 }
 
 /// A frame of `msg_type` whose payload is `head`, the objects joined by
@@ -4175,49 +4188,51 @@ mod tests {
     #[test]
     fn transcript_frames_of_encoded_events_are_the_bytes_of_pack_transcript() {
         let event = |n: usize| serde_json::json!({"event": "appended", "id": n, "text": "x\"".repeat(70 * 1024 + n)});
-        for count in [0, 1, 2, 30] {
+        // A subagent thread's too (`agents-air-background-work`).
+        for (count, thread) in [(0, None), (1, None), (2, Some(1)), (30, None), (30, Some(u32::MAX))] {
             let events: Vec<serde_json::Value> = (0..count).map(event).collect();
-            let frames = transcript_frames(u32::MAX, &encoded(&events)).unwrap();
+            let frames = transcript_frames(u32::MAX, thread, &encoded(&events)).unwrap();
             let packed: Vec<Frame> = pack_transcript(u32::MAX, events)
                 .unwrap()
                 .into_iter()
-                .map(|message| ToClient::Transcript(message).encode().unwrap())
+                .map(|message| ToClient::Transcript(Transcript { thread, ..message }).encode().unwrap())
                 .collect();
-            assert_eq!(frames, packed, "{count} events");
+            assert_eq!(frames, packed, "{count} events of thread {thread:?}");
         }
     }
 
     #[test]
     fn page_frames_of_encoded_events_are_the_bytes_of_pack_page() {
         let event = |n: usize| serde_json::json!({"event": "appended", "id": n, "text": "y".repeat(64 * 1024)});
-        for (count, more) in [(0, false), (0, true), (1, true), (48, false)] {
+        let cases = [(0, false, None), (0, true, Some(2)), (1, true, None), (48, false, None), (48, true, Some(3))];
+        for (count, more, thread) in cases {
             let events: Vec<serde_json::Value> = (0..count).map(event).collect();
-            let frames = page_frames(u64::MAX, 7, &encoded(&events), more).unwrap();
+            let frames = page_frames(u64::MAX, 7, thread, &encoded(&events), more).unwrap();
             let packed: Vec<Frame> = pack_page(u64::MAX, 7, events, more)
                 .unwrap()
                 .into_iter()
-                .map(|page| ToClient::AgentPage(page).encode().unwrap())
+                .map(|page| ToClient::AgentPage(AgentPage { thread, ..page }).encode().unwrap())
                 .collect();
             assert!(count < 48 || frames.len() >= 3, "a multi-frame page");
-            assert_eq!(frames, packed, "{count} events, more {more}");
+            assert_eq!(frames, packed, "{count} events, more {more}, thread {thread:?}");
         }
     }
 
     #[test]
     fn an_encoded_event_past_a_frame_is_refused_as_pack_transcript_refuses_it() {
         let huge = serde_json::json!({"text": "x".repeat(crate::MAX_FRAME_PAYLOAD_SIZE)});
-        let refused = transcript_frames(4, &encoded(std::slice::from_ref(&huge))).unwrap_err();
+        let refused = transcript_frames(4, None, &encoded(std::slice::from_ref(&huge))).unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::InvalidInput);
         assert_eq!(
             refused.to_string(),
             pack_transcript(4, vec![huge.clone()]).unwrap_err().to_string()
         );
-        let refused = page_frames(1, 4, &encoded(std::slice::from_ref(&huge)), false).unwrap_err();
+        let refused = page_frames(1, 4, None, &encoded(std::slice::from_ref(&huge)), false).unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::InvalidInput);
         // The largest that fits does, as with the value packers.
         let fill = crate::MAX_FRAME_PAYLOAD_SIZE - br#"{"session":4294967295,"thread":4294967295,"events":[{"t":""}]}"#.len();
         let largest = serde_json::json!({"t": "x".repeat(fill)});
-        assert_eq!(transcript_frames(u32::MAX, &encoded(&[largest])).unwrap().len(), 1);
+        assert_eq!(transcript_frames(u32::MAX, Some(u32::MAX), &encoded(&[largest])).unwrap().len(), 1);
     }
 
     #[test]

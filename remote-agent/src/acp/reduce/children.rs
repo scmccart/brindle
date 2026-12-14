@@ -1087,6 +1087,27 @@ mod tests {
     }
 
     #[test]
+    fn a_threads_log_is_given_while_kept_and_says_why_otherwise() {
+        let mut agent = Agent::ready();
+        let id = agent.turn("go");
+        for n in 1..=5 {
+            agent.feed(&on("s1", spawned(&format!("c{n}"), "Worker", Some("hello"))));
+        }
+        let entries = |log: &Transcript| log.entries().map(|(_, entry)| entry.clone()).collect::<Vec<_>>();
+        let kept = agent.s.thread_log(ThreadId(1)).expect("a kept log");
+        assert_eq!(entries(kept), [Entry::Relayed { text: "hello".into() }]);
+        // Four logs are kept while their children run: the fifth isn't.
+        assert_eq!(agent.s.thread_log(ThreadId(5)), Err(ThreadGone::Dropped));
+        assert_eq!(agent.s.thread_log(ThreadId(6)), Err(ThreadGone::Unknown));
+        // A new conversation takes the records, so no thread is known.
+        agent.end(id, "end_turn");
+        assert_eq!(agent.cmd(Command::Clear).reply, Some(Ok(())));
+        let id = agent.last("session/new")["id"].as_u64().expect("an id");
+        agent.feed(&result(id, json!({"sessionId": "s2"})));
+        assert_eq!(agent.s.thread_log(ThreadId(1)), Err(ThreadGone::Unknown));
+    }
+
+    #[test]
     fn a_dropped_log_answers_its_waiting_request_cancelled() {
         let mut agent = Agent::ready();
         agent.turn("go");

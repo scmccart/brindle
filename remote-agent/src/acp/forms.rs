@@ -699,7 +699,6 @@ pub struct InfoUpdate {
     pub activity: Option<Activity>,
     /// AIR's goal snapshot (OpenSpec change `agents-air-background-work`,
     /// decision 12), taken out of `rest`: `Read(None)` clears the goal.
-    #[cfg_attr(not(test), allow(dead_code, reason = "read by the reducer from task 3.7"))]
     pub goal: AirRecord<Option<GoalSnapshot>>,
 }
 

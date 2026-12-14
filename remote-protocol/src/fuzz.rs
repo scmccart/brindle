@@ -312,8 +312,14 @@ fn encoded_objects_and_their_packers_never_panic_on_random_bytes() {
             })
             .collect();
         for frames in [
-            client::transcript_frames(rng.next() as u32, &objects),
-            client::page_frames(rng.next(), rng.next() as u32, &objects, rng.below(2) == 0),
+            client::transcript_frames(rng.next() as u32, (rng.below(2) == 0).then(|| rng.next() as u32), &objects),
+            client::page_frames(
+                rng.next(),
+                rng.next() as u32,
+                (rng.below(2) == 0).then(|| rng.next() as u32),
+                &objects,
+                rng.below(2) == 0,
+            ),
         ]
         .into_iter()
         .flatten()

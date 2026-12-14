@@ -44,7 +44,7 @@ use brindle_transcript::PAGE_BYTES;
 use super::clients::ClientToken;
 use super::sessions::{CHECKPOINT_AFTER, Life, Ownership, RestartStage};
 use crate::acp::checkpoint::{Written, WrittenChanges};
-use crate::acp::reduce::Moment;
+use crate::acp::reduce::{Moment, ThreadGone};
 use super::{CLIENT_QUEUE_HIGH, CLIENT_QUEUE_LOW, MAX_LINGER, RECONNECT_GRACE, UNUSED_LIMIT};
 use crate::pty::Foreground;
 use crate::server::event_loop::Token;
@@ -1160,35 +1160,32 @@ pub(super) fn offers_manage(protocol: u32) -> bool {
     protocol >= AGENT_PROTOCOL
 }
 
-/// Whether a connection is told the core takes `AGENT_WATCH`,
-/// `AGENT_STOP_TASK`, `AGENT_GOAL` and threads (`WELCOME`'s `background`,
-/// OpenSpec change `agents-air-background-work`, decision 14): not yet, on
-/// any protocol, until the core keeps subagents' threads, tasks and the
-/// goal (that change's group 4). Until then a client sends none of them,
-/// and one that does is refused by [`background_refusal`].
-pub(super) fn offers_background(_protocol: u32) -> bool {
-    false
+/// Whether a connection that negotiated `protocol` is told the core takes
+/// `AGENT_WATCH`, `AGENT_STOP_TASK`, `AGENT_GOAL` and threads (`WELCOME`'s
+/// `background`, OpenSpec change `agents-air-background-work`, decision
+/// 14): only on [`AGENT_PROTOCOL`] and later.
+pub(super) fn offers_background(protocol: u32) -> bool {
+    protocol >= AGENT_PROTOCOL
 }
 
-/// Why a background-work request or a `thread` is refused by a core that
-/// keeps no threads, tasks or goal yet (`agents-air-background-work`); its
-/// text is the `ERROR`'s, each true of such a core.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum BackgroundRefusal {
-    /// A watch, fetch or permission answer naming a thread.
-    Thread { session: SessionId, thread: u32 },
-    /// A stop of a task.
-    Task { session: SessionId, task: String },
-    /// A goal action.
-    Goal { session: SessionId },
+/// Why a watch or a fetch of subagent thread `thread` of `session` is
+/// refused (`agents-air-background-work`, decision 14): what
+/// [`ThreadGone`] says of it. Its text is the `ERROR`'s.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ThreadRefusal {
+    pub(super) session: SessionId,
+    pub(super) thread: u32,
+    pub(super) gone: ThreadGone,
 }
 
-impl fmt::Display for BackgroundRefusal {
+impl fmt::Display for ThreadRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Thread { session, thread } => write!(f, "session {session}: no subagent thread {thread}"),
-            Self::Task { session, task } => write!(f, "session {session}: no background task {task}"),
-            Self::Goal { session } => write!(f, "session {session}: the agent has no goal"),
+        let Self { session, thread, gone } = self;
+        match gone {
+            ThreadGone::Unknown => write!(f, "session {session}: no subagent thread {thread}"),
+            ThreadGone::Dropped => {
+                write!(f, "session {session}: subagent thread {thread}'s conversation was too long to keep")
+            }
         }
     }
 }
@@ -2101,21 +2098,19 @@ mod tests {
         assert!(!offers_usage(4, false), "a core with no ledger offers none");
         assert_eq!((1..=4).map(offers_clear).collect::<Vec<_>>(), [false, false, false, true]);
         assert_eq!((1..=4).map(offers_manage).collect::<Vec<_>>(), [false, false, false, true]);
-        // Not yet on any (`agents-air-background-work`, until its group 4).
-        assert_eq!((1..=4).map(offers_background).collect::<Vec<_>>(), [false; 4]);
+        assert_eq!((1..=4).map(offers_background).collect::<Vec<_>>(), [false, false, false, true]);
     }
 
-    /// `agents-air-background-work`: a core that keeps no threads, tasks or
-    /// goal yet refuses each with what is true of it.
+    /// `agents-air-background-work`, decision 14: a watch or fetch of a
+    /// thread with no log says why.
     #[test]
-    fn background_work_is_refused_with_what_the_core_lacks() {
+    fn a_thread_with_no_log_is_refused_with_why() {
         let cases = [
-            (BackgroundRefusal::Thread { session: 9, thread: 2 }, "session 9: no subagent thread 2"),
-            (BackgroundRefusal::Task { session: 9, task: "b1".into() }, "session 9: no background task b1"),
-            (BackgroundRefusal::Goal { session: 9 }, "session 9: the agent has no goal"),
+            (ThreadGone::Unknown, "session 9: no subagent thread 2"),
+            (ThreadGone::Dropped, "session 9: subagent thread 2's conversation was too long to keep"),
         ];
-        for (refusal, text) in cases {
-            assert_eq!(refusal.to_string(), text);
+        for (gone, text) in cases {
+            assert_eq!(ThreadRefusal { session: 9, thread: 2, gone }.to_string(), text);
         }
     }
 
