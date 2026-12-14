@@ -764,32 +764,69 @@ pub fn option_text_problem(text: &str) -> Option<OptionTextProblem> {
     }
 }
 
+/// Why one starting value, key `key` and value `value`, can't be sent: a
+/// profile's `options` entry or a `brindle agent -o` value (OpenSpec change
+/// `agents-option-flags` decision 3), so both say it the same way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptionEntryProblem {
+    /// The key is empty.
+    EmptyKey,
+    /// The key or a text value is over `MAX_STARTING_TEXT` bytes.
+    TooLong,
+    /// The key or a text value holds a control character.
+    ControlCharacter,
+}
+
+impl OptionEntryProblem {
+    /// The problem's words, after "has" ("options has an empty key").
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::EmptyKey => "an empty key",
+            Self::TooLong => "a key or value over 1 KiB",
+            Self::ControlCharacter => "a key or value holding a control character",
+        }
+    }
+}
+
+/// What is wrong with the starting value `key` = `value`: an empty key
+/// first, then a key or text value too long, then one holding a control
+/// character. `None` when it can be sent.
+pub fn check_option_entry(key: &str, value: &OptionSetting) -> Option<OptionEntryProblem> {
+    if key.is_empty() {
+        return Some(OptionEntryProblem::EmptyKey);
+    }
+    let text = match value {
+        OptionSetting::Text(text) => Some(text.as_str()),
+        OptionSetting::Flag(_) => None,
+    };
+    let problems: Vec<OptionTextProblem> =
+        std::iter::once(key).chain(text).filter_map(option_text_problem).collect();
+    if problems.contains(&OptionTextProblem::TooLong) {
+        Some(OptionEntryProblem::TooLong)
+    } else if problems.contains(&OptionTextProblem::ControlCharacter) {
+        Some(OptionEntryProblem::ControlCharacter)
+    } else {
+        None
+    }
+}
+
 /// Why profile `profile`'s `options` can't be sent (decision 10): the
 /// protocol's bounds, which the server enforces too. `None` when they
-/// can.
+/// can. Each entry is checked by [`check_option_entry`]; across entries an
+/// empty key is named first, then a length, then a control character.
 fn options_error(profile: &Profile) -> Option<String> {
     use brindle_remote_protocol::client::MAX_STARTING_OPTIONS;
     let options = &profile.options;
-    let texts = || {
-        options.iter().flat_map(|(key, value)| {
-            let text = match value {
-                OptionSetting::Text(text) => Some(text.as_str()),
-                OptionSetting::Flag(_) => None,
-            };
-            std::iter::once(key.as_str()).chain(text)
-        })
+    let problem = |wanted: OptionEntryProblem| {
+        options.iter().any(|(key, value)| check_option_entry(key, value) == Some(wanted))
     };
-    let problem = |wanted: OptionTextProblem| texts().any(|text| option_text_problem(text) == Some(wanted));
     let why = if options.len() > MAX_STARTING_OPTIONS {
         format!("options has {} entries; at most {MAX_STARTING_OPTIONS} are allowed", options.len())
-    } else if options.keys().any(String::is_empty) {
-        "options has an empty key".to_owned()
-    } else if problem(OptionTextProblem::TooLong) {
-        "options has a key or value over 1 KiB".to_owned()
-    } else if problem(OptionTextProblem::ControlCharacter) {
-        "options has a key or value holding a control character".to_owned()
     } else {
-        return None;
+        let found = [OptionEntryProblem::EmptyKey, OptionEntryProblem::TooLong, OptionEntryProblem::ControlCharacter]
+            .into_iter()
+            .find(|wanted| problem(*wanted))?;
+        format!("options has {}", found.words())
     };
     Some(format!("profile {:?}: {why}", profile.name))
 }
@@ -1916,6 +1953,30 @@ mod tests {
             }
         }
         assert_eq!(option_text_problem(""), None, "an empty key is the config's own check");
+    }
+
+    /// `agents-option-flags` 2.1: one entry's check, which the profile's
+    /// `options` and `brindle agent -o` share.
+    #[test]
+    fn one_entry_is_checked_key_first_then_length_then_control_characters() {
+        let text = |text: &str| OptionSetting::Text(text.into());
+        let long = "p".repeat(1025);
+        let cases = [
+            ("mode", text("plan"), None),
+            ("fast", OptionSetting::Flag(true), None),
+            ("mode", text(""), None),
+            ("", text("plan"), Some(OptionEntryProblem::EmptyKey)),
+            ("", text(&long), Some(OptionEntryProblem::EmptyKey)),
+            ("mode", text(&long), Some(OptionEntryProblem::TooLong)),
+            (long.as_str(), OptionSetting::Flag(false), Some(OptionEntryProblem::TooLong)),
+            ("mo\u{1b}de", text(&long), Some(OptionEntryProblem::TooLong)),
+            ("mode", text("pl\nan"), Some(OptionEntryProblem::ControlCharacter)),
+            ("mo\u{7f}de", text("plan"), Some(OptionEntryProblem::ControlCharacter)),
+        ];
+        for (key, value, problem) in cases {
+            assert_eq!(check_option_entry(key, &value), problem, "{key:?} {value:?}");
+        }
+        assert_eq!(OptionEntryProblem::TooLong.words(), "a key or value over 1 KiB");
     }
 
     /// `settings-agent-profiles` 1.2.
