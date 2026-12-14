@@ -118,10 +118,10 @@ A session SHALL hold at most 64 subagents; a later one's traffic SHALL be droppe
 - **THEN** `child-1`'s record and its log's entries are still there
 
 ### Requirement: A subagent's log is trimmed
-A subagent's log SHALL be trimmed as the main log is, within 640 KiB, its text entries holding at most 128 KiB each, streamed text past that continuing in a new entry. A log whose newest entry alone is too large for its trim SHALL be dropped, its record then saying its log is gone.
+A subagent's log SHALL be trimmed as the main log is, within 624 KiB, its text entries holding at most 128 KiB each, streamed text past that continuing in a new entry. A log whose newest entry alone is too large for its trim SHALL be dropped, its record then saying its log is gone.
 
 #### Scenario: A long subagent conversation
-- **WHEN** subagent `child-1`'s log passes 640 KiB
+- **WHEN** subagent `child-1`'s log passes 624 KiB
 - **THEN** its oldest entries are dropped until it is within its trim mark, and its newest entry is kept
 
 #### Scenario: Long streamed text

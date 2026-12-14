@@ -80,7 +80,9 @@
 //! text entries hold at most [`CHILD_ENTRY_LIMIT`], so its largest text
 //! entry ([`CHILD_LARGEST_TEXT`]) is within its mark, and a log whose
 //! newest entry of another kind alone passes the mark is dropped. At most
-//! [`MAX_CHILD_LOGS`] are kept; they, the [`MAX_CHILDREN`] records, the
+//! [`MAX_CHILD_LOGS`] are kept, each with [`CHILD_LOG_STATE`] beside it
+//! (an open output and [`CHILD_PLANS_LIMIT`] of plans); they, the
+//! [`MAX_CHILDREN`] records, the
 //! [`MAX_TASKS`] tasks, the goal and the plan files are
 //! [`CHILDREN_CHECKPOINT`].
 //! [`LARGEST_CHECKPOINT`] sums them.
@@ -481,7 +483,9 @@ pub const MAX_CHILD_LOGS: usize = 4;
 
 /// The most a subagent's log keeps, measured as the main log is: past it
 /// the oldest entries are dropped whole down to [`CHILD_LOG_TRIM_TO`].
-pub const CHILD_LOG_LIMIT: usize = 640 * 1024;
+/// The user's "about 640 KiB", less what a kept log's open output and
+/// plans take beside it ([`CHILD_LOG_STATE`]), so four fit the checkpoint.
+pub const CHILD_LOG_LIMIT: usize = 624 * 1024;
 
 /// What a subagent log's trim leaves it at, three quarters of
 /// [`CHILD_LOG_LIMIT`] as the main log's mark is of [`LOG_LIMIT`]. A log
@@ -489,7 +493,24 @@ pub const CHILD_LOG_LIMIT: usize = 640 * 1024;
 /// a failure, a compaction or a cited message near every field's bound) is
 /// dropped, so each subagent log is within [`CHILD_LOG_LIMIT`] after every
 /// step.
-pub const CHILD_LOG_TRIM_TO: usize = 480 * 1024;
+pub const CHILD_LOG_TRIM_TO: usize = 468 * 1024;
+
+/// The most outputs a subagent's log keeps open, appended to as its
+/// terminals write (Codex's subagents run commands, B11): a newer one
+/// closes the older, whose later output isn't appended.
+pub const MAX_CHILD_OPEN_OUTPUTS: usize = 1;
+
+/// The most a subagent's plans (its TodoWrite) take together, counted as
+/// the main log's are within `PLANS_LIMIT`: a plan that would pass it
+/// isn't kept, and the subagent's log says so.
+pub const CHILD_PLANS_LIMIT: usize = 16 * 1024;
+
+/// What a kept subagent log takes in a checkpoint beside its stored
+/// entries: its open output (a terminal id, a held line and a partial
+/// character, as the main log's [`MAX_OPEN_OUTPUTS`] count), its plans,
+/// and its transcript's own state (its turn, its next id and its trim).
+pub const CHILD_LOG_STATE: usize =
+    MAX_CHILD_OPEN_OUTPUTS * (MAX_TERMINAL_ID + 2 * ITEM_LIMIT + 128) + CHILD_PLANS_LIMIT + 1024;
 
 /// The most text one of a subagent's user, agent, thought or relayed
 /// entries holds: streamed text past it continues in a new entry, and a
@@ -576,10 +597,11 @@ pub const PLAN_FILES_STATE: usize = MAX_PLAN_FILES * (2 * MAX_PLAN_ID + 2 * MAX_
 
 /// What the subagents, the tasks, the goal and the plan files add to a
 /// whole checkpoint (decision 4): the kept logs, each stored at twice its
-/// measure as the main log is, every record with its state, every task,
-/// the goal, the plan files and the next thread id. The records, tasks
-/// and goal are held once, in the main transcript's state.
-pub const CHILDREN_CHECKPOINT: usize = MAX_CHILD_LOGS * 2 * CHILD_LOG_LIMIT
+/// measure as the main log is with its own state, every record with its
+/// state, every task, the goal, the plan files and the next thread id.
+/// The records, tasks and goal are held once, in the main transcript's
+/// state.
+pub const CHILDREN_CHECKPOINT: usize = MAX_CHILD_LOGS * (2 * CHILD_LOG_LIMIT + CHILD_LOG_STATE)
     + MAX_CHILDREN * CHILD_STATE
     + MAX_TASKS * TASK_RECORD
     + GOAL_RECORD
@@ -818,14 +840,15 @@ mod tests {
 
     /// The sums design decision 4 states, pinned so a change to a bound
     /// changes the design's figures with it (the user's answer to open
-    /// question 8: four logs of 640 KiB within H1's 64 MiB).
+    /// question 8: four logs of about 640 KiB within H1's 64 MiB).
     #[test]
     fn the_children_fit_the_checkpoint_headroom_the_design_states() {
         assert_eq!(CHILD_STATE, 5_248);
+        assert_eq!(CHILD_LOG_STATE, 149_632);
         assert_eq!(PLAN_FILES_STATE, 82_176);
-        assert_eq!(CHILDREN_CHECKPOINT, 6_156_992);
-        assert_eq!(LARGEST_CHECKPOINT, 66_541_185);
-        assert_eq!(MAX_CHECKPOINT_LEN - LARGEST_CHECKPOINT, 567_679);
+        assert_eq!(CHILDREN_CHECKPOINT, 6_624_448);
+        assert_eq!(LARGEST_CHECKPOINT, 67_008_641);
+        assert_eq!(MAX_CHECKPOINT_LEN - LARGEST_CHECKPOINT, 100_223);
     }
 
     /// The largest tool hint: an MCP call's two fields at their bound.
