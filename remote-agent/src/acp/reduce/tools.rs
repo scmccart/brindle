@@ -2,17 +2,18 @@ use std::collections::BTreeMap;
 
 use brindle_transcript::{
     ContentBudget, Entry, EntryId, Event, Exit, FileChange, FileOp, Location, MAX_LOCATIONS,
-    NoticeLevel, NoticeWeight, Output as ToolOutputItem, SIGNAL_RESERVE, ToolHint, ToolItem, ToolKind,
-    ToolStatus, Transcript, chunks, clean, item_pieces,
+    NoticeLevel, NoticeWeight, Output as ToolOutputItem, SIGNAL_RESERVE, Thread, ToolHint, ToolItem,
+    ToolKind, ToolStatus, Transcript, chunks, clean, item_pieces,
 };
 
 use crate::acp::forms::{
     Content, ContentKind, OutputForm, Patch, ToolCall, ToolChange, ToolDetail, ToolItemForm,
 };
-use crate::acp::limits::{FIELD_LIMIT, MAX_TERMINAL_ID};
+use crate::acp::limits::{FIELD_LIMIT, MAX_CHILD_OPEN_OUTPUTS, MAX_TERMINAL_ID};
 use crate::acp::{diff, patch, plain};
 
 use super::Step;
+use super::plans::keep_plan_file;
 use super::text::{bound, cut_at, path_text, raw_text, text_item};
 
 /// The most outputs a session still appends to (`agents-tool-content`
@@ -188,28 +189,36 @@ impl DiffMemo {
 }
 
 impl Step<'_> {
-    /// The tool entry for the agent's call id, when the log still has it.
-    pub(super) fn tool(&self, call: &str) -> Option<EntryId> {
-        let id = *self.s.process.book.tools.get(call)?;
-        self.s.transcript.entry(id).map(|_| id)
+    /// The tool entry for the agent's call id in `thread`'s log, when the
+    /// log still has it.
+    pub(super) fn tool(&self, thread: Thread, call: &str) -> Option<EntryId> {
+        let log = self.log(thread)?;
+        let id = *log.book.tools.get(call)?;
+        log.transcript.entry(id).map(|_| id)
     }
 
-    pub(super) fn tool_call(&mut self, call: ToolCall) {
+    /// A tool call in `thread`'s log (OpenSpec change
+    /// `agents-air-background-work`, decision 3).
+    pub(super) fn tool_call(&mut self, thread: Thread, call: ToolCall) {
         let id = bound(clean(&call.call));
         let title = bound(clean(&call.title));
-        let entry = match self.tool(&id) {
+        let entry = match self.tool(thread, &id) {
             // An agent may send `tool_call` again for a call it already
             // named: its fields change the entry.
             Some(entry) => {
-                self.change_tool(entry, Some(title), Some(call.kind), Some(call.status));
+                self.change_tool(thread, entry, Some(title), Some(call.kind), Some(call.status));
                 entry
             }
-            None => self.add_tool(id, title, call.kind, call.status),
+            None => self.add_tool(thread, id.clone(), title, call.kind, call.status),
         };
-        self.tool_detail(entry, call.detail);
+        if let Some(path) = &call.detail.plan_file {
+            keep_plan_file(&mut self.s.plan_files, &id, path);
+        }
+        self.tool_detail(thread, entry, call.detail);
     }
 
-    pub(super) fn tool_change(&mut self, change: ToolChange) {
+    /// A tool call's update in `thread`'s log.
+    pub(super) fn tool_change(&mut self, thread: Thread, change: ToolChange) {
         let id = bound(clean(&change.call));
         // A cleared field goes back to what a call with none has: its id
         // for a title, `other`, `pending`.
@@ -219,9 +228,9 @@ impl Step<'_> {
             .or_reset(|| id.clone());
         let kind = change.kind.or_reset(|| ToolKind::Other);
         let status = change.status.or_reset(|| ToolStatus::Pending);
-        let entry = match self.tool(&id) {
+        let entry = match self.tool(thread, &id) {
             Some(entry) => {
-                self.change_tool(entry, title, kind, status);
+                self.change_tool(thread, entry, title, kind, status);
                 entry
             }
             // An update for a call the log doesn't have adds it with the
@@ -229,28 +238,37 @@ impl Step<'_> {
             None => {
                 let title = title.unwrap_or_else(|| id.clone());
                 self.add_tool(
-                    id,
+                    thread,
+                    id.clone(),
                     title,
                     kind.unwrap_or(ToolKind::Other),
                     status.unwrap_or(ToolStatus::Pending),
                 )
             }
         };
-        self.tool_detail(entry, change.detail);
+        // ExitPlanMode's plan file (`agents-air-background-work`, decision
+        // 11), kept by call id for the plan-mode plan that follows.
+        if let Some(path) = &change.detail.plan_file {
+            keep_plan_file(&mut self.s.plan_files, &id, path);
+        }
+        self.tool_detail(thread, entry, change.detail);
     }
 
     pub(super) fn add_tool(
         &mut self,
+        thread: Thread,
         call: String,
         title: String,
         kind: ToolKind,
         status: ToolStatus,
     ) -> EntryId {
-        let entry = self.add(Entry::tool(call.clone(), title, kind, status));
+        let entry = self.add_in(thread, Entry::tool(call.clone(), title, kind, status));
         // Only an entry the log took (a faulted step adds none), so the
         // book stays the log's index (decision 2).
-        if self.s.transcript.entry(entry).is_some() {
-            self.s.process.book.tools.insert(call, entry);
+        if let Some(log) = self.log_mut(thread)
+            && log.transcript.entry(entry).is_some()
+        {
+            log.book.tools.insert(call, entry);
         }
         entry
     }
@@ -259,16 +277,18 @@ impl Step<'_> {
     /// they come (statuses can go backwards); nothing when none differ.
     fn change_tool(
         &mut self,
+        thread: Thread,
         entry: EntryId,
         title: Option<String>,
         kind: Option<ToolKind>,
         status: Option<ToolStatus>,
     ) {
-        self.change_tool_fields(entry, title, kind, status, ToolFields::default());
+        self.change_tool_fields(thread, entry, title, kind, status, ToolFields::default());
     }
 
     fn change_tool_fields(
         &mut self,
+        thread: Thread,
         entry: EntryId,
         title: Option<String>,
         kind: Option<ToolKind>,
@@ -284,11 +304,13 @@ impl Step<'_> {
             result: own_result,
             more: own_more,
             hint: own_hint,
+            backgrounded: own_backgrounded,
             ..
-        }) = self.s.transcript.entry(entry)
+        }) = self.entry_in(thread, entry)
         else {
             return;
         };
+        let backgrounded = fields.backgrounded && !own_backgrounded;
         let title = title.filter(|title| title != own_title);
         let kind = kind.filter(|kind| kind != own_kind);
         let status = status.filter(|status| status != own_status);
@@ -306,27 +328,32 @@ impl Step<'_> {
             && result.is_none()
             && more.is_none()
             && hint.is_none()
+            && !backgrounded
         {
             return;
         }
-        self.emit(Event::ToolChanged {
-            id: entry,
-            title,
-            kind,
-            status,
-            locations,
-            input,
-            result,
-            more,
-            hint,
-        });
+        self.emit_in(
+            thread,
+            Event::ToolChanged {
+                id: entry,
+                title,
+                kind,
+                status,
+                locations,
+                input,
+                result,
+                more,
+                hint,
+                backgrounded,
+            },
+        );
     }
 
     /// What a tool call carries beyond its row (`agents-tool-content`
     /// decisions 3 to 6), applied to `entry` with every bound before an
     /// event is made: its content, which replaces the entry's only when it
     /// differs; its locations and raw values; and its terminals' output.
-    pub(super) fn tool_detail(&mut self, entry: EntryId, mut detail: ToolDetail) {
+    pub(super) fn tool_detail(&mut self, thread: Thread, entry: EntryId, mut detail: ToolDetail) {
         // A terminal id past `MAX_TERMINAL_ID` is ignored: a cut one could
         // merge two terminals (`agents-event-bounds` decision 3).
         detail.outputs.retain(|form| match form {
@@ -354,7 +381,7 @@ impl Step<'_> {
             .collect();
         let mut fields = ToolFields::default();
         if let Patch::Set(items) = detail.content {
-            fields.more = self.tool_content(entry, items, &opened, detail.unreadable);
+            fields.more = self.tool_content(thread, entry, items, &opened, detail.unreadable);
         }
         fields.locations = detail.locations.value().map(|list| {
             list.iter()
@@ -370,7 +397,8 @@ impl Step<'_> {
         // AIR's hint, from a `tool_call` or an update; one without keeps it
         // (`agents-air-extensions`, decision 9).
         fields.hint = detail.hint.map(bounded_hint);
-        self.change_tool_fields(entry, None, None, None, fields);
+        fields.backgrounded = detail.backgrounded;
+        self.change_tool_fields(thread, entry, None, None, None, fields);
         for form in detail.outputs {
             match form {
                 OutputForm::Opened {
@@ -380,68 +408,79 @@ impl Step<'_> {
                 } => {
                     let command = command.map(|command| bound(clean(&command)));
                     let cwd = cwd.as_deref().map(path_text);
-                    match self.s.process.book.outputs.get(&terminal) {
+                    let Some(log) = self.log(thread) else {
+                        continue;
+                    };
+                    match log.book.outputs.get(&terminal) {
                         None => {
                             let output = ToolOutputItem {
                                 command,
                                 cwd,
                                 ..ToolOutputItem::default()
                             };
-                            self.open_output(entry, terminal, output);
+                            self.open_output(thread, entry, terminal, output);
                         }
                         Some(open) => {
                             let (entry, item) = (open.entry, open.item);
-                            self.describe_output(entry, item, cwd, command);
+                            self.describe_output(thread, entry, item, cwd, command);
                         }
                     }
                 }
                 OutputForm::Appended { terminal, bytes } => {
-                    if let Some(open) = self.output(entry, &terminal) {
+                    if let Some(open) = self.output(thread, entry, &terminal) {
                         let text = plain::feed(&mut open.filter, &bytes);
                         let (id, item) = (open.entry, open.item);
                         // In `TEXT_CHUNK` pieces, so every event fits a
                         // frame however much one delta carries; they fold
                         // as the whole text would.
                         for piece in chunks(&text).filter(|piece| !piece.is_empty()) {
-                            self.emit(Event::ToolOutput {
-                                id,
-                                item,
-                                text: piece.to_owned(),
-                                exit: None,
-                            });
+                            self.emit_in(
+                                thread,
+                                Event::ToolOutput {
+                                    id,
+                                    item,
+                                    text: piece.to_owned(),
+                                    exit: None,
+                                },
+                            );
                         }
                     }
                 }
                 OutputForm::Exited { terminal, exit } => {
-                    if self.output(entry, &terminal).is_some()
-                        && let Some(mut open) = self.s.process.book.outputs.remove(&terminal)
+                    if self.output(thread, entry, &terminal).is_some()
+                        && let Some(mut open) =
+                            self.log_mut(thread).and_then(|log| log.book.outputs.remove(&terminal))
                     {
                         let text = plain::finish(&mut open.filter);
-                        self.emit(Event::ToolOutput {
-                            id: open.entry,
-                            item: open.item,
-                            text,
-                            exit: exit.map(|exit| match exit {
-                                Exit::Code { code } => Exit::Code { code },
-                                Exit::Signal { name } => Exit::Signal {
-                                    name: cut_at(clean(&name), SIGNAL_RESERVE).0,
-                                },
-                            }),
-                        });
+                        self.emit_in(
+                            thread,
+                            Event::ToolOutput {
+                                id: open.entry,
+                                item: open.item,
+                                text,
+                                exit: exit.map(|exit| match exit {
+                                    Exit::Code { code } => Exit::Code { code },
+                                    Exit::Signal { name } => Exit::Signal {
+                                        name: cut_at(clean(&name), SIGNAL_RESERVE).0,
+                                    },
+                                }),
+                            },
+                        );
                     }
                 }
             }
         }
     }
 
-    /// The open output for `terminal`; one opens at the end of `entry`'s
-    /// content when none is (Codex's file read sends output for a terminal
-    /// nothing opened, flag 16). `None` when the entry has no room.
-    fn output(&mut self, entry: EntryId, terminal: &str) -> Option<&mut OpenOutput> {
-        if !self.s.process.book.outputs.contains_key(terminal) {
-            self.open_output(entry, terminal.to_owned(), ToolOutputItem::default());
+    /// The open output for `terminal` in `thread`'s log; one opens at the
+    /// end of `entry`'s content when none is (Codex's file read sends
+    /// output for a terminal nothing opened, flag 16). `None` when the
+    /// entry has no room.
+    fn output(&mut self, thread: Thread, entry: EntryId, terminal: &str) -> Option<&mut OpenOutput> {
+        if !self.log(thread)?.book.outputs.contains_key(terminal) {
+            self.open_output(thread, entry, terminal.to_owned(), ToolOutputItem::default());
         }
-        self.s.process.book.outputs.get_mut(terminal)
+        self.log_mut(thread)?.book.outputs.get_mut(terminal)
     }
 
     /// A terminal's description arriving after its output opened (a
@@ -450,6 +489,7 @@ impl Step<'_> {
     /// sent again with them, its text kept.
     fn describe_output(
         &mut self,
+        thread: Thread,
         entry: EntryId,
         item: u32,
         cwd: Option<String>,
@@ -458,7 +498,7 @@ impl Step<'_> {
         if cwd.is_none() && command.is_none() {
             return;
         }
-        let Some(Entry::Tool { content, .. }) = self.s.transcript.entry(entry) else {
+        let Some(Entry::Tool { content, .. }) = self.entry_in(thread, entry) else {
             return;
         };
         let last = content.len().checked_sub(1) == Some(item as usize);
@@ -478,18 +518,21 @@ impl Step<'_> {
         if !ContentBudget::holding(&content[..item as usize]).fits(&output) {
             return;
         }
-        self.emit(Event::ToolItems {
-            id: entry,
-            from: item,
-            items: vec![output],
-        });
+        self.emit_in(
+            thread,
+            Event::ToolItems {
+                id: entry,
+                from: item,
+                items: vec![output],
+            },
+        );
     }
 
     /// Appends `output` to `entry`'s content and keeps it open for
     /// `terminal`, unless it doesn't fit the call's [`ContentBudget`]
     /// beside the entry's items ([`MAX_ITEMS`], [`CALL_LIMIT`]).
-    fn open_output(&mut self, entry: EntryId, terminal: String, output: ToolOutputItem) {
-        let Some(Entry::Tool { content, .. }) = self.s.transcript.entry(entry) else {
+    fn open_output(&mut self, thread: Thread, entry: EntryId, terminal: String, output: ToolOutputItem) {
+        let Some(Entry::Tool { content, .. }) = self.entry_in(thread, entry) else {
             return;
         };
         let at = content.len();
@@ -498,12 +541,16 @@ impl Step<'_> {
             return;
         }
         let item = u32::try_from(at).unwrap_or(u32::MAX);
-        self.emit(Event::ToolItems {
-            id: entry,
-            from: item,
-            items: vec![output],
-        });
+        self.emit_in(
+            thread,
+            Event::ToolItems {
+                id: entry,
+                from: item,
+                items: vec![output],
+            },
+        );
         self.keep_open(
+            thread,
             terminal,
             OpenOutput {
                 entry,
@@ -513,12 +560,20 @@ impl Step<'_> {
         );
     }
 
-    /// Keeps an output open, closing the oldest past [`MAX_OPEN_OUTPUTS`].
-    fn keep_open(&mut self, terminal: String, open: OpenOutput) {
-        while self.s.process.book.outputs.len() >= MAX_OPEN_OUTPUTS {
-            let oldest = self
-                .s
-                .process
+    /// Keeps an output open in `thread`'s log, closing the oldest past its
+    /// bound: [`MAX_OPEN_OUTPUTS`] in the main log,
+    /// [`MAX_CHILD_OPEN_OUTPUTS`] in a subagent's
+    /// (`agents-air-background-work`, decision 4).
+    fn keep_open(&mut self, thread: Thread, terminal: String, open: OpenOutput) {
+        let most = match thread {
+            Thread::Main => MAX_OPEN_OUTPUTS,
+            Thread::Child(_) => MAX_CHILD_OPEN_OUTPUTS,
+        };
+        let Some(log) = self.log_mut(thread) else {
+            return;
+        };
+        while log.book.outputs.len() >= most {
+            let oldest = log
                 .book
                 .outputs
                 .iter()
@@ -527,9 +582,9 @@ impl Step<'_> {
             let Some(oldest) = oldest else {
                 break;
             };
-            self.s.process.book.outputs.remove(&oldest);
+            log.book.outputs.remove(&oldest);
         }
-        self.s.process.book.outputs.insert(terminal, open);
+        log.book.outputs.insert(terminal, open);
     }
 
     /// Replaces `entry`'s content with `items`, bounded, when they differ,
@@ -537,12 +592,13 @@ impl Step<'_> {
     /// [`CALL_LIMIT`]. A terminal still named keeps its output as it is.
     fn tool_content(
         &mut self,
+        thread: Thread,
         entry: EntryId,
         items: Vec<ToolItemForm>,
         opened: &BTreeMap<String, (Option<String>, Option<String>)>,
         unreadable: u32,
     ) -> Option<u32> {
-        let Some(Entry::Tool { content, title, .. }) = self.s.transcript.entry(entry) else {
+        let Some(Entry::Tool { content, title, .. }) = self.entry_in(thread, entry) else {
             return None;
         };
         let (old, title) = (content.clone(), title.clone());
@@ -564,7 +620,7 @@ impl Step<'_> {
                     // The same texts at the same item reuse the kept diff
                     // rather than diffing them again (decision 11).
                     let digest = DiffMemo::digest(&path, was.as_deref(), &new);
-                    let reused = self.s.process.book.diffs.reused(entry, at, digest, &old);
+                    let reused = self.log(thread)?.book.diffs.reused(entry, at, digest, &old);
                     let item = reused.unwrap_or_else(|| {
                         let diffed = diff::hunks(was.as_deref().unwrap_or_default(), &new);
                         ToolItem::Diff(FileChange {
@@ -589,7 +645,7 @@ impl Step<'_> {
                 // Brindle refuses is a placeholder, never an empty file.
                 ToolItemForm::Patched { path, patch } => {
                     let digest = DiffMemo::patch_digest(&path, &patch);
-                    let reused = self.s.process.book.diffs.reused(entry, at, digest, &old);
+                    let reused = self.log(thread)?.book.diffs.reused(entry, at, digest, &old);
                     let item = reused.or_else(|| {
                         patch::file_change(&patch, &path_text(&path)).ok().map(ToolItem::Diff)
                     });
@@ -613,8 +669,7 @@ impl Step<'_> {
                 }
                 ToolItemForm::Terminal { terminal } => {
                     let open = self
-                        .s
-                        .process
+                        .log(thread)?
                         .book
                         .outputs
                         .get(&terminal)
@@ -666,15 +721,14 @@ impl Step<'_> {
             kept.push(item);
         }
         let more = budget.left_out();
-        self.s.process.book.diffs.keep(entry, digests);
+        let log = self.log_mut(thread)?;
+        log.book.diffs.keep(entry, digests);
         // The outputs of this entry the new list no longer names close.
         let named: Vec<&str> = terminals
             .iter()
             .map(|(terminal, _)| terminal.as_str())
             .collect();
-        self.s
-            .process
-            .book
+        log.book
             .outputs
             .retain(|terminal, open| open.entry != entry || named.contains(&terminal.as_str()));
         let from = old
@@ -694,18 +748,22 @@ impl Step<'_> {
         }
         let mut at = from;
         for items in pieces {
-            self.emit(Event::ToolItems {
-                id: entry,
-                from: u32::try_from(at).unwrap_or(u32::MAX),
-                items: items.to_vec(),
-            });
+            self.emit_in(
+                thread,
+                Event::ToolItems {
+                    id: entry,
+                    from: u32::try_from(at).unwrap_or(u32::MAX),
+                    items: items.to_vec(),
+                },
+            );
             at += items.len();
         }
         for (terminal, item) in terminals {
-            match self.s.process.book.outputs.get_mut(&terminal) {
+            match self.log_mut(thread)?.book.outputs.get_mut(&terminal) {
                 Some(open) if open.entry == entry => open.item = item,
                 Some(_) => {}
                 None => self.keep_open(
+                    thread,
                     terminal,
                     OpenOutput {
                         entry,
@@ -716,7 +774,8 @@ impl Step<'_> {
             }
         }
         if unreadable > 0 {
-            self.notice(
+            self.notice_in(
+                thread,
                 NoticeLevel::Warning, NoticeWeight::Detail,
                 format!("{unreadable} content items of tool call {title} couldn't be read"),
             );
@@ -752,6 +811,9 @@ struct ToolFields {
     result: Option<Option<String>>,
     more: Option<u32>,
     hint: Option<ToolHint>,
+    /// AIR's backgrounded marker (`agents-air-background-work`, decision
+    /// 7): set once, never cleared.
+    backgrounded: bool,
 }
 
 /// `hint` with every text cleaned and cut: a field at [`FIELD_LIMIT`], a
@@ -770,6 +832,7 @@ pub(super) fn bounded_hint(hint: ToolHint) -> ToolHint {
             name: field(&name),
             path: path.as_deref().map(path_text),
         },
+        ToolHint::Subagent => ToolHint::Subagent,
     }
 }
 
@@ -809,12 +872,12 @@ mod tests {
             now: agent.now,
             event_limit: MAX_EVENT,
         };
-        step.tool_change(change(Patch::Keep, Patch::Keep, Patch::Keep));
-        step.tool_change(change(Patch::Clear, Patch::Clear, Patch::Clear));
+        step.tool_change(Thread::Main, change(Patch::Keep, Patch::Keep, Patch::Keep));
+        step.tool_change(Thread::Main, change(Patch::Clear, Patch::Clear, Patch::Clear));
         // Cleared again, nothing differs.
-        step.tool_change(change(Patch::Clear, Patch::Clear, Patch::Clear));
+        step.tool_change(Thread::Main, change(Patch::Clear, Patch::Clear, Patch::Clear));
         // A call the log doesn't have, cleared, is added as one with none.
-        step.tool_change(unknown);
+        step.tool_change(Thread::Main, unknown);
         let events = step.out.events;
         assert_eq!(events.len(), 2, "{events:?}");
         assert_eq!(
@@ -829,6 +892,7 @@ mod tests {
                 result: None,
                 more: None,
                 hint: None,
+                backgrounded: false,
             }
         );
         assert!(
@@ -1181,6 +1245,7 @@ mod tests {
                 result: None,
                 more: None,
                 hint: None,
+                backgrounded: false,
             }]
         );
         assert_eq!(
@@ -1237,7 +1302,11 @@ mod tests {
                 | Event::Window { .. }
                 | Event::Revised { .. }
                 | Event::Compacted { .. }
-                | Event::Suggested { .. } => None,
+                | Event::Suggested { .. }
+                | Event::Child { .. }
+                | Event::Task { .. }
+                | Event::TaskRemoved { .. }
+                | Event::Goal { .. } => None,
             })
             .collect();
         assert_eq!(

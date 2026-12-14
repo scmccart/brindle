@@ -41,6 +41,7 @@ pub(crate) fn changed(
         result: None,
         more: None,
         hint: None,
+        backgrounded: false,
     }
 }
 
@@ -354,6 +355,7 @@ pub(crate) fn compact() -> SlashCommand {
         hint: Some("<instructions>".into()),
         skill: None,
         sets: None,
+        prefix: false,
     }
 }
 

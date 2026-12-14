@@ -49,7 +49,7 @@
 //!
 //! A whole pure module (`fcis` R2, R3; `PURE_MODULES`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::time::{Duration, Instant};
 
@@ -59,18 +59,19 @@ use brindle_remote_protocol::serde_json::{Map, Value};
 use brindle_term_core::shell_integration::PathStyle;
 use brindle_transcript::{
     AgentState, Attachment, AttachmentId, Citation, Conversation, Entry, EntryId, Event, LoginMethod,
-    MAX_CITATIONS, NoticeLevel, NoticeWeight, Plan, Slot, Transcript, TurnState, chunks, clean,
+    MAX_CITATIONS, NoticeLevel, NoticeWeight, Plan, Slot, Thread, ThreadId, Transcript, TurnState,
+    chunks, clean,
 };
-use brindle_transcript::{AgentTurn, HoldReason, MAX_EVENT, MessagePhase};
+use brindle_transcript::{AgentTurn, GoalAction, HoldReason, MAX_EVENT, MessagePhase};
 use brindle_transcript::form::FieldProblem;
 
 use super::air::AgentAir;
 use super::envelope::{self, Malformed, Message, RpcError};
 use super::forms::{
-    self, Content, ContentKind, NotificationKind, OptionKey, PromptSupport, Refusal, Request,
-    RequestKind, Update,
+    self, BackgroundKind, Content, ContentKind, NotificationKind, OptionKey, PromptSupport, Refusal,
+    Request, RequestKind, Update,
 };
-use super::limits::{ENTRY_LIMIT, LOG_LIMIT, LOG_TRIM_TO, MAX_PROMPT};
+use super::limits::{CHILD_ENTRY_LIMIT, ENTRY_LIMIT, LOG_LIMIT, LOG_TRIM_TO, MAX_PROMPT};
 use super::lines::{Lines, Piece};
 use super::rpc::{Ask, Purpose, Rpc};
 use crate::agent_files::Source;
@@ -81,6 +82,7 @@ use tools::placeholder;
 pub use attach::Store;
 
 pub mod attach;
+mod children;
 mod clear;
 mod compaction;
 mod cursors;
@@ -89,6 +91,7 @@ mod manage_captures;
 mod failures;
 mod files;
 mod fork;
+mod goal;
 mod info;
 mod lifecycle;
 mod list;
@@ -102,6 +105,7 @@ mod restore;
 mod rewind;
 mod starting;
 mod suggestion;
+mod tasks;
 mod terminals;
 mod text;
 mod tools;
@@ -111,6 +115,8 @@ mod usage;
 #[cfg(test)]
 mod harness;
 
+pub(in crate::acp) use children::{Announced, Children, ThreadLog};
+pub(in crate::acp) use plans::keep_plan_file;
 pub use clear::{Clearing, Via};
 pub(in crate::acp) use cursors::{Anchors, bound as anchor_bound, weight as anchor_weight};
 #[cfg(test)]
@@ -138,6 +144,11 @@ fn muted_notice(updates: u64) -> String {
     format!("conversation continued; the agent's replay of {updates} update{plural} wasn't shown")
 }
 
+/// The notice for the first unreadable background-work update of `kind`.
+fn unread_background(kind: BackgroundKind) -> String {
+    format!("the agent sent a {} update Brindle couldn't read; it was ignored", kind.name())
+}
+
 /// The kind of text entry a run of chunks grows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunKind {
@@ -155,6 +166,25 @@ pub enum RunKind {
 pub struct Run {
     pub kind: RunKind,
     pub entry: EntryId,
+}
+
+/// One log's entry-making state, to read (OpenSpec change
+/// `agents-air-background-work`, decision 3): its transcript, its chunk
+/// run and its tool book. The main log's are the session's transcript and
+/// its agent process's run and book.
+pub(super) struct LogRef<'a> {
+    pub(super) transcript: &'a Transcript,
+    pub(super) run: Option<Run>,
+    pub(super) book: &'a ToolBook,
+}
+
+/// One log's entry-making state, to change: what the code that makes
+/// entries from chunks, tool calls, compactions and permission requests
+/// writes to, the log its thread names.
+pub(super) struct LogMut<'a> {
+    pub(super) transcript: &'a mut Transcript,
+    pub(super) run: &'a mut Option<Run>,
+    pub(super) book: &'a mut ToolBook,
 }
 
 /// A run of lines that weren't ACP messages, not yet written as a notice.
@@ -327,6 +357,25 @@ pub struct AgentSession {
     /// At most `MAX_UNPLACED_PLANS`, each within `MAX_PLAN_ID`; not
     /// checkpointed, so a restart may warn once more.
     pub(super) unplaced: BTreeSet<String>,
+    /// The background-work update kinds an unreadable one of was warned
+    /// about (OpenSpec change `agents-air-background-work`, decision 14),
+    /// so each is warned about once a session; not checkpointed, so a
+    /// restart may warn once more, as `unplaced`.
+    pub(super) unread_background: BTreeSet<BackgroundKind>,
+    /// The subagents' child sessions and logs (OpenSpec change
+    /// `agents-air-background-work`, decision 3); their records are the
+    /// main transcript's.
+    pub(super) children: Children,
+    /// The background tasks' ids in the order they ended, oldest first
+    /// (decision 7): the task a new one's room is made from.
+    pub(super) task_ends: Vec<String>,
+    /// The plan files ExitPlanMode named, by its tool call id, oldest
+    /// first (decision 11): a Markdown plan `plan-mode:<call>` with no
+    /// path takes its call's. At most [`MAX_PLAN_FILES`](crate::acp::limits::MAX_PLAN_FILES).
+    pub(super) plan_files: VecDeque<(String, String)>,
+    /// The `updatedAt` of the goal snapshot last applied, when it carried
+    /// one (decision 12): an earlier one is ignored (B12).
+    pub(super) goal_updated: Option<u64>,
     /// Whose files beside the agent the server reads (OpenSpec change
     /// `agents-usage-codex`, decision 2): from the name in each agent's
     /// `initialize` answer, read again at every start, checkpointed.
@@ -420,6 +469,11 @@ impl AgentSession {
             terminals: Terminals::default(),
             dismissed: BTreeMap::new(),
             unplaced: BTreeSet::new(),
+            unread_background: BTreeSet::new(),
+            children: Children::default(),
+            task_ends: Vec::new(),
+            plan_files: VecDeque::new(),
+            goal_updated: None,
             files_source: None,
             files_home: None,
             files_omitted: BTreeMap::new(),
@@ -488,6 +542,19 @@ impl AgentSession {
 
     pub fn transcript(&self) -> &Transcript {
         &self.transcript
+    }
+
+    /// Subagent thread `thread`'s log, which a watch pages and a thread's
+    /// fetch reads (OpenSpec change `agents-air-background-work`, decision
+    /// 14), or why there is none: no record names the thread, or its log
+    /// wasn't kept (decision 4).
+    pub fn thread_log(&self, thread: ThreadId) -> Result<&Transcript, ThreadGone> {
+        let child = self.transcript.children().iter().find(|child| child.thread == thread);
+        match (child, self.children.log(thread)) {
+            (None, _) => Err(ThreadGone::Unknown),
+            (Some(_), None) => Err(ThreadGone::Dropped),
+            (Some(_), Some(log)) => Ok(&log.transcript),
+        }
     }
 
     /// Where the session keeps attached text.
@@ -681,6 +748,14 @@ pub enum Command {
         entry: EntryId,
         option: Option<String>,
     },
+    /// `AGENT_PERMISSION` with a `thread`: the answer to a permission
+    /// request in subagent `thread`'s log, whose entry ids are its own
+    /// (OpenSpec change `agents-air-background-work`, decision 3).
+    AnswerSubagent {
+        thread: ThreadId,
+        entry: EntryId,
+        option: Option<String>,
+    },
     /// `AGENT_LOGIN`: log in with the agent's method `method`
     /// (`agents-login` decision 4).
     Login { method: String },
@@ -740,6 +815,11 @@ pub enum Command {
         conversation: String,
         title: String,
     },
+    /// `AGENT_STOP_TASK` `req`: stop background task `task` (OpenSpec
+    /// change `agents-air-background-work`, decision 8).
+    StopTask { req: RequestId, task: String },
+    /// `AGENT_GOAL` `req`: `action` the agent's goal (decision 12).
+    Goal { req: RequestId, action: GoalAction },
 }
 
 impl Command {
@@ -751,6 +831,17 @@ impl Command {
             attachments: Vec::new(),
         }
     }
+}
+
+/// Why a subagent thread has no log to watch or fetch from
+/// ([`AgentSession::thread_log`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThreadGone {
+    /// No subagent record names it: never announced, or forgotten by a
+    /// clear, a new conversation or a rewind.
+    Unknown,
+    /// Its record says its log wasn't kept (`ChildLog::Dropped`).
+    Dropped,
 }
 
 /// Why a client's command was refused; its text is the `ERROR`'s, which
@@ -889,6 +980,18 @@ pub enum Refused {
     RenameOwn,
     /// An `AGENT_ARCHIVE` or `AGENT_RENAME` while another is out.
     ListedBusy,
+    /// An `AGENT_STOP_TASK` naming a task the session doesn't hold
+    /// (`agents-air-background-work`, decision 8).
+    NoTask { task: String },
+    /// An `AGENT_STOP_TASK` of a task that had already ended, by its name.
+    TaskEnded { name: String },
+    /// An `AGENT_STOP_TASK` of a task the agent didn't mark stoppable, by
+    /// its name.
+    TaskNotStoppable { name: String },
+    /// An `AGENT_GOAL` while the agent holds no goal (decision 12).
+    NoGoal,
+    /// An `AGENT_GOAL` of an action the agent didn't advertise.
+    GoalActionNotOffered { action: GoalAction },
 }
 
 impl fmt::Display for Refused {
@@ -991,6 +1094,13 @@ impl fmt::Display for Refused {
             Self::ListedBusy => {
                 f.write_str("an earlier archive or rename of a conversation hasn't been answered yet")
             }
+            Self::NoTask { task } => write!(f, "no background task {task}"),
+            Self::TaskEnded { name } => write!(f, "\"{name}\" had already ended"),
+            Self::TaskNotStoppable { name } => write!(f, "the agent can't stop \"{name}\""),
+            Self::NoGoal => f.write_str("the agent has no goal"),
+            Self::GoalActionNotOffered { action } => {
+                write!(f, "the agent doesn't take a goal {}", action.name())
+            }
         }
     }
 }
@@ -1058,6 +1168,10 @@ impl Moment {
 pub struct Output {
     /// Already applied to the session's transcript.
     pub events: Vec<Event>,
+    /// Already applied to a subagent's log, each with its thread (OpenSpec
+    /// change `agents-air-background-work`, decision 3), for the thread's
+    /// watchers.
+    pub threads: Vec<(ThreadId, Event)>,
     pub stdin: Vec<u8>,
     /// The answer to a client's command or an [`Input::Restart`]; `None`
     /// for other inputs and for a cancel, which is never refused here.
@@ -1106,13 +1220,14 @@ pub enum Settled {
 }
 
 impl Output {
-    /// This output and then `later`'s, as one: the events, stdin,
+    /// This output and then `later`'s, as one: the events, thread events, stdin,
     /// terminal operations, usage reports and managed answers appended, the later reply, wake, list answer and read (the earlier
     /// reply, list answer and read when the later has none), the
     /// checkpoint by [`Moment::wins`], and a hang-up from either.
     pub fn then(self, later: Output) -> Output {
         let Output {
             events,
+            threads,
             stdin,
             reply,
             checkpoint,
@@ -1126,6 +1241,7 @@ impl Output {
         } = later;
         let mut both = self;
         both.events.extend(events);
+        both.threads.extend(threads);
         both.stdin.extend(stdin);
         both.terminals.extend(terminals);
         both.usage.extend(usage);
@@ -1219,6 +1335,7 @@ impl Step<'_> {
             self.fail(&reason);
         }
         self.trim();
+        self.trim_children();
         self.out.wake = self.s.process.bad.map(|bad| bad.last + BAD_RUN_QUIET);
         self.out
     }
@@ -1230,6 +1347,13 @@ impl Step<'_> {
     /// `acp::limits` rule one out: I1) isn't applied, and fails the
     /// session saying what it was (`agents-event-bounds` decision 4).
     fn emit(&mut self, event: Event) {
+        self.emit_in(Thread::Main, event);
+    }
+
+    /// [`Step::emit`] to the log `thread` names (OpenSpec change
+    /// `agents-air-background-work`, decision 3): a subagent's event goes
+    /// out with its thread. One for a log not kept is dropped.
+    fn emit_in(&mut self, thread: Thread, event: Event) {
         if self.fault.is_some() {
             return;
         }
@@ -1238,8 +1362,14 @@ impl Step<'_> {
             self.fault = Some(oversized(&event, len, self.event_limit));
             return;
         }
-        match self.s.transcript.apply(&event) {
-            Ok(()) => self.out.events.push(event),
+        let Some(log) = self.log_mut(thread) else {
+            return;
+        };
+        match log.transcript.apply(&event) {
+            Ok(()) => match thread {
+                Thread::Main => self.out.events.push(event),
+                Thread::Child(child) => self.out.threads.push((child, event)),
+            },
             Err(error) => self.fault = Some(error.to_string()),
         }
     }
@@ -1248,39 +1378,106 @@ impl Step<'_> {
         self.out.checkpoint = Moment::wins(self.out.checkpoint, Some(moment));
     }
 
+    // --- the logs ---------------------------------------------------------
+
+    /// The log `thread` names, to read: the main one, or a subagent's while
+    /// it is kept (`agents-air-background-work`, decision 3).
+    fn log(&self, thread: Thread) -> Option<LogRef<'_>> {
+        match thread {
+            Thread::Main => Some(LogRef {
+                transcript: &self.s.transcript,
+                run: self.s.process.run,
+                book: &self.s.process.book,
+            }),
+            Thread::Child(child) => self.s.children.log(child).map(|log| LogRef {
+                transcript: &log.transcript,
+                run: log.run,
+                book: &log.book,
+            }),
+        }
+    }
+
+    /// The log `thread` names, to change.
+    fn log_mut(&mut self, thread: Thread) -> Option<LogMut<'_>> {
+        match thread {
+            Thread::Main => Some(LogMut {
+                transcript: &mut self.s.transcript,
+                run: &mut self.s.process.run,
+                book: &mut self.s.process.book,
+            }),
+            Thread::Child(child) => self.s.children.log_mut(child).map(|log| LogMut {
+                transcript: &mut log.transcript,
+                run: &mut log.run,
+                book: &mut log.book,
+            }),
+        }
+    }
+
+    /// The entry `id` of `thread`'s log, when it holds it.
+    fn entry_in(&self, thread: Thread, id: EntryId) -> Option<&Entry> {
+        self.log(thread)?.transcript.entry(id)
+    }
+
+    /// The id `thread`'s log gives its next entry; the main log's for a
+    /// log not kept, whose events are dropped.
+    fn next_id_in(&self, thread: Thread) -> EntryId {
+        self.log(thread).map_or_else(|| self.s.transcript.next_id(), |log| log.transcript.next_id())
+    }
+
+    /// Sets `thread`'s chunk run.
+    fn set_run(&mut self, thread: Thread, run: Option<Run>) {
+        if let Some(log) = self.log_mut(thread) {
+            *log.run = run;
+        }
+    }
+
     /// Adds an entry that isn't text, ending the chunk run.
     fn add(&mut self, entry: Entry) -> EntryId {
-        let id = self.s.transcript.next_id();
-        self.s.process.run = None;
-        self.emit(Event::Added { id, entry });
+        self.add_in(Thread::Main, entry)
+    }
+
+    /// [`Step::add`] to `thread`'s log.
+    fn add_in(&mut self, thread: Thread, entry: Entry) -> EntryId {
+        let id = self.next_id_in(thread);
+        self.set_run(thread, None);
+        self.emit_in(thread, Event::Added { id, entry });
         id
     }
 
-    /// Streams `text` into the chunk run of `kind` (`agents-event-bounds`
-    /// decision 2, A-1): appended to the run's entry while it holds less
-    /// than [`ENTRY_LIMIT`], and continued past it in a new entry of the
-    /// same kind, cut at the last line break in the room when there is
-    /// one, else at a character boundary. With no run of `kind`, it starts
-    /// one, even for no text. So no entry outgrows a trim's low mark, and
-    /// the log stays within [`LOG_LIMIT`] however long a reply.
+    /// [`Step::text_run_in`] the main log.
+    #[cfg(test)]
+    fn text_run(&mut self, kind: RunKind, phase: Option<MessagePhase>, text: &str) {
+        self.text_run_in(Thread::Main, kind, phase, text);
+    }
+
+    /// Streams `text` into the chunk run of `kind` in `thread`'s log
+    /// (`agents-event-bounds` decision 2, A-1): appended to the run's
+    /// entry while it holds less than its log's entry limit
+    /// ([`ENTRY_LIMIT`] in the main log, `CHILD_ENTRY_LIMIT` in a
+    /// subagent's: `agents-air-background-work`, decision 4), and
+    /// continued past it in a new entry of the same kind, cut at the last
+    /// line break in the room when there is one, else at a character
+    /// boundary. With no run of `kind`, it starts one, even for no text. So
+    /// no entry outgrows a trim's low mark, and the log stays within
+    /// [`LOG_LIMIT`] however long a reply.
     ///
     /// An agent run continues only in its entry's phase: text of another
     /// phase, or none after a phase, starts a new entry in its own
     /// (`agents-air-codex`, decision 3). The phase is read from the entry
     /// in the log, so the run and the checkpoint carry none. Every other
     /// kind passes `None`.
-    fn text_run(&mut self, kind: RunKind, phase: Option<MessagePhase>, text: &str) {
+    fn text_run_in(&mut self, thread: Thread, kind: RunKind, phase: Option<MessagePhase>, text: &str) {
+        let limit = entry_limit(thread);
         let mut rest = text;
         loop {
             let open = self
-                .s
-                .process
-                .run
+                .log(thread)
+                .and_then(|log| log.run)
                 .filter(|run| run.kind == kind)
                 // A run at an entry without text (a bug) appends to it
                 // anyway, so the fold refuses it and the handling fails.
                 .and_then(|run| {
-                    let entry = self.s.transcript.entry(run.entry)?;
+                    let entry = self.entry_in(thread, run.entry)?;
                     (entry.phase() == phase).then(|| (run.entry, text_len(entry).unwrap_or(0)))
                 });
             match open {
@@ -1288,25 +1485,28 @@ impl Step<'_> {
                     if rest.is_empty() {
                         return;
                     }
-                    let (now, later) = within_room(rest, ENTRY_LIMIT.saturating_sub(held));
+                    let (now, later) = within_room(rest, limit.saturating_sub(held));
                     for piece in chunks(now).filter(|piece| !piece.is_empty()) {
-                        self.emit(Event::Appended {
-                            id: entry,
-                            text: piece.to_owned(),
-                        });
+                        self.emit_in(
+                            thread,
+                            Event::Appended {
+                                id: entry,
+                                text: piece.to_owned(),
+                            },
+                        );
                     }
                     rest = later;
                     if !rest.is_empty() {
                         // Full: the rest goes in a new entry.
-                        self.s.process.run = None;
+                        self.set_run(thread, None);
                     }
                 }
                 None => {
                     // `rest` shrinks each time round unless it is empty,
                     // when this is the last, so the loop ends whatever
                     // `emit` did.
-                    let (now, later) = within_room(rest, ENTRY_LIMIT);
-                    self.new_text_entry(kind, phase, now);
+                    let (now, later) = within_room(rest, limit);
+                    self.new_text_entry_with(thread, kind, phase, now, Vec::new());
                     rest = later;
                     if rest.is_empty() {
                         return;
@@ -1327,12 +1527,6 @@ impl Step<'_> {
         id
     }
 
-    /// A new text entry of `kind` holding `text`, an agent message's in
-    /// `phase`, split into `Appended`s, made the chunk run.
-    fn new_text_entry(&mut self, kind: RunKind, phase: Option<MessagePhase>, text: &str) {
-        self.new_text_entry_with(kind, phase, text, Vec::new());
-    }
-
     /// A prompt's user entry, with its attachments (OpenSpec change
     /// `agents-prompt-context`): one entry, since a prompt is at most
     /// [`MAX_PROMPT`], within [`ENTRY_LIMIT`]. Returns its id.
@@ -1340,20 +1534,23 @@ impl Step<'_> {
         const _: () = assert!(MAX_PROMPT <= ENTRY_LIMIT);
         let id = self.s.transcript.next_id();
         self.s.process.run = None;
-        self.new_text_entry_with(RunKind::User, None, text, attachments);
+        self.new_text_entry_with(Thread::Main, RunKind::User, None, text, attachments);
         id
     }
 
-    /// [`Step::new_text_entry`] with a user entry's attachments, which any
-    /// other kind leaves out.
+    /// A new text entry of `kind` in `thread`'s log holding `text`, an
+    /// agent message's in `phase`, split into `Appended`s, made the chunk
+    /// run; a user entry with its attachments, which any other kind leaves
+    /// out.
     fn new_text_entry_with(
         &mut self,
+        thread: Thread,
         kind: RunKind,
         phase: Option<MessagePhase>,
         text: &str,
         attachments: Vec<Attachment>,
     ) {
-        let id = self.s.transcript.next_id();
+        let id = self.next_id_in(thread);
         let mut pieces = chunks(text);
         let first = pieces.next().unwrap_or_default().to_owned();
         let entry = match kind {
@@ -1366,22 +1563,33 @@ impl Step<'_> {
             RunKind::Thought => Entry::Thought { text: first },
             RunKind::Relayed => Entry::Relayed { text: first },
         };
-        self.emit(Event::Added { id, entry });
+        self.emit_in(thread, Event::Added { id, entry });
         for piece in pieces {
-            self.emit(Event::Appended {
-                id,
-                text: piece.to_owned(),
-            });
+            self.emit_in(
+                thread,
+                Event::Appended {
+                    id,
+                    text: piece.to_owned(),
+                },
+            );
         }
-        self.s.process.run = Some(Run { kind, entry: id });
+        self.set_run(thread, Some(Run { kind, entry: id }));
     }
 
     fn notice(&mut self, level: NoticeLevel, weight: NoticeWeight, text: String) {
-        self.add(Entry::Notice {
-            level,
-            weight,
-            text: bound(text),
-        });
+        self.notice_in(Thread::Main, level, weight, text);
+    }
+
+    /// [`Step::notice`] in `thread`'s log.
+    fn notice_in(&mut self, thread: Thread, level: NoticeLevel, weight: NoticeWeight, text: String) {
+        self.add_in(
+            thread,
+            Entry::Notice {
+                level,
+                weight,
+                text: bound(text),
+            },
+        );
     }
 
     fn turn(&mut self, state: TurnState) {
@@ -1789,9 +1997,10 @@ impl Step<'_> {
         }
     }
 
-    fn update(&mut self, update: forms::SessionUpdate) {
-        // Only the conversation's own updates count once it is known.
-        let own = match &self.s.phase {
+    /// The ACP session of the conversation, once known: the one whose
+    /// updates are the log's own.
+    fn conversation_id(&self) -> Option<&str> {
+        match &self.s.phase {
             Phase::Ready { session: id }
             | Phase::Applying { session: id, .. }
             | Phase::Resuming {
@@ -1799,7 +2008,7 @@ impl Step<'_> {
             }
             | Phase::Loading {
                 conversation: id, ..
-            } => *id == update.session_id,
+            } => Some(id),
             Phase::Spawning { .. }
             | Phase::Initializing { .. }
             | Phase::Creating { .. }
@@ -1810,8 +2019,27 @@ impl Step<'_> {
             | Phase::Refused
             | Phase::Broken
             | Phase::Exited
-            | Phase::Lost => true,
-        };
+            | Phase::Lost => None,
+        }
+    }
+
+    fn update(&mut self, update: forms::SessionUpdate) {
+        // Only the conversation's own updates count once it is known; the
+        // root's are taken as its own first, so no announced id can claim
+        // them (`agents-air-background-work`, decision 3).
+        let root = self.conversation_id();
+        let own = root.is_none_or(|id| id == update.session_id);
+        if root != Some(update.session_id.as_str()) {
+            // An announced subagent's go to its log; a muted replay's
+            // subagent's are counted.
+            if let Some(child) = self.child_of(&update.session_id) {
+                return self.child_update(child, update.update);
+            }
+            if self.s.children.muted.contains(&update.session_id) {
+                self.mute();
+                return;
+            }
+        }
         if !own {
             return;
         }
@@ -1850,9 +2078,21 @@ impl Step<'_> {
             | Update::Compaction(_)
             | Update::CompactionChunk { .. }
             | Update::Suggested { .. }
+            | Update::SubagentSpawned(_)
+            | Update::SubagentState { .. }
+            | Update::TaskSpawned(_)
+            | Update::TaskProgress(_)
+            | Update::TaskState { .. }
+            | Update::Unreadable { .. }
             | Update::Ignored { .. }) => update,
         };
         if self.mute() {
+            // A muted replay's subagent adds no record: the kept log holds
+            // the live ones, under other ids (`agents-air-background-work`,
+            // decision 14). Its traffic is counted.
+            if let Update::SubagentSpawned(form) = update {
+                self.mute_child(form.child);
+            }
             return;
         }
         match update {
@@ -1863,23 +2103,33 @@ impl Step<'_> {
                 // While a prompt Brindle sent runs, user-side text is the
                 // agent's; in a replay it is the person's (decision 1).
                 let kind = if self.relaying() { RunKind::Relayed } else { RunKind::User };
-                self.chunk(kind, None, content);
+                self.chunk(Thread::Main, kind, None, content);
                 self.identify(kind, message);
             }
             Update::AgentChunk { content, phase, message } => {
-                self.chunk(RunKind::Agent, phase, content);
+                self.chunk(Thread::Main, RunKind::Agent, phase, content);
                 self.identify(RunKind::Agent, message);
             }
             Update::ThoughtChunk { content, message } => {
-                self.chunk(RunKind::Thought, None, content);
+                self.chunk(Thread::Main, RunKind::Thought, None, content);
                 self.identify(RunKind::Thought, message);
             }
             Update::Cursor(cursor) => self.cursor(cursor),
-            Update::ToolCall(call) => self.tool_call(call),
-            Update::ToolChanged(change) => self.tool_change(change),
-            Update::Compaction(form) => self.compaction(form),
-            Update::CompactionChunk { compaction, content } => self.compaction_chunk(&compaction, content),
+            Update::ToolCall(call) => self.tool_call(Thread::Main, call),
+            Update::ToolChanged(change) => self.tool_change(Thread::Main, change),
+            Update::Compaction(form) => self.compaction(Thread::Main, form),
+            Update::CompactionChunk { compaction, content } => {
+                self.compaction_chunk(Thread::Main, &compaction, content)
+            }
             Update::Suggested { text, from } => self.suggested(text, from),
+            // Said once a session per kind (`agents-air-background-work`,
+            // decision 14), never a failure.
+            Update::Unreadable { kind } => self.unreadable(kind),
+            Update::SubagentSpawned(form) => self.subagent_spawned(Thread::Main, form),
+            Update::SubagentState { child, end } => self.subagent_state(&child, end),
+            Update::TaskSpawned(form) => self.task_spawned(Thread::Main, form),
+            Update::TaskProgress(form) => self.task_progress(form),
+            Update::TaskState { id, state, summary } => self.task_state(&id, state, summary),
             // Applied above.
             Update::SessionInfo(_)
             | Update::Commands { .. }
@@ -1898,38 +2148,42 @@ impl Step<'_> {
     /// text does (`agents-air-codex`, decision 3).
     fn cite(
         &mut self,
+        thread: Thread,
         phase: Option<MessagePhase>,
         uri: String,
         name: String,
         title: Option<String>,
         description: Option<String>,
     ) {
-        let open = self.s.process.run.filter(|run| run.kind == RunKind::Agent).and_then(|run| {
-            let entry = self.s.transcript.entry(run.entry)?;
+        let open = self.log(thread).and_then(|log| log.run).filter(|run| run.kind == RunKind::Agent).and_then(|run| {
+            let entry = self.entry_in(thread, run.entry)?;
             (entry.phase() == phase).then(|| (run.entry, text_len(entry).unwrap_or(0), entry.citations().len()))
         });
         let (id, at) = match open {
             Some((_, _, cited)) if cited >= MAX_CITATIONS => {
                 let words = if name.is_empty() { uri } else { name };
-                return self.text_run(RunKind::Agent, phase, &words);
+                return self.text_run_in(thread, RunKind::Agent, phase, &words);
             }
             Some((id, at, _)) => (id, at),
             None => {
-                let id = self.s.transcript.next_id();
-                self.new_text_entry(RunKind::Agent, phase, "");
+                let id = self.next_id_in(thread);
+                self.new_text_entry_with(thread, RunKind::Agent, phase, "", Vec::new());
                 (id, 0)
             }
         };
-        self.emit(Event::Cited {
-            id,
-            citation: Citation {
-                at: at as u64,
-                uri,
-                name,
-                title,
-                description,
+        self.emit_in(
+            thread,
+            Event::Cited {
+                id,
+                citation: Citation {
+                    at: at as u64,
+                    uri,
+                    name,
+                    title,
+                    description,
+                },
             },
-        });
+        );
     }
 
     /// Whether a turn Brindle sent runs on a ready session: a user chunk
@@ -1938,21 +2192,21 @@ impl Step<'_> {
         matches!(self.s.phase, Phase::Ready { .. }) && self.running()
     }
 
-    /// A chunk of `kind`, an agent message's in `phase` (`None` for every
-    /// other kind).
-    fn chunk(&mut self, kind: RunKind, phase: Option<MessagePhase>, content: Content) {
+    /// A chunk of `kind` in `thread`'s log, an agent message's in `phase`
+    /// (`None` for every other kind).
+    fn chunk(&mut self, thread: Thread, kind: RunKind, phase: Option<MessagePhase>, content: Content) {
         let text = match content {
             Content::Text(text) => clean(&text),
             Content::Other(kind) => placeholder(kind).to_owned(),
             Content::Link { uri, name, title, description } => match kind {
-                RunKind::Agent => return self.cite(phase, uri, name, title, description),
+                RunKind::Agent => return self.cite(thread, phase, uri, name, title, description),
                 RunKind::User | RunKind::Thought | RunKind::Relayed => placeholder(ContentKind::ResourceLink).to_owned(),
             },
         };
         if text.is_empty() {
             return;
         }
-        self.text_run(kind, phase, &text);
+        self.text_run_in(thread, kind, phase, &text);
     }
 
     // --- answers to the core's requests ---------------------------------
@@ -1978,6 +2232,8 @@ impl Step<'_> {
             Purpose::Fork { req } => self.forked(req, result),
             Purpose::Archive { req } => self.archive_answered(req, result),
             Purpose::Rename { req } => self.rename_answered(req, result),
+            Purpose::StopTask { req, name } => self.task_stopped(req, &name, result),
+            Purpose::Goal { req, action } => self.goal_answered(req, action, result),
         }
     }
 
@@ -1993,6 +2249,7 @@ impl Step<'_> {
                 return;
             }
             Command::Answer { entry, option } => self.answer(entry, option),
+            Command::AnswerSubagent { thread, entry, option } => self.answer_subagent(thread, entry, option),
             Command::Login { method } => self.login(method),
             Command::List { req, cursor, archived } => self.list(req, cursor, archived),
             Command::Choose {
@@ -2017,6 +2274,8 @@ impl Step<'_> {
                 conversation,
                 title,
             } => self.rename(req, &conversation, &title),
+            Command::StopTask { req, task } => self.stop_task(req, &task),
+            Command::Goal { req, action } => self.goal_action(req, action),
         };
         self.out.reply = Some(reply);
     }
@@ -2059,7 +2318,11 @@ impl Step<'_> {
             | Event::Window { .. }
             | Event::Revised { .. }
             | Event::Compacted { .. }
-            | Event::Suggested { .. } => return,
+            | Event::Suggested { .. }
+            | Event::Child { .. }
+            | Event::Task { .. }
+            | Event::TaskRemoved { .. }
+            | Event::Goal { .. } => return,
         };
         self.out.events.push(event);
         self.s.process.book.forget_through(through);
@@ -2166,7 +2429,11 @@ fn oversized(event: &Event, len: usize, limit: usize) -> String {
         | Event::Options { .. }
         | Event::Plan { .. }
         | Event::PlanAppended { .. }
-        | Event::PlanRemoved { .. } => None,
+        | Event::PlanRemoved { .. }
+        | Event::Child { .. }
+        | Event::Task { .. }
+        | Event::TaskRemoved { .. }
+        | Event::Goal { .. } => None,
     };
     let rest = format!("is {len} bytes; one transcript event may be at most {limit}");
     match entry {
@@ -2176,6 +2443,17 @@ fn oversized(event: &Event, len: usize, limit: usize) -> String {
             format!("{article} {kind}{entry_kind} event for entry {id} {rest}")
         }
         None => format!("the session's {kind} event {rest}"),
+    }
+}
+
+/// The most text one text entry of `thread`'s log holds: [`ENTRY_LIMIT`]
+/// in the main log, [`CHILD_ENTRY_LIMIT`] in a subagent's, so a subagent
+/// log's trim reaches its mark (OpenSpec change
+/// `agents-air-background-work`, decision 4).
+fn entry_limit(thread: Thread) -> usize {
+    match thread {
+        Thread::Main => ENTRY_LIMIT,
+        Thread::Child(_) => CHILD_ENTRY_LIMIT,
     }
 }
 
@@ -3273,17 +3551,34 @@ mod tests {
                     Some(_) => skipped.push(id),
                     None => {
                         let wire = Id::parse(&id).expect("an id");
-                        let entry = *agent
+                        let main = agent
                             .s
                             .rpc()
                             .waiting()
                             .iter()
                             .find(|(_, waiting)| waiting.id == wire)
-                            .expect("a waiting request")
-                            .0;
-                        let Some(Entry::Permission { options, .. }) =
-                            agent.s.transcript.entry(entry)
-                        else {
+                            .map(|(entry, _)| (None, *entry));
+                        // Or one in a subagent's log (`agents-air-background-work`).
+                        let (thread, entry) = main
+                            .or_else(|| {
+                                agent
+                                    .s
+                                    .rpc()
+                                    .children_waiting()
+                                    .iter()
+                                    .find(|(_, held)| **held == wire)
+                                    .map(|((thread, entry), _)| (Some(*thread), *entry))
+                            })
+                            .expect("a waiting request");
+                        let held = match thread {
+                            None => agent.s.transcript.entry(entry),
+                            Some(thread) => agent
+                                .s
+                                .children
+                                .log(thread)
+                                .and_then(|log| log.transcript.entry(entry)),
+                        };
+                        let Some(Entry::Permission { options, .. }) = held else {
                             panic!("no permission entry");
                         };
                         let captured = sent["result"]["outcome"]["optionId"]
@@ -3300,9 +3595,16 @@ mod tests {
                             .expect("a kind")
                             .id
                             .clone();
-                        let out = agent.cmd(Command::Answer {
-                            entry,
-                            option: Some(chosen),
+                        let out = agent.cmd(match thread {
+                            None => Command::Answer {
+                                entry,
+                                option: Some(chosen),
+                            },
+                            Some(thread) => Command::AnswerSubagent {
+                                thread,
+                                entry,
+                                option: Some(chosen),
+                            },
                         });
                         assert_eq!(out.reply, Some(Ok(())));
                         assert_eq!(
@@ -3492,6 +3794,266 @@ mod tests {
                     .filter(|item| matches!(item, ToolItem::Diff(change) if !change.hunks.is_empty()))
                     .count();
                 assert!(diffs > 0, "{name}");
+            }
+        }
+    }
+
+    /// `agents-air-background-work` captures B1–B13, with its declaration
+    /// (`--declare background`). B7, `…-subagent-load`, starts from
+    /// `session/load` and is replayed by
+    /// `the_background_work_load_capture_replays`.
+    const BACKGROUND_CAPTURES: [(&str, &[u8]); 16] = [
+        ("antigravity-1.5.27-air-background-bash", include_bytes!("../../../tests/fixtures/acp/antigravity-1.5.27-air-background-bash.log")),
+        ("antigravity-1.5.27-air-background-suggestion", include_bytes!("../../../tests/fixtures/acp/antigravity-1.5.27-air-background-suggestion.log")),
+        ("claude-agent-acp-0.117.1-air-bg-bash", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-bg-bash.log")),
+        ("claude-agent-acp-0.117.1-air-bg-stop", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-bg-stop.log")),
+        ("claude-agent-acp-0.117.1-air-forked-skill", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-forked-skill.log")),
+        ("claude-agent-acp-0.117.1-air-goal", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-goal.log")),
+        ("claude-agent-acp-0.117.1-air-subagent-background", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-subagent-background.log")),
+        ("claude-agent-acp-0.117.1-air-subagent-cancel", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-subagent-cancel.log")),
+        ("claude-agent-acp-0.117.1-air-subagent-child", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-subagent-child.log")),
+        ("claude-agent-acp-0.117.1-air-subagent-parallel", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-subagent-parallel.log")),
+        ("claude-agent-acp-0.117.1-air-subagent", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-subagent.log")),
+        ("codex-acp-2.14.0-air-bg-terminal", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-air-bg-terminal.log")),
+        ("codex-acp-2.14.0-air-goal-codex", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-air-goal-codex.log")),
+        ("codex-acp-2.14.0-air-subagent-codex", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-air-subagent-codex.log")),
+        ("copilot-1.0.124-air-background-bash", include_bytes!("../../../tests/fixtures/acp/copilot-1.0.124-air-background-bash.log")),
+        ("copilot-1.0.124-air-background-suggestion", include_bytes!("../../../tests/fixtures/acp/copilot-1.0.124-air-background-suggestion.log")),
+    ];
+
+    /// `agents-air-background-work` task 1.2: every background-work capture
+    /// replays with no fault, a ready session and its last turn ended.
+    #[test]
+    fn every_other_agents_air_capture_replays_with_background_work() {
+        for (name, log) in BACKGROUND_CAPTURES {
+            let agent = air_replay(log);
+            assert!(matches!(agent.s.phase(), Phase::Ready { .. }), "{name}: {:?}", agent.s.phase());
+            // B12's resume runs a Codex turn of its own, with a permission
+            // request, after the prompt's turn ended: the turn reads idle.
+            let ended = matches!(agent.turn_state(), TurnState::Ended { .. });
+            let idle = name.ends_with("goal-codex") && matches!(agent.turn_state(), TurnState::Idle);
+            assert!(ended || idle, "{name}: {:?}", agent.turn_state());
+            let failed = agent.entries().iter().any(|entry| matches!(entry, Entry::Failure(_)));
+            assert!(!failed, "{name}");
+        }
+    }
+
+    /// `agents-air-background-work` task 3.7, over captures B9 and B12:
+    /// Claude's goal is held `active` with its advertised `clear` until
+    /// `clear` sends `null`; Codex's `complete` after the resumed turn
+    /// stays, the older `active` that follows ignored, until its `null`.
+    #[test]
+    fn the_goal_captures_hold_the_goal_until_cleared_and_ignore_an_older_snapshot() {
+        use brindle_transcript::{GoalAction, GoalStatus};
+        let log = |name: &str| {
+            BACKGROUND_CAPTURES.iter().find(|(capture, _)| *capture == name).expect("a capture").1
+        };
+        let snapshot = |line: &Value| update_in(line)["_meta"]["jetbrains"]["air"]["goal"]["status"].is_string();
+        let claude = log("claude-agent-acp-0.117.1-air-goal");
+        let agent = air_replay(&upto(claude, 0, snapshot));
+        let goal = agent.s.transcript().goal().cloned().expect("Claude's goal");
+        assert_eq!((goal.status, goal.actions), (GoalStatus::Active, vec![GoalAction::Clear]));
+        assert_eq!(goal.objective, "Make notes.txt list three fruits");
+        assert_eq!(air_replay(claude).s.transcript().goal(), None);
+        let codex = log("codex-acp-2.14.0-air-goal-codex");
+        let agent = air_replay(&upto(codex, 5, snapshot));
+        let goal = agent.s.transcript().goal().cloned().expect("Codex's goal");
+        assert_eq!((goal.status, goal.tokens, goal.seconds), (GoalStatus::Complete, Some(8133), Some(24)));
+        assert_eq!(goal.actions, GoalAction::ALL);
+        assert_eq!(air_replay(codex).s.transcript().goal(), None);
+    }
+
+    /// `agents-air-background-work` tasks 2.2 and 2.3: an unreadable
+    /// background-work update is ignored with one notice per kind, never a
+    /// bad line, and the readable ones change nothing until group 3.
+    #[test]
+    fn an_unreadable_background_update_is_noticed_once_per_kind() {
+        let said = |kind: &str| format!("the agent sent a {kind} update Brindle couldn't read; it was ignored");
+        let mut agent = Agent::ready();
+        let before = agent.entries().len();
+        for _ in 0..3 {
+            agent.feed(&update(json!({"sessionUpdate": "subagent_spawned", "name": "n", "task": "t"})));
+            agent.feed(&update(json!({"sessionUpdate": "async_task_state_update", "asyncTaskId": "b1", "state": "exploded"})));
+        }
+        assert_eq!(agent.notices(), [said("subagent_spawned"), said("async_task_state_update")]);
+        agent.feed(&update(json!({"sessionUpdate": "async_task_progress"})));
+        assert_eq!(agent.notices().len(), 3);
+        assert_eq!(agent.notices()[2], said("async_task_progress"));
+        agent.feed(&update(json!({"sessionUpdate": "subagent_spawned", "subagentSessionId": "c1", "name": "n", "task": "t"})));
+        agent.feed(&update(json!({"sessionUpdate": "async_task_spawned", "asyncTaskId": "b1", "name": "n", "taskType": "shell"})));
+        assert_eq!(agent.entries().len(), before + 3);
+        assert!(matches!(agent.s.phase(), Phase::Ready { .. }));
+    }
+
+    /// Capture B7 (`agents-air-background-work`): `session/load` of B3's
+    /// conversation replays with no fault, its session ready. The root's
+    /// updates are fed as the continued session's; the replayed child's,
+    /// under its made-up id, as they came.
+    #[test]
+    fn the_background_work_load_capture_replays() {
+        let log: &[u8] = include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-subagent-load.log");
+        let root = log
+            .split(|b| *b == b'\n')
+            .filter_map(|line| line.strip_prefix(b"c>a\t"))
+            .filter_map(|body| serde_json::from_slice::<Value>(body).ok())
+            .find(|sent| sent["method"] == "session/load")
+            .and_then(|sent| sent["params"]["sessionId"].as_str().map(str::to_owned))
+            .expect("a load");
+        // A continue of a fresh log (a shown replay) or of a kept one
+        // (muted).
+        let play = |kept: bool| {
+            let mut agent = Agent::new();
+            agent.s = AgentSession::continuing(conversation_s1(Continuation::Load), "0.3.0".into(), PathStyle::Posix);
+            if kept && let Phase::Spawning { start: Start::Continue { log, .. } } = &mut agent.s.phase {
+                *log = Log::Kept;
+            }
+            agent.step(Input::Spawned);
+            agent.feed(&initialized(1, load_only()));
+            for line in log.split(|b| *b == b'\n') {
+                let Some(body) = line.strip_prefix(b"a>c\t") else { continue };
+                let Ok(mut message) = serde_json::from_slice::<Value>(body) else { continue };
+                if message["method"] != "session/update" {
+                    continue;
+                }
+                if message["params"]["sessionId"] == root.as_str() {
+                    message["params"]["sessionId"] = json!("s1");
+                }
+                agent.feed(&message.to_string());
+            }
+            let id = agent.last("session/load")["id"].as_u64().expect("an id");
+            agent.feed(&result(id, json!(null)));
+            assert!(matches!(agent.s.phase(), Phase::Ready { .. }), "{:?}", agent.s.phase());
+            assert!(!agent.entries().iter().any(|entry| matches!(entry, Entry::Failure(_))));
+            agent
+        };
+        // `agents-air-background-work` task 3.6 (B7): a shown replay
+        // rebuilds the subagent's record and log, under the made-up id
+        // Claude gives it, and a core restart keeps them.
+        let shown = play(false);
+        assert_eq!(shown.s.transcript.children().len(), 1);
+        let (session, announced) = shown.s.children.sessions.iter().next().expect("the child");
+        assert!(session.starts_with(&format!("{root}:replay-subagent:")), "{session}");
+        let log = announced.log.as_ref().expect("its log");
+        assert!(log.transcript.entries().count() > 0);
+        let bytes = crate::acp::checkpoint::encode(&shown.s).expect("it fits").bytes;
+        let restored = crate::acp::checkpoint::decode(&bytes, shown.now).expect("it reads");
+        assert_eq!(restored, shown.s);
+        // A muted replay keeps no record: the kept log has its subagents.
+        let muted = play(true);
+        assert!(muted.s.transcript.children().is_empty());
+        assert!(muted.s.children.sessions.is_empty() && muted.s.children.muted.is_empty());
+    }
+
+    /// `agents-air-background-work` task 3.2, over captures B3, B5, B6, B11
+    /// and B13: each subagent the agent announced has a record, ended as
+    /// its state said, and a log holding its own traffic and nothing of
+    /// the root's; it is linked only where one of its calls names a call
+    /// the root's log holds (B6's second fork, the Skill call), and its
+    /// permission requests wait in its log (B3, B5).
+    #[test]
+    fn the_subagent_captures_give_each_child_its_record_and_log() {
+        use brindle_transcript::{ChildEnd, ChildState, ThreadId};
+        /// A capture, and per child its name, whether it is linked, and
+        /// how many of its permission requests were answered.
+        type Case = (&'static str, &'static [&'static str], &'static [bool], &'static [usize]);
+        let cases: [Case; 5] = [
+            (
+                "claude-agent-acp-0.117.1-air-subagent",
+                &["List files in directory"],
+                &[false],
+                &[1],
+            ),
+            ("claude-agent-acp-0.117.1-air-subagent-child", &["Run echo child"], &[false], &[1]),
+            ("claude-agent-acp-0.117.1-air-forked-skill", &["/tally", "/tally"], &[false, true], &[0, 0]),
+            (
+                "claude-agent-acp-0.117.1-air-subagent-parallel",
+                &["List txt files", "List md files"],
+                &[false, false],
+                &[0, 0],
+            ),
+            ("codex-acp-2.14.0-air-subagent-codex", &["List files"], &[false], &[0]),
+        ];
+        for (name, names, linked, permissions) in cases {
+            let (_, log) = BACKGROUND_CAPTURES
+                .iter()
+                .find(|(capture, _)| *capture == name)
+                .expect("a capture");
+            let agent = air_replay(log);
+            let children = agent.s.transcript.children();
+            assert_eq!(
+                children.iter().map(|child| child.name.as_str()).collect::<Vec<_>>(),
+                names,
+                "{name}"
+            );
+            for (n, child) in children.iter().enumerate() {
+                assert_eq!(child.thread, ThreadId(n as u32 + 1), "{name}");
+                assert_eq!(child.parent, None, "{name}");
+                assert_eq!(child.state, ChildState::Ended { end: ChildEnd::Completed }, "{name}");
+                assert_eq!(child.call.is_some(), linked[n], "{name}: child {n}'s link");
+                if let Some(call) = child.call {
+                    assert!(
+                        matches!(agent.s.transcript.entry(call), Some(Entry::Tool { .. })),
+                        "{name}: linked to a tool call"
+                    );
+                }
+                let log = &agent.s.children.log(child.thread).expect("a kept log").transcript;
+                assert!(log.entries().count() > 0, "{name}: child {n}'s log");
+                assert_eq!(*log.turn(), TurnState::Ended { stop: StopReason::EndTurn }, "{name}");
+                let asked = log
+                    .entries()
+                    .filter(|(_, entry)| matches!(entry, Entry::Permission { outcome: Some(_), .. }))
+                    .count();
+                assert_eq!(asked, permissions[n], "{name}: child {n}'s answered requests");
+                // Its user-side text is relayed, never the person's; Claude
+                // sends the prompt, which opens the log, and Codex doesn't,
+                // so its child's log has no relayed entry (B11).
+                assert!(!log.entries().any(|(_, entry)| matches!(entry, Entry::User { .. })), "{name}");
+                let opens_relayed = matches!(log.entries().next(), Some((_, Entry::Relayed { .. })));
+                assert_eq!(opens_relayed, name.starts_with("claude"), "{name}: child {n}'s first entry");
+                if !name.starts_with("claude") {
+                    assert!(!log.entries().any(|(_, entry)| matches!(entry, Entry::Relayed { .. })), "{name}");
+                }
+            }
+            assert!(agent.s.rpc().children_waiting().is_empty(), "{name}");
+        }
+    }
+
+    /// `agents-air-background-work` task 3.4, over captures B1, B2 and
+    /// B10: each background command is a task linked to its call, the call
+    /// marked backgrounded, and the task ended as the agent said; Claude's
+    /// autonomous turn is a `turn` task that ran and ended (B1).
+    #[test]
+    fn the_background_task_captures_keep_each_task_linked_to_its_backgrounded_call() {
+        use brindle_transcript::{TaskKind, TaskState};
+        let cases: [(&str, &str, TaskState); 3] = [
+            ("claude-agent-acp-0.117.1-air-bg-bash", "bmoe92a33", TaskState::Completed),
+            ("claude-agent-acp-0.117.1-air-bg-stop", "b4mlkzt61", TaskState::Stopped),
+            ("codex-acp-2.14.0-air-bg-terminal", "exec-3a7fb2a3-ccfd-43bd-b071-944b7a28f6cf", TaskState::Stopped),
+        ];
+        for (name, id, state) in cases {
+            let (_, log) = BACKGROUND_CAPTURES
+                .iter()
+                .find(|(capture, _)| *capture == name)
+                .expect("a capture");
+            let agent = air_replay(log);
+            let task = agent
+                .s
+                .transcript
+                .tasks()
+                .iter()
+                .find(|task| task.id == id)
+                .unwrap_or_else(|| panic!("{name}: {:?} {:?}", agent.s.transcript.tasks(), agent.notices()));
+            assert_eq!((task.kind.clone(), task.state, task.stoppable), (TaskKind::Shell, state, true), "{name}");
+            let call = task.call.expect("linked");
+            assert!(
+                matches!(agent.s.transcript.entry(call), Some(Entry::Tool { backgrounded: true, .. })),
+                "{name}: the call is backgrounded"
+            );
+            if name.ends_with("bg-bash") {
+                assert!(task.output.is_some(), "{name}: B1's progress carries the output file");
+                let turn = agent.s.transcript.tasks().iter().find(|task| task.kind == TaskKind::Turn).expect("a turn");
+                assert_eq!((turn.name.as_str(), turn.state), ("Claude is working", TaskState::Completed));
+                assert_eq!(agent.s.transcript.agent_turn(), brindle_transcript::AgentTurn::Idle);
             }
         }
     }
@@ -3749,6 +4311,31 @@ mod tests {
             })
             .collect();
         assert!(titles.iter().any(|title| title == "Ready to code?"), "{titles:?}");
+    }
+
+    /// `agents-air-background-work` task 3.8: the plan-mode plan, sent with
+    /// no path, takes the path its ExitPlanMode call named; the map is
+    /// checkpointed with the rest.
+    #[test]
+    fn the_plan_captures_plan_mode_plan_takes_its_calls_plan_file() {
+        let agent = air_capture("air-plan");
+        let path = r"C:\Users\USER\.claude\plans\plan-how-to-add-virtual-allen.md";
+        let plan = agent
+            .s
+            .transcript()
+            .plan("plan-mode:toolu_016s8XBrPkwTuYmJX4DU9zwC")
+            .expect("the plan-mode plan");
+        assert!(matches!(&plan.body, PlanBody::Markdown { path: Some(own), .. } if own == path), "{plan:?}");
+        assert_eq!(
+            agent.s.plan_files.iter().map(|(call, _)| call.as_str()).collect::<Vec<_>>(),
+            ["toolu_012xyskNt8T9eyNiW19Uvd7W", "toolu_016s8XBrPkwTuYmJX4DU9zwC"]
+        );
+        let restored = crate::acp::checkpoint::decode(
+            &crate::acp::checkpoint::encode(&agent.s).expect("it fits").bytes,
+            Instant::now(),
+        )
+        .expect("it reads");
+        assert_eq!(restored.plan_files, agent.s.plan_files);
     }
 
     /// Task 3.7: the `/compact` capture is one compaction entry, completed,
@@ -5374,6 +5961,7 @@ mod tests {
             events: vec![Event::Turn {
                 state: TurnState::Working,
             }],
+            threads: vec![(ThreadId(1), Event::Turn { state: TurnState::Working })],
             stdin: b"one\n".to_vec(),
             reply: Some(Err(Refused::NotReady)),
             checkpoint: Some(Moment::BeforeRequest),
@@ -5401,6 +5989,7 @@ mod tests {
             events: vec![Event::Turn {
                 state: TurnState::Idle,
             }],
+            threads: vec![(ThreadId(2), Event::Turn { state: TurnState::Idle })],
             stdin: b"two\n".to_vec(),
             reply: Some(Ok(())),
             checkpoint: Some(Moment::Stopped),
@@ -5422,6 +6011,11 @@ mod tests {
         assert_eq!(both.read, earlier.read, "the earlier read, the later asking none");
         assert_eq!(both.usage, [limits_report("one"), limits_report("two")], "both outputs' reports, in order");
         assert_eq!(both.events.len(), 2);
+        assert_eq!(
+            both.threads.iter().map(|(thread, _)| *thread).collect::<Vec<_>>(),
+            [ThreadId(1), ThreadId(2)],
+            "both outputs' thread events, in order"
+        );
         assert_eq!(both.terminals.len(), 2, "both outputs' terminal ops, in order");
         assert_eq!(both.stdin, b"one\ntwo\n");
         assert_eq!(both.reply, Some(Ok(())));

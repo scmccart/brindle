@@ -164,8 +164,15 @@ fn commentary_is_step(entries: &[(EntryId, Entry)], id: EntryId, live: Live) -> 
 /// The runs of `entries` (decision 1), each entry's [`Role`] as `role`
 /// says: consecutive steps, cut by any other entry. The newest run is live
 /// when nothing but skipped entries follows it and `live` says the turn
-/// works; every other run is over.
-pub(super) fn step_runs(entries: &[(EntryId, Entry)], role: impl Fn(EntryId, &Entry) -> Role, live: Live) -> Vec<StepRun> {
+/// works; every other run is over, unless one of its members started a
+/// subagent that still runs (`child_runs`; OpenSpec change
+/// `agents-air-background-work`, decision 6), which keeps it live.
+pub(super) fn step_runs(
+    entries: &[(EntryId, Entry)],
+    role: impl Fn(EntryId, &Entry) -> Role,
+    live: Live,
+    child_runs: impl Fn(EntryId) -> bool,
+) -> Vec<StepRun> {
     let mut runs = Vec::new();
     let mut open: Option<StepRun> = None;
     for (id, entry) in entries {
@@ -193,10 +200,12 @@ pub(super) fn step_runs(entries: &[(EntryId, Entry)], role: impl Fn(EntryId, &En
     runs.extend(newest);
     for (index, run) in runs.iter_mut().enumerate() {
         let newest = index == at;
+        let child = run.members.iter().any(|id| child_runs(*id));
         run.state = match (newest, live, run.pending) {
             (true, Live::Working | Live::Stopping, Some(ask)) => RunState::Waiting(ask),
             (true, Live::Working, None) => RunState::Live,
             (true, Live::Stopping, None) => RunState::Stopping,
+            (true, Live::Over, _) | (false, _, _) if child => RunState::Live,
             (true, Live::Over, _) | (false, _, _) => {
                 let tools = run
                     .members
@@ -260,8 +269,8 @@ mod tests {
 
     fn with(entry: Entry, items: Vec<ToolItem>) -> Entry {
         match entry {
-            Entry::Tool { call, title, kind, status, more, locations, input, result, hint, .. } => {
-                Entry::Tool { call, title, kind, status, content: items, more, locations, input, result, hint }
+            Entry::Tool { call, title, kind, status, more, locations, input, result, hint, backgrounded, .. } => {
+                Entry::Tool { call, title, kind, status, content: items, more, locations, input, result, hint, backgrounded }
             }
             other => other,
         }
@@ -303,6 +312,30 @@ mod tests {
         }
     }
 
+    /// No member started a subagent that still runs.
+    fn idle(_: EntryId) -> bool {
+        false
+    }
+
+    /// `agents-air-background-work` 5.3: a group whose turn is over, or
+    /// that text after it closed, stays live while a member's subagent
+    /// runs; a waiting request still names the live one.
+    #[test]
+    fn a_group_with_a_running_subagent_stays_live() {
+        let entries = log(vec![user("go"), tool(ToolStatus::Completed), tool(ToolStatus::Completed), agent("Started")]);
+        let child = |id: EntryId| id == EntryId(3);
+        let runs = step_runs(&entries, plain, Live::Over, child);
+        assert_eq!(runs[0].state, RunState::Live, "the turn ended, the subagent runs");
+        assert!(runs[0].grouped());
+        let runs = step_runs(&entries, plain, Live::Working, child);
+        assert_eq!(runs[0].state, RunState::Live, "text after it, the subagent runs");
+        assert!(matches!(step_runs(&entries, plain, Live::Over, idle)[0].state, RunState::Done { steps: 2, .. }));
+        let request = Entry::Permission { call: None, title: "Run?".into(), description: None, options: Vec::new(), outcome: None };
+        let entries = log(vec![tool(ToolStatus::Completed), request]);
+        let runs = step_runs(&entries, plain, Live::Working, |id| id == EntryId(1));
+        assert_eq!(runs[0].state, RunState::Waiting(Ask::Permission));
+    }
+
     fn members(runs: &[StepRun]) -> Vec<Vec<u64>> {
         runs.iter().map(|run| run.members.iter().map(|id| id.0).collect()).collect()
     }
@@ -340,7 +373,7 @@ mod tests {
             user("again"),
             tool(ToolStatus::Completed),
         ]);
-        let runs = step_runs(&entries, plain, Live::Over);
+        let runs = step_runs(&entries, plain, Live::Over, idle);
         assert_eq!(members(&runs), [vec![2, 3], vec![5], vec![7, 8], vec![10]]);
         assert_eq!(runs[0].key, EntryId(2));
         assert!(runs[0].grouped());
@@ -353,7 +386,7 @@ mod tests {
     fn a_hidden_notice_doesnt_cut_a_run() {
         let entries = log(vec![tool(ToolStatus::Completed), notice("note"), tool(ToolStatus::Completed)]);
         let role = |id: EntryId, entry: &Entry| if id == EntryId(2) { Role::Skip } else { plain(id, entry) };
-        assert_eq!(members(&step_runs(&entries, role, Live::Over)), [vec![1, 3]]);
+        assert_eq!(members(&step_runs(&entries, role, Live::Over, idle)), [vec![1, 3]]);
     }
 
     /// Task 1.1: the newest run of a working turn is live, grouped even
@@ -362,19 +395,19 @@ mod tests {
     #[test]
     fn the_newest_run_of_a_working_turn_is_live() {
         let entries = log(vec![user("go"), tool(ToolStatus::InProgress)]);
-        let runs = step_runs(&entries, plain, Live::Working);
+        let runs = step_runs(&entries, plain, Live::Working, idle);
         assert_eq!(runs[0].state, RunState::Live);
         assert!(runs[0].grouped(), "a live run of one is grouped");
-        let runs = step_runs(&entries, plain, Live::Over);
+        let runs = step_runs(&entries, plain, Live::Over, idle);
         assert!(matches!(runs[0].state, RunState::Done { steps: 1, .. }));
         assert!(!runs[0].grouped());
         let entries = log(vec![user("go"), tool(ToolStatus::Completed), tool(ToolStatus::Completed), agent("All")]);
-        let runs = step_runs(&entries, plain, Live::Working);
+        let runs = step_runs(&entries, plain, Live::Working, idle);
         assert!(matches!(runs[0].state, RunState::Done { steps: 2, .. }), "the reply streams");
         // A skipped entry after the newest run leaves it live.
         let entries = log(vec![tool(ToolStatus::Completed), notice("hidden")]);
         let role = |id: EntryId, entry: &Entry| if id == EntryId(2) { Role::Skip } else { plain(id, entry) };
-        assert_eq!(step_runs(&entries, role, Live::Working)[0].state, RunState::Live);
+        assert_eq!(step_runs(&entries, role, Live::Working, idle)[0].state, RunState::Live);
     }
 
     /// Task 1.1: a pending request makes the live run `Waiting`, a cancel
@@ -383,11 +416,11 @@ mod tests {
     fn a_pending_request_waits_and_a_cancel_stops() {
         let request = Entry::Permission { call: None, title: "Run?".into(), description: None, options: Vec::new(), outcome: None };
         let entries = log(vec![tool(ToolStatus::InProgress), request]);
-        let runs = step_runs(&entries, plain, Live::Working);
+        let runs = step_runs(&entries, plain, Live::Working, idle);
         assert_eq!(runs[0].state, RunState::Waiting(Ask::Permission));
         assert_eq!(runs[0].pending, Some(Ask::Permission));
         let entries = log(vec![tool(ToolStatus::InProgress)]);
-        assert_eq!(step_runs(&entries, plain, Live::Stopping)[0].state, RunState::Stopping);
+        assert_eq!(step_runs(&entries, plain, Live::Stopping, idle)[0].state, RunState::Stopping);
     }
 
     /// `agents-form-elicitation` 4.3: a question is a step, cutting no run;
@@ -403,15 +436,15 @@ mod tests {
             outcome,
         };
         let entries = log(vec![user("go"), tool(ToolStatus::Completed), question(None), tool(ToolStatus::InProgress)]);
-        let runs = step_runs(&entries, plain, Live::Working);
+        let runs = step_runs(&entries, plain, Live::Working, idle);
         assert_eq!(members(&runs), [vec![2, 3, 4]], "no cut");
         assert_eq!(runs[0].state, RunState::Waiting(Ask::Question));
         assert_eq!(runs[0].pending, Some(Ask::Question));
-        let runs = step_runs(&entries, plain, Live::Over);
+        let runs = step_runs(&entries, plain, Live::Over, idle);
         assert!(runs[0].pending.is_some(), "held open past the turn");
         assert!(matches!(runs[0].state, RunState::Done { steps: 3, .. }));
         let entries = log(vec![tool(ToolStatus::Completed), question(Some(QuestionOutcome::Skipped))]);
-        let runs = step_runs(&entries, plain, Live::Over);
+        let runs = step_runs(&entries, plain, Live::Over, idle);
         assert_eq!(members(&runs), [vec![1, 2]]);
         assert_eq!(runs[0].pending, None);
     }
@@ -426,12 +459,12 @@ mod tests {
             Entry::Question { call: None, message: "Which?".into(), form: Form { title: None, description: None, fields: Vec::new() }, outcome: None };
         let request = Entry::Permission { call: None, title: "Run?".into(), description: None, options: Vec::new(), outcome: None };
         let entries = log(vec![tool(ToolStatus::Completed), question.clone()]);
-        let runs = step_runs(&entries, plain, Live::Working);
+        let runs = step_runs(&entries, plain, Live::Working, idle);
         assert_eq!(summary(runs[0].state).0, "Waiting for an answer");
         let entries = log(vec![question.clone(), request.clone()]);
-        assert_eq!(summary(step_runs(&entries, plain, Live::Working)[0].state).0, "Waiting for approval", "the newest ask");
+        assert_eq!(summary(step_runs(&entries, plain, Live::Working, idle)[0].state).0, "Waiting for approval", "the newest ask");
         let entries = log(vec![request, question]);
-        assert_eq!(summary(step_runs(&entries, plain, Live::Working)[0].state).0, "Waiting for an answer", "the newest ask");
+        assert_eq!(summary(step_runs(&entries, plain, Live::Working, idle)[0].state).0, "Waiting for an answer", "the newest ask");
     }
 
     /// A step with no line of its own (a call a pending request stands in
@@ -443,7 +476,7 @@ mod tests {
             EntryId(1) => Role::Step { drawn: false, pending: None },
             _ => plain(id, entry),
         };
-        let runs = step_runs(&entries, role, Live::Over);
+        let runs = step_runs(&entries, role, Live::Over, idle);
         assert_eq!(runs[0].members.len(), 2);
         assert_eq!(runs[0].drawn, [EntryId(2)]);
         assert!(!runs[0].grouped());
@@ -504,7 +537,7 @@ mod tests {
     /// exit, and file changes summed across two calls.
     #[test]
     fn the_summary_words() {
-        let done = |entries: Vec<Entry>| step_runs(&log(entries), plain, Live::Over)[0].state;
+        let done = |entries: Vec<Entry>| step_runs(&log(entries), plain, Live::Over, idle)[0].state;
         let state = done(vec![tool(ToolStatus::Completed), tool(ToolStatus::Completed)]);
         assert_eq!(summary(state), ("Took 2 steps".into(), None, SummaryTone::Done));
         let state = done(vec![tool(ToolStatus::Completed), tool(ToolStatus::Failed), tool(ToolStatus::Completed)]);

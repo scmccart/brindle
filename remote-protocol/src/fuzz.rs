@@ -312,8 +312,14 @@ fn encoded_objects_and_their_packers_never_panic_on_random_bytes() {
             })
             .collect();
         for frames in [
-            client::transcript_frames(rng.next() as u32, &objects),
-            client::page_frames(rng.next(), rng.next() as u32, &objects, rng.below(2) == 0),
+            client::transcript_frames(rng.next() as u32, (rng.below(2) == 0).then(|| rng.next() as u32), &objects),
+            client::page_frames(
+                rng.next(),
+                rng.next() as u32,
+                (rng.below(2) == 0).then(|| rng.next() as u32),
+                &objects,
+                rng.below(2) == 0,
+            ),
         ]
         .into_iter()
         .flatten()
@@ -673,6 +679,24 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
             client::MSG_AGENT_CONVERSATIONS,
             format!(r#"{{"req":1,"session":1,"index":{value},"conversations":[{{"id":"a","archived":{value},"state":{value},"prompted":{value}}}]}}"#),
         ));
+        // Background work (`agents-air-background-work`).
+        cases.push((
+            client::MSG_WELCOME,
+            format!(r#"{{"protocol":4,"core_version":"v","pid":1,"background":{value}}}"#),
+        ));
+        cases.push((client::MSG_AGENT_WATCH, format!(r#"{{"req":{value},"session":{value},"thread":{value}}}"#)));
+        cases.push((client::MSG_AGENT_STOP_TASK, format!(r#"{{"req":1,"session":1,"task":{value}}}"#)));
+        cases.push((client::MSG_AGENT_GOAL, format!(r#"{{"req":1,"session":1,"action":{value}}}"#)));
+        cases.push((
+            client::MSG_AGENT_FETCH,
+            format!(r#"{{"req":1,"session":1,"before":1,"max_bytes":1,"thread":{value}}}"#),
+        ));
+        cases.push((
+            client::MSG_AGENT_PERMISSION,
+            format!(r#"{{"req":1,"session":1,"entry":1,"thread":{value}}}"#),
+        ));
+        cases.push((client::MSG_TRANSCRIPT, format!(r#"{{"session":1,"thread":{value},"events":[]}}"#)));
+        cases.push((client::MSG_AGENT_PAGE, format!(r#"{{"req":1,"session":1,"thread":{value},"events":[]}}"#)));
     }
     // A value of `suggestions` other than `on` and `off` is refused, as is
     // a reply with no action, an unknown one, or a submit without values.
@@ -684,6 +708,9 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
         (client::MSG_AGENT_REPLY, r#"{"req":1,"session":1,"entry":1,"reply":{"action":"accept"}}"#),
         (client::MSG_AGENT_REPLY, r#"{"req":1,"session":1,"entry":1,"reply":{"action":"submit"}}"#),
         (client::MSG_AGENT_REPLY, r#"{"req":1,"session":1,"entry":1}"#),
+        // A goal action the protocol doesn't name, and a stop with no task.
+        (client::MSG_AGENT_GOAL, r#"{"req":1,"session":1,"action":"set"}"#),
+        (client::MSG_AGENT_STOP_TASK, r#"{"req":1,"session":1}"#),
     ] {
         let frame = Frame {
             msg_type,

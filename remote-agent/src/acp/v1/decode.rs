@@ -93,6 +93,8 @@ use brindle_transcript::Continuation;
 use brindle_transcript::{ItemStatus, Plan, PlanBody, PlanItem, Priority};
 use brindle_transcript::{Choice, FieldKind, TextFormat};
 use crate::acp::forms::PlanChange;
+use crate::acp::forms::{BackgroundKind, ProgressForm, SpawnForm, StopAnswer, TaskForm};
+use brindle_transcript::{ChildEnd, TaskKind, TaskState};
 use crate::acp::forms::{AnswerUsage, MAX_ANSWER_MODELS, Tokens};
 use crate::acp::forms::{Activity, AskedForm, AskedProperty, Elicitation, KnownProperty};
 
@@ -797,9 +799,135 @@ pub fn session_update(mut params: Value) -> Result<SessionUpdate, BadParams> {
             },
             None => Update::Ignored { kind },
         },
+        // AIR's background work (`agents-air-background-work`, decisions 2,
+        // 4 and 7), read by hand: one that doesn't read is unreadable,
+        // never a bad line.
+        "subagent_spawned" => background(BackgroundKind::SubagentSpawned, subagent_spawned(&update)),
+        "subagent_state_update" => background(BackgroundKind::SubagentState, subagent_state(&update)),
+        "async_task_spawned" => background(BackgroundKind::TaskSpawned, task_spawned(&update)),
+        "async_task_progress" => background(BackgroundKind::TaskProgress, task_progress(&update)),
+        "async_task_state_update" => background(BackgroundKind::TaskState, task_state(&update)),
         _ => Update::Ignored { kind },
     };
     Ok(SessionUpdate { session_id, update })
+}
+
+fn background(kind: BackgroundKind, read: Option<Update>) -> Update {
+    read.unwrap_or(Update::Unreadable { kind })
+}
+
+/// A background-work id (a child session's, a task's, a tool call's): a
+/// non-empty string, kept whole, since a cut id would name another.
+fn background_id(update: &Value, key: &str) -> Option<String> {
+    update
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+}
+
+/// An optional string field: `Ok(None)` when absent or `null`, `Err` when
+/// another type.
+fn optional_field(update: &Value, key: &str) -> Result<Option<String>, ()> {
+    match update.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_)) => Err(()),
+    }
+}
+
+/// An optional id field: as [`optional_field`], an empty one unreadable.
+fn optional_id(update: &Value, key: &str) -> Result<Option<String>, ()> {
+    match optional_field(update, key)? {
+        Some(id) if id.is_empty() => Err(()),
+        id => Ok(id),
+    }
+}
+
+/// `subagent_spawned { subagentSessionId, name, task, prompt?,
+/// capabilities }`: the capabilities are always empty in the draft and
+/// aren't read.
+fn subagent_spawned(update: &Value) -> Option<Update> {
+    Some(Update::SubagentSpawned(SpawnForm {
+        child: background_id(update, "subagentSessionId")?,
+        name: update.get("name")?.as_str()?.to_owned(),
+        task: update.get("task")?.as_str()?.to_owned(),
+        prompt: optional_field(update, "prompt").ok()?,
+    }))
+}
+
+/// `subagent_state_update { subagentSessionId, state }`: the draft's four
+/// ends, another as `Other` by its name.
+fn subagent_state(update: &Value) -> Option<Update> {
+    let child = background_id(update, "subagentSessionId")?;
+    let end = match update.get("state")?.as_str()? {
+        "" => return None,
+        "completed" => ChildEnd::Completed,
+        "failed" => ChildEnd::Failed,
+        "cancelled" => ChildEnd::Cancelled,
+        "disconnected" => ChildEnd::Disconnected,
+        other => ChildEnd::Other { name: other.to_owned() },
+    };
+    Some(Update::SubagentState { child, end })
+}
+
+/// `async_task_spawned { asyncTaskId, name, taskType, description?,
+/// showInTranscript, canStop, outputFilePath?, toolCallId? }`: an unknown
+/// `taskType` is `Other` by its name; a missing `canStop` can't stop.
+fn task_spawned(update: &Value) -> Option<Update> {
+    let kind = match update.get("taskType")?.as_str()? {
+        "" => return None,
+        "shell" => TaskKind::Shell,
+        "workflow" => TaskKind::Workflow,
+        "monitor" => TaskKind::Monitor,
+        "task" => TaskKind::Task,
+        "turn" => TaskKind::Turn,
+        other => TaskKind::Other { name: other.to_owned() },
+    };
+    let stoppable = match update.get("canStop") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(stoppable)) => *stoppable,
+        Some(Value::Number(_) | Value::String(_) | Value::Array(_) | Value::Object(_)) => return None,
+    };
+    Some(Update::TaskSpawned(TaskForm {
+        id: background_id(update, "asyncTaskId")?,
+        name: update.get("name")?.as_str()?.to_owned(),
+        kind,
+        description: optional_field(update, "description").ok()?,
+        output: optional_field(update, "outputFilePath").ok()?,
+        call: optional_id(update, "toolCallId").ok()?,
+        stoppable,
+    }))
+}
+
+/// `async_task_progress { asyncTaskId, …only the changed fields }`.
+fn task_progress(update: &Value) -> Option<Update> {
+    Some(Update::TaskProgress(ProgressForm {
+        id: background_id(update, "asyncTaskId")?,
+        description: optional_field(update, "description").ok()?,
+        summary: optional_field(update, "summary").ok()?,
+        output: optional_field(update, "outputFilePath").ok()?,
+        call: optional_id(update, "toolCallId").ok()?,
+    }))
+}
+
+/// `async_task_state_update { asyncTaskId, state, summary? }`: a state
+/// Brindle doesn't know leaves the task as it was (decision 7), so it is
+/// unreadable.
+fn task_state(update: &Value) -> Option<Update> {
+    let state = match update.get("state")?.as_str()? {
+        "running" => TaskState::Running,
+        "paused" => TaskState::Paused,
+        "completed" => TaskState::Completed,
+        "failed" => TaskState::Failed,
+        "stopped" => TaskState::Stopped,
+        _ => return None,
+    };
+    Some(Update::TaskState {
+        id: background_id(update, "asyncTaskId")?,
+        state,
+        summary: optional_field(update, "summary").ok()?,
+    })
 }
 
 /// An ACP entity id Brindle keeps (`agents-air-session-management`,
@@ -1113,15 +1241,21 @@ fn session_info(update: Value) -> InfoUpdate {
         .map(|status| if status == "active" { Activity::Active } else { Activity::Inactive });
     // AIR's records (OpenSpec change `agents-air-extensions`, decisions 7,
     // 8, 10 and 12): read, then taken out of what is kept.
-    let (failure, replay_end, suggestion) = match rest.get_mut("_meta") {
+    // And the goal (`agents-air-background-work`, decision 12).
+    let (failure, replay_end, suggestion, goal) = match rest.get_mut("_meta") {
         Some(meta) => {
-            let read = (air::session_failure(meta), air::load_replay_end(meta), air::prompt_suggestion(meta));
+            let read = (
+                air::session_failure(meta),
+                air::load_replay_end(meta),
+                air::prompt_suggestion(meta),
+                air::goal_snapshot(meta),
+            );
             if take_read_keys(meta) {
                 rest.remove("_meta");
             }
             read
         }
-        None => (AirRecord::Absent, AirRecord::Absent, AirRecord::Absent),
+        None => (AirRecord::Absent, AirRecord::Absent, AirRecord::Absent, AirRecord::Absent),
     };
     InfoUpdate {
         title,
@@ -1131,6 +1265,7 @@ fn session_info(update: Value) -> InfoUpdate {
         replay_end,
         suggestion,
         activity,
+        goal,
     }
 }
 
@@ -1147,6 +1282,7 @@ fn take_read_keys(meta: &mut Value) -> bool {
         if let Some(Value::Object(namespace)) = jetbrains.get_mut("air") {
             took |= namespace.remove("sessionFailure").is_some();
             took |= namespace.remove("loadReplayEnd").is_some();
+            took |= namespace.remove("goal").is_some();
             // What taking them left empty goes too (decision 12): an AIR
             // namespace holding only its version, then an empty
             // `jetbrains`.
@@ -1295,13 +1431,18 @@ fn tool_detail(mut taken: Map<String, Value>) -> ToolDetail {
                 .collect(),
         );
     }
-    detail.input = raw(taken.remove("rawInput"));
+    let input = taken.remove("rawInput");
+    detail.plan_file = input.as_ref().and_then(air::plan_file);
+    detail.input = raw(input);
     detail.result = raw(taken.remove("rawOutput"));
     if let Some(meta) = taken.get("_meta") {
         detail.outputs = terminal_meta(meta);
         // An unread hint is left out, as an absent one: the call keeps
         // its own (`agents-air-extensions`, decisions 3 and 9).
         detail.hint = air::tool_hint(meta).read();
+        // `agents-air-background-work`, decisions 4 and 7.
+        detail.backgrounded = air::backgrounded(meta).read().unwrap_or(false);
+        detail.parent = air::parent_tool_use(meta);
     }
     detail
 }
@@ -1656,6 +1797,28 @@ pub fn fork_result(result: &Value) -> Result<String, BadParams> {
         .ok_or_else(|| BadParams::missing("sessionId"))
 }
 
+/// `_session/async_task/stop`'s answer `{stopped}` (OpenSpec change
+/// `agents-air-background-work`, decision 8).
+pub fn stop_task_result(result: &Value) -> Result<StopAnswer, BadParams> {
+    match result.get("stopped") {
+        Some(Value::Bool(true)) => Ok(StopAnswer::Stopped),
+        Some(Value::Bool(false)) => Ok(StopAnswer::NotStopped),
+        Some(_) | None => Err(BadParams::missing("stopped")),
+    }
+}
+
+/// `_session/goal`'s answer: `{}` as both adapters send it; any object
+/// (or `null`) is done, as the snapshot that follows says what changed
+/// (decision 12).
+pub fn goal_result(result: &Value) -> Result<(), BadParams> {
+    match result {
+        Value::Object(_) | Value::Null => Ok(()),
+        Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
+            Err(BadParams::missing("an answer object"))
+        }
+    }
+}
+
 pub fn set_title_result(result: &Value) -> Result<Option<String>, BadParams> {
     match result {
         Value::Object(answer) => Ok(answer.get("title").and_then(Value::as_str).map(str::to_owned)),
@@ -1901,8 +2064,9 @@ fn commands(update: &Value) -> Result<Update, BadParams> {
                     .map(str::to_owned),
                 // AIR's command kind (`agents-air-extensions`, decision 9).
                 skill: item.get("_meta").and_then(|meta| air::command_skill(meta).read()),
-                // AIR's command action (`agents-air-codex`, decision 5):
-                // only an option's change is kept.
+                // AIR's command action (`agents-air-codex`, decision 5): an
+                // option's change, or the start of a prompt
+                // (`agents-air-background-work`, decision 12).
                 sets: item.get("_meta").and_then(|meta| match air::command_action(meta).read() {
                     Some(CommandAction::SetOption { config, value, reset }) => Some(SetsOption {
                         option: config,
@@ -1910,6 +2074,9 @@ fn commands(update: &Value) -> Result<Update, BadParams> {
                         reset,
                     }),
                     Some(CommandAction::PrefixPrompt) | None => None,
+                }),
+                prefix: item.get("_meta").is_some_and(|meta| {
+                    matches!(air::command_action(meta).read(), Some(CommandAction::PrefixPrompt))
                 }),
             }),
             (None, _) | (_, None) => unreadable += 1,
@@ -2636,6 +2803,7 @@ pub(crate) mod tests {
                     replay_end: AirRecord::Absent,
                     suggestion: AirRecord::Absent,
                     activity: None,
+                    goal: AirRecord::Absent,
                 })),
                 "{fields}"
             );
@@ -2680,7 +2848,8 @@ pub(crate) mod tests {
     fn session_info_reads_and_takes_out_the_air_keys() {
         let update = json!({"sessionUpdate": "session_info_update", "_meta": {
             "promptSuggestions": {"suggestions": [{"text": "Run the tests"}]},
-            "jetbrains": {"air": {"version": 1, "loadReplayEnd": true, "goal": "g",
+            "jetbrains": {"air": {"version": 1, "loadReplayEnd": true, "future": "g",
+                "goal": {"objective": "o", "status": "active"},
                 "sessionFailure": {"id": "i", "revision": 1, "category": "service", "severity": "warning", "title": "Slow", "actions": []}}},
             "claudeCode": {"x": 1}}});
         let Ok(SessionUpdate { update: Update::SessionInfo(info), .. }) =
@@ -2691,9 +2860,11 @@ pub(crate) mod tests {
         assert_eq!(info.replay_end, AirRecord::Read(()));
         assert_eq!(info.suggestion, AirRecord::Read(Some("Run the tests".into())));
         assert!(matches!(&info.failure, AirRecord::Read(failure) if failure.title == "Slow"));
+        // And the goal (`agents-air-background-work`, decision 12).
+        assert!(matches!(&info.goal, AirRecord::Read(Some(snapshot)) if snapshot.goal.objective == "o"));
         assert_eq!(
             Value::Object(info.rest),
-            json!({"_meta": {"jetbrains": {"air": {"version": 1, "goal": "g"}}, "claudeCode": {"x": 1}}})
+            json!({"_meta": {"jetbrains": {"air": {"version": 1, "future": "g"}}, "claudeCode": {"x": 1}}})
         );
         // Without them, nothing is read and `_meta` is kept whole.
         let update = json!({"sessionUpdate": "session_info_update", "_meta": {"claudeCode": {"x": 1}}});
@@ -2820,8 +2991,9 @@ pub(crate) mod tests {
         assert!(matches!(update(json!({})), PlanChange::Set { .. }));
     }
 
-    /// `/plan`'s `setConfigOption` is kept as the option it sets; `/goal`'s
-    /// `prefixPrompt` isn't (`agents-air-codex`, decision 5).
+    /// `/plan`'s `setConfigOption` is kept as the option it sets
+    /// (`agents-air-codex`, decision 5); `/goal`'s `prefixPrompt` as the
+    /// start of a prompt (`agents-air-background-work`, decision 12).
     #[test]
     fn a_command_keeps_the_option_it_sets() {
         let update = json!({"availableCommands": [
@@ -2836,6 +3008,10 @@ pub(crate) mod tests {
         let Ok(Update::Commands { commands, unreadable: 0 }) = commands(&update) else {
             panic!("not commands");
         };
+        // `/goal`'s `prefixPrompt` is kept as the start of a prompt
+        // (`agents-air-background-work`, decision 12); nothing else is.
+        let prefixes: Vec<bool> = commands.iter().map(|command| command.prefix).collect();
+        assert_eq!(prefixes, [false, true, false]);
         let sets: Vec<Option<SetsOption>> = commands.into_iter().map(|command| command.sets).collect();
         assert_eq!(
             sets,
@@ -3348,6 +3524,7 @@ pub(crate) mod tests {
                     hint: Some("<instructions>".into()),
                     skill: None,
                     sets: None,
+                    prefix: false,
                 },
                 SlashCommand {
                     name: "review".into(),
@@ -3355,6 +3532,7 @@ pub(crate) mod tests {
                     hint: None,
                     skill: None,
                     sets: None,
+                    prefix: false,
                 },
                 SlashCommand {
                     name: "odd".into(),
@@ -3362,6 +3540,7 @@ pub(crate) mod tests {
                     hint: None,
                     skill: None,
                     sets: None,
+                    prefix: false,
                 },
             ]
         );
@@ -4331,6 +4510,12 @@ pub(crate) mod tests {
                         Update::Compaction(_) => "compaction",
                         Update::CompactionChunk { .. } => "compaction chunk",
                         Update::Suggested { .. } => "suggested",
+                        Update::SubagentSpawned(_)
+                        | Update::SubagentState { .. }
+                        | Update::TaskSpawned(_)
+                        | Update::TaskProgress(_)
+                        | Update::TaskState { .. }
+                        | Update::Unreadable { .. } => "background",
                         Update::Ignored { .. } => "ignored",
                     });
                 }
@@ -4426,6 +4611,12 @@ pub(crate) mod tests {
             | Update::Compaction(_)
             | Update::CompactionChunk { .. }
             | Update::Suggested { .. }
+            | Update::SubagentSpawned(_)
+            | Update::SubagentState { .. }
+            | Update::TaskSpawned(_)
+            | Update::TaskProgress(_)
+            | Update::TaskState { .. }
+            | Update::Unreadable { .. }
             | Update::Ignored { .. } => None,
         }
     }
@@ -5304,6 +5495,9 @@ pub(crate) mod tests {
                     bytes: b"ok\n".to_vec(),
                 }],
                 hint: None,
+                backgrounded: false,
+                parent: None,
+                plan_file: None,
             },
         }
     }
@@ -5735,7 +5929,7 @@ pub(crate) mod tests {
                 let Ok(Decoded::Initialized(initialized)) = decoded else {
                     continue;
                 };
-                let all = AgentAir { index: true, archive: true, rename: true, rewind: true };
+                let all = AgentAir { index: true, archive: true, rename: true, rewind: true, goal: None };
                 let wanted = if name.starts_with("claude") || name.starts_with("codex") {
                     (all, true)
                 } else if name.starts_with("antigravity") {
@@ -5743,11 +5937,68 @@ pub(crate) mod tests {
                 } else {
                     (AgentAir::default(), false)
                 };
-                assert_eq!((initialized.air, initialized.forks), wanted, "{name}");
+                // The goal's control is `agents-air-background-work`'s, read
+                // against its own captures.
+                let air = AgentAir { goal: None, ..initialized.air };
+                assert_eq!((air, initialized.forks), wanted, "{name}");
                 read += 1;
             }
         }
         assert_eq!(read, SESSION_CAPTURES.len() + INDEX_CAPTURES.len());
+    }
+
+    /// `agents-air-background-work` task 2.1 against the captures: each
+    /// agent's goal control, every goal snapshot and its clear, the
+    /// backgrounded calls, a child's parent tool use and the plan file.
+    #[test]
+    fn the_captured_background_records_read() {
+        use crate::acp::air::GoalControl;
+        let (mut snapshots, mut cleared, mut backgrounded, mut parents, mut plan_files) = (0, 0, 0, 0, 0);
+        let mut controls = Vec::new();
+        for (name, bytes) in [
+            ("claude-goal", &include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-goal.log")[..]),
+            ("codex-goal", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-air-goal-codex.log")),
+            ("claude-bash", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-bg-bash.log")),
+            ("codex-terminal", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-air-bg-terminal.log")),
+            ("claude-child", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-subagent-child.log")),
+            ("claude-plan", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-plan.log")),
+        ] {
+            for decoded in decode_capture(bytes).1 {
+                match decoded {
+                    Ok(Decoded::Initialized(init)) => controls.push((name, init.air.goal)),
+                    Ok(Decoded::Update(Update::SessionInfo(info))) => match info.goal {
+                        AirRecord::Read(Some(snapshot)) => {
+                            assert_eq!(snapshot.goal.objective, "Make notes.txt list three fruits", "{name}");
+                            assert_eq!(snapshot.updated.is_some(), name == "codex-goal", "{name}");
+                            snapshots += 1;
+                        }
+                        AirRecord::Read(None) => cleared += 1,
+                        AirRecord::Absent => {}
+                        AirRecord::Unread { why } => panic!("{name}: {why:?}"),
+                    },
+                    Ok(Decoded::Update(Update::ToolCall(ToolCall { detail, .. }) | Update::ToolChanged(ToolChange { detail, .. }))) => {
+                        backgrounded += usize::from(detail.backgrounded);
+                        parents += usize::from(detail.parent.as_deref().is_some_and(|id| id.starts_with("toolu_")));
+                        plan_files += usize::from(detail.plan_file.as_deref().is_some_and(|path| path.ends_with(".md")));
+                    }
+                    Ok(_) => {}
+                    Err(e) => panic!("{name}: {e:?}"),
+                }
+            }
+        }
+        let claude = Some(GoalControl { pause: false, resume: false, clear: true });
+        let codex = Some(GoalControl { pause: true, resume: true, clear: true });
+        for (name, control) in &controls {
+            let wanted = if name.starts_with("codex") { codex } else { claude };
+            assert_eq!(*control, wanted, "{name}");
+        }
+        assert_eq!(controls.len(), 6);
+        assert!(snapshots >= 6 && cleared >= 2, "{snapshots} {cleared}");
+        // B1's and B10's markers, the child capture's one call (its other
+        // parent is on a `config_option_update`), and the plan's
+        // ExitPlanMode.
+        assert_eq!((backgrounded, parents), (2, 1));
+        assert!(plan_files >= 1, "{plan_files}");
     }
 
     /// Task 2.3 against R4's rows (decision 8): every Claude row has a
@@ -5884,6 +6135,12 @@ pub(crate) mod tests {
                     | Update::Plan(_)
                     | Update::CompactionChunk { .. }
                     | Update::Suggested { .. }
+                    | Update::SubagentSpawned(_)
+                    | Update::SubagentState { .. }
+                    | Update::TaskSpawned(_)
+                    | Update::TaskProgress(_)
+                    | Update::TaskState { .. }
+                    | Update::Unreadable { .. }
                     | Update::Ignored { .. } => {}
                 }
             }
@@ -6073,5 +6330,343 @@ pub(crate) mod tests {
             }
         }
         assert!(cursors > 1000 && anchors > 0, "{cursors} cursors, {anchors} anchors");
+    }
+
+    // --- background work (agents-air-background-work, tasks 2.2 and 2.3) -
+
+    fn background_update(update: Value) -> Update {
+        match session_update(json!({"sessionId": "s", "update": update.clone()})) {
+            Ok(SessionUpdate { update, .. }) => update,
+            Err(e) => panic!("{update}: {e:?}"),
+        }
+    }
+
+    /// Task 2.2: the draft's spawn, with and without a prompt, and its
+    /// four ends, another by its name; one that doesn't read is
+    /// unreadable, never a bad line.
+    #[test]
+    fn a_subagents_spawn_and_end_read() {
+        let spawn = json!({"sessionUpdate": "subagent_spawned", "subagentSessionId": "c1", "name": "List files",
+            "task": "List them", "prompt": "List the files", "capabilities": {}});
+        assert_eq!(
+            background_update(spawn.clone()),
+            Update::SubagentSpawned(SpawnForm {
+                child: "c1".into(),
+                name: "List files".into(),
+                task: "List them".into(),
+                prompt: Some("List the files".into()),
+            })
+        );
+        let mut codex = spawn.clone();
+        codex.as_object_mut().map(|update| update.remove("prompt"));
+        assert!(matches!(background_update(codex), Update::SubagentSpawned(SpawnForm { prompt: None, .. })));
+        for (state, end) in [
+            ("completed", ChildEnd::Completed),
+            ("failed", ChildEnd::Failed),
+            ("cancelled", ChildEnd::Cancelled),
+            ("disconnected", ChildEnd::Disconnected),
+            ("vanished", ChildEnd::Other { name: "vanished".into() }),
+        ] {
+            assert_eq!(
+                background_update(json!({"sessionUpdate": "subagent_state_update", "subagentSessionId": "c1", "state": state})),
+                Update::SubagentState { child: "c1".into(), end }
+            );
+        }
+        let unreadable = |kind| Update::Unreadable { kind };
+        for (key, value) in [("subagentSessionId", json!("")), ("subagentSessionId", json!(1)), ("name", json!(null)), ("task", json!(2)), ("prompt", json!(["p"]))] {
+            let mut bad = spawn.clone();
+            bad[key] = value;
+            assert_eq!(background_update(bad.clone()), unreadable(BackgroundKind::SubagentSpawned), "{bad}");
+        }
+        for bad in [
+            json!({"sessionUpdate": "subagent_state_update", "subagentSessionId": "c1"}),
+            json!({"sessionUpdate": "subagent_state_update", "subagentSessionId": "c1", "state": ""}),
+            json!({"sessionUpdate": "subagent_state_update", "state": "completed"}),
+        ] {
+            assert_eq!(background_update(bad.clone()), unreadable(BackgroundKind::SubagentState), "{bad}");
+        }
+    }
+
+    /// Task 2.3: a task's spawn, progress and state, as decision 7 reads
+    /// them: an unknown kind by its name, a missing `canStop` can't stop,
+    /// an unknown state unreadable.
+    #[test]
+    fn a_tasks_spawn_progress_and_state_read() {
+        let spawn = json!({"sessionUpdate": "async_task_spawned", "asyncTaskId": "b1", "name": "Ping", "taskType": "shell",
+            "description": "Ping it", "showInTranscript": false, "canStop": true, "outputFilePath": "/t/b1.output", "toolCallId": "toolu_1"});
+        assert_eq!(
+            background_update(spawn.clone()),
+            Update::TaskSpawned(TaskForm {
+                id: "b1".into(),
+                name: "Ping".into(),
+                kind: TaskKind::Shell,
+                description: Some("Ping it".into()),
+                output: Some("/t/b1.output".into()),
+                call: Some("toolu_1".into()),
+                stoppable: true,
+            })
+        );
+        for (name, kind) in [
+            ("workflow", TaskKind::Workflow),
+            ("monitor", TaskKind::Monitor),
+            ("task", TaskKind::Task),
+            ("turn", TaskKind::Turn),
+            ("dream", TaskKind::Other { name: "dream".into() }),
+        ] {
+            let mut spawned = spawn.clone();
+            spawned["taskType"] = json!(name);
+            assert!(matches!(background_update(spawned), Update::TaskSpawned(form) if form.kind == kind), "{name}");
+        }
+        let bare = json!({"sessionUpdate": "async_task_spawned", "asyncTaskId": "b2", "name": "N", "taskType": "turn"});
+        assert_eq!(
+            background_update(bare),
+            Update::TaskSpawned(TaskForm {
+                id: "b2".into(),
+                name: "N".into(),
+                kind: TaskKind::Turn,
+                description: None,
+                output: None,
+                call: None,
+                stoppable: false,
+            })
+        );
+        for (key, value) in [("asyncTaskId", json!("")), ("name", json!(1)), ("taskType", json!("")), ("canStop", json!("yes")), ("toolCallId", json!("")), ("description", json!({}))] {
+            let mut bad = spawn.clone();
+            bad[key] = value;
+            assert_eq!(background_update(bad.clone()), Update::Unreadable { kind: BackgroundKind::TaskSpawned }, "{bad}");
+        }
+        assert_eq!(
+            background_update(json!({"sessionUpdate": "async_task_progress", "asyncTaskId": "b1", "outputFilePath": "/t/o",
+                "lastToolName": "Bash", "usage": {"tokens": 1}})),
+            Update::TaskProgress(ProgressForm {
+                id: "b1".into(),
+                description: None,
+                summary: None,
+                output: Some("/t/o".into()),
+                call: None,
+            })
+        );
+        assert_eq!(
+            background_update(json!({"sessionUpdate": "async_task_progress", "asyncTaskId": "b1", "description": "d",
+                "summary": "s", "toolCallId": "toolu_2"})),
+            Update::TaskProgress(ProgressForm {
+                id: "b1".into(),
+                description: Some("d".into()),
+                summary: Some("s".into()),
+                output: None,
+                call: Some("toolu_2".into()),
+            })
+        );
+        assert_eq!(
+            background_update(json!({"sessionUpdate": "async_task_progress", "summary": "s"})),
+            Update::Unreadable { kind: BackgroundKind::TaskProgress }
+        );
+        for (name, state) in [
+            ("running", TaskState::Running),
+            ("paused", TaskState::Paused),
+            ("completed", TaskState::Completed),
+            ("failed", TaskState::Failed),
+            ("stopped", TaskState::Stopped),
+        ] {
+            assert_eq!(
+                background_update(json!({"sessionUpdate": "async_task_state_update", "asyncTaskId": "b1", "state": name, "summary": "done"})),
+                Update::TaskState { id: "b1".into(), state, summary: Some("done".into()) }
+            );
+        }
+        for bad in [
+            json!({"sessionUpdate": "async_task_state_update", "asyncTaskId": "b1", "state": "lost"}),
+            json!({"sessionUpdate": "async_task_state_update", "asyncTaskId": "b1", "state": "exploded"}),
+            json!({"sessionUpdate": "async_task_state_update", "asyncTaskId": "b1"}),
+            json!({"sessionUpdate": "async_task_state_update", "asyncTaskId": "b1", "state": "completed", "summary": 3}),
+        ] {
+            assert_eq!(background_update(bad.clone()), Update::Unreadable { kind: BackgroundKind::TaskState }, "{bad}");
+        }
+    }
+
+    /// Tasks 2.2 and 2.3 against the captures: every background-work
+    /// update B1–B11 sent reads, with the fields each agent sends.
+    #[test]
+    fn the_captured_background_updates_read() {
+        let (mut spawns, mut ends, mut tasks, mut progress, mut states) = (0, 0, 0, 0, 0);
+        for (name, bytes) in [
+            ("claude-subagent", &include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-subagent.log")[..]),
+            ("claude-subagent-background", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-subagent-background.log")),
+            ("claude-subagent-parallel", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-subagent-parallel.log")),
+            ("claude-forked-skill", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-forked-skill.log")),
+            ("claude-subagent-cancel", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-subagent-cancel.log")),
+            ("claude-bg-bash", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-bg-bash.log")),
+            ("claude-bg-stop", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-bg-stop.log")),
+            ("codex-bg-terminal", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-air-bg-terminal.log")),
+            ("codex-subagent", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-air-subagent-codex.log")),
+        ] {
+            let codex = name.starts_with("codex");
+            for decoded in decode_capture(bytes).1 {
+                let Ok(Decoded::Update(update)) = decoded else {
+                    continue;
+                };
+                match update {
+                    Update::SubagentSpawned(spawn) => {
+                        // Claude relays the prompt; Codex sends none and
+                        // a placeholder task (B11).
+                        assert_eq!(spawn.prompt.is_some(), !codex, "{name}");
+                        if codex {
+                            assert_eq!((spawn.prompt, spawn.task.as_str()), (None, "Delegated task for List files"));
+                        }
+                        spawns += 1;
+                    }
+                    Update::SubagentState { end, .. } => {
+                        assert!(matches!(end, ChildEnd::Completed | ChildEnd::Cancelled), "{name}: {end:?}");
+                        ends += 1;
+                    }
+                    Update::TaskSpawned(task) => {
+                        assert!(task.stoppable, "{name}");
+                        if codex {
+                            // Codex's id is the call's.
+                            assert_eq!((task.kind, task.call.as_deref()), (TaskKind::Shell, Some(task.id.as_str())));
+                        } else if task.kind == TaskKind::Turn {
+                            assert!(task.id.starts_with("autonomous-turn-") && task.name == "Claude is working", "{name}");
+                        }
+                        tasks += 1;
+                    }
+                    Update::TaskProgress(form) => {
+                        assert!(form.output.is_some_and(|path| path.ends_with(".output")), "{name}");
+                        progress += 1;
+                    }
+                    Update::TaskState { state, .. } => {
+                        assert!(matches!(state, TaskState::Completed | TaskState::Stopped), "{name}: {state:?}");
+                        states += 1;
+                    }
+                    Update::Unreadable { kind } => panic!("{name}: {kind:?}"),
+                    Update::UserChunk { .. }
+                    | Update::AgentChunk { .. }
+                    | Update::ThoughtChunk { .. }
+                    | Update::Cursor(_)
+                    | Update::ToolCall(_)
+                    | Update::ToolChanged(_)
+                    | Update::SessionInfo(_)
+                    | Update::Commands { .. }
+                    | Update::Options(_)
+                    | Update::Current { .. }
+                    | Update::Usage(_)
+                    | Update::Plan(_)
+                    | Update::Compaction(_)
+                    | Update::CompactionChunk { .. }
+                    | Update::Suggested { .. }
+                    | Update::Ignored { .. } => {}
+                }
+            }
+        }
+        assert!(spawns >= 6 && ends >= 6 && tasks >= 5 && progress >= 2 && states >= 5, "{spawns} {ends} {tasks} {progress} {states}");
+    }
+
+    /// Task 2.4: a stop's answer and a goal action's, as the captures
+    /// answered them (B2, B9, B10, B12), and shapes that don't read.
+    #[test]
+    fn the_stop_and_goal_answers_read() {
+        assert_eq!(stop_task_result(&json!({"stopped": true})), Ok(StopAnswer::Stopped));
+        assert_eq!(stop_task_result(&json!({"stopped": false})), Ok(StopAnswer::NotStopped));
+        for bad in [json!({}), json!({"stopped": "yes"}), json!(null), json!([true])] {
+            assert!(stop_task_result(&bad).is_err(), "{bad}");
+        }
+        assert_eq!(goal_result(&json!({})), Ok(()));
+        assert_eq!(goal_result(&json!(null)), Ok(()));
+        assert!(goal_result(&json!("done")).is_err());
+        let (mut stops, mut goals, mut refused) = (Vec::new(), 0, 0);
+        for bytes in [
+            &include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-bg-stop.log")[..],
+            include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-air-bg-terminal.log"),
+            include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-goal.log"),
+            include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-air-goal-codex.log"),
+        ] {
+            for (method, _, answer) in answers(bytes) {
+                match (method.as_str(), answer.get("result")) {
+                    ("_session/async_task/stop", Some(result)) => stops.push(stop_task_result(result)),
+                    ("_session/goal", Some(result)) => {
+                        assert_eq!(goal_result(result), Ok(()));
+                        goals += 1;
+                    }
+                    // Claude's refusal of `pause`, which it doesn't
+                    // advertise.
+                    ("_session/goal", None) => refused += 1,
+                    _ => {}
+                }
+            }
+        }
+        // B2: the stop, then a repeat and an unknown id; B10: the stop.
+        assert_eq!(
+            stops,
+            [Ok(StopAnswer::Stopped), Ok(StopAnswer::NotStopped), Ok(StopAnswer::NotStopped), Ok(StopAnswer::Stopped)]
+        );
+        assert_eq!((goals, refused), (4, 1));
+    }
+
+    /// Tasks 2.2 and 2.3: arbitrary fields under each of the five kinds
+    /// always decode, to the kind's update or to unreadable, never to a
+    /// bad line or a panic.
+    #[test]
+    fn arbitrary_background_updates_read_or_are_unreadable() {
+        fn arbitrary(rng: &mut XorShift, depth: usize) -> Value {
+            let words = ["", "c1", "completed", "stopped", "shell", "turn", "x\u{7}"];
+            match rng.below(if depth == 0 { 4 } else { 6 }) {
+                0 => Value::Null,
+                1 => json!(rng.below(2) == 0),
+                2 => json!(rng.below(1000)),
+                3 => json!(words[rng.below(words.len())]),
+                4 => Value::Array((0..rng.below(3)).map(|_| arbitrary(rng, depth - 1)).collect()),
+                _ => Value::Object((0..rng.below(3)).map(|_| ("k".to_owned(), arbitrary(rng, depth - 1))).collect()),
+            }
+        }
+        let kinds = [
+            (BackgroundKind::SubagentSpawned, &["subagentSessionId", "name", "task", "prompt", "capabilities"][..]),
+            (BackgroundKind::SubagentState, &["subagentSessionId", "state"]),
+            (BackgroundKind::TaskSpawned, &["asyncTaskId", "name", "taskType", "description", "canStop", "outputFilePath", "toolCallId"]),
+            (BackgroundKind::TaskProgress, &["asyncTaskId", "description", "summary", "outputFilePath", "toolCallId"]),
+            (BackgroundKind::TaskState, &["asyncTaskId", "state", "summary"]),
+        ];
+        let mut rng = XorShift(0xbb67_ae85_84ca_a73b);
+        let (mut read, mut unread) = (0, 0);
+        for _ in 0..20_000 {
+            let (kind, keys) = kinds[rng.below(kinds.len())];
+            let mut update = Map::new();
+            update.insert("sessionUpdate".into(), json!(kind.name()));
+            for key in keys {
+                if rng.below(5) != 0 {
+                    // Mostly a string, the shape each field has.
+                    let value = if rng.below(3) == 0 { arbitrary(&mut rng, 2) } else { json!(["c1", "completed", "shell", "running"][rng.below(4)]) };
+                    update.insert((*key).into(), value);
+                }
+            }
+            let decoded = background_update(Value::Object(update.clone()));
+            let kind_of = match &decoded {
+                Update::SubagentSpawned(form) => {
+                    assert!(!form.child.is_empty());
+                    BackgroundKind::SubagentSpawned
+                }
+                Update::SubagentState { child, .. } => {
+                    assert!(!child.is_empty());
+                    BackgroundKind::SubagentState
+                }
+                Update::TaskSpawned(form) => {
+                    assert!(!form.id.is_empty() && form.call.as_deref() != Some(""));
+                    BackgroundKind::TaskSpawned
+                }
+                Update::TaskProgress(form) => {
+                    assert!(!form.id.is_empty());
+                    BackgroundKind::TaskProgress
+                }
+                Update::TaskState { id, .. } => {
+                    assert!(!id.is_empty());
+                    BackgroundKind::TaskState
+                }
+                Update::Unreadable { kind } => {
+                    unread += 1;
+                    *kind
+                }
+                other => panic!("{update:?}: {other:?}"),
+            };
+            assert_eq!(kind_of, kind, "{update:?}");
+            read += usize::from(!matches!(decoded, Update::Unreadable { .. }));
+        }
+        assert!(read > 1000 && unread > 1000, "{read} {unread}");
     }
 }

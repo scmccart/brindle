@@ -19,6 +19,10 @@ mod real_core;
 /// `agents-form-elicitation`, tasks 5.2 to 5.7).
 mod question;
 
+/// Subagents, background tasks and the goal in the zone (OpenSpec change
+/// `agents-air-background-work`, tasks 6.2, 6.5 and 6.6).
+mod background;
+
 struct Fixture {
     zone: Zone,
     view: Entity<AgentView>,
@@ -361,7 +365,7 @@ fn toggle_detail_notices_draws_the_hidden_notices_of_that_zone_alone() {
 fn brindles_commands_carry_a_badge_and_the_agents_do_not() {
     use crate::agent::commands::{ZoneOffers, completion};
     use crate::agent::transcript::SlashCommand;
-    let agent = [SlashCommand { name: "compact".into(), description: "Free up context".into(), hint: None, skill: None, sets: None }];
+    let agent = [SlashCommand { name: "compact".into(), description: "Free up context".into(), hint: None, skill: None, sets: None, prefix: false }];
     let list = completion("/", 1, &agent, &[], ZoneOffers::NONE).expect("a list");
     let badges: Vec<(String, Option<String>)> = super::suggestions_of(&list)
         .rows
@@ -383,6 +387,7 @@ fn a_command_whose_option_is_on_carries_the_on_badge() {
         hint: None,
         skill: None,
         sets: Some(SetsOption { option: "collaboration_mode".into(), value: "plan".into(), reset: Some("default".into()) }),
+        prefix: false,
     }];
     let choice = |value: &str| OptionChoice { value: value.into(), name: value.into(), description: None, group: None, efforts: None, mode: None };
     let mode = |current: &str| SessionOption {
@@ -2509,6 +2514,7 @@ fn two_commands() -> Event {
         hint: None,
         skill: None,
         sets: None,
+        prefix: false,
     };
     Event::Commands { commands: vec![command("compact"), command("context")] }
 }
@@ -3067,7 +3073,19 @@ fn a_permission_stands_in_its_calls_place() {
             }],
             omitted: 0,
         };
-        Entry::Tool { call, title, kind, status, content: vec![ToolItem::Diff(change)], more: 0, locations: Vec::new(), input: None, result: None, hint: None }
+        Entry::Tool {
+            call,
+            title,
+            kind,
+            status,
+            content: vec![ToolItem::Diff(change)],
+            more: 0,
+            locations: Vec::new(),
+            input: None,
+            result: None,
+            hint: None,
+            backgrounded: false,
+        }
     };
     let lines = |f: &mut Fixture| -> Vec<(EntryId, String)> {
         f.zone.agent.read_with(f.cx, |agent, _| {

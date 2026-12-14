@@ -12,6 +12,12 @@
 //! width, since `sm:gap-2.5` is a viewport breakpoint and a zone isn't a
 //! viewport. It wraps as the reference's does. The owner composes a tooltip
 //! around the trail.
+//!
+//! Brindle addition (G26): `Breadcrumb::badge`, a [`Badge`] after an
+//! item's text, inside its `BreadcrumbItem`, which shadcn's Breadcrumb has
+//! no part for: an agent zone marks the conversation on its trail that
+//! waits for an answer with a destructive `waiting` badge (OpenSpec change
+//! `agents-air-background-work`, approved 2026-12-13).
 
 use std::rc::Rc;
 
@@ -21,6 +27,7 @@ use gpui::{
 };
 
 use crate::a11y::{Role, Semantic as _, Semantics};
+use crate::components::Badge;
 use crate::components::accepts_click;
 use crate::icon::{Icon, IconElement};
 use crate::theme::ActiveTheme;
@@ -53,13 +60,23 @@ impl BreadcrumbItem {
 pub struct Breadcrumb {
     id: ElementId,
     items: Vec<BreadcrumbItem>,
+    /// The badges after items' texts (G26), by the item's place in
+    /// `items`.
+    badges: Vec<(usize, Badge)>,
 }
 
 impl Breadcrumb {
     /// A trail of `items`; `id` gives it its node, so it is unique among
     /// its siblings.
     pub fn new(id: impl Into<ElementId>, items: impl IntoIterator<Item = BreadcrumbItem>) -> Self {
-        Self { id: id.into(), items: items.into_iter().collect() }
+        Self { id: id.into(), items: items.into_iter().collect(), badges: Vec::new() }
+    }
+
+    /// Brindle addition (G26): `badge` after the text of the item at
+    /// `item` in the trail's items.
+    pub fn badge(mut self, item: usize, badge: Badge) -> Self {
+        self.badges.push((item, badge));
+        self
     }
 }
 
@@ -81,7 +98,9 @@ impl RenderOnce for Breadcrumb {
         let t = cx.ui_theme();
         let (muted, foreground) = (t.muted_foreground, t.foreground);
         let mut children = Vec::with_capacity(self.items.len() * 2);
+        let mut badges = self.badges;
         for (ix, item) in self.items.into_iter().enumerate() {
+            let badge = badges.iter().position(|(at, _)| *at == ix).map(|at| badges.swap_remove(at).1);
             if ix > 0 {
                 let selector = format!("breadcrumb-separator-{}", ix - 1);
                 children.push(
@@ -127,7 +146,11 @@ impl RenderOnce for Breadcrumb {
                     .child(IconElement::new(Icon::Ellipsis).size(rems(1.)))
                     .into_any_element(),
             };
-            children.push(cell.child(content).into_any_element());
+            let badge = badge.map(|badge| {
+                let selector = format!("breadcrumb-badge-{ix}");
+                div().debug_selector(move || selector.clone()).flex().flex_none().child(badge)
+            });
+            children.push(cell.child(content).children(badge).into_any_element());
         }
         // `Breadcrumb` is a `nav`, a block around the list: GPUI's flex
         // column sizes a flex-wrap row of `min-w-0` items placed straight in
@@ -225,5 +248,30 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(pressed.get(), 1);
         assert!(cx.update(|window, _| elsewhere.is_focused(window)), "the press moved focus");
+    }
+
+    struct Badged;
+
+    impl Render for Badged {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let items = [BreadcrumbItem::link("api", |_, _| {}), BreadcrumbItem::link("explore", |_, _| {}), BreadcrumbItem::page("tally")];
+            div().w(px(400.)).child(Breadcrumb::new("trail", items).badge(1, Badge::destructive("waiting")))
+        }
+    }
+
+    /// G26 (OpenSpec change `agents-air-background-work`): a badge sits
+    /// after its item's text, inside the item, before the next separator;
+    /// the other items have none.
+    #[test]
+    fn a_badge_follows_its_items_text() {
+        let mut app = test_support::app();
+        let (_, cx) = app.add_window_view(|_, _| Badged);
+        cx.run_until_parked();
+        let bounds = |cx: &mut gpui::VisualTestContext, name: &'static str| cx.debug_bounds(name).unwrap_or_else(|| panic!("{name}"));
+        let (item, badge, separator) =
+            (bounds(cx, "breadcrumb-item-1"), bounds(cx, "breadcrumb-badge-1"), bounds(cx, "breadcrumb-separator-1"));
+        assert!(item.left() < badge.left() && badge.right() <= item.right(), "{item:?} {badge:?}");
+        assert!(badge.right() <= separator.left());
+        assert!(cx.debug_bounds("breadcrumb-badge-0").is_none() && cx.debug_bounds("breadcrumb-badge-2").is_none());
     }
 }

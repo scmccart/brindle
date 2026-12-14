@@ -49,7 +49,10 @@ fn air_initialize_carries_the_declaration() {
             "loadReplayEnd",
             "planContentDelta",
             "sessionIndex",
-            "sessionRewind"
+            "sessionRewind",
+            "asyncTasks",
+            "nativeSubagentSessions",
+            "backgroundSubagents"
         ])
     );
 }

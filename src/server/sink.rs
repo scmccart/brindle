@@ -82,6 +82,28 @@ pub trait SessionSink: Send {
         log::debug!("terminal server: a page of {} events for a terminal dropped", events.len());
         Ok(())
     }
+    /// A subagent conversation's transcript events (`TRANSCRIPT` with its
+    /// `thread`, OpenSpec change `agents-air-background-work`), sent only
+    /// while this connection watches it; `Err` as for
+    /// [`SessionSink::transcript`]. A terminal's sink never gets one.
+    fn thread_transcript(&mut self, thread: u32, events: Vec<serde_json::Value>) -> std::result::Result<(), String> {
+        log::debug!("terminal server: {} transcript events of thread {thread} for a terminal dropped", events.len());
+        Ok(())
+    }
+    /// One `AGENT_PAGE` frame of subagent `thread` answering the agent
+    /// request `request` (an `AGENT_WATCH`): as [`SessionSink::page`],
+    /// the page folded at its last frame, whose reply follows. A
+    /// terminal's sink never gets one.
+    fn thread_page(
+        &mut self,
+        _request: RequestId,
+        thread: u32,
+        events: Vec<serde_json::Value>,
+        _last: Option<bool>,
+    ) -> std::result::Result<(), String> {
+        log::debug!("terminal server: a page of {} events of thread {thread} for a terminal dropped", events.len());
+        Ok(())
+    }
     /// `AGENT_CONVERSATIONS` answering the agent request `request` (an
     /// `AGENT_LIST`, OpenSpec change `agents-session-list`): a page of the
     /// agent's conversations, and the cursor for the next. A terminal's sink

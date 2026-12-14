@@ -76,7 +76,7 @@ use crate::agent::spawn::AgentSpawnRequest;
 use crate::agent::shared::AgentShared;
 use crate::agent::sink::{AgentEvent, Feed, Sink, Taker};
 use crate::agent::spawn::{AgentRestartRequest, OpenedBy, agent_spawn_request, continuing_profile};
-use crate::agent::transcript::{Conversation, EntryId};
+use crate::agent::transcript::{Conversation, EntryId, GoalAction, ThreadId};
 use crate::config::{Config, Profile, Suggestions};
 use crate::notify::osc::{Notice, Source};
 use brindle_remote_protocol::client::{OptionValue, PromptAttachment, Reply, UploadKind};
@@ -186,6 +186,27 @@ pub trait Requests {
     /// Whether the session's core takes the four (its `WELCOME`'s
     /// `manage`).
     fn offers_manage(&self) -> bool;
+    /// Watches subagent conversation `thread`, or stops with `None`
+    /// (`AGENT_WATCH`, OpenSpec change `agents-air-background-work`): its
+    /// page comes as a change of the watched copy before the reply, then
+    /// its live events. Never sent to a core that doesn't offer it
+    /// ([`NotSent::NotOffered`]), nor held for the next link.
+    fn watch(&self, thread: Option<u32>) -> Result<RequestId, NotSent>;
+    /// Asks the agent to stop background task `task` (`AGENT_STOP_TASK`):
+    /// its new state comes as a transcript event; as [`Requests::watch`].
+    fn stop_task(&self, task: &str) -> Result<RequestId, NotSent>;
+    /// Asks the agent to pause, resume or clear its goal (`AGENT_GOAL`):
+    /// the goal's new snapshot comes as a transcript event; as
+    /// [`Requests::watch`].
+    fn goal(&self, action: GoalAction) -> Result<RequestId, NotSent>;
+    /// Answers the permission request in entry `entry` of subagent
+    /// `thread`'s conversation (`AGENT_PERMISSION` naming it); as
+    /// [`Requests::watch`].
+    fn answer_in(&self, thread: u32, entry: u64, option: Option<String>) -> Result<RequestId, NotSent>;
+    /// Fetches subagent `thread`'s entries before `before` within
+    /// `max_bytes` (`AGENT_FETCH` naming it): the page comes as a change
+    /// of the watched copy before the reply; as [`Requests::watch`].
+    fn fetch_in(&self, thread: u32, before: u64, max_bytes: u32) -> Result<RequestId, NotSent>;
 }
 
 /// Opens an agent zone's session on a host (`server::agent_link`), or a
@@ -334,6 +355,32 @@ impl Requests for crate::server::AgentLink {
     fn offers_manage(&self) -> bool {
         crate::server::AgentLink::offers_manage(self)
     }
+
+    fn watch(&self, thread: Option<u32>) -> Result<RequestId, NotSent> {
+        crate::server::AgentLink::watch(self, thread)
+    }
+
+    fn stop_task(&self, task: &str) -> Result<RequestId, NotSent> {
+        crate::server::AgentLink::stop_task(self, task)
+    }
+
+    fn goal(&self, action: GoalAction) -> Result<RequestId, NotSent> {
+        use brindle_remote_protocol::client::GoalAction as Wire;
+        let action = match action {
+            GoalAction::Pause => Wire::Pause,
+            GoalAction::Resume => Wire::Resume,
+            GoalAction::Clear => Wire::Clear,
+        };
+        crate::server::AgentLink::goal(self, action)
+    }
+
+    fn answer_in(&self, thread: u32, entry: u64, option: Option<String>) -> Result<RequestId, NotSent> {
+        crate::server::AgentLink::answer_in(self, thread, entry, option)
+    }
+
+    fn fetch_in(&self, thread: u32, before: u64, max_bytes: u32) -> Result<RequestId, NotSent> {
+        crate::server::AgentLink::fetch_in(self, thread, before, max_bytes)
+    }
 }
 
 /// What an [`Agent`] asks of its view, beside the status and title events
@@ -345,6 +392,11 @@ pub enum AgentUpdate {
     /// its blocks, then the working row after them (OpenSpec change
     /// `agents-zone-focus-and-scroll`, decision 5).
     Splices(Vec<Splice>),
+    /// The shown subagent's list changed (OpenSpec change
+    /// `agents-air-background-work`): its scroller takes these splices,
+    /// starting over empty first when `epoch` is newer than the one it
+    /// holds ([`model::ChatModel::subagent_epoch`]).
+    SubagentSplices { epoch: u64, splices: Vec<Splice> },
     /// A prompt was taken: the input empties.
     ClearDraft,
     /// Text the user didn't type goes into the input: a first prompt that
@@ -407,6 +459,9 @@ pub enum AgentAsk {
     RewindPalette,
     /// `agent_fork`: the window's palette of what to fork.
     ForkPalette,
+    /// `agent_stop_task` (OpenSpec change `agents-air-background-work`,
+    /// decision 10): the window's palette of the tasks the agent can stop.
+    StopTaskPalette,
     /// A fork made conversation `id` in `cwd` (`AGENT_FORKED`, decision
     /// 5): the window asks where to open it.
     Forked { id: String, cwd: String },
@@ -1073,21 +1128,39 @@ impl Agent {
                 // changed under the lock, and lets go before it applies the
                 // copy and renders (OpenSpec change `agents-absorb-cost`,
                 // decision 2).
-                let taken = {
+                // The watched subagent's copy too (`agents-air-background-work`),
+                // after the main one, whose records may send the zone back.
+                let (taken, thread) = {
                     let mut shared = self.shared.lock();
                     let changes = shared.take_changes();
-                    if changes.is_empty() {
-                        return;
-                    }
-                    self.model.copy_changes(shared.transcript(), changes)
+                    let main = (!changes.is_empty()).then(|| self.model.copy_changes(shared.transcript(), changes));
+                    let thread = shared.take_thread_changes().and_then(|(thread, changes)| {
+                        let (_, transcript) = shared.thread()?;
+                        self.model.copy_thread_changes(thread, transcript, changes)
+                    });
+                    (main, thread)
                 };
-                self.model.absorb(taken)
+                if let Some(thread) = thread {
+                    self.model.absorb_thread(thread);
+                    cx.notify();
+                }
+                match taken {
+                    Some(taken) => self.model.absorb(taken),
+                    None => return,
+                }
             }
             AgentEvent::Replay(true) => return,
-            AgentEvent::Replay(false) => match self.model.replay_ended() {
-                Some(absorbed) => absorbed,
-                None => return,
-            },
+            AgentEvent::Replay(false) => {
+                // The core ended the watch with the replay: the subagent
+                // shown is watched again (decision 14).
+                if let Some(thread) = self.model.rewatch() {
+                    self.watch(thread, cx);
+                }
+                match self.model.replay_ended() {
+                    Some(absorbed) => absorbed,
+                    None => return,
+                }
+            }
             AgentEvent::LinkDown => self.model.set_link(Link::Reconnecting),
             AgentEvent::SessionRunning => self.model.session_running(),
             AgentEvent::Exited(_) => self.model.ended(),
@@ -1178,7 +1251,7 @@ impl Agent {
             None => self.draw_all(cx),
             Some(wait) => {
                 self.emit_splices(Due::Settled, cx);
-                if self.model.draw_left() && self.draw_timer.is_none() {
+                if (self.model.draw_left() || self.model.subagent_draw_left()) && self.draw_timer.is_none() {
                     self.draw_timer = Some(cx.spawn(async move |this, cx| {
                         cx.background_executor().timer(wait).await;
                         let _ = this.update(cx, |this, cx| {
@@ -1204,6 +1277,25 @@ impl Agent {
         splices.extend(self.actions_changed());
         if !splices.is_empty() {
             cx.emit(AgentUpdate::Splices(splices));
+        }
+        let splices = self.model.draw_subagent(due);
+        self.subagent_splices(splices, cx);
+    }
+
+    fn subagent_splices(&mut self, splices: Vec<Splice>, cx: &mut Context<Self>) {
+        if !splices.is_empty() {
+            cx.emit(AgentUpdate::SubagentSplices { epoch: self.model.subagent_epoch(), splices });
+        }
+    }
+
+    /// A toggle's splices, for the scroller of the conversation shown.
+    fn shown_splices(&mut self, splices: Vec<Splice>, cx: &mut Context<Self>) {
+        match self.model.shown_which() {
+            model::Which::Main => self.splices(splices, cx),
+            model::Which::Subagent => {
+                self.subagent_splices(splices, cx);
+                cx.notify();
+            }
         }
     }
 
@@ -1261,9 +1353,15 @@ impl Agent {
             replied,
             plans_changed: _,
             cleared,
+            unwatch,
         } = absorbed;
         if let Some(cleared) = cleared {
             cx.emit(AgentAsk::Cleared { listed: cleared.listed });
+        }
+        // The shown subagent's record or log went: the zone shows main
+        // again, and the watch ends (`agents-air-background-work`).
+        if unwatch {
+            self.end_watch(cx);
         }
         if let Some(replied) = replied {
             self.apply_replied(replied, cx);
@@ -1359,11 +1457,54 @@ impl Agent {
             | Replied::PlanRefused(text)
             | Replied::ClearRefused(text)
             | Replied::RewindRefused(text)
-            | Replied::ForkRefused(text) => cx.emit(OptionRefused(text)),
+            | Replied::ForkRefused(text)
+            | Replied::BackgroundRefused(text) => cx.emit(OptionRefused(text)),
             Replied::Tidied(tidy, outcome) => cx.emit(AgentTidied(tidy, outcome)),
             Replied::Send(step) => self.send_step(step, cx),
+            // A refused watch took the zone back to main: the watched copy
+            // goes, and the core keeps no watch of it.
+            Replied::Unwatched => self.shared.lock().unwatch(),
             Replied::Nothing => {}
         }
+    }
+
+    /// Shows `target`, the main conversation or a subagent's (OpenSpec
+    /// change `agents-air-background-work`, decision 13): the model decides,
+    /// and its watch is sent; a subagent whose log is gone stays unshown,
+    /// the notice line saying why.
+    pub fn show(&mut self, target: model::Shown, cx: &mut Context<Self>) {
+        let step = self.model.show(target);
+        self.apply_show(step, cx);
+    }
+
+    /// Next or Previous Subagent, shown as [`Agent::show`] shows it.
+    pub fn step_subagent(&mut self, direction: model::Step, cx: &mut Context<Self>) {
+        let step = self.model.step_subagent(direction);
+        self.apply_show(step, cx);
+    }
+
+    fn apply_show(&mut self, step: model::ShowStep, cx: &mut Context<Self>) {
+        match step {
+            model::ShowStep::Watch(None) => self.end_watch(cx),
+            model::ShowStep::Watch(Some(thread)) => self.watch(thread, cx),
+            model::ShowStep::Stay => {}
+        }
+        cx.notify();
+    }
+
+    /// Watches subagent `thread`: the fold is told first, so the page that
+    /// answers starts the watched copy over rather than going in front of
+    /// it as a fetch's would.
+    fn watch(&mut self, thread: ThreadId, cx: &mut Context<Self>) {
+        self.shared.lock().watching(thread);
+        self.send(Sent::Watch(Some(thread)), |requests| requests.watch(Some(thread.0)), cx);
+    }
+
+    /// The zone shows main again: the watched copy goes, and the core is
+    /// told to stop sending the subagent's events.
+    fn end_watch(&mut self, cx: &mut Context<Self>) {
+        self.shared.lock().unwatch();
+        self.send(Sent::Watch(None), |requests| requests.watch(None), cx);
     }
 
     /// Sends what `send` sends, recording it as `sent`; one that couldn't
@@ -1811,12 +1952,46 @@ impl Agent {
         }
     }
 
-    /// Chooses `option` for the permission request in `entry`.
+    /// Chooses `option` for the permission request in `entry` of the
+    /// conversation shown: a subagent's is answered naming its thread
+    /// (OpenSpec change `agents-air-background-work`).
     pub fn answer(&mut self, entry: EntryId, option: &str, cx: &mut Context<Self>) {
-        if self.model.answer(entry, option) {
-            let option = option.to_string();
-            self.send(Sent::Answer(entry), |requests| requests.answer(entry.0, Some(option)), cx);
+        let option = option.to_string();
+        match self.model.answer_shown(entry, &option) {
+            Some(None) => self.send(Sent::Answer(entry), |requests| requests.answer(entry.0, Some(option)), cx),
+            Some(Some(thread)) => {
+                self.send(Sent::AnswerIn, |requests| requests.answer_in(thread.0, entry.0, Some(option)), cx);
+            }
+            None => {}
         }
+    }
+
+    /// Asks the agent to stop background task `id` (`AGENT_STOP_TASK`,
+    /// decision 10), when it can be stopped; a refusal goes to the
+    /// window's notice line.
+    pub fn stop_task(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(task) = self.model.stoppable_tasks().into_iter().find(|task| task.id == id) else { return };
+        let name = task.name.clone();
+        let id = id.to_string();
+        self.send(Sent::StopTask { name }, |requests| requests.stop_task(&id), cx);
+    }
+
+    /// Pauses, resumes or clears the agent's goal (`AGENT_GOAL`, decision
+    /// 12), when the goal takes that action now; a refusal goes to the
+    /// window's notice line.
+    pub fn goal_action(&mut self, action: GoalAction, cx: &mut Context<Self>) {
+        if model::goal_actions(self.model.goal()).contains(&action) {
+            self.send(Sent::Goal(action), |requests| requests.goal(action), cx);
+        }
+    }
+
+    /// Opens background task `id` from the background-work menu (decision
+    /// 10): its call's sheet in its conversation, or its own sheet.
+    pub fn open_task(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(step) = self.model.open_task(id) {
+            self.apply_show(step, cx);
+        }
+        cx.notify();
     }
 
     /// A press on waiting question `entry`'s `Submit` (`submit`) or `Skip`
@@ -1890,6 +2065,32 @@ impl Agent {
         }
     }
 
+    /// The shown subagent's Earlier row is in view: asks for its older
+    /// entries as [`Agent::fetch_if_due`] does for main's.
+    pub fn subagent_fetch_if_due(&mut self, row_in_view: bool, was_in_view: bool, cx: &mut Context<Self>) {
+        if let Some((thread, fetch)) = self.model.subagent_fetch_due(row_in_view, was_in_view) {
+            self.send_subagent_fetch(thread, fetch, cx);
+        }
+    }
+
+    /// A press on the shown subagent's failed Earlier row: asks again.
+    pub fn retry_subagent_fetch(&mut self, cx: &mut Context<Self>) {
+        if let Some((thread, fetch)) = self.model.subagent_retry() {
+            self.send_subagent_fetch(thread, fetch, cx);
+        }
+    }
+
+    fn send_subagent_fetch(&mut self, thread: ThreadId, fetch: Fetch, cx: &mut Context<Self>) {
+        let max_bytes = u32::try_from(fetch.max_bytes).unwrap_or(u32::MAX);
+        match self.through(|requests| requests.fetch_in(thread.0, fetch.before.0, max_bytes)) {
+            Ok(request) => self.model.fetching_thread(request, thread),
+            Err(why) => {
+                let _nothing = self.model.not_sent(Sent::ThreadFetch(thread), why);
+            }
+        }
+        cx.notify();
+    }
+
     fn send_fetch(&mut self, fetch: Fetch, cx: &mut Context<Self>) {
         let max_bytes = u32::try_from(fetch.max_bytes).unwrap_or(u32::MAX);
         match self.through(|requests| requests.fetch(fetch.before.0, max_bytes)) {
@@ -1905,25 +2106,25 @@ impl Agent {
     /// A thought's trigger.
     pub fn toggle_thought(&mut self, entry: EntryId, cx: &mut Context<Self>) {
         let splices = self.model.toggle_thought(entry);
-        self.splices(splices, cx);
+        self.shown_splices(splices, cx);
     }
 
     /// `toggle_agent_thoughts`.
     pub fn toggle_thoughts(&mut self, cx: &mut Context<Self>) {
         let splices = self.model.toggle_thoughts();
-        self.splices(splices, cx);
+        self.shown_splices(splices, cx);
     }
 
     /// A step group's summary pressed (OpenSpec change `agents-tool-steps`).
     pub fn toggle_step_group(&mut self, key: EntryId, cx: &mut Context<Self>) {
         let splices = self.model.toggle_step_group(key);
-        self.splices(splices, cx);
+        self.shown_splices(splices, cx);
     }
 
     /// `toggle_agent_steps`.
     pub fn toggle_steps(&mut self, cx: &mut Context<Self>) {
         let splices = self.model.toggle_steps();
-        self.splices(splices, cx);
+        self.shown_splices(splices, cx);
     }
 
     /// `agent_previous_tool_call` and `agent_next_tool_call` (OpenSpec

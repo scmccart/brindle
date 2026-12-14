@@ -174,7 +174,7 @@ pub use select::{
     TypedKey, closed_trigger_key, initial_highlight, menu_release, moved_off, option_keyed, trigger_activation, typed_key,
 };
 pub use separator::{Separator, SeparatorStyle, separator_style};
-pub use sheet::{CLOSE_SHEET, SHEET_CONTEXT, Sheet};
+pub use sheet::{CLOSE_SHEET, SHEET_CONTEXT, Sheet, SheetFooter};
 pub use switch::Switch;
 pub use tabs::{
     Closes, DraggedTab, DropSide, TabActivate, TabContextMenu, TabKey, TabList, TabMenuVia, TabMove, TabPart, TabTrigger, TriggerPress,

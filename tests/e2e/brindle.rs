@@ -1017,8 +1017,17 @@ pub struct Grid {
 }
 
 /// The first words of an agent zone's dump lines ([`Dump::agent`]).
-const AGENT_LINES: [&str; 34] = [
+const AGENT_LINES: [&str; 39] = [
     "agent ",
+    // The session's background work (OpenSpec change
+    // `agents-air-background-work`): the shown conversation, the
+    // subagents, the tasks, the goal, and the menu (`background` and
+    // `background-item`).
+    "shown ",
+    "child ",
+    "task ",
+    "goal ",
+    "background",
     "startup ",
     "pending-option ",
     "attached ",

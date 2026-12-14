@@ -33,7 +33,7 @@ use brindle_ui::{
     ConfirmationState, ConfirmationTone, FocusScope, FocusStops, Icon, ItemKey, Marker, MarkerVariant, Message, MessageFrom,
     MessageScroller, PageDirection, PromptAction, PromptFocus, PromptInput, PromptInputEvent, PromptStatus as UiStatus, Queued,
     Reasoning, Resend as UiResend, Response, RichBlock, TextAreaEvent, Tool, TooltipFor as _, TraceContent, TraceIcon,
-    TraceLine, TraceText, RadioGroup, RadioItem, radio_focused,
+    TraceLine, TraceStatus, TraceText, RadioGroup, RadioItem, radio_focused,
 };
 use brindle_ui::{
     AttachmentItem, ContextLimit, ContextValues, FooterItem, FooterTone, MenuItem, Suggestion, SuggestionKey, Suggestions, TextInputBackspace,
@@ -42,8 +42,10 @@ use brindle_ui::{
 
 use crate::agent::commands::{Completion, CompletionKey, ItemKind, MenuRow, OptionItem, Pick, ValueTone};
 use brindle_ui::MenuEntry;
-use brindle_ui::{Breadcrumb, BreadcrumbItem, ChainOfThought, StepInset};
-use brindle_ui::{CitationKey, Code, CodeBlock, CodeBlockSize, Diff, HoverCardState, Sheet};
+use brindle_ui::{Badge, Breadcrumb, BreadcrumbItem, ChainOfThought, StepInset};
+use brindle_ui::{DropdownMenu, DropdownTrigger, MenuEvent};
+use brindle_ui::{CitationKey, Code, CodeBlock, CodeBlockSize, Diff, HoverCardState, Sheet, SheetFooter};
+use std::cell::RefCell;
 use brindle_ui::{
     Attachment as UiAttachment, AttachmentSize, ChatInset, ChatSurface, Empty, FieldError, PartSpace, chat_inset, drop_frame,
 };
@@ -52,6 +54,7 @@ use crate::actions::{
     AgentAttachFile, AgentCancel, AgentClearAttachments, AgentPasteImage, AgentContinue, AgentConversations, AgentNextMode, AgentOptions, AgentResend, AgentScrollToBottom, AgentSubmit, AgentUnqueue, CopyLastAgentMessage, CopyLastCodeBlock,
     CopyQueuedPrompt, ScrollPageDown, ScrollPageUp, ScrollToBottom, ToggleAgentSteps, ToggleAgentThoughts, ToggleDetailNotices,
     AgentDismissPlan, ToggleAgentPlan, AgentNextToolCall, AgentPreviousToolCall, AgentRewind, AgentFork,
+    AgentBackToMain, AgentNextSubagent, AgentPreviousSubagent, AgentStopTask, AgentPauseGoal, AgentResumeGoal, AgentClearGoal,
 };
 use brindle_ui::{Plan as UiPlan, PlanItem as UiPlanItem};
 use crate::agent::login::MethodOffer;
@@ -62,10 +65,11 @@ use crate::pointer_hook::{AgentHit, AgentStop, FailureWord, HitName, PartItem};
 use crate::agent::model::{ZoneSheet, CompactionTone, Inset, ShownAction, SummaryTone, MessageActions, FORK_FROM_HERE, REWIND_TO_HERE,
     self as model, AgentPhase, Attached, Block, BlockBody, Draft, DraftKey, ChatModel, Earlier, LoginRow, MethodChoice, NoOffer, Offer, PlanParts, PromptStatus,
     QueueRow, Resend, ShownPart, AttachedState, TailItem, UsageLevel, ContextShown, WorkingRow, ZoneChoice, EpochSeconds,
+    BackgroundChoice, Crumb, LinePress, MAIN_CONVERSATION, Shown, Step, ToolLine, Which,
 };
 use crate::agent::tool::{self, DetailPart};
 use crate::motion::{self, Motion};
-use crate::agent::transcript::{Attachment, EntryId, NoticeLevel, PermissionKind, PermissionOutcome, Severity};
+use crate::agent::transcript::{Attachment, EntryId, GoalAction, NoticeLevel, PermissionKind, PermissionOutcome, Severity};
 use crate::agent::{Agent, AgentAsk, AgentUpdate, AttachRefused};
 use crate::settings::Settings;
 use crate::links::{self, OpenError, Plan};
@@ -751,6 +755,26 @@ fn crumb_root_of(agent: &Agent) -> Option<(SharedString, SharedString)> {
 pub struct AgentView {
     agent: Entity<Agent>,
     scroller: Entity<MessageScroller>,
+    /// The shown subagent's conversation (OpenSpec change
+    /// `agents-air-background-work`, decision 13): a scroller of its own,
+    /// so the main one keeps its place hidden, started over empty with
+    /// each list the model starts ([`ChatModel::subagent_epoch`], the one
+    /// it holds), and opening at its end.
+    subagent_scroller: Entity<MessageScroller>,
+    subagent_epoch: u64,
+    /// The shown subagent's Earlier row as the model last gave it.
+    subagent_earlier: Earlier,
+    /// Which conversation the view last drew: focus moves with a change.
+    shown_which: Which,
+    /// The shown subagent's conversation's own stop, focused while it
+    /// shows in the prompt input's place.
+    conversation_focus: FocusHandle,
+    /// The background-work dropdown at the breadcrumb row's end (decision
+    /// 9), and its trigger's words while the session has background work.
+    background_menu: Entity<DropdownMenu>,
+    background_label: Rc<RefCell<Option<SharedString>>>,
+    /// The task Stop in the sheet's footer, a stop beside its close button.
+    sheet_stop: FocusHandle,
     prompt: Entity<PromptInput>,
     /// The first frame with an editable input was asked to stamp the
     /// start's `typable` time (`agents-fast-start`, decision 11).
@@ -845,9 +869,10 @@ impl EventEmitter<LinkFailed> for AgentView {}
 impl EventEmitter<ConfirmLink> for AgentView {}
 
 impl Focusable for AgentView {
-    /// The prompt input's: focusing the zone puts the caret in the prompt.
+    /// The prompt input's: focusing the zone puts the caret in the prompt;
+    /// while a subagent shows, its conversation's.
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.prompt.read(cx).focus_handle(cx)
+        self.home_focus(cx)
     }
 }
 
@@ -861,7 +886,16 @@ impl FocusStops for AgentView {
     /// inside it (gaps G8, G15).
     fn stops(&self, cx: &App) -> Vec<FocusHandle> {
         if self.sheet_open(cx) {
-            return vec![self.sheet_close.clone()];
+            let mut stops = vec![self.sheet_close.clone()];
+            stops.extend(self.sheet_stop_task(cx).map(|_| self.sheet_stop.clone()));
+            return stops;
+        }
+        // A subagent's conversation takes no prompt (decision 13): its own
+        // stop, then its pending requests' buttons.
+        if self.agent.read(cx).model().shown_which() == Which::Subagent {
+            let mut stops = vec![self.conversation_focus.clone()];
+            stops.extend(self.permissions.iter().map(|(_, handle)| handle.clone()));
+            return stops;
         }
         let prompt = self.prompt.read(cx);
         let mut stops = vec![prompt.focus_handle(cx)];
@@ -896,11 +930,11 @@ impl AgentView {
         let window_handle = window.window_handle();
         let scroller = cx.new(|cx| {
             let mut scroller =
-                MessageScroller::new(count, move |ix, window, cx| render_block(&view, ix, window.is_a11y_active(), cx), cx);
+                MessageScroller::new(count, move |ix, window, cx| render_block(&view, Which::Main, ix, window.is_a11y_active(), cx), cx);
             scroller.set_name(CONVERSATION);
             scroller.set_end_hit_target(hit_name(AgentHit::ScrollToBottom));
             scroller
-                .with_top_row(move |_, cx| earlier_row(&top, cx))
+                .with_top_row(move |_, cx| earlier_row(&top, Which::Main, cx))
                 // The row came into view, or went: a fetch may be due.
                 .on_top_row_view(move |in_view, cx| {
                     told.update(cx, |this, cx| {
@@ -922,6 +956,47 @@ impl AgentView {
         });
         let sheet_view = cx.weak_entity();
         let sheet_scroller = cx.new(|cx| MessageScroller::new(0, move |ix, _, cx| render_sheet_item(&sheet_view, ix, cx), cx));
+        let (sub_view, sub_top, sub_told) = (cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
+        let subagent_scroller = cx.new(|cx| {
+            let mut scroller = MessageScroller::new(
+                0,
+                move |ix, window, cx| render_block(&sub_view, Which::Subagent, ix, window.is_a11y_active(), cx),
+                cx,
+            );
+            scroller.set_name(SUBAGENT_CONVERSATION);
+            scroller.set_end_hit_target(hit_name(AgentHit::ScrollToBottom));
+            scroller
+                .with_top_row(move |_, cx| earlier_row(&sub_top, Which::Subagent, cx))
+                .on_top_row_view(move |in_view, cx| {
+                    sub_told
+                        .update(cx, |this, cx| {
+                            this.agent.update(cx, |agent, cx| agent.subagent_fetch_if_due(in_view, !in_view, cx));
+                        })
+                        .ok();
+                })
+        });
+        let background_label: Rc<RefCell<Option<SharedString>>> = Rc::default();
+        let background_menu = {
+            let label = background_label.clone();
+            cx.new(|_| {
+                // An outline `sm` Model Selector button, as the prompt
+                // input's options are, with no stop (G9): the palette's
+                // Next and Previous Subagent are the keyboard's way.
+                DropdownMenu::new(
+                    move |trigger: &DropdownTrigger, _: &mut Window, _: &mut App| {
+                        let words = label.borrow().clone().unwrap_or_default();
+                        Button::new("agent-background", words)
+                            .dropdown(trigger)
+                            .trailing_icon(Icon::ChevronDown)
+                            .variant(ButtonVariant::Outline)
+                            .size(ButtonSize::Sm)
+                            .hit_target(hit_name(AgentHit::Background))
+                    },
+                    Vec::<MenuEntry>::new(),
+                )
+            })
+        };
+        background_menu.update(cx, |menu, _| menu.set_hit_targets(|ix| hit_name(AgentHit::BackgroundItem(ix))));
         let area = prompt.read(cx).area().clone();
         let subscriptions = vec![
             cx.subscribe_in(&agent, window, |this, _, update: &AgentUpdate, _, cx| this.on_update(update, cx)),
@@ -934,6 +1009,10 @@ impl AgentView {
                 this.sync(window, cx);
             }),
             cx.subscribe(&prompt, |this, _, event: &PromptInputEvent, cx| this.on_prompt(event, cx)),
+            cx.subscribe_in(&background_menu, window, |this, _, event: &MenuEvent, window, cx| {
+                let MenuEvent::Selected(key) = event;
+                this.choose_background(key, window, cx);
+            }),
             cx.subscribe(&area, |this, _, _: &TextAreaEvent, cx| {
                 this.agent.update(cx, |agent, cx| agent.seen(cx));
             }),
@@ -953,6 +1032,14 @@ impl AgentView {
         let mut this = Self {
             agent,
             scroller,
+            subagent_scroller,
+            subagent_epoch: 0,
+            subagent_earlier: Earlier::None,
+            shown_which: Which::Main,
+            conversation_focus: cx.focus_handle(),
+            background_menu,
+            background_label,
+            sheet_stop: cx.focus_handle(),
             prompt,
             typable_asked: false,
             permissions: Vec::new(),
@@ -1001,11 +1088,13 @@ impl AgentView {
     /// Wants the motion clock while the working row shows or the Earlier
     /// row loads.
     fn refresh_motion(&self, cx: &mut Context<Self>) {
-        let loading = match self.earlier {
+        let loads = |earlier: &Earlier| match earlier {
             Earlier::Loading { .. } => true,
             Earlier::None | Earlier::Available { .. } | Earlier::Failed { .. } => false,
         };
-        let working = self.agent.read(cx).model().working_row().is_some();
+        let loading = loads(&self.earlier) || loads(&self.subagent_earlier);
+        let model = self.agent.read(cx).model();
+        let working = model.working_row().is_some() || model.working_row_of(Which::Subagent).is_some();
         // The startup block's running step spins and shimmers.
         let starting = self.agent.read(cx).model().tail_now().iter().any(|item| matches!(item, TailItem::Step(..)));
         Motion::want(cx.entity_id(), working || loading || starting, cx);
@@ -1027,6 +1116,20 @@ impl AgentView {
         }
         if self.scroller.read(cx).top_row_in_view() {
             self.agent.update(cx, |agent, cx| agent.fetch_if_due(true, true, cx));
+        }
+        // The shown subagent's, in its own scroller.
+        let earlier = self.agent.read(cx).model().subagent_earlier();
+        if earlier != self.subagent_earlier {
+            let shown = earlier != Earlier::None;
+            self.subagent_scroller.update(cx, |scroller, cx| {
+                scroller.show_top_row(shown, cx);
+                scroller.refresh_top_row(cx);
+            });
+            self.subagent_earlier = earlier;
+            self.refresh_motion(cx);
+        }
+        if self.agent.read(cx).model().shown_which() == Which::Subagent && self.subagent_scroller.read(cx).top_row_in_view() {
+            self.agent.update(cx, |agent, cx| agent.subagent_fetch_if_due(true, true, cx));
         }
     }
 
@@ -1055,6 +1158,12 @@ impl AgentView {
         }
         if self.sheet_panel.is_focused(window) {
             return Some(AgentStop::Sheet);
+        }
+        if self.sheet_stop.is_focused(window) {
+            return Some(AgentStop::SheetStop);
+        }
+        if self.conversation_focus.is_focused(window) {
+            return Some(AgentStop::Conversation);
         }
         if let Some((entry, index)) = self.row_from
             && self.row_focus.is_focused(window)
@@ -1104,9 +1213,11 @@ impl AgentView {
     fn sheet_open(&self, cx: &App) -> bool {
         let model = self.agent.read(cx).model();
         match model.sheet() {
-            ZoneSheet::Tool { .. } | ZoneSheet::Relayed { .. } | ZoneSheet::Commentary { .. } | ZoneSheet::Compaction { .. } => {
-                true
-            }
+            ZoneSheet::Tool { .. }
+            | ZoneSheet::Relayed { .. }
+            | ZoneSheet::Commentary { .. }
+            | ZoneSheet::Compaction { .. }
+            | ZoneSheet::Task { .. } => true,
             ZoneSheet::Attachment { .. } | ZoneSheet::Closed => model.open_attachment().is_some(),
         }
     }
@@ -1118,16 +1229,16 @@ impl AgentView {
         let model = self.agent.read(cx).model();
         let sheet = model.sheet();
         let mut head = None;
-        let items = match sheet {
+        let items = match &sheet {
             ZoneSheet::Relayed { entry } => {
-                model.relayed_text(entry).map(|text| vec![SheetItem::Text(text.to_string().into())]).unwrap_or_default()
+                model.relayed_text(*entry).map(|text| vec![SheetItem::Text(text.to_string().into())]).unwrap_or_default()
             }
             // The whole commentary, as the relayed text's (`agents-air-codex`).
             ZoneSheet::Commentary { entry } => {
-                model.commentary_text(entry).map(|text| vec![SheetItem::Text(text.to_string().into())]).unwrap_or_default()
+                model.commentary_text(*entry).map(|text| vec![SheetItem::Text(text.to_string().into())]).unwrap_or_default()
             }
             // One item per part, so a growing output measures one again.
-            ZoneSheet::Tool { entry } => match model.tool_sheet(entry) {
+            ZoneSheet::Tool { entry } => match model.tool_sheet(*entry) {
                 Some(mut sheet) => {
                     let parts = std::mem::take(&mut sheet.parts);
                     head = Some(sheet);
@@ -1137,8 +1248,17 @@ impl AgentView {
             },
             // The summary, one item, in the sheet's scroller.
             ZoneSheet::Compaction { entry } => model
-                .compaction_summary(entry)
+                .compaction_summary(*entry)
                 .map(|summary| vec![SheetItem::Text(summary.to_string().into())])
+                .unwrap_or_default(),
+            // A task's own sheet (`agents-air-background-work`, decision
+            // 10): a labelled line each for its kind, state, description,
+            // summary and output file.
+            ZoneSheet::Task { id } => model
+                .task_sheet(id)
+                .map(|sheet| {
+                    sheet.rows.into_iter().map(|(label, text)| SheetItem::Text(format!("{label}: {text}").into())).collect()
+                })
                 .unwrap_or_default(),
             ZoneSheet::Attachment { .. } | ZoneSheet::Closed => Vec::new(),
         };
@@ -1165,7 +1285,7 @@ impl AgentView {
     /// on closing, to what had it.
     fn open_sheet(&mut self, sheet: ZoneSheet, window: &mut Window, cx: &mut Context<Self>) {
         self.note_return(window, cx);
-        self.agent.update(cx, |agent, cx| agent.open_sheet(sheet, cx));
+        self.agent.update(cx, |agent, cx| agent.open_sheet(sheet.clone(), cx));
         if self.agent.read(cx).model().sheet() == sheet {
             window.focus(&self.sheet_panel, cx);
         }
@@ -1224,10 +1344,14 @@ impl AgentView {
             window.focus(&self.row_focus, cx);
         } else if matches!(
             sheet,
-            ZoneSheet::Relayed { .. } | ZoneSheet::Commentary { .. } | ZoneSheet::Tool { .. } | ZoneSheet::Compaction { .. }
+            ZoneSheet::Relayed { .. }
+                | ZoneSheet::Commentary { .. }
+                | ZoneSheet::Tool { .. }
+                | ZoneSheet::Compaction { .. }
+                | ZoneSheet::Task { .. }
         ) {
             self.agent.update(cx, |agent, cx| agent.close_sheet(cx));
-            let back = self.sheet_return.take().unwrap_or_else(|| self.prompt.read(cx).focus_handle(cx));
+            let back = self.sheet_return.take().unwrap_or_else(|| self.home_focus(cx));
             window.focus(&back, cx);
         }
         window.prevent_default();
@@ -1271,11 +1395,31 @@ impl AgentView {
                 .when_some(head.description.clone(), Sheet::description)
                 .scrolls_itself()
                 .child(self.sheet_scroller.clone())
+        } else if let ZoneSheet::Task { id } = model.sheet() {
+            // Its name as the title, its lines in the sheet's scroller.
+            let head = model.task_sheet(&id)?;
+            Sheet::new("agent-sheet", head.title).scrolls_itself().child(self.sheet_scroller.clone())
         } else {
             return None;
         };
+        // The reference's footer, holding the task's Stop while the agent
+        // can stop it (decision 10).
+        let stop = self.sheet_stop_task(cx).map(|_| {
+            let view = view.clone();
+            SheetFooter::new().child(
+                Button::new("agent-sheet-stop", STOP_TASK)
+                    .variant(ButtonVariant::Outline)
+                    .size(ButtonSize::Sm)
+                    .focus(&self.sheet_stop)
+                    .on_click(move |_, _, cx| {
+                        view.update(cx, |view, cx| view.stop_sheet_task(cx)).ok();
+                    })
+                    .hit_target(hit_name(AgentStop::SheetStop)),
+            )
+        });
         Some(
             sheet
+                .when_some(stop, Sheet::footer)
                 .focus(&self.sheet_panel)
                 .close_focus(&self.sheet_close)
                 .close_hit_target(hit_name(AgentStop::SheetClose))
@@ -1327,6 +1471,117 @@ impl AgentView {
         &self.scroller
     }
 
+    /// The shown subagent's conversation's scroller, for the tests.
+    #[cfg(test)]
+    pub fn subagent_scroller(&self) -> &Entity<MessageScroller> {
+        &self.subagent_scroller
+    }
+
+    /// The scroller of the conversation shown, which the page keys move.
+    fn shown_scroller(&self, cx: &App) -> &Entity<MessageScroller> {
+        match self.agent.read(cx).model().shown_which() {
+            Which::Main => &self.scroller,
+            Which::Subagent => &self.subagent_scroller,
+        }
+    }
+
+    /// Where focus goes in the zone: the prompt input, or, while a
+    /// subagent shows, its conversation (decision 13).
+    fn home_focus(&self, cx: &App) -> FocusHandle {
+        match self.agent.read(cx).model().shown_which() {
+            Which::Main => self.prompt.read(cx).focus_handle(cx),
+            Which::Subagent => self.conversation_focus.clone(),
+        }
+    }
+
+    /// The background-work dropdown's handle, for the tests.
+    #[cfg(test)]
+    pub fn background_menu(&self) -> &Entity<DropdownMenu> {
+        &self.background_menu
+    }
+
+    /// The task Stop's handle in the sheet's footer, for the tests.
+    #[cfg(test)]
+    pub fn sheet_stop_handle(&self) -> &FocusHandle {
+        &self.sheet_stop
+    }
+
+    /// The shown subagent's conversation's handle, for the tests.
+    #[cfg(test)]
+    pub fn conversation_handle(&self) -> &FocusHandle {
+        &self.conversation_focus
+    }
+
+    /// A row of the background-work menu chosen (decision 9): a
+    /// conversation shows; a task opens its sheet, focus going into it.
+    fn choose_background(&mut self, key: &ItemKey, window: &mut Window, cx: &mut Context<Self>) {
+        match BackgroundChoice::of_key(key) {
+            Some(BackgroundChoice::Conversation(shown)) => self.show_conversation(shown, window, cx),
+            Some(BackgroundChoice::Task(id)) => {
+                self.note_return(window, cx);
+                self.agent.update(cx, |agent, cx| agent.open_task(&id, cx));
+                if self.sheet_open(cx) {
+                    window.focus(&self.sheet_panel, cx);
+                }
+                cx.notify();
+            }
+            None => {}
+        }
+    }
+
+    /// Shows `shown`, from a subagent's line, a crumb or the menu; focus
+    /// follows ([`AgentView::follow_shown`]).
+    fn show_conversation(&mut self, shown: Shown, window: &mut Window, cx: &mut Context<Self>) {
+        self.agent.update(cx, |agent, cx| agent.show(shown, cx));
+        self.follow_shown(window, cx);
+    }
+
+    /// The conversation shown changed: the subagent's scroller opens at its
+    /// end, and focus moves from the prompt input to the conversation, or
+    /// back, when it was in the zone's place that went.
+    fn follow_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let which = self.agent.read(cx).model().shown_which();
+        if which == self.shown_which {
+            return;
+        }
+        self.shown_which = which;
+        let (from, to) = match which {
+            Which::Main => (self.conversation_focus.clone(), self.prompt.read(cx).focus_handle(cx)),
+            Which::Subagent => (self.prompt.read(cx).focus_handle(cx), self.conversation_focus.clone()),
+        };
+        let focused = window.focused(cx);
+        // The predicted prompt's button goes with the input (decision 13),
+        // so focus left on it moves too.
+        let on_suggestion = which == Which::Subagent && self.suggestion_focus.is_focused(window);
+        if focused.is_none() || focused.as_ref() == Some(&from) || from.contains_focused(window, cx) || on_suggestion {
+            window.focus(&to, cx);
+        }
+        cx.notify();
+    }
+
+    /// The task the open sheet's footer can stop: a task's own sheet's, or
+    /// the backgrounded call's whose sheet shows (decision 10).
+    fn sheet_stop_task(&self, cx: &App) -> Option<String> {
+        let model = self.agent.read(cx).model();
+        match model.sheet() {
+            ZoneSheet::Task { id } => model.task_sheet(&id).filter(|sheet| sheet.stop).map(|_| id),
+            ZoneSheet::Tool { entry } => model.call_task(entry),
+            ZoneSheet::Relayed { .. }
+            | ZoneSheet::Commentary { .. }
+            | ZoneSheet::Compaction { .. }
+            | ZoneSheet::Attachment { .. }
+            | ZoneSheet::Closed => None,
+        }
+    }
+
+    /// The sheet's Stop pressed: the agent is asked to stop its task; the
+    /// button goes once the task's new state comes.
+    fn stop_sheet_task(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.sheet_stop_task(cx) {
+            self.agent.update(cx, |agent, cx| agent.stop_task(&id, cx));
+        }
+    }
+
     /// Takes the tab's profile's theme (the notices' red and the held
     /// row's warning colour, the ANSI red and yellow, as there are no
     /// warning tokens) and font size (`None`: the terminal size in effect),
@@ -1369,6 +1624,18 @@ impl AgentView {
                     scroller.splice(splice.range.clone(), splice.count, cx);
                 }
             }),
+            AgentUpdate::SubagentSplices { epoch, splices } => {
+                // A list started over since: these splices are of one gone.
+                if *epoch < self.subagent_epoch {
+                    return;
+                }
+                self.follow_subagent_epoch(*epoch, cx);
+                self.subagent_scroller.update(cx, |scroller, cx| {
+                    for splice in splices {
+                        scroller.splice(splice.range.clone(), splice.count, cx);
+                    }
+                });
+            }
             AgentUpdate::ClearDraft => self.prompt.update(cx, |prompt, cx| prompt.set_text("", cx)),
             AgentUpdate::SetDraft(text) => self.prompt.update(cx, |prompt, cx| prompt.set_text(text, cx)),
             AgentUpdate::SetDraftAt(text, cursor) => {
@@ -1432,6 +1699,8 @@ impl AgentView {
     /// the prompt.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let before = self.stops(cx);
+        let epoch = self.agent.read(cx).model().subagent_epoch();
+        self.follow_subagent_epoch(epoch, cx);
         self.refresh(cx);
         self.sync_questions(window, cx);
         self.sync_sheet(cx);
@@ -1443,19 +1712,34 @@ impl AgentView {
         // A sheet that closed on its own (its entry left the zone): focus
         // goes back to what had it before it opened, while that is still a
         // stop, else to the prompt.
-        let in_sheet = self.sheet_panel.is_focused(window) || self.sheet_close.is_focused(window);
+        let in_sheet =
+            self.sheet_panel.is_focused(window) || self.sheet_close.is_focused(window) || self.sheet_stop.is_focused(window);
         if in_sheet && !self.sheet_open(cx) {
-            let back = self
-                .sheet_return
-                .take()
-                .filter(|back| after.contains(back))
-                .unwrap_or_else(|| self.prompt.read(cx).focus_handle(cx));
+            let back = self.sheet_return.take().filter(|back| after.contains(back)).unwrap_or_else(|| self.home_focus(cx));
             window.focus(&back, cx);
+        } else if self.sheet_stop.is_focused(window) && !after.contains(&self.sheet_stop) {
+            // The sheet's Stop went with its task's end, or the agent's
+            // word that it can't stop it, while the sheet stays: `before`
+            // can't tell, since the model had already changed, so focus
+            // stays in the sheet, on its close.
+            window.focus(&self.sheet_close, cx);
         } else if focused.as_ref().is_some_and(|focused| before.contains(focused) && !after.contains(focused)) {
-            let prompt = self.prompt.read(cx).focus_handle(cx);
-            window.focus(&prompt, cx);
+            let home = self.home_focus(cx);
+            window.focus(&home, cx);
         }
+        self.follow_shown(window, cx);
         cx.notify();
+    }
+
+    /// The model started the shown subagent's list over (`epoch`, newer
+    /// than the view's): its scroller starts over empty, at its end, the
+    /// list's splices to come filling it.
+    fn follow_subagent_epoch(&mut self, epoch: u64, cx: &mut Context<Self>) {
+        if epoch <= self.subagent_epoch {
+            return;
+        }
+        self.subagent_epoch = epoch;
+        self.subagent_scroller.update(cx, |scroller, cx| scroller.reset(0, cx));
     }
 
     /// Builds the picture of `bytes` on a background task (`process R13`),
@@ -1574,8 +1858,11 @@ impl AgentView {
                 self.failures.push((key, handle));
             }
         }
+        self.refresh_background(cx);
         let agent = self.agent.read(cx);
-        let pending = agent.model().pending_permissions();
+        // The conversation shown's: a subagent's requests are answered in
+        // its conversation (decision 13).
+        let pending = agent.model().shown_pending_permissions();
         // The set (16 requests at most) as the handles were built from:
         // kept while it is the same, as while a message streams.
         let keys = pending.iter().flat_map(|(entry, options)| options.iter().map(move |option| (*entry, option)));
@@ -1616,7 +1903,7 @@ impl AgentView {
             (None, None) => return,
         };
         if let Some(block) = block {
-            self.scroller.update(cx, |scroller, cx| scroller.reveal(block, cx));
+            self.shown_scroller(cx).clone().update(cx, |scroller, cx| scroller.reveal(block, cx));
         }
     }
 
@@ -1633,8 +1920,8 @@ impl AgentView {
             (None, None) => return,
         };
         if gives_back(block, &in_view) {
-            let prompt = self.prompt.read(cx).focus_handle(cx);
-            window.focus(&prompt, cx);
+            let home = self.home_focus(cx);
+            window.focus(&home, cx);
         }
     }
 
@@ -1679,17 +1966,71 @@ impl AgentView {
     /// The dock's breadcrumb row: the zone's directory as the trail's
     /// current page, its full path the tooltip, the row's end left free
     /// (OpenSpec change `agents-zone-breadcrumb`, decision 3).
-    fn trail(&self) -> Option<gpui::Div> {
-        let (label, full) = self.crumb_root.clone()?;
+    /// While a subagent shows, the trail runs from the directory, a link
+    /// back to main, through the subagent's ancestors to it, each crumb
+    /// whose conversation waits carrying a destructive `waiting` badge (gap
+    /// G26); the background-work dropdown at the row's end while the
+    /// session has background work (`agents-air-background-work`,
+    /// decisions 9 and 13).
+    fn trail(&self, view: WeakEntity<Self>, cx: &App) -> Option<gpui::Div> {
+        // A zone with no directory has no row until it has background
+        // work, whose trail then starts at the main conversation.
+        let background = self.background_label.borrow().is_some();
+        let (label, full) = match self.crumb_root.clone() {
+            Some(root) => root,
+            None if background => (SharedString::from(MAIN_CONVERSATION), SharedString::from(MAIN_CONVERSATION)),
+            None => return None,
+        };
+        let crumbs = self.agent.read(cx).model().trail(&label);
+        let mut badges = Vec::new();
+        let items: Vec<BreadcrumbItem> = crumbs
+            .into_iter()
+            .enumerate()
+            .map(|(ix, crumb)| match crumb {
+                Crumb::Link { label, shows, waiting } => {
+                    if waiting {
+                        badges.push(ix);
+                    }
+                    let view = view.clone();
+                    BreadcrumbItem::link(label, move |window, cx| {
+                        view.update(cx, |view, cx| view.show_conversation(shows, window, cx)).ok();
+                    })
+                }
+                Crumb::Ellipsis => BreadcrumbItem::Ellipsis,
+                Crumb::Page { label } => BreadcrumbItem::page(label),
+            })
+            .collect();
+        let trail = badges
+            .into_iter()
+            .fold(Breadcrumb::new("agent-trail", items), |trail, ix| trail.badge(ix, Badge::destructive(WAITING_BADGE)));
+        let menu = background.then(|| self.background_menu.clone());
         Some(
-            div().debug_selector(|| "agent-trail".into()).flex().items_center().justify_between().min_w_0().child(
-                div()
-                    .id("agent-trail-root")
-                    .min_w_0()
-                    .tooltip_for(full, None)
-                    .child(Breadcrumb::new("agent-trail", [BreadcrumbItem::page(label)])),
-            ),
+            div()
+                .debug_selector(|| "agent-trail".into())
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .min_w_0()
+                .child(div().id("agent-trail-root").min_w_0().tooltip_for(full, None).child(trail))
+                .children(menu.map(|menu| div().debug_selector(|| "agent-background".into()).flex_none().child(menu))),
         )
+    }
+
+    /// The background-work dropdown follows the model: its button's words,
+    /// or none while the session has no background work, and its rows.
+    fn refresh_background(&mut self, cx: &mut Context<Self>) {
+        let model = self.agent.read(cx).model();
+        let (children, tasks, shown, waits) = (model.subagents(), model.background_tasks(), model.shown(), model.main_waits());
+        let words = model::background_trigger(children, tasks, shown, waits).map(SharedString::from);
+        let entries: Vec<MenuEntry> =
+            model::background_menu(children, tasks, shown, waits).into_iter().map(|row| row.entry).collect();
+        *self.background_label.borrow_mut() = words;
+        self.background_menu.update(cx, |menu, _| {
+            if menu.entries() != entries.as_slice() {
+                menu.set_entries(entries);
+            }
+        });
     }
 
     fn suggestion_row(&self, view: WeakEntity<Self>) -> Option<brindle_ui::suggestion::Suggestions> {
@@ -1751,6 +2092,42 @@ impl AgentView {
     /// `agent_fork`: the window's fork palette on the zone.
     fn fork_palette(&mut self, _: &AgentFork, _: &mut Window, cx: &mut Context<Self>) {
         self.agent.update(cx, |_, cx| cx.emit(AgentAsk::ForkPalette));
+    }
+
+    /// `agent_back_to_main` (OpenSpec change `agents-air-background-work`,
+    /// decision 13).
+    fn back_to_main(&mut self, _: &AgentBackToMain, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_conversation(Shown::Main, window, cx);
+    }
+
+    /// `agent_next_subagent` and `agent_previous_subagent`.
+    fn next_subagent(&mut self, _: &AgentNextSubagent, window: &mut Window, cx: &mut Context<Self>) {
+        self.agent.update(cx, |agent, cx| agent.step_subagent(Step::Next, cx));
+        self.follow_shown(window, cx);
+    }
+
+    fn previous_subagent(&mut self, _: &AgentPreviousSubagent, window: &mut Window, cx: &mut Context<Self>) {
+        self.agent.update(cx, |agent, cx| agent.step_subagent(Step::Previous, cx));
+        self.follow_shown(window, cx);
+    }
+
+    /// `agent_stop_task`: the window's palette of the tasks to stop.
+    fn stop_task_palette(&mut self, _: &AgentStopTask, _: &mut Window, cx: &mut Context<Self>) {
+        self.agent.update(cx, |_, cx| cx.emit(AgentAsk::StopTaskPalette));
+    }
+
+    /// `agent_pause_goal`, `agent_resume_goal` and `agent_clear_goal`
+    /// (decision 12).
+    fn pause_goal(&mut self, _: &AgentPauseGoal, _: &mut Window, cx: &mut Context<Self>) {
+        self.agent.update(cx, |agent, cx| agent.goal_action(GoalAction::Pause, cx));
+    }
+
+    fn resume_goal(&mut self, _: &AgentResumeGoal, _: &mut Window, cx: &mut Context<Self>) {
+        self.agent.update(cx, |agent, cx| agent.goal_action(GoalAction::Resume, cx));
+    }
+
+    fn clear_goal(&mut self, _: &AgentClearGoal, _: &mut Window, cx: &mut Context<Self>) {
+        self.agent.update(cx, |agent, cx| agent.goal_action(GoalAction::Clear, cx));
     }
 
     /// `agent_next_mode`: the mode after the current one.
@@ -1907,11 +2284,11 @@ impl AgentView {
     }
 
     fn scroll_to_end(&mut self, cx: &mut Context<Self>) {
-        self.scroller.update(cx, |scroller, cx| scroller.scroll_to_end(cx));
+        self.shown_scroller(cx).clone().update(cx, |scroller, cx| scroller.scroll_to_end(cx));
     }
 
     fn page(&mut self, dir: PageDirection, cx: &mut Context<Self>) {
-        self.scroller.update(cx, |scroller, cx| scroller.scroll_page(dir, cx));
+        self.shown_scroller(cx).clone().update(cx, |scroller, cx| scroller.scroll_page(dir, cx));
     }
 
     /// The login row (decision 6): `brindle-ui`'s confirmation, one plain
@@ -1925,7 +2302,16 @@ impl AgentView {
     /// away. It reads the parts the model built at absorb.
     fn plans(&self, view: WeakEntity<AgentView>, cx: &App) -> Option<impl IntoElement + use<>> {
         let plans = self.agent.read(cx).model().plans();
-        if plans.is_empty() {
+        // The goal's line first (gap G25, decision 12): the Plan pattern's
+        // line, lucide `target`, no content and no buttons.
+        let goal = self.agent.read(cx).model().goal().map(|goal| {
+            let line = model::goal_line(goal);
+            TraceLine::new(TraceIcon::Icon(Icon::Target), line.title)
+                .id("agent-goal")
+                .description(line.description)
+                .status(if line.running { TraceStatus::Running } else { TraceStatus::Plain })
+        });
+        if plans.is_empty() && goal.is_none() {
             return None;
         }
         let open = plans.open();
@@ -1968,7 +2354,15 @@ impl AgentView {
             };
             block.children(model::left_out(&shown.parts).map(TraceText::new))
         });
-        Some(div().debug_selector(|| "agent-plans".into()).flex().flex_col().gap_1().children(blocks))
+        Some(
+            div()
+                .debug_selector(|| "agent-plans".into())
+                .flex()
+                .flex_col()
+                .gap_1()
+                .children(goal.map(|line| div().debug_selector(|| "agent-goal".into()).child(line)))
+                .children(blocks),
+        )
     }
 
     fn login_row(&self, view: WeakEntity<AgentView>, cx: &App) -> Option<impl IntoElement + use<>> {
@@ -2099,6 +2493,16 @@ impl AgentView {
 /// The conversation log's name.
 pub const CONVERSATION: &str = "Conversation";
 
+/// The shown subagent's conversation log's name (OpenSpec change
+/// `agents-air-background-work`).
+pub const SUBAGENT_CONVERSATION: &str = "Subagent conversation";
+
+/// The badge on a crumb whose conversation waits for an answer (gap G26).
+const WAITING_BADGE: &str = "waiting";
+
+/// The task Stop in a sheet's footer (decision 10).
+const STOP_TASK: &str = "Stop";
+
 /// A message's author and its spoken text ([`message_speech`]).
 type Speech = (SharedString, Option<SharedString>);
 
@@ -2114,14 +2518,14 @@ pub fn message_speech(from: MessageFrom, agent: &str, first: bool, a11y_active: 
     (author, spoken)
 }
 
-fn render_block(view: &WeakEntity<AgentView>, ix: usize, a11y_active: bool, cx: &mut App) -> gpui::AnyElement {
+fn render_block(view: &WeakEntity<AgentView>, which: Which, ix: usize, a11y_active: bool, cx: &mut App) -> gpui::AnyElement {
     let Some(entity) = view.upgrade() else { return div().into_any_element() };
     let this = entity.read(cx);
-    let blocks = this.agent.read(cx).model().blocks().len();
+    let blocks = this.agent.read(cx).model().blocks_of(which).len();
     if ix >= blocks {
         let model = this.agent.read(cx).model();
-        return match model.tail_now().get(ix - blocks) {
-            Some(TailItem::Working) => match model.working_row() {
+        return match model.tail_of(which).get(ix - blocks) {
+            Some(TailItem::Working) => match model.working_row_of(which) {
                 Some(row) => working_row(&row, Motion::step(cx)),
                 None => div().into_any_element(),
             },
@@ -2135,17 +2539,19 @@ fn render_block(view: &WeakEntity<AgentView>, ix: usize, a11y_active: bool, cx: 
             None => div().into_any_element(),
         };
     }
-    let Some(block) = this.agent.read(cx).model().blocks().get(ix).cloned() else { return div().into_any_element() };
+    let Some(block) = this.agent.read(cx).model().blocks_of(which).get(ix).cloned() else { return div().into_any_element() };
+    // The view's stops are the conversation shown's.
+    let shown = this.agent.read(cx).model().shown_which() == which;
     // A permission's buttons' handles by option, a failure's by action.
     let handles: Vec<(SharedString, FocusHandle)> = this
         .permissions
         .iter()
-        .filter(|((entry, _), _)| *entry == block.entry)
+        .filter(|((entry, _), _)| shown && *entry == block.entry)
         .map(|((_, option), handle)| (option.clone(), handle.clone()))
         .chain(
             this.failures
                 .iter()
-                .filter(|((entry, _), _)| *entry == block.entry)
+                .filter(|((entry, _), _)| which == Which::Main && *entry == block.entry)
                 .map(|((_, action), handle)| (SharedString::from(action.word()), handle.clone())),
         )
         .collect();
@@ -2153,13 +2559,14 @@ fn render_block(view: &WeakEntity<AgentView>, ix: usize, a11y_active: bool, cx: 
     // The entry's parts' places in the dump's numbering, which its items'
     // names follow; only while names are recorded.
     let places: Rc<[PartPlace]> = if brindle_ui::hit_targets_enabled(cx) {
-        this.agent.read(cx).model().part_places(block.entry).into()
+        this.agent.read(cx).model().part_places_of(which, block.entry).into()
     } else {
         Rc::from([])
     };
     // The row an attachment sheet was opened from holds the focus to give
     // back (gap G15).
     let row_focus = if let BlockBody::Attached { index, .. } = &block.body
+        && which == Which::Main
         && this.row_from == Some((block.entry, *index))
     {
         Some(this.row_focus.clone())
@@ -2169,23 +2576,34 @@ fn render_block(view: &WeakEntity<AgentView>, ix: usize, a11y_active: bool, cx: 
     // A message's author and, on its first part while the tree is
     // active, its text.
     let model = this.agent.read(cx).model();
-    let (agent, text) = (model.agent_label(), model.message_text(block.entry));
+    let (agent, text) = (model.agent_label(), model.message_text_of(which, block.entry));
     let speech = |from| message_speech(from, &agent, block.part == 0, a11y_active, text);
     let speech = (speech(MessageFrom::User), speech(MessageFrom::Assistant));
     // A waiting question's card, from the view's controls (OpenSpec change
-    // `agents-form-elicitation`, decision 10).
-    let card = if let BlockBody::Question { message, summary: None } = &block.body {
+    // `agents-form-elicitation`, decision 10): the main conversation's
+    // alone, whose questions the model keeps drafts for.
+    let card = if let BlockBody::Question { message, summary: None } = &block.body
+        && which == Which::Main
+    {
         Some(question::card(view, this, block.entry, message, cx))
     } else {
         None
     };
     // A user message's Rewind and Fork, under its last part (OpenSpec
     // change `agents-air-session-management`, decision 10), as the model
-    // says now.
-    let actions = if block.last && model::user_part(&block.body) {
+    // says now; a subagent's messages offer neither.
+    let actions = if block.last && model::user_part(&block.body) && which == Which::Main {
         this.agent.read(cx).model().message_actions(block.entry)
     } else {
         MessageActions::default()
+    };
+    let working = this.agent.read(cx).model().working_row_of(which).is_some();
+    // A tool call's line: its own, a subagent's or a backgrounded
+    // command's (decisions 6 and 7), as the records say now.
+    let line = if let BlockBody::Tool { status, exit_failed, .. } = &block.body {
+        this.agent.read(cx).model().tool_line(which, block.entry, (*status, *exit_failed, working))
+    } else {
+        ToolLine::Own
     };
     let body = card.unwrap_or_else(|| block_element(
         view.clone(),
@@ -2196,13 +2614,10 @@ fn render_block(view: &WeakEntity<AgentView>, ix: usize, a11y_active: bool, cx: 
         speech,
         (
             row_focus,
-            LineMotion {
-                working: this.agent.read(cx).model().working_row().is_some(),
-                last: ix + 1 == blocks,
-                step: Motion::step(cx),
-            },
-            this.open_citation((block.entry, block.part)),
+            LineMotion { working, last: ix + 1 == blocks, step: Motion::step(cx) },
+            this.open_citation((block.entry, block.part)).filter(|_| which == Which::Main),
             places,
+            line,
         ),
     ));
     let (top, bottom) = item_padding(&block);
@@ -2239,10 +2654,14 @@ const EARLIER_MESSAGES: &str = "Earlier messages";
 /// stepped loader while a page is on its way; after a failure, why,
 /// pressable to ask again. It takes no focus: shift-pageup scrolls it into
 /// view, which asks.
-fn earlier_row(view: &WeakEntity<AgentView>, cx: &mut App) -> gpui::AnyElement {
+fn earlier_row(view: &WeakEntity<AgentView>, which: Which, cx: &mut App) -> gpui::AnyElement {
     let Some(entity) = view.upgrade() else { return div().into_any_element() };
     let this = entity.read(cx);
-    let (earlier, agent) = (this.earlier.clone(), this.agent.downgrade());
+    let earlier = match which {
+        Which::Main => this.earlier.clone(),
+        Which::Subagent => this.subagent_earlier.clone(),
+    };
+    let agent = this.agent.downgrade();
     let marker = match earlier {
         Earlier::None => {
             return div().debug_selector(|| "agent-earlier".into()).into_any_element();
@@ -2256,7 +2675,12 @@ fn earlier_row(view: &WeakEntity<AgentView>, cx: &mut App) -> gpui::AnyElement {
             .icon(Icon::CircleAlert)
             .destructive(true)
             .on_press(move |_, cx| {
-                agent.update(cx, |agent, cx| agent.retry_fetch(cx)).ok();
+                agent
+                    .update(cx, |agent, cx| match which {
+                        Which::Main => agent.retry_fetch(cx),
+                        Which::Subagent => agent.retry_subagent_fetch(cx),
+                    })
+                    .ok();
             }),
     };
     chat_inset(ChatInset::Marker)
@@ -2422,7 +2846,7 @@ fn block_element(
     code_font: SharedString,
     actions: MessageActions,
     (as_user, as_agent): (Speech, Speech),
-    (row_focus, motion, open_citation, places): (Option<FocusHandle>, LineMotion, Option<CitationKey>, Rc<[PartPlace]>),
+    (row_focus, motion, open_citation, places, line): (Option<FocusHandle>, LineMotion, Option<CitationKey>, Rc<[PartPlace]>, ToolLine),
 ) -> gpui::AnyElement {
     let entry = block.entry;
     let names = |first: usize| item_names(entry, first, places.clone());
@@ -2529,22 +2953,45 @@ fn block_element(
         }
         // Its title is `tool::line_title`'s (a command's description when it
         // has one); an MCP or skill call's icon is its hint's.
-        BlockBody::Tool { kind, title, hint, status, summary, review, exit_failed, state, answer } => Tool::new(
-            TraceIcon::Icon(tool::line_icon(*kind, *review, *hint)),
-            title.clone(),
-            tool::trace_status(*status, *exit_failed, motion.working),
-        )
-        .id(id("tool"))
-        .when_some(crate::agent::model::line_summary(answer.as_ref(), summary.as_ref()), |tool, summary| tool.summary(summary))
-        .shimmer(motion.running(title).1)
-        // A press opens its detail in the zone's sheet (decision 5).
-        .when(state.opens(), |tool| {
-            tool.opens_sheet(move |window, cx| {
-                view.update(cx, |view, cx| view.open_sheet(ZoneSheet::Tool { entry }, window, cx)).ok();
-            })
-        })
-        .hit_target(hit_name(AgentHit::Tool(entry.0)))
-        .into_any_element(),
+        BlockBody::Tool { kind, title, hint, status, summary, review, exit_failed, state, answer } => {
+            // A subagent's line (decision 6): lucide `bot`, the subagent's
+            // state, a press showing its conversation; a backgrounded
+            // command's (decision 7): its task's state. Either's words
+            // after the call's summary.
+            let own = tool::trace_status(*status, *exit_failed, motion.working);
+            let press = line.press(*state);
+            let (icon, status, words) = match line {
+                ToolLine::Own => (tool::line_icon(*kind, *review, *hint), own, None),
+                ToolLine::Subagent(line) => (Icon::Bot, line.status, line.description),
+                ToolLine::Background(line) => (tool::line_icon(*kind, *review, *hint), line.status, line.description),
+            };
+            let summary = match (crate::agent::model::line_summary(answer.as_ref(), summary.as_ref()), words) {
+                (Some(summary), Some(words)) => Some(SharedString::from(format!("{summary} \u{b7} {words}"))),
+                (summary, words) => summary.or(words),
+            };
+            Tool::new(TraceIcon::Icon(icon), title.clone(), status)
+                .id(id("tool"))
+                .when_some(summary, |tool, summary| tool.summary(summary))
+                .shimmer(motion.running(title).1)
+                // A press shows the subagent's conversation; on any other
+                // line it opens its detail in the zone's sheet (decision 5),
+                // or a backgrounded line's task's sheet until the call has
+                // something to show (decision 7).
+                .map(|tool| match press {
+                    LinePress::Conversation(thread) => tool.opens_sheet(move |window, cx| {
+                        view.update(cx, |view, cx| view.show_conversation(Shown::Child(thread), window, cx)).ok();
+                    }),
+                    LinePress::CallSheet => tool.opens_sheet(move |window, cx| {
+                        view.update(cx, |view, cx| view.open_sheet(ZoneSheet::Tool { entry }, window, cx)).ok();
+                    }),
+                    LinePress::TaskSheet(id) => tool.opens_sheet(move |window, cx| {
+                        view.update(cx, |view, cx| view.open_sheet(ZoneSheet::Task { id: id.clone() }, window, cx)).ok();
+                    }),
+                    LinePress::Nothing => tool,
+                })
+                .hit_target(hit_name(AgentHit::Tool(entry.0)))
+                .into_any_element()
+        }
         // `description` (the agent's reason, then the call's summary) in
         // Confirmation's description slot.
         BlockBody::Permission { title, description, options, outcome, detail, call, .. } => {
@@ -2915,13 +3362,29 @@ impl Render for AgentView {
         let plans = self.plans(cx.weak_entity(), cx);
         let suggestion =
             self.suggestion_row(cx.weak_entity()).map(|row| row.hit_target(hit_name(AgentStop::Suggestion)));
-        let trail = self.trail();
+        let trail = self.trail(cx.weak_entity(), cx);
         let family = Settings::get(cx).ui_font_family();
+        // A subagent's conversation in its own scroller, the main one's kept
+        // hidden with its place; no prompt input while it shows (decision
+        // 13), its conversation the zone's stop in the input's place.
+        let subagent = self.agent.read(cx).model().shown_which() == Which::Subagent;
         let conversation = match self.choosing_screen(cx.weak_entity(), cx) {
             Some(screen) => screen.into_any_element(),
+            None if subagent => div()
+                .debug_selector(|| "agent-subagent-conversation".into())
+                .track_focus(&self.conversation_focus)
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(self.subagent_scroller.clone())
+                .into_any_element(),
             None => self.scroller.clone().into_any_element(),
         };
-        let prompt_handle = self.prompt.read(cx).focus_handle(cx);
+        let prompt = (!subagent).then(|| {
+            drop_frame::<ExternalPaths>(cx).debug_selector(|| "agent-prompt-drop".into()).child(self.prompt.clone())
+        });
+        let prompt_handle = self.home_focus(cx);
         let sheet = self.sheet(cx);
         // The zone's surface: the scope's set (the zone's tokens), and its
         // text size as the rem the components inside are sized in, so they
@@ -2952,6 +3415,13 @@ impl Render for AgentView {
             .on_action(cx.listener(Self::options))
             .on_action(cx.listener(Self::rewind_palette))
             .on_action(cx.listener(Self::fork_palette))
+            .on_action(cx.listener(Self::back_to_main))
+            .on_action(cx.listener(Self::next_subagent))
+            .on_action(cx.listener(Self::previous_subagent))
+            .on_action(cx.listener(Self::stop_task_palette))
+            .on_action(cx.listener(Self::pause_goal))
+            .on_action(cx.listener(Self::resume_goal))
+            .on_action(cx.listener(Self::clear_goal))
             .on_action(cx.listener(Self::next_mode))
             .on_action(cx.listener(Self::copy_queued))
             .on_action(cx.listener(Self::attach_file))
@@ -3030,11 +3500,7 @@ impl Render for AgentView {
                             .children(trail)
                             // Files hovering over the zone highlight the
                             // prompt input they would join.
-                            .child(
-                                drop_frame::<ExternalPaths>(cx)
-                                    .debug_selector(|| "agent-prompt-drop".into())
-                                    .child(self.prompt.clone()),
-                            ),
+                            .children(prompt),
                     ),
             )
             // Files dropped anywhere on the zone (decision 8).

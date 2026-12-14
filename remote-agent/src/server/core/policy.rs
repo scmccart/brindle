@@ -44,7 +44,7 @@ use brindle_transcript::PAGE_BYTES;
 use super::clients::ClientToken;
 use super::sessions::{CHECKPOINT_AFTER, Life, Ownership, RestartStage};
 use crate::acp::checkpoint::{Written, WrittenChanges};
-use crate::acp::reduce::Moment;
+use crate::acp::reduce::{Moment, ThreadGone};
 use super::{CLIENT_QUEUE_HIGH, CLIENT_QUEUE_LOW, MAX_LINGER, RECONNECT_GRACE, UNUSED_LIMIT};
 use crate::pty::Foreground;
 use crate::server::event_loop::Token;
@@ -950,6 +950,12 @@ pub(super) enum AgentRequest {
     Archive,
     /// `AGENT_RENAME` (`agents-air-session-management`).
     Rename,
+    /// `AGENT_WATCH` (OpenSpec change `agents-air-background-work`).
+    Watch,
+    /// `AGENT_STOP_TASK` (`agents-air-background-work`).
+    StopTask,
+    /// `AGENT_GOAL` (`agents-air-background-work`).
+    Goal,
 }
 
 impl AgentRequest {
@@ -983,6 +989,9 @@ impl AgentRequest {
             Self::Fork => "AGENT_FORK",
             Self::Archive => "AGENT_ARCHIVE",
             Self::Rename => "AGENT_RENAME",
+            Self::Watch => "AGENT_WATCH",
+            Self::StopTask => "AGENT_STOP_TASK",
+            Self::Goal => "AGENT_GOAL",
         }
     }
 }
@@ -1110,6 +1119,13 @@ pub(super) fn agent_request(message: &ToCore) -> Option<Gated> {
         ToCore::AgentRename(rename) => {
             gated(AgentRequest::Rename, Some(rename.req), Some(rename.session))
         }
+        ToCore::AgentWatch(watch) => {
+            gated(AgentRequest::Watch, Some(watch.req), Some(watch.session))
+        }
+        ToCore::AgentStopTask(stop) => {
+            gated(AgentRequest::StopTask, Some(stop.req), Some(stop.session))
+        }
+        ToCore::AgentGoal(goal) => gated(AgentRequest::Goal, Some(goal.req), Some(goal.session)),
     }
 }
 
@@ -1142,6 +1158,36 @@ pub(super) fn offers_clear(protocol: u32) -> bool {
 /// decision 13): only on [`AGENT_PROTOCOL`] and later.
 pub(super) fn offers_manage(protocol: u32) -> bool {
     protocol >= AGENT_PROTOCOL
+}
+
+/// Whether a connection that negotiated `protocol` is told the core takes
+/// `AGENT_WATCH`, `AGENT_STOP_TASK`, `AGENT_GOAL` and threads (`WELCOME`'s
+/// `background`, OpenSpec change `agents-air-background-work`, decision
+/// 14): only on [`AGENT_PROTOCOL`] and later.
+pub(super) fn offers_background(protocol: u32) -> bool {
+    protocol >= AGENT_PROTOCOL
+}
+
+/// Why a watch or a fetch of subagent thread `thread` of `session` is
+/// refused (`agents-air-background-work`, decision 14): what
+/// [`ThreadGone`] says of it. Its text is the `ERROR`'s.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ThreadRefusal {
+    pub(super) session: SessionId,
+    pub(super) thread: u32,
+    pub(super) gone: ThreadGone,
+}
+
+impl fmt::Display for ThreadRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { session, thread, gone } = self;
+        match gone {
+            ThreadGone::Unknown => write!(f, "session {session}: no subagent thread {thread}"),
+            ThreadGone::Dropped => {
+                write!(f, "session {session}: subagent thread {thread}'s conversation was too long to keep")
+            }
+        }
+    }
 }
 
 /// Whether a connection that negotiated `protocol` is told the core takes
@@ -2029,6 +2075,9 @@ mod tests {
             (AgentRequest::Fork, "AGENT_FORK needs client protocol 4"),
             (AgentRequest::Archive, "AGENT_ARCHIVE needs client protocol 4"),
             (AgentRequest::Rename, "AGENT_RENAME needs client protocol 4"),
+            (AgentRequest::Watch, "AGENT_WATCH needs client protocol 4"),
+            (AgentRequest::StopTask, "AGENT_STOP_TASK needs client protocol 4"),
+            (AgentRequest::Goal, "AGENT_GOAL needs client protocol 4"),
         ];
         for (request, text) in cases {
             for protocol in 1..AGENT_PROTOCOL {
@@ -2049,6 +2098,20 @@ mod tests {
         assert!(!offers_usage(4, false), "a core with no ledger offers none");
         assert_eq!((1..=4).map(offers_clear).collect::<Vec<_>>(), [false, false, false, true]);
         assert_eq!((1..=4).map(offers_manage).collect::<Vec<_>>(), [false, false, false, true]);
+        assert_eq!((1..=4).map(offers_background).collect::<Vec<_>>(), [false, false, false, true]);
+    }
+
+    /// `agents-air-background-work`, decision 14: a watch or fetch of a
+    /// thread with no log says why.
+    #[test]
+    fn a_thread_with_no_log_is_refused_with_why() {
+        let cases = [
+            (ThreadGone::Unknown, "session 9: no subagent thread 2"),
+            (ThreadGone::Dropped, "session 9: subagent thread 2's conversation was too long to keep"),
+        ];
+        for (gone, text) in cases {
+            assert_eq!(ThreadRefusal { session: 9, thread: 2, gone }.to_string(), text);
+        }
     }
 
     #[test]
@@ -2161,6 +2224,24 @@ mod tests {
                 Some(9),
             ),
             (
+                ToCore::AgentWatch(client::AgentWatch { req: 5, session: 9, thread: Some(1) }),
+                AgentRequest::Watch,
+                Some(5),
+                Some(9),
+            ),
+            (
+                ToCore::AgentStopTask(client::AgentStopTask { req: 5, session: 9, task: "b1".into() }),
+                AgentRequest::StopTask,
+                Some(5),
+                Some(9),
+            ),
+            (
+                ToCore::AgentGoal(client::AgentGoal { req: 5, session: 9, action: client::GoalAction::Clear }),
+                AgentRequest::Goal,
+                Some(5),
+                Some(9),
+            ),
+            (
                 ToCore::AgentCancel(SessionRef { session: 9 }),
                 AgentRequest::Cancel,
                 None,
@@ -2172,6 +2253,7 @@ mod tests {
                     session: 9,
                     entry: 3,
                     option: None,
+                    thread: None,
                 }),
                 AgentRequest::Permission,
                 Some(5),
@@ -2205,6 +2287,7 @@ mod tests {
                     session: 9,
                     before: 1,
                     max_bytes: 0,
+                    thread: None,
                 }),
                 AgentRequest::Fetch,
                 Some(5),
@@ -2524,7 +2607,7 @@ mod tests {
         assert_eq!(known().next_seq(), 4);
         let session = crate::acp::reduce::AgentSession::new("/w".into(), "0.3.0".into(), PathStyle::Posix);
         let segment =
-            crate::acp::checkpoint::encode_segment(&session, Vec::new(), 4, &Written::default())
+            crate::acp::checkpoint::encode_segment(&session, Vec::new(), Vec::new(), 4, &Written::default())
                 .expect("it fits");
         let encoded = crate::acp::checkpoint::encode(&session).expect("it fits");
         assert_eq!(
@@ -2641,6 +2724,7 @@ mod tests {
         session: crate::acp::reduce::AgentSession,
         stored: Stored,
         unsaved: Vec<brindle_transcript::Event>,
+        threads: Vec<(brindle_transcript::ThreadId, brindle_transcript::Event)>,
         since: u64,
         written: u64,
         records: u64,
@@ -2658,6 +2742,7 @@ mod tests {
                 session,
                 stored: Stored::Unknown,
                 unsaved: Vec::new(),
+                threads: Vec::new(),
                 since: 0,
                 written: 0,
                 records: 0,
@@ -2677,6 +2762,7 @@ mod tests {
             self.since += fed;
             self.added += out.events.iter().map(|event| event.encoded_len() as u64).sum::<u64>();
             self.unsaved.extend(out.events.iter().cloned());
+            self.threads.extend(out.threads.iter().cloned());
             let at = AgentCheckpoint::Stepped(out.checkpoint);
             if agent_checkpoint_due(at, self.since) {
                 self.checkpoint(at);
@@ -2696,14 +2782,17 @@ mod tests {
 
         fn checkpoint(&mut self, at: AgentCheckpoint) {
             use crate::acp::checkpoint::{encode, encode_segment};
+            let threads = std::mem::take(&mut self.threads);
             let trimmed = self
                 .unsaved
                 .iter()
+                .chain(threads.iter().map(|(_, event)| event))
                 .any(|event| matches!(event, brindle_transcript::Event::Trimmed { .. }));
             let events_len: u64 = self
                 .unsaved
                 .iter()
                 .map(|event| event.encoded_len() as u64 + 1)
+                .chain(threads.iter().map(|(_, event)| event.encoded_len() as u64 + 14))
                 .sum();
             let gain = self.partial_gain();
             let unsaved = std::mem::take(&mut self.unsaved);
@@ -2711,7 +2800,7 @@ mod tests {
                 Stored::Known { written, .. }
                     if agent_appendable(&self.stored, at, trimmed, Adoption::Keep) =>
                 {
-                    encode_segment(&self.session, unsaved, self.stored.next_seq(), written).ok()
+                    encode_segment(&self.session, unsaved, threads, self.stored.next_seq(), written).ok()
                 }
                 Stored::Known { .. } | Stored::Unknown => None,
             };

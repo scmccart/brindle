@@ -18,8 +18,9 @@
 //! A whole pure module (`fcis` R2, R3; `PURE_MODULES`).
 
 use brindle_transcript::{
-    ChoiceEfforts, CompactionFacts, CompactionTrigger, Failure, FailureAction, FailureCategory,
-    MessagePhase, ModeKind, Severity, SkillMark, ToolHint,
+    CALL_LIMIT, ChoiceEfforts, CompactionFacts, CompactionTrigger, Failure, FailureAction,
+    FailureCategory, Goal, GoalAction, GoalStatus, MAX_PATH, MessagePhase, ModeKind, Severity,
+    SkillMark, ToolHint,
 };
 use brindle_remote_protocol::client::RowState;
 use brindle_remote_protocol::serde_json::{Map, Value};
@@ -389,18 +390,28 @@ pub fn tool_hint(meta: &Value) -> AirRecord<ToolHint> {
         AirRecord::Absent => {}
     }
     match record(meta, "skill") {
-        AirRecord::Read(Value::Object(skill)) => match (
-            skill.get("name").and_then(Value::as_str),
-            optional_string(skill, "path"),
-        ) {
-            (Some(name), Ok(path)) => AirRecord::Read(ToolHint::Skill {
-                name: name.to_owned(),
-                path,
-            }),
-            _ => AirRecord::malformed("skill"),
-        },
-        AirRecord::Read(_) => AirRecord::malformed("skill"),
-        AirRecord::Absent => AirRecord::Absent,
+        AirRecord::Read(Value::Object(skill)) => {
+            return match (
+                skill.get("name").and_then(Value::as_str),
+                optional_string(skill, "path"),
+            ) {
+                (Some(name), Ok(path)) => AirRecord::Read(ToolHint::Skill {
+                    name: name.to_owned(),
+                    path,
+                }),
+                _ => AirRecord::malformed("skill"),
+            };
+        }
+        AirRecord::Read(_) => return AirRecord::malformed("skill"),
+        AirRecord::Unread { why } => return AirRecord::Unread { why },
+        AirRecord::Absent => {}
+    }
+    // A subagent's call, an Agent or Task call or a spawn
+    // (`agents-air-background-work`, decision 6): `subagent: true`.
+    match record(meta, "subagent") {
+        AirRecord::Read(Value::Bool(true)) => AirRecord::Read(ToolHint::Subagent),
+        AirRecord::Read(Value::Bool(false)) | AirRecord::Absent => AirRecord::Absent,
+        AirRecord::Read(_) => AirRecord::malformed("subagent"),
         AirRecord::Unread { why } => AirRecord::Unread { why },
     }
 }
@@ -568,20 +579,52 @@ pub struct AgentAir {
     pub archive: bool,
     pub rename: bool,
     pub rewind: bool,
+    /// The goal's control (OpenSpec change `agents-air-background-work`,
+    /// decision 12), when the agent advertises one.
+    pub goal: Option<GoalControl>,
+}
+
+/// Which goal actions the agent takes through `_session/goal`
+/// (`agents-air-background-work`, decision 12). `set` is read and not
+/// kept: Brindle sets a goal by the `/goal` prompt.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GoalControl {
+    pub pause: bool,
+    pub resume: bool,
+    pub clear: bool,
+}
+
+impl GoalControl {
+    /// Whether the agent advertised `action`.
+    pub fn offers(self, action: GoalAction) -> bool {
+        match action {
+            GoalAction::Pause => self.pause,
+            GoalAction::Resume => self.resume,
+            GoalAction::Clear => self.clear,
+        }
+    }
+
+    /// The advertised actions, in [`GoalAction::ALL`]'s order: what a
+    /// transcript `Goal` carries.
+    pub fn actions(self) -> Vec<GoalAction> {
+        GoalAction::ALL.into_iter().filter(|action| self.offers(*action)).collect()
+    }
 }
 
 /// What `initialize`'s answer declares in its own `_meta` (beside
 /// `agentCapabilities`, not inside it): the namespace's `capabilities`, a
-/// list of strings, at version 1. No namespace, another version, or a
-/// list that isn't one of strings reads as all false (`railway R5`).
+/// list of strings, at version 1, and its goal control ([`goal_control`]).
+/// No namespace, another version, or a list that isn't one of strings
+/// reads as all false (`railway R5`).
 pub fn agent_capabilities(meta: &Value) -> AgentAir {
+    let goal = goal_control(meta);
     let AirRecord::Read(Value::Array(names)) = record(meta, "capabilities") else {
-        return AgentAir::default();
+        return AgentAir { goal, ..AgentAir::default() };
     };
     let mut declared = Vec::with_capacity(names.len());
     for name in names {
         let Some(name) = name.as_str() else {
-            return AgentAir::default();
+            return AgentAir { goal, ..AgentAir::default() };
         };
         declared.push(name);
     }
@@ -592,7 +635,140 @@ pub fn agent_capabilities(meta: &Value) -> AgentAir {
         archive: index && has("sessionArchive"),
         rename: index && has("sessionRename"),
         rewind: has("sessionRewind"),
+        goal,
     }
+}
+
+/// The namespace's `goal {version: 1, controlMethod: "_session/goal",
+/// actions}` (`agents-air-background-work`, decision 12): the actions
+/// Brindle sends, of those named. Another version or method, or a list
+/// that isn't one of strings, is no control; an unknown action is
+/// skipped.
+pub fn goal_control(meta: &Value) -> Option<GoalControl> {
+    let AirRecord::Read(goal) = versioned(meta, "goal", "goal") else {
+        return None;
+    };
+    if goal.get("controlMethod").and_then(Value::as_str) != Some("_session/goal") {
+        return None;
+    }
+    let mut control = GoalControl::default();
+    for name in goal.get("actions")?.as_array()? {
+        match GoalAction::named(name.as_str()?) {
+            Some(GoalAction::Pause) => control.pause = true,
+            Some(GoalAction::Resume) => control.resume = true,
+            Some(GoalAction::Clear) => control.clear = true,
+            None => {}
+        }
+    }
+    Some(control)
+}
+
+/// A goal snapshot as read (`agents-air-background-work`, decision 12):
+/// the goal, its `actions` left for the reducer to fill from the agent's
+/// [`GoalControl`], and Codex's `updatedAt` (milliseconds since the
+/// epoch), which orders snapshots and isn't kept on the transcript. Not
+/// yet bounded or cleaned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GoalSnapshot {
+    pub goal: Goal,
+    pub updated: Option<u64>,
+}
+
+/// `session_info_update`'s `goal` in the namespace: `null` is
+/// `Read(None)`, a goal cleared; an object with a non-empty `objective`
+/// and a status Brindle knows is the goal, with Codex's `tokensUsed`,
+/// `tokenBudget`, `timeUsedSeconds` and `updatedAt` when sent. Anything
+/// else is unread, and changes nothing.
+pub fn goal_snapshot(meta: &Value) -> AirRecord<Option<GoalSnapshot>> {
+    let goal = match record(meta, "goal") {
+        AirRecord::Read(Value::Null) => return AirRecord::Read(None),
+        AirRecord::Read(Value::Object(goal)) => goal,
+        AirRecord::Read(_) => return AirRecord::malformed("goal"),
+        AirRecord::Absent => return AirRecord::Absent,
+        AirRecord::Unread { why } => return AirRecord::Unread { why },
+    };
+    let Some(objective) = goal.get("objective").and_then(Value::as_str).filter(|text| !text.is_empty()) else {
+        return AirRecord::malformed("goal objective");
+    };
+    let status = match goal.get("status").and_then(Value::as_str) {
+        Some("active") => GoalStatus::Active,
+        Some("paused") => GoalStatus::Paused,
+        Some("blocked") => GoalStatus::Blocked,
+        Some("limited") => GoalStatus::Limited,
+        Some("complete") => GoalStatus::Complete,
+        Some(_) | None => return AirRecord::malformed("goal status"),
+    };
+    let (Ok(tokens), Ok(budget), Ok(seconds), Ok(updated)) = (
+        optional_count(goal, "tokensUsed"),
+        optional_count(goal, "tokenBudget"),
+        optional_count(goal, "timeUsedSeconds"),
+        optional_count(goal, "updatedAt"),
+    ) else {
+        return AirRecord::malformed("goal figures");
+    };
+    AirRecord::Read(Some(GoalSnapshot {
+        goal: Goal {
+            objective: objective.to_owned(),
+            status,
+            tokens,
+            budget,
+            seconds,
+            actions: Vec::new(),
+        },
+        updated,
+    }))
+}
+
+/// A tool call's `asyncTasks.backgrounded` (`agents-air-background-work`,
+/// decision 7): `Read(true)` when the call went to the background. An
+/// object without the key reads false; another shape is unread. Claude
+/// and Codex both send it in a namespace with no `version` (B1, B10), so
+/// a namespace without one is read as version 1; another version isn't.
+pub fn backgrounded(meta: &Value) -> AirRecord<bool> {
+    let unversioned = meta
+        .get("jetbrains")
+        .and_then(|jetbrains| jetbrains.get("air"))
+        .and_then(Value::as_object)
+        .filter(|air| !air.contains_key("version"));
+    let marker = match unversioned {
+        Some(air) => air.get("asyncTasks").map_or(AirRecord::Absent, AirRecord::Read),
+        None => record(meta, "asyncTasks"),
+    };
+    match marker {
+        AirRecord::Read(Value::Object(tasks)) => match tasks.get("backgrounded") {
+            None | Some(Value::Null) => AirRecord::Read(false),
+            Some(Value::Bool(backgrounded)) => AirRecord::Read(*backgrounded),
+            Some(_) => AirRecord::malformed("asyncTasks backgrounded"),
+        },
+        AirRecord::Read(_) => AirRecord::malformed("asyncTasks"),
+        AirRecord::Absent => AirRecord::Absent,
+        AirRecord::Unread { why } => AirRecord::Unread { why },
+    }
+}
+
+/// The tool call that launched the child session an update came from:
+/// Claude's `_meta.claudeCode.parentToolUseId`, outside the AIR namespace
+/// (`agents-air-background-work`, decision 4). Kept only whole: a
+/// non-empty id of at most `CALL_LIMIT` bytes with no control character,
+/// since a cut one would name another call.
+pub fn parent_tool_use(meta: &Value) -> Option<String> {
+    meta.get("claudeCode")?
+        .get("parentToolUseId")?
+        .as_str()
+        .filter(|id| !id.is_empty() && id.len() <= CALL_LIMIT && !id.chars().any(char::is_control))
+        .map(str::to_owned)
+}
+
+/// ExitPlanMode's plan file, from the call's raw input's `planFilePath`
+/// (`agents-air-background-work`, decision 11): a non-empty path of at
+/// most `MAX_PATH` bytes, kept whole, since a cut one would name another
+/// file. Whether it is absolute is the reducer's to check.
+pub fn plan_file(raw_input: &Value) -> Option<String> {
+    raw_input
+        .get("planFilePath")?
+        .as_str()
+        .filter(|path| !path.is_empty() && path.len() <= MAX_PATH)
+        .map(str::to_owned)
 }
 
 /// What a listed conversation's AIR record says (decision 8): whether it is
@@ -1314,14 +1490,16 @@ mod tests {
         }
     }
 
-    const KEYS: [&str; 41] = [
+    const KEYS: [&str; 54] = [
         "customAnswer", "_askUserQuestionCustomAnswer", "questionId", "isCustomAnswer", "codex",
         "jetbrains", "air", "version", "diffPatch", "format", "text", "permission", "title",
         "description", "recommendedValue", "reasoningEfforts", "values", "recommended",
         "sessionFailure", "id", "revision", "category", "severity", "actions", "contextCompaction",
         "trigger", "preTokens", "durationMs", "loadReplayEnd", "promptSuggestions", "suggestions",
         "commandTitle", "mcp", "kind", "skillPath", "phase", "commandAction", "configId", "value",
-        "resetValue", "contentDelta",
+        "resetValue", "contentDelta", "subagent", "asyncTasks", "backgrounded", "goal", "objective",
+        "status", "tokensUsed", "tokenBudget", "timeUsedSeconds", "updatedAt", "controlMethod",
+        "claudeCode", "parentToolUseId",
     ];
 
     /// Arbitrary JSON, its keys mostly the readers' own.
@@ -1375,6 +1553,190 @@ mod tests {
             let _ = command_action(&meta);
             let _ = plan_delta(&meta);
             let _ = custom_answer(&meta);
+            // `agents-air-background-work`, task 2.1.
+            let _ = backgrounded(&meta);
+            let _ = parent_tool_use(&meta);
+            let _ = plan_file(&meta);
+            if let Some(control) = goal_control(&meta) {
+                assert!(control.actions().len() <= GoalAction::ALL.len());
+            }
+            if let AirRecord::Read(Some(snapshot)) = goal_snapshot(&meta) {
+                assert!(!snapshot.goal.objective.is_empty() && snapshot.goal.actions.is_empty());
+            }
+        }
+    }
+
+    // --- background work (agents-air-background-work) ---------------------
+
+    /// Task 2.1, decision 6: `subagent: true` is the subagent hint, after
+    /// the three others; `false` is none; another shape or version is
+    /// unread.
+    #[test]
+    fn the_subagent_hint_reads_after_the_others() {
+        assert_eq!(tool_hint(&air(json!({"subagent": true}))), AirRecord::Read(ToolHint::Subagent));
+        assert_eq!(tool_hint(&air(json!({"subagent": false}))), AirRecord::Absent);
+        assert!(malformed(tool_hint(&air(json!({"subagent": "yes"})))));
+        assert_eq!(why(tool_hint(&air_v2(json!({"subagent": true})))), NAMESPACE);
+        assert_eq!(
+            tool_hint(&air(json!({"subagent": true, "skill": {"name": "s"}}))),
+            AirRecord::Read(ToolHint::Skill { name: "s".into(), path: None })
+        );
+        assert_eq!(tool_hint(&json!({})), AirRecord::Absent);
+    }
+
+    /// Task 2.1, decision 7: `asyncTasks.backgrounded`, as Codex and Claude
+    /// send it.
+    #[test]
+    fn the_backgrounded_marker_reads() {
+        assert_eq!(backgrounded(&air(json!({"asyncTasks": {"backgrounded": true}}))), AirRecord::Read(true));
+        assert_eq!(backgrounded(&air(json!({"asyncTasks": {"backgrounded": false}}))), AirRecord::Read(false));
+        assert_eq!(backgrounded(&air(json!({"asyncTasks": {}}))), AirRecord::Read(false));
+        assert_eq!(backgrounded(&air(json!({}))), AirRecord::Absent);
+        assert_eq!(backgrounded(&json!({})), AirRecord::Absent);
+        assert!(malformed(backgrounded(&air(json!({"asyncTasks": {"backgrounded": 1}})))));
+        assert!(malformed(backgrounded(&air(json!({"asyncTasks": true})))));
+        assert_eq!(why(backgrounded(&air_v2(json!({"asyncTasks": {"backgrounded": true}})))), NAMESPACE);
+        // As both agents send it: a namespace with no version.
+        let sent = json!({"jetbrains": {"air": {"asyncTasks": {"backgrounded": true}}}});
+        assert_eq!(backgrounded(&sent), AirRecord::Read(true));
+        assert_eq!(backgrounded(&json!({"jetbrains": {"air": {}}})), AirRecord::Absent);
+        assert!(malformed(backgrounded(&json!({"jetbrains": {"air": {"asyncTasks": 1}}}))));
+        // Other readers still want version 1.
+        assert_eq!(why(tool_hint(&json!({"jetbrains": {"air": {"subagent": true}}}))), NAMESPACE);
+    }
+
+    /// Task 2.1, decision 12: Claude's and Codex's snapshots as captured,
+    /// `null` clearing, and an unknown status or no objective unread.
+    #[test]
+    fn a_goal_snapshot_reads_claudes_and_codexs_shapes() {
+        let claude = json!({"goal": {"objective": "ship it", "status": "active", "controlMethod": "_session/goal"}});
+        assert_eq!(
+            goal_snapshot(&air(claude)),
+            AirRecord::Read(Some(GoalSnapshot {
+                goal: Goal {
+                    objective: "ship it".into(),
+                    status: GoalStatus::Active,
+                    tokens: None,
+                    budget: None,
+                    seconds: None,
+                    actions: Vec::new(),
+                },
+                updated: None,
+            }))
+        );
+        let codex = json!({"goal": {"objective": "o", "status": "paused", "tokenBudget": null, "tokensUsed": 1200,
+            "timeUsedSeconds": 31, "createdAt": 1_765_000_000_000_u64, "updatedAt": 1_765_000_031_000_u64}});
+        assert_eq!(
+            goal_snapshot(&air(codex)),
+            AirRecord::Read(Some(GoalSnapshot {
+                goal: Goal {
+                    objective: "o".into(),
+                    status: GoalStatus::Paused,
+                    tokens: Some(1200),
+                    budget: None,
+                    seconds: Some(31),
+                    actions: Vec::new(),
+                },
+                updated: Some(1_765_000_031_000),
+            }))
+        );
+        for (status, wanted) in [
+            ("blocked", GoalStatus::Blocked),
+            ("limited", GoalStatus::Limited),
+            ("complete", GoalStatus::Complete),
+        ] {
+            let read = goal_snapshot(&air(json!({"goal": {"objective": "o", "status": status, "tokenBudget": 9}})));
+            let AirRecord::Read(Some(snapshot)) = read else {
+                panic!("{status}");
+            };
+            assert_eq!((snapshot.goal.status, snapshot.goal.budget), (wanted, Some(9)));
+        }
+        assert_eq!(goal_snapshot(&air(json!({"goal": null}))), AirRecord::Read(None));
+        assert_eq!(goal_snapshot(&air(json!({}))), AirRecord::Absent);
+        for bad in [
+            json!({"objective": "o", "status": "dreaming"}),
+            json!({"objective": "", "status": "active"}),
+            json!({"status": "active"}),
+            json!({"objective": "o"}),
+            json!({"objective": "o", "status": "active", "tokensUsed": -1}),
+            json!({"objective": "o", "status": "active", "updatedAt": "now"}),
+            json!("o"),
+        ] {
+            assert!(malformed(goal_snapshot(&air(json!({"goal": bad.clone()})))), "{bad}");
+        }
+        assert_eq!(why(goal_snapshot(&air_v2(json!({"goal": null})))), NAMESPACE);
+    }
+
+    /// Task 2.1, decision 12: the goal's control as Claude and Codex
+    /// advertise it, beside `capabilities`; another method or version, or
+    /// a list that isn't one of strings, is none.
+    #[test]
+    fn the_goal_control_reads_beside_the_capabilities() {
+        let control = |goal: Value| agent_capabilities(&air(json!({"capabilities": ["sessionRewind"], "goal": goal}))).goal;
+        assert_eq!(
+            control(json!({"version": 1, "controlMethod": "_session/goal", "actions": ["set", "clear"]})),
+            Some(GoalControl { pause: false, resume: false, clear: true })
+        );
+        let codex = control(json!({"version": 1, "controlMethod": "_session/goal",
+            "actions": ["set", "pause", "resume", "clear", "explode"]}));
+        assert_eq!(codex, Some(GoalControl { pause: true, resume: true, clear: true }));
+        assert_eq!(codex.map(GoalControl::actions), Some(GoalAction::ALL.to_vec()));
+        assert_eq!(control(json!({"version": 1, "controlMethod": "_session/goal", "actions": []})), Some(GoalControl::default()));
+        for none in [
+            json!({"version": 2, "controlMethod": "_session/goal", "actions": ["clear"]}),
+            json!({"controlMethod": "_session/goal", "actions": ["clear"]}),
+            json!({"version": 1, "controlMethod": "_goal", "actions": ["clear"]}),
+            json!({"version": 1, "controlMethod": "_session/goal", "actions": ["clear", 1]}),
+            json!({"version": 1, "controlMethod": "_session/goal", "actions": "clear"}),
+            json!({"version": 1, "controlMethod": "_session/goal"}),
+            json!(null),
+        ] {
+            assert_eq!(control(none.clone()), None, "{none}");
+        }
+        // The control stands without the capability list, and the list
+        // without the control.
+        let goal = json!({"version": 1, "controlMethod": "_session/goal", "actions": ["clear"]});
+        assert_eq!(
+            agent_capabilities(&air(json!({"goal": goal}))),
+            AgentAir { goal: Some(GoalControl { pause: false, resume: false, clear: true }), ..AgentAir::default() }
+        );
+        assert_eq!(agent_capabilities(&air(json!({"capabilities": ["sessionRewind"]}))).goal, None);
+        assert_eq!(agent_capabilities(&air_v2(json!({"goal": goal}))).goal, None);
+    }
+
+    /// Task 2.1, decisions 4 and 11: Claude's parent tool use and
+    /// ExitPlanMode's plan file, kept only whole.
+    #[test]
+    fn the_parent_tool_use_and_the_plan_file_read_whole() {
+        assert_eq!(
+            parent_tool_use(&json!({"claudeCode": {"parentToolUseId": "toolu_01", "toolName": "Bash"}})),
+            Some("toolu_01".into())
+        );
+        assert_eq!(
+            parent_tool_use(&json!({"claudeCode": {"parentToolUseId": "forked-command-tally"}})),
+            Some("forked-command-tally".into())
+        );
+        for none in [
+            json!({"claudeCode": {"parentToolUseId": ""}}),
+            json!({"claudeCode": {"parentToolUseId": "a\nb"}}),
+            json!({"claudeCode": {"parentToolUseId": "x".repeat(CALL_LIMIT + 1)}}),
+            json!({"claudeCode": {"parentToolUseId": 7}}),
+            json!({"claudeCode": {}}),
+            json!({"parentToolUseId": "toolu_01"}),
+            json!(null),
+        ] {
+            assert_eq!(parent_tool_use(&none), None);
+        }
+        let path = "C:\\Users\\USER\\.claude\\plans\\plan-how-to-add-kind-snowflake.md";
+        assert_eq!(plan_file(&json!({"plan": "# P", "planFilePath": path})), Some(path.into()));
+        for none in [
+            json!({"planFilePath": ""}),
+            json!({"planFilePath": "x".repeat(MAX_PATH + 1)}),
+            json!({"planFilePath": 1}),
+            json!({"plan": "# P"}),
+            json!("planFilePath"),
+        ] {
+            assert_eq!(plan_file(&none), None);
         }
     }
 
@@ -1387,15 +1749,15 @@ mod tests {
         let declared = |names: Value| agent_capabilities(&air(json!({"capabilities": names})));
         assert_eq!(
             declared(json!(["sessionIndex", "sessionArchive", "sessionRename", "sessionRewind", "diffPatch"])),
-            AgentAir { index: true, archive: true, rename: true, rewind: true }
+            AgentAir { index: true, archive: true, rename: true, rewind: true, goal: None }
         );
         assert_eq!(
             declared(json!(["sessionArchive", "sessionRename", "sessionRewind"])),
-            AgentAir { index: false, archive: false, rename: false, rewind: true }
+            AgentAir { index: false, archive: false, rename: false, rewind: true, goal: None }
         );
         assert_eq!(
             declared(json!(["sessionIndex", "sessionRename"])),
-            AgentAir { index: true, archive: false, rename: true, rewind: false }
+            AgentAir { index: true, archive: false, rename: true, rewind: false, goal: None }
         );
         for unread in [
             json!(["sessionIndex", 7]),

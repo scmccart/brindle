@@ -105,6 +105,10 @@ pub enum Icon {
     /// `agents-air-session-management`).
     Undo2,
     GitFork,
+    /// A subagent's line, and the goal's (OpenSpec change
+    /// `agents-air-background-work`).
+    Bot,
+    Target,
 }
 
 /// One stroke of an icon, in unit coordinates.
@@ -639,9 +643,25 @@ const GIT_FORK: &[Stroke] = &[
     ]),
     Stroke::Polyline(&[p(12., 12.), p(12., 15.)]),
 ];
+// lucide `bot`: M12 8V4H8, rect width=16 height=12 x=4 y=8 rx=2, M2 14h2,
+// M20 14h2, M15 13v2, M9 13v2 (a subagent's line)
+const BOT: &[Stroke] = &[
+    Stroke::Polyline(&[p(12., 8.), p(12., 4.), p(8., 4.)]),
+    rect(4., 8., 16., 12., 2.),
+    Stroke::Polyline(&[p(2., 14.), p(4., 14.)]),
+    Stroke::Polyline(&[p(20., 14.), p(22., 14.)]),
+    Stroke::Polyline(&[p(15., 13.), p(15., 15.)]),
+    Stroke::Polyline(&[p(9., 13.), p(9., 15.)]),
+];
+// lucide `target`: circles cx=12 cy=12 r=10, r=6 and r=2 (the goal's line)
+const TARGET: &[Stroke] = &[
+    Stroke::Circle { center: p(12., 12.), radius: 10. / GRID },
+    Stroke::Circle { center: p(12., 12.), radius: 6. / GRID },
+    Stroke::Circle { center: p(12., 12.), radius: 2. / GRID },
+];
 
 impl Icon {
-    pub const ALL: [Icon; 47] = [
+    pub const ALL: [Icon; 49] = [
         Icon::Check,
         Icon::ChevronDown,
         Icon::ChevronUp,
@@ -689,6 +709,8 @@ impl Icon {
         Icon::MessageCircle,
         Icon::Undo2,
         Icon::GitFork,
+        Icon::Bot,
+        Icon::Target,
     ];
 
     pub(crate) fn strokes(self) -> &'static [Stroke] {
@@ -740,6 +762,8 @@ impl Icon {
             Icon::MessageCircle => MESSAGE_CIRCLE,
             Icon::Undo2 => UNDO_2,
             Icon::GitFork => GIT_FORK,
+            Icon::Bot => BOT,
+            Icon::Target => TARGET,
         }
     }
 
@@ -1152,6 +1176,23 @@ mod tests {
             panic!("ban ends with its bar");
         };
         assert_eq!(bar.iter().copied().map(grid).collect::<Vec<_>>(), [(5., 5.), (19., 19.)]);
+        // `bot`: its antenna, a 16 by 12 head, two ears and two eyes; and
+        // `target`: three rings about the centre (OpenSpec change
+        // `agents-air-background-work`).
+        let Stroke::Rect { x, y, width, height, radius } = Icon::Bot.strokes()[1] else {
+            panic!("bot's head follows its antenna");
+        };
+        assert_eq!([x, y, width, height, radius].map(|v| (v * GRID).round()), [4., 8., 16., 12., 2.]);
+        assert_eq!(Icon::Bot.strokes().len(), 6);
+        let rings: Vec<_> = Icon::Target
+            .strokes()
+            .iter()
+            .map(|stroke| match stroke {
+                Stroke::Circle { center, radius } => (grid(*center), (radius * GRID).round()),
+                other => panic!("target is rings: {other:?}"),
+            })
+            .collect();
+        assert_eq!(rings, [((12., 12.), 10.), ((12., 12.), 6.), ((12., 12.), 2.)]);
     }
 
     #[test]

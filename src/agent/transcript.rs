@@ -30,6 +30,12 @@ pub use brindle_transcript::{AgentTurn, Field, FieldKind, Form, QuestionOutcome,
 /// What a user message's point allows (OpenSpec change
 /// `agents-air-session-management`, decision 3).
 pub use brindle_transcript::PointUse;
+/// The work an agent session does beside its main conversation: subagent
+/// conversations, background tasks and the goal (OpenSpec change
+/// `agents-air-background-work`).
+pub use brindle_transcript::{
+    BackgroundTask, Child, ChildEnd, ChildLog, ChildState, Goal, GoalAction, GoalStatus, TaskKind, TaskState, ThreadId,
+};
 /// The tests' points; the app reads them inside an [`Entry`].
 #[cfg(test)]
 pub use brindle_transcript::Point;

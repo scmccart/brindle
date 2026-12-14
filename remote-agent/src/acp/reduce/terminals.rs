@@ -296,7 +296,7 @@ pub(in crate::acp) fn env_len(env: &BTreeMap<String, String>) -> usize {
 
 /// Whether `path` is absolute on either platform an agent runs on: a
 /// POSIX path, a Windows drive path or a UNC path.
-fn absolute(path: &str) -> bool {
+pub(super) fn absolute(path: &str) -> bool {
     let bytes = path.as_bytes();
     let drive = bytes.len() >= 3
         && bytes[0].is_ascii_alphabetic()

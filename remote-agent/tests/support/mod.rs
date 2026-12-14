@@ -916,6 +916,14 @@ pub struct TestClient {
     /// The events folded into each session's log, in order, since its
     /// last `REPLAY_START` (for checks of what came in which order).
     events: HashMap<SessionId, Vec<Event>>,
+    /// Each watched subagent thread's log, by session and thread (OpenSpec
+    /// change `agents-air-background-work`): a watch's page starts it, and
+    /// each `TRANSCRIPT` with the thread is folded in; a `REPLAY_START`
+    /// drops the session's, as the core drops its watch.
+    threads: HashMap<(SessionId, u32), Transcript>,
+    /// How many `TRANSCRIPT` frames with a thread came for each session,
+    /// since the client connected.
+    thread_frames: HashMap<SessionId, usize>,
     /// The server directory it connected to, when it did through
     /// [`TestClient::connect`]: what a failed wait prints the files and
     /// logs of.
@@ -995,6 +1003,8 @@ impl TestClient {
             heartbeats: 0,
             transcripts: HashMap::new(),
             events: HashMap::new(),
+            threads: HashMap::new(),
+            thread_frames: HashMap::new(),
             dir: None,
             recent: Recent::default(),
         }
@@ -1122,6 +1132,17 @@ impl TestClient {
             ToClient::ReplayStart(start) => {
                 self.transcripts.remove(&start.session);
                 self.events.remove(&start.session);
+                self.threads.retain(|(session, _), _| *session != start.session);
+            }
+            ToClient::Transcript(transcript) if let Some(thread) = transcript.thread => {
+                *self.thread_frames.entry(transcript.session).or_default() += 1;
+                let log = self.threads.entry((transcript.session, thread)).or_default();
+                for value in &transcript.events {
+                    let event = decoded("TRANSCRIPT", value);
+                    log.apply(&event).unwrap_or_else(|error| {
+                        panic!("session {} thread {thread}: {event:?} doesn't fold: {error}", transcript.session)
+                    });
+                }
             }
             ToClient::Transcript(transcript) => {
                 let log = self.transcripts.entry(transcript.session).or_default();
@@ -1918,6 +1939,7 @@ impl TestClient {
             session,
             entry,
             option: option.map(str::to_owned),
+            thread: None,
         }));
         self.agent_reply(req)
     }
@@ -1945,25 +1967,45 @@ impl TestClient {
         before: u64,
         max_bytes: u32,
     ) -> Result<(Vec<Event>, bool), client::ErrorMessage> {
+        self.fetch_in(session, None, before, max_bytes)
+    }
+
+    /// [`TestClient::fetch`] of subagent `thread`'s entries, or the main
+    /// log's with none (OpenSpec change `agents-air-background-work`).
+    pub fn fetch_in(
+        &mut self,
+        session: SessionId,
+        thread: Option<u32>,
+        before: u64,
+        max_bytes: u32,
+    ) -> Result<(Vec<Event>, bool), client::ErrorMessage> {
         let req = self.take_req();
         self.send(client::ToCore::AgentFetch(client::AgentFetch {
             req,
             session,
             before,
             max_bytes,
+            thread,
         }));
+        self.page(req, session, thread)
+    }
+
+    /// The `AGENT_PAGE` frames answering `req`, of `session`'s `thread`:
+    /// their events and the last one's `more`; or the refusal. Other
+    /// messages are kept for later.
+    fn page(
+        &mut self,
+        req: RequestId,
+        session: SessionId,
+        thread: Option<u32>,
+    ) -> Result<(Vec<Event>, bool), client::ErrorMessage> {
         let mut kept = Vec::new();
         let mut events = Vec::new();
         let result = loop {
             match self.recv() {
                 ToClient::AgentPage(page) if page.req == req => {
-                    assert_eq!(page.session, session);
-                    for value in &page.events {
-                        let event = Event::from_value(value)
-                            .unwrap_or_else(|error| panic!("AGENT_PAGE event {value}: {error}"));
-                        assert_eq!(event.to_value(), *value, "AGENT_PAGE event {value} isn't one of protocol 4's forms");
-                        events.push(event);
-                    }
+                    assert_eq!((page.session, page.thread), (session, thread));
+                    events.extend(page.events.iter().map(|value| decoded("AGENT_PAGE", value)));
                     if let Some(last) = page.last {
                         break Ok((std::mem::take(&mut events), last.more));
                     }
@@ -1975,6 +2017,111 @@ impl TestClient {
         kept.extend(self.backlog.drain(..));
         self.backlog = kept.into();
         result
+    }
+
+    /// `AGENT_WATCH` (OpenSpec change `agents-air-background-work`,
+    /// decision 14): with a `thread`, its page starts this client's copy of
+    /// the thread's log ([`TestClient::thread`]), which its live events
+    /// then follow; with none, the watch ends. Gives whether the page's
+    /// last frame said older entries remain, or the refusal.
+    pub fn watch(&mut self, session: SessionId, thread: Option<u32>) -> Result<bool, client::ErrorMessage> {
+        let req = self.take_req();
+        self.send(client::ToCore::AgentWatch(client::AgentWatch { req, session, thread }));
+        let Some(thread) = thread else {
+            return self.agent_reply(req).map(|()| false);
+        };
+        let (events, more) = self.page(req, session, Some(thread))?;
+        let mut log = Transcript::new();
+        for event in &events {
+            log.apply(event)
+                .unwrap_or_else(|error| panic!("session {session} thread {thread}'s page doesn't fold at {event:?}: {error}"));
+        }
+        self.threads.insert((session, thread), log);
+        Ok(more)
+    }
+
+    /// Subagent `thread`'s log as this client has folded it since it
+    /// watched the thread; empty when it hasn't.
+    pub fn thread(&self, session: SessionId, thread: u32) -> Transcript {
+        self.threads.get(&(session, thread)).cloned().unwrap_or_default()
+    }
+
+    /// How many `TRANSCRIPT` frames of a subagent thread came for
+    /// `session` since this client connected.
+    pub fn thread_frames(&self, session: SessionId) -> usize {
+        self.thread_frames.get(&session).copied().unwrap_or_default()
+    }
+
+    /// Reads until subagent `thread`'s log satisfies `done`, as
+    /// [`TestClient::transcript_until`] does for the main log.
+    pub fn thread_until(
+        &mut self,
+        session: SessionId,
+        thread: u32,
+        what: &str,
+        mut done: impl FnMut(&Transcript) -> bool,
+    ) -> Transcript {
+        let began = Began::now();
+        let deadline = Instant::now() + limit(TIMEOUT);
+        let mut kept = Vec::new();
+        for message in std::mem::take(&mut self.backlog) {
+            if !matches!(message, ToClient::Transcript(_)) {
+                kept.push(message);
+            }
+        }
+        while !self.threads.get(&(session, thread)).is_some_and(&mut done) {
+            match self.next(deadline.saturating_duration_since(Instant::now())) {
+                Recv::Message(ToClient::Transcript(_)) => {}
+                Recv::Message(other) => kept.push(other),
+                other => {
+                    let what = format!(
+                        "{other:?} before session {session}'s thread {thread} {what}; it is {:#?}",
+                        self.thread(session, thread)
+                    );
+                    panic!("{}", self.wait_failure(&what, began, Some(limit(TIMEOUT))));
+                }
+            }
+        }
+        kept.extend(self.backlog.drain(..));
+        self.backlog = kept.into();
+        self.thread(session, thread)
+    }
+
+    /// `AGENT_PERMISSION` with a `thread`: permission request `entry` in
+    /// that subagent's log answered with `option`, or dismissed with
+    /// `None`.
+    pub fn answer_in(
+        &mut self,
+        session: SessionId,
+        thread: u32,
+        entry: u64,
+        option: Option<&str>,
+    ) -> Result<(), client::ErrorMessage> {
+        let req = self.take_req();
+        self.send(client::ToCore::AgentPermission(client::AgentPermission {
+            req,
+            session,
+            entry,
+            option: option.map(str::to_owned),
+            thread: Some(thread),
+        }));
+        self.agent_reply(req)
+    }
+
+    /// `AGENT_STOP_TASK` (decision 8): stop background task `task`,
+    /// answered once the agent has.
+    pub fn stop_task(&mut self, session: SessionId, task: &str) -> Result<(), client::ErrorMessage> {
+        let req = self.take_req();
+        self.send(client::ToCore::AgentStopTask(client::AgentStopTask { req, session, task: task.into() }));
+        self.agent_reply(req)
+    }
+
+    /// `AGENT_GOAL` (decision 12): `action` the agent's goal, answered
+    /// once the agent has.
+    pub fn goal(&mut self, session: SessionId, action: client::GoalAction) -> Result<(), client::ErrorMessage> {
+        let req = self.take_req();
+        self.send(client::ToCore::AgentGoal(client::AgentGoal { req, session, action }));
+        self.agent_reply(req)
     }
 
     /// `ATTACH` (which gives the session this client's token as its owner,
@@ -1993,7 +2140,7 @@ impl TestClient {
         let mut bytes = Vec::new();
         for message in [
             client::ToCore::Attach(client::Attach { req: attach, session, cols: 0, rows: 0, page: None }),
-            client::ToCore::AgentFetch(client::AgentFetch { req: fetch, session, before, max_bytes }),
+            client::ToCore::AgentFetch(client::AgentFetch { req: fetch, session, before, max_bytes, thread: None }),
         ] {
             message.encode().unwrap().write_to(&mut bytes).unwrap();
         }
@@ -2245,6 +2392,14 @@ pub fn client_spawn(command: &str, args: &[&str]) -> client::Spawn {
 /// A client `SPAWN_AGENT` of the fake ACP agent playing `script`
 /// ([`fake_agent::AgentScript::write`]), with a minimal environment of its
 /// own, in the server's default directory.
+/// A transcript event `value` a `what` frame carried, decoded: one of
+/// protocol 4's forms, which the decode dropped nothing of.
+fn decoded(what: &str, value: &brindle_remote_protocol::serde_json::Value) -> Event {
+    let event = Event::from_value(value).unwrap_or_else(|error| panic!("{what} event {value}: {error}"));
+    assert_eq!(event.to_value(), *value, "{what} event {value} isn't one of protocol 4's forms");
+    event
+}
+
 pub fn client_agent(script: &Path) -> client::SpawnAgent {
     client::SpawnAgent {
         req: 0,

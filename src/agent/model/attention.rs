@@ -6,7 +6,7 @@ use gpui::SharedString;
 
 use crate::agent::close::AgentBusy;
 use crate::agent::transcript::{
-    Activity, AgentState, AgentTurn, Entry, EntryId, ToolKind, TurnState, status_of,
+    Activity, AgentState, AgentTurn, BackgroundTask, Entry, EntryId, TaskKind, TaskState, ToolKind, TurnState, status_of,
 };
 use brindle_term_core::status::State;
 
@@ -42,6 +42,10 @@ pub enum WorkingRow {
     /// no prompt of Brindle's out (OpenSpec change
     /// `agents-form-elicitation`, decision 14).
     Agent { profile: SharedString },
+    /// The name of the agent's own turn's task (`Claude is working`), while
+    /// a task of kind `turn` runs and the agent's own turn does (OpenSpec
+    /// change `agents-air-background-work`, decision 7).
+    Task { name: SharedString },
 }
 
 impl WorkingRow {
@@ -51,6 +55,15 @@ impl WorkingRow {
             Self::Working => "Working…".into(),
             Self::Stopping => "Stopping…".into(),
             Self::Agent { profile } => format!("{profile} is working").into(),
+            Self::Task { name } => name.clone(),
+        }
+    }
+
+    /// Whether the row is the agent's own turn's, not one Brindle sent.
+    pub fn agents_own(&self) -> bool {
+        match self {
+            Self::Agent { .. } | Self::Task { .. } => true,
+            Self::Working | Self::Stopping => false,
         }
     }
 }
@@ -171,13 +184,16 @@ impl ChatModel {
     /// decision 4: a running call shimmers on its line); `Stopping…` while a cancel is on
     /// its way; none while it waits on a permission or once it is over.
     pub fn working_row(&self) -> Option<WorkingRow> {
-        working_row(&self.session, &self.profile, self.list.facts().asks())
+        working_row(&self.session, &self.profile, self.list.facts().asks(), self.threads.tasks())
     }
 }
 
 /// [`ChatModel::working_row`] of `session`, for the agent of `profile`,
-/// with `asks` requests and questions waiting on the person.
-pub(super) fn working_row(session: &Session, profile: &str, asks: usize) -> Option<WorkingRow> {
+/// with `asks` requests and questions waiting on the person and the
+/// session's background `tasks`: the agent's own turn's row reads the name
+/// of a running task of kind `turn` when there is one (OpenSpec change
+/// `agents-air-background-work`, decision 7).
+pub(super) fn working_row(session: &Session, profile: &str, asks: usize, tasks: &[BackgroundTask]) -> Option<WorkingRow> {
     match (session.phase(), session.life()) {
         (AgentPhase::Live(AgentState::Ready { .. }), SessionLife::Open) => {}
         (
@@ -208,7 +224,13 @@ pub(super) fn working_row(session: &Session, profile: &str, asks: usize) -> Opti
     // Brindle's waits on one.
     let waits = asks > 0 || matches!(session.turn(), TurnState::Blocked);
     match session.agent_turn() {
-        AgentTurn::Running if !waits => Some(WorkingRow::Agent { profile: profile.to_string().into() }),
+        AgentTurn::Running if !waits => {
+            let turn = tasks.iter().rev().find(|task| task.kind == TaskKind::Turn && task.state == TaskState::Running);
+            Some(match turn {
+                Some(task) if !task.name.trim().is_empty() => WorkingRow::Task { name: task.name.clone().into() },
+                Some(_) | None => WorkingRow::Agent { profile: profile.to_string().into() },
+            })
+        }
         AgentTurn::Stopping => Some(WorkingRow::Stopping),
         AgentTurn::Running | AgentTurn::Idle => None,
     }
@@ -511,6 +533,37 @@ mod tests {
         assert_eq!(zone.model.working_row(), None, "the question stands in for the row");
         assert!(zone.model.question_holds_prompts(), "the agent's turn runs");
         assert_eq!(zone.model.shown_status(), Some(State::Blocked));
+    }
+
+    /// `agents-air-background-work` 5.3 (decision 7): a running task of
+    /// kind `turn` names the agent's own turn's row; none once it ends.
+    #[test]
+    fn a_turn_task_names_the_agents_own_working_row() {
+        use crate::agent::transcript::{AgentTurn, BackgroundTask, Event, TaskKind, TaskState};
+        let task = |state| Event::Task {
+            task: BackgroundTask {
+                id: "autonomous-turn-1".into(),
+                thread: None,
+                name: "Claude is working".into(),
+                kind: TaskKind::Turn,
+                description: None,
+                summary: None,
+                output: None,
+                call: None,
+                state,
+                stoppable: false,
+            },
+        };
+        let mut zone = Zone::ready();
+        zone.feed(&[task(TaskState::Running), agent_turn(AgentTurn::Running)]);
+        let row = zone.model.working_row();
+        assert_eq!(row, Some(WorkingRow::Task { name: "Claude is working".into() }));
+        assert_eq!(row.as_ref().map(WorkingRow::text).as_deref(), Some("Claude is working"));
+        zone.feed(&[task(TaskState::Completed), agent_turn(AgentTurn::Idle)]);
+        assert_eq!(zone.model.working_row(), None);
+        // A turn of the agent's own with no task: the profile's words.
+        zone.feed(&[agent_turn(AgentTurn::Running)]);
+        assert_eq!(zone.model.working_row(), Some(WorkingRow::Agent { profile: "Fake".into() }));
     }
 
     /// `agents-zone-attention` decision 4 (the spec's "Rejects come

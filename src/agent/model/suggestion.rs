@@ -6,7 +6,7 @@
 use crate::agent::transcript::{AgentState, TurnState};
 use crate::config::Suggestions;
 
-use super::{AgentPhase, QueueRow};
+use super::{AgentPhase, QueueRow, Which};
 
 /// Whether the agent in `phase` is ready (started, not choosing, not
 /// logging in, not ended).
@@ -31,15 +31,23 @@ pub(super) fn agent_ready(phase: &AgentPhase) -> bool {
 
 /// The prediction the button shows: `suggestion` while no turn works, is
 /// blocked or is cancelling, the agent in `agent` is ready, the queue row
-/// (`slot`) holds no prompt and the setting is on; else none. Whether the
-/// prompt input holds a draft doesn't matter.
+/// (`slot`) holds no prompt, the setting is on and the main conversation is
+/// shown (`shown`); else none. Like the prompt input, the button isn't
+/// drawn while a subagent's conversation shows, since a press sends to the
+/// main conversation (OpenSpec change `agents-air-background-work`,
+/// decision 13). Whether the prompt input holds a draft doesn't matter.
 pub fn shown_suggestion<'a>(
     turn: &TurnState,
     agent: &AgentPhase,
     slot: &QueueRow,
     setting: Suggestions,
+    shown: Which,
     suggestion: Option<&'a str>,
 ) -> Option<&'a str> {
+    let main = match shown {
+        Which::Main => true,
+        Which::Subagent => false,
+    };
     let idle = match turn {
         TurnState::Idle | TurnState::Ended { .. } | TurnState::Failed { .. } => true,
         TurnState::Working | TurnState::Blocked | TurnState::Cancelling => false,
@@ -52,7 +60,7 @@ pub fn shown_suggestion<'a>(
         Suggestions::On => true,
         Suggestions::Off => false,
     };
-    suggestion.filter(|text| idle && empty && on && agent_ready(agent) && !text.trim().is_empty())
+    suggestion.filter(|text| idle && empty && on && main && agent_ready(agent) && !text.trim().is_empty())
 }
 
 /// The button's label: the prediction on one line, each run of line
@@ -72,7 +80,15 @@ mod tests {
     }
 
     fn shown(turn: &TurnState, agent: &AgentPhase, slot: &QueueRow, setting: Suggestions) -> Option<String> {
-        shown_suggestion(turn, agent, slot, setting, Some("Run the tests")).map(str::to_string)
+        shown_suggestion(turn, agent, slot, setting, Which::Main, Some("Run the tests")).map(str::to_string)
+    }
+
+    #[test]
+    fn a_shown_subagent_hides_it() {
+        let idle = TurnState::Idle;
+        let shows = |which| shown_suggestion(&idle, &ready(), &QueueRow::None, Suggestions::On, which, Some("Run the tests"));
+        assert_eq!(shows(Which::Subagent), None);
+        assert_eq!(shows(Which::Main), Some("Run the tests"));
     }
 
     #[test]
@@ -125,8 +141,12 @@ mod tests {
     fn a_draft_doesnt_matter_and_nothing_shows_without_a_prediction() {
         // The draft isn't an argument: the input's text never hides it.
         let idle = TurnState::Idle;
-        assert_eq!(shown_suggestion(&idle, &ready(), &QueueRow::None, Suggestions::On, None), None);
-        assert_eq!(shown_suggestion(&idle, &ready(), &QueueRow::None, Suggestions::On, Some(" \n ")), None, "blank");
+        assert_eq!(shown_suggestion(&idle, &ready(), &QueueRow::None, Suggestions::On, Which::Main, None), None);
+        assert_eq!(
+            shown_suggestion(&idle, &ready(), &QueueRow::None, Suggestions::On, Which::Main, Some(" \n ")),
+            None,
+            "blank"
+        );
     }
 
     #[test]

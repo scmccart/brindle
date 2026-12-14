@@ -12,7 +12,9 @@ use crate::agent::transcript::{AgentTurn, FieldKind, QuestionOutcome};
 use brindle_term_core::status::State;
 use crate::links::Plan;
 
-use super::{ChatModel, ZoneSheet};
+use super::{ChatModel, Shown, ZoneSheet};
+use super::list::ChatList;
+use crate::agent::transcript::{ChildEnd, ChildLog, ChildState};
 use super::attach::{AttachedState, Draft};
 use super::limits::EpochSeconds;
 use super::usage::UsageLevel;
@@ -489,6 +491,7 @@ impl ChatModel {
             out.push_str(&format!(" cwd={directory:?}"));
         }
         out.push('\n');
+        out.push_str(&self.background_lines());
         // The agent's own turn while it runs (`agents-form-elicitation`,
         // decision 14), so the line above reads as before when it doesn't.
         match self.session.agent_turn() {
@@ -511,22 +514,34 @@ impl ChatModel {
         out.push_str(&self.list_lines(now));
         out.push_str(&plan_lines(&self.plans));
         // Each step group before its first entry (OpenSpec change
-        // `agents-tool-steps`, decision 9), every entry still listed.
-        let mut groups = self.step_groups().peekable();
-        for (id, entry) in self.list.entries().iter().filter(|(_, entry)| !self.notice_hidden(entry)) {
+        // `agents-tool-steps`, decision 9), every entry still listed: the
+        // shown conversation's (`agents-air-background-work`, decision
+        // 13), none while a subagent's watch's page hasn't come.
+        let main = self.shown() == Shown::Main;
+        let list = if main { Some(&self.list) } else { self.threads.shown_list() };
+        let entries = list.map_or(&[][..], ChatList::entries);
+        let mut groups = list.into_iter().flat_map(ChatList::step_groups).peekable();
+        for (id, entry) in entries.iter().filter(|(_, entry)| !self.notice_hidden(entry)) {
+            let Some(list) = list else { break };
             while let Some((key, open, title)) = groups.next_if(|(key, _, _)| key <= id) {
                 out.push_str(&format!("--- steps key={key} open={open} title={:?}\n", title.as_ref()));
             }
-            out.push_str(&format!("--- entry {id} {}\n", self.entry_line(*id, entry)));
+            out.push_str(&format!("--- entry {id} {}\n", self.entry_line_in(list, *id, entry)));
             if let Entry::Failure(failure) = entry
                 && let Some(details) = &failure.details
             {
                 out.push_str(&format!("--- failure-details entry={id} {details:?}\n"));
             }
-            out.push_str(&self.list.part_lines(*id, plan));
-            out.push_str(&self.attached_lines(*id, entry));
+            out.push_str(&list.part_lines(*id, plan));
+            // Attachment rows and question cards are the main
+            // conversation's: a subagent's log can't be prompted.
+            if main {
+                out.push_str(&self.attached_lines(*id, entry));
+            }
             out.push_str(&tool_lines(*id, entry));
-            out.push_str(&self.question_lines(*id, entry));
+            if main {
+                out.push_str(&self.question_lines(*id, entry));
+            }
         }
         let hidden = self.notices_hidden();
         if hidden > 0 {
@@ -567,7 +582,27 @@ impl ChatModel {
             Earlier::Failed { count, why } => out.push_str(&format!(" earlier={count} fetch-error={:?}", why.as_ref())),
         }
         out.push('\n');
-        out.push_str(&self.draft_lines());
+        // The prompt input, its draft and its completion list aren't drawn
+        // while a subagent is shown (`agents-air-background-work`, decision
+        // 13), so their lines go too.
+        if main {
+            out.push_str(&self.prompt_lines(offer));
+        }
+        // The predicted prompt, whole, while its button shows
+        // (`agents-air-extensions`, decision 8): not while a subagent is
+        // shown, which [`ChatModel::suggestion`] already answers.
+        if let Some(suggestion) = self.suggestion() {
+            out.push_str(&format!("--- suggestion {suggestion:?}\n"));
+        }
+        if main && let Some(completion) = &self.completion {
+            out.push_str(&completion.lines());
+        }
+        out
+    }
+
+    /// The prompt input's lines: its draft's, then `--- prompt status=…`.
+    fn prompt_lines(&self, offer: &Offer) -> String {
+        let mut out = self.draft_lines();
         let status = self.prompt_status();
         out.push_str(&format!("--- prompt status={}", status.word()));
         if let PromptStatus::Sending { sent, total } = status {
@@ -585,14 +620,6 @@ impl ChatModel {
             out.push_str(&format!(" actions={}", words.join(",")));
         }
         out.push('\n');
-        // The predicted prompt, whole, while its button shows
-        // (`agents-air-extensions`, decision 8).
-        if let Some(suggestion) = self.suggestion() {
-            out.push_str(&format!("--- suggestion {suggestion:?}\n"));
-        }
-        if let Some(completion) = &self.completion {
-            out.push_str(&completion.lines());
-        }
         out
     }
 
@@ -822,7 +849,101 @@ impl ChatModel {
         lines.into_iter().map(|line| line + "\n").collect()
     }
 
+    /// The session's work beside its main conversation (OpenSpec change
+    /// `agents-air-background-work`, decision 13): the shown conversation
+    /// while the session holds a subagent, one line per subagent and per
+    /// task, and the goal; nothing without any, so the dump reads as
+    /// before.
+    fn background_lines(&self) -> String {
+        let mut out = String::new();
+        let children = self.subagents();
+        if !children.is_empty() {
+            match self.shown() {
+                Shown::Main => out.push_str("--- shown main\n"),
+                Shown::Child(thread) => {
+                    let name = children.iter().find(|child| child.thread == thread).map_or("", |child| child.name.as_str());
+                    out.push_str(&format!("--- shown thread={} name={name:?}\n", thread.0));
+                }
+            }
+        }
+        for child in children {
+            let parent = child.parent.map_or_else(|| "main".to_string(), |parent| parent.0.to_string());
+            let state = match &child.state {
+                ChildState::Running => "running".to_string(),
+                ChildState::Blocked => "blocked".to_string(),
+                ChildState::Ended { end } => match end {
+                    ChildEnd::Completed => "completed".to_string(),
+                    ChildEnd::Failed => "failed".to_string(),
+                    ChildEnd::Cancelled => "cancelled".to_string(),
+                    ChildEnd::Disconnected => "disconnected".to_string(),
+                    ChildEnd::Other { name } => format!("other:{name}"),
+                },
+            };
+            out.push_str(&format!("--- child thread={} parent={parent} name={:?} state={state}", child.thread.0, child.name));
+            if let Some(call) = child.call {
+                out.push_str(&format!(" call={call}"));
+            }
+            match child.log {
+                ChildLog::Kept => {}
+                ChildLog::Dropped => out.push_str(" log=dropped"),
+            }
+            out.push('\n');
+        }
+        for task in self.background_tasks() {
+            out.push_str(&format!("--- task id={:?} kind={} state={}", task.id, task.kind.name(), task.state.name()));
+            if let Some(thread) = task.thread {
+                out.push_str(&format!(" thread={}", thread.0));
+            }
+            if let Some(call) = task.call {
+                out.push_str(&format!(" call={call}"));
+            }
+            out.push('\n');
+        }
+        if let Some(goal) = self.threads.goal() {
+            out.push_str(&format!("--- goal status={}", goal.status.name()));
+            let counts = [("tokens", goal.tokens), ("budget", goal.budget), ("seconds", goal.seconds)];
+            for (name, count) in counts {
+                if let Some(count) = count {
+                    out.push_str(&format!(" {name}={count}"));
+                }
+            }
+            out.push_str(&format!(" objective={:?}\n", goal.objective));
+        }
+        // The background-work menu as the zone draws it (decision 9): its
+        // trigger's words, then each item by its index among the menu's
+        // entries, as `background-item:N` counts them.
+        let (tasks, shown, waits) = (self.background_tasks(), self.shown(), self.main_waits());
+        if let Some(trigger) = super::background_trigger(children, tasks, shown, waits) {
+            out.push_str(&format!("--- background trigger={trigger:?}\n"));
+            for (index, row) in super::background_menu(children, tasks, shown, waits).iter().enumerate() {
+                let Some(item) = row.entry.item() else {
+                    continue;
+                };
+                out.push_str(&format!("--- background-item {index} {:?}", item.label.as_ref() as &str));
+                if let Some(description) = &item.description {
+                    out.push_str(&format!(" description={:?}", description.as_ref() as &str));
+                }
+                if item.checked == Some(true) {
+                    out.push_str(" checked");
+                }
+                if let Some(mark) = &item.mark {
+                    out.push_str(&format!(" mark={:?}", mark.as_ref() as &str));
+                }
+                out.push('\n');
+            }
+        }
+        out
+    }
+
+    #[cfg(test)]
     pub(super) fn entry_line(&self, id: EntryId, entry: &Entry) -> String {
+        self.entry_line_in(&self.list, id, entry)
+    }
+
+    /// [`ChatModel::entry_line`] of entry `id` of `list`, the shown
+    /// conversation's (OpenSpec change `agents-air-background-work`,
+    /// decision 13).
+    fn entry_line_in(&self, list: &ChatList, id: EntryId, entry: &Entry) -> String {
         match entry {
             // Its point's uses, only when it has one (OpenSpec change
             // `agents-air-session-management`, decision 10), so a line
@@ -837,7 +958,7 @@ impl ChatModel {
             // (`agents-air-codex`); an unphased message as before.
             Entry::Agent { text, phase, .. } => {
                 let phase = phase.map(|phase| format!(" phase={}", phase.name())).unwrap_or_default();
-                let step = if self.list.commentary_step(id) {
+                let step = if list.commentary_step(id) {
                     let open = if self.sheet == (ZoneSheet::Commentary { entry: id }) { "yes" } else { "no" };
                     format!(" step=yes open={open}")
                 } else {
@@ -845,11 +966,11 @@ impl ChatModel {
                 };
                 format!("agent{phase}{step} {text:?}")
             }
-            Entry::Thought { text } => format!("thought open={} {text:?}", self.thought_open(id)),
+            Entry::Thought { text } => format!("thought open={} {text:?}", list.thought_open(id)),
             // Its whole text on one line, what it is nested under, and
             // whether the sheet shows it (`agents-ui-reference-gaps`).
             Entry::Relayed { text } => {
-                let after = super::blocks::relayed_parent(self.list.entries(), id).map(|m| format!(" after={m}")).unwrap_or_default();
+                let after = super::blocks::relayed_parent(list.entries(), id).map(|m| format!(" after={m}")).unwrap_or_default();
                 let open = if self.sheet == (ZoneSheet::Relayed { entry: id }) { "yes" } else { "no" };
                 format!("relayed{after} open={open} {:?}", super::blocks::relayed_line(text))
             }
@@ -880,13 +1001,14 @@ impl ChatModel {
                     Some(ToolHint::Command { description }) => format!(" hint=command command-title={description:?}"),
                     Some(ToolHint::Mcp { .. }) => " hint=mcp".into(),
                     Some(ToolHint::Skill { .. }) => " hint=skill".into(),
+                    Some(ToolHint::Subagent) => " hint=subagent".into(),
                 };
                 format!(
                     "tool call={call:?} kind={} status={} open={} items={}{more}{summary}{review}{hint} {title:?}",
                     tool_kind_word(*kind),
                     tool_status_word(*status),
                     // `yes` while the zone's sheet shows it.
-                    if self.sheet == (ZoneSheet::Tool { entry: id }) { "yes" } else { self.list.tool_state(id, entry).word() },
+                    if self.sheet == (ZoneSheet::Tool { entry: id }) { "yes" } else { list.tool_state(id, entry).word() },
                     content.len()
                 )
             }
@@ -902,7 +1024,7 @@ impl ChatModel {
                 };
                 // The parts of its tool call's detail shown with it, only
                 // when there are some (decision 12).
-                let shown = match self.list.own_block(id).map(|(_, body)| body) {
+                let shown = match list.own_block(id).map(|(_, body)| body) {
                     Some(BlockBody::Permission { detail, .. }) if !detail.is_empty() => format!(" detail={}", detail.len()),
                     Some(_) | None => String::new(),
                 };
@@ -937,7 +1059,7 @@ impl ChatModel {
             }
             // Its details follow on their own line (`--- failure-details`).
             Entry::Failure(failure) => {
-                let actions: Vec<&str> = self.failure_actions(id).iter().map(|action| action.word()).collect();
+                let actions: Vec<&str> = super::failure::shown_actions(id, list.entries(), self.zone_now()).iter().map(|action| action.word()).collect();
                 let actions = if actions.is_empty() { String::new() } else { format!(" actions={}", actions.join(",")) };
                 let reason = failure.reason.as_ref().map(|r| format!(" reason={r:?}")).unwrap_or_default();
                 format!(
@@ -1346,8 +1468,9 @@ mod tests {
             hint: None,
             skill: None,
             sets: Some(SetsOption { option: "mode".into(), value: "plan".into(), reset: Some("auto".into()) }),
+            prefix: false,
         };
-        let compact = SlashCommand { name: "compact".into(), description: "Free up context".into(), hint: None, skill: None, sets: None };
+        let compact = SlashCommand { name: "compact".into(), description: "Free up context".into(), hint: None, skill: None, sets: None, prefix: false };
         zone.feed(&[Event::Commands { commands: vec![plan, compact] }]);
         let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
         assert!(wait.contains("--- commands count=2 sets=1\n"), "{wait}");
@@ -1918,13 +2041,14 @@ mod tests {
         let Entry::Permission { call, title, options, outcome, .. } = permission("npm test") else { unreachable!() };
         let asked = Entry::Permission { call, title, description: Some("Reason: verify".into()), options, outcome };
         let commands = vec![
-            SlashCommand { name: "compact".into(), description: "Free up context".into(), hint: None, skill: None, sets: None },
+            SlashCommand { name: "compact".into(), description: "Free up context".into(), hint: None, skill: None, sets: None, prefix: false },
             SlashCommand {
                 name: "review".into(),
                 description: "a skill".into(),
                 hint: None,
                 skill: Some(SkillMark { path: "/skills/review.md".into() }),
                 sets: None,
+                prefix: false,
             },
         ];
         let choice = |value: &str, mode: ModeKind| OptionChoice {

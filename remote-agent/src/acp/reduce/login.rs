@@ -669,7 +669,7 @@ mod tests {
                 "session": {"configOptions": {"boolean": {}}, "compaction": {}, "promptSuggestions": {}, "cursors": {}},
                 "plan": {},
                 "elicitation": {"form": {}},
-                "_meta": {"jetbrains": {"air": {"version": 1, "capabilities": ["diffPatch", "sessionFailure", "recommendedValue", "loadReplayEnd", "planContentDelta", "sessionIndex", "sessionRewind"]}}}
+                "_meta": {"jetbrains": {"air": {"version": 1, "capabilities": ["diffPatch", "sessionFailure", "recommendedValue", "loadReplayEnd", "planContentDelta", "sessionIndex", "sessionRewind", "asyncTasks", "nativeSubagentSessions", "backgroundSubagents"]}}}
             })
         );
         agent.feed(&initialized_with_methods(3, both()));

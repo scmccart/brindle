@@ -47,6 +47,10 @@
 //! | `Plan` | a [`MAX_PLAN_ID`] id and [`MAX_PLAN_ITEMS`] items of a [`PLAN_ITEM_TEXT`] text and two [`MAX_PLAN_NAME`] names, or a [`PLAN_TEXT`] text and a [`MAX_PATH`] path (`agents-plans`) | [`PLAN_EVENT`] |
 //! | `PlanAppended` | a [`MAX_PLAN_ID`] id and one `chunks` piece of appended text (`agents-air-codex`) | [`PLAN_APPENDED_EVENT`] |
 //! | `PlanRemoved` | a [`MAX_PLAN_ID`] id | 2 × [`MAX_PLAN_ID`] + F |
+//! | `Child` (`agents-air-background-work`, decision 4) | a [`MAX_CHILD_NAME`] name, a [`MAX_CHILD_TASK`] task, a [`MAX_OTHER_NAME`] end, three numbers | [`CHILD_EVENT`] |
+//! | `Task` (decision 7) | a [`MAX_TASK_ID`] id, a [`MAX_TASK_NAME`] name, a description and a summary of [`MAX_TASK_TEXT`], a [`MAX_PATH`] output file, a [`MAX_OTHER_NAME`] kind | [`TASK_EVENT`] |
+//! | `TaskRemoved` | a [`MAX_TASK_ID`] id | [`TASK_REMOVED_EVENT`] |
+//! | `Goal` (decision 12) | a [`MAX_GOAL_OBJECTIVE`] objective, three numbers, three actions | [`GOAL_EVENT`] |
 //! | `Trimmed`, `Window`; `Cleared` (`agents-clear-rename`), `Rewound` (`agents-air-session-management`) | two integers; one | F |
 //!
 //! A replay sends the same events: text in `chunks` pieces, a tool entry's
@@ -71,6 +75,16 @@
 //! (each id's bytes plus [`ANCHOR_OVERHEAD`]), so they encode to at most
 //! twice that; they are trimmed with the log, cut with a rewind and
 //! emptied by a clear.
+//! A subagent's log (`agents-air-background-work`, decision 4) is trimmed
+//! the same way, from [`CHILD_LOG_LIMIT`] to [`CHILD_LOG_TRIM_TO`]: its
+//! text entries hold at most [`CHILD_ENTRY_LIMIT`], so its largest text
+//! entry ([`CHILD_LARGEST_TEXT`]) is within its mark, and a log whose
+//! newest entry of another kind alone passes the mark is dropped. At most
+//! [`MAX_CHILD_LOGS`] are kept, each with [`CHILD_LOG_STATE`] beside it
+//! (an open output and [`CHILD_PLANS_LIMIT`] of plans); they, the
+//! [`MAX_CHILDREN`] records, the
+//! [`MAX_TASKS`] tasks, the goal and the plan files are
+//! [`CHILDREN_CHECKPOINT`].
 //! [`LARGEST_CHECKPOINT`] sums them.
 //!
 //! **Every other bound and its home**: `TEXT_CHUNK`, `ITEM_LIMIT`,
@@ -456,9 +470,148 @@ pub const PLAN_EVENT: usize = if PLAN_ITEMS_EVENT > PLAN_MARKDOWN_EVENT {
 /// each escaped.
 pub const PLAN_APPENDED_EVENT: usize = 2 * TEXT_CHUNK + 2 * MAX_PLAN_ID + EVENT_FIELDS;
 
+/// The most subagent records a session holds (OpenSpec change
+/// `agents-air-background-work`, decision 4): past it a new subagent's
+/// traffic is dropped, and the main log says so once.
+pub const MAX_CHILDREN: usize = 64;
+
+/// The most subagent logs kept, in memory and in the checkpoint alike
+/// (decision 4, the user's answer to open question 8): a fifth drops the
+/// log of the subagent that ended first, or, when every kept log's
+/// subagent still runs, starts without one.
+pub const MAX_CHILD_LOGS: usize = 4;
+
+/// The most a subagent's log keeps, measured as the main log is: past it
+/// the oldest entries are dropped whole down to [`CHILD_LOG_TRIM_TO`].
+/// The user's "about 640 KiB", less what a kept log's open output and
+/// plans take beside it ([`CHILD_LOG_STATE`]), so four fit the checkpoint.
+pub const CHILD_LOG_LIMIT: usize = 624 * 1024;
+
+/// What a subagent log's trim leaves it at, three quarters of
+/// [`CHILD_LOG_LIMIT`] as the main log's mark is of [`LOG_LIMIT`]. A log
+/// whose newest entry alone passes it (a tool call, a permission request,
+/// a failure, a compaction or a cited message near every field's bound) is
+/// dropped, so each subagent log is within [`CHILD_LOG_LIMIT`] after every
+/// step.
+pub const CHILD_LOG_TRIM_TO: usize = 468 * 1024;
+
+/// The most outputs a subagent's log keeps open, appended to as its
+/// terminals write (Codex's subagents run commands, B11): a newer one
+/// closes the older, whose later output isn't appended.
+pub const MAX_CHILD_OPEN_OUTPUTS: usize = 1;
+
+/// The most a subagent's plans (its TodoWrite) take together, counted as
+/// the main log's are within `PLANS_LIMIT`: a plan that would pass it
+/// isn't kept, and the subagent's log says so.
+pub const CHILD_PLANS_LIMIT: usize = 16 * 1024;
+
+/// What a kept subagent log takes in a checkpoint beside its stored
+/// entries: its open output (a terminal id, a held line and a partial
+/// character, as the main log's [`MAX_OPEN_OUTPUTS`] count), its plans,
+/// and its transcript's own state (its turn, its next id and its trim).
+pub const CHILD_LOG_STATE: usize =
+    MAX_CHILD_OPEN_OUTPUTS * (MAX_TERMINAL_ID + 2 * ITEM_LIMIT + 128) + CHILD_PLANS_LIMIT + 1024;
+
+/// The most text one of a subagent's user, agent, thought or relayed
+/// entries holds: streamed text past it continues in a new entry, and a
+/// relayed prompt is cut there.
+pub const CHILD_ENTRY_LIMIT: usize = 128 * 1024;
+
+/// The largest text entry a subagent's log holds, measured: a
+/// [`CHILD_ENTRY_LIMIT`] text escaped, with its framing and its fields.
+/// Under [`CHILD_LOG_TRIM_TO`], so a trim reaches its mark past one.
+pub const CHILD_LARGEST_TEXT: usize = 2 * CHILD_ENTRY_LIMIT + ENTRY_FRAMING + 64;
+
+/// The longest subagent name kept, cut at a character boundary.
+pub const MAX_CHILD_NAME: usize = 256;
+
+/// The longest subagent task kept, cut at a character boundary.
+pub const MAX_CHILD_TASK: usize = 1024;
+
+/// The longest name of a subagent's end or a task's kind Brindle doesn't
+/// know (`ChildEnd::Other`, `TaskKind::Other`).
+pub const MAX_OTHER_NAME: usize = 64;
+
+/// The most a subagent's record encodes to: its name, task and an `Other`
+/// end's name, escaped, its three numbers, its state's and log's names and
+/// the field names.
+pub const CHILD_RECORD: usize = 2 * (MAX_CHILD_NAME + MAX_CHILD_TASK + MAX_OTHER_NAME) + 256;
+
+/// The most a `Child` event encodes to.
+pub const CHILD_EVENT: usize = CHILD_RECORD + EVENT_FIELDS;
+
+/// What one subagent takes in a checkpoint beside its log: its record,
+/// its ACP session id (at most [`MAX_SESSION_ID`], escaped) and the
+/// reducer's per-subagent state (its thread, open run and counts).
+pub const CHILD_STATE: usize = CHILD_RECORD + 2 * MAX_SESSION_ID + 256;
+
+/// The most background tasks kept (decision 7): past it the task that
+/// ended first is removed, or, when none has ended, the new one is
+/// dropped.
+pub const MAX_TASKS: usize = 32;
+
+/// The longest task id kept: a longer one leaves the task out rather than
+/// be cut, since a stop names the task by it.
+pub const MAX_TASK_ID: usize = 1024;
+
+/// The longest task name kept, cut at a character boundary.
+pub const MAX_TASK_NAME: usize = 256;
+
+/// The longest task description or summary kept, each cut at a character
+/// boundary.
+pub const MAX_TASK_TEXT: usize = 1024;
+
+/// The most a task encodes to: its id, name, description, summary, a
+/// [`MAX_PATH`] output file and an `Other` kind's name, escaped, its
+/// thread and call, its state's name and the field names.
+pub const TASK_RECORD: usize =
+    2 * (MAX_TASK_ID + MAX_TASK_NAME + 2 * MAX_TASK_TEXT + MAX_PATH + MAX_OTHER_NAME) + 256;
+
+/// The most a `Task` event encodes to.
+pub const TASK_EVENT: usize = TASK_RECORD + EVENT_FIELDS;
+
+/// The most a `TaskRemoved` event encodes to: a task id, escaped.
+pub const TASK_REMOVED_EVENT: usize = 2 * MAX_TASK_ID + EVENT_FIELDS;
+
+/// The longest goal objective kept, cut at a character boundary
+/// (decision 12).
+pub const MAX_GOAL_OBJECTIVE: usize = 4 * 1024;
+
+/// The most the goal encodes to: its objective escaped, its status, three
+/// numbers, its three actions and the field names, and the reducer's kept
+/// `updatedAt` beside it.
+pub const GOAL_RECORD: usize = 2 * MAX_GOAL_OBJECTIVE + 384;
+
+/// The most a `Goal` event encodes to.
+pub const GOAL_EVENT: usize = GOAL_RECORD + EVENT_FIELDS;
+
+/// The most plan files the reducer keeps by tool call (decision 11),
+/// oldest out first: ExitPlanMode's path waits for the plan update that
+/// follows it.
+pub const MAX_PLAN_FILES: usize = 8;
+
+/// The most the plan files take in a checkpoint: each a call id of at most
+/// [`MAX_PLAN_ID`] (a longer one couldn't be named by `plan-mode:<call>`)
+/// and a [`MAX_PATH`] path, escaped, with their punctuation.
+pub const PLAN_FILES_STATE: usize = MAX_PLAN_FILES * (2 * MAX_PLAN_ID + 2 * MAX_PATH + 32);
+
+/// What the subagents, the tasks, the goal and the plan files add to a
+/// whole checkpoint (decision 4): the kept logs, each stored at twice its
+/// measure as the main log is with its own state, every record with its
+/// state, every task, the goal, the plan files and the next thread id.
+/// The records, tasks and goal are held once, in the main transcript's
+/// state.
+pub const CHILDREN_CHECKPOINT: usize = MAX_CHILD_LOGS * (2 * CHILD_LOG_LIMIT + CHILD_LOG_STATE)
+    + MAX_CHILDREN * CHILD_STATE
+    + MAX_TASKS * TASK_RECORD
+    + GOAL_RECORD
+    + PLAN_FILES_STATE
+    + 64;
+
 /// The most a whole checkpoint of a reachable session encodes to (I2):
-/// the log and the rest of the state, and the plans, held and dismissed,
-/// within [`PLANS_LIMIT`] together (`agents-plans`, decision 12).
+/// the log and the rest of the state, the plans, held and dismissed,
+/// within [`PLANS_LIMIT`] together (`agents-plans`, decision 12), and the
+/// subagents, tasks, goal and plan files ([`CHILDREN_CHECKPOINT`]).
 pub const LARGEST_CHECKPOINT: u64 = (2 * LOG_LIMIT
     + PLANS_LIMIT
     + MAX_LINE
@@ -468,6 +621,7 @@ pub const LARGEST_CHECKPOINT: u64 = (2 * LOG_LIMIT
     + MAX_TERMINAL_ENV
     + TERMINALS_STATE
     + 2 * ANCHORS_LIMIT
+    + CHILDREN_CHECKPOINT
     + STATE_SLACK) as u64;
 
 // I1: one event fits either frame with its envelope, and the largest of
@@ -500,6 +654,10 @@ const _: () = assert!(CITED_EVENT <= MAX_EVENT);
 const _: () = assert!(FAILURE_EVENT <= MAX_EVENT);
 const _: () = assert!(COMPACTION_EVENT <= MAX_EVENT);
 const _: () = assert!(SUGGESTED_EVENT <= MAX_EVENT);
+const _: () = assert!(CHILD_EVENT <= MAX_EVENT);
+const _: () = assert!(TASK_EVENT <= MAX_EVENT);
+const _: () = assert!(TASK_REMOVED_EVENT <= MAX_EVENT);
+const _: () = assert!(GOAL_EVENT <= MAX_EVENT);
 // A plan at its bounds is one event, so `PLANS_LIMIT` holds several.
 const _: () = assert!(4 * PLAN_EVENT <= PLANS_LIMIT);
 // A prompt at every bound is one line under 13 MiB (`agents-prompt-images`,
@@ -512,6 +670,12 @@ const _: () = assert!(2 * FIELD_LIMIT + MAX_LOGIN_METHODS_LEN + EVENT_FIELDS <= 
 const _: () = assert!(LARGEST_ENTRY <= LOG_TRIM_TO);
 const _: () = assert!(TOOL_HEADER_EVENT + 2 * 256 * 1024 + MAX_ITEMS * 192 <= LOG_TRIM_TO);
 const _: () = assert!(LOG_TRIM_TO < LOG_LIMIT);
+// A subagent log's trim reaches its mark past its largest text entry, and
+// its log is far smaller than the main one's.
+const _: () = assert!(CHILD_LARGEST_TEXT <= CHILD_LOG_TRIM_TO);
+const _: () = assert!(CHILD_LOG_TRIM_TO < CHILD_LOG_LIMIT);
+const _: () = assert!(CHILD_ENTRY_LIMIT <= ENTRY_LIMIT);
+const _: () = assert!(MAX_CHILD_LOGS <= MAX_CHILDREN);
 const _: () = assert!(LARGEST_CHECKPOINT <= MAX_CHECKPOINT_LEN);
 
 #[cfg(test)]
@@ -587,6 +751,205 @@ mod tests {
         for event in log.replay() {
             assert_fits("a cited message's replay", &event);
         }
+    }
+
+    /// A subagent's text entry at [`CHILD_ENTRY_LIMIT`], escaping to twice
+    /// its bytes, measures within `CHILD_LARGEST_TEXT`, so a subagent log's
+    /// trim reaches `CHILD_LOG_TRIM_TO` past it (`agents-air-background-work`,
+    /// decision 4); a relayed prompt at the bound does too.
+    #[test]
+    fn a_subagent_text_entry_at_its_bound_is_within_the_largest_child_text() {
+        for entry in [Entry::agent(String::new()), Entry::Relayed { text: String::new() }] {
+            let mut log = Transcript::new();
+            let id = log.next_id();
+            log.apply(&Event::Added { id, entry }).expect("an entry");
+            for _ in 0..CHILD_ENTRY_LIMIT / TEXT_CHUNK {
+                log.apply(&Event::Appended { id, text: quotes(TEXT_CHUNK) }).expect("a piece");
+            }
+            assert!(log.encoded_len() <= CHILD_LARGEST_TEXT, "{} measured", log.encoded_len());
+            assert!(log.encoded_len() <= CHILD_LOG_TRIM_TO);
+            for event in log.replay() {
+                assert_fits("a subagent text entry's replay", &event);
+            }
+        }
+    }
+
+    /// The largest subagent record, task and goal (decisions 4, 7, 12):
+    /// every string at its bound and escaping to twice its bytes, every
+    /// number at its largest, encode within their rows as events and as
+    /// the records a checkpoint holds.
+    #[test]
+    fn the_largest_child_task_and_goal_fit_their_rows() {
+        use brindle_transcript::{
+            BackgroundTask, Child, ChildEnd, ChildLog, ChildState, Goal, GoalAction, GoalStatus,
+            TaskKind, TaskState, ThreadId,
+        };
+        macro_rules! encoded {
+            ($value:expr) => {
+                brindle_remote_protocol::serde_json::to_vec($value).map_or(usize::MAX, |bytes| bytes.len())
+            };
+        }
+        let child = Child {
+            thread: ThreadId(u32::MAX),
+            parent: Some(ThreadId(u32::MAX)),
+            name: quotes(MAX_CHILD_NAME),
+            task: quotes(MAX_CHILD_TASK),
+            call: Some(EntryId(u64::MAX)),
+            state: ChildState::Ended { end: ChildEnd::Other { name: quotes(MAX_OTHER_NAME) } },
+            log: ChildLog::Dropped,
+        };
+        assert!(encoded!(&child) <= CHILD_RECORD, "{}", encoded!(&child));
+        let event = Event::Child { child };
+        assert_fits("child", &event);
+        assert!(event.encoded_len() <= CHILD_EVENT, "{}", event.encoded_len());
+
+        let task = BackgroundTask {
+            id: quotes(MAX_TASK_ID),
+            thread: Some(ThreadId(u32::MAX)),
+            name: quotes(MAX_TASK_NAME),
+            kind: TaskKind::Other { name: quotes(MAX_OTHER_NAME) },
+            description: Some(quotes(MAX_TASK_TEXT)),
+            summary: Some(quotes(MAX_TASK_TEXT)),
+            output: Some(quotes(MAX_PATH)),
+            call: Some(EntryId(u64::MAX)),
+            state: TaskState::Completed,
+            stoppable: true,
+        };
+        assert!(encoded!(&task) <= TASK_RECORD, "{}", encoded!(&task));
+        let event = Event::Task { task };
+        assert_fits("task", &event);
+        assert!(event.encoded_len() <= TASK_EVENT, "{}", event.encoded_len());
+        let removed = Event::TaskRemoved { id: quotes(MAX_TASK_ID) };
+        assert_fits("task removed", &removed);
+        assert!(removed.encoded_len() <= TASK_REMOVED_EVENT, "{}", removed.encoded_len());
+
+        let goal = Goal {
+            objective: quotes(MAX_GOAL_OBJECTIVE),
+            status: GoalStatus::Complete,
+            tokens: Some(u64::MAX),
+            budget: Some(u64::MAX),
+            seconds: Some(u64::MAX),
+            actions: GoalAction::ALL.to_vec(),
+        };
+        // The reducer keeps the last snapshot's `updatedAt` beside it.
+        assert!(encoded!(&goal) + 32 <= GOAL_RECORD, "{}", encoded!(&goal));
+        let event = Event::Goal { goal: Some(goal) };
+        assert_fits("goal", &event);
+        assert!(event.encoded_len() <= GOAL_EVENT, "{}", event.encoded_len());
+    }
+
+    /// `agents-air-background-work` task 3.6: `session` given the most
+    /// subagents, tasks, goal and plan files a checkpoint holds
+    /// ([`CHILDREN_CHECKPOINT`]): [`MAX_CHILDREN`] records and child
+    /// sessions at the longest ids, [`MAX_CHILD_LOGS`] kept logs of
+    /// [`CHILD_LOG_LIMIT`] in empty user entries at 20-digit ids, each with
+    /// its run, an open output with a full held line and plans at
+    /// [`CHILD_PLANS_LIMIT`], [`MAX_TASKS`] tasks at their bounds and all
+    /// ended, the largest goal and [`MAX_PLAN_FILES`] plan files.
+    fn largest_background(session: &mut AgentSession) {
+        use brindle_transcript::{
+            BackgroundTask, Child, ChildEnd, ChildLog, ChildState, Goal, GoalAction, GoalStatus, TaskKind,
+            TaskState, ThreadId,
+        };
+        use crate::acp::reduce::{Announced, Run, RunKind, ThreadLog, ToolBook};
+        let thread = |n: usize| ThreadId(u32::MAX - 1 - n as u32);
+        for n in 0..MAX_CHILDREN {
+            let child = Child {
+                thread: thread(n),
+                parent: Some(ThreadId(u32::MAX)),
+                name: quotes(MAX_CHILD_NAME),
+                task: quotes(MAX_CHILD_TASK),
+                call: Some(EntryId(u64::MAX)),
+                state: ChildState::Ended { end: ChildEnd::Other { name: quotes(MAX_OTHER_NAME) } },
+                log: ChildLog::Dropped,
+            };
+            session.transcript.apply(&Event::Child { child }).expect("a child");
+            let log = (n < MAX_CHILD_LOGS).then(|| {
+                let mut transcript = brindle_transcript::Transcript::new();
+                transcript
+                    .apply(&Event::Trimmed { through: EntryId(10_000_000_000_000_000_000), dropped: 1 })
+                    .expect("a trim on an empty log");
+                let mut plans = 0;
+                let mut k = 0;
+                loop {
+                    let plan = Plan {
+                        id: format!("{k:\"<width$}", width = 64),
+                        body: PlanBody::Markdown { text: quotes(1024), path: None, cut: false },
+                    };
+                    let len = Event::Plan { plan: plan.clone() }.encoded_len();
+                    if plans + len > CHILD_PLANS_LIMIT {
+                        break;
+                    }
+                    plans += len;
+                    transcript.apply(&Event::Plan { plan }).expect("a plan");
+                    k += 1;
+                }
+                while transcript.encoded_len() + 100 <= CHILD_LOG_LIMIT {
+                    let id = transcript.next_id();
+                    transcript.apply(&Event::Added { id, entry: Entry::user("") }).expect("an entry");
+                }
+                let mut book = ToolBook::default();
+                book.outputs.insert(
+                    format!("{n:0>width$}", width = MAX_TERMINAL_ID),
+                    OpenOutput {
+                        entry: EntryId(u64::MAX),
+                        item: u32::MAX,
+                        filter: plain::State { line: quotes(ITEM_LIMIT), ..plain::State::default() },
+                    },
+                );
+                ThreadLog {
+                    transcript,
+                    run: Some(Run { kind: RunKind::Relayed, entry: EntryId(u64::MAX) }),
+                    book,
+                }
+            });
+            let id = format!("{n}{}", "\"".repeat(MAX_SESSION_ID - 2));
+            session.children.sessions.insert(id, Announced { thread: thread(n), log, ended: Some(u64::MAX - 1 - n as u64) });
+        }
+        session.children.next = ThreadId(u32::MAX);
+        session.children.ends = u64::MAX;
+        for n in 0..MAX_TASKS {
+            let task = BackgroundTask {
+                id: format!("{n}{}", "\"".repeat(MAX_TASK_ID - 2)),
+                thread: Some(ThreadId(u32::MAX)),
+                name: quotes(MAX_TASK_NAME),
+                kind: TaskKind::Other { name: quotes(MAX_OTHER_NAME) },
+                description: Some(quotes(MAX_TASK_TEXT)),
+                summary: Some(quotes(MAX_TASK_TEXT)),
+                output: Some(quotes(MAX_PATH)),
+                call: Some(EntryId(u64::MAX)),
+                state: TaskState::Completed,
+                stoppable: true,
+            };
+            session.task_ends.push(task.id.clone());
+            session.transcript.apply(&Event::Task { task }).expect("a task");
+        }
+        let goal = Goal {
+            objective: quotes(MAX_GOAL_OBJECTIVE),
+            status: GoalStatus::Complete,
+            tokens: Some(u64::MAX),
+            budget: Some(u64::MAX),
+            seconds: Some(u64::MAX),
+            actions: GoalAction::ALL.to_vec(),
+        };
+        session.transcript.apply(&Event::Goal { goal: Some(goal) }).expect("a goal");
+        session.goal_updated = Some(u64::MAX);
+        for n in 0..MAX_PLAN_FILES {
+            session.plan_files.push_back((format!("{n}{}", "\"".repeat(MAX_PLAN_ID - 2)), quotes(MAX_PATH)));
+        }
+    }
+
+    /// The sums design decision 4 states, pinned so a change to a bound
+    /// changes the design's figures with it (the user's answer to open
+    /// question 8: four logs of about 640 KiB within H1's 64 MiB).
+    #[test]
+    fn the_children_fit_the_checkpoint_headroom_the_design_states() {
+        assert_eq!(CHILD_STATE, 5_248);
+        assert_eq!(CHILD_LOG_STATE, 149_632);
+        assert_eq!(PLAN_FILES_STATE, 82_176);
+        assert_eq!(CHILDREN_CHECKPOINT, 6_624_448);
+        assert_eq!(LARGEST_CHECKPOINT, 67_008_641);
+        assert_eq!(MAX_CHECKPOINT_LEN - LARGEST_CHECKPOINT, 100_223);
     }
 
     /// The largest tool hint: an MCP call's two fields at their bound.
@@ -793,6 +1156,7 @@ mod tests {
             input: Some(quotes(RAW_LIMIT)),
             result: Some(quotes(RAW_LIMIT)),
             hint: Some(largest_hint()),
+            backgrounded: true,
         };
         let output = ToolItem::Output(Output {
             command: Some(field.clone()),
@@ -846,6 +1210,7 @@ mod tests {
                 result: Some(Some(quotes(RAW_LIMIT))),
                 more: Some(u32::MAX),
                 hint: Some(largest_hint()),
+                backgrounded: true,
             }),
             ("one output", Event::ToolItems { id, from: u32::MAX, items: vec![output] }),
             ("small items", Event::ToolItems { id, from: u32::MAX, items: small }),
@@ -1000,6 +1365,8 @@ mod tests {
                 value: "v".repeat(1024),
                 reset: Some("r".repeat(1024)),
             }),
+            // Set, so its key is counted too.
+            prefix: true,
         };
         assert!(Event::Commands { commands: vec![plan_command] }.encoded_len() <= TEXT_CHUNK);
         // The largest login state: methods at their encoded bound beside a
@@ -1111,6 +1478,7 @@ mod tests {
             n += 1;
         }
         assert!(n > 8, "{n}");
+        largest_background(&mut session);
         let bytes = checkpoint::encode(&session).expect("the largest session fits").bytes;
         assert!(bytes.len() as u64 <= LARGEST_CHECKPOINT, "{}", bytes.len());
 
@@ -1134,6 +1502,7 @@ mod tests {
                 input: None,
                 result: None,
                 hint: None,
+                backgrounded: false,
             },
             Entry::Permission {
                 call: None,
@@ -1710,7 +2079,11 @@ mod tests {
             | Event::PlanRemoved { .. }
             | Event::Revised { .. }
             | Event::Compacted { .. }
-            | Event::Suggested { .. } => None,
+            | Event::Suggested { .. }
+            | Event::Child { .. }
+            | Event::Task { .. }
+            | Event::TaskRemoved { .. }
+            | Event::Goal { .. } => None,
         }
     }
 

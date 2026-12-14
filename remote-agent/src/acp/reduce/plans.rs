@@ -7,14 +7,17 @@
 //! resend away; one that differs brings it back. Pure, as the rest of the
 //! reducer.
 
+use std::collections::VecDeque;
+
 use brindle_transcript::{
     Event, ItemStatus, MAX_PATH, MAX_PLAN_ITEMS, NoticeLevel, NoticeWeight, PLAN_ITEM_TEXT, PLAN_TEXT,
-    PLANS_LIMIT, Plan, PlanBody, PlanItem, Priority, chunks, clean,
+    PLANS_LIMIT, Plan, PlanBody, PlanItem, Priority, Thread, ThreadId, chunks, clean,
 };
 
 use crate::acp::forms::PlanChange;
-use crate::acp::limits::{MAX_PLAN_ID, MAX_PLAN_NAME, MAX_UNPLACED_PLANS};
+use crate::acp::limits::{CHILD_PLANS_LIMIT, MAX_PLAN_FILES, MAX_PLAN_ID, MAX_PLAN_NAME, MAX_UNPLACED_PLANS};
 
+use super::terminals::absolute;
 use super::text::cut_at;
 use super::{Moment, Phase, Refused, Replay, ReplayEnd, Step};
 
@@ -52,7 +55,14 @@ impl Step<'_> {
             }
             return;
         }
-        let (plan, sent_items) = bounded(sent);
+        let (mut plan, sent_items) = bounded(sent);
+        // A plan-mode plan with no path takes its ExitPlanMode call's
+        // (`agents-air-background-work`, decision 11).
+        if let PlanBody::Markdown { path: path @ None, .. } = &mut plan.body
+            && let Some(call) = plan.id.strip_prefix(PLAN_MODE)
+        {
+            *path = plan_file(&self.s.plan_files, call).map(str::to_owned);
+        }
         let held = self.s.transcript.plan(&plan.id);
         if held == Some(&plan) || self.s.dismissed.get(&plan.id) == Some(&plan) {
             return;
@@ -253,6 +263,87 @@ impl Step<'_> {
         }
     }
 
+    /// A plan subagent `thread` sent or removed (a subagent's TodoWrite;
+    /// OpenSpec change `agents-air-background-work`, decisions 3 and 4):
+    /// kept in its log as the main log's are, bounded the same way, within
+    /// [`CHILD_PLANS_LIMIT`] for the log's plans together. A plan past it
+    /// isn't kept, and the log says so; text for no Markdown plan the log
+    /// holds is dropped. Nothing is dismissed in a subagent's log.
+    pub(super) fn child_plan(&mut self, thread: ThreadId, change: PlanChange) {
+        let child = Thread::Child(thread);
+        let Some(log) = self.log(child) else {
+            return;
+        };
+        let at_limit = || {
+            format!(
+                "the agent's plan wasn't kept: this subagent's plans are at their limit of {} KiB",
+                CHILD_PLANS_LIMIT / 1024
+            )
+        };
+        match change {
+            PlanChange::Set { plan, .. } => {
+                if plan.id.len() > MAX_PLAN_ID || plan.id.chars().any(char::is_control) {
+                    return;
+                }
+                let (plan, _) = bounded(plan);
+                if log.transcript.plan(&plan.id) == Some(&plan) {
+                    return;
+                }
+                let others = others_len(log.transcript.plans(), &plan.id);
+                if others.saturating_add(plan_len(&plan)) > CHILD_PLANS_LIMIT {
+                    self.notice_in(child, NoticeLevel::Warning, NoticeWeight::Normal, at_limit());
+                    return;
+                }
+                self.emit_in(child, Event::Plan { plan });
+            }
+            PlanChange::Append { id, text } => {
+                let Some(Plan {
+                    body: PlanBody::Markdown { text: held, path, cut: false },
+                    ..
+                }) = log.transcript.plan(&id).cloned()
+                else {
+                    return;
+                };
+                let (kept, was_cut) = cleaned_within(&text, PLAN_TEXT.saturating_sub(held.len()));
+                if kept.is_empty() && !was_cut {
+                    return;
+                }
+                let grown = Plan {
+                    id: id.clone(),
+                    body: PlanBody::Markdown { text: format!("{held}{kept}"), path, cut: was_cut },
+                };
+                if others_len(log.transcript.plans(), &id).saturating_add(plan_len(&grown)) > CHILD_PLANS_LIMIT {
+                    self.notice_in(child, NoticeLevel::Warning, NoticeWeight::Normal, at_limit());
+                    return;
+                }
+                let pieces: Vec<&str> = chunks(&kept).collect();
+                let last = pieces.len().saturating_sub(1);
+                for (at, piece) in pieces.into_iter().enumerate() {
+                    self.emit_in(
+                        child,
+                        Event::PlanAppended {
+                            id: id.clone(),
+                            text: piece.to_owned(),
+                            cut: was_cut && at == last,
+                        },
+                    );
+                }
+            }
+            PlanChange::Removed { id } => {
+                if log.transcript.plan(&id).is_some() {
+                    self.emit_in(child, Event::PlanRemoved { id });
+                }
+            }
+            PlanChange::Unreadable { what } => {
+                self.notice_in(
+                    child,
+                    NoticeLevel::Warning, NoticeWeight::Normal,
+                    format!("the agent sent a plan Brindle can't read: {what}"),
+                );
+            }
+        }
+    }
+
     /// Whether the agent replays a conversation whose updates aren't
     /// shown: its plans still apply (decision 11), its notices don't.
     fn muted(&self) -> bool {
@@ -273,6 +364,11 @@ pub(super) fn plan_len(plan: &Plan) -> usize {
     Event::Plan { plan: plan.clone() }.encoded_len()
 }
 
+/// What the plans in `plans` other than `id` take of a plans limit.
+fn others_len(plans: &[Plan], id: &str) -> usize {
+    plans.iter().filter(|other| other.id != id).map(plan_len).sum()
+}
+
 /// `plan` as the session keeps it (decision 3), and how many items it was
 /// sent with when it is a checklist: at most [`MAX_PLAN_ITEMS`] items, the
 /// rest counted in `omitted`; every text cleaned, an item's cut at
@@ -280,6 +376,40 @@ pub(super) fn plan_len(plan: &Plan) -> usize {
 /// at [`MAX_PATH`] and an unknown status or priority's name at
 /// [`MAX_PLAN_NAME`]. Each text is cut before it is cleaned, so a long one
 /// costs only its bound, and again after.
+/// The id prefix of Claude's plan-mode plan, the rest its ExitPlanMode
+/// call's id (`agents-air-background-work`, decision 11).
+const PLAN_MODE: &str = "plan-mode:";
+
+/// The plan file kept for tool call `call`, if one is.
+fn plan_file<'a>(files: &'a VecDeque<(String, String)>, call: &str) -> Option<&'a str> {
+    files.iter().find(|(id, _)| id == call).map(|(_, path)| path.as_str())
+}
+
+/// Whether `path` is a plan file Brindle keeps: absolute on either
+/// platform an agent runs on, within [`MAX_PATH`], and with no control
+/// character, so it is never cut or cleaned into naming another file.
+fn usable_plan_file(path: &str) -> bool {
+    path.len() <= MAX_PATH && !path.chars().any(char::is_control) && absolute(path)
+}
+
+/// Keeps `path` as the plan file of tool call `call` in `files`, oldest
+/// out first past [`MAX_PLAN_FILES`]; a call id past [`MAX_PLAN_ID`],
+/// which no plan id could name, or a path Brindle doesn't keep, is left
+/// out. A call already held takes the new path in its place.
+pub(in crate::acp) fn keep_plan_file(files: &mut VecDeque<(String, String)>, call: &str, path: &str) {
+    if call.len() > MAX_PLAN_ID || !usable_plan_file(path) {
+        return;
+    }
+    if let Some((_, held)) = files.iter_mut().find(|(id, _)| id == call) {
+        path.clone_into(held);
+        return;
+    }
+    if files.len() >= MAX_PLAN_FILES {
+        files.pop_front();
+    }
+    files.push_back((call.to_owned(), path.to_owned()));
+}
+
 pub(super) fn bounded(plan: Plan) -> (Plan, Option<usize>) {
     let Plan { id, body } = plan;
     match body {
@@ -384,6 +514,51 @@ mod tests {
 
     fn ids(agent: &Agent) -> Vec<String> {
         agent.s.transcript().plans().iter().map(|plan| plan.id.clone()).collect()
+    }
+
+    // --- `agents-air-background-work` 3.8: plan files ---------------------
+
+    #[test]
+    fn plan_files_are_kept_by_call_oldest_out_first_and_only_when_absolute_and_whole() {
+        let mut files = VecDeque::new();
+        for n in 0..MAX_PLAN_FILES + 2 {
+            keep_plan_file(&mut files, &format!("call_{n}"), &format!("/plans/{n}.md"));
+        }
+        assert_eq!(files.len(), MAX_PLAN_FILES);
+        assert_eq!(files.front().map(|(call, _)| call.as_str()), Some("call_2"));
+        keep_plan_file(&mut files, "call_5", r"C:\plans\again.md");
+        assert_eq!(plan_file(&files, "call_5"), Some(r"C:\plans\again.md"));
+        assert_eq!(files.len(), MAX_PLAN_FILES, "a held call takes the new path in its place");
+        let mut files = VecDeque::new();
+        for (call, path) in [
+            ("a", "plans/relative.md"),
+            ("b", "/plans/with\nnewline.md"),
+            ("c", &format!("/{}", "p".repeat(MAX_PATH))),
+            (&"i".repeat(MAX_PLAN_ID + 1), "/plans/x.md"),
+        ] {
+            keep_plan_file(&mut files, call, path);
+        }
+        assert!(files.is_empty(), "{files:?}");
+        keep_plan_file(&mut files, "unc", r"\\host\share\plan.md");
+        assert_eq!(files.len(), 1);
+    }
+
+    #[test]
+    fn a_plan_mode_plan_with_no_path_takes_its_calls_and_one_with_a_path_keeps_its_own() {
+        let mut agent = Agent::ready();
+        agent.turn("plan");
+        agent.feed(&update(json!({"sessionUpdate": "tool_call", "toolCallId": "call_1", "title": "ExitPlanMode",
+            "kind": "switch_mode", "status": "pending", "rawInput": {"plan": "# P", "planFilePath": "/home/u/.claude/plans/p.md"}})));
+        agent.feed(&markdown("plan-mode:call_1", "# P", None));
+        agent.feed(&markdown("plan-mode:call_2", "# Q", None));
+        agent.feed(&markdown("plan-mode:call_1x", "# R", Some("/elsewhere.md")));
+        let path = |id: &str| match &agent.s.transcript().plan(id).expect("a plan").body {
+            PlanBody::Markdown { path, .. } => path.clone(),
+            PlanBody::Items { .. } => None,
+        };
+        assert_eq!(path("plan-mode:call_1").as_deref(), Some("/home/u/.claude/plans/p.md"));
+        assert_eq!(path("plan-mode:call_2"), None, "no call named");
+        assert_eq!(path("plan-mode:call_1x").as_deref(), Some("/elsewhere.md"));
     }
 
     // --- 2.3: keeping, bounding and dismissing ----------------------------

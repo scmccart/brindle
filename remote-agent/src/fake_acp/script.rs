@@ -891,6 +891,55 @@ mod tests {
         }
     }
 
+    /// An agent's background work (OpenSpec change
+    /// `agents-air-background-work`, task 4.1) needs no step of its own
+    /// either: its goal control is in its AIR `initialize` answer; a
+    /// subagent's spawn, its own text and tool calls on its session, its
+    /// permission request (a `send` with an id the agent's
+    /// `expect-response` then waits on) and its end, a task's spawn,
+    /// progress and state, and a goal's snapshots are `send`s of whole
+    /// lines in the captures' shapes (B2, B3, B10, B12); and
+    /// `_session/async_task/stop` and `_session/goal` are methods an
+    /// `expect` names, answered as the captures were.
+    #[test]
+    fn steps_play_an_agent_with_background_work() {
+        let initialize = r#"{"protocolVersion":1,"agentInfo":{"name":"fake","version":"1.0"},"agentCapabilities":{"loadSession":true},"_meta":{"jetbrains":{"air":{"version":1,"capabilities":["asyncTasks","nativeSubagentSessions","backgroundSubagents"],"goal":{"version":1,"controlMethod":"_session/goal","actions":["set","pause","resume","clear"]}}}}}"#;
+        assert_eq!(
+            answer(&format!("respond {initialize}")),
+            Step::Respond { result: serde_json::from_str(initialize).expect("JSON") }
+        );
+        let lines = [
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"subagent_spawned","subagentSessionId":"c1","name":"Run echo child","task":"Run echo child.","prompt":"Run echo child.","capabilities":{}}}}"#,
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"c1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Found three."}}}}"#,
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"c1","update":{"_meta":{"claudeCode":{"toolName":"Bash","parentToolUseId":"toolu_1"}},"toolCallId":"toolu_2","sessionUpdate":"tool_call","title":"echo child","kind":"execute","status":"pending"}}}"#,
+            r#"{"jsonrpc":"2.0","id":"p1","method":"session/request_permission","params":{"toolCall":{"toolCallId":"toolu_2","title":"echo child"},"options":[{"optionId":"allow-once","name":"Yes","kind":"allow_once"},{"optionId":"reject","name":"No","kind":"reject_once"}],"sessionId":"c1"}}"#,
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"subagent_state_update","subagentSessionId":"c1","state":"completed"}}}"#,
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"async_task_spawned","asyncTaskId":"b1","name":"Ping localhost","taskType":"shell","description":"Ping localhost","showInTranscript":false,"canStop":true,"toolCallId":"toolu_3"}}}"#,
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"async_task_progress","asyncTaskId":"b1","outputFilePath":"/tmp/b1.output"}}}"#,
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"async_task_state_update","asyncTaskId":"b1","state":"stopped"}}}"#,
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"session_info_update","_meta":{"jetbrains":{"air":{"version":1,"goal":{"objective":"List three fruits","status":"paused","tokenBudget":null,"tokensUsed":6149,"timeUsedSeconds":17,"createdAt":1797033871000,"updatedAt":1797033908000,"controlMethod":"_session/goal"}}}}}}}"#,
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"session_info_update","_meta":{"jetbrains":{"air":{"version":1,"goal":null}}}}}}"#,
+        ];
+        for line in lines {
+            assert_eq!(one(&format!("send {line}")), Step::Send { line: line.into() });
+        }
+        assert_eq!(one(r#"expect-response "p1""#), Step::ExpectResponse { id: json!("p1") });
+        for method in ["_session/async_task/stop", "_session/goal"] {
+            assert_eq!(one(&format!("expect {method}")), Step::Expect { method: method.into() });
+        }
+        for (line, result) in [
+            (r#"respond {"stopped":true}"#, json!({"stopped": true})),
+            (r#"respond {"stopped":false}"#, json!({"stopped": false})),
+            ("respond {}", json!({})),
+        ] {
+            assert_eq!(answer(line), Step::Respond { result });
+        }
+        assert_eq!(
+            answer(r#"respond-error -32602 "goal action must be \"set\" or \"clear\"""#),
+            Step::RespondError { code: -32602, message: r#"goal action must be "set" or "clear""#.into(), data: None }
+        );
+    }
+
     #[test]
     fn send_raw_keeps_any_text_even_none() {
         assert_eq!(

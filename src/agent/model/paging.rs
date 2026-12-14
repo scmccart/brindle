@@ -156,6 +156,13 @@ impl ChatModel {
 
     /// The page before the window, when one can be asked for now.
     fn fetch(&self) -> Option<Fetch> {
+        let window = self.pages.window().filter(|_| self.fetch_allowed())?;
+        Some(Fetch { before: window.from, max_bytes: PAGE_BYTES })
+    }
+
+    /// Whether a fetch can go now: the agent is live on a running session
+    /// whose link is up.
+    pub(super) fn fetch_allowed(&self) -> bool {
         let live = match self.session.phase() {
             AgentPhase::Live(_) => true,
             AgentPhase::Connecting | AgentPhase::NotStarted(_) | AgentPhase::Lost { .. } | AgentPhase::Broken { .. } => false,
@@ -168,14 +175,19 @@ impl ChatModel {
             SessionHandle::Running => true,
             SessionHandle::Starting => false,
         };
-        let window = self.pages.window().filter(|_| live && up && running)?;
-        Some(Fetch { before: window.from, max_bytes: PAGE_BYTES })
+        live && up && running
     }
 
     /// The fetch [`Self::fetch_due`] or [`Self::retry`] asked for went out
     /// as `request`: the ledger's record is what shows it loading.
     pub fn fetching(&mut self, request: RequestId) {
         self.ledger.sent(request, Sent::Fetch);
+    }
+
+    /// A fetch of subagent `thread`'s older entries went out as `request`
+    /// (OpenSpec change `agents-air-background-work`): its row loads.
+    pub fn fetching_thread(&mut self, request: RequestId, thread: crate::agent::transcript::ThreadId) {
+        self.ledger.sent(request, Sent::ThreadFetch(thread));
     }
 }
 

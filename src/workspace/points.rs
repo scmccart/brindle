@@ -12,7 +12,7 @@ use std::rc::Rc;
 use gpui::{AppContext as _, Context, Window};
 
 use crate::agent::conversations::{Listed, Place, RenameTarget, ZoneAt, rename_target};
-use crate::agent::model::{FORK_PLACE_TITLE, REWIND_PALETTE_TITLE, FORK_PALETTE_TITLE};
+use crate::agent::model::{FORK_PLACE_TITLE, REWIND_PALETTE_TITLE, FORK_PALETTE_TITLE, STOP_TASK_PALETTE_TITLE, stop_task_rows};
 use crate::config::Profile;
 use crate::palette_rows::PaletteRow;
 use crate::picker::{Palette, PromptRequest, SubmitFn};
@@ -77,6 +77,24 @@ impl Workspace {
         self.show_palette(palette, PaletteKind::AgentFork { from, entries }, window, cx);
     }
 
+    /// `agent_stop_task` in zone `from` (OpenSpec change
+    /// `agents-air-background-work`, decision 10): the tasks its agent can
+    /// stop now, in the agent's order; nothing when there is none.
+    pub(super) fn open_stop_task_palette(&mut self, from: ZoneAt, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(agent) = self.tab_zones(from.tab).and_then(|zones| zones.read(cx).agent_of(from.zone, cx)) else { return };
+        let rows = stop_task_rows(&agent.read(cx).model().stoppable_tasks());
+        if rows.is_empty() {
+            return;
+        }
+        let ids = rows.iter().map(|row| row.id.clone()).collect();
+        let rows = rows
+            .into_iter()
+            .map(|row| PaletteRow { label: row.label.into(), detail: Some(row.detail.into()), shortcut: None, disabled: false })
+            .collect();
+        let palette = cx.new(|cx| Palette::list(rows, STOP_TASK_PALETTE_TITLE, cx));
+        self.show_palette(palette, PaletteKind::AgentStopTask { from, ids }, window, cx);
+    }
+
     /// `AGENT_FORKED` for zone `from` (decision 5): the question of where
     /// conversation `conversation` opens, as a chosen conversation's from
     /// a zone whose agent runs. The zone gone, the fork is left to the
@@ -127,6 +145,14 @@ impl Workspace {
                 let agent = self.tab_zones(from.tab).and_then(|zones| zones.read(cx).agent_of(from.zone, cx));
                 if let (Some(agent), Some(entry)) = (agent, entry) {
                     agent.update(cx, |agent, cx| agent.fork(entry, cx));
+                }
+            }
+            PaletteKind::AgentStopTask { from, ids } => {
+                let (from, id) = (*from, ids.get(ix).cloned());
+                self.dismiss_overlay(window, cx);
+                let agent = self.tab_zones(from.tab).and_then(|zones| zones.read(cx).agent_of(from.zone, cx));
+                if let (Some(agent), Some(id)) = (agent, id) {
+                    agent.update(cx, |agent, cx| agent.stop_task(&id, cx));
                 }
             }
             PaletteKind::ForkPlace(place) => {

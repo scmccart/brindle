@@ -1,5 +1,5 @@
 use brindle_remote_protocol::serde_json::{self, Value, json};
-use brindle_transcript::{AgentState, Entry, NoticeLevel};
+use brindle_transcript::{AgentState, Entry, NoticeLevel, ThreadId};
 
 use crate::acp::reduce::{Command, Input, Output, Phase, step};
 
@@ -262,6 +262,9 @@ pub(super) struct Stored {
     pub(super) bytes: Vec<u8>,
     pub(super) seq: u32,
     pub(super) unsaved: Vec<Event>,
+    /// The subagents' events since the last record, as the core keeps
+    /// them (`agents-air-background-work`, decision 14).
+    pub(super) threads: Vec<(ThreadId, Event)>,
     pub(super) written: Written,
 }
 
@@ -272,6 +275,7 @@ impl Stored {
             bytes,
             seq: 0,
             unsaved: Vec::new(),
+            threads: Vec::new(),
             written,
         }
     }
@@ -279,13 +283,15 @@ impl Stored {
     /// Notes what a step applied, as the core keeps `unsaved`.
     pub(super) fn saw(&mut self, out: Output) -> Output {
         self.unsaved.extend(out.events.iter().cloned());
+        self.threads.extend(out.threads.iter().cloned());
         out
     }
 
     pub(super) fn append(&mut self, session: &AgentSession) {
         self.seq += 1;
         let unsaved = std::mem::take(&mut self.unsaved);
-        let segment = encode_segment(session, unsaved, self.seq, &self.written).expect("it fits");
+        let threads = std::mem::take(&mut self.threads);
+        let segment = encode_segment(session, unsaved, threads, self.seq, &self.written).expect("it fits");
         self.bytes.extend_from_slice(&segment.bytes);
         self.written.apply(segment.changes);
     }

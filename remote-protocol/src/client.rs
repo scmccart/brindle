@@ -28,12 +28,12 @@
 //! |   15 | `SPAWN_AGENT`   | client → core | `req, command, args, cwd, env, policy, profile?, conversation?, start?, attachments_dir?, attachments_keep_days?, suggestions?` (protocol 4) |
 //! |   16 | `AGENT_PROMPT`  | client → core | `req, session, text, attachments?` (protocol 4)                |
 //! |   17 | `AGENT_CANCEL`  | client → core | `session` (protocol 4)                                         |
-//! |   18 | `AGENT_PERMISSION` | client → core | `req, session, entry, option?` (protocol 4)                 |
+//! |   18 | `AGENT_PERMISSION` | client → core | `req, session, entry, option?, thread?` (protocol 4)        |
 //! |   19 | `AGENT_UNQUEUE` | client → core | `req, session` (protocol 4)                                    |
 //! |   20 | `AGENT_RESEND`  | client → core | `req, session` (protocol 4)                                    |
 //! |   21 | `AGENT_RESTART` | client → core | `req, session, command, args, env, suggestions?` (protocol 4)  |
 //! |   22 | `AGENT_LOGIN`   | client → core | `req, session, method` (protocol 4)                            |
-//! |   23 | `AGENT_FETCH`   | client → core | `req, session, before, max_bytes` (protocol 4)                 |
+//! |   23 | `AGENT_FETCH`   | client → core | `req, session, before, max_bytes, thread?` (protocol 4)        |
 //! |   24 | `AGENT_SET_OPTION` | client → core | `req, session, option, value` (protocol 4)                  |
 //! |   25 | (retired)       |               | was `AGENT_ATTACH`, never reused                               |
 //! |   26 | `AGENT_READ_ATTACHMENT` | client → core | `req, session, id, offset?` (protocol 4)               |
@@ -51,9 +51,12 @@
 //! |   71 | `AGENT_FORK`    | client → core | `req, session, entry?` (protocol 4)                            |
 //! |   72 | `AGENT_ARCHIVE` | client → core | `req, session, conversation, archived` (protocol 4)            |
 //! |   73 | `AGENT_RENAME`  | client → core | `req, session, conversation, title` (protocol 4)               |
+//! |   74 | `AGENT_WATCH`   | client → core | `req, session, thread?` (protocol 4)                           |
+//! |   75 | `AGENT_STOP_TASK` | client → core | `req, session, task` (protocol 4)                            |
+//! |   76 | `AGENT_GOAL`    | client → core | `req, session, action` (protocol 4)                            |
 //! |   77 | `AGENT_REPLY`   | client → core | `req, session, entry, reply` (protocol 4)                      |
 //! |   78 | `USAGE`         | client → core | `req, since?` (protocol 4)                                     |
-//! |   32 | `WELCOME`      | core → client | `protocol, core_version, core_build, pid, holder_protocols, find_files?, find_dirs?, clear?, usage?, manage?` |
+//! |   32 | `WELCOME`      | core → client | `protocol, core_version, core_build, pid, holder_protocols, find_files?, find_dirs?, clear?, usage?, manage?, background?` |
 //! |   33 | `ERROR`         | core → client | `req?, session?, message`                                      |
 //! |   34 | `SPAWNED`       | core → client | `req, session, pid, key?`                                      |
 //! |   35 | `EXIT`          | core → client | `session, code?`                                               |
@@ -63,8 +66,8 @@
 //! |   39 | `SERVER_STATUS` | core → client | `req, core_version, core_build, protocols, holder_protocols, pid, uptime_secs, clients, holders` |
 //! |   40 | `OK`            | core → client | `req`                                                          |
 //! |   41 | `PROCESS`       | core → client | `session, name?, cwd?` (protocol 2 only)                       |
-//! |   42 | `TRANSCRIPT`    | core → client | `session, events: [object]` (protocol 4)                       |
-//! |   43 | `AGENT_PAGE`    | core → client | `req, session, events: [object], last?: {more}` (protocol 4)   |
+//! |   42 | `TRANSCRIPT`    | core → client | `session, thread?, events: [object]` (protocol 4)              |
+//! |   43 | `AGENT_PAGE`    | core → client | `req, session, thread?, events: [object], last?: {more}` (protocol 4) |
 //! |   44 | `ATTACHMENT`    | core → client | session, req, id, offset, total, bytes (binary; protocol 4)    |
 //! |   45 | `AGENT_CONVERSATIONS` | core → client | `req, session, conversations: [{id, title?, updated?, archived?, state?, prompted?}], next?, index?` (protocol 4) |
 //! |   46 | `AGENT_FILES`   | core → client | `req, session, query, paths, partial?` (protocol 4)            |
@@ -325,6 +328,27 @@
 //!   ([`RowState`]), and when they were last `prompted`. The transcript
 //!   gains a user entry's `point` and the `pointed` and `rewound` events,
 //!   which this crate carries without reading.
+//! - Background work (OpenSpec change `agents-air-background-work`, its
+//!   design decision 14, amending protocol 4 in place before it shipped):
+//!   a core that takes the three requests below and threads says so with
+//!   `WELCOME`'s `background`, set only on a connection that negotiated 4,
+//!   and a client sends them, and a `thread`, only to such a core. Only the
+//!   client that has the session attached may send them. A **thread** is a
+//!   subagent's conversation, numbered by the core from 1 in spawn order;
+//!   `thread` absent is the main conversation. `AGENT_WATCH` with a
+//!   `thread` is answered by `AGENT_PAGE` frames with its `req` and
+//!   `thread` holding the thread's newest page, then the thread's live
+//!   `TRANSCRIPT`s with its `thread`; without one it stops the watch and
+//!   is answered `OK`. One thread is watched per connection and session, a
+//!   later watch replacing the last; an unknown thread or one whose log
+//!   wasn't kept is refused. `AGENT_FETCH` and `AGENT_PERMISSION` with a
+//!   `thread` name that thread's entries. `AGENT_STOP_TASK` → `OK` or
+//!   `ERROR` asks the agent to stop background task `task`, answered once
+//!   the agent answers; `AGENT_GOAL` → `OK` or `ERROR` asks it to pause,
+//!   resume or clear its goal ([`GoalAction`]). The transcript gains the
+//!   `child`, `task`, `task_removed` and `goal` events, a tool call's
+//!   `backgrounded` and the `subagent` hint, which this crate carries
+//!   without reading.
 //!
 //! A client below 4 isn't shown agent sessions, and is refused an `ATTACH`
 //! of one with an `ERROR` naming the session. Nothing else differs from
@@ -422,6 +446,11 @@ pub const MSG_AGENT_REWIND: u8 = 70;
 pub const MSG_AGENT_FORK: u8 = 71;
 pub const MSG_AGENT_ARCHIVE: u8 = 72;
 pub const MSG_AGENT_RENAME: u8 = 73;
+/// Protocol 4 (`agents-air-background-work`), sent only to a core whose
+/// `WELCOME` has `background`, as are the next two.
+pub const MSG_AGENT_WATCH: u8 = 74;
+pub const MSG_AGENT_STOP_TASK: u8 = 75;
+pub const MSG_AGENT_GOAL: u8 = 76;
 pub const MSG_WELCOME: u8 = 32;
 pub const MSG_ERROR: u8 = 33;
 pub const MSG_SPAWNED: u8 = 34;
@@ -517,6 +546,11 @@ pub struct Welcome {
     /// negotiated 4.
     #[serde(default, skip_serializing_if = "is_false")]
     pub manage: bool,
+    /// The core takes `AGENT_WATCH`, `AGENT_STOP_TASK`, `AGENT_GOAL` and a
+    /// `thread` (protocol 4, OpenSpec change `agents-air-background-work`);
+    /// set only on a connection that negotiated 4.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub background: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1148,6 +1182,46 @@ pub struct AgentRename {
     pub title: String,
 }
 
+/// `AGENT_WATCH` (protocol 4, OpenSpec change `agents-air-background-work`,
+/// decision 14): follow subagent thread `thread`'s conversation, or stop
+/// following one when `None`; sent only to a core whose `WELCOME` has
+/// `background`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentWatch {
+    pub req: RequestId,
+    pub session: SessionId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<u32>,
+}
+
+/// `AGENT_STOP_TASK` (protocol 4, `agents-air-background-work`, decision
+/// 8): ask the agent to stop background task `task`, by the agent's id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentStopTask {
+    pub req: RequestId,
+    pub session: SessionId,
+    pub task: String,
+}
+
+/// `AGENT_GOAL` (protocol 4, `agents-air-background-work`, decision 12):
+/// ask the agent to pause, resume or clear its goal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentGoal {
+    pub req: RequestId,
+    pub session: SessionId,
+    pub action: GoalAction,
+}
+
+/// What an `AGENT_GOAL` asks of the agent's goal. This crate's own, as the
+/// transcript's `GoalAction` is `brindle-transcript`'s (`ports R1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GoalAction {
+    Pause,
+    Resume,
+    Clear,
+}
+
 /// The value an `AGENT_SET_OPTION` sets: one of a select option's choices,
 /// by its value, or a toggle's state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1165,14 +1239,23 @@ pub struct AgentFetch {
     pub session: SessionId,
     pub before: u64,
     pub max_bytes: u32,
+    /// The subagent thread whose entries are fetched, or the main
+    /// conversation's when `None` (`agents-air-background-work`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<u32>,
 }
 
-/// `AGENT_PAGE` (protocol 4): one frame of an `AGENT_FETCH`'s answer, whole
-/// transcript events in order; the last frame carries `last`.
+/// `AGENT_PAGE` (protocol 4): one frame of an `AGENT_FETCH`'s or an
+/// `AGENT_WATCH`'s answer, whole transcript events in order; the last frame
+/// carries `last`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentPage {
     pub req: RequestId,
     pub session: SessionId,
+    /// The subagent thread the events are of, or the main conversation
+    /// when `None` (`agents-air-background-work`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<u32>,
     #[serde(default)]
     pub events: Vec<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1617,6 +1700,10 @@ pub struct AgentPermission {
     pub entry: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub option: Option<String>,
+    /// The subagent thread whose log holds the request, or the main
+    /// conversation when `None` (`agents-air-background-work`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<u32>,
 }
 
 /// A request about an agent session with nothing but its ids:
@@ -1632,6 +1719,10 @@ pub struct AgentRequest {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Transcript {
     pub session: SessionId,
+    /// The subagent thread the events are of, or the main conversation
+    /// when `None` (`agents-air-background-work`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<u32>,
     #[serde(default)]
     pub events: Vec<serde_json::Value>,
 }
@@ -1650,16 +1741,17 @@ impl Transcript {
 }
 
 /// The most a `TRANSCRIPT` takes around its events:
-/// `{"session":4294967295,"events":[]}`, the longest session id's; each
-/// event after the first adds a comma.
-pub const TRANSCRIPT_ENVELOPE: usize = 34;
+/// `{"session":4294967295,"thread":4294967295,"events":[]}`, the longest
+/// ids' (a subagent thread's, `agents-air-background-work`); each event
+/// after the first adds a comma.
+pub const TRANSCRIPT_ENVELOPE: usize = 54;
 
 /// The most an `AGENT_PAGE` takes around its events:
-/// `{"req":18446744073709551615,"session":4294967295,"events":[],
-/// "last":{"more":false}}`, the longest ids'. No smaller than
+/// `{"req":18446744073709551615,"session":4294967295,"thread":4294967295,
+/// "events":[],"last":{"more":false}}`, the longest ids'. No smaller than
 /// [`TRANSCRIPT_ENVELOPE`], so an event that fits a page fits a
 /// `TRANSCRIPT` (`acp::limits` I1 in `brindle-remote-agent`).
-pub const AGENT_PAGE_ENVELOPE: usize = 83;
+pub const AGENT_PAGE_ENVELOPE: usize = 103;
 
 /// The `TRANSCRIPT` messages that carry `events` for `session` in order,
 /// each holding whole events and fitting one frame. An event that can't fit
@@ -1672,7 +1764,7 @@ pub fn pack_transcript(
 ) -> io::Result<Vec<Transcript>> {
     Ok(pack_events(session, events, TRANSCRIPT_ENVELOPE)?
         .into_iter()
-        .map(|events| Transcript { session, events })
+        .map(|events| Transcript { session, thread: None, events })
         .collect())
 }
 
@@ -1691,6 +1783,7 @@ pub fn pack_page(
         .map(|events| AgentPage {
             req,
             session,
+            thread: None,
             events,
             last: None,
         })
@@ -1699,6 +1792,7 @@ pub fn pack_page(
         pages.push(AgentPage {
             req,
             session,
+            thread: None,
             events: Vec::new(),
             last: None,
         });
@@ -1814,24 +1908,31 @@ impl JsonObject {
 
 /// The `TRANSCRIPT` frames [`pack_transcript`] would make for the events
 /// `events` encode, from their bytes: the same grouping and the same
-/// payload, `{"session":N,"events":[…]}`, refused as it refuses.
-pub fn transcript_frames(session: SessionId, events: &[JsonObject]) -> io::Result<Vec<Frame>> {
+/// payload, `{"session":N,"events":[…]}`, refused as it refuses. A
+/// subagent `thread`'s carry it after the session, as [`Transcript`]
+/// encodes it (`agents-air-background-work`).
+pub fn transcript_frames(
+    session: SessionId,
+    thread: Option<u32>,
+    events: &[JsonObject],
+) -> io::Result<Vec<Frame>> {
     let lens: Vec<usize> = events.iter().map(JsonObject::len).collect();
+    let head = format!("{{\"session\":{session}{},\"events\":[", thread_field(thread));
     group_events(session, &lens, TRANSCRIPT_ENVELOPE)?
         .into_iter()
-        .map(|group| {
-            let head = format!("{{\"session\":{session},\"events\":[");
-            frame_of(MSG_TRANSCRIPT, &head, &events[group], "]}")
-        })
+        .map(|group| frame_of(MSG_TRANSCRIPT, &head, &events[group], "]}"))
         .collect()
 }
 
 /// The `AGENT_PAGE` frames [`pack_page`] would make for fetch `req`'s
 /// events `events`, from their bytes: `last` on the final one, and one
-/// frame with no events for an empty page.
+/// frame with no events for an empty page. A subagent `thread`'s carry it
+/// after the session, as [`AgentPage`] encodes it, for a thread's fetch
+/// and a watch's answer (`agents-air-background-work`).
 pub fn page_frames(
     req: RequestId,
     session: SessionId,
+    thread: Option<u32>,
     events: &[JsonObject],
     more: bool,
 ) -> io::Result<Vec<Frame>> {
@@ -1841,7 +1942,7 @@ pub fn page_frames(
         groups.push(0..0);
     }
     let last = groups.len() - 1;
-    let head = format!("{{\"req\":{req},\"session\":{session},\"events\":[");
+    let head = format!("{{\"req\":{req},\"session\":{session}{},\"events\":[", thread_field(thread));
     groups
         .into_iter()
         .enumerate()
@@ -1854,6 +1955,12 @@ pub fn page_frames(
             frame_of(MSG_AGENT_PAGE, &head, &events[group], &tail)
         })
         .collect()
+}
+
+/// A frame's `,"thread":N` for a subagent thread, nothing for the main
+/// conversation, as `skip_serializing_if` leaves it out.
+fn thread_field(thread: Option<u32>) -> String {
+    thread.map(|thread| format!(",\"thread\":{thread}")).unwrap_or_default()
 }
 
 /// A frame of `msg_type` whose payload is `head`, the objects joined by
@@ -2013,6 +2120,14 @@ pub enum ToCore {
     AgentArchive(AgentArchive),
     /// Protocol 4, to a core that offers it: rename a listed conversation.
     AgentRename(AgentRename),
+    /// Protocol 4, to a core that offers it: follow a subagent's
+    /// conversation, or stop following one.
+    AgentWatch(AgentWatch),
+    /// Protocol 4, to a core that offers it: stop a background task.
+    AgentStopTask(AgentStopTask),
+    /// Protocol 4, to a core that offers it: pause, resume or clear the
+    /// agent's goal.
+    AgentGoal(AgentGoal),
 }
 
 impl ToCore {
@@ -2060,6 +2175,9 @@ impl ToCore {
             Self::AgentFork(m) => wire::json(MSG_AGENT_FORK, m),
             Self::AgentArchive(m) => wire::json(MSG_AGENT_ARCHIVE, m),
             Self::AgentRename(m) => wire::json(MSG_AGENT_RENAME, m),
+            Self::AgentWatch(m) => wire::json(MSG_AGENT_WATCH, m),
+            Self::AgentStopTask(m) => wire::json(MSG_AGENT_STOP_TASK, m),
+            Self::AgentGoal(m) => wire::json(MSG_AGENT_GOAL, m),
         }
     }
 
@@ -2119,6 +2237,9 @@ impl ToCore {
             MSG_AGENT_FORK => Self::AgentFork(wire::from_json("AGENT_FORK", frame)?),
             MSG_AGENT_ARCHIVE => Self::AgentArchive(wire::from_json("AGENT_ARCHIVE", frame)?),
             MSG_AGENT_RENAME => Self::AgentRename(wire::from_json("AGENT_RENAME", frame)?),
+            MSG_AGENT_WATCH => Self::AgentWatch(wire::from_json("AGENT_WATCH", frame)?),
+            MSG_AGENT_STOP_TASK => Self::AgentStopTask(wire::from_json("AGENT_STOP_TASK", frame)?),
+            MSG_AGENT_GOAL => Self::AgentGoal(wire::from_json("AGENT_GOAL", frame)?),
             other => return Err(wire::unknown_type("client-to-core", other)),
         })
     }
@@ -2438,12 +2559,14 @@ pub(crate) mod samples {
                 session: 9,
                 entry: 4,
                 option: Some("allow-once".into()),
+                thread: None,
             }),
             ToCore::AgentPermission(AgentPermission {
                 req: 12,
                 session: 9,
                 entry: 5,
                 option: None,
+                thread: Some(2),
             }),
             ToCore::AgentUnqueue(AgentRequest {
                 req: 13,
@@ -2472,6 +2595,14 @@ pub(crate) mod samples {
                 session: 9,
                 before: 120,
                 max_bytes: 262_144,
+                thread: None,
+            }),
+            ToCore::AgentFetch(AgentFetch {
+                req: 18,
+                session: 9,
+                before: 40,
+                max_bytes: 262_144,
+                thread: Some(2),
             }),
             ToCore::AgentList(AgentList {
                 req: 19,
@@ -2595,6 +2726,13 @@ pub(crate) mod samples {
                 conversation: "sess-3c".into(),
                 title: "Port the parser".into(),
             }),
+            // `agents-air-background-work`.
+            ToCore::AgentWatch(AgentWatch { req: 44, session: 9, thread: Some(2) }),
+            ToCore::AgentWatch(AgentWatch { req: 45, session: 9, thread: None }),
+            ToCore::AgentStopTask(AgentStopTask { req: 46, session: 9, task: "b1".into() }),
+            ToCore::AgentGoal(AgentGoal { req: 47, session: 9, action: GoalAction::Pause }),
+            ToCore::AgentGoal(AgentGoal { req: 48, session: 9, action: GoalAction::Resume }),
+            ToCore::AgentGoal(AgentGoal { req: 49, session: 9, action: GoalAction::Clear }),
         ]
     }
 
@@ -2655,6 +2793,7 @@ pub(crate) mod samples {
                 clear: false,
                 usage: false,
                 manage: false,
+                background: false,
             }),
             ToClient::Welcome(Welcome {
                 protocol: 4,
@@ -2667,6 +2806,7 @@ pub(crate) mod samples {
                 clear: true,
                 usage: true,
                 manage: true,
+                background: true,
             }),
             ToClient::Error(ErrorMessage {
                 req: Some(2),
@@ -2749,6 +2889,7 @@ pub(crate) mod samples {
             }),
             ToClient::Transcript(Transcript {
                 session: 9,
+                thread: None,
                 events: vec![
                     serde_json::json!({"event": "added", "id": 1, "entry": {"type": "user", "text": "hi"}}),
                     serde_json::json!({"event": "turn", "state": {"turn": "working"}}),
@@ -2756,11 +2897,13 @@ pub(crate) mod samples {
             }),
             ToClient::Transcript(Transcript {
                 session: 9,
+                thread: Some(2),
                 events: Vec::new(),
             }),
             ToClient::AgentPage(AgentPage {
                 req: 18,
                 session: 9,
+                thread: None,
                 events: vec![
                     serde_json::json!({"event": "added", "id": 118, "entry": {"type": "user", "text": "hi"}}),
                 ],
@@ -2769,6 +2912,7 @@ pub(crate) mod samples {
             ToClient::AgentPage(AgentPage {
                 req: 18,
                 session: 9,
+                thread: Some(2),
                 events: Vec::new(),
                 last: Some(PageEnd { more: true }),
             }),
@@ -2936,6 +3080,7 @@ mod tests {
             .chain([MSG_AGENT_LIST, MSG_AGENT_CHOOSE, MSG_AGENT_FIND_FILES, MSG_AGENT_DISMISS_PLAN, MSG_FIND_DIRS])
             .chain([MSG_AGENT_RETRY, MSG_AGENT_CLEAR, MSG_AGENT_REPLY, MSG_USAGE])
             .chain(MSG_AGENT_REWIND..=MSG_AGENT_RENAME)
+            .chain(MSG_AGENT_WATCH..=MSG_AGENT_GOAL)
         {
             assert!(types.contains(&expected), "no sample of type {expected}");
         }
@@ -3173,7 +3318,7 @@ mod tests {
 
     #[test]
     fn unknown_and_wrong_direction_types_are_invalid_data() {
-        for msg_type in [0, 23, 25, 30, MSG_WELCOME, MSG_OK, MSG_PROCESS, MSG_TRANSCRIPT, 43, MSG_ATTACHMENT, 45, 46, MSG_AGENT_FORKED, MSG_USAGE_LEDGER, 63, 66, 74, 255] {
+        for msg_type in [0, 23, 25, 30, MSG_WELCOME, MSG_OK, MSG_PROCESS, MSG_TRANSCRIPT, 43, MSG_ATTACHMENT, 45, 46, MSG_AGENT_FORKED, MSG_USAGE_LEDGER, 63, 66, 79, 255] {
             let frame = Frame::new(msg_type, b"{}".to_vec()).unwrap();
             let error = ToCore::decode(&frame).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::InvalidData);
@@ -3200,6 +3345,9 @@ mod tests {
             MSG_USAGE,
             MSG_AGENT_REWIND,
             MSG_AGENT_RENAME,
+            MSG_AGENT_WATCH,
+            MSG_AGENT_STOP_TASK,
+            MSG_AGENT_GOAL,
             43,
             255,
         ] {
@@ -3314,6 +3462,7 @@ mod tests {
             session: 2,
             entry: 7,
             option: None,
+            thread: None,
         })
         .encode()
         .unwrap();
@@ -3692,6 +3841,7 @@ mod tests {
             clear: false,
             usage: false,
             manage: false,
+            background: false,
         };
         assert_eq!(
             ToClient::Welcome(welcome(false)).encode().unwrap().payload,
@@ -3746,6 +3896,12 @@ mod tests {
         assert_eq!(
             managing.payload,
             br#"{"protocol":4,"core_version":"0.4.0","core_build":"b","pid":1,"holder_protocols":[3],"manage":true}"#
+        );
+        // `background` (`agents-air-background-work`) is left out when false.
+        let background = ToClient::Welcome(Welcome { background: true, ..welcome(false) }).encode().unwrap();
+        assert_eq!(
+            background.payload,
+            br#"{"protocol":4,"core_version":"0.4.0","core_build":"b","pid":1,"holder_protocols":[3],"background":true}"#
         );
         // A query left out is empty; the ids are required.
         let frame = Frame::new(MSG_AGENT_FIND_FILES, br#"{"req":4,"session":5}"#.to_vec()).unwrap();
@@ -3854,6 +4010,7 @@ mod tests {
         }
         let error = ToClient::Transcript(Transcript {
             session: 1,
+            thread: None,
             events: vec![serde_json::json!([1])],
         })
         .encode()
@@ -3895,6 +4052,7 @@ mod tests {
             session: 3,
             before: 40,
             max_bytes: 1024,
+            thread: None,
         })
         .encode()
         .unwrap();
@@ -3907,6 +4065,7 @@ mod tests {
             ToClient::AgentPage(AgentPage {
                 req: 5,
                 session: 3,
+                thread: None,
                 events: Vec::new(),
                 last,
             })
@@ -3923,6 +4082,7 @@ mod tests {
         let bad = AgentPage {
             req: 5,
             session: 3,
+            thread: None,
             events: vec![serde_json::json!(1)],
             last: None,
         };
@@ -3961,14 +4121,16 @@ mod tests {
             [AgentPage {
                 req: 1,
                 session: 2,
+                thread: None,
                 events: Vec::new(),
                 last: Some(PageEnd { more: false }),
             }]
         );
         // The largest event that fits a frame on its own does, with the
-        // longest ids and `last`.
+        // longest ids (a thread's too, `agents-air-background-work`) and
+        // `last`.
         let fill = crate::MAX_FRAME_PAYLOAD_SIZE
-            - br#"{"req":18446744073709551615,"session":4294967295,"events":[{"t":""}],"last":{"more":false}}"#.len();
+            - br#"{"req":18446744073709551615,"session":4294967295,"thread":4294967295,"events":[{"t":""}],"last":{"more":false}}"#.len();
         let largest = serde_json::json!({"t": "x".repeat(fill)});
         let packed = pack_page(u64::MAX, u32::MAX, vec![largest], false).unwrap();
         assert!(ToClient::AgentPage(packed[0].clone()).encode().is_ok());
@@ -4004,8 +4166,9 @@ mod tests {
             pack_transcript(4, vec![serde_json::json!("turn")]).unwrap_err().kind(),
             io::ErrorKind::InvalidInput
         );
-        // The largest event that fits a frame on its own does.
-        let fill = crate::MAX_FRAME_PAYLOAD_SIZE - br#"{"session":4294967295,"events":[{"t":""}]}"#.len();
+        // The largest event that fits a frame on its own does, a thread's
+        // too (`agents-air-background-work`).
+        let fill = crate::MAX_FRAME_PAYLOAD_SIZE - br#"{"session":4294967295,"thread":4294967295,"events":[{"t":""}]}"#.len();
         let largest = serde_json::json!({"t": "x".repeat(fill)});
         let packed = pack_transcript(u32::MAX, vec![largest]).unwrap();
         assert!(ToClient::Transcript(packed[0].clone()).encode().is_ok());
@@ -4025,49 +4188,51 @@ mod tests {
     #[test]
     fn transcript_frames_of_encoded_events_are_the_bytes_of_pack_transcript() {
         let event = |n: usize| serde_json::json!({"event": "appended", "id": n, "text": "x\"".repeat(70 * 1024 + n)});
-        for count in [0, 1, 2, 30] {
+        // A subagent thread's too (`agents-air-background-work`).
+        for (count, thread) in [(0, None), (1, None), (2, Some(1)), (30, None), (30, Some(u32::MAX))] {
             let events: Vec<serde_json::Value> = (0..count).map(event).collect();
-            let frames = transcript_frames(u32::MAX, &encoded(&events)).unwrap();
+            let frames = transcript_frames(u32::MAX, thread, &encoded(&events)).unwrap();
             let packed: Vec<Frame> = pack_transcript(u32::MAX, events)
                 .unwrap()
                 .into_iter()
-                .map(|message| ToClient::Transcript(message).encode().unwrap())
+                .map(|message| ToClient::Transcript(Transcript { thread, ..message }).encode().unwrap())
                 .collect();
-            assert_eq!(frames, packed, "{count} events");
+            assert_eq!(frames, packed, "{count} events of thread {thread:?}");
         }
     }
 
     #[test]
     fn page_frames_of_encoded_events_are_the_bytes_of_pack_page() {
         let event = |n: usize| serde_json::json!({"event": "appended", "id": n, "text": "y".repeat(64 * 1024)});
-        for (count, more) in [(0, false), (0, true), (1, true), (48, false)] {
+        let cases = [(0, false, None), (0, true, Some(2)), (1, true, None), (48, false, None), (48, true, Some(3))];
+        for (count, more, thread) in cases {
             let events: Vec<serde_json::Value> = (0..count).map(event).collect();
-            let frames = page_frames(u64::MAX, 7, &encoded(&events), more).unwrap();
+            let frames = page_frames(u64::MAX, 7, thread, &encoded(&events), more).unwrap();
             let packed: Vec<Frame> = pack_page(u64::MAX, 7, events, more)
                 .unwrap()
                 .into_iter()
-                .map(|page| ToClient::AgentPage(page).encode().unwrap())
+                .map(|page| ToClient::AgentPage(AgentPage { thread, ..page }).encode().unwrap())
                 .collect();
             assert!(count < 48 || frames.len() >= 3, "a multi-frame page");
-            assert_eq!(frames, packed, "{count} events, more {more}");
+            assert_eq!(frames, packed, "{count} events, more {more}, thread {thread:?}");
         }
     }
 
     #[test]
     fn an_encoded_event_past_a_frame_is_refused_as_pack_transcript_refuses_it() {
         let huge = serde_json::json!({"text": "x".repeat(crate::MAX_FRAME_PAYLOAD_SIZE)});
-        let refused = transcript_frames(4, &encoded(std::slice::from_ref(&huge))).unwrap_err();
+        let refused = transcript_frames(4, None, &encoded(std::slice::from_ref(&huge))).unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::InvalidInput);
         assert_eq!(
             refused.to_string(),
             pack_transcript(4, vec![huge.clone()]).unwrap_err().to_string()
         );
-        let refused = page_frames(1, 4, &encoded(std::slice::from_ref(&huge)), false).unwrap_err();
+        let refused = page_frames(1, 4, None, &encoded(std::slice::from_ref(&huge)), false).unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::InvalidInput);
         // The largest that fits does, as with the value packers.
-        let fill = crate::MAX_FRAME_PAYLOAD_SIZE - br#"{"session":4294967295,"events":[{"t":""}]}"#.len();
+        let fill = crate::MAX_FRAME_PAYLOAD_SIZE - br#"{"session":4294967295,"thread":4294967295,"events":[{"t":""}]}"#.len();
         let largest = serde_json::json!({"t": "x".repeat(fill)});
-        assert_eq!(transcript_frames(u32::MAX, &encoded(&[largest])).unwrap().len(), 1);
+        assert_eq!(transcript_frames(u32::MAX, Some(u32::MAX), &encoded(&[largest])).unwrap().len(), 1);
     }
 
     #[test]
@@ -4086,12 +4251,14 @@ mod tests {
     fn each_envelope_is_an_empty_batchs_length_with_the_largest_ids() {
         let transcript = Transcript {
             session: u32::MAX,
+            thread: Some(u32::MAX),
             events: Vec::new(),
         };
         assert_eq!(serde_json::to_vec(&transcript).unwrap().len(), TRANSCRIPT_ENVELOPE);
         let page = AgentPage {
             req: u64::MAX,
             session: u32::MAX,
+            thread: Some(u32::MAX),
             events: Vec::new(),
             last: Some(PageEnd { more: false }),
         };
@@ -4304,5 +4471,57 @@ mod tests {
         }
         let frame = Frame::new(MSG_AGENT_FORKED, br#"{"req":4,"session":5}"#.to_vec()).unwrap();
         assert_eq!(ToClient::decode(&frame).unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
+
+    /// OpenSpec change `agents-air-background-work`, task 1.4: the three
+    /// requests encode as decision 14 gives them, a watch of main leaves
+    /// `thread` out, a `thread` is left out of the four messages that carry
+    /// one when unset so a main conversation's encode as before, and a
+    /// request missing a required field or naming an unknown action is
+    /// refused.
+    #[test]
+    fn background_work_messages_encode_as_designed() {
+        let pinned: [(ToCore, u8, &[u8]); 7] = [
+            (ToCore::AgentWatch(AgentWatch { req: 4, session: 5, thread: Some(2) }), 74, br#"{"req":4,"session":5,"thread":2}"#),
+            (ToCore::AgentWatch(AgentWatch { req: 4, session: 5, thread: None }), 74, br#"{"req":4,"session":5}"#),
+            (
+                ToCore::AgentStopTask(AgentStopTask { req: 4, session: 5, task: "b1".into() }),
+                75,
+                br#"{"req":4,"session":5,"task":"b1"}"#,
+            ),
+            (ToCore::AgentGoal(AgentGoal { req: 4, session: 5, action: GoalAction::Pause }), 76, br#"{"req":4,"session":5,"action":"pause"}"#),
+            (ToCore::AgentGoal(AgentGoal { req: 4, session: 5, action: GoalAction::Resume }), 76, br#"{"req":4,"session":5,"action":"resume"}"#),
+            (ToCore::AgentGoal(AgentGoal { req: 4, session: 5, action: GoalAction::Clear }), 76, br#"{"req":4,"session":5,"action":"clear"}"#),
+            (
+                ToCore::AgentFetch(AgentFetch { req: 4, session: 5, before: 9, max_bytes: 1024, thread: Some(2) }),
+                MSG_AGENT_FETCH,
+                br#"{"req":4,"session":5,"before":9,"max_bytes":1024,"thread":2}"#,
+            ),
+        ];
+        for (message, msg_type, payload) in pinned {
+            let frame = message.encode().unwrap();
+            assert_eq!((frame.msg_type, &frame.payload[..]), (msg_type, payload));
+            assert_eq!(ToCore::decode(&frame).unwrap(), message);
+        }
+        let answer = |thread| ToCore::AgentPermission(AgentPermission { req: 4, session: 5, entry: 3, option: None, thread });
+        assert_eq!(answer(None).encode().unwrap().payload, br#"{"req":4,"session":5,"entry":3}"#);
+        assert_eq!(answer(Some(2)).encode().unwrap().payload, br#"{"req":4,"session":5,"entry":3,"thread":2}"#);
+        let transcript = |thread| ToClient::Transcript(Transcript { session: 5, thread, events: Vec::new() });
+        assert_eq!(transcript(None).encode().unwrap().payload, br#"{"session":5,"events":[]}"#);
+        assert_eq!(transcript(Some(2)).encode().unwrap().payload, br#"{"session":5,"thread":2,"events":[]}"#);
+        let page = |thread| ToClient::AgentPage(AgentPage { req: 4, session: 5, thread, events: Vec::new(), last: None });
+        assert_eq!(page(None).encode().unwrap().payload, br#"{"req":4,"session":5,"events":[]}"#);
+        assert_eq!(page(Some(2)).encode().unwrap().payload, br#"{"req":4,"session":5,"thread":2,"events":[]}"#);
+        for (msg_type, payload) in [
+            (MSG_AGENT_WATCH, &br#"{"req":4}"#[..]),
+            (MSG_AGENT_WATCH, br#"{"req":4,"session":5,"thread":-1}"#),
+            (MSG_AGENT_STOP_TASK, br#"{"req":4,"session":5}"#),
+            (MSG_AGENT_GOAL, br#"{"req":4,"session":5}"#),
+            (MSG_AGENT_GOAL, br#"{"req":4,"session":5,"action":"set"}"#),
+            (MSG_AGENT_FETCH, br#"{"req":4,"session":5,"before":9,"max_bytes":1,"thread":"2"}"#),
+        ] {
+            let frame = Frame::new(msg_type, payload.to_vec()).unwrap();
+            assert_eq!(ToCore::decode(&frame).unwrap_err().kind(), io::ErrorKind::InvalidData, "{msg_type}");
+        }
     }
 }

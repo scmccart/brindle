@@ -537,6 +537,13 @@ impl Step<'_> {
                 Closing::LeftRunning => self.out.stdin.extend(cancelled.answer),
             }
         }
+        // So do its subagents' requests, its subagents and its tasks
+        // (`agents-air-background-work`, decisions 4, 7 and 8).
+        self.cancel_children_waiting(match closing {
+            Closing::Gone => false,
+            Closing::LeftRunning => true,
+        });
+        self.disconnect_children();
         // Its own turn ends with it (`agents-form-elicitation`, decision
         // 14).
         self.end_agent_turn();
@@ -1043,8 +1050,13 @@ impl Step<'_> {
             Opened::New => same != Some(true),
             Opened::Continued => same == Some(false),
         };
+        // A load's replay is over once it is answered: its muted
+        // subagents' ids name nothing any more (`agents-air-background-work`).
+        self.s.children.muted.clear();
         if other_conversation {
             self.drop_plans();
+            // So are its subagents (`agents-air-background-work`).
+            self.forget_children();
             // The old conversation's message ids and cursors aren't this
             // one's (`agents-air-session-management`, decision 3).
             self.s.anchors.clear();
@@ -1150,7 +1162,7 @@ mod tests {
         let out = agent.step(Input::Spawned);
         assert_eq!(
             out.stdin,
-            b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"auth\":{\"terminal\":true},\"session\":{\"configOptions\":{\"boolean\":{}},\"compaction\":{},\"promptSuggestions\":{},\"cursors\":{}},\"plan\":{},\"elicitation\":{\"form\":{}},\"_meta\":{\"jetbrains\":{\"air\":{\"version\":1,\"capabilities\":[\"diffPatch\",\"sessionFailure\",\"recommendedValue\",\"loadReplayEnd\",\"planContentDelta\",\"sessionIndex\",\"sessionRewind\"]}}}},\"clientInfo\":{\"name\":\"brindle\",\"version\":\"0.3.0\"}}}\n"
+            b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"auth\":{\"terminal\":true},\"session\":{\"configOptions\":{\"boolean\":{}},\"compaction\":{},\"promptSuggestions\":{},\"cursors\":{}},\"plan\":{},\"elicitation\":{\"form\":{}},\"_meta\":{\"jetbrains\":{\"air\":{\"version\":1,\"capabilities\":[\"diffPatch\",\"sessionFailure\",\"recommendedValue\",\"loadReplayEnd\",\"planContentDelta\",\"sessionIndex\",\"sessionRewind\",\"asyncTasks\",\"nativeSubagentSessions\",\"backgroundSubagents\"]}}}},\"clientInfo\":{\"name\":\"brindle\",\"version\":\"0.3.0\"}}}\n"
         );
         assert_eq!(out.checkpoint, Some(Moment::BeforeRequest));
         assert_eq!(*agent.s.phase(), Phase::Initializing { start: Start::New });
@@ -1324,7 +1336,11 @@ mod tests {
             | Event::Window { .. }
             | Event::Revised { .. }
             | Event::Compacted { .. }
-            | Event::Suggested { .. } => None,
+            | Event::Suggested { .. }
+            | Event::Child { .. }
+            | Event::Task { .. }
+            | Event::TaskRemoved { .. }
+            | Event::Goal { .. } => None,
         });
         assert!(matches!(last_agent, Some(AgentState::Failed { .. })));
     }

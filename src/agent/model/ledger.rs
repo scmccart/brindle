@@ -223,6 +223,28 @@ pub enum Sent {
     /// the conversations palette's row menu (decisions 6, 7 and 11): the
     /// answer goes to the palette, whatever it is.
     Tidy(Tidy),
+    /// `AGENT_WATCH` of a subagent, or its end with `None` (OpenSpec change
+    /// `agents-air-background-work`, decision 14): the page comes as the
+    /// watched copy's change before the `OK`; a refusal, or one that
+    /// couldn't go, takes the zone back to the main conversation with why
+    /// on the notice line.
+    Watch(Option<crate::agent::transcript::ThreadId>),
+    /// `AGENT_FETCH` of the shown subagent's older entries: its page comes
+    /// as the watched copy's change before the reply; a refusal shows on
+    /// that subagent's Earlier row.
+    ThreadFetch(crate::agent::transcript::ThreadId),
+    /// `AGENT_PERMISSION` answering a request in a subagent's
+    /// conversation: a refusal goes to the window's notice line, since that
+    /// conversation has no prompt input to show it beside.
+    AnswerIn,
+    /// `AGENT_STOP_TASK` of the task named `name` (decision 10): its new
+    /// state comes as the task's event; a refusal, or one that couldn't go,
+    /// goes to the window's notice line.
+    StopTask { name: String },
+    /// `AGENT_GOAL` (decision 12): the goal's new snapshot comes as its
+    /// event; a refusal, or one that couldn't go, goes to the window's
+    /// notice line.
+    Goal(crate::agent::transcript::GoalAction),
 }
 
 /// What a palette's `AGENT_ARCHIVE` or `AGENT_RENAME` asked of a listed
@@ -271,6 +293,14 @@ pub enum Replied {
     /// A palette's archive or rename was answered: the palette is told
     /// what it asked and the outcome, the server's words on a refusal.
     Tidied(Tidy, Result<(), String>),
+    /// A watch was refused (OpenSpec change `agents-air-background-work`):
+    /// the zone went back to the main conversation, so the entity drops
+    /// the watched copy; the notice line says why.
+    Unwatched,
+    /// A subagent's answer, a task's stop or a goal's action was refused
+    /// or couldn't go (OpenSpec change `agents-air-background-work`): this
+    /// text goes to the window's notice line.
+    BackgroundRefused(String),
     /// The input is left as it is.
     Nothing,
 }
@@ -361,6 +391,10 @@ impl ChatModel {
             self.pages.fetched(outcome);
             return Replied::Nothing;
         }
+        if let Sent::ThreadFetch(thread) = sent {
+            self.subagent_fetched(thread, outcome);
+            return Replied::Nothing;
+        }
         self.answered(sent, outcome)
     }
 
@@ -405,6 +439,18 @@ impl ChatModel {
             // The plan stays, and the notice line says why.
             Sent::DismissPlan => Replied::PlanRefused(format!("{PLAN_NOT_DISMISSED}: {text}")),
             Sent::Clear | Sent::Rewind { .. } | Sent::Fork | Sent::Tidy(_) => {
+                self.answered(sent, Err(ReplyError::Failed(text.into())))
+            }
+            // A watch with the link down is sent again after the
+            // reconnect's replay ([`ChatModel::rewatch`]); one that can't
+            // go at all takes the zone back to main.
+            Sent::Watch(_) if why == NotSent::LinkDown => Replied::Nothing,
+            Sent::Watch(_) => self.answered(sent, Err(ReplyError::Failed(text.into()))),
+            Sent::ThreadFetch(thread) => {
+                self.subagent_fetch_failed(thread, text.into());
+                Replied::Nothing
+            }
+            Sent::AnswerIn | Sent::StopTask { .. } | Sent::Goal(_) => {
                 self.answered(sent, Err(ReplyError::Failed(text.into())))
             }
             Sent::Prompt(_)
@@ -463,6 +509,9 @@ impl ChatModel {
             // offers Rewind again once the session runs; nothing was
             // forked either.
             Sent::Rewind { .. } | Sent::Fork => Replied::Nothing,
+            // No subagent shows before the session runs, and none has a
+            // request, a task or a goal to act on.
+            Sent::Watch(_) | Sent::ThreadFetch(_) | Sent::AnswerIn | Sent::StopTask { .. } | Sent::Goal(_) => Replied::Nothing,
             // The palette says why, as for a refusal.
             Sent::Tidy(tidy) => Replied::Tidied(tidy, Err(STARTING.into())),
             // Nothing is under way: `/clear` can be sent again once the
@@ -693,6 +742,32 @@ impl ChatModel {
             (Sent::Fork, Ok(())) => Replied::Nothing,
             (Sent::Fork, Err(why)) => Replied::ForkRefused(super::points::fork_refused(&why)),
             (Sent::Tidy(tidy), outcome) => Replied::Tidied(tidy, outcome.map_err(|why| without_session(&why).to_string())),
+            // The page came before the `OK`; an end of a watch answers
+            // nothing more.
+            (Sent::Watch(_), Ok(())) | (Sent::Watch(None), Err(_)) => Replied::Nothing,
+            (Sent::Watch(Some(thread)), Err(why)) => {
+                if self.watch_refused(thread, without_session(&why).to_string()) {
+                    Replied::Unwatched
+                } else {
+                    Replied::Nothing
+                }
+            }
+            // Answered through `subagent_fetched`, which knows the thread.
+            (Sent::ThreadFetch(_), Ok(()) | Err(_)) => Replied::Nothing,
+            // The answer, the task's new state and the goal's new snapshot
+            // come as events, never before.
+            (Sent::AnswerIn | Sent::StopTask { .. } | Sent::Goal(_), Ok(())) => Replied::Nothing,
+            (Sent::AnswerIn, Err(why)) => {
+                Replied::BackgroundRefused(format!("the request wasn't answered: {}", without_session(&why)))
+            }
+            (Sent::StopTask { name }, Err(why)) => {
+                Replied::BackgroundRefused(format!("{name} wasn't stopped: {}", without_session(&why)))
+            }
+            (Sent::Goal(action), Err(why)) => Replied::BackgroundRefused(format!(
+                "the goal wasn't {}: {}",
+                super::goal::action_done(action),
+                without_session(&why)
+            )),
         }
     }
 }
@@ -1067,5 +1142,40 @@ mod tests {
         zone.model.sent(6, Sent::Retry);
         assert_eq!(zone.model.replied(6, Ok(())), Replied::Nothing);
         assert_eq!(zone.model.refusal(), None);
+    }
+
+    // --- OpenSpec change `agents-air-background-work` --------------------
+
+    /// Group 6: an answer in a subagent, a task's stop and a goal's action
+    /// change nothing when taken; refused, each goes to the window's notice
+    /// line with the core's words, the session's prefix left out, and the
+    /// zone's own line says nothing.
+    #[test]
+    fn a_refused_background_request_is_a_notice_line_refusal() {
+        use crate::agent::transcript::GoalAction;
+        let mut zone = Zone::ready();
+        let failed = |text: &str| Err(ReplyError::Failed(format!("session 1: {text}")));
+        for (request, sent) in [(1, Sent::AnswerIn), (2, Sent::StopTask { name: "build".into() }), (3, Sent::Goal(GoalAction::Clear))] {
+            zone.model.sent(request, sent);
+            assert_eq!(zone.model.replied(request, Ok(())), Replied::Nothing);
+        }
+        zone.model.sent(4, Sent::AnswerIn);
+        assert_eq!(
+            zone.model.replied(4, failed("the request is gone")),
+            Replied::BackgroundRefused("the request wasn't answered: the request is gone".into())
+        );
+        zone.model.sent(5, Sent::StopTask { name: "build".into() });
+        assert_eq!(
+            zone.model.replied(5, failed("it ended")),
+            Replied::BackgroundRefused("build wasn't stopped: it ended".into())
+        );
+        for (action, done) in [(GoalAction::Pause, "paused"), (GoalAction::Resume, "resumed"), (GoalAction::Clear, "cleared")] {
+            zone.model.sent(6, Sent::Goal(action));
+            assert_eq!(
+                zone.model.replied(6, failed("no goal")),
+                Replied::BackgroundRefused(format!("the goal wasn't {done}: no goal"))
+            );
+        }
+        assert_eq!(zone.model.refusal(), None, "the zone's own line says nothing");
     }
 }

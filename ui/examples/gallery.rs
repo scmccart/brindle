@@ -40,7 +40,7 @@ use brindle_ui::{
     PromptInput, PromptInputEvent, PromptStatus, Reasoning, SPINNER_STEPS, Shimmer, Spinner, Tool, TraceIcon, TraceStatus,
 };
 use brindle_ui::{CodeLine, CodeLineVariant, ContextLimit, ContextUsage, ContextValues, Diff, Empty, Progress, RadioGroup, RadioItem};
-use brindle_ui::{Attachment, AttachmentSize, AttachmentState, Sheet};
+use brindle_ui::{Attachment, AttachmentSize, AttachmentState, Sheet, SheetFooter};
 use brindle_ui::{ChainOfThought, StepInset};
 use brindle_ui::{Breadcrumb, BreadcrumbItem};
 use brindle_ui::suggestion::{Suggestion, Suggestions};
@@ -2164,8 +2164,21 @@ impl Gallery {
                 div().relative().h(px(240.)).overflow_hidden().child(
                     Sheet::new("demo-tool-sheet", "Edit build-windows.yml")
                         .description("+1 \u{2212}1")
-                        .on_close(move |_, cx| set_open(closed.clone(), false, cx))
-                        .child(diff),
+                        .on_close({
+                            let closed = closed.clone();
+                            move |_, cx| set_open(closed.clone(), false, cx)
+                        })
+                        .child(diff)
+                        // The reference's footer, as a background task's
+                        // sheet holds its Stop.
+                        .footer(
+                            SheetFooter::new().child(
+                                Button::new("demo-sheet-stop", "Stop")
+                                    .variant(ButtonVariant::Outline)
+                                    .size(ButtonSize::Sm)
+                                    .on_click(move |_, _, cx| set_open(closed.clone(), false, cx)),
+                            ),
+                        ),
                 ),
             )
         });
@@ -2372,9 +2385,19 @@ impl Gallery {
                                         BreadcrumbItem::link("code-reviewer", |_, _| {}),
                                         BreadcrumbItem::page("security-review"),
                                     ]))
+                                    // A conversation that waits, its item
+                                    // badged (G26).
+                                    .child(
+                                        Breadcrumb::new("trail-waiting", [
+                                            BreadcrumbItem::link("~/src/api", |_, _| {}),
+                                            BreadcrumbItem::page("code-reviewer"),
+                                        ])
+                                        .badge(0, Badge::destructive("waiting")),
+                                    )
                                     .on_children_prepainted(move |bounds, _, _| {
                                         let mut records = records.borrow_mut();
-                                        for (name, bounds) in ["breadcrumb:alone", "breadcrumb:link", "breadcrumb:deep"].into_iter().zip(bounds) {
+                                        let names = ["breadcrumb:alone", "breadcrumb:link", "breadcrumb:deep", "breadcrumb:waiting"];
+                                        for (name, bounds) in names.into_iter().zip(bounds) {
                                             records.insert(name.to_string(), bounds);
                                         }
                                     })
@@ -7053,7 +7076,7 @@ mod check {
     /// not a letter a line spilling below. Reads painted pixels: a box can
     /// be right while its text was laid out at another width.
     async fn text_paints_inside_its_box(c: &mut Checker) -> Check {
-        for name in ["breadcrumb:alone", "breadcrumb:link", "breadcrumb:deep", "login-choices"] {
+        for name in ["breadcrumb:alone", "breadcrumb:link", "breadcrumb:deep", "breadcrumb:waiting", "login-choices"] {
             c.reveal(name).await?;
             let bounds = c.recorded(name)?;
             // The row just below the box, in the column's 12px gap: ink

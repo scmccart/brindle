@@ -41,6 +41,9 @@ use brindle_transcript::{
 };
 use brindle_transcript::AgentTurn;
 use brindle_transcript::{Point, PointUse};
+use brindle_transcript::{
+    BackgroundTask, Child, ChildEnd, ChildLog, ChildState, Goal, GoalAction, GoalStatus, TaskKind, TaskState, ThreadId,
+};
 use serde_json::{Map, Value, json};
 
 /// A JSON object's map, for a conversation's details.
@@ -72,7 +75,17 @@ macro_rules! forms {
 forms!(event_form, EVENT_FORMS, Event, "Event::":
     Added, Appended, ToolChanged, ToolItems, ToolOutput, Answered, Queue, Turn, Agent,
     Conversation, Trimmed, Window, Commands, Options, Plan, PlanAppended, PlanRemoved, Cited, Revised,
-    Compacted, Suggested, Cleared, Replied, AgentTurn, Pointed, Rewound);
+    Compacted, Suggested, Cleared, Replied, AgentTurn, Pointed, Rewound, Child, Task, TaskRemoved, Goal);
+forms!(child_state_form, CHILD_STATE_FORMS, ChildState, "ChildState::": Running, Blocked, Ended);
+forms!(child_end_form, CHILD_END_FORMS, ChildEnd, "ChildEnd::":
+    Completed, Failed, Cancelled, Disconnected, Other);
+forms!(child_log_form, CHILD_LOG_FORMS, ChildLog, "ChildLog::": Kept, Dropped);
+forms!(task_kind_form, TASK_KIND_FORMS, TaskKind, "TaskKind::": Shell, Workflow, Monitor, Task, Turn, Other);
+forms!(task_state_form, TASK_STATE_FORMS, TaskState, "TaskState::":
+    Running, Paused, Completed, Failed, Stopped, Lost);
+forms!(goal_status_form, GOAL_STATUS_FORMS, GoalStatus, "GoalStatus::":
+    Active, Paused, Blocked, Limited, Complete);
+forms!(goal_action_form, GOAL_ACTION_FORMS, GoalAction, "GoalAction::": Pause, Resume, Clear);
 forms!(point_use_form, POINT_USE_FORMS, PointUse, "PointUse::": Fork, Rewind, ForkAndRewind);
 forms!(agent_turn_form, AGENT_TURN_FORMS, AgentTurn, "AgentTurn::": Idle, Running, Stopping);
 forms!(field_kind_form, FIELD_KIND_FORMS, FieldKind, "FieldKind::":
@@ -91,7 +104,7 @@ forms!(compaction_status_form, COMPACTION_STATUS_FORMS, CompactionStatus, "Compa
     InProgress, Completed, Failed, Cancelled, Other);
 forms!(compaction_trigger_form, COMPACTION_TRIGGER_FORMS, CompactionTrigger, "CompactionTrigger::":
     Manual, Automatic, Idle, Other);
-forms!(tool_hint_form, TOOL_HINT_FORMS, ToolHint, "ToolHint::": Command, Mcp, Skill);
+forms!(tool_hint_form, TOOL_HINT_FORMS, ToolHint, "ToolHint::": Command, Mcp, Skill, Subagent);
 forms!(mode_kind_form, MODE_KIND_FORMS, ModeKind, "ModeKind::": Standard, Plan, AutoReview, FullAccess);
 forms!(plan_body_form, PLAN_BODY_FORMS, PlanBody, "PlanBody::": Items, Markdown);
 forms!(item_status_form, ITEM_STATUS_FORMS, ItemStatus, "ItemStatus::":
@@ -184,6 +197,13 @@ fn expected_forms() -> Vec<&'static str> {
         FORM_VALUE_FORMS,
         QUESTION_OUTCOME_FORMS,
         POINT_USE_FORMS,
+        CHILD_STATE_FORMS,
+        CHILD_END_FORMS,
+        CHILD_LOG_FORMS,
+        TASK_KIND_FORMS,
+        TASK_STATE_FORMS,
+        GOAL_STATUS_FORMS,
+        GOAL_ACTION_FORMS,
     ]
     .concat()
 }
@@ -357,7 +377,25 @@ fn forms(event: &Event) -> Vec<&'static str> {
                 }
             }
         }
+        Event::Child { child } => {
+            forms.push(child_state_form(&child.state));
+            if let ChildState::Ended { end } = &child.state {
+                forms.push(child_end_form(end));
+            }
+            forms.push(child_log_form(&child.log));
+        }
+        Event::Task { task } => {
+            forms.push(task_kind_form(&task.kind));
+            forms.push(task_state_form(&task.state));
+        }
+        Event::Goal { goal } => {
+            if let Some(goal) = goal {
+                forms.push(goal_status_form(&goal.status));
+                forms.extend(goal.actions.iter().map(goal_action_form));
+            }
+        }
         Event::Appended { .. }
+        | Event::TaskRemoved { .. }
         | Event::Trimmed { .. }
         | Event::Cleared { .. }
         | Event::Rewound { .. }
@@ -397,6 +435,7 @@ fn changed(title: Option<&str>, kind: Option<ToolKind>, status: Option<ToolStatu
         result: None,
         more: None,
         hint: None,
+        backgrounded: false,
     }
 }
 
@@ -417,6 +456,7 @@ fn changed_content(
         result,
         more,
         hint: None,
+        backgrounded: false,
     }
 }
 
@@ -1176,6 +1216,7 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                     input: Some("{\n  \"path\": \"/p/main.rs\"\n}".into()),
                     result: Some("done".into()),
                     hint: None,
+                    backgrounded: false,
                 },
             ),
         ),
@@ -1250,6 +1291,7 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                         hint: Some("<optional custom summarization instructions>".into()),
                         skill: None,
                         sets: None,
+                        prefix: false,
                     },
                     SlashCommand {
                         name: "context".into(),
@@ -1257,6 +1299,7 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                         hint: None,
                         skill: None,
                         sets: None,
+                        prefix: false,
                     },
                 ],
             },
@@ -1580,6 +1623,143 @@ fn fixtures() -> Vec<(&'static str, Event)> {
         ),
         ("pointed-none", Event::Pointed { id: id(3), point: None }),
         ("rewound", Event::Rewound { from: id(3) }),
+        // `agents-air-background-work`, its design decision 14: within
+        // protocol 4 before it shipped.
+        (
+            "child",
+            Event::Child {
+                child: Child {
+                    call: Some(id(4)),
+                    ..child_of(1, ChildState::Running)
+                },
+            },
+        ),
+        (
+            "child-blocked",
+            Event::Child {
+                child: Child {
+                    parent: Some(ThreadId(1)),
+                    ..child_of(2, ChildState::Blocked)
+                },
+            },
+        ),
+        ("child-ended-completed", child_ended(ChildEnd::Completed, ChildLog::Kept)),
+        ("child-ended-failed", child_ended(ChildEnd::Failed, ChildLog::Kept)),
+        ("child-ended-cancelled", child_ended(ChildEnd::Cancelled, ChildLog::Kept)),
+        ("child-ended-disconnected", child_ended(ChildEnd::Disconnected, ChildLog::Dropped)),
+        (
+            "child-ended-other",
+            child_ended(ChildEnd::Other { name: "timed_out".into() }, ChildLog::Kept),
+        ),
+        (
+            "task",
+            Event::Task {
+                task: BackgroundTask {
+                    description: Some("ping localhost".into()),
+                    output: Some("/tmp/claude/tasks/b1.output".into()),
+                    call: Some(id(4)),
+                    stoppable: true,
+                    ..task_of("b1", TaskKind::Shell, TaskState::Running)
+                },
+            },
+        ),
+        ("task-workflow-paused", Event::Task { task: task_of("w1", TaskKind::Workflow, TaskState::Paused) }),
+        (
+            "task-monitor-completed",
+            Event::Task {
+                task: BackgroundTask {
+                    summary: Some("3 checks passed".into()),
+                    ..task_of("m1", TaskKind::Monitor, TaskState::Completed)
+                },
+            },
+        ),
+        (
+            "task-task-failed",
+            Event::Task {
+                task: BackgroundTask {
+                    thread: Some(ThreadId(1)),
+                    ..task_of("t1", TaskKind::Task, TaskState::Failed)
+                },
+            },
+        ),
+        (
+            "task-turn-stopped",
+            Event::Task { task: task_of("autonomous-turn-1", TaskKind::Turn, TaskState::Stopped) },
+        ),
+        (
+            "task-other-lost",
+            Event::Task { task: task_of("x1", TaskKind::Other { name: "cron".into() }, TaskState::Lost) },
+        ),
+        ("task-removed", Event::TaskRemoved { id: "b1".into() }),
+        (
+            "goal",
+            Event::Goal {
+                goal: Some(Goal {
+                    tokens: Some(6149),
+                    budget: Some(50_000),
+                    seconds: Some(17),
+                    actions: vec![GoalAction::Pause, GoalAction::Resume, GoalAction::Clear],
+                    ..goal_of(GoalStatus::Active)
+                }),
+            },
+        ),
+        (
+            "goal-paused",
+            Event::Goal {
+                goal: Some(Goal {
+                    actions: vec![GoalAction::Clear],
+                    ..goal_of(GoalStatus::Paused)
+                }),
+            },
+        ),
+        ("goal-blocked", Event::Goal { goal: Some(goal_of(GoalStatus::Blocked)) }),
+        ("goal-limited", Event::Goal { goal: Some(goal_of(GoalStatus::Limited)) }),
+        ("goal-complete", Event::Goal { goal: Some(goal_of(GoalStatus::Complete)) }),
+        ("goal-cleared", Event::Goal { goal: None }),
+        (
+            "tool-backgrounded",
+            added(
+                4,
+                Entry::Tool {
+                    call: "toolu_1".into(),
+                    title: "ping -n 20 127.0.0.1".into(),
+                    kind: ToolKind::Execute,
+                    status: ToolStatus::Completed,
+                    content: Vec::new(),
+                    more: 0,
+                    locations: Vec::new(),
+                    input: None,
+                    result: None,
+                    hint: None,
+                    backgrounded: true,
+                },
+            ),
+        ),
+        (
+            "tool-changed-backgrounded",
+            Event::ToolChanged {
+                id: id(4),
+                title: None,
+                kind: None,
+                status: Some(ToolStatus::Completed),
+                locations: None,
+                input: None,
+                result: None,
+                more: None,
+                hint: None,
+                backgrounded: true,
+            },
+        ),
+        (
+            "hint-subagent",
+            added(
+                4,
+                hinted(
+                    Entry::tool("toolu_2".into(), "Explore".into(), ToolKind::Other, ToolStatus::InProgress),
+                    ToolHint::Subagent,
+                ),
+            ),
+        ),
         (
             "conversation-fork",
             Event::Conversation {
@@ -1643,6 +1823,7 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                     server: "github".into(),
                     tool: "create_issue".into(),
                 }),
+                backgrounded: false,
             },
         ),
         (
@@ -1694,6 +1875,7 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                         path: "/home/u/.claude/skills/review/SKILL.md".into(),
                     }),
                     sets: None,
+                    prefix: false,
                 }],
             },
         ),
@@ -1710,6 +1892,7 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                         value: "plan".into(),
                         reset: Some("default".into()),
                     }),
+                    prefix: false,
                 }],
             },
         ),
@@ -1949,6 +2132,58 @@ fn failure(incident: &str, revision: u64, category: FailureCategory, severity: S
 }
 
 /// A tool entry with `hint`.
+/// A subagent `thread` started by the main conversation, unlinked, its log
+/// kept.
+fn child_of(thread: u32, state: ChildState) -> Child {
+    Child {
+        thread: ThreadId(thread),
+        parent: None,
+        name: "Explore".into(),
+        task: "List the files here and report their names.".into(),
+        call: None,
+        state,
+        log: ChildLog::Kept,
+    }
+}
+
+/// Subagent 3 ended so, its log `log`.
+fn child_ended(end: ChildEnd, log: ChildLog) -> Event {
+    Event::Child {
+        child: Child {
+            log,
+            ..child_of(3, ChildState::Ended { end })
+        },
+    }
+}
+
+/// A task of the main conversation with only its required fields.
+fn task_of(id: &str, kind: TaskKind, state: TaskState) -> BackgroundTask {
+    BackgroundTask {
+        id: id.into(),
+        thread: None,
+        name: "Claude is working".into(),
+        kind,
+        description: None,
+        summary: None,
+        output: None,
+        call: None,
+        state,
+        stoppable: false,
+    }
+}
+
+/// A goal with no counts and no actions.
+fn goal_of(status: GoalStatus) -> Goal {
+    Goal {
+        objective: "Make notes.txt list three fruits".into(),
+        status,
+        tokens: None,
+        budget: None,
+        seconds: None,
+        actions: Vec::new(),
+    }
+}
+
 fn hinted(mut entry: Entry, hint: ToolHint) -> Entry {
     if let Entry::Tool { hint: own, .. } = &mut entry {
         *own = Some(hint);
@@ -2370,7 +2605,11 @@ enum Carried {
     Page(Vec<Value>, Option<bool>),
 }
 
-fn protocol_transcripts() -> Vec<(String, u32, Carried)> {
+/// A frame's log: its session, and its thread when it names one
+/// (`agents-air-background-work`): each thread has its own log.
+type LogKey = (u32, Option<u32>);
+
+fn protocol_transcripts() -> Vec<(String, LogKey, Carried)> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../remote-protocol/tests/fixtures");
     let mut found = Vec::new();
     let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
@@ -2391,7 +2630,10 @@ fn protocol_transcripts() -> Vec<(String, u32, Carried)> {
                 .map(|i| u8::from_str_radix(&payload[i..i + 2], 16).unwrap())
                 .collect();
             let message: Value = serde_json::from_slice(&bytes).unwrap();
-            let session = message["session"].as_u64().unwrap() as u32;
+            let session = (
+                message["session"].as_u64().unwrap() as u32,
+                message["thread"].as_u64().map(|thread| thread as u32),
+            );
             let events = message["events"].as_array().unwrap().clone();
             let carried = match kind {
                 "2a" => Carried::Live(events),
@@ -2408,8 +2650,8 @@ fn protocol_transcripts() -> Vec<(String, u32, Carried)> {
 /// (`Transcript::prepend`) at their last frame.
 #[test]
 fn the_protocols_transcript_fixtures_carry_v4_events_that_fold() {
-    let mut logs: BTreeMap<(String, u32), brindle_transcript::Transcript> = BTreeMap::new();
-    let mut pages: BTreeMap<(String, u32), Vec<Event>> = BTreeMap::new();
+    let mut logs: BTreeMap<(String, LogKey), brindle_transcript::Transcript> = BTreeMap::new();
+    let mut pages: BTreeMap<(String, LogKey), Vec<Event>> = BTreeMap::new();
     let mut events = 0usize;
     let mut prepended = 0usize;
     for (fixture, session, carried) in protocol_transcripts() {
@@ -2432,6 +2674,17 @@ fn the_protocols_transcript_fixtures_carry_v4_events_that_fold() {
                 buffered.extend(values.iter().map(decode));
                 if let Some(more) = last {
                     let page = pages.remove(&key).unwrap_or_default();
+                    // A watch's first page of a subagent thread is its
+                    // newest, as an attach's (`agents-air-background-work`,
+                    // decision 14): it starts the thread's copy.
+                    if key.1.1.is_some() && !logs.contains_key(&key) {
+                        let log = logs.entry(key).or_default();
+                        for event in &page {
+                            log.apply(event).unwrap_or_else(|e| panic!("{fixture}: {event:?}: {e}"));
+                            events += 1;
+                        }
+                        continue;
+                    }
                     logs.entry(key)
                         .or_default()
                         .prepend(&page, more)

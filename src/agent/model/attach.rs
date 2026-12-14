@@ -870,7 +870,8 @@ impl ChatModel {
             | ZoneSheet::Tool { .. }
             | ZoneSheet::Relayed { .. }
             | ZoneSheet::Commentary { .. }
-            | ZoneSheet::Compaction { .. } => None,
+            | ZoneSheet::Compaction { .. }
+            | ZoneSheet::Task { .. } => None,
         }
     }
 
@@ -883,22 +884,25 @@ impl ChatModel {
 
     /// The zone's sheet (OpenSpec change `agents-ui-reference-gaps`).
     pub fn sheet(&self) -> ZoneSheet {
-        self.sheet
+        self.sheet.clone()
     }
 
     /// Opens tool call `entry`'s or relayed text `entry`'s sheet in place of
     /// whichever was open; an attachment's open row closes. `false` for an
-    /// entry the zone doesn't hold as that kind.
+    /// entry the zone doesn't hold as that kind. A tool call is one of the
+    /// shown conversation's (OpenSpec change `agents-air-background-work`,
+    /// decision 13); a task's sheet is for a task the session holds.
     pub fn open_sheet(&mut self, sheet: ZoneSheet) -> bool {
-        let fits = match sheet {
-            ZoneSheet::Tool { entry } => matches!(self.held(entry), Some(Entry::Tool { .. })),
-            ZoneSheet::Relayed { entry } => matches!(self.held(entry), Some(Entry::Relayed { .. })),
+        let fits = match &sheet {
+            ZoneSheet::Tool { entry } => matches!(self.shown_held(*entry), Some(Entry::Tool { .. })),
+            ZoneSheet::Task { id } => self.threads.task(id).is_some(),
+            ZoneSheet::Relayed { entry } => matches!(self.held(*entry), Some(Entry::Relayed { .. })),
             // A commentary message (`agents-air-codex`, decision 4).
             ZoneSheet::Commentary { entry } => {
-                matches!(self.held(entry), Some(Entry::Agent { phase: Some(MessagePhase::Commentary), .. }))
+                matches!(self.held(*entry), Some(Entry::Agent { phase: Some(MessagePhase::Commentary), .. }))
             }
             // A compaction with a summary (`agents-air-extensions`).
-            ZoneSheet::Compaction { entry } => self.compaction_summary(entry).is_some(),
+            ZoneSheet::Compaction { entry } => self.compaction_summary(*entry).is_some(),
             // An attachment opens through its row's press.
             ZoneSheet::Attachment { .. } | ZoneSheet::Closed => false,
         };
@@ -918,15 +922,22 @@ impl ChatModel {
     /// Previous or Next Tool Call ([`sheet::step`]): opens the call it
     /// names; `false` when there is none.
     pub fn step_tool_sheet(&mut self, direction: Direction) -> bool {
-        match sheet::step(self.list.entries(), self.sheet, direction) {
+        let entries = self.shown_entries().unwrap_or_default();
+        match sheet::step(entries, &self.sheet, direction) {
             Some(entry) => self.open_sheet(ZoneSheet::Tool { entry }),
             None => false,
         }
     }
 
-    /// The sheet after the entries changed: closed with its entry gone.
+    /// The sheet after the entries or the tasks changed: closed with its
+    /// entry or its task gone. A subagent shown whose watch's page hasn't
+    /// come yet keeps it (a task's call opened in its conversation waits
+    /// for it).
     pub(super) fn sheet_follows(&mut self) {
-        let kept = self.sheet.kept(|id| self.held(id).is_some());
+        if self.shown_entries().is_none() {
+            return;
+        }
+        let kept = self.sheet.clone().kept(|id| self.shown_held(id).is_some(), |id| self.threads.task(id).is_some());
         if kept != self.sheet {
             self.close_sheet();
         }

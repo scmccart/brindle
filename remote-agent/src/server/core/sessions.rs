@@ -1618,6 +1618,10 @@ impl<L: EventLoop> Core<L> {
         if let Some(session) = self.sessions.get_mut(&id) {
             session.ownership = Ownership::Detached { since: now };
             session.pending_replay = None;
+            // A watch is its connection's (`agents-air-background-work`).
+            if let Some(agent) = session.agent() {
+                agent.unwatch();
+            }
         }
         self.set_paused(id, false);
     }
@@ -1960,6 +1964,12 @@ impl<L: EventLoop> Core<L> {
         };
         session.ownership = Ownership::Attached(client);
         session.tell_foreground(now);
+        // A replay starts the client's copy again, so a thread it watched
+        // is watched again after it (`agents-air-background-work`,
+        // decision 14).
+        if let Some(agent) = session.agent() {
+            agent.unwatch();
+        }
         // An agent's exit adopted with its holder is stepped only at its
         // stderr tail (`agent_stderr`): a replay waits for it, so it ends
         // with the exit (decision 7).

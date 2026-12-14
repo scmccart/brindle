@@ -1,7 +1,7 @@
 use brindle_remote_protocol::serde_json::Value;
 use brindle_transcript::{
     Entry, EntryId, Event, NoticeLevel, NoticeWeight, PermissionOption, PermissionOutcome, QuestionOutcome,
-    ToolKind, ToolStatus, TurnState, clean,
+    Thread, ThreadId, ToolKind, ToolStatus, TurnState, clean,
 };
 #[cfg(test)]
 use brindle_transcript::Transcript;
@@ -22,9 +22,9 @@ impl Step<'_> {
     /// the log has none. Its title, kind and status never change the
     /// entry, since the request's title may differ (Copilot's does), and
     /// its result and output are the update's to send.
-    fn permission_tool(&mut self, change: ToolChange) {
+    fn permission_tool(&mut self, thread: Thread, change: ToolChange) {
         let id = bound(clean(&change.call));
-        let entry = match self.tool(&id) {
+        let entry = match self.tool(thread, &id) {
             Some(entry) => entry,
             None => {
                 let title = change
@@ -37,7 +37,7 @@ impl Step<'_> {
                     .value()
                     .copied()
                     .unwrap_or(ToolStatus::Pending);
-                self.add_tool(id, title, kind, status)
+                self.add_tool(thread, id, title, kind, status)
             }
         };
         let detail = ToolDetail {
@@ -45,7 +45,7 @@ impl Step<'_> {
             outputs: Vec::new(),
             ..change.detail
         };
-        self.tool_detail(entry, detail);
+        self.tool_detail(thread, entry, detail);
     }
 
     pub(super) fn permission(&mut self, id: Id, params: Value) {
@@ -64,6 +64,27 @@ impl Step<'_> {
             );
             return;
         };
+        // A subagent's request goes to its log, by the child session it
+        // came on (`agents-air-background-work`, decision 3, B3).
+        let thread = self
+            .child_of(&request.session_id)
+            .map_or(Thread::Main, Thread::Child);
+        // One whose log was dropped (decision 4) has nowhere to be shown
+        // or answered from: answered cancelled at once.
+        if self.log(thread).is_none() {
+            self.out
+                .stdin
+                .extend(self.s.rpc.dialect().encode(Request::PermissionAnswer {
+                    id: &id,
+                    option: None,
+                }));
+            self.notice(
+                NoticeLevel::Warning, NoticeWeight::Normal,
+                "a subagent whose conversation wasn't kept asked for a permission, which was answered cancelled"
+                    .to_owned(),
+            );
+            return;
+        }
         // At most `MAX_PERMISSION_OPTIONS`, each with an id an answer can
         // send back as it came (`agents-event-bounds` decision 3): one that
         // is empty, past `MAX_PERMISSION_ID` or holds a control character
@@ -104,12 +125,12 @@ impl Step<'_> {
             .and_then(|call| call.title.value())
             .map(|title| bound(clean(title)));
         if let Some(change) = request.call {
-            self.permission_tool(change);
+            self.permission_tool(thread, change);
         }
         let title = call_title
             .or_else(|| {
-                let entry = self.tool(call.as_deref()?)?;
-                match self.s.transcript.entry(entry)? {
+                let entry = self.tool(thread, call.as_deref()?)?;
+                match self.entry_in(thread, entry)? {
                     Entry::Tool { title, .. } => Some(title.clone()),
                     Entry::User { .. }
                     | Entry::Agent { .. }
@@ -132,15 +153,19 @@ impl Step<'_> {
             AirRecord::Absent | AirRecord::Unread { .. } => (title, None),
         };
         let shown = !options.is_empty();
-        let entry = self.add(Entry::Permission {
-            call,
-            title,
-            description,
-            options,
-            outcome: None,
-        });
+        let entry = self.add_in(
+            thread,
+            Entry::Permission {
+                call,
+                title,
+                description,
+                options,
+                outcome: None,
+            },
+        );
         if !unknown.is_empty() {
-            self.notice(
+            self.notice_in(
+                thread,
                 NoticeLevel::Info, NoticeWeight::Detail,
                 format!(
                     "permission request {entry} also offered options of a kind Brindle doesn't know ({}), which aren't shown",
@@ -149,7 +174,8 @@ impl Step<'_> {
             );
         }
         if left_out > 0 {
-            self.notice(
+            self.notice_in(
+                thread,
                 NoticeLevel::Info, NoticeWeight::Detail,
                 format!(
                     "permission request {entry}: {left_out} of its options were left out, past {MAX_PERMISSION_OPTIONS} or with an id Brindle can't send back"
@@ -157,42 +183,67 @@ impl Step<'_> {
             );
         }
         if !shown {
-            self.cancel_now(entry, &id);
-            self.notice(
+            self.cancel_now(thread, entry, &id);
+            self.notice_in(
+                thread,
                 NoticeLevel::Warning, NoticeWeight::Normal,
                 format!(
                     "permission request {entry} offered no option Brindle can show, so it was answered cancelled"
                 ),
             );
         } else if *self.s.transcript.turn() == TurnState::Cancelling {
-            self.cancel_now(entry, &id);
-        } else if self.s.rpc.hold(entry, id.clone(), Ask::Permission).is_err() {
-            self.cancel_now(entry, &id);
-            self.notice(
+            self.cancel_now(thread, entry, &id);
+        } else if self.hold_permission(thread, entry, &id).is_err() {
+            self.cancel_now(thread, entry, &id);
+            self.notice_in(
+                thread,
                 NoticeLevel::Warning, NoticeWeight::Normal,
                 format!(
                     "more than {} requests were waiting on a person, so permission request {entry} was answered cancelled",
                     rpc::MAX_WAITING
                 ),
             );
-        } else if *self.s.transcript.turn() != TurnState::Blocked {
-            self.turn(TurnState::Blocked);
+        } else {
+            match thread {
+                Thread::Main => {
+                    if *self.s.transcript.turn() != TurnState::Blocked {
+                        self.turn(TurnState::Blocked);
+                    }
+                }
+                // The main turn isn't blocked by a subagent's request; the
+                // subagent is (decision 5).
+                Thread::Child(child) => self.child_blocked(child),
+            }
         }
         self.mark(Moment::Permission);
     }
 
-    /// Answers a permission request `cancelled` at once and records it.
-    fn cancel_now(&mut self, entry: EntryId, id: &Id) {
+    /// Keeps permission request `entry` of `thread`'s log waiting on a
+    /// person, within `MAX_WAITING` for the main log's and the subagents'
+    /// together.
+    fn hold_permission(&mut self, thread: Thread, entry: EntryId, id: &Id) -> Result<(), rpc::Full> {
+        match thread {
+            Thread::Main => self.s.rpc.hold(entry, id.clone(), Ask::Permission),
+            Thread::Child(child) => self.s.rpc.hold_child(child, entry, id.clone()),
+        }
+    }
+
+    /// Answers a permission request in `thread`'s log `cancelled` at once
+    /// and records it.
+    fn cancel_now(&mut self, thread: Thread, entry: EntryId, id: &Id) {
         self.out.stdin.extend(
             self.s
                 .rpc
                 .dialect()
                 .encode(Request::PermissionAnswer { id, option: None }),
         );
-        self.emit(Event::Answered {
-            id: entry,
-            outcome: PermissionOutcome::Cancelled,
-        });
+        self.emit_in(
+            thread,
+            Event::Answered {
+                id: entry,
+                outcome: PermissionOutcome::Cancelled,
+            },
+        );
     }
 
     /// `$/cancel_request` for one of the agent's requests waiting on a
@@ -205,6 +256,18 @@ impl Step<'_> {
             let moment = self.record_cancelled(cancelled.entry, cancelled.ask, QuestionOutcome::Withdrawn);
             self.unblock();
             self.mark(moment);
+        } else if let Some((thread, entry, answer)) = self.s.rpc.withdraw_child(id) {
+            // One in a subagent's log (`agents-air-background-work`).
+            self.out.stdin.extend(answer);
+            self.emit_in(
+                Thread::Child(thread),
+                Event::Answered {
+                    id: entry,
+                    outcome: PermissionOutcome::Cancelled,
+                },
+            );
+            self.child_unblock(thread);
+            self.mark(Moment::Permission);
         }
     }
 
@@ -289,6 +352,67 @@ impl Step<'_> {
         };
         self.emit(Event::Answered { id: entry, outcome });
         self.unblock();
+        self.mark(Moment::Permission);
+        Ok(())
+    }
+
+    /// A client's answer to permission request `entry` in subagent
+    /// `thread`'s log (`agents-air-background-work`, decision 3), refused
+    /// as [`Step::answer`]'s is; a subagent with nothing left waiting runs
+    /// again.
+    pub(super) fn answer_subagent(
+        &mut self,
+        thread: ThreadId,
+        entry: EntryId,
+        option: Option<String>,
+    ) -> Result<(), Refused> {
+        match self.s.phase {
+            Phase::Restarting { .. }
+            | Phase::Refused
+            | Phase::Broken
+            | Phase::Exited
+            | Phase::Lost => {
+                self.readiness()?;
+            }
+            Phase::Spawning { .. }
+            | Phase::Initializing { .. }
+            | Phase::Creating { .. }
+            | Phase::Resuming { .. }
+            | Phase::Loading { .. }
+            | Phase::Applying { .. }
+            | Phase::Ready { .. }
+            | Phase::Choosing { .. }
+            | Phase::LoginRequired(_)
+            | Phase::LoggingIn { .. } => {}
+        }
+        let child = Thread::Child(thread);
+        let Some(Entry::Permission {
+            options, outcome, ..
+        }) = self.entry_in(child, entry)
+        else {
+            return Err(Refused::NoSuchRequest { entry });
+        };
+        if outcome.is_some() {
+            return Err(Refused::AlreadyAnswered { entry });
+        }
+        if let Some(chosen) = &option
+            && !options.iter().any(|offered| offered.id == *chosen)
+        {
+            return Err(Refused::NoSuchOption {
+                entry,
+                option: chosen.clone(),
+            });
+        }
+        let Some(answer) = self.s.rpc.answer_child_permission(thread, entry, option.as_deref()) else {
+            return Err(Refused::AlreadyAnswered { entry });
+        };
+        self.out.stdin.extend(answer);
+        let outcome = match option {
+            Some(option) => PermissionOutcome::Selected { option },
+            None => PermissionOutcome::Cancelled,
+        };
+        self.emit_in(child, Event::Answered { id: entry, outcome });
+        self.child_unblock(thread);
         self.mark(Moment::Permission);
         Ok(())
     }

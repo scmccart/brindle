@@ -5,8 +5,11 @@
 //! (`bg-popover`, `border-l`, `shadow-lg`, `w-3/4`, `sm:max-w-sm`) holds the
 //! header (`p-4 gap-1.5`: the title `font-medium`, in the owner's code
 //! family for a path or a command as `trace-sheet`'s `font-mono` title,
-//! [`Sheet::title_font`]; the description muted `text-sm`), the owner's content, which scrolls within (`px-4 pb-4`), and
-//! a ghost `icon-sm` close button at its top right (`top-3 right-3`: the
+//! [`Sheet::title_font`]; the description muted `text-sm`), the owner's content, which scrolls within (`px-4 pb-4`),
+//! the reference's [`SheetFooter`] when the owner gives one (`mt-auto flex
+//! flex-col gap-2 p-4`, below the content, which then has no `pb-4` of its
+//! own; OpenSpec change `agents-air-background-work`), and a ghost
+//! `icon-sm` close button at its top right (`top-3 right-3`: the
 //! reference's `top-4 right-4` less the button's own inset).
 //!
 //! The owner draws it as the last child of the area it covers, which is
@@ -60,6 +63,39 @@ pub struct Sheet {
     children: Vec<AnyElement>,
     scrolls_itself: bool,
     close_target: Option<SharedString>,
+    footer: Option<SheetFooter>,
+}
+
+/// The reference's `SheetFooter`: the sheet's last row, below its content
+/// (`mt-auto flex flex-col gap-2 p-4`), holding the owner's buttons.
+#[derive(IntoElement, Default)]
+pub struct SheetFooter {
+    children: Vec<AnyElement>,
+}
+
+impl SheetFooter {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl ParentElement for SheetFooter {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for SheetFooter {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        div()
+            .debug_selector(|| "ui-sheet-footer".into())
+            .mt_auto()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_4()
+            .children(self.children)
+    }
 }
 
 impl Sheet {
@@ -76,7 +112,14 @@ impl Sheet {
             children: Vec::new(),
             scrolls_itself: false,
             close_target: None,
+            footer: None,
         }
+    }
+
+    /// The sheet's footer, below its content.
+    pub fn footer(mut self, footer: SheetFooter) -> Self {
+        self.footer = Some(footer);
+        self
     }
 
     /// Records the close button as a hit target under `name`
@@ -203,9 +246,10 @@ impl RenderOnce for Sheet {
                     .min_h_0()
                     .map(|d| if self.scrolls_itself { d.flex().flex_col() } else { d.overflow_y_scroll() })
                     .px_4()
-                    .pb_4()
+                    .when(self.footer.is_none(), |d| d.pb_4())
                     .children(self.children),
             )
+            .children(self.footer)
             .child(
                 div()
                     .debug_selector(|| "ui-sheet-close".into())
@@ -243,6 +287,7 @@ mod tests {
 
     struct Host {
         open: bool,
+        footer: bool,
         panel: FocusHandle,
         close: FocusHandle,
         closed: Rc<Cell<u32>>,
@@ -251,6 +296,7 @@ mod tests {
     impl Render for Host {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let closed = self.closed.clone();
+            let footer = self.footer;
             div().relative().w(px(800.)).h(px(400.)).when(self.open, |d| {
                 d.child(
                     Sheet::new("sheet", "cargo test")
@@ -258,22 +304,62 @@ mod tests {
                         .focus(&self.panel)
                         .close_focus(&self.close)
                         .on_close(move |_, _| closed.set(closed.get() + 1))
-                        .child(div().debug_selector(|| "body".into()).child("ok")),
+                        .child(div().debug_selector(|| "body".into()).child("ok"))
+                        .when(footer, |sheet| {
+                            sheet.footer(
+                                SheetFooter::new().child(
+                                    div().debug_selector(|| "stop".into()).child(
+                                        Button::new("stop", "Stop").variant(ButtonVariant::Outline).size(ButtonSize::Sm),
+                                    ),
+                                ),
+                            )
+                        }),
                 )
             })
         }
     }
 
     fn host(cx: &mut gpui::TestAppContext) -> (gpui::Entity<Host>, &mut gpui::VisualTestContext, Rc<Cell<u32>>) {
+        host_with(cx, false)
+    }
+
+    fn host_with(
+        cx: &mut gpui::TestAppContext,
+        footer: bool,
+    ) -> (gpui::Entity<Host>, &mut gpui::VisualTestContext, Rc<Cell<u32>>) {
         let closed = Rc::new(Cell::new(0));
         let shared = closed.clone();
         let (host, vcx) = cx.add_window_view(move |_, cx| Host {
             open: true,
+            footer,
             panel: cx.focus_handle(),
             close: cx.focus_handle(),
             closed: shared,
         });
         (host, vcx, closed)
+    }
+
+    /// The reference's `SheetFooter` (OpenSpec change
+    /// `agents-air-background-work`, task 6.1): at the panel's bottom,
+    /// below the content, inset by its `p-4`.
+    #[test]
+    fn a_footer_is_the_sheets_last_row() {
+        let mut app = test_support::app();
+        let (_, cx, _) = host_with(&mut app, true);
+        cx.run_until_parked();
+        let (sheet, body, footer, stop) = (
+            cx.debug_bounds("ui-sheet").expect("drawn"),
+            cx.debug_bounds("body").expect("drawn"),
+            cx.debug_bounds("ui-sheet-footer").expect("drawn"),
+            cx.debug_bounds("stop").expect("drawn"),
+        );
+        assert!(body.bottom() <= footer.top(), "below the content");
+        assert_eq!(footer.bottom(), sheet.bottom(), "the panel's last row");
+        assert_eq!(stop.bottom() + px(16.), footer.bottom(), "p-4");
+        assert_eq!(stop.left() - px(16.), footer.left(), "p-4");
+        let (_, cx, _) = host(&mut app);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("ui-sheet-footer").is_none(), "none unless given");
     }
 
     /// The spec's "Sheets": at the end side, as tall as its area, three

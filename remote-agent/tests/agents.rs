@@ -38,6 +38,8 @@ use support::*;
 mod agent_turn;
 #[path = "agents/air_extensions.rs"]
 mod air_extensions;
+#[path = "agents/background_work.rs"]
+mod background_work;
 #[path = "agents/checkpoint_deltas.rs"]
 mod checkpoint_deltas;
 #[path = "agents/clear_rename.rs"]
@@ -230,7 +232,7 @@ fn capabilities() -> Value {
         "elicitation": {"form": {}},
         "_meta": {"jetbrains": {"air": {"version": 1,
             "capabilities": ["diffPatch", "sessionFailure", "recommendedValue", "loadReplayEnd", "planContentDelta",
-                "sessionIndex", "sessionRewind"]}}},
+                "sessionIndex", "sessionRewind", "asyncTasks", "nativeSubagentSessions", "backgroundSubagents"]}}},
     })
 }
 
@@ -386,6 +388,10 @@ fn shape(event: &Event) -> String {
         Event::Revised { failure, .. } => format!("revised {} {}", failure.revision, failure.title),
         Event::Compacted { status, .. } => format!("compacted {status:?}"),
         Event::Suggested { text } => format!("suggested {text:?}"),
+        Event::Child { child } => format!("child {} {:?}", child.thread, child.state),
+        Event::Task { task } => format!("task {} {}", task.id, task.state.name()),
+        Event::TaskRemoved { id } => format!("task removed {id}"),
+        Event::Goal { goal } => format!("goal {:?}", goal.as_ref().map(|goal| goal.status)),
     }
 }
 
@@ -607,6 +613,10 @@ fn kind(event: &Event) -> &'static str {
         Event::Suggested { .. } => "suggested",
         Event::Pointed { .. } => "pointed",
         Event::Rewound { .. } => "rewound",
+        Event::Child { .. } => "child",
+        Event::Task { .. } => "task",
+        Event::TaskRemoved { .. } => "task_removed",
+        Event::Goal { .. } => "goal",
     }
 }
 

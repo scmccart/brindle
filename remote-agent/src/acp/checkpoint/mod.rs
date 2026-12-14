@@ -108,7 +108,7 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 use brindle_remote_protocol::holder::MAX_CHECKPOINT_LEN;
-use brindle_transcript::{EntryId, Event, LoginMethod, Plan};
+use brindle_transcript::{EntryId, Event, LoginMethod, Plan, ThreadId};
 
 use super::lines::Partial;
 use super::reduce::{AgentSession, OpenOutput};
@@ -125,7 +125,7 @@ pub use format::{FORMAT, MAGIC, TooLarge, Unreadable};
 
 use format::{BASE, PREFIX_LEN, SEGMENT, next_record, push_record};
 use state::{
-    Body, Changes, Folded, array, fold_log, merged, partial_bytes, restore, restore_log,
+    Body, Changes, Folded, array, fold_child_logs, fold_log, merged, partial_bytes, restore, restore_log,
     state_object, write_state,
 };
 
@@ -338,10 +338,12 @@ fn encode_into(session: &AgentSession, out: &mut Vec<u8>, limit: u64) -> Result<
 pub fn encode_segment(
     session: &AgentSession,
     events: Vec<Event>,
+    threads: Vec<(ThreadId, Event)>,
     seq: u32,
     last: &Written,
 ) -> Result<Segment, TooLarge> {
     let events = merged(events);
+    let threads = merged_threads(threads);
     let line = line_mark(session);
     let from = line_from(line, last.line);
     let methods = (session.methods != last.methods).then_some(session.methods.as_slice());
@@ -372,7 +374,7 @@ pub fn encode_segment(
         &mut bytes,
         SEGMENT,
         seq,
-        |out| write_state(out, session, &changes, Body::Events(&events)),
+        |out| write_state(out, session, &changes, Body::Events(&events, &threads)),
         partial.get(from as usize..).unwrap_or_default(),
         MAX_CHECKPOINT_LEN,
     )?;
@@ -389,6 +391,27 @@ pub fn encode_segment(
         cursors: owned_ids(&changes.cursors),
     };
     Ok(Segment { bytes, changes })
+}
+
+/// `threads`, the subagents' events since the last record, with each
+/// thread's runs of `Appended`s to one entry merged as [`merged`] merges
+/// the main log's, the order across threads kept.
+fn merged_threads(threads: Vec<(ThreadId, Event)>) -> Vec<(ThreadId, Event)> {
+    let mut out: Vec<(ThreadId, Event)> = Vec::with_capacity(threads.len());
+    let mut run: Option<(ThreadId, Vec<Event>)> = None;
+    let flush = |run: Option<(ThreadId, Vec<Event>)>, out: &mut Vec<(ThreadId, Event)>| {
+        if let Some((thread, events)) = run {
+            out.extend(merged(events).into_iter().map(|event| (thread, event)));
+        }
+    };
+    for (thread, event) in threads {
+        match &mut run {
+            Some((held, events)) if *held == thread => events.push(event),
+            Some(_) | None => flush(run.replace((thread, vec![event])), &mut out),
+        }
+    }
+    flush(run, &mut out);
+    out
 }
 
 /// The session `bytes` encode, or why they don't. A bad-line run comes
@@ -426,6 +449,8 @@ fn decode_2(mut rest: &[u8], now: Instant) -> Result<AgentSession, Unreadable> {
     }
     let mut state = state_object(base.state)?;
     let mut transcript = restore_log(array(&state, "log")?)?;
+    let mut child_logs = BTreeMap::new();
+    fold_child_logs(&mut child_logs, &state)?;
     let mut folded = Folded::base(&mut state, base.partial)?;
     let mut expected: u32 = 1;
     while let Some(record) = next_record(&mut rest)? {
@@ -441,9 +466,10 @@ fn decode_2(mut rest: &[u8], now: Instant) -> Result<AgentSession, Unreadable> {
         expected = expected.saturating_add(1);
         state = state_object(record.state)?;
         fold_log(&mut transcript, array(&state, "events")?)?;
+        fold_child_logs(&mut child_logs, &state)?;
         folded.segment(&mut state, record.partial)?;
     }
-    restore(&state, transcript, folded, now)
+    restore(&state, transcript, child_logs, folded, now)
 }
 
 #[cfg(test)]
@@ -938,6 +964,153 @@ mod tests {
         assert_eq!(decoded, agent.s);
         assert!(matches!(decoded.process.lines.partial(), Partial::Collecting(bytes) if bytes.is_empty()));
         assert_eq!(decoded.methods.len(), 2);
+    }
+
+    // --- `agents-air-background-work` task 3.6: subagents and tasks -------
+
+    /// A line on ACP session `session`.
+    fn on(session: &str, update: Value) -> Vec<u8> {
+        line(json!({"jsonrpc": "2.0", "method": "session/update",
+            "params": {"sessionId": session, "update": update}}))
+    }
+
+    fn child_said(session: &str, text: &str) -> Vec<u8> {
+        on(session, json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}))
+    }
+
+    fn spawned(child: &str) -> Vec<u8> {
+        on("s1", json!({"sessionUpdate": "subagent_spawned", "subagentSessionId": child,
+            "name": format!("Worker {child}"), "task": "look"}))
+    }
+
+    /// Mid-turn with a subagent `c1` that said something, ran a command and
+    /// waits on a permission request, an ended subagent `c2`, and two
+    /// background tasks, one ended.
+    fn with_children(stored: &mut Stored, agent: &mut Agent) {
+        stored.saw(agent.prompt("go"));
+        stored.saw(agent.feed(&spawned("c1")));
+        stored.saw(agent.feed(&child_said("c1", "Looking ")));
+        stored.saw(agent.feed(&child_said("c1", "around")));
+        stored.saw(agent.feed(&on("c1", json!({"sessionUpdate": "tool_call", "toolCallId": "k1",
+            "title": "ls", "kind": "execute", "status": "in_progress"}))));
+        stored.saw(agent.feed(&line(json!({"jsonrpc": "2.0", "id": "cp1", "method": "session/request_permission",
+            "params": {"sessionId": "c1", "toolCall": {"toolCallId": "k1"},
+                "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}]}}))));
+        stored.saw(agent.feed(&spawned("c2")));
+        stored.saw(agent.feed(&child_said("c2", "Done.")));
+        stored.saw(agent.feed(&update(json!({"sessionUpdate": "subagent_state_update",
+            "subagentSessionId": "c2", "state": "completed"}))));
+        for id in ["b1", "b2"] {
+            stored.saw(agent.feed(&update(json!({"sessionUpdate": "async_task_spawned", "asyncTaskId": id,
+                "name": id, "taskType": "shell", "canStop": true}))));
+        }
+        stored.saw(agent.feed(&update(json!({"sessionUpdate": "async_task_state_update", "asyncTaskId": "b2",
+            "state": "completed"}))));
+    }
+
+    #[test]
+    fn subagents_their_logs_and_waiting_requests_and_the_tasks_round_trip_whole_and_in_segments() {
+        let mut agent = Agent::ready();
+        let mut stored = Stored::whole(&agent.s);
+        stored.saw(agent.prompt("first"));
+        stored.append(&agent.s);
+        with_children(&mut stored, &mut agent);
+        assert_eq!(agent.s.children.kept_logs(), 2);
+        assert_eq!(agent.s.rpc.children_waiting().len(), 1);
+        assert_eq!(agent.s.task_ends, ["b2"]);
+        // Whole.
+        assert_eq!(agent.round_trip(), agent.s);
+        // As segments, the child logs from their events alone.
+        stored.append(&agent.s);
+        assert_eq!(stored.decode(agent.now), agent.s);
+        stored.saw(agent.feed(&child_said("c1", " more")));
+        stored.append(&agent.s);
+        let decoded = stored.decode(agent.now);
+        assert_eq!(decoded, agent.s);
+        let log = decoded.children.log(ThreadId(1)).expect("c1's log");
+        let said: Vec<&str> = log
+            .transcript
+            .entries()
+            .filter_map(|(_, entry)| match entry {
+                Entry::Agent { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(said, ["Looking around", " more"]);
+        // A core restart adopts it with the child's log, and the adopted
+        // session goes on: the child's request is answered.
+        let adopted = adopt(&stored.bytes, false, "/home/u/src", "0.3.0", PathStyle::Posix, agent.now);
+        assert_eq!(adopted.restored, Ok(()));
+        assert_eq!(
+            adopted.session.children.log(ThreadId(1)).map(|log| &log.transcript),
+            agent.s.children.log(ThreadId(1)).map(|log| &log.transcript)
+        );
+        let mut restored = Agent { s: adopted.session, now: agent.now };
+        let (entry, _) = restored.s.children.log(ThreadId(1)).expect("a log").transcript.entries()
+            .find(|(_, entry)| matches!(entry, Entry::Permission { .. })).expect("the request");
+        let out = restored.step(Input::Command(Command::AnswerSubagent { thread: ThreadId(1), entry,
+            option: Some("allow".into()) }));
+        assert_eq!(out.reply, Some(Ok(())));
+        assert!(String::from_utf8_lossy(&out.stdin).contains("\"cp1\""));
+    }
+
+    #[test]
+    fn a_child_log_dropped_or_begun_between_records_follows_the_last_records_children() {
+        let mut agent = Agent::ready();
+        let mut stored = Stored::whole(&agent.s);
+        with_children(&mut stored, &mut agent);
+        stored.append(&agent.s);
+        // Three more children: the fifth log replaces ended `c2`'s.
+        for child in ["c3", "c4", "c5"] {
+            stored.saw(agent.feed(&spawned(child)));
+            stored.saw(agent.feed(&child_said(child, "hi")));
+        }
+        assert!(agent.s.children.log(ThreadId(2)).is_none(), "c2's log dropped");
+        stored.append(&agent.s);
+        assert_eq!(stored.decode(agent.now), agent.s);
+    }
+
+    #[test]
+    fn a_clear_cuts_the_children_their_logs_and_the_tasks_and_keeps_the_thread_count() {
+        let mut agent = Agent::ready();
+        let mut stored = Stored::whole(&agent.s);
+        with_children(&mut stored, &mut agent);
+        let out_for = |agent: &Agent, purpose: crate::acp::rpc::Purpose| {
+            *agent.s.rpc.outgoing().iter().find(|(_, held)| **held == purpose).expect("a request out").0
+        };
+        let prompt = out_for(&agent, crate::acp::rpc::Purpose::Prompt);
+        assert_eq!(stored.saw(agent.step(Input::Command(Command::Clear))).reply, Some(Ok(())));
+        stored.saw(agent.feed(&result(prompt, json!({"stopReason": "cancelled"}))));
+        let new = out_for(&agent, crate::acp::rpc::Purpose::NewSession);
+        stored.saw(agent.feed(&result(new, json!({"sessionId": "s2"}))));
+        stored.append(&agent.s);
+        let decoded = stored.decode(agent.now);
+        assert_eq!(decoded, agent.s);
+        assert!(decoded.children.sessions.is_empty() && decoded.transcript.tasks().is_empty());
+        assert_eq!(decoded.children.next, ThreadId(3), "thread ids go on");
+    }
+
+    #[test]
+    fn a_state_with_children_this_core_wouldnt_write_doesnt_read() {
+        let mut agent = Agent::ready();
+        let mut stored = Stored::whole(&agent.s);
+        with_children(&mut stored, &mut agent);
+        let (state, partial) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        let bad = |change: &dyn Fn(&mut Value)| {
+            let mut state = state.clone();
+            change(&mut state);
+            decode(&rebuild(&state, &partial), agent.now)
+        };
+        let field = |name| Err(Unreadable::Field { name });
+        assert_eq!(bad(&|state| state["children"]["next"] = json!(1)), field("children"));
+        assert_eq!(bad(&|state| state["children"]["sessions"][1]["thread"] = json!(1)), field("children"));
+        assert_eq!(bad(&|state| state["children"]["sessions"][0]["session"] = json!("")), field("children"));
+        assert_eq!(bad(&|state| state["task_ends"] = json!("b2")), field("task_ends"));
+        // A waiting request the child's log doesn't show, and the converse.
+        assert!(matches!(bad(&|state| state["rpc"]["child_permissions"][0][1] = json!(1)),
+            Err(Unreadable::Entry { name: "child_permissions", .. })));
+        assert!(matches!(bad(&|state| { state["rpc"].as_object_mut().unwrap().remove("child_permissions"); }),
+            Err(Unreadable::Entry { name: "child_permissions", .. })));
     }
 
     /// OpenSpec change `agents-prompt-context`, task 2.5: a held prompt's
@@ -1602,6 +1775,32 @@ mod tests {
         let (segment, _) = record_at(&stored.bytes[before..]);
         assert_eq!(segment["anchors"]["messages"]["m1"], Value::Null);
         assert_eq!(stored.decode(agent.now), agent.s);
+    }
+
+    /// `agents-air-background-work` task 2.1: the goal's control rides in
+    /// the `air` record, left out when the agent advertised none.
+    #[test]
+    fn the_goal_control_round_trips_in_the_declaration() {
+        let mut agent = Agent::new();
+        agent.step(Input::Spawned);
+        agent.feed(&result(
+            1,
+            json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true},
+                "_meta": {"jetbrains": {"air": {"version": 1, "capabilities": [],
+                    "goal": {"version": 1, "controlMethod": "_session/goal", "actions": ["set", "pause", "clear"]}}}}}),
+        ));
+        agent.feed(&result(2, json!({"sessionId": "s1"})));
+        let stored = Stored::whole(&agent.s);
+        let (base, _) = record_at(&stored.bytes[PREFIX_LEN..]);
+        assert_eq!(
+            base["air"],
+            json!({"index": false, "archive": false, "rename": false, "rewind": false, "goal": ["pause", "clear"]})
+        );
+        assert_eq!(stored.decode(agent.now), agent.s);
+        assert_eq!(agent.round_trip(), agent.s);
+        let stored = Stored::whole(&managing().s);
+        let (base, _) = record_at(&stored.bytes[PREFIX_LEN..]);
+        assert_eq!(base["air"].get("goal"), None);
     }
 
     #[test]

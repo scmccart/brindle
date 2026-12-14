@@ -149,6 +149,10 @@ impl Step<'_> {
         }
         self.emit(Event::Rewound { from: entry });
         self.forget_from(entry);
+        // The subagents can't be placed against the cut, since no entry of
+        // the log marks a spawn: all are forgotten
+        // (`agents-air-background-work`).
+        self.forget_children();
         self.notice(NoticeLevel::Info, NoticeWeight::Normal, REWOUND.to_owned());
     }
 

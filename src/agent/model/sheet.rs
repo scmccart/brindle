@@ -2,14 +2,16 @@
 //! `agents-ui-reference-gaps`, decisions 1 and 5): one at a time, an
 //! attachment's, a tool call's or a relayed text's, so two open sheets, or
 //! a tool sheet on an attachment row, can't be represented (`types R1`).
-//! What Previous and Next Tool Call open ([`step`]). A whole pure module
+//! What Previous and Next Tool Call open ([`step`]), and what a
+//! background task's own sheet shows ([`task_sheet`]). A whole pure module
 //! (`fcis R1`–`R3`): plain values in and out.
 
 use crate::agent::tool;
-use crate::agent::transcript::{Entry, EntryId};
+use crate::agent::transcript::{BackgroundTask, Entry, EntryId};
 
-/// The zone's sheet.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// The zone's sheet. Its entry is one of the shown conversation's
+/// (OpenSpec change `agents-air-background-work`, decision 13).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum ZoneSheet {
     #[default]
     Closed,
@@ -25,29 +27,59 @@ pub enum ZoneSheet {
     /// Compaction `entry`'s summary (OpenSpec change
     /// `agents-air-extensions`, decision 11).
     Compaction { entry: EntryId },
+    /// Background task `id`'s own sheet, for a task with no tool call
+    /// (OpenSpec change `agents-air-background-work`, decision 10): a task
+    /// with one opens that call's [`ZoneSheet::Tool`] in its conversation.
+    Task { id: String },
 }
 
 impl ZoneSheet {
-    /// The entry it shows, if open.
-    pub fn entry(self) -> Option<EntryId> {
+    /// The entry it shows, if open on one.
+    pub fn entry(&self) -> Option<EntryId> {
         match self {
-            Self::Closed => None,
+            Self::Closed | Self::Task { .. } => None,
             Self::Attachment { entry, .. }
             | Self::Tool { entry }
             | Self::Relayed { entry }
             | Self::Commentary { entry }
-            | Self::Compaction { entry } => Some(entry),
+            | Self::Compaction { entry } => Some(*entry),
         }
     }
 
-    /// The sheet after the entries changed: closed when its entry left the
-    /// zone (a new conversation, a page dropped), else as it was.
-    pub fn kept(self, held: impl Fn(EntryId) -> bool) -> Self {
-        match self.entry() {
-            Some(entry) if !held(entry) => Self::Closed,
-            Some(_) | None => self,
+    /// The sheet after the entries or the tasks changed: closed when its
+    /// entry left the zone (a new conversation, a page dropped) or its task
+    /// left the session, else as it was.
+    pub fn kept(self, held: impl Fn(EntryId) -> bool, task_held: impl Fn(&str) -> bool) -> Self {
+        match (&self, self.entry()) {
+            (_, Some(entry)) if !held(entry) => Self::Closed,
+            (Self::Task { id }, _) if !task_held(id) => Self::Closed,
+            (_, Some(_) | None) => self,
         }
     }
+}
+
+/// What a task's own sheet shows (decision 10): its name as the title,
+/// then its kind, state, description, summary and output file, each a
+/// labelled line when it has one; and whether its footer offers Stop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskSheet {
+    pub title: String,
+    pub rows: Vec<(&'static str, String)>,
+    pub stop: bool,
+}
+
+/// Whether Stop is offered for `task`: while it runs or is paused and the
+/// agent said it can be stopped (decision 8).
+pub fn can_stop(task: &BackgroundTask) -> bool {
+    task.stoppable && task.state.is_live()
+}
+
+/// [`TaskSheet`] of `task`.
+pub fn task_sheet(task: &BackgroundTask) -> TaskSheet {
+    let mut rows = vec![("Kind", task.kind.name().to_string()), ("State", task.state.name().to_string())];
+    let texts = [("Description", &task.description), ("Summary", &task.summary), ("Output", &task.output)];
+    rows.extend(texts.into_iter().filter_map(|(label, text)| text.as_ref().map(|text| (label, text.clone()))));
+    TaskSheet { title: task.name.clone(), rows, stop: can_stop(task) }
 }
 
 /// Which way Previous and Next Tool Call step.
@@ -62,19 +94,20 @@ pub enum Direction {
 /// open, Previous opens the newest and Next nothing; with one open, the
 /// call before or after it, staying put at either end. `None` when there is
 /// nothing to open.
-pub fn step(entries: &[(EntryId, Entry)], open: ZoneSheet, direction: Direction) -> Option<EntryId> {
+pub fn step(entries: &[(EntryId, Entry)], open: &ZoneSheet, direction: Direction) -> Option<EntryId> {
     let calls: Vec<EntryId> = entries
         .iter()
         .filter(|(_, entry)| matches!(entry, Entry::Tool { .. }) && tool::has_detail(entry))
         .map(|(id, _)| *id)
         .collect();
     let current = match open {
-        ZoneSheet::Tool { entry } => entry,
+        ZoneSheet::Tool { entry } => *entry,
         ZoneSheet::Closed
         | ZoneSheet::Attachment { .. }
         | ZoneSheet::Relayed { .. }
         | ZoneSheet::Commentary { .. }
-        | ZoneSheet::Compaction { .. } => {
+        | ZoneSheet::Compaction { .. }
+        | ZoneSheet::Task { .. } => {
             return match direction {
                 Direction::Previous => calls.last().copied(),
                 Direction::Next => None,
@@ -100,7 +133,19 @@ mod tests {
         else {
             unreachable!()
         };
-        Entry::Tool { call, title, kind, status, content, more: 0, locations: Vec::new(), input: None, result: None, hint: None }
+        Entry::Tool {
+            call,
+            title,
+            kind,
+            status,
+            content,
+            more: 0,
+            locations: Vec::new(),
+            input: None,
+            result: None,
+            hint: None,
+            backgrounded: false,
+        }
     }
 
     fn entries() -> Vec<(EntryId, Entry)> {
@@ -117,28 +162,81 @@ mod tests {
     #[test]
     fn previous_opens_the_newest_call_with_a_detail_and_steps_back() {
         let entries = entries();
-        assert_eq!(step(&entries, ZoneSheet::Closed, Direction::Previous), Some(EntryId(6)));
-        assert_eq!(step(&entries, ZoneSheet::Closed, Direction::Next), None);
+        assert_eq!(step(&entries, &ZoneSheet::Closed, Direction::Previous), Some(EntryId(6)));
+        assert_eq!(step(&entries, &ZoneSheet::Closed, Direction::Next), None);
         let relayed = ZoneSheet::Relayed { entry: EntryId(5) };
-        assert_eq!(step(&entries, relayed, Direction::Previous), Some(EntryId(6)), "another sheet: as closed");
+        assert_eq!(step(&entries, &relayed, Direction::Previous), Some(EntryId(6)), "another sheet: as closed");
         let open = |entry| ZoneSheet::Tool { entry: EntryId(entry) };
-        assert_eq!(step(&entries, open(6), Direction::Previous), Some(EntryId(4)), "a call with nothing passed over");
-        assert_eq!(step(&entries, open(4), Direction::Previous), Some(EntryId(2)));
-        assert_eq!(step(&entries, open(2), Direction::Previous), Some(EntryId(2)), "stays at the first");
-        assert_eq!(step(&entries, open(2), Direction::Next), Some(EntryId(4)));
-        assert_eq!(step(&entries, open(6), Direction::Next), Some(EntryId(6)), "stays at the last");
-        assert_eq!(step(&[], ZoneSheet::Closed, Direction::Previous), None);
+        assert_eq!(step(&entries, &open(6), Direction::Previous), Some(EntryId(4)), "a call with nothing passed over");
+        assert_eq!(step(&entries, &open(4), Direction::Previous), Some(EntryId(2)));
+        assert_eq!(step(&entries, &open(2), Direction::Previous), Some(EntryId(2)), "stays at the first");
+        assert_eq!(step(&entries, &open(2), Direction::Next), Some(EntryId(4)));
+        assert_eq!(step(&entries, &open(6), Direction::Next), Some(EntryId(6)), "stays at the last");
+        assert_eq!(step(&[], &ZoneSheet::Closed, Direction::Previous), None);
+        let task = ZoneSheet::Task { id: "ping".into() };
+        assert_eq!(step(&entries, &task, Direction::Previous), Some(EntryId(6)), "a task's sheet: as closed");
+    }
+
+    /// `sheet.kept(held)` with every task held.
+    fn kept(sheet: &ZoneSheet, held: impl Fn(EntryId) -> bool) -> ZoneSheet {
+        sheet.clone().kept(held, |_| true)
     }
 
     #[test]
     fn a_sheet_closes_when_its_entry_leaves() {
         let open = ZoneSheet::Tool { entry: EntryId(4) };
-        assert_eq!(open.kept(|id| id == EntryId(4)), open);
-        assert_eq!(open.kept(|_| false), ZoneSheet::Closed);
+        assert_eq!(kept(&open, |id| id == EntryId(4)), open);
+        assert_eq!(kept(&open, |_| false), ZoneSheet::Closed);
         let attachment = ZoneSheet::Attachment { entry: EntryId(1), index: 2 };
-        assert_eq!(attachment.kept(|_| false), ZoneSheet::Closed);
-        assert_eq!(ZoneSheet::Closed.kept(|_| false), ZoneSheet::Closed);
+        assert_eq!(kept(&attachment, |_| false), ZoneSheet::Closed);
+        assert_eq!(kept(&ZoneSheet::Closed, |_| false), ZoneSheet::Closed);
         assert_eq!(attachment.entry(), Some(EntryId(1)));
+    }
+
+    /// `agents-air-background-work` 5.4 (decision 10): a task's sheet
+    /// closes when its task leaves the session, whatever the entries.
+    #[test]
+    fn a_tasks_sheet_closes_when_its_task_leaves() {
+        let open = ZoneSheet::Task { id: "ping".into() };
+        assert_eq!(open.entry(), None);
+        assert_eq!(open.clone().kept(|_| false, |id| id == "ping"), open);
+        assert_eq!(open.clone().kept(|_| true, |_| false), ZoneSheet::Closed);
+        let tool = ZoneSheet::Tool { entry: EntryId(4) };
+        assert_eq!(tool.clone().kept(|_| true, |_| false), tool, "a tool sheet follows its entry alone");
+    }
+
+    /// The task's sheet: its name, then each field it has, and Stop while it
+    /// runs or is paused and can be stopped.
+    #[test]
+    fn a_tasks_sheet_shows_its_fields_and_stop() {
+        use crate::agent::transcript::{TaskKind, TaskState};
+        let mut task = BackgroundTask {
+            id: "w1".into(),
+            thread: None,
+            name: "nightly".into(),
+            kind: TaskKind::Workflow,
+            description: Some("Runs the checks".into()),
+            summary: None,
+            output: Some("/tmp/w1.out".into()),
+            call: None,
+            state: TaskState::Running,
+            stoppable: true,
+        };
+        let sheet = task_sheet(&task);
+        assert_eq!(sheet.title, "nightly");
+        let rows = |sheet: &TaskSheet| sheet.rows.iter().map(|(label, text)| format!("{label}: {text}")).collect::<Vec<_>>();
+        assert_eq!(rows(&sheet), ["Kind: workflow", "State: running", "Description: Runs the checks", "Output: /tmp/w1.out"]);
+        assert!(sheet.stop);
+        task.state = TaskState::Paused;
+        assert!(task_sheet(&task).stop, "paused");
+        task.stoppable = false;
+        assert!(!task_sheet(&task).stop, "the agent can't stop it");
+        task.stoppable = true;
+        task.state = TaskState::Completed;
+        task.summary = Some("done".into());
+        let sheet = task_sheet(&task);
+        assert!(!sheet.stop, "ended");
+        assert!(rows(&sheet).contains(&"Summary: done".to_string()));
     }
 
     /// `agents-air-extensions` 4.5: a compaction's sheet closes when its
@@ -148,11 +246,11 @@ mod tests {
     fn a_compactions_sheet_closes_when_its_entry_leaves() {
         let open = ZoneSheet::Compaction { entry: EntryId(5) };
         assert_eq!(open.entry(), Some(EntryId(5)));
-        assert_eq!(open.kept(|id| id == EntryId(5)), open);
-        assert_eq!(open.kept(|_| false), ZoneSheet::Closed);
+        assert_eq!(kept(&open, |id| id == EntryId(5)), open);
+        assert_eq!(kept(&open, |_| false), ZoneSheet::Closed);
         let entries = entries();
-        assert_eq!(step(&entries, open, Direction::Previous), Some(EntryId(6)), "as closed");
-        assert_eq!(step(&entries, open, Direction::Next), None);
+        assert_eq!(step(&entries, &open, Direction::Previous), Some(EntryId(6)), "as closed");
+        assert_eq!(step(&entries, &open, Direction::Next), None);
     }
 
     /// `agents-air-codex` 3.2: a commentary's sheet closes when its entry
@@ -161,9 +259,9 @@ mod tests {
     fn a_commentarys_sheet_closes_when_its_entry_leaves() {
         let open = ZoneSheet::Commentary { entry: EntryId(5) };
         assert_eq!(open.entry(), Some(EntryId(5)));
-        assert_eq!(open.kept(|id| id == EntryId(5)), open);
-        assert_eq!(open.kept(|_| false), ZoneSheet::Closed);
+        assert_eq!(kept(&open, |id| id == EntryId(5)), open);
+        assert_eq!(kept(&open, |_| false), ZoneSheet::Closed);
         let entries = entries();
-        assert_eq!(step(&entries, open, Direction::Previous), Some(EntryId(6)), "as closed");
+        assert_eq!(step(&entries, &open, Direction::Previous), Some(EntryId(6)), "as closed");
     }
 }

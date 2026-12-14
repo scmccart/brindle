@@ -208,6 +208,7 @@ impl<L: EventLoop> Core<L> {
                 clear: policy::offers_clear(protocol),
                 usage: policy::offers_usage(protocol, self.usage.keeps()),
                 manage: policy::offers_manage(protocol),
+                background: policy::offers_background(protocol),
             }),
         );
         let ClientOptions {
@@ -377,6 +378,8 @@ impl<L: EventLoop> Core<L> {
             ToCore::AgentCancel(target) => {
                 self.client_agent_command(client, AgentCommand::cancel(target))
             }
+            // With a `thread`, a request in that subagent's log
+            // (`agents-air-background-work`, decision 3).
             ToCore::AgentPermission(answer) => {
                 self.client_agent_command(client, AgentCommand::answer(answer))
             }
@@ -435,6 +438,14 @@ impl<L: EventLoop> Core<L> {
             ToCore::AgentRename(rename) => {
                 self.client_agent_command(client, AgentCommand::rename(rename))
             }
+            // Background work (`agents-air-background-work`, decisions 8,
+            // 12 and 14): a watch is answered at once; a stop and a goal
+            // action once the agent answers, on this connection.
+            ToCore::AgentWatch(watch) => self.client_agent_watch(client, watch),
+            ToCore::AgentStopTask(stop) => {
+                self.client_agent_command(client, AgentCommand::stop_task(stop))
+            }
+            ToCore::AgentGoal(goal) => self.client_agent_command(client, AgentCommand::goal(goal)),
         }
     }
 

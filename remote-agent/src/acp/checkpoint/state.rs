@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, Write};
 use std::time::Instant;
 
@@ -7,7 +7,7 @@ use brindle_remote_protocol::serde_json::{self, Map, Value, json};
 use brindle_term_core::shell_integration::PathStyle;
 use brindle_transcript::{
     Attachment, Continuation, Conversation, Entry, EntryId, Event, ITEM_LIMIT, LoginMethod,
-    MAX_OPTIONS, MAX_PATH, Plan, ReplayRef, TEXT_CHUNK, ToolItem, Transcript,
+    MAX_OPTIONS, MAX_PATH, Plan, ReplayRef, TEXT_CHUNK, ThreadId, ToolItem, Transcript,
 };
 
 use crate::agent_files::Source;
@@ -18,8 +18,9 @@ use crate::acp::forms::{OptionKey, PromptSupport};
 use crate::acp::lines::{Lines, Partial};
 use crate::acp::plain::{self, Mode};
 use crate::acp::limits::{
-    MAX_TERMINAL_ENV, MAX_TERMINAL_ID_LEN, MAX_TERMINAL_REQUESTS, MAX_TERMINALS,
+    MAX_CHILD_LOGS, MAX_CHILD_OPEN_OUTPUTS, MAX_CHILDREN, MAX_PLAN_FILES, MAX_SESSION_ID, MAX_TERMINAL_ENV, MAX_TERMINAL_ID_LEN, MAX_TERMINAL_REQUESTS, MAX_TERMINALS,
 };
+use crate::acp::reduce::{Announced, Children, ThreadLog, keep_plan_file};
 use crate::acp::reduce::{
     AfterLogin, AgentSession, Applied, BadRun, Clearing, ContinueOrigin, Greeting, KeptValue, Log, Login, Offer, OpenOutput, Phase, Replay,
     ReplayEnd, Run, Process, RunKind, StandardSeen, Start, Store, Terminal, Terminals, ToolBook, Via, env_len,
@@ -28,7 +29,8 @@ use crate::acp::reduce::{
 use crate::acp::rpc::{Ask, Purpose, Rpc, Waiting};
 use crate::acp::limits::ANCHORS_LIMIT;
 use crate::acp::reduce::{Anchors, UsageFacts, anchor_bound, anchor_weight};
-use crate::acp::air::AgentAir;
+use crate::acp::air::{AgentAir, GoalControl};
+use brindle_transcript::GoalAction;
 use crate::usage::{MAX_TEXT, Origin, RunId};
 
 use super::format::{Limited, Unreadable};
@@ -116,10 +118,59 @@ fn id_patch(patch: &[(&str, Option<EntryId>)]) -> Value {
     )
 }
 
-/// What follows the fields: the base's log or a segment's events.
+/// What follows the fields: the base's log (the subagents' kept logs are
+/// written from the session beside it) or a segment's events, the main
+/// log's and each subagent log's (`agents-air-background-work`, decision
+/// 14).
 pub(super) enum Body<'a> {
     Log(ReplayRef<'a>),
-    Events(&'a [Event]),
+    Events(&'a [Event], &'a [(ThreadId, Event)]),
+}
+
+/// The state's `children` object (`agents-air-background-work`, decisions
+/// 4 and 14): the next thread id, the next end's place, and each announced
+/// child session with its thread, its place among the ends when ended,
+/// and, while its log is kept, that log's run, tool epoch and open
+/// outputs (its entries are `child_logs`' or `child_events`'). `None`
+/// when the session announced none.
+fn children_value(children: &Children) -> Option<Value> {
+    if children.sessions.is_empty() && children.next == ThreadId::FIRST && children.ends == 0 && !children.full_said {
+        return None;
+    }
+    let sessions: Vec<Value> = children
+        .sessions
+        .iter()
+        .map(|(session, announced)| {
+            let mut value = json!({"session": session, "thread": announced.thread.0});
+            if let Some(ended) = announced.ended {
+                value["ended"] = ended.into();
+            }
+            if let Some(log) = &announced.log {
+                let mut kept = json!({"tool_epoch": log.book.tool_epoch.0});
+                if let Some(run) = log.run {
+                    kept["run"] = json!({ "kind": run_kind_name(run.kind), "entry": run.entry.0 });
+                }
+                if !log.book.outputs.is_empty() {
+                    let outputs: Map<String, Value> = log
+                        .book
+                        .outputs
+                        .iter()
+                        .map(|(terminal, open)| (terminal.clone(), open_output_value(open)))
+                        .collect();
+                    kept["outputs"] = Value::Object(outputs);
+                }
+                value["log"] = kept;
+            }
+            value
+        })
+        .collect();
+    let mut value = json!({"next": children.next.0, "ends": children.ends, "sessions": sessions});
+    // Whether the main log said a subagent past `MAX_CHILDREN` wasn't
+    // kept, so a restart doesn't say it again; left out when not.
+    if children.full_said {
+        value["full_said"] = json!(true);
+    }
+    Some(value)
 }
 
 /// A JSON object written a field at a time; the keys are this module's
@@ -234,10 +285,13 @@ pub(super) fn write_state(
     // of it.
     if session.air != AgentAir::default() {
         let air = &session.air;
-        state.value(
-            "air",
-            &json!({"index": air.index, "archive": air.archive, "rename": air.rename, "rewind": air.rewind}),
-        )?;
+        let mut written = json!({"index": air.index, "archive": air.archive, "rename": air.rename, "rewind": air.rewind});
+        // The goal's control (`agents-air-background-work`, decision 12):
+        // the actions it takes, left out when the agent advertised none.
+        if let Some(goal) = air.goal {
+            written["goal"] = json!(goal.actions());
+        }
+        state.value("air", &written)?;
     }
     if session.forks {
         state.value("forks", &json!(true))?;
@@ -345,9 +399,62 @@ pub(super) fn write_state(
     if let Some(terminals) = terminals_value(&session.terminals) {
         state.value("terminals", &terminals)?;
     }
+    // The plan files by call id, oldest first (`agents-air-background-
+    // work`, decision 11): within `PLAN_FILES_STATE`, so whole in every
+    // record, and left out when empty.
+    if !session.plan_files.is_empty() {
+        state.value("plan_files", &json!(session.plan_files))?;
+    }
+    // The last goal snapshot's time (decision 12), left out when unset;
+    // the goal itself is the log's.
+    if let Some(updated) = session.goal_updated {
+        state.value("goal_updated", &updated.into())?;
+    }
+    // The subagents (`agents-air-background-work`, decision 14): their
+    // sessions and kept logs' state, and the order tasks ended in, whole in
+    // every record, each left out when empty. Their entries follow: a
+    // base writes each kept log whole by thread, a segment the events
+    // each log took since the record before.
+    if let Some(children) = children_value(&session.children) {
+        state.value("children", &children)?;
+    }
+    // The order of ends by each task's place among the held tasks, so it
+    // costs a few bytes rather than another copy of the ids; an id no
+    // task holds any more names nothing and is left out.
+    let tasks = session.transcript.tasks();
+    let ends: Vec<usize> = session
+        .task_ends
+        .iter()
+        .filter_map(|id| tasks.iter().position(|task| task.id == *id))
+        .collect();
+    if !ends.is_empty() {
+        state.value("task_ends", &json!(ends))?;
+    }
     match body {
-        Body::Log(log) => serde_json::to_writer(state.key("log")?, &log),
-        Body::Events(events) => serde_json::to_writer(state.key("events")?, events),
+        Body::Log(log) => {
+            let kept: Vec<(ThreadId, &Transcript)> = session
+                .children
+                .sessions
+                .values()
+                .filter_map(|announced| Some((announced.thread, &announced.log.as_ref()?.transcript)))
+                .collect();
+            if !kept.is_empty() {
+                let mut logs = ObjectOut::start(state.key("child_logs")?)?;
+                for (thread, transcript) in kept {
+                    serde_json::to_writer(logs.key(&thread.0.to_string())?, &transcript.replay_ref())
+                        .map_err(io::Error::from)?;
+                }
+                logs.end()?;
+            }
+            serde_json::to_writer(state.key("log")?, &log)
+        }
+        Body::Events(events, threads) => {
+            if !threads.is_empty() {
+                let threads: Vec<(u32, &Event)> = threads.iter().map(|(thread, event)| (thread.0, event)).collect();
+                serde_json::to_writer(state.key("child_events")?, &threads).map_err(io::Error::from)?;
+            }
+            serde_json::to_writer(state.key("events")?, events)
+        }
     }
     .map_err(io::Error::from)?;
     state.end()
@@ -681,7 +788,9 @@ fn purpose_name(purpose: &Purpose) -> Option<&'static str> {
         | Purpose::Close
         | Purpose::Fork { .. }
         | Purpose::Archive { .. }
-        | Purpose::Rename { .. } => {
+        | Purpose::Rename { .. }
+        | Purpose::StopTask { .. }
+        | Purpose::Goal { .. } => {
             return None;
         }
     })
@@ -717,7 +826,9 @@ fn rpc_value(rpc: &Rpc) -> Value {
                 | Purpose::Close
                 | Purpose::Fork { .. }
                 | Purpose::Archive { .. }
-                | Purpose::Rename { .. } => json!([id, name]),
+                | Purpose::Rename { .. }
+                | Purpose::StopTask { .. }
+                | Purpose::Goal { .. } => json!([id, name]),
             })
         })
         .collect();
@@ -736,6 +847,16 @@ fn rpc_value(rpc: &Rpc) -> Value {
     let questions = asked(Ask::Question);
     if !questions.is_empty() {
         value["questions"] = Value::Array(questions);
+    }
+    // The subagents' waiting permission requests (`agents-air-background-
+    // work`, decision 3), as `[thread, entry, id]`, left out when none.
+    let children: Vec<Value> = rpc
+        .children_waiting()
+        .iter()
+        .map(|((thread, entry), id)| json!([thread.0, entry.0, id.to_value()]))
+        .collect();
+    if !children.is_empty() {
+        value["child_permissions"] = Value::Array(children);
     }
     value
 }
@@ -993,6 +1114,7 @@ impl Folded {
 pub(super) fn restore(
     state: &Map<String, Value>,
     transcript: Transcript,
+    child_logs: BTreeMap<ThreadId, Transcript>,
     folded: Folded,
     now: Instant,
 ) -> Result<AgentSession, Unreadable> {
@@ -1048,12 +1170,25 @@ pub(super) fn restore(
         None => AgentAir::default(),
         Some(air) => {
             let flag = |name| air.get(name).and_then(Value::as_bool);
+            let goal = match air.get("goal") {
+                None => None,
+                Some(actions) => {
+                    let actions: Vec<GoalAction> = serde_json::from_value(actions.clone())
+                        .map_err(|_| Unreadable::Field { name: "air" })?;
+                    Some(GoalControl {
+                        pause: actions.contains(&GoalAction::Pause),
+                        resume: actions.contains(&GoalAction::Resume),
+                        clear: actions.contains(&GoalAction::Clear),
+                    })
+                }
+            };
             match (flag("index"), flag("archive"), flag("rename"), flag("rewind")) {
                 (Some(index), Some(archive), Some(rename), Some(rewind)) => AgentAir {
                     index,
                     archive,
                     rename,
                     rewind,
+                    goal,
                 },
                 _ => return Err(Unreadable::Field { name: "air" }),
             }
@@ -1136,6 +1271,11 @@ pub(super) fn restore(
     };
     let kept = restore_kept(state.get("kept"), "kept")?;
     let restoring = restore_kept(state.get("restoring"), "restoring")?;
+    let plan_files = restore_plan_files(state.get("plan_files"))?;
+    let goal_updated = match state.get("goal_updated") {
+        None => None,
+        Some(updated) => Some(updated.as_u64().ok_or(Unreadable::Field { name: "goal_updated" })?),
+    };
     // Values wait to be set back only while a continue sets them back, or
     // a clear carries them (`agents-clear-rename`).
     if !restoring.is_empty()
@@ -1225,6 +1365,31 @@ pub(super) fn restore(
             });
         }
     }
+    // The same both ways for each subagent's kept log and its waiting
+    // permission requests (`agents-air-background-work`, decision 3).
+    let (children, task_ends) = restore_children(state, &transcript, child_logs)?;
+    for (thread, entry) in rpc.children_waiting().keys() {
+        let shown = children.log(*thread).and_then(|log| log.transcript.entry(*entry)).and_then(waiting_shown);
+        if shown != Some(Ask::Permission) {
+            return Err(Unreadable::Entry {
+                name: "child_permissions",
+                entry: *entry,
+            });
+        }
+    }
+    for announced in children.sessions.values() {
+        let Some(log) = &announced.log else {
+            continue;
+        };
+        for (entry, kept) in log.transcript.entries() {
+            if waiting_shown(kept).is_some() && !rpc.children_waiting().contains_key(&(announced.thread, entry)) {
+                return Err(Unreadable::Entry {
+                    name: "child_permissions",
+                    entry,
+                });
+            }
+        }
+    }
     Ok(AgentSession {
         transcript,
         rpc,
@@ -1272,8 +1437,37 @@ pub(super) fn restore(
         files_home,
         files_omitted: BTreeMap::new(),
         unplaced: BTreeSet::new(),
+        unread_background: BTreeSet::new(),
+        children,
+        task_ends,
+        plan_files,
+        goal_updated,
         usage,
     })
+}
+
+/// The state's `plan_files`, a list of `[call, path]` pairs oldest first;
+/// none when it is left out. Each is kept again as the reducer keeps one,
+/// so a list past [`MAX_PLAN_FILES`], a call id past
+/// [`MAX_PLAN_ID`](crate::acp::limits::MAX_PLAN_ID) or a
+/// path it wouldn't keep is unreadable.
+fn restore_plan_files(value: Option<&Value>) -> Result<VecDeque<(String, String)>, Unreadable> {
+    let bad = Unreadable::Field { name: "plan_files" };
+    let Some(value) = value else {
+        return Ok(VecDeque::new());
+    };
+    let pairs: Vec<(String, String)> = serde_json::from_value(value.clone()).map_err(|_| bad.clone())?;
+    if pairs.len() > MAX_PLAN_FILES {
+        return Err(bad);
+    }
+    let mut files = VecDeque::new();
+    for (call, path) in &pairs {
+        keep_plan_file(&mut files, call, path);
+    }
+    if files.len() != pairs.len() || files.iter().zip(&pairs).any(|(kept, sent)| kept != sent) {
+        return Err(bad);
+    }
+    Ok(files)
 }
 
 /// The usage facts as the state's `usage` object: `run`, `agent`, `title`
@@ -1662,6 +1856,135 @@ pub(super) fn restore_log(events: &[Value]) -> Result<Transcript, Unreadable> {
     Ok(transcript)
 }
 
+/// Folds a record's subagent entries onto `logs` (`agents-air-background-
+/// work`, decision 14): a base's `child_logs`, each kept log whole by
+/// thread, then a segment's `child_events`, each onto its thread's log (a
+/// log begun since the record before starts empty). Which logs are kept
+/// is the last record's `children`; [`restore`] takes those.
+pub(super) fn fold_child_logs(
+    logs: &mut BTreeMap<ThreadId, Transcript>,
+    state: &Map<String, Value>,
+) -> Result<(), Unreadable> {
+    let thread_of = |value: &Value, name| {
+        value
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .map(ThreadId)
+            .ok_or(Unreadable::Field { name })
+    };
+    if let Some(value) = state.get("child_logs") {
+        let name = "child_logs";
+        for (thread, events) in object(value, name)? {
+            let thread = thread.parse::<u32>().map_err(|_| Unreadable::Field { name })?;
+            let events = events.as_array().ok_or(Unreadable::Field { name })?;
+            logs.insert(ThreadId(thread), restore_log(events)?);
+        }
+    }
+    if state.contains_key("child_events") {
+        let name = "child_events";
+        for value in array(state, name)? {
+            let (thread, event) = pair(value, name)?;
+            let thread = thread_of(thread, name)?;
+            fold_log(logs.entry(thread).or_default(), std::slice::from_ref(event))?;
+        }
+    }
+    Ok(())
+}
+
+/// The state's `children`, with each kept log's entries from `logs`, and
+/// its `task_ends`, places among `transcript`'s tasks, as their ids; none
+/// when left out. A state this core wouldn't write doesn't read: more
+/// than [`MAX_CHILDREN`] sessions or [`MAX_CHILD_LOGS`] kept logs, a
+/// thread twice or not below the next, an unusable session id, or a task
+/// end naming no task or one task twice.
+fn restore_children(
+    state: &Map<String, Value>,
+    transcript: &Transcript,
+    mut logs: BTreeMap<ThreadId, Transcript>,
+) -> Result<(Children, Vec<String>), Unreadable> {
+    let places: Vec<usize> = match state.get("task_ends") {
+        None => Vec::new(),
+        Some(ends) => serde_json::from_value(ends.clone()).map_err(|_| Unreadable::Field { name: "task_ends" })?,
+    };
+    let tasks = transcript.tasks();
+    let mut task_ends: Vec<String> = Vec::with_capacity(places.len());
+    for place in places {
+        let id = tasks.get(place).map(|task| task.id.clone()).ok_or(Unreadable::Field { name: "task_ends" })?;
+        if task_ends.contains(&id) {
+            return Err(Unreadable::Field { name: "task_ends" });
+        }
+        task_ends.push(id);
+    }
+    let Some(value) = state.get("children") else {
+        return Ok((Children::default(), task_ends));
+    };
+    let name = "children";
+    let bad = || Unreadable::Field { name };
+    let children = object(value, name)?;
+    let next = ThreadId(u32::try_from(number(children, "next")?).map_err(|_| bad())?);
+    let ends = number(children, "ends")?;
+    let mut sessions = BTreeMap::new();
+    let mut threads = BTreeSet::new();
+    for value in array(children, "sessions")? {
+        let child = object(value, name)?;
+        let session = text(child, "session")?;
+        let thread = ThreadId(u32::try_from(number(child, "thread")?).map_err(|_| bad())?);
+        if session.is_empty() || session.len() > MAX_SESSION_ID || thread >= next || !threads.insert(thread) {
+            return Err(bad());
+        }
+        let ended = match child.get("ended") {
+            None => None,
+            Some(ended) => Some(ended.as_u64().filter(|ended| *ended < ends).ok_or_else(bad)?),
+        };
+        let log = match child.get("log") {
+            None => None,
+            Some(kept) => {
+                let kept = object(kept, name)?;
+                let transcript = logs.remove(&thread).unwrap_or_default();
+                let tool_epoch = EntryId(number(kept, "tool_epoch")?);
+                let run = kept.get("run").map(|run| restore_run(object(run, "run")?)).transpose()?;
+                let mut outputs = BTreeMap::new();
+                if let Some(open) = kept.get("outputs") {
+                    for (terminal, open) in object(open, "outputs")? {
+                        outputs.insert(terminal.clone(), restore_open_output(open)?);
+                    }
+                }
+                if outputs.len() > MAX_CHILD_OPEN_OUTPUTS {
+                    return Err(bad());
+                }
+                Some(ThreadLog {
+                    book: ToolBook {
+                        tools: tool_index(&transcript, tool_epoch),
+                        outputs,
+                        ..ToolBook::starting_at(tool_epoch)
+                    },
+                    transcript,
+                    run,
+                })
+            }
+        };
+        if sessions.insert(session.to_owned(), Announced { thread, log, ended }).is_some() {
+            return Err(bad());
+        }
+    }
+    let kept = sessions.values().filter(|announced| announced.log.is_some()).count();
+    if sessions.len() > MAX_CHILDREN || kept > MAX_CHILD_LOGS {
+        return Err(bad());
+    }
+    let full_said = match children.get("full_said") {
+        None => false,
+        Some(said) => said.as_bool().ok_or_else(bad)?,
+    };
+    let children = Children {
+        sessions,
+        next,
+        ends,
+        full_said,
+        ..Children::default()
+    };
+    Ok((children, task_ends))
+}
+
 /// Folds a record's events onto `transcript`.
 pub(super) fn fold_log(transcript: &mut Transcript, events: &[Value]) -> Result<(), Unreadable> {
     for value in events {
@@ -1724,7 +2047,22 @@ fn restore_rpc(parts: &Map<String, Value>) -> Result<Rpc, Unreadable> {
             }
         }
     }
-    Rpc::from_parts(next_id, outgoing, waiting).map_err(|parts| Unreadable::Rpc { parts })
+    let mut children = BTreeMap::new();
+    if parts.contains_key("child_permissions") {
+        let name = "child_permissions";
+        for value in array(parts, name)? {
+            let [thread, entry, id] = value.as_array().map(Vec::as_slice).unwrap_or_default() else {
+                return Err(Unreadable::Field { name });
+            };
+            let thread = thread.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or(Unreadable::Field { name })?;
+            let entry = EntryId(entry.as_u64().ok_or(Unreadable::Field { name })?);
+            let id = Id::parse(id).ok_or(Unreadable::Field { name })?;
+            if children.insert((ThreadId(thread), entry), id).is_some() {
+                return Err(Unreadable::Field { name });
+            }
+        }
+    }
+    Rpc::from_parts(next_id, outgoing, waiting, children).map_err(|parts| Unreadable::Rpc { parts })
 }
 
 fn restore_run(run: &Map<String, Value>) -> Result<Run, Unreadable> {
@@ -3295,6 +3633,29 @@ mod tests {
         assert_eq!(sent(&adopted.output.stdin)[0]["method"], "session/set_mode");
         assert!(entries(&adopted.session).iter().any(|entry| matches!(entry,
             Entry::Notice { text, .. } if text.ends_with("its answer was lost while the terminal server restarted"))));
+    }
+
+    /// `agents-air-background-work` task 3.8: the plan files round-trip,
+    /// are left out when none, and a list the reducer wouldn't keep
+    /// doesn't read.
+    #[test]
+    fn plan_files_round_trip_and_ones_the_reducer_wouldnt_keep_dont_read() {
+        let mut agent = Agent::busy();
+        let (state, _) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        assert!(state.get("plan_files").is_none());
+        agent.s.plan_files.push_back(("call_1".into(), "/plans/a.md".into()));
+        agent.s.plan_files.push_back(("call_2".into(), r"C:\plans\b.md".into()));
+        assert_eq!(agent.round_trip().plan_files, agent.s.plan_files);
+        let (state, partial) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        let too_many: Vec<Value> = (0..=MAX_PLAN_FILES).map(|n| json!([format!("c{n}"), "/p.md"])).collect();
+        for bad in [json!([["c", "relative.md"]]), json!([["c", "/a.md"], ["c", "/b.md"]]), json!(too_many), json!({})] {
+            let mut state = state.clone();
+            state["plan_files"] = bad;
+            assert_eq!(
+                decode(&rebuild(&state, &partial), agent.now),
+                Err(Unreadable::Field { name: "plan_files" })
+            );
+        }
     }
 
     #[test]

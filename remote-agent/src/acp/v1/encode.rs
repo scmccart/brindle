@@ -40,8 +40,12 @@ use crate::acp::limits::{MAX_TERMINAL_REQUESTS, MAX_TERMINALS};
 /// and `planContentDelta`, whose appended plan text the core reads
 /// (`agents-air-codex` decision 1; codex-acp's doc), and `sessionIndex`
 /// and `sessionRewind`, the agent's conversation index and its rewind
-/// (`agents-air-session-management` decision 1).
-pub const AIR: &str = r#""_meta":{"jetbrains":{"air":{"version":1,"capabilities":["diffPatch","sessionFailure","recommendedValue","loadReplayEnd","planContentDelta","sessionIndex","sessionRewind"]}}}"#;
+/// (`agents-air-session-management` decision 1), and
+/// `asyncTasks`, whose background tasks and backgrounded marker the core
+/// reads, and `nativeSubagentSessions` and `backgroundSubagents`, whose
+/// child sessions the core keeps as threads (`agents-air-background-work`
+/// decisions 1 and 3).
+pub const AIR: &str = r#""_meta":{"jetbrains":{"air":{"version":1,"capabilities":["diffPatch","sessionFailure","recommendedValue","loadReplayEnd","planContentDelta","sessionIndex","sessionRewind","asyncTasks","nativeSubagentSessions","backgroundSubagents"]}}}"#;
 
 /// `initialize`'s `clientCapabilities.session`: boolean options
 /// (`agents-commands`), compaction and predicted prompts
@@ -164,6 +168,18 @@ pub fn encode(request: Request<'_>) -> Vec<u8> {
             id,
             "_session/rename",
             &format!(r#"{{"sessionId":{},"title":{}}}"#, quote(session), quote(title)),
+        ),
+        // AIR's background work (`agents-air-background-work`, decisions 8
+        // and 12), with the field names the captures sent.
+        Request::StopTask { id, session, task } => call(
+            id,
+            "_session/async_task/stop",
+            &format!(r#"{{"sessionId":{},"asyncTaskId":{}}}"#, quote(session), quote(task)),
+        ),
+        Request::Goal { id, session, action } => call(
+            id,
+            "_session/goal",
+            &format!(r#"{{"sessionId":{},"action":{}}}"#, quote(session), quote(action.name())),
         ),
         Request::SetOption {
             id,
@@ -414,6 +430,7 @@ fn line(text: String) -> Vec<u8> {
 mod tests {
     use super::*;
     use brindle_remote_protocol::serde_json;
+    use brindle_transcript::GoalAction;
 
     fn set(id: u64, session: &str, key: &OptionKey, value: &OptionValue) -> String {
         String::from_utf8(encode(Request::SetOption {
@@ -792,6 +809,63 @@ mod tests {
         );
     }
 
+    /// `agents-air-background-work` task 2.4: a stop and each goal action,
+    /// line for line, in the captures' field names and order.
+    #[test]
+    fn the_background_work_requests_are_written_as_designed() {
+        assert_eq!(
+            text(encode(Request::StopTask { id: 7, session: "s\"1", task: "b4mlkzt61" })),
+            "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"_session/async_task/stop\",\
+             \"params\":{\"sessionId\":\"s\\\"1\",\"asyncTaskId\":\"b4mlkzt61\"}}\n"
+        );
+        for (action, name) in [(GoalAction::Pause, "pause"), (GoalAction::Resume, "resume"), (GoalAction::Clear, "clear")] {
+            assert_eq!(
+                text(encode(Request::Goal { id: 9, session: "s1", action })),
+                format!("{{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"_session/goal\",\"params\":{{\"sessionId\":\"s1\",\"action\":\"{name}\"}}}}\n")
+            );
+        }
+    }
+
+    /// The captured stops and goal actions (B2, B9, B10, B12) parse as the
+    /// lines Brindle writes for them do.
+    #[test]
+    fn the_captured_background_requests_are_written_as_brindle_writes_them() {
+        let value = |bytes: Vec<u8>| serde_json::from_slice::<serde_json::Value>(&bytes).unwrap_or_default();
+        let mut checked = (0, 0);
+        for bytes in [
+            &include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-bg-stop.log")[..],
+            include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-air-bg-terminal.log"),
+            include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-goal.log"),
+            include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-air-goal-codex.log"),
+        ] {
+            for line in std::str::from_utf8(bytes).unwrap_or_default().lines() {
+                let Some(line) = line.strip_prefix("c>a\t") else {
+                    continue;
+                };
+                let sent: serde_json::Value = serde_json::from_str(line).unwrap_or_default();
+                let id = sent["id"].as_u64().unwrap_or_default();
+                let str = |key: &str| sent["params"][key].as_str().unwrap_or_default();
+                let written = match sent["method"].as_str() {
+                    Some("_session/async_task/stop") => {
+                        checked.0 += 1;
+                        value(encode(Request::StopTask { id, session: str("sessionId"), task: str("asyncTaskId") }))
+                    }
+                    // `set` is the `/goal` prompt, never sent this way.
+                    Some("_session/goal") => match GoalAction::named(str("action")) {
+                        Some(action) => {
+                            checked.1 += 1;
+                            value(encode(Request::Goal { id, session: str("sessionId"), action }))
+                        }
+                        None => continue,
+                    },
+                    _ => continue,
+                };
+                assert_eq!(written, sent);
+            }
+        }
+        assert!(checked.0 >= 2 && checked.1 >= 4, "{checked:?}");
+    }
+
     /// `agents-air-session-management` task 2.4: each request, line for
     /// line, in the captures' field names and order; a whole fork leaves
     /// `cursorId` out; a list carries the index's `_meta` only when asked,
@@ -899,12 +973,13 @@ mod tests {
     /// `agents-air-session-management` task 2.1: the declaration's two
     /// constants, byte for byte, are the ones the captures R1 to R6 sent
     /// (with `agents-air-codex`'s `planContentDelta` beside them), and the
-    /// line carries both.
+    /// line carries both; `agents-air-background-work` task 3.2 adds the
+    /// subagent sessions the captures B3 to B11 declared.
     #[test]
     fn the_declaration_offers_cursors_and_declares_the_index_and_rewind() {
         assert_eq!(
             AIR,
-            r#""_meta":{"jetbrains":{"air":{"version":1,"capabilities":["diffPatch","sessionFailure","recommendedValue","loadReplayEnd","planContentDelta","sessionIndex","sessionRewind"]}}}"#
+            r#""_meta":{"jetbrains":{"air":{"version":1,"capabilities":["diffPatch","sessionFailure","recommendedValue","loadReplayEnd","planContentDelta","sessionIndex","sessionRewind","asyncTasks","nativeSubagentSessions","backgroundSubagents"]}}}"#
         );
         assert_eq!(
             SESSION,
@@ -924,8 +999,41 @@ mod tests {
                 "loadReplayEnd",
                 "planContentDelta",
                 "sessionIndex",
-                "sessionRewind"
+                "sessionRewind",
+                "asyncTasks",
+                "nativeSubagentSessions",
+                "backgroundSubagents"
             ])
         );
+    }
+
+    /// The AIR declaration holds exactly the capabilities each change's
+    /// design decision names, no more and no fewer, so one left out of the
+    /// constant fails here: `agents-air-extensions` decision 1,
+    /// `agents-air-codex` decision 1, `agents-air-session-management`
+    /// decision 1, and `agents-air-background-work` decision 1. An agent
+    /// sends a capability's records only when the client declares it, so a
+    /// missing one is silent (without `asyncTasks`, a backgrounded command
+    /// never became a task against claude-agent-acp 0.117.1).
+    #[test]
+    fn the_declaration_holds_every_capability_the_designs_name() {
+        let designs: [(&str, &[&str]); 4] = [
+            ("agents-air-extensions", &["diffPatch", "sessionFailure", "recommendedValue", "loadReplayEnd"]),
+            ("agents-air-codex", &["planContentDelta"]),
+            ("agents-air-session-management", &["sessionIndex", "sessionRewind"]),
+            ("agents-air-background-work", &["asyncTasks", "nativeSubagentSessions", "backgroundSubagents"]),
+        ];
+        let value: serde_json::Value = serde_json::from_str(&format!("{{{AIR}}}")).unwrap_or_default();
+        let declared: Vec<&str> = value["_meta"]["jetbrains"]["air"]["capabilities"]
+            .as_array()
+            .map(|names| names.iter().filter_map(serde_json::Value::as_str).collect())
+            .unwrap_or_default();
+        for (change, names) in designs {
+            for name in names {
+                assert!(declared.contains(name), "{change} declares {name}: {declared:?}");
+            }
+        }
+        let named: Vec<&str> = designs.iter().flat_map(|(_, names)| names.iter().copied()).collect();
+        assert_eq!(declared, named, "only the designs' capabilities, in their order");
     }
 }

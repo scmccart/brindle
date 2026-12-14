@@ -11,7 +11,7 @@ use brindle_remote_protocol::serde_json::Value;
 use super::envelope::{BadParams, Id, RpcError};
 use super::forms::{
     Answered, Continued, Elicitation, Failure, Initialized, Listing, Methods, NewSession, NotificationKind, Offered, OfferedOption, OptionKey,
-    PermissionRequest, Request, RequestKind, SessionUpdate, TerminalMethod, TerminalRequest,
+    PermissionRequest, Request, RequestKind, SessionUpdate, StopAnswer, TerminalMethod, TerminalRequest,
 };
 use super::v1;
 
@@ -151,6 +151,21 @@ impl Dialect {
     pub fn fork_result(self, result: &Value) -> Result<String, BadParams> {
         match self {
             Self::V1 => v1::decode::fork_result(result),
+        }
+    }
+
+    /// A background task stop's answer (OpenSpec change
+    /// `agents-air-background-work`, decision 8).
+    pub fn stop_task_result(self, result: &Value) -> Result<StopAnswer, BadParams> {
+        match self {
+            Self::V1 => v1::decode::stop_task_result(result),
+        }
+    }
+
+    /// A goal action's answer (decision 12).
+    pub fn goal_result(self, result: &Value) -> Result<(), BadParams> {
+        match self {
+            Self::V1 => v1::decode::goal_result(result),
         }
     }
 

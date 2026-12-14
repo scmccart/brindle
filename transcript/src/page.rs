@@ -35,8 +35,9 @@ impl Transcript {
     /// question's outcome rides in its `Added`),
     /// the slot's `Queue` when it isn't empty, the `Conversation` when there
     /// is one, then `Turn`, `AgentTurn` when it isn't idle, and `Agent`, then `Commands` and `Options` when
-    /// each isn't empty, each plan's `Plan`, and the predicted prompt's
-    /// `Suggested` when there is one.
+    /// each isn't empty, each plan's `Plan`, each subagent's `Child`, each
+    /// background task's `Task`, the goal's `Goal` when there is one, and
+    /// the predicted prompt's `Suggested` when there is one.
     pub fn replay(&self) -> Vec<Event> {
         self.replay_from(0)
     }
@@ -50,8 +51,9 @@ impl Transcript {
     /// `agents-form-elicitation`, decision 7); then a `Window` naming
     /// how many kept entries precede them. Everything that isn't an entry
     /// (the slot, the conversation, the turn, the agent's own turn, the agent's state, its
-    /// commands, options and plans, and the predicted prompt) is in every
-    /// page, after the window and outside the budget. A log that fits the budget pages as its `replay()`.
+    /// commands, options and plans, the subagents, background tasks and
+    /// goal, and the predicted prompt) is in every page, after the window
+    /// and outside the budget. A log that fits the budget pages as its `replay()`.
     pub fn page(&self, budget: usize) -> Vec<Event> {
         let mut start = self.entries.len() - self.newest_within(self.entries.len(), budget);
         for (index, kept) in self.entries.iter().enumerate() {
@@ -155,6 +157,10 @@ impl Transcript {
             | Event::Revised { .. }
             | Event::Compacted { .. }
             | Event::Suggested { .. }
+            | Event::Child { .. }
+            | Event::Task { .. }
+            | Event::TaskRemoved { .. }
+            | Event::Goal { .. }
             | Event::Window { .. } => None,
         }) else {
             return match self.window {
@@ -320,6 +326,15 @@ impl Transcript {
         for plan in &self.plans {
             emit(Event::Plan { plan: plan.clone() })?;
         }
+        for child in &self.children {
+            emit(Event::Child { child: child.clone() })?;
+        }
+        for task in &self.tasks {
+            emit(Event::Task { task: task.clone() })?;
+        }
+        if let Some(goal) = &self.goal {
+            emit(Event::Goal { goal: Some(goal.clone()) })?;
+        }
         if let Some(text) = &self.suggestion {
             emit(Event::Suggested {
                 text: Some(text.clone()),
@@ -434,6 +449,7 @@ fn replay_entry(id: EntryId, entry: &Entry, events: &mut Vec<Event>) {
             input,
             result,
             hint,
+            backgrounded,
         } => {
             // The entry without its content, then its items in the pieces
             // the live split sends (`agents-event-bounds` decision 2), each
@@ -452,6 +468,7 @@ fn replay_entry(id: EntryId, entry: &Entry, events: &mut Vec<Event>) {
                     input: input.clone(),
                     result: result.clone(),
                     hint: hint.clone(),
+                    backgrounded: *backgrounded,
                 },
             });
             let mut from = 0usize;

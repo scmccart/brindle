@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use brindle_remote_protocol::RequestId;
 use brindle_remote_protocol::client::{OptionValue, Suggestions};
-use brindle_transcript::EntryId;
+use brindle_transcript::{EntryId, GoalAction, ThreadId};
 
 use super::dialect::Dialect;
 use super::envelope::Id;
@@ -101,15 +101,27 @@ pub enum Purpose {
     /// A rename of a listed conversation, for the client's request `req`
     /// (decision 7). Never checkpointed.
     Rename { req: RequestId },
+    /// A stop of background task `name`, for the client's request `req`
+    /// (OpenSpec change `agents-air-background-work`, decision 8): the
+    /// answer's refusal names the task. Never checkpointed, as an archive
+    /// isn't: its late answer is to no request.
+    StopTask { req: RequestId, name: String },
+    /// A goal action, for the client's request `req` (decision 12). Never
+    /// checkpointed, as a task stop isn't.
+    Goal { req: RequestId, action: GoalAction },
 }
 
 impl Purpose {
-    /// The client request a rewind, fork, archive or rename answers, if
-    /// this is one with a client waiting.
+    /// The client request a rewind, fork, archive, rename or task stop
+    /// answers, if this is one with a client waiting.
     fn managed(&self) -> Option<RequestId> {
         match self {
             Self::Rewind { req, .. } => *req,
-            Self::Fork { req } | Self::Archive { req } | Self::Rename { req } => Some(*req),
+            Self::Fork { req }
+            | Self::Archive { req }
+            | Self::Rename { req }
+            | Self::StopTask { req, .. }
+            | Self::Goal { req, .. } => Some(*req),
             Self::Initialize
             | Self::NewSession
             | Self::Prompt
@@ -146,6 +158,10 @@ pub struct Rpc {
     next_id: u64,
     outgoing: BTreeMap<u64, Purpose>,
     waiting: BTreeMap<EntryId, Waiting>,
+    /// The permission requests waiting in subagents' logs, by thread and
+    /// entry (OpenSpec change `agents-air-background-work`, decision 3),
+    /// counted with [`Self::waiting`] within [`MAX_WAITING`].
+    children: BTreeMap<(ThreadId, EntryId), Id>,
     dialect: Dialect,
 }
 
@@ -163,6 +179,7 @@ impl Rpc {
             next_id: 1,
             outgoing: BTreeMap::new(),
             waiting: BTreeMap::new(),
+            children: BTreeMap::new(),
             dialect: Dialect::newest(),
         }
     }
@@ -173,17 +190,19 @@ impl Rpc {
         next_id: u64,
         outgoing: BTreeMap<u64, Purpose>,
         waiting: BTreeMap<EntryId, Waiting>,
+        children: BTreeMap<(ThreadId, EntryId), Id>,
     ) -> Result<Self, BadParts> {
         if outgoing.keys().any(|id| *id >= next_id) {
             return Err(BadParts::IdNotBelowNext);
         }
-        if waiting.len() > MAX_WAITING {
+        if waiting.len() + children.len() > MAX_WAITING {
             return Err(BadParts::TooManyPending);
         }
         Ok(Self {
             next_id,
             outgoing,
             waiting,
+            children,
             dialect: Dialect::newest(),
         })
     }
@@ -342,7 +361,9 @@ impl Rpc {
             | Purpose::Close
             | Purpose::Fork { .. }
             | Purpose::Archive { .. }
-            | Purpose::Rename { .. } => None,
+            | Purpose::Rename { .. }
+            | Purpose::StopTask { .. }
+            | Purpose::Goal { .. } => None,
         })
     }
 
@@ -364,7 +385,9 @@ impl Rpc {
             | Purpose::Close
             | Purpose::Fork { .. }
             | Purpose::Archive { .. }
-            | Purpose::Rename { .. } => None,
+            | Purpose::Rename { .. }
+            | Purpose::StopTask { .. }
+            | Purpose::Goal { .. } => None,
         })?;
         self.outgoing.remove(&id);
         Some(req)
@@ -410,12 +433,35 @@ impl Rpc {
             .any(|purpose| matches!(purpose, Purpose::Archive { .. } | Purpose::Rename { .. }))
     }
 
-    /// Stops awaiting every rewind, fork, archive and rename out, giving
-    /// the client requests waiting on them, in id order.
+    /// Stops a background task `task`, whose name is `name`, on ACP
+    /// session `session`, the one it was published on, for the client's
+    /// request `req` (`agents-air-background-work`, decision 8).
+    pub fn stop_task(&mut self, req: RequestId, session: &str, task: &str, name: &str) -> Vec<u8> {
+        let id = self.request(Purpose::StopTask {
+            req,
+            name: name.to_owned(),
+        });
+        self.dialect.encode(Request::StopTask { id, session, task })
+    }
+
+    /// Asks the agent to `action` conversation `session`'s goal, for the
+    /// client's request `req` (`agents-air-background-work`, decision 12).
+    pub fn goal(&mut self, req: RequestId, session: &str, action: GoalAction) -> Vec<u8> {
+        let id = self.request(Purpose::Goal { req, action });
+        self.dialect.encode(Request::Goal { id, session, action })
+    }
+
+    /// Stops awaiting every rewind, fork, archive, rename, task stop and
+    /// goal action out, giving the client requests waiting on them, in id order.
     pub fn forget_managed(&mut self) -> Vec<RequestId> {
         let mut reqs = Vec::new();
         self.outgoing.retain(|_, purpose| match purpose {
-            Purpose::Rewind { .. } | Purpose::Fork { .. } | Purpose::Archive { .. } | Purpose::Rename { .. } => {
+            Purpose::Rewind { .. }
+            | Purpose::Fork { .. }
+            | Purpose::Archive { .. }
+            | Purpose::Rename { .. }
+            | Purpose::StopTask { .. }
+            | Purpose::Goal { .. } => {
                 reqs.extend(purpose.managed());
                 false
             }
@@ -451,7 +497,9 @@ impl Rpc {
             | Purpose::Rewind { .. }
             | Purpose::Fork { .. }
             | Purpose::Archive { .. }
-            | Purpose::Rename { .. } => None,
+            | Purpose::Rename { .. }
+            | Purpose::StopTask { .. }
+            | Purpose::Goal { .. } => None,
         })
     }
 
@@ -588,11 +636,75 @@ impl Rpc {
     /// answered. Past the cap, for both kinds together, it isn't kept, and
     /// the caller answers it as its kind is cancelled.
     pub fn hold(&mut self, entry: EntryId, id: Id, ask: Ask) -> Result<(), Full> {
-        if self.waiting.len() >= MAX_WAITING {
+        if self.waiting.len() + self.children.len() >= MAX_WAITING {
             return Err(Full);
         }
         self.waiting.insert(entry, Waiting { id, ask });
         Ok(())
+    }
+
+    /// Keeps a permission request shown as `entry` in subagent `thread`'s
+    /// log until it is answered, within the same cap as [`Self::hold`].
+    pub fn hold_child(&mut self, thread: ThreadId, entry: EntryId, id: Id) -> Result<(), Full> {
+        if self.waiting.len() + self.children.len() >= MAX_WAITING {
+            return Err(Full);
+        }
+        self.children.insert((thread, entry), id);
+        Ok(())
+    }
+
+    /// The permission requests waiting in subagents' logs, with their ids.
+    pub fn children_waiting(&self) -> &BTreeMap<(ThreadId, EntryId), Id> {
+        &self.children
+    }
+
+    /// The entries of the permission requests waiting in subagent
+    /// `thread`'s log, in entry order.
+    pub fn child_waiting(&self, thread: ThreadId) -> impl Iterator<Item = EntryId> + '_ {
+        self.children
+            .keys()
+            .filter(move |(held, _)| *held == thread)
+            .map(|(_, entry)| *entry)
+    }
+
+    /// Answers the permission request shown as `entry` in subagent
+    /// `thread`'s log with `option`, or `cancelled` with none; `None` when
+    /// it isn't waiting.
+    pub fn answer_child_permission(
+        &mut self,
+        thread: ThreadId,
+        entry: EntryId,
+        option: Option<&str>,
+    ) -> Option<Vec<u8>> {
+        let id = self.children.remove(&(thread, entry))?;
+        Some(self.dialect.encode(Request::PermissionAnswer { id: &id, option }))
+    }
+
+    /// Every permission request waiting in a subagent's log, answered
+    /// cancelled: its thread and entry, and the answer's bytes. A cancel
+    /// during a turn and the agent's end both take them
+    /// (`agents-air-background-work`, decision 8).
+    pub fn cancel_children(&mut self) -> Vec<(ThreadId, EntryId, Vec<u8>)> {
+        let held = std::mem::take(&mut self.children);
+        held.into_iter()
+            .map(|((thread, entry), id)| {
+                let answer = self.dialect.encode(Request::PermissionAnswer { id: &id, option: None });
+                (thread, entry, answer)
+            })
+            .collect()
+    }
+
+    /// The agent's `$/cancel_request` for a permission request waiting in
+    /// a subagent's log: its thread and entry, and its cancelled answer's
+    /// bytes; `None` when none has that id.
+    pub fn withdraw_child(&mut self, id: &Id) -> Option<(ThreadId, EntryId, Vec<u8>)> {
+        let key = self
+            .children
+            .iter()
+            .find_map(|(key, held)| (held == id).then_some(*key))?;
+        let id = self.children.remove(&key)?;
+        let answer = self.dialect.encode(Request::PermissionAnswer { id: &id, option: None });
+        Some((key.0, key.1, answer))
     }
 
     /// Takes the waiting request shown as `entry` when it is of kind `ask`.
@@ -765,7 +877,7 @@ mod tests {
             text(&rpc.initialize("0.3.0")),
             earlier.replace(
                 r#"{"auth":{"terminal":true}}"#,
-                r#"{"auth":{"terminal":true},"session":{"configOptions":{"boolean":{}},"compaction":{},"promptSuggestions":{},"cursors":{}},"plan":{},"elicitation":{"form":{}},"_meta":{"jetbrains":{"air":{"version":1,"capabilities":["diffPatch","sessionFailure","recommendedValue","loadReplayEnd","planContentDelta","sessionIndex","sessionRewind"]}}}}"#
+                r#"{"auth":{"terminal":true},"session":{"configOptions":{"boolean":{}},"compaction":{},"promptSuggestions":{},"cursors":{}},"plan":{},"elicitation":{"form":{}},"_meta":{"jetbrains":{"air":{"version":1,"capabilities":["diffPatch","sessionFailure","recommendedValue","loadReplayEnd","planContentDelta","sessionIndex","sessionRewind","asyncTasks","nativeSubagentSessions","backgroundSubagents"]}}}}"#
             )
         );
         assert_eq!(
@@ -774,7 +886,8 @@ mod tests {
              \"clientCapabilities\":{\"auth\":{\"terminal\":true},\
              \"session\":{\"configOptions\":{\"boolean\":{}},\"compaction\":{},\"promptSuggestions\":{},\"cursors\":{}},\"plan\":{},\"elicitation\":{\"form\":{}},\
              \"_meta\":{\"jetbrains\":{\"air\":{\"version\":1,\
-             \"capabilities\":[\"diffPatch\",\"sessionFailure\",\"recommendedValue\",\"loadReplayEnd\",\"planContentDelta\",\"sessionIndex\",\"sessionRewind\"]}}}},\
+             \"capabilities\":[\"diffPatch\",\"sessionFailure\",\"recommendedValue\",\"loadReplayEnd\",\"planContentDelta\",\"sessionIndex\",\"sessionRewind\",\
+             \"asyncTasks\",\"nativeSubagentSessions\",\"backgroundSubagents\"]}}}},\
              \"clientInfo\":{\"name\":\"brindle\",\"version\":\"1.2.3\"}}}\n"
         );
         let value: Value = serde_json::from_str(text(&Rpc::new().initialize("1.2.3"))).unwrap_or_default();
@@ -783,7 +896,7 @@ mod tests {
 
     #[test]
     fn a_set_names_its_key_and_value_and_awaits_its_answer_out_of_the_checkpoint() {
-        let mut rpc = Rpc::from_parts(9, BTreeMap::new(), BTreeMap::new())
+        let mut rpc = Rpc::from_parts(9, BTreeMap::new(), BTreeMap::new(), BTreeMap::new())
             .unwrap_or_else(|e| panic!("{e:?}"));
         let choice = OptionValue::Choice {
             value: "plan".into(),
@@ -818,7 +931,7 @@ mod tests {
     #[test]
     fn a_rename_is_set_title_awaited_until_answered_or_forgotten() {
         let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap_or_default();
-        let mut rpc = Rpc::from_parts(4, BTreeMap::new(), BTreeMap::new())
+        let mut rpc = Rpc::from_parts(4, BTreeMap::new(), BTreeMap::new(), BTreeMap::new())
             .unwrap_or_else(|e| panic!("{e:?}"));
         assert!(!rpc.renaming());
         assert_eq!(
@@ -844,7 +957,7 @@ mod tests {
     #[test]
     fn a_close_is_session_close_awaited_until_answered() {
         let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap_or_default();
-        let mut rpc = Rpc::from_parts(7, BTreeMap::new(), BTreeMap::new())
+        let mut rpc = Rpc::from_parts(7, BTreeMap::new(), BTreeMap::new(), BTreeMap::new())
             .unwrap_or_else(|e| panic!("{e:?}"));
         assert_eq!(
             text(&rpc.close_session("sess-\"old\"")),
@@ -856,7 +969,7 @@ mod tests {
 
     #[test]
     fn authenticate_names_the_method_and_awaits_its_answer() {
-        let mut rpc = Rpc::from_parts(5, BTreeMap::new(), BTreeMap::new())
+        let mut rpc = Rpc::from_parts(5, BTreeMap::new(), BTreeMap::new(), BTreeMap::new())
             .unwrap_or_else(|e| panic!("{e:?}"));
         assert_eq!(
             text(&rpc.authenticate("oauth-personal")),
@@ -908,7 +1021,7 @@ mod tests {
 
     #[test]
     fn resume_and_load_name_the_conversation_its_directory_and_no_mcp_servers() {
-        let mut rpc = Rpc::from_parts(7, BTreeMap::new(), BTreeMap::new())
+        let mut rpc = Rpc::from_parts(7, BTreeMap::new(), BTreeMap::new(), BTreeMap::new())
             .unwrap_or_else(|e| panic!("{e:?}"));
         assert_eq!(
             text(&rpc.resume("sess-1", "/home/u/src", &[], Suggestions::On)),
@@ -940,7 +1053,7 @@ mod tests {
         };
         let session = params["sessionId"].as_str().unwrap_or_default();
         let prompt = params["prompt"][0]["text"].as_str().unwrap_or_default();
-        let mut rpc = Rpc::from_parts(4, BTreeMap::new(), BTreeMap::new())
+        let mut rpc = Rpc::from_parts(4, BTreeMap::new(), BTreeMap::new(), BTreeMap::new())
             .unwrap_or_else(|e| panic!("{e:?}"));
         assert_eq!(text(&say(&mut rpc, session, prompt)), want);
     }
@@ -1237,15 +1350,23 @@ mod tests {
         rpc.initialize("0.3.0");
         assert_eq!(rpc.hold(EntryId(1), Id::number(0), Ask::Permission), Ok(()));
         assert_eq!(rpc.hold(EntryId(2), Id::number(1), Ask::Question), Ok(()));
+        assert_eq!(rpc.hold_child(ThreadId(1), EntryId(1), Id::number(2)), Ok(()));
         let rebuilt = Rpc::from_parts(
             rpc.next_id(),
             rpc.outgoing().clone(),
             rpc.waiting().clone(),
+            rpc.children_waiting().clone(),
         );
         assert_eq!(rebuilt, Ok(rpc.clone()));
         assert_eq!(
-            Rpc::from_parts(1, rpc.outgoing().clone(), BTreeMap::new()),
+            Rpc::from_parts(1, rpc.outgoing().clone(), BTreeMap::new(), BTreeMap::new()),
             Err(BadParts::IdNotBelowNext)
+        );
+        // A subagent's waiting requests count within the same bound.
+        let children = (0..16).map(|n| ((ThreadId(1), EntryId(n + 1)), Id::number(n))).collect();
+        assert_eq!(
+            Rpc::from_parts(2, BTreeMap::new(), rpc.waiting().clone(), children),
+            Err(BadParts::TooManyPending)
         );
         let many = (0..17)
             .map(|n| {
@@ -1254,7 +1375,7 @@ mod tests {
             })
             .collect();
         assert_eq!(
-            Rpc::from_parts(2, BTreeMap::new(), many),
+            Rpc::from_parts(2, BTreeMap::new(), many, BTreeMap::new()),
             Err(BadParts::TooManyPending)
         );
     }

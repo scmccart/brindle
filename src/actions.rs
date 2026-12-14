@@ -145,6 +145,22 @@ actions!(
         /// Sets the session's mode to the choice after the current one,
         /// wrapping.
         AgentNextMode,
+        /// Shows the main conversation in place of a subagent's (OpenSpec
+        /// change `agents-air-background-work`, decision 13).
+        AgentBackToMain,
+        /// Shows the next subagent in the order they started, the first
+        /// from the main conversation; stays put at the last.
+        AgentNextSubagent,
+        /// Shows the previous subagent, the newest from the main
+        /// conversation; stays put at the first.
+        AgentPreviousSubagent,
+        /// Lists the background tasks the agent can stop, each stopping
+        /// its task (decision 10). Nothing stops all background work.
+        AgentStopTask,
+        /// Pauses, resumes or clears the agent's goal (decision 12).
+        AgentPauseGoal,
+        AgentResumeGoal,
+        AgentClearGoal,
         /// Lists an agent profile's earlier conversations in the pane's
         /// directory, asking which profile when the config has several.
         AgentContinueConversation,
@@ -277,6 +293,13 @@ const ACTIONS: &[(&str, Option<&str>, ActionBuilder)] = &[
     ("agent_rewind", Some("Rewind Agent Conversation…"), || Box::new(AgentRewind)),
     ("agent_fork", Some("Fork Agent Conversation…"), || Box::new(AgentFork)),
     ("agent_next_mode", Some("Next Agent Mode"), || Box::new(AgentNextMode)),
+    ("agent_back_to_main", Some("Back to Main Conversation"), || Box::new(AgentBackToMain)),
+    ("agent_next_subagent", Some("Next Subagent"), || Box::new(AgentNextSubagent)),
+    ("agent_previous_subagent", Some("Previous Subagent"), || Box::new(AgentPreviousSubagent)),
+    ("agent_stop_task", Some("Stop Background Task…"), || Box::new(AgentStopTask)),
+    ("agent_pause_goal", Some("Pause Agent Goal"), || Box::new(AgentPauseGoal)),
+    ("agent_resume_goal", Some("Resume Agent Goal"), || Box::new(AgentResumeGoal)),
+    ("agent_clear_goal", Some("Clear Agent Goal"), || Box::new(AgentClearGoal)),
     ("agent_attach_file", Some("Attach File…"), || Box::new(AgentAttachFile)),
     ("agent_clear_attachments", Some("Clear Attachments"), || Box::new(AgentClearAttachments)),
     ("agent_paste_image", Some("Paste Image"), || Box::new(AgentPasteImage)),
@@ -436,6 +459,17 @@ pub struct PaletteFacts {
     /// listed only then.
     pub agent_rewind: bool,
     pub agent_fork: bool,
+    /// The active agent zone shows a subagent, holds a subagent, has a
+    /// task it can stop, and has a goal that takes each action (OpenSpec
+    /// change `agents-air-background-work`, decisions 10, 12 and 13): Back
+    /// to Main Conversation, Next and Previous Subagent, Stop Background
+    /// Task…, and Pause, Resume and Clear Agent Goal are listed only then.
+    pub agent_back: bool,
+    pub agent_subagents: bool,
+    pub agent_stop_task: bool,
+    pub agent_pause_goal: bool,
+    pub agent_resume_goal: bool,
+    pub agent_clear_goal: bool,
 }
 
 /// The kind of profile a split command asks for, or `None` for any other
@@ -521,6 +555,15 @@ pub fn palette_lists(action: &dyn Action, facts: PaletteFacts) -> bool {
         None if action.partial_eq(&ToggleAgentPlan) || action.partial_eq(&AgentDismissPlan) => facts.agent_plans,
         None if action.partial_eq(&AgentRewind) => facts.agent_rewind,
         None if action.partial_eq(&AgentFork) => facts.agent_fork,
+        // Background work (OpenSpec change `agents-air-background-work`).
+        None if action.partial_eq(&AgentBackToMain) => facts.agent_back,
+        None if action.partial_eq(&AgentNextSubagent) || action.partial_eq(&AgentPreviousSubagent) => {
+            facts.agent_subagents
+        }
+        None if action.partial_eq(&AgentStopTask) => facts.agent_stop_task,
+        None if action.partial_eq(&AgentPauseGoal) => facts.agent_pause_goal,
+        None if action.partial_eq(&AgentResumeGoal) => facts.agent_resume_goal,
+        None if action.partial_eq(&AgentClearGoal) => facts.agent_clear_goal,
         None => true,
     };
     kind_listed
@@ -826,6 +869,82 @@ mod tests {
             agent_plans: true,
             agent_rewind: true,
             agent_fork: true,
+            agent_back: true,
+            agent_subagents: true,
+            agent_stop_task: true,
+            agent_pause_goal: true,
+            agent_resume_goal: true,
+            agent_clear_goal: true,
+        }
+    }
+
+    /// `agents-air-background-work` 6.3: each background-work command only
+    /// while it applies, never in a terminal zone; no Stop All Background
+    /// Work, and no default keys.
+    #[test]
+    fn the_background_work_commands_are_listed_only_while_they_apply() {
+        use std::any::TypeId;
+        let ours = [
+            TypeId::of::<AgentBackToMain>(),
+            TypeId::of::<AgentNextSubagent>(),
+            TypeId::of::<AgentPreviousSubagent>(),
+            TypeId::of::<AgentStopTask>(),
+            TypeId::of::<AgentPauseGoal>(),
+            TypeId::of::<AgentResumeGoal>(),
+            TypeId::of::<AgentClearGoal>(),
+        ];
+        let listed = |facts: PaletteFacts| -> Vec<&'static str> {
+            palette_commands()
+                .into_iter()
+                .filter(|(_, a)| palette_lists(&**a, facts))
+                .filter(|(_, a)| ours.contains(&a.as_any().type_id()))
+                .map(|(l, _)| l)
+                .collect()
+        };
+        let all = both_kinds(PaletteZone::Agent);
+        assert_eq!(
+            listed(all),
+            [
+                "Back to Main Conversation",
+                "Next Subagent",
+                "Previous Subagent",
+                "Stop Background Task…",
+                "Pause Agent Goal",
+                "Resume Agent Goal",
+                "Clear Agent Goal",
+            ]
+        );
+        let none = PaletteFacts {
+            agent_back: false,
+            agent_subagents: false,
+            agent_stop_task: false,
+            agent_pause_goal: false,
+            agent_resume_goal: false,
+            agent_clear_goal: false,
+            ..all
+        };
+        assert!(listed(none).is_empty());
+        assert_eq!(listed(PaletteFacts { agent_back: true, ..none }), ["Back to Main Conversation"]);
+        assert_eq!(listed(PaletteFacts { agent_subagents: true, ..none }), ["Next Subagent", "Previous Subagent"]);
+        assert_eq!(listed(PaletteFacts { agent_stop_task: true, ..none }), ["Stop Background Task…"]);
+        assert_eq!(
+            listed(PaletteFacts { agent_pause_goal: true, agent_clear_goal: true, ..none }),
+            ["Pause Agent Goal", "Clear Agent Goal"]
+        );
+        assert_eq!(listed(PaletteFacts { agent_resume_goal: true, ..none }), ["Resume Agent Goal"]);
+        let labels: Vec<&str> = palette_commands().into_iter().map(|(l, _)| l).collect();
+        assert!(!labels.iter().any(|l| l.starts_with("Stop All")), "{labels:?}");
+        let keys = default_bindings();
+        for action in [
+            &AgentBackToMain as &dyn Action,
+            &AgentNextSubagent,
+            &AgentPreviousSubagent,
+            &AgentStopTask,
+            &AgentPauseGoal,
+            &AgentResumeGoal,
+            &AgentClearGoal,
+        ] {
+            assert!(!keys.iter().any(|b| b.action().partial_eq(action)), "{} has no default key", action.name());
         }
     }
 

@@ -47,6 +47,13 @@
 //!   ([`Core::client_agent_fetch`]), refused as
 //!   [`policy::agent_fetch_refusal`] says. A fetch reads the core's log,
 //!   so it is answered whatever the agent's phase.
+//! - **Subagent threads** (OpenSpec change `agents-air-background-work`,
+//!   decision 14): the attached client's `AGENT_WATCH` of a thread is
+//!   answered with that thread's newest page ([`Core::client_agent_watch`]),
+//!   after which a step's events of the thread ([`Output::threads`]) go to
+//!   that connection alone, before the step's main events; the watch is the
+//!   connection's, memory only, and ends at its detach or the session's next
+//!   replay. A thread's fetch reads its own log.
 //! - **Adopting:** the holder's checkpoint is kept until its tail comes;
 //!   then [`checkpoint::adopt`] rebuilds the session and the tail is fed
 //!   as stdout. A session that exited while no core ran gets its exit once
@@ -112,7 +119,7 @@ use brindle_remote_protocol::serde_json;
 use brindle_remote_protocol::{RequestId, SessionId};
 use brindle_term_core::directory::normal_dir;
 use brindle_transcript::{
-    Activity, AgentState, Continuation, Conversation, EntryId, Event, Fetched,
+    Activity, AgentState, Continuation, Conversation, EntryId, Event, Fetched, GoalAction, ThreadId,
 };
 
 use super::agent_files::{Reads, files_homes};
@@ -123,7 +130,7 @@ use super::{Core, log};
 use crate::acp::checkpoint;
 use crate::acp::lines::Partial;
 use crate::acp::reduce::{
-    self, AgentSession, Command, Input, ListAnswer, Managed, Output, Refused, Settled, Store,
+    self, AgentSession, Command, Input, ListAnswer, Managed, Output, Refused, Settled, Store, ThreadGone,
 };
 use crate::server::event_loop::{EventLoop, Token};
 use crate::server::fault;
@@ -171,6 +178,10 @@ pub(super) struct Agent {
     /// The events applied since its last checkpoint, which a segment
     /// carries; none kept for an `unstorable` session.
     unsaved: Vec<Event>,
+    /// The subagents' events since its last checkpoint, by thread, which
+    /// a segment carries as `unsaved` (`agents-air-background-work`,
+    /// decision 14).
+    unsaved_threads: Vec<(ThreadId, Event)>,
     /// An `AGENT_RESTART` taken while its agent needed a login
     /// (`agents-login` decision 8): the agent is hung up, and its exit
     /// starts this restart. Any other hang-up drops it, and so does an exit
@@ -192,6 +203,12 @@ pub(super) struct Agent {
     /// that connection alone. Memory only, as a client's request ids are its
     /// connection's: after a core restart the asking connection is gone.
     asked: Vec<(RequestId, Token)>,
+    /// The subagent thread the attached connection watches, and that
+    /// connection (OpenSpec change `agents-air-background-work`, decision
+    /// 14): the thread's live events go to it alone, and only while it
+    /// still has the session. Memory only, as a watch is its connection's:
+    /// a core restart or a reattach drops it, and the client watches again.
+    watch: Option<(Token, ThreadId)>,
 }
 
 /// An `AGENT_RESTART` waiting for its agent's exit, and the directory the
@@ -260,6 +277,7 @@ impl Agent {
     pub(super) fn forget_stored(&mut self) {
         self.stored = Stored::Unknown;
         self.unsaved.clear();
+        self.unsaved_threads.clear();
     }
 
     /// Whether its agent ended and its conversation can be continued
@@ -306,11 +324,20 @@ impl Agent {
             unstorable: false,
             stored: Stored::Unknown,
             unsaved: Vec::new(),
+            unsaved_threads: Vec::new(),
             login_restart: None,
             clear_restart: None,
             reads: Reads::default(),
             asked: Vec::new(),
+            watch: None,
         }
+    }
+
+    /// Drops the attached connection's watch (`agents-air-background-work`,
+    /// decision 14): its client left, or another connection took the
+    /// session.
+    pub(super) fn unwatch(&mut self) {
+        self.watch = None;
     }
 
     /// This agent's own files read from where its environment `env` says
@@ -452,15 +479,41 @@ impl Agent {
 
     /// The whole entries before `before` within `budget` bytes, as they
     /// stand now ([`brindle_transcript::Transcript::fetch`]). One still
-    /// being adopted has none yet (its client waits for its replay).
-    fn fetch(&self, before: EntryId, budget: usize) -> Fetched {
-        match &self.acp {
-            Acp::Adopting { .. } => Fetched {
+    /// being adopted has none yet (its client waits for its replay). A
+    /// subagent `thread`'s are its own log's (`agents-air-background-work`,
+    /// decision 14), or why it has none.
+    fn fetch(&self, thread: Option<ThreadId>, before: EntryId, budget: usize) -> Result<Fetched, ThreadGone> {
+        match (&self.acp, thread) {
+            (Acp::Adopting { .. }, None) => Ok(Fetched {
                 events: Vec::new(),
                 more: false,
-            },
-            Acp::Running(acp) => acp.transcript().fetch(before, budget),
+            }),
+            (Acp::Adopting { .. }, Some(_)) => Err(ThreadGone::Unknown),
+            (Acp::Running(acp), None) => Ok(acp.transcript().fetch(before, budget)),
+            (Acp::Running(acp), Some(thread)) => acp.thread_log(thread).map(|log| log.fetch(before, budget)),
         }
+    }
+
+    /// The events that rebuild the newest page of subagent `thread`'s log
+    /// within `budget` bytes of entries, as [`Agent::replay`] gives the
+    /// main log's, and whether kept entries precede it: a watch's answer
+    /// (`agents-air-background-work`, decision 14). One still being adopted
+    /// knows no thread yet.
+    fn thread_page(&self, thread: ThreadId, budget: usize) -> Result<(Vec<Event>, bool), ThreadGone> {
+        match &self.acp {
+            Acp::Adopting { .. } => Err(ThreadGone::Unknown),
+            Acp::Running(acp) => {
+                let log = acp.thread_log(thread)?;
+                let events = log.page(budget);
+                let more = events.iter().any(|event| matches!(event, Event::Window { .. }));
+                Ok((events, more))
+            }
+        }
+    }
+
+    /// The thread the attached connection `client` watches, if any.
+    fn watched_by(&self, client: Token) -> Option<ThreadId> {
+        self.watch.filter(|&(watcher, _)| watcher == client).map(|(_, thread)| thread)
     }
 }
 
@@ -581,6 +634,7 @@ fn marked(input: &Input<'_>, marker: Option<&[u8]>) -> bool {
             | Command::Resend
             | Command::Cancel
             | Command::Answer { .. }
+            | Command::AnswerSubagent { .. }
             | Command::Login { .. }
             | Command::List { .. }
             | Command::Choose { .. }
@@ -591,6 +645,8 @@ fn marked(input: &Input<'_>, marker: Option<&[u8]>) -> bool {
             | Command::Fork { .. }
             | Command::Archive { .. }
             | Command::Rename { .. }
+            | Command::StopTask { .. }
+            | Command::Goal { .. }
             | Command::Retry { .. }
             | Command::Clear
             | Command::Reply { .. },
@@ -621,14 +677,43 @@ impl AgentCommand {
         }
     }
 
+    /// `AGENT_PERMISSION`: an answer to a request in the main log, or with
+    /// a `thread` in that subagent's log, whose entry ids are its own
+    /// (OpenSpec change `agents-air-background-work`, decision 3).
     pub(super) fn answer(answer: client::AgentPermission) -> Self {
+        let entry = EntryId(answer.entry);
+        let option = answer.option;
         Self {
             req: Some(answer.req),
             session: answer.session,
-            command: Command::Answer {
-                entry: EntryId(answer.entry),
-                option: answer.option,
+            command: match answer.thread {
+                None => Command::Answer { entry, option },
+                Some(thread) => Command::AnswerSubagent { thread: ThreadId(thread), entry, option },
             },
+        }
+    }
+
+    /// `AGENT_STOP_TASK` (`agents-air-background-work`, decision 8):
+    /// answered once the agent answers.
+    pub(super) fn stop_task(stop: client::AgentStopTask) -> Self {
+        Self {
+            req: Some(stop.req),
+            session: stop.session,
+            command: Command::StopTask { req: stop.req, task: stop.task },
+        }
+    }
+
+    /// `AGENT_GOAL` (decision 12): answered once the agent answers.
+    pub(super) fn goal(goal: client::AgentGoal) -> Self {
+        let action = match goal.action {
+            client::GoalAction::Pause => GoalAction::Pause,
+            client::GoalAction::Resume => GoalAction::Resume,
+            client::GoalAction::Clear => GoalAction::Clear,
+        };
+        Self {
+            req: Some(goal.req),
+            session: goal.session,
+            command: Command::Goal { req: goal.req, action },
         }
     }
 
@@ -1053,10 +1138,13 @@ impl<L: EventLoop> Core<L> {
             Command::Rewind { req, .. }
             | Command::Fork { req, .. }
             | Command::Archive { req, .. }
-            | Command::Rename { req, .. } => Some(*req),
+            | Command::Rename { req, .. }
+            | Command::StopTask { req, .. }
+            | Command::Goal { req, .. } => Some(*req),
             Command::Prompt { .. }
             | Command::Cancel
             | Command::Answer { .. }
+            | Command::AnswerSubagent { .. }
             | Command::Unqueue
             | Command::Resend
             | Command::Login { .. }
@@ -1118,25 +1206,61 @@ impl<L: EventLoop> Core<L> {
             session: id,
             before,
             max_bytes,
+            thread,
         } = fetch;
+        if !self.fetchable(client, id, req) {
+            return;
+        }
+        let budget = policy::page_budget(Some(max_bytes));
+        // A thread's entries are its own log's (`agents-air-background-work`,
+        // decision 14).
+        let Some(fetched) = self
+            .sessions
+            .get_mut(&id)
+            .and_then(|session| session.agent())
+            .map(|agent| agent.fetch(thread.map(ThreadId), EntryId(before), budget))
+        else {
+            return;
+        };
+        match fetched {
+            Ok(Fetched { events, more }) => self.send_page(client, id, req, thread, &events, more),
+            Err(gone) => {
+                let refusal = policy::ThreadRefusal { session: id, thread: thread.unwrap_or_default(), gone };
+                self.send_client(client, error(Some(req), Some(id), refusal.to_string()));
+            }
+        }
+    }
+
+    /// Whether `client` may fetch from or watch session `id`, as
+    /// [`policy::agent_fetch_refusal`] says; the `ERROR` for `req` sent
+    /// when it may not.
+    fn fetchable(&mut self, client: Token, id: SessionId, req: RequestId) -> bool {
         let view = self.sessions.get(&id).map(|session| FetchView {
             kind: session.kind(),
             attached_here: session.ownership.client() == Some(client),
             replay_pending: session.pending_replay.is_some(),
         });
-        if let Some(refusal) = policy::agent_fetch_refusal(id, view) {
-            return self.send_client(client, error(Some(req), Some(id), refusal.to_string()));
+        match policy::agent_fetch_refusal(id, view) {
+            None => true,
+            Some(refusal) => {
+                self.send_client(client, error(Some(req), Some(id), refusal.to_string()));
+                false
+            }
         }
-        let budget = policy::page_budget(Some(max_bytes));
-        let Some(Fetched { events, more }) = self
-            .sessions
-            .get_mut(&id)
-            .and_then(|session| session.agent())
-            .map(|agent| agent.fetch(EntryId(before), budget))
-        else {
-            return;
-        };
-        let frames = encoded_events(&events).and_then(|events| client::page_frames(req, id, &events, more));
+    }
+
+    /// Sends `events` of session `id`'s `thread` (or main) to `client` as
+    /// the `AGENT_PAGE` frames answering `req`, the last saying `more`.
+    fn send_page(
+        &mut self,
+        client: Token,
+        id: SessionId,
+        req: RequestId,
+        thread: Option<u32>,
+        events: &[Event],
+        more: bool,
+    ) {
+        let frames = encoded_events(events).and_then(|events| client::page_frames(req, id, thread, &events, more));
         match frames {
             Ok(frames) => {
                 for frame in &frames {
@@ -1147,6 +1271,39 @@ impl<L: EventLoop> Core<L> {
                 log!("session {id}: can't send a page of its log: {failure}");
                 let message = format!("the terminal server couldn't send the page: {failure}");
                 self.send_client(client, error(Some(req), Some(id), message));
+            }
+        }
+    }
+
+    /// `AGENT_WATCH` from `client` (OpenSpec change
+    /// `agents-air-background-work`, decision 14): with a `thread`, its
+    /// newest page as `AGENT_PAGE` frames, after which the thread's live
+    /// events go to this connection as `TRANSCRIPT`s with the thread,
+    /// replacing the watch it had; with none, the watch ends and `OK`
+    /// answers. Refused as a fetch is ([`policy::agent_fetch_refusal`]),
+    /// and for a thread with no log ([`policy::ThreadRefusal`]), which
+    /// leaves the watch it had. Nothing is stepped: a watch reads the
+    /// core's logs.
+    pub(super) fn client_agent_watch(&mut self, client: Token, watch: client::AgentWatch) {
+        let client::AgentWatch { req, session: id, thread } = watch;
+        if !self.fetchable(client, id, req) {
+            return;
+        }
+        let Some(agent) = self.sessions.get_mut(&id).and_then(|session| session.agent()) else {
+            return;
+        };
+        let Some(thread) = thread else {
+            agent.unwatch();
+            return self.send_client(client, ToClient::Ok(client::Request { req }));
+        };
+        match agent.thread_page(ThreadId(thread), policy::page_budget(None)) {
+            Ok((events, more)) => {
+                agent.watch = Some((client, ThreadId(thread)));
+                self.send_page(client, id, req, Some(thread), &events, more);
+            }
+            Err(gone) => {
+                let refusal = policy::ThreadRefusal { session: id, thread, gone };
+                self.send_client(client, error(Some(req), Some(id), refusal.to_string()));
             }
         }
     }
@@ -1257,6 +1414,10 @@ impl<L: EventLoop> Core<L> {
     ) -> Option<Result<(), Refused>> {
         let Output {
             events,
+            // A subagent's events go only to the connection that watches
+            // its thread (`agents-air-background-work`, decision 14), and
+            // the checkpoint keeps them all.
+            threads,
             stdin,
             reply,
             checkpoint,
@@ -1299,13 +1460,34 @@ impl<L: EventLoop> Core<L> {
         let sent = client
             .filter(|_| !events.is_empty())
             .map(|client| (client, encoded_events(&events)));
+        // The watched thread's events, to its watcher while it has the
+        // session; a watch whose thread has no log any more (dropped, or
+        // forgotten by a clear) ends, as its client goes back to main.
+        if let Some((_, thread)) = agent.watch
+            && let Acp::Running(acp) = &agent.acp
+            && acp.thread_log(thread).is_err()
+        {
+            agent.unwatch();
+        }
+        let thread_sent = client.and_then(|client| {
+            let thread = agent.watched_by(client)?;
+            let watched: Vec<Event> =
+                threads.iter().filter(|(of, _)| *of == thread).map(|(_, event)| event.clone()).collect();
+            (!watched.is_empty()).then(|| (client, thread, encoded_events(&watched)))
+        });
         if !agent.unstorable && delivered {
             agent.unsaved.extend(events);
+            agent.unsaved_threads.extend(threads);
         }
         let since = match &agent.acp {
             Acp::Running(acp) => acp.lines().covers().saturating_sub(agent.checkpointed),
             Acp::Adopting { .. } => 0,
         };
+        // A step's thread events before its main ones, so a subagent's
+        // record (its end, say) follows what it said in the same step.
+        if let Some((client, thread, events)) = thread_sent {
+            self.send_thread_transcript(client, id, thread, events);
+        }
         if let Some((client, events)) = sent {
             self.send_transcript(client, id, events);
         }
@@ -1376,7 +1558,30 @@ impl<L: EventLoop> Core<L> {
     /// leaves `TRANSCRIPT_ENVELOPE` of the frame for the batch. The events
     /// come encoded once ([`encoded_events`]), and are packed as they are.
     pub(super) fn send_transcript(&mut self, client: Token, id: SessionId, events: io::Result<Vec<JsonObject>>) {
-        match events.and_then(|events| client::transcript_frames(id, &events)) {
+        self.send_frames_of(client, id, None, events);
+    }
+
+    /// [`Core::send_transcript`] for subagent `thread`'s events, each
+    /// frame carrying the thread (`agents-air-background-work`, decision
+    /// 14).
+    fn send_thread_transcript(
+        &mut self,
+        client: Token,
+        id: SessionId,
+        thread: ThreadId,
+        events: io::Result<Vec<JsonObject>>,
+    ) {
+        self.send_frames_of(client, id, Some(thread.0), events);
+    }
+
+    fn send_frames_of(
+        &mut self,
+        client: Token,
+        id: SessionId,
+        thread: Option<u32>,
+        events: io::Result<Vec<JsonObject>>,
+    ) {
+        match events.and_then(|events| client::transcript_frames(id, thread, &events)) {
             Ok(frames) => {
                 for frame in &frames {
                     self.send_client_frame(client, frame);
@@ -1424,18 +1629,22 @@ impl<L: EventLoop> Core<L> {
         if agent.unstorable {
             return;
         }
+        // A subagent log's trim, as the main log's, makes the next
+        // checkpoint whole, so what is stored shrinks with it.
         let trimmed = agent
             .unsaved
             .iter()
+            .chain(agent.unsaved_threads.iter().map(|(_, event)| event))
             .any(|event| matches!(event, Event::Trimmed { .. }));
         // The events since the last checkpoint are the segment's, moved;
         // a whole checkpoint has them in its log.
         let unsaved = std::mem::take(&mut agent.unsaved);
+        let threads = std::mem::take(&mut agent.unsaved_threads);
         let segment = match &agent.stored {
             Stored::Known { written, .. }
                 if policy::agent_appendable(&agent.stored, at, trimmed, adoption) =>
             {
-                checkpoint::encode_segment(acp, unsaved, agent.stored.next_seq(), written).ok()
+                checkpoint::encode_segment(acp, unsaved, threads, agent.stored.next_seq(), written).ok()
             }
             Stored::Known { .. } | Stored::Unknown => None,
         };
@@ -1480,6 +1689,7 @@ impl<L: EventLoop> Core<L> {
                 log!("session {id}: {too_large}; failing its ACP handling");
                 agent.unstorable = true;
                 agent.unsaved = Vec::new();
+                agent.unsaved_threads = Vec::new();
                 self.agent_step(
                     id,
                     Input::Fault {

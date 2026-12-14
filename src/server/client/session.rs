@@ -452,6 +452,37 @@ impl Session {
         self.running(|running| Ok(running.offers_manage())).unwrap_or(false)
     }
 
+    /// Watches subagent conversation `thread`, or stops with `None`
+    /// (`AGENT_WATCH`): its page reaches the sink before the reply, then
+    /// its live events.
+    pub fn watch(&self, thread: Option<u32>) -> Result<RequestId, NotSent> {
+        self.running(|running| running.watch(thread))
+    }
+
+    /// Asks the agent to stop background task `task` (`AGENT_STOP_TASK`),
+    /// as [`Session::watch`].
+    pub fn stop_task(&self, task: &str) -> Result<RequestId, NotSent> {
+        self.running(|running| running.stop_task(task))
+    }
+
+    /// Asks the agent to pause, resume or clear its goal (`AGENT_GOAL`), as
+    /// [`Session::watch`].
+    pub fn goal(&self, action: brindle_remote_protocol::client::GoalAction) -> Result<RequestId, NotSent> {
+        self.running(|running| running.goal(action))
+    }
+
+    /// Answers the permission request in entry `entry` of subagent
+    /// `thread`'s conversation, as [`Session::watch`].
+    pub fn answer_in(&self, thread: u32, entry: u64, option: Option<String>) -> Result<RequestId, NotSent> {
+        self.running(|running| running.answer_in(thread, entry, option))
+    }
+
+    /// Fetches subagent `thread`'s entries before `before` within
+    /// `max_bytes`, as [`Session::watch`].
+    pub fn fetch_in(&self, thread: u32, before: u64, max_bytes: u32) -> Result<RequestId, NotSent> {
+        self.running(|running| running.fetch_in(thread, before, max_bytes))
+    }
+
     /// Rewinds the conversation to before user entry `entry`
     /// (`AGENT_REWIND`), as [`Session::clear`].
     pub fn rewind(&self, entry: u64) -> Result<RequestId, NotSent> {
@@ -821,6 +852,7 @@ mod tests {
                 clear: false,
                 usage: false,
                 manage: false,
+                background: false,
             };
             ToClient::Welcome(welcome).encode().unwrap().write_to(&mut stream).unwrap();
             while let Ok(frame) = Frame::read_from(&mut stream) {
@@ -876,6 +908,7 @@ mod tests {
                 clear: false,
                 usage: false,
                 manage: false,
+                background: false,
             };
             send(&mut stream, ToClient::Welcome(welcome));
             while let Ok(frame) = Frame::read_from(&mut stream) {
@@ -1029,6 +1062,7 @@ mod tests {
                     clear: false,
                     usage: false,
                     manage: false,
+                    background: false,
                 };
                 send(stream, ToClient::Welcome(welcome));
             };
@@ -1740,11 +1774,11 @@ mod tests {
 
     fn transcript(stream: &mut Stream, events: &[Event]) {
         let events = events.iter().map(Event::to_value).collect();
-        send(stream, ToClient::Transcript(client::Transcript { session: AGENT, events }));
+        send(stream, ToClient::Transcript(client::Transcript { session: AGENT, thread: None, events }));
     }
 
     fn values(stream: &mut Stream, events: Vec<serde_json::Value>) {
-        send(stream, ToClient::Transcript(client::Transcript { session: AGENT, events }));
+        send(stream, ToClient::Transcript(client::Transcript { session: AGENT, thread: None, events }));
     }
 
     fn ok(stream: &mut Stream, req: RequestId) {
@@ -2463,7 +2497,7 @@ mod tests {
         };
         assert_eq!(shows(&mut agent.feed, "the answer", answered), [reply(answer)]);
         let sent = settled(&agent.connection, &agent.core);
-        let permission = client::AgentPermission { req: answer, session: AGENT, entry, option: Some("allow-once".into()) };
+        let permission = client::AgentPermission { req: answer, session: AGENT, entry, option: Some("allow-once".into()), thread: None };
         assert_eq!(sent.last(), Some(&ToCore::AgentPermission(permission)));
     }
 
@@ -2739,7 +2773,7 @@ mod tests {
                 assert_eq!((fetch.session, fetch.before, fetch.max_bytes), (AGENT, 3, 1024));
                 let frame = |events: Vec<Event>, last| {
                     let events = events.iter().map(Event::to_value).collect();
-                    ToClient::AgentPage(client::AgentPage { req: fetch.req, session: AGENT, events, last })
+                    ToClient::AgentPage(client::AgentPage { req: fetch.req, session: AGENT, thread: None, events, last })
                 };
                 send(stream, frame(vec![added(1, "one")], None));
                 send(stream, frame(vec![added(2, "two")], Some(client::PageEnd { more: false })));

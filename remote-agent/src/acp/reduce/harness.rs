@@ -19,6 +19,8 @@ pub(super) struct Agent {
     pub(super) sent: Vec<Value>,
     /// The emit guard's limit, `MAX_EVENT` unless a test lowers it.
     pub(super) event_limit: usize,
+    /// Each subagent's log as its watcher folds it.
+    pub(super) threads: std::collections::BTreeMap<brindle_transcript::ThreadId, Transcript>,
 }
 
 impl Agent {
@@ -34,6 +36,7 @@ impl Agent {
             events: Vec::new(),
             sent: Vec::new(),
             event_limit: MAX_EVENT,
+            threads: std::collections::BTreeMap::new(),
         }
     }
 
@@ -69,6 +72,35 @@ impl Agent {
                 .unwrap_or_else(|e| panic!("{event:?}: {e}"));
         }
         assert_eq!(self.client, self.s.transcript, "the client's fold differs");
+        // Each subagent's log as a watcher folds it from its events
+        // (`agents-air-background-work`, decision 3), and its waiting
+        // requests are the ones awaited.
+        for (thread, event) in &out.threads {
+            assert_eq!(Event::from_value(&event.to_value()).as_ref(), Ok(event));
+            self.threads
+                .entry(*thread)
+                .or_default()
+                .apply(event)
+                .unwrap_or_else(|e| panic!("thread {thread}: {event:?}: {e}"));
+        }
+        for announced in self.s.children.sessions.values() {
+            if let Some(log) = &announced.log {
+                let watched = self.threads.get(&announced.thread).cloned().unwrap_or_default();
+                assert_eq!(watched, log.transcript, "thread {}'s fold differs", announced.thread);
+                assert_eq!(
+                    log.book.tools,
+                    tool_index(&log.transcript, log.book.tool_epoch),
+                    "thread {}'s tool book isn't its log's tool entries",
+                    announced.thread
+                );
+                assert_eq!(
+                    pending_permissions(&log.transcript),
+                    self.s.rpc.child_waiting(announced.thread).collect::<Vec<_>>(),
+                    "thread {}'s pending permission requests aren't the ones awaited",
+                    announced.thread
+                );
+            }
+        }
         assert_eq!(
             self.s.process.book.tools,
             tool_index(&self.s.transcript, self.s.process.book.tool_epoch),
@@ -89,7 +121,9 @@ impl Agent {
             Phase::Restarting { .. } | Phase::Refused | Phase::Broken | Phase::Exited | Phase::Lost
         ) {
             assert!(
-                self.s.rpc.waiting().is_empty() && self.s.rpc.listing().is_none(),
+                self.s.rpc.waiting().is_empty()
+                    && self.s.rpc.children_waiting().is_empty()
+                    && self.s.rpc.listing().is_none(),
                 "a process the session is done with has requests out: {:?}",
                 self.s.rpc
             );
@@ -305,6 +339,11 @@ pub(super) fn shape(events: &[Event]) -> Vec<String> {
             Event::Compacted { .. } => "compacted".into(),
             Event::Suggested { text: Some(_) } => "suggested".into(),
             Event::Suggested { text: None } => "suggestion cleared".into(),
+            Event::Child { .. } => "child".into(),
+            Event::Task { .. } => "task".into(),
+            Event::TaskRemoved { .. } => "task removed".into(),
+            Event::Goal { goal: Some(_) } => "goal".into(),
+            Event::Goal { goal: None } => "goal cleared".into(),
         })
         .collect()
 }

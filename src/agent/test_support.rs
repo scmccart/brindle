@@ -16,7 +16,7 @@ use crate::agent::model::{ChatModel, NotSent};
 use crate::agent::shared::AgentShared;
 use crate::agent::sink::Sink;
 use crate::agent::spawn::{AgentRestartRequest, AgentSpawnRequest};
-use crate::agent::transcript::{AgentState, Entry, EntryId, Event};
+use crate::agent::transcript::{AgentState, Entry, EntryId, Event, GoalAction};
 use crate::agent::{Agent, Connect, Requests};
 use crate::config::{Config, ConfigReport, Profile};
 use crate::server::{AgentStart, Host};
@@ -114,6 +114,19 @@ pub enum Call {
     Archive(String, bool),
     /// `AGENT_RENAME` of a listed conversation.
     Rename(String, String),
+    /// `AGENT_WATCH` of a subagent thread, or its end (OpenSpec change
+    /// `agents-air-background-work`).
+    Watch(Option<u32>),
+    /// `AGENT_STOP_TASK` of a background task.
+    StopTask(String),
+    /// `AGENT_GOAL` with its action.
+    Goal(GoalAction),
+    /// `AGENT_PERMISSION` naming a subagent thread: the thread, the entry
+    /// and the option.
+    AnswerIn(u32, u64, Option<String>),
+    /// `AGENT_FETCH` naming a subagent thread: the thread, the entry before
+    /// which, and the bytes.
+    FetchIn(u32, u64, u32),
 }
 
 pub type Calls = Rc<RefCell<Vec<Call>>>;
@@ -267,6 +280,26 @@ impl Requests for FakeRequests {
 
     fn offers_manage(&self) -> bool {
         self.manages.get()
+    }
+
+    fn watch(&self, thread: Option<u32>) -> Result<RequestId, NotSent> {
+        self.record(Call::Watch(thread))
+    }
+
+    fn stop_task(&self, task: &str) -> Result<RequestId, NotSent> {
+        self.record(Call::StopTask(task.to_string()))
+    }
+
+    fn goal(&self, action: GoalAction) -> Result<RequestId, NotSent> {
+        self.record(Call::Goal(action))
+    }
+
+    fn answer_in(&self, thread: u32, entry: u64, option: Option<String>) -> Result<RequestId, NotSent> {
+        self.record(Call::AnswerIn(thread, entry, option))
+    }
+
+    fn fetch_in(&self, thread: u32, before: u64, max_bytes: u32) -> Result<RequestId, NotSent> {
+        self.record(Call::FetchIn(thread, before, max_bytes))
     }
 }
 
