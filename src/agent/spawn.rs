@@ -15,7 +15,7 @@ use crate::agent_options::RememberedValue;
 use crate::config::{Config, OptionSetting, Profile, ProfileKind};
 use crate::server::Host;
 pub use crate::server::agent::{AgentRestartRequest, AgentSpawnRequest, Keeping};
-use brindle_remote_protocol::client::{AgentConversation, MAX_STARTING_OPTIONS, StartingOption};
+use brindle_remote_protocol::client::{AgentConversation, KeptOption, MAX_STARTING_OPTIONS, StartingOption};
 use brindle_term_core::directory::normal_dir;
 use brindle_term_core::shell_integration::PathStyle;
 
@@ -42,13 +42,19 @@ pub enum OpenedBy {
 /// conversation's directory, which ACP ties it to (the server runs it
 /// there whatever `cwd` says), written in its host's `style`
 /// ([`normal_dir`], OpenSpec change `directory-normalization`). A
-/// continued conversation keeps the values it has, so it sends no
-/// starting values.
-pub fn continuing(request: AgentSpawnRequest, conversation: &Conversation, style: PathStyle) -> AgentSpawnRequest {
+/// continued conversation sends no starting values: it brings `kept`, the
+/// values it last had in this Brindle (OpenSpec change
+/// `agents-option-restore-fresh`), which the server sets back.
+pub fn continuing(
+    request: AgentSpawnRequest,
+    conversation: &Conversation,
+    style: PathStyle,
+    kept: Vec<KeptOption>,
+) -> AgentSpawnRequest {
     let cwd = normal_dir(&conversation.cwd, style);
     AgentSpawnRequest {
         cwd: Some(cwd.clone()),
-        conversation: Some(AgentConversation { id: conversation.id.clone(), cwd, kept: Vec::new() }),
+        conversation: Some(AgentConversation { id: conversation.id.clone(), cwd, kept }),
         options: Vec::new(),
         ..request
     }
@@ -371,7 +377,7 @@ mod tests {
     fn a_continued_conversations_directory_is_written_in_its_hosts_normal_form() {
         let start = request(&agent(""), &Host::Local, None, &OpenedBy::Window);
         let written = Conversation { cwd: "C:/x".into(), ..conversation() };
-        let continuing = continuing(start, &written, PathStyle::Windows);
+        let continuing = continuing(start, &written, PathStyle::Windows, Vec::new());
         assert_eq!(continuing.cwd.as_deref(), Some(r"C:\x"));
         assert_eq!(continuing.conversation.map(|conversation| conversation.cwd).as_deref(), Some(r"C:\x"));
     }
@@ -435,9 +441,17 @@ mod tests {
         let profile = agent("cwd = \"/srv\"\n");
         let start = request(&profile, &Host::Local, None, &OpenedBy::Window);
         assert_eq!(start.conversation, None, "a new zone's start continues nothing");
-        let continuing = continuing(start.clone(), &conversation(), PathStyle::Posix);
+        // It brings the values the conversation last had here
+        // (`agents-option-restore-fresh`).
+        let kept = vec![KeptOption {
+            id: "model".into(),
+            name: "Model".into(),
+            value: brindle_remote_protocol::client::OptionValue::Choice { value: "sonnet".into() },
+            shown: "Sonnet".into(),
+        }];
+        let continuing = continuing(start.clone(), &conversation(), PathStyle::Posix, kept.clone());
         assert_eq!(continuing.cwd.as_deref(), Some("/home/u/src"));
-        assert_eq!(continuing.conversation, Some(AgentConversation { id: "sess-1".into(), cwd: "/home/u/src".into(), kept: Vec::new() }));
+        assert_eq!(continuing.conversation, Some(AgentConversation { id: "sess-1".into(), cwd: "/home/u/src".into(), kept }));
         assert_eq!((continuing.command, continuing.args, continuing.env), (start.command, start.args, start.env));
     }
 
@@ -452,7 +466,7 @@ mod tests {
         let choosing = start.clone().choosing();
         assert_eq!(choosing.start, Some(brindle_remote_protocol::client::SpawnStart::Choose));
         assert_eq!((choosing.cwd.as_deref(), choosing.conversation.as_ref()), (Some("/srv"), None));
-        let listed = choosing.continuing_listed("s7", "/home/u/api");
+        let listed = choosing.continuing_listed("s7", "/home/u/api", Vec::new());
         assert_eq!(listed.start, None, "a continue never also chooses");
         assert_eq!(listed.cwd.as_deref(), Some("/home/u/api"));
         assert_eq!(listed.conversation, Some(AgentConversation { id: "s7".into(), cwd: "/home/u/api".into(), kept: Vec::new() }));
@@ -475,8 +489,8 @@ mod tests {
         ];
         assert_eq!(start.options, expected);
         assert_eq!(start.clone().choosing().options, expected);
-        assert!(continuing(start.clone(), &conversation(), PathStyle::Posix).options.is_empty());
-        assert!(start.clone().choosing().continuing_listed("s7", "/home/u/api").options.is_empty());
+        assert!(continuing(start.clone(), &conversation(), PathStyle::Posix, Vec::new()).options.is_empty());
+        assert!(start.clone().choosing().continuing_listed("s7", "/home/u/api", Vec::new()).options.is_empty());
         assert!(request(&agent(""), &Host::Local, None, &OpenedBy::Window).options.is_empty());
     }
 

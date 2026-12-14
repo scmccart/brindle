@@ -9,15 +9,24 @@
 //! zone, the workspace) reads and writes the file, holds the values as a
 //! global and decides when to record.
 //!
-//! The file is shared across Brindle versions and with later changes
-//! (`agents-option-restore-fresh`'s `[[conversations]]`): every top-level
-//! item other than `version` and `profiles` is kept as read and written
-//! back unchanged (`process R15`), which is why the file is read with
-//! `toml_edit`, keeping its text, rather than into a struct.
+//! It also keeps, per host and conversation, the option values each
+//! conversation Brindle showed last had while its agent was ready
+//! (OpenSpec change `agents-option-restore-fresh`, decision 6), in
+//! `[[conversations]]`, which a continue into a new session brings.
+//!
+//! The file is shared across Brindle versions: every top-level item other
+//! than `version`, `profiles` and `conversations` is kept as read and
+//! written back unchanged (`process R15`), which is why the file is read
+//! with `toml_edit`, keeping its text, rather than into a struct. A Brindle
+//! that knows only `profiles` keeps `conversations` the same way.
 
+use brindle_remote_protocol::client::{KeptOption, MAX_KEPT_NAME, MAX_STARTING_TEXT, OptionValue};
+use serde::{Deserialize, Serialize};
 use toml_edit::{ArrayOfTables, DocumentMut, InlineTable, Item, Table, Value};
 
 use crate::config::{OptionSetting, check_option_entry};
+use crate::server::Host;
+use crate::session::RecordedRemote;
 
 /// The file's format version; a later one is left alone
 /// ([`AgentOptionsLoad::Newer`]). A new top-level table needs no bump: only
@@ -29,6 +38,61 @@ pub const MAX_VALUES: usize = brindle_remote_protocol::client::MAX_STARTING_OPTI
 pub const MAX_PROFILES: usize = 64;
 /// The file's name, beside `session.toml`.
 pub const FILE_NAME: &str = "agent-options.toml";
+/// How many conversations' values are kept, the least recently changed
+/// dropped past it.
+pub const MAX_CONVERSATIONS: usize = 128;
+/// The longest conversation id kept, in bytes (as an option id).
+const MAX_CONVERSATION_ID: usize = MAX_STARTING_TEXT;
+
+/// One conversation's values: its host, the agent's id for it, and the
+/// values, in the agent's order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ConversationEntry {
+    host: Host,
+    id: String,
+    values: Vec<KeptOption>,
+}
+
+/// A conversation's entry as the file writes it: `remote` as
+/// `recent-dirs.toml` writes a host, left out for this machine.
+#[derive(Serialize, Deserialize)]
+struct WrittenConversation {
+    id: String,
+    values: Vec<KeptOption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    remote: Option<RecordedRemote>,
+}
+
+/// The entries under one key, to read and write them with `toml`.
+#[derive(Serialize, Deserialize)]
+struct Written {
+    entry: Vec<WrittenConversation>,
+}
+
+/// Whether `kept` is a value a continue may bring: the protocol's bounds
+/// (the server's own check refuses anything past them).
+fn bringable(kept: &KeptOption) -> bool {
+    let value = match &kept.value {
+        OptionValue::Choice { value } => Some(value.as_str()),
+        OptionValue::Toggle { .. } => None,
+    };
+    !kept.id.is_empty()
+        && kept.id.len() <= MAX_STARTING_TEXT
+        && value.is_none_or(|value| value.len() <= MAX_STARTING_TEXT)
+        && kept.name.len() <= MAX_KEPT_NAME
+        && kept.shown.len() <= MAX_KEPT_NAME
+        && [kept.id.as_str(), kept.name.as_str(), kept.shown.as_str()]
+            .into_iter()
+            .chain(value)
+            .all(|text| !text.chars().any(char::is_control))
+}
+
+/// `values` within the bounds: the bringable ones, at most [`MAX_VALUES`].
+fn bounded(values: Vec<KeptOption>) -> Vec<KeptOption> {
+    let mut values: Vec<KeptOption> = values.into_iter().filter(bringable).collect();
+    values.truncate(MAX_VALUES);
+    values
+}
 
 /// One remembered value: the key a profile's `options` would write for the
 /// option, and the value, checked as a profile's entry is
@@ -60,20 +124,24 @@ struct ProfileValues {
 pub struct Remembered {
     /// Most recently written profile first.
     profiles: Vec<ProfileValues>,
-    /// The file as read, whose items other than `version` and `profiles`
-    /// are written back as they are.
+    /// Most recently changed conversation first.
+    conversations: Vec<ConversationEntry>,
+    /// The file as read, whose items other than `version`, `profiles` and
+    /// `conversations` are written back as they are.
     document: DocumentMut,
 }
 
 impl Default for Remembered {
     fn default() -> Self {
-        Self { profiles: Vec::new(), document: DocumentMut::new() }
+        Self { profiles: Vec::new(), conversations: Vec::new(), document: DocumentMut::new() }
     }
 }
 
 impl PartialEq for Remembered {
     fn eq(&self, other: &Self) -> bool {
-        self.profiles == other.profiles && self.document.to_string() == other.document.to_string()
+        self.profiles == other.profiles
+            && self.conversations == other.conversations
+            && self.document.to_string() == other.document.to_string()
     }
 }
 
@@ -81,7 +149,7 @@ impl PartialEq for Remembered {
 #[derive(Debug, Clone, PartialEq)]
 pub enum AgentOptionsLoad {
     /// The values, with an entry that didn't read left out.
-    Read(Remembered),
+    Read(Box<Remembered>),
     /// Text that isn't an agent options file.
     Bad(String),
     /// A file of a later version: left unread and never written over.
@@ -153,6 +221,38 @@ impl Remembered {
         self.profiles.iter().position(|entry| entry.name.eq_ignore_ascii_case(profile))
     }
 
+    /// Conversation `id` on `host` had `values` while its agent was ready
+    /// (`agents-option-restore-fresh`, decision 6): they replace its
+    /// entry's, which goes first, the least recently changed dropped past
+    /// [`MAX_CONVERSATIONS`]. Values past the protocol's bounds are left
+    /// out; with none left, or the same values, nothing changes. True when
+    /// anything changed, so it is worth saving.
+    pub fn record_conversation(&mut self, host: &Host, id: &str, values: Vec<KeptOption>) -> bool {
+        let values = bounded(values);
+        if id.is_empty() || id.len() > MAX_CONVERSATION_ID || values.is_empty() {
+            return false;
+        }
+        let at = self.conversations.iter().position(|entry| entry.host == *host && entry.id == id);
+        if let Some(at) = at {
+            if self.conversations[at].values == values {
+                return false;
+            }
+            self.conversations.remove(at);
+        }
+        self.conversations.insert(0, ConversationEntry { host: host.clone(), id: id.to_string(), values });
+        self.conversations.truncate(MAX_CONVERSATIONS);
+        true
+    }
+
+    /// The values conversation `id` on `host` last had, in the agent's
+    /// order; none for a conversation this Brindle never showed.
+    pub fn for_conversation(&self, host: &Host, id: &str) -> &[KeptOption] {
+        self.conversations
+            .iter()
+            .find(|entry| entry.host == *host && entry.id == id)
+            .map_or(&[], |entry| entry.values.as_slice())
+    }
+
     /// Reads the file's text. A profile without a name, a second profile
     /// of one name (ASCII case ignored), and a value that isn't text or
     /// `true`/`false` or that the entry check refuses are left out, the
@@ -173,15 +273,15 @@ impl Remembered {
             Some(None) => return AgentOptionsLoad::Bad("the format version isn't a number".into()),
             None => return AgentOptionsLoad::Bad("no format version".into()),
         }
-        let mut read = Remembered { profiles: Vec::new(), document: document.clone() };
+        let mut read = Remembered { profiles: Vec::new(), conversations: Vec::new(), document: document.clone() };
         let tables = match document.get("profiles") {
-            None => return AgentOptionsLoad::Read(read),
+            None => None,
             Some(item) => match item.as_array_of_tables() {
-                Some(tables) => tables,
+                Some(tables) => Some(tables),
                 None => return AgentOptionsLoad::Bad("profiles isn't a list of tables".into()),
             },
         };
-        for table in tables.iter() {
+        for table in tables.iter().flat_map(|tables| tables.iter()) {
             let Some(name) = table.get("name").and_then(Item::as_str).filter(|name| !name.is_empty()) else {
                 continue;
             };
@@ -208,7 +308,19 @@ impl Remembered {
             }
         }
         read.profiles.truncate(MAX_PROFILES);
-        AgentOptionsLoad::Read(read)
+        // Conversations' values (`agents-option-restore-fresh`): an entry
+        // whose host or values don't read is left out, and so is a table
+        // that isn't a list of tables, which the next write replaces.
+        let conversations = document.get("conversations").and_then(Item::as_array_of_tables);
+        for table in conversations.iter().flat_map(|tables| tables.iter()) {
+            let Some(entry) = read_conversation(table) else { continue };
+            if read.conversations.iter().any(|known| known.host == entry.host && known.id == entry.id) {
+                continue;
+            }
+            read.conversations.push(entry);
+        }
+        read.conversations.truncate(MAX_CONVERSATIONS);
+        AgentOptionsLoad::Read(Box::new(read))
     }
 
     /// The file's text: the document as read, with `version` and
@@ -235,8 +347,83 @@ impl Remembered {
             tables.push(table);
         }
         document.insert("profiles", Item::ArrayOfTables(tables));
+        match conversations_item(&self.conversations) {
+            Some(item) => {
+                document.insert("conversations", item);
+            }
+            None => {
+                document.remove("conversations");
+            }
+        }
         document.to_string()
     }
+}
+
+/// One `[[conversations]]` table read, or `None` when its host, id or
+/// values don't read.
+fn read_conversation(table: &Table) -> Option<ConversationEntry> {
+    // Read through `toml`, as the entry alone in a document of its own.
+    let mut tables = ArrayOfTables::new();
+    tables.push(table.clone());
+    let mut document = DocumentMut::new();
+    document.insert("entry", Item::ArrayOfTables(tables));
+    let written: Written = toml::from_str(&document.to_string()).ok()?;
+    let entry = written.entry.into_iter().next()?;
+    let host = match entry.remote {
+        None => Host::Local,
+        Some(RecordedRemote::Target(target)) => Host::Remote(target),
+        Some(RecordedRemote::Unread) => return None,
+    };
+    let readable = !entry.id.is_empty()
+        && entry.id.len() <= MAX_CONVERSATION_ID
+        && !entry.values.is_empty()
+        && entry.values.iter().all(bringable);
+    if !readable {
+        return None;
+    }
+    let mut values = entry.values;
+    values.truncate(MAX_VALUES);
+    Some(ConversationEntry { host, id: entry.id, values })
+}
+
+/// The `[[conversations]]` tables of `entries`, in their order; `None`
+/// when there are none, or (never, as every value is a string, a bool or
+/// a table of them) when they can't be written.
+fn conversations_item(entries: &[ConversationEntry]) -> Option<Item> {
+    if entries.is_empty() {
+        return None;
+    }
+    let written = Written {
+        entry: entries
+            .iter()
+            .map(|entry| WrittenConversation {
+                id: entry.id.clone(),
+                values: entry.values.clone(),
+                remote: entry.host.target().cloned().map(RecordedRemote::Target),
+            })
+            .collect(),
+    };
+    let text = toml::to_string(&written).ok()?;
+    let document: DocumentMut = text.parse().ok()?;
+    let mut item = document.get("entry").cloned()?;
+    // Each value, and the remote, on one line of its entry.
+    if let Some(tables) = item.as_array_of_tables_mut() {
+        for table in tables.iter_mut() {
+            table.decor_mut().set_prefix("\n");
+            for key in ["values", "remote"] {
+                if let Some(inner) = table.get_mut(key) {
+                    inner.make_value();
+                    if let Some(value) = inner.as_value_mut() {
+                        value.decor_mut().set_prefix(" ");
+                    }
+                }
+                if let Some(mut written) = table.key_mut(key) {
+                    written.leaf_decor_mut().set_suffix(" ");
+                }
+            }
+        }
+    }
+    Some(item)
 }
 
 #[cfg(test)]
@@ -253,7 +440,7 @@ mod tests {
 
     fn read(text: &str) -> Remembered {
         match Remembered::parse(text) {
-            AgentOptionsLoad::Read(read) => read,
+            AgentOptionsLoad::Read(read) => *read,
             other => panic!("not read: {other:?}"),
         }
     }
@@ -345,14 +532,14 @@ mod tests {
     /// they were read (`process R15`).
     #[test]
     fn unknown_tables_are_kept_byte_for_byte_through_a_write() {
-        let conversations = "[[conversations]]\n# kept\nid = \"s1\"  \noptions = {mode=\"plan\"}\n";
+        let later = "[[later]]\n# kept\nid = \"s1\"  \noptions = {mode=\"plan\"}\n";
         let file = format!(
-            "version = 1\nnote = 'left'\n\n[[profiles]]\nname = \"Claude\"\noptions = {{ model = \"opus\" }}\n\n{conversations}"
+            "version = 1\nnote = 'left'\n\n[[profiles]]\nname = \"Claude\"\noptions = {{ model = \"opus\" }}\n\n{later}"
         );
         let mut remembered = read(&file);
         remembered.remember("Claude", text("mode", "plan"));
         let written = remembered.to_text();
-        assert!(written.contains(conversations), "{written}");
+        assert!(written.contains(later), "{written}");
         assert!(written.contains("note = 'left'\n"), "{written}");
         assert!(written.contains("options = { model = \"opus\", mode = \"plan\" }"), "{written}");
         assert_eq!(read(&written).to_text(), written);
@@ -370,7 +557,10 @@ mod tests {
         assert_eq!(bad("version = \"1\"\n"), "the format version isn't a number");
         assert_eq!(bad("version = 0\n"), "unknown format version 0 (this Brindle reads 1)");
         assert_eq!(bad("version = 1\nprofiles = 3\n"), "profiles isn't a list of tables");
-        assert_eq!(read("version = 1\n"), Remembered { profiles: Vec::new(), document: "version = 1\n".parse().unwrap() });
+        assert_eq!(
+            read("version = 1\n"),
+            Remembered { profiles: Vec::new(), conversations: Vec::new(), document: "version = 1\n".parse().unwrap() }
+        );
     }
 
     #[test]
@@ -399,5 +589,118 @@ mod tests {
         assert_eq!(remembered.for_profile("Claude").len(), MAX_VALUES);
         assert_eq!(remembered.for_profile("Claude")[0].key, "k2", "the most recent kept");
         assert_eq!(remembered.profiles.len(), MAX_PROFILES);
+    }
+
+    // --- conversations' values (agents-option-restore-fresh) ------------
+
+    fn kept(id: &str, value: &str, shown: &str) -> KeptOption {
+        KeptOption { id: id.into(), name: id.to_uppercase(), value: OptionValue::Choice { value: value.into() }, shown: shown.into() }
+    }
+
+    fn fast(on: bool) -> KeptOption {
+        KeptOption { id: "fast".into(), name: "Fast mode".into(), value: OptionValue::Toggle { on }, shown: if on { "on" } else { "off" }.into() }
+    }
+
+    fn ssh(host: &str) -> Host {
+        Host::Remote(crate::config::RemoteTarget::Ssh {
+            host: host.into(),
+            user: None,
+            port: None,
+            identity_file: None,
+            ssh_args: Vec::new(),
+            connect_at_launch: false,
+            attachments_dir: None,
+        })
+    }
+
+    #[test]
+    fn a_conversations_values_are_kept_per_host_and_id_most_recent_first() {
+        let mut remembered = Remembered::default();
+        assert!(remembered.record_conversation(&Host::Local, "s1", vec![kept("model", "sonnet", "Sonnet")]));
+        assert!(remembered.record_conversation(&ssh("a8"), "s1", vec![kept("model", "opus", "Opus")]));
+        assert_eq!(remembered.for_conversation(&Host::Local, "s1"), [kept("model", "sonnet", "Sonnet")]);
+        assert_eq!(remembered.for_conversation(&ssh("a8"), "s1"), [kept("model", "opus", "Opus")]);
+        assert!(remembered.for_conversation(&Host::Local, "s2").is_empty(), "never shown here");
+        assert!(!remembered.record_conversation(&Host::Local, "s1", vec![kept("model", "sonnet", "Sonnet")]), "the same values");
+        assert!(remembered.record_conversation(&Host::Local, "s1", vec![kept("model", "opus", "Opus"), fast(true)]));
+        assert_eq!(remembered.for_conversation(&Host::Local, "s1"), [kept("model", "opus", "Opus"), fast(true)]);
+        assert!(!remembered.record_conversation(&Host::Local, "s1", Vec::new()), "none: the record stands");
+        assert!(!remembered.record_conversation(&Host::Local, "", vec![fast(true)]));
+        assert_eq!(remembered.for_profile("Claude"), [], "profiles apart");
+    }
+
+    #[test]
+    fn the_least_recently_changed_conversations_go_and_each_keeps_its_bound() {
+        let mut remembered = Remembered::default();
+        for n in 0..MAX_CONVERSATIONS {
+            remembered.record_conversation(&Host::Local, &format!("s{n}"), vec![fast(true)]);
+        }
+        // An unchanged record isn't a change: s0 is still the oldest.
+        assert!(!remembered.record_conversation(&Host::Local, "s0", vec![fast(true)]));
+        assert!(remembered.record_conversation(&Host::Local, "new", vec![fast(false)]));
+        assert!(remembered.for_conversation(&Host::Local, "s0").is_empty(), "the 129th pushed the oldest out");
+        assert_eq!(remembered.for_conversation(&Host::Local, "s1"), [fast(true)]);
+        assert_eq!(remembered.conversations.len(), MAX_CONVERSATIONS);
+        // At most 32 values, and none past the protocol's bounds.
+        let many: Vec<KeptOption> = (0..MAX_VALUES + 2).map(|n| kept(&format!("o{n}"), "v", "V")).collect();
+        remembered.record_conversation(&Host::Local, "many", many);
+        assert_eq!(remembered.for_conversation(&Host::Local, "many").len(), MAX_VALUES);
+        let bad = vec![kept("", "v", "V"), kept("mo\nde", "v", "V"), kept("model", &"x".repeat(2000), "X"), fast(true)];
+        remembered.record_conversation(&Host::Local, "bad", bad);
+        assert_eq!(remembered.for_conversation(&Host::Local, "bad"), [fast(true)]);
+    }
+
+    #[test]
+    fn conversations_round_trip_through_the_file_beside_the_profiles() {
+        let mut remembered = Remembered::default();
+        remembered.remember("Claude", text("model", "opus"));
+        remembered.record_conversation(&Host::Local, "s1", vec![kept("model", "sonnet", "Sonnet"), fast(false)]);
+        remembered.record_conversation(&ssh("a8"), "s2", vec![kept("mode", "plan", "Plan")]);
+        let written = remembered.to_text();
+        assert!(written.starts_with("version = 1\n\n[[profiles]]\nname = \"Claude\"\n"), "{written}");
+        assert!(written.contains("[[conversations]]\nid = \"s2\"\n"), "{written}");
+        let again = read(&written);
+        assert_eq!((&again.profiles, &again.conversations), (&remembered.profiles, &remembered.conversations));
+        assert!(written.contains("\n\n[[conversations]]\nid = \"s1\"\nvalues = [{ id = \"model\", "), "one line a value list: {written}");
+        assert_eq!(again.for_conversation(&Host::Local, "s1"), [kept("model", "sonnet", "Sonnet"), fast(false)]);
+        assert_eq!(again.for_conversation(&ssh("a8"), "s2"), [kept("mode", "plan", "Plan")]);
+        assert_eq!(again.to_text(), written);
+        // A profile's write keeps the conversations, and a conversation's
+        // the profiles.
+        let mut profile_write = read(&written);
+        profile_write.remember("Codex", text("mode", "auto"));
+        assert_eq!(read(&profile_write.to_text()).for_conversation(&ssh("a8"), "s2").len(), 1);
+        let mut conversation_write = read(&written);
+        conversation_write.record_conversation(&Host::Local, "s3", vec![fast(true)]);
+        assert_eq!(read(&conversation_write.to_text()).for_profile("Claude"), [text("model", "opus")]);
+        // None kept, no table.
+        assert!(!Remembered::default().to_text().contains("conversations"));
+    }
+
+    #[test]
+    fn a_conversation_entry_that_cant_be_read_is_left_out() {
+        let value = "values = [{ id = \"model\", name = \"Model\", value = { kind = \"choice\", value = \"sonnet\" }, shown = \"Sonnet\" }]";
+        let file = format!(
+            "version = 1\n\n\
+             [[conversations]]\nid = \"good\"\n{value}\n\n\
+             [[conversations]]\n{value}\n\n\
+             [[conversations]]\nid = \"unknown-remote\"\n{value}\nremote = {{ type = \"carrier-pigeon\" }}\n\n\
+             [[conversations]]\nid = \"bad-kind\"\nvalues = [{{ id = \"m\", name = \"M\", value = {{ kind = \"slider\" }}, shown = \"S\" }}]\n\n\
+             [[conversations]]\nid = \"control\"\nvalues = [{{ id = \"m\\n\", name = \"M\", value = {{ kind = \"toggle\", on = true }}, shown = \"on\" }}]\n\n\
+             [[conversations]]\nid = \"empty\"\nvalues = []\n\n\
+             [[conversations]]\nid = \"good\"\nvalues = [{{ id = \"fast\", name = \"F\", value = {{ kind = \"toggle\", on = true }}, shown = \"on\" }}]\n"
+        );
+        let remembered = read(&file);
+        assert_eq!(remembered.conversations.len(), 1, "{:?}", remembered.conversations);
+        assert_eq!(remembered.for_conversation(&Host::Local, "good"), [KeptOption {
+            id: "model".into(),
+            name: "Model".into(),
+            value: OptionValue::Choice { value: "sonnet".into() },
+            shown: "Sonnet".into(),
+        }]);
+        // A table that isn't a list of tables is left out too, the rest read.
+        let odd = read("version = 1\nconversations = 3\n\n[[profiles]]\nname = \"Claude\"\noptions = { model = \"opus\" }\n");
+        assert_eq!(odd.for_profile("Claude"), [text("model", "opus")]);
+        assert!(odd.conversations.is_empty());
     }
 }

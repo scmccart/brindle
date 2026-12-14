@@ -78,8 +78,15 @@ pub enum NewAgent {
     /// or not at all ([`Agent::spawn_in`]).
     Chosen { profile: Profile, host: Host, dir: PathBuf, remembered: Vec<RememberedValue> },
     /// The listed conversation `conversation` continued in a new session
-    /// ([`Agent::spawn_continuing`]).
-    Continuing { profile: Profile, host: Host, cwd: Option<PathBuf>, conversation: String },
+    /// ([`Agent::spawn_continuing`]), bringing `kept`, the values it last
+    /// had in this Brindle (OpenSpec change `agents-option-restore-fresh`).
+    Continuing {
+        profile: Profile,
+        host: Host,
+        cwd: Option<PathBuf>,
+        conversation: String,
+        kept: Vec<brindle_remote_protocol::client::KeptOption>,
+    },
 }
 
 /// What a new terminal zone was asked to start: [`Terminal::spawn`]'s
@@ -112,8 +119,8 @@ impl Starts {
                 NewAgent::Chosen { profile, host, dir, remembered } => {
                     cx.new(|cx| Agent::spawn_in(&profile, &host, dir, &remembered, cx))
                 }
-                NewAgent::Continuing { profile, host, cwd, conversation } => {
-                    cx.new(|cx| Agent::spawn_continuing(&profile, &host, cwd, &conversation, cx))
+                NewAgent::Continuing { profile, host, cwd, conversation, kept } => {
+                    cx.new(|cx| Agent::spawn_continuing(&profile, &host, cwd, &conversation, kept, cx))
                 }
             },
             #[cfg(test)]

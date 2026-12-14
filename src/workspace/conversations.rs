@@ -608,7 +608,10 @@ impl Workspace {
                 chooser
             }
             None => {
-                let request = NewAgent::Continuing { profile: profile.clone(), host: host.clone(), cwd: dir, conversation: id };
+                // It brings the values it last had here
+                // (`agents-option-restore-fresh`, decision 3).
+                let kept = crate::session::AgentOptionsStore::brought(&host, &id, cx);
+                let request = NewAgent::Continuing { profile: profile.clone(), host: host.clone(), cwd: dir, conversation: id, kept };
                 self.starts.agent(request, cx)
             }
         };

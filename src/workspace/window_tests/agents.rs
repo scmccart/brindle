@@ -474,9 +474,9 @@ fn shaped(asked: &NewAgent, request: AgentSpawnRequest) -> (ChatModel, AgentSpaw
         NewAgent::Chosen { dir, .. } => {
             (ChatModel::new(name, None), request.required(dir.to_string_lossy().into_owned()), directory)
         }
-        NewAgent::Continuing { conversation, .. } => {
+        NewAgent::Continuing { conversation, kept, .. } => {
             let dir = request.cwd.clone().unwrap_or_default();
-            (ChatModel::new(name, None), request.continuing_listed(conversation, &dir), directory)
+            (ChatModel::new(name, None), request.continuing_listed(conversation, &dir, kept.clone()), directory)
         }
     }
 }
@@ -4034,4 +4034,95 @@ fn forget_remembered_options_goes_back_to_the_profiles_values() {
     f.new_tab_starts("Fake");
     f.feed(0, &[ready()]);
     assert!(!listed(&mut f), "a profile that doesn't remember");
+}
+
+// ---- a conversation's values (OpenSpec change `agents-option-restore-fresh`) ----
+
+/// A value as the zones of [`mode_and_model`] keep it: the option's name
+/// is its id upper-cased, a choice's its value.
+fn kept_choice(id: &str, value: &str) -> brindle_remote_protocol::client::KeptOption {
+    brindle_remote_protocol::client::KeptOption {
+        id: id.into(),
+        name: id.to_uppercase(),
+        value: brindle_remote_protocol::client::OptionValue::Choice { value: value.into() },
+        shown: value.into(),
+    }
+}
+
+impl FakeAgents {
+    /// What the app keeps for conversation `id` on this machine.
+    fn brought(&mut self, id: &str) -> Vec<brindle_remote_protocol::client::KeptOption> {
+        self.w.cx.update(|_, cx| crate::session::AgentOptionsStore::brought(&Host::Local, id, cx))
+    }
+
+    /// Conversation `id` on this machine had `values`, as an earlier run of
+    /// Brindle recorded them.
+    fn recorded_before(&mut self, id: &str, values: Vec<brindle_remote_protocol::client::KeptOption>) {
+        self.w.cx.update(|_, cx| {
+            gpui::BorrowAppContext::update_global(cx, |store: &mut crate::session::AgentOptionsStore, _| {
+                store.record_conversation(&Host::Local, id, values);
+            })
+        });
+    }
+}
+
+/// `agent-zones`, "A restored tab whose session was lost" and "A value
+/// reported in passing": the conversation's values are recorded while its
+/// agent is ready, a mode reported empty in passing leaves the record, and
+/// a second zone of the conversation (as a restored tab is) whose session
+/// the server lost before its agent was ready brings them in its new
+/// session.
+#[test]
+fn a_lost_sessions_continue_brings_the_values_its_conversation_last_had() {
+    let mut f = FakeAgents::remembering(REMEMBERING);
+    f.new_tab_starts("Fake");
+    assert!(f.brought("sess-1").is_empty(), "nothing before the agent is ready");
+    f.feed(0, &[conversation(None, Continuation::Resume), ready(), mode_and_model("plan", "sonnet")]);
+    let recorded = vec![kept_choice("mode", "plan"), kept_choice("model", "sonnet")];
+    assert_eq!(f.brought("sess-1"), recorded);
+    f.feed(0, &[mode_and_model("", "sonnet")]);
+    assert_eq!(f.brought("sess-1"), recorded, "a mode reported in passing");
+
+    f.new_tab_starts("Fake");
+    f.feed(1, &[conversation(None, Continuation::Resume)]);
+    f.zones.borrow_mut()[1].sink.lost("the terminal server no longer has session 7");
+    f.w.settle_agents();
+    let second = f.zones.borrow()[1].agent.clone();
+    second.update(f.w.cx, |agent, cx| agent.continue_conversation(cx));
+    f.w.settle_agents();
+    let starts = f.zones.borrow()[1].take_starts();
+    let [crate::agent::test_support::Start::Spawn(request)] = starts.as_slice() else { panic!("one new session: {starts:?}") };
+    let conversation = request.conversation.as_ref().expect("a continue");
+    assert_eq!((conversation.id.as_str(), &conversation.kept), ("sess-1", &recorded));
+    assert!(request.options.is_empty(), "a continue sends no starting value");
+}
+
+/// `agent-zones`, "A conversation never shown here": a conversation chosen
+/// in the conversations palette into a new tab brings no values, and one
+/// an earlier run recorded brings its own.
+#[test]
+fn a_palette_choice_brings_only_a_conversation_shown_here() {
+    let open = |f: &mut FakeAgents, title: &str| {
+        f.w.action("agent_conversations");
+        let request = f.last_request(0);
+        f.calls(0);
+        f.list(0, request, &[("c1", "From the command line"), ("c2", "Shown before")]);
+        f.w.send(title);
+        f.w.action("picker_confirm");
+        assert_eq!(f.w.palette_labels(), ["Split Right", "Split Down", "New Tab"], "the zone's agent runs, so it asks where");
+        f.w.send("New Tab");
+        f.w.action("picker_confirm");
+        let asked = f.starts.take_agents();
+        let [NewAgent::Continuing { conversation, kept, .. }] = asked.as_slice() else { panic!("not one continue: {asked:?}") };
+        (conversation.clone(), kept.clone())
+    };
+    let mut f = FakeAgents::linked(REMEMBERING, dirs::home_dir().expect("a home directory"));
+    f.w.launch_profile("Fake");
+    f.starts.take_agents();
+    f.feed(0, &[ready()]);
+    assert_eq!(open(&mut f, "From the command line"), ("c1".to_string(), Vec::new()));
+
+    let before = vec![kept_choice("model", "haiku")];
+    f.recorded_before("c2", before.clone());
+    assert_eq!(open(&mut f, "Shown before"), ("c2".to_string(), before));
 }

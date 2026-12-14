@@ -80,7 +80,7 @@ use crate::agent::transcript::{Conversation, EntryId, GoalAction, ThreadId};
 use crate::config::{Config, Profile, Suggestions};
 use crate::notify::osc::{Notice, Source};
 use crate::agent_options::RememberedValue;
-use brindle_remote_protocol::client::{OptionValue, PromptAttachment, Reply, StartingOption, UploadKind};
+use brindle_remote_protocol::client::{KeptOption, OptionValue, PromptAttachment, Reply, StartingOption, UploadKind};
 use brindle_remote_protocol::{RequestId, SessionId};
 use crate::server::{AgentStart, Host, SessionKey, Unsupported};
 use crate::settings::Settings;
@@ -143,8 +143,10 @@ pub trait Requests {
     /// Ends a choosing agent's wait (`AGENT_CHOOSE`): continues
     /// `conversation`, or starts a new one with `None`; the agent is asked
     /// for predicted prompts as `suggestions` says (`[agent]
-    /// prompt_suggestions`, OpenSpec change `agents-air-extensions`).
-    fn choose(&self, conversation: Option<String>, suggestions: Suggestions) -> Result<RequestId, NotSent>;
+    /// prompt_suggestions`, OpenSpec change `agents-air-extensions`); a
+    /// conversation continued brings its `kept` values (OpenSpec change
+    /// `agents-option-restore-fresh`).
+    fn choose(&self, conversation: Option<String>, suggestions: Suggestions, kept: Vec<KeptOption>) -> Result<RequestId, NotSent>;
     /// Sets the session option whose id is `option` to `value`
     /// (`AGENT_SET_OPTION`, OpenSpec change `agents-commands`): the new
     /// value comes as an `Options` event once the agent answers.
@@ -309,8 +311,8 @@ impl Requests for crate::server::AgentLink {
         crate::server::AgentLink::list(self, cursor, archived)
     }
 
-    fn choose(&self, conversation: Option<String>, suggestions: Suggestions) -> Result<RequestId, NotSent> {
-        crate::server::AgentLink::choose(self, conversation, suggestions)
+    fn choose(&self, conversation: Option<String>, suggestions: Suggestions, kept: Vec<KeptOption>) -> Result<RequestId, NotSent> {
+        crate::server::AgentLink::choose(self, conversation, suggestions, kept)
     }
 
     fn set_option(&self, option: &str, value: OptionValue) -> Result<RequestId, NotSent> {
@@ -673,8 +675,16 @@ impl Agent {
     /// Starts an agent of `profile` on `host` in `cwd` continuing the listed
     /// conversation `id` there (a conversation chosen from a list another
     /// zone's agent gave, decision 5): `SPAWN_AGENT` with the conversation,
-    /// as a continue in a new session.
-    pub fn spawn_continuing(profile: &Profile, host: &Host, cwd: Option<PathBuf>, id: &str, cx: &mut Context<Self>) -> Self {
+    /// as a continue in a new session, bringing `kept`
+    /// (`agents-option-restore-fresh`).
+    pub fn spawn_continuing(
+        profile: &Profile,
+        host: &Host,
+        cwd: Option<PathBuf>,
+        id: &str,
+        kept: Vec<KeptOption>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let home = dirs::home_dir();
         let directory = spawn::directory(profile, host, cwd.clone(), &OpenedBy::Window, home.as_deref(), LOCAL_PATH_STYLE);
         let model = ChatModel::new(profile.name.clone(), None);
@@ -683,7 +693,7 @@ impl Agent {
             // The spawn's own directory when this machine can't say it (the
             // home directory on another host).
             let dir = dir.or_else(|| request.cwd.clone()).unwrap_or_default();
-            request.continuing_listed(&id, &dir)
+            request.continuing_listed(&id, &dir, kept)
         };
         let starting = Starting { remembered: &[], launch: &[] };
         let mut agent = Self::spawned(model, profile, host, cwd, OpenedBy::Window, starting, shape, cx);
@@ -965,7 +975,8 @@ impl Agent {
         let conversation = conversation.clone();
         let style = self.host.path_style(LOCAL_PATH_STYLE);
         let directory = spawn::normal_path(PathBuf::from(&conversation.cwd), style);
-        let shape = move |request| spawn::continuing(request, &conversation, style);
+        let kept = self.brought(&conversation.id, cx);
+        let shape = move |request| spawn::continuing(request, &conversation, style, kept);
         // The server no longer has the zone's session: nothing to close.
         self.renew(profile, directory, Vec::new(), Box::new(shape), false, cx);
     }
@@ -1054,8 +1065,11 @@ impl Agent {
     /// sent, and the choosing screen says why ([`ChatModel::choose`]).
     pub fn choose(&mut self, conversation: Option<String>, cx: &mut Context<Self>) {
         let suggestions = prompt_suggestions(cx);
+        // A conversation continued brings the values it last had here
+        // (`agents-option-restore-fresh`, decision 3).
+        let kept = conversation.as_deref().map(|id| self.brought(id, cx)).unwrap_or_default();
         match self.model.choose() {
-            Choose::Send => match self.through(|requests| requests.choose(conversation, suggestions)) {
+            Choose::Send => match self.through(|requests| requests.choose(conversation, suggestions, kept)) {
                 Ok(request) => self.model.chose(request),
                 Err(why) => {
                     let replied = self.model.not_sent(Sent::Choose, why);
@@ -1104,7 +1118,9 @@ impl Agent {
         let (_, Some(profile)) = self.profile_found(&Settings::get(cx).config) else { return };
         let Some(directory) = self.zone_dir() else { return };
         let (id, cwd) = (id.to_string(), directory.to_string_lossy().into_owned());
-        self.renew(&profile, directory, Vec::new(), Box::new(move |request| request.continuing_listed(&id, &cwd)), true, cx);
+        let kept = self.brought(&id, cx);
+        let shape = move |request: AgentSpawnRequest| request.continuing_listed(&id, &cwd, kept);
+        self.renew(&profile, directory, Vec::new(), Box::new(shape), true, cx);
         self.model.forget_conversation();
     }
 
@@ -1398,8 +1414,12 @@ impl Agent {
             cleared,
             unwatch,
             remembered,
+            conversation_values,
         } = absorbed;
         self.remember(remembered, cx);
+        if let Some((id, values)) = conversation_values {
+            self.record_conversation(&id, values, cx);
+        }
         if let Some(cleared) = cleared {
             cx.emit(AgentAsk::Cleared { listed: cleared.listed });
         }
@@ -1900,6 +1920,27 @@ impl Agent {
                 store.remember(&profile.name, value);
             }
         });
+    }
+
+    /// The conversation `id` had `values` while its agent was ready: kept
+    /// for the zone's host, for a continue into a new session to bring
+    /// (OpenSpec change `agents-option-restore-fresh`, decision 6). The
+    /// store writes them off the UI thread, coalesced, from the instance
+    /// alone.
+    fn record_conversation(&self, id: &str, values: Vec<KeptOption>, cx: &mut Context<Self>) {
+        if !cx.has_global::<crate::session::AgentOptionsStore>() {
+            return;
+        }
+        gpui::BorrowAppContext::update_global(cx, |store: &mut crate::session::AgentOptionsStore, _| {
+            store.record_conversation(&self.host, id, values);
+        });
+    }
+
+    /// The values a continue of conversation `id` into a new session
+    /// brings: the ones this Brindle last recorded for it on the zone's
+    /// host (`agents-option-restore-fresh`, decision 3).
+    fn brought(&self, id: &str, cx: &App) -> Vec<KeptOption> {
+        crate::session::AgentOptionsStore::brought(&self.host, id, cx)
     }
 
     /// The zone's tab was renamed to `title` by hand (OpenSpec change

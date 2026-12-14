@@ -22,9 +22,9 @@ Docs only until applied. Never run `cargo fmt` (the repository isn't rustfmt-for
 
 ## 5. Brindle
 
-- [ ] 5.1 Add `kept_from` to the zone's options model (decision 6's rule) with unit tests mirroring `kept_values`' cases (each kind, a select's invalid value keeping the earlier, a stop keeping the record, nothing recorded before ready or without a conversation). Verify with `cargo test -p brindle agent::model::options`.
-- [ ] 5.2 Add the `[[conversations]]` table to `agent_options.rs` (128 most recently changed, 32 values each, an unreadable entry left out, kept as read by the profiles' writes and the other way round), with round-trip and bound tests. Verify with `cargo test -p brindle agent_options`.
-- [ ] 5.3 Record each zone's values into the table as they change (coalesced, instance only, off the UI thread), and bring them in `spawn::continuing` and the choose (palette, `-c`, `-r`, a choosing zone), never in `AGENT_RESTART`. `Workspace` tests in a GPUI test window for the `agent-zones` delta: a restored tab whose session was lost brings its values, a palette choice of a conversation never shown brings none, and a value reported in passing doesn't replace the record. Verify with `cargo test -p brindle workspace::window_tests`.
+- [x] 5.1 Add `kept_from` to the zone's options model (decision 6's rule) with unit tests mirroring `kept_values`' cases (each kind, a select's invalid value keeping the earlier, a stop keeping the record, nothing recorded before ready or without a conversation). Verify with `cargo test -p brindle agent::model::options`.
+- [x] 5.2 Add the `[[conversations]]` table to `agent_options.rs` (128 most recently changed, 32 values each, an unreadable entry left out, kept as read by the profiles' writes and the other way round), with round-trip and bound tests. Verify with `cargo test -p brindle agent_options`.
+- [x] 5.3 Record each zone's values into the table as they change (coalesced, instance only, off the UI thread), and bring them in `spawn::continuing` and the choose (palette, `-c`, `-r`, a choosing zone), never in `AGENT_RESTART`. `Workspace` tests in a GPUI test window for the `agent-zones` delta: a restored tab whose session was lost brings its values, a palette choice of a conversation never shown brings none, and a value reported in passing doesn't replace the record. Verify with `cargo test -p brindle workspace::window_tests`.
 
 ## 6. End to end and docs
 

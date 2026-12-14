@@ -127,6 +127,11 @@ Small choices the design left open, made while applying it:
 - **A choice bringing nothing** leaves the session's `kept` as it was (rather than emptying it), so it can't drop values the server took for the same conversation.
 - **Where `brought` is cleared:** in `become_ready` (the one door to ready, so after the set-backs are said) and when a new conversation opens; an agent that exits mid-restore keeps it, and the next continue's notices still say the values are Brindle's.
 - **The session's builder:** `AgentSession::bringing(conversation, kept)`, which `Agent::continuing` calls with `SPAWN_AGENT`'s `conversation.kept`.
+- **The file's host key:** an entry writes its host as `remote = { … }` (left out for this machine), the key `recent-dirs.toml` writes and the one `RecordedRemote` reads, rather than decision 6's `host`; each value, and the remote, is one inline table on its line.
+- **What the zone records:** the zone's options part `ConversationValues` keeps its own last record and emits `Absorbed::conversation_values` only when the values differ from it; a select's invalid value takes the earlier value from that record alone (never from the file). An empty list (the stop's, or a zone whose options are all unreadable) is never recorded, so the record stands.
+- **Bounds on both sides:** the app records and reads only values within the protocol's bounds (`bringable`: id and value at most 1 KiB, name at most 256 bytes, no control characters), at most 32 an entry, so a hand-edited file can't make the server refuse the continue. A `conversations` key that isn't a list of tables is ignored and replaced on the next write.
+- **The lookups:** `AgentOptionsStore::brought(host, id)` is read where the continue is built: `Agent::respawn` and `continue_listed`, `Agent::choose`, and the conversations palette when it builds `NewAgent::Continuing` (which now carries `kept`, so `Agent::spawn_continuing` takes it). A fork's continue looks it up too; a fork's id is new, so it brings none.
+- **`AgentOptionsLoad::Read` holds a `Box<Remembered>`**: the second table made the variant large enough for clippy's `large_enum_variant`.
 
 ## Risks / Trade-offs
 

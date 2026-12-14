@@ -529,8 +529,13 @@ impl Session {
     }
 
     /// Ends a choosing agent's wait (`AGENT_CHOOSE`), as [`Session::prompt`].
-    pub fn choose(&self, conversation: Option<String>, suggestions: crate::config::Suggestions) -> Result<RequestId, NotSent> {
-        self.running(|running| running.choose(conversation, suggestions))
+    pub fn choose(
+        &self,
+        conversation: Option<String>,
+        suggestions: crate::config::Suggestions,
+        kept: Vec<brindle_remote_protocol::client::KeptOption>,
+    ) -> Result<RequestId, NotSent> {
+        self.running(|running| running.choose(conversation, suggestions, kept))
     }
 
     /// Sets session option `option` to `value` (`AGENT_SET_OPTION`), as
@@ -2244,8 +2249,15 @@ mod tests {
             index: false,
         };
         assert_eq!(next_life(&mut agent.feed), AgentEvent::Conversations { request: req, page });
-        let chose = agent.session.choose(Some("s1".into()), crate::config::Suggestions::Off).unwrap();
-        let sent = client::AgentChoose { req: chose, session: AGENT, conversation: Some("s1".into()), suggestions: client::Suggestions::Off, kept: Vec::new() };
+        // The conversation's kept values go with it (`agents-option-restore-fresh`).
+        let kept = vec![client::KeptOption {
+            id: "model".into(),
+            name: "Model".into(),
+            value: client::OptionValue::Choice { value: "sonnet".into() },
+            shown: "Sonnet".into(),
+        }];
+        let chose = agent.session.choose(Some("s1".into()), crate::config::Suggestions::Off, kept.clone()).unwrap();
+        let sent = client::AgentChoose { req: chose, session: AGENT, conversation: Some("s1".into()), suggestions: client::Suggestions::Off, kept };
         assert_eq!(recv(&agent.core), ToCore::AgentChoose(sent));
         let refused = AgentEvent::Reply { request: chose, outcome: Err("session 7: the agent isn't choosing".into()) };
         assert_eq!(next_life(&mut agent.feed), refused);
@@ -2342,6 +2354,7 @@ mod tests {
             agent_request(),
             &conversation,
             brindle_term_core::shell_integration::PathStyle::Posix,
+            Vec::new(),
         );
         let (sink, _feed) = AgentSink::with_fault(None);
         let session = Session::start_agent_with(move || Ok(starting), request, Box::new(sink));
@@ -2650,7 +2663,7 @@ mod tests {
         let starting = Err(NotSent::Starting);
         assert_eq!(session.prompt("hi"), starting);
         assert_eq!((session.resend(), session.unqueue(), session.answer(1, None)), (starting, starting, starting));
-        assert_eq!((session.fetch(1, 1024), session.list(None, false), session.choose(None, crate::config::Suggestions::On)), (starting, starting, starting));
+        assert_eq!((session.fetch(1, 1024), session.list(None, false), session.choose(None, crate::config::Suggestions::On, Vec::new())), (starting, starting, starting));
         assert_eq!(session.cancel(), Err(NotSent::Starting));
         release.send(()).unwrap();
         // A connection that fails is no server.

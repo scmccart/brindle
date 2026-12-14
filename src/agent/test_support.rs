@@ -93,7 +93,8 @@ pub enum Call {
     Login(String),
     Fetch(u64, u32),
     List(Option<String>),
-    Choose(Option<String>),
+    /// The conversation chosen, and the values it brings.
+    Choose(Option<String>, Vec<brindle_remote_protocol::client::KeptOption>),
     SetOption(String, OptionValue),
     SetTitle(String),
     DismissPlan(Option<String>),
@@ -234,8 +235,13 @@ impl Requests for FakeRequests {
         self.record(if archived { Call::ListArchived(cursor) } else { Call::List(cursor) })
     }
 
-    fn choose(&self, conversation: Option<String>, _suggestions: crate::config::Suggestions) -> Result<RequestId, NotSent> {
-        self.record(Call::Choose(conversation))
+    fn choose(
+        &self,
+        conversation: Option<String>,
+        _suggestions: crate::config::Suggestions,
+        kept: Vec<brindle_remote_protocol::client::KeptOption>,
+    ) -> Result<RequestId, NotSent> {
+        self.record(Call::Choose(conversation, kept))
     }
 
     fn set_option(&self, option: &str, value: OptionValue) -> Result<RequestId, NotSent> {
