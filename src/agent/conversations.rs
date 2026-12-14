@@ -60,10 +60,7 @@ impl Page {
                 prompted,
             })
             .collect();
-        // `AGENT_CONVERSATIONS.index` is read with the archived stage's
-        // requests (`agents-air-session-management`, task 6.4); until then
-        // the palette offers no archived stage and no row menu.
-        Self { conversations, next: listed.next, index: false }
+        Self { conversations, next: listed.next, index: listed.index }
     }
 }
 
@@ -243,7 +240,6 @@ pub fn open_mark(id: &str, profile: &str, host: &Host, zones: &[ZoneFacts]) -> b
 
 /// Where a listed conversation's rename goes (OpenSpec change
 /// `agents-air-session-management`, decision 7).
-#[cfg_attr(not(test), expect(dead_code, reason = "the row menu's shell is task 6.4's"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RenameTarget {
     /// A zone shows it: through that zone's own rename route, so the tab's
@@ -255,7 +251,6 @@ pub enum RenameTarget {
 
 /// Where `profile`'s conversation `id` on `host` is renamed: through the
 /// zone that shows it (the "open" mark's rule), else as a listed one.
-#[cfg_attr(not(test), expect(dead_code, reason = "the row menu's shell is task 6.4's"))]
 pub fn rename_target(id: &str, profile: &str, host: &Host, zones: &[ZoneFacts]) -> RenameTarget {
     showing(id, profile, host, zones).map_or(RenameTarget::Listed, |zone| RenameTarget::Zone(zone.at))
 }
@@ -263,11 +258,9 @@ pub fn rename_target(id: &str, profile: &str, host: &Host, zones: &[ZoneFacts]) 
 /// Why archiving a conversation a zone shows is refused (the user's answer
 /// to question 7): archiving through the zone's own agent would close the
 /// zone's session under it.
-#[cfg_attr(not(test), expect(dead_code, reason = "the row menu's shell is task 6.4's"))]
 pub const CLOSE_ITS_ZONE: &str = "close its zone first";
 
 /// What archiving a listed conversation does.
-#[cfg_attr(not(test), expect(dead_code, reason = "the row menu's shell is task 6.4's"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArchivePlan {
     /// `AGENT_ARCHIVE` through the lister's session.
@@ -278,7 +271,6 @@ pub enum ArchivePlan {
 
 /// Whether `profile`'s conversation `id` on `host` can be archived: refused
 /// while a zone shows it.
-#[cfg_attr(not(test), expect(dead_code, reason = "the row menu's shell is task 6.4's"))]
 pub fn archive_plan(id: &str, profile: &str, host: &Host, zones: &[ZoneFacts]) -> ArchivePlan {
     match showing(id, profile, host, zones) {
         Some(_) => ArchivePlan::Refused(CLOSE_ITS_ZONE),
@@ -287,13 +279,11 @@ pub fn archive_plan(id: &str, profile: &str, host: &Host, zones: &[ZoneFacts]) -
 }
 
 /// The notice line's words once `listed` is archived.
-#[cfg_attr(not(test), expect(dead_code, reason = "the row menu's shell is task 6.4's"))]
 pub fn archived_notice(listed: &Listed) -> String {
     format!("Archived {}. It's under {ARCHIVED_ROW}", conversation_label(listed))
 }
 
 /// The notice line's words once `listed` is unarchived.
-#[cfg_attr(not(test), expect(dead_code, reason = "the archived stage's shell is task 6.4's"))]
 pub fn unarchived_notice(listed: &Listed) -> String {
     format!("Unarchived {}", conversation_label(listed))
 }
@@ -492,9 +482,9 @@ pub enum Place {
 }
 
 impl Place {
-    const ALL: [Place; 3] = [Place::SplitRight, Place::SplitDown, Place::NewTab];
+    pub const ALL: [Place; 3] = [Place::SplitRight, Place::SplitDown, Place::NewTab];
 
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::SplitRight => "Split Right",
             Self::SplitDown => "Split Down",
@@ -502,7 +492,8 @@ impl Place {
         }
     }
 
-    fn splits(self) -> bool {
+    /// Whether it splits the pane (disabled when the pane is too small).
+    pub fn splits(self) -> bool {
         match self {
             Self::SplitRight | Self::SplitDown => true,
             Self::NewTab => false,
@@ -560,7 +551,6 @@ pub enum Back {
 }
 
 /// What a row's menu does (G24, approved by the user 2026-12-13).
-#[cfg_attr(not(test), expect(dead_code, reason = "the row menu's shell is task 6.4's"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowAction {
     /// Ask for a title in the "Rename conversation" prompt.
@@ -571,7 +561,6 @@ pub enum RowAction {
 
 impl RowAction {
     /// The item's label.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the row menu's shell is task 6.4's"))]
     pub fn label(self) -> &'static str {
         match self {
             Self::Rename => "Rename…",
@@ -583,7 +572,6 @@ impl RowAction {
 
 /// An item of a row's menu, disabled with why (`refused`) when it can't
 /// act: Archive on a conversation a zone shows ([`CLOSE_ITS_ZONE`]).
-#[cfg_attr(not(test), expect(dead_code, reason = "the row menu's shell is task 6.4's"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RowItem {
     pub action: RowAction,
@@ -591,7 +579,6 @@ pub struct RowItem {
 }
 
 /// A row's menu: the row, its conversation and its items.
-#[cfg_attr(not(test), expect(dead_code, reason = "the row menu's shell is task 6.4's"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RowMenu {
     pub row: usize,
@@ -642,9 +629,14 @@ impl ConversationsModel {
     }
 
     /// Which conversations the list shows.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the archived stage's shell is task 6.4's"))]
     pub fn scope(&self) -> Scope {
         self.scope
+    }
+
+    /// The list again from its first page, in the scope it shows, after a
+    /// row's rename, archive or unarchive (decision 11).
+    pub fn list_again(&mut self) {
+        self.relist(self.scope);
     }
 
     /// The list again from its first page, in `scope`, listing.
@@ -757,7 +749,6 @@ impl ConversationsModel {
     /// "open"; none on the question, on "More…" and the
     /// [`ARCHIVED_ROW`], or when the agent doesn't serve its index (archive
     /// and rename need it).
-    #[cfg_attr(not(test), expect(dead_code, reason = "the row menu's shell is task 6.4's"))]
     pub fn row_menu(&self, ix: usize) -> Option<RowMenu> {
         if !self.index || self.stage != Stage::List || self.state != ListState::Listed {
             return None;
@@ -1400,7 +1391,8 @@ mod tests {
             prompted: Some("2026-12-11T23:58:32.697Z".into()),
             ..Default::default()
         };
-        let page = Page::of(ConversationPage { conversations: vec![wire], next: None });
+        let page = Page::of(ConversationPage { conversations: vec![wire], next: None, index: true });
+        assert!(page.index, "the reply's index");
         let expected = Listed {
             id: "a".into(),
             archived: true,

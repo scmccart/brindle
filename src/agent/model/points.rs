@@ -9,10 +9,13 @@
 //! version: a point allows rewind only where the agent serves it. A whole
 //! pure module (`fcis R1`–`R3`): plain values in and out.
 
+use brindle_remote_protocol::RequestId;
+
 use crate::agent::close::CloseText;
 use crate::agent::transcript::{Conversation, Entry, EntryId, PointUse};
 
 use super::ChatModel;
+use super::list::blocks::{BlockBody, Splice};
 use super::ledger::Sent;
 use super::queue::{attachment_count, without_session};
 
@@ -74,7 +77,6 @@ pub fn whole_fork(conversation: Option<&Conversation>, agent: AgentNow, turn: Tu
 
 /// The rewind confirmation's words, `agent` being the agent's name
 /// (decision 10): an Alert Dialog, as the close confirmation's.
-#[cfg_attr(not(test), expect(dead_code, reason = "the confirmation's overlay is task 6.3's"))]
 pub fn rewind_text(agent: &str) -> CloseText {
     CloseText {
         title: "Rewind the conversation?".into(),
@@ -98,10 +100,28 @@ pub fn rewind_refused(why: &str) -> String {
 }
 
 /// What the window's notice line says for a refused fork.
-#[cfg_attr(not(test), expect(dead_code, reason = "the fork's request is task 6.2's and 6.3's"))]
 pub fn fork_refused(why: &str) -> String {
     format!("the conversation wasn't forked: {}", without_session(why))
 }
+
+/// The Rewind button's name and tooltip (decision 10).
+pub const REWIND_TO_HERE: &str = "Rewind to here";
+
+/// The Fork button's name and tooltip (decision 10).
+pub const FORK_FROM_HERE: &str = "Fork from here";
+
+/// The notice line's words when Escape leaves a fork's question unanswered
+/// (decision 5): the fork stays a conversation to open later.
+pub const FORK_UNOPENED: &str = "The fork wasn't opened. It's under Agent Conversations…";
+
+/// The rewind palette's title (`agent_rewind`).
+pub const REWIND_PALETTE_TITLE: &str = "Rewind the conversation to…";
+
+/// The fork palette's title (`agent_fork`).
+pub const FORK_PALETTE_TITLE: &str = "Fork the conversation from…";
+
+/// The title of the question of where a fork opens.
+pub const FORK_PLACE_TITLE: &str = "Open the fork in…";
 
 /// The first row of the fork palette, while the whole conversation forks.
 pub const WHOLE_CONVERSATION: &str = "Whole conversation";
@@ -166,6 +186,33 @@ pub struct PaletteActions {
     pub fork: bool,
 }
 
+/// What every user message's actions read beside its own point
+/// ([`ChatModel::actions_key`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActionsKey {
+    agent: AgentNow,
+    turn: TurnNow,
+    forks: bool,
+}
+
+/// Whether a block is a part of a user message: its text or an attachment.
+pub fn user_part(body: &BlockBody) -> bool {
+    match body {
+        BlockBody::UserText { .. } | BlockBody::Attached { .. } => true,
+        BlockBody::AgentPart { .. }
+        | BlockBody::Tool { .. }
+        | BlockBody::Thought { .. }
+        | BlockBody::Permission { .. }
+        | BlockBody::Notice { .. }
+        | BlockBody::Failure { .. }
+        | BlockBody::Relayed { .. }
+        | BlockBody::Commentary { .. }
+        | BlockBody::Compaction { .. }
+        | BlockBody::Question { .. }
+        | BlockBody::Steps { .. } => false,
+    }
+}
+
 /// The dump's word for a point's uses (` point=…` on a user entry).
 pub fn point_word(uses: PointUse) -> &'static str {
     match uses {
@@ -177,7 +224,6 @@ pub fn point_word(uses: PointUse) -> &'static str {
 
 /// The dump's line for the rewind confirmation, open on zone `zone`'s user
 /// entry `entry`.
-#[cfg_attr(not(test), expect(dead_code, reason = "the confirmation's overlay is task 6.3's"))]
 pub fn confirm_line(zone: u64, entry: EntryId) -> String {
     format!("--- confirm rewind target=zone:{zone} entry={entry}\n")
 }
@@ -197,14 +243,74 @@ impl ChatModel {
         self.ledger.holds(|sent| matches!(sent, Sent::Rewind { .. }))
     }
 
+    /// Whether a fork sent from here is waiting for its answer, which the
+    /// core refuses a rewind, a clear or another fork beside.
+    pub fn forking(&self) -> bool {
+        self.ledger.holds(|sent| matches!(sent, Sent::Fork))
+    }
+
+    /// Whether a fork before user entry `entry`, or of the whole
+    /// conversation with `None`, is offered now ([`message_actions`],
+    /// [`whole_fork`]).
+    pub fn forks_now(&self, entry: Option<EntryId>) -> bool {
+        match entry {
+            Some(entry) => self.message_actions(entry).fork,
+            None => {
+                let (agent, turn) = self.actions_now();
+                whole_fork(self.session.conversation(), agent, turn)
+            }
+        }
+    }
+
+    /// `AGENT_FORKED` answered `request`: true when it was the fork sent
+    /// from here, which the shell then opens.
+    pub fn forked(&mut self, request: RequestId) -> bool {
+        matches!(self.ledger.take(request), Some(Sent::Fork))
+    }
+
     fn actions_now(&self) -> (AgentNow, TurnNow) {
         let agent = AgentNow { ready: super::suggestion::agent_ready(self.session.phase()), manages: self.manages };
         let waiting = match self.session.slot() {
             crate::agent::transcript::Slot::Empty => false,
             crate::agent::transcript::Slot::Waiting { .. } | crate::agent::transcript::Slot::Held { .. } => true,
         };
-        let turn = TurnNow { running: self.turn_running(), waiting, managing: self.rewinding() || self.clearing() };
+        let managing = self.rewinding() || self.clearing() || self.forking();
+        let turn = TurnNow { running: self.turn_running(), waiting, managing };
         (agent, turn)
+    }
+
+    /// What every user message's actions read beside its own point: the
+    /// agent, the turn and whether the conversation forks. A change of it
+    /// redraws the messages ([`ChatModel::actions_redraw`]).
+    pub fn actions_key(&self) -> ActionsKey {
+        let (agent, turn) = self.actions_now();
+        ActionsKey { agent, turn, forks: self.session.conversation().is_some_and(|conversation| conversation.fork) }
+    }
+
+    /// The user messages that show an action now, with their actions, in
+    /// id order.
+    pub fn actions_shown(&self) -> Vec<(EntryId, MessageActions)> {
+        let (agent, turn) = self.actions_now();
+        let conversation = self.session.conversation();
+        self.list
+            .entries()
+            .iter()
+            .filter(|(_, entry)| matches!(entry, Entry::User { .. }))
+            .map(|(id, entry)| (*id, message_actions(entry, conversation, agent, turn)))
+            .filter(|(_, actions)| *actions != MessageActions::default())
+            .collect()
+    }
+
+    /// A splice for the last part of each user message in `entries`, whose
+    /// footer holds its actions: the list measures them again, since the
+    /// footer's height follows whether it holds the `icon-sm` actions.
+    pub fn actions_redraw(&self, entries: &[EntryId]) -> Vec<Splice> {
+        self.blocks()
+            .iter()
+            .enumerate()
+            .filter(|(_, block)| block.last && user_part(&block.body) && entries.contains(&block.entry))
+            .map(|(ix, _)| Splice { range: ix..ix + 1, count: 1 })
+            .collect()
     }
 
     /// The actions user entry `entry` shows now ([`message_actions`]).

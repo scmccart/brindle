@@ -30,8 +30,8 @@ pub use sessions::{KillOutcome, Listing, OPEN_GRACE, SessionRef, SessionRow, Ses
 use crate::actions::{PickerComplete, PickerKill};
 use crate::palette_rows::{PaletteGroup, PaletteRow};
 use brindle_ui::{
-    Command, CommandEvent, CommandGroup, CommandItem, Dialog, Dismiss, FocusStops, Input, ItemKey, ListConfirm,
-    TextInput,
+    Command, CommandEvent, CommandGroup, CommandItem, Dialog, Dismiss, FocusStops, Input, ItemKey, ItemMenuVia,
+    ListConfirm, TextInput,
 };
 
 pub enum PaletteEvent {
@@ -43,6 +43,11 @@ pub enum PaletteEvent {
     /// `picker_complete` (tab) on a row, in a palette that completes (the
     /// directory palette's, OpenSpec change `agents-directory-picker`).
     Complete(usize),
+    /// A right press on a row, or shift-F10 on the highlighted one, in a
+    /// palette whose rows have menus ([`Palette::with_row_menus`]; G24,
+    /// OpenSpec change `agents-air-session-management`): the owner opens
+    /// row `row`'s menu, where `via` says.
+    RowMenu { row: usize, via: ItemMenuVia },
     Dismissed,
 }
 
@@ -178,9 +183,10 @@ impl Palette {
             command.set_hit_targets(|rank| crate::pointer_hook::HitName::PaletteRow(rank).to_string().into());
             command
         });
-        let subscription = cx.subscribe(&command, |_, _, event: &CommandEvent, cx| match *event {
-            CommandEvent::Confirmed(ix) => cx.emit(PaletteEvent::Confirmed(ix)),
+        let subscription = cx.subscribe(&command, |_, _, event: &CommandEvent, cx| match event {
+            CommandEvent::Confirmed(ix) => cx.emit(PaletteEvent::Confirmed(*ix)),
             CommandEvent::Cancelled => cx.emit(PaletteEvent::Dismissed),
+            CommandEvent::ItemMenu { item, via } => cx.emit(PaletteEvent::RowMenu { row: *item, via: via.clone() }),
         });
         Self { focus: cx.focus_handle(), mode: Mode::List(List { groups, command, name }), completes: false, _subscription: Some(subscription) }
     }
@@ -190,6 +196,15 @@ impl Palette {
     /// says.
     pub fn completing(mut self) -> Self {
         self.completes = true;
+        self
+    }
+
+    /// A right press on a row, or shift-F10, asks for the row's menu
+    /// ([`PaletteEvent::RowMenu`]; G24): the conversations palette's.
+    pub fn with_row_menus(self, cx: &mut Context<Self>) -> Self {
+        if let Mode::List(list) = &self.mode {
+            list.command.update(cx, |command, _| command.set_item_menus(true));
+        }
         self
     }
 
@@ -222,6 +237,20 @@ impl Palette {
                 command.set_groups(command_groups(&groups), keep.map(row_key), cx);
             });
             list.groups = groups;
+        }
+    }
+
+    /// Gives a list a new title: its filter's placeholder and its dialog's
+    /// name (the conversations palette's archived stage).
+    pub fn set_title(&mut self, title: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let title = title.into();
+        if let Mode::List(list) = &mut self.mode {
+            list.name = title.clone();
+            list.command.update(cx, |command, cx| {
+                command.set_name(title.clone(), cx);
+                command.filter_input().clone().update(cx, |input, cx| input.set_placeholder(title, cx));
+            });
+            cx.notify();
         }
     }
 

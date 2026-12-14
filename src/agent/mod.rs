@@ -68,8 +68,9 @@ use crate::agent::login::{AgentCommand, TerminalLogin};
 use crate::agent::model::{
     Absorbed, AfterLogin, CancelLogin, ChatModel, Due, Fetch, First, KeyOutcome, LaunchChoice, Leaving, Link, ListDone,
     ListFor, Choose, LoginChoice, LoginZoneEnd, NotSent, Offer, OnChoosing, ProfileFound, QuestionReply, Replied, Sent, Splice,
-    Submit, Unqueue,
+    Submit, Tidy, Unqueue, ActionsKey, MessageActions,
 };
+use crate::server::agent::ForkedConversation;
 use crate::agent::commands::{CompletionKey, RenameRoute, ZoneCommand, ZoneRun};
 use crate::agent::spawn::AgentSpawnRequest;
 use crate::agent::shared::AgentShared;
@@ -134,9 +135,10 @@ pub trait Requests {
     /// sent while the link is down ([`NotSent::LinkDown`]).
     fn fetch(&self, before: u64, max_bytes: u32) -> Result<RequestId, NotSent>;
     /// Asks for a page of the agent's conversations after `cursor`
-    /// (`AGENT_LIST`): the page comes as [`AgentEvent::Conversations`] in
-    /// place of a reply (OpenSpec change `agents-session-list`).
-    fn list(&self, cursor: Option<String>) -> Result<RequestId, NotSent>;
+    /// (`AGENT_LIST`), the archived ones when `archived`: the page comes as
+    /// [`AgentEvent::Conversations`] in place of a reply (OpenSpec changes
+    /// `agents-session-list` and `agents-air-session-management`).
+    fn list(&self, cursor: Option<String>, archived: bool) -> Result<RequestId, NotSent>;
     /// Ends a choosing agent's wait (`AGENT_CHOOSE`): continues
     /// `conversation`, or starts a new one with `None`; the agent is asked
     /// for predicted prompts as `suggestions` says (`[agent]
@@ -165,6 +167,25 @@ pub trait Requests {
     /// Whether the session's core takes `AGENT_CLEAR` (its `WELCOME`'s
     /// `clear`).
     fn offers_clear(&self) -> bool;
+    /// Rewinds the conversation to before user entry `entry`
+    /// (`AGENT_REWIND`, OpenSpec change `agents-air-session-management`):
+    /// the cut comes as transcript events before the reply. Never sent to
+    /// a core that doesn't manage ([`NotSent::NotOffered`]), nor held for
+    /// the next link.
+    fn rewind(&self, entry: u64) -> Result<RequestId, NotSent>;
+    /// Forks the conversation before user entry `entry`, or whole with
+    /// `None` (`AGENT_FORK`): the new conversation comes as
+    /// [`AgentEvent::Forked`] in place of a reply; as [`Requests::rewind`].
+    fn fork(&self, entry: Option<u64>) -> Result<RequestId, NotSent>;
+    /// Archives listed conversation `conversation`, or unarchives it
+    /// (`AGENT_ARCHIVE`); as [`Requests::rewind`].
+    fn archive(&self, conversation: &str, archived: bool) -> Result<RequestId, NotSent>;
+    /// Gives listed conversation `conversation` the title `title`
+    /// (`AGENT_RENAME`); as [`Requests::rewind`].
+    fn rename(&self, conversation: &str, title: &str) -> Result<RequestId, NotSent>;
+    /// Whether the session's core takes the four (its `WELCOME`'s
+    /// `manage`).
+    fn offers_manage(&self) -> bool;
 }
 
 /// Opens an agent zone's session on a host (`server::agent_link`), or a
@@ -262,8 +283,8 @@ impl Requests for crate::server::AgentLink {
         crate::server::AgentLink::fetch(self, before, max_bytes)
     }
 
-    fn list(&self, cursor: Option<String>) -> Result<RequestId, NotSent> {
-        crate::server::AgentLink::list(self, cursor)
+    fn list(&self, cursor: Option<String>, archived: bool) -> Result<RequestId, NotSent> {
+        crate::server::AgentLink::list(self, cursor, archived)
     }
 
     fn choose(&self, conversation: Option<String>, suggestions: Suggestions) -> Result<RequestId, NotSent> {
@@ -292,6 +313,26 @@ impl Requests for crate::server::AgentLink {
 
     fn offers_clear(&self) -> bool {
         crate::server::AgentLink::offers_clear(self)
+    }
+
+    fn rewind(&self, entry: u64) -> Result<RequestId, NotSent> {
+        crate::server::AgentLink::rewind(self, entry)
+    }
+
+    fn fork(&self, entry: Option<u64>) -> Result<RequestId, NotSent> {
+        crate::server::AgentLink::fork(self, entry)
+    }
+
+    fn archive(&self, conversation: &str, archived: bool) -> Result<RequestId, NotSent> {
+        crate::server::AgentLink::archive(self, conversation, archived)
+    }
+
+    fn rename(&self, conversation: &str, title: &str) -> Result<RequestId, NotSent> {
+        crate::server::AgentLink::rename(self, conversation, title)
+    }
+
+    fn offers_manage(&self) -> bool {
+        crate::server::AgentLink::offers_manage(self)
     }
 }
 
@@ -358,7 +399,24 @@ pub enum AgentAsk {
     /// conversations (`listed`), the notice line says where the earlier
     /// one is.
     Cleared { listed: bool },
+    /// Rewind on user entry `entry` (OpenSpec change
+    /// `agents-air-session-management`, decision 10): the window asks
+    /// first, and rewinds ([`Agent::rewind`]) once the user confirms.
+    ConfirmRewind { entry: EntryId },
+    /// `agent_rewind`: the window's palette of the messages to rewind to.
+    RewindPalette,
+    /// `agent_fork`: the window's palette of what to fork.
+    ForkPalette,
+    /// A fork made conversation `id` in `cwd` (`AGENT_FORKED`, decision
+    /// 5): the window asks where to open it.
+    Forked { id: String, cwd: String },
 }
+
+/// A conversations palette's archive or rename (OpenSpec change
+/// `agents-air-session-management`) was answered: what it asked, and the
+/// outcome, the server's words on a refusal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentTidied(pub Tidy, pub Result<(), String>);
 
 /// An attachment the zone refused (OpenSpec change `agents-prompt-context`):
 /// its words, for the window's notice line.
@@ -468,6 +526,12 @@ pub struct Agent {
     /// The timer that draws the growing entries a settled draw left, when
     /// their frame ends; dropped with the zone.
     draw_timer: Option<Task<()>>,
+    /// What the user messages' actions read when they were last drawn
+    /// (OpenSpec change `agents-air-session-management`): a change redraws
+    /// them.
+    actions_seen: Option<ActionsKey>,
+    /// The user messages drawn with actions, and theirs.
+    actions_drawn: Vec<(EntryId, MessageActions)>,
     _events: Task<()>,
     /// Hands the model `[agent]`'s tool policy on every config reload.
     _settings: Subscription,
@@ -478,6 +542,7 @@ impl EventEmitter<AgentUpdate> for Agent {}
 impl EventEmitter<LoginZone> for Agent {}
 impl EventEmitter<AgentAsk> for Agent {}
 impl EventEmitter<AgentListed> for Agent {}
+impl EventEmitter<AgentTidied> for Agent {}
 impl EventEmitter<OptionRefused> for Agent {}
 impl EventEmitter<AttachRefused> for Agent {}
 
@@ -701,6 +766,8 @@ impl Agent {
             connect,
             last_draw: None,
             draw_timer: None,
+            actions_seen: None,
+            actions_drawn: Vec::new(),
             _events: Self::drain(events, taker, cx),
         }
     }
@@ -879,7 +946,13 @@ impl Agent {
     /// answer comes as an [`AgentListed`] event, a launch's is acted on
     /// here. One that can't go is refused as the model says.
     pub fn list(&mut self, cursor: Option<String>, purpose: ListFor, cx: &mut Context<Self>) {
-        self.send(Sent::List(purpose), |requests| requests.list(cursor), cx);
+        self.list_scoped(cursor, false, purpose, cx);
+    }
+
+    /// [`Agent::list`] of the archived conversations when `archived`
+    /// (OpenSpec change `agents-air-session-management`, decision 11).
+    pub fn list_scoped(&mut self, cursor: Option<String>, archived: bool, purpose: ListFor, cx: &mut Context<Self>) {
+        self.send(Sent::List(purpose), |requests| requests.list(cursor, archived), cx);
     }
 
     /// Ends a choosing agent's wait: continues `conversation`, or starts a
@@ -976,6 +1049,10 @@ impl Agent {
                             this.apply(event, cx);
                         }
                     });
+                    // A link that came up or went down may have changed
+                    // whether the core manages (`WELCOME.manage`), which
+                    // the message actions read.
+                    this.follow_manages();
                     // What the update's changes marked, drawn once.
                     this.draw(cx);
                     cx.notify();
@@ -1041,6 +1118,14 @@ impl Agent {
             AgentEvent::Conversations { request, page } => {
                 let done = self.model.listed(request, page);
                 self.apply_listed(done, cx);
+                return;
+            }
+            AgentEvent::Forked { request, conversation } => {
+                if self.model.forked(request) {
+                    let ForkedConversation { id, cwd } = conversation;
+                    cx.emit(AgentAsk::Forked { id, cwd });
+                }
+                cx.notify();
                 return;
             }
             AgentEvent::Attachment { request, offset, total, data } => {
@@ -1115,9 +1200,42 @@ impl Agent {
     }
 
     fn emit_splices(&mut self, due: Due, cx: &mut Context<Self>) {
-        let splices = self.model.draw(due);
+        let mut splices = self.model.draw(due);
+        splices.extend(self.actions_changed());
         if !splices.is_empty() {
             cx.emit(AgentUpdate::Splices(splices));
+        }
+    }
+
+    /// The user messages again when what their actions read changed since
+    /// they were drawn: their footers grow or shrink with the actions.
+    fn actions_changed(&mut self) -> Vec<Splice> {
+        let key = self.model.actions_key();
+        if self.actions_seen.replace(key) == Some(key) {
+            return Vec::new();
+        }
+        let shown = self.model.actions_shown();
+        let drawn = std::mem::replace(&mut self.actions_drawn, shown.clone());
+        // The messages whose actions came, went or changed.
+        let changed: Vec<EntryId> = shown
+            .iter()
+            .filter(|now| !drawn.contains(now))
+            .chain(drawn.iter().filter(|was| !shown.contains(was)))
+            .map(|(id, _)| *id)
+            .collect();
+        if changed.is_empty() {
+            return Vec::new();
+        }
+        self.model.actions_redraw(&changed)
+    }
+
+    /// [`Agent::actions_changed`] on its own, after a change no draw
+    /// follows (a link's `manage`, a request sent).
+    fn redraw_actions(&mut self, cx: &mut Context<Self>) {
+        let splices = self.actions_changed();
+        if !splices.is_empty() {
+            cx.emit(AgentUpdate::Splices(splices));
+            cx.notify();
         }
     }
 
@@ -1240,7 +1358,9 @@ impl Agent {
             | Replied::TitleRefused(text)
             | Replied::PlanRefused(text)
             | Replied::ClearRefused(text)
-            | Replied::RewindRefused(text) => cx.emit(OptionRefused(text)),
+            | Replied::RewindRefused(text)
+            | Replied::ForkRefused(text) => cx.emit(OptionRefused(text)),
+            Replied::Tidied(tidy, outcome) => cx.emit(AgentTidied(tidy, outcome)),
             Replied::Send(step) => self.send_step(step, cx),
             Replied::Nothing => {}
         }
@@ -1344,6 +1464,66 @@ impl Agent {
     fn follow_clears(&mut self) {
         let clears = self.requests().is_some_and(|requests| requests.offers_clear());
         self.model.set_clears(clears);
+    }
+
+    /// Whether the session's core takes the four management requests, as
+    /// its link says now (OpenSpec change `agents-air-session-management`,
+    /// decision 13): the model's message actions follow.
+    fn follow_manages(&mut self) {
+        let manages = self.requests().is_some_and(|requests| requests.offers_manage());
+        self.model.set_manages(manages);
+    }
+
+    /// Rewind on user entry `entry` (its button, or the rewind palette's
+    /// row; decision 10): the window asks first, when the message offers
+    /// it now.
+    pub fn ask_rewind(&mut self, entry: EntryId, cx: &mut Context<Self>) {
+        self.follow_manages();
+        if self.model.message_actions(entry).rewind {
+            cx.emit(AgentAsk::ConfirmRewind { entry });
+        }
+    }
+
+    /// The confirmed rewind to user entry `entry` (`AGENT_REWIND`,
+    /// decision 4): sent when the message still offers it; the cut comes
+    /// as the transcript's, the text back into an empty input with the
+    /// `OK`, and a refusal goes to the window's notice line.
+    pub fn rewind(&mut self, entry: EntryId, cx: &mut Context<Self>) {
+        self.follow_manages();
+        let Some(sent) = self.model.rewind_to(entry) else { return };
+        self.send(sent, |requests| requests.rewind(entry.0), cx);
+        self.redraw_actions(cx);
+        cx.notify();
+    }
+
+    /// Fork before user entry `entry`, or the whole conversation with
+    /// `None` (`AGENT_FORK`, decision 5): sent at once when offered now;
+    /// the new conversation opens through the window's question
+    /// ([`AgentAsk::Forked`]), and a refusal goes to the notice line.
+    pub fn fork(&mut self, entry: Option<EntryId>, cx: &mut Context<Self>) {
+        self.follow_manages();
+        if !self.model.forks_now(entry) {
+            return;
+        }
+        self.send(Sent::Fork, |requests| requests.fork(entry.map(|entry| entry.0)), cx);
+        self.redraw_actions(cx);
+        cx.notify();
+    }
+
+    /// Archives listed conversation `id`, or unarchives it
+    /// (`AGENT_ARCHIVE`, decision 6), for the conversations palette, which
+    /// the answer reaches as [`AgentTidied`].
+    pub fn archive_listed(&mut self, id: &str, archived: bool, cx: &mut Context<Self>) {
+        let tidy = Tidy::Archive { id: id.to_string(), archived };
+        self.send(Sent::Tidy(tidy), |requests| requests.archive(id, archived), cx);
+    }
+
+    /// Gives listed conversation `id` the title `title` (`AGENT_RENAME`,
+    /// decision 7), for the conversations palette, as
+    /// [`Agent::archive_listed`].
+    pub fn rename_listed(&mut self, id: &str, title: &str, cx: &mut Context<Self>) {
+        let tidy = Tidy::Rename { id: id.to_string() };
+        self.send(Sent::Tidy(tidy), |requests| requests.rename(id, title), cx);
     }
 
     /// Sends prompt `text` with the draft's attachments (OpenSpec change

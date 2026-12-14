@@ -135,6 +135,13 @@ actions!(
         /// Lists the agent session's options, leading to their choices
         /// (OpenSpec change `agents-commands`).
         AgentOptions,
+        /// Lists the user messages the conversation can be rewound to,
+        /// each opening the rewind confirmation (OpenSpec change
+        /// `agents-air-session-management`).
+        AgentRewind,
+        /// Lists the whole conversation and the user messages it can be
+        /// forked before, each forking at once.
+        AgentFork,
         /// Sets the session's mode to the choice after the current one,
         /// wrapping.
         AgentNextMode,
@@ -267,6 +274,8 @@ const ACTIONS: &[(&str, Option<&str>, ActionBuilder)] = &[
     ("agent_continue", Some("Continue This Conversation"), || Box::new(AgentContinue)),
     ("agent_conversations", Some("Agent Conversations…"), || Box::new(AgentConversations)),
     ("agent_options", Some("Agent Options…"), || Box::new(AgentOptions)),
+    ("agent_rewind", Some("Rewind Agent Conversation…"), || Box::new(AgentRewind)),
+    ("agent_fork", Some("Fork Agent Conversation…"), || Box::new(AgentFork)),
     ("agent_next_mode", Some("Next Agent Mode"), || Box::new(AgentNextMode)),
     ("agent_attach_file", Some("Attach File…"), || Box::new(AgentAttachFile)),
     ("agent_clear_attachments", Some("Clear Attachments"), || Box::new(AgentClearAttachments)),
@@ -421,6 +430,12 @@ pub struct PaletteFacts {
     /// `agents-plans`): Toggle Agent Plan and Dismiss Agent Plan are
     /// listed only then.
     pub agent_plans: bool,
+    /// The active agent zone has a message to rewind to, and something to
+    /// fork (OpenSpec change `agents-air-session-management`, decision
+    /// 10): Rewind Agent Conversation… and Fork Agent Conversation… are
+    /// listed only then.
+    pub agent_rewind: bool,
+    pub agent_fork: bool,
 }
 
 /// The kind of profile a split command asks for, or `None` for any other
@@ -504,6 +519,8 @@ pub fn palette_lists(action: &dyn Action, facts: PaletteFacts) -> bool {
         None if action.partial_eq(&AgentNextMode) => facts.agent_modes,
         None if action.partial_eq(&AgentClearAttachments) => facts.agent_attachments,
         None if action.partial_eq(&ToggleAgentPlan) || action.partial_eq(&AgentDismissPlan) => facts.agent_plans,
+        None if action.partial_eq(&AgentRewind) => facts.agent_rewind,
+        None if action.partial_eq(&AgentFork) => facts.agent_fork,
         None => true,
     };
     kind_listed
@@ -807,6 +824,38 @@ mod tests {
             agent_modes: true,
             agent_attachments: true,
             agent_plans: true,
+            agent_rewind: true,
+            agent_fork: true,
+        }
+    }
+
+    /// `agents-air-session-management` 6.4: Rewind Agent Conversation…
+    /// and Fork Agent Conversation… only while the agent zone has a row
+    /// for each, never in a terminal zone; no archive or rename actions,
+    /// and no default keys.
+    #[test]
+    fn the_rewind_and_fork_commands_are_listed_only_while_they_can_run() {
+        use std::any::TypeId;
+        let listed = |facts: PaletteFacts, available: &[TypeId]| -> Vec<&'static str> {
+            palette_commands()
+                .into_iter()
+                .filter(|(_, a)| palette_lists(&**a, facts))
+                .filter(|(_, a)| available.contains(&a.as_any().type_id()))
+                .map(|(l, _)| l)
+                .collect()
+        };
+        let agent_zone = [TypeId::of::<AgentRewind>(), TypeId::of::<AgentFork>()];
+        let both = both_kinds(PaletteZone::Agent);
+        assert_eq!(listed(both, &agent_zone), ["Rewind Agent Conversation…", "Fork Agent Conversation…"]);
+        assert_eq!(listed(PaletteFacts { agent_rewind: false, ..both }, &agent_zone), ["Fork Agent Conversation…"]);
+        assert_eq!(listed(PaletteFacts { agent_fork: false, ..both }, &agent_zone), ["Rewind Agent Conversation…"]);
+        let none = PaletteFacts { agent_rewind: false, agent_fork: false, ..both };
+        assert!(listed(none, &agent_zone).is_empty());
+        let labels: Vec<&str> = palette_commands().into_iter().map(|(l, _)| l).collect();
+        assert!(!labels.iter().any(|l| l.starts_with("Archive") || l.starts_with("Rename Agent")), "{labels:?}");
+        let keys = default_bindings();
+        for action in [&AgentRewind as &dyn Action, &AgentFork] {
+            assert!(!keys.iter().any(|b| b.action().partial_eq(action)), "{} has no default key", action.name());
         }
     }
 

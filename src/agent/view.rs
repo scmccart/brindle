@@ -51,7 +51,7 @@ use brindle_ui::{
 use crate::actions::{
     AgentAttachFile, AgentCancel, AgentClearAttachments, AgentPasteImage, AgentContinue, AgentConversations, AgentNextMode, AgentOptions, AgentResend, AgentScrollToBottom, AgentSubmit, AgentUnqueue, CopyLastAgentMessage, CopyLastCodeBlock,
     CopyQueuedPrompt, ScrollPageDown, ScrollPageUp, ScrollToBottom, ToggleAgentSteps, ToggleAgentThoughts, ToggleDetailNotices,
-    AgentDismissPlan, ToggleAgentPlan, AgentNextToolCall, AgentPreviousToolCall,
+    AgentDismissPlan, ToggleAgentPlan, AgentNextToolCall, AgentPreviousToolCall, AgentRewind, AgentFork,
 };
 use brindle_ui::{Plan as UiPlan, PlanItem as UiPlanItem};
 use crate::agent::login::MethodOffer;
@@ -59,14 +59,14 @@ use crate::agent::markdown::{LinkAction, PartPlace, link_action};
 use brindle_ui::{HitTargetExt as _, PromptTarget, ResponseTarget};
 use std::rc::Rc;
 use crate::pointer_hook::{AgentHit, AgentStop, FailureWord, HitName, PartItem};
-use crate::agent::model::{ZoneSheet, CompactionTone, Inset, ShownAction, SummaryTone,
+use crate::agent::model::{ZoneSheet, CompactionTone, Inset, ShownAction, SummaryTone, MessageActions, FORK_FROM_HERE, REWIND_TO_HERE,
     self as model, AgentPhase, Attached, Block, BlockBody, Draft, DraftKey, ChatModel, Earlier, LoginRow, MethodChoice, NoOffer, Offer, PlanParts, PromptStatus,
     QueueRow, Resend, ShownPart, AttachedState, TailItem, UsageLevel, ContextShown, WorkingRow, ZoneChoice, EpochSeconds,
 };
 use crate::agent::tool::{self, DetailPart};
 use crate::motion::{self, Motion};
 use crate::agent::transcript::{Attachment, EntryId, NoticeLevel, PermissionKind, PermissionOutcome, Severity};
-use crate::agent::{Agent, AgentUpdate, AttachRefused};
+use crate::agent::{Agent, AgentAsk, AgentUpdate, AttachRefused};
 use crate::settings::Settings;
 use crate::links::{self, OpenError, Plan};
 use crate::terminal_view::LinkFailed;
@@ -1742,6 +1742,17 @@ impl AgentView {
         self.agent.update(cx, |agent, cx| agent.ask_options(None, cx));
     }
 
+    /// `agent_rewind`: the window's rewind palette on the zone (OpenSpec
+    /// change `agents-air-session-management`).
+    fn rewind_palette(&mut self, _: &AgentRewind, _: &mut Window, cx: &mut Context<Self>) {
+        self.agent.update(cx, |_, cx| cx.emit(AgentAsk::RewindPalette));
+    }
+
+    /// `agent_fork`: the window's fork palette on the zone.
+    fn fork_palette(&mut self, _: &AgentFork, _: &mut Window, cx: &mut Context<Self>) {
+        self.agent.update(cx, |_, cx| cx.emit(AgentAsk::ForkPalette));
+    }
+
     /// `agent_next_mode`: the mode after the current one.
     fn next_mode(&mut self, _: &AgentNextMode, _: &mut Window, cx: &mut Context<Self>) {
         self.agent.update(cx, |agent, cx| agent.next_mode(cx));
@@ -2168,11 +2179,20 @@ fn render_block(view: &WeakEntity<AgentView>, ix: usize, a11y_active: bool, cx: 
     } else {
         None
     };
+    // A user message's Rewind and Fork, under its last part (OpenSpec
+    // change `agents-air-session-management`, decision 10), as the model
+    // says now.
+    let actions = if block.last && model::user_part(&block.body) {
+        this.agent.read(cx).model().message_actions(block.entry)
+    } else {
+        MessageActions::default()
+    };
     let body = card.unwrap_or_else(|| block_element(
         view.clone(),
         &block,
         &handles,
         code_font,
+        actions,
         speech,
         (
             row_focus,
@@ -2400,6 +2420,7 @@ fn block_element(
     block: &Block,
     handles: &[(SharedString, FocusHandle)],
     code_font: SharedString,
+    actions: MessageActions,
     (as_user, as_agent): (Speech, Speech),
     (row_focus, motion, open_citation, places): (Option<FocusHandle>, LineMotion, Option<CitationKey>, Rc<[PartPlace]>),
 ) -> gpui::AnyElement {
@@ -2415,6 +2436,7 @@ fn block_element(
             MessageFrom::User => as_user.clone(),
             MessageFrom::Assistant => as_agent.clone(),
         };
+        let (rewind_view, fork_view) = (view.clone(), view.clone());
         let copy = Button::icon_only(id("copy"), Icon::Copy, "Copy")
             .variant(ButtonVariant::Ghost)
             .size(ButtonSize::IconXs)
@@ -2426,6 +2448,33 @@ fn block_element(
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                 }
             });
+        // Rewind and Fork (decision 10): Message's `MessageAction`s, a
+        // ghost `icon-sm` button with a tooltip each, no focus stops (G9:
+        // the palette actions are the keyboard path).
+        let rewind = actions.rewind.then(|| {
+            Button::icon_only(id("rewind"), Icon::Undo2, REWIND_TO_HERE)
+                .variant(ButtonVariant::Ghost)
+                .size(ButtonSize::IconSm)
+                .tooltip_for(REWIND_TO_HERE, None)
+                .on_click(move |_, _, cx| {
+                    let Some(view) = rewind_view.upgrade() else { return };
+                    let agent = view.read(cx).agent.clone();
+                    agent.update(cx, |agent, cx| agent.ask_rewind(entry, cx));
+                })
+                .hit_target(hit_name(AgentHit::Rewind(entry.0)))
+        });
+        let fork = actions.fork.then(|| {
+            Button::icon_only(id("fork"), Icon::GitFork, FORK_FROM_HERE)
+                .variant(ButtonVariant::Ghost)
+                .size(ButtonSize::IconSm)
+                .tooltip_for(FORK_FROM_HERE, None)
+                .on_click(move |_, _, cx| {
+                    let Some(view) = fork_view.upgrade() else { return };
+                    let agent = view.read(cx).agent.clone();
+                    agent.update(cx, |agent, cx| agent.fork(Some(entry), cx));
+                })
+                .hit_target(hit_name(AgentHit::Fork(entry.0)))
+        });
         // The entry is named on its last part, whose footer holds the copy
         // button.
         Message::new(id("message"), from)
@@ -2442,6 +2491,8 @@ fn block_element(
                     .debug_selector(|| "agent-message-copy".into())
                     .child(copy.hit_target(hit_name(AgentHit::CopyMessage(entry.0)))),
             )
+            .when_some(rewind, |message, rewind| message.action(rewind))
+            .when_some(fork, |message, fork| message.action(fork))
             .maybe_hit_target(block.last.then(|| hit_name(AgentHit::Entry(entry.0))))
     };
     match &block.body {
@@ -2898,6 +2949,8 @@ impl Render for AgentView {
             .on_action(cx.listener(Self::continue_conversation))
             .on_action(cx.listener(Self::conversations))
             .on_action(cx.listener(Self::options))
+            .on_action(cx.listener(Self::rewind_palette))
+            .on_action(cx.listener(Self::fork_palette))
             .on_action(cx.listener(Self::next_mode))
             .on_action(cx.listener(Self::copy_queued))
             .on_action(cx.listener(Self::attach_file))

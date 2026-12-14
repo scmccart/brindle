@@ -445,6 +445,38 @@ impl Session {
         self.running(|running| Ok(running.offers_clear())).unwrap_or(false)
     }
 
+    /// Whether the session's core takes the four management requests
+    /// (`WELCOME.manage`, OpenSpec change `agents-air-session-management`);
+    /// false until it runs.
+    pub fn offers_manage(&self) -> bool {
+        self.running(|running| Ok(running.offers_manage())).unwrap_or(false)
+    }
+
+    /// Rewinds the conversation to before user entry `entry`
+    /// (`AGENT_REWIND`), as [`Session::clear`].
+    pub fn rewind(&self, entry: u64) -> Result<RequestId, NotSent> {
+        self.running(|running| running.rewind(entry))
+    }
+
+    /// Forks the conversation before user entry `entry`, or whole
+    /// (`AGENT_FORK`), as [`Session::clear`]; `AGENT_FORKED` reaches the
+    /// sink in place of a reply.
+    pub fn fork(&self, entry: Option<u64>) -> Result<RequestId, NotSent> {
+        self.running(|running| running.fork(entry))
+    }
+
+    /// Archives or unarchives a listed conversation (`AGENT_ARCHIVE`), as
+    /// [`Session::clear`].
+    pub fn archive(&self, conversation: &str, archived: bool) -> Result<RequestId, NotSent> {
+        self.running(|running| running.archive(conversation, archived))
+    }
+
+    /// Renames a listed conversation (`AGENT_RENAME`), as
+    /// [`Session::clear`].
+    pub fn rename(&self, conversation: &str, title: &str) -> Result<RequestId, NotSent> {
+        self.running(|running| running.rename(conversation, title))
+    }
+
     /// Logs the agent in with its login method `method` (`AGENT_LOGIN`), as
     /// [`Session::prompt`]; [`Session::cancel`] cancels the login.
     pub fn login(&self, method: &str) -> Result<RequestId, NotSent> {
@@ -461,8 +493,8 @@ impl Session {
 
     /// Asks for a page of the agent's conversations (`AGENT_LIST`), as
     /// [`Session::prompt`]; the page reaches the sink in place of a reply.
-    pub fn list(&self, cursor: Option<String>) -> Result<RequestId, NotSent> {
-        self.running(|running| running.list(cursor))
+    pub fn list(&self, cursor: Option<String>, archived: bool) -> Result<RequestId, NotSent> {
+        self.running(|running| running.list(cursor, archived))
     }
 
     /// Ends a choosing agent's wait (`AGENT_CHOOSE`), as [`Session::prompt`].
@@ -2169,7 +2201,7 @@ mod tests {
             ToCore::AgentChoose(choose) => refuse(stream, choose.req, "session 7: the agent isn't choosing"),
             _ => {}
         });
-        let req = agent.session.list(Some("c1".into())).unwrap();
+        let req = agent.session.list(Some("c1".into()), false).unwrap();
         let sent = client::AgentList { req, session: AGENT, cursor: Some("c1".into()), archived: false };
         assert_eq!(recv(&agent.core), ToCore::AgentList(sent));
         let page = crate::agent::conversations::Page {
@@ -2584,7 +2616,7 @@ mod tests {
         let starting = Err(NotSent::Starting);
         assert_eq!(session.prompt("hi"), starting);
         assert_eq!((session.resend(), session.unqueue(), session.answer(1, None)), (starting, starting, starting));
-        assert_eq!((session.fetch(1, 1024), session.list(None), session.choose(None, crate::config::Suggestions::On)), (starting, starting, starting));
+        assert_eq!((session.fetch(1, 1024), session.list(None, false), session.choose(None, crate::config::Suggestions::On)), (starting, starting, starting));
         assert_eq!(session.cancel(), Err(NotSent::Starting));
         release.send(()).unwrap();
         // A connection that fails is no server.

@@ -106,9 +106,10 @@ impl Window {
         self.dump().lines().filter_map(|line| line.strip_prefix(&prefix)).map(str::to_string).collect()
     }
 
-    /// The open palette's row labels, without their keys.
+    /// The open palette's row labels, without their keys (the conversations
+    /// palette's own line before its list's skipped).
     fn palette_labels(&mut self) -> Vec<String> {
-        let (_, rows) = self.block("palette").expect("the palette is open");
+        let (_, rows) = self.block("palette list").expect("the palette is open");
         rows.iter().map(|row| super::label(row).to_string()).collect()
     }
 
@@ -2903,6 +2904,8 @@ fn hit_kind(name: &crate::pointer_hook::HitName) -> &'static str {
             },
             AgentHit::Entry(_) => "entry",
             AgentHit::CopyMessage(_) => "copy-message",
+            AgentHit::Rewind(_) => "rewind",
+            AgentHit::Fork(_) => "fork",
             AgentHit::Thought(_) => "thought",
             AgentHit::Tool(_) => "tool",
             AgentHit::Steps(_) => "steps",
@@ -3275,4 +3278,353 @@ fn clear_asks_first_while_working_and_its_landing_drops_the_manual_title() {
     assert_eq!(f.w.active_title().as_deref(), Some("\"Fake\""), "the manual title went");
     let config = f.w.line("config").unwrap_or_default();
     assert!(config.contains("Started a new conversation."), "the notice: {config}");
+}
+
+// ---- Rewind, Fork and the conversations palette's index
+// (`agents-air-session-management`, tasks 6.3 and 6.4) ----
+
+/// User entry `id` saying `text`, with a point that allows `uses`.
+fn pointed(id: u64, text: &str, uses: crate::agent::transcript::PointUse) -> Event {
+    let point = crate::agent::transcript::Point { cursor: format!("c{id}"), uses };
+    added(id, Entry::User { text: text.into(), attachments: Vec::new(), point: Some(point) })
+}
+
+/// The zone's conversation, `sess-1`, which forks, in the home directory
+/// (where the launch put the zone, so the zone lists its profile's
+/// conversations itself).
+fn forking() -> Event {
+    let home = dirs::home_dir().map(|home| home.display().to_string()).unwrap_or_default();
+    let conversation = Conversation {
+        id: "sess-1".into(),
+        cwd: home,
+        continuation: Continuation::Resume,
+        title: None,
+        usage: None,
+        retitle: false,
+        fork: true,
+        details: Default::default(),
+    };
+    Event::Conversation { conversation }
+}
+
+impl FakeAgents {
+    /// [`FakeAgents::linked`] in the home directory, where a launch puts
+    /// an agent zone: the zone lists its profile's conversations itself.
+    fn at_home() -> Self {
+        Self::linked(FAKE_PROFILE, dirs::home_dir().expect("a home directory"))
+    }
+
+    /// An agent tab of `Fake` whose core manages, its conversation forking
+    /// and idle after one pointed message, "Fix the test", and the
+    /// agent's answer: the zone's id as the dump names it.
+    fn managed(&mut self) -> String {
+        self.w.launch_profile("Fake");
+        self.zones.borrow()[0].manages.set(true);
+        let both = crate::agent::transcript::PointUse::ForkAndRewind;
+        self.feed(0, &[ready(), forking(), pointed(1, "Fix the test", both), added(2, agent("Done.")), ended()]);
+        self.calls(0);
+        let zone = self.w.agent_line().split_whitespace().find_map(|field| field.strip_prefix("zone=")).map(str::to_string);
+        zone.expect("the agent line names its zone")
+    }
+
+    /// The last request zone `n` made.
+    fn last_request(&self, n: usize) -> brindle_remote_protocol::RequestId {
+        self.zones.borrow()[n].last_request()
+    }
+
+    /// Zone `n`'s answer to `request`.
+    fn reply(&mut self, n: usize, request: brindle_remote_protocol::RequestId, outcome: Result<(), &str>) {
+        self.zones.borrow_mut()[n].sink.reply(request, outcome.map_err(Into::into));
+        self.w.settle_agents();
+    }
+
+    /// Zone `n` lists `rows` (id, title) for `request`, with the index.
+    fn list(&mut self, n: usize, request: brindle_remote_protocol::RequestId, rows: &[(&str, &str)]) {
+        let conversations = rows
+            .iter()
+            .map(|(id, title)| brindle_remote_protocol::client::ListedConversation {
+                id: (*id).into(),
+                title: Some((*title).into()),
+                ..Default::default()
+            })
+            .collect();
+        let page = crate::server::agent::ConversationPage { conversations, next: None, index: true };
+        self.zones.borrow_mut()[n].sink.conversations(request, page);
+        self.w.settle_agents();
+    }
+}
+
+/// Task 6.3: a press on Rewind opens the confirmation, Cancel focused,
+/// with its dump line, and sends nothing; escape closes it. Rewind in it
+/// sends `AGENT_REWIND`, and the `OK` puts the message's text back into
+/// the empty prompt input.
+#[test]
+fn rewind_asks_first_and_its_answer_restores_the_draft() {
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    let zone = f.managed();
+    f.w.press("rewind:1");
+    assert_eq!(f.w.line("confirm"), Some(format!("rewind target=zone:{zone} entry=1")), "the dump:\n{}", f.w.dump());
+    assert_eq!(f.w.focus(), "confirm stop=cancel", "Cancel has focus");
+    f.w.keys("escape");
+    assert_eq!(f.w.line("confirm"), None);
+    assert!(f.calls(0).is_empty(), "nothing sent");
+
+    f.w.press("rewind:1");
+    f.w.keys("tab enter");
+    assert_eq!(f.w.line("confirm"), None);
+    assert_eq!(f.calls(0), [Call::Rewind(1)]);
+    let request = f.last_request(0);
+    f.reply(0, request, Ok(()));
+    assert_eq!(f.w.focus(), "agent stop=prompt", "focus back in the prompt");
+    assert!(f.w.input().is_some_and(|input| input.contains("Fix the test")), "the draft: {:?}", f.w.input());
+}
+
+/// Task 6.3: a refused rewind cuts nothing, and the notice line gives the
+/// reason; the palette action reaches the same confirmation.
+#[test]
+fn a_refused_rewind_shows_its_reason_and_the_palette_action_asks_too() {
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    let zone = f.managed();
+    f.w.action("agent_rewind");
+    assert_eq!(f.w.list_rows(), ["Fix the test"], "the rewind palette's rows");
+    f.w.action("picker_confirm");
+    assert_eq!(f.w.line("confirm"), Some(format!("rewind target=zone:{zone} entry=1")));
+    f.w.keys("tab enter");
+    assert_eq!(f.calls(0), [Call::Rewind(1)]);
+    let request = f.last_request(0);
+    f.reply(0, request, Err("session 1: background work is running, and rewinding would stop it"));
+    let config = f.w.line("config").unwrap_or_default();
+    assert!(
+        config.contains("the conversation wasn't rewound: background work is running, and rewinding would stop it"),
+        "the notice: {config}"
+    );
+}
+
+/// Task 6.4: the command palette lists Rewind Agent Conversation… and
+/// Fork Agent Conversation… only while the zone's core manages.
+#[test]
+fn the_rewind_and_fork_commands_follow_the_cores_manage() {
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.managed();
+    let listed = |f: &mut FakeAgents| {
+        f.w.action("open_command_palette");
+        f.w.send("Agent Conversation");
+        let rows = f.w.palette_labels();
+        f.w.keys("escape");
+        rows
+    };
+    let rows = listed(&mut f);
+    assert!(rows.iter().any(|row| row == "Rewind Agent Conversation…"), "{rows:?}");
+    assert!(rows.iter().any(|row| row == "Fork Agent Conversation…"), "{rows:?}");
+    assert!(!rows.iter().any(|row| row.starts_with("Archive") || row.starts_with("Rename Agent")), "{rows:?}");
+    f.zones.borrow()[0].manages.set(false);
+    f.feed(0, &[ended()]);
+    let rows = listed(&mut f);
+    assert!(!rows.iter().any(|row| row.starts_with("Rewind") || row.starts_with("Fork")), "{rows:?}");
+}
+
+/// Task 6.3: a press on Fork sends `AGENT_FORK` at once; `AGENT_FORKED`
+/// asks where the fork opens, and Split Right opens a zone continuing it
+/// in its directory.
+#[test]
+fn a_fork_asks_where_it_opens_and_continues_there() {
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.managed();
+    f.w.press("fork:1");
+    assert_eq!(f.calls(0), [Call::Fork(Some(1))]);
+    let request = f.last_request(0);
+    let forked = crate::server::agent::ForkedConversation { id: "fork-1".into(), cwd: "/home/u/src".into() };
+    f.zones.borrow_mut()[0].sink.forked(request, forked);
+    f.w.settle_agents();
+    assert_eq!(f.w.palette_labels(), ["Split Right", "Split Down", "New Tab"], "the dump:\n{}", f.w.dump());
+    f.starts.take_agents();
+    f.w.action("picker_confirm");
+    let asked = f.starts.take_agents();
+    let [NewAgent::Continuing { conversation, cwd, .. }] = asked.as_slice() else { panic!("not one continue: {asked:?}") };
+    assert_eq!((conversation.as_str(), cwd.as_deref()), ("fork-1", Some(Path::new("/home/u/src"))));
+    assert_eq!(f.w.line("palette"), None, "the question closed");
+}
+
+/// Task 6.3: escape at the fork's question opens nothing, and the notice
+/// line says the fork is under Agent Conversations…; the whole
+/// conversation forks from the fork palette.
+#[test]
+fn escape_at_a_forks_question_says_where_the_fork_is() {
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.managed();
+    f.w.action("agent_fork");
+    assert_eq!(f.w.list_rows(), ["Whole conversation", "Fix the test"], "the fork palette's rows");
+    f.w.action("picker_confirm");
+    assert_eq!(f.calls(0), [Call::Fork(None)]);
+    let request = f.last_request(0);
+    let forked = crate::server::agent::ForkedConversation { id: "fork-2".into(), cwd: "/home/u/src".into() };
+    f.zones.borrow_mut()[0].sink.forked(request, forked);
+    f.w.settle_agents();
+    f.starts.take_agents();
+    f.w.keys("escape");
+    assert!(f.starts.take_agents().is_empty(), "nothing opened");
+    let config = f.w.line("config").unwrap_or_default();
+    assert!(config.contains("The fork wasn't opened. It's under Agent Conversations…"), "the notice: {config}");
+}
+
+/// Task 6.4: the archived stage. With the index, the list ends with
+/// Archived conversations…, which lists the archived ones under its own
+/// title; escape lists the active ones again. Choosing an archived one
+/// unarchives it first, and the notice says so before it opens; a refused
+/// unarchive opens nothing.
+#[test]
+fn the_archived_stage_lists_and_unarchives_before_opening() {
+    let mut f = FakeAgents::at_home();
+    f.managed();
+    f.w.action("agent_conversations");
+    assert_eq!(f.calls(0), [Call::List(None)]);
+    let request = f.last_request(0);
+    f.list(0, request, &[("c1", "First")]);
+    assert_eq!(f.w.palette_labels(), ["First", "Archived conversations…"]);
+    assert!(f.w.conversations_line().is_some_and(|line| line.contains(" index=yes")), "{:?}", f.w.conversations_line());
+
+    f.w.send("Archived");
+    f.w.action("picker_confirm");
+    assert_eq!(f.calls(0), [Call::ListArchived(None)]);
+    let request = f.last_request(0);
+    f.list(0, request, &[("a1", "Old"), ("a2", "Older")]);
+    assert!(f.w.conversations_line().is_some_and(|line| line.contains(" archived=yes")), "{:?}", f.w.conversations_line());
+    assert_eq!(f.w.palette_labels(), ["Old", "Older"]);
+    let title = |f: &mut FakeAgents| {
+        f.w.ws.read_with(f.w.cx, |ws, cx| {
+            let view = ws.palette.view().expect("the palette").clone();
+            let input = view.read(cx).input(cx);
+            let input = input.read(cx);
+            (input.placeholder().to_string(), input.name().map(|name| name.to_string()))
+        })
+    };
+    let (placeholder, name) = title(&mut f);
+    assert!(placeholder.starts_with("Archived Fake conversations in "), "the stage's title: {placeholder}");
+    assert_eq!(name.as_deref(), Some(placeholder.as_str()), "the filter is named as the title");
+
+    // A refused unarchive opens nothing.
+    f.w.action("picker_confirm");
+    assert_eq!(f.calls(0), [Call::Archive("a1".into(), false)]);
+    let request = f.last_request(0);
+    f.reply(0, request, Err("session 1: Session not found: a1"));
+    assert!(f.w.line("config").unwrap_or_default().contains("Session not found: a1"), "the reason");
+    assert_eq!(f.w.palette_labels(), ["Old", "Older"], "the palette stays");
+
+    // Unarchived, then opened: the zone's agent runs, so it asks where.
+    f.w.action("picker_confirm");
+    assert_eq!(f.calls(0), [Call::Archive("a1".into(), false)]);
+    let request = f.last_request(0);
+    f.reply(0, request, Ok(()));
+    assert!(f.w.line("config").unwrap_or_default().contains("Unarchived Old"), "the notice");
+    assert_eq!(f.w.palette_labels(), ["Split Right", "Split Down", "New Tab"]);
+
+    // Escape: the archived list, then the active one again.
+    f.w.keys("escape");
+    assert_eq!(f.w.palette_labels(), ["Old", "Older"]);
+    f.w.keys("escape");
+    assert_eq!(f.calls(0), [Call::List(None)]);
+    assert!(f.w.conversations_line().is_some_and(|line| !line.contains("archived=yes")), "{:?}", f.w.conversations_line());
+    assert!(title(&mut f).0.starts_with("Fake conversations in "), "the active list's title again");
+}
+
+/// Task 6.4: the row menu (G24). Shift-F10 on a row opens Rename… and
+/// Archive with its dump line naming the row, and escape closes it,
+/// leaving the palette; Archive sends `AGENT_ARCHIVE`, the notice says
+/// where it went and the list is asked for again. On a row a zone shows,
+/// Archive is disabled with why; the More… row, the Archived row and the
+/// archived stage's rows (Rename… and Unarchive) follow.
+#[test]
+fn a_rows_menu_archives_and_unarchives_and_refuses_an_open_row() {
+    let mut f = FakeAgents::at_home();
+    f.managed();
+    f.w.action("agent_conversations");
+    let request = f.last_request(0);
+    f.calls(0);
+    f.list(0, request, &[("c1", "First"), ("sess-1", "This one")]);
+
+    f.w.keys("shift-f10");
+    assert_eq!(f.w.line("menu"), Some("items=Rename…|Archive highlighted=none row=0".into()), "the dump:\n{}", f.w.dump());
+    f.w.keys("escape");
+    assert_eq!(f.w.line("menu"), None, "the menu closed");
+    assert_eq!(f.w.palette_labels(), ["First", "This one", "Archived conversations…"]);
+    assert_eq!(f.w.focus(), "palette", "focus back in the palette");
+    // A right press on a row opens its menu too.
+    f.w.right_click("palette-row:1");
+    assert!(f.w.line("menu").is_some_and(|line| line.ends_with(" row=1")), "the dump:\n{}", f.w.dump());
+    f.w.keys("escape");
+    f.w.keys("up");
+
+    // The open row: Archive disabled, saying why.
+    f.w.keys("down shift-f10");
+    let (header, rows) = f.w.block("menu").expect("the open row's menu");
+    assert_eq!(header, "items=Rename…|[Archive] highlighted=none row=1");
+    assert!(rows.iter().any(|row| row == "Archive  close its zone first"), "{rows:?}");
+    f.w.keys("escape");
+    // None on the Archived row.
+    f.w.keys("down shift-f10");
+    assert_eq!(f.w.line("menu"), None, "no menu on the Archived row");
+
+    // Archive on the first row.
+    f.w.keys("up up shift-f10 down down enter");
+    assert_eq!(f.calls(0), [Call::Archive("c1".into(), true)], "the dump:\n{}", f.w.dump());
+    let request = f.last_request(0);
+    f.reply(0, request, Ok(()));
+    let config = f.w.line("config").unwrap_or_default();
+    assert!(config.contains("Archived First. It's under Archived conversations…"), "the notice: {config}");
+    assert_eq!(f.calls(0), [Call::List(None)], "listed again");
+
+    // An agent's refusal: the notice line, the palette staying open.
+    let request = f.last_request(0);
+    f.list(0, request, &[("c2", "Second")]);
+    f.w.keys("shift-f10 down down enter");
+    assert_eq!(f.calls(0), [Call::Archive("c2".into(), true)]);
+    let request = f.last_request(0);
+    f.reply(0, request, Err("session 1: thread_active_writer"));
+    assert!(f.w.line("config").unwrap_or_default().contains("thread_active_writer"));
+    assert_eq!(f.w.palette_labels(), ["Second", "Archived conversations…"], "the palette stays");
+
+    // The archived stage's menu: Rename… and Unarchive.
+    f.w.send("Archived");
+    f.w.action("picker_confirm");
+    let request = f.last_request(0);
+    f.calls(0);
+    f.list(0, request, &[("a1", "Old")]);
+    f.w.keys("shift-f10");
+    assert_eq!(f.w.line("menu"), Some("items=Rename…|Unarchive highlighted=none row=0".into()));
+    f.w.keys("down down enter");
+    assert_eq!(f.calls(0), [Call::Archive("a1".into(), false)]);
+    let request = f.last_request(0);
+    f.reply(0, request, Ok(()));
+    assert!(f.w.line("config").unwrap_or_default().contains("Unarchived Old"));
+    assert_eq!(f.calls(0), [Call::ListArchived(None)], "the archived stage listed again");
+}
+
+/// Task 6.4: Rename… asks in the "Rename conversation" prompt, holding the
+/// row's title; its title goes as `AGENT_RENAME`, the palette comes back,
+/// and once the agent answers it lists again. Escape at the prompt gives
+/// the palette back unchanged.
+#[test]
+fn a_rows_rename_asks_for_the_title_and_lists_again() {
+    let mut f = FakeAgents::at_home();
+    f.managed();
+    f.w.action("agent_conversations");
+    let request = f.last_request(0);
+    f.calls(0);
+    f.list(0, request, &[("c1", "First")]);
+
+    f.w.keys("shift-f10 down enter");
+    assert!(f.w.dump().contains("Rename conversation"), "the prompt:\n{}", f.w.dump());
+    assert!(f.w.input().is_some_and(|input| input.contains("First")), "the row's title: {:?}", f.w.input());
+    f.w.keys("escape");
+    assert_eq!(f.w.palette_labels(), ["First", "Archived conversations…"], "the palette back");
+    assert!(f.calls(0).is_empty());
+
+    f.w.keys("shift-f10 down enter");
+    f.w.send("Renamed");
+    f.w.keys("enter");
+    assert_eq!(f.calls(0), [Call::Rename("c1".into(), "Renamed".into())]);
+    assert_eq!(f.w.palette_labels(), ["First", "Archived conversations…"], "the palette back");
+    let request = f.last_request(0);
+    f.reply(0, request, Ok(()));
+    assert_eq!(f.calls(0), [Call::List(None)], "listed again");
 }

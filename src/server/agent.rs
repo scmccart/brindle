@@ -272,6 +272,19 @@ pub struct AgentRestartRequest {
 pub struct ConversationPage {
     pub conversations: Vec<ListedConversation>,
     pub next: Option<String>,
+    /// The agent serves its index (OpenSpec change
+    /// `agents-air-session-management`, decision 8).
+    pub index: bool,
+}
+
+/// The new conversation an `AGENT_FORKED` names, delivered past
+/// [`crate::server::SessionSink`] (OpenSpec change
+/// `agents-air-session-management`, decision 5), stripped of wire routing
+/// fields (`req`, `session`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForkedConversation {
+    pub id: String,
+    pub cwd: String,
 }
 
 /// One piece of a kept attachment delivered past [`crate::server::SessionSink`],

@@ -284,6 +284,11 @@ pub enum AgentHit {
     Entry(u64),
     /// `copy-message:N`: entry N's copy button, in its last part's footer.
     CopyMessage(u64),
+    /// `rewind:N`: user entry N's Rewind button, in its last part's footer
+    /// (OpenSpec change `agents-air-session-management`).
+    Rewind(u64),
+    /// `fork:N`: user entry N's Fork button, beside its Rewind.
+    Fork(u64),
     /// `thought:N`: thought N's trigger.
     Thought(u64),
     /// `tool:N`: tool call N's line, which opens the zone's sheet.
@@ -318,6 +323,8 @@ impl fmt::Display for AgentHit {
             AgentHit::Stop(stop) => write!(f, "{stop}"),
             AgentHit::Entry(n) => write!(f, "entry:{}", n),
             AgentHit::CopyMessage(n) => write!(f, "copy-message:{}", n),
+            AgentHit::Rewind(n) => write!(f, "rewind:{}", n),
+            AgentHit::Fork(n) => write!(f, "fork:{}", n),
             AgentHit::Thought(n) => write!(f, "thought:{}", n),
             AgentHit::Tool(n) => write!(f, "tool:{}", n),
             AgentHit::Steps(n) => write!(f, "steps:{}", n),
@@ -538,6 +545,8 @@ impl FromStr for HitName {
             "stop" => none(stop(AgentStop::Stop)),
             "entry" => Ok(agent(AgentHit::Entry(entry("n")?))),
             "copy-message" => Ok(agent(AgentHit::CopyMessage(entry("n")?))),
+            "rewind" => Ok(agent(AgentHit::Rewind(entry("n")?))),
+            "fork" => Ok(agent(AgentHit::Fork(entry("n")?))),
             "thought" => Ok(agent(AgentHit::Thought(entry("n")?))),
             "tool" => Ok(agent(AgentHit::Tool(entry("n")?))),
             "steps" => Ok(agent(AgentHit::Steps(entry("n")?))),
@@ -971,6 +980,8 @@ mod tests {
             (stop(AgentStop::Stop), "stop"),
             (agent(AgentHit::Entry(2)), "entry:2"),
             (agent(AgentHit::CopyMessage(2)), "copy-message:2"),
+            (agent(AgentHit::Rewind(3)), "rewind:3"),
+            (agent(AgentHit::Fork(3)), "fork:3"),
             (agent(AgentHit::Thought(5)), "thought:5"),
             (agent(AgentHit::Tool(7)), "tool:7"),
             (agent(AgentHit::Steps(8)), "steps:8"),
