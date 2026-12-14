@@ -25,19 +25,38 @@ The server SHALL read from the agent's `initialize` answer whether it serves the
 - **THEN** the session starts as usual, and a request to archive or rewind is refused saying the agent can't
 
 ### Requirement: Cursors before user messages become points
-The server SHALL place each session cursor the agent announces that sits right before a user message on that message, as a point allowing rewind, fork or both. It sits there when anchored before that message, or after the last agent entity the log holds before it with none between. A cursor the server can't read or place, or that allows nothing, SHALL be ignored. Points SHALL be kept with the log, sent to clients and kept across a core restart.
+The server SHALL place each session cursor the agent announces that sits right before a user message on that message, as a point allowing rewind, fork or both: anchored before that message, or after the last agent entity the log identifies before it with none identified between. A cursor SHALL be placed when first announced or never; one that can't be read or placed, or allows nothing, SHALL be ignored. Points SHALL be kept with the log, sent to clients and kept across a core restart.
 
 #### Scenario: A live prompt's cursor
 - **WHEN** the agent's message `m1` is in the log, the client sends a prompt, and the agent announces cursor `c2` anchored after `m1` allowing fork and rewind
 - **THEN** the prompt's user message has a point `c2` allowing fork and rewind
 
+#### Scenario: An end cursor
+- **WHEN** the agent's turn ends with message `m1` and the agent announces cursor `e1` anchored after `m1` allowing fork, before any later prompt
+- **THEN** no user message gets a point from `e1`, and the next prompt's cursor anchored after `m1` is placed on that prompt
+
+#### Scenario: A cursor after a compaction
+- **WHEN** the agent compacts the conversation, the client sends a prompt, and the agent announces a cursor anchored after that compaction allowing fork and rewind
+- **THEN** the prompt's user message has that point
+
 #### Scenario: A replayed cursor
-- **WHEN** a load replays user message `u1` and the agent announces cursor `c1` anchored before `u1` allowing fork
+- **WHEN** a load replays user message `u1` into a fresh log and the agent announces cursor `c1` anchored before `u1` allowing fork
 - **THEN** that user message has a point allowing fork
 
 #### Scenario: A cursor that can't be placed
 - **WHEN** the agent announces a cursor anchored after a tool call that is followed by another agent message before the next user message
 - **THEN** no user message gets a point, and the session goes on
+
+#### Scenario: A notice between
+- **WHEN** the agent's message `m1` is followed in the log by a notice, the client sends a prompt, and the agent announces a cursor anchored after `m1`
+- **THEN** the prompt's user message has that point
+
+### Requirement: A replay into a kept log keeps its points
+When a load replays a conversation into a log the server kept, the replay's cursors SHALL leave the log's points as they are.
+
+#### Scenario: A muted replay
+- **WHEN** a kept log's user message `two` has point `c2`, and a load replays the conversation with cursor `c2` anchored before the replayed `two`
+- **THEN** `two` still has point `c2`, and no other user message gains a point
 
 ### Requirement: A point follows its cursor's updates
 A later update of a placed cursor SHALL change only what its point allows; an update allowing neither rewind nor fork SHALL remove the point. A newer cursor placed on the same user message SHALL replace the older point.
@@ -64,6 +83,10 @@ A client SHALL be able to ask to rewind the conversation to before a user messag
 #### Scenario: A page after the cut
 - **WHEN** a client attaches after a rewind
 - **THEN** its page holds no entry that was cut
+
+#### Scenario: The next prompt after a rewind
+- **WHEN** the log was rewound to before `two`, the client sends prompt `four`, and the agent announces a cursor anchored after `one`'s answer allowing fork and rewind
+- **THEN** `four` has that point
 
 ### Requirement: Refusing a rewind before sending it
 A rewind request SHALL be refused with an error saying why, and the agent SHALL receive nothing, when the agent isn't ready, a turn runs, a prompt waits, a rewind, clear or fork is out, the agent didn't declare rewind, or the user message has no point allowing it. The server SHALL never cancel a turn to rewind.
@@ -124,6 +147,14 @@ When the agent serves the session index, a list request SHALL ask for up to 100 
 - **WHEN** the agent doesn't serve the index and the client asks for the archived conversations
 - **THEN** the request is refused saying the agent can't list archived conversations
 
+#### Scenario: Rows without a state
+- **WHEN** the agent serves the index and its AIR rows hold `archived` and `lastPromptAt` but no `state`
+- **THEN** the client receives each conversation with its last prompt time and no state
+
+#### Scenario: The last page
+- **WHEN** the agent answers a list with `"nextCursor": null`
+- **THEN** the client's reply offers no next page
+
 ### Requirement: Archiving and renaming a listed conversation
 A client of a ready or choosing agent session SHALL be able to ask its agent to archive, unarchive or rename one of its conversations by id, when the agent serves archive or rename. The server SHALL send `_session/archive`, `_session/unarchive` or `_session/rename`, answer once the agent has, and give the agent's errors in its words. The server SHALL never send `session/delete`.
 
@@ -134,6 +165,17 @@ A client of a ready or choosing agent session SHALL be able to ask its agent to 
 #### Scenario: Rename an archived Codex thread
 - **WHEN** the client asks to rename `c7`, and the agent answers with error `-32600` whose reason is `archived`
 - **THEN** the request is refused saying an archived conversation can't be renamed
+
+#### Scenario: Rename an archived conversation the agent allows
+- **WHEN** `c7` is archived, the client asks to rename it, and the agent answers `{}`
+- **THEN** the client's request succeeds
+
+### Requirement: An agent's error gives its details
+Where the server says an agent's error in its words (a refused rewind, fork, archive, rename or continue), it SHALL give the error's message followed by the error's `data.details` when that is non-empty text.
+
+#### Scenario: An archived Codex thread continued
+- **WHEN** a client continues conversation `c7`, and the agent answers `session/load` with error `-32603` `Internal error` whose `data.details` is `session c7 is archived`
+- **THEN** the session's refusal says the agent couldn't continue the conversation, with `Internal error: session c7 is archived`
 
 ### Requirement: Refusing an archive or rename
 An archive or rename request SHALL be refused saying why, sending the agent nothing, when the agent doesn't serve it, when it names the session's own conversation (an archive saying to close its zone first, a rename saying to rename it in its zone), when another archive or rename is out on the session, or when a title cleans to nothing.

@@ -89,24 +89,47 @@ When the agent serves the session index, the conversations palette SHALL end wit
 - **WHEN** the agent doesn't serve the index
 - **THEN** the palette has no `Archived conversations…` row
 
-### Requirement: Archiving from the palette
-`Archive Agent Conversation…` SHALL list the profile's conversations in the directory as the conversations palette does, and choosing one SHALL archive it and say on the notice line that it is under Archived conversations…. A conversation a zone shows SHALL be listed disabled, saying to close its zone to archive it. It SHALL be listed where the conversations palette is, and an agent's refusal SHALL show in the palette's place.
+### Requirement: A conversation row's menu
+When the agent serves the session index, a right press on a conversation row of the conversations palette, or shift-F10 on its highlighted row, SHALL open a context menu for that row holding `Rename…` and `Archive`, or `Rename…` and `Unarchive` on the archived stage. Other rows, and every row of an agent without the index, SHALL have no menu. Escape SHALL close the menu, leaving the palette as it was. No separate palette action SHALL archive or rename a conversation.
+
+#### Scenario: The menu by keyboard
+- **WHEN** the agent serves the index, `Add paging` is highlighted in the conversations palette, and the user presses shift-F10
+- **THEN** a menu for `Add paging` opens holding `Rename…` and `Archive`
+
+#### Scenario: The archived stage's menu
+- **WHEN** the user opens the menu of a row on the archived stage
+- **THEN** it holds `Rename…` and `Unarchive`
+
+#### Scenario: An agent without the index
+- **WHEN** the agent doesn't serve the index and the user presses shift-F10 on a row
+- **THEN** no menu opens
+
+### Requirement: Archiving and unarchiving from a row's menu
+Choosing `Archive` SHALL archive the row's conversation, say on the notice line that it is under Archived conversations…, and list the palette again. Choosing `Unarchive` SHALL unarchive it without opening it, say so on the notice line, and list the archived stage again. Archiving a conversation a zone shows SHALL be refused saying to close its zone first, sending nothing. A refusal SHALL show on the notice line, leaving the palette open.
 
 #### Scenario: Archive
-- **WHEN** the user runs Archive Agent Conversation… and chooses `Add paging`
+- **WHEN** the user opens `Add paging`'s menu and chooses `Archive`
 - **THEN** the agent archives it, the notice line says it is under Archived conversations…, and the conversations palette no longer lists it
 
 #### Scenario: An open conversation
-- **WHEN** a zone shows `Fix the upload test` and the user runs Archive Agent Conversation…
-- **THEN** its row is disabled and says to close its zone to archive it
+- **WHEN** a zone shows `Fix the upload test` and the user chooses `Archive` in its row's menu
+- **THEN** the notice line says to close its zone first, and the agent receives nothing
 
-### Requirement: Renaming from the palette
-`Rename Agent Conversation…` SHALL list the profile's conversations in the directory as the conversations palette does, and choosing one SHALL ask for its title in the `Rename conversation` prompt, holding its current title. A conversation a zone shows SHALL be renamed through that zone, as `/rename` renames it; any other through the agent's index. An agent's refusal SHALL show in the palette's place.
+#### Scenario: Unarchive
+- **WHEN** the user chooses `Unarchive` in the menu of archived conversation `Old spike`
+- **THEN** the agent unarchives it, no zone opens, the notice line says `Old spike` was unarchived, and the archived stage no longer lists it
+
+### Requirement: Renaming from a row's menu
+Choosing `Rename…` SHALL ask for the conversation's title in the `Rename conversation` prompt, holding its current title. A conversation a zone shows SHALL be renamed through that zone, as `/rename` renames it; any other through the agent's index. The palette SHALL then list again. An agent's refusal SHALL show on the notice line.
 
 #### Scenario: Rename a listed conversation
-- **WHEN** the user runs Rename Agent Conversation…, chooses `Add paging` and enters `Paging API`
+- **WHEN** the user chooses `Rename…` in `Add paging`'s menu and enters `Paging API`
 - **THEN** the agent renames it to `Paging API`, and the conversations palette lists it so
 
 #### Scenario: Rename an open conversation
-- **WHEN** a zone shows `Fix the upload test` and the user renames it to `Upload test` from the palette
+- **WHEN** a zone shows `Fix the upload test` and the user renames it to `Upload test` from its row's menu
 - **THEN** that zone's tab and its conversation take the title `Upload test`, as with `/rename`
+
+#### Scenario: An agent that refuses to rename an archived conversation
+- **WHEN** the user renames an archived conversation from its menu, and the agent refuses because it is archived
+- **THEN** the notice line says an archived conversation can't be renamed, and the palette stays open
