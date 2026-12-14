@@ -10,7 +10,7 @@ use brindle_remote_protocol::client::{OptionValue, Suggestions};
 use brindle_remote_protocol::serde_json::{Map, Number, Value};
 use brindle_transcript::{
     ChildEnd, CompactionFacts, CompactionStatus, ContextUsage, Continuation, Exit,
-    Failure as FailureRecord, FieldKind, FormValue, ImageType, Location, LoginMethod, MessagePhase,
+    Failure as FailureRecord, FieldKind, FormValue, GoalAction, ImageType, Location, LoginMethod, MessagePhase,
     PermissionKind, Plan, SessionOption, SlashCommand, StopReason, TaskKind, TaskState, ToolHint,
     ToolKind, ToolStatus,
 };
@@ -464,6 +464,15 @@ pub enum Update {
     Unreadable { kind: BackgroundKind },
     /// Any other kind, known or not.
     Ignored { kind: String },
+}
+
+/// The agent's answer to `_session/async_task/stop`
+/// (`agents-air-background-work`, decision 8): both adapters answer
+/// `{"stopped": false}` for an id already stopped or never had (B2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopAnswer {
+    Stopped,
+    NotStopped,
 }
 
 /// AIR's background-work session update kinds
@@ -1120,6 +1129,23 @@ pub enum Request<'a> {
         id: u64,
         session: &'a str,
         title: &'a str,
+    },
+    /// Stops background task `task` on ACP session `session`, the one it
+    /// was published on (OpenSpec change `agents-air-background-work`,
+    /// decision 8).
+    #[cfg_attr(not(test), allow(dead_code, reason = "sent by the reducer from task 3.9"))]
+    StopTask {
+        id: u64,
+        session: &'a str,
+        task: &'a str,
+    },
+    /// Asks the agent to `action` conversation `session`'s goal
+    /// (decision 12).
+    #[cfg_attr(not(test), allow(dead_code, reason = "sent by the reducer from task 3.7"))]
+    Goal {
+        id: u64,
+        session: &'a str,
+        action: GoalAction,
     },
     /// Sets the option `key` names in conversation `session` to `value`
     /// (OpenSpec change `agents-commands`).

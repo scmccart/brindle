@@ -93,7 +93,7 @@ use brindle_transcript::Continuation;
 use brindle_transcript::{ItemStatus, Plan, PlanBody, PlanItem, Priority};
 use brindle_transcript::{Choice, FieldKind, TextFormat};
 use crate::acp::forms::PlanChange;
-use crate::acp::forms::{BackgroundKind, ProgressForm, SpawnForm, TaskForm};
+use crate::acp::forms::{BackgroundKind, ProgressForm, SpawnForm, StopAnswer, TaskForm};
 use brindle_transcript::{ChildEnd, TaskKind, TaskState};
 use crate::acp::forms::{AnswerUsage, MAX_ANSWER_MODELS, Tokens};
 use crate::acp::forms::{Activity, AskedForm, AskedProperty, Elicitation, KnownProperty};
@@ -1795,6 +1795,28 @@ pub fn fork_result(result: &Value) -> Result<String, BadParams> {
         .and_then(Value::as_str)
         .map(str::to_owned)
         .ok_or_else(|| BadParams::missing("sessionId"))
+}
+
+/// `_session/async_task/stop`'s answer `{stopped}` (OpenSpec change
+/// `agents-air-background-work`, decision 8).
+pub fn stop_task_result(result: &Value) -> Result<StopAnswer, BadParams> {
+    match result.get("stopped") {
+        Some(Value::Bool(true)) => Ok(StopAnswer::Stopped),
+        Some(Value::Bool(false)) => Ok(StopAnswer::NotStopped),
+        Some(_) | None => Err(BadParams::missing("stopped")),
+    }
+}
+
+/// `_session/goal`'s answer: `{}` as both adapters send it; any object
+/// (or `null`) is done, as the snapshot that follows says what changed
+/// (decision 12).
+pub fn goal_result(result: &Value) -> Result<(), BadParams> {
+    match result {
+        Value::Object(_) | Value::Null => Ok(()),
+        Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
+            Err(BadParams::missing("an answer object"))
+        }
+    }
 }
 
 pub fn set_title_result(result: &Value) -> Result<Option<String>, BadParams> {
@@ -6523,6 +6545,47 @@ pub(crate) mod tests {
             }
         }
         assert!(spawns >= 6 && ends >= 6 && tasks >= 5 && progress >= 2 && states >= 5, "{spawns} {ends} {tasks} {progress} {states}");
+    }
+
+    /// Task 2.4: a stop's answer and a goal action's, as the captures
+    /// answered them (B2, B9, B10, B12), and shapes that don't read.
+    #[test]
+    fn the_stop_and_goal_answers_read() {
+        assert_eq!(stop_task_result(&json!({"stopped": true})), Ok(StopAnswer::Stopped));
+        assert_eq!(stop_task_result(&json!({"stopped": false})), Ok(StopAnswer::NotStopped));
+        for bad in [json!({}), json!({"stopped": "yes"}), json!(null), json!([true])] {
+            assert!(stop_task_result(&bad).is_err(), "{bad}");
+        }
+        assert_eq!(goal_result(&json!({})), Ok(()));
+        assert_eq!(goal_result(&json!(null)), Ok(()));
+        assert!(goal_result(&json!("done")).is_err());
+        let (mut stops, mut goals, mut refused) = (Vec::new(), 0, 0);
+        for bytes in [
+            &include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-bg-stop.log")[..],
+            include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-air-bg-terminal.log"),
+            include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-goal.log"),
+            include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-air-goal-codex.log"),
+        ] {
+            for (method, _, answer) in answers(bytes) {
+                match (method.as_str(), answer.get("result")) {
+                    ("_session/async_task/stop", Some(result)) => stops.push(stop_task_result(result)),
+                    ("_session/goal", Some(result)) => {
+                        assert_eq!(goal_result(result), Ok(()));
+                        goals += 1;
+                    }
+                    // Claude's refusal of `pause`, which it doesn't
+                    // advertise.
+                    ("_session/goal", None) => refused += 1,
+                    _ => {}
+                }
+            }
+        }
+        // B2: the stop, then a repeat and an unknown id; B10: the stop.
+        assert_eq!(
+            stops,
+            [Ok(StopAnswer::Stopped), Ok(StopAnswer::NotStopped), Ok(StopAnswer::NotStopped), Ok(StopAnswer::Stopped)]
+        );
+        assert_eq!((goals, refused), (4, 1));
     }
 
     /// Tasks 2.2 and 2.3: arbitrary fields under each of the five kinds
