@@ -2085,6 +2085,14 @@ impl Connection {
                     None => {}
                 }
             }
+            // No request waits for one until Brindle sends `AGENT_FORK`
+            // (`agents-air-session-management`, task 6.2).
+            ToClient::AgentForked(forked) => {
+                let pending = self.state.lock().requests.remove(&forked.req);
+                if let Some(pending) = pending {
+                    pending.waiting.fail("answered with AGENT_FORKED".into());
+                }
+            }
             ToClient::Sessions(sessions) if self.state.lock().list.is_none_or(|listing| listing.req != sessions.req) => {
                 let pending = self.state.lock().requests.remove(&sessions.req);
                 match pending.map(|pending| pending.waiting) {
@@ -2789,7 +2797,11 @@ impl Connection {
             | ToCore::AgentRetry(client::AgentRetry { req, .. })
             | ToCore::AgentClear(client::AgentClear { req, .. })
             | ToCore::AgentReply(client::AgentReply { req, .. })
-            | ToCore::Usage(client::Usage { req, .. }) => Some(*req),
+            | ToCore::Usage(client::Usage { req, .. })
+            | ToCore::AgentRewind(client::AgentRewind { req, .. })
+            | ToCore::AgentFork(client::AgentFork { req, .. })
+            | ToCore::AgentArchive(client::AgentArchive { req, .. })
+            | ToCore::AgentRename(client::AgentRename { req, .. }) => Some(*req),
             // No request id the link has to keep: no answer, or one the
             // management requests wait for themselves.
             ToCore::Hello(_)
@@ -3157,6 +3169,10 @@ fn session_of(message: &ToCore) -> Option<(SessionId, &'static str)> {
         | ToCore::AgentClear(_)
         | ToCore::AgentReply(_)
         | ToCore::Usage(_)
+        | ToCore::AgentRewind(_)
+        | ToCore::AgentFork(_)
+        | ToCore::AgentArchive(_)
+        | ToCore::AgentRename(_)
         | ToCore::Hello(_)
         | ToCore::Spawn(_)
         | ToCore::Attach(_)
@@ -3612,7 +3628,7 @@ impl Running {
     /// the link's failure, as its reply.
     pub fn list(&self, cursor: Option<String>) -> Result<RequestId, NotSent> {
         let session = self.id;
-        self.agent_request(|req| ToCore::AgentList(client::AgentList { req, session, cursor }))
+        self.agent_request(|req| ToCore::AgentList(client::AgentList { req, session, cursor, archived: false }))
     }
 
     /// Ends a choosing agent's wait (`AGENT_CHOOSE`): continues the
@@ -3915,6 +3931,7 @@ pub(super) mod fake {
                         find_dirs: false,
                         clear: false,
                         usage: false,
+                        manage: false,
                     };
                     far.send(ToClient::Welcome(welcome));
                     welcomed = true;
@@ -4707,6 +4724,7 @@ mod tests {
             find_dirs: false,
             clear: false,
             usage: false,
+            manage: false,
         };
         assert_eq!(Negotiated::of(&welcome(true)), Negotiated { protocol: 4, find_files: true, find_dirs: false, clear: false, usage: false });
         assert_eq!(Negotiated::of(&welcome(false)), Negotiated::on(4));

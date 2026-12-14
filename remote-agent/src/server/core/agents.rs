@@ -1054,6 +1054,9 @@ impl<L: EventLoop> Core<L> {
                     session: id,
                     conversations: page.conversations,
                     next: page.next,
+                    // The index's reply lands with task 3.6
+                    // (`agents-air-session-management`).
+                    index: false,
                 };
                 self.send_client(client, ToClient::AgentConversations(listed));
             }

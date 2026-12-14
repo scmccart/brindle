@@ -547,8 +547,13 @@ mod tests {
         let (mut sink, mut feed) = Sink::with_fault(None);
         let listed = ConversationPage {
             conversations: vec![
-                ListedConversation { id: "b".into(), title: Some("Fix".into()), updated: None },
-                ListedConversation { id: "a".into(), title: None, updated: Some("2026-11-01T00:00:00Z".into()) },
+                ListedConversation { id: "b".into(), title: Some("Fix".into()), updated: None, ..Default::default() },
+                ListedConversation {
+                    id: "a".into(),
+                    title: None,
+                    updated: Some("2026-11-01T00:00:00Z".into()),
+                    ..Default::default()
+                },
             ],
             next: Some("c2".into()),
         };

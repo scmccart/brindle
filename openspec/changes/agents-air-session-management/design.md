@@ -318,12 +318,13 @@ Client protocol 4 and its transcript are unreleased (`v0.3.0` predates them; `br
 | `AGENT_ARCHIVE { req, session, conversation, archived }` | 72 | client → core |
 | `AGENT_RENAME { req, session, conversation, title }` | 73 | client → core |
 | `AGENT_FORKED { req, session, conversation: {id, cwd} }` | 48 | core → client |
-
-The numbers were checked against `main` at `95f078ad` (2026-12-13) and are unchanged: client 70–73 are inside the 70–76 block the designed changes claimed, which `AGENT_REPLY` 77 and `USAGE` 78 were numbered past, and core 48 is the number `USAGE_LEDGER` 49 was numbered past.
 | `AGENT_LIST.archived`, `AGENT_CONVERSATIONS.index`, `ListedConversation.{archived, state, prompted}` | — | optional, omitted when unset |
 | `WELCOME.manage` | — | the core takes the four requests; set only on a connection that negotiated 4 |
 | transcript: `Entry::User.point`, `Conversation.fork`, events `pointed`, `rewound` | — | omitted when unset; new kinds |
 
+The numbers were checked against `main` at `95f078ad` (2026-12-13) and are unchanged: client 70–73 are inside the 70–76 block the designed changes claimed, which `AGENT_REPLY` 77 and `USAGE` 78 were numbered past, and core 48 is the number `USAGE_LEDGER` 49 was numbered past.
+
+- *Chosen in implementation (task 1.2):* `RowState` travels in Brindle's own snake-case names (`running`, `idle`, `needs_input`, `reviewing`, `failed`), not AIR's; an unknown one never reaches the wire, since `list_row` leaves it out. `AGENT_ARCHIVE`'s `archived` is required, so an unarchive says `false`. The four requests' `policy::AgentRequest` entries landed with the codec, since the gate's match is exhaustive. Until task 4.1 adds the handlers, the core leaves `manage` out and refuses the four with "this terminal server doesn't manage conversations", and Brindle's connection drops an unasked `AGENT_FORKED`.
 - **The four requests** join `policy::AgentRequest` for the by-name refusal below protocol 4. A client sends them, and offers the actions, only to a core that set `manage`, as `clear` does. So a Brindle meeting an older core build on a remote endpoint offers nothing that core would refuse.
 - **A protocol 4 client of an older build** attached to the same session can't decode `pointed` or `rewound` (`Event::from_value` refuses an unknown kind). Its zone says it can no longer show the session until it is updated: the same accepted risk as `cleared` (`agents-clear-rename` decision 2).
 - **Tests and fixtures:** each message, field and event gets a fixture written once (`remote-protocol`'s client fixtures; `transcript/tests/fixtures/v4/` `pointed.json`, `rewound.json`, `added-user-point.json`), a fuzz case, and codec or fold tests. Every existing fixture stays byte for byte, since each new field is omitted when unset.

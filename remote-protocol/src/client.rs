@@ -40,16 +40,20 @@
 //! |   27 | `AGENT_UPLOAD_BEGIN` | client → core | `req, session, upload, kind, name, bytes` (protocol 4)    |
 //! |   28 | `AGENT_UPLOAD_CHUNK` | client → core | session, upload, bytes (binary; protocol 4)               |
 //! |   29 | `AGENT_UPLOAD_END` | client → core | `req, session, upload` (protocol 4)                         |
-//! |   31 | `AGENT_LIST`    | client → core | `req, session, cursor?` (protocol 4)                           |
+//! |   31 | `AGENT_LIST`    | client → core | `req, session, cursor?, archived?` (protocol 4)                |
 //! |   64 | `AGENT_CHOOSE`  | client → core | `req, session, conversation?, suggestions?` (protocol 4)       |
 //! |   65 | `AGENT_FIND_FILES` | client → core | `req, session, query` (protocol 4)                          |
 //! |   66 | `AGENT_DISMISS_PLAN` | client → core | `req, session, plan?` (protocol 4)                        |
 //! |   67 | `FIND_DIRS`     | client → core | `req, check?, complete?` (protocol 4)                          |
 //! |   68 | `AGENT_RETRY`   | client → core | `req, session, entry` (protocol 4)                             |
 //! |   69 | `AGENT_CLEAR`   | client → core | `req, session, command, args, env, terminals?, suggestions?` (protocol 4) |
+//! |   70 | `AGENT_REWIND`  | client → core | `req, session, entry` (protocol 4)                             |
+//! |   71 | `AGENT_FORK`    | client → core | `req, session, entry?` (protocol 4)                            |
+//! |   72 | `AGENT_ARCHIVE` | client → core | `req, session, conversation, archived` (protocol 4)            |
+//! |   73 | `AGENT_RENAME`  | client → core | `req, session, conversation, title` (protocol 4)               |
 //! |   77 | `AGENT_REPLY`   | client → core | `req, session, entry, reply` (protocol 4)                      |
 //! |   78 | `USAGE`         | client → core | `req, since?` (protocol 4)                                     |
-//! |   32 | `WELCOME`      | core → client | `protocol, core_version, core_build, pid, holder_protocols, find_files?, find_dirs?, clear?, usage?` |
+//! |   32 | `WELCOME`      | core → client | `protocol, core_version, core_build, pid, holder_protocols, find_files?, find_dirs?, clear?, usage?, manage?` |
 //! |   33 | `ERROR`         | core → client | `req?, session?, message`                                      |
 //! |   34 | `SPAWNED`       | core → client | `req, session, pid, key?`                                      |
 //! |   35 | `EXIT`          | core → client | `session, code?`                                               |
@@ -62,8 +66,9 @@
 //! |   42 | `TRANSCRIPT`    | core → client | `session, events: [object]` (protocol 4)                       |
 //! |   43 | `AGENT_PAGE`    | core → client | `req, session, events: [object], last?: {more}` (protocol 4)   |
 //! |   44 | `ATTACHMENT`    | core → client | session, req, id, offset, total, bytes (binary; protocol 4)    |
-//! |   45 | `AGENT_CONVERSATIONS` | core → client | `req, session, conversations: [{id, title?, updated?}], next?` (protocol 4) |
+//! |   45 | `AGENT_CONVERSATIONS` | core → client | `req, session, conversations: [{id, title?, updated?, archived?, state?, prompted?}], next?, index?` (protocol 4) |
 //! |   46 | `AGENT_FILES`   | core → client | `req, session, query, paths, partial?` (protocol 4)            |
+//! |   48 | `AGENT_FORKED`  | core → client | `req, session, conversation: {id, cwd}` (protocol 4)           |
 //! |   49 | `USAGE_LEDGER`  | core → client | `req, rows, limits, conversations, more?, kept_aside?, unsaved?` (protocol 4) |
 //!
 //! The two directions share one number space: clients' messages are below
@@ -297,6 +302,29 @@
 //!   the ledger couldn't be saved. A figure no agent reported is left out
 //!   ([`UsageFigures`]), never zero, and a cost is per currency. `ERROR`
 //!   answers a host with no ledger (no folder to keep it in).
+//! - Managing conversations (OpenSpec change
+//!   `agents-air-session-management`, its design decision 13, amending
+//!   protocol 4 in place before it shipped): a core that takes the four
+//!   requests below says so with `WELCOME`'s `manage`, set only on a
+//!   connection that negotiated 4, and a client sends them only to such a
+//!   core. Only the client that has the session attached may send them.
+//!   `AGENT_REWIND` → `OK` or `ERROR` asks the agent to rewind the
+//!   conversation to before user entry `entry`: `OK` comes once the agent
+//!   has rewound, after the transcript's `rewound` event, and a refusal
+//!   gives the agent's reason. `AGENT_FORK` → `AGENT_FORKED` or `ERROR`
+//!   asks the agent to copy the conversation up to before user entry
+//!   `entry`, or all of it without one, as a new conversation, which
+//!   `AGENT_FORKED` names (`id`, `cwd`) for the client to continue in a
+//!   new session. `AGENT_ARCHIVE` → `OK` or `ERROR` archives listed
+//!   conversation `conversation` with `archived`, or unarchives it
+//!   without, and `AGENT_RENAME` → `OK` or `ERROR` gives it the title
+//!   `title`; neither may name the session's own conversation.
+//!   `AGENT_LIST`'s `archived` asks for the archived conversations, and
+//!   `AGENT_CONVERSATIONS`' `index` says the agent serves its index, whose
+//!   rows say whether they are `archived`, their `state`
+//!   ([`RowState`]), and when they were last `prompted`. The transcript
+//!   gains a user entry's `point` and the `pointed` and `rewound` events,
+//!   which this crate carries without reading.
 //!
 //! A client below 4 isn't shown agent sessions, and is refused an `ATTACH`
 //! of one with an `ERROR` naming the session. Nothing else differs from
@@ -388,6 +416,12 @@ pub const MSG_AGENT_REPLY: u8 = 77;
 /// Protocol 4 (`agents-usage-ledger`), sent only to a core whose `WELCOME`
 /// has `usage`.
 pub const MSG_USAGE: u8 = 78;
+/// Protocol 4 (`agents-air-session-management`), sent only to a core whose
+/// `WELCOME` has `manage`, as are the next three.
+pub const MSG_AGENT_REWIND: u8 = 70;
+pub const MSG_AGENT_FORK: u8 = 71;
+pub const MSG_AGENT_ARCHIVE: u8 = 72;
+pub const MSG_AGENT_RENAME: u8 = 73;
 pub const MSG_WELCOME: u8 = 32;
 pub const MSG_ERROR: u8 = 33;
 pub const MSG_SPAWNED: u8 = 34;
@@ -411,6 +445,8 @@ pub const MSG_AGENT_CONVERSATIONS: u8 = 45;
 pub const MSG_AGENT_FILES: u8 = 46;
 /// Protocol 4 (`agents-directory-picker`).
 pub const MSG_DIRS: u8 = 47;
+/// Protocol 4 (`agents-air-session-management`).
+pub const MSG_AGENT_FORKED: u8 = 48;
 /// Protocol 4 (`agents-usage-ledger`): the first core number free after
 /// `agents-air-session-management`'s claim (48).
 pub const MSG_USAGE_LEDGER: u8 = 49;
@@ -475,6 +511,12 @@ pub struct Welcome {
     /// that negotiated 4.
     #[serde(default, skip_serializing_if = "is_false")]
     pub usage: bool,
+    /// The core takes `AGENT_REWIND`, `AGENT_FORK`, `AGENT_ARCHIVE` and
+    /// `AGENT_RENAME` (protocol 4, OpenSpec change
+    /// `agents-air-session-management`); set only on a connection that
+    /// negotiated 4.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub manage: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -844,6 +886,11 @@ pub struct AgentList {
     pub session: SessionId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
+    /// Asks for the archived conversations rather than the others, of an
+    /// agent that serves its index (OpenSpec change
+    /// `agents-air-session-management`, decision 8).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub archived: bool,
 }
 
 /// `AGENT_CHOOSE` (protocol 4): ends a choosing session's wait, continuing
@@ -870,10 +917,18 @@ pub struct AgentConversations {
     pub conversations: Vec<ListedConversation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<String>,
+    /// The agent serves its index (AIR's `sessionIndex`; OpenSpec change
+    /// `agents-air-session-management`, decision 8): it lists archived
+    /// conversations, and archives and renames them.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub index: bool,
 }
 
 /// One conversation of an `AGENT_CONVERSATIONS`: the agent's id for it, its
-/// title, and when it was last active, as the agent's text.
+/// title, and when it was last active, as the agent's text; from an agent
+/// that serves its index, whether it is archived, its state, and when it
+/// was last prompted, as the agent's text (`agents-air-session-management`,
+/// decision 8).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListedConversation {
     pub id: String,
@@ -881,6 +936,25 @@ pub struct ListedConversation {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub archived: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<RowState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompted: Option<String>,
+}
+
+/// What a listed conversation is doing, as an agent's index says
+/// (`agents-air-session-management`, decision 8): AIR's `running`, `idle`,
+/// `requires_action`, `reviewing` and `error`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RowState {
+    Running,
+    Idle,
+    NeedsInput,
+    Reviewing,
+    Failed,
 }
 
 /// An agent's conversation, as `SPAWN_AGENT` names one to continue: the ACP
@@ -1018,6 +1092,60 @@ impl AgentClear {
             suggestions: self.suggestions,
         }
     }
+}
+
+/// `AGENT_REWIND` (protocol 4, OpenSpec change
+/// `agents-air-session-management`, decision 4): rewind the conversation to
+/// before user entry `entry`, sent only to a core whose `WELCOME` has
+/// `manage`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentRewind {
+    pub req: RequestId,
+    pub session: SessionId,
+    pub entry: u64,
+}
+
+/// `AGENT_FORK` (protocol 4, `agents-air-session-management`, decision 5):
+/// copy the conversation up to before user entry `entry`, or all of it
+/// when `None`, as a new conversation; answered by `AGENT_FORKED`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentFork {
+    pub req: RequestId,
+    pub session: SessionId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<u64>,
+}
+
+/// `AGENT_FORKED` (protocol 4, `agents-air-session-management`, decision
+/// 5): the answer to an `AGENT_FORK`, naming the new conversation for the
+/// client to continue in a session of its own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentForked {
+    pub req: RequestId,
+    pub session: SessionId,
+    pub conversation: AgentConversation,
+}
+
+/// `AGENT_ARCHIVE` (protocol 4, `agents-air-session-management`, decision
+/// 6): archive listed conversation `conversation`, or unarchive it when
+/// `archived` is false.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentArchive {
+    pub req: RequestId,
+    pub session: SessionId,
+    pub conversation: String,
+    pub archived: bool,
+}
+
+/// `AGENT_RENAME` (protocol 4, `agents-air-session-management`, decision
+/// 7): give listed conversation `conversation` the title `title`, which the
+/// core cleans as it cleans an agent's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentRename {
+    pub req: RequestId,
+    pub session: SessionId,
+    pub conversation: String,
+    pub title: String,
 }
 
 /// The value an `AGENT_SET_OPTION` sets: one of a select option's choices,
@@ -1876,6 +2004,15 @@ pub enum ToCore {
     AgentReply(AgentReply),
     /// Protocol 4, to a core that offers it: read the usage ledger.
     Usage(Usage),
+    /// Protocol 4, to a core that offers it: rewind the conversation.
+    AgentRewind(AgentRewind),
+    /// Protocol 4, to a core that offers it: fork the conversation.
+    AgentFork(AgentFork),
+    /// Protocol 4, to a core that offers it: archive or unarchive a listed
+    /// conversation.
+    AgentArchive(AgentArchive),
+    /// Protocol 4, to a core that offers it: rename a listed conversation.
+    AgentRename(AgentRename),
 }
 
 impl ToCore {
@@ -1919,6 +2056,10 @@ impl ToCore {
             Self::AgentClear(m) => wire::json(MSG_AGENT_CLEAR, m),
             Self::AgentReply(m) => wire::json(MSG_AGENT_REPLY, m),
             Self::Usage(m) => wire::json(MSG_USAGE, m),
+            Self::AgentRewind(m) => wire::json(MSG_AGENT_REWIND, m),
+            Self::AgentFork(m) => wire::json(MSG_AGENT_FORK, m),
+            Self::AgentArchive(m) => wire::json(MSG_AGENT_ARCHIVE, m),
+            Self::AgentRename(m) => wire::json(MSG_AGENT_RENAME, m),
         }
     }
 
@@ -1974,6 +2115,10 @@ impl ToCore {
             MSG_AGENT_CLEAR => Self::AgentClear(wire::from_json("AGENT_CLEAR", frame)?),
             MSG_AGENT_REPLY => Self::AgentReply(wire::from_json("AGENT_REPLY", frame)?),
             MSG_USAGE => Self::Usage(wire::from_json("USAGE", frame)?),
+            MSG_AGENT_REWIND => Self::AgentRewind(wire::from_json("AGENT_REWIND", frame)?),
+            MSG_AGENT_FORK => Self::AgentFork(wire::from_json("AGENT_FORK", frame)?),
+            MSG_AGENT_ARCHIVE => Self::AgentArchive(wire::from_json("AGENT_ARCHIVE", frame)?),
+            MSG_AGENT_RENAME => Self::AgentRename(wire::from_json("AGENT_RENAME", frame)?),
             other => return Err(wire::unknown_type("client-to-core", other)),
         })
     }
@@ -2010,6 +2155,8 @@ pub enum ToClient {
     Dirs(Dirs),
     /// Protocol 4: the answer to a `USAGE`.
     UsageLedger(UsageLedger),
+    /// Protocol 4: the answer to an `AGENT_FORK`.
+    AgentForked(AgentForked),
 }
 
 impl ToClient {
@@ -2041,6 +2188,7 @@ impl ToClient {
             Self::AgentFiles(m) => wire::json(MSG_AGENT_FILES, m),
             Self::Dirs(m) => wire::json(MSG_DIRS, m),
             Self::UsageLedger(m) => wire::json(MSG_USAGE_LEDGER, m),
+            Self::AgentForked(m) => wire::json(MSG_AGENT_FORKED, m),
         }
     }
 
@@ -2074,6 +2222,7 @@ impl ToClient {
             MSG_AGENT_FILES => Self::AgentFiles(wire::from_json("AGENT_FILES", frame)?),
             MSG_DIRS => Self::Dirs(wire::from_json("DIRS", frame)?),
             MSG_USAGE_LEDGER => Self::UsageLedger(wire::from_json("USAGE_LEDGER", frame)?),
+            MSG_AGENT_FORKED => Self::AgentForked(wire::from_json("AGENT_FORKED", frame)?),
             other => return Err(wire::unknown_type("core-to-client", other)),
         })
     }
@@ -2328,11 +2477,13 @@ pub(crate) mod samples {
                 req: 19,
                 session: 9,
                 cursor: None,
+                archived: false,
             }),
             ToCore::AgentList(AgentList {
                 req: 20,
                 session: 9,
                 cursor: Some("page-2".into()),
+                archived: true,
             }),
             ToCore::AgentChoose(AgentChoose {
                 req: 21,
@@ -2432,6 +2583,18 @@ pub(crate) mod samples {
             ToCore::AgentReply(AgentReply { req: 35, session: 9, entry: 6, reply: Reply::Skip }),
             ToCore::Usage(Usage { req: 36, since: Some(20_430) }),
             ToCore::Usage(Usage { req: 37, since: None }),
+            // `agents-air-session-management`.
+            ToCore::AgentRewind(AgentRewind { req: 38, session: 9, entry: 3 }),
+            ToCore::AgentFork(AgentFork { req: 39, session: 9, entry: Some(3) }),
+            ToCore::AgentFork(AgentFork { req: 40, session: 9, entry: None }),
+            ToCore::AgentArchive(AgentArchive { req: 41, session: 9, conversation: "sess-3c".into(), archived: true }),
+            ToCore::AgentArchive(AgentArchive { req: 42, session: 9, conversation: "sess-3c".into(), archived: false }),
+            ToCore::AgentRename(AgentRename {
+                req: 43,
+                session: 9,
+                conversation: "sess-3c".into(),
+                title: "Port the parser".into(),
+            }),
         ]
     }
 
@@ -2491,6 +2654,7 @@ pub(crate) mod samples {
                 find_dirs: false,
                 clear: false,
                 usage: false,
+                manage: false,
             }),
             ToClient::Welcome(Welcome {
                 protocol: 4,
@@ -2502,6 +2666,7 @@ pub(crate) mod samples {
                 find_dirs: true,
                 clear: true,
                 usage: true,
+                manage: true,
             }),
             ToClient::Error(ErrorMessage {
                 req: Some(2),
@@ -2615,20 +2780,50 @@ pub(crate) mod samples {
                         id: "sess-9a".into(),
                         title: Some("Fix the upload test".into()),
                         updated: Some("2026-11-26T18:05:00Z".into()),
+                        ..Default::default()
                     },
                     ListedConversation {
                         id: "sess-7f".into(),
                         title: None,
                         updated: None,
+                        ..Default::default()
                     },
                 ],
                 next: Some("page-2".into()),
+                index: false,
             }),
             ToClient::AgentConversations(AgentConversations {
                 req: 20,
                 session: 9,
                 conversations: Vec::new(),
                 next: None,
+                index: false,
+            }),
+            // An agent's index (`agents-air-session-management`).
+            ToClient::AgentConversations(AgentConversations {
+                req: 38,
+                session: 9,
+                conversations: vec![
+                    ListedConversation {
+                        id: "sess-3c".into(),
+                        title: Some("Port the parser".into()),
+                        updated: Some("2026-12-11T23:58:40Z".into()),
+                        archived: true,
+                        state: Some(RowState::Running),
+                        prompted: Some("2026-12-11T23:58:32.697Z".into()),
+                    },
+                    ListedConversation { id: "sess-3d".into(), state: Some(RowState::Idle), ..Default::default() },
+                    ListedConversation { id: "sess-3e".into(), state: Some(RowState::NeedsInput), ..Default::default() },
+                    ListedConversation { id: "sess-3f".into(), state: Some(RowState::Reviewing), ..Default::default() },
+                    ListedConversation { id: "sess-40".into(), state: Some(RowState::Failed), ..Default::default() },
+                ],
+                next: None,
+                index: true,
+            }),
+            ToClient::AgentForked(AgentForked {
+                req: 39,
+                session: 9,
+                conversation: AgentConversation { id: "sess-41".into(), cwd: "/home/u/src".into() },
             }),
             ToClient::Attachment(AttachmentPiece {
                 req: 27,
@@ -2740,6 +2935,7 @@ mod tests {
             .filter(|kind| *kind != 25)
             .chain([MSG_AGENT_LIST, MSG_AGENT_CHOOSE, MSG_AGENT_FIND_FILES, MSG_AGENT_DISMISS_PLAN, MSG_FIND_DIRS])
             .chain([MSG_AGENT_RETRY, MSG_AGENT_CLEAR, MSG_AGENT_REPLY, MSG_USAGE])
+            .chain(MSG_AGENT_REWIND..=MSG_AGENT_RENAME)
         {
             assert!(types.contains(&expected), "no sample of type {expected}");
         }
@@ -2754,8 +2950,7 @@ mod tests {
             assert_eq!(&ToClient::decode(&frame).unwrap(), message);
         }
         assert!(types.contains(&MSG_DATA));
-        // 48 is claimed by `agents-air-session-management`.
-        for expected in (MSG_WELCOME..=MSG_DIRS).chain([MSG_USAGE_LEDGER]) {
+        for expected in MSG_WELCOME..=MSG_USAGE_LEDGER {
             assert!(types.contains(&expected), "no sample of type {expected}");
         }
     }
@@ -2978,7 +3173,7 @@ mod tests {
 
     #[test]
     fn unknown_and_wrong_direction_types_are_invalid_data() {
-        for msg_type in [0, 23, 25, 30, MSG_WELCOME, MSG_OK, MSG_PROCESS, MSG_TRANSCRIPT, 43, MSG_ATTACHMENT, 45, 46, MSG_USAGE_LEDGER, 63, 66, 255] {
+        for msg_type in [0, 23, 25, 30, MSG_WELCOME, MSG_OK, MSG_PROCESS, MSG_TRANSCRIPT, 43, MSG_ATTACHMENT, 45, 46, MSG_AGENT_FORKED, MSG_USAGE_LEDGER, 63, 66, 74, 255] {
             let frame = Frame::new(msg_type, b"{}".to_vec()).unwrap();
             let error = ToCore::decode(&frame).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::InvalidData);
@@ -3003,6 +3198,8 @@ mod tests {
             MSG_AGENT_DISMISS_PLAN,
             MSG_FIND_DIRS,
             MSG_USAGE,
+            MSG_AGENT_REWIND,
+            MSG_AGENT_RENAME,
             43,
             255,
         ] {
@@ -3494,6 +3691,7 @@ mod tests {
             find_dirs: false,
             clear: false,
             usage: false,
+            manage: false,
         };
         assert_eq!(
             ToClient::Welcome(welcome(false)).encode().unwrap().payload,
@@ -3542,6 +3740,12 @@ mod tests {
         assert_eq!(
             ledgered.payload,
             br#"{"protocol":4,"core_version":"0.4.0","core_build":"b","pid":1,"holder_protocols":[3],"usage":true}"#
+        );
+        // `manage` (`agents-air-session-management`) is left out when false.
+        let managing = ToClient::Welcome(Welcome { manage: true, ..welcome(false) }).encode().unwrap();
+        assert_eq!(
+            managing.payload,
+            br#"{"protocol":4,"core_version":"0.4.0","core_build":"b","pid":1,"holder_protocols":[3],"manage":true}"#
         );
         // A query left out is empty; the ids are required.
         let frame = Frame::new(MSG_AGENT_FIND_FILES, br#"{"req":4,"session":5}"#.to_vec()).unwrap();
@@ -4006,5 +4210,99 @@ mod tests {
         // A session id is required.
         let frame = Frame::new(MSG_PROCESS, br#"{"name":"x"}"#.to_vec()).unwrap();
         assert!(ToClient::decode(&frame).is_err());
+    }
+
+    /// OpenSpec change `agents-air-session-management`, task 1.2: the four
+    /// requests and `AGENT_FORKED` encode as decision 13 gives them, a whole
+    /// fork leaves `entry` out, the index's fields are left out when unset
+    /// so a list from an agent without it encodes as before, and a request
+    /// missing a required field is refused.
+    #[test]
+    fn conversation_management_messages_encode_as_designed() {
+        let pinned: [(ToCore, u8, &[u8]); 5] = [
+            (ToCore::AgentRewind(AgentRewind { req: 4, session: 5, entry: 3 }), 70, br#"{"req":4,"session":5,"entry":3}"#),
+            (ToCore::AgentFork(AgentFork { req: 4, session: 5, entry: Some(3) }), 71, br#"{"req":4,"session":5,"entry":3}"#),
+            (ToCore::AgentFork(AgentFork { req: 4, session: 5, entry: None }), 71, br#"{"req":4,"session":5}"#),
+            (
+                ToCore::AgentArchive(AgentArchive { req: 4, session: 5, conversation: "c".into(), archived: false }),
+                72,
+                br#"{"req":4,"session":5,"conversation":"c","archived":false}"#,
+            ),
+            (
+                ToCore::AgentRename(AgentRename { req: 4, session: 5, conversation: "c".into(), title: "T".into() }),
+                73,
+                br#"{"req":4,"session":5,"conversation":"c","title":"T"}"#,
+            ),
+        ];
+        for (message, msg_type, payload) in pinned {
+            let frame = message.encode().unwrap();
+            assert_eq!((frame.msg_type, &frame.payload[..]), (msg_type, payload));
+            assert_eq!(ToCore::decode(&frame).unwrap(), message);
+        }
+        let forked = ToClient::AgentForked(AgentForked {
+            req: 4,
+            session: 5,
+            conversation: AgentConversation { id: "s2".into(), cwd: "/w".into() },
+        });
+        let frame = forked.encode().unwrap();
+        assert_eq!(
+            (frame.msg_type, &frame.payload[..]),
+            (48, &br#"{"req":4,"session":5,"conversation":{"id":"s2","cwd":"/w"}}"#[..])
+        );
+        // The list's new fields are left out when unset.
+        assert_eq!(
+            ToCore::AgentList(AgentList { req: 4, session: 5, cursor: None, archived: false }).encode().unwrap().payload,
+            br#"{"req":4,"session":5}"#
+        );
+        assert_eq!(
+            ToCore::AgentList(AgentList { req: 4, session: 5, cursor: None, archived: true }).encode().unwrap().payload,
+            br#"{"req":4,"session":5,"archived":true}"#
+        );
+        let plain = AgentConversations {
+            req: 4,
+            session: 5,
+            conversations: vec![ListedConversation { id: "a".into(), ..Default::default() }],
+            ..Default::default()
+        };
+        assert_eq!(
+            ToClient::AgentConversations(plain).encode().unwrap().payload,
+            br#"{"req":4,"session":5,"conversations":[{"id":"a"}]}"#
+        );
+        let indexed = AgentConversations {
+            req: 4,
+            session: 5,
+            conversations: vec![ListedConversation {
+                id: "a".into(),
+                archived: true,
+                state: Some(RowState::NeedsInput),
+                prompted: Some("2026-12-11T23:58:32.697Z".into()),
+                ..Default::default()
+            }],
+            next: None,
+            index: true,
+        };
+        assert_eq!(
+            ToClient::AgentConversations(indexed).encode().unwrap().payload,
+            &br#"{"req":4,"session":5,"conversations":[{"id":"a","archived":true,"state":"needs_input","prompted":"2026-12-11T23:58:32.697Z"}],"index":true}"#[..]
+        );
+        // An unknown state is refused whole, as any unknown enum value is;
+        // the server never sends one (`list_row` leaves it out).
+        let frame = Frame::new(
+            MSG_AGENT_CONVERSATIONS,
+            br#"{"req":4,"session":5,"conversations":[{"id":"a","state":"sleeping"}]}"#.to_vec(),
+        )
+        .unwrap();
+        assert_eq!(ToClient::decode(&frame).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        for (msg_type, payload) in [
+            (MSG_AGENT_REWIND, &br#"{"req":4,"session":5}"#[..]),
+            (MSG_AGENT_ARCHIVE, br#"{"req":4,"session":5,"conversation":"c"}"#),
+            (MSG_AGENT_RENAME, br#"{"req":4,"session":5,"conversation":"c"}"#),
+            (MSG_AGENT_FORK, br#"{"req":4}"#),
+        ] {
+            let frame = Frame::new(msg_type, payload.to_vec()).unwrap();
+            assert_eq!(ToCore::decode(&frame).unwrap_err().kind(), io::ErrorKind::InvalidData, "{msg_type}");
+        }
+        let frame = Frame::new(MSG_AGENT_FORKED, br#"{"req":4,"session":5}"#.to_vec()).unwrap();
+        assert_eq!(ToClient::decode(&frame).unwrap_err().kind(), io::ErrorKind::InvalidData);
     }
 }

@@ -788,6 +788,7 @@ mod tests {
                 find_dirs: false,
                 clear: false,
                 usage: false,
+                manage: false,
             };
             ToClient::Welcome(welcome).encode().unwrap().write_to(&mut stream).unwrap();
             while let Ok(frame) = Frame::read_from(&mut stream) {
@@ -842,6 +843,7 @@ mod tests {
                 find_dirs: false,
                 clear: false,
                 usage: false,
+                manage: false,
             };
             send(&mut stream, ToClient::Welcome(welcome));
             while let Ok(frame) = Frame::read_from(&mut stream) {
@@ -994,6 +996,7 @@ mod tests {
                     find_dirs: false,
                     clear: false,
                     usage: false,
+                    manage: false,
                 };
                 send(stream, ToClient::Welcome(welcome));
             };
@@ -2159,15 +2162,15 @@ mod tests {
                 transcript(stream, &[Event::Agent { state: ready }]);
             }
             ToCore::AgentList(list) => {
-                let conversations = vec![client::ListedConversation { id: "s1".into(), title: None, updated: None }];
-                let listed = client::AgentConversations { req: list.req, session: AGENT, conversations, next: None };
+                let conversations = vec![client::ListedConversation { id: "s1".into(), ..Default::default() }];
+                let listed = client::AgentConversations { req: list.req, session: AGENT, conversations, ..Default::default() };
                 send(stream, ToClient::AgentConversations(listed));
             }
             ToCore::AgentChoose(choose) => refuse(stream, choose.req, "session 7: the agent isn't choosing"),
             _ => {}
         });
         let req = agent.session.list(Some("c1".into())).unwrap();
-        let sent = client::AgentList { req, session: AGENT, cursor: Some("c1".into()) };
+        let sent = client::AgentList { req, session: AGENT, cursor: Some("c1".into()), archived: false };
         assert_eq!(recv(&agent.core), ToCore::AgentList(sent));
         let page = crate::agent::conversations::Page {
             conversations: vec![crate::agent::conversations::Listed { id: "s1".into(), title: None, updated: None }],

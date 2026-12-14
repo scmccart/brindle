@@ -157,6 +157,7 @@ pub fn page(listing: Listing, cwd: &str, style: PathStyle) -> Page {
             updated: listed.updated.filter(|time| {
                 !time.is_empty() && time.len() <= MAX_LISTED_TIME && !time.chars().any(char::is_control)
             }),
+            ..ListedConversation::default()
         });
     }
     page
@@ -369,12 +370,14 @@ mod tests {
                 ListedConversation {
                     id: "a".into(),
                     title: Some("Fix the build".into()),
-                    updated: Some("2026-11-26T18:05:00Z".into())
+                    updated: Some("2026-11-26T18:05:00Z".into()),
+                    ..ListedConversation::default()
                 },
                 ListedConversation {
                     id: "c".into(),
                     title: None,
-                    updated: None
+                    updated: None,
+                    ..ListedConversation::default()
                 },
             ]
         );

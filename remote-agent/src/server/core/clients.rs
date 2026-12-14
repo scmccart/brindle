@@ -207,6 +207,9 @@ impl<L: EventLoop> Core<L> {
                 find_dirs: policy::offers_dir_lookup(protocol),
                 clear: policy::offers_clear(protocol),
                 usage: policy::offers_usage(protocol, self.usage.keeps()),
+                // Set by `agents-air-session-management`'s task 4.1, with
+                // the handlers.
+                manage: false,
             }),
         );
         let ClientOptions {
@@ -422,6 +425,17 @@ impl<L: EventLoop> Core<L> {
                 let answer = self.usage.answer(usage.req, usage.since);
                 self.send_client(client, answer);
             }
+            // Managing conversations (`agents-air-session-management`): until
+            // their handlers land (its task 4.1) the core leaves `manage` out
+            // of `WELCOME`, so a client doesn't send these, and one that does
+            // is refused.
+            ToCore::AgentRewind(client::AgentRewind { req, session, .. })
+            | ToCore::AgentFork(client::AgentFork { req, session, .. })
+            | ToCore::AgentArchive(client::AgentArchive { req, session, .. })
+            | ToCore::AgentRename(client::AgentRename { req, session, .. }) => self.send_client(
+                client,
+                error(Some(req), Some(session), "this terminal server doesn't manage conversations"),
+            ),
         }
     }
 
@@ -599,6 +613,7 @@ pub(super) fn unsendable(message: &ToClient, failure: &io::Error) -> ToClient {
         ToClient::AgentFiles(m) => (Some(m.req), Some(m.session)),
         ToClient::Dirs(m) => (Some(m.req), None),
         ToClient::UsageLedger(m) => (Some(m.req), None),
+        ToClient::AgentForked(m) => (Some(m.req), Some(m.session)),
     };
     error(req, session, unsendable_text(message, failure))
 }
@@ -623,6 +638,7 @@ fn unsendable_text(message: &ToClient, failure: &io::Error) -> String {
         ToClient::AgentFiles(_) => "list of files",
         ToClient::Dirs(_) => "list of directories",
         ToClient::UsageLedger(_) => "usage ledger",
+        ToClient::AgentForked(_) => "forked conversation",
     };
     format!("the terminal server couldn't send its {what}: {failure}")
 }

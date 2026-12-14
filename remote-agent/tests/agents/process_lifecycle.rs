@@ -340,7 +340,7 @@ fn a_list_out_at_a_login_restart_is_refused_and_the_next_goes_to_the_new_agent()
     // A list shows the conversations in the session's own directory.
     let cwd = listed(&mut client, id).and_then(|info| info.cwd).expect("its directory");
     let req = 9_000;
-    client.send(client::ToCore::AgentList(client::AgentList { req, session: id, cursor: None }));
+    client.send(client::ToCore::AgentList(client::AgentList { req, session: id, cursor: None, archived: false }));
     until("the agent gets session/list", TIMEOUT, || methods(&first).contains(&"session/list".to_owned()).then_some(()));
     client.prompt(id, "one").unwrap();
     client.transcript_until(id, "needs a login", needs_any_login);

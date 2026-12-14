@@ -100,7 +100,7 @@ fn a_list_is_refused_with_its_reason() {
     let (busy, _) = spawned(&mut client, &mut dir, chooser(&script.write(), &cwd));
     client.transcript_until(busy, "is choosing", choosing);
     let req = 9_000;
-    client.send(client::ToCore::AgentList(client::AgentList { req, session: busy, cursor: None }));
+    client.send(client::ToCore::AgentList(client::AgentList { req, session: busy, cursor: None, archived: false }));
     let refusal = client.list_conversations(busy, None).unwrap_err();
     assert_eq!(refusal.message, format!("session {busy}: a list of conversations is already being answered"));
     gate.open();
@@ -149,7 +149,7 @@ fn a_choosing_session_keeps_choosing_across_a_core_restart_and_then_chooses() {
     let spawn = client::SpawnAgent { policy: client::Policy::Detach, ..chooser(&script.write(), &cwd) };
     let (id, pid) = spawned(&mut client, &mut dir, spawn);
     client.transcript_until(id, "is choosing", choosing);
-    client.send(client::ToCore::AgentList(client::AgentList { req: 9_000, session: id, cursor: None }));
+    client.send(client::ToCore::AgentList(client::AgentList { req: 9_000, session: id, cursor: None, archived: false }));
     // The agent has the list, so the holder has the checkpoint before it.
     until("the agent gets session/list", TIMEOUT, || methods(&record).contains(&"session/list".to_owned()).then_some(()));
 

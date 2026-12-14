@@ -43,7 +43,9 @@ impl Page {
         let conversations = listed
             .conversations
             .into_iter()
-            .map(|ListedConversation { id, title, updated }| Listed { id, title, updated })
+            // The index's facts are read by `agents-air-session-management`'s
+            // task 5.2.
+            .map(|ListedConversation { id, title, updated, .. }| Listed { id, title, updated })
             .collect();
         Self { conversations, next: listed.next }
     }

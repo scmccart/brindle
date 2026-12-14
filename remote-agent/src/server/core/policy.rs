@@ -941,6 +941,14 @@ pub(super) enum AgentRequest {
     Reply,
     /// `USAGE` (OpenSpec change `agents-usage-ledger`).
     Usage,
+    /// `AGENT_REWIND` (OpenSpec change `agents-air-session-management`).
+    Rewind,
+    /// `AGENT_FORK` (`agents-air-session-management`).
+    Fork,
+    /// `AGENT_ARCHIVE` (`agents-air-session-management`).
+    Archive,
+    /// `AGENT_RENAME` (`agents-air-session-management`).
+    Rename,
 }
 
 impl AgentRequest {
@@ -970,6 +978,10 @@ impl AgentRequest {
             Self::Clear => "AGENT_CLEAR",
             Self::Reply => "AGENT_REPLY",
             Self::Usage => "USAGE",
+            Self::Rewind => "AGENT_REWIND",
+            Self::Fork => "AGENT_FORK",
+            Self::Archive => "AGENT_ARCHIVE",
+            Self::Rename => "AGENT_RENAME",
         }
     }
 }
@@ -1087,6 +1099,16 @@ pub(super) fn agent_request(message: &ToCore) -> Option<Gated> {
             gated(AgentRequest::Reply, Some(reply.req), Some(reply.session))
         }
         ToCore::Usage(usage) => gated(AgentRequest::Usage, Some(usage.req), None),
+        ToCore::AgentRewind(rewind) => {
+            gated(AgentRequest::Rewind, Some(rewind.req), Some(rewind.session))
+        }
+        ToCore::AgentFork(fork) => gated(AgentRequest::Fork, Some(fork.req), Some(fork.session)),
+        ToCore::AgentArchive(archive) => {
+            gated(AgentRequest::Archive, Some(archive.req), Some(archive.session))
+        }
+        ToCore::AgentRename(rename) => {
+            gated(AgentRequest::Rename, Some(rename.req), Some(rename.session))
+        }
     }
 }
 
@@ -1994,6 +2016,10 @@ mod tests {
             (AgentRequest::Clear, "AGENT_CLEAR needs client protocol 4"),
             (AgentRequest::Reply, "AGENT_REPLY needs client protocol 4"),
             (AgentRequest::Usage, "USAGE needs client protocol 4"),
+            (AgentRequest::Rewind, "AGENT_REWIND needs client protocol 4"),
+            (AgentRequest::Fork, "AGENT_FORK needs client protocol 4"),
+            (AgentRequest::Archive, "AGENT_ARCHIVE needs client protocol 4"),
+            (AgentRequest::Rename, "AGENT_RENAME needs client protocol 4"),
         ];
         for (request, text) in cases {
             for protocol in 1..AGENT_PROTOCOL {
@@ -2090,6 +2116,40 @@ mod tests {
             ),
             (ToCore::Usage(client::Usage { req: 5, since: None }), AgentRequest::Usage, Some(5), None),
             (
+                ToCore::AgentRewind(client::AgentRewind { req: 5, session: 9, entry: 3 }),
+                AgentRequest::Rewind,
+                Some(5),
+                Some(9),
+            ),
+            (
+                ToCore::AgentFork(client::AgentFork { req: 5, session: 9, entry: None }),
+                AgentRequest::Fork,
+                Some(5),
+                Some(9),
+            ),
+            (
+                ToCore::AgentArchive(client::AgentArchive {
+                    req: 5,
+                    session: 9,
+                    conversation: "c".into(),
+                    archived: true,
+                }),
+                AgentRequest::Archive,
+                Some(5),
+                Some(9),
+            ),
+            (
+                ToCore::AgentRename(client::AgentRename {
+                    req: 5,
+                    session: 9,
+                    conversation: "c".into(),
+                    title: "T".into(),
+                }),
+                AgentRequest::Rename,
+                Some(5),
+                Some(9),
+            ),
+            (
                 ToCore::AgentCancel(SessionRef { session: 9 }),
                 AgentRequest::Cancel,
                 None,
@@ -2144,6 +2204,7 @@ mod tests {
                     req: 5,
                     session: 9,
                     cursor: None,
+                    archived: false,
                 }),
                 AgentRequest::List,
                 Some(5),

@@ -10,7 +10,7 @@ Never run `cargo fmt` (the repository isn't rustfmt-formatted). A task that cons
 ## 1. Shared contracts
 
 - [x] 1.1 `brindle-transcript`: `Point`, `PointUse`, `Entry::User.point`, `Conversation.fork`, `Event::Pointed`, `Event::Rewound` with their fold (a cut drops `from` and later entries, keeps plans, conversation, options, commands), page and replay (no `rewound` after a cut), fuzz cases and fixtures `pointed.json`, `rewound.json`, `added-user-point.json` under `transcript/tests/fixtures/v4/`; verify `cargo test -p brindle-transcript` passes and every existing fixture is unchanged byte for byte.
-- [ ] 1.2 `brindle-remote-protocol`: `AGENT_REWIND` 70, `AGENT_FORK` 71, `AGENT_ARCHIVE` 72, `AGENT_RENAME` 73, `AGENT_FORKED` 48, `AgentList.archived`, `AgentConversations.index`, `ListedConversation.{archived, state, prompted}` with `RowState`, `Welcome::manage`; the module doc's tables; codec tests, fixtures and fuzzing; verify `cargo test -p brindle-remote-protocol` passes with existing fixtures unchanged.
+- [x] 1.2 `brindle-remote-protocol`: `AGENT_REWIND` 70, `AGENT_FORK` 71, `AGENT_ARCHIVE` 72, `AGENT_RENAME` 73, `AGENT_FORKED` 48, `AgentList.archived`, `AgentConversations.index`, `ListedConversation.{archived, state, prompted}` with `RowState`, `Welcome::manage`; the module doc's tables; codec tests, fixtures and fuzzing; verify `cargo test -p brindle-remote-protocol` passes with existing fixtures unchanged.
 - [x] 1.3 `acp/limits.rs` rows for a cursor id, the anchors and cursors maps, `Pointed` and `Rewound` within `MAX_EVENT` (the maps' and the list cursor's bounds are enforced by tasks 3.1 and 3.6, where their code lands); verify the limits tests pass.
 
 ## 2. ACP readers and writers (`brindle-remote-agent`, pure)

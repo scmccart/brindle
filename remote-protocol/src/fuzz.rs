@@ -642,6 +642,37 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
             client::MSG_WELCOME,
             format!(r#"{{"protocol":4,"core_version":"v","pid":1,"usage":{value}}}"#),
         ));
+        // Managing conversations (`agents-air-session-management`).
+        cases.push((
+            client::MSG_WELCOME,
+            format!(r#"{{"protocol":4,"core_version":"v","pid":1,"manage":{value}}}"#),
+        ));
+        cases.push((
+            client::MSG_AGENT_REWIND,
+            format!(r#"{{"req":{value},"session":{value},"entry":{value}}}"#),
+        ));
+        cases.push((client::MSG_AGENT_FORK, format!(r#"{{"req":1,"session":1,"entry":{value}}}"#)));
+        cases.push((
+            client::MSG_AGENT_ARCHIVE,
+            format!(r#"{{"req":1,"session":1,"conversation":{value},"archived":{value}}}"#),
+        ));
+        cases.push((
+            client::MSG_AGENT_RENAME,
+            format!(r#"{{"req":1,"session":1,"conversation":{value},"title":{value}}}"#),
+        ));
+        cases.push((
+            client::MSG_AGENT_FORKED,
+            format!(r#"{{"req":1,"session":1,"conversation":{value}}}"#),
+        ));
+        cases.push((
+            client::MSG_AGENT_FORKED,
+            format!(r#"{{"req":1,"session":1,"conversation":{{"id":{value},"cwd":{value}}}}}"#),
+        ));
+        cases.push((client::MSG_AGENT_LIST, format!(r#"{{"req":1,"session":1,"archived":{value}}}"#)));
+        cases.push((
+            client::MSG_AGENT_CONVERSATIONS,
+            format!(r#"{{"req":1,"session":1,"index":{value},"conversations":[{{"id":"a","archived":{value},"state":{value},"prompted":{value}}}]}}"#),
+        ));
     }
     // A value of `suggestions` other than `on` and `off` is refused, as is
     // a reply with no action, an unknown one, or a submit without values.

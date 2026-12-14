@@ -1747,6 +1747,7 @@ impl TestClient {
             req,
             session,
             cursor: cursor.map(str::to_owned),
+            archived: false,
         }));
         let mut kept = Vec::new();
         let result = loop {
