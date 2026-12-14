@@ -3496,6 +3496,81 @@ mod tests {
         }
     }
 
+    /// `agents-air-background-work` captures B1–B13, with its declaration
+    /// (`--declare background`). B7, `…-subagent-load`, starts from
+    /// `session/load` and is replayed by
+    /// `the_background_work_load_capture_replays`.
+    const BACKGROUND_CAPTURES: [(&str, &[u8]); 16] = [
+        ("antigravity-1.5.27-air-background-bash", include_bytes!("../../../tests/fixtures/acp/antigravity-1.5.27-air-background-bash.log")),
+        ("antigravity-1.5.27-air-background-suggestion", include_bytes!("../../../tests/fixtures/acp/antigravity-1.5.27-air-background-suggestion.log")),
+        ("claude-agent-acp-0.117.1-air-bg-bash", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-bg-bash.log")),
+        ("claude-agent-acp-0.117.1-air-bg-stop", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-bg-stop.log")),
+        ("claude-agent-acp-0.117.1-air-forked-skill", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-forked-skill.log")),
+        ("claude-agent-acp-0.117.1-air-goal", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-goal.log")),
+        ("claude-agent-acp-0.117.1-air-subagent-background", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-subagent-background.log")),
+        ("claude-agent-acp-0.117.1-air-subagent-cancel", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-subagent-cancel.log")),
+        ("claude-agent-acp-0.117.1-air-subagent-child", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-subagent-child.log")),
+        ("claude-agent-acp-0.117.1-air-subagent-parallel", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-subagent-parallel.log")),
+        ("claude-agent-acp-0.117.1-air-subagent", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-subagent.log")),
+        ("codex-acp-2.14.0-air-bg-terminal", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-air-bg-terminal.log")),
+        ("codex-acp-2.14.0-air-goal-codex", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-air-goal-codex.log")),
+        ("codex-acp-2.14.0-air-subagent-codex", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-air-subagent-codex.log")),
+        ("copilot-1.0.124-air-background-bash", include_bytes!("../../../tests/fixtures/acp/copilot-1.0.124-air-background-bash.log")),
+        ("copilot-1.0.124-air-background-suggestion", include_bytes!("../../../tests/fixtures/acp/copilot-1.0.124-air-background-suggestion.log")),
+    ];
+
+    /// `agents-air-background-work` task 1.2: every background-work capture
+    /// replays with no fault, a ready session and its last turn ended.
+    #[test]
+    fn every_other_agents_air_capture_replays_with_background_work() {
+        for (name, log) in BACKGROUND_CAPTURES {
+            let agent = air_replay(log);
+            assert!(matches!(agent.s.phase(), Phase::Ready { .. }), "{name}: {:?}", agent.s.phase());
+            // B12's resume runs a Codex turn of its own, with a permission
+            // request, after the prompt's turn ended: the turn reads idle.
+            let ended = matches!(agent.turn_state(), TurnState::Ended { .. });
+            let idle = name.ends_with("goal-codex") && matches!(agent.turn_state(), TurnState::Idle);
+            assert!(ended || idle, "{name}: {:?}", agent.turn_state());
+            let failed = agent.entries().iter().any(|entry| matches!(entry, Entry::Failure(_)));
+            assert!(!failed, "{name}");
+        }
+    }
+
+    /// Capture B7 (`agents-air-background-work`): `session/load` of B3's
+    /// conversation replays with no fault, its session ready. The root's
+    /// updates are fed as the continued session's; the replayed child's,
+    /// under its made-up id, as they came.
+    #[test]
+    fn the_background_work_load_capture_replays() {
+        let log: &[u8] = include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-subagent-load.log");
+        let root = log
+            .split(|b| *b == b'\n')
+            .filter_map(|line| line.strip_prefix(b"c>a\t"))
+            .filter_map(|body| serde_json::from_slice::<Value>(body).ok())
+            .find(|sent| sent["method"] == "session/load")
+            .and_then(|sent| sent["params"]["sessionId"].as_str().map(str::to_owned))
+            .expect("a load");
+        let mut agent = Agent::new();
+        agent.s = AgentSession::continuing(conversation_s1(Continuation::Load), "0.3.0".into(), PathStyle::Posix);
+        agent.step(Input::Spawned);
+        agent.feed(&initialized(1, load_only()));
+        for line in log.split(|b| *b == b'\n') {
+            let Some(body) = line.strip_prefix(b"a>c\t") else { continue };
+            let Ok(mut message) = serde_json::from_slice::<Value>(body) else { continue };
+            if message["method"] != "session/update" {
+                continue;
+            }
+            if message["params"]["sessionId"] == root.as_str() {
+                message["params"]["sessionId"] = json!("s1");
+            }
+            agent.feed(&message.to_string());
+        }
+        let id = agent.last("session/load")["id"].as_u64().expect("an id");
+        agent.feed(&result(id, json!(null)));
+        assert!(matches!(agent.s.phase(), Phase::Ready { .. }), "{:?}", agent.s.phase());
+        assert!(!agent.entries().iter().any(|entry| matches!(entry, Entry::Failure(_))));
+    }
+
     /// A capture made before this change, and the events the reducer gave
     /// for it before this change.
     macro_rules! before {
