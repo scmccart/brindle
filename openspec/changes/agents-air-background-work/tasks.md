@@ -55,7 +55,7 @@ Decision numbers are design.md's. Capture requests B1–B13 are design.md's "Cap
 ## 7. End to end and checks
 
 - [x] 7.1 E2E cases with the fake agent (`tests/e2e/cases/`, `needs_fake_agent()`): `agent-subagent-open` (a child's line opens its conversation, the trail, back to main), `agent-subagent-attention` (a child's request marks the trigger and its row, answered in the child), `agent-background-task-stop` (a backgrounded line, the dropdown, Stop); verify each passes under `scripts/with-xvfb` run in a `systemd-run --user --scope`.
-- [ ] 7.2 Add to `docs/manual-checks/README.md` what only a real agent and pointer show: a real Claude subagent opened from its line, a background Bash stopped from its sheet, a background subagent while a prompt is sent, `/goal` and Clear Agent Goal; run them through the brindle-windows session on a throwaway instance and record the outcome in design.md.
+- [x] 7.2 Add to `docs/manual-checks/README.md` what only a real agent and pointer show: a real Claude subagent opened from its line, a background Bash stopped from its sheet, a background subagent while a prompt is sent, `/goal` and Clear Agent Goal; run them through the brindle-windows session on a throwaway instance and record the outcome in design.md.
 
 ## Workflow follow-up
 
