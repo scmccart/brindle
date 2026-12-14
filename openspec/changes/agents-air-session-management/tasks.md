@@ -33,10 +33,10 @@ Never run `cargo fmt` (the repository isn't rustfmt-formatted). A task that cons
 
 ## 4. The terminal server's shell and real-role tests
 
-- [ ] 4.1 The core's handlers for the four requests and `AGENT_FORKED` on the asking client's connection, `policy::AgentRequest` entries for the by-name refusal below protocol 4, `WELCOME.manage` on protocol 4; verify the core's handler tests pass.
-- [ ] 4.2 The fake ACP agent: scripted `cursor_update`s, `_session/rewind` (rewound and each refusal), `session/fork`, `_session/archive`/`unarchive`/`rename`, the index's `session/list` and its AIR `initialize` answer; its parser tests; verify `cargo test -p brindle-remote-agent --bin brindle-fake-acp-agent` passes.
-- [ ] 4.3 Real roles (`remote-agent/tests/agents.rs`): a rewind cuts and answers; a refused rewind cuts nothing; a SIGKILLed core with a rewind out cuts on the late answer; prompts during a rewind wait; verify the tests pass.
-- [ ] 4.4 Real roles: a fork's `session/fork`, `session/close` and `AGENT_FORKED`; archive and rename through a chooser; an archived list; a request naming the session's own conversation refused; verify the tests pass.
+- [x] 4.1 The core's handlers for the four requests and `AGENT_FORKED` on the asking client's connection, `policy::AgentRequest` entries for the by-name refusal below protocol 4, `WELCOME.manage` on protocol 4; verify the core's handler tests pass.
+- [x] 4.2 The fake ACP agent: scripted `cursor_update`s, `_session/rewind` (rewound and each refusal), `session/fork`, `_session/archive`/`unarchive`/`rename`, the index's `session/list` and its AIR `initialize` answer; its parser tests; verify `cargo test -p brindle-remote-agent --bin brindle-fake-acp-agent` passes.
+- [x] 4.3 Real roles (`remote-agent/tests/agents.rs`): a rewind cuts and answers; a refused rewind cuts nothing; a SIGKILLed core with a rewind out cuts on the late answer; prompts during a rewind wait; verify the tests pass.
+- [x] 4.4 Real roles: a fork's `session/fork`, `session/close` and `AGENT_FORKED`; archive and rename through a chooser; an archived list; a request naming the session's own conversation refused; verify the tests pass.
 
 ## 5. Brindle's models (pure, `src/agent/`)
 
