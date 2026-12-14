@@ -52,6 +52,16 @@ pub enum FoldError {
     /// A `Rewound` from before the log's first entry: one already cleared
     /// or trimmed, or none ever was.
     RewindBehind { from: EntryId, start: EntryId },
+    /// A `Rewound` on a paged copy whose window names fewer entries than
+    /// lie between the log's start and it, from at or below the first entry
+    /// it names: the cut would empty the window and leave the ids between
+    /// the start and `from` named by nothing, so no replay could rebuild
+    /// the copy.
+    RewindUnnamed {
+        from: EntryId,
+        named: EntryId,
+        start: EntryId,
+    },
     /// A `Window` on a transcript that already holds entries.
     WindowAfterEntries,
     /// A `Window` that starts before the next entry's id.
@@ -148,6 +158,10 @@ impl fmt::Display for FoldError {
             Self::RewindBehind { from, start } => write!(
                 f,
                 "rewound from entry {from}, but the log starts at entry {start}"
+            ),
+            Self::RewindUnnamed { from, named, start } => write!(
+                f,
+                "rewound from entry {from}, but the window names entries from {named} and the log starts at entry {start}"
             ),
             Self::WindowAfterEntries => {
                 f.write_str("a page's window came after entries were already held")
@@ -624,6 +638,19 @@ impl Transcript {
                 from,
                 next: self.next,
             });
+        }
+        // A cut that takes every entry the window names drops it, and the
+        // copy numbers on from `from`, which only the log's start (a trim
+        // or a clear) rebuilds in a replay: a window that names fewer
+        // entries than lie after the start can't be emptied, as a fetch
+        // that leaves nothing earlier must start the log (`prepend`).
+        if let Some(window) = self.window
+            && from < window.from
+        {
+            let named = EntryId(window.from.0.saturating_sub(window.earlier));
+            if named > start && from <= named {
+                return Err(FoldError::RewindUnnamed { from, named, start });
+            }
         }
         while let Some(back) = self.entries.back()
             && back.id >= from
@@ -2632,5 +2659,39 @@ mod tests {
             let held = copy.window().map_or(EntryId(0), |window| window.from);
             assert_eq!(copy, server.suffix(held), "{from}");
         }
+    }
+
+    /// A window that names fewer entries than lie between the log's start
+    /// and it (one a server never pages, but a page may carry): a rewind
+    /// from below the entries it names, or one that would empty it at an
+    /// entry after the start, is refused and changes nothing, since the
+    /// copy would number on from an id its replay can't rebuild. A cut
+    /// inside the window still moves it, and every fold rebuilds from its
+    /// replay.
+    #[test]
+    fn a_rewind_that_would_empty_a_window_after_the_logs_start_is_refused() {
+        // The window names entries 4 and 5; the log starts at 1.
+        let copy = fold(&[window(6, 2), added(6, agent("six")), added(7, agent("seven"))]).unwrap();
+        assert_eq!(fold(&copy.replay()).unwrap(), copy);
+        for (from, error) in [
+            (4, FoldError::RewindUnnamed { from: EntryId(4), named: EntryId(4), start: EntryId(1) }),
+            (2, FoldError::RewindUnnamed { from: EntryId(2), named: EntryId(4), start: EntryId(1) }),
+        ] {
+            let mut cut = copy.clone();
+            assert_eq!(cut.apply(&Event::Rewound { from: EntryId(from) }), Err(error), "{from}");
+            assert_eq!(cut, copy, "{from}");
+        }
+        let mut cut = copy.clone();
+        cut.apply(&Event::Rewound { from: EntryId(5) }).unwrap();
+        assert_eq!(cut.window(), Some(Window { from: EntryId(5), earlier: 1 }));
+        assert_eq!((cut.entries().count(), cut.next_id()), (0, EntryId(5)));
+        assert_eq!(fold(&cut.replay()).unwrap(), cut);
+        // After a trim that agrees with it, the window empties at the start.
+        let mut trimmed = copy.clone();
+        trimmed.apply(&Event::Trimmed { through: EntryId(3), dropped: 3 }).unwrap();
+        trimmed.apply(&Event::Rewound { from: EntryId(4) }).unwrap();
+        assert_eq!(trimmed.window(), None);
+        assert_eq!((trimmed.entries().count(), trimmed.next_id()), (0, EntryId(4)));
+        assert_eq!(fold(&trimmed.replay()).unwrap(), trimmed);
     }
 }
