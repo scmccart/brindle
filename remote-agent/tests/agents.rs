@@ -230,7 +230,7 @@ fn capabilities() -> Value {
         "elicitation": {"form": {}},
         "_meta": {"jetbrains": {"air": {"version": 1,
             "capabilities": ["diffPatch", "sessionFailure", "recommendedValue", "loadReplayEnd", "planContentDelta",
-                "sessionIndex", "sessionRewind"]}}},
+                "sessionIndex", "sessionRewind", "nativeSubagentSessions", "backgroundSubagents"]}}},
     })
 }
 

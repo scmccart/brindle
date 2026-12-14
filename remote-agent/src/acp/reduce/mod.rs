@@ -82,6 +82,7 @@ use tools::placeholder;
 pub use attach::Store;
 
 pub mod attach;
+mod children;
 mod clear;
 mod compaction;
 mod cursors;
@@ -112,6 +113,7 @@ mod usage;
 #[cfg(test)]
 mod harness;
 
+pub(in crate::acp) use children::Children;
 pub use clear::{Clearing, Via};
 pub(in crate::acp) use cursors::{Anchors, bound as anchor_bound, weight as anchor_weight};
 #[cfg(test)]
@@ -357,6 +359,10 @@ pub struct AgentSession {
     /// so each is warned about once a session; not checkpointed, so a
     /// restart may warn once more, as `unplaced`.
     pub(super) unread_background: BTreeSet<BackgroundKind>,
+    /// The subagents' child sessions and logs (OpenSpec change
+    /// `agents-air-background-work`, decision 3); their records are the
+    /// main transcript's.
+    pub(super) children: Children,
     /// Whose files beside the agent the server reads (OpenSpec change
     /// `agents-usage-codex`, decision 2): from the name in each agent's
     /// `initialize` answer, read again at every start, checkpointed.
@@ -451,6 +457,7 @@ impl AgentSession {
             dismissed: BTreeMap::new(),
             unplaced: BTreeSet::new(),
             unread_background: BTreeSet::new(),
+            children: Children::default(),
             files_source: None,
             files_home: None,
             files_omitted: BTreeMap::new(),
@@ -709,6 +716,15 @@ pub enum Command {
     Cancel,
     /// `AGENT_PERMISSION`: the chosen option's id, or `None` for cancelled.
     Answer {
+        entry: EntryId,
+        option: Option<String>,
+    },
+    /// `AGENT_PERMISSION` with a `thread`: the answer to a permission
+    /// request in subagent `thread`'s log, whose entry ids are its own
+    /// (OpenSpec change `agents-air-background-work`, decision 3).
+    #[cfg_attr(not(test), allow(dead_code, reason = "sent by the core from task 4.2"))]
+    AnswerSubagent {
+        thread: ThreadId,
         entry: EntryId,
         option: Option<String>,
     },
@@ -1309,7 +1325,11 @@ impl Step<'_> {
                 run: self.s.process.run,
                 book: &self.s.process.book,
             }),
-            Thread::Child(_) => None,
+            Thread::Child(child) => self.s.children.log(child).map(|log| LogRef {
+                transcript: &log.transcript,
+                run: log.run,
+                book: &log.book,
+            }),
         }
     }
 
@@ -1321,7 +1341,11 @@ impl Step<'_> {
                 run: &mut self.s.process.run,
                 book: &mut self.s.process.book,
             }),
-            Thread::Child(_) => None,
+            Thread::Child(child) => self.s.children.log_mut(child).map(|log| LogMut {
+                transcript: &mut log.transcript,
+                run: &mut log.run,
+                book: &mut log.book,
+            }),
         }
     }
 
@@ -1910,6 +1934,15 @@ impl Step<'_> {
     }
 
     fn update(&mut self, update: forms::SessionUpdate) {
+        // An announced subagent's go to its log (`agents-air-background-work`,
+        // decision 3); a muted replay's subagent's are counted.
+        if let Some(child) = self.child_of(&update.session_id) {
+            return self.child_update(child, update.update);
+        }
+        if self.s.children.muted.contains(&update.session_id) {
+            self.mute();
+            return;
+        }
         // Only the conversation's own updates count once it is known.
         let own = match &self.s.phase {
             Phase::Ready { session: id }
@@ -1979,6 +2012,12 @@ impl Step<'_> {
             | Update::Ignored { .. }) => update,
         };
         if self.mute() {
+            // A muted replay's subagent adds no record: the kept log holds
+            // the live ones, under other ids (`agents-air-background-work`,
+            // decision 14). Its traffic is counted.
+            if let Update::SubagentSpawned(form) = update {
+                self.s.children.mute(form.child);
+            }
             return;
         }
         match update {
@@ -2010,17 +2049,11 @@ impl Step<'_> {
             Update::Suggested { text, from } => self.suggested(text, from),
             // Said once a session per kind (`agents-air-background-work`,
             // decision 14), never a failure.
-            Update::Unreadable { kind } => {
-                if self.s.unread_background.insert(kind) {
-                    self.notice(NoticeLevel::Warning, NoticeWeight::Normal, unread_background(kind));
-                }
-            }
-            // Read, and applied from `agents-air-background-work`'s group 3.
-            Update::SubagentSpawned(_)
-            | Update::SubagentState { .. }
-            | Update::TaskSpawned(_)
-            | Update::TaskProgress(_)
-            | Update::TaskState { .. } => {}
+            Update::Unreadable { kind } => self.unreadable(kind),
+            Update::SubagentSpawned(form) => self.subagent_spawned(Thread::Main, form),
+            Update::SubagentState { child, end } => self.subagent_state(&child, end),
+            // Read, and applied from `agents-air-background-work`'s task 3.4.
+            Update::TaskSpawned(_) | Update::TaskProgress(_) | Update::TaskState { .. } => {}
             // Applied above.
             Update::SessionInfo(_)
             | Update::Commands { .. }
@@ -2138,6 +2171,7 @@ impl Step<'_> {
                 return;
             }
             Command::Answer { entry, option } => self.answer(entry, option),
+            Command::AnswerSubagent { thread, entry, option } => self.answer_subagent(thread, entry, option),
             Command::Login { method } => self.login(method),
             Command::List { req, cursor, archived } => self.list(req, cursor, archived),
             Command::Choose {
@@ -3437,17 +3471,34 @@ mod tests {
                     Some(_) => skipped.push(id),
                     None => {
                         let wire = Id::parse(&id).expect("an id");
-                        let entry = *agent
+                        let main = agent
                             .s
                             .rpc()
                             .waiting()
                             .iter()
                             .find(|(_, waiting)| waiting.id == wire)
-                            .expect("a waiting request")
-                            .0;
-                        let Some(Entry::Permission { options, .. }) =
-                            agent.s.transcript.entry(entry)
-                        else {
+                            .map(|(entry, _)| (None, *entry));
+                        // Or one in a subagent's log (`agents-air-background-work`).
+                        let (thread, entry) = main
+                            .or_else(|| {
+                                agent
+                                    .s
+                                    .rpc()
+                                    .children_waiting()
+                                    .iter()
+                                    .find(|(_, held)| **held == wire)
+                                    .map(|((thread, entry), _)| (Some(*thread), *entry))
+                            })
+                            .expect("a waiting request");
+                        let held = match thread {
+                            None => agent.s.transcript.entry(entry),
+                            Some(thread) => agent
+                                .s
+                                .children
+                                .log(thread)
+                                .and_then(|log| log.transcript.entry(entry)),
+                        };
+                        let Some(Entry::Permission { options, .. }) = held else {
                             panic!("no permission entry");
                         };
                         let captured = sent["result"]["outcome"]["optionId"]
@@ -3464,9 +3515,16 @@ mod tests {
                             .expect("a kind")
                             .id
                             .clone();
-                        let out = agent.cmd(Command::Answer {
-                            entry,
-                            option: Some(chosen),
+                        let out = agent.cmd(match thread {
+                            None => Command::Answer {
+                                entry,
+                                option: Some(chosen),
+                            },
+                            Some(thread) => Command::AnswerSubagent {
+                                thread,
+                                entry,
+                                option: Some(chosen),
+                            },
                         });
                         assert_eq!(out.reply, Some(Ok(())));
                         assert_eq!(
@@ -3755,6 +3813,80 @@ mod tests {
         agent.feed(&result(id, json!(null)));
         assert!(matches!(agent.s.phase(), Phase::Ready { .. }), "{:?}", agent.s.phase());
         assert!(!agent.entries().iter().any(|entry| matches!(entry, Entry::Failure(_))));
+    }
+
+    /// `agents-air-background-work` task 3.2, over captures B3, B5, B6, B11
+    /// and B13: each subagent the agent announced has a record, ended as
+    /// its state said, and a log holding its own traffic and nothing of
+    /// the root's; it is linked only where one of its calls names a call
+    /// the root's log holds (B6's second fork, the Skill call), and its
+    /// permission requests wait in its log (B3, B5).
+    #[test]
+    fn the_subagent_captures_give_each_child_its_record_and_log() {
+        use brindle_transcript::{ChildEnd, ChildState, ThreadId};
+        /// A capture, and per child its name, whether it is linked, and
+        /// how many of its permission requests were answered.
+        type Case = (&'static str, &'static [&'static str], &'static [bool], &'static [usize]);
+        let cases: [Case; 5] = [
+            (
+                "claude-agent-acp-0.117.1-air-subagent",
+                &["List files in directory"],
+                &[false],
+                &[1],
+            ),
+            ("claude-agent-acp-0.117.1-air-subagent-child", &["Run echo child"], &[false], &[1]),
+            ("claude-agent-acp-0.117.1-air-forked-skill", &["/tally", "/tally"], &[false, true], &[0, 0]),
+            (
+                "claude-agent-acp-0.117.1-air-subagent-parallel",
+                &["List txt files", "List md files"],
+                &[false, false],
+                &[0, 0],
+            ),
+            ("codex-acp-2.14.0-air-subagent-codex", &["List files"], &[false], &[0]),
+        ];
+        for (name, names, linked, permissions) in cases {
+            let (_, log) = BACKGROUND_CAPTURES
+                .iter()
+                .find(|(capture, _)| *capture == name)
+                .expect("a capture");
+            let agent = air_replay(log);
+            let children = agent.s.transcript.children();
+            assert_eq!(
+                children.iter().map(|child| child.name.as_str()).collect::<Vec<_>>(),
+                names,
+                "{name}"
+            );
+            for (n, child) in children.iter().enumerate() {
+                assert_eq!(child.thread, ThreadId(n as u32 + 1), "{name}");
+                assert_eq!(child.parent, None, "{name}");
+                assert_eq!(child.state, ChildState::Ended { end: ChildEnd::Completed }, "{name}");
+                assert_eq!(child.call.is_some(), linked[n], "{name}: child {n}'s link");
+                if let Some(call) = child.call {
+                    assert!(
+                        matches!(agent.s.transcript.entry(call), Some(Entry::Tool { .. })),
+                        "{name}: linked to a tool call"
+                    );
+                }
+                let log = &agent.s.children.log(child.thread).expect("a kept log").transcript;
+                assert!(log.entries().count() > 0, "{name}: child {n}'s log");
+                assert_eq!(*log.turn(), TurnState::Ended { stop: StopReason::EndTurn }, "{name}");
+                let asked = log
+                    .entries()
+                    .filter(|(_, entry)| matches!(entry, Entry::Permission { outcome: Some(_), .. }))
+                    .count();
+                assert_eq!(asked, permissions[n], "{name}: child {n}'s answered requests");
+                // Its user-side text is relayed, never the person's; Claude
+                // sends the prompt, which opens the log, and Codex doesn't,
+                // so its child's log has no relayed entry (B11).
+                assert!(!log.entries().any(|(_, entry)| matches!(entry, Entry::User { .. })), "{name}");
+                let opens_relayed = matches!(log.entries().next(), Some((_, Entry::Relayed { .. })));
+                assert_eq!(opens_relayed, name.starts_with("claude"), "{name}: child {n}'s first entry");
+                if !name.starts_with("claude") {
+                    assert!(!log.entries().any(|(_, entry)| matches!(entry, Entry::Relayed { .. })), "{name}");
+                }
+            }
+            assert!(agent.s.rpc().children_waiting().is_empty(), "{name}");
+        }
     }
 
     /// A capture made before this change, and the events the reducer gave

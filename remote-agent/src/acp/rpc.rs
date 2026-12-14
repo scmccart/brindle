@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use brindle_remote_protocol::RequestId;
 use brindle_remote_protocol::client::{OptionValue, Suggestions};
-use brindle_transcript::EntryId;
+use brindle_transcript::{EntryId, ThreadId};
 
 use super::dialect::Dialect;
 use super::envelope::Id;
@@ -146,6 +146,10 @@ pub struct Rpc {
     next_id: u64,
     outgoing: BTreeMap<u64, Purpose>,
     waiting: BTreeMap<EntryId, Waiting>,
+    /// The permission requests waiting in subagents' logs, by thread and
+    /// entry (OpenSpec change `agents-air-background-work`, decision 3),
+    /// counted with [`Self::waiting`] within [`MAX_WAITING`].
+    children: BTreeMap<(ThreadId, EntryId), Id>,
     dialect: Dialect,
 }
 
@@ -163,6 +167,7 @@ impl Rpc {
             next_id: 1,
             outgoing: BTreeMap::new(),
             waiting: BTreeMap::new(),
+            children: BTreeMap::new(),
             dialect: Dialect::newest(),
         }
     }
@@ -184,6 +189,8 @@ impl Rpc {
             next_id,
             outgoing,
             waiting,
+            // Checkpointed from `agents-air-background-work`'s task 3.6.
+            children: BTreeMap::new(),
             dialect: Dialect::newest(),
         })
     }
@@ -588,11 +595,62 @@ impl Rpc {
     /// answered. Past the cap, for both kinds together, it isn't kept, and
     /// the caller answers it as its kind is cancelled.
     pub fn hold(&mut self, entry: EntryId, id: Id, ask: Ask) -> Result<(), Full> {
-        if self.waiting.len() >= MAX_WAITING {
+        if self.waiting.len() + self.children.len() >= MAX_WAITING {
             return Err(Full);
         }
         self.waiting.insert(entry, Waiting { id, ask });
         Ok(())
+    }
+
+    /// Keeps a permission request shown as `entry` in subagent `thread`'s
+    /// log until it is answered, within the same cap as [`Self::hold`].
+    pub fn hold_child(&mut self, thread: ThreadId, entry: EntryId, id: Id) -> Result<(), Full> {
+        if self.waiting.len() + self.children.len() >= MAX_WAITING {
+            return Err(Full);
+        }
+        self.children.insert((thread, entry), id);
+        Ok(())
+    }
+
+    /// The permission requests waiting in subagents' logs, with their ids.
+    #[cfg(test)]
+    pub fn children_waiting(&self) -> &BTreeMap<(ThreadId, EntryId), Id> {
+        &self.children
+    }
+
+    /// The entries of the permission requests waiting in subagent
+    /// `thread`'s log, in entry order.
+    pub fn child_waiting(&self, thread: ThreadId) -> impl Iterator<Item = EntryId> + '_ {
+        self.children
+            .keys()
+            .filter(move |(held, _)| *held == thread)
+            .map(|(_, entry)| *entry)
+    }
+
+    /// Answers the permission request shown as `entry` in subagent
+    /// `thread`'s log with `option`, or `cancelled` with none; `None` when
+    /// it isn't waiting.
+    pub fn answer_child_permission(
+        &mut self,
+        thread: ThreadId,
+        entry: EntryId,
+        option: Option<&str>,
+    ) -> Option<Vec<u8>> {
+        let id = self.children.remove(&(thread, entry))?;
+        Some(self.dialect.encode(Request::PermissionAnswer { id: &id, option }))
+    }
+
+    /// The agent's `$/cancel_request` for a permission request waiting in
+    /// a subagent's log: its thread and entry, and its cancelled answer's
+    /// bytes; `None` when none has that id.
+    pub fn withdraw_child(&mut self, id: &Id) -> Option<(ThreadId, EntryId, Vec<u8>)> {
+        let key = self
+            .children
+            .iter()
+            .find_map(|(key, held)| (held == id).then_some(*key))?;
+        let id = self.children.remove(&key)?;
+        let answer = self.dialect.encode(Request::PermissionAnswer { id: &id, option: None });
+        Some((key.0, key.1, answer))
     }
 
     /// Takes the waiting request shown as `entry` when it is of kind `ask`.
@@ -765,7 +823,7 @@ mod tests {
             text(&rpc.initialize("0.3.0")),
             earlier.replace(
                 r#"{"auth":{"terminal":true}}"#,
-                r#"{"auth":{"terminal":true},"session":{"configOptions":{"boolean":{}},"compaction":{},"promptSuggestions":{},"cursors":{}},"plan":{},"elicitation":{"form":{}},"_meta":{"jetbrains":{"air":{"version":1,"capabilities":["diffPatch","sessionFailure","recommendedValue","loadReplayEnd","planContentDelta","sessionIndex","sessionRewind"]}}}}"#
+                r#"{"auth":{"terminal":true},"session":{"configOptions":{"boolean":{}},"compaction":{},"promptSuggestions":{},"cursors":{}},"plan":{},"elicitation":{"form":{}},"_meta":{"jetbrains":{"air":{"version":1,"capabilities":["diffPatch","sessionFailure","recommendedValue","loadReplayEnd","planContentDelta","sessionIndex","sessionRewind","nativeSubagentSessions","backgroundSubagents"]}}}}"#
             )
         );
         assert_eq!(
@@ -774,7 +832,8 @@ mod tests {
              \"clientCapabilities\":{\"auth\":{\"terminal\":true},\
              \"session\":{\"configOptions\":{\"boolean\":{}},\"compaction\":{},\"promptSuggestions\":{},\"cursors\":{}},\"plan\":{},\"elicitation\":{\"form\":{}},\
              \"_meta\":{\"jetbrains\":{\"air\":{\"version\":1,\
-             \"capabilities\":[\"diffPatch\",\"sessionFailure\",\"recommendedValue\",\"loadReplayEnd\",\"planContentDelta\",\"sessionIndex\",\"sessionRewind\"]}}}},\
+             \"capabilities\":[\"diffPatch\",\"sessionFailure\",\"recommendedValue\",\"loadReplayEnd\",\"planContentDelta\",\"sessionIndex\",\"sessionRewind\",\
+             \"nativeSubagentSessions\",\"backgroundSubagents\"]}}}},\
              \"clientInfo\":{\"name\":\"brindle\",\"version\":\"1.2.3\"}}}\n"
         );
         let value: Value = serde_json::from_str(text(&Rpc::new().initialize("1.2.3"))).unwrap_or_default();

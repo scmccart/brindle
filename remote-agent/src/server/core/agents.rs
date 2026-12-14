@@ -581,6 +581,7 @@ fn marked(input: &Input<'_>, marker: Option<&[u8]>) -> bool {
             | Command::Resend
             | Command::Cancel
             | Command::Answer { .. }
+            | Command::AnswerSubagent { .. }
             | Command::Login { .. }
             | Command::List { .. }
             | Command::Choose { .. }
@@ -1057,6 +1058,7 @@ impl<L: EventLoop> Core<L> {
             Command::Prompt { .. }
             | Command::Cancel
             | Command::Answer { .. }
+            | Command::AnswerSubagent { .. }
             | Command::Unqueue
             | Command::Resend
             | Command::Login { .. }

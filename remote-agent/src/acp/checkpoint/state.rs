@@ -1290,6 +1290,8 @@ pub(super) fn restore(
         files_omitted: BTreeMap::new(),
         unplaced: BTreeSet::new(),
         unread_background: BTreeSet::new(),
+        // Checkpointed from `agents-air-background-work`'s task 3.6.
+        children: crate::acp::reduce::Children::default(),
         usage,
     })
 }

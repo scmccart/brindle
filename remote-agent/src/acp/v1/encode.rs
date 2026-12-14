@@ -40,8 +40,11 @@ use crate::acp::limits::{MAX_TERMINAL_REQUESTS, MAX_TERMINALS};
 /// and `planContentDelta`, whose appended plan text the core reads
 /// (`agents-air-codex` decision 1; codex-acp's doc), and `sessionIndex`
 /// and `sessionRewind`, the agent's conversation index and its rewind
-/// (`agents-air-session-management` decision 1).
-pub const AIR: &str = r#""_meta":{"jetbrains":{"air":{"version":1,"capabilities":["diffPatch","sessionFailure","recommendedValue","loadReplayEnd","planContentDelta","sessionIndex","sessionRewind"]}}}"#;
+/// (`agents-air-session-management` decision 1), and
+/// `nativeSubagentSessions` and `backgroundSubagents`, whose child
+/// sessions the core keeps as threads (`agents-air-background-work`
+/// decisions 1 and 3).
+pub const AIR: &str = r#""_meta":{"jetbrains":{"air":{"version":1,"capabilities":["diffPatch","sessionFailure","recommendedValue","loadReplayEnd","planContentDelta","sessionIndex","sessionRewind","nativeSubagentSessions","backgroundSubagents"]}}}"#;
 
 /// `initialize`'s `clientCapabilities.session`: boolean options
 /// (`agents-commands`), compaction and predicted prompts
@@ -969,12 +972,13 @@ mod tests {
     /// `agents-air-session-management` task 2.1: the declaration's two
     /// constants, byte for byte, are the ones the captures R1 to R6 sent
     /// (with `agents-air-codex`'s `planContentDelta` beside them), and the
-    /// line carries both.
+    /// line carries both; `agents-air-background-work` task 3.2 adds the
+    /// subagent sessions the captures B3 to B11 declared.
     #[test]
     fn the_declaration_offers_cursors_and_declares_the_index_and_rewind() {
         assert_eq!(
             AIR,
-            r#""_meta":{"jetbrains":{"air":{"version":1,"capabilities":["diffPatch","sessionFailure","recommendedValue","loadReplayEnd","planContentDelta","sessionIndex","sessionRewind"]}}}"#
+            r#""_meta":{"jetbrains":{"air":{"version":1,"capabilities":["diffPatch","sessionFailure","recommendedValue","loadReplayEnd","planContentDelta","sessionIndex","sessionRewind","nativeSubagentSessions","backgroundSubagents"]}}}"#
         );
         assert_eq!(
             SESSION,
@@ -994,7 +998,9 @@ mod tests {
                 "loadReplayEnd",
                 "planContentDelta",
                 "sessionIndex",
-                "sessionRewind"
+                "sessionRewind",
+                "nativeSubagentSessions",
+                "backgroundSubagents"
             ])
         );
     }
