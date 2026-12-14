@@ -29,15 +29,15 @@ While the zone shows a subagent's conversation, the directory SHALL be a link ba
 - **THEN** the breadcrumb reads the directory, an ellipsis, `b` and `c`
 
 ### Requirement: Showing a subagent's conversation
-An agent zone SHALL show one conversation at a time, the main one or a subagent's, drawn as the main conversation is (messages, tool lines, step groups, permission requests, sheets), each keeping its own scroll position while the zone holds it. Each window SHALL choose what its own zone shows. When a shown subagent's record goes, or its log is gone, the zone SHALL show the main conversation, saying so for a gone log.
+An agent zone SHALL show one conversation at a time, the main one or a subagent's, drawn as the main conversation is. The main conversation SHALL keep its scroll position while a subagent's shows, and a subagent's SHALL open at its end. What a zone shows SHALL be its own choice, not the session's. When a shown subagent's record goes, or its log is gone, the zone SHALL show the main conversation, saying so for a gone log.
 
 #### Scenario: Opened and back
 - **WHEN** the user scrolls the main conversation up, opens subagent `Explore`, scrolls to its end and goes back to the main conversation
 - **THEN** the main conversation is at the place the user left it, and opening `Explore` again shows its end
 
-#### Scenario: Two windows
-- **WHEN** one window's zone shows subagent `Explore` and another window attached to the same session shows its main conversation
-- **THEN** each window keeps showing what it chose
+#### Scenario: Taken over
+- **WHEN** one Brindle's zone shows subagent `Explore` and another Brindle takes the session over
+- **THEN** the other Brindle's zone shows the main conversation until it chooses `Explore`
 
 ### Requirement: No prompt input in a subagent's conversation
 While a zone shows a subagent's conversation, the prompt input SHALL be hidden, and focus SHALL go to the conversation. A permission request in the shown subagent's conversation SHALL be answered there as in the main conversation.
@@ -110,11 +110,15 @@ When a conversation that isn't shown, the main one or a subagent's, holds a pend
 - **THEN** the button reads `1 waiting for approval`, and the `Main conversation` row says `Waiting for approval`
 
 ### Requirement: A backgrounded command's line
-A tool line whose call was backgrounded SHALL show the running state and the description `in background` while its task runs (`paused` while it is paused), and once the task ends SHALL show the call's own status, saying `failed` or `stopped` when the task did.
+A tool line whose call was backgrounded SHALL show the running state and the description `in background` while its task runs (`paused` while it is paused), and once the task ends SHALL show the call's own status, saying `failed` or `stopped` when the task did. A press on the line SHALL open the call's sheet when the call has something to show, and otherwise the task's own sheet once the task is known, so the task's `Stop` is reachable before the call has any output.
 
 #### Scenario: Running in the background
 - **WHEN** a Bash call ended `completed` with the backgrounded mark and its task runs
 - **THEN** its line shows the running state and `in background`
+
+#### Scenario: Pressed before any output
+- **WHEN** the user presses the line of a backgrounded call whose task `ping` runs and whose call has no output yet
+- **THEN** the zone's sheet shows task `ping`'s own sheet, ending in `Stop`
 
 #### Scenario: Stopped
 - **WHEN** that task is stopped
@@ -160,7 +164,11 @@ Next Subagent and Previous Subagent SHALL step through the subagents in the orde
 - **THEN** the zone shows `a`, then `b`, and then still `b`
 
 ### Requirement: The dump names the shown conversation and the background work
-The zone's dump SHALL say which conversation is shown, list each subagent with its number, parent, name, state, linked call and whether its log is gone, each background task with its id, kind, state, conversation and call, and the goal with its status, tokens, seconds and objective, and then print the shown conversation's entries.
+The zone's dump SHALL say which conversation is shown while the session holds a subagent, list each subagent, background task and the goal with their facts, and the background-work menu's trigger and items while the menu shows, then print the shown conversation's entries. A session with no subagent, task or goal SHALL add none of these lines.
+
+#### Scenario: No background work
+- **WHEN** the session has never had a subagent, a background task or a goal, and the dump is taken
+- **THEN** it holds no `--- shown`, `--- child`, `--- task`, `--- goal` or `--- background` line
 
 #### Scenario: A subagent shown
 - **WHEN** the zone shows subagent 1, `Explore`, running, and the dump is taken

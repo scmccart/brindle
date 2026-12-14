@@ -129,15 +129,15 @@ A subagent's log SHALL be trimmed as the main log is, within 624 KiB, its text e
 - **THEN** its log holds the text in two entries
 
 ### Requirement: A client watches one subagent conversation
-On protocol 4, when the server's welcome says it can, a client SHALL be able to watch one subagent conversation of an attached session at a time: the server SHALL answer with its newest page, then send its events, until a later watch replaces it, a watch of none ends it, or the connection ends. Its events SHALL go only to its watchers; the main log's, subagent records among them, to every attached client. A watch of a subagent not held, or whose log is gone, SHALL be refused.
+On protocol 4, when the server's welcome says it can, a client SHALL be able to watch one subagent conversation of an attached session at a time: the server SHALL answer with its newest page, then send its events, until a later watch replaces it, a watch of none ends it, or the client detaches. A subagent's events SHALL go only to a client watching it; its record, with the main log, to the attached client. A watch of a subagent not held, or whose log is gone, SHALL be refused.
 
 #### Scenario: Watching
 - **WHEN** subagent `child-1` has five entries and a client watches it, and then the agent sends a sixth
 - **THEN** the client receives a page holding the five entries, then the sixth
 
 #### Scenario: Not watching
-- **WHEN** two clients are attached, one watches `child-1`, and the agent sends an entry on `child-1`
-- **THEN** only the watching client receives the entry, and both receive any change to `child-1`'s record
+- **WHEN** a client watching `child-1` detaches, another client attaches to the session and doesn't watch, and the agent sends an entry on `child-1`, then ends it
+- **THEN** the second client receives neither the entry nor anything else of `child-1`'s conversation, and receives the change to `child-1`'s record; once it watches `child-1`, its page holds the entry
 
 #### Scenario: A gone log
 - **WHEN** a client watches a subagent whose log is gone
