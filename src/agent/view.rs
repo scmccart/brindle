@@ -1550,7 +1550,10 @@ impl AgentView {
             Which::Subagent => (self.prompt.read(cx).focus_handle(cx), self.conversation_focus.clone()),
         };
         let focused = window.focused(cx);
-        if focused.is_none() || focused.as_ref() == Some(&from) || from.contains_focused(window, cx) {
+        // The predicted prompt's button goes with the input (decision 13),
+        // so focus left on it moves too.
+        let on_suggestion = which == Which::Subagent && self.suggestion_focus.is_focused(window);
+        if focused.is_none() || focused.as_ref() == Some(&from) || from.contains_focused(window, cx) || on_suggestion {
             window.focus(&to, cx);
         }
         cx.notify();

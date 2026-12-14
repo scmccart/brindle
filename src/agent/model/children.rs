@@ -998,13 +998,12 @@ mod tests {
         assert_eq!(zone.model.rewatch(), None);
     }
 
-    /// The dump describes what is drawn: while a subagent is shown the
-    /// prompt input isn't (decision 13), so neither is its `--- prompt`
-    /// line, while the predicted prompt's button, still drawn above the
-    /// trail, keeps its `--- suggestion` line; with main shown again both
-    /// come back.
+    /// The dump describes what is drawn: while a subagent is shown neither
+    /// the prompt input nor the predicted prompt's button is (decision 13),
+    /// so neither is its `--- prompt` or `--- suggestion` line; with main
+    /// shown again both come back.
     #[test]
-    fn a_shown_subagents_dump_has_no_prompt_line() {
+    fn a_shown_subagents_dump_has_no_prompt_or_suggestion_line() {
         use super::super::harness::{DUMP_NOW, Zone, found, linux};
         use crate::agent::transcript::Event;
         let mut zone = Zone::ready();
@@ -1021,10 +1020,12 @@ mod tests {
         let shown = dump(&zone);
         assert!(shown.contains("--- shown thread=3 name=\"Explore\"\n"), "{shown}");
         assert!(!shown.contains("--- prompt "), "{shown}");
-        assert!(shown.contains("--- suggestion \"Run the tests\"\n"), "{shown}");
+        assert!(!shown.contains("--- suggestion "), "{shown}");
 
         zone.model.show(Shown::Main);
-        assert!(dump(&zone).contains("--- prompt status=ready\n"));
+        let main = dump(&zone);
+        assert!(main.contains("--- prompt status=ready\n"), "{main}");
+        assert!(main.contains("--- suggestion \"Run the tests\"\n"), "{main}");
     }
 
     /// Task 5.1: the shown subagent whose log drops, or whose record goes,

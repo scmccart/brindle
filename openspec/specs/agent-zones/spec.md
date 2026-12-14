@@ -3453,11 +3453,15 @@ An agent zone SHALL show one conversation at a time, the main one or a subagent'
 - **THEN** the other Brindle's zone shows the main conversation until it chooses `Explore`
 
 ### Requirement: No prompt input in a subagent's conversation
-While a zone shows a subagent's conversation, the prompt input SHALL be hidden, and focus SHALL go to the conversation. A permission request in the shown subagent's conversation SHALL be answered there as in the main conversation.
+While a zone shows a subagent's conversation, the prompt input SHALL be hidden, and so SHALL the predicted prompt's button, since it sends to the main conversation, and focus SHALL go to the conversation. A permission request in the shown subagent's conversation SHALL be answered there as in the main conversation.
 
 #### Scenario: Hidden
 - **WHEN** the zone shows subagent `Explore`'s conversation
 - **THEN** no prompt input shows, the breadcrumb's row is the dock's last row, and the conversation has focus
+
+#### Scenario: No predicted prompt
+- **WHEN** the agent predicted the prompt `Run the tests` and the zone shows subagent `Explore`'s conversation
+- **THEN** no predicted prompt's button shows, and it shows again once the main conversation is shown
 
 #### Scenario: A subagent's request
 - **WHEN** subagent `Explore`'s conversation is shown and holds a pending permission request

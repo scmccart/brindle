@@ -362,7 +362,14 @@ impl ChatModel {
     /// The predicted next prompt its button shows now
     /// ([`shown_suggestion`]), whole.
     pub fn suggestion(&self) -> Option<&str> {
-        shown_suggestion(self.session.turn(), self.session.phase(), &self.queue, self.suggestions, self.suggestion.as_deref())
+        shown_suggestion(
+            self.session.turn(),
+            self.session.phase(),
+            &self.queue,
+            self.suggestions,
+            self.shown_which(),
+            self.suggestion.as_deref(),
+        )
     }
 
     /// `[agent] prompt_suggestions` from a config load: `true` when it

@@ -584,13 +584,13 @@ impl ChatModel {
         out.push('\n');
         // The prompt input, its draft and its completion list aren't drawn
         // while a subagent is shown (`agents-air-background-work`, decision
-        // 13), so their lines go too. The predicted prompt's button is
-        // still drawn, so its line stays.
+        // 13), so their lines go too.
         if main {
             out.push_str(&self.prompt_lines(offer));
         }
         // The predicted prompt, whole, while its button shows
-        // (`agents-air-extensions`, decision 8).
+        // (`agents-air-extensions`, decision 8): not while a subagent is
+        // shown, which [`ChatModel::suggestion`] already answers.
         if let Some(suggestion) = self.suggestion() {
             out.push_str(&format!("--- suggestion {suggestion:?}\n"));
         }

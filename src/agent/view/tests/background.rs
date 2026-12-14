@@ -329,6 +329,32 @@ fn the_goal_actions_send_the_goal_request() {
     assert_eq!(f.calls(), [Call::Goal(GoalAction::Clear)]);
 }
 
+/// Decision 13 (the user's, 2026-12-14): the predicted prompt's button,
+/// like the prompt input, isn't drawn while a subagent's conversation
+/// shows, since a press sends to the main conversation; back on main, it
+/// is drawn again.
+#[test]
+fn a_shown_subagent_hides_the_suggestion() {
+    let mut f = Fixture::new();
+    f.feed(&[
+        ready(),
+        added(1, user("go")),
+        child(1, None, ChildState::Running),
+        Event::Suggested { text: Some("Run the tests".into()) },
+    ]);
+    f.cx.run_until_parked();
+    assert!(f.cx.debug_bounds("suggestion-0").is_some(), "the button on main");
+    f.zone.agent.update(f.cx, |agent, cx| agent.show(Shown::Child(ThreadId(1)), cx));
+    f.settle();
+    f.cx.run_until_parked();
+    assert!(f.cx.debug_bounds("agent-subagent-conversation").is_some());
+    assert!(f.cx.debug_bounds("suggestion-0").is_none(), "no button while a subagent shows");
+    f.zone.agent.update(f.cx, |agent, cx| agent.show(Shown::Main, cx));
+    f.settle();
+    f.cx.run_until_parked();
+    assert!(f.cx.debug_bounds("suggestion-0").is_some(), "the button back on main");
+}
+
 /// 6.6 (G26, decision 9): while a subagent shows, the directory's crumb
 /// carries a destructive `waiting` badge when the main conversation waits
 /// on a permission; none once it is answered.
