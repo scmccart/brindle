@@ -444,30 +444,102 @@ pub enum QuestionReply {
     Skip,
 }
 
+/// The waiting questions' cards' state, by entry (OpenSpec change
+/// `agents-model-state-ownership`, decision 2): each one's draft, its
+/// option previews and the server's refusal of its last reply, kept and
+/// dropped together.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Questions {
+    /// Each waiting question's draft (OpenSpec change
+    /// `agents-form-elicitation`, decision 9): made when the question is
+    /// seen waiting, dropped when it gets its outcome.
+    drafts: BTreeMap<EntryId, QuestionDraft>,
+    /// Each waiting question's option previews rendered, by field key and
+    /// option value (decision 10): rendered once with its draft, so the
+    /// card draws them without rendering.
+    previews: BTreeMap<EntryId, BTreeMap<(String, String), Rich>>,
+    /// Why the server refused a waiting question's last reply (decision
+    /// 11): shown beside its card's buttons until the next press sends
+    /// again, dropped with its draft.
+    refusals: BTreeMap<EntryId, String>,
+}
+
+impl Questions {
+    /// Keeps a draft for each of the `waiting` questions and none for any
+    /// other: one seen waiting with its form starts at the form's
+    /// defaults, its previews rendered; any other's draft, previews and
+    /// refusal go.
+    pub(super) fn follow<'a>(&mut self, waiting: impl IntoIterator<Item = (EntryId, Option<&'a Form>)>) {
+        let waiting: Vec<(EntryId, Option<&Form>)> = waiting.into_iter().collect();
+        let waits = |id: &EntryId| waiting.iter().any(|(waiting, _)| waiting == id);
+        self.drafts.retain(|id, _| waits(id));
+        self.previews.retain(|id, _| waits(id));
+        self.refusals.retain(|id, _| waits(id));
+        for (id, form) in waiting.iter().copied() {
+            if let (false, Some(form)) = (self.drafts.contains_key(&id), form) {
+                self.drafts.insert(id, QuestionDraft::new(form));
+                self.previews.insert(id, rendered_previews(form));
+            }
+        }
+    }
+
+    /// Question `entry`'s draft.
+    pub(super) fn draft(&self, entry: EntryId) -> Option<&QuestionDraft> {
+        self.drafts.get(&entry)
+    }
+
+    pub(super) fn draft_mut(&mut self, entry: EntryId) -> Option<&mut QuestionDraft> {
+        self.drafts.get_mut(&entry)
+    }
+
+    /// Question `entry`'s rendered preview of option `value` of select
+    /// `key`.
+    pub(super) fn preview(&self, entry: EntryId, key: &str, value: &str) -> Option<&Rich> {
+        self.previews.get(&entry)?.get(&(key.to_string(), value.to_string()))
+    }
+
+    /// The server refused question `entry`'s last reply for `why`: kept
+    /// while it has a draft.
+    pub(super) fn refuse(&mut self, entry: EntryId, why: String) {
+        if self.drafts.contains_key(&entry) {
+            self.refusals.insert(entry, why);
+        }
+    }
+
+    /// Question `entry`'s reply was sent again: the last refusal goes.
+    pub(super) fn clear_refusal(&mut self, entry: EntryId) {
+        self.refusals.remove(&entry);
+    }
+
+    /// Why the server refused question `entry`'s last reply.
+    pub(super) fn refusal(&self, entry: EntryId) -> Option<&str> {
+        self.refusals.get(&entry).map(String::as_str)
+    }
+
+    /// Whether no question has a draft, previews or a refusal.
+    #[cfg(test)]
+    pub(super) fn is_empty(&self) -> bool {
+        self.drafts.is_empty() && self.previews.is_empty() && self.refusals.is_empty()
+    }
+}
+
 impl ChatModel {
     /// Keeps a draft for each waiting question and none for any other: a
     /// question seen waiting starts at its defaults, and one that got its
     /// outcome, here or from another client, or went with a trim, takes
     /// its draft with it.
     pub(super) fn follow_drafts(&mut self) {
-        let waiting = &self.facts.questions;
-        self.drafts.retain(|id, _| waiting.contains_key(id));
-        self.previews.retain(|id, _| waiting.contains_key(id));
-        self.reply_refusals.retain(|id, _| waiting.contains_key(id));
-        let new: Vec<EntryId> = waiting.keys().filter(|id| !self.drafts.contains_key(id)).copied().collect();
-        for id in new {
-            if let Some(Entry::Question { form, .. }) = self.held(id) {
-                let draft = QuestionDraft::new(form);
-                let previews = rendered_previews(form);
-                self.drafts.insert(id, draft);
-                self.previews.insert(id, previews);
-            }
-        }
+        let list = &self.list;
+        let waiting = list.facts().questions.keys().map(|&id| {
+            let form = if let Some(Entry::Question { form, .. }) = list.held(id) { Some(form) } else { None };
+            (id, form)
+        });
+        self.questions.follow(waiting);
     }
 
     /// Waiting question `entry`'s form and draft.
     fn waiting(&self, entry: EntryId) -> Option<(&Form, &QuestionDraft)> {
-        let draft = self.drafts.get(&entry)?;
+        let draft = self.questions.draft(entry)?;
         match self.held(entry)? {
             Entry::Question { form, outcome: None, .. } => Some((form, draft)),
             Entry::Question { outcome: Some(_), .. }
@@ -485,7 +557,7 @@ impl ChatModel {
 
     /// The waiting questions, in the conversation's order.
     pub fn waiting_questions(&self) -> Vec<EntryId> {
-        self.facts.questions.keys().copied().collect()
+        self.list.facts().questions.keys().copied().collect()
     }
 
     /// Waiting question `entry`'s form, which its card draws.
@@ -502,19 +574,19 @@ impl ChatModel {
     /// draft changed.
     pub fn edit_question(&mut self, entry: EntryId, key: &str, edit: FieldEdit) -> bool {
         let Some(form) = self.waiting(entry).map(|(form, _)| form.clone()) else { return false };
-        self.drafts.get_mut(&entry).is_some_and(|draft| draft.edit(&form, key, edit))
+        self.questions.draft_mut(entry).is_some_and(|draft| draft.edit(&form, key, edit))
     }
 
     /// Focus left field `key` of waiting question `entry`: its problem
     /// shows from now on.
     pub fn leave_field(&mut self, entry: EntryId, key: &str) -> bool {
-        self.drafts.get_mut(&entry).is_some_and(|draft| draft.touch(key))
+        self.questions.draft_mut(entry).is_some_and(|draft| draft.touch(key))
     }
 
     /// The card's focus is on option `value` of select `key` of waiting
     /// question `entry`, or on none of its options: the preview follows it.
     pub fn focus_option(&mut self, entry: EntryId, focused: Option<(String, String)>) -> bool {
-        let Some(draft) = self.drafts.get_mut(&entry) else { return false };
+        let Some(draft) = self.questions.draft_mut(entry) else { return false };
         let changed = draft.focused != focused;
         draft.focused = focused;
         changed
@@ -553,7 +625,7 @@ impl ChatModel {
         let focused = draft.focused.as_ref().filter(|(field, _)| field == key).map(|(_, value)| value.as_str());
         let value = focused.or(draft.chosen(key))?;
         shown_preview(form, key, focused, draft.chosen(key))?;
-        self.previews.get(&entry)?.get(&(key.to_string(), value.to_string())).cloned()
+        self.questions.preview(entry, key, value).cloned()
     }
 
     /// What a press on waiting question `entry`'s `Submit` (`submit`) or
@@ -566,14 +638,14 @@ impl ChatModel {
         }
         let form = self.waiting(entry).map(|(form, _)| form.clone())?;
         let reply = if submit {
-            let draft = self.drafts.get_mut(&entry)?;
+            let draft = self.questions.draft_mut(entry)?;
             draft.submitted = true;
             can_submit(&form, draft).then(|| QuestionReply::Submit(values(&form, draft)))?
         } else {
             QuestionReply::Skip
         };
         // Sent again: the last refusal's reason goes.
-        self.reply_refusals.remove(&entry);
+        self.questions.clear_refusal(entry);
         Some(reply)
     }
 
@@ -583,7 +655,7 @@ impl ChatModel {
     /// is left to say it.
     pub(super) fn reply_refused(&mut self, entry: EntryId, why: String) {
         if self.waiting(entry).is_some() {
-            self.reply_refusals.insert(entry, why);
+            self.questions.refuse(entry, why);
         } else {
             self.refusal = Some(why);
         }
@@ -592,7 +664,7 @@ impl ChatModel {
     /// Why the server refused waiting question `entry`'s last reply, shown
     /// beside its card's buttons.
     pub fn question_refusal(&self, entry: EntryId) -> Option<&str> {
-        self.reply_refusals.get(&entry).map(String::as_str)
+        self.questions.refusal(entry)
     }
 
     /// What answered question `entry`'s row reads; none while it waits.
@@ -665,6 +737,40 @@ mod tests {
                 other: other("targets_other"),
             },
         )
+    }
+
+    #[test]
+    fn following_drops_a_questions_draft_previews_and_refusal_together() {
+        let (one, two) = (form(vec![databases()]), form(vec![field("name", "Name", false, text(Some("Ada")))]));
+        let mut questions = Questions::default();
+        questions.follow([(EntryId(1), Some(&one)), (EntryId(2), Some(&two)), (EntryId(3), None)]);
+        assert!(questions.draft(EntryId(1)).is_some() && questions.draft(EntryId(2)).is_some());
+        assert!(questions.draft(EntryId(3)).is_none(), "no form, no draft");
+        assert!(questions.preview(EntryId(1), "question_0", "pg").is_some());
+        questions.draft_mut(EntryId(2)).unwrap().submitted = true;
+        questions.refuse(EntryId(1), "refused".into());
+        questions.follow([(EntryId(1), Some(&one)), (EntryId(2), Some(&two))]);
+        assert!(questions.draft(EntryId(2)).unwrap().submitted, "a draft is kept while it waits");
+        assert_eq!(questions.refusal(EntryId(1)), Some("refused"));
+        questions.follow([(EntryId(2), Some(&two))]);
+        assert!(questions.draft(EntryId(1)).is_none());
+        assert!(questions.preview(EntryId(1), "question_0", "pg").is_none());
+        assert_eq!(questions.refusal(EntryId(1)), None);
+        questions.follow([]);
+        assert!(questions.is_empty());
+    }
+
+    #[test]
+    fn a_refusal_is_kept_only_beside_a_draft() {
+        let one = form(vec![databases()]);
+        let mut questions = Questions::default();
+        questions.refuse(EntryId(1), "refused".into());
+        assert_eq!(questions.refusal(EntryId(1)), None, "no draft to keep it beside");
+        questions.follow([(EntryId(1), Some(&one))]);
+        questions.refuse(EntryId(1), "refused".into());
+        assert_eq!(questions.refusal(EntryId(1)), Some("refused"));
+        questions.clear_refusal(EntryId(1));
+        assert_eq!(questions.refusal(EntryId(1)), None, "sent again");
     }
 
     /// A draft starts at the defaults: text, number and integer as typed,
@@ -870,7 +976,7 @@ mod tests {
         zone.replay(&[ready(), added(1, user("hi")), added(2, agent("x")), added(3, question(None, "Again?"))]);
         assert_eq!(zone.model.question_draft(EntryId(3)).unwrap().fields["name"], FieldDraft::Text("Bo".into()));
         zone.feed(&[crate::agent::transcript::Event::Trimmed { through: EntryId(3), dropped: 3 }]);
-        assert!(zone.model.waiting_questions().is_empty() && zone.model.drafts.is_empty(), "trimmed");
+        assert!(zone.model.waiting_questions().is_empty() && zone.model.questions.is_empty(), "trimmed");
     }
 
     /// A submit sends the checked values, a skip a skip; a submit while a
@@ -929,7 +1035,7 @@ mod tests {
         zone.model.replied(8, Err(ReplyError::Failed("again".into())));
         zone.feed(&[replied(1, QuestionOutcome::Skipped)]);
         assert_eq!(zone.model.question_refusal(EntryId(1)), None, "gone with its outcome");
-        assert!(zone.model.reply_refusals.is_empty());
+        assert!([1, 2].into_iter().all(|id| zone.model.questions.refusal(EntryId(id)).is_none()));
         zone.model.sent(9, Sent::Reply(EntryId(1)));
         zone.model.replied(9, Err(ReplyError::Failed("session 8: question 1 was already answered".into())));
         assert_eq!(zone.model.refusal(), Some("session 8: question 1 was already answered"), "no card left to say it");
@@ -947,16 +1053,16 @@ mod tests {
         let mut zone = Zone::ready();
         let tool = Entry::tool("call_1".into(), "AskUserQuestion".into(), ToolKind::Other, ToolStatus::Pending);
         zone.feed(&[added(1, user("hi")), added(2, tool)]);
-        let place = |zone: &Zone, id: u64| zone.model.place(EntryId(id), zone.model.held(EntryId(id)).unwrap());
+        let place = |zone: &Zone, id: u64| zone.model.list.place(EntryId(id), zone.model.held(EntryId(id)).unwrap());
         assert_eq!(place(&zone, 2), Place::Own);
         zone.feed(&[added(3, question(Some("call_1"), "Which size?")), added(4, question(Some("call_9"), "And?"))]);
-        assert_eq!(zone.model.facts.questions, BTreeMap::from([(EntryId(3), Some(EntryId(2))), (EntryId(4), None)]));
+        assert_eq!(zone.model.list.facts().questions, BTreeMap::from([(EntryId(3), Some(EntryId(2))), (EntryId(4), None)]));
         assert_eq!(place(&zone, 2), Place::Hidden { by: EntryId(3) });
         assert!(zone.model.blocks().iter().all(|block| block.entry != EntryId(2)), "the call's line isn't drawn");
         zone.feed(&[replied(3, QuestionOutcome::Skipped)]);
         assert_eq!(place(&zone, 2), Place::Own);
         assert!(zone.model.blocks().iter().any(|block| block.entry == EntryId(2)), "the call's line again");
-        assert_eq!(zone.model.facts, super::super::facts::Facts::read(&zone.model.entries), "kept as read");
+        assert_eq!(*zone.model.list.facts(), super::super::list::facts::Facts::read(zone.model.list.entries()), "kept as read");
     }
 
     /// The spec's "Answered", "Withdrawn" and "A note beside a pick": the

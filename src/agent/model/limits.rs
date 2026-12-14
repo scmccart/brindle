@@ -397,7 +397,7 @@ impl ChatModel {
     /// reattach, a respawn and a stopped agent keep them; none while the
     /// agent hasn't sent any.
     pub fn limits(&self) -> Option<Limits> {
-        conversation_limits(&self.conversation.as_ref()?.details)
+        conversation_limits(&self.session.conversation()?.details)
     }
 
     /// What the limits show at `now`, beside [`Self::usage_note`].

@@ -3,7 +3,7 @@
 
 use gpui::SharedString;
 
-use crate::agent::login::{self, MethodOffer, TerminalLogin};
+use crate::agent::login::{self, AgentCommand, MethodOffer, TerminalLogin};
 use crate::agent::transcript::AgentState;
 
 use super::{ChatModel, SessionHandle};
@@ -85,11 +85,69 @@ pub enum AfterLogin {
     Nothing,
 }
 
+/// What the zone knows of logging in (OpenSpec change
+/// `agents-model-state-ownership`, decision 2): the agent profile's
+/// command, which a terminal login runs again, the note beside the login
+/// row, and the terminal login running beside the zone. The note and the
+/// terminal login are forgotten together.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Login {
+    command: AgentCommand,
+    /// A refused `AGENT_LOGIN`, or how a terminal login's program ended.
+    note: Option<String>,
+    /// A terminal login's method's id and name.
+    terminal: Option<(String, String)>,
+}
+
+impl Login {
+    pub(super) fn set_command(&mut self, command: AgentCommand) {
+        self.command = command;
+    }
+
+    /// The agent profile's command.
+    pub(super) fn command(&self) -> &AgentCommand {
+        &self.command
+    }
+
+    /// What beside the login row says.
+    pub(super) fn note(&self) -> Option<&str> {
+        self.note.as_deref()
+    }
+
+    pub(super) fn set_note(&mut self, note: Option<String>) {
+        self.note = note;
+    }
+
+    /// The terminal login running, its method's id and name.
+    pub(super) fn terminal(&self) -> Option<&(String, String)> {
+        self.terminal.as_ref()
+    }
+
+    /// A terminal login for method `id`, named `name`, starts: the note
+    /// beside the row goes.
+    pub(super) fn start_terminal(&mut self, id: String, name: String) {
+        self.note = None;
+        self.terminal = Some((id, name));
+    }
+
+    /// The terminal login ended or was cancelled: whether one ran.
+    pub(super) fn end_terminal(&mut self) -> bool {
+        self.terminal.take().is_some()
+    }
+
+    /// The agent no longer needs a login: the note and a terminal login
+    /// go together.
+    pub(super) fn forget(&mut self) {
+        self.note = None;
+        self.terminal = None;
+    }
+}
+
 impl ChatModel {
     /// Whether the agent needs a login, or is logging in, on an open
     /// session.
     pub(super) fn needs_login(&self) -> bool {
-        let phase = match &self.phase {
+        let phase = match self.session.phase() {
             AgentPhase::Live(AgentState::LoginRequired { .. } | AgentState::LoggingIn { .. }) => true,
             AgentPhase::Live(
                 AgentState::Starting { .. }
@@ -104,7 +162,7 @@ impl ChatModel {
             | AgentPhase::Lost { .. }
             | AgentPhase::Broken { .. } => false,
         };
-        phase && self.life == SessionLife::Open
+        phase && self.session.life() == SessionLife::Open
     }
 
     /// The login row for the agent's phase (decision 6): the methods in
@@ -116,14 +174,14 @@ impl ChatModel {
         if !self.needs_login() {
             return LoginRow::None;
         }
-        if let Some((id, name)) = &self.terminal_login {
+        if let Some((id, name)) = self.login.terminal() {
             return LoginRow::Running { method: id.clone().into(), name: name.clone().into(), terminal: true };
         }
-        match self.handle {
+        match self.session.handle() {
             SessionHandle::Starting => return LoginRow::None,
             SessionHandle::Running => {}
         }
-        match &self.phase {
+        match self.session.phase() {
             AgentPhase::Live(AgentState::LoggingIn { method, name }) => {
                 LoginRow::Running { method: method.clone().into(), name: name.clone().into(), terminal: false }
             }
@@ -135,7 +193,7 @@ impl ChatModel {
                         id: method.id.clone().into(),
                         name: method.name.clone().into(),
                         description: method.description.clone().map(SharedString::from),
-                        offer: login::offer(&self.command, method),
+                        offer: login::offer(self.login.command(), method),
                     })
                     .collect(),
             },
@@ -158,9 +216,9 @@ impl ChatModel {
     /// Whether the agent needs a login it offers a method for that Brindle
     /// can run.
     pub(super) fn logins_usable(&self) -> bool {
-        match &self.phase {
+        match self.session.phase() {
             AgentPhase::Live(AgentState::LoginRequired { methods, .. }) => {
-                methods.iter().any(|method| login::offer(&self.command, method).usable())
+                methods.iter().any(|method| login::offer(self.login.command(), method).usable())
             }
             AgentPhase::Live(
                 AgentState::LoggingIn { .. }
@@ -180,13 +238,13 @@ impl ChatModel {
 
     /// Whether a login runs: the agent's, or a terminal login's program.
     pub(super) fn logging_in(&self) -> bool {
-        self.terminal_login.is_some() || matches!(self.phase, AgentPhase::Live(AgentState::LoggingIn { .. }))
+        self.login.terminal().is_some() || matches!(self.session.phase(), AgentPhase::Live(AgentState::LoggingIn { .. }))
     }
 
     /// What beside the login row says: a refused `AGENT_LOGIN`, or how a
     /// terminal login's program ended.
     pub fn login_note(&self) -> Option<&str> {
-        self.login_note.as_deref()
+        self.login.note()
     }
 
     /// The login row's method `id` was chosen: what to do, decided once (a
@@ -196,18 +254,17 @@ impl ChatModel {
         let Some(choice) = methods.into_iter().find(|choice| choice.id.as_ref() == id) else {
             return LoginChoice::Nothing;
         };
-        let asked = self.pending.values().any(|sent| *sent == Sent::Login);
+        let asked = self.ledger.holds(|sent| *sent == Sent::Login);
         if asked || !self.can_send() {
             return LoginChoice::Nothing;
         }
         match choice.offer {
             MethodOffer::Agent => {
-                self.login_note = None;
+                self.login.set_note(None);
                 LoginChoice::Agent(id.to_string())
             }
             MethodOffer::Terminal(plan) => {
-                self.login_note = None;
-                self.terminal_login = Some((id.to_string(), choice.name.to_string()));
+                self.login.start_terminal(id.to_string(), choice.name.to_string());
                 LoginChoice::Terminal(plan)
             }
             MethodOffer::Withheld(_) => LoginChoice::Nothing,
@@ -217,10 +274,10 @@ impl ChatModel {
     /// Cancel login: the agent's login is cancelled, a terminal login's
     /// zone closed.
     pub fn cancel_login(&mut self) -> CancelLogin {
-        if self.terminal_login.take().is_some() {
+        if self.login.end_terminal() {
             return CancelLogin::CloseZone;
         }
-        match &self.phase {
+        match self.session.phase() {
             AgentPhase::Live(AgentState::LoggingIn { .. }) if self.can_send() => CancelLogin::Send,
             AgentPhase::Live(_)
             | AgentPhase::Connecting
@@ -234,16 +291,16 @@ impl ChatModel {
     /// starts the agent again; another status, or a signal, shows the
     /// methods again saying so; a close is a cancel.
     pub fn login_zone_ended(&mut self, end: LoginZoneEnd) -> AfterLogin {
-        if self.terminal_login.take().is_none() || !self.needs_login() {
+        if !self.login.end_terminal() || !self.needs_login() {
             return AfterLogin::Nothing;
         }
         match end {
             LoginZoneEnd::Exited { code: Some(0) } => return AfterLogin::Restart,
             LoginZoneEnd::Exited { code: Some(code) } => {
-                self.login_note = Some(format!("the login program exited with status {code}"));
+                self.login.set_note(Some(format!("the login program exited with status {code}")));
             }
             LoginZoneEnd::Exited { code: None } => {
-                self.login_note = Some("the login program was ended by a signal".into());
+                self.login.set_note(Some("the login program was ended by a signal".into()));
             }
             LoginZoneEnd::Closed => {}
         }
@@ -259,6 +316,20 @@ mod tests {
     use super::super::harness::*;
     use super::super::*;
     use super::*;
+
+    #[test]
+    fn forgetting_drops_the_note_and_the_terminal_login_together() {
+        let mut login = Login::default();
+        login.set_note(Some("refused".into()));
+        assert_eq!(login.note(), Some("refused"));
+        login.start_terminal("google".into(), "Google".into());
+        assert_eq!(login.note(), None, "a terminal login's start clears the note");
+        assert_eq!(login.terminal(), Some(&("google".to_string(), "Google".to_string())));
+        login.set_note(Some("the login program exited with status 1".into()));
+        login.forget();
+        assert_eq!((login.note(), login.terminal()), (None, None));
+        assert!(!login.end_terminal(), "nothing left running");
+    }
 
     fn method(id: &str, offer: MethodOffer) -> MethodChoice {
         MethodChoice { id: id.to_string().into(), name: id.to_uppercase().into(), description: None, offer }

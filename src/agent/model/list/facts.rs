@@ -16,14 +16,14 @@ use super::blocks::buttons;
 /// they are drawn (reject kinds first), and the tool entry it shows (the
 /// newest held with the call it names, before it).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Pending {
+pub(in crate::agent::model) struct Pending {
     pub buttons: Vec<SharedString>,
     pub tool: Option<EntryId>,
 }
 
 /// The facts the rows, the focus stops and the notifications read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct Facts {
+pub(in crate::agent::model) struct Facts {
     /// The latest user message held: a tool call after it can be running.
     pub last_user: Option<EntryId>,
     /// The newest tool entry held for each call id.
@@ -243,7 +243,7 @@ impl Facts {
 /// The rows a draw checks (decision 7): every one, or those a change can
 /// have moved.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Rows {
+pub(in crate::agent::model) enum Rows {
     All,
     Only(BTreeSet<EntryId>),
 }

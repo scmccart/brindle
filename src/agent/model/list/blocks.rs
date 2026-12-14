@@ -16,15 +16,17 @@ use crate::agent::transcript::{
     PermissionOption, PermissionOutcome, Severity, ToolKind, ToolStatus,
 };
 
-use super::attach::AttachedState;
-use super::failure::ShownAction;
+use super::super::attach::AttachedState;
+use super::super::failure::{ShownAction, shown_actions};
 use super::facts::Rows;
-use super::question;
-use super::startup::{Step, StepState};
+use super::{ChatList, Context};
+use super::super::question;
+use super::super::startup::{Step, StepState};
 use super::steps::{self, Ask, Live, Role, SummaryTone};
-use super::attention::WorkingRow;
-use super::phase::SessionLife;
-use super::{AgentPhase, AgentState, BLOCK_LIMIT, ChatModel, Due, TurnState};
+use super::super::attention::WorkingRow;
+use super::super::phase::SessionLife;
+use super::change::Due;
+use super::super::{AgentPhase, AgentState, BLOCK_LIMIT, TurnState};
 
 /// One of a permission request's buttons, keyed by its entry and `id`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,12 +94,12 @@ pub enum BlockBody {
     /// while it waits (`summary` none) its card, whose form, draft,
     /// problems and previews the view reads from the model as it draws;
     /// once answered one row, the message over `summary`
-    /// ([`super::question::summary_words`]).
+    /// ([`super::super::question::summary_words`]).
     Question { message: SharedString, summary: Option<SharedString> },
     /// A failure the agent reported (OpenSpec change
     /// `agents-air-extensions`, decision 7), drawn as an alert at every
     /// transcript level: how bad it is, its title and details, and the
-    /// buttons it shows now ([`super::shown_actions`]).
+    /// buttons it shows now ([`super::super::shown_actions`]).
     Failure { severity: Severity, title: SharedString, details: Option<SharedString>, actions: Vec<ShownAction> },
     /// A compaction of the conversation (decision 11): one marker line
     /// ([`compaction_line`]) in its tone, a press opening its summary in
@@ -136,7 +138,7 @@ pub struct ShownPart {
     pub text: Rich,
 }
 
-/// A tool call's sheet ([`ChatModel::tool_sheet`]).
+/// A tool call's sheet ([`ChatList::tool_sheet`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolSheet {
     pub title: SharedString,
@@ -150,7 +152,7 @@ pub struct ToolSheet {
 /// itself: a tool row's state; a permission's tool entry and that entry's
 /// detail.
 #[derive(Debug, Clone, Default)]
-pub(super) struct ToolDraw {
+pub(in crate::agent::model) struct ToolDraw {
     state: Option<RowState>,
     detail: Vec<ShownPart>,
     shows: Option<EntryId>,
@@ -218,9 +220,9 @@ pub fn compaction_line(status: &CompactionStatus, facts: &CompactionFacts, error
             }
             match (facts.before, facts.after) {
                 (Some(before), Some(after)) => {
-                    words.push(format!("{} \u{2192} {} tokens", super::usage::tokens(before), super::usage::tokens(after)));
+                    words.push(format!("{} \u{2192} {} tokens", super::super::usage::tokens(before), super::super::usage::tokens(after)));
                 }
-                (None, Some(after)) => words.push(format!("{} tokens", super::usage::tokens(after))),
+                (None, Some(after)) => words.push(format!("{} tokens", super::super::usage::tokens(after))),
                 (Some(_), None) | (None, None) => {}
             }
             words.extend(facts.took_ms.map(seconds));
@@ -240,7 +242,7 @@ pub fn compaction_line(status: &CompactionStatus, facts: &CompactionFacts, error
 /// place while it waits, and once answered the call's line carries the
 /// answer.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) enum Place {
+pub(in crate::agent::model) enum Place {
     /// Its own line.
     #[default]
     Own,
@@ -279,7 +281,7 @@ pub(super) fn answer_words(entry: &Entry) -> Option<SharedString> {
 /// tool call, permission or thought after its turn's user message, else
 /// that user message; `None` when neither is held before it (the turn's
 /// prompt is above the page).
-pub(super) fn relayed_parent(entries: &[(EntryId, Entry)], id: EntryId) -> Option<EntryId> {
+pub(in crate::agent::model) fn relayed_parent(entries: &[(EntryId, Entry)], id: EntryId) -> Option<EntryId> {
     let before = entries.partition_point(|(own, _)| *own < id);
     entries[..before].iter().rev().find_map(|(own, entry)| match entry {
         Entry::Tool { .. } | Entry::Permission { .. } | Entry::Question { .. } | Entry::Thought { .. } | Entry::User { .. } => {
@@ -322,14 +324,14 @@ pub enum Inset {
 
 /// How a step of a grouped run is drawn: the group's summary when it is
 /// the group's first drawn step, whether the group is open, and its inset.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct StepDraw {
     summary: Option<BlockBody>,
     open: bool,
     inset: Inset,
 }
 
-/// The step groups as they are now ([`ChatModel::step_draws`]).
+/// The step groups as they are now ([`ChatList::step_draws`]).
 #[derive(Debug, Default)]
 struct StepsNow {
     draws: BTreeMap<EntryId, StepDraw>,
@@ -423,7 +425,7 @@ fn is_allow(kind: PermissionKind) -> bool {
 /// A permission request's buttons: reject kinds first, then allow kinds,
 /// each in the agent's order (OpenSpec change `agents-zone-attention`,
 /// decision 4), so the keyboard reaches the safe answer first.
-pub(super) fn buttons(options: &[PermissionOption]) -> Vec<PermissionButton> {
+pub(in crate::agent::model) fn buttons(options: &[PermissionOption]) -> Vec<PermissionButton> {
     let reject = options.iter().filter(|o| !is_allow(o.kind));
     let allow = options.iter().filter(|o| is_allow(o.kind));
     reject
@@ -455,7 +457,7 @@ pub(super) fn user_blocks(id: EntryId, text: &str, part: usize, from: usize) -> 
 /// ([`parts`]) or per rendered part of an agent message (`rendered`), else
 /// one; a thought holds its `rendered` blocks and is drawn open when
 /// `thought_open`.
-pub(super) fn blocks_of(id: EntryId, entry: &Entry, rendered: &[Part], thought_open: bool, draw: ToolDraw) -> Vec<Block> {
+pub(in crate::agent::model) fn blocks_of(id: EntryId, entry: &Entry, rendered: &[Part], thought_open: bool, draw: ToolDraw) -> Vec<Block> {
     let one = |body| vec![Block { entry: id, part: 0, start: 0, last: true, body, inset: Inset::None }];
     match entry {
         Entry::User { text, attachments } if attachments.is_empty() => user_blocks(id, text, 0, 0),
@@ -558,7 +560,7 @@ pub(super) fn blocks_of(id: EntryId, entry: &Entry, rendered: &[Part], thought_o
 /// An agent message's or thought's text rendered ([`markdown::render`]),
 /// and whether the renderer panicked, when its text is shown as one plain
 /// paragraph instead; `None` for the entries that aren't Markdown.
-pub(super) fn render_entry(entry: &Entry) -> Option<(Vec<Part>, bool)> {
+pub(in crate::agent::model) fn render_entry(entry: &Entry) -> Option<(Vec<Part>, bool)> {
     // A thought is one list item (a collapsible can't span items), so its
     // long tables and lists stay whole.
     // An agent message's citations are placed in it (OpenSpec change
@@ -587,38 +589,31 @@ pub(super) fn render_entry(entry: &Entry) -> Option<(Vec<Part>, bool)> {
     })
 }
 
-impl ChatModel {
+impl ChatList {
     /// The conversation list's items: the blocks, then the working row
     /// while it shows (OpenSpec change `agents-zone-focus-and-scroll`,
     /// decision 5).
-    pub fn item_count(&self) -> usize {
-        self.blocks.len() + self.tail_now().len()
+    pub(super) fn item_count(&self, context: &Context) -> usize {
+        self.blocks.len() + self.tail_now(context).len()
     }
 
     /// The items after the blocks as they should be now: the working row,
     /// or the startup block's steps.
-    pub fn tail_now(&self) -> Vec<TailItem> {
+    pub(super) fn tail_now(&self, context: &Context) -> Vec<TailItem> {
         // A live step group's summary stands for the working row (OpenSpec
         // change `agents-tool-steps`, decision 3).
-        if self.working_row().is_some() {
+        if context.working(self.facts.asks()).is_some() {
             return if self.steps_live { Vec::new() } else { vec![TailItem::Working] };
         }
-        self.startup_steps().iter().map(|row| TailItem::Step(row.step, row.state)).collect()
-    }
-
-    /// The list's change for the items after the blocks since the list last
-    /// had them: the shell calls it once the start's times were stamped,
-    /// which can add or finish a step.
-    pub fn retail(&mut self) -> Option<Splice> {
-        self.working()
+        context.startup().iter().map(|row| TailItem::Step(row.step, row.state)).collect()
     }
 
     /// Draws entry `id` again, splicing only the blocks that differ (a
     /// common start and end kept).
-    pub(super) fn redraw(&mut self, id: EntryId) -> Option<Splice> {
+    pub(in crate::agent::model) fn redraw(&mut self, id: EntryId, context: &Context) -> Option<Splice> {
         let index = self.entries.binary_search_by_key(&id, |(own, _)| *own).ok()?;
         let entry = &self.entries[index].1;
-        let fresh = self.draw_entry(id, entry, self.thought_open(id));
+        let fresh = self.draw_entry(id, entry, self.thought_open(id), context);
         let range = self.entry_blocks(id);
         self.splice_entry(range, fresh)
     }
@@ -641,7 +636,7 @@ impl ChatModel {
     }
 
     /// How tool entry `id`'s row is drawn now.
-    pub(super) fn tool_state(&self, id: EntryId, entry: &Entry) -> RowState {
+    pub(in crate::agent::model) fn tool_state(&self, id: EntryId, entry: &Entry) -> RowState {
         let Entry::Tool { .. } = entry else { return RowState::Nothing };
         tool::row_state(entry, self.facts.shown_by_permission(id))
     }
@@ -672,7 +667,7 @@ impl ChatModel {
     }
 
     /// What tool entry or permission `id` shows beyond itself.
-    fn tool_draw(&self, id: EntryId, entry: &Entry) -> ToolDraw {
+    fn tool_draw(&self, id: EntryId, entry: &Entry, context: &Context) -> ToolDraw {
         match entry {
             Entry::Tool { .. } => {
                 ToolDraw { state: Some(self.tool_state(id, entry)), place: self.place(id, entry), ..ToolDraw::default() }
@@ -705,7 +700,7 @@ impl ChatModel {
                     ..ToolDraw::default()
                 }
             }
-            Entry::Failure(_) => ToolDraw { actions: self.failure_actions(id), ..ToolDraw::default() },
+            Entry::Failure(_) => ToolDraw { actions: shown_actions(id, &self.entries, context.zone()), ..ToolDraw::default() },
             Entry::User { attachments, .. } => ToolDraw {
                 rows: (0..attachments.len()).map(|index| self.row_state(id, index).clone()).collect(),
                 ..ToolDraw::default()
@@ -723,7 +718,7 @@ impl ChatModel {
     /// for is hidden, as is an answered request whose call is held; a
     /// call's line carries its newest
     /// answered request's words.
-    pub(super) fn place(&self, id: EntryId, entry: &Entry) -> Place {
+    pub(in crate::agent::model) fn place(&self, id: EntryId, entry: &Entry) -> Place {
         match entry {
             Entry::Tool { .. } => {
                 if let Some(by) = self.facts.showing(id).first() {
@@ -756,7 +751,7 @@ impl ChatModel {
     }
 
     /// Held entry `id`.
-    pub(super) fn held(&self, id: EntryId) -> Option<&Entry> {
+    pub(in crate::agent::model) fn held(&self, id: EntryId) -> Option<&Entry> {
         let index = self.entries.binary_search_by_key(&id, |(own, _)| *own).ok()?;
         Some(&self.entries[index].1)
     }
@@ -765,7 +760,7 @@ impl ChatModel {
     /// and each permission among them whose shown tool entry changed (a
     /// turn's end, a user message, a permission answered or added). A change names the rows it can move (OpenSpec
     /// change `agents-absorb-cost`, decision 7); the rest can't have.
-    pub(super) fn refresh_rows(&mut self, rows: Rows) -> Vec<Splice> {
+    pub(super) fn refresh_rows(&mut self, rows: Rows, context: &Context) -> Vec<Splice> {
         let ids: Vec<EntryId> = match rows {
             Rows::All => self.entries.iter().map(|(id, _)| *id).collect(),
             Rows::Only(ids) => ids.into_iter().collect(),
@@ -812,14 +807,15 @@ impl ChatModel {
             })
             .map(|(id, _)| id)
             .collect();
-        stale.into_iter().filter_map(|id| self.redraw(id)).collect()
+        stale.into_iter().filter_map(|id| self.redraw(id, context)).collect()
     }
 
     /// Redraws each failure alert whose drawn buttons aren't the ones it
     /// shows now (OpenSpec change `agents-air-extensions`, decision 7): a
     /// turn starting or ending, the agent's state, or a newer failure moves
     /// them.
-    pub(super) fn refresh_failures(&mut self) -> Vec<Splice> {
+    pub(super) fn refresh_failures(&mut self, context: &Context) -> Vec<Splice> {
+        let zone = context.zone();
         let stale: Vec<EntryId> = self
             .facts
             .failures
@@ -828,17 +824,17 @@ impl ChatModel {
             .filter(|id| {
                 let range = self.entry_blocks(*id);
                 match self.blocks.get(range.start).filter(|block| block.entry == *id).map(|block| &block.body) {
-                    Some(BlockBody::Failure { actions, .. }) => *actions != self.failure_actions(*id),
+                    Some(BlockBody::Failure { actions, .. }) => *actions != shown_actions(*id, &self.entries, zone),
                     Some(_) | None => false,
                 }
             })
             .collect();
-        stale.into_iter().filter_map(|id| self.redraw(id)).collect()
+        stale.into_iter().filter_map(|id| self.redraw(id, context)).collect()
     }
 
     /// Compaction entry `entry`'s summary, for its sheet; `None` when it
     /// has none.
-    pub fn compaction_summary(&self, entry: EntryId) -> Option<&str> {
+    pub(in crate::agent::model) fn compaction_summary(&self, entry: EntryId) -> Option<&str> {
         match self.held(entry)? {
             Entry::Compaction { summary, .. } => Some(summary.as_str()).filter(|summary| !summary.is_empty()),
             Entry::User { .. }
@@ -854,7 +850,7 @@ impl ChatModel {
     }
 
     /// What content item `item` of tool entry `entry` copies.
-    pub fn tool_copy_text(&self, entry: EntryId, item: usize) -> Option<String> {
+    pub(super) fn tool_copy_text(&self, entry: EntryId, item: usize) -> Option<String> {
         match self.held(entry)? {
             Entry::Tool { content, .. } => content.get(item).map(tool::copy_text),
             Entry::User { .. }
@@ -872,14 +868,14 @@ impl ChatModel {
     /// Tool entry `entry`'s sheet (OpenSpec change `agents-ui-reference-gaps`,
     /// decision 5): its title, in the code family for a command, the
     /// summary (else the kind's word) and its whole detail as drawn.
-    pub fn tool_sheet(&self, entry: EntryId) -> Option<ToolSheet> {
+    pub(super) fn tool_sheet(&self, entry: EntryId) -> Option<ToolSheet> {
         let held = self.held(entry)?;
         let Entry::Tool { title, kind, .. } = held else { return None };
         let description = tool::review(held)
             .as_ref()
             .map(tool::review_words)
             .or_else(|| tool::summary(held))
-            .or_else(|| super::attention::kind_word(*kind).map(SharedString::from));
+            .or_else(|| super::super::attention::kind_word(*kind).map(SharedString::from));
         Some(ToolSheet {
             title: title.clone().into(),
             command: matches!(kind, ToolKind::Execute),
@@ -890,7 +886,7 @@ impl ChatModel {
 
     /// Commentary `entry`'s whole text, for its sheet (OpenSpec change
     /// `agents-air-codex`, decision 4).
-    pub fn commentary_text(&self, entry: EntryId) -> Option<&str> {
+    pub(super) fn commentary_text(&self, entry: EntryId) -> Option<&str> {
         match self.held(entry)? {
             Entry::Agent { text, phase: Some(MessagePhase::Commentary), .. } => Some(text),
             Entry::Agent { .. }
@@ -907,7 +903,7 @@ impl ChatModel {
     }
 
     /// Relayed entry `entry`'s whole text, for its sheet (G18).
-    pub fn relayed_text(&self, entry: EntryId) -> Option<&str> {
+    pub(super) fn relayed_text(&self, entry: EntryId) -> Option<&str> {
         match self.held(entry)? {
             Entry::Relayed { text } => Some(text),
             Entry::User { .. }
@@ -920,13 +916,6 @@ impl ChatModel {
             | Entry::Failure(_)
             | Entry::Compaction { .. } => None,
         }
-    }
-
-    /// The open attachment row (gap G15), its attachment and its state.
-    pub fn open_attachment(&self) -> Option<(EntryId, usize, &Attachment, &AttachedState)> {
-        let (entry, index) = self.open_row()?;
-        let attachment = self.held(entry)?.attachments().get(index)?;
-        Some((entry, index, attachment, self.row_state(entry, index)))
     }
 
     /// Keeps entry `id`'s rendered parts (`None`: it has none), logging the
@@ -947,11 +936,11 @@ impl ChatModel {
     }
 
     /// The blocks entry `id` is drawn as, from its cached parts.
-    pub(super) fn draw_entry(&self, id: EntryId, entry: &Entry, thought_open: bool) -> Vec<Block> {
-        if self.notice_hidden(entry) {
+    pub(in crate::agent::model) fn draw_entry(&self, id: EntryId, entry: &Entry, thought_open: bool, context: &Context) -> Vec<Block> {
+        if context.hides(entry) {
             return Vec::new();
         }
-        let draw = self.tool_draw(id, entry);
+        let draw = self.tool_draw(id, entry, context);
         let mut blocks = blocks_of(id, entry, self.rendered.get(&id).map_or(&[][..], Vec::as_slice), thought_open, draw);
         // A grouped step (OpenSpec change `agents-tool-steps`, decision 2):
         // the group's summary before its first step, no blocks while the
@@ -971,7 +960,7 @@ impl ChatModel {
 
     /// Entry `id`'s own first block, past the step group's summary it may
     /// draw first, and its index.
-    pub(super) fn own_block(&self, id: EntryId) -> Option<(usize, &BlockBody)> {
+    pub(in crate::agent::model) fn own_block(&self, id: EntryId) -> Option<(usize, &BlockBody)> {
         let range = self.entry_blocks(id);
         let start = range.start;
         self.blocks[range]
@@ -989,7 +978,7 @@ impl ChatModel {
     /// is passed over; anything else ends a run.
     /// A commentary message is a step when `commentary` holds it (OpenSpec
     /// change `agents-air-codex`, decision 4).
-    fn step_role(&self, id: EntryId, entry: &Entry, commentary: &BTreeSet<EntryId>) -> Role {
+    fn step_role(&self, id: EntryId, entry: &Entry, commentary: &BTreeSet<EntryId>, context: &Context) -> Role {
         match entry {
             Entry::Tool { .. } | Entry::Permission { .. } => Role::Step {
                 drawn: !matches!(self.place(id, entry), Place::Hidden { .. }),
@@ -1002,7 +991,7 @@ impl ChatModel {
             Entry::Question { .. } => {
                 Role::Step { drawn: true, pending: self.facts.questions.contains_key(&id).then_some(Ask::Question) }
             }
-            Entry::Notice { .. } if self.notice_hidden(entry) => Role::Skip,
+            Entry::Notice { .. } if context.hides(entry) => Role::Skip,
             Entry::User { .. }
             | Entry::Agent { .. }
             | Entry::Notice { .. }
@@ -1014,27 +1003,29 @@ impl ChatModel {
     /// What the turn is doing for the newest run (decision 3): working or
     /// stopping while the working row shows, working while a request
     /// blocks it, else over.
-    fn steps_turn(&self) -> Live {
-        match self.working_row() {
+    fn steps_turn(&self, context: &Context) -> Live {
+        match context.working(self.facts.asks()) {
             Some(WorkingRow::Working | WorkingRow::Agent { .. }) => Live::Working,
             Some(WorkingRow::Stopping) => Live::Stopping,
             None => {
-                let ready = matches!(self.phase, AgentPhase::Live(AgentState::Ready { .. })) && self.life == SessionLife::Open;
-                if ready && matches!(self.turn, TurnState::Blocked) { Live::Working } else { Live::Over }
+                let session = context.session;
+                let ready = matches!(session.phase(), AgentPhase::Live(AgentState::Ready { .. }))
+                    && session.life() == SessionLife::Open;
+                if ready && matches!(session.turn(), TurnState::Blocked) { Live::Working } else { Live::Over }
             }
         }
     }
 
     /// How each grouped step is drawn now, the groups' heads, and whether
     /// the newest group is live.
-    fn step_draws(&self) -> StepsNow {
-        let live = self.steps_turn();
-        let commentary = steps::commentary_steps(&self.entries, live, |_, entry| self.notice_hidden(entry));
-        let runs = steps::step_runs(&self.entries, |id, entry| self.step_role(id, entry, &commentary), live);
+    fn step_draws(&self, context: &Context) -> StepsNow {
+        let live = self.steps_turn(context);
+        let commentary = steps::commentary_steps(&self.entries, live, |_, entry| context.hides(entry));
+        let runs = steps::step_runs(&self.entries, |id, entry| self.step_role(id, entry, &commentary, context), live);
         let mut now = StepsNow { commentary, ..StepsNow::default() };
         // The agent's own turn's summary reads as its working row does
         // (`agents-form-elicitation`, decision 14).
-        let agent_row = self.working_row().filter(|row| matches!(row, WorkingRow::Agent { .. }));
+        let agent_row = context.working(self.facts.asks()).filter(|row| matches!(row, WorkingRow::Agent { .. }));
         for run in runs.iter().filter(|run| run.grouped()) {
             // AI Elements' `open ?? running`, held open while a request or
             // a question in it waits.
@@ -1058,8 +1049,8 @@ impl ChatModel {
     }
 
     /// Takes the groups as they are now, for a draw of every entry.
-    pub(super) fn take_steps(&mut self) {
-        let now = self.step_draws();
+    pub(super) fn take_steps(&mut self, context: &Context) {
+        let now = self.step_draws(context);
         self.steps = now.draws;
         self.step_heads = now.heads;
         self.steps_live = now.live;
@@ -1069,14 +1060,14 @@ impl ChatModel {
     /// Redraws each step whose group's drawing changed: a run grown, cut or
     /// over, opened or closed (OpenSpec change `agents-tool-steps`,
     /// decision 2).
-    pub(super) fn refresh_steps(&mut self) -> Vec<Splice> {
-        self.refresh_steps_but(&BTreeSet::new())
+    pub(super) fn refresh_steps(&mut self, context: &Context) -> Vec<Splice> {
+        self.refresh_steps_but(&BTreeSet::new(), context)
     }
 
     /// As [`Self::refresh_steps`], leaving `undrawn` (entries not drawn
     /// yet, which are drawn as the groups now say) alone.
-    pub(super) fn refresh_steps_but(&mut self, undrawn: &BTreeSet<EntryId>) -> Vec<Splice> {
-        let mut now = self.step_draws();
+    pub(super) fn refresh_steps_but(&mut self, undrawn: &BTreeSet<EntryId>, context: &Context) -> Vec<Splice> {
+        let mut now = self.step_draws(context);
         // An entry a settled draw left waits for the next whole one, drawn
         // as it was: its group's change is found then.
         for id in self.left_undrawn() {
@@ -1105,59 +1096,64 @@ impl ChatModel {
         self.step_heads = now.heads;
         self.steps_live = now.live;
         self.commentary_steps = now.commentary;
-        changed.into_iter().filter_map(|id| self.redraw(id)).collect()
+        changed.into_iter().filter_map(|id| self.redraw(id, context)).collect()
     }
 
     /// The step groups: each one's key, whether it is open, and its
     /// summary's title, in order.
-    pub fn step_groups(&self) -> impl Iterator<Item = (EntryId, bool, &SharedString)> {
+    pub(in crate::agent::model) fn step_groups(&self) -> impl Iterator<Item = (EntryId, bool, &SharedString)> {
         self.step_heads.iter().map(|(key, (open, title))| (*key, *open, title))
     }
 
+    /// Whether commentary message `id` is drawn as a step.
+    pub(in crate::agent::model) fn commentary_step(&self, id: EntryId) -> bool {
+        self.commentary_steps.contains(&id)
+    }
+
     /// A step group's summary pressed: opens or closes group `key`.
-    pub fn toggle_step_group(&mut self, key: EntryId) -> Vec<Splice> {
-        let mut splices = self.draw(Due::All);
+    pub(super) fn toggle_step_group(&mut self, key: EntryId, context: &Context) -> Vec<Splice> {
+        let mut splices = self.draw(Due::All, context);
         if let Some((open, _)) = self.step_heads.get(&key) {
             self.steps_toggled.insert(key, !open);
-            splices.extend(self.refresh_steps());
+            splices.extend(self.refresh_steps(context));
         }
         splices
     }
 
     /// `toggle_agent_steps`: opens every step group when one is closed,
     /// else closes them all.
-    pub fn toggle_steps(&mut self) -> Vec<Splice> {
-        let mut splices = self.draw(Due::All);
+    pub(in crate::agent::model) fn toggle_steps(&mut self, context: &Context) -> Vec<Splice> {
+        let mut splices = self.draw(Due::All, context);
         let open = self.step_heads.values().any(|(open, _)| !open);
         let keys: Vec<EntryId> = self.step_heads.keys().copied().collect();
         for key in keys {
             self.steps_toggled.insert(key, open);
         }
-        splices.extend(self.refresh_steps());
+        splices.extend(self.refresh_steps(context));
         splices
     }
 
     /// The blocks of entry `id`.
-    pub(super) fn entry_blocks(&self, id: EntryId) -> Range<usize> {
+    pub(in crate::agent::model) fn entry_blocks(&self, id: EntryId) -> Range<usize> {
         self.blocks.partition_point(|b| b.entry < id)..self.blocks.partition_point(|b| b.entry <= id)
     }
 
-    pub(super) fn thought_open(&self, id: EntryId) -> bool {
+    pub(in crate::agent::model) fn thought_open(&self, id: EntryId) -> bool {
         self.toggled.get(&id).copied().unwrap_or(self.auto_open == Some(id))
     }
 
     /// The thought open on its own: the latest entry, while a turn runs.
-    fn wanted_auto_open(&self) -> Option<EntryId> {
+    fn wanted_auto_open(&self, context: &Context) -> Option<EntryId> {
         match self.entries.last() {
-            Some((id, Entry::Thought { .. })) if self.turn_running() => Some(*id),
+            Some((id, Entry::Thought { .. })) if context.session.turn_running() => Some(*id),
             Some(_) | None => None,
         }
     }
 
     /// Redraws the thoughts whose openness changed (`all`: every one).
-    pub(super) fn update_thoughts(&mut self, all: bool) -> Vec<Splice> {
+    pub(super) fn update_thoughts(&mut self, all: bool, context: &Context) -> Vec<Splice> {
         let before = self.auto_open;
-        self.auto_open = self.wanted_auto_open();
+        self.auto_open = self.wanted_auto_open(context);
         let ids: Vec<EntryId> = if all {
             self.entries.iter().filter(|(_, e)| matches!(e, Entry::Thought { .. })).map(|(id, _)| *id).collect()
         } else {
@@ -1180,8 +1176,8 @@ impl ChatModel {
     }
 
     /// The thought trigger: opens or closes thought `id`.
-    pub fn toggle_thought(&mut self, id: EntryId) -> Vec<Splice> {
-        let mut splices = self.draw(Due::All);
+    pub(in crate::agent::model) fn toggle_thought(&mut self, id: EntryId, context: &Context) -> Vec<Splice> {
+        let mut splices = self.draw(Due::All, context);
         let open = !self.thought_open(id);
         self.toggled.insert(id, open);
         splices.extend(self.redraw_thought(id));
@@ -1190,8 +1186,8 @@ impl ChatModel {
 
     /// `toggle_agent_thoughts`: opens every thought when one is closed,
     /// else closes them all.
-    pub fn toggle_thoughts(&mut self) -> Vec<Splice> {
-        let mut splices = self.draw(Due::All);
+    pub(super) fn toggle_thoughts(&mut self, context: &Context) -> Vec<Splice> {
+        let mut splices = self.draw(Due::All, context);
         let ids: Vec<EntryId> =
             self.entries.iter().filter(|(_, e)| matches!(e, Entry::Thought { .. })).map(|(id, _)| *id).collect();
         let open = ids.iter().any(|id| !self.thought_open(*id));
@@ -1206,7 +1202,7 @@ impl ChatModel {
     /// `None` when `entry` is no pending request (OpenSpec change
     /// `agents-zone-focus-and-scroll` decision 4), read from the pending
     /// set (`agents-absorb-cost` decision 7).
-    pub fn permission_block(&self, entry: EntryId) -> Option<usize> {
+    pub(super) fn permission_block(&self, entry: EntryId) -> Option<usize> {
         if !self.facts.pending.contains_key(&entry) {
             return None;
         }
@@ -1232,7 +1228,7 @@ impl ChatModel {
     /// The block waiting question `entry`'s card is drawn in, or `None`
     /// when `entry` is no waiting question or its card isn't drawn
     /// (OpenSpec change `agents-form-elicitation`, decision 10).
-    pub fn question_block(&self, entry: EntryId) -> Option<usize> {
+    pub(super) fn question_block(&self, entry: EntryId) -> Option<usize> {
         if !self.facts.questions.contains_key(&entry) {
             return None;
         }
@@ -1258,7 +1254,7 @@ impl ChatModel {
     /// `copy_last_agent_message`: the latest agent message's text.
     /// Its citations are written in as Markdown links (OpenSpec change
     /// `agents-ui-reference-gaps`, decision 3); relayed text is skipped.
-    pub fn last_agent_message(&self) -> Option<String> {
+    pub(super) fn last_agent_message(&self) -> Option<String> {
         self.entries.iter().rev().find_map(|(_, entry)| match entry {
             Entry::Agent { text, citations, .. } => Some(markdown::cited_copy(text, citations)),
             Entry::User { .. }
@@ -1275,7 +1271,7 @@ impl ChatModel {
 
     /// `copy_last_code_block`: the last code block's text, at any depth,
     /// of the latest agent message that has one (thoughts don't count).
-    pub fn last_code_block(&self) -> Option<String> {
+    pub(super) fn last_code_block(&self) -> Option<String> {
         self.entries.iter().rev().filter(|(_, entry)| matches!(entry, Entry::Agent { .. })).find_map(|(id, _)| {
             let parts = self.rendered.get(id)?;
             parts.iter().rev().find_map(|part| markdown::last_code(&part.block)).map(Code::copy_text)
@@ -1285,12 +1281,12 @@ impl ChatModel {
     /// Entry `id`'s rendered parts' places in the dump's numbering
     /// ([`markdown::part_places`]), one per part; none for an entry with
     /// no rendered parts.
-    pub fn part_places(&self, id: EntryId) -> Vec<markdown::PartPlace> {
+    pub(super) fn part_places(&self, id: EntryId) -> Vec<markdown::PartPlace> {
         self.rendered.get(&id).map_or_else(Vec::new, |parts| markdown::part_places(parts))
     }
 
     /// An entry's whole text, for a message's copy button.
-    pub fn message_text(&self, id: EntryId) -> Option<&str> {
+    pub(in crate::agent::model) fn message_text(&self, id: EntryId) -> Option<&str> {
         let index = self.entries.binary_search_by_key(&id, |(own, _)| *own).ok()?;
         match &self.entries[index].1 {
             Entry::Agent { text, .. } | Entry::User { text, .. } => Some(text),
@@ -1308,7 +1304,7 @@ impl ChatModel {
     /// The text each copy of the conversation the zone holds keeps, in
     /// bytes (OpenSpec change `agents-absorb-cost`, decision 8's table).
     #[cfg(test)]
-    pub(super) fn held_text(&self) -> HeldText {
+    pub(in crate::agent::model) fn held_text(&self) -> HeldText {
         use crate::agent::transcript::ToolItem;
         let rich = |blocks: &[Arc<RichBlock>]| blocks.iter().map(|block| markdown::shown_text(block).len()).sum::<usize>();
         let mut held = HeldText::default();
@@ -1356,11 +1352,11 @@ impl ChatModel {
     }
 }
 
-/// What [`ChatModel::held_text`] counts: each copy's bytes of text.
+/// What [`ChatList::held_text`] counts: each copy's bytes of text.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct HeldText {
-    /// The zone's copy of the entries (`ChatModel.entries`).
+pub(in crate::agent::model) struct HeldText {
+    /// The zone's copy of the entries (`ChatList.entries`).
     pub entries: usize,
     /// The shown text of the rendered agent messages and thoughts.
     pub rendered: usize,
@@ -1374,8 +1370,8 @@ pub(super) struct HeldText {
 mod tests {
     use crate::agent::transcript::{Event, Exit, FileOp, StopReason, ToolItem, Transcript};
 
-    use super::super::harness::*;
-    use super::super::*;
+    use super::super::super::harness::*;
+    use super::super::super::*;
     use super::*;
 
     /// Decision 8: a message splits at blank lines and, past 4 KiB, at the
@@ -1482,7 +1478,7 @@ mod tests {
         // The call and the text are a step group, closed once done
         // (`agents-tool-steps`).
         zone.model.toggle_steps();
-        let last = zone.model.blocks().last().expect("blocks");
+        let last = zone.model.list.blocks().last().expect("blocks");
         assert_eq!(last.body, BlockBody::Relayed { line: "no".into(), after: Some(EntryId(2)) });
     }
 
@@ -1538,11 +1534,11 @@ mod tests {
 
         assert_eq!(zone.model.toggle_thoughts().len(), 1, "one was closed: all open");
         assert_eq!(zone.model.toggle_thoughts().len(), 2, "all open: all close");
-        assert!(zone.model.blocks().iter().all(|b| !matches!(b.body, BlockBody::Thought { open: true, .. })));
+        assert!(zone.model.list.blocks().iter().all(|b| !matches!(b.body, BlockBody::Thought { open: true, .. })));
 
         let mut idle = Zone::ready();
         idle.feed(&[added(1, thought("hmm"))]);
-        assert!(matches!(idle.model.blocks()[0].body, BlockBody::Thought { open: false, .. }), "no turn running");
+        assert!(matches!(idle.model.list.blocks()[0].body, BlockBody::Thought { open: false, .. }), "no turn running");
     }
 
     /// OpenSpec change `agents-zone-focus-and-scroll` decision 4: a pending
@@ -1558,8 +1554,8 @@ mod tests {
             added(3, permission("Run cargo test?")),
         ]);
         let ix = zone.model.permission_block(EntryId(3)).expect("pending");
-        assert_eq!(zone.model.blocks()[ix].entry, EntryId(3));
-        assert!(matches!(zone.model.blocks()[ix].body, BlockBody::Permission { outcome: None, .. }));
+        assert_eq!(zone.model.list.blocks()[ix].entry, EntryId(3));
+        assert!(matches!(zone.model.list.blocks()[ix].body, BlockBody::Permission { outcome: None, .. }));
         assert_eq!(zone.model.permission_block(EntryId(2)), None, "a thought isn't a request");
         assert_eq!(zone.model.permission_block(EntryId(9)), None, "no such entry");
         zone.feed(&[Event::Answered { id: EntryId(3), outcome: PermissionOutcome::Selected { option: "allow-once".into() } }]);
@@ -1585,7 +1581,7 @@ mod tests {
     #[test]
     fn the_startup_steps_splice_from_where_the_tail_first_differs() {
         use TailItem::Step as S;
-        use super::super::startup::{Step::*, StepState::*};
+        use super::super::super::startup::{Step::*, StepState::*};
         let (connecting, running) = ([S(Connecting, Running)], [S(Connecting, Done), S(Launching, Running)]);
         assert_eq!(tail_splice(&[], &connecting, 2), Some(Splice { range: 2..2, count: 1 }));
         assert_eq!(tail_splice(&connecting, &running, 2), Some(Splice { range: 2..3, count: 2 }), "from the first change");
@@ -1708,13 +1704,13 @@ mod tests {
         let mut zone = Zone::ready();
         zone.feed(&[added(1, user("**a**\n\nb"))]);
         assert_eq!(texts(&zone.model), ["**a**", "b"], "plain, asterisks kept");
-        assert!(zone.model.rendered.is_empty());
+        assert!(zone.model.list.rendered.is_empty());
         let absorbed = zone.feed(&[appended(1, "c\n\nd")]);
         assert_eq!(texts(&zone.model), ["**a**", "bc", "d"]);
         assert_eq!(absorbed.splices, [Splice { range: 1..2, count: 2 }]);
         let long = format!("{}\nrest", "x".repeat(BLOCK_LIMIT + 10));
         zone.feed(&[added(2, user(&long))]);
-        assert_eq!(zone.model.blocks().len(), 5);
+        assert_eq!(zone.model.list.blocks().len(), 5);
     }
 
     /// Decision 5: a thought is one item holding all its blocks, rendered
@@ -1727,9 +1723,9 @@ mod tests {
         // After its live step group's summary (`agents-tool-steps`).
         assert_eq!(absorbed.splices, [Splice { range: 1..2, count: 1 }]);
         let [Block { body: BlockBody::Steps { .. }, .. }, Block { body: BlockBody::Thought { blocks, open: true }, .. }] =
-            zone.model.blocks()
+            zone.model.list.blocks()
         else {
-            panic!("{:?}", zone.model.blocks())
+            panic!("{:?}", zone.model.list.blocks())
         };
         let kinds: Vec<String> = blocks.iter().map(|block| markdown::kind_word(block)).collect();
         assert_eq!(kinds, ["paragraph", "list", "paragraph"]);
@@ -1745,10 +1741,10 @@ mod tests {
         zone.feed(&[added(1, agent("one")), added(2, thought("t")), added(3, user("u")), added(4, agent("four"))]);
         in_step(&zone.model);
         zone.feed(&[Event::Trimmed { through: EntryId(2), dropped: 2 }]);
-        assert_eq!(zone.model.rendered.keys().copied().collect::<Vec<_>>(), [EntryId(4)]);
+        assert_eq!(zone.model.list.rendered.keys().copied().collect::<Vec<_>>(), [EntryId(4)]);
         in_step(&zone.model);
         zone.replay(&[added(1, agent("again *x*")), added(2, thought("hm")), ready()]);
-        assert_eq!(zone.model.rendered.keys().copied().collect::<Vec<_>>(), [EntryId(1), EntryId(2)]);
+        assert_eq!(zone.model.list.rendered.keys().copied().collect::<Vec<_>>(), [EntryId(1), EntryId(2)]);
         assert_eq!(texts(&zone.model), ["again x", "hm"]);
         in_step(&zone.model);
     }
@@ -1763,9 +1759,9 @@ mod tests {
         assert_eq!(render_entry(&user("*a*")), None);
         let mut model = ChatModel::new("Fake", None);
         let plain = vec![Part { range: 0..3, block: Arc::new(RichBlock::Paragraph(Inline::plain("*a*"))), continues: false }];
-        model.keep_render(EntryId(1), Some((plain.clone(), true)));
-        assert!(model.render_failed);
-        assert_eq!(model.rendered[&EntryId(1)], plain);
+        model.list.keep_render(EntryId(1), Some((plain.clone(), true)));
+        assert!(model.list.render_failed);
+        assert_eq!(model.list.rendered[&EntryId(1)], plain);
     }
 
     /// A Markdown message of at least 256 KiB: prose, lists and a long
@@ -1808,7 +1804,7 @@ mod tests {
                 end += 1;
             }
             let old = parts_of(&zone.model, 2);
-            let items = zone.model.entry_blocks(EntryId(2));
+            let items = zone.model.list.entry_blocks(EntryId(2));
             let absorbed = zone.feed(&[appended(2, &whole[at..end])]);
             let new = parts_of(&zone.model, 2);
             // The first item that must change: a part that differs, or the
@@ -1837,7 +1833,7 @@ mod tests {
         // alone: its one splice is the working row's, after them.
         let before = parts_of(&zone.model, 2);
         let absorbed = zone.feed(&[appended(2, ""), turn(TurnState::Working)]);
-        let len = zone.model.blocks().len();
+        let len = zone.model.list.blocks().len();
         assert_eq!(absorbed.splices, [Splice { range: len..len, count: 1 }]);
         let kept = parts_of(&zone.model, 2);
         assert!(before.len() == kept.len() && before.iter().zip(&kept).all(|(a, b)| Arc::ptr_eq(&a.block, &b.block)));
@@ -2068,8 +2064,8 @@ mod tests {
         zone.feed(&[added(3, agent("after"))]);
         let absorbed = zone.feed(&[Event::Trimmed { through: EntryId(2), dropped: 2 }]);
         assert_eq!(absorbed.splices, [Splice { range: 0..2, count: 0 }]);
-        assert_eq!(zone.model.blocks().len(), 1);
-        assert!(zone.model.texts.is_empty());
+        assert_eq!(zone.model.list.blocks().len(), 1);
+        assert!(zone.model.list.texts.is_empty());
         assert_eq!(zone.model.tool_sheet(EntryId(2)), None);
     }
 
@@ -2154,7 +2150,7 @@ mod tests {
             server.apply(event).unwrap();
         }
         let zone = paged(&server);
-        assert_eq!(zone.model.entries.first().map(|(id, _)| *id), Some(EntryId(2)));
+        assert_eq!(zone.model.list.entries.first().map(|(id, _)| *id), Some(EntryId(2)));
         assert!(hidden(&zone.model, 2), "the request stands in its place");
         assert_eq!(shown_with(&zone.model, 23), 1);
     }
@@ -2270,7 +2266,7 @@ mod tests {
 
         let mut zone = Zone::ready();
         zone.feed(&[added(1, in_progress("c1", vec![diff_item("/p/a.rs")]))]);
-        let BlockBody::Tool { summary, review, .. } = &zone.model.blocks()[0].body else { panic!() };
+        let BlockBody::Tool { summary, review, .. } = &zone.model.list.blocks()[0].body else { panic!() };
         assert_eq!((summary.clone(), *review), (Some("+1 \u{2212}1".into()), false), "not a review");
     }
 
@@ -2326,14 +2322,14 @@ mod air {
         CompactionFacts, CompactionStatus, CompactionTrigger, Event, FailureAction, Severity, StopReason, ToolHint,
     };
 
-    use super::super::harness::*;
-    use super::super::*;
+    use super::super::super::harness::*;
+    use super::super::super::*;
     use super::*;
 
     fn failure_body(model: &ChatModel, id: u64) -> BlockBody {
-        let range = model.entry_blocks(EntryId(id));
-        assert_eq!(range.len(), 1, "one block: {:?}", model.blocks());
-        model.blocks()[range.start].body.clone()
+        let range = model.list.entry_blocks(EntryId(id));
+        assert_eq!(range.len(), 1, "one block: {:?}", model.list.blocks());
+        model.list.blocks()[range.start].body.clone()
     }
 
     fn actions(model: &ChatModel, id: u64) -> Vec<ShownAction> {
@@ -2363,7 +2359,7 @@ mod air {
             (Severity::Error, "You've hit your usage limit", Some("Resets at 5pm"))
         );
         assert_eq!(actions, [], "none while the turn works");
-        let range = zone.model.entry_blocks(EntryId(2));
+        let range = zone.model.list.entry_blocks(EntryId(2));
         let absorbed = zone.feed(&[turn(TurnState::Failed { message: "You've hit your usage limit".into() })]);
         assert!(absorbed.splices.contains(&Splice { range, count: 1 }), "the alert alone: {:?}", absorbed.splices);
         assert_eq!(self::actions(&zone.model, 2), [ShownAction::Retry { prompt: EntryId(1) }, ShownAction::NewConversation]);
@@ -2378,13 +2374,13 @@ mod air {
         let mut zone = Zone::ready();
         let warning = failure("i1", 1, Severity::Warning, "Retrying Claude, attempt 2 of 10.", Vec::new());
         zone.feed(&[added(1, user("go")), turn(TurnState::Working), added(2, Entry::Failure(warning)), added(3, agent("still here"))]);
-        let range = zone.model.entry_blocks(EntryId(2));
+        let range = zone.model.list.entry_blocks(EntryId(2));
         let error = failure("i1", 2, Severity::Error, "Claude is overloaded", vec![FailureAction::Retry]);
         let absorbed = zone.feed(&[Event::Revised { id: EntryId(2), failure: error }]);
         assert_eq!(absorbed.splices, [Splice { range: range.clone(), count: 1 }], "that entry alone");
         let BlockBody::Failure { severity, title, .. } = failure_body(&zone.model, 2) else { panic!() };
         assert_eq!((severity, title.as_ref()), (Severity::Error, "Claude is overloaded"));
-        assert_eq!(zone.model.entry_blocks(EntryId(2)), range, "at the same place");
+        assert_eq!(zone.model.list.entry_blocks(EntryId(2)), range, "at the same place");
         assert_drawn_afresh(&zone.model);
     }
 
@@ -2447,7 +2443,7 @@ mod air {
     fn a_compaction_is_one_marker_redrawn_as_it_goes() {
         let mut zone = Zone::ready();
         zone.feed(&[added(1, compaction(CompactionStatus::InProgress, CompactionFacts::default(), ""))]);
-        let body = |zone: &Zone| zone.model.blocks()[zone.model.entry_blocks(EntryId(1)).start].body.clone();
+        let body = |zone: &Zone| zone.model.list.blocks()[zone.model.list.entry_blocks(EntryId(1)).start].body.clone();
         assert_eq!(
             body(&zone),
             BlockBody::Compaction { line: "Compacting conversation\u{2026}".into(), tone: CompactionTone::Running, summary: false }
@@ -2495,7 +2491,7 @@ mod air {
         };
         zone.feed(&[added(1, user("go")), turn(TurnState::Working), added(2, call), added(3, request)]);
         let BlockBody::Permission { title, description, .. } = own(&zone.model, 3).clone() else {
-            panic!("{:?}", zone.model.blocks())
+            panic!("{:?}", zone.model.list.blocks())
         };
         assert_eq!(title.as_ref(), "npm test");
         assert_eq!(description.map(|d| d.to_string()).as_deref(), Some("Reason: Needed to verify the change. \u{b7} exit 0"));
@@ -2539,8 +2535,8 @@ mod air {
 mod step_groups {
     use crate::agent::transcript::{StopReason, ToolKind, ToolStatus};
 
-    use super::super::harness::*;
-    use super::super::*;
+    use super::super::super::harness::*;
+    use super::super::super::*;
     use super::*;
 
     fn read(call: &str) -> Entry {
@@ -2645,7 +2641,7 @@ mod step_groups {
         zone.model.toggle_step_group(EntryId(2));
         zone.model.toggle_steps();
         assert!(zone.model.step_groups().all(|(_, open, _)| open), "one was closed: all open");
-        assert_eq!(zone.model.blocks().iter().filter(|block| matches!(block.body, BlockBody::Tool { .. })).count(), 6);
+        assert_eq!(zone.model.list.blocks().iter().filter(|block| matches!(block.body, BlockBody::Tool { .. })).count(), 6);
         zone.model.toggle_steps();
         assert!(zone.model.step_groups().all(|(_, open, _)| !open));
         assert_drawn_afresh(&zone.model);
@@ -2662,7 +2658,7 @@ mod step_groups {
         zone.feed(&[turn(TurnState::Blocked), added(3, permission("Run cargo test?"))]);
         assert_eq!(shape(&zone.model), ["1 user", "2 steps:Waiting for approval:open", "2 tool+<", "3 permission+>"]);
         let block = zone.model.permission_block(EntryId(3)).expect("its buttons are drawn");
-        assert!(matches!(zone.model.blocks()[block].body, BlockBody::Permission { outcome: None, .. }));
+        assert!(matches!(zone.model.list.blocks()[block].body, BlockBody::Permission { outcome: None, .. }));
         zone.model.toggle_step_group(EntryId(2));
         assert_eq!(zone.model.permission_block(EntryId(3)), Some(block), "a press doesn't close it");
         assert_drawn_afresh(&zone.model);
@@ -2749,7 +2745,7 @@ mod step_groups {
             added(2, read("a")),
             added(3, commentary("  First line.\n\nSecond")),
         ]);
-        let line = zone.model.blocks().iter().find(|block| block.entry == EntryId(3)).expect("drawn").clone();
+        let line = zone.model.list.blocks().iter().find(|block| block.entry == EntryId(3)).expect("drawn").clone();
         assert_eq!(line.body, BlockBody::Commentary { line: "First line. Second".into() });
         assert_eq!(line.inset, Inset::Step { first: false, last: true });
         zone.feed(&[crate::agent::transcript::Event::Appended { id: EntryId(3), text: " line.".into() }]);
