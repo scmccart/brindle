@@ -40,9 +40,9 @@ Never run `cargo fmt` (the repository isn't rustfmt-formatted). A task that cons
 
 ## 5. Brindle's models (pure, `src/agent/`)
 
-- [ ] 5.1 `src/agent/model/points.rs`: `message_actions(entry, conversation, agent, turn)` with unit tests for each condition of design decision 10, the rewind confirmation's words, the restored draft rule (empty input only, no attachments), and the refusal shown; the dump's ` point=` on user entries, ` rewinding`, and `--- confirm rewind`; verify the unit tests pass.
-- [ ] 5.2 `src/agent/conversations.rs`: rows' state words after the time and before `open`, `ago(prompted)` else `updated`, `latest_plan` by `prompted`, the `Archived conversations…` row and stage (title, escape back, its own More…), opening an archived row as unarchive-then-open, the dump's `archived=yes` and `index=yes`; unit tests; verify they pass.
-- [ ] 5.3 `rename_target(id, zones)` and `archive_plan` (an `open` row refused with "close its zone first"), the row menu's items (`Rename…` and `Archive` on the active stage, `Rename…` and `Unarchive` on the archived stage, none on `More…` and `Archived conversations…` or without the index; G24), the rewind and fork palettes' rows (newest first, first lines, `Whole conversation` first), and when each of the two new palette actions is listed; unit tests; verify they pass.
+- [x] 5.1 `src/agent/model/points.rs`: `message_actions(entry, conversation, agent, turn)` with unit tests for each condition of design decision 10, the rewind confirmation's words, the restored draft rule (empty input only, no attachments), and the refusal shown; the dump's ` point=` on user entries, ` rewinding`, and `--- confirm rewind`; verify the unit tests pass.
+- [x] 5.2 `src/agent/conversations.rs`: rows' state words after the time and before `open`, `ago(prompted)` else `updated`, `latest_plan` by `prompted`, the `Archived conversations…` row and stage (title, escape back, its own More…), opening an archived row as unarchive-then-open, the dump's `archived=yes` and `index=yes`; unit tests; verify they pass.
+- [x] 5.3 `rename_target(id, zones)` and `archive_plan` (an `open` row refused with "close its zone first"), the row menu's items (`Rename…` and `Archive` on the active stage, `Rename…` and `Unarchive` on the archived stage, none on `More…` and `Archived conversations…` or without the index; G24), the rewind and fork palettes' rows (newest first, first lines, `Whole conversation` first), and when each of the two new palette actions is listed; unit tests; verify they pass.
 
 ## 6. Brindle's shell and UI
 
