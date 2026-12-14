@@ -381,7 +381,7 @@ impl<L: EventLoop> Core<L> {
             // A thread's request (`agents-air-background-work`) names
             // none this core keeps.
             ToCore::AgentPermission(client::AgentPermission { req, session, thread: Some(thread), .. }) => {
-                let refusal = BackgroundRefusal::NoThread { session, thread };
+                let refusal = BackgroundRefusal::Thread { session, thread };
                 self.send_client(client, error(Some(req), Some(session), refusal.to_string()));
             }
             ToCore::AgentPermission(answer) => {
@@ -449,16 +449,16 @@ impl<L: EventLoop> Core<L> {
             ToCore::AgentWatch(watch) => match watch.thread {
                 None => self.send_client(client, ToClient::Ok(client::Request { req: watch.req })),
                 Some(thread) => {
-                    let refusal = BackgroundRefusal::NoThread { session: watch.session, thread };
+                    let refusal = BackgroundRefusal::Thread { session: watch.session, thread };
                     self.send_client(client, error(Some(watch.req), Some(watch.session), refusal.to_string()));
                 }
             },
             ToCore::AgentStopTask(stop) => {
-                let refusal = BackgroundRefusal::NoTask { session: stop.session, task: stop.task };
+                let refusal = BackgroundRefusal::Task { session: stop.session, task: stop.task };
                 self.send_client(client, error(Some(stop.req), Some(stop.session), refusal.to_string()));
             }
             ToCore::AgentGoal(goal) => {
-                let refusal = BackgroundRefusal::NoGoal { session: goal.session };
+                let refusal = BackgroundRefusal::Goal { session: goal.session };
                 self.send_client(client, error(Some(goal.req), Some(goal.session), refusal.to_string()));
             }
         }

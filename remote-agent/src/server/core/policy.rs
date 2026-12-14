@@ -1176,19 +1176,19 @@ pub(super) fn offers_background(_protocol: u32) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum BackgroundRefusal {
     /// A watch, fetch or permission answer naming a thread.
-    NoThread { session: SessionId, thread: u32 },
+    Thread { session: SessionId, thread: u32 },
     /// A stop of a task.
-    NoTask { session: SessionId, task: String },
+    Task { session: SessionId, task: String },
     /// A goal action.
-    NoGoal { session: SessionId },
+    Goal { session: SessionId },
 }
 
 impl fmt::Display for BackgroundRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoThread { session, thread } => write!(f, "session {session}: no subagent thread {thread}"),
-            Self::NoTask { session, task } => write!(f, "session {session}: no background task {task}"),
-            Self::NoGoal { session } => write!(f, "session {session}: the agent has no goal"),
+            Self::Thread { session, thread } => write!(f, "session {session}: no subagent thread {thread}"),
+            Self::Task { session, task } => write!(f, "session {session}: no background task {task}"),
+            Self::Goal { session } => write!(f, "session {session}: the agent has no goal"),
         }
     }
 }
@@ -2110,9 +2110,9 @@ mod tests {
     #[test]
     fn background_work_is_refused_with_what_the_core_lacks() {
         let cases = [
-            (BackgroundRefusal::NoThread { session: 9, thread: 2 }, "session 9: no subagent thread 2"),
-            (BackgroundRefusal::NoTask { session: 9, task: "b1".into() }, "session 9: no background task b1"),
-            (BackgroundRefusal::NoGoal { session: 9 }, "session 9: the agent has no goal"),
+            (BackgroundRefusal::Thread { session: 9, thread: 2 }, "session 9: no subagent thread 2"),
+            (BackgroundRefusal::Task { session: 9, task: "b1".into() }, "session 9: no background task b1"),
+            (BackgroundRefusal::Goal { session: 9 }, "session 9: the agent has no goal"),
         ];
         for (refusal, text) in cases {
             assert_eq!(refusal.to_string(), text);
