@@ -685,7 +685,8 @@ fn purpose_name(purpose: &Purpose) -> Option<&'static str> {
         | Purpose::Close
         | Purpose::Fork { .. }
         | Purpose::Archive { .. }
-        | Purpose::Rename { .. } => {
+        | Purpose::Rename { .. }
+        | Purpose::StopTask { .. } => {
             return None;
         }
     })
@@ -721,7 +722,8 @@ fn rpc_value(rpc: &Rpc) -> Value {
                 | Purpose::Close
                 | Purpose::Fork { .. }
                 | Purpose::Archive { .. }
-                | Purpose::Rename { .. } => json!([id, name]),
+                | Purpose::Rename { .. }
+                | Purpose::StopTask { .. } => json!([id, name]),
             })
         })
         .collect();

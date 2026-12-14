@@ -792,6 +792,10 @@ pub enum Command {
         conversation: String,
         title: String,
     },
+    /// `AGENT_STOP_TASK` `req`: stop background task `task` (OpenSpec
+    /// change `agents-air-background-work`, decision 8).
+    #[cfg_attr(not(test), allow(dead_code, reason = "sent by the core from task 4.3"))]
+    StopTask { req: RequestId, task: String },
 }
 
 impl Command {
@@ -941,6 +945,14 @@ pub enum Refused {
     RenameOwn,
     /// An `AGENT_ARCHIVE` or `AGENT_RENAME` while another is out.
     ListedBusy,
+    /// An `AGENT_STOP_TASK` naming a task the session doesn't hold
+    /// (`agents-air-background-work`, decision 8).
+    NoTask { task: String },
+    /// An `AGENT_STOP_TASK` of a task that had already ended, by its name.
+    TaskEnded { name: String },
+    /// An `AGENT_STOP_TASK` of a task the agent didn't mark stoppable, by
+    /// its name.
+    TaskNotStoppable { name: String },
 }
 
 impl fmt::Display for Refused {
@@ -1043,6 +1055,9 @@ impl fmt::Display for Refused {
             Self::ListedBusy => {
                 f.write_str("an earlier archive or rename of a conversation hasn't been answered yet")
             }
+            Self::NoTask { task } => write!(f, "no background task {task}"),
+            Self::TaskEnded { name } => write!(f, "\"{name}\" had already ended"),
+            Self::TaskNotStoppable { name } => write!(f, "the agent can't stop \"{name}\""),
         }
     }
 }
@@ -2174,6 +2189,7 @@ impl Step<'_> {
             Purpose::Fork { req } => self.forked(req, result),
             Purpose::Archive { req } => self.archive_answered(req, result),
             Purpose::Rename { req } => self.rename_answered(req, result),
+            Purpose::StopTask { req, name } => self.task_stopped(req, &name, result),
         }
     }
 
@@ -2214,6 +2230,7 @@ impl Step<'_> {
                 conversation,
                 title,
             } => self.rename(req, &conversation, &title),
+            Command::StopTask { req, task } => self.stop_task(req, &task),
         };
         self.out.reply = Some(reply);
     }

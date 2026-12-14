@@ -8,14 +8,18 @@
 //! with a notice. A running task of the agent's own turn (`kind: turn`)
 //! drives the agent's turn. Pure, as the rest of the reducer.
 
+use brindle_remote_protocol::RequestId;
+use brindle_remote_protocol::serde_json::Value;
 use brindle_transcript::{
     BackgroundTask, Event, MAX_PATH, NoticeLevel, NoticeWeight, TaskKind, TaskState, Thread, clean,
 };
 
-use crate::acp::forms::{Activity, ProgressForm, TaskForm};
+use crate::acp::envelope::RpcError;
+use crate::acp::forms::{Activity, ProgressForm, StopAnswer, TaskForm};
 use crate::acp::limits::{MAX_OTHER_NAME, MAX_TASK_ID, MAX_TASK_NAME, MAX_TASK_TEXT, MAX_TASKS};
 
-use super::Step;
+use super::failures::error_words;
+use super::{Managed, Moment, Refused, Settled, Step};
 use super::text::{bound, cut_at};
 
 /// A task's text as kept: cleaned and cut at `limit` bytes at a character
@@ -137,6 +141,61 @@ impl Step<'_> {
         }
     }
 
+    /// `AGENT_STOP_TASK` `req` of task `id` (decision 8): refused without
+    /// asking the agent unless it is ready and the task is held, still
+    /// live and stoppable; else the stop goes to the session the task was
+    /// published on, the conversation's own or a subagent's.
+    pub(super) fn stop_task(&mut self, req: RequestId, id: &str) -> Result<(), Refused> {
+        let root = self.readiness()?;
+        let Some(task) = self.s.transcript.tasks().iter().find(|task| task.id == id).cloned() else {
+            return Err(Refused::NoTask { task: id.to_owned() });
+        };
+        if !task.state.is_live() {
+            return Err(Refused::TaskEnded { name: task.name });
+        }
+        if !task.stoppable {
+            return Err(Refused::TaskNotStoppable { name: task.name });
+        }
+        let session = match task.thread {
+            None => root,
+            Some(thread) => {
+                let Some(session) = self
+                    .s
+                    .children
+                    .sessions
+                    .iter()
+                    .find(|(_, announced)| announced.thread == thread)
+                    .map(|(session, _)| session.clone())
+                else {
+                    return Err(Refused::NoTask { task: task.id });
+                };
+                session
+            }
+        };
+        let line = self.s.rpc.stop_task(req, &session, &task.id, &task.name);
+        self.out.stdin.extend(line);
+        // Not kept, but the id it took is (`BeforeRequest`).
+        self.mark(Moment::BeforeRequest);
+        Ok(())
+    }
+
+    /// The agent's answer to a stop of task `name` for `req`: `{stopped:
+    /// true}` is done; `{stopped: false}`, an answer Brindle can't read and
+    /// an error say the agent didn't stop it, the error in the agent's
+    /// words (B2). The task's state comes from the agent's own update.
+    pub(super) fn task_stopped(&mut self, req: RequestId, name: &str, result: Result<Value, &RpcError>) {
+        let didnt = format!("the agent didn't stop \"{name}\"");
+        let result = match result {
+            Ok(result) => match self.s.rpc.dialect().stop_task_result(&result) {
+                Ok(StopAnswer::Stopped) => Ok(Settled::Done),
+                Ok(StopAnswer::NotStopped) => Err(didnt),
+                Err(_) => Err(format!("{didnt}: its answer isn't one Brindle can read")),
+            },
+            Err(error) => Err(format!("{didnt}: {}", error_words(error))),
+        };
+        self.out.managed.push(Managed { req, result });
+    }
+
     /// Whether a new task may be kept: there is room under [`MAX_TASKS`],
     /// or the task that ended first is removed for it.
     fn room_for_a_task(&mut self) -> bool {
@@ -178,6 +237,7 @@ mod tests {
     use brindle_remote_protocol::serde_json::{Value, json};
     use brindle_transcript::{AgentTurn, Entry, ThreadId, TurnState};
 
+    use super::super::Command;
     use super::super::harness::*;
     use super::*;
 
@@ -295,6 +355,70 @@ mod tests {
             "name": "Worker", "task": "t"})));
         agent.feed(&on("c1", spawned("b1", "shell", None)));
         assert_eq!(task(&agent, "b1").thread, Some(ThreadId(1)));
+    }
+
+    fn stop(task: &str) -> Command {
+        Command::StopTask { req: 9, task: task.into() }
+    }
+
+    #[test]
+    fn a_stop_is_refused_without_asking_for_an_unknown_ended_or_unstoppable_task_or_an_agent_not_ready() {
+        let mut starting = Agent::new();
+        assert_eq!(starting.cmd(stop("b1")).reply, Some(Err(Refused::NotReady)));
+        let mut agent = Agent::ready();
+        agent.turn("go");
+        agent.feed(&update(spawned("b1", "shell", None)));
+        agent.feed(&update(json!({"sessionUpdate": "async_task_spawned", "asyncTaskId": "b2", "name": "Fixed",
+            "taskType": "shell"})));
+        agent.feed(&update(spawned("b3", "shell", None)));
+        agent.feed(&update(state("b3", "completed")));
+        let before = agent.sent_methods().len();
+        assert_eq!(agent.cmd(stop("nope")).reply, Some(Err(Refused::NoTask { task: "nope".into() })));
+        assert_eq!(agent.cmd(stop("b2")).reply, Some(Err(Refused::TaskNotStoppable { name: "Fixed".into() })));
+        assert_eq!(agent.cmd(stop("b3")).reply, Some(Err(Refused::TaskEnded { name: "task b3".into() })));
+        assert_eq!(agent.sent_methods().len(), before, "nothing asked of the agent");
+        assert_eq!(Refused::TaskEnded { name: "task b3".into() }.to_string(), "\"task b3\" had already ended");
+    }
+
+    #[test]
+    fn a_stop_goes_to_the_tasks_session_and_the_agents_answer_settles_it() {
+        let mut agent = Agent::ready();
+        agent.turn("go");
+        agent.feed(&update(spawned("b1", "shell", None)));
+        let out = agent.cmd(stop("b1"));
+        assert_eq!((out.reply, out.checkpoint), (Some(Ok(())), Some(Moment::BeforeRequest)));
+        let line = agent.last("_session/async_task/stop").clone();
+        assert_eq!(line["params"], json!({"sessionId": "s1", "asyncTaskId": "b1"}));
+        let out = agent.feed(&result(line["id"].as_u64().unwrap(), json!({"stopped": true})));
+        assert_eq!(out.managed, [Managed { req: 9, result: Ok(Settled::Done) }]);
+        assert!(out.events.is_empty(), "the state comes from the agent's own update");
+        // `{stopped: false}`, an unreadable answer, and an error.
+        let didnt = "the agent didn't stop \"task b1\"";
+        for (answer, words) in [
+            (json!({"jsonrpc": "2.0", "result": {"stopped": false}}), didnt.to_owned()),
+            (json!({"jsonrpc": "2.0", "result": {"stopped": "maybe"}}),
+                format!("{didnt}: its answer isn't one Brindle can read")),
+            (json!({"jsonrpc": "2.0", "error": {"code": -32603, "message": "boom"}}), format!("{didnt}: boom")),
+        ] {
+            agent.cmd(stop("b1"));
+            let mut answer = answer;
+            answer["id"] = agent.last("_session/async_task/stop")["id"].clone();
+            let out = agent.feed(&answer.to_string());
+            assert_eq!(out.managed, [Managed { req: 9, result: Err(words) }]);
+        }
+    }
+
+    #[test]
+    fn a_subagents_task_is_stopped_on_the_subagents_session_and_a_stop_out_is_answered_at_exit() {
+        let mut agent = Agent::ready();
+        agent.turn("go");
+        agent.feed(&on("s1", json!({"sessionUpdate": "subagent_spawned", "subagentSessionId": "c1",
+            "name": "Worker", "task": "t"})));
+        agent.feed(&on("c1", spawned("b1", "shell", None)));
+        agent.cmd(stop("b1"));
+        assert_eq!(agent.last("_session/async_task/stop")["params"]["sessionId"], json!("c1"));
+        let out = agent.exit();
+        assert_eq!(out.managed.iter().map(|m| m.req).collect::<Vec<_>>(), [9]);
     }
 
     #[test]

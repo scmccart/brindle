@@ -592,6 +592,7 @@ fn marked(input: &Input<'_>, marker: Option<&[u8]>) -> bool {
             | Command::Fork { .. }
             | Command::Archive { .. }
             | Command::Rename { .. }
+            | Command::StopTask { .. }
             | Command::Retry { .. }
             | Command::Clear
             | Command::Reply { .. },
@@ -1054,7 +1055,8 @@ impl<L: EventLoop> Core<L> {
             Command::Rewind { req, .. }
             | Command::Fork { req, .. }
             | Command::Archive { req, .. }
-            | Command::Rename { req, .. } => Some(*req),
+            | Command::Rename { req, .. }
+            | Command::StopTask { req, .. } => Some(*req),
             Command::Prompt { .. }
             | Command::Cancel
             | Command::Answer { .. }

@@ -27,7 +27,7 @@ Decision numbers are design.md's. Capture requests B1–B13 are design.md's "Cap
 - [ ] 3.6 The checkpoint (`checkpoint/state.rs`) carries children with their logs and ACP ids, the next thread id, tasks, the goal and the plan files; a clear cuts them; a continue's shown and muted replay of children (decision 14; needs B7); verify with checkpoint round trips, a core-restart test keeping a child's log, a clear test, a replay test over B7, and the limits module's largest-checkpoint test grown by four child logs at `CHILD_LOG_LIMIT`, 64 records, 32 tasks, a goal and `MAX_PLAN_FILES` plan files at their bounds, within `LARGEST_CHECKPOINT`.
 - [ ] 3.7 `acp/reduce/goal.rs`: the snapshot taken out of `session_info_update` before the rest is kept, `Event::Goal` on a change only, a snapshot older than the kept one by `updatedAt` ignored (B12), the advertised actions, `Purpose::Goal` with its refusals (decision 12; needs B9, B12); verify with reducer tests and the amended "AIR keys merge one by one" test.
 - [ ] 3.8 `reduce/plans.rs`: a `plan-mode:<call>` Markdown plan with no path takes that call's absolute `planFilePath`, the map bounded and checkpointed (decision 11); verify with a reducer test over `claude-agent-acp-0.115.1-air-plan.log`.
-- [ ] 3.9 `Purpose::StopTask`: refusals without asking the agent, the agent's answer to `OK` or `ERROR` (decision 8); verify with reducer tests for each refusal and both answers.
+- [x] 3.9 `Purpose::StopTask`: refusals without asking the agent, the agent's answer to `OK` or `ERROR` (decision 8); verify with reducer tests for each refusal and both answers.
 
 ## 4. The server's shell and the fake agent
 

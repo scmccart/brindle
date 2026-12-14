@@ -101,15 +101,22 @@ pub enum Purpose {
     /// A rename of a listed conversation, for the client's request `req`
     /// (decision 7). Never checkpointed.
     Rename { req: RequestId },
+    /// A stop of background task `name`, for the client's request `req`
+    /// (OpenSpec change `agents-air-background-work`, decision 8): the
+    /// answer's refusal names the task. Never checkpointed, as an archive
+    /// isn't: its late answer is to no request.
+    StopTask { req: RequestId, name: String },
 }
 
 impl Purpose {
-    /// The client request a rewind, fork, archive or rename answers, if
-    /// this is one with a client waiting.
+    /// The client request a rewind, fork, archive, rename or task stop
+    /// answers, if this is one with a client waiting.
     fn managed(&self) -> Option<RequestId> {
         match self {
             Self::Rewind { req, .. } => *req,
-            Self::Fork { req } | Self::Archive { req } | Self::Rename { req } => Some(*req),
+            Self::Fork { req } | Self::Archive { req } | Self::Rename { req } | Self::StopTask { req, .. } => {
+                Some(*req)
+            }
             Self::Initialize
             | Self::NewSession
             | Self::Prompt
@@ -349,7 +356,8 @@ impl Rpc {
             | Purpose::Close
             | Purpose::Fork { .. }
             | Purpose::Archive { .. }
-            | Purpose::Rename { .. } => None,
+            | Purpose::Rename { .. }
+            | Purpose::StopTask { .. } => None,
         })
     }
 
@@ -371,7 +379,8 @@ impl Rpc {
             | Purpose::Close
             | Purpose::Fork { .. }
             | Purpose::Archive { .. }
-            | Purpose::Rename { .. } => None,
+            | Purpose::Rename { .. }
+            | Purpose::StopTask { .. } => None,
         })?;
         self.outgoing.remove(&id);
         Some(req)
@@ -417,12 +426,27 @@ impl Rpc {
             .any(|purpose| matches!(purpose, Purpose::Archive { .. } | Purpose::Rename { .. }))
     }
 
-    /// Stops awaiting every rewind, fork, archive and rename out, giving
-    /// the client requests waiting on them, in id order.
+    /// Stops a background task `task`, whose name is `name`, on ACP
+    /// session `session`, the one it was published on, for the client's
+    /// request `req` (`agents-air-background-work`, decision 8).
+    pub fn stop_task(&mut self, req: RequestId, session: &str, task: &str, name: &str) -> Vec<u8> {
+        let id = self.request(Purpose::StopTask {
+            req,
+            name: name.to_owned(),
+        });
+        self.dialect.encode(Request::StopTask { id, session, task })
+    }
+
+    /// Stops awaiting every rewind, fork, archive, rename and task stop
+    /// out, giving the client requests waiting on them, in id order.
     pub fn forget_managed(&mut self) -> Vec<RequestId> {
         let mut reqs = Vec::new();
         self.outgoing.retain(|_, purpose| match purpose {
-            Purpose::Rewind { .. } | Purpose::Fork { .. } | Purpose::Archive { .. } | Purpose::Rename { .. } => {
+            Purpose::Rewind { .. }
+            | Purpose::Fork { .. }
+            | Purpose::Archive { .. }
+            | Purpose::Rename { .. }
+            | Purpose::StopTask { .. } => {
                 reqs.extend(purpose.managed());
                 false
             }
@@ -458,7 +482,8 @@ impl Rpc {
             | Purpose::Rewind { .. }
             | Purpose::Fork { .. }
             | Purpose::Archive { .. }
-            | Purpose::Rename { .. } => None,
+            | Purpose::Rename { .. }
+            | Purpose::StopTask { .. } => None,
         })
     }
 

@@ -1131,7 +1131,6 @@ pub enum Request<'a> {
     /// Stops background task `task` on ACP session `session`, the one it
     /// was published on (OpenSpec change `agents-air-background-work`,
     /// decision 8).
-    #[cfg_attr(not(test), allow(dead_code, reason = "sent by the reducer from task 3.9"))]
     StopTask {
         id: u64,
         session: &'a str,

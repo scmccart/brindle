@@ -156,7 +156,6 @@ impl Dialect {
 
     /// A background task stop's answer (OpenSpec change
     /// `agents-air-background-work`, decision 8).
-    #[allow(dead_code, reason = "read by the reducer from task 3.9")]
     pub fn stop_task_result(self, result: &Value) -> Result<StopAnswer, BadParams> {
         match self {
             Self::V1 => v1::decode::stop_task_result(result),
