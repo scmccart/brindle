@@ -1137,7 +1137,6 @@ pub enum Request<'a> {
     },
     /// Asks the agent to `action` conversation `session`'s goal
     /// (decision 12).
-    #[cfg_attr(not(test), allow(dead_code, reason = "sent by the reducer from task 3.7"))]
     Goal {
         id: u64,
         session: &'a str,

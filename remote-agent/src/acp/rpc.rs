@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use brindle_remote_protocol::RequestId;
 use brindle_remote_protocol::client::{OptionValue, Suggestions};
-use brindle_transcript::{EntryId, ThreadId};
+use brindle_transcript::{EntryId, GoalAction, ThreadId};
 
 use super::dialect::Dialect;
 use super::envelope::Id;
@@ -106,6 +106,9 @@ pub enum Purpose {
     /// answer's refusal names the task. Never checkpointed, as an archive
     /// isn't: its late answer is to no request.
     StopTask { req: RequestId, name: String },
+    /// A goal action, for the client's request `req` (decision 12). Never
+    /// checkpointed, as a task stop isn't.
+    Goal { req: RequestId, action: GoalAction },
 }
 
 impl Purpose {
@@ -114,9 +117,11 @@ impl Purpose {
     fn managed(&self) -> Option<RequestId> {
         match self {
             Self::Rewind { req, .. } => *req,
-            Self::Fork { req } | Self::Archive { req } | Self::Rename { req } | Self::StopTask { req, .. } => {
-                Some(*req)
-            }
+            Self::Fork { req }
+            | Self::Archive { req }
+            | Self::Rename { req }
+            | Self::StopTask { req, .. }
+            | Self::Goal { req, .. } => Some(*req),
             Self::Initialize
             | Self::NewSession
             | Self::Prompt
@@ -357,7 +362,8 @@ impl Rpc {
             | Purpose::Fork { .. }
             | Purpose::Archive { .. }
             | Purpose::Rename { .. }
-            | Purpose::StopTask { .. } => None,
+            | Purpose::StopTask { .. }
+            | Purpose::Goal { .. } => None,
         })
     }
 
@@ -380,7 +386,8 @@ impl Rpc {
             | Purpose::Fork { .. }
             | Purpose::Archive { .. }
             | Purpose::Rename { .. }
-            | Purpose::StopTask { .. } => None,
+            | Purpose::StopTask { .. }
+            | Purpose::Goal { .. } => None,
         })?;
         self.outgoing.remove(&id);
         Some(req)
@@ -437,8 +444,15 @@ impl Rpc {
         self.dialect.encode(Request::StopTask { id, session, task })
     }
 
-    /// Stops awaiting every rewind, fork, archive, rename and task stop
-    /// out, giving the client requests waiting on them, in id order.
+    /// Asks the agent to `action` conversation `session`'s goal, for the
+    /// client's request `req` (`agents-air-background-work`, decision 12).
+    pub fn goal(&mut self, req: RequestId, session: &str, action: GoalAction) -> Vec<u8> {
+        let id = self.request(Purpose::Goal { req, action });
+        self.dialect.encode(Request::Goal { id, session, action })
+    }
+
+    /// Stops awaiting every rewind, fork, archive, rename, task stop and
+    /// goal action out, giving the client requests waiting on them, in id order.
     pub fn forget_managed(&mut self) -> Vec<RequestId> {
         let mut reqs = Vec::new();
         self.outgoing.retain(|_, purpose| match purpose {
@@ -446,7 +460,8 @@ impl Rpc {
             | Purpose::Fork { .. }
             | Purpose::Archive { .. }
             | Purpose::Rename { .. }
-            | Purpose::StopTask { .. } => {
+            | Purpose::StopTask { .. }
+            | Purpose::Goal { .. } => {
                 reqs.extend(purpose.managed());
                 false
             }
@@ -483,7 +498,8 @@ impl Rpc {
             | Purpose::Fork { .. }
             | Purpose::Archive { .. }
             | Purpose::Rename { .. }
-            | Purpose::StopTask { .. } => None,
+            | Purpose::StopTask { .. }
+            | Purpose::Goal { .. } => None,
         })
     }
 

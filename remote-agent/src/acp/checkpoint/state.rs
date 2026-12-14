@@ -356,6 +356,11 @@ pub(super) fn write_state(
     if !session.plan_files.is_empty() {
         state.value("plan_files", &json!(session.plan_files))?;
     }
+    // The last goal snapshot's time (decision 12), left out when unset;
+    // the goal itself is the log's.
+    if let Some(updated) = session.goal_updated {
+        state.value("goal_updated", &updated.into())?;
+    }
     match body {
         Body::Log(log) => serde_json::to_writer(state.key("log")?, &log),
         Body::Events(events) => serde_json::to_writer(state.key("events")?, events),
@@ -693,7 +698,8 @@ fn purpose_name(purpose: &Purpose) -> Option<&'static str> {
         | Purpose::Fork { .. }
         | Purpose::Archive { .. }
         | Purpose::Rename { .. }
-        | Purpose::StopTask { .. } => {
+        | Purpose::StopTask { .. }
+        | Purpose::Goal { .. } => {
             return None;
         }
     })
@@ -730,7 +736,8 @@ fn rpc_value(rpc: &Rpc) -> Value {
                 | Purpose::Fork { .. }
                 | Purpose::Archive { .. }
                 | Purpose::Rename { .. }
-                | Purpose::StopTask { .. } => json!([id, name]),
+                | Purpose::StopTask { .. }
+                | Purpose::Goal { .. } => json!([id, name]),
             })
         })
         .collect();
@@ -1163,6 +1170,10 @@ pub(super) fn restore(
     let kept = restore_kept(state.get("kept"), "kept")?;
     let restoring = restore_kept(state.get("restoring"), "restoring")?;
     let plan_files = restore_plan_files(state.get("plan_files"))?;
+    let goal_updated = match state.get("goal_updated") {
+        None => None,
+        Some(updated) => Some(updated.as_u64().ok_or(Unreadable::Field { name: "goal_updated" })?),
+    };
     // Values wait to be set back only while a continue sets them back, or
     // a clear carries them (`agents-clear-rename`).
     if !restoring.is_empty()
@@ -1304,6 +1315,7 @@ pub(super) fn restore(
         children: crate::acp::reduce::Children::default(),
         task_ends: Vec::new(),
         plan_files,
+        goal_updated,
         usage,
     })
 }

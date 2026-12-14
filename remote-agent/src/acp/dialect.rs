@@ -163,7 +163,6 @@ impl Dialect {
     }
 
     /// A goal action's answer (decision 12).
-    #[allow(dead_code, reason = "read by the reducer from task 3.7")]
     pub fn goal_result(self, result: &Value) -> Result<(), BadParams> {
         match self {
             Self::V1 => v1::decode::goal_result(result),

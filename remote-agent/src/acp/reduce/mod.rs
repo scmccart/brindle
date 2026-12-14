@@ -62,7 +62,7 @@ use brindle_transcript::{
     MAX_CITATIONS, NoticeLevel, NoticeWeight, Plan, Slot, Thread, ThreadId, Transcript, TurnState,
     chunks, clean,
 };
-use brindle_transcript::{AgentTurn, HoldReason, MAX_EVENT, MessagePhase};
+use brindle_transcript::{AgentTurn, GoalAction, HoldReason, MAX_EVENT, MessagePhase};
 use brindle_transcript::form::FieldProblem;
 
 use super::air::AgentAir;
@@ -91,6 +91,7 @@ mod manage_captures;
 mod failures;
 mod files;
 mod fork;
+mod goal;
 mod info;
 mod lifecycle;
 mod list;
@@ -372,6 +373,9 @@ pub struct AgentSession {
     /// first (decision 11): a Markdown plan `plan-mode:<call>` with no
     /// path takes its call's. At most [`MAX_PLAN_FILES`](crate::acp::limits::MAX_PLAN_FILES).
     pub(super) plan_files: VecDeque<(String, String)>,
+    /// The `updatedAt` of the goal snapshot last applied, when it carried
+    /// one (decision 12): an earlier one is ignored (B12).
+    pub(super) goal_updated: Option<u64>,
     /// Whose files beside the agent the server reads (OpenSpec change
     /// `agents-usage-codex`, decision 2): from the name in each agent's
     /// `initialize` answer, read again at every start, checkpointed.
@@ -469,6 +473,7 @@ impl AgentSession {
             children: Children::default(),
             task_ends: Vec::new(),
             plan_files: VecDeque::new(),
+            goal_updated: None,
             files_source: None,
             files_home: None,
             files_omitted: BTreeMap::new(),
@@ -802,6 +807,9 @@ pub enum Command {
     /// change `agents-air-background-work`, decision 8).
     #[cfg_attr(not(test), allow(dead_code, reason = "sent by the core from task 4.3"))]
     StopTask { req: RequestId, task: String },
+    /// `AGENT_GOAL` `req`: `action` the agent's goal (decision 12).
+    #[cfg_attr(not(test), allow(dead_code, reason = "sent by the core from task 4.3"))]
+    Goal { req: RequestId, action: GoalAction },
 }
 
 impl Command {
@@ -959,6 +967,10 @@ pub enum Refused {
     /// An `AGENT_STOP_TASK` of a task the agent didn't mark stoppable, by
     /// its name.
     TaskNotStoppable { name: String },
+    /// An `AGENT_GOAL` while the agent holds no goal (decision 12).
+    NoGoal,
+    /// An `AGENT_GOAL` of an action the agent didn't advertise.
+    GoalActionNotOffered { action: GoalAction },
 }
 
 impl fmt::Display for Refused {
@@ -1064,6 +1076,10 @@ impl fmt::Display for Refused {
             Self::NoTask { task } => write!(f, "no background task {task}"),
             Self::TaskEnded { name } => write!(f, "\"{name}\" had already ended"),
             Self::TaskNotStoppable { name } => write!(f, "the agent can't stop \"{name}\""),
+            Self::NoGoal => f.write_str("the agent has no goal"),
+            Self::GoalActionNotOffered { action } => {
+                write!(f, "the agent doesn't take a goal {}", action.name())
+            }
         }
     }
 }
@@ -2196,6 +2212,7 @@ impl Step<'_> {
             Purpose::Archive { req } => self.archive_answered(req, result),
             Purpose::Rename { req } => self.rename_answered(req, result),
             Purpose::StopTask { req, name } => self.task_stopped(req, &name, result),
+            Purpose::Goal { req, action } => self.goal_answered(req, action, result),
         }
     }
 
@@ -2237,6 +2254,7 @@ impl Step<'_> {
                 title,
             } => self.rename(req, &conversation, &title),
             Command::StopTask { req, task } => self.stop_task(req, &task),
+            Command::Goal { req, action } => self.goal_action(req, action),
         };
         self.out.reply = Some(reply);
     }
@@ -3797,6 +3815,31 @@ mod tests {
             let failed = agent.entries().iter().any(|entry| matches!(entry, Entry::Failure(_)));
             assert!(!failed, "{name}");
         }
+    }
+
+    /// `agents-air-background-work` task 3.7, over captures B9 and B12:
+    /// Claude's goal is held `active` with its advertised `clear` until
+    /// `clear` sends `null`; Codex's `complete` after the resumed turn
+    /// stays, the older `active` that follows ignored, until its `null`.
+    #[test]
+    fn the_goal_captures_hold_the_goal_until_cleared_and_ignore_an_older_snapshot() {
+        use brindle_transcript::{GoalAction, GoalStatus};
+        let log = |name: &str| {
+            BACKGROUND_CAPTURES.iter().find(|(capture, _)| *capture == name).expect("a capture").1
+        };
+        let snapshot = |line: &Value| update_in(line)["_meta"]["jetbrains"]["air"]["goal"]["status"].is_string();
+        let claude = log("claude-agent-acp-0.117.1-air-goal");
+        let agent = air_replay(&upto(claude, 0, snapshot));
+        let goal = agent.s.transcript().goal().cloned().expect("Claude's goal");
+        assert_eq!((goal.status, goal.actions), (GoalStatus::Active, vec![GoalAction::Clear]));
+        assert_eq!(goal.objective, "Make notes.txt list three fruits");
+        assert_eq!(air_replay(claude).s.transcript().goal(), None);
+        let codex = log("codex-acp-2.14.0-air-goal-codex");
+        let agent = air_replay(&upto(codex, 5, snapshot));
+        let goal = agent.s.transcript().goal().cloned().expect("Codex's goal");
+        assert_eq!((goal.status, goal.tokens, goal.seconds), (GoalStatus::Complete, Some(8133), Some(24)));
+        assert_eq!(goal.actions, GoalAction::ALL);
+        assert_eq!(air_replay(codex).s.transcript().goal(), None);
     }
 
     /// `agents-air-background-work` tasks 2.2 and 2.3: an unreadable

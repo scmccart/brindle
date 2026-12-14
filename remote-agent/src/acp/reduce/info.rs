@@ -31,8 +31,7 @@ impl Step<'_> {
             replay_end,
             suggestion,
             activity,
-            // The goal is task 3.7's (`agents-air-background-work`).
-            goal: _,
+            goal,
         } = update;
         // The agent's own turn (`agents-form-elicitation`, decision 14); a
         // muted replay's statuses are the past's.
@@ -57,6 +56,9 @@ impl Step<'_> {
         let Some(current) = self.own_conversation(session) else {
             return;
         };
+        // The agent's goal (`agents-air-background-work`, decision 12),
+        // the conversation's own.
+        self.goal_snapshot(goal);
         let mut next = current.clone();
         match title {
             Patch::Keep => {}
@@ -306,17 +308,20 @@ mod tests {
     }
 
     /// `agents-air-extensions` decision 12: AIR's keys merge one by one.
+    /// Amended by `agents-air-background-work` (task 3.7): the goal is
+    /// read and taken out before the rest is kept, so a key Brindle
+    /// doesn't read stands in for it.
     #[test]
     fn jetbrains_and_its_air_namespace_merge_key_by_key() {
-        let mut kept = map(json!({"_meta": {"jetbrains": {"air": {"version": 1, "goal": "g"}, "other": 1}}}));
+        let mut kept = map(json!({"_meta": {"jetbrains": {"air": {"version": 1, "future": "g"}, "other": 1}}}));
         merge(&mut kept, map(json!({"_meta": {"jetbrains": {"air": {"version": 1, "archived": false}}}})));
         assert_eq!(
             Value::Object(kept.clone()),
-            json!({"_meta": {"jetbrains": {"air": {"version": 1, "goal": "g", "archived": false}, "other": 1}}})
+            json!({"_meta": {"jetbrains": {"air": {"version": 1, "future": "g", "archived": false}, "other": 1}}})
         );
         // An update naming only `version` changes nothing kept.
         merge(&mut kept, map(json!({"_meta": {"jetbrains": {"air": {"version": 1}}}})));
-        assert_eq!(kept["_meta"]["jetbrains"]["air"]["goal"], "g");
+        assert_eq!(kept["_meta"]["jetbrains"]["air"]["future"], "g");
         // An `air` with only its version isn't kept, nor an emptied
         // `jetbrains`, nor an emptied `_meta`.
         let mut kept = Map::new();
@@ -326,11 +331,11 @@ mod tests {
         merge(&mut kept, map(json!({"_meta": {"jetbrains": {"air": {"version": 1}}}})));
         assert_eq!(Value::Object(kept), json!({"_meta": {"x": 1}}));
         // A `jetbrains` that isn't an object replaces the kept one whole.
-        let mut kept = map(json!({"_meta": {"jetbrains": {"air": {"version": 1, "goal": "g"}}}}));
+        let mut kept = map(json!({"_meta": {"jetbrains": {"air": {"version": 1, "future": "g"}}}}));
         merge(&mut kept, map(json!({"_meta": {"jetbrains": 7}})));
         assert_eq!(kept["_meta"]["jetbrains"], json!(7));
-        merge(&mut kept, map(json!({"_meta": {"jetbrains": {"air": {"version": 1, "goal": "h"}}}})));
-        assert_eq!(kept["_meta"]["jetbrains"], json!({"air": {"version": 1, "goal": "h"}}));
+        merge(&mut kept, map(json!({"_meta": {"jetbrains": {"air": {"version": 1, "future": "h"}}}})));
+        assert_eq!(kept["_meta"]["jetbrains"], json!({"air": {"version": 1, "future": "h"}}));
     }
 
     #[test]
