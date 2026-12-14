@@ -877,7 +877,7 @@ mod tests {
             text(&rpc.initialize("0.3.0")),
             earlier.replace(
                 r#"{"auth":{"terminal":true}}"#,
-                r#"{"auth":{"terminal":true},"session":{"configOptions":{"boolean":{}},"compaction":{},"promptSuggestions":{},"cursors":{}},"plan":{},"elicitation":{"form":{}},"_meta":{"jetbrains":{"air":{"version":1,"capabilities":["diffPatch","sessionFailure","recommendedValue","loadReplayEnd","planContentDelta","sessionIndex","sessionRewind","nativeSubagentSessions","backgroundSubagents"]}}}}"#
+                r#"{"auth":{"terminal":true},"session":{"configOptions":{"boolean":{}},"compaction":{},"promptSuggestions":{},"cursors":{}},"plan":{},"elicitation":{"form":{}},"_meta":{"jetbrains":{"air":{"version":1,"capabilities":["diffPatch","sessionFailure","recommendedValue","loadReplayEnd","planContentDelta","sessionIndex","sessionRewind","asyncTasks","nativeSubagentSessions","backgroundSubagents"]}}}}"#
             )
         );
         assert_eq!(
@@ -887,7 +887,7 @@ mod tests {
              \"session\":{\"configOptions\":{\"boolean\":{}},\"compaction\":{},\"promptSuggestions\":{},\"cursors\":{}},\"plan\":{},\"elicitation\":{\"form\":{}},\
              \"_meta\":{\"jetbrains\":{\"air\":{\"version\":1,\
              \"capabilities\":[\"diffPatch\",\"sessionFailure\",\"recommendedValue\",\"loadReplayEnd\",\"planContentDelta\",\"sessionIndex\",\"sessionRewind\",\
-             \"nativeSubagentSessions\",\"backgroundSubagents\"]}}}},\
+             \"asyncTasks\",\"nativeSubagentSessions\",\"backgroundSubagents\"]}}}},\
              \"clientInfo\":{\"name\":\"brindle\",\"version\":\"1.2.3\"}}}\n"
         );
         let value: Value = serde_json::from_str(text(&Rpc::new().initialize("1.2.3"))).unwrap_or_default();

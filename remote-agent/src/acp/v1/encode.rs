@@ -41,10 +41,11 @@ use crate::acp::limits::{MAX_TERMINAL_REQUESTS, MAX_TERMINALS};
 /// (`agents-air-codex` decision 1; codex-acp's doc), and `sessionIndex`
 /// and `sessionRewind`, the agent's conversation index and its rewind
 /// (`agents-air-session-management` decision 1), and
-/// `nativeSubagentSessions` and `backgroundSubagents`, whose child
-/// sessions the core keeps as threads (`agents-air-background-work`
+/// `asyncTasks`, whose background tasks and backgrounded marker the core
+/// reads, and `nativeSubagentSessions` and `backgroundSubagents`, whose
+/// child sessions the core keeps as threads (`agents-air-background-work`
 /// decisions 1 and 3).
-pub const AIR: &str = r#""_meta":{"jetbrains":{"air":{"version":1,"capabilities":["diffPatch","sessionFailure","recommendedValue","loadReplayEnd","planContentDelta","sessionIndex","sessionRewind","nativeSubagentSessions","backgroundSubagents"]}}}"#;
+pub const AIR: &str = r#""_meta":{"jetbrains":{"air":{"version":1,"capabilities":["diffPatch","sessionFailure","recommendedValue","loadReplayEnd","planContentDelta","sessionIndex","sessionRewind","asyncTasks","nativeSubagentSessions","backgroundSubagents"]}}}"#;
 
 /// `initialize`'s `clientCapabilities.session`: boolean options
 /// (`agents-commands`), compaction and predicted prompts
@@ -978,7 +979,7 @@ mod tests {
     fn the_declaration_offers_cursors_and_declares_the_index_and_rewind() {
         assert_eq!(
             AIR,
-            r#""_meta":{"jetbrains":{"air":{"version":1,"capabilities":["diffPatch","sessionFailure","recommendedValue","loadReplayEnd","planContentDelta","sessionIndex","sessionRewind","nativeSubagentSessions","backgroundSubagents"]}}}"#
+            r#""_meta":{"jetbrains":{"air":{"version":1,"capabilities":["diffPatch","sessionFailure","recommendedValue","loadReplayEnd","planContentDelta","sessionIndex","sessionRewind","asyncTasks","nativeSubagentSessions","backgroundSubagents"]}}}"#
         );
         assert_eq!(
             SESSION,
@@ -999,9 +1000,40 @@ mod tests {
                 "planContentDelta",
                 "sessionIndex",
                 "sessionRewind",
+                "asyncTasks",
                 "nativeSubagentSessions",
                 "backgroundSubagents"
             ])
         );
+    }
+
+    /// The AIR declaration holds exactly the capabilities each change's
+    /// design decision names, no more and no fewer, so one left out of the
+    /// constant fails here: `agents-air-extensions` decision 1,
+    /// `agents-air-codex` decision 1, `agents-air-session-management`
+    /// decision 1, and `agents-air-background-work` decision 1. An agent
+    /// sends a capability's records only when the client declares it, so a
+    /// missing one is silent (without `asyncTasks`, a backgrounded command
+    /// never became a task against claude-agent-acp 0.117.1).
+    #[test]
+    fn the_declaration_holds_every_capability_the_designs_name() {
+        let designs: [(&str, &[&str]); 4] = [
+            ("agents-air-extensions", &["diffPatch", "sessionFailure", "recommendedValue", "loadReplayEnd"]),
+            ("agents-air-codex", &["planContentDelta"]),
+            ("agents-air-session-management", &["sessionIndex", "sessionRewind"]),
+            ("agents-air-background-work", &["asyncTasks", "nativeSubagentSessions", "backgroundSubagents"]),
+        ];
+        let value: serde_json::Value = serde_json::from_str(&format!("{{{AIR}}}")).unwrap_or_default();
+        let declared: Vec<&str> = value["_meta"]["jetbrains"]["air"]["capabilities"]
+            .as_array()
+            .map(|names| names.iter().filter_map(serde_json::Value::as_str).collect())
+            .unwrap_or_default();
+        for (change, names) in designs {
+            for name in names {
+                assert!(declared.contains(name), "{change} declares {name}: {declared:?}");
+            }
+        }
+        let named: Vec<&str> = designs.iter().flat_map(|(_, names)| names.iter().copied()).collect();
+        assert_eq!(declared, named, "only the designs' capabilities, in their order");
     }
 }

@@ -50,6 +50,7 @@ fn air_initialize_carries_the_declaration() {
             "planContentDelta",
             "sessionIndex",
             "sessionRewind",
+            "asyncTasks",
             "nativeSubagentSessions",
             "backgroundSubagents"
         ])

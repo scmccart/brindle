@@ -1,11 +1,11 @@
 ## MODIFIED Requirements
 
 ### Requirement: The server declares AIR and compaction
-In every agent session's `initialize`, whatever its profile, agent or settings, the server SHALL declare AIR in `clientCapabilities._meta.jetbrains.air` at `version` 1 with exactly `diffPatch`, `sessionFailure`, `recommendedValue`, `loadReplayEnd`, `asyncTasks`, `nativeSubagentSessions` and `backgroundSubagents`, and `clientCapabilities.session.compaction` and `.promptSuggestions`, but not `clientCapabilities.subagents`. The rest SHALL be as without them.
+In every agent session's `initialize`, whatever its profile, agent or settings, the server SHALL declare AIR in `clientCapabilities._meta.jetbrains.air` at `version` 1 with exactly the capabilities `diffPatch`, `sessionFailure`, `recommendedValue`, `loadReplayEnd`, `planContentDelta`, `sessionIndex`, `sessionRewind`, `asyncTasks`, `nativeSubagentSessions` and `backgroundSubagents`, and `clientCapabilities.session` `compaction`, `promptSuggestions` and `cursors`, but not `clientCapabilities.subagents`. The rest of `initialize` SHALL be as without them.
 
 #### Scenario: Initialize
 - **WHEN** a client starts an agent session running the fake ACP agent
-- **THEN** the agent receives `initialize` with `session.compaction`, `session.promptSuggestions` and `_meta.jetbrains.air` holding `version` 1 and the capabilities `diffPatch`, `sessionFailure`, `recommendedValue`, `loadReplayEnd`, `asyncTasks`, `nativeSubagentSessions` and `backgroundSubagents`, beside the capabilities it had before, and no `clientCapabilities.subagents`
+- **THEN** the agent receives `initialize` with `session.compaction`, `session.promptSuggestions`, `session.cursors` and `_meta.jetbrains.air` holding `version` 1 and the capabilities `diffPatch`, `sessionFailure`, `recommendedValue`, `loadReplayEnd`, `planContentDelta`, `sessionIndex`, `sessionRewind`, `asyncTasks`, `nativeSubagentSessions` and `backgroundSubagents`, beside the capabilities it had before, and no `clientCapabilities.subagents`
 
 #### Scenario: Every profile declares AIR
 - **WHEN** two agent sessions start with different profiles and agents
