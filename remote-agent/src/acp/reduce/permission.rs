@@ -1,7 +1,7 @@
 use brindle_remote_protocol::serde_json::Value;
 use brindle_transcript::{
     Entry, EntryId, Event, NoticeLevel, NoticeWeight, PermissionOption, PermissionOutcome, QuestionOutcome,
-    ToolKind, ToolStatus, TurnState, clean,
+    Thread, ToolKind, ToolStatus, TurnState, clean,
 };
 #[cfg(test)]
 use brindle_transcript::Transcript;
@@ -22,9 +22,9 @@ impl Step<'_> {
     /// the log has none. Its title, kind and status never change the
     /// entry, since the request's title may differ (Copilot's does), and
     /// its result and output are the update's to send.
-    fn permission_tool(&mut self, change: ToolChange) {
+    fn permission_tool(&mut self, thread: Thread, change: ToolChange) {
         let id = bound(clean(&change.call));
-        let entry = match self.tool(&id) {
+        let entry = match self.tool(thread, &id) {
             Some(entry) => entry,
             None => {
                 let title = change
@@ -37,7 +37,7 @@ impl Step<'_> {
                     .value()
                     .copied()
                     .unwrap_or(ToolStatus::Pending);
-                self.add_tool(id, title, kind, status)
+                self.add_tool(thread, id, title, kind, status)
             }
         };
         let detail = ToolDetail {
@@ -45,10 +45,11 @@ impl Step<'_> {
             outputs: Vec::new(),
             ..change.detail
         };
-        self.tool_detail(entry, detail);
+        self.tool_detail(thread, entry, detail);
     }
 
     pub(super) fn permission(&mut self, id: Id, params: Value) {
+        let thread = Thread::Main;
         let Ok(request) = self.s.rpc.dialect().permission_request(params) else {
             // Answered by its envelope id, never left waiting (decision 5).
             self.out
@@ -104,12 +105,12 @@ impl Step<'_> {
             .and_then(|call| call.title.value())
             .map(|title| bound(clean(title)));
         if let Some(change) = request.call {
-            self.permission_tool(change);
+            self.permission_tool(thread, change);
         }
         let title = call_title
             .or_else(|| {
-                let entry = self.tool(call.as_deref()?)?;
-                match self.s.transcript.entry(entry)? {
+                let entry = self.tool(thread, call.as_deref()?)?;
+                match self.entry_in(thread, entry)? {
                     Entry::Tool { title, .. } => Some(title.clone()),
                     Entry::User { .. }
                     | Entry::Agent { .. }
@@ -132,15 +133,19 @@ impl Step<'_> {
             AirRecord::Absent | AirRecord::Unread { .. } => (title, None),
         };
         let shown = !options.is_empty();
-        let entry = self.add(Entry::Permission {
-            call,
-            title,
-            description,
-            options,
-            outcome: None,
-        });
+        let entry = self.add_in(
+            thread,
+            Entry::Permission {
+                call,
+                title,
+                description,
+                options,
+                outcome: None,
+            },
+        );
         if !unknown.is_empty() {
-            self.notice(
+            self.notice_in(
+                thread,
                 NoticeLevel::Info, NoticeWeight::Detail,
                 format!(
                     "permission request {entry} also offered options of a kind Brindle doesn't know ({}), which aren't shown",
@@ -149,7 +154,8 @@ impl Step<'_> {
             );
         }
         if left_out > 0 {
-            self.notice(
+            self.notice_in(
+                thread,
                 NoticeLevel::Info, NoticeWeight::Detail,
                 format!(
                     "permission request {entry}: {left_out} of its options were left out, past {MAX_PERMISSION_OPTIONS} or with an id Brindle can't send back"

@@ -14,7 +14,7 @@ use brindle_remote_protocol::serde_json::{self, Value};
 use brindle_transcript::form::{self, PatternCheck, pattern_check};
 use brindle_transcript::{
     Choice, Entry, EntryId, Event, Field, FieldKind, Form, NoticeLevel, NoticeWeight, OtherAnswer,
-    QuestionOutcome, TurnState, clean,
+    QuestionOutcome, Thread, TurnState, clean,
 };
 #[cfg(test)]
 use brindle_transcript::Transcript;
@@ -566,7 +566,7 @@ impl Step<'_> {
             }
         };
         // The card goes beside its tool entry only when the log holds it.
-        let call = call.filter(|call| self.tool(call).is_some());
+        let call = call.filter(|call| self.tool(Thread::Main, call).is_some());
         let unchecked = unchecked_patterns(&form);
         let entry = self.add(Entry::Question {
             call,

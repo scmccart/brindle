@@ -59,7 +59,8 @@ use brindle_remote_protocol::serde_json::{Map, Value};
 use brindle_term_core::shell_integration::PathStyle;
 use brindle_transcript::{
     AgentState, Attachment, AttachmentId, Citation, Conversation, Entry, EntryId, Event, LoginMethod,
-    MAX_CITATIONS, NoticeLevel, NoticeWeight, Plan, Slot, Transcript, TurnState, chunks, clean,
+    MAX_CITATIONS, NoticeLevel, NoticeWeight, Plan, Slot, Thread, ThreadId, Transcript, TurnState,
+    chunks, clean,
 };
 use brindle_transcript::{AgentTurn, HoldReason, MAX_EVENT, MessagePhase};
 use brindle_transcript::form::FieldProblem;
@@ -70,7 +71,7 @@ use super::forms::{
     self, BackgroundKind, Content, ContentKind, NotificationKind, OptionKey, PromptSupport, Refusal,
     Request, RequestKind, Update,
 };
-use super::limits::{ENTRY_LIMIT, LOG_LIMIT, LOG_TRIM_TO, MAX_PROMPT};
+use super::limits::{CHILD_ENTRY_LIMIT, ENTRY_LIMIT, LOG_LIMIT, LOG_TRIM_TO, MAX_PROMPT};
 use super::lines::{Lines, Piece};
 use super::rpc::{Ask, Purpose, Rpc};
 use crate::agent_files::Source;
@@ -160,6 +161,25 @@ pub enum RunKind {
 pub struct Run {
     pub kind: RunKind,
     pub entry: EntryId,
+}
+
+/// One log's entry-making state, to read (OpenSpec change
+/// `agents-air-background-work`, decision 3): its transcript, its chunk
+/// run and its tool book. The main log's are the session's transcript and
+/// its agent process's run and book.
+pub(super) struct LogRef<'a> {
+    pub(super) transcript: &'a Transcript,
+    pub(super) run: Option<Run>,
+    pub(super) book: &'a ToolBook,
+}
+
+/// One log's entry-making state, to change: what the code that makes
+/// entries from chunks, tool calls, compactions and permission requests
+/// writes to, the log its thread names.
+pub(super) struct LogMut<'a> {
+    pub(super) transcript: &'a mut Transcript,
+    pub(super) run: &'a mut Option<Run>,
+    pub(super) book: &'a mut ToolBook,
 }
 
 /// A run of lines that weren't ACP messages, not yet written as a notice.
@@ -1069,6 +1089,10 @@ impl Moment {
 pub struct Output {
     /// Already applied to the session's transcript.
     pub events: Vec<Event>,
+    /// Already applied to a subagent's log, each with its thread (OpenSpec
+    /// change `agents-air-background-work`, decision 3), for the thread's
+    /// watchers.
+    pub threads: Vec<(ThreadId, Event)>,
     pub stdin: Vec<u8>,
     /// The answer to a client's command or an [`Input::Restart`]; `None`
     /// for other inputs and for a cancel, which is never refused here.
@@ -1117,13 +1141,14 @@ pub enum Settled {
 }
 
 impl Output {
-    /// This output and then `later`'s, as one: the events, stdin,
+    /// This output and then `later`'s, as one: the events, thread events, stdin,
     /// terminal operations, usage reports and managed answers appended, the later reply, wake, list answer and read (the earlier
     /// reply, list answer and read when the later has none), the
     /// checkpoint by [`Moment::wins`], and a hang-up from either.
     pub fn then(self, later: Output) -> Output {
         let Output {
             events,
+            threads,
             stdin,
             reply,
             checkpoint,
@@ -1137,6 +1162,7 @@ impl Output {
         } = later;
         let mut both = self;
         both.events.extend(events);
+        both.threads.extend(threads);
         both.stdin.extend(stdin);
         both.terminals.extend(terminals);
         both.usage.extend(usage);
@@ -1241,6 +1267,13 @@ impl Step<'_> {
     /// `acp::limits` rule one out: I1) isn't applied, and fails the
     /// session saying what it was (`agents-event-bounds` decision 4).
     fn emit(&mut self, event: Event) {
+        self.emit_in(Thread::Main, event);
+    }
+
+    /// [`Step::emit`] to the log `thread` names (OpenSpec change
+    /// `agents-air-background-work`, decision 3): a subagent's event goes
+    /// out with its thread. One for a log not kept is dropped.
+    fn emit_in(&mut self, thread: Thread, event: Event) {
         if self.fault.is_some() {
             return;
         }
@@ -1249,8 +1282,14 @@ impl Step<'_> {
             self.fault = Some(oversized(&event, len, self.event_limit));
             return;
         }
-        match self.s.transcript.apply(&event) {
-            Ok(()) => self.out.events.push(event),
+        let Some(log) = self.log_mut(thread) else {
+            return;
+        };
+        match log.transcript.apply(&event) {
+            Ok(()) => match thread {
+                Thread::Main => self.out.events.push(event),
+                Thread::Child(child) => self.out.threads.push((child, event)),
+            },
             Err(error) => self.fault = Some(error.to_string()),
         }
     }
@@ -1259,39 +1298,98 @@ impl Step<'_> {
         self.out.checkpoint = Moment::wins(self.out.checkpoint, Some(moment));
     }
 
+    // --- the logs ---------------------------------------------------------
+
+    /// The log `thread` names, to read: the main one, or a subagent's while
+    /// it is kept (`agents-air-background-work`, decision 3).
+    fn log(&self, thread: Thread) -> Option<LogRef<'_>> {
+        match thread {
+            Thread::Main => Some(LogRef {
+                transcript: &self.s.transcript,
+                run: self.s.process.run,
+                book: &self.s.process.book,
+            }),
+            Thread::Child(_) => None,
+        }
+    }
+
+    /// The log `thread` names, to change.
+    fn log_mut(&mut self, thread: Thread) -> Option<LogMut<'_>> {
+        match thread {
+            Thread::Main => Some(LogMut {
+                transcript: &mut self.s.transcript,
+                run: &mut self.s.process.run,
+                book: &mut self.s.process.book,
+            }),
+            Thread::Child(_) => None,
+        }
+    }
+
+    /// The entry `id` of `thread`'s log, when it holds it.
+    fn entry_in(&self, thread: Thread, id: EntryId) -> Option<&Entry> {
+        self.log(thread)?.transcript.entry(id)
+    }
+
+    /// The id `thread`'s log gives its next entry; the main log's for a
+    /// log not kept, whose events are dropped.
+    fn next_id_in(&self, thread: Thread) -> EntryId {
+        self.log(thread).map_or_else(|| self.s.transcript.next_id(), |log| log.transcript.next_id())
+    }
+
+    /// Sets `thread`'s chunk run.
+    fn set_run(&mut self, thread: Thread, run: Option<Run>) {
+        if let Some(log) = self.log_mut(thread) {
+            *log.run = run;
+        }
+    }
+
     /// Adds an entry that isn't text, ending the chunk run.
     fn add(&mut self, entry: Entry) -> EntryId {
-        let id = self.s.transcript.next_id();
-        self.s.process.run = None;
-        self.emit(Event::Added { id, entry });
+        self.add_in(Thread::Main, entry)
+    }
+
+    /// [`Step::add`] to `thread`'s log.
+    fn add_in(&mut self, thread: Thread, entry: Entry) -> EntryId {
+        let id = self.next_id_in(thread);
+        self.set_run(thread, None);
+        self.emit_in(thread, Event::Added { id, entry });
         id
     }
 
-    /// Streams `text` into the chunk run of `kind` (`agents-event-bounds`
-    /// decision 2, A-1): appended to the run's entry while it holds less
-    /// than [`ENTRY_LIMIT`], and continued past it in a new entry of the
-    /// same kind, cut at the last line break in the room when there is
-    /// one, else at a character boundary. With no run of `kind`, it starts
-    /// one, even for no text. So no entry outgrows a trim's low mark, and
-    /// the log stays within [`LOG_LIMIT`] however long a reply.
+    /// [`Step::text_run_in`] the main log.
+    #[cfg(test)]
+    fn text_run(&mut self, kind: RunKind, phase: Option<MessagePhase>, text: &str) {
+        self.text_run_in(Thread::Main, kind, phase, text);
+    }
+
+    /// Streams `text` into the chunk run of `kind` in `thread`'s log
+    /// (`agents-event-bounds` decision 2, A-1): appended to the run's
+    /// entry while it holds less than its log's entry limit
+    /// ([`ENTRY_LIMIT`] in the main log, `CHILD_ENTRY_LIMIT` in a
+    /// subagent's: `agents-air-background-work`, decision 4), and
+    /// continued past it in a new entry of the same kind, cut at the last
+    /// line break in the room when there is one, else at a character
+    /// boundary. With no run of `kind`, it starts one, even for no text. So
+    /// no entry outgrows a trim's low mark, and the log stays within
+    /// [`LOG_LIMIT`] however long a reply.
     ///
     /// An agent run continues only in its entry's phase: text of another
     /// phase, or none after a phase, starts a new entry in its own
     /// (`agents-air-codex`, decision 3). The phase is read from the entry
     /// in the log, so the run and the checkpoint carry none. Every other
     /// kind passes `None`.
-    fn text_run(&mut self, kind: RunKind, phase: Option<MessagePhase>, text: &str) {
+    fn text_run_in(&mut self, thread: Thread, kind: RunKind, phase: Option<MessagePhase>, text: &str) {
+        let limit = entry_limit(thread);
         let mut rest = text;
         loop {
             let open = self
-                .s
-                .process
-                .run
+                .log(thread)
+                .and_then(|log| log.run)
                 .filter(|run| run.kind == kind)
                 // A run at an entry without text (a bug) appends to it
                 // anyway, so the fold refuses it and the handling fails.
                 .and_then(|run| {
-                    let entry = self.s.transcript.entry(run.entry)?;
+                    let entry = self.entry_in(thread, run.entry)?;
                     (entry.phase() == phase).then(|| (run.entry, text_len(entry).unwrap_or(0)))
                 });
             match open {
@@ -1299,25 +1397,28 @@ impl Step<'_> {
                     if rest.is_empty() {
                         return;
                     }
-                    let (now, later) = within_room(rest, ENTRY_LIMIT.saturating_sub(held));
+                    let (now, later) = within_room(rest, limit.saturating_sub(held));
                     for piece in chunks(now).filter(|piece| !piece.is_empty()) {
-                        self.emit(Event::Appended {
-                            id: entry,
-                            text: piece.to_owned(),
-                        });
+                        self.emit_in(
+                            thread,
+                            Event::Appended {
+                                id: entry,
+                                text: piece.to_owned(),
+                            },
+                        );
                     }
                     rest = later;
                     if !rest.is_empty() {
                         // Full: the rest goes in a new entry.
-                        self.s.process.run = None;
+                        self.set_run(thread, None);
                     }
                 }
                 None => {
                     // `rest` shrinks each time round unless it is empty,
                     // when this is the last, so the loop ends whatever
                     // `emit` did.
-                    let (now, later) = within_room(rest, ENTRY_LIMIT);
-                    self.new_text_entry(kind, phase, now);
+                    let (now, later) = within_room(rest, limit);
+                    self.new_text_entry_with(thread, kind, phase, now, Vec::new());
                     rest = later;
                     if rest.is_empty() {
                         return;
@@ -1338,12 +1439,6 @@ impl Step<'_> {
         id
     }
 
-    /// A new text entry of `kind` holding `text`, an agent message's in
-    /// `phase`, split into `Appended`s, made the chunk run.
-    fn new_text_entry(&mut self, kind: RunKind, phase: Option<MessagePhase>, text: &str) {
-        self.new_text_entry_with(kind, phase, text, Vec::new());
-    }
-
     /// A prompt's user entry, with its attachments (OpenSpec change
     /// `agents-prompt-context`): one entry, since a prompt is at most
     /// [`MAX_PROMPT`], within [`ENTRY_LIMIT`]. Returns its id.
@@ -1351,20 +1446,23 @@ impl Step<'_> {
         const _: () = assert!(MAX_PROMPT <= ENTRY_LIMIT);
         let id = self.s.transcript.next_id();
         self.s.process.run = None;
-        self.new_text_entry_with(RunKind::User, None, text, attachments);
+        self.new_text_entry_with(Thread::Main, RunKind::User, None, text, attachments);
         id
     }
 
-    /// [`Step::new_text_entry`] with a user entry's attachments, which any
-    /// other kind leaves out.
+    /// A new text entry of `kind` in `thread`'s log holding `text`, an
+    /// agent message's in `phase`, split into `Appended`s, made the chunk
+    /// run; a user entry with its attachments, which any other kind leaves
+    /// out.
     fn new_text_entry_with(
         &mut self,
+        thread: Thread,
         kind: RunKind,
         phase: Option<MessagePhase>,
         text: &str,
         attachments: Vec<Attachment>,
     ) {
-        let id = self.s.transcript.next_id();
+        let id = self.next_id_in(thread);
         let mut pieces = chunks(text);
         let first = pieces.next().unwrap_or_default().to_owned();
         let entry = match kind {
@@ -1377,22 +1475,33 @@ impl Step<'_> {
             RunKind::Thought => Entry::Thought { text: first },
             RunKind::Relayed => Entry::Relayed { text: first },
         };
-        self.emit(Event::Added { id, entry });
+        self.emit_in(thread, Event::Added { id, entry });
         for piece in pieces {
-            self.emit(Event::Appended {
-                id,
-                text: piece.to_owned(),
-            });
+            self.emit_in(
+                thread,
+                Event::Appended {
+                    id,
+                    text: piece.to_owned(),
+                },
+            );
         }
-        self.s.process.run = Some(Run { kind, entry: id });
+        self.set_run(thread, Some(Run { kind, entry: id }));
     }
 
     fn notice(&mut self, level: NoticeLevel, weight: NoticeWeight, text: String) {
-        self.add(Entry::Notice {
-            level,
-            weight,
-            text: bound(text),
-        });
+        self.notice_in(Thread::Main, level, weight, text);
+    }
+
+    /// [`Step::notice`] in `thread`'s log.
+    fn notice_in(&mut self, thread: Thread, level: NoticeLevel, weight: NoticeWeight, text: String) {
+        self.add_in(
+            thread,
+            Entry::Notice {
+                level,
+                weight,
+                text: bound(text),
+            },
+        );
     }
 
     fn turn(&mut self, state: TurnState) {
@@ -1880,22 +1989,24 @@ impl Step<'_> {
                 // While a prompt Brindle sent runs, user-side text is the
                 // agent's; in a replay it is the person's (decision 1).
                 let kind = if self.relaying() { RunKind::Relayed } else { RunKind::User };
-                self.chunk(kind, None, content);
+                self.chunk(Thread::Main, kind, None, content);
                 self.identify(kind, message);
             }
             Update::AgentChunk { content, phase, message } => {
-                self.chunk(RunKind::Agent, phase, content);
+                self.chunk(Thread::Main, RunKind::Agent, phase, content);
                 self.identify(RunKind::Agent, message);
             }
             Update::ThoughtChunk { content, message } => {
-                self.chunk(RunKind::Thought, None, content);
+                self.chunk(Thread::Main, RunKind::Thought, None, content);
                 self.identify(RunKind::Thought, message);
             }
             Update::Cursor(cursor) => self.cursor(cursor),
-            Update::ToolCall(call) => self.tool_call(call),
-            Update::ToolChanged(change) => self.tool_change(change),
-            Update::Compaction(form) => self.compaction(form),
-            Update::CompactionChunk { compaction, content } => self.compaction_chunk(&compaction, content),
+            Update::ToolCall(call) => self.tool_call(Thread::Main, call),
+            Update::ToolChanged(change) => self.tool_change(Thread::Main, change),
+            Update::Compaction(form) => self.compaction(Thread::Main, form),
+            Update::CompactionChunk { compaction, content } => {
+                self.compaction_chunk(Thread::Main, &compaction, content)
+            }
             Update::Suggested { text, from } => self.suggested(text, from),
             // Said once a session per kind (`agents-air-background-work`,
             // decision 14), never a failure.
@@ -1928,38 +2039,42 @@ impl Step<'_> {
     /// text does (`agents-air-codex`, decision 3).
     fn cite(
         &mut self,
+        thread: Thread,
         phase: Option<MessagePhase>,
         uri: String,
         name: String,
         title: Option<String>,
         description: Option<String>,
     ) {
-        let open = self.s.process.run.filter(|run| run.kind == RunKind::Agent).and_then(|run| {
-            let entry = self.s.transcript.entry(run.entry)?;
+        let open = self.log(thread).and_then(|log| log.run).filter(|run| run.kind == RunKind::Agent).and_then(|run| {
+            let entry = self.entry_in(thread, run.entry)?;
             (entry.phase() == phase).then(|| (run.entry, text_len(entry).unwrap_or(0), entry.citations().len()))
         });
         let (id, at) = match open {
             Some((_, _, cited)) if cited >= MAX_CITATIONS => {
                 let words = if name.is_empty() { uri } else { name };
-                return self.text_run(RunKind::Agent, phase, &words);
+                return self.text_run_in(thread, RunKind::Agent, phase, &words);
             }
             Some((id, at, _)) => (id, at),
             None => {
-                let id = self.s.transcript.next_id();
-                self.new_text_entry(RunKind::Agent, phase, "");
+                let id = self.next_id_in(thread);
+                self.new_text_entry_with(thread, RunKind::Agent, phase, "", Vec::new());
                 (id, 0)
             }
         };
-        self.emit(Event::Cited {
-            id,
-            citation: Citation {
-                at: at as u64,
-                uri,
-                name,
-                title,
-                description,
+        self.emit_in(
+            thread,
+            Event::Cited {
+                id,
+                citation: Citation {
+                    at: at as u64,
+                    uri,
+                    name,
+                    title,
+                    description,
+                },
             },
-        });
+        );
     }
 
     /// Whether a turn Brindle sent runs on a ready session: a user chunk
@@ -1968,21 +2083,21 @@ impl Step<'_> {
         matches!(self.s.phase, Phase::Ready { .. }) && self.running()
     }
 
-    /// A chunk of `kind`, an agent message's in `phase` (`None` for every
-    /// other kind).
-    fn chunk(&mut self, kind: RunKind, phase: Option<MessagePhase>, content: Content) {
+    /// A chunk of `kind` in `thread`'s log, an agent message's in `phase`
+    /// (`None` for every other kind).
+    fn chunk(&mut self, thread: Thread, kind: RunKind, phase: Option<MessagePhase>, content: Content) {
         let text = match content {
             Content::Text(text) => clean(&text),
             Content::Other(kind) => placeholder(kind).to_owned(),
             Content::Link { uri, name, title, description } => match kind {
-                RunKind::Agent => return self.cite(phase, uri, name, title, description),
+                RunKind::Agent => return self.cite(thread, phase, uri, name, title, description),
                 RunKind::User | RunKind::Thought | RunKind::Relayed => placeholder(ContentKind::ResourceLink).to_owned(),
             },
         };
         if text.is_empty() {
             return;
         }
-        self.text_run(kind, phase, &text);
+        self.text_run_in(thread, kind, phase, &text);
     }
 
     // --- answers to the core's requests ---------------------------------
@@ -2214,6 +2329,17 @@ fn oversized(event: &Event, len: usize, limit: usize) -> String {
             format!("{article} {kind}{entry_kind} event for entry {id} {rest}")
         }
         None => format!("the session's {kind} event {rest}"),
+    }
+}
+
+/// The most text one text entry of `thread`'s log holds: [`ENTRY_LIMIT`]
+/// in the main log, [`CHILD_ENTRY_LIMIT`] in a subagent's, so a subagent
+/// log's trim reaches its mark (OpenSpec change
+/// `agents-air-background-work`, decision 4).
+fn entry_limit(thread: Thread) -> usize {
+    match thread {
+        Thread::Main => ENTRY_LIMIT,
+        Thread::Child(_) => CHILD_ENTRY_LIMIT,
     }
 }
 
@@ -5509,6 +5635,7 @@ mod tests {
             events: vec![Event::Turn {
                 state: TurnState::Working,
             }],
+            threads: vec![(ThreadId(1), Event::Turn { state: TurnState::Working })],
             stdin: b"one\n".to_vec(),
             reply: Some(Err(Refused::NotReady)),
             checkpoint: Some(Moment::BeforeRequest),
@@ -5536,6 +5663,7 @@ mod tests {
             events: vec![Event::Turn {
                 state: TurnState::Idle,
             }],
+            threads: vec![(ThreadId(2), Event::Turn { state: TurnState::Idle })],
             stdin: b"two\n".to_vec(),
             reply: Some(Ok(())),
             checkpoint: Some(Moment::Stopped),
@@ -5557,6 +5685,11 @@ mod tests {
         assert_eq!(both.read, earlier.read, "the earlier read, the later asking none");
         assert_eq!(both.usage, [limits_report("one"), limits_report("two")], "both outputs' reports, in order");
         assert_eq!(both.events.len(), 2);
+        assert_eq!(
+            both.threads.iter().map(|(thread, _)| *thread).collect::<Vec<_>>(),
+            [ThreadId(1), ThreadId(2)],
+            "both outputs' thread events, in order"
+        );
         assert_eq!(both.terminals.len(), 2, "both outputs' terminal ops, in order");
         assert_eq!(both.stdin, b"one\ntwo\n");
         assert_eq!(both.reply, Some(Ok(())));

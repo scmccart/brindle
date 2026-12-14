@@ -1264,6 +1264,10 @@ impl<L: EventLoop> Core<L> {
     ) -> Option<Result<(), Refused>> {
         let Output {
             events,
+            // A subagent's events go only to its watchers, and no client
+            // watches one until the core takes `AGENT_WATCH`
+            // (`agents-air-background-work`, task 4.2).
+            threads: _,
             stdin,
             reply,
             checkpoint,

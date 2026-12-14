@@ -3,22 +3,23 @@
 //! `agents-air-extensions`, decision 11): the first update or chunk of an
 //! id adds its entry at the stream position, found later by scanning the
 //! log from its end, as a failure is; later updates emit `Compacted`, and
-//! a summary grows by `Appended` within [`ENTRY_LIMIT`]. A summary given
+//! a summary grows by `Appended` within [`ENTRY_LIMIT`](crate::acp::limits::ENTRY_LIMIT). A summary given
 //! whole clears what was held and appends its text. Every field is cleaned
 //! and cut at [`FIELD_LIMIT`], so an `Added` or `Compacted` is within
 //! `COMPACTION_EVENT`. Pure, as the rest of the reducer.
 
 use brindle_transcript::{
-    CompactionFacts, CompactionStatus, CompactionTrigger, Entry, EntryId, Event, Transcript, chunks, clean,
+    CompactionFacts, CompactionStatus, CompactionTrigger, Entry, EntryId, Event, Thread, Transcript, chunks,
+    clean,
 };
 
 use crate::acp::air::AirRecord;
 use crate::acp::forms::{CompactionForm, Content, ContentKind, Patch};
-use crate::acp::limits::{ENTRY_LIMIT, FIELD_LIMIT};
+use crate::acp::limits::FIELD_LIMIT;
 
 use super::text::cut_at;
 use super::tools::placeholder;
-use super::{Step, within_room};
+use super::{Step, entry_limit, within_room};
 
 fn field(text: &str) -> String {
     cut_at(clean(text), FIELD_LIMIT).0
@@ -95,8 +96,8 @@ pub(super) fn find(log: &Transcript, id: &str) -> Option<EntryId> {
 }
 
 impl Step<'_> {
-    /// A `compaction_update`.
-    pub(super) fn compaction(&mut self, form: CompactionForm) {
+    /// A `compaction_update` in `thread`'s log.
+    pub(super) fn compaction(&mut self, thread: Thread, form: CompactionForm) {
         let CompactionForm {
             compaction,
             status,
@@ -111,16 +112,22 @@ impl Step<'_> {
             Patch::Clear => Some(String::new()),
             Patch::Set(content) => Some(summary_text(content)),
         };
-        let Some(id) = find(&self.s.transcript, &compaction) else {
-            let id = self.add(Entry::Compaction {
-                compaction,
-                status,
-                facts: merged_facts(&CompactionFacts::default(), facts),
-                error: patched_error(None, error),
-                summary: String::new(),
-            });
+        let Some(log) = self.log(thread) else {
+            return;
+        };
+        let Some(id) = find(log.transcript, &compaction) else {
+            let id = self.add_in(
+                thread,
+                Entry::Compaction {
+                    compaction,
+                    status,
+                    facts: merged_facts(&CompactionFacts::default(), facts),
+                    error: patched_error(None, error),
+                    summary: String::new(),
+                },
+            );
             if let Some(summary) = summary {
-                self.grow_summary(id, &summary);
+                self.grow_summary(thread, id, &summary);
             }
             return;
         };
@@ -130,7 +137,7 @@ impl Step<'_> {
             error: held_error,
             summary: held_summary,
             ..
-        }) = self.s.transcript.entry(id)
+        }) = self.entry_in(thread, id)
         else {
             return;
         };
@@ -141,49 +148,63 @@ impl Step<'_> {
         let clear_summary = replaced.is_some() && !held_summary.is_empty();
         let changed = *held_status != status || *held_facts != facts || *held_error != error;
         if changed || clear_summary {
-            self.emit(Event::Compacted {
-                id,
-                status,
-                facts,
-                error,
-                clear_summary,
-            });
+            self.emit_in(
+                thread,
+                Event::Compacted {
+                    id,
+                    status,
+                    facts,
+                    error,
+                    clear_summary,
+                },
+            );
         }
         if let Some(summary) = replaced {
-            self.grow_summary(id, &summary);
+            self.grow_summary(thread, id, &summary);
         }
     }
 
-    /// A `compaction_summary_chunk`: its text appended to the summary,
-    /// the entry added first when the id is new.
-    pub(super) fn compaction_chunk(&mut self, compaction: &str, content: Content) {
+    /// A `compaction_summary_chunk` in `thread`'s log: its text appended
+    /// to the summary, the entry added first when the id is new.
+    pub(super) fn compaction_chunk(&mut self, thread: Thread, compaction: &str, content: Content) {
         let compaction = field(compaction);
-        let id = match find(&self.s.transcript, &compaction) {
-            Some(id) => id,
-            None => self.add(Entry::Compaction {
-                compaction,
-                status: CompactionStatus::InProgress,
-                facts: CompactionFacts::default(),
-                error: None,
-                summary: String::new(),
-            }),
+        let Some(log) = self.log(thread) else {
+            return;
         };
-        self.grow_summary(id, &block_text(content));
+        let id = match find(log.transcript, &compaction) {
+            Some(id) => id,
+            None => self.add_in(
+                thread,
+                Entry::Compaction {
+                    compaction,
+                    status: CompactionStatus::InProgress,
+                    facts: CompactionFacts::default(),
+                    error: None,
+                    summary: String::new(),
+                },
+            ),
+        };
+        self.grow_summary(thread, id, &block_text(content));
     }
 
     /// Appends `text` to compaction `id`'s summary in `TEXT_CHUNK`
-    /// pieces, as much as fits within [`ENTRY_LIMIT`]; the rest is dropped.
-    fn grow_summary(&mut self, id: EntryId, text: &str) {
-        let held = match self.s.transcript.entry(id) {
+    /// pieces, as much as fits within the log's entry limit
+    /// ([`ENTRY_LIMIT`](crate::acp::limits::ENTRY_LIMIT) in the main log);
+    /// the rest is dropped.
+    fn grow_summary(&mut self, thread: Thread, id: EntryId, text: &str) {
+        let held = match self.entry_in(thread, id) {
             Some(Entry::Compaction { summary, .. }) => summary.len(),
             Some(_) | None => return,
         };
-        let (now, _) = within_room(text, ENTRY_LIMIT.saturating_sub(held));
+        let (now, _) = within_room(text, entry_limit(thread).saturating_sub(held));
         for piece in chunks(now).filter(|piece| !piece.is_empty()) {
-            self.emit(Event::Appended {
-                id,
-                text: piece.to_owned(),
-            });
+            self.emit_in(
+                thread,
+                Event::Appended {
+                    id,
+                    text: piece.to_owned(),
+                },
+            );
         }
     }
 }
