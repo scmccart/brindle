@@ -120,14 +120,19 @@ impl Step<'_> {
 
     /// Every task still running or paused is `Lost`: the agent stopped and
     /// can no longer say (decision 7).
-    #[allow(dead_code, reason = "called at the agent's exit from task 3.5")]
     pub(super) fn lose_tasks(&mut self) {
         let live: Vec<BackgroundTask> =
             self.s.transcript.tasks().iter().filter(|task| task.state.is_live()).cloned().collect();
+        // Not through `set_task`: the agent's own turn ends with its
+        // process (`end_agent_turn`), and nothing waiting is sent to it.
         for task in live {
-            self.set_task(BackgroundTask {
-                state: TaskState::Lost,
-                ..task
+            self.s.task_ends.retain(|id| *id != task.id);
+            self.s.task_ends.push(task.id.clone());
+            self.emit(Event::Task {
+                task: BackgroundTask {
+                    state: TaskState::Lost,
+                    ..task
+                },
             });
         }
     }

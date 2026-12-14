@@ -334,6 +334,49 @@ impl Step<'_> {
         }
     }
 
+    /// Answers every permission request waiting in a subagent's log
+    /// cancelled, recording it there, and sends the answers when `send`
+    /// (a cancel, or a process left running); a blocked subagent runs
+    /// again (decision 8).
+    pub(super) fn cancel_children_waiting(&mut self, send: bool) {
+        let cancelled = self.s.rpc.cancel_children();
+        let mut threads = BTreeSet::new();
+        for (thread, entry, answer) in cancelled {
+            if send {
+                self.out.stdin.extend(answer);
+            }
+            self.emit_in(
+                Thread::Child(thread),
+                Event::Answered {
+                    id: entry,
+                    outcome: brindle_transcript::PermissionOutcome::Cancelled,
+                },
+            );
+            threads.insert(thread);
+        }
+        for thread in threads {
+            self.child_unblock(thread);
+        }
+    }
+
+    /// The agent stopped (decision 4): a subagent still running ends
+    /// `Disconnected`, the draft's own value for lost observation, and a
+    /// background task still running is `Lost` (decision 7).
+    pub(super) fn disconnect_children(&mut self) {
+        let running: Vec<ThreadId> = self
+            .s
+            .transcript
+            .children()
+            .iter()
+            .filter(|child| !matches!(child.state, ChildState::Ended { .. }))
+            .map(|child| child.thread)
+            .collect();
+        for thread in running {
+            self.end_child(thread, ChildEnd::Disconnected);
+        }
+        self.lose_tasks();
+    }
+
     /// The conversation changed (a clear, a new or other session, a
     /// rewind): its subagents are done with. A running one ends
     /// `Disconnected`, every log is dropped (a request waiting in one
@@ -911,6 +954,88 @@ mod tests {
         assert!(out.events.is_empty() && out.threads.is_empty());
         agent.feed(&on("s2", spawned("c2", "Next", None)));
         assert!(agent.s.transcript.child(ThreadId(2)).is_some(), "thread ids go on");
+    }
+
+    // --- out of a turn (task 3.5) ------------------------------------------
+
+    fn child_permission(session: &str, id: u64) -> String {
+        json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission",
+            "params": {"sessionId": session, "toolCall": {"toolCallId": format!("t{id}"), "title": "Run"},
+            "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}]}})
+        .to_string()
+    }
+
+    #[test]
+    fn a_prompt_answered_while_a_subagent_runs_ends_the_turn_and_sends_the_waiting_prompt() {
+        let mut agent = Agent::ready();
+        let id = agent.turn("go");
+        agent.feed(&on("s1", spawned("c1", "Background", None)));
+        assert_eq!(agent.prompt("next").reply, Some(Ok(())));
+        agent.end(id, "end_turn");
+        assert_eq!(agent.last("session/prompt")["params"]["prompt"][0]["text"], "next");
+        assert_eq!(agent.s.transcript.child(ThreadId(1)).map(|c| c.state.clone()), Some(ChildState::Running));
+        let next = agent.prompt_id();
+        agent.end(next, "end_turn");
+        assert!(matches!(agent.turn_state(), TurnState::Ended { .. }));
+        // Its later traffic and its end are still applied.
+        let out = agent.feed(&on("c1", text("report")));
+        assert_eq!(out.threads.len(), 1);
+        agent.feed(&on("s1", state("c1", "completed")));
+        assert_eq!(
+            agent.s.transcript.child(ThreadId(1)).map(|c| c.state.clone()),
+            Some(ChildState::Ended { end: ChildEnd::Completed })
+        );
+    }
+
+    #[test]
+    fn the_agents_exit_ends_running_subagents_disconnected_and_tasks_lost() {
+        let mut agent = Agent::ready();
+        agent.turn("go");
+        agent.feed(&on("s1", spawned("c1", "Running", None)));
+        agent.feed(&on("s1", spawned("c2", "Done", None)));
+        agent.feed(&on("s1", state("c2", "completed")));
+        agent.feed(&update(json!({"sessionUpdate": "async_task_spawned", "asyncTaskId": "b1",
+            "name": "ping", "taskType": "shell"})));
+        agent.feed(&child_permission("c1", 31));
+        agent.exit();
+        let state_of = |n: u32| agent.s.transcript.child(ThreadId(n)).map(|c| c.state.clone());
+        assert_eq!(state_of(1), Some(ChildState::Ended { end: ChildEnd::Disconnected }));
+        assert_eq!(state_of(2), Some(ChildState::Ended { end: ChildEnd::Completed }));
+        assert_eq!(agent.s.transcript.tasks()[0].state, brindle_transcript::TaskState::Lost);
+        assert!(agent.s.rpc.children_waiting().is_empty());
+        assert!(child_log(&agent, 1)
+            .entries()
+            .any(|(_, entry)| matches!(entry, Entry::Permission { outcome: Some(_), .. })));
+        assert_eq!(
+            *child_log(&agent, 1).turn(),
+            TurnState::Failed { message: "the agent stopped reporting this subagent".into() }
+        );
+    }
+
+    #[test]
+    fn a_cancel_during_a_turn_answers_the_subagents_requests_and_with_no_turn_sends_nothing() {
+        let mut agent = Agent::ready();
+        let id = agent.turn("go");
+        agent.feed(&on("s1", spawned("c1", "Asker", None)));
+        agent.feed(&child_permission("c1", 41));
+        let out = agent.cmd(Command::Cancel);
+        let lines: Vec<Value> = out
+            .stdin
+            .split(|b| *b == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| serde_json::from_slice(line).expect("a line"))
+            .collect();
+        assert!(lines.iter().any(|line| line["method"] == "session/cancel"));
+        assert!(lines
+            .iter()
+            .any(|line| line["id"] == json!(41) && line["result"]["outcome"]["outcome"] == "cancelled"));
+        assert_eq!(agent.s.transcript.child(ThreadId(1)).map(|c| c.state.clone()), Some(ChildState::Running));
+        agent.end(id, "cancelled");
+        // No turn: a cancel sends nothing, whatever runs in the background.
+        agent.feed(&child_permission("c1", 42));
+        let out = agent.cmd(Command::Cancel);
+        assert!(out.stdin.is_empty(), "{:?}", String::from_utf8_lossy(&out.stdin));
+        assert_eq!(agent.s.rpc.child_waiting(ThreadId(1)).count(), 1);
     }
 
     // --- bounds (task 3.3) -------------------------------------------------

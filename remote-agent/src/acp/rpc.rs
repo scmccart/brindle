@@ -640,6 +640,20 @@ impl Rpc {
         Some(self.dialect.encode(Request::PermissionAnswer { id: &id, option }))
     }
 
+    /// Every permission request waiting in a subagent's log, answered
+    /// cancelled: its thread and entry, and the answer's bytes. A cancel
+    /// during a turn and the agent's end both take them
+    /// (`agents-air-background-work`, decision 8).
+    pub fn cancel_children(&mut self) -> Vec<(ThreadId, EntryId, Vec<u8>)> {
+        let held = std::mem::take(&mut self.children);
+        held.into_iter()
+            .map(|((thread, entry), id)| {
+                let answer = self.dialect.encode(Request::PermissionAnswer { id: &id, option: None });
+                (thread, entry, answer)
+            })
+            .collect()
+    }
+
     /// The agent's `$/cancel_request` for a permission request waiting in
     /// a subagent's log: its thread and entry, and its cancelled answer's
     /// bytes; `None` when none has that id.

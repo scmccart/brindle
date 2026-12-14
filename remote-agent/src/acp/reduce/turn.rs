@@ -275,6 +275,10 @@ impl Step<'_> {
             self.out.stdin.extend(cancelled.answer);
             let _moment = self.record_cancelled(cancelled.entry, cancelled.ask, QuestionOutcome::Cancelled);
         }
+        // The cancel reaches the running subagents too (B8): their
+        // requests are answered as the turn's are (`agents-air-background-work`,
+        // decision 8).
+        self.cancel_children_waiting(true);
         if own {
             self.agent_turn(AgentTurn::Stopping);
         }

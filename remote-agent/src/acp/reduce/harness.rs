@@ -121,7 +121,9 @@ impl Agent {
             Phase::Restarting { .. } | Phase::Refused | Phase::Broken | Phase::Exited | Phase::Lost
         ) {
             assert!(
-                self.s.rpc.waiting().is_empty() && self.s.rpc.listing().is_none(),
+                self.s.rpc.waiting().is_empty()
+                    && self.s.rpc.children_waiting().is_empty()
+                    && self.s.rpc.listing().is_none(),
                 "a process the session is done with has requests out: {:?}",
                 self.s.rpc
             );

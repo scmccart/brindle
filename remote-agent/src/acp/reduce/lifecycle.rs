@@ -537,6 +537,13 @@ impl Step<'_> {
                 Closing::LeftRunning => self.out.stdin.extend(cancelled.answer),
             }
         }
+        // So do its subagents' requests, its subagents and its tasks
+        // (`agents-air-background-work`, decisions 4, 7 and 8).
+        self.cancel_children_waiting(match closing {
+            Closing::Gone => false,
+            Closing::LeftRunning => true,
+        });
+        self.disconnect_children();
         // Its own turn ends with it (`agents-form-elicitation`, decision
         // 14).
         self.end_agent_turn();
