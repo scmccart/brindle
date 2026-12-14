@@ -378,6 +378,12 @@ The numbers were checked against `main` at `95f078ad` (2026-12-13) and are uncha
 - **The rewind confirmation's AGENT** is the zone's agent label (`ChatModel::agent_label`), the name its messages show.
 - **`Agent::list_scoped(cursor, archived, purpose)`** lists either scope; `Agent::list` is its active-scope form. More… on the archived stage lists the archived scope's next page.
 
+*Chosen in implementation (tasks 6.5–7.3), the e2e cases and the docs:*
+- **The debug hooks already press the secondary button** (`--right-click`, `Run::right_click_element`), so `agent-conversations-archive-rename` opens the row menu both ways, shift-F10 first and `--right-click @palette-row:0` second; no hook was added.
+- **A fork's zone loads the fork** (`session/load`, its replay shown), as any new zone continuing a listed conversation does, so the cases' second agent run expects `session/load`, and so does the archived row the `-r` chooser opens.
+- **The archive and archived cases run on a `-r` launch's chooser**, one agent process, and list in the suite's own directory, which a launch with no `-d` lists in and the palette filters the rows by.
+- **Task 7.3's note** went into `agents-acp-v2`'s proposal (its item 7, "The follow-ups' v2 halves"), since that change has no design yet. `openspec validate agents-acp-v2 --strict` fails as on main, for its missing deltas (a proposal-only change), with nothing new from the note.
+
 **A Brindle crash** re-attaches and gets the points and the cut in the page. A fork question that was open is lost, and the fork is under Agent Conversations….
 
 **An upgrade** moves the log and the checkpoint as today. An unreleased checkpoint format has no older reader to keep (the user's rule for unshipped formats).
