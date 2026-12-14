@@ -23,7 +23,7 @@
 
 use gpui::{
     AnyElement, App, Div, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Rems, RenderOnce,
-    SharedString, Styled, TextRun, Window, div, font, px, rems,
+    SharedString, Styled, TextRun, Window, div, font, prelude::FluentBuilder as _, px, rems,
 };
 
 use crate::components::tabs::one_line;
@@ -61,23 +61,40 @@ pub struct Badge {
     content: BadgeContent,
     color: Option<Hsla>,
     tooltip: Option<SharedString>,
+    /// The reference's destructive variant, in the tokens' colours.
+    destructive: bool,
 }
 
 impl Badge {
     /// A badge reading `label`, its text and border in `color`.
     pub fn new(label: impl Into<SharedString>, color: impl Into<Hsla>) -> Self {
-        Self { content: BadgeContent::Label(label.into()), color: Some(color.into()), tooltip: None }
+        Self { content: BadgeContent::Label(label.into()), color: Some(color.into()), tooltip: None, destructive: false }
     }
 
     /// shadcn's outline badge reading `label`: its border in the tokens'
     /// `border`, its text in their `foreground`.
     pub fn outline(label: impl Into<SharedString>) -> Self {
-        Self { content: BadgeContent::Label(label.into()), color: None, tooltip: None }
+        Self { content: BadgeContent::Label(label.into()), color: None, tooltip: None, destructive: false }
+    }
+
+    /// shadcn's destructive badge reading `label` (Vega's
+    /// `cn-badge-variant-destructive`: `bg-destructive/10`, the tokens'
+    /// `destructive_tint`, and `text-destructive`, its border transparent),
+    /// the outline badge's size (OpenSpec change
+    /// `agents-air-background-work`, a subagent's breadcrumb item that
+    /// waits).
+    pub fn destructive(label: impl Into<SharedString>) -> Self {
+        Self { content: BadgeContent::Label(label.into()), color: None, tooltip: None, destructive: true }
     }
 
     /// A badge that is `icon` alone, drawn in `color`.
     pub fn icon(icon: Icon, color: impl Into<Hsla>) -> Self {
-        Self { content: BadgeContent::Icon(icon), color: Some(color.into()), tooltip: None }
+        Self { content: BadgeContent::Icon(icon), color: Some(color.into()), tooltip: None, destructive: false }
+    }
+
+    /// Whether it is the reference's destructive badge.
+    pub fn is_destructive(&self) -> bool {
+        self.destructive
     }
 
     /// A tooltip shown while the pointer rests on the badge.
@@ -103,9 +120,14 @@ impl Badge {
     /// an ellipsis) after the title beside it has given way, and an icon
     /// badge keeps its size.
     pub(crate) fn element(self, cx: &App) -> AnyElement {
-        let Self { content, color, tooltip } = self;
+        let Self { content, color, tooltip, destructive } = self;
         let t = cx.ui_theme();
-        let (border, text) = color.map_or((t.border, t.foreground), |color| (color, color));
+        let (border, text) = match (color, destructive) {
+            (_, true) => (gpui::transparent_black(), t.destructive),
+            (Some(color), false) => (color, color),
+            (None, false) => (t.border, t.foreground),
+        };
+        let background = destructive.then_some(t.destructive_tint);
         let element = match content {
             BadgeContent::Label(label) => {
                 let mut element = div();
@@ -120,6 +142,7 @@ impl Badge {
                     Some(_) => element.px(rems(0.375)).py(px(1.)).rounded(t.radius_md()),
                 };
                 element
+                    .when_some(background, |element, background| element.bg(background))
                     .border_1()
                     .border_color(border)
                     .text_color(text)
@@ -240,5 +263,9 @@ mod tests {
         let outline = Badge::outline("No current profile");
         assert_eq!((outline.content(), outline.color()), (&BadgeContent::Label("No current profile".into()), None));
         assert_eq!(warning.tooltip_text().map(|text| text.as_ref()), Some("Running as root"));
+        // The destructive badge takes the tokens' too.
+        let waiting = Badge::destructive("waiting");
+        assert_eq!((waiting.content(), waiting.color()), (&BadgeContent::Label("waiting".into()), None));
+        assert!(waiting.is_destructive() && !outline.is_destructive());
     }
 }

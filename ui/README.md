@@ -197,7 +197,10 @@ rule, not a convenience.
       badge (Vega's `h-5 px-2 py-0.5 rounded-4xl`, a pill) in the tokens'
       colours (`border-border text-foreground`), and a
       badge is an element of its own where no trigger or header places it
-      (a table cell).
+      (a table cell). `Badge::destructive(label)` is the reference's
+      destructive badge (Vega's `bg-destructive/10 text-destructive`, the
+      tokens' `destructive_tint` behind, the outline badge's pill), as a
+      breadcrumb item that waits shows it (G26).
     - `Separator` (`Separator::horizontal()` / `vertical()`): a one-pixel
       rule in the border colour that takes no focus and no pointer events.
     - `Kbd` (`Kbd::new("ctrl-shift-t")`): keycaps from a keymap string, one
@@ -520,7 +523,10 @@ rule, not a convenience.
     pending and cancelled at pending's strength), a shape of its own for
     each status, a cancelled step's text struck through and a
     `.high(true)` step's `arrow-up` as its description (both Brindle
-    additions, G14). Nothing in it takes focus.
+    additions, G14). Nothing in it takes focus. An agent zone draws its
+    goal first in the plans area as the pattern's line alone (lucide
+    `target`, `Goal: OBJECTIVE`, no content and no buttons; a Brindle
+    addition, G25), composed in the app from `TraceLine`.
   - `Diff` (`components/diff.rs`): one file's change as a `CodeBlock` at
     the `sm` size, its lines the owner's `CodeLine`s (`CodeLineVariant`,
     one number, text, `hunk_start`): `.header(op, path, from)` gives the
@@ -582,7 +588,9 @@ rule, not a convenience.
     `size-3.5` drawn by the list between each pair. Its gap is `gap-1.5`
     at every width, a press has no `href`, and an item's text truncates
     rather than wrapping (see the deviations). The
-    owner composes a tooltip around it. No focus.
+    owner composes a tooltip around it. `Breadcrumb::badge(item, badge)`
+    puts a `Badge` after an item's text (G26, a Brindle addition). No
+    focus.
   - `Spinner` (`components/spinner.rs`, shadcn's Spinner): a small spinner, lucide
     `loader-circle` turned a twelfth of a turn per `step` (of
     `SPINNER_STEPS`), at `rems(0.5)` by default. It asks for no animation
@@ -689,7 +697,10 @@ rule, not a convenience.
     `font-mono` title for a path or a command in `trace-sheet`), an
     optional description, the owner's content, which scrolls within (or,
     `.scrolls_itself()`, fills the body and scrolls itself: a
-    `MessageScroller` with its scrollbar, `agents-ui-reference-gaps`), and
+    `MessageScroller` with its scrollbar, `agents-ui-reference-gaps`), the
+    reference's `SheetFooter` when given (`.footer(SheetFooter::new()…)`:
+    `mt-auto flex flex-col gap-2 p-4` below the content, which then drops
+    its `pb-4`; a task's `Stop`, `agents-air-background-work`), and
     a ghost `IconSm` close button. Escape (`Dismiss` in the `UiSheet`
     context), the close button and a press on the overlay ask the owner
     through `.on_close`; the owner keeps Tab among the sheet's stops and
@@ -1383,8 +1394,9 @@ forces it), an *approved gap* (naming the change and gap id), or a
   (`agents-zone-breadcrumb`, approved by the user 2026-12-08): shadcn and
   AI Elements have no slot above the prompt input's group, so an agent
   zone's dock holds a row of its own there, with nothing but the dock's
-  spacing, a `Breadcrumb` of the zone's directory at its start and its end
-  left free (for the background-work list of subagents).
+  spacing, a `Breadcrumb` of the zone's directory at its start and, while
+  the session has background work, the background-work `DropdownMenu` at
+  its end (`agents-air-background-work`).
 - **G27, a choice list with a preview** (`agents-form-elicitation`,
   approved by the user 2026-12-12): shadcn has no choice list with a
   preview, so `ChoicePreview` lays the list and a `Card` holding the
@@ -1413,6 +1425,20 @@ forces it), an *approved gap* (naming the change and gap id), or a
   on one, so a conversations-palette row's per-row actions (Rename… and
   Archive, Unarchive on the archived stage) are a Context Menu on the row,
   opened by a right press or shift-F10 (`Command::set_item_menus`).
+- **G25, the agent's goal as a plan line** (`agents-air-background-work`,
+  approved by the user 2026-12-13): no AI Elements pattern shows a
+  standing objective, so an agent zone draws its session's goal as the
+  Plan pattern's line (a `TraceLine`), first in the plans area: lucide
+  `target` in place of `route`, the title `Goal: OBJECTIVE`, the status
+  and the agent's tokens and time when it sends them as the description
+  (`active · 6149 tokens · 17s`), running while active; no content when
+  open and no buttons (the palette holds the controls). Composed in the
+  app (`src/agent/view.rs`), so no component changes.
+- **G26, attention on a breadcrumb item** (`agents-air-background-work`,
+  approved by the user 2026-12-13): shadcn's Breadcrumb has no badge, so
+  an item whose conversation waits for an answer and isn't shown carries a
+  destructive `Badge` reading `waiting` after its text
+  (`Breadcrumb::badge`).
 
 *Defects* (to be fixed by `agents-ui-ai-elements`, its task named):
 
@@ -1565,6 +1591,9 @@ the additions listed for it.
   highlights the item. A list without item menus ignores all three (a
   conversations-palette row's Rename… and Archive,
   `agents-air-session-management`).
+- `Breadcrumb::badge` (G26): a `Badge` after an item's text, inside the
+  item (a destructive `waiting` on the trail's conversation that waits,
+  `agents-air-background-work`).
 
 ## Accessibility
 
