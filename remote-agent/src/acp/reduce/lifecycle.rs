@@ -16,6 +16,7 @@ use super::clear::{self, Clearing, Via};
 use super::list::MAX_LISTED_ID;
 use super::login::{AfterLogin, Login};
 use super::options::Compare;
+use super::restore::{KeptValue, brought_refusal};
 use super::text::{agent_name, bound};
 use super::{Moment, Process, Refused, Step, muted_notice};
 
@@ -786,38 +787,50 @@ impl Step<'_> {
         &mut self,
         conversation: Option<String>,
         suggestions: Suggestions,
+        kept: Vec<KeptValue>,
     ) -> Result<(), Refused> {
         let Phase::Choosing { greeting } = &self.s.phase else {
             return Err(Refused::NotChoosing);
         };
         let greeting = greeting.clone();
         // A refused choice changes nothing; an accepted one starts as it
-        // says (`agents-air-extensions`, decision 8).
-        let accepted = conversation.as_ref().is_none_or(|id| id.len() <= MAX_LISTED_ID);
-        if accepted {
-            self.s.suggestions = suggestions;
+        // says (`agents-air-extensions`, decision 8), with the values it
+        // brings (`agents-option-restore-fresh`, decisions 4 and 7).
+        if let Some(id) = conversation.as_ref().filter(|id| id.len() > MAX_LISTED_ID) {
+            return Err(Refused::TooLongToList {
+                what: "conversation id",
+                len: id.len(),
+            });
         }
+        if !kept.is_empty() && conversation.is_none() {
+            return Err(Refused::KeptWithoutConversation);
+        }
+        if let Some(why) = brought_refusal(&kept) {
+            return Err(Refused::KeptTooLarge { why });
+        }
+        self.s.suggestions = suggestions;
         let start = match conversation {
-            Some(id) if id.len() > MAX_LISTED_ID => {
-                return Err(Refused::TooLongToList {
-                    what: "conversation id",
-                    len: id.len(),
-                });
+            Some(id) => {
+                // Bringing nothing leaves what the session kept.
+                if !kept.is_empty() {
+                    self.s.brought = Some(id.clone());
+                    self.s.kept = kept;
+                }
+                Start::Continue {
+                    conversation: Conversation {
+                        id,
+                        cwd: self.s.cwd.clone(),
+                        continuation: greeting.continuation,
+                        title: None,
+                        usage: None,
+                        retitle: false,
+                        fork: false,
+                        details: Box::default(),
+                    },
+                    log: Log::Fresh,
+                    origin: ContinueOrigin::Chosen,
+                }
             }
-            Some(id) => Start::Continue {
-                conversation: Conversation {
-                    id,
-                    cwd: self.s.cwd.clone(),
-                    continuation: greeting.continuation,
-                    title: None,
-                    usage: None,
-                    retitle: false,
-                    fork: false,
-                    details: Box::default(),
-                },
-                log: Log::Fresh,
-                origin: ContinueOrigin::Chosen,
-            },
             None => Start::New,
         };
         self.start(start, greeting);
@@ -1023,6 +1036,7 @@ impl Step<'_> {
                 // The kept values are the new conversation's from here on.
                 self.s.kept.clear();
                 self.s.restoring.clear();
+                self.s.brought = None;
                 false
             }
             Opened::Continued => {
@@ -1099,6 +1113,10 @@ impl Step<'_> {
     /// goes out now, as one queued during a turn goes out when it ends. A
     /// held prompt stays held.
     pub(super) fn become_ready(&mut self, session: String, greeting: Greeting) {
+        // Brought values are set back or said by now, and the kept values
+        // are the conversation's as this session takes it
+        // (`agents-option-restore-fresh`, decision 4).
+        self.s.brought = None;
         self.s.phase = Phase::Ready { session };
         self.agent(AgentState::Ready {
             name: greeting.name,

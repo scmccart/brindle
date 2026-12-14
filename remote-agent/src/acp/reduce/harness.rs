@@ -714,9 +714,15 @@ impl Agent {
     }
 
     pub(super) fn choose(&mut self, conversation: Option<&str>) -> Output {
+        self.choose_bringing(conversation, Vec::new())
+    }
+
+    /// [`Self::choose`], bringing `kept` (`agents-option-restore-fresh`).
+    pub(super) fn choose_bringing(&mut self, conversation: Option<&str>, kept: Vec<KeptValue>) -> Output {
         self.cmd(Command::Choose {
             conversation: conversation.map(str::to_owned),
             suggestions: Suggestions::On,
+            kept,
         })
     }
 

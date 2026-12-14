@@ -122,7 +122,7 @@ pub(in crate::acp) use cursors::{Anchors, bound as anchor_bound, weight as ancho
 #[cfg(test)]
 pub(in crate::acp) use rewind::REWIND_LOST;
 pub use lifecycle::{Applied, ContinueOrigin, Greeting, Log, Phase, Replay, ReplayEnd, Start};
-pub use restore::KeptValue;
+pub use restore::{KeptValue, brought_refusal, kept_from_value, kept_to_value};
 pub use list::ListAnswer;
 pub use login::{AfterLogin, Login};
 pub use terminals::{COMMAND_COLS, COMMAND_ROWS, CommandEvent, TerminalOp};
@@ -344,6 +344,13 @@ pub struct AgentSession {
     /// filled at the continue's answer, emptied as each is set back or
     /// said, and when the agent stops.
     pub(super) restoring: Vec<KeptValue>,
+    /// The conversation whose [`Self::kept`] values a client brought to
+    /// this session (OpenSpec change `agents-option-restore-fresh`,
+    /// decision 4): a continue answered in it sets them back, each said as
+    /// the client's. Set only with values, by `SPAWN_AGENT`'s conversation
+    /// or an `AGENT_CHOOSE`, and cleared once the agent is first ready or
+    /// a new conversation opens. Checkpointed while set.
+    pub(super) brought: Option<String>,
     /// The terminals the agent is offered and created (OpenSpec change
     /// `agents-client-terminals`).
     pub(super) terminals: Terminals,
@@ -466,6 +473,7 @@ impl AgentSession {
             starting: Vec::new(),
             kept: Vec::new(),
             restoring: Vec::new(),
+            brought: None,
             terminals: Terminals::default(),
             dismissed: BTreeMap::new(),
             unplaced: BTreeSet::new(),
@@ -514,6 +522,15 @@ impl AgentSession {
     /// conversation (`SPAWN_AGENT`'s `options`).
     pub fn with_starting(self, starting: Vec<StartingOption>) -> Self {
         Self { starting, ..self }
+    }
+
+    /// This session with the values `kept` a client brought for the
+    /// conversation `conversation` it continues (`SPAWN_AGENT`'s
+    /// `conversation.kept`; OpenSpec change `agents-option-restore-fresh`,
+    /// decision 4), set back once the agent answers the continue.
+    pub fn bringing(self, conversation: &str, kept: Vec<KeptValue>) -> Self {
+        let brought = (!kept.is_empty()).then(|| conversation.to_owned());
+        Self { kept, brought, ..self }
     }
 
     /// Whether the agent's predicted next prompt is asked for and kept
@@ -770,10 +787,13 @@ pub enum Command {
     },
     /// `AGENT_CHOOSE`: continue `conversation` in the session's directory,
     /// or start a new one with none; `suggestions` as the choice says
-    /// (OpenSpec change `agents-air-extensions`, decision 8).
+    /// (OpenSpec change `agents-air-extensions`, decision 8); `kept` the
+    /// values the client brought for the conversation (OpenSpec change
+    /// `agents-option-restore-fresh`, decision 4).
     Choose {
         conversation: Option<String>,
         suggestions: Suggestions,
+        kept: Vec<KeptValue>,
     },
     /// `AGENT_SET_OPTION`: set the session option `option` to `value`
     /// (OpenSpec change `agents-commands`, decision 4).
@@ -901,6 +921,12 @@ pub enum Refused {
     /// An `AGENT_LIST` or `AGENT_CHOOSE` naming a cursor or conversation
     /// past its bound, in bytes.
     TooLongToList { what: &'static str, len: usize },
+    /// An `AGENT_CHOOSE` bringing values past the protocol's bounds, as
+    /// `why` says ([`brought_refusal`]; OpenSpec change
+    /// `agents-option-restore-fresh`, decision 7).
+    KeptTooLarge { why: &'static str },
+    /// An `AGENT_CHOOSE` bringing values with no conversation to continue.
+    KeptWithoutConversation,
     /// An `AGENT_SET_OPTION` naming no option the agent offers.
     NoSuchSessionOption { id: String },
     /// An `AGENT_SET_OPTION` with a choice the option doesn't list, or the
@@ -1038,6 +1064,10 @@ impl fmt::Display for Refused {
             Self::NotOffered => f.write_str(brindle_remote_protocol::client::LIST_NOT_OFFERED),
             Self::ListBusy => f.write_str("a list of conversations is already being answered"),
             Self::TooLongToList { what, len } => write!(f, "the {what} is {len} bytes, over the limit"),
+            Self::KeptTooLarge { why } => f.write_str(why),
+            Self::KeptWithoutConversation => {
+                f.write_str("values belong to a continued conversation, and a new one was chosen")
+            }
             Self::NoSuchSessionOption { id } => write!(f, "the agent offers no option {id:?}"),
             Self::ChoiceNotOffered { id, value } => {
                 write!(f, "option {id:?} offers no choice {value:?}")
@@ -2255,7 +2285,8 @@ impl Step<'_> {
             Command::Choose {
                 conversation,
                 suggestions,
-            } => self.choose_conversation(conversation, suggestions),
+                kept,
+            } => self.choose_conversation(conversation, suggestions, kept),
             Command::SetOption { option, value } => self.set_option(option, value),
             Command::SetTitle { title } => self.set_title(&title),
             Command::DismissPlan { plan } => self.dismiss_plan(plan),

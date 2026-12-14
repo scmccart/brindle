@@ -118,6 +118,16 @@ pub struct AgentChoose { …, #[serde(default, skip_serializing_if = "Vec::is_em
 
 No new part and no gap to approve.
 
+## Chosen in implementation
+
+Small choices the design left open, made while applying it:
+
+- **One bound check:** `acp/reduce/restore.rs`'s `brought_refusal(kept) -> Option<&'static str>` (pure) holds decision 7's bounds; `policy::agent_spawn_refusal` (after the command) and `choose_conversation` both call it, so the spawn's and the choice's texts are one: `a conversation brings at most 32 values`, `a brought value needs an option id`, `a brought value's option id or value is over 1 KiB`, `a brought value's name is over 256 bytes`, and `a brought value holds a control character`.
+- **The choice's refusals:** `Refused::KeptTooLarge { why }` carries that text, rather than decision 7's `{ what, len }`, since an empty id or a control character has no length to name; `Refused::KeptWithoutConversation` reads `values belong to a continued conversation, and a new one was chosen`. An over-long conversation id is refused first, as before.
+- **A choice bringing nothing** leaves the session's `kept` as it was (rather than emptying it), so it can't drop values the server took for the same conversation.
+- **Where `brought` is cleared:** in `become_ready` (the one door to ready, so after the set-backs are said) and when a new conversation opens; an agent that exits mid-restore keeps it, and the next continue's notices still say the values are Brindle's.
+- **The session's builder:** `AgentSession::bringing(conversation, kept)`, which `Agent::continuing` calls with `SPAWN_AGENT`'s `conversation.kept`.
+
 ## Risks / Trade-offs
 
 - [A stale record overrides newer values set elsewhere] → decision 5: each set-back is said, and the person changes it back.
