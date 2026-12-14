@@ -207,9 +207,7 @@ impl<L: EventLoop> Core<L> {
                 find_dirs: policy::offers_dir_lookup(protocol),
                 clear: policy::offers_clear(protocol),
                 usage: policy::offers_usage(protocol, self.usage.keeps()),
-                // Set by `agents-air-session-management`'s task 4.1, with
-                // the handlers.
-                manage: false,
+                manage: policy::offers_manage(protocol),
             }),
         );
         let ClientOptions {
@@ -425,17 +423,18 @@ impl<L: EventLoop> Core<L> {
                 let answer = self.usage.answer(usage.req, usage.since);
                 self.send_client(client, answer);
             }
-            // Managing conversations (`agents-air-session-management`): until
-            // their handlers land (its task 4.1) the core leaves `manage` out
-            // of `WELCOME`, so a client doesn't send these, and one that does
-            // is refused.
-            ToCore::AgentRewind(client::AgentRewind { req, session, .. })
-            | ToCore::AgentFork(client::AgentFork { req, session, .. })
-            | ToCore::AgentArchive(client::AgentArchive { req, session, .. })
-            | ToCore::AgentRename(client::AgentRename { req, session, .. }) => self.send_client(
-                client,
-                error(Some(req), Some(session), "this terminal server doesn't manage conversations"),
-            ),
+            // Managing conversations (`agents-air-session-management`),
+            // answered once the agent answers, on this connection.
+            ToCore::AgentRewind(rewind) => {
+                self.client_agent_command(client, AgentCommand::rewind(rewind))
+            }
+            ToCore::AgentFork(fork) => self.client_agent_command(client, AgentCommand::fork(fork)),
+            ToCore::AgentArchive(archive) => {
+                self.client_agent_command(client, AgentCommand::archive(archive))
+            }
+            ToCore::AgentRename(rename) => {
+                self.client_agent_command(client, AgentCommand::rename(rename))
+            }
         }
     }
 

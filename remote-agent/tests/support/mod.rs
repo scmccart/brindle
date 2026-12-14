@@ -1034,6 +1034,11 @@ impl TestClient {
         self.welcome.as_ref().expect("WELCOME").pid
     }
 
+    /// The core's `WELCOME`.
+    pub fn welcome(&self) -> &client::Welcome {
+        self.welcome.as_ref().expect("WELCOME")
+    }
+
     pub fn send(&mut self, message: client::ToCore) {
         self.send_frame(&message.encode().unwrap());
     }
@@ -1200,6 +1205,7 @@ impl TestClient {
                 ToClient::AgentFiles(files) => files.req == req,
                 ToClient::Dirs(dirs) => dirs.req == req,
                 ToClient::UsageLedger(ledger) => ledger.req == req,
+                ToClient::AgentForked(forked) => forked.req == req,
                 _ => false,
             };
             if matches {
@@ -1742,12 +1748,24 @@ impl TestClient {
         session: SessionId,
         cursor: Option<&str>,
     ) -> Result<client::AgentConversations, client::ErrorMessage> {
+        self.list_stage(session, cursor, false)
+    }
+
+    /// As [`TestClient::list_conversations`], of the archived conversations
+    /// alone when `archived` (OpenSpec change
+    /// `agents-air-session-management`, decision 8).
+    pub fn list_stage(
+        &mut self,
+        session: SessionId,
+        cursor: Option<&str>,
+        archived: bool,
+    ) -> Result<client::AgentConversations, client::ErrorMessage> {
         let req = self.take_req();
         self.send(client::ToCore::AgentList(client::AgentList {
             req,
             session,
             cursor: cursor.map(str::to_owned),
-            archived: false,
+            archived,
         }));
         let mut kept = Vec::new();
         let result = loop {
@@ -1763,6 +1781,66 @@ impl TestClient {
         kept.extend(self.backlog.drain(..));
         self.backlog = kept.into();
         result
+    }
+
+    /// `AGENT_REWIND` (OpenSpec change `agents-air-session-management`,
+    /// decision 4): rewind to before user entry `entry`, answered once the
+    /// agent has.
+    pub fn rewind(&mut self, session: SessionId, entry: u64) -> Result<(), client::ErrorMessage> {
+        let req = self.take_req();
+        self.send(client::ToCore::AgentRewind(client::AgentRewind { req, session, entry }));
+        self.agent_reply(req)
+    }
+
+    /// `AGENT_FORK` (decision 5): fork before user entry `entry`, or the
+    /// whole conversation; the new conversation `AGENT_FORKED` names, or
+    /// the refusal.
+    pub fn fork(
+        &mut self,
+        session: SessionId,
+        entry: Option<u64>,
+    ) -> Result<client::AgentConversation, client::ErrorMessage> {
+        let req = self.take_req();
+        self.send(client::ToCore::AgentFork(client::AgentFork { req, session, entry }));
+        match self.reply(req) {
+            ToClient::AgentForked(forked) => {
+                assert_eq!(forked.session, session);
+                Ok(forked.conversation)
+            }
+            ToClient::Error(error) => Err(error),
+            other => panic!("expected AGENT_FORKED or ERROR, got {other:?}"),
+        }
+    }
+
+    /// `AGENT_ARCHIVE` (decision 6): archive listed conversation
+    /// `conversation`, or unarchive it when `archived` is false.
+    pub fn archive(
+        &mut self,
+        session: SessionId,
+        conversation: &str,
+        archived: bool,
+    ) -> Result<(), client::ErrorMessage> {
+        let req = self.take_req();
+        self.send(client::ToCore::AgentArchive(client::AgentArchive {
+            req,
+            session,
+            conversation: conversation.into(),
+            archived,
+        }));
+        self.agent_reply(req)
+    }
+
+    /// `AGENT_RENAME` (decision 7): give listed conversation
+    /// `conversation` the title `title`.
+    pub fn rename(&mut self, session: SessionId, conversation: &str, title: &str) -> Result<(), client::ErrorMessage> {
+        let req = self.take_req();
+        self.send(client::ToCore::AgentRename(client::AgentRename {
+            req,
+            session,
+            conversation: conversation.into(),
+            title: title.into(),
+        }));
+        self.agent_reply(req)
     }
 
     /// `AGENT_CHOOSE` (`agents-session-list`): continue `conversation`, or

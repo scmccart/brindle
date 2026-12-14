@@ -1137,6 +1137,14 @@ pub(super) fn offers_clear(protocol: u32) -> bool {
 }
 
 /// Whether a connection that negotiated `protocol` is told the core takes
+/// `AGENT_REWIND`, `AGENT_FORK`, `AGENT_ARCHIVE` and `AGENT_RENAME`
+/// (`WELCOME`'s `manage`, OpenSpec change `agents-air-session-management`,
+/// decision 13): only on [`AGENT_PROTOCOL`] and later.
+pub(super) fn offers_manage(protocol: u32) -> bool {
+    protocol >= AGENT_PROTOCOL
+}
+
+/// Whether a connection that negotiated `protocol` is told the core takes
 /// `USAGE` (`WELCOME`'s `usage`, OpenSpec change `agents-usage-ledger`,
 /// decision 11): only on [`AGENT_PROTOCOL`] and later, by a core that
 /// `keeps` a ledger.
@@ -2039,7 +2047,9 @@ mod tests {
         assert_eq!((1..=4).map(offers_dir_lookup).collect::<Vec<_>>(), [false, false, false, true]);
         assert_eq!((1..=4).map(|protocol| offers_usage(protocol, true)).collect::<Vec<_>>(), [false, false, false, true]);
         assert!(!offers_usage(4, false), "a core with no ledger offers none");
-        assert_eq!((1..=4).map(offers_clear).collect::<Vec<_>>(), [false, false, false, true]);    }
+        assert_eq!((1..=4).map(offers_clear).collect::<Vec<_>>(), [false, false, false, true]);
+        assert_eq!((1..=4).map(offers_manage).collect::<Vec<_>>(), [false, false, false, true]);
+    }
 
     #[test]
     fn every_agent_message_is_gated_with_its_request_and_session() {

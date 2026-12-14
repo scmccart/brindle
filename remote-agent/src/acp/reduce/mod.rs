@@ -722,15 +722,12 @@ pub enum Command {
     /// `AGENT_REWIND` `req`: rewind the conversation to before user entry
     /// `entry`, answered in [`Output::managed`] (OpenSpec change
     /// `agents-air-session-management`, decision 4).
-    #[cfg_attr(not(test), expect(dead_code, reason = "the core steps it from task 4.1"))]
     Rewind { req: RequestId, entry: EntryId },
     /// `AGENT_FORK` `req`: fork the conversation before user entry `entry`,
     /// or whole with none, answered in [`Output::managed`] (decision 5).
-    #[cfg_attr(not(test), expect(dead_code, reason = "the core steps it from task 4.1"))]
     Fork { req: RequestId, entry: Option<EntryId> },
     /// `AGENT_ARCHIVE` `req`: archive listed conversation `conversation`,
     /// or unarchive it when `archived` is false (decision 6).
-    #[cfg_attr(not(test), expect(dead_code, reason = "the core steps it from task 4.1"))]
     Archive {
         req: RequestId,
         conversation: String,
@@ -738,7 +735,6 @@ pub enum Command {
     },
     /// `AGENT_RENAME` `req`: give listed conversation `conversation` the
     /// title `title` (decision 7).
-    #[cfg_attr(not(test), expect(dead_code, reason = "the core steps it from task 4.1"))]
     Rename {
         req: RequestId,
         conversation: String,

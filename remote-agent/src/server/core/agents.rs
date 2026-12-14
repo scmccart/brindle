@@ -122,7 +122,9 @@ use super::sessions::{Life, PendingReplay, Restart, RestartStage, SpawnRequest, 
 use super::{Core, log};
 use crate::acp::checkpoint;
 use crate::acp::lines::Partial;
-use crate::acp::reduce::{self, AgentSession, Command, Input, ListAnswer, Output, Refused, Store};
+use crate::acp::reduce::{
+    self, AgentSession, Command, Input, ListAnswer, Managed, Output, Refused, Settled, Store,
+};
 use crate::server::event_loop::{EventLoop, Token};
 use crate::server::fault;
 use crate::server::platform;
@@ -184,6 +186,12 @@ pub(super) struct Agent {
     /// The reads of its agent's own files (OpenSpec change
     /// `agents-usage-codex`): memory only, so a new core walks again.
     pub(super) reads: Reads,
+    /// The client connection each rewind, fork, archive or rename out was
+    /// asked on, by its request (OpenSpec change
+    /// `agents-air-session-management`, decisions 4–7): its answer goes to
+    /// that connection alone. Memory only, as a client's request ids are its
+    /// connection's: after a core restart the asking connection is gone.
+    asked: Vec<(RequestId, Token)>,
 }
 
 /// An `AGENT_RESTART` waiting for its agent's exit, and the directory the
@@ -301,6 +309,7 @@ impl Agent {
             login_restart: None,
             clear_restart: None,
             reads: Reads::default(),
+            asked: Vec::new(),
         }
     }
 
@@ -739,6 +748,75 @@ impl AgentCommand {
             },
         }
     }
+
+    /// `AGENT_REWIND` (OpenSpec change `agents-air-session-management`,
+    /// decision 4): answered by `OK` or `ERROR` once the agent answers.
+    pub(super) fn rewind(rewind: client::AgentRewind) -> Self {
+        Self {
+            req: Some(rewind.req),
+            session: rewind.session,
+            command: Command::Rewind {
+                req: rewind.req,
+                entry: EntryId(rewind.entry),
+            },
+        }
+    }
+
+    /// `AGENT_FORK` (decision 5): answered by `AGENT_FORKED` or `ERROR`
+    /// once the agent answers.
+    pub(super) fn fork(fork: client::AgentFork) -> Self {
+        Self {
+            req: Some(fork.req),
+            session: fork.session,
+            command: Command::Fork {
+                req: fork.req,
+                entry: fork.entry.map(EntryId),
+            },
+        }
+    }
+
+    /// `AGENT_ARCHIVE` (decision 6): answered once the agent answers.
+    pub(super) fn archive(archive: client::AgentArchive) -> Self {
+        Self {
+            req: Some(archive.req),
+            session: archive.session,
+            command: Command::Archive {
+                req: archive.req,
+                conversation: archive.conversation,
+                archived: archive.archived,
+            },
+        }
+    }
+
+    /// `AGENT_RENAME` (decision 7): answered once the agent answers.
+    pub(super) fn rename(rename: client::AgentRename) -> Self {
+        Self {
+            req: Some(rename.req),
+            session: rename.session,
+            command: Command::Rename {
+                req: rename.req,
+                conversation: rename.conversation,
+                title: rename.title,
+            },
+        }
+    }
+}
+
+/// The answer to a client's rewind, fork, archive or rename of session `id`
+/// (OpenSpec change `agents-air-session-management`, decisions 4–7): `OK`,
+/// `AGENT_FORKED` naming the new conversation, or the `ERROR` naming the
+/// session with the reducer's words.
+fn managed_answer(id: SessionId, managed: Managed) -> ToClient {
+    let Managed { req, result } = managed;
+    match result {
+        Ok(Settled::Done) => ToClient::Ok(client::Request { req }),
+        Ok(Settled::Forked { id: conversation, cwd }) => ToClient::AgentForked(client::AgentForked {
+            req,
+            session: id,
+            conversation: client::AgentConversation { id: conversation, cwd },
+        }),
+        Err(message) => error(Some(req), Some(id), format!("session {id}: {message}")),
+    }
 }
 
 impl<L: EventLoop> Core<L> {
@@ -967,13 +1045,49 @@ impl<L: EventLoop> Core<L> {
         if let Err(message) = running {
             return self.send_client(client, error(req, Some(id), message));
         }
+        // A rewind, fork, archive or rename taken is answered from the
+        // step's `managed` (`agents-air-session-management`), on this
+        // connection: it is noted before the step, which may answer it at
+        // once, and forgotten again when the step doesn't take it.
+        let managed = match &command {
+            Command::Rewind { req, .. }
+            | Command::Fork { req, .. }
+            | Command::Archive { req, .. }
+            | Command::Rename { req, .. } => Some(*req),
+            Command::Prompt { .. }
+            | Command::Cancel
+            | Command::Answer { .. }
+            | Command::Unqueue
+            | Command::Resend
+            | Command::Login { .. }
+            | Command::List { .. }
+            | Command::Choose { .. }
+            | Command::SetOption { .. }
+            | Command::SetTitle { .. }
+            | Command::DismissPlan { .. }
+            | Command::Retry { .. }
+            | Command::Clear
+            | Command::Reply { .. } => None,
+        };
+        if let Some(asked) = managed
+            && let Some(agent) = self.sessions.get_mut(&id).and_then(|session| session.agent())
+        {
+            agent.asked.push((asked, client));
+        }
         // A list taken is answered by `AGENT_CONVERSATIONS` later.
-        let answered_later = matches!(command, Command::List { .. });
+        let answered_later = matches!(command, Command::List { .. }) || managed.is_some();
         // The reducer gives a cancel no reply, taken or not (`AGENT_CANCEL`
         // has no request to answer), so its `None` is no failure; a step
         // that panics on one fails the agent, which its log and state say.
         let unanswered = matches!(command, Command::Cancel);
-        match self.agent_step(id, Input::Command(command)) {
+        let reply = self.agent_step(id, Input::Command(command));
+        if let Some(asked) = managed
+            && !matches!(reply, Some(Ok(())))
+            && let Some(agent) = self.sessions.get_mut(&id).and_then(|session| session.agent())
+        {
+            agent.asked.retain(|&noted| noted != (asked, client));
+        }
+        match reply {
             Some(Ok(())) if answered_later => {}
             None if unanswered => {}
             Some(Ok(())) => {
@@ -1069,6 +1183,21 @@ impl<L: EventLoop> Core<L> {
         }
     }
 
+    /// The answer to a rewind, fork, archive or rename of session `id`
+    /// (`agents-air-session-management`, decisions 4–7), to the connection
+    /// that asked ([`managed_answer`]). Dropped when that connection is
+    /// gone, or the core never saw it ask.
+    fn send_managed(&mut self, id: SessionId, answer: Managed) {
+        let asker = self.sessions.get_mut(&id).and_then(|session| session.agent()).and_then(|agent| {
+            let at = agent.asked.iter().position(|&(req, _)| req == answer.req)?;
+            Some(agent.asked.remove(at).1)
+        });
+        match asker {
+            Some(client) => self.send_client(client, managed_answer(id, answer)),
+            None => log!("session {id}: the answer to request {} reached no client", answer.req),
+        }
+    }
+
     /// Steps agent session `id` with `input` and applies what it says;
     /// gives the reply to a client's command. Nothing for a session that
     /// isn't a running agent's.
@@ -1137,10 +1266,7 @@ impl<L: EventLoop> Core<L> {
             terminals,
             read,
             usage,
-            // The core refuses rewinds, forks, archives and renames before
-            // stepping until it serves them (`agents-air-session-management`,
-            // task 4.1), so there are none to answer.
-            managed: _,
+            managed,
         } = output;
         // What the agent reported for the usage ledger (`agents-usage-ledger`).
         self.fold_usage(id, usage);
@@ -1182,6 +1308,10 @@ impl<L: EventLoop> Core<L> {
         };
         if let Some((client, events)) = sent {
             self.send_transcript(client, id, events);
+        }
+        // After the events, so a rewind's `OK` follows its cut.
+        for answer in managed {
+            self.send_managed(id, answer);
         }
         let at = AgentCheckpoint::Stepped(checkpoint);
         if policy::agent_checkpoint_due(at, since) {
@@ -1621,6 +1751,32 @@ fn failure_line(id: SessionId, events: &[Event]) -> Option<String> {
 mod tests {
     use super::*;
     use brindle_term_core::shell_integration::PathStyle;
+
+    /// A rewind, fork, archive or rename is answered by `OK`, a fork by
+    /// `AGENT_FORKED` naming its conversation, and a refusal by the `ERROR`
+    /// naming the session (`agents-air-session-management`, decisions 4–7).
+    #[test]
+    fn each_managed_answer_becomes_its_message() {
+        let done = Managed { req: 3, result: Ok(Settled::Done) };
+        assert_eq!(managed_answer(7, done), ToClient::Ok(client::Request { req: 3 }));
+        let forked = Managed {
+            req: 4,
+            result: Ok(Settled::Forked { id: "f1".into(), cwd: "/w".into() }),
+        };
+        assert_eq!(
+            managed_answer(7, forked),
+            ToClient::AgentForked(client::AgentForked {
+                req: 4,
+                session: 7,
+                conversation: client::AgentConversation { id: "f1".into(), cwd: "/w".into() },
+            })
+        );
+        let refused = Managed { req: 5, result: Err("stop the agent's turn first".into()) };
+        assert_eq!(
+            managed_answer(7, refused),
+            error(Some(5), Some(7), "session 7: stop the agent's turn first")
+        );
+    }
 
     /// A step whose events fail the agent, a fold error or an event too
     /// large to send among them, logs why, naming the session
