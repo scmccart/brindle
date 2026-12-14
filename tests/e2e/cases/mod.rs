@@ -13,6 +13,7 @@ mod agent_clear_rename;
 mod agent_air_sessions;
 mod agent_start;
 mod agent_plans;
+mod agent_background;
 mod agent_settings;
 mod attach;
 mod cards;
@@ -186,6 +187,9 @@ fn unix() -> Vec<Case> {
         // The agent profile is only listed: its agent never runs.
         display("agent-continue-not-restored", agent::continue_not_restored).needs_fake_agent(),
         display("agent-plan-dismiss", agent_plans::dismiss).needs_fake_agent(),
+        display("agent-subagent-open", agent_background::subagent_open).needs_fake_agent(),
+        display("agent-subagent-attention", agent_background::subagent_attention).needs_fake_agent(),
+        display("agent-background-task-stop", agent_background::background_task_stop).needs_fake_agent(),
         display("agent-notices-hidden", agent::notices_hidden).needs_fake_agent(),
         display("agent-pointer-copy", agent::pointer_copy).needs_fake_agent(),
         display("agent-pointer-links", agent::pointer_links).needs_fake_agent(),
