@@ -264,6 +264,10 @@ pub enum ConversationAsk {
     RewindPalette { zone: ZoneId },
     /// `agent_fork` in `zone`: the window's fork palette.
     ForkPalette { zone: ZoneId },
+    /// `agent_stop_task` in `zone` (OpenSpec change
+    /// `agents-air-background-work`): the window's palette of the tasks to
+    /// stop.
+    StopTaskPalette { zone: ZoneId },
     /// A fork from `zone` made `conversation` in `cwd` (decision 5): the
     /// window asks where it opens.
     Forked { zone: ZoneId, conversation: String, cwd: String },
@@ -935,6 +939,7 @@ impl ZoneTreeView {
                     AgentAsk::ConfirmRewind { entry } => cx.emit(ConversationAsk::ConfirmRewind { zone: id, entry: *entry }),
                     AgentAsk::RewindPalette => cx.emit(ConversationAsk::RewindPalette { zone: id }),
                     AgentAsk::ForkPalette => cx.emit(ConversationAsk::ForkPalette { zone: id }),
+                    AgentAsk::StopTaskPalette => cx.emit(ConversationAsk::StopTaskPalette { zone: id }),
                     AgentAsk::Forked { id: conversation, cwd } => {
                         cx.emit(ConversationAsk::Forked { zone: id, conversation: conversation.clone(), cwd: cwd.clone() })
                     }

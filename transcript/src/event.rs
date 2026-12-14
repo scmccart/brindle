@@ -1966,6 +1966,12 @@ pub struct SlashCommand {
     /// change `agents-air-codex`, decision 5); left out when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sets: Option<SetsOption>,
+    /// Set when the command is the start of a prompt (AIR's
+    /// `commandAction` of kind `prefixPrompt`, Codex's `/goal`; OpenSpec
+    /// change `agents-air-background-work`, decision 12); left out when
+    /// unset.
+    #[serde(default, skip_serializing_if = "crate::event::is_false")]
+    pub prefix: bool,
 }
 
 /// The option a slash command sets: the option's id, the choice it sets,

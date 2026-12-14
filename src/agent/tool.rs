@@ -13,7 +13,8 @@ use brindle_ui::{Code, Icon, TraceStatus};
 use gpui::SharedString;
 
 use crate::agent::transcript::{
-    DiffLine, Entry, Exit, FileChange, FileOp, Output, ToolHint, ToolItem, ToolKind, ToolStatus,
+    BackgroundTask, Child, ChildEnd, ChildState, DiffLine, Entry, EntryId, Exit, FileChange, FileOp, Output, TaskState, ThreadId,
+    ToolHint, ToolItem, ToolKind, ToolStatus,
 };
 pub use crate::config::Shown;
 
@@ -609,6 +610,94 @@ pub fn line_icon(kind: ToolKind, review: bool, hint: Option<HintIcon>) -> Icon {
     }
 }
 
+/// The line of a tool call a subagent is linked to (OpenSpec change
+/// `agents-air-background-work`, decision 6): any call, a Skill call
+/// included. The view draws it with lucide `bot`, and a press shows
+/// `thread`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubagentLine {
+    /// The linked subagent's conversation.
+    pub thread: ThreadId,
+    /// `running` while the subagent runs or waits, whatever the call says
+    /// (Claude ends a backgrounded Agent call long before its subagent);
+    /// then the call's own status.
+    pub status: TraceStatus,
+    /// The subagent's state while it isn't running and the call's status
+    /// doesn't say it (`waiting for approval`, `failed`, `cancelled`).
+    pub description: Option<SharedString>,
+}
+
+/// The line of tool entry `id` of the conversation `log` (`None`: the main
+/// one), with `status`, `exit_failed` and `working` as for
+/// [`trace_status`], when one of `children` was started by it; `None`
+/// draws the call's own line.
+pub fn subagent_line(
+    log: Option<ThreadId>,
+    id: EntryId,
+    (status, exit_failed, working): (ToolStatus, bool, bool),
+    children: &[Child],
+) -> Option<SubagentLine> {
+    let child = children.iter().find(|child| child.parent == log && child.call == Some(id))?;
+    let failed = status == ToolStatus::Failed || exit_failed;
+    let description = match &child.state {
+        ChildState::Running => None,
+        ChildState::Blocked => Some("waiting for approval".into()),
+        ChildState::Ended { end } => match end {
+            ChildEnd::Completed => failed.then(|| "completed".into()),
+            ChildEnd::Failed => (!failed).then(|| "failed".into()),
+            ChildEnd::Cancelled => Some("cancelled".into()),
+            ChildEnd::Disconnected => Some("disconnected".into()),
+            ChildEnd::Other { name } => Some(name.clone().into()),
+        },
+    };
+    let status = if child.state.is_live() { TraceStatus::Running } else { trace_status(status, exit_failed, working) };
+    Some(SubagentLine { thread: child.thread, status, description })
+}
+
+/// The line of a backgrounded tool call (decision 7).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackgroundLine {
+    pub status: TraceStatus,
+    /// `in background` or `paused` while its task runs; `failed`,
+    /// `stopped` or `lost` once it ended that way.
+    pub description: Option<SharedString>,
+    /// The task's id, once known: its line's press can open the task.
+    pub task: Option<String>,
+}
+
+/// The line of tool entry `id` of the conversation `log` (`None`: the main
+/// one), `backgrounded` when the agent marked it so, with `status`,
+/// `exit_failed` and `working` as for [`trace_status`]: while its task
+/// runs, `running` and `in background` (`paused` when paused); once the
+/// task ends, the call's own status and the end's word when it failed,
+/// stopped or was lost; a marked call with no task known yet (the marker
+/// and the task come in either order) reads `in background` without a
+/// spinner. `None` for a call neither marked nor linked to a task.
+pub fn background_line(
+    log: Option<ThreadId>,
+    (id, backgrounded): (EntryId, bool),
+    (status, exit_failed, working): (ToolStatus, bool, bool),
+    tasks: &[BackgroundTask],
+) -> Option<BackgroundLine> {
+    let task = tasks.iter().find(|task| task.thread == log && task.call == Some(id));
+    let Some(task) = task else {
+        let quiet = match trace_status(status, exit_failed, working) {
+            TraceStatus::Running => TraceStatus::Pending,
+            other @ (TraceStatus::Plain | TraceStatus::Pending | TraceStatus::Error) => other,
+        };
+        return backgrounded.then(|| BackgroundLine { status: quiet, description: Some("in background".into()), task: None });
+    };
+    let (status, description) = match task.state {
+        TaskState::Running => (TraceStatus::Running, Some("in background")),
+        TaskState::Paused => (TraceStatus::Running, Some("paused")),
+        TaskState::Completed => (trace_status(status, exit_failed, working), None),
+        TaskState::Failed => (trace_status(status, exit_failed, working), Some("failed")),
+        TaskState::Stopped => (trace_status(status, exit_failed, working), Some("stopped")),
+        TaskState::Lost => (trace_status(status, exit_failed, working), Some("lost")),
+    };
+    Some(BackgroundLine { status, description: description.map(SharedString::from), task: Some(task.id.clone()) })
+}
+
 /// A tool call's trace status (OpenSpec change `agents-ui-reference-gaps`,
 /// decision 4's table, after `agents-ui-ai-elements` decision 5): pending
 /// or in progress runs while the turn works, else waits dimmed as pending;
@@ -693,6 +782,94 @@ mod tests {
         assert_eq!(line_icon(ToolKind::Other, false, Some(HintIcon::Skill)), Icon::Sparkles);
         assert_eq!(line_icon(ToolKind::Execute, false, None), Icon::Terminal);
         assert_eq!(line_icon(ToolKind::Other, true, Some(HintIcon::Mcp)), Icon::ShieldCheck);
+    }
+
+    /// `agents-air-background-work` 5.3 (decision 6): the linked subagent's
+    /// status while it runs or waits, then the call's; its state as the
+    /// description where the call's status doesn't say it; any call of the
+    /// log it was started from, and none of another log's.
+    #[test]
+    fn a_subagents_line_follows_the_subagent_then_the_call() {
+        use crate::agent::transcript::ChildLog;
+        let child = |parent: Option<u32>, state| Child {
+            thread: ThreadId(4),
+            parent: parent.map(ThreadId),
+            name: "Explore".into(),
+            task: String::new(),
+            call: Some(EntryId(7)),
+            state,
+            log: ChildLog::Kept,
+        };
+        let line = |log, status, children: &[Child]| {
+            subagent_line(log, EntryId(7), (status, false, false), children).map(|line| (line.status, line.description))
+        };
+        let rows: [(ChildState, ToolStatus, TraceStatus, Option<&str>); 8] = [
+            (ChildState::Running, ToolStatus::Completed, TraceStatus::Running, None),
+            (ChildState::Blocked, ToolStatus::Completed, TraceStatus::Running, Some("waiting for approval")),
+            (ChildState::Ended { end: ChildEnd::Completed }, ToolStatus::Completed, TraceStatus::Plain, None),
+            (ChildState::Ended { end: ChildEnd::Completed }, ToolStatus::Failed, TraceStatus::Error, Some("completed")),
+            (ChildState::Ended { end: ChildEnd::Failed }, ToolStatus::Completed, TraceStatus::Plain, Some("failed")),
+            (ChildState::Ended { end: ChildEnd::Failed }, ToolStatus::Failed, TraceStatus::Error, None),
+            (ChildState::Ended { end: ChildEnd::Cancelled }, ToolStatus::Completed, TraceStatus::Plain, Some("cancelled")),
+            (ChildState::Ended { end: ChildEnd::Other { name: "merged".into() } }, ToolStatus::Completed, TraceStatus::Plain, Some("merged")),
+        ];
+        for (state, status, want, description) in rows {
+            let children = [child(None, state.clone())];
+            assert_eq!(line(None, status, &children), Some((want, description.map(SharedString::from))), "{state:?} {status:?}");
+        }
+        let nested = [child(Some(2), ChildState::Running)];
+        assert_eq!(line(None, ToolStatus::Completed, &nested), None, "another log's call");
+        assert_eq!(line(Some(ThreadId(2)), ToolStatus::Completed, &nested).map(|line| line.0), Some(TraceStatus::Running));
+        assert_eq!(subagent_line(None, EntryId(8), (ToolStatus::Completed, false, false), &nested[..0]), None);
+        let found = subagent_line(None, EntryId(7), (ToolStatus::Completed, false, false), &[child(None, ChildState::Running)]);
+        assert_eq!(found.map(|line| line.thread), Some(ThreadId(4)));
+    }
+
+    /// `agents-air-background-work` 5.3 (decision 7): a backgrounded line
+    /// in each state of its task, and before its task comes.
+    #[test]
+    fn a_backgrounded_line_follows_its_task() {
+        use crate::agent::transcript::TaskKind;
+        let task = |state| BackgroundTask {
+            id: "ping".into(),
+            thread: None,
+            name: "ping".into(),
+            kind: TaskKind::Shell,
+            description: None,
+            summary: None,
+            output: None,
+            call: Some(EntryId(3)),
+            state,
+            stoppable: true,
+        };
+        let line = |backgrounded, status, working, tasks: &[BackgroundTask]| {
+            background_line(None, (EntryId(3), backgrounded), (status, false, working), tasks)
+                .map(|line| (line.status, line.description.map(|words| words.to_string()), line.task))
+        };
+        let words = |text: &str| Some(text.to_string());
+        let ping = Some("ping".to_string());
+        let rows = [
+            (TaskState::Running, ToolStatus::Completed, (TraceStatus::Running, words("in background"))),
+            (TaskState::Paused, ToolStatus::Completed, (TraceStatus::Running, words("paused"))),
+            (TaskState::Completed, ToolStatus::Completed, (TraceStatus::Plain, None)),
+            (TaskState::Failed, ToolStatus::Completed, (TraceStatus::Plain, words("failed"))),
+            (TaskState::Stopped, ToolStatus::Failed, (TraceStatus::Error, words("stopped"))),
+            (TaskState::Lost, ToolStatus::Completed, (TraceStatus::Plain, words("lost"))),
+        ];
+        for (state, status, (want, description)) in rows {
+            assert_eq!(line(true, status, false, &[task(state)]), Some((want, description, ping.clone())), "{state:?}");
+        }
+        // The marker before its task: no spinner, even while the turn works.
+        assert_eq!(line(true, ToolStatus::InProgress, true, &[]), Some((TraceStatus::Pending, words("in background"), None)));
+        assert_eq!(line(true, ToolStatus::Completed, true, &[]), Some((TraceStatus::Plain, words("in background"), None)));
+        // The task before its marker (Codex sends the marker first, Claude
+        // the task): linked either way.
+        assert_eq!(line(false, ToolStatus::Completed, false, &[task(TaskState::Running)]).map(|line| line.0), Some(TraceStatus::Running));
+        assert_eq!(line(false, ToolStatus::Completed, false, &[]), None, "an ordinary call");
+        // A task of another conversation's log isn't this call's.
+        let mut theirs = task(TaskState::Running);
+        theirs.thread = Some(ThreadId(1));
+        assert_eq!(line(false, ToolStatus::Completed, false, &[theirs]), None);
     }
 
     #[test]

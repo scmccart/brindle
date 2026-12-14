@@ -94,12 +94,15 @@ pub enum ClearOffer {
 pub struct ZoneOffers {
     pub clear: ClearOffer,
     pub rename: Option<RenameRoute>,
+    /// The agent holds a goal that isn't complete: its `/goal` reads `On`
+    /// (OpenSpec change `agents-air-background-work`, decision 12).
+    pub goal: bool,
 }
 
 impl ZoneOffers {
     /// Neither `/clear` nor `/rename`: a server that can't clear, and a
-    /// conversation that can't be renamed.
-    pub const NONE: ZoneOffers = ZoneOffers { clear: ClearOffer::NotOnServer, rename: None };
+    /// conversation that can't be renamed; no goal.
+    pub const NONE: ZoneOffers = ZoneOffers { clear: ClearOffer::NotOnServer, rename: None, goal: false };
 
     /// Whether `command` is offered: listed, and run when typed.
     pub fn offers(self, command: ZoneCommand) -> bool {
@@ -479,6 +482,17 @@ fn sets_on(command: &SlashCommand, options: &[SessionOption]) -> bool {
         .is_some_and(|(option, sets)| matches!(&option.kind, OptionControl::Select { current, .. } if *current == sets.value))
 }
 
+/// Whether agent command `command` reads `On` for the goal (OpenSpec
+/// change `agents-air-background-work`, decision 12): it is `/goal`, the
+/// start of a prompt (AIR's `prefixPrompt`), and the agent holds a goal
+/// that isn't complete.
+fn goal_on(command: &SlashCommand, offers: ZoneOffers) -> bool {
+    command.prefix && command.name == GOAL_COMMAND && offers.goal
+}
+
+/// The agent command that sets the goal, `/goal`.
+const GOAL_COMMAND: &str = "goal";
+
 /// How many of `commands` set an option the session has: the dump's
 /// `sets=`.
 pub fn setting_commands(commands: &[SlashCommand], options: &[SessionOption]) -> usize {
@@ -687,7 +701,7 @@ pub fn completion(
                     name: command.name.clone(),
                     by: if command.skill.is_some() { CommandBy::Skill } else { CommandBy::Agent },
                 },
-                on: sets_on(command, options),
+                on: sets_on(command, options) || goal_on(command, offers),
             };
             (rank(word, [command.name.as_str()]), item)
         });
@@ -1183,7 +1197,7 @@ mod tests {
     }
 
     fn command(name: &str, description: &str, hint: Option<&str>) -> SlashCommand {
-        SlashCommand { name: name.into(), description: description.into(), hint: hint.map(Into::into), skill: None, sets: None }
+        SlashCommand { name: name.into(), description: description.into(), hint: hint.map(Into::into), skill: None, sets: None, prefix: false }
     }
 
     fn choice(value: &str, name: &str) -> OptionChoice {
@@ -1591,7 +1605,7 @@ mod tests {
             .into_iter()
             .map(|name| SlashCommand { sets: sets.clone(), ..command(name, "", None) })
             .collect();
-        let offers = ZoneOffers { clear: ClearOffer::Offered, rename: Some(RenameRoute::Title) };
+        let offers = ZoneOffers { clear: ClearOffer::Offered, rename: Some(RenameRoute::Title), goal: false };
         assert_eq!(super::local_command("/exit", &options, &agent, offers), Some(Local::Zone(ZoneRun::Exit)));
         assert_eq!(super::local_command("/clear", &options, &agent, offers), Some(Local::Zone(ZoneRun::Clear)));
         assert_eq!(
@@ -1614,9 +1628,28 @@ mod tests {
         assert!(!list.lines().contains("(On)"), "{}", list.lines());
     }
 
+    /// The spec's "/goal is On while a goal is held" (OpenSpec change
+    /// `agents-air-background-work`, decision 12): the agent's `/goal`, the
+    /// start of a prompt, reads `On` while the zone holds a goal that isn't
+    /// complete; not otherwise, and no other command does.
+    #[test]
+    fn goal_is_on_while_a_goal_is_held() {
+        let goal = SlashCommand { prefix: true, ..command("goal", "Set a goal", Some("objective")) };
+        let plain = SlashCommand { prefix: false, ..command("goal", "Set a goal", None) };
+        let other = SlashCommand { prefix: true, ..command("review", "Review", None) };
+        let held = ZoneOffers { goal: true, ..ZoneOffers::NONE };
+        let on = |agent: &[SlashCommand], offers: ZoneOffers, text: &str| {
+            super::completion(text, text.len(), agent, &[], offers).unwrap().items[0].on
+        };
+        assert!(on(std::slice::from_ref(&goal), held, "/go"));
+        assert!(!on(std::slice::from_ref(&goal), ZoneOffers::NONE, "/go"));
+        assert!(!on(std::slice::from_ref(&plain), held, "/go"), "not the start of a prompt");
+        assert!(!on(std::slice::from_ref(&other), held, "/rev"), "not /goal");
+    }
+
     // OpenSpec change `agents-clear-rename`.
 
-    const BOTH: ZoneOffers = ZoneOffers { clear: ClearOffer::Offered, rename: Some(RenameRoute::Title) };
+    const BOTH: ZoneOffers = ZoneOffers { clear: ClearOffer::Offered, rename: Some(RenameRoute::Title), goal: false };
 
     fn titled(retitle: bool) -> Conversation {
         Conversation {
@@ -1653,7 +1686,7 @@ mod tests {
         assert_eq!(rows(BOTH, "/ren"), ["/rename"]);
         assert_eq!(rows(BOTH, "/brindle:"), ["/brindle:exit", "/brindle:clear", "/brindle:rename"]);
         // Not offered: neither Brindle's row nor the agent's.
-        for offers in [ZoneOffers::NONE, ZoneOffers { clear: ClearOffer::UnderWay, rename: None }] {
+        for offers in [ZoneOffers::NONE, ZoneOffers { clear: ClearOffer::UnderWay, rename: None, goal: false }] {
             assert!(rows(offers, "/cl").is_empty(), "{offers:?}");
             assert!(rows(offers, "/ren").is_empty(), "{offers:?}");
         }

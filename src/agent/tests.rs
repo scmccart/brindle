@@ -125,7 +125,7 @@ fn rename_goes_by_the_title_or_the_agents_command() {
 
     // An agent that renames by its own command.
     let untitled = Conversation { retitle: false, ..titled };
-    let rename = crate::agent::transcript::SlashCommand { name: "rename".into(), description: String::new(), hint: None, skill: None, sets: None };
+    let rename = crate::agent::transcript::SlashCommand { name: "rename".into(), description: String::new(), hint: None, skill: None, sets: None, prefix: false };
     zone.feed(&[Event::Conversation { conversation: untitled }, Event::Commands { commands: vec![rename] }]);
     settle(&cx);
     zone.agent.update(&mut cx, |agent, cx| agent.prompt("/rename Build", false, cx));
@@ -1146,5 +1146,136 @@ fn a_mention_searches_through_the_sink_and_a_choice_attaches_the_file() {
     zone.agent.read_with(&cx, |agent, _| {
         assert!(agent.model().completion().is_none());
         assert_eq!(agent.model().refusal(), None, "silent");
+    });
+}
+
+/// `agents-air-background-work` 5.1 (decisions 13 and 14): showing a
+/// subagent sends its watch, whose page and events reach the shown list
+/// through the sink; a replay ends the watch and its end sends it again;
+/// main sends the watch's end; a refusal goes back to main with why.
+#[test]
+fn a_shown_subagent_is_watched_folded_and_watched_again_after_a_replay() {
+    use crate::agent::transcript::{Child, ChildLog, ChildState, ThreadId};
+    let child = |thread| Event::Child {
+        child: Child {
+            thread: ThreadId(thread),
+            parent: None,
+            name: format!("sub{thread}"),
+            task: String::new(),
+            call: None,
+            state: ChildState::Running,
+            log: ChildLog::Kept,
+        },
+    };
+    let mut cx = app();
+    let mut zone = Zone::new(None, &mut cx);
+    zone.feed(&[ready(), added(1, user("go")), child(1), child(2)]);
+    settle(&cx);
+    zone.take_calls();
+    zone.agent.update(&mut cx, |agent, cx| agent.show(model::Shown::Child(ThreadId(1)), cx));
+    assert_eq!(zone.take_calls(), [Call::Watch(Some(1))]);
+    let watch = zone.last_request();
+    let page = |text: &str| vec![added(1, agent(text)).to_value()];
+    zone.sink.thread_page(watch, ThreadId(1), page("from the subagent"), Some(false)).unwrap();
+    zone.sink.reply(watch, Ok(()));
+    zone.sink.thread_transcript(ThreadId(1), vec![added(2, agent("and more")).to_value()]).unwrap();
+    // Another subagent's events don't land in it.
+    zone.sink.thread_transcript(ThreadId(2), vec![added(3, agent("not shown")).to_value()]).unwrap();
+    settle(&cx);
+    let entity = zone.agent.clone();
+    let shown = |cx: &mut gpui::TestAppContext| {
+        entity.read_with(cx, |agent, _| {
+            let model = agent.model();
+            (model.shown(), model.shown_entry_lines())
+        })
+    };
+    let (thread, entries) = shown(&mut cx);
+    assert_eq!(thread, model::Shown::Child(ThreadId(1)));
+    assert_eq!(entries.len(), 2, "{entries:?}");
+    assert!(entries[0].contains("from the subagent") && entries[1].contains("and more"), "{entries:?}");
+
+    // A reconnect's replay ends the watch; its end sends it again.
+    zone.sink.replay(true);
+    zone.feed(&[ready(), added(1, user("go")), child(1), child(2)]);
+    zone.sink.replay(false);
+    settle(&cx);
+    assert_eq!(zone.take_calls(), [Call::Watch(Some(1))]);
+
+    // Main: the watch's end, and main's entries shown.
+    zone.agent.update(&mut cx, |agent, cx| agent.show(model::Shown::Main, cx));
+    assert_eq!(zone.take_calls(), [Call::Watch(None)]);
+    assert_eq!(shown(&mut cx).0, model::Shown::Main);
+
+    // A refused watch goes back to main, saying why.
+    zone.agent.update(&mut cx, |agent, cx| agent.show(model::Shown::Child(ThreadId(2)), cx));
+    assert_eq!(zone.take_calls(), [Call::Watch(Some(2))]);
+    zone.sink.reply(zone.last_request(), Err(crate::server::agent::ReplyError::Failed("session 9: no subagent thread 2".into())));
+    settle(&cx);
+    zone.agent.read_with(&cx, |agent, _| {
+        assert_eq!(agent.model().shown(), model::Shown::Main);
+        assert_eq!(agent.model().refusal(), Some("no subagent thread 2"));
+    });
+}
+
+/// `agents-air-background-work` 6.2 (decisions 9 and 13): a shown
+/// subagent's permission is answered in its thread (`AGENT_PERMISSION`
+/// with the thread), its older entries are fetched from its thread
+/// (`AGENT_FETCH` with the thread) and go in front of its copy; a refused
+/// answer leaves the subagent shown (its words go to the window's notice
+/// line, as the window test of a refused stop shows).
+#[test]
+fn a_shown_subagent_is_answered_and_paged_back_in_its_thread() {
+    use crate::agent::transcript::{Child, ChildLog, ChildState, PAGE_BYTES, PermissionKind, PermissionOption, ThreadId};
+    let mut cx = app();
+    let mut zone = Zone::new(None, &mut cx);
+    let child = Child {
+        thread: ThreadId(1),
+        parent: None,
+        name: "explorer".into(),
+        task: String::new(),
+        call: None,
+        state: ChildState::Blocked,
+        log: ChildLog::Kept,
+    };
+    zone.feed(&[ready(), added(1, user("go")), Event::Child { child }]);
+    settle(&cx);
+    zone.agent.update(&mut cx, |agent, cx| agent.show(model::Shown::Child(ThreadId(1)), cx));
+    assert_eq!(zone.take_calls(), [Call::Watch(Some(1))]);
+    let watch = zone.last_request();
+    let ask = Entry::Permission {
+        call: None,
+        title: "Run ls?".into(),
+        description: None,
+        options: vec![PermissionOption { id: "allow".into(), name: "Allow".into(), kind: PermissionKind::AllowOnce }],
+        outcome: None,
+    };
+    let page = vec![
+        Event::Window { from: EntryId(2), earlier: 1 }.to_value(),
+        added(2, agent("later")).to_value(),
+        added(3, ask).to_value(),
+    ];
+    zone.sink.thread_page(watch, ThreadId(1), page, Some(true)).unwrap();
+    zone.sink.reply(watch, Ok(()));
+    settle(&cx);
+
+    zone.agent.update(&mut cx, |agent, cx| agent.answer(EntryId(3), "allow", cx));
+    assert_eq!(zone.take_calls(), [Call::AnswerIn(1, 3, Some("allow".into()))]);
+    let answer = zone.last_request();
+    zone.sink.reply(answer, Err(crate::server::agent::ReplyError::Failed("session 1: the request is gone".into())));
+    settle(&cx);
+    zone.agent.read_with(&cx, |agent, _| assert_eq!(agent.model().shown(), model::Shown::Child(ThreadId(1))));
+
+    // Its Earlier row in view: the fetch names the thread.
+    zone.agent.update(&mut cx, |agent, cx| agent.subagent_fetch_if_due(true, false, cx));
+    let max = u32::try_from(PAGE_BYTES).unwrap_or(u32::MAX);
+    assert_eq!(zone.take_calls(), [Call::FetchIn(1, 2, max)]);
+    let fetch = zone.last_request();
+    zone.sink.thread_page(fetch, ThreadId(1), vec![added(1, agent("earlier")).to_value()], Some(false)).unwrap();
+    zone.sink.reply(fetch, Ok(()));
+    settle(&cx);
+    zone.agent.read_with(&cx, |agent, _| {
+        let entries = agent.model().shown_entry_lines();
+        assert_eq!(entries.len(), 3, "{entries:?}");
+        assert!(entries[0].contains("earlier"), "in front: {entries:?}");
     });
 }

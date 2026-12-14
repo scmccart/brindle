@@ -1365,6 +1365,8 @@ mod tests {
                 value: "v".repeat(1024),
                 reset: Some("r".repeat(1024)),
             }),
+            // Set, so its key is counted too.
+            prefix: true,
         };
         assert!(Event::Commands { commands: vec![plan_command] }.encoded_len() <= TEXT_CHUNK);
         // The largest login state: methods at their encoded bound beside a

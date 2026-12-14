@@ -2900,6 +2900,8 @@ fn hit_kind(name: &crate::pointer_hook::HitName) -> &'static str {
                 AgentStop::Suggestion => "suggestion",
                 AgentStop::Sheet => "sheet",
                 AgentStop::SheetClose => "sheet:close",
+                AgentStop::SheetStop => "sheet:stop",
+                AgentStop::Conversation => "conversation",
                 AgentStop::Attachment(..) => "attachment",
                 AgentStop::Question(..) => "question",
                 AgentStop::Stop => "stop",
@@ -2920,6 +2922,8 @@ fn hit_kind(name: &crate::pointer_hook::HitName) -> &'static str {
             AgentHit::PromptAdd => "prompt-add",
             AgentHit::Submit => "submit",
             AgentHit::Option(_) => "option",
+            AgentHit::Background => "background",
+            AgentHit::BackgroundItem(_) => "background-item",
         },
     }
 }
@@ -3629,4 +3633,145 @@ fn a_rows_rename_asks_for_the_title_and_lists_again() {
     let request = f.last_request(0);
     f.reply(0, request, Ok(()));
     assert_eq!(f.calls(0), [Call::List(None)], "listed again");
+}
+
+// ---- background work (OpenSpec change `agents-air-background-work`, 6.3) ----
+
+/// The background-work commands of the command palette, in its order.
+const BACKGROUND_COMMANDS: [&str; 7] = [
+    "Back to Main Conversation",
+    "Next Subagent",
+    "Previous Subagent",
+    "Stop Background Task…",
+    "Pause Agent Goal",
+    "Resume Agent Goal",
+    "Clear Agent Goal",
+];
+
+impl FakeAgents {
+    /// The background-work commands the command palette lists now.
+    fn background_commands(&mut self) -> Vec<String> {
+        self.w.action("open_command_palette");
+        let rows = self.w.palette_labels();
+        self.w.keys("escape");
+        rows.into_iter().filter(|row| BACKGROUND_COMMANDS.contains(&row.as_str())).collect()
+    }
+}
+
+fn subagent(thread: u32) -> Event {
+    use crate::agent::transcript::{Child, ChildLog, ChildState, ThreadId};
+    Event::Child {
+        child: Child {
+            thread: ThreadId(thread),
+            parent: None,
+            name: format!("explorer {thread}"),
+            task: String::new(),
+            call: None,
+            state: ChildState::Running,
+            log: ChildLog::Kept,
+        },
+    }
+}
+
+fn background_task(id: &str, stoppable: bool) -> Event {
+    use crate::agent::transcript::{BackgroundTask, TaskKind, TaskState};
+    Event::Task {
+        task: BackgroundTask {
+            id: id.into(),
+            thread: None,
+            name: format!("task {id}"),
+            kind: TaskKind::Shell,
+            description: None,
+            summary: None,
+            output: None,
+            call: None,
+            state: TaskState::Running,
+            stoppable,
+        },
+    }
+}
+
+fn goal_event(status: crate::agent::transcript::GoalStatus) -> Event {
+    use crate::agent::transcript::{Goal, GoalAction};
+    Event::Goal {
+        goal: Some(Goal {
+            objective: "ship it".into(),
+            status,
+            tokens: None,
+            budget: None,
+            seconds: None,
+            actions: vec![GoalAction::Pause, GoalAction::Resume, GoalAction::Clear],
+        }),
+    }
+}
+
+/// Task 6.3: each background-work command is listed only while it
+/// applies: none in a zone without background work; Next and Previous
+/// Subagent with a subagent, Back to Main Conversation while one shows;
+/// Stop Background Task… while a task can be stopped; Pause while the
+/// goal is active and Resume while paused, Clear with either. Each sends
+/// its request.
+#[test]
+fn the_background_work_commands_follow_the_zone_and_send_their_requests() {
+    use crate::agent::transcript::{GoalAction, GoalStatus};
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.w.launch_profile("Fake");
+    f.feed(0, &[ready(), added(1, user("go")), added(2, agent("On it."))]);
+    f.calls(0);
+    assert!(f.background_commands().is_empty(), "nothing applies yet");
+
+    f.feed(0, &[subagent(1), background_task("t1", false)]);
+    assert_eq!(f.background_commands(), ["Next Subagent", "Previous Subagent"], "a task the agent can't stop isn't listed");
+    f.w.action("agent_next_subagent");
+    assert_eq!(f.calls(0), [Call::Watch(Some(1))]);
+    assert_eq!(f.background_commands(), ["Back to Main Conversation", "Next Subagent", "Previous Subagent"]);
+    f.w.action("agent_back_to_main");
+    assert_eq!(f.calls(0), [Call::Watch(None)]);
+    f.w.action("agent_previous_subagent");
+    assert_eq!(f.calls(0), [Call::Watch(Some(1))], "from main, Previous shows the newest");
+    f.w.action("agent_back_to_main");
+    f.calls(0);
+
+    f.feed(0, &[background_task("t1", true), background_task("t2", true)]);
+    assert!(f.background_commands().contains(&"Stop Background Task…".to_string()));
+    f.w.action("agent_stop_task");
+    let (_, rows) = f.w.palette_list().expect("the stop palette");
+    assert_eq!(rows.iter().map(|row| super::label(row).to_string()).collect::<Vec<_>>(), ["task t1", "task t2"]);
+    f.w.keys("down");
+    f.w.action("picker_confirm");
+    assert_eq!(f.calls(0), [Call::StopTask("t2".into())], "the chosen row's task");
+    assert!(f.w.palette_list().is_none(), "the palette closed");
+
+    f.feed(0, &[goal_event(GoalStatus::Active)]);
+    let goal: Vec<String> = f.background_commands().into_iter().filter(|row| row.ends_with("Agent Goal")).collect();
+    assert_eq!(goal, ["Pause Agent Goal", "Clear Agent Goal"]);
+    f.w.action("agent_pause_goal");
+    assert_eq!(f.calls(0), [Call::Goal(GoalAction::Pause)]);
+    f.feed(0, &[goal_event(GoalStatus::Paused)]);
+    let goal: Vec<String> = f.background_commands().into_iter().filter(|row| row.ends_with("Agent Goal")).collect();
+    assert_eq!(goal, ["Resume Agent Goal", "Clear Agent Goal"]);
+    f.w.action("agent_resume_goal");
+    assert_eq!(f.calls(0), [Call::Goal(GoalAction::Resume)]);
+    f.w.action("agent_clear_goal");
+    assert_eq!(f.calls(0), [Call::Goal(GoalAction::Clear)]);
+    f.feed(0, &[goal_event(GoalStatus::Complete)]);
+    let goal: Vec<String> = f.background_commands().into_iter().filter(|row| row.ends_with("Agent Goal")).collect();
+    assert_eq!(goal, ["Clear Agent Goal"], "a complete goal can still be cleared");
+}
+
+/// Task 6.3: a refused task stop puts the agent's words on the notice
+/// line.
+#[test]
+fn a_refused_task_stop_says_why_on_the_notice_line() {
+    let mut f = FakeAgents::new(FAKE_PROFILE);
+    f.w.launch_profile("Fake");
+    f.feed(0, &[ready(), added(1, user("go")), background_task("t1", true)]);
+    f.calls(0);
+    f.w.action("agent_stop_task");
+    f.w.action("picker_confirm");
+    assert_eq!(f.calls(0), [Call::StopTask("t1".into())]);
+    let request = f.last_request(0);
+    f.reply(0, request, Err("session 1: the task already ended"));
+    let config = f.w.line("config").unwrap_or_default();
+    assert!(config.contains("task t1 wasn't stopped: the task already ended"), "the notice: {config}");
 }

@@ -39,6 +39,9 @@ pub struct ChangeCopy {
     /// `suggestion_changed` (OpenSpec change `agents-air-extensions`,
     /// decision 8).
     suggestion: Option<Option<String>>,
+    /// The subagents, tasks and goal, when `reset` or `background_changed`
+    /// (OpenSpec change `agents-air-background-work`).
+    background: Option<super::children::BackgroundCopy>,
 }
 
 /// The session's values an absorb copies.
@@ -101,7 +104,8 @@ impl ChatModel {
         let plans = (changes.reset || changes.plans_changed).then(|| transcript.plans().to_vec());
         let suggestion =
             (changes.reset || changes.suggestion_changed).then(|| transcript.suggestion().map(str::to_string));
-        ChangeCopy { changes, entries, session, slot, window: transcript.window(), lists, plans, suggestion }
+        let background = Self::copy_background(transcript, &changes);
+        ChangeCopy { changes, entries, session, slot, window: transcript.window(), lists, plans, suggestion, background }
     }
 
     /// The second half (decision 3), with the lock released: applies the
@@ -112,7 +116,7 @@ impl ChatModel {
         let before = self.before();
         let activity = self.activity();
         let offers = self.zone_offers();
-        let ChangeCopy { changes, entries, session, slot, window, lists, plans, suggestion } = taken;
+        let ChangeCopy { changes, entries, session, slot, window, lists, plans, suggestion, background } = taken;
         if let Some(suggestion) = suggestion {
             self.suggestion = suggestion;
         }
@@ -176,7 +180,24 @@ impl ChatModel {
         if self.activity() != activity {
             self.seen = false;
         }
-        Absorbed { replied, plans_changed, cleared: changes.cleared, ..self.finish(before, absorbing.splices, changes.status_from) }
+        // The subagents, tasks and goal (`agents-air-background-work`): a
+        // shown subagent whose record or log went sends the zone back to
+        // main, and a subagent's or task's change can move a tool row.
+        let unwatch = background.is_some_and(|copy| {
+            self.list.turn_moved();
+            self.subagent_turn_moved();
+            let back = self.absorb_background(copy, changes.reset);
+            // A task's sheet closes with its task gone.
+            self.sheet_follows();
+            back
+        });
+        Absorbed {
+            replied,
+            plans_changed,
+            cleared: changes.cleared,
+            unwatch,
+            ..self.finish(before, absorbing.splices, changes.status_from)
+        }
     }
 }
 

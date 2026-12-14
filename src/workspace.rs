@@ -400,6 +400,10 @@ enum PaletteKind {
     /// What to fork of agent zone `from` (`agent_fork`), by row: the whole
     /// conversation (`None`), or before a user message.
     AgentFork { from: ZoneAt, entries: Vec<Option<EntryId>> },
+    /// Agent zone `from`'s background tasks the agent can stop
+    /// (`agent_stop_task`, OpenSpec change `agents-air-background-work`),
+    /// their ids by row.
+    AgentStopTask { from: ZoneAt, ids: Vec<String> },
     /// Where a fork from `from` opens (decision 5): its conversation, in
     /// `cwd`, of `profile` on `host`; the rows are [`Place::ALL`].
     ForkPlace(Box<points::ForkPlace>),
@@ -415,7 +419,9 @@ impl PaletteKind {
             Self::NewTab { .. } => PaletteRole::NewTab,
             Self::Commands { .. } => PaletteRole::Commands,
             Self::Prompt | Self::RenameConversation(_) => PaletteRole::Prompt,
-            Self::AgentRewind { .. } | Self::AgentFork { .. } | Self::ForkPlace(_) => PaletteRole::AgentPoints,
+            Self::AgentRewind { .. } | Self::AgentFork { .. } | Self::ForkPlace(_) | Self::AgentStopTask { .. } => {
+                PaletteRole::AgentPoints
+            }
             Self::Sessions { .. } => PaletteRole::Sessions,
             Self::SplitProfile { .. } => PaletteRole::SplitProfile,
             Self::Conversations(_) | Self::ConversationsProfile { .. } => PaletteRole::Conversations,
@@ -2209,6 +2215,9 @@ impl Workspace {
                 self.open_close_confirm(target, Vec::new(), window, cx);
             }
             ConversationAsk::RewindPalette { zone } => self.open_rewind_palette(ZoneAt { tab, zone: *zone }, window, cx),
+            ConversationAsk::StopTaskPalette { zone } => {
+                self.open_stop_task_palette(ZoneAt { tab, zone: *zone }, window, cx)
+            }
             ConversationAsk::ForkPalette { zone } => self.open_fork_palette(ZoneAt { tab, zone: *zone }, window, cx),
             ConversationAsk::Forked { zone, conversation, cwd } => {
                 self.ask_fork_place(ZoneAt { tab, zone: *zone }, conversation.clone(), cwd.clone(), window, cx);
@@ -2422,7 +2431,20 @@ impl Workspace {
             .and_then(|t| t.zones.read(cx).active_content().and_then(|c| c.agent_view().cloned()))
             .map(|view| view.read(cx).agent().read(cx).model().palette_actions())
             .unwrap_or_default();
+        // Background work, each while it applies (OpenSpec change
+        // `agents-air-background-work`, decisions 10, 12 and 13).
+        let background = self
+            .active_tab()
+            .and_then(|t| t.zones.read(cx).active_content().and_then(|c| c.agent_view().cloned()))
+            .map(|view| view.read(cx).agent().read(cx).model().background_actions())
+            .unwrap_or_default();
         let facts = PaletteFacts {
+            agent_back: background.back,
+            agent_subagents: background.subagents,
+            agent_stop_task: background.stop_task,
+            agent_pause_goal: background.pause_goal,
+            agent_resume_goal: background.resume_goal,
+            agent_clear_goal: background.clear_goal,
             agent_options,
             agent_modes,
             agent_attachments,
@@ -2549,7 +2571,10 @@ impl Workspace {
         match kind {
             PaletteKind::Conversations(_) => self.conversations_confirmed(ix, window, cx),
             PaletteKind::Directory(_) => self.directory_confirmed(ix, window, cx),
-            PaletteKind::AgentRewind { .. } | PaletteKind::AgentFork { .. } | PaletteKind::ForkPlace(_) => {
+            PaletteKind::AgentRewind { .. }
+            | PaletteKind::AgentFork { .. }
+            | PaletteKind::ForkPlace(_)
+            | PaletteKind::AgentStopTask { .. } => {
                 self.points_confirmed(ix, window, cx);
             }
             // A prompt has no rows to confirm.
@@ -2726,6 +2751,7 @@ impl Workspace {
                     | PaletteKind::Directory(_)
                     | PaletteKind::AgentRewind { .. }
                     | PaletteKind::AgentFork { .. }
+                    | PaletteKind::AgentStopTask { .. }
                     | PaletteKind::ForkPlace(_)
                     | PaletteKind::RenameConversation(_),
                 ..

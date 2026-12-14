@@ -31,13 +31,6 @@ impl XorShift {
     fn chance(&mut self, one_in: usize) -> bool {
         self.below(one_in) == 0
     }
-
-    /// A chance read from the state without drawing, for a field added
-    /// after the properties' sequences were fixed: it leaves the logs they
-    /// walk as they were (`agents-air-background-work`).
-    fn peek_chance(&self, one_in: u64) -> bool {
-        self.0.rotate_right(7).is_multiple_of(one_in.max(1))
-    }
 }
 
 /// Characters that stress the encoding: quotes, escapes, control
@@ -285,11 +278,8 @@ fn compaction_facts(rng: &mut XorShift) -> CompactionFacts {
 fn tool_hint(rng: &mut XorShift) -> ToolHint {
     match rng.below(3) {
         // A subagent's call (`agents-air-background-work`) in the command's
-        // share, drawing what a command draws.
-        0 if rng.peek_chance(3) => {
-            let _drawn = short_text(rng);
-            ToolHint::Subagent
-        }
+        // share.
+        0 if rng.chance(3) => ToolHint::Subagent,
         0 => ToolHint::Command {
             description: short_text(rng),
         },
@@ -353,7 +343,7 @@ fn entry(rng: &mut XorShift) -> Entry {
             input: rng.chance(2).then(|| text(rng)),
             result: rng.chance(3).then(|| text(rng)),
             hint: rng.chance(3).then(|| tool_hint(rng)),
-            backgrounded: rng.peek_chance(4),
+            backgrounded: rng.chance(4),
         },
         // A question in the notice's share too (`agents-form-elicitation`).
         5 if rng.chance(2) => Entry::Question {
@@ -693,12 +683,14 @@ fn commands(rng: &mut XorShift) -> Vec<SlashCommand> {
                 value: name.clone(),
                 reset: hint.clone(),
             });
+            let prefix = description.len().is_multiple_of(2);
             SlashCommand {
                 name,
                 description,
                 hint,
                 skill: rng.chance(3).then(|| SkillMark { path: short_text(rng) }),
                 sets,
+                prefix,
             }
         })
         .collect()
@@ -815,7 +807,7 @@ fn tool_changed(rng: &mut XorShift, id: EntryId) -> Event {
         result: rng.chance(3).then(|| rng.chance(2).then(|| text(rng))),
         more: rng.chance(4).then(|| rng.below(3) as u32),
         hint: rng.chance(4).then(|| tool_hint(rng)),
-        backgrounded: rng.peek_chance(5),
+        backgrounded: rng.chance(5),
     }
 }
 
@@ -957,12 +949,8 @@ fn event(rng: &mut XorShift, near: u64) -> Event {
         }
         18 => compacted(rng, id),
         // The background work (`agents-air-background-work`) in half the
-        // predictions' share, from a generator of its own after the same
-        // draws, so the sequence the other properties walk stays.
-        19 if rng.peek_chance(2) => {
-            let drawn = suggested(rng);
-            background_event(&mut XorShift::new(drawn.encoded_len() as u64 ^ near.rotate_left(23)))
-        }
+        // predictions' share.
+        19 if rng.chance(2) => background_event(rng),
         19 => suggested(rng),
         0 => Event::Added {
             id,
@@ -1186,13 +1174,8 @@ fn step(rng: &mut XorShift, transcript: &mut Transcript) -> Option<Event> {
             4 => appended_or_whole(plan(rng), transcript),
             5 => Event::PlanRemoved { id: plan_id(rng) },
             // The background work (`agents-air-background-work`) takes half
-            // the conversation's draws, chosen by the log's length and drawn
-            // from a generator of its own, so the main sequence stays.
-            6 if transcript.next_id().0.is_multiple_of(2) => {
-                let _drawn = conversation(rng);
-                let seed = transcript.encoded_len() as u64 ^ transcript.next_id().0.rotate_left(17);
-                background_event(&mut XorShift::new(seed))
-            }
+            // the conversation's draws.
+            6 if rng.chance(2) => background_event(rng),
             _ => Event::Conversation {
                 conversation: conversation(rng),
             },

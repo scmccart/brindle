@@ -2064,8 +2064,9 @@ fn commands(update: &Value) -> Result<Update, BadParams> {
                     .map(str::to_owned),
                 // AIR's command kind (`agents-air-extensions`, decision 9).
                 skill: item.get("_meta").and_then(|meta| air::command_skill(meta).read()),
-                // AIR's command action (`agents-air-codex`, decision 5):
-                // only an option's change is kept.
+                // AIR's command action (`agents-air-codex`, decision 5): an
+                // option's change, or the start of a prompt
+                // (`agents-air-background-work`, decision 12).
                 sets: item.get("_meta").and_then(|meta| match air::command_action(meta).read() {
                     Some(CommandAction::SetOption { config, value, reset }) => Some(SetsOption {
                         option: config,
@@ -2073,6 +2074,9 @@ fn commands(update: &Value) -> Result<Update, BadParams> {
                         reset,
                     }),
                     Some(CommandAction::PrefixPrompt) | None => None,
+                }),
+                prefix: item.get("_meta").is_some_and(|meta| {
+                    matches!(air::command_action(meta).read(), Some(CommandAction::PrefixPrompt))
                 }),
             }),
             (None, _) | (_, None) => unreadable += 1,
@@ -2987,8 +2991,9 @@ pub(crate) mod tests {
         assert!(matches!(update(json!({})), PlanChange::Set { .. }));
     }
 
-    /// `/plan`'s `setConfigOption` is kept as the option it sets; `/goal`'s
-    /// `prefixPrompt` isn't (`agents-air-codex`, decision 5).
+    /// `/plan`'s `setConfigOption` is kept as the option it sets
+    /// (`agents-air-codex`, decision 5); `/goal`'s `prefixPrompt` as the
+    /// start of a prompt (`agents-air-background-work`, decision 12).
     #[test]
     fn a_command_keeps_the_option_it_sets() {
         let update = json!({"availableCommands": [
@@ -3003,6 +3008,10 @@ pub(crate) mod tests {
         let Ok(Update::Commands { commands, unreadable: 0 }) = commands(&update) else {
             panic!("not commands");
         };
+        // `/goal`'s `prefixPrompt` is kept as the start of a prompt
+        // (`agents-air-background-work`, decision 12); nothing else is.
+        let prefixes: Vec<bool> = commands.iter().map(|command| command.prefix).collect();
+        assert_eq!(prefixes, [false, true, false]);
         let sets: Vec<Option<SetsOption>> = commands.into_iter().map(|command| command.sets).collect();
         assert_eq!(
             sets,
@@ -3515,6 +3524,7 @@ pub(crate) mod tests {
                     hint: Some("<instructions>".into()),
                     skill: None,
                     sets: None,
+                    prefix: false,
                 },
                 SlashCommand {
                     name: "review".into(),
@@ -3522,6 +3532,7 @@ pub(crate) mod tests {
                     hint: None,
                     skill: None,
                     sets: None,
+                    prefix: false,
                 },
                 SlashCommand {
                     name: "odd".into(),
@@ -3529,6 +3540,7 @@ pub(crate) mod tests {
                     hint: None,
                     skill: None,
                     sets: None,
+                    prefix: false,
                 },
             ]
         );

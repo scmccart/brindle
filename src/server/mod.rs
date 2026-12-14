@@ -176,6 +176,37 @@ impl AgentLink {
         self.0.rewind(entry)
     }
 
+    /// Watches subagent conversation `thread`, or stops with `None`
+    /// (`AGENT_WATCH`), as [`AgentLink::clear`]: the subagent's page comes
+    /// as a change before the reply, then its live events.
+    pub fn watch(&self, thread: Option<u32>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        self.0.watch(thread)
+    }
+
+    /// Asks the agent to stop background task `task` (`AGENT_STOP_TASK`),
+    /// as [`AgentLink::watch`].
+    pub fn stop_task(&self, task: &str) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        self.0.stop_task(task)
+    }
+
+    /// Asks the agent to pause, resume or clear its goal (`AGENT_GOAL`), as
+    /// [`AgentLink::watch`].
+    pub fn goal(&self, action: brindle_remote_protocol::client::GoalAction) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        self.0.goal(action)
+    }
+
+    /// Answers the permission request in entry `entry` of subagent
+    /// `thread`'s conversation, as [`AgentLink::watch`].
+    pub fn answer_in(&self, thread: u32, entry: u64, option: Option<String>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        self.0.answer_in(thread, entry, option)
+    }
+
+    /// Fetches subagent `thread`'s entries before `before` within
+    /// `max_bytes` (`AGENT_FETCH` naming it), as [`AgentLink::watch`].
+    pub fn fetch_in(&self, thread: u32, before: u64, max_bytes: u32) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        self.0.fetch_in(thread, before, max_bytes)
+    }
+
     /// Forks the conversation before user entry `entry`, or whole
     /// (`AGENT_FORK`), as [`AgentLink::clear`].
     pub fn fork(&self, entry: Option<u64>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
@@ -350,6 +381,26 @@ impl AgentLink {
     }
 
     pub fn rewind(&self, _entry: u64) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        match *self {}
+    }
+
+    pub fn watch(&self, _thread: Option<u32>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        match *self {}
+    }
+
+    pub fn stop_task(&self, _task: &str) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        match *self {}
+    }
+
+    pub fn goal(&self, _action: brindle_remote_protocol::client::GoalAction) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        match *self {}
+    }
+
+    pub fn answer_in(&self, _thread: u32, _entry: u64, _option: Option<String>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+        match *self {}
+    }
+
+    pub fn fetch_in(&self, _thread: u32, _before: u64, _max_bytes: u32) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         match *self {}
     }
 

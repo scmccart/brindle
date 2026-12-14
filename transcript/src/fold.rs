@@ -2461,7 +2461,7 @@ mod tests {
             Event::Plan { plan },
             Event::Queue { slot: Slot::Held { text: "next".into(), reason: HoldReason::Cancelled, attachments: Vec::new() } },
             Event::Suggested { text: Some("Run the tests".into()) },
-            Event::Commands { commands: vec![SlashCommand { name: "web".into(), description: String::new(), hint: None, skill: None, sets: None }] },
+            Event::Commands { commands: vec![SlashCommand { name: "web".into(), description: String::new(), hint: None, skill: None, sets: None, prefix: false }] },
         ])
         .unwrap();
         transcript.apply(&Event::Cleared { through: EntryId(3), listed: false }).unwrap();

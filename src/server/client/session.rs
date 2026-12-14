@@ -452,6 +452,37 @@ impl Session {
         self.running(|running| Ok(running.offers_manage())).unwrap_or(false)
     }
 
+    /// Watches subagent conversation `thread`, or stops with `None`
+    /// (`AGENT_WATCH`): its page reaches the sink before the reply, then
+    /// its live events.
+    pub fn watch(&self, thread: Option<u32>) -> Result<RequestId, NotSent> {
+        self.running(|running| running.watch(thread))
+    }
+
+    /// Asks the agent to stop background task `task` (`AGENT_STOP_TASK`),
+    /// as [`Session::watch`].
+    pub fn stop_task(&self, task: &str) -> Result<RequestId, NotSent> {
+        self.running(|running| running.stop_task(task))
+    }
+
+    /// Asks the agent to pause, resume or clear its goal (`AGENT_GOAL`), as
+    /// [`Session::watch`].
+    pub fn goal(&self, action: brindle_remote_protocol::client::GoalAction) -> Result<RequestId, NotSent> {
+        self.running(|running| running.goal(action))
+    }
+
+    /// Answers the permission request in entry `entry` of subagent
+    /// `thread`'s conversation, as [`Session::watch`].
+    pub fn answer_in(&self, thread: u32, entry: u64, option: Option<String>) -> Result<RequestId, NotSent> {
+        self.running(|running| running.answer_in(thread, entry, option))
+    }
+
+    /// Fetches subagent `thread`'s entries before `before` within
+    /// `max_bytes`, as [`Session::watch`].
+    pub fn fetch_in(&self, thread: u32, before: u64, max_bytes: u32) -> Result<RequestId, NotSent> {
+        self.running(|running| running.fetch_in(thread, before, max_bytes))
+    }
+
     /// Rewinds the conversation to before user entry `entry`
     /// (`AGENT_REWIND`), as [`Session::clear`].
     pub fn rewind(&self, entry: u64) -> Result<RequestId, NotSent> {

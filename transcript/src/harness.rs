@@ -355,6 +355,7 @@ pub(crate) fn compact() -> SlashCommand {
         hint: Some("<instructions>".into()),
         skill: None,
         sets: None,
+        prefix: false,
     }
 }
 

@@ -1,7 +1,9 @@
 //! The fold an agent session's reader thread and its zone share (design.md
 //! decision 8): the session's [`Transcript`], folded from the events the
 //! terminal server sends, and what changed since the zone last looked
-//! ([`Changes`]). It sits behind a mutex the sink and the entity share, a
+//! ([`Changes`]); and the same for the subagent conversation the zone
+//! watches, while it watches one (OpenSpec change
+//! `agents-air-background-work`). It sits behind a mutex the sink and the entity share, a
 //! leaf lock: nothing is taken under it. The UI thread holds it only to
 //! take the changes and copy what changed (`ChatModel::copy_changes`,
 //! OpenSpec change `agents-absorb-cost` decision 2), never across a
@@ -15,7 +17,7 @@ use std::fmt;
 
 use serde_json::Value;
 
-use crate::agent::transcript::{Entry, EntryId, Event, Transcript};
+use crate::agent::transcript::{Entry, EntryId, Event, ThreadId, Transcript};
 
 /// How an entry the zone already shows changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +78,11 @@ pub struct Changes {
     /// A `Suggested` event came (OpenSpec change `agents-air-extensions`,
     /// decision 8): read the prediction with [`Transcript::suggestion`].
     pub suggestion_changed: bool,
+    /// A `Child`, `Task`, `TaskRemoved` or `Goal` event came (OpenSpec
+    /// change `agents-air-background-work`): read the subagents, tasks and
+    /// goal whole with [`Transcript::children`], [`Transcript::tasks`] and
+    /// [`Transcript::goal`].
+    pub background_changed: bool,
     /// A replay started: the transcript was rebuilt from nothing, and the
     /// zone starts over from it.
     pub reset: bool,
@@ -166,12 +173,20 @@ impl fmt::Display for Broken {
     }
 }
 
-/// The transcript the reader folds and the zone reads.
+/// The transcripts the reader folds and the zone reads: the main
+/// conversation's, and the watched subagent's while one is watched
+/// (OpenSpec change `agents-air-background-work`, decision 14).
 #[derive(Debug, Clone, Default)]
 pub struct AgentShared {
-    transcript: Transcript,
-    replaying: bool,
-    changes: Changes,
+    main: Fold,
+    /// The watched subagent's conversation, from the page answering its
+    /// watch on: its number and its own fold. One at a time, as the core
+    /// keeps one watch a session.
+    thread: Option<(ThreadId, Fold)>,
+    /// The subagent a watch was asked for whose page hasn't come: a page
+    /// naming it answers that watch, and a page naming the watched one
+    /// answers a fetch of its older entries.
+    asked: Option<ThreadId>,
 }
 
 impl AgentShared {
@@ -180,32 +195,35 @@ impl AgentShared {
     }
 
     pub fn transcript(&self) -> &Transcript {
-        &self.transcript
+        &self.main.transcript
     }
 
     #[cfg(test)]
     pub fn replaying(&self) -> bool {
-        self.replaying
+        self.main.replaying
     }
 
-    /// `REPLAY_START`: the replay rebuilds the transcript from nothing.
+    /// `REPLAY_START`: the replay rebuilds the transcript from nothing. The
+    /// core ends a watch at every replay, so the watched copy goes too.
     pub fn replay_start(&mut self) {
-        self.transcript = Transcript::new();
-        self.replaying = true;
+        self.main.transcript = Transcript::new();
+        self.main.replaying = true;
         // A replay that brings no status event is still all from a replay.
-        self.changes = Changes { reset: true, status_from: StatusFrom::Replay, ..Changes::default() };
+        self.main.changes = Changes { reset: true, status_from: StatusFrom::Replay, ..Changes::default() };
+        self.thread = None;
     }
 
     /// A fold for a new session that takes the zone's place (a continue in
     /// a new session): its first change starts the zone over from it, as a
     /// replay's does, but its events are live.
     pub fn start_over(&mut self) {
-        self.changes.reset = true;
+        self.main.changes.reset = true;
+        self.thread = None;
     }
 
     /// `REPLAY_END`: events from here on are live.
     pub fn replay_end(&mut self) {
-        self.replaying = false;
+        self.main.replaying = false;
     }
 
     /// Decodes and folds one `TRANSCRIPT` frame's events, in order. An event
@@ -213,6 +231,108 @@ impl AgentShared {
     /// ([`Transcript::apply`]) stops it: the session is [`Broken`], and the
     /// events before it stay folded (the zone is left as it was shown).
     pub fn apply(&mut self, values: &[Value]) -> Result<(), Broken> {
+        self.main.apply(values)
+    }
+
+    /// Decodes a fetched page's events and folds them in front of the held
+    /// entries ([`Transcript::prepend`]); `more` says whether entries are
+    /// still earlier. Recorded as `prepended`, which says they already
+    /// happened: a page carries entries only, so it leaves `status_from`
+    /// alone. One that doesn't decode or fit leaves the transcript as it
+    /// was, and the session is [`Broken`].
+    pub fn prepend(&mut self, values: &[Value], more: bool) -> Result<(), Broken> {
+        self.main.prepend(values, more)
+    }
+
+    /// What changed since the last call, handed over.
+    pub fn take_changes(&mut self) -> Changes {
+        std::mem::take(&mut self.main.changes)
+    }
+
+    /// The page answering a watch of subagent `thread` (`AGENT_PAGE` with
+    /// its `thread`): its newest entries, after a `Window` when earlier ones
+    /// are kept, and its state, as an attach's replay. It starts the
+    /// watched copy over, whatever was watched before; one that doesn't
+    /// decode or fold leaves no watched copy, and the session is
+    /// [`Broken`].
+    pub fn watch_page(&mut self, thread: ThreadId, values: &[Value]) -> Result<(), Broken> {
+        let mut fold = Fold {
+            changes: Changes { reset: true, status_from: StatusFrom::Replay, ..Changes::default() },
+            replaying: true,
+            ..Fold::default()
+        };
+        self.thread = None;
+        fold.apply(values)?;
+        fold.replaying = false;
+        self.thread = Some((thread, fold));
+        Ok(())
+    }
+
+    /// A subagent's live events (`TRANSCRIPT` with its `thread`), folded
+    /// into the watched copy when it is that subagent's. One for another
+    /// subagent, or with none watched, was sent before a later watch or the
+    /// end of one took effect, and is dropped.
+    pub fn apply_thread(&mut self, thread: ThreadId, values: &[Value]) -> Result<(), Broken> {
+        match &mut self.thread {
+            Some((watched, fold)) if *watched == thread => fold.apply(values),
+            Some(_) | None => Ok(()),
+        }
+    }
+
+    /// The zone no longer shows a subagent: the watched copy goes.
+    pub fn unwatch(&mut self) {
+        self.thread = None;
+        self.asked = None;
+    }
+
+    /// A watch of subagent `thread` is about to be asked for: its page,
+    /// when it comes, starts the watched copy over.
+    pub fn watching(&mut self, thread: ThreadId) {
+        self.asked = Some(thread);
+    }
+
+    /// A whole `AGENT_PAGE` naming subagent `thread`, `more` saying whether
+    /// entries are still earlier: the page of a watch asked for it
+    /// ([`AgentShared::watch_page`]), else a fetched page of the watched
+    /// subagent's older entries, folded in front as the main
+    /// conversation's are ([`AgentShared::prepend`]); one naming another
+    /// subagent was asked for before a later watch and is dropped.
+    pub fn thread_page(&mut self, thread: ThreadId, values: &[Value], more: bool) -> Result<(), Broken> {
+        if self.asked == Some(thread) {
+            self.asked = None;
+            return self.watch_page(thread, values);
+        }
+        match &mut self.thread {
+            Some((watched, fold)) if *watched == thread => fold.prepend(values, more),
+            Some(_) | None => Ok(()),
+        }
+    }
+
+    /// The watched subagent's number and transcript, while one is watched.
+    pub fn thread(&self) -> Option<(ThreadId, &Transcript)> {
+        self.thread.as_ref().map(|(thread, fold)| (*thread, &fold.transcript))
+    }
+
+    /// What changed in the watched copy since the last call, with its
+    /// number; none while nothing is watched or nothing changed.
+    pub fn take_thread_changes(&mut self) -> Option<(ThreadId, Changes)> {
+        let (thread, fold) = self.thread.as_mut()?;
+        let changes = std::mem::take(&mut fold.changes);
+        (!changes.is_empty()).then_some((*thread, changes))
+    }
+}
+
+/// One conversation's fold: its transcript, whether a replay is folding it,
+/// and what changed since the zone last looked.
+#[derive(Debug, Clone, Default)]
+struct Fold {
+    transcript: Transcript,
+    replaying: bool,
+    changes: Changes,
+}
+
+impl Fold {
+    fn apply(&mut self, values: &[Value]) -> Result<(), Broken> {
         for value in values {
             let event = Event::from_value(value)
                 .map_err(|why| Broken(format!("an event from the terminal server couldn't be read: {why}")))?;
@@ -322,21 +442,15 @@ impl AgentShared {
             // from the transcript on every absorb.
             Event::Window { .. } => {}
             // The background work (`agents-air-background-work`): session
-            // state the zone reads from the transcript, redrawn as a turn's.
+            // state the zone reads from the transcript whole.
             Event::Child { .. } | Event::Task { .. } | Event::TaskRemoved { .. } | Event::Goal { .. } => {
-                changes.turn_or_agent = true;
+                changes.background_changed = true;
             }
         }
         Ok(())
     }
 
-    /// Decodes a fetched page's events and folds them in front of the held
-    /// entries ([`Transcript::prepend`]); `more` says whether entries are
-    /// still earlier. Recorded as `prepended`, which says they already
-    /// happened: a page carries entries only, so it leaves `status_from`
-    /// alone. One that doesn't decode or fit
-    /// leaves the transcript as it was, and the session is [`Broken`].
-    pub fn prepend(&mut self, values: &[Value], more: bool) -> Result<(), Broken> {
+    fn prepend(&mut self, values: &[Value], more: bool) -> Result<(), Broken> {
         let events = values
             .iter()
             .map(Event::from_value)
@@ -349,11 +463,6 @@ impl AgentShared {
         let added = self.transcript.entries().count() - before;
         self.changes.prepended = Some(self.changes.prepended.unwrap_or(0) + added);
         Ok(())
-    }
-
-    /// What changed since the last call, handed over.
-    pub fn take_changes(&mut self) -> Changes {
-        std::mem::take(&mut self.changes)
     }
 }
 
@@ -689,6 +798,7 @@ mod tests {
             hint: Some("<instructions>".into()),
             skill: None,
             sets: None,
+            prefix: false,
         };
         Event::Commands { commands: vec![compact] }
     }
@@ -829,5 +939,111 @@ mod tests {
         assert_eq!(changes.added_from, None, "nothing new after the shown entries");
         assert!(shared.transcript().window().is_none());
         assert_eq!(shared.transcript().entries().count(), 3);
+    }
+
+    // agents-air-background-work 5.1: the watched subagent's copy.
+
+    fn texts(transcript: &Transcript) -> Vec<String> {
+        transcript
+            .entries()
+            .map(|(id, entry)| match entry {
+                Entry::Agent { text, .. } => format!("{}:{text}", id.0),
+                other => format!("{}:{other:?}", id.0),
+            })
+            .collect()
+    }
+
+    /// A watch's page starts the subagent's copy over as a replay does, its
+    /// live events fold into it, another subagent's are dropped, and the
+    /// main conversation's changes stay apart.
+    #[test]
+    fn a_watched_subagents_page_and_events_fold_apart_from_main() {
+        let mut shared = AgentShared::new();
+        shared.apply(&values(&[added(1, agent("main"))])).unwrap();
+        shared.take_changes();
+        let (one, two) = (ThreadId(1), ThreadId(2));
+        assert!(shared.take_thread_changes().is_none(), "nothing watched");
+        shared.apply_thread(one, &values(&[added(1, agent("early"))])).unwrap();
+        assert!(shared.thread().is_none(), "nothing watched: dropped");
+
+        let page = [Event::Window { from: EntryId(4), earlier: 3 }, added(4, agent("four"))];
+        shared.watch_page(one, &values(&page)).unwrap();
+        let (thread, changes) = shared.take_thread_changes().unwrap();
+        assert_eq!(thread, one);
+        assert!(changes.reset && changes.status_from == StatusFrom::Replay, "{changes:?}");
+        assert_eq!(changes.added_from, Some(EntryId(4)));
+
+        shared.apply_thread(one, &values(&[added(5, agent("five"))])).unwrap();
+        shared.apply_thread(two, &values(&[added(1, agent("other"))])).unwrap();
+        let (_, changes) = shared.take_thread_changes().unwrap();
+        assert_eq!((changes.reset, changes.added_from), (false, Some(EntryId(5))));
+        let (thread, transcript) = shared.thread().unwrap();
+        assert_eq!((thread, texts(transcript)), (one, vec!["4:four".to_string(), "5:five".to_string()]));
+        assert_eq!(transcript.window().map(|window| window.earlier), Some(3));
+        assert!(shared.take_changes().is_empty(), "main didn't change");
+        assert_eq!(texts(shared.transcript()), ["1:main"]);
+
+        // A later watch replaces the copy; a bad page leaves none.
+        shared.watch_page(two, &values(&[added(1, agent("two"))])).unwrap();
+        assert_eq!(texts(shared.thread().unwrap().1), ["1:two"]);
+        let refused = shared.watch_page(one, &[serde_json::json!({"kind": "nope"})]).unwrap_err();
+        assert!(refused.0.contains("couldn't be read"), "{refused}");
+        assert!(shared.thread().is_none());
+
+        // The zone going back to main, and a replay, drop it.
+        shared.watch_page(one, &values(&[added(1, agent("one"))])).unwrap();
+        shared.unwatch();
+        assert!(shared.thread().is_none() && shared.take_thread_changes().is_none());
+        shared.watch_page(one, &values(&[added(1, agent("one"))])).unwrap();
+        shared.replay_start();
+        assert!(shared.thread().is_none(), "the core ends a watch at a replay");
+    }
+
+    /// `agents-air-background-work` 6.2: a page naming the subagent a
+    /// watch was asked for starts its copy over; one naming the watched
+    /// subagent afterwards is a fetch of its older entries, folded in
+    /// front; one naming another is dropped.
+    #[test]
+    fn a_subagents_page_answers_its_watch_then_its_fetches() {
+        let mut shared = AgentShared::new();
+        let (one, two) = (ThreadId(1), ThreadId(2));
+        shared.thread_page(one, &values(&[added(4, agent("four"))]), false).unwrap();
+        assert!(shared.thread().is_none(), "no watch asked: dropped");
+        shared.watching(one);
+        let page = [Event::Window { from: EntryId(4), earlier: 3 }, added(4, agent("four"))];
+        shared.thread_page(one, &values(&page), true).unwrap();
+        let (_, changes) = shared.take_thread_changes().unwrap();
+        assert!(changes.reset, "the watch's page starts it over");
+        shared.thread_page(one, &values(&[added(2, agent("two")), added(3, agent("three"))]), true).unwrap();
+        let (_, changes) = shared.take_thread_changes().unwrap();
+        assert_eq!((changes.reset, changes.prepended), (false, Some(2)), "a fetch's page goes in front");
+        assert_eq!(texts(shared.thread().unwrap().1), ["2:two", "3:three", "4:four"]);
+        shared.thread_page(two, &values(&[added(1, agent("other"))]), false).unwrap();
+        assert!(shared.take_thread_changes().is_none(), "another subagent's page is dropped");
+        shared.watching(two);
+        shared.unwatch();
+        shared.thread_page(two, &values(&[added(1, agent("other"))]), false).unwrap();
+        assert!(shared.thread().is_none(), "an ended watch's page is dropped");
+    }
+
+    /// The background work's events say so, and no more.
+    #[test]
+    fn the_background_works_events_say_the_background_changed() {
+        use crate::agent::transcript::{Child, ChildLog, ChildState, Goal, GoalStatus};
+        let mut shared = AgentShared::new();
+        let child = Child {
+            thread: ThreadId(1),
+            parent: None,
+            name: "Explore".into(),
+            task: "List files".into(),
+            call: None,
+            state: ChildState::Running,
+            log: ChildLog::Kept,
+        };
+        let goal = Goal { objective: "Ship".into(), status: GoalStatus::Active, tokens: None, budget: None, seconds: None, actions: Vec::new() };
+        for event in [Event::Child { child }, Event::Goal { goal: Some(goal) }, Event::TaskRemoved { id: "t".into() }] {
+            shared.apply(&values(&[event])).unwrap();
+            assert_eq!(shared.take_changes(), Changes { background_changed: true, ..Changes::default() });
+        }
     }
 }

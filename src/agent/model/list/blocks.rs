@@ -593,13 +593,13 @@ impl ChatList {
     /// The conversation list's items: the blocks, then the working row
     /// while it shows (OpenSpec change `agents-zone-focus-and-scroll`,
     /// decision 5).
-    pub(super) fn item_count(&self, context: &Context) -> usize {
+    pub(in crate::agent::model) fn item_count(&self, context: &Context) -> usize {
         self.blocks.len() + self.tail_now(context).len()
     }
 
     /// The items after the blocks as they should be now: the working row,
     /// or the startup block's steps.
-    pub(super) fn tail_now(&self, context: &Context) -> Vec<TailItem> {
+    pub(in crate::agent::model) fn tail_now(&self, context: &Context) -> Vec<TailItem> {
         // A live step group's summary stands for the working row (OpenSpec
         // change `agents-tool-steps`, decision 3).
         if context.working(self.facts.asks()).is_some() {
@@ -1005,7 +1005,7 @@ impl ChatList {
     /// blocks it, else over.
     fn steps_turn(&self, context: &Context) -> Live {
         match context.working(self.facts.asks()) {
-            Some(WorkingRow::Working | WorkingRow::Agent { .. }) => Live::Working,
+            Some(WorkingRow::Working | WorkingRow::Agent { .. } | WorkingRow::Task { .. }) => Live::Working,
             Some(WorkingRow::Stopping) => Live::Stopping,
             None => {
                 let session = context.session;
@@ -1021,11 +1021,16 @@ impl ChatList {
     fn step_draws(&self, context: &Context) -> StepsNow {
         let live = self.steps_turn(context);
         let commentary = steps::commentary_steps(&self.entries, live, |_, entry| context.hides(entry));
-        let runs = steps::step_runs(&self.entries, |id, entry| self.step_role(id, entry, &commentary, context), live);
+        let runs = steps::step_runs(
+            &self.entries,
+            |id, entry| self.step_role(id, entry, &commentary, context),
+            live,
+            |id| context.child_runs(id),
+        );
         let mut now = StepsNow { commentary, ..StepsNow::default() };
         // The agent's own turn's summary reads as its working row does
         // (`agents-form-elicitation`, decision 14).
-        let agent_row = context.working(self.facts.asks()).filter(|row| matches!(row, WorkingRow::Agent { .. }));
+        let agent_row = context.working(self.facts.asks()).filter(WorkingRow::agents_own);
         for run in runs.iter().filter(|run| run.grouped()) {
             // AI Elements' `open ?? running`, held open while a request or
             // a question in it waits.
@@ -1281,7 +1286,7 @@ impl ChatList {
     /// Entry `id`'s rendered parts' places in the dump's numbering
     /// ([`markdown::part_places`]), one per part; none for an entry with
     /// no rendered parts.
-    pub(super) fn part_places(&self, id: EntryId) -> Vec<markdown::PartPlace> {
+    pub(in crate::agent::model) fn part_places(&self, id: EntryId) -> Vec<markdown::PartPlace> {
         self.rendered.get(&id).map_or_else(Vec::new, |parts| markdown::part_places(parts))
     }
 

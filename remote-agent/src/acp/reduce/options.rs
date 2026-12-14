@@ -91,6 +91,9 @@ fn bounded_commands(offered: Vec<SlashCommand>) -> Vec<SlashCommand> {
             sets: command.sets.filter(|sets| {
                 settable(&sets.option) && settable(&sets.value) && sets.reset.as_deref().is_none_or(settable)
             }),
+            // The start of a prompt (`agents-air-background-work`, decision
+            // 12): a flag, nothing to bound.
+            prefix: command.prefix,
         };
         let grown = len.saturating_add(encoded_len(serde_json::to_vec(&command)).saturating_add(1));
         if grown > TEXT_CHUNK {
@@ -1364,6 +1367,7 @@ mod tests {
             hint: None,
             skill: Some(SkillMark { path: format!("/s/\u{1b}{}", "p".repeat(MAX_PATH)) }),
             sets: None,
+            prefix: false,
         }]);
         let path = &commands[0].skill.as_ref().expect("a mark").path;
         assert!(path.len() <= MAX_PATH && path.contains('\u{fffd}'), "{}", path.len());
@@ -1384,6 +1388,7 @@ mod tests {
                 value: value.into(),
                 reset: reset.map(str::to_owned),
             }),
+            prefix: false,
         };
         let kept = bounded_commands(vec![plan("collaboration_mode".into(), "plan", Some("default"))]);
         assert_eq!(kept[0].sets.as_ref().map(|sets| sets.option.as_str()), Some("collaboration_mode"));

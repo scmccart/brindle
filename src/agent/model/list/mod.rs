@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use gpui::SharedString;
 
 use crate::agent::markdown::{self, Part};
-use crate::agent::transcript::{Entry, EntryId};
+use crate::agent::transcript::{BackgroundTask, Child, ChildState, Entry, EntryId, ThreadId};
 use crate::config::Transcript;
 
 use super::attach::{AttachedState, Bytes};
@@ -92,19 +92,33 @@ pub(super) struct Context<'a> {
     pub start: Option<&'a Start>,
     pub transcript: Transcript,
     pub details: Details,
+    /// The session's subagents and background tasks, and the conversation
+    /// the list is (`None`: the main one), which a subagent's or a
+    /// backgrounded call's line reads (OpenSpec change
+    /// `agents-air-background-work`, decisions 6 and 7).
+    pub children: &'a [Child],
+    pub tasks: &'a [BackgroundTask],
+    pub thread: Option<ThreadId>,
 }
 
 impl<'a> Context<'a> {
-    /// What the list reads of the zone: its session, its profile's name,
-    /// its start, and its notice settings.
+    /// What the main conversation's list reads of the zone: its session,
+    /// its profile's name, its start, its notice settings, and the
+    /// session's subagents and tasks.
     pub(super) fn of(
         session: &'a Session,
         profile: &'a str,
         start: Option<&'a Start>,
-        transcript: Transcript,
-        details: Details,
+        (transcript, details): (Transcript, Details),
+        (children, tasks): (&'a [Child], &'a [BackgroundTask]),
     ) -> Self {
-        Self { session, profile, start, transcript, details }
+        Self { session, profile, start, transcript, details, children, tasks, thread: None }
+    }
+
+    /// Whether tool entry `id` of this list started a subagent that still
+    /// runs: it keeps its step group live (decision 6).
+    pub fn child_runs(&self, id: EntryId) -> bool {
+        self.children.iter().any(|child| child.parent == self.thread && child.call == Some(id) && child.state.is_live())
     }
 }
 
@@ -116,8 +130,17 @@ impl Context<'_> {
 
     /// The working row, while a turn runs (`asks`: the requests and
     /// questions waiting on the person).
+    /// A subagent's list's is `Working…` while the subagent runs and
+    /// nothing in it waits on the person (OpenSpec change
+    /// `agents-air-background-work`).
     pub fn working(&self, asks: usize) -> Option<WorkingRow> {
-        working_row(self.session, self.profile, asks)
+        match self.thread {
+            None => working_row(self.session, self.profile, asks, self.tasks),
+            Some(thread) => {
+                let child = self.children.iter().find(|child| child.thread == thread)?;
+                (child.state == ChildState::Running && asks == 0).then_some(WorkingRow::Working)
+            }
+        }
     }
 
     /// The startup block's steps, with no seconds.
@@ -126,8 +149,13 @@ impl Context<'_> {
     }
 
     /// What the failure alerts' actions read of the zone now.
+    /// A subagent's list offers no failure's action: its conversation
+    /// takes no prompt.
     pub fn zone(&self) -> ZoneNow {
-        ZoneNow { running: self.session.turn_running(), ready: suggestion::agent_ready(self.session.phase()) }
+        match self.thread {
+            None => ZoneNow { running: self.session.turn_running(), ready: suggestion::agent_ready(self.session.phase()) },
+            Some(_) => ZoneNow { running: false, ready: false },
+        }
     }
 }
 
@@ -298,12 +326,14 @@ impl ChatList {
 impl ChatModel {
     /// What the list reads of the zone now.
     pub(super) fn list_context(&self) -> Context<'_> {
-        Context::of(&self.session, &self.profile, self.start.as_ref(), self.transcript, self.details)
+        let background = (self.threads.children(), self.threads.tasks());
+        Context::of(&self.session, &self.profile, self.start.as_ref(), (self.transcript, self.details), background)
     }
 
     /// The list, to change, with what it reads of the zone.
     pub(super) fn list_in_context(&mut self) -> (&mut ChatList, Context<'_>) {
-        let context = Context::of(&self.session, &self.profile, self.start.as_ref(), self.transcript, self.details);
+        let background = (self.threads.children(), self.threads.tasks());
+        let context = Context::of(&self.session, &self.profile, self.start.as_ref(), (self.transcript, self.details), background);
         (&mut self.list, context)
     }
 
@@ -312,6 +342,7 @@ impl ChatModel {
         self.list.held(id)
     }
 
+    #[cfg(test)]
     pub(super) fn thought_open(&self, id: EntryId) -> bool {
         self.list.thought_open(id)
     }
@@ -357,30 +388,33 @@ impl ChatModel {
         self.list.draw_left()
     }
 
+    // The sheet belongs to the conversation shown (OpenSpec change
+    // `agents-air-background-work`): what it reads, the shown list's.
+
     /// Compaction entry `entry`'s summary, for its sheet; `None` when it
     /// has none.
     pub fn compaction_summary(&self, entry: EntryId) -> Option<&str> {
-        self.list.compaction_summary(entry)
+        self.shown_list().compaction_summary(entry)
     }
 
     /// What content item `item` of tool entry `entry` copies.
     pub fn tool_copy_text(&self, entry: EntryId, item: usize) -> Option<String> {
-        self.list.tool_copy_text(entry, item)
+        self.shown_list().tool_copy_text(entry, item)
     }
 
     /// Tool entry `entry`'s sheet.
     pub fn tool_sheet(&self, entry: EntryId) -> Option<ToolSheet> {
-        self.list.tool_sheet(entry)
+        self.shown_list().tool_sheet(entry)
     }
 
     /// Commentary `entry`'s whole text, for its sheet.
     pub fn commentary_text(&self, entry: EntryId) -> Option<&str> {
-        self.list.commentary_text(entry)
+        self.shown_list().commentary_text(entry)
     }
 
     /// Relayed entry `entry`'s whole text, for its sheet.
     pub fn relayed_text(&self, entry: EntryId) -> Option<&str> {
-        self.list.relayed_text(entry)
+        self.shown_list().relayed_text(entry)
     }
 
     /// The step groups: each one's key, whether it is open, and its
@@ -389,35 +423,35 @@ impl ChatModel {
         self.list.step_groups()
     }
 
+    // The toggles act on the conversation shown, whose scroller takes
+    // their splices ([`ChatModel::shown_which`]).
+
     /// A step group's summary pressed: opens or closes group `key`.
     pub fn toggle_step_group(&mut self, key: EntryId) -> Vec<Splice> {
-        let (list, context) = self.list_in_context();
-        list.toggle_step_group(key, &context)
+        self.in_shown(|list, context| list.toggle_step_group(key, context))
     }
 
     /// `toggle_agent_steps`: opens every step group when one is closed,
     /// else closes them all.
     pub fn toggle_steps(&mut self) -> Vec<Splice> {
-        let (list, context) = self.list_in_context();
-        list.toggle_steps(&context)
+        self.in_shown(|list, context| list.toggle_steps(context))
     }
 
     /// The thought trigger: opens or closes thought `id`.
     pub fn toggle_thought(&mut self, id: EntryId) -> Vec<Splice> {
-        let (list, context) = self.list_in_context();
-        list.toggle_thought(id, &context)
+        self.in_shown(|list, context| list.toggle_thought(id, context))
     }
 
     /// `toggle_agent_thoughts`: opens every thought when one is closed,
     /// else closes them all.
     pub fn toggle_thoughts(&mut self) -> Vec<Splice> {
-        let (list, context) = self.list_in_context();
-        list.toggle_thoughts(&context)
+        self.in_shown(|list, context| list.toggle_thoughts(context))
     }
 
-    /// The block a pending permission request's buttons are drawn in.
+    /// The block of the conversation shown a pending permission request's
+    /// buttons are drawn in.
     pub fn permission_block(&self, entry: EntryId) -> Option<usize> {
-        self.list.permission_block(entry)
+        self.shown_list().permission_block(entry)
     }
 
     /// The block waiting question `entry`'s card is drawn in.
@@ -465,7 +499,7 @@ mod tests {
 
     /// What an unstarted zone gives the list.
     fn quiet(session: &Session) -> Context<'_> {
-        Context { session, profile: "Claude", start: None, transcript: Transcript::Normal, details: Details::AsSetting }
+        Context::of(session, "Claude", None, (Transcript::Normal, Details::AsSetting), (&[], &[]))
     }
 
     fn with_image(text: &str) -> Entry {

@@ -179,6 +179,12 @@ pub enum AgentStop {
     Sheet,
     /// `sheet:close`: the sheet's close button.
     SheetClose,
+    /// `sheet:stop`: a background task's Stop in the sheet's footer
+    /// (OpenSpec change `agents-air-background-work`).
+    SheetStop,
+    /// `conversation`: the shown subagent's conversation, in the prompt
+    /// input's place.
+    Conversation,
     /// `attachment:N:I`: entry N's I-th attachment row.
     Attachment(u64, usize),
     /// `question:N:PART`: a control of entry N's waiting question's card
@@ -267,6 +273,8 @@ impl fmt::Display for AgentStop {
             AgentStop::Suggestion => f.write_str("suggestion"),
             AgentStop::Sheet => f.write_str("sheet"),
             AgentStop::SheetClose => f.write_str("sheet:close"),
+            AgentStop::SheetStop => f.write_str("sheet:stop"),
+            AgentStop::Conversation => f.write_str("conversation"),
             AgentStop::Attachment(entry, index) => write!(f, "attachment:{}:{index}", entry),
             AgentStop::Question(entry, part) => write!(f, "question:{entry}:{part}"),
             AgentStop::Stop => f.write_str("stop"),
@@ -315,6 +323,12 @@ pub enum AgentHit {
     /// `option:ID`: the prompt input's option button, ID as the
     /// `--- option id=` lines print it.
     Option(String),
+    /// `background`: the background-work dropdown's button (OpenSpec
+    /// change `agents-air-background-work`).
+    Background,
+    /// `background-item:N`: the open background-work menu's entry N,
+    /// labels and separators counted.
+    BackgroundItem(usize),
 }
 
 impl fmt::Display for AgentHit {
@@ -337,6 +351,8 @@ impl fmt::Display for AgentHit {
             AgentHit::PromptAdd => f.write_str("prompt-add"),
             AgentHit::Submit => f.write_str("submit"),
             AgentHit::Option(id) => write!(f, "option:{id}"),
+            AgentHit::Background => f.write_str("background"),
+            AgentHit::BackgroundItem(n) => write!(f, "background-item:{n}"),
         }
     }
 }
@@ -532,7 +548,8 @@ impl FromStr for HitName {
             "sheet" => match args {
                 None => Ok(stop(AgentStop::Sheet)),
                 Some("close") => Ok(stop(AgentStop::SheetClose)),
-                Some(other) => Err(format!("sheet:{other} isn't sheet:close")),
+                Some("stop") => Ok(stop(AgentStop::SheetStop)),
+                Some(other) => Err(format!("sheet:{other} isn't sheet:close or sheet:stop")),
             },
             "attachment" => {
                 let (entry, index) = entry_and("n:i")?;
@@ -559,6 +576,9 @@ impl FromStr for HitName {
             "prompt-add" => none(agent(AgentHit::PromptAdd)),
             "submit" => none(agent(AgentHit::Submit)),
             "option" => Ok(agent(AgentHit::Option(text_arg("an id")?))),
+            "conversation" => none(stop(AgentStop::Conversation)),
+            "background" => none(agent(AgentHit::Background)),
+            "background-item" => Ok(agent(AgentHit::BackgroundItem(number(with("n")?)?))),
             "confirm" => match with("cancel, close or open")? {
                 "cancel" => Ok(HitName::ConfirmCancel),
                 "close" => Ok(HitName::ConfirmClose),
@@ -994,6 +1014,10 @@ mod tests {
             (agent(AgentHit::PromptAdd), "prompt-add"),
             (agent(AgentHit::Submit), "submit"),
             (agent(AgentHit::Option("model".into())), "option:model"),
+            (stop(AgentStop::SheetStop), "sheet:stop"),
+            (stop(AgentStop::Conversation), "conversation"),
+            (agent(AgentHit::Background), "background"),
+            (agent(AgentHit::BackgroundItem(3)), "background-item:3"),
             (HitName::ConfirmCancel, "confirm:cancel"),
             (HitName::ConfirmClose, "confirm:close"),
             (HitName::ConfirmOpen, "confirm:open"),

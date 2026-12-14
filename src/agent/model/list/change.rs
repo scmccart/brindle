@@ -588,7 +588,7 @@ impl ChatList {
     }
 
     /// Whether a settled draw left entries for the next whole one.
-    pub(super) fn draw_left(&self) -> bool {
+    pub(in crate::agent::model) fn draw_left(&self) -> bool {
         !self.undrawn.entries.is_empty()
     }
 

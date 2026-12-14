@@ -396,6 +396,7 @@ pub(super) fn with_lists() -> Zone {
         hint: hint.map(Into::into),
         skill: None,
         sets: None,
+        prefix: false,
     };
     let choice = |value: &str, name: &str| OptionChoice {
         value: value.into(),

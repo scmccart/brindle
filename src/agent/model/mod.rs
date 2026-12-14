@@ -41,10 +41,13 @@ use prompt::Early;
 
 mod attach;
 mod attention;
+mod background;
 mod change;
+mod children;
 mod choosing;
 mod dump;
 mod failure;
+mod goal;
 mod ledger;
 mod limits;
 mod list;
@@ -76,6 +79,11 @@ pub use attention::WorkingRow;
 #[cfg(test)]
 pub use attention::{PROMPT_PLACEHOLDER, QUESTION_PLACEHOLDER, QUEUED_UNTIL_ANSWERED};
 pub use sheet::{Direction, ZoneSheet};
+pub use children::{Crumb, LinePress, ShowStep, Shown, Step, ToolLine, Which};
+pub use background::{
+    BackgroundChoice, MAIN_CONVERSATION, STOP_TASK_PALETTE_TITLE, background_menu, background_trigger, stop_task_rows,
+};
+pub use goal::{goal_actions, goal_line, goal_on};
 pub use list::blocks::{Block, BlockBody, CompactionTone, Inset, ShownPart, Splice, TailItem, ToolSheet, line_summary};
 pub use list::steps::SummaryTone;
 pub use failure::{ShownAction, ZoneNow, shown_actions};
@@ -146,6 +154,10 @@ pub struct Absorbed {
     /// The conversation was cleared now (OpenSpec change
     /// `agents-clear-rename`): the tab drops its manual title.
     pub cleared: Option<crate::agent::shared::Cleared>,
+    /// The zone went back to the main conversation from a subagent whose
+    /// record or log went (OpenSpec change `agents-air-background-work`,
+    /// decision 13): the entity ends the watch.
+    pub unwatch: bool,
 }
 
 /// How much Markdown the zone rendered (OpenSpec change
@@ -276,6 +288,10 @@ pub struct ChatModel {
     /// The waiting questions' drafts, previews and refusals (OpenSpec
     /// change `agents-form-elicitation`; decision 2).
     questions: question::Questions,
+    /// The session's subagents, background tasks and goal, the shown
+    /// conversation and the shown subagent's list (OpenSpec change
+    /// `agents-air-background-work`, decision 13).
+    threads: children::Threads,
 }
 
 /// How the agent's own turn ended (OpenSpec change
@@ -339,6 +355,7 @@ impl ChatModel {
             clear: options::ClearProgress::None,
             manages: false,
             questions: question::Questions::default(),
+            threads: children::Threads::default(),
         }
     }
 
@@ -573,6 +590,7 @@ impl ChatModel {
             replied: None,
             plans_changed: false,
             cleared: None,
+            unwatch: false,
         }
     }
 }

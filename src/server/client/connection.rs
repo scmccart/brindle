@@ -634,6 +634,10 @@ struct Negotiated {
     /// `AGENT_ARCHIVE` and `AGENT_RENAME` (OpenSpec change
     /// `agents-air-session-management`, decision 13).
     manage: bool,
+    /// `WELCOME.background`: the core takes `AGENT_WATCH`, `AGENT_STOP_TASK`
+    /// and `AGENT_GOAL`, and a `thread` on its agent messages (OpenSpec
+    /// change `agents-air-background-work`, decision 14).
+    background: bool,
 }
 
 impl Negotiated {
@@ -645,13 +649,14 @@ impl Negotiated {
             clear: welcome.clear,
             usage: welcome.usage,
             manage: welcome.manage,
+            background: welcome.background,
         }
     }
 
     /// A link on `protocol` that offers no optional request.
     #[cfg(test)]
     fn on(protocol: u32) -> Self {
-        Self { protocol, find_files: false, find_dirs: false, clear: false, usage: false, manage: false }
+        Self { protocol, find_files: false, find_dirs: false, clear: false, usage: false, manage: false, background: false }
     }
 
     /// Whether the core takes `SET_LAYOUT`, which client protocol 3 added.
@@ -2260,17 +2265,21 @@ impl Connection {
             // Only a protocol 4 core sends one, for an agent session: its
             // sink folds the events, and one it can't follow breaks it.
             // A subagent thread's events (`agents-air-background-work`) come
-            // only for a watch, which this client doesn't send yet.
-            ToClient::Transcript(client::Transcript { session, thread: Some(thread), .. }) => {
-                log::debug!("terminal server: a transcript for thread {thread} of session {session}, not watched here, dropped");
-            }
-            ToClient::Transcript(client::Transcript { session, thread: None, events }) => {
+            // only while this connection watches it, and go to the sink's
+            // watched copy.
+            ToClient::Transcript(client::Transcript { session, thread, events }) => {
                 let Some(sink) = self.sink(session) else {
                     log::debug!("terminal server: a transcript for session {session}, not shown here, dropped");
                     return;
                 };
                 let mut refused = None;
-                let delivered = self.deliver(session, &sink, |sink| refused = sink.transcript(events).err());
+                let delivered = self.deliver(session, &sink, |sink| {
+                    refused = match thread {
+                        None => sink.transcript(events),
+                        Some(thread) => sink.thread_transcript(thread, events),
+                    }
+                    .err();
+                });
                 if let (Delivered::Done, Some(reason)) = (delivered, refused) {
                     self.break_session(session, &sink, &reason);
                 }
@@ -2353,12 +2362,9 @@ impl Connection {
                 let found = FoundFiles { query: found.query, paths: found.paths, partial: found.partial };
                 self.deliver(session, &sink, |sink| sink.files(req, found));
             }
-            // As a thread's transcript: answering a watch or a thread's
-            // fetch, neither of which this client sends yet.
-            ToClient::AgentPage(client::AgentPage { session, thread: Some(thread), .. }) => {
-                log::debug!("terminal server: a page of thread {thread} of session {session}, asked for by no request here, dropped");
-            }
-            ToClient::AgentPage(client::AgentPage { req, session, thread: None, events, last }) => {
+            // A page naming a subagent thread answers an `AGENT_WATCH`
+            // (`agents-air-background-work`), its frames as a fetch's.
+            ToClient::AgentPage(client::AgentPage { req, session, thread, events, last }) => {
                 let waiting = {
                     let state = self.state.lock();
                     match state.requests.get(&req).map(|pending| &pending.waiting) {
@@ -2379,7 +2385,13 @@ impl Connection {
                 };
                 let more = last.map(|last| last.more);
                 let mut refused = None;
-                let delivered = self.deliver(session, &sink, |sink| refused = sink.page(req, events, more).err());
+                let delivered = self.deliver(session, &sink, |sink| {
+                    refused = match thread {
+                        None => sink.page(req, events, more),
+                        Some(thread) => sink.thread_page(req, thread, events, more),
+                    }
+                    .err();
+                });
                 if more.is_none() {
                     return;
                 }
@@ -3629,6 +3641,76 @@ impl Running {
         Ok(req)
     }
 
+    /// Watches subagent conversation `thread`, or stops watching with
+    /// `None` (`AGENT_WATCH`, decision 14): the subagent's newest page
+    /// comes as `AGENT_PAGE` frames naming it ([`SessionSink::thread_page`]),
+    /// the last ending the wait as a fetch's does, then its live
+    /// `TRANSCRIPT`s ([`SessionSink::thread_transcript`]); a stop is
+    /// answered `OK`, a refusal as its reply. Only on a link whose
+    /// `WELCOME` offered it ([`NotSent::NotOffered`]), and never held for
+    /// the next link ([`NotSent::LinkDown`], [`Carry::Never`]): the core
+    /// ends a watch at every replay, and the zone watches again after one.
+    pub fn watch(&self, thread: Option<u32>) -> Result<RequestId, NotSent> {
+        let session = self.id;
+        self.background_request(|req| ToCore::AgentWatch(client::AgentWatch { req, session, thread }))
+    }
+
+    /// Asks the agent to stop background task `task` (`AGENT_STOP_TASK`,
+    /// decision 8): `OK` once the agent stopped it, else a refusal saying
+    /// why; as [`Running::watch`], only where offered and never held.
+    pub fn stop_task(&self, task: &str) -> Result<RequestId, NotSent> {
+        let session = self.id;
+        let task = task.to_string();
+        self.background_request(|req| ToCore::AgentStopTask(client::AgentStopTask { req, session, task }))
+    }
+
+    /// Asks the agent to pause, resume or clear its goal (`AGENT_GOAL`,
+    /// decision 12): `OK` once the agent answered; as [`Running::watch`].
+    pub fn goal(&self, action: client::GoalAction) -> Result<RequestId, NotSent> {
+        let session = self.id;
+        self.background_request(|req| ToCore::AgentGoal(client::AgentGoal { req, session, action }))
+    }
+
+    /// Answers the permission request in entry `entry` of subagent
+    /// `thread`'s conversation (`AGENT_PERMISSION` naming it), as
+    /// [`Running::watch`]: a subagent's request is answered only where the
+    /// core offers background work.
+    pub fn answer_in(&self, thread: u32, entry: u64, option: Option<String>) -> Result<RequestId, NotSent> {
+        let session = self.id;
+        self.background_request(|req| {
+            ToCore::AgentPermission(AgentPermission { req, session, entry, option, thread: Some(thread) })
+        })
+    }
+
+    /// Fetches the whole entries of subagent `thread`'s conversation
+    /// before `before` within `max_bytes` (`AGENT_FETCH` naming it): its
+    /// `AGENT_PAGE` frames name the subagent
+    /// ([`SessionSink::thread_page`]); as [`Running::watch`].
+    pub fn fetch_in(&self, thread: u32, before: u64, max_bytes: u32) -> Result<RequestId, NotSent> {
+        let session = self.id;
+        self.background_request(|req| {
+            ToCore::AgentFetch(client::AgentFetch { req, session, before, max_bytes, thread: Some(thread) })
+        })
+    }
+
+    /// Sends what `make` builds, the background work's requests: only on a
+    /// link whose `WELCOME` offered it ([`NotSent::NotOffered`]), and never
+    /// held for the next link ([`NotSent::LinkDown`], [`Carry::Never`]).
+    fn background_request(&self, make: impl FnOnce(RequestId) -> ToCore) -> Result<RequestId, NotSent> {
+        let session = self.id;
+        let mut state = self.conn.state.lock();
+        let sink = state.shown(self.id, self.key.as_ref()).ok_or(NotSent::Gone)?.sink.clone();
+        match state.link {
+            LinkPhase::Up(Negotiated { background: true, .. }) => {}
+            LinkPhase::Up(Negotiated { background: false, .. }) => return Err(NotSent::NotOffered),
+            LinkPhase::NeverUp | LinkPhase::Down(_) => return Err(NotSent::LinkDown),
+        }
+        let req = self.conn.req();
+        state.requests.insert(req, Pending::queued(Waiting::Agent { req, session, sink, carry: Carry::Never }));
+        self.conn.send(make(req));
+        Ok(req)
+    }
+
     /// Rewinds the conversation to before user entry `entry`
     /// (`AGENT_REWIND`, OpenSpec change `agents-air-session-management`,
     /// decision 4): the cut comes as transcript events, then the `OK`; a
@@ -4140,6 +4222,20 @@ pub(super) mod fake {
             last: Option<bool>,
         ) -> std::result::Result<(), String> {
             self.0.send(format!("page {request} {} {last:?}", serde_json::Value::Array(events))).ok();
+            Ok(())
+        }
+        fn thread_page(
+            &mut self,
+            request: RequestId,
+            thread: u32,
+            events: Vec<serde_json::Value>,
+            last: Option<bool>,
+        ) -> std::result::Result<(), String> {
+            self.0.send(format!("thread page {request} {thread} {} {last:?}", serde_json::Value::Array(events))).ok();
+            Ok(())
+        }
+        fn thread_transcript(&mut self, thread: u32, events: Vec<serde_json::Value>) -> std::result::Result<(), String> {
+            self.0.send(format!("thread transcript {thread} {}", serde_json::Value::Array(events))).ok();
             Ok(())
         }
         fn reply(&mut self, request: RequestId, outcome: std::result::Result<(), ReplyError>) {
@@ -4771,6 +4867,63 @@ mod tests {
         assert_eq!(running.find_files("ma"), Err(NotSent::LinkDown), "never held for the next link");
     }
 
+    /// `agents-air-background-work` 5.1: a watch goes only on a link whose
+    /// `WELCOME` offered `background`, never held for the next link; its
+    /// page's frames reach the sink as the subagent's, the last ending the
+    /// wait with its `OK`, then the subagent's live events; a stop is
+    /// answered `OK`.
+    #[test]
+    fn a_watch_goes_only_where_offered_and_its_page_and_events_reach_the_sink_as_the_threads() {
+        let (connection, plan) = relay("A8");
+        let (link, far) = fake::link(&[], |message, out| match message {
+            ToCore::AgentWatch(client::AgentWatch { req, session, thread: Some(thread) }) => {
+                let page = |events: Vec<serde_json::Value>, last| client::AgentPage {
+                    req: *req,
+                    session: *session,
+                    thread: Some(*thread),
+                    events,
+                    last,
+                };
+                out.send(ToClient::AgentPage(page(vec![serde_json::json!({"kind": "one"})], None)));
+                out.send(ToClient::AgentPage(page(
+                    vec![serde_json::json!({"kind": "two"})],
+                    Some(client::PageEnd { more: true }),
+                )));
+                out.send(ToClient::Transcript(client::Transcript {
+                    session: *session,
+                    thread: Some(*thread),
+                    events: vec![serde_json::json!({"kind": "live"})],
+                }));
+            }
+            ToCore::AgentWatch(watch) => out.send(ToClient::Ok(client::Request { req: watch.req })),
+            _ => fake::spawning(message, out),
+        });
+        plan.link(link);
+        let (sink, tab) = fake::sink();
+        let running = connection.spawn(spawn_request(&[]), sink, None).unwrap();
+        far.next();
+        assert_eq!(running.watch(Some(1)), Err(NotSent::NotOffered), "the fake core's WELCOME offers none");
+        assert!(connection.state.lock().requests.is_empty(), "nothing waits");
+
+        connection.state.lock().link = LinkPhase::Up(Negotiated { background: true, ..Negotiated::on(4) });
+        let req = running.watch(Some(2)).expect("offered");
+        let ToCore::AgentWatch(watch) = far.next() else { panic!("not AGENT_WATCH") };
+        assert_eq!((watch.req, watch.session, watch.thread), (req, running.id(), Some(2)));
+        assert_eq!(seen(&tab), format!("thread page {req} 2 [{{\"kind\":\"one\"}}] None"));
+        assert_eq!(seen(&tab), format!("thread page {req} 2 [{{\"kind\":\"two\"}}] Some(true)"));
+        assert_eq!(seen(&tab), format!("reply {req} Ok(())"));
+        assert_eq!(seen(&tab), "thread transcript 2 [{\"kind\":\"live\"}]");
+        assert!(connection.state.lock().requests.is_empty(), "answered");
+
+        let stop = running.watch(None).expect("offered");
+        let ToCore::AgentWatch(watch) = far.next() else { panic!("not AGENT_WATCH") };
+        assert_eq!(watch.thread, None);
+        assert_eq!(seen(&tab), format!("reply {stop} Ok(())"));
+
+        connection.state.lock().link = LinkPhase::Down(Negotiated { background: true, ..Negotiated::on(4) });
+        assert_eq!(running.watch(Some(2)), Err(NotSent::LinkDown), "never held for the next link");
+    }
+
     /// `agents-air-session-management` 6.2: the four management requests go
     /// only on a link whose `WELCOME` offered `manage`, never held for the
     /// next link; a fork's `AGENT_FORKED` reaches the asking session's sink
@@ -4903,6 +5056,8 @@ mod tests {
         assert_eq!(Negotiated::of(&ledger), Negotiated { usage: true, ..Negotiated::on(4) });
         let manages = client::Welcome { manage: true, ..welcome(false) };
         assert_eq!(Negotiated::of(&manages), Negotiated { manage: true, ..Negotiated::on(4) });
+        let background = client::Welcome { background: true, ..welcome(false) };
+        assert_eq!(Negotiated::of(&background), Negotiated { background: true, ..Negotiated::on(4) });
     }
 
     /// `agents-usage-ledger` 5.1: a usage request goes only on a link whose

@@ -28,6 +28,7 @@ use crate::agent::conversations::Page;
 use crate::agent::model::{ReplyError, StartFailure};
 use crate::server::agent::{AttachmentChunk, ConversationPage, ForkedConversation, FoundFiles};
 use crate::agent::shared::AgentShared;
+use crate::agent::transcript::ThreadId;
 use brindle_remote_protocol::RequestId;
 use crate::zone_feed::events::{Admit, EventGate, Kind, Merge, Recovered};
 
@@ -248,6 +249,49 @@ impl Sink {
         folded.map_err(|broken| broken.to_string())
     }
 
+    /// One `TRANSCRIPT` frame of subagent `thread` (OpenSpec change
+    /// `agents-air-background-work`), folded into the watched copy when it
+    /// is that subagent's ([`AgentShared::apply_thread`]).
+    pub fn thread_transcript(&mut self, thread: ThreadId, events: Vec<Value>) -> Result<(), String> {
+        let folded = {
+            let mut shared = self.shared.lock();
+            self.inject_fault(&events);
+            shared.apply_thread(thread, &events)
+        };
+        self.send(AgentEvent::Changed);
+        folded.map_err(|broken| broken.to_string())
+    }
+
+    /// One `AGENT_PAGE` frame of subagent `thread` answering the watch or
+    /// the fetch `request`: kept until its last, then the whole page starts
+    /// the watched copy over, or is folded in front of it for a fetch
+    /// ([`AgentShared::thread_page`]), and the zone is told. Frames of a
+    /// request a replay cut off are dropped, as a main fetch's are.
+    pub fn thread_page(
+        &mut self,
+        request: RequestId,
+        thread: ThreadId,
+        events: Vec<Value>,
+        last: Option<bool>,
+    ) -> Result<(), String> {
+        if self.dropping.contains(&request) {
+            if last.is_some() {
+                self.dropping.remove(&request);
+            }
+            return Ok(());
+        }
+        self.pages.entry(request).or_default().extend(events);
+        let Some(more) = last else { return Ok(()) };
+        let page = self.pages.remove(&request).unwrap_or_default();
+        let folded = {
+            let mut shared = self.shared.lock();
+            self.inject_fault(&page);
+            shared.thread_page(thread, &page, more)
+        };
+        self.send(AgentEvent::Changed);
+        folded.map_err(|broken| broken.to_string())
+    }
+
     /// A replay starts (the fold starts over) or ends.
     pub fn replay(&mut self, active: bool) {
         if active {
@@ -400,6 +444,14 @@ impl crate::server::SessionSink for Sink {
 
     fn page(&mut self, request: RequestId, events: Vec<Value>, last: Option<bool>) -> Result<(), String> {
         Sink::page(self, request, events, last)
+    }
+
+    fn thread_transcript(&mut self, thread: u32, events: Vec<Value>) -> Result<(), String> {
+        Sink::thread_transcript(self, ThreadId(thread), events)
+    }
+
+    fn thread_page(&mut self, request: RequestId, thread: u32, events: Vec<Value>, last: Option<bool>) -> Result<(), String> {
+        Sink::thread_page(self, request, ThreadId(thread), events, last)
     }
 
     fn conversations(&mut self, request: RequestId, listed: ConversationPage) {
