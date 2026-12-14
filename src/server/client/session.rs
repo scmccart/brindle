@@ -2173,8 +2173,9 @@ mod tests {
         let sent = client::AgentList { req, session: AGENT, cursor: Some("c1".into()), archived: false };
         assert_eq!(recv(&agent.core), ToCore::AgentList(sent));
         let page = crate::agent::conversations::Page {
-            conversations: vec![crate::agent::conversations::Listed { id: "s1".into(), title: None, updated: None }],
+            conversations: vec![crate::agent::conversations::Listed { id: "s1".into(), ..Default::default() }],
             next: None,
+            index: false,
         };
         assert_eq!(next_life(&mut agent.feed), AgentEvent::Conversations { request: req, page });
         let chose = agent.session.choose(Some("s1".into()), crate::config::Suggestions::Off).unwrap();

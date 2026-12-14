@@ -478,11 +478,11 @@ mod tests {
             .iter()
             .map(|(id, updated)| crate::agent::conversations::Listed {
                 id: (*id).into(),
-                title: None,
                 updated: updated.map(Into::into),
+                ..Default::default()
             })
             .collect();
-        Page { conversations, next: None }
+        Page { conversations, next: None, index: false }
     }
 
     /// Decision 6's table: each row's reason and buttons; a gone profile

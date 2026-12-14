@@ -1519,6 +1519,7 @@ const PURE_MODULES: &[&str] = &[
     "src/agent/model/question.rs",
     "src/agent/model/change.rs",
     "src/agent/model/notices.rs",
+    "src/agent/model/points.rs",
     "src/agent/model/list/mod.rs",
     "src/agent/model/list/change.rs",
     "src/agent/model/list/blocks.rs",

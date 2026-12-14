@@ -1239,7 +1239,8 @@ impl Agent {
             Replied::OptionRefused(text)
             | Replied::TitleRefused(text)
             | Replied::PlanRefused(text)
-            | Replied::ClearRefused(text) => cx.emit(OptionRefused(text)),
+            | Replied::ClearRefused(text)
+            | Replied::RewindRefused(text) => cx.emit(OptionRefused(text)),
             Replied::Send(step) => self.send_step(step, cx),
             Replied::Nothing => {}
         }

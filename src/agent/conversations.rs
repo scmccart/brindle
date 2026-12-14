@@ -13,7 +13,7 @@ use crate::agent::spawn::{self, OpenedBy};
 use crate::config::{Profile, ProfileKey};
 use crate::ids::TabId;
 use crate::palette_rows::PaletteRow;
-use brindle_remote_protocol::client::ListedConversation;
+use brindle_remote_protocol::client::{ListedConversation, RowState};
 use brindle_term_core::directory;
 use brindle_term_core::shell_integration::PathStyle;
 use crate::server::Host;
@@ -21,20 +21,28 @@ use crate::server::agent::ConversationPage;
 use crate::zone_tree::{ZoneId, split_target};
 
 /// One conversation an agent listed: its id, and its title and last
-/// activity when the agent gave them (`updated` as the agent's text).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// activity when the agent gave them (`updated` as the agent's text); from
+/// an agent's index (OpenSpec change `agents-air-session-management`,
+/// decision 8), whether it is archived, what it is doing, and when it was
+/// last prompted (`prompted`, the agent's text).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Listed {
     pub id: String,
     pub title: Option<String>,
     pub updated: Option<String>,
+    pub archived: bool,
+    pub state: Option<RowState>,
+    pub prompted: Option<String>,
 }
 
-/// A page of conversations, in the agent's order, and the cursor for the
-/// next page when the agent has more.
+/// A page of conversations, in the agent's order, the cursor for the next
+/// page when the agent has more, and whether the agent serves its index
+/// (it lists archived conversations, and archives and renames them).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Page {
     pub conversations: Vec<Listed>,
     pub next: Option<String>,
+    pub index: bool,
 }
 
 impl Page {
@@ -43,12 +51,39 @@ impl Page {
         let conversations = listed
             .conversations
             .into_iter()
-            // The index's facts are read by `agents-air-session-management`'s
-            // task 5.2.
-            .map(|ListedConversation { id, title, updated, .. }| Listed { id, title, updated })
+            .map(|ListedConversation { id, title, updated, archived, state, prompted }| Listed {
+                id,
+                title,
+                updated,
+                archived,
+                state,
+                prompted,
+            })
             .collect();
-        Self { conversations, next: listed.next }
+        // `AGENT_CONVERSATIONS.index` is read with the archived stage's
+        // requests (`agents-air-session-management`, task 6.4); until then
+        // the palette offers no archived stage and no row menu.
+        Self { conversations, next: listed.next, index: false }
     }
+}
+
+/// A row's state word (decision 11): `running`, `needs input`,
+/// `reviewing` or `failed`; none for an idle conversation.
+pub fn state_word(state: RowState) -> Option<&'static str> {
+    match state {
+        RowState::Running => Some("running"),
+        RowState::NeedsInput => Some("needs input"),
+        RowState::Reviewing => Some("reviewing"),
+        RowState::Failed => Some("failed"),
+        RowState::Idle => None,
+    }
+}
+
+/// When `listed` was last active, as its row shows it at Unix time `now`
+/// (decision 11): its last prompt, which the agent orders by, else its
+/// `updated`.
+pub fn row_time(now: i64, listed: &Listed) -> Option<String> {
+    listed.prompted.as_deref().and_then(|prompted| ago(now, prompted)).or_else(|| listed.updated.as_deref().and_then(|updated| ago(now, updated)))
 }
 
 /// A zone of the window: its tab and its id in that tab.
@@ -206,6 +241,63 @@ pub fn open_mark(id: &str, profile: &str, host: &Host, zones: &[ZoneFacts]) -> b
     showing(id, profile, host, zones).is_some()
 }
 
+/// Where a listed conversation's rename goes (OpenSpec change
+/// `agents-air-session-management`, decision 7).
+#[cfg_attr(not(test), expect(dead_code, reason = "the row menu's shell is task 6.4's"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenameTarget {
+    /// A zone shows it: through that zone's own rename route, so the tab's
+    /// title and the agent's stay in step.
+    Zone(ZoneAt),
+    /// No zone shows it: `AGENT_RENAME` through the lister's session.
+    Listed,
+}
+
+/// Where `profile`'s conversation `id` on `host` is renamed: through the
+/// zone that shows it (the "open" mark's rule), else as a listed one.
+#[cfg_attr(not(test), expect(dead_code, reason = "the row menu's shell is task 6.4's"))]
+pub fn rename_target(id: &str, profile: &str, host: &Host, zones: &[ZoneFacts]) -> RenameTarget {
+    showing(id, profile, host, zones).map_or(RenameTarget::Listed, |zone| RenameTarget::Zone(zone.at))
+}
+
+/// Why archiving a conversation a zone shows is refused (the user's answer
+/// to question 7): archiving through the zone's own agent would close the
+/// zone's session under it.
+#[cfg_attr(not(test), expect(dead_code, reason = "the row menu's shell is task 6.4's"))]
+pub const CLOSE_ITS_ZONE: &str = "close its zone first";
+
+/// What archiving a listed conversation does.
+#[cfg_attr(not(test), expect(dead_code, reason = "the row menu's shell is task 6.4's"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArchivePlan {
+    /// `AGENT_ARCHIVE` through the lister's session.
+    Archive,
+    /// Nothing is sent: the notice line says why ([`CLOSE_ITS_ZONE`]).
+    Refused(&'static str),
+}
+
+/// Whether `profile`'s conversation `id` on `host` can be archived: refused
+/// while a zone shows it.
+#[cfg_attr(not(test), expect(dead_code, reason = "the row menu's shell is task 6.4's"))]
+pub fn archive_plan(id: &str, profile: &str, host: &Host, zones: &[ZoneFacts]) -> ArchivePlan {
+    match showing(id, profile, host, zones) {
+        Some(_) => ArchivePlan::Refused(CLOSE_ITS_ZONE),
+        None => ArchivePlan::Archive,
+    }
+}
+
+/// The notice line's words once `listed` is archived.
+#[cfg_attr(not(test), expect(dead_code, reason = "the row menu's shell is task 6.4's"))]
+pub fn archived_notice(listed: &Listed) -> String {
+    format!("Archived {}. It's under {ARCHIVED_ROW}", conversation_label(listed))
+}
+
+/// The notice line's words once `listed` is unarchived.
+#[cfg_attr(not(test), expect(dead_code, reason = "the archived stage's shell is task 6.4's"))]
+pub fn unarchived_notice(listed: &Listed) -> String {
+    format!("Unarchived {}", conversation_label(listed))
+}
+
 /// Where a chosen conversation opens (design decision 5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Open {
@@ -251,14 +343,19 @@ pub enum Latest {
     None,
 }
 
-/// The latest of `conversations`: the one with the newest `updated` that
-/// parses, else the first listed (Antigravity doesn't list newest first,
-/// decision 15); none when the list is empty.
+/// The latest of `conversations`: the one with the newest last prompt
+/// that parses, else `updated` (OpenSpec change
+/// `agents-air-session-management`, decision 11), else the first listed
+/// (Antigravity doesn't list newest first, decision 15); none when the list
+/// is empty.
 pub fn latest_plan(conversations: &[Listed]) -> Latest {
+    let time = |listed: &Listed| {
+        listed.prompted.as_deref().and_then(rfc3339).or_else(|| listed.updated.as_deref().and_then(rfc3339))
+    };
     let newest = conversations
         .iter()
         .enumerate()
-        .filter_map(|(ix, listed)| Some((rfc3339(listed.updated.as_deref()?)?, ix, listed)))
+        .filter_map(|(ix, listed)| Some((time(listed)?, ix, listed)))
         // The newest; of equal times, the one listed first.
         .max_by(|(a, ai, _), (b, bi, _)| a.cmp(b).then(bi.cmp(ai)))
         .map(|(_, _, listed)| listed);
@@ -421,20 +518,91 @@ pub enum Stage {
     Ask { chosen: Listed, splits: bool },
 }
 
+/// Which conversations the list shows (OpenSpec change
+/// `agents-air-session-management`, decision 11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    Active,
+    /// The archived stage, reached from the [`ARCHIVED_ROW`].
+    Archived,
+}
+
+/// The active list's last row while the agent serves its index.
+pub const ARCHIVED_ROW: &str = "Archived conversations…";
+
 /// What a confirmed row asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pick {
     Conversation(Listed),
+    /// An archived conversation: unarchive it, then open it as a chosen
+    /// conversation (decision 11).
+    Unarchive(Listed),
     /// The next page, after this cursor.
     More(String),
+    /// The archived stage: list again with `archived` (the model shows it
+    /// listing).
+    Archived,
     /// Open the chosen conversation there.
     Place(Listed, Place),
     Nothing,
 }
 
+/// What Escape at the palette does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Back {
+    /// The question closed: the list shows again.
+    List,
+    /// The archived stage closed: the active list is asked for again (the
+    /// model shows it listing).
+    Relist,
+    /// The active list: the palette closes.
+    Close,
+}
+
+/// What a row's menu does (G24, approved by the user 2026-12-13).
+#[cfg_attr(not(test), expect(dead_code, reason = "the row menu's shell is task 6.4's"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowAction {
+    /// Ask for a title in the "Rename conversation" prompt.
+    Rename,
+    Archive,
+    Unarchive,
+}
+
+impl RowAction {
+    /// The item's label.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the row menu's shell is task 6.4's"))]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Rename => "Rename…",
+            Self::Archive => "Archive",
+            Self::Unarchive => "Unarchive",
+        }
+    }
+}
+
+/// An item of a row's menu, disabled with why (`refused`) when it can't
+/// act: Archive on a conversation a zone shows ([`CLOSE_ITS_ZONE`]).
+#[cfg_attr(not(test), expect(dead_code, reason = "the row menu's shell is task 6.4's"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowItem {
+    pub action: RowAction,
+    pub refused: Option<&'static str>,
+}
+
+/// A row's menu: the row, its conversation and its items.
+#[cfg_attr(not(test), expect(dead_code, reason = "the row menu's shell is task 6.4's"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowMenu {
+    pub row: usize,
+    pub listed: Listed,
+    pub items: Vec<RowItem>,
+}
+
 /// The conversations palette's model: `profile`'s conversations in `dir`
 /// (as shown), its list's state, the conversations held, its last row, the
-/// ids a zone shows, and its stage.
+/// ids a zone shows, its stage, which conversations it lists, and whether
+/// the agent serves its index.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConversationsModel {
     profile: String,
@@ -444,6 +612,8 @@ pub struct ConversationsModel {
     more: More,
     open: Vec<String>,
     stage: Stage,
+    scope: Scope,
+    index: bool,
 }
 
 impl ConversationsModel {
@@ -458,12 +628,32 @@ impl ConversationsModel {
             more: More::None,
             open: Vec::new(),
             stage: Stage::List,
+            scope: Scope::Active,
+            index: false,
         }
     }
 
     /// The palette's title (its filter's placeholder).
     pub fn title(&self) -> String {
-        format!("{} conversations in {}", self.profile, self.dir)
+        match self.scope {
+            Scope::Active => format!("{} conversations in {}", self.profile, self.dir),
+            Scope::Archived => format!("Archived {} conversations in {}", self.profile, self.dir),
+        }
+    }
+
+    /// Which conversations the list shows.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the archived stage's shell is task 6.4's"))]
+    pub fn scope(&self) -> Scope {
+        self.scope
+    }
+
+    /// The list again from its first page, in `scope`, listing.
+    fn relist(&mut self, scope: Scope) {
+        self.scope = scope;
+        self.stage = Stage::List;
+        self.state = ListState::Listing;
+        self.conversations.clear();
+        self.more = More::None;
     }
 
     #[cfg(test)]
@@ -496,6 +686,7 @@ impl ConversationsModel {
             Some(cursor) => More::Available(cursor),
             None => More::None,
         };
+        self.index = page.index;
         self.state = ListState::Listed;
     }
 
@@ -525,24 +716,70 @@ impl ConversationsModel {
         self.stage = Stage::Ask { chosen, splits };
     }
 
-    /// Escape at the question: the list again. False when the list shows.
-    pub fn back(&mut self) -> bool {
-        let asking = matches!(self.stage, Stage::Ask { .. });
-        self.stage = Stage::List;
-        asking
+    /// Escape: the list again from the question, the active list again
+    /// from the archived stage, else the palette closes.
+    pub fn back(&mut self) -> Back {
+        match (&self.stage, self.scope) {
+            (Stage::Ask { .. }, Scope::Active | Scope::Archived) => {
+                self.stage = Stage::List;
+                Back::List
+            }
+            (Stage::List, Scope::Archived) => {
+                self.relist(Scope::Active);
+                Back::Relist
+            }
+            (Stage::List, Scope::Active) => Back::Close,
+        }
+    }
+
+    /// The row after the conversations: "More…" and its kin, when there is
+    /// one.
+    fn more_row(&self) -> Option<PaletteRow> {
+        match &self.more {
+            More::None => None,
+            More::Available(_) => Some(palette_row("More…".into(), None, false)),
+            More::Loading(_) => Some(palette_row("Listing more…".into(), None, true)),
+            More::Failed { why, .. } => Some(palette_row("More…".into(), Some(why.clone()), false)),
+            More::Capped => Some(palette_row(format!("Only the first {} conversations are shown", grouped(HELD_LIMIT)), None, true)),
+        }
+    }
+
+    /// The index of the [`ARCHIVED_ROW`], when the list shows it: last, on
+    /// the active list of an agent that serves its index.
+    fn archived_row(&self) -> Option<usize> {
+        let shown = self.state == ListState::Listed && self.index && self.scope == Scope::Active;
+        shown.then(|| self.conversations.len() + usize::from(self.more_row().is_some()))
+    }
+
+    /// Row `ix`'s menu (G24): on a conversation's row of a listed index,
+    /// `Rename…` and `Archive` on the active stage, `Rename…` and
+    /// `Unarchive` on the archived stage, Archive refused on a row marked
+    /// "open"; none on the question, on "More…" and the
+    /// [`ARCHIVED_ROW`], or when the agent doesn't serve its index (archive
+    /// and rename need it).
+    #[cfg_attr(not(test), expect(dead_code, reason = "the row menu's shell is task 6.4's"))]
+    pub fn row_menu(&self, ix: usize) -> Option<RowMenu> {
+        if !self.index || self.stage != Stage::List || self.state != ListState::Listed {
+            return None;
+        }
+        let listed = self.conversations.get(ix)?;
+        let open = self.open.contains(&listed.id);
+        let second = match self.scope {
+            Scope::Active => RowItem { action: RowAction::Archive, refused: open.then_some(CLOSE_ITS_ZONE) },
+            Scope::Archived => RowItem { action: RowAction::Unarchive, refused: None },
+        };
+        let items = vec![RowItem { action: RowAction::Rename, refused: None }, second];
+        Some(RowMenu { row: ix, listed: listed.clone(), items })
     }
 
     /// The rows, at Unix time `now`.
+    ///
+    /// A conversation's detail is its time (its last prompt, else
+    /// `updated`), its state word, then "open" (decision 11).
     pub fn rows(&self, now: i64) -> Vec<PaletteRow> {
-        let row = |label: String, detail: Option<String>, disabled: bool| PaletteRow {
-            label: label.into(),
-            detail: detail.map(Into::into),
-            shortcut: None,
-            disabled,
-        };
         match &self.stage {
             Stage::Ask { splits, .. } => {
-                Place::ALL.iter().map(|place| row(place.label().into(), None, place.splits() && !splits)).collect()
+                Place::ALL.iter().map(|place| palette_row(place.label().into(), None, place.splits() && !splits)).collect()
             }
             Stage::List => {
                 if self.state != ListState::Listed {
@@ -552,21 +789,17 @@ impl ConversationsModel {
                     .conversations
                     .iter()
                     .map(|listed| {
-                        let time = listed.updated.as_deref().and_then(|updated| ago(now, updated));
+                        let time = row_time(now, listed);
+                        let state = listed.state.and_then(state_word).map(str::to_string);
                         let open = self.open.contains(&listed.id).then(|| "open".to_string());
-                        let detail: Vec<String> = time.into_iter().chain(open).collect();
-                        row(conversation_label(listed), (!detail.is_empty()).then(|| detail.join(" · ")), false)
+                        let detail: Vec<String> = time.into_iter().chain(state).chain(open).collect();
+                        palette_row(conversation_label(listed), (!detail.is_empty()).then(|| detail.join(" · ")), false)
                     })
                     .collect();
-                rows.extend(match &self.more {
-                    More::None => None,
-                    More::Available(_) => Some(row("More…".into(), None, false)),
-                    More::Loading(_) => Some(row("Listing more…".into(), None, true)),
-                    More::Failed { why, .. } => Some(row("More…".into(), Some(why.clone()), false)),
-                    More::Capped => {
-                        Some(row(format!("Only the first {} conversations are shown", grouped(HELD_LIMIT)), None, true))
-                    }
-                });
+                rows.extend(self.more_row());
+                if self.archived_row().is_some() {
+                    rows.push(palette_row(ARCHIVED_ROW.into(), None, false));
+                }
                 rows
             }
         }
@@ -579,7 +812,10 @@ impl ConversationsModel {
             (Stage::Ask { .. }, _) => None,
             (Stage::List, ListState::Starting) => Some(format!("starting {}…", self.profile)),
             (Stage::List, ListState::Listing) => Some("listing…".into()),
-            (Stage::List, ListState::Listed) => Some(format!("no earlier conversation in {}", self.dir)),
+            (Stage::List, ListState::Listed) => Some(match self.scope {
+                Scope::Active => format!("no earlier conversation in {}", self.dir),
+                Scope::Archived => format!("no archived conversation in {}", self.dir),
+            }),
             (Stage::List, ListState::Failed(why)) => Some(why.clone()),
         }
     }
@@ -593,7 +829,14 @@ impl ConversationsModel {
             },
             Stage::List => {
                 if let Some(listed) = self.conversations.get(ix) {
-                    return Pick::Conversation(listed.clone());
+                    return match self.scope {
+                        Scope::Active => Pick::Conversation(listed.clone()),
+                        Scope::Archived => Pick::Unarchive(listed.clone()),
+                    };
+                }
+                if self.archived_row() == Some(ix) {
+                    self.relist(Scope::Archived);
+                    return Pick::Archived;
                 }
                 if ix != self.conversations.len() {
                     return Pick::Nothing;
@@ -626,13 +869,28 @@ impl ConversationsModel {
             ListState::Failed(_) => "failed",
         };
         let more = if page_has_more(&self.more) { "yes" } else { "no" };
+        // The archived stage and the index, each only when so
+        // (`agents-air-session-management`, decision 11).
+        let archived = match self.scope {
+            Scope::Active => "",
+            Scope::Archived => " archived=yes",
+        };
+        let index = if self.index { " index=yes" } else { "" };
         // A failure's words, which the palette shows in place of rows.
         let why = match &self.state {
             ListState::Failed(why) => format!(" why={why:?}"),
             ListState::Starting | ListState::Listing | ListState::Listed => String::new(),
         };
-        format!("--- palette conversations profile={:?} dir={:?} state={state} more={more}{why}\n", self.profile, self.dir)
+        format!(
+            "--- palette conversations profile={:?} dir={:?} state={state} more={more}{archived}{index}{why}\n",
+            self.profile, self.dir
+        )
     }
+}
+
+/// A palette row with no shortcut.
+fn palette_row(label: String, detail: Option<String>, disabled: bool) -> PaletteRow {
+    PaletteRow { label: label.into(), detail: detail.map(Into::into), shortcut: None, disabled }
 }
 
 /// Whether the agent has a page the palette hasn't shown.
@@ -670,7 +928,7 @@ mod tests {
     use crate::config::Config;
 
     fn listed(id: &str, title: Option<&str>, updated: Option<&str>) -> Listed {
-        Listed { id: id.into(), title: title.map(Into::into), updated: updated.map(Into::into) }
+        Listed { id: id.into(), title: title.map(Into::into), updated: updated.map(Into::into), ..Listed::default() }
     }
 
     fn at(tab: u64, zone: u64) -> ZoneAt {
@@ -878,7 +1136,11 @@ mod tests {
     }
 
     fn page(ids: &[&str], next: Option<&str>) -> Page {
-        Page { conversations: ids.iter().map(|id| listed(id, Some(id), None)).collect(), next: next.map(Into::into) }
+        Page {
+            conversations: ids.iter().map(|id| listed(id, Some(id), None)).collect(),
+            next: next.map(Into::into),
+            index: false,
+        }
     }
 
     fn labels(rows: &[PaletteRow]) -> Vec<String> {
@@ -926,6 +1188,7 @@ mod tests {
                 listed("c3", Some(" "), Some("never")),
             ],
             next: Some("p2".into()),
+            index: false,
         });
         model.set_open(vec!["7f3a9c0d".into()]);
         assert_eq!(
@@ -979,8 +1242,172 @@ mod tests {
         assert_eq!(labels(&model.rows(0)), ["Split Right [off]", "Split Down [off]", "New Tab"]);
         assert_eq!(model.confirm(1), Pick::Nothing);
         assert_eq!(model.confirm(2), Pick::Place(chosen, Place::NewTab));
-        assert!(model.back());
+        assert_eq!(model.back(), Back::List);
         assert_eq!(model.stage(), &Stage::List);
-        assert!(!model.back(), "escape at the list closes it");
+        assert_eq!(model.back(), Back::Close, "escape at the list closes it");
+    }
+
+    fn indexed(conversations: Vec<Listed>, next: Option<&str>) -> Page {
+        Page { conversations, next: next.map(Into::into), index: true }
+    }
+
+    fn row_state(listed: Listed, state: Option<RowState>, prompted: Option<&str>) -> Listed {
+        Listed { state, prompted: prompted.map(Into::into), ..listed }
+    }
+
+    /// `agents-air-session-management` decision 11: the time is the last
+    /// prompt's, else `updated`; the state word follows it, before "open";
+    /// idle, or no state (Codex's rows), shows none.
+    #[test]
+    fn rows_show_the_last_prompt_and_the_state_word() {
+        let now = rfc3339("2026-12-11T12:00:00Z").unwrap();
+        let mut model = ConversationsModel::new("Claude", "~", false);
+        let old = Some("2026-12-01T00:00:00Z");
+        model.page(indexed(
+            vec![
+                row_state(listed("a", Some("Running one"), old), Some(RowState::Running), Some("2026-12-11T11:58:32.697Z")),
+                row_state(listed("b", Some("Asks"), old), Some(RowState::NeedsInput), None),
+                row_state(listed("c", Some("Reviews"), None), Some(RowState::Reviewing), Some("2026-12-11T10:00:00.000Z")),
+                row_state(listed("d", Some("Broke"), None), Some(RowState::Failed), None),
+                row_state(listed("e", Some("Idle"), old), Some(RowState::Idle), Some("soon")),
+                listed("f", Some("Codex"), None),
+            ],
+            None,
+        ));
+        model.set_open(vec!["a".into(), "f".into()]);
+        assert_eq!(
+            labels(&model.rows(now))[..6],
+            [
+                "Running one  1 minute ago · running · open",
+                "Asks  2026-12-01 · needs input",
+                "Reviews  2 hours ago · reviewing",
+                "Broke  failed",
+                "Idle  2026-12-01",
+                "Codex  open",
+            ]
+        );
+    }
+
+    /// `-c` takes the newest last prompt, else `updated`.
+    #[test]
+    fn the_latest_is_the_newest_prompt_else_the_newest_update() {
+        let conversations = [
+            listed("updated-later", None, Some("2026-12-11T00:00:00Z")),
+            row_state(listed("prompted", None, Some("2026-12-01T00:00:00Z")), None, Some("2026-12-12T00:00:00Z")),
+        ];
+        assert_eq!(latest_plan(&conversations), Latest::Continue("prompted".into()));
+        let unparsed = [row_state(listed("x", None, Some("2026-12-11T00:00:00Z")), None, Some("never")), listed("y", None, Some("2026-12-10T00:00:00Z"))];
+        assert_eq!(latest_plan(&unparsed), Latest::Continue("x".into()), "an unparsed prompt falls back to updated");
+    }
+
+    /// The archived stage: its row last (after More…) only with the index,
+    /// its own title, rows, More… and dump, an archived row unarchived then
+    /// opened, and Escape back to the active list.
+    #[test]
+    fn the_archived_stage() {
+        let mut model = ConversationsModel::new("Claude", "~/src", false);
+        model.page(page(&["a"], None));
+        assert_eq!(labels(&model.rows(0)), ["a"], "no index, no archived row");
+        assert!(!model.describe().contains("index=yes"));
+        let mut model = ConversationsModel::new("Claude", "~/src", false);
+        model.page(indexed(vec![listed("a", Some("a"), None)], Some("p2")));
+        assert_eq!(labels(&model.rows(0)), ["a", "More…", ARCHIVED_ROW]);
+        assert!(model.describe().ends_with("state=listed more=yes index=yes\n"), "{}", model.describe());
+        assert_eq!(model.confirm(2), Pick::Archived);
+        assert_eq!(model.scope(), Scope::Archived);
+        assert_eq!(model.title(), "Archived Claude conversations in ~/src");
+        assert_eq!(model.empty_text().as_deref(), Some("listing…"));
+        assert!(model.describe().contains("state=listing more=no archived=yes index=yes"), "{}", model.describe());
+        model.page(indexed(vec![], None));
+        assert_eq!(model.empty_text().as_deref(), Some("no archived conversation in ~/src"));
+        let gone = Listed { archived: true, ..listed("z", Some("Old work"), None) };
+        model.relist(Scope::Archived);
+        model.page(indexed(vec![gone.clone()], Some("q2")));
+        assert_eq!(labels(&model.rows(0)), ["Old work", "More…"], "its own More…, no archived row");
+        assert_eq!(model.confirm(0), Pick::Unarchive(gone.clone()));
+        assert_eq!(model.confirm(1), Pick::More("q2".into()));
+        assert_eq!(model.back(), Back::Relist);
+        assert_eq!((model.scope(), model.state()), (Scope::Active, &ListState::Listing));
+        assert_eq!(model.title(), "Claude conversations in ~/src");
+        assert!(model.rows(0).is_empty());
+        model.page(indexed(vec![listed("a", Some("a"), None)], None));
+        assert_eq!(labels(&model.rows(0)), ["a", ARCHIVED_ROW], "no More…: the archived row follows the rows");
+        assert_eq!(model.confirm(1), Pick::Archived);
+    }
+
+    /// G24: a row's menu offers Rename… and Archive on the active stage,
+    /// Rename… and Unarchive on the archived stage; Archive is refused on
+    /// a row marked "open"; there is none on More… and the archived row,
+    /// at the question, or without the index.
+    #[test]
+    fn a_rows_menu() {
+        let items = |menu: Option<RowMenu>| -> Vec<(&'static str, Option<&'static str>)> {
+            menu.map(|menu| menu.items.iter().map(|item| (item.action.label(), item.refused)).collect()).unwrap_or_default()
+        };
+        let mut plain = ConversationsModel::new("Claude", "~", false);
+        plain.page(page(&["a"], None));
+        assert_eq!(plain.row_menu(0), None, "an agent without the index");
+        let mut model = ConversationsModel::new("Claude", "~", false);
+        model.page(indexed(vec![listed("a", Some("a"), None), listed("b", Some("b"), None)], Some("p2")));
+        model.set_open(vec!["b".into()]);
+        assert_eq!(items(model.row_menu(0)), [("Rename…", None), ("Archive", None)]);
+        assert_eq!(items(model.row_menu(1)), [("Rename…", None), ("Archive", Some(CLOSE_ITS_ZONE))]);
+        assert_eq!(model.row_menu(1).map(|menu| (menu.row, menu.listed.id)), Some((1, "b".to_string())));
+        assert_eq!(model.row_menu(2), None, "More…");
+        assert_eq!(model.row_menu(3), None, "the archived row");
+        model.ask(listed("a", Some("a"), None), true);
+        assert_eq!(model.row_menu(0), None, "the question");
+        model.back();
+        assert_eq!(model.confirm(3), Pick::Archived);
+        assert_eq!(model.row_menu(0), None, "still listing");
+        model.page(indexed(vec![Listed { archived: true, ..listed("z", Some("z"), None) }], None));
+        assert_eq!(items(model.row_menu(0)), [("Rename…", None), ("Unarchive", None)]);
+    }
+
+    /// Decision 7: a conversation a zone shows is renamed through that
+    /// zone and isn't archived ("close its zone first"); another is renamed
+    /// and archived as a listed one.
+    #[test]
+    fn rename_and_archive_follow_the_zone_that_shows_a_conversation() {
+        let host = Host::Local;
+        let shown = ZoneFacts { conversation: Some("s7".into()), ..facts(at(2, 4), "Claude", "/a", ZoneRun::Ready) };
+        let stopped = ZoneFacts { conversation: Some("s1".into()), ..facts(at(1, 1), "Claude", "/a", ZoneRun::Stopped) };
+        let other = ZoneFacts { conversation: Some("s8".into()), ..facts(at(1, 2), "Codex", "/a", ZoneRun::Ready) };
+        let zones = [shown, stopped, other];
+        assert_eq!(rename_target("s7", "claude", &host, &zones), RenameTarget::Zone(at(2, 4)));
+        assert_eq!(archive_plan("s7", "Claude", &host, &zones), ArchivePlan::Refused("close its zone first"));
+        assert_eq!(rename_target("s1", "Claude", &host, &zones), RenameTarget::Listed, "a stopped zone's");
+        assert_eq!(archive_plan("s1", "Claude", &host, &zones), ArchivePlan::Archive);
+        assert_eq!(rename_target("s8", "Claude", &host, &zones), RenameTarget::Listed, "another profile's");
+        assert_eq!(archive_plan("s9", "Claude", &host, &zones), ArchivePlan::Archive);
+    }
+
+    #[test]
+    fn the_archive_notices() {
+        let listed = listed("7f3a9c0d", Some("Fix the upload test"), None);
+        assert_eq!(archived_notice(&listed), "Archived Fix the upload test. It's under Archived conversations…");
+        assert_eq!(unarchived_notice(&listed), "Unarchived Fix the upload test");
+        assert_eq!(unarchived_notice(&Listed { title: None, ..listed }), "Unarchived Untitled 7f3a9c");
+    }
+
+    /// The index's facts reach the rows from `AGENT_CONVERSATIONS`.
+    #[test]
+    fn a_page_keeps_the_index_facts() {
+        let wire = ListedConversation {
+            id: "a".into(),
+            archived: true,
+            state: Some(RowState::Running),
+            prompted: Some("2026-12-11T23:58:32.697Z".into()),
+            ..Default::default()
+        };
+        let page = Page::of(ConversationPage { conversations: vec![wire], next: None });
+        let expected = Listed {
+            id: "a".into(),
+            archived: true,
+            state: Some(RowState::Running),
+            prompted: Some("2026-12-11T23:58:32.697Z".into()),
+            ..Listed::default()
+        };
+        assert_eq!(page.conversations, [expected]);
     }
 }

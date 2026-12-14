@@ -55,6 +55,7 @@ mod options;
 mod paging;
 mod phase;
 mod plan;
+mod points;
 mod prompt;
 mod queue;
 mod question;
@@ -258,6 +259,11 @@ pub struct ChatModel {
     /// change `agents-clear-rename`).
     clears: bool,
     clear: options::ClearProgress,
+    /// Whether the session's core takes `AGENT_REWIND`, `AGENT_FORK`,
+    /// `AGENT_ARCHIVE` and `AGENT_RENAME` (its `WELCOME`'s `manage`;
+    /// OpenSpec change `agents-air-session-management`): a user message
+    /// offers Rewind and Fork only then.
+    manages: bool,
     /// The agent's predicted next prompt, as the transcript last had it,
     /// and whether `[agent] prompt_suggestions` lets it show (OpenSpec
     /// change `agents-air-extensions`, decision 8).
@@ -327,6 +333,7 @@ impl ChatModel {
             suggestions: crate::config::Suggestions::On,
             clears: false,
             clear: options::ClearProgress::None,
+            manages: false,
             questions: question::Questions::default(),
         }
     }

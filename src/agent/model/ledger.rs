@@ -209,6 +209,12 @@ pub enum Sent {
     /// under way from its sending; a refusal, or one that couldn't go,
     /// goes to the window's notice line.
     Clear,
+    /// `AGENT_REWIND` to user entry `entry`, whose text it keeps
+    /// (OpenSpec change `agents-air-session-management`, decision 4): the
+    /// cut comes as the transcript's `Rewound` before the `OK`, which puts
+    /// the text back into an empty input; a refusal, or one that couldn't
+    /// go, goes to the window's notice line.
+    Rewind { entry: EntryId, text: String },
 }
 
 /// What a reply does to the prompt input.
@@ -216,7 +222,8 @@ pub enum Sent {
 pub enum Replied {
     /// A prompt was accepted: the input empties.
     ClearDraft,
-    /// The first prompt was refused: it becomes the draft.
+    /// The first prompt was refused, or a rewind removed a message the
+    /// empty input takes back: it becomes the draft.
     SetDraft(String),
     /// A list was answered (OpenSpec change `agents-session-list`).
     Listed(ListDone),
@@ -235,6 +242,10 @@ pub enum Replied {
     /// A clear was refused or couldn't go (OpenSpec change
     /// `agents-clear-rename`): this text goes to the window's notice line.
     ClearRefused(String),
+    /// A rewind was refused or couldn't go (OpenSpec change
+    /// `agents-air-session-management`): this text goes to the window's
+    /// notice line.
+    RewindRefused(String),
     /// The input is left as it is.
     Nothing,
 }
@@ -368,7 +379,7 @@ impl ChatModel {
             Sent::SetTitle => Replied::Nothing,
             // The plan stays, and the notice line says why.
             Sent::DismissPlan => Replied::PlanRefused(format!("{PLAN_NOT_DISMISSED}: {text}")),
-            Sent::Clear => self.answered(sent, Err(ReplyError::Failed(text.into()))),
+            Sent::Clear | Sent::Rewind { .. } => self.answered(sent, Err(ReplyError::Failed(text.into()))),
             Sent::Prompt(_)
             | Sent::FirstPrompt(_)
             | Sent::Resend
@@ -421,6 +432,9 @@ impl ChatModel {
             | Sent::DismissPlan
             | Sent::Suggested(_)
             | Sent::Retry => Replied::Nothing,
+            // Nothing is under way, and nothing was cut: the message
+            // offers Rewind again once the session runs.
+            Sent::Rewind { .. } => Replied::Nothing,
             // Nothing is under way: `/clear` can be sent again once the
             // session runs.
             Sent::Clear => {
@@ -638,6 +652,12 @@ impl ChatModel {
                 self.refresh_completion();
                 Replied::ClearRefused(format!("the conversation wasn't cleared: {}", without_session(&why)))
             }
+            // The cut came before the `OK`: the removed message's text goes
+            // back into the input when it is empty (decision 4).
+            (Sent::Rewind { text, .. }, Ok(())) => {
+                super::points::restored_draft(self.input_text(), &text).map_or(Replied::Nothing, Replied::SetDraft)
+            }
+            (Sent::Rewind { .. }, Err(why)) => Replied::RewindRefused(super::points::rewind_refused(&why)),
         }
     }
 }

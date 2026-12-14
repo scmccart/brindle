@@ -328,6 +328,10 @@ impl Workspace {
                 }
             }
             conversations::Pick::Place(listed, place) => self.open_placed(listed.id, place, window, cx),
+            // Never yet: the archived row shows only with the index, which
+            // the page reads from task 6.4 of
+            // `agents-air-session-management` on.
+            conversations::Pick::Archived | conversations::Pick::Unarchive(_) => {}
         }
     }
 

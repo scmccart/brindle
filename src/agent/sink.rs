@@ -560,10 +560,11 @@ mod tests {
         sink.conversations(4, listed);
         let page = Page {
             conversations: vec![
-                Listed { id: "b".into(), title: Some("Fix".into()), updated: None },
-                Listed { id: "a".into(), title: None, updated: Some("2026-11-01T00:00:00Z".into()) },
+                Listed { id: "b".into(), title: Some("Fix".into()), ..Listed::default() },
+                Listed { id: "a".into(), updated: Some("2026-11-01T00:00:00Z".into()), ..Listed::default() },
             ],
             next: Some("c2".into()),
+            index: false,
         };
         assert_eq!(taken(&mut feed), [AgentEvent::Conversations { request: 4, page }]);
     }

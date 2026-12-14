@@ -2456,10 +2456,15 @@ impl Workspace {
     /// Escape (or a click outside) on a palette.
     fn palette_dismissed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Escape at the conversations palette's question goes back to the
-        // list.
-        if self.conversations_palette().is_some_and(|palette| palette.model.back()) {
-            self.show_conversations(false, cx);
-            return;
+        // list. (Its archived stage, whose Escape lists the active list
+        // again, opens from task 6.4 of `agents-air-session-management`.)
+        let back = self.conversations_palette().map(|palette| palette.model.back());
+        match back {
+            Some(crate::agent::conversations::Back::List | crate::agent::conversations::Back::Relist) => {
+                self.show_conversations(false, cx);
+                return;
+            }
+            Some(crate::agent::conversations::Back::Close) | None => {}
         }
         self.dismiss_overlay(window, cx);
     }

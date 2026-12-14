@@ -475,6 +475,11 @@ impl ChatModel {
             turn_word(self.session.turn()),
             offer.word()
         ));
+        // A rewind sent from here waits for its answer
+        // (`agents-air-session-management`, decision 10).
+        if self.rewinding() {
+            out.push_str(" rewinding");
+        }
         // `[agent] prompt_suggestions`, only when off (`agents-air-extensions`).
         match self.suggestions_setting() {
             crate::config::Suggestions::On => {}
@@ -819,8 +824,15 @@ impl ChatModel {
 
     pub(super) fn entry_line(&self, id: EntryId, entry: &Entry) -> String {
         match entry {
-            Entry::User { text, attachments, .. } if attachments.is_empty() => format!("user {text:?}"),
-            Entry::User { text, attachments, .. } => format!("user attachments={} {text:?}", attachments.len()),
+            // Its point's uses, only when it has one (OpenSpec change
+            // `agents-air-session-management`, decision 10), so a line
+            // without reads as before.
+            Entry::User { text, attachments, point } => {
+                let attachments =
+                    if attachments.is_empty() { String::new() } else { format!(" attachments={}", attachments.len()) };
+                let point = point.as_ref().map(|point| format!(" point={}", super::points::point_word(point.uses))).unwrap_or_default();
+                format!("user{attachments}{point} {text:?}")
+            }
             // Its phase, and for a commentary step whether its sheet shows
             // (`agents-air-codex`); an unphased message as before.
             Entry::Agent { text, phase, .. } => {
