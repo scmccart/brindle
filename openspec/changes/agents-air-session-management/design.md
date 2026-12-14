@@ -237,7 +237,7 @@ Renaming an archived conversation differs by adapter (R4): **Claude renames it**
 
 ### 8. The list with the index (`AGENT_LIST`, `AGENT_CONVERSATIONS`)
 
-- **The request.** `AgentList` gains `archived: bool` (omitted when false). When the agent's `air.index` is set, `session/list` carries `_meta.jetbrains.air.list {limit: 100, archived: "unarchived" | "archived"}`. Brindle never sends `"all"` or `includeWorktrees`. An agent without the index gets today's request, and an `archived` list is refused "the agent can't list archived conversations".
+- **The request.** `AgentList` gains `archived: bool` (omitted when false). When the agent's `air.index` is set, `session/list` carries `_meta.jetbrains.air.list {limit: 100, archived: "unarchived" | "archived"}`. *Chosen in implementation (task 2.4):* `Request::List` gains `index: Option<ListStage>`, `ListStage { Unarchived, Archived }`, `None` for an agent without the index; the `_meta` goes after `cwd` and before `cursor`, as the captures sent it. Until task 3.6 the reducer sends `None`. Brindle never sends `"all"` or `includeWorktrees`. An agent without the index gets today's request, and an `archived` list is refused "the agent can't list archived conversations".
 - **The reply.** `AgentConversations` gains `index: bool` (the agent serves the index; omitted when false). Each `ListedConversation` gains optional fields, each omitted when unknown:
   - `archived: bool`, omitted when false;
   - `state: RowState`, with `RowState { Running, Idle, NeedsInput, Reviewing, Failed }` from `running`, `idle`, `requires_action`, `reviewing` and `error`. An unknown value is left out;

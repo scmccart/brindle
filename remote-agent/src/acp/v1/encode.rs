@@ -18,8 +18,9 @@
 //! `{"elicitation":{"form":{}}}`, forms alone: no URL mode. Since
 //! `agents-air-session-management` (its decision 1) it offers
 //! `session.cursors` ([`SESSION`]) and declares AIR's `sessionIndex` and
-//! `sessionRewind`.
-//! Every string goes through
+//! `sessionRewind`, and writes AIR's `_session/rewind`, `_session/archive`,
+//! `_session/unarchive` and `_session/rename`, ACP's `session/fork`, and
+//! `session/list`'s index `_meta`. Every string goes through
 //! JSON's own escaping, so no line holds a raw newline, and a request id
 //! from the agent is echoed as it was sent.
 
@@ -28,7 +29,7 @@ use brindle_remote_protocol::serde_json::{Map, Value};
 
 use crate::acp::envelope::Id;
 use crate::acp::forms::{
-    Answer, CommandExit, Continued, OptionKey, PromptPart, Request, TerminalRefusal,
+    Answer, CommandExit, Continued, ListStage, OptionKey, PromptPart, Request, TerminalRefusal,
 };
 use crate::acp::limits::{MAX_TERMINAL_REQUESTS, MAX_TERMINALS};
 
@@ -123,10 +124,47 @@ pub fn encode(request: Request<'_>) -> Vec<u8> {
                 ),
             )
         }
-        Request::List { id, cwd, cursor } => {
+        Request::List {
+            id,
+            cwd,
+            cursor,
+            index,
+        } => {
             let cursor = cursor.map_or_else(String::new, |cursor| format!(r#","cursor":{}"#, quote(cursor)));
-            call(id, "session/list", &format!(r#"{{"cwd":{}{cursor}}}"#, quote(cwd)))
+            let index = index.map_or("", list_meta);
+            call(id, "session/list", &format!(r#"{{"cwd":{}{index}{cursor}}}"#, quote(cwd)))
         }
+        // AIR's session management (`agents-air-session-management`,
+        // decisions 4 to 7), with the field names the captures sent.
+        Request::Rewind { id, session, cursor } => call(
+            id,
+            "_session/rewind",
+            &format!(r#"{{"sessionId":{},"cursorId":{}}}"#, quote(session), quote(cursor)),
+        ),
+        Request::Fork {
+            id,
+            session,
+            cwd,
+            cursor,
+        } => {
+            // A whole fork leaves `cursorId` out, never `null`.
+            let cursor = cursor.map_or_else(String::new, |cursor| format!(r#","cursorId":{}"#, quote(cursor)));
+            call(
+                id,
+                "session/fork",
+                &format!(r#"{{"sessionId":{},"cwd":{},"mcpServers":[]{cursor}}}"#, quote(session), quote(cwd)),
+            )
+        }
+        Request::Archive { id, session, archived } => call(
+            id,
+            if archived { "_session/archive" } else { "_session/unarchive" },
+            &format!(r#"{{"sessionId":{}}}"#, quote(session)),
+        ),
+        Request::Rename { id, session, title } => call(
+            id,
+            "_session/rename",
+            &format!(r#"{{"sessionId":{},"title":{}}}"#, quote(session), quote(title)),
+        ),
         Request::SetOption {
             id,
             session,
@@ -344,6 +382,16 @@ fn predictions(suggestions: Suggestions) -> &'static str {
 }
 
 /// A request of the core's, by its id.
+/// `session/list`'s `_meta` for an agent that serves AIR's index: a hundred
+/// rows of `stage` (`agents-air-session-management`, decision 8). Brindle
+/// never asks for `"all"` or `includeWorktrees`.
+fn list_meta(stage: ListStage) -> &'static str {
+    match stage {
+        ListStage::Unarchived => r#","_meta":{"jetbrains":{"air":{"list":{"limit":100,"archived":"unarchived"}}}}"#,
+        ListStage::Archived => r#","_meta":{"jetbrains":{"air":{"list":{"limit":100,"archived":"archived"}}}}"#,
+    }
+}
+
 fn call(id: u64, method: &str, params: &str) -> Vec<u8> {
     line(format!(
         r#"{{"jsonrpc":"2.0","id":{id},"method":{},"params":{params}}}"#,
@@ -739,6 +787,110 @@ mod tests {
             text(encode(Request::Error { id: Some(&id), refusal: Refusal::InvalidParams })),
             "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32602,\"message\":\"Invalid params\"}}\n"
         );
+    }
+
+    /// `agents-air-session-management` task 2.4: each request, line for
+    /// line, in the captures' field names and order; a whole fork leaves
+    /// `cursorId` out; a list carries the index's `_meta` only when asked,
+    /// before its cursor.
+    #[test]
+    fn the_session_management_requests_are_written_as_designed() {
+        assert_eq!(
+            text(encode(Request::Rewind { id: 6, session: "s\"1", cursor: "before:u1" })),
+            "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"_session/rewind\",\
+             \"params\":{\"sessionId\":\"s\\\"1\",\"cursorId\":\"before:u1\"}}\n"
+        );
+        assert_eq!(
+            text(encode(Request::Fork { id: 8, session: "s1", cwd: r"C:\w", cursor: Some("before:u2") })),
+            "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"session/fork\",\
+             \"params\":{\"sessionId\":\"s1\",\"cwd\":\"C:\\\\w\",\"mcpServers\":[],\"cursorId\":\"before:u2\"}}\n"
+        );
+        assert_eq!(
+            text(encode(Request::Fork { id: 6, session: "s1", cwd: "/w", cursor: None })),
+            "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"session/fork\",\
+             \"params\":{\"sessionId\":\"s1\",\"cwd\":\"/w\",\"mcpServers\":[]}}\n"
+        );
+        assert_eq!(
+            text(encode(Request::Archive { id: 6, session: "s1", archived: true })),
+            "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"_session/archive\",\"params\":{\"sessionId\":\"s1\"}}\n"
+        );
+        assert_eq!(
+            text(encode(Request::Archive { id: 9, session: "s1", archived: false })),
+            "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"_session/unarchive\",\"params\":{\"sessionId\":\"s1\"}}\n"
+        );
+        assert_eq!(
+            text(encode(Request::Rename { id: 5, session: "s1", title: "Renamed \u{e9}\n" })),
+            "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"_session/rename\",\
+             \"params\":{\"sessionId\":\"s1\",\"title\":\"Renamed \u{e9}\\n\"}}\n"
+        );
+        let list = |cursor, index| text(encode(Request::List { id: 4, cwd: "/w", cursor, index }));
+        assert_eq!(
+            list(None, Some(ListStage::Unarchived)),
+            "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"session/list\",\"params\":{\"cwd\":\"/w\",\
+             \"_meta\":{\"jetbrains\":{\"air\":{\"list\":{\"limit\":100,\"archived\":\"unarchived\"}}}}}}\n"
+        );
+        assert_eq!(
+            list(Some("air-list:2"), Some(ListStage::Archived)),
+            "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"session/list\",\"params\":{\"cwd\":\"/w\",\
+             \"_meta\":{\"jetbrains\":{\"air\":{\"list\":{\"limit\":100,\"archived\":\"archived\"}}}},\
+             \"cursor\":\"air-list:2\"}}\n"
+        );
+        assert_eq!(
+            list(None, None),
+            "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"session/list\",\"params\":{\"cwd\":\"/w\"}}\n"
+        );
+    }
+
+    /// The captured rewinds, forks, archives, unarchives and renames of R2,
+    /// R3 and R4 parse as the lines Brindle writes for them do, but for
+    /// Antigravity's `"cursorId": null`, which Brindle leaves out. (R4's
+    /// lists asked for pages of 2, and named no stage for the unarchived
+    /// ones, so the list lines are pinned by hand above.)
+    #[test]
+    fn the_captured_session_management_requests_are_written_as_brindle_writes_them() {
+        use crate::acp::v1::decode::tests::{INDEX_CAPTURES, SESSION_CAPTURES};
+        let value = |bytes: Vec<u8>| serde_json::from_slice::<serde_json::Value>(&bytes).unwrap_or_default();
+        let mut checked = 0;
+        for (name, bytes) in SESSION_CAPTURES.iter().chain(INDEX_CAPTURES.iter()) {
+            for line in std::str::from_utf8(bytes).unwrap_or_default().lines() {
+                let Some(line) = line.strip_prefix("c>a\t") else {
+                    continue;
+                };
+                let sent: serde_json::Value = serde_json::from_str(line).unwrap_or_default();
+                let id = sent["id"].as_u64().unwrap_or_default();
+                let params = &sent["params"];
+                let str = |key: &str| params[key].as_str().unwrap_or_default();
+                let written = match sent["method"].as_str() {
+                    Some("_session/rewind") => {
+                        value(encode(Request::Rewind { id, session: str("sessionId"), cursor: str("cursorId") }))
+                    }
+                    Some("session/fork") => value(encode(Request::Fork {
+                        id,
+                        session: str("sessionId"),
+                        cwd: str("cwd"),
+                        cursor: params["cursorId"].as_str(),
+                    })),
+                    Some(method @ ("_session/archive" | "_session/unarchive")) => value(encode(Request::Archive {
+                        id,
+                        session: str("sessionId"),
+                        archived: method == "_session/archive",
+                    })),
+                    Some("_session/rename") => {
+                        value(encode(Request::Rename { id, session: str("sessionId"), title: str("title") }))
+                    }
+                    _ => continue,
+                };
+                let mut sent = sent.clone();
+                if sent["params"]["cursorId"].is_null()
+                    && let Some(params) = sent["params"].as_object_mut()
+                {
+                    params.remove("cursorId");
+                }
+                assert_eq!(written, sent, "{name}");
+                checked += 1;
+            }
+        }
+        assert!(checked >= 25, "{checked}");
     }
 
     /// `agents-air-session-management` task 2.1: the declaration's two

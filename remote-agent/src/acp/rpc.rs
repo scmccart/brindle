@@ -267,7 +267,14 @@ impl Rpc {
     /// the client's request `req`.
     pub fn list(&mut self, req: RequestId, cwd: &str, cursor: Option<&str>) -> Vec<u8> {
         let id = self.request(Purpose::List { req });
-        self.dialect.encode(Request::List { id, cwd, cursor })
+        // The index's stage comes with task 3.6 of
+        // `agents-air-session-management`.
+        self.dialect.encode(Request::List {
+            id,
+            cwd,
+            cursor,
+            index: None,
+        })
     }
 
     /// The client request a list awaited by the agent answers, if one is.

@@ -1982,7 +1982,7 @@ fn cost_form(cost: &Value) -> Option<CostForm> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::HashMap;
 
     use brindle_transcript::{ChoiceEfforts, MessagePhase, ModeKind, SkillMark, ToolHint};
@@ -2980,6 +2980,7 @@ mod tests {
                 id: 9,
                 cwd: "/home/u/src",
                 cursor,
+                index: None,
             }))
             .unwrap()
         };
@@ -5653,7 +5654,7 @@ mod tests {
 
     /// The captures R4 (index) and R6 (others) of
     /// `agents-air-session-management`.
-    const INDEX_CAPTURES: [(&str, &[u8]); 10] = [
+    pub(crate) const INDEX_CAPTURES: [(&str, &[u8]); 10] = [
         ("antigravity-1.5.27-air-others", include_bytes!("../../../tests/fixtures/acp/antigravity-1.5.27-air-others.log")),
         ("claude-agent-acp-0.117.1-air-index", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-index.log")),
         ("claude-agent-acp-0.117.1-air-index-load-archived", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-index-load-archived.log")),

@@ -440,6 +440,16 @@ pub enum Update {
     Ignored { kind: String },
 }
 
+/// Which conversations a list with AIR's index asks for
+/// (`agents-air-session-management`, decision 8): Brindle never asks for
+/// all of them at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(test), expect(dead_code, reason = "the reducer asks for them from task 3.6"))]
+pub enum ListStage {
+    Unarchived,
+    Archived,
+}
+
 /// A `cursor_update` (ACP's session cursors RFD; OpenSpec change
 /// `agents-air-session-management`, decision 3): its id, its anchor, and
 /// what it allows. Its id is at most `MAX_CURSOR_ID` bytes with no control
@@ -969,11 +979,46 @@ pub enum Request<'a> {
         parts: &'a [PromptPart<'a>],
     },
     /// A page of the agent's conversations in `cwd`, after `cursor`
-    /// (`agents-session-list`).
+    /// (`agents-session-list`), and, for an agent that serves AIR's index,
+    /// the stage `index` names, a hundred at a time
+    /// (`agents-air-session-management`, decision 8).
     List {
         id: u64,
         cwd: &'a str,
         cursor: Option<&'a str>,
+        index: Option<ListStage>,
+    },
+    /// Rewinds conversation `session` to its cursor `cursor`
+    /// (`agents-air-session-management`, decision 4).
+    #[cfg_attr(not(test), expect(dead_code, reason = "the reducer sends it from task 3.2"))]
+    Rewind {
+        id: u64,
+        session: &'a str,
+        cursor: &'a str,
+    },
+    /// Forks conversation `session` in `cwd` (its own directory) at its
+    /// cursor `cursor`, or whole without one (decision 5).
+    #[cfg_attr(not(test), expect(dead_code, reason = "the reducer sends it from task 3.5"))]
+    Fork {
+        id: u64,
+        session: &'a str,
+        cwd: &'a str,
+        cursor: Option<&'a str>,
+    },
+    /// Archives listed conversation `session`, or unarchives it when
+    /// `archived` is false (decision 6).
+    #[cfg_attr(not(test), expect(dead_code, reason = "the reducer sends it from task 3.7"))]
+    Archive {
+        id: u64,
+        session: &'a str,
+        archived: bool,
+    },
+    /// Gives listed conversation `session` the title `title` (decision 7).
+    #[cfg_attr(not(test), expect(dead_code, reason = "the reducer sends it from task 3.7"))]
+    Rename {
+        id: u64,
+        session: &'a str,
+        title: &'a str,
     },
     /// Sets the option `key` names in conversation `session` to `value`
     /// (OpenSpec change `agents-commands`).
