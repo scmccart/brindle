@@ -14,7 +14,7 @@ use brindle_transcript::{
     SessionOption, SlashCommand, StopReason, ToolHint, ToolKind, ToolStatus,
 };
 
-use super::air::{AgentAir, AirRecord, CustomAnswer, ListRow, Presentation};
+use super::air::{AgentAir, AirRecord, CustomAnswer, GoalSnapshot, ListRow, Presentation};
 use super::envelope::Id;
 
 /// What an agent's error answer means to the core, whatever its version's
@@ -605,6 +605,10 @@ pub struct InfoUpdate {
     /// decision 14), which stays in `rest` too; `None` when absent or
     /// unreadable.
     pub activity: Option<Activity>,
+    /// AIR's goal snapshot (OpenSpec change `agents-air-background-work`,
+    /// decision 12), taken out of `rest`: `Read(None)` clears the goal.
+    #[cfg_attr(not(test), allow(dead_code, reason = "read by the reducer from task 3.7"))]
+    pub goal: AirRecord<Option<GoalSnapshot>>,
 }
 
 /// What an agent says of its own work, read from a session info update.
@@ -739,6 +743,18 @@ pub struct ToolDetail {
     /// AIR's hint (`agents-air-extensions`, decision 9), when one was read:
     /// none keeps the call's (A2). Not yet bounded or cleaned.
     pub hint: Option<ToolHint>,
+    /// AIR's `asyncTasks.backgrounded` (OpenSpec change
+    /// `agents-air-background-work`, decision 7): the call went to the
+    /// background. An unread marker is false.
+    #[cfg_attr(not(test), allow(dead_code, reason = "read by the reducer from task 3.4"))]
+    pub backgrounded: bool,
+    /// Claude's `_meta.claudeCode.parentToolUseId` (decision 4): the call
+    /// that launched the child session this call is in.
+    #[cfg_attr(not(test), allow(dead_code, reason = "read by the reducer from task 3.2"))]
+    pub parent: Option<String>,
+    /// ExitPlanMode's `rawInput.planFilePath` (decision 11).
+    #[cfg_attr(not(test), allow(dead_code, reason = "read by the reducer from task 3.8"))]
+    pub plan_file: Option<String>,
 }
 
 impl Default for ToolDetail {
@@ -752,6 +768,9 @@ impl Default for ToolDetail {
             result: Patch::Keep,
             outputs: Vec::new(),
             hint: None,
+            backgrounded: false,
+            parent: None,
+            plan_file: None,
         }
     }
 }

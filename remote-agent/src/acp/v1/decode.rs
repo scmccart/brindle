@@ -1113,15 +1113,21 @@ fn session_info(update: Value) -> InfoUpdate {
         .map(|status| if status == "active" { Activity::Active } else { Activity::Inactive });
     // AIR's records (OpenSpec change `agents-air-extensions`, decisions 7,
     // 8, 10 and 12): read, then taken out of what is kept.
-    let (failure, replay_end, suggestion) = match rest.get_mut("_meta") {
+    // And the goal (`agents-air-background-work`, decision 12).
+    let (failure, replay_end, suggestion, goal) = match rest.get_mut("_meta") {
         Some(meta) => {
-            let read = (air::session_failure(meta), air::load_replay_end(meta), air::prompt_suggestion(meta));
+            let read = (
+                air::session_failure(meta),
+                air::load_replay_end(meta),
+                air::prompt_suggestion(meta),
+                air::goal_snapshot(meta),
+            );
             if take_read_keys(meta) {
                 rest.remove("_meta");
             }
             read
         }
-        None => (AirRecord::Absent, AirRecord::Absent, AirRecord::Absent),
+        None => (AirRecord::Absent, AirRecord::Absent, AirRecord::Absent, AirRecord::Absent),
     };
     InfoUpdate {
         title,
@@ -1131,6 +1137,7 @@ fn session_info(update: Value) -> InfoUpdate {
         replay_end,
         suggestion,
         activity,
+        goal,
     }
 }
 
@@ -1147,6 +1154,7 @@ fn take_read_keys(meta: &mut Value) -> bool {
         if let Some(Value::Object(namespace)) = jetbrains.get_mut("air") {
             took |= namespace.remove("sessionFailure").is_some();
             took |= namespace.remove("loadReplayEnd").is_some();
+            took |= namespace.remove("goal").is_some();
             // What taking them left empty goes too (decision 12): an AIR
             // namespace holding only its version, then an empty
             // `jetbrains`.
@@ -1295,13 +1303,18 @@ fn tool_detail(mut taken: Map<String, Value>) -> ToolDetail {
                 .collect(),
         );
     }
-    detail.input = raw(taken.remove("rawInput"));
+    let input = taken.remove("rawInput");
+    detail.plan_file = input.as_ref().and_then(air::plan_file);
+    detail.input = raw(input);
     detail.result = raw(taken.remove("rawOutput"));
     if let Some(meta) = taken.get("_meta") {
         detail.outputs = terminal_meta(meta);
         // An unread hint is left out, as an absent one: the call keeps
         // its own (`agents-air-extensions`, decisions 3 and 9).
         detail.hint = air::tool_hint(meta).read();
+        // `agents-air-background-work`, decisions 4 and 7.
+        detail.backgrounded = air::backgrounded(meta).read().unwrap_or(false);
+        detail.parent = air::parent_tool_use(meta);
     }
     detail
 }
@@ -2636,6 +2649,7 @@ pub(crate) mod tests {
                     replay_end: AirRecord::Absent,
                     suggestion: AirRecord::Absent,
                     activity: None,
+                    goal: AirRecord::Absent,
                 })),
                 "{fields}"
             );
@@ -2680,7 +2694,8 @@ pub(crate) mod tests {
     fn session_info_reads_and_takes_out_the_air_keys() {
         let update = json!({"sessionUpdate": "session_info_update", "_meta": {
             "promptSuggestions": {"suggestions": [{"text": "Run the tests"}]},
-            "jetbrains": {"air": {"version": 1, "loadReplayEnd": true, "goal": "g",
+            "jetbrains": {"air": {"version": 1, "loadReplayEnd": true, "future": "g",
+                "goal": {"objective": "o", "status": "active"},
                 "sessionFailure": {"id": "i", "revision": 1, "category": "service", "severity": "warning", "title": "Slow", "actions": []}}},
             "claudeCode": {"x": 1}}});
         let Ok(SessionUpdate { update: Update::SessionInfo(info), .. }) =
@@ -2691,9 +2706,11 @@ pub(crate) mod tests {
         assert_eq!(info.replay_end, AirRecord::Read(()));
         assert_eq!(info.suggestion, AirRecord::Read(Some("Run the tests".into())));
         assert!(matches!(&info.failure, AirRecord::Read(failure) if failure.title == "Slow"));
+        // And the goal (`agents-air-background-work`, decision 12).
+        assert!(matches!(&info.goal, AirRecord::Read(Some(snapshot)) if snapshot.goal.objective == "o"));
         assert_eq!(
             Value::Object(info.rest),
-            json!({"_meta": {"jetbrains": {"air": {"version": 1, "goal": "g"}}, "claudeCode": {"x": 1}}})
+            json!({"_meta": {"jetbrains": {"air": {"version": 1, "future": "g"}}, "claudeCode": {"x": 1}}})
         );
         // Without them, nothing is read and `_meta` is kept whole.
         let update = json!({"sessionUpdate": "session_info_update", "_meta": {"claudeCode": {"x": 1}}});
@@ -5304,6 +5321,9 @@ pub(crate) mod tests {
                     bytes: b"ok\n".to_vec(),
                 }],
                 hint: None,
+                backgrounded: false,
+                parent: None,
+                plan_file: None,
             },
         }
     }
@@ -5735,7 +5755,7 @@ pub(crate) mod tests {
                 let Ok(Decoded::Initialized(initialized)) = decoded else {
                     continue;
                 };
-                let all = AgentAir { index: true, archive: true, rename: true, rewind: true };
+                let all = AgentAir { index: true, archive: true, rename: true, rewind: true, goal: None };
                 let wanted = if name.starts_with("claude") || name.starts_with("codex") {
                     (all, true)
                 } else if name.starts_with("antigravity") {
@@ -5743,11 +5763,68 @@ pub(crate) mod tests {
                 } else {
                     (AgentAir::default(), false)
                 };
-                assert_eq!((initialized.air, initialized.forks), wanted, "{name}");
+                // The goal's control is `agents-air-background-work`'s, read
+                // against its own captures.
+                let air = AgentAir { goal: None, ..initialized.air };
+                assert_eq!((air, initialized.forks), wanted, "{name}");
                 read += 1;
             }
         }
         assert_eq!(read, SESSION_CAPTURES.len() + INDEX_CAPTURES.len());
+    }
+
+    /// `agents-air-background-work` task 2.1 against the captures: each
+    /// agent's goal control, every goal snapshot and its clear, the
+    /// backgrounded calls, a child's parent tool use and the plan file.
+    #[test]
+    fn the_captured_background_records_read() {
+        use crate::acp::air::GoalControl;
+        let (mut snapshots, mut cleared, mut backgrounded, mut parents, mut plan_files) = (0, 0, 0, 0, 0);
+        let mut controls = Vec::new();
+        for (name, bytes) in [
+            ("claude-goal", &include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-goal.log")[..]),
+            ("codex-goal", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-air-goal-codex.log")),
+            ("claude-bash", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-bg-bash.log")),
+            ("codex-terminal", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-air-bg-terminal.log")),
+            ("claude-child", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-subagent-child.log")),
+            ("claude-plan", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.115.1-air-plan.log")),
+        ] {
+            for decoded in decode_capture(bytes).1 {
+                match decoded {
+                    Ok(Decoded::Initialized(init)) => controls.push((name, init.air.goal)),
+                    Ok(Decoded::Update(Update::SessionInfo(info))) => match info.goal {
+                        AirRecord::Read(Some(snapshot)) => {
+                            assert_eq!(snapshot.goal.objective, "Make notes.txt list three fruits", "{name}");
+                            assert_eq!(snapshot.updated.is_some(), name == "codex-goal", "{name}");
+                            snapshots += 1;
+                        }
+                        AirRecord::Read(None) => cleared += 1,
+                        AirRecord::Absent => {}
+                        AirRecord::Unread { why } => panic!("{name}: {why:?}"),
+                    },
+                    Ok(Decoded::Update(Update::ToolCall(ToolCall { detail, .. }) | Update::ToolChanged(ToolChange { detail, .. }))) => {
+                        backgrounded += usize::from(detail.backgrounded);
+                        parents += usize::from(detail.parent.as_deref().is_some_and(|id| id.starts_with("toolu_")));
+                        plan_files += usize::from(detail.plan_file.as_deref().is_some_and(|path| path.ends_with(".md")));
+                    }
+                    Ok(_) => {}
+                    Err(e) => panic!("{name}: {e:?}"),
+                }
+            }
+        }
+        let claude = Some(GoalControl { pause: false, resume: false, clear: true });
+        let codex = Some(GoalControl { pause: true, resume: true, clear: true });
+        for (name, control) in &controls {
+            let wanted = if name.starts_with("codex") { codex } else { claude };
+            assert_eq!(*control, wanted, "{name}");
+        }
+        assert_eq!(controls.len(), 6);
+        assert!(snapshots >= 6 && cleared >= 2, "{snapshots} {cleared}");
+        // B1's and B10's markers, the child capture's one call (its other
+        // parent is on a `config_option_update`), and the plan's
+        // ExitPlanMode.
+        assert_eq!((backgrounded, parents), (2, 1));
+        assert!(plan_files >= 1, "{plan_files}");
     }
 
     /// Task 2.3 against R4's rows (decision 8): every Claude row has a

@@ -31,6 +31,8 @@ impl Step<'_> {
             replay_end,
             suggestion,
             activity,
+            // The goal is task 3.7's (`agents-air-background-work`).
+            goal: _,
         } = update;
         // The agent's own turn (`agents-form-elicitation`, decision 14); a
         // muted replay's statuses are the past's.

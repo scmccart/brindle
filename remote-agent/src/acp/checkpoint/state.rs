@@ -28,7 +28,8 @@ use crate::acp::reduce::{
 use crate::acp::rpc::{Ask, Purpose, Rpc, Waiting};
 use crate::acp::limits::ANCHORS_LIMIT;
 use crate::acp::reduce::{Anchors, UsageFacts, anchor_bound, anchor_weight};
-use crate::acp::air::AgentAir;
+use crate::acp::air::{AgentAir, GoalControl};
+use brindle_transcript::GoalAction;
 use crate::usage::{MAX_TEXT, Origin, RunId};
 
 use super::format::{Limited, Unreadable};
@@ -234,10 +235,13 @@ pub(super) fn write_state(
     // of it.
     if session.air != AgentAir::default() {
         let air = &session.air;
-        state.value(
-            "air",
-            &json!({"index": air.index, "archive": air.archive, "rename": air.rename, "rewind": air.rewind}),
-        )?;
+        let mut written = json!({"index": air.index, "archive": air.archive, "rename": air.rename, "rewind": air.rewind});
+        // The goal's control (`agents-air-background-work`, decision 12):
+        // the actions it takes, left out when the agent advertised none.
+        if let Some(goal) = air.goal {
+            written["goal"] = json!(goal.actions());
+        }
+        state.value("air", &written)?;
     }
     if session.forks {
         state.value("forks", &json!(true))?;
@@ -1048,12 +1052,25 @@ pub(super) fn restore(
         None => AgentAir::default(),
         Some(air) => {
             let flag = |name| air.get(name).and_then(Value::as_bool);
+            let goal = match air.get("goal") {
+                None => None,
+                Some(actions) => {
+                    let actions: Vec<GoalAction> = serde_json::from_value(actions.clone())
+                        .map_err(|_| Unreadable::Field { name: "air" })?;
+                    Some(GoalControl {
+                        pause: actions.contains(&GoalAction::Pause),
+                        resume: actions.contains(&GoalAction::Resume),
+                        clear: actions.contains(&GoalAction::Clear),
+                    })
+                }
+            };
             match (flag("index"), flag("archive"), flag("rename"), flag("rewind")) {
                 (Some(index), Some(archive), Some(rename), Some(rewind)) => AgentAir {
                     index,
                     archive,
                     rename,
                     rewind,
+                    goal,
                 },
                 _ => return Err(Unreadable::Field { name: "air" }),
             }

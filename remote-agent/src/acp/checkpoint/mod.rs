@@ -1604,6 +1604,32 @@ mod tests {
         assert_eq!(stored.decode(agent.now), agent.s);
     }
 
+    /// `agents-air-background-work` task 2.1: the goal's control rides in
+    /// the `air` record, left out when the agent advertised none.
+    #[test]
+    fn the_goal_control_round_trips_in_the_declaration() {
+        let mut agent = Agent::new();
+        agent.step(Input::Spawned);
+        agent.feed(&result(
+            1,
+            json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true},
+                "_meta": {"jetbrains": {"air": {"version": 1, "capabilities": [],
+                    "goal": {"version": 1, "controlMethod": "_session/goal", "actions": ["set", "pause", "clear"]}}}}}),
+        ));
+        agent.feed(&result(2, json!({"sessionId": "s1"})));
+        let stored = Stored::whole(&agent.s);
+        let (base, _) = record_at(&stored.bytes[PREFIX_LEN..]);
+        assert_eq!(
+            base["air"],
+            json!({"index": false, "archive": false, "rename": false, "rewind": false, "goal": ["pause", "clear"]})
+        );
+        assert_eq!(stored.decode(agent.now), agent.s);
+        assert_eq!(agent.round_trip(), agent.s);
+        let stored = Stored::whole(&managing().s);
+        let (base, _) = record_at(&stored.bytes[PREFIX_LEN..]);
+        assert_eq!(base["air"].get("goal"), None);
+    }
+
     #[test]
     fn a_restored_rewind_cuts_on_the_late_answer() {
         let mut agent = managing();
