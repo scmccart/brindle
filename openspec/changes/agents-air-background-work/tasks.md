@@ -31,9 +31,9 @@ Decision numbers are design.md's. Capture requests B1–B13 are design.md's "Cap
 
 ## 4. The server's shell and the fake agent
 
-- [ ] 4.1 `remote-agent/src/fake_acp/`: scripted subagents (spawn, child text, a child permission request, state), async tasks (spawn, progress, state, stop) and a goal (advertised actions, snapshots, `_session/goal`), following the captures' shapes; verify with the fake agent's parser tests (`cargo test -p brindle-remote-agent --bin brindle-fake-acp-agent`).
-- [ ] 4.2 `server/core/`: per-connection watches (`AGENT_WATCH` answered by the thread's page, then its live events to watchers only), `AGENT_FETCH` and `AGENT_PERMISSION` with a thread, `Welcome::background`, the watch dropped with its connection (decision 14); verify with real-process tests: two clients, one watching; a fetch of a child's older entries; a watch of a dropped log refused.
-- [ ] 4.3 `server/core/`: `AGENT_STOP_TASK` and `AGENT_GOAL`, each answered after the agent (decisions 8, 12; needs B2, B10, B12); verify with real-process tests against the fake agent, and update `docs/code-map.md`'s terminal server agent entry.
+- [x] 4.1 `remote-agent/src/fake_acp/`: scripted subagents (spawn, child text, a child permission request, state), async tasks (spawn, progress, state, stop) and a goal (advertised actions, snapshots, `_session/goal`), following the captures' shapes; verify with the fake agent's parser tests (`cargo test -p brindle-remote-agent --bin brindle-fake-acp-agent`).
+- [x] 4.2 `server/core/`: per-connection watches (`AGENT_WATCH` answered by the thread's page, then its live events to watchers only), `AGENT_FETCH` and `AGENT_PERMISSION` with a thread, `Welcome::background`, the watch dropped with its connection (decision 14); verify with real-process tests: two clients, one watching; a fetch of a child's older entries; a watch of a dropped log refused.
+- [x] 4.3 `server/core/`: `AGENT_STOP_TASK` and `AGENT_GOAL`, each answered after the agent (decisions 8, 12; needs B2, B10, B12); verify with real-process tests against the fake agent, and update `docs/code-map.md`'s terminal server agent entry.
 
 ## 5. Brindle's models (pure)
 
