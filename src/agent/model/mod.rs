@@ -9,7 +9,6 @@
 //! ([`First::Draft`]) and a refused send's text put back
 //! ([`Replied::SetDraft`]); nothing from the queue slot ever reaches it.
 
-use std::collections::BTreeMap;
 
 use crate::FirstPrompt;
 use crate::agent::commands::Completion;
@@ -249,14 +248,8 @@ pub struct ChatModel {
     /// The `@` word's file searches and their answer (OpenSpec change
     /// `agents-file-mentions`).
     mentions: mention::Mentions,
-    /// The attachments the next prompt takes (OpenSpec change
-    /// `agents-prompt-context`, decision 7).
-    attached: Vec<Attached>,
-    /// The last [`DraftKey`] given.
-    next_draft: u64,
-    /// The send in progress (OpenSpec change `agents-prompt-images`,
-    /// decision 6): its uploads go one at a time before the prompt.
-    sending: Option<attach::Sending>,
+    /// The next prompt's attachments and the send in progress (decision 2).
+    outbox: attach::Outbox,
     /// The zone's one sheet (OpenSpec change `agents-ui-reference-gaps`):
     /// an attachment's open row is its `Attachment`.
     sheet: ZoneSheet,
@@ -270,18 +263,9 @@ pub struct ChatModel {
     /// change `agents-air-extensions`, decision 8).
     suggestion: Option<String>,
     suggestions: crate::config::Suggestions,
-    /// Each waiting question's draft, by entry (OpenSpec change
-    /// `agents-form-elicitation`, decision 9): made when the question is
-    /// seen waiting, dropped when it gets its outcome.
-    drafts: BTreeMap<EntryId, QuestionDraft>,
-    /// Each waiting question's option previews rendered, by entry, then by
-    /// field key and option value (decision 10): rendered once with its
-    /// draft, so the card draws them without rendering.
-    previews: BTreeMap<EntryId, BTreeMap<(String, String), blocks::Rich>>,
-    /// Why the server refused a waiting question's last reply, by entry
-    /// (decision 11): shown beside its card's buttons until the next press
-    /// sends again, dropped with its draft.
-    reply_refusals: BTreeMap<EntryId, String>,
+    /// The waiting questions' drafts, previews and refusals (OpenSpec
+    /// change `agents-form-elicitation`; decision 2).
+    questions: question::Questions,
 }
 
 /// How the agent's own turn ended (OpenSpec change
@@ -337,17 +321,13 @@ impl ChatModel {
             completion: None,
             dismissed: false,
             mentions: mention::Mentions::default(),
-            attached: Vec::new(),
-            next_draft: 0,
-            sending: None,
+            outbox: attach::Outbox::default(),
             sheet: ZoneSheet::Closed,
             suggestion: None,
             suggestions: crate::config::Suggestions::On,
             clears: false,
             clear: options::ClearProgress::None,
-            drafts: BTreeMap::new(),
-            previews: BTreeMap::new(),
-            reply_refusals: BTreeMap::new(),
+            questions: question::Questions::default(),
         }
     }
 

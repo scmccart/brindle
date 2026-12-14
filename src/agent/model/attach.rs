@@ -629,20 +629,94 @@ pub struct Attached {
     pub draft: Draft,
 }
 
+/// The next prompt's attachments and the send in progress (OpenSpec change
+/// `agents-model-state-ownership`, decision 2): a key is never given
+/// twice, and the attachments stay as they are while a send holds them.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Outbox {
+    /// The attachments the next prompt takes (OpenSpec change
+    /// `agents-prompt-context`, decision 7).
+    attached: Vec<Attached>,
+    /// The last [`DraftKey`] given.
+    next_draft: u64,
+    /// The send in progress (OpenSpec change `agents-prompt-images`,
+    /// decision 6): its uploads go one at a time before the prompt.
+    sending: Option<Sending>,
+}
+
+impl Outbox {
+    /// The attachments, with their keys.
+    pub(super) fn attachments(&self) -> &[Attached] {
+        &self.attached
+    }
+
+    /// Adds `draft` under a new key.
+    fn push(&mut self, draft: Draft) -> DraftKey {
+        self.next_draft += 1;
+        let key = DraftKey(self.next_draft);
+        self.attached.push(Attached { key, draft });
+        key
+    }
+
+    /// Removes the last attachment, unless a send holds them: whether one
+    /// went.
+    fn pop(&mut self) -> bool {
+        self.sending.is_none() && self.attached.pop().is_some()
+    }
+
+    /// Removes the attachment keyed `key`, unless a send holds them.
+    fn remove(&mut self, key: DraftKey) {
+        if self.sending.is_none() {
+            self.attached.retain(|attached| attached.key != key);
+        }
+    }
+
+    /// Removes every attachment, unless a send holds them.
+    fn clear(&mut self) {
+        if self.sending.is_none() {
+            self.attached.clear();
+        }
+    }
+
+    /// The prompt that carried the attachments was taken: they go.
+    pub(super) fn prompt_taken(&mut self) {
+        self.attached.clear();
+    }
+
+    /// The send in progress.
+    fn sending(&self) -> Option<&Sending> {
+        self.sending.as_ref()
+    }
+
+    fn sending_mut(&mut self) -> Option<&mut Sending> {
+        self.sending.as_mut()
+    }
+
+    /// A send starts: the attachments are held until it ends.
+    fn begin(&mut self, sending: Sending) {
+        self.sending = Some(sending);
+    }
+
+    /// The send ends, if one was in progress.
+    pub(super) fn end_send(&mut self) -> Option<Sending> {
+        self.sending.take()
+    }
+}
+
 impl ChatModel {
     /// The attachments the next prompt takes, with their keys.
     pub fn attachments(&self) -> &[Attached] {
-        &self.attached
+        self.outbox.attachments()
     }
 
     /// The attachments the next prompt takes.
     pub fn drafts(&self) -> Vec<Draft> {
-        self.attached.iter().map(|attached| attached.draft.clone()).collect()
+        self.attachments().iter().map(|attached| attached.draft.clone()).collect()
     }
 
     /// Adds `draft` to the next prompt's attachments, or says why not.
     pub fn attach(&mut self, draft: Draft) -> Result<(), AttachRefusal> {
-        if self.attached.len() >= MAX_ATTACHMENTS {
+        if self.attachments().len() >= MAX_ATTACHMENTS {
             return Err(AttachRefusal::TooMany);
         }
         let (bytes, limit) = match &draft {
@@ -653,12 +727,11 @@ impl ChatModel {
         if bytes > limit {
             return Err(AttachRefusal::TooLong { bytes, limit });
         }
-        let images: u64 = self.attached.iter().map(|attached| attached.draft.image_bytes()).sum::<u64>() + draft.image_bytes();
+        let images: u64 = self.attachments().iter().map(|attached| attached.draft.image_bytes()).sum::<u64>() + draft.image_bytes();
         if draft.image_bytes() > 0 && images > PROMPT_IMAGES as u64 {
             return Err(AttachRefusal::TooManyImageBytes { bytes: images, limit: PROMPT_IMAGES as u64 });
         }
-        self.next_draft += 1;
-        self.attached.push(Attached { key: DraftKey(self.next_draft), draft });
+        self.outbox.push(draft);
         Ok(())
     }
 
@@ -666,22 +739,18 @@ impl ChatModel {
     /// nothing `selected` it removes the last attachment (true), else the
     /// input handles it. Not while the draft is being sent.
     pub fn backspace_at_start(&mut self, at_start: bool, selected: bool) -> bool {
-        at_start && !selected && self.sending.is_none() && self.attached.pop().is_some()
+        at_start && !selected && self.outbox.pop()
     }
 
     /// The remove mark of the attachment keyed `key`; nothing once it is
     /// gone, or while the draft is being sent.
     pub fn remove_attachment(&mut self, key: DraftKey) {
-        if self.sending.is_none() {
-            self.attached.retain(|attached| attached.key != key);
-        }
+        self.outbox.remove(key);
     }
 
     /// Clear Attachments; not while the draft is being sent.
     pub fn clear_attachments(&mut self) {
-        if self.sending.is_none() {
-            self.attached.clear();
-        }
+        self.outbox.clear();
     }
 
     /// Starts sending prompt `text` with the draft (decision 6): its first
@@ -693,14 +762,14 @@ impl ChatModel {
         let sending = Sending { plan, numbers: Vec::new(), current: None, done: 0, sent: 0, total };
         let step = sending.next();
         if matches!(step, SendStep::Upload(_)) {
-            self.sending = Some(sending);
+            self.outbox.begin(sending);
         }
         step
     }
 
     /// Upload `request` of the send went to the connection.
     pub fn uploading(&mut self, request: RequestId) {
-        if let Some(sending) = &mut self.sending {
+        if let Some(sending) = self.outbox.sending_mut() {
             sending.current = Some(request);
         }
         self.ledger.sent(request, super::Sent::Upload);
@@ -708,7 +777,7 @@ impl ChatModel {
 
     /// The connection took `sent` bytes of upload `request`'s pieces.
     pub fn upload_progress(&mut self, request: RequestId, sent: u64) {
-        if let Some(sending) = &mut self.sending
+        if let Some(sending) = self.outbox.sending_mut()
             && sending.current == Some(request)
         {
             sending.sent = (sending.done + sent).min(sending.total);
@@ -718,7 +787,7 @@ impl ChatModel {
     /// The upload on its way was kept (its end's `OK`): the next step,
     /// which ends the send when it is the prompt.
     pub(super) fn uploaded(&mut self) -> Option<SendStep> {
-        let sending = self.sending.as_mut()?;
+        let sending = self.outbox.sending_mut()?;
         let number = sending.current.take()?;
         let index = sending.numbers.len();
         sending.done += sending.plan.uploads.get(index).map_or(0, |upload| upload.bytes.len());
@@ -726,7 +795,7 @@ impl ChatModel {
         sending.numbers.push(number);
         let step = sending.next();
         if matches!(step, SendStep::Prompt { .. }) {
-            self.sending = None;
+            self.outbox.end_send();
         }
         Some(step)
     }
@@ -734,7 +803,7 @@ impl ChatModel {
     /// The upload on its way was refused, or couldn't go: the send ends,
     /// the text and the draft stay, and `why` shows beside the input.
     pub(super) fn upload_failed(&mut self, why: String) {
-        self.sending = None;
+        self.outbox.end_send();
         self.handed_answered();
         self.refusal = Some(why);
     }
@@ -743,7 +812,7 @@ impl ChatModel {
     /// the draft staying, and the upload on its way is given to stop
     /// (which drops it on both sides).
     pub fn stop_send(&mut self) -> Option<RequestId> {
-        let sending = self.sending.take()?;
+        let sending = self.outbox.end_send()?;
         self.handed_answered();
         if let Some(current) = sending.current {
             self.ledger.take(current);
@@ -753,12 +822,12 @@ impl ChatModel {
 
     /// The bytes sent of the total while a send is in progress.
     pub fn sending(&self) -> Option<(u64, u64)> {
-        self.sending.as_ref().map(|sending| (sending.sent, sending.total))
+        self.outbox.sending().map(|sending| (sending.sent, sending.total))
     }
 
     /// The images the zone draws: the draft's and the shown rows'.
     pub fn drawn_images(&self) -> Vec<Bytes> {
-        let drafts = self.attached.iter().filter_map(|attached| match &attached.draft {
+        let drafts = self.attachments().iter().filter_map(|attached| match &attached.draft {
             Draft::Image { bytes, .. } => Some(bytes.clone()),
             Draft::Link { .. } | Draft::Text { .. } => None,
         });
@@ -966,6 +1035,60 @@ mod tests {
     use super::*;
 
     const MIB: usize = 1024 * 1024;
+
+    fn keys(outbox: &Outbox) -> Vec<u64> {
+        outbox.attachments().iter().map(|attached| attached.key.0).collect()
+    }
+
+    fn a_send(outbox: &Outbox) -> Sending {
+        let drafts: Vec<Draft> = outbox.attachments().iter().map(|attached| attached.draft.clone()).collect();
+        let plan = send_plan("hi", &drafts);
+        let total = plan.total();
+        Sending { plan, numbers: Vec::new(), current: None, done: 0, sent: 0, total }
+    }
+
+    #[test]
+    fn a_draft_key_is_never_given_twice() {
+        let mut outbox = Outbox::default();
+        let first = outbox.push(Draft::link("a.rs"));
+        outbox.push(Draft::link("b.rs"));
+        outbox.remove(first);
+        assert!(outbox.pop());
+        outbox.push(Draft::link("c.rs"));
+        assert_eq!(keys(&outbox), [3]);
+        outbox.clear();
+        outbox.push(Draft::link("d.rs"));
+        outbox.prompt_taken();
+        outbox.push(Draft::link("e.rs"));
+        assert_eq!(keys(&outbox), [5]);
+    }
+
+    #[test]
+    fn a_send_in_progress_holds_the_attachments_until_it_ends() {
+        let mut outbox = Outbox::default();
+        let key = outbox.push(Draft::text("notes", "some text"));
+        outbox.push(Draft::link("b.rs"));
+        let sending = a_send(&outbox);
+        outbox.begin(sending.clone());
+        assert!(!outbox.pop());
+        outbox.remove(key);
+        outbox.clear();
+        assert_eq!(keys(&outbox), [1, 2], "held while the send runs");
+        assert_eq!(outbox.end_send(), Some(sending));
+        assert_eq!(outbox.end_send(), None, "it ended once");
+        outbox.remove(key);
+        assert_eq!(keys(&outbox), [2]);
+    }
+
+    #[test]
+    fn a_sent_prompt_takes_the_attachments() {
+        let mut outbox = Outbox::default();
+        outbox.push(Draft::link("a.rs"));
+        outbox.push(Draft::text("notes", "some text"));
+        outbox.prompt_taken();
+        assert!(outbox.attachments().is_empty());
+        assert!(outbox.sending().is_none());
+    }
 
     /// A PNG of `len` bytes: its signature, then zeros.
     pub(crate) fn png(len: usize) -> Vec<u8> {

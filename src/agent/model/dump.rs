@@ -1007,6 +1007,7 @@ mod tests {
     use super::super::harness::*;
     use super::super::*;
     use super::*;
+    use std::collections::BTreeMap;
     use crate::agent::transcript::{ContextUsage, Continuation, Cost, Event};
 
     /// `agents-transcript-verbosity` 3.3: a zone at `normal` lists the

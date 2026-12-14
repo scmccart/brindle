@@ -501,7 +501,7 @@ impl ChatModel {
             model.early = super::prompt::Early::None;
             model.sheet = super::ZoneSheet::Closed;
             // A send in progress went with the old session's connection.
-            model.sending = None;
+            model.outbox.end_send();
         }
         // A new conversation reuses the old one's ids (decision 9): the
         // list forgets its toggles and rows. The idle turn finishes the

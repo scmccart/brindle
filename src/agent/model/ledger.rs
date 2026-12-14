@@ -260,7 +260,7 @@ impl ChatModel {
                 if first {
                     Replied::Nothing
                 } else {
-                    self.attached.clear();
+                    self.outbox.prompt_taken();
                     Replied::ClearDraft
                 }
             }
@@ -431,7 +431,7 @@ impl ChatModel {
             // The send ends, refusing nothing: the draft stays to send
             // again once the session runs.
             Sent::Upload => {
-                self.sending = None;
+                self.outbox.end_send();
                 self.handed_answered();
                 Replied::Nothing
             }
@@ -495,7 +495,7 @@ impl ChatModel {
             (Sent::Prompt(_), Ok(())) => {
                 self.handed_answered();
                 self.refusal = None;
-                self.attached.clear();
+                self.outbox.prompt_taken();
                 Replied::ClearDraft
             }
             // From an older core, whose agent wasn't ready, or refused
