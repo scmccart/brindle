@@ -40,8 +40,8 @@ No behaviour changes: every existing test in `src/agent/model/` and `src/agent/t
 
 ## 8. Integration checks
 
-- [ ] 8.1 Check that `ChatModel` holds no field of a type from design 2's table directly (only `session`, `list`, `ledger`, `pages`, `login`, `choosing`, `outbox`, `questions` and the fields design 2 keeps), and that no file outside `src/agent/model/` changed except tests naming a moved field, `tests/architecture.rs` and docs: `git diff --stat main -- src ':!src/agent/model'`. Record the before and after field counts and any argument added beyond the design in an "As built" section of design.md.
-- [ ] 8.2 Run the whole suite and the agent e2e cases: `cargo test --workspace`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, then `cargo build` and the agent cases (`agent`, `agent_clear_rename`, `agent_directory`, `agent_exit`, `agent_plans`, `agent_settings`, `agent_start`) with `systemd-run --user --scope scripts/with-xvfb env BRINDLE_E2E=1 cargo test --test e2e -- agent`. Verify every case passes with no change to a case or its expected dump text.
+- [x] 8.1 Check that `ChatModel` holds no field of a type from design 2's table directly (only `session`, `list`, `ledger`, `pages`, `login`, `choosing`, `outbox`, `questions` and the fields design 2 keeps), and that no file outside `src/agent/model/` changed except tests naming a moved field, `tests/architecture.rs` and docs: `git diff --stat main -- src ':!src/agent/model'`. Record the before and after field counts and any argument added beyond the design in an "As built" section of design.md.
+- [x] 8.2 Run the whole suite and the agent e2e cases: `cargo test --workspace`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, then `cargo build` and the agent cases (`agent`, `agent_clear_rename`, `agent_directory`, `agent_exit`, `agent_plans`, `agent_settings`, `agent_start`) with `systemd-run --user --scope scripts/with-xvfb env BRINDLE_E2E=1 cargo test --test e2e -- agent`. Verify every case passes with no change to a case or its expected dump text.
 
 ## Workflow follow-up
 
