@@ -386,6 +386,10 @@ fn shape(event: &Event) -> String {
         Event::Revised { failure, .. } => format!("revised {} {}", failure.revision, failure.title),
         Event::Compacted { status, .. } => format!("compacted {status:?}"),
         Event::Suggested { text } => format!("suggested {text:?}"),
+        Event::Child { child } => format!("child {} {:?}", child.thread, child.state),
+        Event::Task { task } => format!("task {} {}", task.id, task.state.name()),
+        Event::TaskRemoved { id } => format!("task removed {id}"),
+        Event::Goal { goal } => format!("goal {:?}", goal.as_ref().map(|goal| goal.status)),
     }
 }
 
@@ -607,6 +611,10 @@ fn kind(event: &Event) -> &'static str {
         Event::Suggested { .. } => "suggested",
         Event::Pointed { .. } => "pointed",
         Event::Rewound { .. } => "rewound",
+        Event::Child { .. } => "child",
+        Event::Task { .. } => "task",
+        Event::TaskRemoved { .. } => "task_removed",
+        Event::Goal { .. } => "goal",
     }
 }
 

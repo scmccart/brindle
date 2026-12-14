@@ -793,6 +793,7 @@ mod tests {
             input: Some(quotes(RAW_LIMIT)),
             result: Some(quotes(RAW_LIMIT)),
             hint: Some(largest_hint()),
+            backgrounded: true,
         };
         let output = ToolItem::Output(Output {
             command: Some(field.clone()),
@@ -846,6 +847,7 @@ mod tests {
                 result: Some(Some(quotes(RAW_LIMIT))),
                 more: Some(u32::MAX),
                 hint: Some(largest_hint()),
+                backgrounded: true,
             }),
             ("one output", Event::ToolItems { id, from: u32::MAX, items: vec![output] }),
             ("small items", Event::ToolItems { id, from: u32::MAX, items: small }),
@@ -1134,6 +1136,7 @@ mod tests {
                 input: None,
                 result: None,
                 hint: None,
+                backgrounded: false,
             },
             Entry::Permission {
                 call: None,
@@ -1710,7 +1713,11 @@ mod tests {
             | Event::PlanRemoved { .. }
             | Event::Revised { .. }
             | Event::Compacted { .. }
-            | Event::Suggested { .. } => None,
+            | Event::Suggested { .. }
+            | Event::Child { .. }
+            | Event::Task { .. }
+            | Event::TaskRemoved { .. }
+            | Event::Goal { .. } => None,
         }
     }
 

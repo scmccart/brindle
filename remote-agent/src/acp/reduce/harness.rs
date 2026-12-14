@@ -305,6 +305,11 @@ pub(super) fn shape(events: &[Event]) -> Vec<String> {
             Event::Compacted { .. } => "compacted".into(),
             Event::Suggested { text: Some(_) } => "suggested".into(),
             Event::Suggested { text: None } => "suggestion cleared".into(),
+            Event::Child { .. } => "child".into(),
+            Event::Task { .. } => "task".into(),
+            Event::TaskRemoved { .. } => "task removed".into(),
+            Event::Goal { goal: Some(_) } => "goal".into(),
+            Event::Goal { goal: None } => "goal cleared".into(),
         })
         .collect()
 }

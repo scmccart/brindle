@@ -2,8 +2,8 @@ use std::fmt;
 
 use crate::output::output_fields_len;
 use crate::{
-    AgentState, AgentTurn, Conversation, Entry, EntryId, Event, Kept, MAX_CITATIONS, Plan, PlanBody, SessionOption, SlashCommand, Slot,
-    StopReason, TEXT_CHUNK, ToolItem, Transcript, Trim, TurnState, Window,
+    AgentState, AgentTurn, BackgroundTask, Child, Conversation, Entry, EntryId, Event, Goal, Kept, MAX_CITATIONS, Plan, PlanBody,
+    SessionOption, SlashCommand, Slot, StopReason, TEXT_CHUNK, ThreadId, ToolItem, Transcript, Trim, TurnState, Window,
 };
 
 /// An event [`Transcript::apply`] couldn't apply. The log is unchanged.
@@ -289,6 +289,7 @@ impl Transcript {
                 result,
                 more,
                 hint,
+                backgrounded,
             } => {
                 let kept = self.kept_mut(*id)?;
                 let Entry::Tool {
@@ -300,6 +301,7 @@ impl Transcript {
                     result: own_result,
                     more: own_more,
                     hint: own_hint,
+                    backgrounded: own_backgrounded,
                     ..
                 } = &mut kept.entry
                 else {
@@ -329,6 +331,7 @@ impl Transcript {
                 if let Some(hint) = hint {
                     *own_hint = Some(hint.clone());
                 }
+                *own_backgrounded |= *backgrounded;
                 kept.entry.bound_tool();
                 self.resize_entry(*id);
             }
@@ -494,6 +497,16 @@ impl Transcript {
                 self.resize_entry(*id);
             }
             Event::Suggested { text } => self.suggestion.clone_from(text),
+            Event::Child { child } => match self.children.iter_mut().find(|held| held.thread == child.thread) {
+                Some(held) => held.clone_from(child),
+                None => self.children.push(child.clone()),
+            },
+            Event::Task { task } => match self.tasks.iter_mut().find(|held| held.id == task.id) {
+                Some(held) => held.clone_from(task),
+                None => self.tasks.push(task.clone()),
+            },
+            Event::TaskRemoved { id } => self.tasks.retain(|held| held.id != *id),
+            Event::Goal { goal } => self.goal.clone_from(goal),
             Event::Window { from, earlier } => {
                 if !self.entries.is_empty() {
                     return Err(FoldError::WindowAfterEntries);
@@ -588,6 +601,9 @@ impl Transcript {
         self.trimmed = None;
         self.cleared = Some(through);
         self.plans.clear();
+        self.children.clear();
+        self.tasks.clear();
+        self.goal = None;
         self.slot = Slot::Empty;
         self.suggestion = None;
         self.turn = TurnState::Idle;
@@ -740,6 +756,34 @@ impl Transcript {
         self.suggestion.as_deref()
     }
 
+    /// The session's subagents, in the order each was first set (OpenSpec
+    /// change `agents-air-background-work`, decision 4). They stay when the
+    /// agent stops, ended; a clear cuts them.
+    pub fn children(&self) -> &[Child] {
+        &self.children
+    }
+
+    /// The subagent with this thread, if the session holds one.
+    pub fn child(&self, thread: ThreadId) -> Option<&Child> {
+        self.children.iter().find(|child| child.thread == thread)
+    }
+
+    /// The agent's background tasks, in the order each was first set
+    /// (decision 7).
+    pub fn tasks(&self) -> &[BackgroundTask] {
+        &self.tasks
+    }
+
+    /// The background task with id `id`, if the session holds one.
+    pub fn task(&self, id: &str) -> Option<&BackgroundTask> {
+        self.tasks.iter().find(|task| task.id == id)
+    }
+
+    /// The agent's goal, while it has one (decision 12).
+    pub fn goal(&self) -> Option<&Goal> {
+        self.goal.as_ref()
+    }
+
     /// The plan with id `id`, if the session holds one.
     pub fn plan(&self, id: &str) -> Option<&Plan> {
         self.plans.iter().find(|plan| plan.id == id)
@@ -868,6 +912,10 @@ pub(crate) fn entry_change(event: &Event) -> Option<EntryId> {
         | Event::PlanAppended { .. }
         | Event::PlanRemoved { .. }
         | Event::Suggested { .. }
+        | Event::Child { .. }
+        | Event::Task { .. }
+        | Event::TaskRemoved { .. }
+        | Event::Goal { .. }
         | Event::Window { .. } => None,
     }
 }
@@ -1593,6 +1641,7 @@ mod tests {
                 result: Some(Some("out".into())),
                 more: Some(4),
                 hint: None,
+                backgrounded: false,
             })
             .unwrap();
         transcript
@@ -1606,6 +1655,7 @@ mod tests {
                 result: None,
                 more: None,
                 hint: None,
+                backgrounded: false,
             })
             .unwrap();
         let Some(Entry::Tool {
@@ -1865,6 +1915,7 @@ mod tests {
                 result: None,
                 more: None,
                 hint: None,
+                backgrounded: false,
             })
             .unwrap();
         let forty: Vec<ToolItem> = (0..40).map(|n| text_item(&format!("item {n}"))).collect();
@@ -1916,6 +1967,7 @@ mod tests {
                     result: None,
                     more: Some(*more),
                     hint: None,
+                    backgrounded: false,
                 })
                 .unwrap();
             }
@@ -2165,6 +2217,7 @@ mod tests {
             result: None,
             more: None,
             hint,
+            backgrounded: false,
         };
         let transcript = fold(&[added(1, tool("c1")), with_hint(Some(hint.clone())), with_hint(None)]).unwrap();
         let Some(Entry::Tool { hint: kept, status, .. }) = transcript.entry(EntryId(1)) else {
@@ -2205,6 +2258,162 @@ mod tests {
         assert!(Event::from_value(&serde_json::json!({"event": "agent_turn", "state": "paused"})).is_err());
         assert!(Event::from_value(&serde_json::json!({"event": "agent_turn"})).is_err());
         assert_eq!(Transcript::default().agent_turn(), AgentTurn::Idle);
+    }
+
+    fn a_child(thread: u32, state: ChildState) -> Child {
+        Child {
+            thread: ThreadId(thread),
+            parent: None,
+            name: format!("child {thread}"),
+            task: "List the files".into(),
+            call: None,
+            state,
+            log: ChildLog::Kept,
+        }
+    }
+
+    fn a_task(id: &str, state: TaskState) -> BackgroundTask {
+        BackgroundTask {
+            id: id.into(),
+            thread: None,
+            name: "ping".into(),
+            kind: TaskKind::Shell,
+            description: None,
+            summary: None,
+            output: None,
+            call: Some(EntryId(1)),
+            state,
+            stoppable: true,
+        }
+    }
+
+    fn a_goal(status: GoalStatus) -> Goal {
+        Goal {
+            objective: "Ship".into(),
+            status,
+            tokens: Some(6149),
+            budget: None,
+            seconds: Some(17),
+            actions: vec![GoalAction::Pause, GoalAction::Clear],
+        }
+    }
+
+    /// OpenSpec change `agents-air-background-work`, task 1.3: a subagent
+    /// and a task are set whole, a later one replacing the one with its
+    /// thread or id in place and a new one going after the others; a task
+    /// is removed by id, and a removal of one not held changes nothing.
+    #[test]
+    fn children_and_tasks_are_upserted_whole_and_tasks_removed_by_id() {
+        let ended = ChildState::Ended { end: ChildEnd::Completed };
+        let transcript = fold(&[
+            Event::Child { child: a_child(1, ChildState::Running) },
+            Event::Child { child: a_child(2, ChildState::Running) },
+            Event::Child { child: a_child(1, ended.clone()) },
+            Event::Task { task: a_task("t1", TaskState::Running) },
+            Event::Task { task: a_task("t2", TaskState::Running) },
+            Event::Task { task: a_task("t1", TaskState::Stopped) },
+            Event::TaskRemoved { id: "t2".into() },
+            Event::TaskRemoved { id: "nope".into() },
+        ])
+        .unwrap();
+        assert_eq!(transcript.children(), [a_child(1, ended), a_child(2, ChildState::Running)]);
+        assert_eq!(transcript.child(ThreadId(2)), Some(&a_child(2, ChildState::Running)));
+        assert_eq!(transcript.child(ThreadId(3)), None);
+        assert_eq!(transcript.tasks(), [a_task("t1", TaskState::Stopped)]);
+        assert_eq!(transcript.task("t1").map(|task| task.state), Some(TaskState::Stopped));
+        assert_eq!(transcript.task("t2"), None);
+        assert_eq!(fold(&transcript.replay()).unwrap(), transcript);
+    }
+
+    /// Task 1.3: a goal is set and replaced whole, and `goal` left out
+    /// clears it.
+    #[test]
+    fn a_goal_is_set_replaced_and_cleared() {
+        let mut transcript = fold(&[Event::Goal { goal: Some(a_goal(GoalStatus::Active)) }]).unwrap();
+        assert_eq!(transcript.goal(), Some(&a_goal(GoalStatus::Active)));
+        transcript.apply(&Event::Goal { goal: Some(a_goal(GoalStatus::Complete)) }).unwrap();
+        assert_eq!(transcript.goal().map(|goal| goal.status), Some(GoalStatus::Complete));
+        assert_eq!(fold(&transcript.replay()).unwrap(), transcript);
+        transcript.apply(&Event::Goal { goal: None }).unwrap();
+        assert_eq!(transcript.goal(), None);
+        assert!(!transcript.replay().iter().any(|event| matches!(event, Event::Goal { .. })));
+    }
+
+    /// Task 1.3: a clear cuts the subagents, the tasks and the goal with
+    /// the rest of the cleared conversation.
+    #[test]
+    fn a_clear_cuts_the_subagents_tasks_and_goal() {
+        let mut transcript = fold(&[
+            added(1, agent("a")),
+            Event::Child { child: a_child(1, ChildState::Running) },
+            Event::Task { task: a_task("t1", TaskState::Running) },
+            Event::Goal { goal: Some(a_goal(GoalStatus::Active)) },
+        ])
+        .unwrap();
+        transcript.apply(&Event::Cleared { through: EntryId(1), listed: false }).unwrap();
+        assert!(transcript.children().is_empty());
+        assert!(transcript.tasks().is_empty());
+        assert_eq!(transcript.goal(), None);
+    }
+
+    /// Task 1.3: the backgrounded mark is kept once set, through changes
+    /// that leave it out, and rides in a replay.
+    #[test]
+    fn the_backgrounded_mark_is_kept_once_set() {
+        let changed = |backgrounded: bool, status: ToolStatus| Event::ToolChanged {
+            id: EntryId(1),
+            title: None,
+            kind: None,
+            status: Some(status),
+            locations: None,
+            input: None,
+            result: None,
+            more: None,
+            hint: None,
+            backgrounded,
+        };
+        let transcript = fold(&[
+            added(1, tool("c1")),
+            changed(true, ToolStatus::Completed),
+            changed(false, ToolStatus::Failed),
+        ])
+        .unwrap();
+        let Some(Entry::Tool { backgrounded, status, .. }) = transcript.entry(EntryId(1)) else {
+            panic!("no tool entry")
+        };
+        assert_eq!((*backgrounded, *status), (true, ToolStatus::Failed));
+        assert_eq!(transcript.encoded_len(), measured(&transcript));
+        assert_eq!(fold(&transcript.replay()).unwrap(), transcript);
+        assert!(!changed(false, ToolStatus::Failed).to_value().as_object().is_some_and(|value| value.contains_key("backgrounded")));
+    }
+
+    /// Task 1.3: a replay and a page carry the subagents, tasks and goal
+    /// after the plans, a page outside its budget, and a fetch none of
+    /// them.
+    #[test]
+    fn a_replay_and_a_page_carry_the_background_work_and_a_fetch_none() {
+        let mut server = Transcript::new();
+        for n in 1..=10 {
+            server.apply(&added(n, agent(&"x".repeat(100)))).unwrap();
+        }
+        let child = Event::Child { child: a_child(1, ChildState::Blocked) };
+        let task = Event::Task { task: a_task("t1", TaskState::Running) };
+        let goal = Event::Goal { goal: Some(a_goal(GoalStatus::Paused)) };
+        for event in [&child, &task, &goal] {
+            server.apply(event).unwrap();
+        }
+        let replay = server.replay();
+        assert_eq!(replay[replay.len() - 3..], [child.clone(), task.clone(), goal.clone()]);
+        let page = server.page(150);
+        assert_eq!(page[page.len() - 3..], [child, task, goal]);
+        let copy = fold(&page).unwrap();
+        assert_eq!(copy, server.suffix(copy.window().unwrap().from));
+        let fetched = server.fetch(copy.window().unwrap().from, 1 << 20);
+        let background = |event: &Event| matches!(event, Event::Child { .. } | Event::Task { .. } | Event::Goal { .. });
+        assert!(!fetched.events.iter().any(background));
+        let mut prepended = copy.clone();
+        prepended.prepend(&fetched.events, fetched.more).unwrap();
+        assert_eq!((prepended.children(), prepended.tasks(), prepended.goal()), (server.children(), server.tasks(), server.goal()));
     }
 
     #[test]

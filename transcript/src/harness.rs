@@ -41,6 +41,7 @@ pub(crate) fn changed(
         result: None,
         more: None,
         hint: None,
+        backgrounded: false,
     }
 }
 

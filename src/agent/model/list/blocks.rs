@@ -1977,6 +1977,7 @@ mod tests {
             input: None,
             result: None,
             hint: None,
+            backgrounded: false,
         };
         zone.feed(&[added(1, user("go")), turn(TurnState::Working), added(2, command)]);
         let sheet = zone.model.tool_sheet(EntryId(2)).expect("a call's sheet");
@@ -2234,6 +2235,7 @@ mod tests {
             input: Some(input.into()),
             result: None,
             hint: None,
+            backgrounded: false,
         };
         zone.feed(&[added(1, user("go")), turn(TurnState::Working), added(2, entry)]);
     }
@@ -2250,6 +2252,7 @@ mod tests {
             result: Some(Some(result.into())),
             more: None,
             hint: None,
+            backgrounded: false,
         }
     }
 
@@ -2305,6 +2308,7 @@ mod tests {
             input: None,
             result: None,
             hint: None,
+            backgrounded: false,
         };
         zone.feed(&[added(1, entry)]);
         let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);

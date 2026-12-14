@@ -319,6 +319,7 @@ impl Step<'_> {
             result,
             more,
             hint,
+            backgrounded: false,
         });
     }
 
@@ -770,6 +771,7 @@ pub(super) fn bounded_hint(hint: ToolHint) -> ToolHint {
             name: field(&name),
             path: path.as_deref().map(path_text),
         },
+        ToolHint::Subagent => ToolHint::Subagent,
     }
 }
 
@@ -829,6 +831,7 @@ mod tests {
                 result: None,
                 more: None,
                 hint: None,
+                backgrounded: false,
             }
         );
         assert!(
@@ -1181,6 +1184,7 @@ mod tests {
                 result: None,
                 more: None,
                 hint: None,
+                backgrounded: false,
             }]
         );
         assert_eq!(
@@ -1237,7 +1241,11 @@ mod tests {
                 | Event::Window { .. }
                 | Event::Revised { .. }
                 | Event::Compacted { .. }
-                | Event::Suggested { .. } => None,
+                | Event::Suggested { .. }
+                | Event::Child { .. }
+                | Event::Task { .. }
+                | Event::TaskRemoved { .. }
+                | Event::Goal { .. } => None,
             })
             .collect();
         assert_eq!(

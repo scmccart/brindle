@@ -573,7 +573,9 @@ pub fn hint_icon(entry: &Entry) -> Option<HintIcon> {
     match hint {
         ToolHint::Mcp { .. } => Some(HintIcon::Mcp),
         ToolHint::Skill { .. } => Some(HintIcon::Skill),
-        ToolHint::Command { .. } => None,
+        // A subagent's line is drawn by its own pattern
+        // (`agents-air-background-work`, decision 6).
+        ToolHint::Command { .. } | ToolHint::Subagent => None,
     }
 }
 
@@ -718,7 +720,19 @@ mod tests {
         else {
             unreachable!()
         };
-        Entry::Tool { call, title, kind, status, content, more: 0, locations: Vec::new(), input: None, result: None, hint: None }
+        Entry::Tool {
+            call,
+            title,
+            kind,
+            status,
+            content,
+            more: 0,
+            locations: Vec::new(),
+            input: None,
+            result: None,
+            hint: None,
+            backgrounded: false,
+        }
     }
 
     fn with(entry: Entry, change: impl FnOnce(&mut Entry)) -> Entry {

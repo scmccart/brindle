@@ -130,6 +130,7 @@ pub(super) fn tool_completed(id: u64) -> Event {
         result: None,
         more: None,
         hint: None,
+        backgrounded: false,
     }
 }
 
@@ -493,7 +494,19 @@ pub(super) fn tool_entry(call: &str, status: ToolStatus, content: Vec<ToolItem>)
     else {
         unreachable!()
     };
-    Entry::Tool { call, title, kind, status, content, more: 0, locations: Vec::new(), input: None, result: None, hint: None }
+    Entry::Tool {
+        call,
+        title,
+        kind,
+        status,
+        content,
+        more: 0,
+        locations: Vec::new(),
+        input: None,
+        result: None,
+        hint: None,
+        backgrounded: false,
+    }
 }
 
 /// Whether entry `id` draws nothing: a tool call a pending request shows,
@@ -594,6 +607,7 @@ pub(super) fn command_call(call: &str, command: &str, title: Option<&str>) -> En
         input: None,
         result: None,
         hint: title.map(|title| crate::agent::transcript::ToolHint::Command { description: title.into() }),
+        backgrounded: false,
     }
 }
 

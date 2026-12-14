@@ -3067,7 +3067,19 @@ fn a_permission_stands_in_its_calls_place() {
             }],
             omitted: 0,
         };
-        Entry::Tool { call, title, kind, status, content: vec![ToolItem::Diff(change)], more: 0, locations: Vec::new(), input: None, result: None, hint: None }
+        Entry::Tool {
+            call,
+            title,
+            kind,
+            status,
+            content: vec![ToolItem::Diff(change)],
+            more: 0,
+            locations: Vec::new(),
+            input: None,
+            result: None,
+            hint: None,
+            backgrounded: false,
+        }
     };
     let lines = |f: &mut Fixture| -> Vec<(EntryId, String)> {
         f.zone.agent.read_with(f.cx, |agent, _| {

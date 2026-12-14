@@ -1,0 +1,1 @@
+{"event":"task","task":{"call":4,"description":"ping localhost","id":"b1","kind":{"kind":"shell"},"name":"Claude is working","output":"/tmp/claude/tasks/b1.output","state":"running","stoppable":true}}

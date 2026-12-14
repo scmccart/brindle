@@ -31,6 +31,13 @@ impl XorShift {
     fn chance(&mut self, one_in: usize) -> bool {
         self.below(one_in) == 0
     }
+
+    /// A chance read from the state without drawing, for a field added
+    /// after the properties' sequences were fixed: it leaves the logs they
+    /// walk as they were (`agents-air-background-work`).
+    fn peek_chance(&self, one_in: u64) -> bool {
+        self.0.rotate_right(7) % one_in.max(1) == 0
+    }
 }
 
 /// Characters that stress the encoding: quotes, escapes, control
@@ -277,6 +284,12 @@ fn compaction_facts(rng: &mut XorShift) -> CompactionFacts {
 
 fn tool_hint(rng: &mut XorShift) -> ToolHint {
     match rng.below(3) {
+        // A subagent's call (`agents-air-background-work`) in the command's
+        // share, drawing what a command draws.
+        0 if rng.peek_chance(3) => {
+            let _drawn = short_text(rng);
+            ToolHint::Subagent
+        }
         0 => ToolHint::Command {
             description: short_text(rng),
         },
@@ -340,6 +353,7 @@ fn entry(rng: &mut XorShift) -> Entry {
             input: rng.chance(2).then(|| text(rng)),
             result: rng.chance(3).then(|| text(rng)),
             hint: rng.chance(3).then(|| tool_hint(rng)),
+            backgrounded: rng.peek_chance(4),
         },
         // A question in the notice's share too (`agents-form-elicitation`).
         5 if rng.chance(2) => Entry::Question {
@@ -801,6 +815,7 @@ fn tool_changed(rng: &mut XorShift, id: EntryId) -> Event {
         result: rng.chance(3).then(|| rng.chance(2).then(|| text(rng))),
         more: rng.chance(4).then(|| rng.below(3) as u32),
         hint: rng.chance(4).then(|| tool_hint(rng)),
+        backgrounded: rng.peek_chance(5),
     }
 }
 
@@ -819,6 +834,97 @@ fn compacted(rng: &mut XorShift, id: EntryId) -> Event {
 fn suggested(rng: &mut XorShift) -> Event {
     Event::Suggested {
         text: rng.chance(4).then(|| text(rng)).or_else(|| rng.chance(3).then(|| "Run the tests".into())),
+    }
+}
+
+const TASK_IDS: [&str; 3] = ["t1", "t2", "autonomous-turn-1"];
+
+/// A subagent's record, of one of four threads.
+fn child(rng: &mut XorShift) -> Child {
+    let state = match rng.below(3) {
+        0 => ChildState::Running,
+        1 => ChildState::Blocked,
+        _ => ChildState::Ended {
+            end: match rng.below(5) {
+                0 => ChildEnd::Completed,
+                1 => ChildEnd::Failed,
+                2 => ChildEnd::Cancelled,
+                3 => ChildEnd::Disconnected,
+                _ => ChildEnd::Other { name: short_text(rng) },
+            },
+        },
+    };
+    Child {
+        thread: ThreadId(1 + rng.below(4) as u32),
+        parent: rng.chance(3).then(|| ThreadId(1 + rng.below(4) as u32)),
+        name: short_text(rng),
+        task: text(rng),
+        call: rng.chance(2).then(|| EntryId(1 + rng.below(8) as u64)),
+        state,
+        log: if rng.chance(4) { ChildLog::Dropped } else { ChildLog::Kept },
+    }
+}
+
+/// A background task, of one of three ids.
+fn background_task(rng: &mut XorShift) -> BackgroundTask {
+    let kind = match rng.below(6) {
+        0 => TaskKind::Shell,
+        1 => TaskKind::Workflow,
+        2 => TaskKind::Monitor,
+        3 => TaskKind::Task,
+        4 => TaskKind::Turn,
+        _ => TaskKind::Other { name: short_text(rng) },
+    };
+    let states = [
+        TaskState::Running,
+        TaskState::Paused,
+        TaskState::Completed,
+        TaskState::Failed,
+        TaskState::Stopped,
+        TaskState::Lost,
+    ];
+    BackgroundTask {
+        id: TASK_IDS[rng.below(TASK_IDS.len())].into(),
+        thread: rng.chance(3).then(|| ThreadId(1 + rng.below(4) as u32)),
+        name: short_text(rng),
+        kind,
+        description: rng.chance(2).then(|| text(rng)),
+        summary: rng.chance(3).then(|| short_text(rng)),
+        output: rng.chance(3).then(|| short_text(rng)),
+        call: rng.chance(2).then(|| EntryId(1 + rng.below(8) as u64)),
+        state: states[rng.below(states.len())],
+        stoppable: rng.chance(2),
+    }
+}
+
+/// The agent's goal, or none.
+fn goal(rng: &mut XorShift) -> Option<Goal> {
+    let statuses = [
+        GoalStatus::Active,
+        GoalStatus::Paused,
+        GoalStatus::Blocked,
+        GoalStatus::Limited,
+        GoalStatus::Complete,
+    ];
+    (!rng.chance(4)).then(|| Goal {
+        objective: text(rng),
+        status: statuses[rng.below(statuses.len())],
+        tokens: rng.chance(2).then(|| rng.next() >> rng.below(64)),
+        budget: rng.chance(3).then(|| rng.next() >> rng.below(64)),
+        seconds: rng.chance(2).then(|| rng.below(100_000) as u64),
+        actions: GoalAction::ALL.into_iter().filter(|_| rng.chance(2)).collect(),
+    })
+}
+
+/// A `Child`, `Task`, `TaskRemoved` or `Goal`: each applies to any log.
+fn background_event(rng: &mut XorShift) -> Event {
+    match rng.below(4) {
+        0 => Event::Child { child: child(rng) },
+        1 => Event::Task { task: background_task(rng) },
+        2 => Event::TaskRemoved {
+            id: TASK_IDS[rng.below(TASK_IDS.len())].into(),
+        },
+        _ => Event::Goal { goal: goal(rng) },
     }
 }
 
@@ -850,6 +956,13 @@ fn event(rng: &mut XorShift, near: u64) -> Event {
             }
         }
         18 => compacted(rng, id),
+        // The background work (`agents-air-background-work`) in half the
+        // predictions' share, from a generator of its own after the same
+        // draws, so the sequence the other properties walk stays.
+        19 if rng.peek_chance(2) => {
+            let drawn = suggested(rng);
+            background_event(&mut XorShift::new(drawn.encoded_len() as u64 ^ near.rotate_left(23)))
+        }
         19 => suggested(rng),
         0 => Event::Added {
             id,
@@ -1072,6 +1185,14 @@ fn step(rng: &mut XorShift, transcript: &mut Transcript) -> Option<Event> {
             },
             4 => appended_or_whole(plan(rng), transcript),
             5 => Event::PlanRemoved { id: plan_id(rng) },
+            // The background work (`agents-air-background-work`) takes half
+            // the conversation's draws, chosen by the log's length and drawn
+            // from a generator of its own, so the main sequence stays.
+            6 if transcript.next_id().0 % 2 == 0 => {
+                let _drawn = conversation(rng);
+                let seed = transcript.encoded_len() as u64 ^ transcript.next_id().0.rotate_left(17);
+                background_event(&mut XorShift::new(seed))
+            }
             _ => Event::Conversation {
                 conversation: conversation(rng),
             },
@@ -1100,6 +1221,16 @@ const WORDS: &[&str] = &[
     "cleared",
     "pointed",
     "rewound",
+    "child",
+    "task",
+    "task_removed",
+    "goal",
+    "subagent",
+    "backgrounded",
+    "thread",
+    "end",
+    "log",
+    "objective",
     "point",
     "cursor",
     "uses",
@@ -1706,7 +1837,11 @@ fn live_points_and_rewinds_after_a_page_keep_the_copy_equal_to_the_servers_suffi
                 | Event::PlanRemoved { .. }
                 | Event::Revised { .. }
                 | Event::Compacted { .. }
-                | Event::Suggested { .. } => {}
+                | Event::Suggested { .. }
+                | Event::Child { .. }
+                | Event::Task { .. }
+                | Event::TaskRemoved { .. }
+                | Event::Goal { .. } => {}
             }
             assert_eq!(copy, log.suffix(held_from(&copy)), "{event:?}");
         }
@@ -1850,6 +1985,7 @@ fn big_tool(rng: &mut XorShift) -> Entry {
         input: big_raw(rng),
         result: big_raw(rng),
         hint: None,
+        backgrounded: false,
     }
 }
 
@@ -1910,6 +2046,7 @@ fn the_fold_never_holds_tool_content_past_its_bounds() {
                     result: rng.chance(2).then(|| big_raw(&mut rng)),
                     more: None,
                     hint: None,
+                    backgrounded: false,
                 },
                 (2, Some(id)) => {
                     let len = match transcript.entry(id) {

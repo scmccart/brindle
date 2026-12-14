@@ -4,6 +4,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::Output;
+use crate::background::{BackgroundTask, Child, Goal};
 
 /// The most text one event carries in a field that grows ([`Event::Added`]'s
 /// text and [`Event::Appended`]): longer text is split, at a character
@@ -337,6 +338,12 @@ pub enum Entry {
         /// left out when unset.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hint: Option<ToolHint>,
+        /// The agent moved the call's command to the background (AIR's
+        /// `asyncTasks.backgrounded`; OpenSpec change
+        /// `agents-air-background-work`, decision 7); kept once set, and
+        /// left out when false.
+        #[serde(default, skip_serializing_if = "is_false")]
+        backgrounded: bool,
     },
     /// A permission request and, once answered, its outcome. `call` is the
     /// tool call it asks about, when the agent named one. `description` is
@@ -498,8 +505,9 @@ impl CompactionFacts {
 
 /// What the agent said a tool call is beyond its title (AIR's tool call
 /// hints; OpenSpec change `agents-air-extensions`, decision 9): a command
-/// with its description, an MCP server's tool, or a skill. A call is at
-/// most one of these.
+/// with its description, an MCP server's tool, a skill, or a call that
+/// starts a subagent (`agents-air-background-work`, decision 6). A call is
+/// at most one of these.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ToolHint {
@@ -510,6 +518,7 @@ pub enum ToolHint {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<String>,
     },
+    Subagent,
 }
 
 /// A place in the conversation, right before a user message, that the
@@ -674,6 +683,7 @@ impl Entry {
             input: None,
             result: None,
             hint: None,
+            backgrounded: false,
         }
     }
 
@@ -2194,6 +2204,11 @@ pub enum Event {
         /// the entry's (`agents-air-extensions`, decision 9).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hint: Option<ToolHint>,
+        /// The call's command was moved to the background
+        /// (`agents-air-background-work`, decision 7); left out when false,
+        /// which keeps the entry's.
+        #[serde(default, skip_serializing_if = "is_false")]
+        backgrounded: bool,
     },
     /// A tool call's content from item `from` on is replaced by `items`: a
     /// replaced list is `from: 0`, an appended item `from` the length, and
@@ -2343,6 +2358,20 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text: Option<String>,
     },
+    /// The subagent with this thread, whole: added after the others, or
+    /// replacing the one held with its thread (OpenSpec change
+    /// `agents-air-background-work`, decision 4).
+    Child { child: Child },
+    /// The background task with this id, whole: added after the others, or
+    /// replacing the one held with its id (decision 7).
+    Task { task: BackgroundTask },
+    /// The background task with this id is gone; nothing when none has it.
+    TaskRemoved { id: String },
+    /// The agent's goal (decision 12); left out, there is none.
+    Goal {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        goal: Option<Goal>,
+    },
 }
 
 impl Event {
@@ -2387,6 +2416,10 @@ impl Event {
             Self::Revised { .. } => "revised",
             Self::Compacted { .. } => "compacted",
             Self::Suggested { .. } => "suggested",
+            Self::Child { .. } => "child",
+            Self::Task { .. } => "task",
+            Self::TaskRemoved { .. } => "task_removed",
+            Self::Goal { .. } => "goal",
         }
     }
 
@@ -2843,6 +2876,7 @@ mod tests {
             input: Some("{\"path\":\"/p\"}".into()),
             result: Some("ok".into()),
             hint: None,
+            backgrounded: false,
         };
         let events = [
             added(1, entry),
@@ -2858,6 +2892,7 @@ mod tests {
                 result: Some(Some("r".into())),
                 more: Some(0),
                 hint: None,
+                backgrounded: true,
             },
         ];
         for event in events {

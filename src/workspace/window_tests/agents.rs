@@ -662,6 +662,7 @@ fn a_working_agent_spins_its_tab_and_header_until_its_turn_ends() {
         result: None,
         more: None,
         hint: None,
+        backgrounded: false,
     };
     f.feed(0, &[completed, added(3, agent("done")), ended()]);
     assert!(f.w.agent_has("zone=1") && f.w.agent_has(ENDED), "the first zone: {}", f.w.agent_line());
@@ -920,6 +921,7 @@ fn two_calls(toml: &str) -> FakeAgents {
         result: None,
         more: None,
         hint: None,
+        backgrounded: false,
     };
     f.feed(0, &[completed, editing(3, "c2", ToolStatus::InProgress)]);
     f

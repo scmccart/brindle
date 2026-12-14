@@ -2059,7 +2059,11 @@ impl Step<'_> {
             | Event::Window { .. }
             | Event::Revised { .. }
             | Event::Compacted { .. }
-            | Event::Suggested { .. } => return,
+            | Event::Suggested { .. }
+            | Event::Child { .. }
+            | Event::Task { .. }
+            | Event::TaskRemoved { .. }
+            | Event::Goal { .. } => return,
         };
         self.out.events.push(event);
         self.s.process.book.forget_through(through);
@@ -2166,7 +2170,11 @@ fn oversized(event: &Event, len: usize, limit: usize) -> String {
         | Event::Options { .. }
         | Event::Plan { .. }
         | Event::PlanAppended { .. }
-        | Event::PlanRemoved { .. } => None,
+        | Event::PlanRemoved { .. }
+        | Event::Child { .. }
+        | Event::Task { .. }
+        | Event::TaskRemoved { .. }
+        | Event::Goal { .. } => None,
     };
     let rest = format!("is {len} bytes; one transcript event may be at most {limit}");
     match entry {

@@ -248,7 +248,11 @@ impl AgentShared {
             | Event::Window { .. }
             | Event::Revised { .. }
             | Event::Compacted { .. }
-            | Event::Suggested { .. } => None,
+            | Event::Suggested { .. }
+            | Event::Child { .. }
+            | Event::Task { .. }
+            | Event::TaskRemoved { .. }
+            | Event::Goal { .. } => None,
         };
         self.transcript
             .apply(event)
@@ -317,6 +321,11 @@ impl AgentShared {
             // Only in a replay, after its reset: the zone reads the window
             // from the transcript on every absorb.
             Event::Window { .. } => {}
+            // The background work (`agents-air-background-work`): session
+            // state the zone reads from the transcript, redrawn as a turn's.
+            Event::Child { .. } | Event::Task { .. } | Event::TaskRemoved { .. } | Event::Goal { .. } => {
+                changes.turn_or_agent = true;
+            }
         }
         Ok(())
     }
@@ -423,6 +432,7 @@ mod tests {
                 result: None,
                 more: None,
                 hint: None,
+                backgrounded: false,
             },
             Event::Answered { id: EntryId(5), outcome: PermissionOutcome::Selected { option: "allow-once".into() } },
             Event::Queue { slot: Slot::waiting("next") },
@@ -608,6 +618,7 @@ mod tests {
                         result: None,
                         more: None,
                         hint: None,
+                        backgrounded: false,
                     },
                     out(1, 0, "w\n"),
                 ],

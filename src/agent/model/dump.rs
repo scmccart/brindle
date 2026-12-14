@@ -880,6 +880,7 @@ impl ChatModel {
                     Some(ToolHint::Command { description }) => format!(" hint=command command-title={description:?}"),
                     Some(ToolHint::Mcp { .. }) => " hint=mcp".into(),
                     Some(ToolHint::Skill { .. }) => " hint=skill".into(),
+                    Some(ToolHint::Subagent) => " hint=subagent".into(),
                 };
                 format!(
                     "tool call={call:?} kind={} status={} open={} items={}{more}{summary}{review}{hint} {title:?}",

@@ -39,10 +39,13 @@
 //!   `files` map in a conversation's [`SessionDetails`];
 //!   `agents-form-elicitation`, its design decision 7: [`Entry::Question`]
 //!   and [`Event::Replied`], and, its decision 14, [`Event::AgentTurn`];
-//!   the latest, `agents-air-session-management`, its design decision 13:
+//!   `agents-air-session-management`, its design decision 13:
 //!   the optional [`Point`] `point` on an [`Entry::User`], the optional
 //!   `fork` on a [`Conversation`], and [`Event::Pointed`] and
-//!   [`Event::Rewound`]).
+//!   [`Event::Rewound`]; the latest, `agents-air-background-work`, its
+//!   design decision 14: [`Event::Child`], [`Event::Task`],
+//!   [`Event::TaskRemoved`] and [`Event::Goal`], [`ToolHint::Subagent`],
+//!   and the optional `backgrounded` on a tool call and its change).
 //!   Once shipped, an event may only gain
 //!   optional fields, defaulted and omitted when unset;
 //!   [`Event::from_value`] ignores fields it doesn't know, and an unknown
@@ -61,6 +64,7 @@
 
 use std::collections::VecDeque;
 
+mod background;
 mod event;
 mod fold;
 pub mod form;
@@ -89,7 +93,12 @@ pub use event::{
     MessagePhase, SetsOption,
     Choice, Field, FieldKind, Form, FormValue, OtherAnswer, QuestionOutcome, TextFormat,
     Point, PointUse,
-};pub use fold::{Activity, FoldError, chunks, escaped_len};
+};
+pub use background::{
+    BackgroundTask, Child, ChildEnd, ChildLog, ChildState, Goal, GoalAction, GoalStatus, TaskKind, TaskState, Thread,
+    ThreadId,
+};
+pub use fold::{Activity, FoldError, chunks, escaped_len};
 pub use output::{Output, OutputText};
 pub use page::{Fetched, PAGE_BYTES, ReplayRef, Window};
 
@@ -148,6 +157,16 @@ pub struct Transcript {
     plans: Vec<Plan>,
     /// Set by [`Event::Suggested`]: the agent's predicted next prompt.
     suggestion: Option<String>,
+    /// Set by [`Event::Child`]: the session's subagents, in the order they
+    /// were first set, threads unique (OpenSpec change
+    /// `agents-air-background-work`, decision 4).
+    children: Vec<Child>,
+    /// Set by [`Event::Task`] and [`Event::TaskRemoved`]: the agent's
+    /// background tasks, in the order they were first set, ids unique
+    /// (decision 7).
+    tasks: Vec<BackgroundTask>,
+    /// Set by [`Event::Goal`]: the agent's goal (decision 12).
+    goal: Option<Goal>,
 }
 
 impl Default for Transcript {
@@ -168,6 +187,9 @@ impl Default for Transcript {
             options: Vec::new(),
             plans: Vec::new(),
             suggestion: None,
+            children: Vec::new(),
+            tasks: Vec::new(),
+            goal: None,
         }
     }
 }

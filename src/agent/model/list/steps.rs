@@ -260,8 +260,8 @@ mod tests {
 
     fn with(entry: Entry, items: Vec<ToolItem>) -> Entry {
         match entry {
-            Entry::Tool { call, title, kind, status, more, locations, input, result, hint, .. } => {
-                Entry::Tool { call, title, kind, status, content: items, more, locations, input, result, hint }
+            Entry::Tool { call, title, kind, status, more, locations, input, result, hint, backgrounded, .. } => {
+                Entry::Tool { call, title, kind, status, content: items, more, locations, input, result, hint, backgrounded }
             }
             other => other,
         }
