@@ -21,9 +21,10 @@ use brindle_transcript::{
     ChoiceEfforts, CompactionFacts, CompactionTrigger, Failure, FailureAction, FailureCategory,
     MessagePhase, ModeKind, Severity, SkillMark, ToolHint,
 };
+use brindle_remote_protocol::client::RowState;
 use brindle_remote_protocol::serde_json::{Map, Value};
 
-use super::limits::MAX_SUGGESTION;
+use super::limits::{FIELD_LIMIT, MAX_SUGGESTION};
 
 /// One AIR record as a reader found it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -554,6 +555,157 @@ pub fn custom_answer(meta: &Value) -> AirRecord<CustomAnswer> {
     match meta.get("_askUserQuestionCustomAnswer") {
         Some(mark) => read(mark),
         None => namespaced,
+    }
+}
+
+/// What an agent declares of AIR's session management (OpenSpec change
+/// `agents-air-session-management`, decision 2): its conversation index,
+/// archive and rename (each only with the index, as both adapters' docs
+/// say), and rewind.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AgentAir {
+    pub index: bool,
+    pub archive: bool,
+    pub rename: bool,
+    pub rewind: bool,
+}
+
+/// What `initialize`'s answer declares in its own `_meta` (beside
+/// `agentCapabilities`, not inside it): the namespace's `capabilities`, a
+/// list of strings, at version 1. No namespace, another version, or a
+/// list that isn't one of strings reads as all false (`railway R5`).
+pub fn agent_capabilities(meta: &Value) -> AgentAir {
+    let AirRecord::Read(Value::Array(names)) = record(meta, "capabilities") else {
+        return AgentAir::default();
+    };
+    let mut declared = Vec::with_capacity(names.len());
+    for name in names {
+        let Some(name) = name.as_str() else {
+            return AgentAir::default();
+        };
+        declared.push(name);
+    }
+    let has = |name: &str| declared.contains(&name);
+    let index = has("sessionIndex");
+    AgentAir {
+        index,
+        archive: index && has("sessionArchive"),
+        rename: index && has("sessionRename"),
+        rewind: has("sessionRewind"),
+    }
+}
+
+/// What a listed conversation's AIR record says (decision 8): whether it is
+/// archived, its state, and when it was last prompted, in the agent's
+/// text. Not yet bounded or cleaned.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ListRow {
+    pub archived: bool,
+    /// `None` when the row has none, or one Brindle doesn't know.
+    pub state: Option<RowState>,
+    pub prompted: Option<String>,
+}
+
+/// A `session/list` row's record: the namespace's own `archived`, `state`
+/// and `lastPromptAt`, at version 1 (the row's other keys, `model`, `cost`,
+/// `lastTurnEndedAt` and the rest, aren't read). An unknown state is left
+/// out; a field of another type makes the record unread, and the row keeps
+/// its standard fields.
+pub fn list_row(meta: &Value) -> AirRecord<ListRow> {
+    let Some(air) = meta.get("jetbrains").and_then(|jetbrains| jetbrains.get("air")) else {
+        return AirRecord::Absent;
+    };
+    let Some(air) = air.as_object() else {
+        return AirRecord::malformed("namespace");
+    };
+    if air.get("version").and_then(Value::as_u64) != Some(1) {
+        return AirRecord::Unread {
+            why: Unread::NamespaceVersion,
+        };
+    }
+    let archived = match air.get("archived") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(archived)) => *archived,
+        Some(_) => return AirRecord::malformed("archived"),
+    };
+    let state = match optional_string(air, "state") {
+        Ok(state) => state.as_deref().and_then(row_state),
+        Err(()) => return AirRecord::malformed("state"),
+    };
+    let Ok(prompted) = optional_string(air, "lastPromptAt") else {
+        return AirRecord::malformed("lastPromptAt");
+    };
+    AirRecord::Read(ListRow {
+        archived,
+        state,
+        prompted,
+    })
+}
+
+/// A row's `state`, by AIR's names; any other is unknown.
+fn row_state(name: &str) -> Option<RowState> {
+    match name {
+        "running" => Some(RowState::Running),
+        "idle" => Some(RowState::Idle),
+        "requires_action" => Some(RowState::NeedsInput),
+        "reviewing" => Some(RowState::Reviewing),
+        "error" => Some(RowState::Failed),
+        _ => None,
+    }
+}
+
+/// `_session/rewind`'s answer (decision 4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(test), expect(dead_code, reason = "the reducer reads it from task 3.2"))]
+pub enum RewindAnswer {
+    Rewound,
+    Refused(RewindRefusal),
+}
+
+/// Why the agent didn't rewind, by the adapters' reasons.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(test), expect(dead_code, reason = "the reducer reads it from task 3.2"))]
+pub enum RewindRefusal {
+    Busy,
+    BackgroundWork,
+    BeforeCompaction,
+    ProviderRefused,
+    PersistFailed,
+    /// A reason Brindle doesn't know, kept at most `FIELD_LIMIT` long (cut
+    /// at a character), or why the answer couldn't be read. Not yet
+    /// cleaned.
+    Other { reason: String },
+}
+
+/// The words of an answer that is neither shape.
+#[cfg_attr(not(test), expect(dead_code, reason = "the reducer reads it from task 3.2"))]
+pub const UNREAD_REWIND: &str = "the agent's answer couldn't be read";
+
+/// `_session/rewind`'s result: `{"rewound": true}`, or `{"rewound": false,
+/// "reason": …}`. Anything else is refused, never a rewind: an unreadable
+/// answer as [`UNREAD_REWIND`], a refusal without a string reason too.
+#[cfg_attr(not(test), expect(dead_code, reason = "the reducer reads it from task 3.2"))]
+pub fn rewind_answer(value: &Value) -> RewindAnswer {
+    let unread = || {
+        RewindAnswer::Refused(RewindRefusal::Other {
+            reason: UNREAD_REWIND.to_owned(),
+        })
+    };
+    match (value.get("rewound"), value.get("reason").and_then(Value::as_str)) {
+        (Some(Value::Bool(true)), _) => RewindAnswer::Rewound,
+        (Some(Value::Bool(false)), Some(reason)) => RewindAnswer::Refused(match reason {
+            "busy" => RewindRefusal::Busy,
+            "backgroundWork" => RewindRefusal::BackgroundWork,
+            "beforeCompaction" => RewindRefusal::BeforeCompaction,
+            "providerRefused" => RewindRefusal::ProviderRefused,
+            "persistFailed" => RewindRefusal::PersistFailed,
+            "" => return unread(),
+            other => RewindRefusal::Other {
+                reason: other[..other.floor_char_boundary(FIELD_LIMIT)].to_owned(),
+            },
+        }),
+        // `false` without a reason, another `rewound`, or none.
+        (Some(_) | None, _) => unread(),
     }
 }
 
@@ -1228,5 +1380,170 @@ mod tests {
             let _ = plan_delta(&meta);
             let _ = custom_answer(&meta);
         }
+    }
+
+    // --- session management (agents-air-session-management) -------------
+
+    /// Decision 2: the four names, at namespace version 1; archive and
+    /// rename only with the index; anything else all false.
+    #[test]
+    fn the_agents_declaration_reads_its_four_names() {
+        let declared = |names: Value| agent_capabilities(&air(json!({"capabilities": names})));
+        assert_eq!(
+            declared(json!(["sessionIndex", "sessionArchive", "sessionRename", "sessionRewind", "diffPatch"])),
+            AgentAir { index: true, archive: true, rename: true, rewind: true }
+        );
+        assert_eq!(
+            declared(json!(["sessionArchive", "sessionRename", "sessionRewind"])),
+            AgentAir { index: false, archive: false, rename: false, rewind: true }
+        );
+        assert_eq!(
+            declared(json!(["sessionIndex", "sessionRename"])),
+            AgentAir { index: true, archive: false, rename: true, rewind: false }
+        );
+        for unread in [
+            json!(["sessionIndex", 7]),
+            json!("sessionIndex"),
+            json!({"sessionIndex": true}),
+            json!(null),
+            json!([]),
+        ] {
+            assert_eq!(declared(unread.clone()), AgentAir::default(), "{unread}");
+        }
+        assert_eq!(agent_capabilities(&air_v2(json!({"capabilities": ["sessionIndex"]}))), AgentAir::default());
+        assert_eq!(agent_capabilities(&json!({"jetbrains": {"air": "x"}})), AgentAir::default());
+        assert_eq!(agent_capabilities(&json!({"capabilities": ["sessionIndex"]})), AgentAir::default());
+    }
+
+    /// Decision 8: a row's `archived`, `state` and `lastPromptAt`; an
+    /// unknown state left out; a field of another type unread.
+    #[test]
+    fn a_list_rows_record_reads_its_three_fields() {
+        assert_eq!(
+            list_row(&air(json!({"archived": true, "state": "requires_action",
+                "lastPromptAt": "2026-12-11T23:58:32.697Z", "model": "m", "cost": {"amount": 1}}))),
+            AirRecord::Read(ListRow {
+                archived: true,
+                state: Some(RowState::NeedsInput),
+                prompted: Some("2026-12-11T23:58:32.697Z".into()),
+            })
+        );
+        for (name, state) in [
+            ("running", RowState::Running),
+            ("idle", RowState::Idle),
+            ("requires_action", RowState::NeedsInput),
+            ("reviewing", RowState::Reviewing),
+            ("error", RowState::Failed),
+        ] {
+            assert_eq!(list_row(&air(json!({"state": name}))).read().and_then(|row| row.state), Some(state));
+        }
+        assert_eq!(list_row(&air(json!({"state": "paused"}))), AirRecord::Read(ListRow::default()));
+        assert_eq!(list_row(&air(json!({}))), AirRecord::Read(ListRow::default()));
+        assert_eq!(list_row(&air(json!({"archived": null, "state": null}))), AirRecord::Read(ListRow::default()));
+        for bad in [json!({"archived": "yes"}), json!({"state": 1}), json!({"lastPromptAt": 5})] {
+            assert!(malformed(list_row(&air(bad.clone()))), "{bad}");
+        }
+        assert_eq!(why(list_row(&air_v2(json!({"archived": true})))), NAMESPACE);
+        assert_eq!(list_row(&json!({"other": 1})), AirRecord::Absent);
+        assert!(malformed(list_row(&json!({"jetbrains": {"air": []}}))));
+    }
+
+    /// Decision 4: each reason the adapters give, an unknown one kept (cut
+    /// at `FIELD_LIMIT`, at a character), and anything else refused as
+    /// unreadable, never a rewind.
+    #[test]
+    fn a_rewind_answer_is_rewound_or_refused() {
+        assert_eq!(rewind_answer(&json!({"rewound": true})), RewindAnswer::Rewound);
+        assert_eq!(rewind_answer(&json!({"rewound": true, "reason": "busy"})), RewindAnswer::Rewound);
+        for (reason, refusal) in [
+            ("busy", RewindRefusal::Busy),
+            ("backgroundWork", RewindRefusal::BackgroundWork),
+            ("beforeCompaction", RewindRefusal::BeforeCompaction),
+            ("providerRefused", RewindRefusal::ProviderRefused),
+            ("persistFailed", RewindRefusal::PersistFailed),
+            ("quotaExceeded", RewindRefusal::Other { reason: "quotaExceeded".into() }),
+        ] {
+            assert_eq!(rewind_answer(&json!({"rewound": false, "reason": reason})), RewindAnswer::Refused(refusal));
+        }
+        let long = "é".repeat(FIELD_LIMIT);
+        let RewindAnswer::Refused(RewindRefusal::Other { reason }) =
+            rewind_answer(&json!({"rewound": false, "reason": long}))
+        else {
+            panic!("a long reason");
+        };
+        assert!(reason.len() <= FIELD_LIMIT && reason.len() > FIELD_LIMIT - 2 && reason.chars().all(|c| c == 'é'));
+        let unread = RewindAnswer::Refused(RewindRefusal::Other { reason: UNREAD_REWIND.into() });
+        for answer in [
+            json!({"rewound": false}),
+            json!({"rewound": false, "reason": ""}),
+            json!({"rewound": false, "reason": 7}),
+            json!({"rewound": "true"}),
+            json!({"rewound": 1}),
+            json!({}),
+            json!(null),
+            json!([true]),
+            json!(true),
+        ] {
+            assert_eq!(rewind_answer(&answer), unread, "{answer}");
+        }
+    }
+
+    /// A property test: over arbitrary JSON, the three readers never
+    /// panic; archive and rename are never declared without the index; a
+    /// rewind is read only from a `rewound` of `true`; and a kept reason
+    /// is never past its bound.
+    #[test]
+    fn the_session_management_readers_take_any_json() {
+        let names = ["sessionIndex", "sessionArchive", "sessionRename", "sessionRewind", "x"];
+        let states = ["running", "idle", "requires_action", "reviewing", "error", "paused"];
+        let reasons = ["busy", "backgroundWork", "beforeCompaction", "providerRefused", "persistFailed", "", "later"];
+        let mut rng = XorShift(0x5be0_cd19_137e_2179);
+        let (mut indexed, mut rows, mut rewound, mut refused) = (0, 0, 0, 0);
+        for _ in 0..20_000 {
+            let mut namespace = match arbitrary(&mut rng, 3) {
+                Value::Object(object) => object,
+                other => Map::from_iter([("x".to_owned(), other)]),
+            };
+            if rng.below(4) != 0 {
+                namespace.insert("version".into(), json!(1));
+            }
+            let list: Vec<Value> = (0..rng.below(6))
+                .map(|_| if rng.below(8) == 0 { arbitrary(&mut rng, 1) } else { json!(names[rng.below(names.len())]) })
+                .collect();
+            namespace.insert("capabilities".into(), Value::Array(list));
+            for (key, value) in [
+                ("archived", if rng.below(4) == 0 { arbitrary(&mut rng, 1) } else { json!(rng.below(2) == 0) }),
+                ("state", if rng.below(4) == 0 { arbitrary(&mut rng, 1) } else { json!(states[rng.below(states.len())]) }),
+                ("lastPromptAt", if rng.below(4) == 0 { arbitrary(&mut rng, 1) } else { json!("2026-12-11T00:00:00Z") }),
+            ] {
+                if rng.below(3) != 0 {
+                    namespace.insert(key.into(), value);
+                }
+            }
+            let meta = json!({"jetbrains": {"air": Value::Object(namespace)}});
+            let declared = agent_capabilities(&meta);
+            assert!(declared.index || !(declared.archive || declared.rename), "{meta}");
+            indexed += usize::from(declared.index);
+            if let AirRecord::Read(_) = list_row(&meta) {
+                rows += 1;
+            }
+            let mut answer = arbitrary(&mut rng, 2);
+            if rng.below(2) == 0 {
+                answer = json!({"rewound": rng.below(3) == 0, "reason": reasons[rng.below(reasons.len())]});
+            }
+            match rewind_answer(&answer) {
+                RewindAnswer::Rewound => {
+                    assert_eq!(answer.get("rewound"), Some(&json!(true)), "{answer}");
+                    rewound += 1;
+                }
+                RewindAnswer::Refused(refusal) => {
+                    if let RewindRefusal::Other { reason } = refusal {
+                        assert!(!reason.is_empty() && reason.len() <= FIELD_LIMIT);
+                    }
+                    refused += 1;
+                }
+            }
+        }
+        assert!(indexed > 1000 && rows > 1000 && rewound > 1000 && refused > 1000, "{indexed} {rows} {rewound} {refused}");
     }
 }

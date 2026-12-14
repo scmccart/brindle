@@ -16,8 +16,12 @@
 //!   and `current_mode_update`, and (`agents-session-info`)
 //!   `usage_update`, and (`agents-plans`) `plan`, `plan_update` and
 //!   `plan_removed`, and (`agents-air-extensions`) `compaction_update`,
-//!   `compaction_summary_chunk` and `prompt_suggestions_update`, are
-//!   decoded; every other kind is [`Update::Ignored`].
+//!   `compaction_summary_chunk` and `prompt_suggestions_update`, and
+//!   (`agents-air-session-management`) `cursor_update`, are decoded; every
+//!   other kind is [`Update::Ignored`]. `cursor_update` and each chunk's
+//!   `messageId` are read by hand ([`cursor`], [`message_id`]), since the
+//!   crate's types for them are behind features that stay off; an
+//!   unreadable cursor is ignored, and an unreadable id is none.
 //!   `session_info_update` and `usage_update` keep every key they carry,
 //!   the typed ones read and the rest as sent (`agents-session-info`
 //!   decision 14), but for the AIR keys the reducer reads, which are taken
@@ -31,8 +35,10 @@
 //!   skill and (`agents-air-codex`) the option it sets, an agent chunk's
 //!   phase, a Markdown plan update's appended text ([`PlanChange::Append`],
 //!   or unreadable), a session info update's failure, replay end and predicted
-//!   prompt, a compaction's facts, and the prompt answer's failure
-//!   ([`Answered`]). `prompt_suggestions_update` is read by hand
+//!   prompt, a compaction's facts, the prompt answer's failure
+//!   ([`Answered`]), and (`agents-air-session-management`) `initialize`'s
+//!   declaration in the answer's own `_meta` and a listed conversation's
+//!   record. `sessionCapabilities.fork` is read by hand, as `title` is. `prompt_suggestions_update` is read by hand
 //!   ([`standard_suggestion`]), since the crate's type is behind a feature
 //!   that stays off; a shape it doesn't expect is ignored.
 //! - **Session options** are read by hand from the raw JSON, item by item
@@ -67,10 +73,11 @@ use brindle_transcript::{
     PermissionKind, RAW_LIMIT, SessionOption, SlashCommand, StopReason, ToolKind, ToolStatus, clean,
 };
 
-use crate::acp::air::{self, AirRecord, CommandAction};
+use crate::acp::air::{self, AgentAir, AirRecord, CommandAction};
 use brindle_transcript::SetsOption;
 use crate::acp::envelope::{BadParams, Id, RpcError};
-use crate::acp::limits::{MAX_CITATION_TEXT, MAX_CITATION_URI};
+use crate::acp::limits::{MAX_CITATION_TEXT, MAX_CITATION_URI, MAX_CURSOR_ID};
+use crate::acp::forms::{Anchor, AnchorKind, Cursor, CursorUses, Position};
 use crate::acp::patch::MAX_PATCH;
 use crate::acp::forms::{
     Answered, CompactionForm, SuggestionForm,
@@ -371,6 +378,13 @@ pub fn initialize_result(mut result: Value) -> Result<Initialized, BadParams> {
     let retitle = result
         .pointer("/agentCapabilities/sessionCapabilities/title")
         .is_some_and(Value::is_object);
+    // So is `fork` (`unstable_session_fork`, off), and AIR's declaration
+    // sits in the answer's own `_meta` (`agents-air-session-management`,
+    // decision 2).
+    let forks = result
+        .pointer("/agentCapabilities/sessionCapabilities/fork")
+        .is_some_and(Value::is_object);
+    let air = result.get("_meta").map_or_else(AgentAir::default, air::agent_capabilities);
     let response: acp::InitializeResponse =
         serde_json::from_value(result).map_err(|e| BadParams::from_serde(&e))?;
     let capabilities = &response.agent_capabilities;
@@ -388,6 +402,8 @@ pub fn initialize_result(mut result: Value) -> Result<Initialized, BadParams> {
         directories: capabilities.session_capabilities.additional_directories.is_some(),
         retitle,
         closes: capabilities.session_capabilities.close.is_some(),
+        air,
+        forks,
         agent: response.agent_info.map(|info| AgentInfo {
             name: info.name,
             title: info.title,
@@ -595,6 +611,9 @@ pub fn list_result(result: &Value) -> Result<Listing, BadParams> {
                 cwd,
                 title: text(entry, "title"),
                 updated: text(entry, "updatedAt"),
+                // The row's AIR record (`agents-air-session-management`,
+                // decision 8): one that can't be read costs only itself.
+                air: entry.get("_meta").and_then(|meta| air::list_row(meta).read()).unwrap_or_default(),
             }),
             (None, _) | (_, None) => listing.unreadable += 1,
         }
@@ -727,17 +746,34 @@ pub fn session_update(mut params: Value) -> Result<SessionUpdate, BadParams> {
         .ok_or_else(|| BadParams::missing("sessionUpdate"))?
         .to_owned();
     let update = match kind.as_str() {
-        "user_message_chunk" => Update::UserChunk(chunk(update)?),
+        "user_message_chunk" => {
+            let message = message_id(&update);
+            Update::UserChunk {
+                content: chunk(update)?,
+                message,
+            }
+        }
         "agent_message_chunk" => {
             // AIR's message phase (`agents-air-codex`, decision 2): an
             // unknown or unreadable one costs only the phase.
             let phase = update.get("_meta").and_then(|meta| air::message_phase(meta).read());
+            let message = message_id(&update);
             Update::AgentChunk {
                 content: chunk(update)?,
                 phase,
+                message,
             }
         }
-        "agent_thought_chunk" => Update::ThoughtChunk(chunk(update)?),
+        "agent_thought_chunk" => {
+            let message = message_id(&update);
+            Update::ThoughtChunk {
+                content: chunk(update)?,
+                message,
+            }
+        }
+        // ACP's session cursors (`agents-air-session-management`, decision
+        // 3): one Brindle can't read is ignored, never a failure.
+        "cursor_update" => cursor(&update).map_or(Update::Ignored { kind }, Update::Cursor),
         "tool_call" => Update::ToolCall(tool_call(update)?),
         "tool_call_update" => Update::ToolChanged(tool_change(update)?),
         "session_info_update" => Update::SessionInfo(session_info(update)),
@@ -760,6 +796,75 @@ pub fn session_update(mut params: Value) -> Result<SessionUpdate, BadParams> {
         _ => Update::Ignored { kind },
     };
     Ok(SessionUpdate { session_id, update })
+}
+
+/// An ACP entity id Brindle keeps (`agents-air-session-management`,
+/// decision 3: a chunk's `messageId`, a cursor's id, an anchor's id): a
+/// non-empty string of at most `MAX_CURSOR_ID` bytes with no control
+/// character, else none, since a cut id would name another entity.
+fn entity_id(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty() && id.len() <= MAX_CURSOR_ID && !id.chars().any(char::is_control))
+        .map(str::to_owned)
+}
+
+/// A chunk's `messageId` (ACP's message ids), read by hand from the raw
+/// JSON: the schema crate's `ContentChunk` keeps it behind a feature that
+/// stays off. A missing or unreadable one is none, and the chunk stays.
+fn message_id(update: &Value) -> Option<String> {
+    entity_id(update.get("messageId"))
+}
+
+/// `cursor_update {cursorId, capabilities?, anchor?}` (ACP's session
+/// cursors RFD, behind the schema crate's `unstable_session_cursors`, which
+/// stays off), read by hand: `None` when it has no readable `cursorId`, or
+/// capabilities that are neither an object, `null` nor left out. An anchor
+/// that can't be placed is no anchor.
+fn cursor(update: &Value) -> Option<Cursor> {
+    let id = entity_id(update.get("cursorId"))?;
+    let uses = match update.get("capabilities") {
+        None => Patch::Keep,
+        Some(Value::Null) => Patch::Clear,
+        Some(Value::Object(capabilities)) => {
+            let allows = |name: &str| capabilities.get(name).is_some_and(Value::is_object);
+            Patch::Set(CursorUses {
+                fork: allows("fork"),
+                rewind: allows("rewind"),
+            })
+        }
+        Some(Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_)) => return None,
+    };
+    Some(Cursor {
+        id,
+        anchor: update.get("anchor").and_then(anchor),
+        uses,
+    })
+}
+
+/// A cursor's anchor `{type, <id>, position}`: the id is the type's own
+/// field (`messageId`, `toolCallId` or `compactionId`). Another type or
+/// position, or no readable id, can't be placed.
+fn anchor(anchor: &Value) -> Option<Anchor> {
+    let (kind, field) = match anchor.get("type")?.as_str()? {
+        "user_message" => (AnchorKind::UserMessage, "messageId"),
+        "agent_message" => (AnchorKind::AgentMessage, "messageId"),
+        "agent_thought" => (AnchorKind::AgentThought, "messageId"),
+        "session_message" => (AnchorKind::SessionMessage, "messageId"),
+        "tool_call" => (AnchorKind::ToolCall, "toolCallId"),
+        "compaction" => (AnchorKind::Compaction, "compactionId"),
+        _ => return None,
+    };
+    let position = match anchor.get("position")?.as_str()? {
+        "before" => Position::Before,
+        "after" => Position::After,
+        _ => return None,
+    };
+    Some(Anchor {
+        kind,
+        id: entity_id(anchor.get(field))?,
+        position,
+    })
 }
 
 /// `compaction_update` (OpenSpec change `agents-air-extensions`, decision
@@ -2627,7 +2732,7 @@ mod tests {
 
     /// An agent chunk with no phase.
     fn agent_chunk(content: Content) -> Update {
-        Update::AgentChunk { content, phase: None }
+        Update::AgentChunk { content, phase: None, message: None }
     }
 
     /// An agent chunk's phase is read from its AIR record; an unknown one,
@@ -2643,11 +2748,11 @@ mod tests {
         let text = || Content::Text("Hi".into());
         assert_eq!(
             chunk(json!({"jetbrains": {"air": {"version": 1, "phase": "commentary"}}})),
-            Ok(Update::AgentChunk { content: text(), phase: Some(MessagePhase::Commentary) })
+            Ok(Update::AgentChunk { content: text(), phase: Some(MessagePhase::Commentary), message: Some("m1".into()) })
         );
         assert_eq!(
             chunk(json!({"jetbrains": {"air": {"version": 1, "phase": "final_answer"}}})),
-            Ok(Update::AgentChunk { content: text(), phase: Some(MessagePhase::FinalAnswer) })
+            Ok(Update::AgentChunk { content: text(), phase: Some(MessagePhase::FinalAnswer), message: Some("m1".into()) })
         );
         for meta in [
             json!({"jetbrains": {"air": {"version": 1, "phase": "summary"}}}),
@@ -2655,7 +2760,11 @@ mod tests {
             json!({"codex": {"phase": "commentary"}}),
             json!(null),
         ] {
-            assert_eq!(chunk(meta.clone()), Ok(agent_chunk(text())), "{meta}");
+            assert_eq!(
+                chunk(meta.clone()),
+                Ok(Update::AgentChunk { content: text(), phase: None, message: Some("m1".into()) }),
+                "{meta}"
+            );
         }
     }
 
@@ -4172,11 +4281,12 @@ mod tests {
             for line in decode_capture(bytes).1.into_iter().flatten() {
                 if let Decoded::Update(update) = line {
                     seen.push(match update {
-                        Update::UserChunk(_) => "user",
+                        Update::UserChunk { .. } => "user",
                         Update::AgentChunk { content: Content::Text(_), .. } => "agent text",
                         Update::AgentChunk { content: Content::Other(_), .. } => "agent other",
                         Update::AgentChunk { content: Content::Link { .. }, .. } => "agent link",
-                        Update::ThoughtChunk(_) => "thought",
+                        Update::ThoughtChunk { .. } => "thought",
+                        Update::Cursor(_) => "cursor",
                         Update::ToolCall(_) => "tool call",
                         Update::ToolChanged(_) => "tool changed",
                         Update::SessionInfo { .. } => "session info",
@@ -4270,9 +4380,10 @@ mod tests {
                 put(&mut map, "cost", cost);
                 Some(map)
             }
-            Update::UserChunk(_)
+            Update::UserChunk { .. }
             | Update::AgentChunk { .. }
-            | Update::ThoughtChunk(_)
+            | Update::ThoughtChunk { .. }
+            | Update::Cursor(_)
             | Update::ToolCall(_)
             | Update::ToolChanged(_)
             | Update::Commands { .. }
@@ -5508,5 +5619,426 @@ mod tests {
             }
             let _ = session_update(json!({"sessionId": "s", "update": {"sessionUpdate": "prompt_suggestions_update", "suggestions": update}}));
         }
+    }
+
+    // --- cursors and message ids (agents-air-session-management) --------
+
+    /// The captures R1 (cursors), R2 (rewind) and R3 (fork) of
+    /// `agents-air-session-management` (its design's "Capture results").
+    pub(crate) const SESSION_CAPTURES: [(&str, &[u8]); 23] = [
+        ("antigravity-1.5.27-air-fork", include_bytes!("../../../tests/fixtures/acp/antigravity-1.5.27-air-fork.log")),
+        ("antigravity-1.5.27-air-fork-load-1", include_bytes!("../../../tests/fixtures/acp/antigravity-1.5.27-air-fork-load-1.log")),
+        ("antigravity-1.5.27-air-fork-load-2", include_bytes!("../../../tests/fixtures/acp/antigravity-1.5.27-air-fork-load-2.log")),
+        ("claude-agent-acp-0.117.1-air-cursors", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-cursors.log")),
+        ("claude-agent-acp-0.117.1-air-cursors-load", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-cursors-load.log")),
+        ("claude-agent-acp-0.117.1-air-cursors-nocursors", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-cursors-nocursors.log")),
+        ("claude-agent-acp-0.117.1-air-cursors-nocursors-load", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-cursors-nocursors-load.log")),
+        ("claude-agent-acp-0.117.1-air-fork", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-fork.log")),
+        ("claude-agent-acp-0.117.1-air-fork-load-1", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-fork-load-1.log")),
+        ("claude-agent-acp-0.117.1-air-fork-load-2", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-fork-load-2.log")),
+        ("claude-agent-acp-0.117.1-air-rewind", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-rewind.log")),
+        ("claude-agent-acp-0.117.1-air-rewind-background", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-rewind-background.log")),
+        ("claude-agent-acp-0.117.1-air-rewind-busy", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-rewind-busy.log")),
+        ("claude-agent-acp-0.117.1-air-rewind-compaction", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-rewind-compaction.log")),
+        ("codex-acp-2.14.0-air-cursors", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-air-cursors.log")),
+        ("codex-acp-2.14.0-air-cursors-load", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-air-cursors-load.log")),
+        ("codex-acp-2.14.0-air-fork", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-air-fork.log")),
+        ("codex-acp-2.14.0-air-fork-load-1", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-air-fork-load-1.log")),
+        ("codex-acp-2.14.0-air-fork-load-2", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-air-fork-load-2.log")),
+        ("codex-acp-2.14.0-air-rewind", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-air-rewind.log")),
+        ("codex-acp-2.14.0-air-rewind-background", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-air-rewind-background.log")),
+        ("codex-acp-2.14.0-air-rewind-busy", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-air-rewind-busy.log")),
+        ("copilot-1.0.124-air-fork", include_bytes!("../../../tests/fixtures/acp/copilot-1.0.124-air-fork.log")),
+    ];
+
+    /// The captures R4 (index) and R6 (others) of
+    /// `agents-air-session-management`.
+    const INDEX_CAPTURES: [(&str, &[u8]); 10] = [
+        ("antigravity-1.5.27-air-others", include_bytes!("../../../tests/fixtures/acp/antigravity-1.5.27-air-others.log")),
+        ("claude-agent-acp-0.117.1-air-index", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-index.log")),
+        ("claude-agent-acp-0.117.1-air-index-load-archived", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-index-load-archived.log")),
+        ("claude-agent-acp-0.117.1-air-index-running", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-index-running.log")),
+        ("claude-agent-acp-0.117.1-air-index-setup", include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.117.1-air-index-setup.log")),
+        ("codex-acp-2.14.0-air-index", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-air-index.log")),
+        ("codex-acp-2.14.0-air-index-load-archived", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-air-index-load-archived.log")),
+        ("codex-acp-2.14.0-air-index-running", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-air-index-running.log")),
+        ("codex-acp-2.14.0-air-index-setup", include_bytes!("../../../tests/fixtures/acp/codex-acp-2.14.0-air-index-setup.log")),
+        ("copilot-1.0.124-air-others", include_bytes!("../../../tests/fixtures/acp/copilot-1.0.124-air-others.log")),
+    ];
+
+    /// Each line of a capture from the agent that answers a request, with
+    /// the method and params of the request it answers.
+    fn answers(bytes: &[u8]) -> Vec<(String, Value, Value)> {
+        let mut sent: HashMap<String, (String, Value)> = HashMap::new();
+        let mut answers = Vec::new();
+        for (direction, line) in capture_lines(bytes) {
+            let Ok(line) = serde_json::from_slice::<Value>(line) else {
+                continue;
+            };
+            let id = line.get("id").map(Value::to_string).unwrap_or_default();
+            match (direction, line["method"].as_str()) {
+                ("c>a", Some(method)) => {
+                    sent.insert(id, (method.to_owned(), line["params"].clone()));
+                }
+                ("a>c", None) => {
+                    if let Some((method, params)) = sent.get(&id) {
+                        answers.push((method.clone(), params.clone(), line));
+                    }
+                }
+                _ => {}
+            }
+        }
+        answers
+    }
+
+    /// Task 2.3 against every captured `initialize` answer (decision 2):
+    /// Claude and Codex declare all four names and fork, Antigravity forks
+    /// with no AIR, and Copilot neither.
+    #[test]
+    fn the_captured_agents_declare_as_designed() {
+        let mut read = 0;
+        for (name, bytes) in SESSION_CAPTURES.iter().chain(INDEX_CAPTURES.iter()) {
+            for decoded in decode_capture(bytes).1 {
+                let Ok(Decoded::Initialized(initialized)) = decoded else {
+                    continue;
+                };
+                let all = AgentAir { index: true, archive: true, rename: true, rewind: true };
+                let wanted = if name.starts_with("claude") || name.starts_with("codex") {
+                    (all, true)
+                } else if name.starts_with("antigravity") {
+                    (AgentAir::default(), true)
+                } else {
+                    (AgentAir::default(), false)
+                };
+                assert_eq!((initialized.air, initialized.forks), wanted, "{name}");
+                read += 1;
+            }
+        }
+        assert_eq!(read, SESSION_CAPTURES.len() + INDEX_CAPTURES.len());
+    }
+
+    /// Task 2.3 against R4's rows (decision 8): every Claude row has a
+    /// state, `running` among them, and no Codex row has one; every row of
+    /// theirs has its last prompt; an archived list's rows are archived and
+    /// a plain list's aren't.
+    #[test]
+    fn the_captured_rows_read_their_air_records() {
+        let (mut claude, mut codex, mut archived) = (0, 0, 0);
+        let mut running = false;
+        for (name, bytes) in INDEX_CAPTURES {
+            for (method, params, answer) in answers(bytes) {
+                if method != "session/list" || answer.get("result").is_none() {
+                    continue;
+                }
+                let listing = list_result(&answer["result"]).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+                assert_eq!(listing.unreadable, 0, "{name}");
+                let asked_archived = params.pointer("/_meta/jetbrains/air/list/archived") == Some(&json!("archived"));
+                for row in &listing.conversations {
+                    if name.starts_with("claude") {
+                        assert!(row.air.state.is_some(), "{name}: {row:?}");
+                        running |= row.air.state == Some(brindle_remote_protocol::client::RowState::Running);
+                        claude += 1;
+                    } else if name.starts_with("codex") {
+                        assert_eq!(row.air.state, None, "{name}: {row:?}");
+                        codex += 1;
+                    } else {
+                        continue;
+                    }
+                    assert!(row.air.prompted.is_some(), "{name}: {row:?}");
+                    assert_eq!(row.air.archived, asked_archived, "{name}: {row:?}");
+                    archived += usize::from(row.air.archived);
+                }
+            }
+        }
+        assert!(claude > 3 && codex > 3 && archived >= 2 && running, "{claude} {codex} {archived} {running}");
+    }
+
+    /// Task 2.3 against R2's rewind answers (decision 4): each reads as
+    /// the design lists; a made-up cursor's is a JSON-RPC error, not a
+    /// result.
+    #[test]
+    fn the_captured_rewind_answers_read() {
+        use crate::acp::air::{RewindAnswer, RewindRefusal, rewind_answer};
+        let mut seen = Vec::new();
+        for (name, bytes) in SESSION_CAPTURES.iter().filter(|(name, _)| name.contains("-rewind")) {
+            for (method, params, answer) in answers(bytes) {
+                if method != "_session/rewind" {
+                    continue;
+                }
+                let made_up = params["cursorId"].as_str().is_some_and(|id| id.contains("00000000-0000"));
+                match answer.get("result") {
+                    Some(result) => {
+                        assert!(!made_up, "{name}");
+                        let agent = if name.starts_with("claude") { "claude" } else { "codex" };
+                        seen.push((agent, rewind_answer(result)));
+                    }
+                    None => assert_eq!(answer["error"]["code"], json!(-32602), "{name}"),
+                }
+            }
+        }
+        for wanted in [
+            RewindAnswer::Rewound,
+            RewindAnswer::Refused(RewindRefusal::Busy),
+            RewindAnswer::Refused(RewindRefusal::BackgroundWork),
+            RewindAnswer::Refused(RewindRefusal::BeforeCompaction),
+        ] {
+            assert!(seen.iter().any(|(_, answer)| *answer == wanted), "{wanted:?}: {seen:?}");
+        }
+        assert!(
+            seen.iter().all(|(_, answer)| !matches!(answer, RewindAnswer::Refused(RewindRefusal::Other { .. }))),
+            "{seen:?}"
+        );
+        for agent in ["claude", "codex"] {
+            assert!(seen.iter().any(|(who, answer)| *who == agent && *answer == RewindAnswer::Rewound), "{agent}");
+        }
+    }
+
+    /// Task 2.2 against the captures: every `cursor_update` reads, with its
+    /// capabilities an object; each anchor is one of the three the
+    /// captures send, and names an entity the same log sent before it (a
+    /// chunk's `messageId` or a compaction's id); every replayed user
+    /// message has its `messageId`; and the agents that send no cursors
+    /// (Claude without `session.cursors`, Antigravity, Copilot) send none.
+    #[test]
+    fn the_captured_cursors_and_message_ids_read() {
+        let mut totals = (0, 0, 0);
+        for (name, bytes) in SESSION_CAPTURES {
+            let mut seen = std::collections::BTreeSet::new();
+            let (mut cursors, mut anchored, mut users) = (0, 0, 0);
+            for decoded in decode_capture(bytes).1 {
+                let Ok(Decoded::Update(update)) = decoded else {
+                    continue;
+                };
+                match update {
+                    Update::UserChunk { message, .. } => {
+                        users += 1;
+                        if name.contains("-load") && !name.starts_with("antigravity") {
+                            assert!(message.is_some(), "{name}: a replayed user message without its id");
+                        }
+                        seen.extend(message);
+                    }
+                    Update::AgentChunk { message, .. } | Update::ThoughtChunk { message, .. } => seen.extend(message),
+                    Update::Compaction(form) => {
+                        seen.insert(form.compaction);
+                    }
+                    Update::Cursor(cursor) => {
+                        cursors += 1;
+                        assert!(matches!(cursor.uses, Patch::Set(CursorUses { fork: true, .. })), "{name}: {cursor:?}");
+                        let Some(anchor) = cursor.anchor else {
+                            continue;
+                        };
+                        anchored += 1;
+                        assert!(
+                            matches!(
+                                (anchor.kind, anchor.position),
+                                (AnchorKind::AgentMessage, Position::After)
+                                    | (AnchorKind::UserMessage, Position::Before)
+                                    | (AnchorKind::Compaction, Position::After)
+                            ),
+                            "{name}: {anchor:?}"
+                        );
+                        // A replayed `before:` cursor follows the user
+                        // message it sits before.
+                        assert!(seen.contains(&anchor.id), "{name}: {anchor:?} names nothing sent before it");
+                    }
+                    Update::ToolCall(_)
+                    | Update::ToolChanged(_)
+                    | Update::SessionInfo(_)
+                    | Update::Commands { .. }
+                    | Update::Options(_)
+                    | Update::Current { .. }
+                    | Update::Usage(_)
+                    | Update::Plan(_)
+                    | Update::CompactionChunk { .. }
+                    | Update::Suggested { .. }
+                    | Update::Ignored { .. } => {}
+                }
+            }
+            if name.contains("nocursors") || name.starts_with("antigravity") || name.starts_with("copilot") {
+                assert_eq!(cursors, 0, "{name}");
+            } else if name.ends_with("-air-cursors") || name.ends_with("-air-cursors-load") || name.ends_with("-air-fork") {
+                assert!(cursors > 0 && anchored > 0, "{name}: {cursors} cursors, {anchored} anchored");
+            }
+            totals.0 += cursors;
+            totals.1 += anchored;
+            totals.2 += users;
+        }
+        assert!(totals.0 >= 20 && totals.1 >= 10 && totals.2 >= 5, "{totals:?}");
+    }
+
+    /// The forms the captures don't hold, read as the RFD gives them:
+    /// capabilities left out keep, `null` clears, an object replaces (a
+    /// capability that isn't an object doesn't count); every anchor type;
+    /// an anchor that can't be placed is none; and a cursor without a
+    /// readable id, or with capabilities of another type, is ignored.
+    #[test]
+    fn a_cursor_update_reads_as_the_rfd_gives_it() {
+        let read = |update: Value| {
+            let mut update = update;
+            update["sessionUpdate"] = json!("cursor_update");
+            session_update(json!({"sessionId": "s", "update": update})).map(|u| u.update)
+        };
+        let cursor = |anchor: Option<Anchor>, uses: Patch<CursorUses>| {
+            Ok(Update::Cursor(Cursor { id: "c1".into(), anchor, uses }))
+        };
+        assert_eq!(read(json!({"cursorId": "c1"})), cursor(None, Patch::Keep));
+        assert_eq!(read(json!({"cursorId": "c1", "capabilities": null})), cursor(None, Patch::Clear));
+        assert_eq!(
+            read(json!({"cursorId": "c1", "capabilities": {"rewind": {}, "fork": true, "x": {}}})),
+            cursor(None, Patch::Set(CursorUses { fork: false, rewind: true }))
+        );
+        assert_eq!(
+            read(json!({"cursorId": "c1", "capabilities": {}})),
+            cursor(None, Patch::Set(CursorUses::default()))
+        );
+        for (kind, field, form) in [
+            ("user_message", "messageId", AnchorKind::UserMessage),
+            ("agent_message", "messageId", AnchorKind::AgentMessage),
+            ("agent_thought", "messageId", AnchorKind::AgentThought),
+            ("session_message", "messageId", AnchorKind::SessionMessage),
+            ("tool_call", "toolCallId", AnchorKind::ToolCall),
+            ("compaction", "compactionId", AnchorKind::Compaction),
+        ] {
+            for (position, side) in [("before", Position::Before), ("after", Position::After)] {
+                assert_eq!(
+                    read(json!({"cursorId": "c1", "anchor": {"type": kind, field: "e1", "position": position}})),
+                    cursor(Some(Anchor { kind: form, id: "e1".into(), position: side }), Patch::Keep),
+                    "{kind} {position}"
+                );
+            }
+        }
+        for anchor in [
+            json!({"type": "plan", "messageId": "e1", "position": "after"}),
+            json!({"type": "tool_call", "messageId": "e1", "position": "after"}),
+            json!({"type": "user_message", "messageId": "e1", "position": "inside"}),
+            json!({"type": "user_message", "messageId": "e1"}),
+            json!({"type": "user_message", "messageId": "", "position": "after"}),
+            json!({"type": "user_message", "messageId": 7, "position": "after"}),
+            json!({"type": "user_message", "messageId": "a\u{7}b", "position": "after"}),
+            json!({"type": "user_message", "messageId": "x".repeat(MAX_CURSOR_ID + 1), "position": "after"}),
+            json!("after"),
+        ] {
+            assert_eq!(read(json!({"cursorId": "c1", "anchor": anchor})), cursor(None, Patch::Keep), "{anchor}");
+        }
+        for update in [
+            json!({}),
+            json!({"cursorId": 7}),
+            json!({"cursorId": ""}),
+            json!({"cursorId": "x".repeat(MAX_CURSOR_ID + 1)}),
+            json!({"cursorId": "c1", "capabilities": ["fork"]}),
+            json!({"cursorId": "c1", "capabilities": "fork"}),
+        ] {
+            assert_eq!(read(update.clone()), Ok(Update::Ignored { kind: "cursor_update".into() }), "{update}");
+        }
+        assert_eq!(
+            read(json!({"cursorId": "x".repeat(MAX_CURSOR_ID)})).map(|update| matches!(update, Update::Cursor(_))),
+            Ok(true)
+        );
+    }
+
+    /// A chunk's `messageId` is kept when readable and is none otherwise;
+    /// the chunk stays either way.
+    #[test]
+    fn a_chunk_keeps_its_message_id() {
+        let read = |kind: &str, id: Value| {
+            session_update(json!({"sessionId": "s", "update": {"sessionUpdate": kind, "messageId": id,
+                "content": {"type": "text", "text": "Hi"}}}))
+            .map(|u| u.update)
+        };
+        let text = || Content::Text("Hi".into());
+        assert_eq!(
+            read("user_message_chunk", json!("u1")),
+            Ok(Update::UserChunk { content: text(), message: Some("u1".into()) })
+        );
+        assert_eq!(
+            read("agent_thought_chunk", json!("t1")),
+            Ok(Update::ThoughtChunk { content: text(), message: Some("t1".into()) })
+        );
+        assert_eq!(
+            read("agent_message_chunk", json!("a1")),
+            Ok(Update::AgentChunk { content: text(), phase: None, message: Some("a1".into()) })
+        );
+        for id in [Value::Null, json!(7), json!(""), json!("a\nb"), json!("x".repeat(MAX_CURSOR_ID + 1))] {
+            assert_eq!(
+                read("user_message_chunk", id.clone()),
+                Ok(Update::UserChunk { content: text(), message: None }),
+                "{id}"
+            );
+        }
+    }
+
+    /// A property test: over arbitrary JSON in a `cursor_update`'s fields,
+    /// the decoder never fails or panics; it gives a cursor exactly when
+    /// the id is readable and the capabilities are an object, `null` or
+    /// left out, and every id it keeps is within its bound with no control
+    /// character.
+    #[test]
+    fn the_cursor_reader_takes_any_json() {
+        fn arbitrary(rng: &mut XorShift, depth: usize) -> Value {
+            let words = ["fork", "rewind", "before", "after", "user_message", "tool_call", "compaction", "", "\u{1b}", "c"];
+            match rng.below(if depth == 0 { 4 } else { 7 }) {
+                0 => Value::Null,
+                1 => json!(rng.below(2) == 0),
+                2 => json!(rng.below(1000)),
+                3 => json!(words[rng.below(words.len())].repeat(rng.below(3) * rng.below(MAX_CURSOR_ID))),
+                4 => Value::Array((0..rng.below(4)).map(|_| arbitrary(rng, depth - 1)).collect()),
+                _ => {
+                    let keys = ["type", "position", "messageId", "toolCallId", "compactionId", "fork", "rewind"];
+                    Value::Object(
+                        (0..rng.below(5))
+                            .map(|_| (keys[rng.below(keys.len())].to_owned(), arbitrary(rng, depth - 1)))
+                            .collect(),
+                    )
+                }
+            }
+        }
+        let readable = |id: &str| !id.is_empty() && id.len() <= MAX_CURSOR_ID && !id.chars().any(char::is_control);
+        let mut rng = XorShift(0x6a09_e667_f3bc_c908);
+        let (mut cursors, mut anchors) = (0, 0);
+        for _ in 0..20_000 {
+            let mut update = Map::new();
+            update.insert("sessionUpdate".into(), json!("cursor_update"));
+            for key in ["cursorId", "capabilities", "anchor"] {
+                if rng.below(4) != 0 {
+                    update.insert(key.into(), arbitrary(&mut rng, 3));
+                }
+            }
+            // Half the time, the shapes the captures send, with one part
+            // arbitrary.
+            if rng.below(2) == 0 {
+                let types = ["user_message", "agent_message", "agent_thought", "session_message", "tool_call", "compaction", "plan"];
+                let fields = ["messageId", "toolCallId", "compactionId"];
+                update.insert("cursorId".into(), json!(format!("before:{}", rng.below(100))));
+                let mut anchor = Map::new();
+                anchor.insert("type".into(), json!(types[rng.below(types.len())]));
+                anchor.insert(fields[rng.below(fields.len())].into(), json!(format!("m{}", rng.below(100))));
+                anchor.insert("position".into(), json!(["before", "after"][rng.below(2)]));
+                let keys = ["type", "position", "messageId", "toolCallId", "compactionId"];
+                if rng.below(2) == 0 {
+                    anchor.insert(keys[rng.below(keys.len())].into(), arbitrary(&mut rng, 2));
+                }
+                update.insert("anchor".into(), Value::Object(anchor));
+            }
+            let decoded = session_update(json!({"sessionId": "s", "update": Value::Object(update.clone())}));
+            let Ok(SessionUpdate { update: decoded, .. }) = decoded else {
+                panic!("{update:?}: {decoded:?}");
+            };
+            let wanted = update.get("cursorId").and_then(Value::as_str).is_some_and(readable)
+                && matches!(update.get("capabilities"), None | Some(Value::Null | Value::Object(_)));
+            match decoded {
+                Update::Cursor(cursor) => {
+                    assert!(wanted, "{update:?}");
+                    assert!(readable(&cursor.id));
+                    cursors += 1;
+                    if let Some(anchor) = cursor.anchor {
+                        assert!(readable(&anchor.id));
+                        anchors += 1;
+                    }
+                }
+                Update::Ignored { .. } => assert!(!wanted, "{update:?}"),
+                other => panic!("{other:?}"),
+            }
+        }
+        assert!(cursors > 1000 && anchors > 0, "{cursors} cursors, {anchors} anchors");
     }
 }

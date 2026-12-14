@@ -1708,9 +1708,10 @@ impl Step<'_> {
             Update::Current { key, value } => return self.set_current(&key, value),
             // And the plans (`agents-plans`, decision 11).
             Update::Plan(change) => return self.plan_change(change),
-            update @ (Update::UserChunk(_)
+            update @ (Update::UserChunk { .. }
             | Update::AgentChunk { .. }
-            | Update::ThoughtChunk(_)
+            | Update::ThoughtChunk { .. }
+            | Update::Cursor(_)
             | Update::ToolCall(_)
             | Update::ToolChanged(_)
             | Update::SessionInfo(_)
@@ -1724,14 +1725,17 @@ impl Step<'_> {
             return;
         }
         match update {
-            Update::UserChunk(content) => {
+            // A chunk's `messageId` and the cursors are placed by
+            // `agents-air-session-management`'s task 3.1.
+            Update::UserChunk { content, .. } => {
                 // While a prompt Brindle sent runs, user-side text is the
                 // agent's; in a replay it is the person's (decision 1).
                 let kind = if self.relaying() { RunKind::Relayed } else { RunKind::User };
                 self.chunk(kind, None, content);
             }
-            Update::AgentChunk { content, phase } => self.chunk(RunKind::Agent, phase, content),
-            Update::ThoughtChunk(content) => self.chunk(RunKind::Thought, None, content),
+            Update::AgentChunk { content, phase, .. } => self.chunk(RunKind::Agent, phase, content),
+            Update::ThoughtChunk { content, .. } => self.chunk(RunKind::Thought, None, content),
+            Update::Cursor(_) => {}
             Update::ToolCall(call) => self.tool_call(call),
             Update::ToolChanged(change) => self.tool_change(change),
             Update::Compaction(form) => self.compaction(form),

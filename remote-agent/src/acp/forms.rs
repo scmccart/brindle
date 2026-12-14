@@ -14,7 +14,7 @@ use brindle_transcript::{
     SessionOption, SlashCommand, StopReason, ToolHint, ToolKind, ToolStatus,
 };
 
-use super::air::{AirRecord, CustomAnswer, Presentation};
+use super::air::{AgentAir, AirRecord, CustomAnswer, ListRow, Presentation};
 use super::envelope::Id;
 
 /// What an agent's error answer means to the core, whatever its version's
@@ -213,6 +213,14 @@ pub struct Initialized {
     /// `agents-clear-rename`, decision 3). A malformed capability reads as
     /// not offered.
     pub closes: bool,
+    /// What the agent declares of AIR's session management in the answer's
+    /// own `_meta` (OpenSpec change `agents-air-session-management`,
+    /// decision 2).
+    pub air: AgentAir,
+    /// Whether the agent forks a conversation
+    /// (`agentCapabilities.sessionCapabilities.fork`, the same decision).
+    /// Anything but an object reads as not offered.
+    pub forks: bool,
 }
 
 /// A page of the agent's conversations, as its answer to a list gave them,
@@ -227,7 +235,7 @@ pub struct Listing {
 }
 
 /// One listed conversation, as sent (not yet bounded or cleaned).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Listed {
     pub id: String,
     /// Its directory; the reducer keeps only the session's.
@@ -235,6 +243,9 @@ pub struct Listed {
     pub title: Option<String>,
     /// When it was last active, in the agent's text.
     pub updated: Option<String>,
+    /// What its AIR record says (`agents-air-session-management`, decision
+    /// 8); all unknown when it has none, or one that can't be read.
+    pub air: ListRow,
 }
 
 /// The agent's `agentInfo`.
@@ -363,16 +374,28 @@ pub struct SessionUpdate {
 /// What a `session/update` says, by its `sessionUpdate` kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Update {
-    /// `user_message_chunk`.
-    UserChunk(Content),
+    /// `user_message_chunk`, with its `messageId` when it has a readable
+    /// one (`agents-air-session-management`, decision 3), as the other two
+    /// chunks have.
+    UserChunk {
+        content: Content,
+        message: Option<String>,
+    },
     /// `agent_message_chunk`, with the phase its AIR record gave it, if
     /// one Brindle reads (OpenSpec change `agents-air-codex`, decision 2).
     AgentChunk {
         content: Content,
         phase: Option<MessagePhase>,
+        message: Option<String>,
     },
     /// `agent_thought_chunk`.
-    ThoughtChunk(Content),
+    ThoughtChunk {
+        content: Content,
+        message: Option<String>,
+    },
+    /// `cursor_update`, an ACP session cursor (`agents-air-session-management`,
+    /// decision 3).
+    Cursor(Cursor),
     /// `tool_call`: a new tool call.
     ToolCall(ToolCall),
     /// `tool_call_update`: the fields that arrived, in no assumed order.
@@ -415,6 +438,57 @@ pub enum Update {
     },
     /// Any other kind, known or not.
     Ignored { kind: String },
+}
+
+/// A `cursor_update` (ACP's session cursors RFD; OpenSpec change
+/// `agents-air-session-management`, decision 3): its id, its anchor, and
+/// what it allows. Its id is at most `MAX_CURSOR_ID` bytes with no control
+/// character; one that isn't makes the update unreadable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cursor {
+    pub id: String,
+    /// Where it sits; `None` when the update has none, which a cursor's
+    /// first update needs, or one that can't be placed (another type or
+    /// position, or no readable id).
+    pub anchor: Option<Anchor>,
+    /// Its capabilities: left out keeps the earlier ones, `null` clears
+    /// them, and an object replaces them.
+    pub uses: Patch<CursorUses>,
+}
+
+/// What a cursor's capabilities allow.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CursorUses {
+    pub fork: bool,
+    pub rewind: bool,
+}
+
+/// A cursor's anchor: the ACP entity it sits beside, by its id, and on
+/// which side.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Anchor {
+    pub kind: AnchorKind,
+    pub id: String,
+    pub position: Position,
+}
+
+/// The kinds of entity an anchor names: a `messageId` (the first four), a
+/// `toolCallId` or a `compactionId`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnchorKind {
+    UserMessage,
+    AgentMessage,
+    AgentThought,
+    SessionMessage,
+    ToolCall,
+    Compaction,
+}
+
+/// Which side of its entity a cursor sits on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Position {
+    Before,
+    After,
 }
 
 /// Which form a predicted prompt came in (`agents-air-extensions`,

@@ -309,6 +309,7 @@ mod tests {
                 cwd: sent["cwd"].as_str().unwrap().into(),
                 title: sent["title"].as_str().map(str::to_owned),
                 updated: sent["updatedAt"].as_str().map(str::to_owned),
+                ..Listed::default()
             })
             .collect();
         let listing = Listing { conversations, next: None, unreadable: 0 };
@@ -323,7 +324,7 @@ mod tests {
     }
 
     fn listed_in(id: &str, cwd: &str) -> Listed {
-        Listed { id: id.into(), cwd: cwd.into(), title: None, updated: None }
+        Listed { id: id.into(), cwd: cwd.into(), ..Listed::default() }
     }
 
     fn kept(cwds: &[&str], cwd: &str, style: PathStyle) -> Vec<String> {
@@ -486,13 +487,12 @@ mod tests {
                 id: format!("s{n}"),
                 cwd: "/w".into(),
                 title: Some(format!("t{n}")),
-                updated: None,
+                ..Listed::default()
             })
             .chain([Listed {
                 id: "x".repeat(MAX_LISTED_ID + 1),
                 cwd: "/w".into(),
-                title: None,
-                updated: None,
+                ..Listed::default()
             }])
             .collect();
         let listing = Listing {
@@ -515,7 +515,7 @@ mod tests {
                 id: "a".into(),
                 cwd: "/".into(),
                 title: Some("t".repeat(MAX_SESSION_TITLE * 2)),
-                updated: None,
+                ..Listed::default()
             }],
             ..Listing::default()
         };
