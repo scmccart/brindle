@@ -303,7 +303,7 @@ impl ChatModel {
 
     /// A splice for the last part of each user message in `entries`, whose
     /// footer holds its actions: the list measures them again, since the
-    /// footer's height follows whether it holds the `icon-sm` actions.
+    /// footer's height follows whether it holds the actions.
     pub fn actions_redraw(&self, entries: &[EntryId]) -> Vec<Splice> {
         self.blocks()
             .iter()

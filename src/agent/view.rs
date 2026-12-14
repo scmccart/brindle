@@ -2449,12 +2449,13 @@ fn block_element(
                 }
             });
         // Rewind and Fork (decision 10): Message's `MessageAction`s, a
-        // ghost `icon-sm` button with a tooltip each, no focus stops (G9:
-        // the palette actions are the keyboard path).
+        // ghost `icon-xs` button with a tooltip each, the copy button's size
+        // (the user's decision; ui/README.md's constraints), no focus stops
+        // (G9: the palette actions are the keyboard path).
         let rewind = actions.rewind.then(|| {
             Button::icon_only(id("rewind"), Icon::Undo2, REWIND_TO_HERE)
                 .variant(ButtonVariant::Ghost)
-                .size(ButtonSize::IconSm)
+                .size(ButtonSize::IconXs)
                 .tooltip_for(REWIND_TO_HERE, None)
                 .on_click(move |_, _, cx| {
                     let Some(view) = rewind_view.upgrade() else { return };
@@ -2466,7 +2467,7 @@ fn block_element(
         let fork = actions.fork.then(|| {
             Button::icon_only(id("fork"), Icon::GitFork, FORK_FROM_HERE)
                 .variant(ButtonVariant::Ghost)
-                .size(ButtonSize::IconSm)
+                .size(ButtonSize::IconXs)
                 .tooltip_for(FORK_FROM_HERE, None)
                 .on_click(move |_, _, cx| {
                     let Some(view) = fork_view.upgrade() else { return };

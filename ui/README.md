@@ -1297,10 +1297,9 @@ forces it), an *approved gap* (naming the change and gap id), or a
 
 *Constraints:*
 
-- **An agent message's copy button stays ghost `IconXs`** beside the
-  `IconSm` Rewind and Fork actions (AI Elements' `MessageAction` is
-  icon-sm): the user's decision, 2026-12-14
-  (`agents-air-session-management`).
+- **An agent message's footer actions are ghost `IconXs`** (copy, Rewind,
+  and Fork; AI Elements' `MessageAction` is icon-sm): the user's
+  decision, 2026-12-14 (`agents-air-session-management`).
 - **The scroll button is outline**, not ghost: it floats over the
   messages, which a ghost button's transparent face would show through.
   It takes no focus; the owner's keyboard path is `scroll_to_end`.
