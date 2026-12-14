@@ -3,10 +3,10 @@
 //! status.
 
 use crate::agent::shared::StatusFrom;
-use crate::agent::transcript::{AgentState, Slot, TurnState};
+use crate::agent::transcript::{Activity, AgentState, AgentTurn, Conversation, Slot, TurnState};
 
-use super::facts::Rows;
-use super::{Absorbed, ChatModel, Due, RequestId, SessionHandle, StartFailure, too_old_text};
+use super::change::SessionCopy;
+use super::{Absorbed, AgentTurnEnd, ChatModel, Due, RequestId, StartFailure, too_old_text};
 use super::ledger::{Sent, Taken};
 use super::queue::{CHOOSING, EXITED, LOGGING_IN, NEEDS_LOGIN};
 
@@ -40,6 +40,201 @@ pub enum Link {
 pub enum SessionLife {
     Open,
     Ended,
+}
+
+/// Whether the session's thread has handed the zone the running session
+/// (decision 2): until it has, nothing can be sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionHandle {
+    Starting,
+    Running,
+}
+
+/// The facts about the session most of the model's concerns read (OpenSpec
+/// change `agents-model-state-ownership`, decision 1): written only by
+/// [`ChatModel`], through the writers named for the event that changes
+/// them, and handed to a concern by reference.
+#[derive(Debug, Clone)]
+pub(super) struct Session {
+    phase: AgentPhase,
+    link: Link,
+    life: SessionLife,
+    /// Whether the session's thread handed over the running session
+    /// ([`ChatModel::session_running`]); a respawn starts it over.
+    handle: SessionHandle,
+    turn: TurnState,
+    activity: Activity,
+    slot: Slot,
+    /// The agent's conversation as the zone last knew it: the transcript's,
+    /// kept while a new session's transcript has none yet.
+    conversation: Option<Conversation>,
+    /// The agent's own name, from the last `Ready` that gave one: the
+    /// failure texts' (`agent_label`), never the title.
+    agent_name: Option<String>,
+    /// The agent's own turn, as the transcript last had it (OpenSpec change
+    /// `agents-form-elicitation`, decision 14).
+    agent_turn: AgentTurn,
+    /// How the agent's own turn last ended, until a turn starts again:
+    /// what the zone's status shows after it.
+    agent_turn_end: Option<AgentTurnEnd>,
+}
+
+/// What applying a [`SessionCopy`] moved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Moved {
+    /// The turn of Brindle's prompt changed.
+    pub turn: bool,
+}
+
+impl Session {
+    /// A zone's session before anything is folded.
+    pub(super) fn new() -> Self {
+        Self {
+            phase: AgentPhase::Connecting,
+            link: Link::Up,
+            life: SessionLife::Open,
+            handle: SessionHandle::Starting,
+            turn: TurnState::Idle,
+            activity: Activity::Idle,
+            slot: Slot::Empty,
+            conversation: None,
+            agent_name: None,
+            agent_turn: AgentTurn::Idle,
+            agent_turn_end: None,
+        }
+    }
+
+    pub(super) fn phase(&self) -> &AgentPhase {
+        &self.phase
+    }
+
+    pub(super) fn link(&self) -> Link {
+        self.link
+    }
+
+    pub(super) fn life(&self) -> SessionLife {
+        self.life
+    }
+
+    pub(super) fn handle(&self) -> SessionHandle {
+        self.handle
+    }
+
+    pub(super) fn turn(&self) -> &TurnState {
+        &self.turn
+    }
+
+    /// The transcript's activity, as copied (the zone's status reads
+    /// [`ChatModel::activity`]).
+    pub(super) fn activity(&self) -> Activity {
+        self.activity
+    }
+
+    pub(super) fn slot(&self) -> &Slot {
+        &self.slot
+    }
+
+    pub(super) fn conversation(&self) -> Option<&Conversation> {
+        self.conversation.as_ref()
+    }
+
+    pub(super) fn agent_name(&self) -> Option<&str> {
+        self.agent_name.as_deref()
+    }
+
+    pub(super) fn agent_turn(&self) -> AgentTurn {
+        self.agent_turn
+    }
+
+    pub(super) fn agent_turn_end(&self) -> Option<AgentTurnEnd> {
+        self.agent_turn_end
+    }
+
+    /// Whether a turn runs: Brindle's prompt's, or the agent's own
+    /// (OpenSpec change `agents-form-elicitation`, decision 14).
+    pub(super) fn turn_running(&self) -> bool {
+        super::running(&self.turn) || !matches!(self.agent_turn, AgentTurn::Idle)
+    }
+
+    /// Takes an absorb's copy of the session's values: the turns and the
+    /// activity; the agent's state, unless the phase is one no event moves
+    /// (an unstarted, lost or broken session); the agent's name from a
+    /// `Ready` that gives one; and the conversation, kept when the copy has
+    /// none.
+    pub(super) fn apply(&mut self, copy: SessionCopy) -> Moved {
+        let (turn, agent_turn, activity, agent, conversation) = copy.into_parts();
+        let moved = Moved { turn: turn != self.turn };
+        if moved.turn {
+            // A turn of Brindle's moved on: the agent's own turn's end no
+            // longer says what the zone shows.
+            self.agent_turn_end = None;
+        }
+        self.turn = turn;
+        self.agent_turn_end = match (self.agent_turn, agent_turn) {
+            (AgentTurn::Running, AgentTurn::Idle) => Some(AgentTurnEnd::Done),
+            (AgentTurn::Stopping, AgentTurn::Idle) => Some(AgentTurnEnd::Stopped),
+            (_, AgentTurn::Running | AgentTurn::Stopping) => None,
+            (AgentTurn::Idle, AgentTurn::Idle) => self.agent_turn_end,
+        };
+        self.agent_turn = agent_turn;
+        self.activity = activity;
+        match &self.phase {
+            AgentPhase::Connecting | AgentPhase::Live(_) => self.phase = AgentPhase::Live(agent),
+            AgentPhase::NotStarted(_) | AgentPhase::Lost { .. } | AgentPhase::Broken { .. } => {}
+        }
+        if let AgentPhase::Live(AgentState::Ready { name: Some(name), .. }) = &self.phase {
+            self.agent_name = Some(name.clone());
+        }
+        if let Some(conversation) = conversation {
+            self.conversation = Some(conversation);
+        }
+        moved
+    }
+
+    /// A life event moved the phase.
+    pub(super) fn set_phase(&mut self, phase: AgentPhase) {
+        self.phase = phase;
+    }
+
+    pub(super) fn set_link(&mut self, link: Link) {
+        self.link = link;
+    }
+
+    pub(super) fn set_life(&mut self, life: SessionLife) {
+        self.life = life;
+    }
+
+    pub(super) fn set_handle(&mut self, handle: SessionHandle) {
+        self.handle = handle;
+    }
+
+    pub(super) fn set_slot(&mut self, slot: Slot) {
+        self.slot = slot;
+    }
+
+    /// The conversation the zone knew is no longer its own.
+    pub(super) fn forget_conversation(&mut self) {
+        self.conversation = None;
+    }
+
+    /// A respawn: the new session connects, open, on a link that is up,
+    /// with no turn, an empty slot, and not yet handed over. The
+    /// conversation, the agent's name and its own turn are kept.
+    pub(super) fn start_over(&mut self) {
+        self.phase = AgentPhase::Connecting;
+        self.life = SessionLife::Open;
+        self.link = Link::Up;
+        self.turn = TurnState::Idle;
+        self.slot = Slot::Empty;
+        self.handle = SessionHandle::Starting;
+    }
+
+    /// Sets the turn alone, for a test that builds a phase and a turn the
+    /// events wouldn't.
+    #[cfg(test)]
+    pub(super) fn set_turn(&mut self, turn: TurnState) {
+        self.turn = turn;
+    }
 }
 
 /// What a zone that can't take prompts says above its input.
@@ -237,34 +432,34 @@ impl PromptStatus {
 impl ChatModel {
     /// The session's start failed.
     pub fn not_started(&mut self, failure: StartFailure) -> Absorbed {
-        let absorbed = self.life_event(|model| model.phase = AgentPhase::NotStarted(failure));
+        let absorbed = self.life_event(|model| model.session.set_phase(AgentPhase::NotStarted(failure)));
         self.nothing_will_replay(absorbed)
     }
 
     /// Nothing will replay the session now: a prompt whose answer was lost
     /// with the link can't be told taken or not.
     fn nothing_will_replay(&mut self, absorbed: Absorbed) -> Absorbed {
-        let replied = self.uncertain.take().map(|uncertain| self.settle_uncertain(uncertain, Some(Taken::CantTell)));
+        let replied = self.ledger.take_uncertain().map(|uncertain| self.settle_uncertain(uncertain, Some(Taken::CantTell)));
         Absorbed { replied, ..absorbed }
     }
 
     /// The session ended on its server (`EXIT`): the agent state shown
     /// stays the last folded.
     pub fn ended(&mut self) -> Absorbed {
-        self.life_event(|model| model.life = SessionLife::Ended)
+        self.life_event(|model| model.session.set_life(SessionLife::Ended))
     }
 
     /// The session can't be got back.
     pub fn lost(&mut self, reason: impl Into<String>) -> Absorbed {
         let reason = reason.into();
-        let absorbed = self.life_event(|model| model.phase = AgentPhase::Lost { reason });
+        let absorbed = self.life_event(|model| model.session.set_phase(AgentPhase::Lost { reason }));
         self.nothing_will_replay(absorbed)
     }
 
     /// Brindle can't follow the session any more.
     pub fn broken(&mut self, reason: impl Into<String>) -> Absorbed {
         let reason = reason.into();
-        let absorbed = self.life_event(|model| model.phase = AgentPhase::Broken { reason });
+        let absorbed = self.life_event(|model| model.session.set_phase(AgentPhase::Broken { reason }));
         self.nothing_will_replay(absorbed)
     }
 
@@ -272,16 +467,16 @@ impl ChatModel {
     /// zone says the agent is starting until the server's events say more,
     /// and shows the ended agent again if it is refused.
     pub fn restarting(&mut self, request: RequestId) -> Absorbed {
-        let was = match &self.phase {
+        let was = match self.session.phase() {
             AgentPhase::Live(state) => state.clone(),
             AgentPhase::Connecting | AgentPhase::NotStarted(_) | AgentPhase::Lost { .. } | AgentPhase::Broken { .. } => {
                 return Absorbed::default();
             }
         };
-        self.pending.insert(request, Sent::Restart { was });
+        self.ledger.sent(request, Sent::Restart { was });
         self.life_event(|model| {
             model.refusal = None;
-            model.phase = AgentPhase::Live(AgentState::starting());
+            model.session.set_phase(AgentPhase::Live(AgentState::starting()));
         })
     }
 
@@ -300,40 +495,28 @@ impl ChatModel {
         let mut splices = self.draw(Due::All);
         {
             let model = &mut *self;
-            model.phase = AgentPhase::Connecting;
-            model.life = SessionLife::Open;
-            model.link = Link::Up;
-            model.turn = TurnState::Idle;
-            model.slot = Slot::Empty;
-            model.pending.clear();
+            model.session.start_over();
+            model.ledger.forget();
             model.refusal = None;
-            model.handle = SessionHandle::Starting;
             model.early = super::prompt::Early::None;
-            model.uncertain = None;
-            // A new conversation reuses the old one's ids (decision 9).
-            model.toggled.clear();
-            model.steps_toggled.clear();
-            model.rows.clear();
             model.sheet = super::ZoneSheet::Closed;
-            model.fetched.clear();
             // A send in progress went with the old session's connection.
-            model.sending = None;
-            model.auto_open = None;
+            model.outbox.end_send();
         }
-        // The idle turn finishes the tool calls that ran, and the old
-        // conversation's thoughts, still shown, are drawn as the turn now
-        // says, as its rows are; the working row's splice comes last.
-        splices.extend(self.refresh_rows(Rows::All));
-        splices.extend(self.update_thoughts(true));
-        splices.extend(self.refresh_steps());
-        splices.extend(self.working());
+        // A new conversation reuses the old one's ids (decision 9): the
+        // list forgets its toggles and rows. The idle turn finishes the
+        // tool calls that ran, and the old conversation's thoughts, still
+        // shown, are drawn as the turn now says, as its rows are; the
+        // working row's splice comes last.
+        let (list, context) = self.list_in_context();
+        splices.extend(list.new_log(&context));
         self.finish(before, splices, StatusFrom::Unchanged)
     }
 
     /// What the prompt input's button is, and whether it takes prompts.
     pub fn prompt_status(&self) -> PromptStatus {
         let disabled = |why| PromptStatus::Disabled(why);
-        match &self.phase {
+        match self.session.phase() {
             AgentPhase::Connecting => PromptStatus::Starting,
             AgentPhase::NotStarted(_) => disabled(DisabledWhy::NotStarted),
             AgentPhase::Lost { .. } => disabled(DisabledWhy::Lost),
@@ -341,7 +524,7 @@ impl ChatModel {
             AgentPhase::Live(AgentState::Starting { .. }) => PromptStatus::Starting,
             AgentPhase::Live(AgentState::Choosing { .. }) => disabled(DisabledWhy::Choosing),
             AgentPhase::Live(AgentState::LoggingIn { .. }) => disabled(DisabledWhy::LoggingIn),
-            AgentPhase::Live(AgentState::LoginRequired { .. }) if self.terminal_login.is_some() => {
+            AgentPhase::Live(AgentState::LoginRequired { .. }) if self.login.terminal().is_some() => {
                 disabled(DisabledWhy::LoggingIn)
             }
             AgentPhase::Live(AgentState::LoginRequired { .. }) if self.logins_usable() => {
@@ -351,11 +534,11 @@ impl ChatModel {
             AgentPhase::Live(AgentState::Failed { .. }) => disabled(DisabledWhy::Failed),
             AgentPhase::Live(AgentState::Exited { .. }) => disabled(DisabledWhy::Exited),
             AgentPhase::Live(AgentState::Lost { .. }) => disabled(DisabledWhy::HolderLost),
-            AgentPhase::Live(AgentState::Ready { .. }) => match (self.life, self.link) {
+            AgentPhase::Live(AgentState::Ready { .. }) => match (self.session.life(), self.session.link()) {
                 (SessionLife::Ended, _) => disabled(DisabledWhy::Exited),
                 (SessionLife::Open, Link::Reconnecting) => disabled(DisabledWhy::Reconnecting),
                 // Ready, but the session isn't handed over yet (decision 2).
-                (SessionLife::Open, Link::Up) if self.handle == SessionHandle::Starting => PromptStatus::Starting,
+                (SessionLife::Open, Link::Up) if self.session.handle() == SessionHandle::Starting => PromptStatus::Starting,
                 (SessionLife::Open, Link::Up) if let Some((sent, total)) = self.sending() => {
                     PromptStatus::Sending { sent, total }
                 }
@@ -369,7 +552,7 @@ impl ChatModel {
     /// The alert for the zone's phase, if any ([`failure_text`]).
     pub fn alert(&self, command: &str, endpoint: &str) -> Option<Alert> {
         let agent = self.agent_label();
-        failure_text(&self.phase, self.life, Names { agent: &agent, command, endpoint }, self.logins_usable())
+        failure_text(self.session.phase(), self.session.life(), Names { agent: &agent, command, endpoint }, self.logins_usable())
     }
 }
 
@@ -380,6 +563,89 @@ mod tests {
     use super::super::harness::*;
     use super::super::*;
     use super::*;
+
+    fn copy(turn: TurnState, agent_turn: AgentTurn, agent: AgentState, conversation: Option<Conversation>) -> SessionCopy {
+        SessionCopy::new(turn, agent_turn, Activity::Idle, agent, conversation)
+    }
+
+    fn ready_named(name: Option<&str>) -> AgentState {
+        AgentState::Ready { name: name.map(str::to_string), version: None }
+    }
+
+    /// OpenSpec change `agents-model-state-ownership`, decision 1: `apply`
+    /// says when the turn of Brindle's prompt moved, and a moved turn ends
+    /// what the agent's own turn's end said.
+    #[test]
+    fn applying_a_session_copy_says_whether_the_turn_moved() {
+        let mut session = Session::new();
+        let moved = session.apply(copy(TurnState::Working, AgentTurn::Idle, ready_named(None), None));
+        assert_eq!(moved, Moved { turn: true });
+        assert_eq!(session.turn(), &TurnState::Working);
+        let moved = session.apply(copy(TurnState::Working, AgentTurn::Running, ready_named(None), None));
+        assert_eq!(moved, Moved { turn: false });
+        assert!(session.turn_running());
+        session.apply(copy(TurnState::Working, AgentTurn::Idle, ready_named(None), None));
+        assert_eq!(session.agent_turn_end(), Some(AgentTurnEnd::Done), "the agent's own turn ended");
+        let moved = session.apply(copy(TurnState::Idle, AgentTurn::Idle, ready_named(None), None));
+        assert_eq!(moved, Moved { turn: true });
+        assert_eq!(session.agent_turn_end(), None, "a turn of Brindle's moved on");
+        session.apply(copy(TurnState::Idle, AgentTurn::Stopping, ready_named(None), None));
+        session.apply(copy(TurnState::Idle, AgentTurn::Idle, ready_named(None), None));
+        assert_eq!(session.agent_turn_end(), Some(AgentTurnEnd::Stopped));
+        assert!(!session.turn_running());
+    }
+
+    /// Decision 1: a copy with no conversation (a new session's log before
+    /// its first) keeps the one the zone knew.
+    #[test]
+    fn a_copy_without_a_conversation_keeps_the_one_the_zone_knew() {
+        use crate::agent::transcript::Continuation;
+        let mut session = Session::new();
+        let known = Conversation { title: Some("Old".into()), ..conversation(Continuation::Resume) };
+        session.apply(copy(TurnState::Idle, AgentTurn::Idle, ready_named(None), Some(known.clone())));
+        session.apply(copy(TurnState::Idle, AgentTurn::Idle, AgentState::starting(), None));
+        assert_eq!(session.conversation(), Some(&known));
+        session.forget_conversation();
+        assert_eq!(session.conversation(), None);
+    }
+
+    /// Decision 1: the agent's name comes from a `Ready` that gives one and
+    /// is kept through a `Ready` without one and an exit.
+    #[test]
+    fn a_ready_with_a_name_names_the_agent_and_an_exit_keeps_it() {
+        let mut session = Session::new();
+        assert_eq!(session.agent_name(), None);
+        session.apply(copy(TurnState::Idle, AgentTurn::Idle, ready_named(Some("Fake Agent")), None));
+        assert_eq!(session.agent_name(), Some("Fake Agent"));
+        session.apply(copy(TurnState::Idle, AgentTurn::Idle, ready_named(None), None));
+        assert_eq!(session.agent_name(), Some("Fake Agent"), "a Ready with no name");
+        let exited = AgentState::Exited { code: Some(0), stderr: String::new() };
+        session.apply(copy(TurnState::Idle, AgentTurn::Idle, exited.clone(), None));
+        assert_eq!(session.phase(), &AgentPhase::Live(exited));
+        assert_eq!(session.agent_name(), Some("Fake Agent"));
+    }
+
+    /// Decision 1: an unstarted, lost or broken session's phase is the
+    /// zone's own, which no copy moves; a connecting or live one takes the
+    /// copy's agent.
+    #[test]
+    fn a_copy_leaves_a_lost_broken_or_unstarted_phase_alone() {
+        for phase in [
+            AgentPhase::NotStarted(StartFailure::NoServer("no helper".into())),
+            AgentPhase::Lost { reason: "gone".into() },
+            AgentPhase::Broken { reason: "x".into() },
+        ] {
+            let mut session = Session::new();
+            session.set_phase(phase.clone());
+            session.apply(copy(TurnState::Working, AgentTurn::Idle, ready_named(Some("Fake Agent")), None));
+            assert_eq!(session.phase(), &phase);
+            assert_eq!(session.turn(), &TurnState::Working, "{phase:?}: the turn still follows");
+            assert_eq!(session.agent_name(), None, "{phase:?}");
+        }
+        let mut session = Session::new();
+        session.apply(copy(TurnState::Idle, AgentTurn::Idle, AgentState::starting(), None));
+        assert_eq!(session.phase(), &AgentPhase::Live(AgentState::starting()), "connecting takes it");
+    }
 
     /// Decision 13: a version mismatch's `Failed`, then the session's exit,
     /// stays `Live(Failed)` and is never worded as an exit.

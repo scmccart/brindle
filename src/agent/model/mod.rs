@@ -9,43 +9,45 @@
 //! ([`First::Draft`]) and a refused send's text put back
 //! ([`Replied::SetDraft`]); nothing from the queue slot ever reaches it.
 
-use std::collections::{BTreeMap, BTreeSet};
 
 use crate::FirstPrompt;
 use crate::agent::commands::Completion;
 use crate::agent::login::AgentCommand;
-use crate::agent::markdown::Part;
 use crate::agent::shared::StatusFrom;
-use crate::agent::transcript::{
-    Activity, AgentState, AgentTurn, Conversation, Entry, EntryId, SessionOption, Slot, SlashCommand, TurnState, Window,
-};
+use crate::agent::transcript::{AgentState, Entry, EntryId, SessionOption, SlashCommand, TurnState};
 use brindle_term_core::status::State;
 
 use attention::AgentNotice;
-use blocks::Rich;
-use change::Undrawn;
+use list::ChatList;
+use list::blocks;
 use choosing::Choosing;
-use facts::{Facts, Rows};
+use list::facts::Rows;
 #[cfg(test)]
 use crate::agent::transcript::Transcript;
 #[cfg(test)]
-use blocks::render_entry;
-use ledger::Uncertain;
+use list::blocks::render_entry;
+use ledger::Ledger;
+use login::Login;
 use notices::Details;
-use paging::Paging;
+use paging::Pages;
+use phase::Session;
+// The tests name these through `super::*`, as they did while the model
+// held the session's facts itself.
+#[cfg(test)]
+use crate::agent::transcript::{Activity, AgentTurn, Conversation, Slot, Window};
+#[cfg(test)]
 use phase::SessionLife;
 use prompt::Early;
 
 mod attach;
 mod attention;
-mod blocks;
 mod change;
 mod choosing;
 mod dump;
-mod facts;
 mod failure;
 mod ledger;
 mod limits;
+mod list;
 mod login;
 mod notices;
 mod mention;
@@ -59,7 +61,6 @@ mod question;
 mod recovery;
 mod sheet;
 mod startup;
-mod steps;
 mod suggestion;
 mod usage;
 #[cfg(test)]
@@ -74,20 +75,20 @@ pub use attention::WorkingRow;
 #[cfg(test)]
 pub use attention::{PROMPT_PLACEHOLDER, QUESTION_PLACEHOLDER, QUEUED_UNTIL_ANSWERED};
 pub use sheet::{Direction, ZoneSheet};
-pub use blocks::{Block, BlockBody, CompactionTone, Inset, ShownPart, Splice, TailItem, ToolSheet, line_summary};
-pub use steps::SummaryTone;
+pub use list::blocks::{Block, BlockBody, CompactionTone, Inset, ShownPart, Splice, TailItem, ToolSheet, line_summary};
+pub use list::steps::SummaryTone;
 pub use failure::{ShownAction, ZoneNow, shown_actions};
 pub use suggestion::{shown_suggestion, suggestion_label};
-pub use change::Due;
+pub use list::change::Due;
 #[cfg(test)]
-pub(crate) use change::RENDER_PROBE;
+pub(crate) use list::change::RENDER_PROBE;
 pub use choosing::{Choose, LaunchChoice, Leaving, ListDone, ListFor, ListerState, OnChoosing, ZoneChoice};
 pub use crate::server::agent::{LINK_DOWN, NotSent, ReplyError, StartFailure, too_old_text};
 pub use ledger::{Replied, Sent};
 pub use login::{AfterLogin, CancelLogin, LoginChoice, LoginRow, LoginZoneEnd, MethodChoice, kept_login_choice};
 pub use options::KeyOutcome;
 pub use paging::{Earlier, Fetch};
-pub use phase::{AgentPhase, Link, PromptStatus};
+pub use phase::{AgentPhase, Link, PromptStatus, SessionHandle};
 pub use plan::{PlanParts, Plans, left_out, plan_status};
 pub use prompt::{First, Submit};
 pub use startup::{PendingOption, Start, StepRow, StepState};
@@ -116,14 +117,6 @@ pub type RequestId = u64;
 /// line break, so a long pasted prompt lays out in pieces. Agent messages
 /// are cut at their top-level Markdown blocks instead.
 pub const BLOCK_LIMIT: usize = 4 * 1024;
-
-/// Whether the session's thread has handed the zone the running session
-/// (decision 2): until it has, nothing can be sent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SessionHandle {
-    Starting,
-    Running,
-}
 
 /// What a change to the model asks of the view.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -195,46 +188,13 @@ pub struct ChatModel {
     /// The profile's name, the title until the agent names the
     /// conversation.
     profile: String,
-    /// The agent's own name, from the last `Ready` that gave one: the
-    /// failure texts' (`agent_label`), never the title.
-    agent_name: Option<String>,
-    phase: AgentPhase,
-    link: Link,
-    life: SessionLife,
-    turn: TurnState,
-    activity: Activity,
-    slot: Slot,
+    /// The session's facts the concerns read, which only the model writes
+    /// (OpenSpec change `agents-model-state-ownership`, decision 1).
+    session: Session,
     queue: QueueRow,
-    /// The zone's copy of the kept entries, in id order.
-    entries: Vec<(EntryId, Entry)>,
-    /// The rendered parts of the agent messages and thoughts in `entries`
-    /// (`types R10`): refreshed when one is appended to or replaced,
-    /// rebuilt on a reset, dropped with a trimmed entry.
-    rendered: BTreeMap<EntryId, Vec<Part>>,
-    /// The renderer panicked once (logged once).
-    render_failed: bool,
-    /// How much the zone rendered, logged when it is left.
-    stats: RenderStats,
-    blocks: Vec<Block>,
-    /// Thoughts the user opened or closed.
-    toggled: BTreeMap<EntryId, bool>,
-    /// The thought drawn open on its own: the latest entry while a turn
-    /// runs.
-    auto_open: Option<EntryId>,
-    /// How each step of a grouped run is drawn (OpenSpec change
-    /// `agents-tool-steps`, decision 2), as its blocks are now.
-    steps: BTreeMap<EntryId, blocks::StepDraw>,
-    /// Each grouped run's key, whether it is open and its summary's
-    /// title, for the dump.
-    step_heads: BTreeMap<EntryId, (bool, gpui::SharedString)>,
-    /// The newest grouped run is live: its summary stands for the working
-    /// row (decision 3).
-    steps_live: bool,
-    /// The commentary messages drawn as steps (OpenSpec change
-    /// `agents-air-codex`, decision 4), as their blocks are now.
-    commentary_steps: BTreeSet<EntryId>,
-    /// Step groups the user opened or closed, by key.
-    steps_toggled: BTreeMap<EntryId, bool>,
+    /// The conversation's list, which alone writes the entries and what
+    /// is kept for them (decision 3).
+    list: ChatList,
     /// A prompt held or handed while the agent starts
     /// (`agents-fast-start`, decision 6).
     early: Early,
@@ -244,15 +204,9 @@ pub struct ChatModel {
     /// The profile's starting options, shown pending until the agent's own
     /// options arrive (decision 9).
     starting_options: Vec<PendingOption>,
-    /// The requests on their way, by id: the only record of a fetch in
-    /// flight ([`Self::earlier`]).
-    pending: BTreeMap<RequestId, Sent>,
-    /// Whether the session's thread handed over the running session
-    /// ([`Self::session_running`]); a respawn starts it over.
-    handle: SessionHandle,
-    /// A prompt whose answer was lost with the link, until the reconnect's
-    /// replay settles it.
-    uncertain: Option<Uncertain>,
+    /// The requests on their way and a prompt whose answer was lost with
+    /// the link (decision 2).
+    ledger: Ledger,
     refusal: Option<String>,
     /// The user typed after a `done` or `error` arrived.
     seen: bool,
@@ -261,41 +215,18 @@ pub struct ChatModel {
     /// The endpoint's note, shown below a restore's: the agent got the SSH
     /// session's environment because the login shell's wasn't read.
     endpoint_note: Option<String>,
-    /// The agent's conversation as the zone last knew it: the transcript's,
-    /// kept while a new session's transcript has none yet.
-    conversation: Option<Conversation>,
-    /// The agent profile's command, which a terminal login runs again.
-    command: AgentCommand,
+    /// The agent profile's command, the note beside the login row and a
+    /// terminal login running beside the zone (decision 2).
+    login: Login,
     /// Where the session was started, as its host spells it, for the dump.
     directory: Option<String>,
-    /// What the zone says beside the login row: a refused `AGENT_LOGIN`,
-    /// or how a terminal login's program ended.
-    login_note: Option<String>,
-    /// A terminal login running in the zone beside: its method's id and
-    /// name.
-    terminal_login: Option<(String, String)>,
-    /// The transcript's window: the zone holds the entries from its
-    /// `from` on.
-    window: Option<Window>,
-    /// The entries before the window, as last read from it.
-    paging: Paging,
+    /// The transcript's window and the entries before it.
+    pages: Pages,
     /// Which notices are drawn (`[agent] transcript`), and the zone's own
     /// choice about the ones that setting hides (OpenSpec change
     /// `agents-transcript-verbosity`).
     transcript: crate::config::Transcript,
     details: Details,
-    /// The rendered Markdown of tool calls' text items, by entry and item;
-    /// the source stays in the entry (OpenSpec change `agents-absorb-cost`,
-    /// decision 8).
-    texts: BTreeMap<(EntryId, usize), Rich>,
-    /// The latest user message, the pending permissions and the tool calls
-    /// still running, kept as copies are applied (decision 7).
-    facts: Facts,
-    /// What the updates since the last draw changed (decision 4).
-    undrawn: Undrawn,
-    /// What the list holds after the blocks (the working row or the startup
-    /// steps), as the last draw left it.
-    drawn_tail: Vec<TailItem>,
     /// What the zone knows of choosing (OpenSpec change
     /// `agents-session-list`).
     choosing: Choosing,
@@ -317,19 +248,8 @@ pub struct ChatModel {
     /// The `@` word's file searches and their answer (OpenSpec change
     /// `agents-file-mentions`).
     mentions: mention::Mentions,
-    /// The attachments the next prompt takes (OpenSpec change
-    /// `agents-prompt-context`, decision 7).
-    attached: Vec<Attached>,
-    /// The last [`DraftKey`] given.
-    next_draft: u64,
-    /// The send in progress (OpenSpec change `agents-prompt-images`,
-    /// decision 6): its uploads go one at a time before the prompt.
-    sending: Option<attach::Sending>,
-    /// The user entries' kept-attachment rows not closed, by entry and
-    /// attachment (decision 9): only an open row holds its bytes.
-    rows: BTreeMap<(EntryId, usize), AttachedState>,
-    /// The bytes of each row still loading, as its pieces arrive.
-    fetched: BTreeMap<(EntryId, usize), Vec<u8>>,
+    /// The next prompt's attachments and the send in progress (decision 2).
+    outbox: attach::Outbox,
     /// The zone's one sheet (OpenSpec change `agents-ui-reference-gaps`):
     /// an attachment's open row is its `Attachment`.
     sheet: ZoneSheet,
@@ -343,23 +263,9 @@ pub struct ChatModel {
     /// change `agents-air-extensions`, decision 8).
     suggestion: Option<String>,
     suggestions: crate::config::Suggestions,
-    /// Each waiting question's draft, by entry (OpenSpec change
-    /// `agents-form-elicitation`, decision 9): made when the question is
-    /// seen waiting, dropped when it gets its outcome.
-    drafts: BTreeMap<EntryId, QuestionDraft>,
-    /// Each waiting question's option previews rendered, by entry, then by
-    /// field key and option value (decision 10): rendered once with its
-    /// draft, so the card draws them without rendering.
-    previews: BTreeMap<EntryId, BTreeMap<(String, String), blocks::Rich>>,
-    /// Why the server refused a waiting question's last reply, by entry
-    /// (decision 11): shown beside its card's buttons until the next press
-    /// sends again, dropped with its draft.
-    reply_refusals: BTreeMap<EntryId, String>,
-    /// The agent's own turn, as the transcript last had it (decision 14).
-    agent_turn: AgentTurn,
-    /// How the agent's own turn last ended, until a turn starts again:
-    /// what the zone's status shows after it.
-    agent_turn_end: Option<AgentTurnEnd>,
+    /// The waiting questions' drafts, previews and refusals (OpenSpec
+    /// change `agents-form-elicitation`; decision 2).
+    questions: question::Questions,
 }
 
 /// How the agent's own turn ended (OpenSpec change
@@ -383,7 +289,7 @@ impl ChatModel {
     /// Whether a turn runs: Brindle's prompt's, or the agent's own
     /// (OpenSpec change `agents-form-elicitation`, decision 14).
     pub(super) fn turn_running(&self) -> bool {
-        running(&self.turn) || !matches!(self.agent_turn, AgentTurn::Idle)
+        self.session.turn_running()
     }
 
     /// A zone of `profile`'s agent, with a launch's `first` prompt (only a
@@ -391,49 +297,22 @@ impl ChatModel {
     pub fn new(profile: impl Into<String>, first: Option<FirstPrompt>) -> Self {
         Self {
             profile: profile.into(),
-            agent_name: None,
-            phase: AgentPhase::Connecting,
-            link: Link::Up,
-            life: SessionLife::Open,
-            turn: TurnState::Idle,
-            activity: Activity::Idle,
-            slot: Slot::Empty,
+            session: Session::new(),
             queue: QueueRow::None,
-            entries: Vec::new(),
-            rendered: BTreeMap::new(),
-            render_failed: false,
-            stats: RenderStats::default(),
-            blocks: Vec::new(),
-            toggled: BTreeMap::new(),
-            auto_open: None,
-            steps: BTreeMap::new(),
-            step_heads: BTreeMap::new(),
-            steps_live: false,
-            commentary_steps: BTreeSet::new(),
-            steps_toggled: BTreeMap::new(),
+            list: ChatList::default(),
             early: first.map_or(Early::None, Early::Launch),
             start: None,
             starting_options: Vec::new(),
-            pending: BTreeMap::new(),
-            handle: SessionHandle::Starting,
-            uncertain: None,
+            ledger: Ledger::default(),
             refusal: None,
             seen: false,
             note: None,
             endpoint_note: None,
-            conversation: None,
-            command: AgentCommand::default(),
+            login: Login::default(),
             directory: None,
-            login_note: None,
-            terminal_login: None,
-            window: None,
-            paging: Paging::None,
+            pages: Pages::default(),
             transcript: crate::config::Transcript::Normal,
             details: Details::AsSetting,
-            texts: BTreeMap::new(),
-            facts: Facts::default(),
-            undrawn: Undrawn::default(),
-            drawn_tail: Vec::new(),
             choosing: Choosing::default(),
             commands: Vec::new(),
             options: Vec::new(),
@@ -442,28 +321,20 @@ impl ChatModel {
             completion: None,
             dismissed: false,
             mentions: mention::Mentions::default(),
-            attached: Vec::new(),
-            next_draft: 0,
-            sending: None,
-            rows: BTreeMap::new(),
-            fetched: BTreeMap::new(),
+            outbox: attach::Outbox::default(),
             sheet: ZoneSheet::Closed,
             suggestion: None,
             suggestions: crate::config::Suggestions::On,
             clears: false,
             clear: options::ClearProgress::None,
-            drafts: BTreeMap::new(),
-            previews: BTreeMap::new(),
-            reply_refusals: BTreeMap::new(),
-            agent_turn: AgentTurn::Idle,
-            agent_turn_end: None,
+            questions: question::Questions::default(),
         }
     }
 
     /// The predicted next prompt its button shows now
     /// ([`shown_suggestion`]), whole.
     pub fn suggestion(&self) -> Option<&str> {
-        shown_suggestion(&self.turn, &self.phase, &self.queue, self.suggestions, self.suggestion.as_deref())
+        shown_suggestion(self.session.turn(), self.session.phase(), &self.queue, self.suggestions, self.suggestion.as_deref())
     }
 
     /// `[agent] prompt_suggestions` from a config load: `true` when it
@@ -482,25 +353,25 @@ impl ChatModel {
 
     /// What the failure alerts' actions read of the zone now.
     pub(super) fn zone_now(&self) -> ZoneNow {
-        ZoneNow { running: self.turn_running(), ready: suggestion::agent_ready(&self.phase) }
+        self.list_context().zone()
     }
 
     /// The buttons failure entry `entry`'s alert shows now
     /// ([`shown_actions`]).
     pub fn failure_actions(&self, entry: EntryId) -> Vec<ShownAction> {
-        shown_actions(entry, &self.entries, self.zone_now())
+        shown_actions(entry, self.list.entries(), self.zone_now())
     }
 
     /// The failure alerts' buttons the zone's keyboard path holds now, in
     /// the conversation's order: only the newest failure offers any.
     pub fn failure_stops(&self) -> Vec<(EntryId, ShownAction)> {
-        let Some(&newest) = self.facts.failures.last() else { return Vec::new() };
+        let Some(&newest) = self.list.facts().failures.last() else { return Vec::new() };
         self.failure_actions(newest).into_iter().map(|action| (newest, action)).collect()
     }
 
     /// The agent profile's command, as the session was started with it.
     pub fn set_command(&mut self, command: AgentCommand) {
-        self.command = command;
+        self.login.set_command(command);
     }
 
     /// Where the session was started (OpenSpec change
@@ -525,28 +396,24 @@ impl ChatModel {
     }
 
     pub fn phase(&self) -> &AgentPhase {
-        &self.phase
+        self.session.phase()
     }
 
     /// The link, which only tests read: the entity's replay end goes through
     /// [`replay_ended`](Self::replay_ended).
     #[cfg(test)]
     pub fn link(&self) -> Link {
-        self.link
+        self.session.link()
     }
 
     #[cfg(test)]
     pub fn life(&self) -> SessionLife {
-        self.life
+        self.session.life()
     }
 
     #[cfg(test)]
     pub fn turn(&self) -> &TurnState {
-        &self.turn
-    }
-
-    pub fn blocks(&self) -> &[Block] {
-        &self.blocks
+        self.session.turn()
     }
 
     pub fn queue(&self) -> &QueueRow {
@@ -580,8 +447,8 @@ impl ChatModel {
     /// 5): the title the agent gave the conversation the zone last knew,
     /// else the profile's name. The agent's own name never titles it.
     pub fn title(&self) -> String {
-        self.conversation
-            .as_ref()
+        self.session
+            .conversation()
             .and_then(|conversation| conversation.title.clone())
             .unwrap_or_else(|| self.profile.clone())
     }
@@ -591,7 +458,7 @@ impl ChatModel {
     /// only while the agent is ready, when its conversation takes a title,
     /// and when `title` isn't the conversation's already.
     pub fn retitle(&self, title: &str) -> bool {
-        let ready = match &self.phase {
+        let ready = match self.session.phase() {
             AgentPhase::Live(AgentState::Ready { .. }) => true,
             AgentPhase::Live(
                 AgentState::Starting { .. }
@@ -607,7 +474,7 @@ impl ChatModel {
             | AgentPhase::Lost { .. }
             | AgentPhase::Broken { .. } => false,
         };
-        let Some(conversation) = self.conversation.as_ref().filter(|_| ready) else { return false };
+        let Some(conversation) = self.session.conversation().filter(|_| ready) else { return false };
         conversation.retitle && !title.trim().is_empty() && conversation.title.as_deref() != Some(title)
     }
 
@@ -615,12 +482,7 @@ impl ChatModel {
     /// last `Ready` that gave one (kept after it exits or fails), else the
     /// profile's.
     pub fn agent_label(&self) -> String {
-        self.agent_name.clone().unwrap_or_else(|| self.profile.clone())
-    }
-
-    /// How much the zone has rendered so far.
-    pub fn render_stats(&self) -> RenderStats {
-        self.stats
+        self.session.agent_name().map_or_else(|| self.profile.clone(), str::to_string)
     }
 
     fn before(&self) -> Before {
@@ -634,18 +496,18 @@ impl ChatModel {
         // A search sent before is an earlier session's, whose answer may
         // never come (OpenSpec change `agents-file-mentions`).
         self.mentions.new_session();
-        self.life_event(|model| model.handle = SessionHandle::Running)
+        self.life_event(|model| model.session.set_handle(SessionHandle::Running))
     }
 
     /// The link to the endpoint went down or came back.
     pub fn set_link(&mut self, link: Link) -> Absorbed {
-        self.life_event(|model| model.link = link)
+        self.life_event(|model| model.session.set_link(link))
     }
 
     /// A replay ended: it ends a reconnect, bringing the link back up; a
     /// replay on a link already up (an attach's) changes nothing.
     pub fn replay_ended(&mut self) -> Option<Absorbed> {
-        match self.link {
+        match self.session.link() {
             Link::Reconnecting => Some(self.set_link(Link::Up)),
             Link::Up => None,
         }
@@ -657,13 +519,8 @@ impl ChatModel {
         let before = self.before();
         let mut splices = self.draw(Due::All);
         change(self);
-        // A tool row's state can follow the phase and the session's life.
-        splices.extend(self.refresh_rows(Rows::All));
-        // So can a failure alert's actions (`agents-air-extensions`).
-        splices.extend(self.refresh_failures());
-        // The newest step group follows the turn (`agents-tool-steps`).
-        splices.extend(self.refresh_steps());
-        splices.extend(self.working());
+        let (list, context) = self.list_in_context();
+        splices.extend(list.after_life_event(Rows::All, &context));
         self.finish(before, splices, StatusFrom::Unchanged)
     }
 
@@ -673,7 +530,7 @@ impl ChatModel {
     /// launch's choice.
     fn finish(&mut self, before: Before, splices: Vec<Splice>, status_from: StatusFrom) -> Absorbed {
         let replayed = status_from == StatusFrom::Replay;
-        let running = self.handle == SessionHandle::Running;
+        let running = self.session.handle() == SessionHandle::Running;
         // Before the queue row, which shows a launch's prompt only while it
         // is held.
         let first = self.settle_early(status_from);
@@ -685,29 +542,15 @@ impl ChatModel {
         // The note beside the login row goes with it; a terminal login
         // whose agent moved on (it exited, the session ended) is forgotten.
         if !self.needs_login() {
-            self.login_note = None;
-            self.terminal_login = None;
+            self.login.forget();
         }
         let status = self.shown_status();
         let changed = status != before.status;
         // The working row's splice comes with the draw (`ChatModel::working`,
         // OpenSpec change `agents-absorb-cost` decision 4).
-        // A conversation started: the session is an ordinary one now.
-        if matches!(self.phase, AgentPhase::Live(AgentState::Ready { .. })) {
-            self.choosing.started = false;
-            self.choosing.note = None;
-        }
-        let choosing = match self.choosing.launch {
-            // A launch's list waits for the session too (decision 2).
-            Some(launch) if self.is_choosing() && !replayed && running => {
-                self.choosing.launch = None;
-                Some(match launch {
-                    LaunchChoice::Last => OnChoosing::ListLatest,
-                    LaunchChoice::List => OnChoosing::OpenList,
-                })
-            }
-            Some(_) | None => None,
-        };
+        // A conversation started: the session is an ordinary one now; a
+        // launch's list waits for the session too (decision 2).
+        let choosing = self.choosing.take_launch(&self.session, replayed, running);
         Absorbed {
             choosing,
             splices,
@@ -928,7 +771,7 @@ mod tests {
             added(3, tool),
         ]);
         assert_eq!(row(&zone.model, 3), (RowState::Closed, 1));
-        let held = zone.model.held_text();
+        let held = zone.model.list.held_text();
         assert_eq!(held.entries, 2048 + 10 * 1024 + 4096, "{held:?}");
         // The tool text is held once beside its entry, and once rendered:
         // the renders' cache and the drawn part keep no source (their types

@@ -36,7 +36,7 @@ pub enum Ask {
 /// What the turn is doing, for the newest run: over, working (or waiting
 /// on a permission), or stopping.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Live {
+pub(in crate::agent::model) enum Live {
     Over,
     Working,
     Stopping,
@@ -232,7 +232,7 @@ pub enum SummaryTone {
 /// an answer` when its newest pending ask is a question); once over `Took N
 /// steps`, `, M failed` after it when M of its tool calls failed, with its
 /// file changes' `+a −r` as the description when there are any.
-pub(super) fn summary(state: RunState) -> (String, Option<String>, SummaryTone) {
+pub(in crate::agent::model) fn summary(state: RunState) -> (String, Option<String>, SummaryTone) {
     match state {
         RunState::Live => ("Working\u{2026}".into(), None, SummaryTone::Running),
         RunState::Stopping => ("Stopping\u{2026}".into(), None, SummaryTone::Running),

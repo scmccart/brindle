@@ -135,9 +135,12 @@ impl ChatModel {
     /// launch's `-p` prompt the client holds, as waiting (OpenSpec change
     /// `agents-fast-start`, decision 6).
     pub(super) fn queue_now(&self) -> QueueRow {
-        match (&self.slot, self.early.launch_text()) {
+        let session = &self.session;
+        match (session.slot(), self.early.launch_text()) {
             (Slot::Empty, Some(text)) => QueueRow::Waiting { text: text.to_string().into(), attachments: 0 },
-            (Slot::Empty | Slot::Waiting { .. } | Slot::Held { .. }, _) => queue_row(&self.slot, &self.phase, self.life),
+            (Slot::Empty | Slot::Waiting { .. } | Slot::Held { .. }, _) => {
+                queue_row(session.slot(), session.phase(), session.life())
+            }
         }
     }
 }
@@ -157,24 +160,27 @@ pub enum Unqueue {
 impl ChatModel {
     /// Whether anything can be sent to the session now.
     pub(super) fn can_send(&self) -> bool {
-        let live = match &self.phase {
+        let session = &self.session;
+        let live = match session.phase() {
             AgentPhase::Live(_) => true,
             AgentPhase::Connecting | AgentPhase::NotStarted(_) | AgentPhase::Lost { .. } | AgentPhase::Broken { .. } => false,
         };
-        live && self.life == SessionLife::Open && self.link == Link::Up && self.handle == SessionHandle::Running
+        live && session.life() == SessionLife::Open
+            && session.link() == Link::Up
+            && session.handle() == SessionHandle::Running
     }
 
     /// The queue row's remove, or a held prompt's discard
     /// (`agent_unqueue`). After the session ended or was lost the row is
     /// only cleared here.
     pub fn unqueue(&mut self) -> Unqueue {
-        match &self.slot {
+        match self.session.slot() {
             Slot::Empty => return Unqueue::Nothing,
             Slot::Waiting { .. } | Slot::Held { .. } => {}
         }
-        let gone = self.life == SessionLife::Ended || matches!(self.phase, AgentPhase::Lost { .. });
+        let gone = self.session.life() == SessionLife::Ended || matches!(self.session.phase(), AgentPhase::Lost { .. });
         if gone {
-            self.slot = Slot::Empty;
+            self.session.set_slot(Slot::Empty);
             self.queue = QueueRow::None;
             Unqueue::Cleared
         } else if self.can_send() {
@@ -194,11 +200,11 @@ impl ChatModel {
     /// stopping already (OpenSpec change `agents-form-elicitation`,
     /// decision 14).
     pub fn cancel(&self) -> bool {
-        let turn = match &self.turn {
+        let turn = match self.session.turn() {
             TurnState::Working | TurnState::Blocked => true,
             TurnState::Idle | TurnState::Cancelling | TurnState::Ended { .. } | TurnState::Failed { .. } => false,
         };
-        let agent_turn = match self.agent_turn {
+        let agent_turn = match self.session.agent_turn() {
             AgentTurn::Running => true,
             AgentTurn::Idle | AgentTurn::Stopping => false,
         };
@@ -207,7 +213,7 @@ impl ChatModel {
 
     /// `copy_queued_prompt`: the slot's text, waiting or held.
     pub fn queued_text(&self) -> Option<&str> {
-        match &self.slot {
+        match self.session.slot() {
             Slot::Empty => None,
             Slot::Waiting { text, .. } | Slot::Held { text, .. } => Some(text),
         }

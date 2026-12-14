@@ -12,7 +12,7 @@ use brindle_term_core::status::State;
 
 use super::{AgentTurnEnd, ChatModel, running};
 use super::blocks::{PermissionButton, buttons};
-use super::phase::{AgentPhase, Link, SessionLife};
+use super::phase::{AgentPhase, Link, Session, SessionLife};
 use super::queue::stop_word;
 
 /// The prompt input's placeholder.
@@ -140,7 +140,7 @@ impl ChatModel {
     /// phase is live; none outside it; a `done` or `error` the user has
     /// seen by typing is dropped until the activity changes.
     pub fn shown_status(&self) -> Option<State> {
-        match &self.phase {
+        match self.session.phase() {
             AgentPhase::Live(_) => {}
             AgentPhase::Connecting | AgentPhase::NotStarted(_) | AgentPhase::Lost { .. } | AgentPhase::Broken { .. } => {
                 return None;
@@ -171,41 +171,50 @@ impl ChatModel {
     /// decision 4: a running call shimmers on its line); `Stopping…` while a cancel is on
     /// its way; none while it waits on a permission or once it is over.
     pub fn working_row(&self) -> Option<WorkingRow> {
-        match (&self.phase, self.life) {
-            (AgentPhase::Live(AgentState::Ready { .. }), SessionLife::Open) => {}
-            (
-                AgentPhase::Live(
-                    AgentState::Starting { .. }
-                    | AgentState::LoginRequired { .. }
-                    | AgentState::LoggingIn { .. }
-                    | AgentState::Failed { .. }
-                    | AgentState::Exited { .. }
-                    | AgentState::Lost { .. }
-                    | AgentState::Choosing { .. },
-                )
-                | AgentPhase::Connecting
-                | AgentPhase::NotStarted(_)
-                | AgentPhase::Lost { .. }
-                | AgentPhase::Broken { .. },
-                _,
-            )
-            | (AgentPhase::Live(AgentState::Ready { .. }), SessionLife::Ended) => return None,
-        }
-        match &self.turn {
-            TurnState::Working => return Some(WorkingRow::Working),
-            TurnState::Cancelling => return Some(WorkingRow::Stopping),
-            TurnState::Blocked | TurnState::Idle | TurnState::Ended { .. } | TurnState::Failed { .. } => {}
-        }
-        // The agent's own turn (`agents-form-elicitation`, decision 14):
-        // none while anything waits on the person, and none while a turn of
-        // Brindle's waits on one.
-        let waits = self.facts.asks() > 0 || matches!(self.turn, TurnState::Blocked);
-        match self.agent_turn {
-            AgentTurn::Running if !waits => Some(WorkingRow::Agent { profile: self.profile.clone().into() }),
-            AgentTurn::Stopping => Some(WorkingRow::Stopping),
-            AgentTurn::Running | AgentTurn::Idle => None,
-        }
+        working_row(&self.session, &self.profile, self.list.facts().asks())
     }
+}
+
+/// [`ChatModel::working_row`] of `session`, for the agent of `profile`,
+/// with `asks` requests and questions waiting on the person.
+pub(super) fn working_row(session: &Session, profile: &str, asks: usize) -> Option<WorkingRow> {
+    match (session.phase(), session.life()) {
+        (AgentPhase::Live(AgentState::Ready { .. }), SessionLife::Open) => {}
+        (
+            AgentPhase::Live(
+                AgentState::Starting { .. }
+                | AgentState::LoginRequired { .. }
+                | AgentState::LoggingIn { .. }
+                | AgentState::Failed { .. }
+                | AgentState::Exited { .. }
+                | AgentState::Lost { .. }
+                | AgentState::Choosing { .. },
+            )
+            | AgentPhase::Connecting
+            | AgentPhase::NotStarted(_)
+            | AgentPhase::Lost { .. }
+            | AgentPhase::Broken { .. },
+            _,
+        )
+        | (AgentPhase::Live(AgentState::Ready { .. }), SessionLife::Ended) => return None,
+    }
+    match session.turn() {
+        TurnState::Working => return Some(WorkingRow::Working),
+        TurnState::Cancelling => return Some(WorkingRow::Stopping),
+        TurnState::Blocked | TurnState::Idle | TurnState::Ended { .. } | TurnState::Failed { .. } => {}
+    }
+    // The agent's own turn (`agents-form-elicitation`, decision 14): none
+    // while anything waits on the person, and none while a turn of
+    // Brindle's waits on one.
+    let waits = asks > 0 || matches!(session.turn(), TurnState::Blocked);
+    match session.agent_turn() {
+        AgentTurn::Running if !waits => Some(WorkingRow::Agent { profile: profile.to_string().into() }),
+        AgentTurn::Stopping => Some(WorkingRow::Stopping),
+        AgentTurn::Running | AgentTurn::Idle => None,
+    }
+}
+
+impl ChatModel {
 
     /// What the zone's status reads the agent as doing (decision 10): the
     /// transcript's activity, but, while the agent is ready, `blocked`
@@ -214,21 +223,22 @@ impl ChatModel {
     /// runs a turn of its own, and after it ends `done`, or `idle` when the
     /// person stopped it (decision 14), until a turn of Brindle's moves on.
     pub(super) fn activity(&self) -> Activity {
-        let ready = matches!(self.phase, AgentPhase::Live(AgentState::Ready { .. }));
-        match self.activity {
+        let ready = matches!(self.session.phase(), AgentPhase::Live(AgentState::Ready { .. }));
+        let activity = self.session.activity();
+        match activity {
             Activity::Blocked => return Activity::Blocked,
-            Activity::Idle | Activity::Working | Activity::Done | Activity::Error if !ready => return self.activity,
+            Activity::Idle | Activity::Working | Activity::Done | Activity::Error if !ready => return activity,
             Activity::Idle | Activity::Working | Activity::Done | Activity::Error => {}
         }
         // A permission request never outlives its turn; a question can.
-        if !self.facts.questions.is_empty() {
+        if !self.list.facts().questions.is_empty() {
             return Activity::Blocked;
         }
-        match (self.agent_turn, self.agent_turn_end) {
+        match (self.session.agent_turn(), self.session.agent_turn_end()) {
             (AgentTurn::Running | AgentTurn::Stopping, _) => Activity::Working,
-            (AgentTurn::Idle, Some(AgentTurnEnd::Done)) if !running(&self.turn) => Activity::Done,
-            (AgentTurn::Idle, Some(AgentTurnEnd::Stopped)) if !running(&self.turn) => Activity::Idle,
-            (AgentTurn::Idle, Some(AgentTurnEnd::Done | AgentTurnEnd::Stopped) | None) => self.activity,
+            (AgentTurn::Idle, Some(AgentTurnEnd::Done)) if !running(self.session.turn()) => Activity::Done,
+            (AgentTurn::Idle, Some(AgentTurnEnd::Stopped)) if !running(self.session.turn()) => Activity::Idle,
+            (AgentTurn::Idle, Some(AgentTurnEnd::Done | AgentTurnEnd::Stopped) | None) => activity,
         }
     }
 
@@ -239,7 +249,7 @@ impl ChatModel {
     /// after its turn ended leaves the usual words, since a prompt then
     /// goes to the agent at once.
     pub fn question_holds_prompts(&self) -> bool {
-        !self.facts.questions.is_empty() && self.turn_running()
+        !self.list.facts().questions.is_empty() && self.turn_running()
     }
 
     /// The prompt input's placeholder: what it always reads, or, while
@@ -264,7 +274,7 @@ impl ChatModel {
     /// Whether choosing `option` answers permission request `entry`: it
     /// must be pending and offer that option.
     pub fn answer(&self, entry: EntryId, option: &str) -> bool {
-        let pending = self.facts.pending.get(&entry).is_some_and(|pending| pending.buttons.iter().any(|id| id == option));
+        let pending = self.list.facts().pending.get(&entry).is_some_and(|pending| pending.buttons.iter().any(|id| id == option));
         pending && self.can_send()
     }
 
@@ -272,12 +282,12 @@ impl ChatModel {
     /// focus stops: the pending set (OpenSpec change `agents-absorb-cost`,
     /// decision 7), at most the helper's 16.
     pub fn pending_permissions(&self) -> Vec<(EntryId, Vec<SharedString>)> {
-        self.facts.pending.iter().map(|(id, pending)| (*id, pending.buttons.clone())).collect()
+        self.list.facts().pending.iter().map(|(id, pending)| (*id, pending.buttons.clone())).collect()
     }
 
     /// The reconnecting banner over the conversation.
     pub fn banner(&self, endpoint: &str) -> Option<String> {
-        match self.link {
+        match self.session.link() {
             Link::Up => None,
             Link::Reconnecting => Some(format!("reconnecting to {endpoint}…")),
         }
@@ -285,7 +295,7 @@ impl ChatModel {
 
     /// The words an `error` notification gives.
     fn error_text(&self) -> String {
-        match &self.phase {
+        match self.session.phase() {
             AgentPhase::Live(
                 AgentState::LoginRequired { message, .. }
                 | AgentState::Failed { message }
@@ -295,7 +305,7 @@ impl ChatModel {
             AgentPhase::Live(AgentState::Exited { code: None, .. }) => "ended by a signal".into(),
             AgentPhase::Live(
                 AgentState::Starting { .. } | AgentState::Ready { .. } | AgentState::LoggingIn { .. } | AgentState::Choosing { .. },
-            ) => match &self.turn
+            ) => match self.session.turn()
             {
                 TurnState::Failed { message } => message.clone(),
                 TurnState::Ended { stop } => format!("the turn ended: {}", stop_word(stop)),
@@ -312,8 +322,9 @@ impl ChatModel {
     /// `agents-form-elicitation`) or a permission request's
     /// ([`Self::pending_body`]), with how many others wait.
     fn blocked_body(&self) -> (Asking, String) {
-        let newest_permission = self.facts.pending.keys().next_back();
-        let newest_question = self.facts.questions.keys().next_back();
+        let facts = self.list.facts();
+        let newest_permission = facts.pending.keys().next_back();
+        let newest_question = facts.questions.keys().next_back();
         let question = match (newest_question, newest_permission) {
             (Some(question), Some(permission)) if question > permission => Some(*question),
             (Some(question), None) => Some(*question),
@@ -338,7 +349,7 @@ impl ChatModel {
         match asked {
             Some((message, form)) => {
                 let titles: Vec<&str> = form.fields.iter().map(|field| field.label()).collect();
-                (Asking::Question, question_body(message, &titles, self.facts.asks() - 1))
+                (Asking::Question, question_body(message, &titles, facts.asks() - 1))
             }
             None => (Asking::Permission, self.pending_body()),
         }
@@ -349,7 +360,7 @@ impl ChatModel {
     /// zone still holds that call, and how many others wait; `Waiting for
     /// permission` when none is pending.
     fn pending_body(&self) -> String {
-        let latest = self.facts.pending.keys().next_back().and_then(|id| match self.held(*id) {
+        let latest = self.list.facts().pending.keys().next_back().and_then(|id| match self.held(*id) {
             // The request shows its description (`agents-air-extensions`);
             // the notification keeps the title.
             Some(Entry::Permission { call, title, options, outcome: None, description: _ }) => Some((call, title.as_str(), options.as_slice())),
@@ -368,12 +379,12 @@ impl ChatModel {
         });
         let Some((call, title, options)) = latest else { return "Waiting for permission".into() };
         let kind = call.as_deref().and_then(|call| self.tool_kind(call));
-        permission_body(title, kind, &buttons(options), self.facts.asks() - 1)
+        permission_body(title, kind, &buttons(options), self.list.facts().asks() - 1)
     }
 
     /// The kind of tool call `call`, while the zone holds its entry.
     fn tool_kind(&self, call: &str) -> Option<ToolKind> {
-        self.entries.iter().rev().find_map(|(_, entry)| match entry {
+        self.list.entries().iter().rev().find_map(|(_, entry)| match entry {
             Entry::Tool { call: own, kind, .. } if own == call => Some(*kind),
             Entry::Tool { .. }
             | Entry::User { .. }
@@ -669,9 +680,9 @@ mod tests {
         assert_eq!(ended.model.working_row(), None);
         for phase in every_phase() {
             let mut model = ChatModel::new("Fake", None);
-            model.turn = TurnState::Working;
+            model.session.set_turn(TurnState::Working);
             let ready = matches!(phase, AgentPhase::Live(AgentState::Ready { .. }));
-            model.phase = phase.clone();
+            model.session.set_phase(phase.clone());
             assert_eq!(model.working_row().is_some(), ready, "{phase:?}");
         }
     }

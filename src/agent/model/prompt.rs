@@ -192,7 +192,7 @@ impl ChatModel {
             Early::Launch(first) => (first.text().to_string(), true),
             Early::Typed(text) => (text.clone(), false),
         };
-        let dead = match (&self.phase, self.life) {
+        let dead = match (self.session.phase(), self.session.life()) {
             (_, SessionLife::Ended) => true,
             (AgentPhase::Live(AgentState::Ready { .. }), SessionLife::Open) => status_from == StatusFrom::Replay,
             (AgentPhase::Live(AgentState::LoginRequired { .. }), SessionLife::Open) => !self.logins_usable(),
@@ -214,7 +214,9 @@ impl ChatModel {
             // A typed prompt's text is in the input already.
             return launch.then_some(First::Draft(text));
         }
-        let handover = Handover { handle: self.handle, link: self.link, life: self.life, phase: &self.phase };
+        let session = &self.session;
+        let handover =
+            Handover { handle: session.handle(), link: session.link(), life: session.life(), phase: session.phase() };
         match hand_early(&self.early, handover)? {
             Hand::Launch(text) => {
                 self.early = Early::Handed(Origin::Launch);
@@ -274,7 +276,7 @@ impl ChatModel {
                 self.refusal = None;
                 // A command goes without the whitespace typed before it.
                 let text = commands::command_text(draft).unwrap_or(draft).to_string();
-                if self.prompt_status() == PromptStatus::Starting && self.handle == SessionHandle::Starting {
+                if self.prompt_status() == PromptStatus::Starting && self.session.handle() == SessionHandle::Starting {
                     self.early = Early::Typed(text);
                     return Submit::Held;
                 }
@@ -317,12 +319,12 @@ impl ChatModel {
                 PromptStatus::Starting if self.early.occupied() || self.in_flight() || self.sending().is_some() => {
                     Some(Why::AlreadyQueued)
                 }
-                PromptStatus::Starting => match &self.slot {
+                PromptStatus::Starting => match self.session.slot() {
                     Slot::Empty => None,
                     Slot::Waiting { .. } | Slot::Held { .. } => Some(Why::AlreadyQueued),
                 },
                 PromptStatus::Submitted | PromptStatus::Sending { .. } => Some(Why::InFlight),
-                PromptStatus::Streaming => match &self.slot {
+                PromptStatus::Streaming => match self.session.slot() {
                     Slot::Empty => None,
                     Slot::Waiting { .. } | Slot::Held { .. } => Some(Why::AlreadyQueued),
                 },

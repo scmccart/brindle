@@ -252,8 +252,7 @@ impl ChatModel {
     /// block changed. A render panic is logged once, as a message's is.
     pub(super) fn take_plans(&mut self, plans: &[Plan]) -> bool {
         let (changed, failed) = self.plans.set(plans);
-        if failed && !self.render_failed {
-            self.render_failed = true;
+        if failed && self.list.first_render_failure() {
             log::warn!("an agent plan's Markdown failed to render; it is shown as plain text");
         }
         changed

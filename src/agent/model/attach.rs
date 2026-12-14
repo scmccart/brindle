@@ -17,7 +17,6 @@ use crate::agent::transcript::{
 };
 use brindle_remote_protocol::client::{PromptAttachment, UploadKind};
 
-use super::change::Mark;
 use super::sheet::{self, Direction, ZoneSheet};
 use super::{ChatModel, RequestId};
 
@@ -630,20 +629,94 @@ pub struct Attached {
     pub draft: Draft,
 }
 
+/// The next prompt's attachments and the send in progress (OpenSpec change
+/// `agents-model-state-ownership`, decision 2): a key is never given
+/// twice, and the attachments stay as they are while a send holds them.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Outbox {
+    /// The attachments the next prompt takes (OpenSpec change
+    /// `agents-prompt-context`, decision 7).
+    attached: Vec<Attached>,
+    /// The last [`DraftKey`] given.
+    next_draft: u64,
+    /// The send in progress (OpenSpec change `agents-prompt-images`,
+    /// decision 6): its uploads go one at a time before the prompt.
+    sending: Option<Sending>,
+}
+
+impl Outbox {
+    /// The attachments, with their keys.
+    pub(super) fn attachments(&self) -> &[Attached] {
+        &self.attached
+    }
+
+    /// Adds `draft` under a new key.
+    fn push(&mut self, draft: Draft) -> DraftKey {
+        self.next_draft += 1;
+        let key = DraftKey(self.next_draft);
+        self.attached.push(Attached { key, draft });
+        key
+    }
+
+    /// Removes the last attachment, unless a send holds them: whether one
+    /// went.
+    fn pop(&mut self) -> bool {
+        self.sending.is_none() && self.attached.pop().is_some()
+    }
+
+    /// Removes the attachment keyed `key`, unless a send holds them.
+    fn remove(&mut self, key: DraftKey) {
+        if self.sending.is_none() {
+            self.attached.retain(|attached| attached.key != key);
+        }
+    }
+
+    /// Removes every attachment, unless a send holds them.
+    fn clear(&mut self) {
+        if self.sending.is_none() {
+            self.attached.clear();
+        }
+    }
+
+    /// The prompt that carried the attachments was taken: they go.
+    pub(super) fn prompt_taken(&mut self) {
+        self.attached.clear();
+    }
+
+    /// The send in progress.
+    fn sending(&self) -> Option<&Sending> {
+        self.sending.as_ref()
+    }
+
+    fn sending_mut(&mut self) -> Option<&mut Sending> {
+        self.sending.as_mut()
+    }
+
+    /// A send starts: the attachments are held until it ends.
+    fn begin(&mut self, sending: Sending) {
+        self.sending = Some(sending);
+    }
+
+    /// The send ends, if one was in progress.
+    pub(super) fn end_send(&mut self) -> Option<Sending> {
+        self.sending.take()
+    }
+}
+
 impl ChatModel {
     /// The attachments the next prompt takes, with their keys.
     pub fn attachments(&self) -> &[Attached] {
-        &self.attached
+        self.outbox.attachments()
     }
 
     /// The attachments the next prompt takes.
     pub fn drafts(&self) -> Vec<Draft> {
-        self.attached.iter().map(|attached| attached.draft.clone()).collect()
+        self.attachments().iter().map(|attached| attached.draft.clone()).collect()
     }
 
     /// Adds `draft` to the next prompt's attachments, or says why not.
     pub fn attach(&mut self, draft: Draft) -> Result<(), AttachRefusal> {
-        if self.attached.len() >= MAX_ATTACHMENTS {
+        if self.attachments().len() >= MAX_ATTACHMENTS {
             return Err(AttachRefusal::TooMany);
         }
         let (bytes, limit) = match &draft {
@@ -654,12 +727,11 @@ impl ChatModel {
         if bytes > limit {
             return Err(AttachRefusal::TooLong { bytes, limit });
         }
-        let images: u64 = self.attached.iter().map(|attached| attached.draft.image_bytes()).sum::<u64>() + draft.image_bytes();
+        let images: u64 = self.attachments().iter().map(|attached| attached.draft.image_bytes()).sum::<u64>() + draft.image_bytes();
         if draft.image_bytes() > 0 && images > PROMPT_IMAGES as u64 {
             return Err(AttachRefusal::TooManyImageBytes { bytes: images, limit: PROMPT_IMAGES as u64 });
         }
-        self.next_draft += 1;
-        self.attached.push(Attached { key: DraftKey(self.next_draft), draft });
+        self.outbox.push(draft);
         Ok(())
     }
 
@@ -667,22 +739,18 @@ impl ChatModel {
     /// nothing `selected` it removes the last attachment (true), else the
     /// input handles it. Not while the draft is being sent.
     pub fn backspace_at_start(&mut self, at_start: bool, selected: bool) -> bool {
-        at_start && !selected && self.sending.is_none() && self.attached.pop().is_some()
+        at_start && !selected && self.outbox.pop()
     }
 
     /// The remove mark of the attachment keyed `key`; nothing once it is
     /// gone, or while the draft is being sent.
     pub fn remove_attachment(&mut self, key: DraftKey) {
-        if self.sending.is_none() {
-            self.attached.retain(|attached| attached.key != key);
-        }
+        self.outbox.remove(key);
     }
 
     /// Clear Attachments; not while the draft is being sent.
     pub fn clear_attachments(&mut self) {
-        if self.sending.is_none() {
-            self.attached.clear();
-        }
+        self.outbox.clear();
     }
 
     /// Starts sending prompt `text` with the draft (decision 6): its first
@@ -694,22 +762,22 @@ impl ChatModel {
         let sending = Sending { plan, numbers: Vec::new(), current: None, done: 0, sent: 0, total };
         let step = sending.next();
         if matches!(step, SendStep::Upload(_)) {
-            self.sending = Some(sending);
+            self.outbox.begin(sending);
         }
         step
     }
 
     /// Upload `request` of the send went to the connection.
     pub fn uploading(&mut self, request: RequestId) {
-        if let Some(sending) = &mut self.sending {
+        if let Some(sending) = self.outbox.sending_mut() {
             sending.current = Some(request);
         }
-        self.pending.insert(request, super::Sent::Upload);
+        self.ledger.sent(request, super::Sent::Upload);
     }
 
     /// The connection took `sent` bytes of upload `request`'s pieces.
     pub fn upload_progress(&mut self, request: RequestId, sent: u64) {
-        if let Some(sending) = &mut self.sending
+        if let Some(sending) = self.outbox.sending_mut()
             && sending.current == Some(request)
         {
             sending.sent = (sending.done + sent).min(sending.total);
@@ -719,7 +787,7 @@ impl ChatModel {
     /// The upload on its way was kept (its end's `OK`): the next step,
     /// which ends the send when it is the prompt.
     pub(super) fn uploaded(&mut self) -> Option<SendStep> {
-        let sending = self.sending.as_mut()?;
+        let sending = self.outbox.sending_mut()?;
         let number = sending.current.take()?;
         let index = sending.numbers.len();
         sending.done += sending.plan.uploads.get(index).map_or(0, |upload| upload.bytes.len());
@@ -727,7 +795,7 @@ impl ChatModel {
         sending.numbers.push(number);
         let step = sending.next();
         if matches!(step, SendStep::Prompt { .. }) {
-            self.sending = None;
+            self.outbox.end_send();
         }
         Some(step)
     }
@@ -735,7 +803,7 @@ impl ChatModel {
     /// The upload on its way was refused, or couldn't go: the send ends,
     /// the text and the draft stay, and `why` shows beside the input.
     pub(super) fn upload_failed(&mut self, why: String) {
-        self.sending = None;
+        self.outbox.end_send();
         self.handed_answered();
         self.refusal = Some(why);
     }
@@ -744,39 +812,32 @@ impl ChatModel {
     /// the draft staying, and the upload on its way is given to stop
     /// (which drops it on both sides).
     pub fn stop_send(&mut self) -> Option<RequestId> {
-        let sending = self.sending.take()?;
+        let sending = self.outbox.end_send()?;
         self.handed_answered();
         if let Some(current) = sending.current {
-            self.pending.remove(&current);
+            self.ledger.take(current);
         }
         sending.current
     }
 
     /// The bytes sent of the total while a send is in progress.
     pub fn sending(&self) -> Option<(u64, u64)> {
-        self.sending.as_ref().map(|sending| (sending.sent, sending.total))
+        self.outbox.sending().map(|sending| (sending.sent, sending.total))
     }
 
     /// The images the zone draws: the draft's and the shown rows'.
     pub fn drawn_images(&self) -> Vec<Bytes> {
-        let drafts = self.attached.iter().filter_map(|attached| match &attached.draft {
+        let drafts = self.attachments().iter().filter_map(|attached| match &attached.draft {
             Draft::Image { bytes, .. } => Some(bytes.clone()),
             Draft::Link { .. } | Draft::Text { .. } => None,
         });
-        let rows = self.rows.values().filter_map(|state| match state {
-            AttachedState::Image(bytes) => Some(bytes.clone()),
-            AttachedState::Closed
-            | AttachedState::Loading { .. }
-            | AttachedState::Text { .. }
-            | AttachedState::Gone(_)
-            | AttachedState::Undrawable => None,
-        });
+        let rows = self.list.row_images().cloned();
         drafts.chain(rows).collect()
     }
 
     /// The row of user entry `entry`'s attachment `index`, as it is drawn.
     pub fn row_state(&self, entry: EntryId, index: usize) -> &AttachedState {
-        self.rows.get(&(entry, index)).unwrap_or(&AttachedState::Closed)
+        self.list.row_state(entry, index)
     }
 
     /// A press on the row of user entry `entry`'s kept attachment `index`:
@@ -788,27 +849,15 @@ impl ChatModel {
         let Some((id, total)) = self.kept_id(entry, index) else {
             return RowPress::Nothing;
         };
-        self.undrawn.mark(entry, Mark::Changed);
-        self.fetched.remove(&(entry, index));
         if self.row_state(entry, index).open() {
-            self.rows.remove(&(entry, index));
+            self.list.close_row(entry, index);
             self.sheet = ZoneSheet::Closed;
             RowPress::Nothing
         } else {
-            self.close_rows();
-            self.rows.insert((entry, index), AttachedState::Loading { got: 0, total });
+            self.list.close_rows();
+            self.list.set_row(entry, index, AttachedState::Loading { got: 0, total });
             self.sheet = ZoneSheet::Attachment { entry, index };
             RowPress::Read { id, offset: 0 }
-        }
-    }
-
-    /// Closes every attachment row, dropping its bytes.
-    fn close_rows(&mut self) {
-        let open: Vec<(EntryId, usize)> = self.rows.keys().copied().collect();
-        for (entry, at) in open {
-            self.rows.remove(&(entry, at));
-            self.fetched.remove(&(entry, at));
-            self.undrawn.mark(entry, Mark::Changed);
         }
     }
 
@@ -823,6 +872,13 @@ impl ChatModel {
             | ZoneSheet::Commentary { .. }
             | ZoneSheet::Compaction { .. } => None,
         }
+    }
+
+    /// The open attachment row (gap G15), its attachment and its state.
+    pub fn open_attachment(&self) -> Option<(EntryId, usize, &Attachment, &AttachedState)> {
+        let (entry, index) = self.open_row()?;
+        let attachment = self.held(entry)?.attachments().get(index)?;
+        Some((entry, index, attachment, self.row_state(entry, index)))
     }
 
     /// The zone's sheet (OpenSpec change `agents-ui-reference-gaps`).
@@ -847,7 +903,7 @@ impl ChatModel {
             ZoneSheet::Attachment { .. } | ZoneSheet::Closed => false,
         };
         if fits {
-            self.close_rows();
+            self.list.close_rows();
             self.sheet = sheet;
         }
         fits
@@ -855,14 +911,14 @@ impl ChatModel {
 
     /// Closes the zone's sheet, whichever it is.
     pub fn close_sheet(&mut self) {
-        self.close_rows();
+        self.list.close_rows();
         self.sheet = ZoneSheet::Closed;
     }
 
     /// Previous or Next Tool Call ([`sheet::step`]): opens the call it
     /// names; `false` when there is none.
     pub fn step_tool_sheet(&mut self, direction: Direction) -> bool {
-        match sheet::step(&self.entries, self.sheet, direction) {
+        match sheet::step(self.list.entries(), self.sheet, direction) {
             Some(entry) => self.open_sheet(ZoneSheet::Tool { entry }),
             None => false,
         }
@@ -878,10 +934,7 @@ impl ChatModel {
 
     /// A read that couldn't go: its row closes again.
     pub(super) fn row_closed(&mut self, entry: EntryId, index: usize) {
-        self.fetched.remove(&(entry, index));
-        if self.rows.remove(&(entry, index)).is_some() {
-            self.undrawn.mark(entry, Mark::Changed);
-        }
+        self.list.close_row(entry, index);
         if self.sheet == (ZoneSheet::Attachment { entry, index }) {
             self.sheet = ZoneSheet::Closed;
         }
@@ -899,15 +952,10 @@ impl ChatModel {
     /// A read's refusal for the row it was sent for: gone while the row
     /// still waits for it; dropped when the row was closed meanwhile.
     pub(super) fn row_refused(&mut self, entry: EntryId, index: usize) {
-        self.fetched.remove(&(entry, index));
-        let Some(state) = self.rows.get_mut(&(entry, index)) else {
-            return;
-        };
-        if !matches!(state, AttachedState::Loading { .. }) {
-            return;
+        self.list.drop_fetched(entry, index);
+        if matches!(self.row_state(entry, index), AttachedState::Loading { .. }) {
+            self.list.set_row(entry, index, AttachedState::Gone(NO_LONGER_KEPT.into()));
         }
-        *state = AttachedState::Gone(NO_LONGER_KEPT.into());
-        self.undrawn.mark(entry, Mark::Changed);
     }
 
     /// Whether `request` is a read on its way.
@@ -918,7 +966,7 @@ impl ChatModel {
     /// The row read `request` is on its way for: its user entry and
     /// attachment index, which the next piece's read is recorded under.
     pub fn read_row(&self, request: RequestId) -> Option<(EntryId, usize)> {
-        match self.pending.get(&request) {
+        match self.ledger.get(request) {
             Some(super::Sent::Read { entry, index }) => Some((*entry, *index)),
             Some(_) | None => None,
         }
@@ -930,7 +978,7 @@ impl ChatModel {
     /// [`TEXT_VIEW`]); the next piece is asked for until then. An answer
     /// for a row closed meanwhile, or out of place, is dropped.
     pub fn attachment_piece(&mut self, request: RequestId, offset: u64, total: u64, data: &[u8]) -> RowPress {
-        let Some(super::Sent::Read { entry, index }) = self.pending.remove(&request) else {
+        let Some(super::Sent::Read { entry, index }) = self.ledger.take(request) else {
             return RowPress::Nothing;
         };
         let Some((id, kept)) = self.kept_id(entry, index) else {
@@ -940,12 +988,11 @@ impl ChatModel {
             Some(Attachment::Image { kind, .. }) => Some(*kind),
             Some(Attachment::Text { .. } | Attachment::Link { .. }) | None => None,
         };
-        let key = (entry, index);
-        if !matches!(self.rows.get(&key), Some(AttachedState::Loading { .. })) {
-            self.fetched.remove(&key);
+        if !matches!(self.row_state(entry, index), AttachedState::Loading { .. }) {
+            self.list.drop_fetched(entry, index);
             return RowPress::Nothing;
         }
-        self.undrawn.mark(entry, Mark::Changed);
+        self.list.mark_changed(entry);
         // What the row takes, bounded by the attachment's recorded size and
         // the protocol's limit, never by what an answer claims: an image
         // whole, a text's first [`TEXT_VIEW`].
@@ -953,31 +1000,28 @@ impl ChatModel {
             Some(_) => (kept, kept <= IMAGE_LIMIT as u64),
             None => (kept.min(TEXT_VIEW), kept <= UPLOAD_LIMIT as u64),
         };
-        let got = self.fetched.get(&key).map_or(0, |bytes| bytes.len() as u64);
+        let got = self.list.fetched_len(entry, index);
         let past_kept = got.saturating_add(data.len() as u64) > kept;
         let short = data.is_empty() && got < cap;
         if !fits || total != kept || offset != got || past_kept || short {
             // Out of step with what is kept: the row says so, and asks no
             // further.
-            self.fetched.remove(&key);
-            self.rows.insert(key, AttachedState::Gone(UNREADABLE_ANSWER.into()));
+            self.list.set_row(entry, index, AttachedState::Gone(UNREADABLE_ANSWER.into()));
             return RowPress::Nothing;
         }
         let take = data.len().min(cap.saturating_sub(got) as usize);
-        let bytes = self.fetched.entry(key).or_default();
-        bytes.extend_from_slice(&data[..take]);
-        let got = bytes.len() as u64;
+        let got = self.list.fetch(entry, index, &data[..take]);
         if got < cap {
-            self.rows.insert(key, AttachedState::Loading { got, total: kept });
+            self.list.set_row(entry, index, AttachedState::Loading { got, total: kept });
             return RowPress::Read { id, offset: got };
         }
-        let bytes = self.fetched.remove(&key).unwrap_or_default();
+        let bytes = self.list.take_fetched(entry, index);
         let state = match image {
             Some(kind) if image_type(&bytes) == Some(kind) => AttachedState::Image(Bytes::new(bytes)),
             Some(_) => AttachedState::Undrawable,
             None => AttachedState::Text { text: text_start(&bytes), total: kept },
         };
-        self.rows.insert(key, state);
+        self.list.set_row(entry, index, state);
         RowPress::Nothing
     }
 }
@@ -991,6 +1035,60 @@ mod tests {
     use super::*;
 
     const MIB: usize = 1024 * 1024;
+
+    fn keys(outbox: &Outbox) -> Vec<u64> {
+        outbox.attachments().iter().map(|attached| attached.key.0).collect()
+    }
+
+    fn a_send(outbox: &Outbox) -> Sending {
+        let drafts: Vec<Draft> = outbox.attachments().iter().map(|attached| attached.draft.clone()).collect();
+        let plan = send_plan("hi", &drafts);
+        let total = plan.total();
+        Sending { plan, numbers: Vec::new(), current: None, done: 0, sent: 0, total }
+    }
+
+    #[test]
+    fn a_draft_key_is_never_given_twice() {
+        let mut outbox = Outbox::default();
+        let first = outbox.push(Draft::link("a.rs"));
+        outbox.push(Draft::link("b.rs"));
+        outbox.remove(first);
+        assert!(outbox.pop());
+        outbox.push(Draft::link("c.rs"));
+        assert_eq!(keys(&outbox), [3]);
+        outbox.clear();
+        outbox.push(Draft::link("d.rs"));
+        outbox.prompt_taken();
+        outbox.push(Draft::link("e.rs"));
+        assert_eq!(keys(&outbox), [5]);
+    }
+
+    #[test]
+    fn a_send_in_progress_holds_the_attachments_until_it_ends() {
+        let mut outbox = Outbox::default();
+        let key = outbox.push(Draft::text("notes", "some text"));
+        outbox.push(Draft::link("b.rs"));
+        let sending = a_send(&outbox);
+        outbox.begin(sending.clone());
+        assert!(!outbox.pop());
+        outbox.remove(key);
+        outbox.clear();
+        assert_eq!(keys(&outbox), [1, 2], "held while the send runs");
+        assert_eq!(outbox.end_send(), Some(sending));
+        assert_eq!(outbox.end_send(), None, "it ended once");
+        outbox.remove(key);
+        assert_eq!(keys(&outbox), [2]);
+    }
+
+    #[test]
+    fn a_sent_prompt_takes_the_attachments() {
+        let mut outbox = Outbox::default();
+        outbox.push(Draft::link("a.rs"));
+        outbox.push(Draft::text("notes", "some text"));
+        outbox.prompt_taken();
+        assert!(outbox.attachments().is_empty());
+        assert!(outbox.sending().is_none());
+    }
 
     /// A PNG of `len` bytes: its signature, then zeros.
     pub(crate) fn png(len: usize) -> Vec<u8> {
@@ -1666,7 +1764,7 @@ mod tests {
         zone.model.sent(1, Sent::Read { entry, index: 0 });
         assert_eq!(zone.model.attachment_piece(1, 0, 1 << 40, &png(6)), RowPress::Nothing);
         assert_eq!(*zone.model.row_state(entry, 0), gone);
-        assert!(zone.model.fetched.is_empty(), "nothing buffered");
+        assert!(zone.model.list.nothing_fetched(), "nothing buffered");
 
         // The right total, but pieces past it: the read stops before
         // buffering past the recorded 10 bytes.
@@ -1676,7 +1774,7 @@ mod tests {
         zone.model.sent(3, Sent::Read { entry, index: 0 });
         assert_eq!(zone.model.attachment_piece(3, 8, 10, &[0; 1024]), RowPress::Nothing);
         assert_eq!(*zone.model.row_state(entry, 0), gone);
-        assert!(zone.model.fetched.is_empty(), "its buffer dropped");
+        assert!(zone.model.list.nothing_fetched(), "its buffer dropped");
 
         // An empty piece before the end: not left loading.
         zone.model.press_row(entry, 0);
@@ -1714,6 +1812,6 @@ mod tests {
         zone.model.sent(3, Sent::Read { entry, index: 1 });
         assert_eq!(zone.model.attachment_piece(3, 0, huge, &png(1024)), RowPress::Nothing);
         assert_eq!(*zone.model.row_state(entry, 1), gone);
-        assert!(zone.model.fetched.is_empty());
+        assert!(zone.model.list.nothing_fetched());
     }
 }

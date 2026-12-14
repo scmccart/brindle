@@ -196,7 +196,7 @@ impl ChatModel {
     /// reattach, a respawn and a stopped agent follow it; none while the
     /// agent hasn't said.
     pub fn context(&self, now: EpochSeconds) -> Option<ContextShown> {
-        let conversation = self.conversation.as_ref()?;
+        let conversation = self.session.conversation()?;
         let limits = self.limits();
         let sections = limits.as_ref().map(|limits| limit_sections(limits, now)).unwrap_or_default();
         let nearest = limits.as_ref().and_then(|limits| limits_note(limits, now).shown);
