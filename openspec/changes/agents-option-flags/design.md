@@ -8,6 +8,8 @@ See proposal.md for why. Facts this design rests on, from main at 09a38877:
 - **`brindle agent` is parsed in `src/main.rs`** (`parse_args_from`) into `AgentLaunch { profile, cwd, prompt, choose }`; `-c`/`-r` are `LaunchChoice`. The launch plan is `workspace::launch::{LaunchWith, LaunchPlan}::Agent { …, first, choose }`, and the profile is checked by `launch_profile` (pure, `src/main.rs`), whose `LaunchRefusal` is printed with status 2, whether the launch becomes the instance or hands its request to one (`instance::Answer::Usage`).
 - **The hand-off** (`src/instance.rs`) is one unversioned JSON line (`process R4` exception in `docs/architecture/README.md`): fields only added, each omitted when unset, unknown ones ignored, and a `kind` the instance can't open refused by name. `-c`/`-r` set the kind `agent-choose` (`AGENT_CHOOSE_KIND`) so an older instance refuses rather than open a new conversation, and `refusal_text` turns that refusal into "the running Brindle is older and can't continue a conversation".
 
+**Rebased (task 1.1) on main at ffcbc97e.** Everything named above is where this section says. What moved since 09a38877: `Agent::spawn` starts through `Agent::spawned`, which builds the request on the session's thread and begins the pending chips with `spawn::starting_options`; the window starts zones through `zone_view::Starts` with a `NewAgent::Spawn` value (`e2e-move-down`), so the launch's values ride on it; `instance::Request::asked` refused everything as one `String`. No client or core message number is needed or claimed (no wire change).
+
 ## Goals / Non-Goals
 
 **Goals:** a script or a person gives one launch's starting values on the command line, in the same words as the profile's `options`, over the profile's; malformed values fail as usage errors before any window; an older running Brindle never opens the tab without them.
@@ -109,6 +111,18 @@ The change adds no part. What a person sees is existing parts with a value from 
 | Usage text on standard error | not a GUI part | | none |
 
 No gap to approve.
+
+## Chosen in implementation
+
+Small choices the design left open, made while applying it:
+
+- **Where `LaunchOption` lives:** at the crate root (`src/main.rs`), beside `AgentLaunch`, with `LaunchOption::new(key, value)` as its checked constructor (empty key, empty text value, then `config::check_option_entry`) and `parse_launch_option` splitting the text and calling it, so the instance's second check (decision 6) is the same code. `AgentLaunch::options` is private, filled through `AgentLaunch::add_option` (the duplicate and the 33rd value).
+- **The shared check's shape:** `config::check_option_entry(key, &OptionSetting) -> Option<OptionEntryProblem>`, the problem's `words()` shared: the profile's text stays `options has a key or value over 1 KiB`, and `-o`'s is `-o has a key or value over 1 KiB`.
+- **`usage:` for a bad value handed over:** `Request::asked` now fails with `instance::Unasked::{Refused, Usage}`. A bad `-o` value, a duplicate, a 33rd value, and options with `choose` (which only another program could write) are `Usage` (status 2); an unknown kind, missing agent fields, and a bad prompt stay `Refused` (status 1) as before.
+- **The merged bound's one check:** `agent_profile` in `src/main.rs`, used by `launch_profile` and `forwarded_launch`, refusing with `LaunchRefusal::TooManyOptions { profile, named }`, `named` being the merged list's length (a key both layers name counts once).
+- **The spawn path:** `Agent::spawn` takes the launch's values, and `Agent::spawned` computes `starting_options(profile, launch)` once for both the request and the pending chips; `agent_spawn_request` still sends the profile's alone, which a zone's own new sessions (`renew`, restart) use, so nothing there can carry the launch's.
+- **Flag spelling in messages:** the usage texts say `-o` as decision 3's table does, except `… belongs to brindle agent`, which names the flag as typed (`--option`), as `-c`/`-r`'s does.
+- **Fixtures:** the remote protocol's `client-agent-starting-options` transcript keeps its sample notice text: it pins bytes, and its text is an arbitrary value, not the reducer's.
 
 ## Risks / Trade-offs
 
