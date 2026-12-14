@@ -147,7 +147,7 @@ impl Step<'_> {
             return Err(Refused::TooLong { len: text.len() });
         }
         let attachments = attach::cleaned(attachments)?;
-        if !early && !self.occupied() {
+        if !early && !self.holds_prompts() {
             // A held prompt stays held, untouched (decision 10).
             self.send_prompt(text, attachments);
             return Ok(());
@@ -189,6 +189,11 @@ impl Step<'_> {
         if self.occupied() {
             return Err(Refused::TurnRunning);
         }
+        // Not before a rewind out is answered (`agents-air-session-management`,
+        // decision 4).
+        if self.s.rpc.rewinding().is_some() {
+            return Err(Refused::ManageBusy);
+        }
         match self.s.transcript.slot() {
             Slot::Empty => {}
             Slot::Waiting { .. } | Slot::Held { .. } => return Err(Refused::AlreadyQueued),
@@ -217,7 +222,7 @@ impl Step<'_> {
         };
         let (text, attachments) = (text.clone(), attachments.clone());
         self.readiness()?;
-        if self.occupied() {
+        if self.holds_prompts() {
             self.emit(Event::Queue {
                 slot: Slot::Waiting { text, attachments },
             });
@@ -323,9 +328,10 @@ impl Step<'_> {
     /// A prompt waiting in the slot is sent once no turn runs, with the
     /// agent ready and no clear waiting (decision 14): at the agent's own
     /// turn's end, or when the last request waiting on a person with no
-    /// prompt out is answered.
+    /// prompt out is answered, or a rewind's answer
+    /// (`agents-air-session-management`, decision 4).
     pub(super) fn send_waiting(&mut self) {
-        if self.occupied() || self.s.pending_clear || self.readiness().is_err() {
+        if self.holds_prompts() || self.s.pending_clear || self.readiness().is_err() {
             return;
         }
         if let Slot::Waiting { text, attachments } = self.s.transcript.slot() {

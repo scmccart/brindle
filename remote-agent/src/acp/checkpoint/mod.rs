@@ -141,6 +141,48 @@ pub struct Written {
     outputs: BTreeMap<String, OpenOutput>,
     /// The dismissed plans' records last written (`agents-plans`).
     dismissed: BTreeMap<String, Plan>,
+    /// The agent's message ids and the placed cursors last written
+    /// (`agents-air-session-management`, decision 13).
+    messages: BTreeMap<String, EntryId>,
+    cursors: BTreeMap<String, EntryId>,
+}
+
+/// What changed of id map `now` since `last`: each id set or, `None`,
+/// forgotten.
+fn id_changes<'a>(
+    now: &'a BTreeMap<String, EntryId>,
+    last: &'a BTreeMap<String, EntryId>,
+) -> Vec<(&'a str, Option<EntryId>)> {
+    let mut changes: Vec<(&str, Option<EntryId>)> = now
+        .iter()
+        .filter(|(id, entry)| last.get(*id) != Some(*entry))
+        .map(|(id, entry)| (id.as_str(), Some(*entry)))
+        .collect();
+    changes.extend(last.keys().filter(|id| !now.contains_key(*id)).map(|id| (id.as_str(), None)));
+    changes
+}
+
+/// Id map `now` whole, as a base writes it.
+fn all_ids(now: &BTreeMap<String, EntryId>) -> Vec<(&str, Option<EntryId>)> {
+    now.iter().map(|(id, entry)| (id.as_str(), Some(*entry))).collect()
+}
+
+/// Applies id-map changes to `map`.
+fn apply_ids(map: &mut BTreeMap<String, EntryId>, changes: Vec<(String, Option<EntryId>)>) {
+    for (id, entry) in changes {
+        match entry {
+            Some(entry) => {
+                map.insert(id, entry);
+            }
+            None => {
+                map.remove(&id);
+            }
+        }
+    }
+}
+
+fn owned_ids(changes: &[(&str, Option<EntryId>)]) -> Vec<(String, Option<EntryId>)> {
+    changes.iter().map(|(id, entry)| ((*id).to_owned(), *entry)).collect()
 }
 
 /// A collected partial line as a record left it: the tool epoch (its agent
@@ -164,6 +206,9 @@ pub struct WrittenChanges {
     outputs: Vec<(String, Option<OpenOutput>)>,
     /// The dismissed plans' records, when they changed.
     dismissed: Option<BTreeMap<String, Plan>>,
+    /// Each message id and cursor set or, `None`, forgotten.
+    messages: Vec<(String, Option<EntryId>)>,
+    cursors: Vec<(String, Option<EntryId>)>,
 }
 
 impl Written {
@@ -176,6 +221,8 @@ impl Written {
         if let Some(dismissed) = changes.dismissed {
             self.dismissed = dismissed;
         }
+        apply_ids(&mut self.messages, changes.messages);
+        apply_ids(&mut self.cursors, changes.cursors);
         for (terminal, open) in changes.outputs {
             match open {
                 Some(open) => {
@@ -257,6 +304,8 @@ fn encode_into(session: &AgentSession, out: &mut Vec<u8>, limit: u64) -> Result<
             .map(|(terminal, open)| (terminal.as_str(), Some(open)))
             .collect(),
         dismissed: (!session.dismissed.is_empty()).then_some(&session.dismissed),
+        messages: all_ids(&session.anchors.messages),
+        cursors: all_ids(&session.anchors.cursors),
     };
     push_record(
         out,
@@ -274,6 +323,8 @@ fn encode_into(session: &AgentSession, out: &mut Vec<u8>, limit: u64) -> Result<
         methods: session.methods.clone(),
         outputs: book.outputs.clone(),
         dismissed: session.dismissed.clone(),
+        messages: session.anchors.messages.clone(),
+        cursors: session.anchors.cursors.clone(),
     })
 }
 
@@ -312,6 +363,8 @@ pub fn encode_segment(
         methods,
         outputs,
         dismissed,
+        messages: id_changes(&session.anchors.messages, &last.messages),
+        cursors: id_changes(&session.anchors.cursors, &last.cursors),
     };
     let partial = partial_bytes(session);
     let mut bytes = Vec::new();
@@ -332,6 +385,8 @@ pub fn encode_segment(
             .map(|(terminal, open)| (terminal.to_owned(), open.cloned()))
             .collect(),
         dismissed: changes.dismissed.cloned(),
+        messages: owned_ids(&changes.messages),
+        cursors: owned_ids(&changes.cursors),
     };
     Ok(Segment { bytes, changes })
 }
@@ -1469,6 +1524,170 @@ mod tests {
         assert_eq!((&lines["from"], &bytes[..]), (&json!(3), &b"\""[..]));
     }
 
+    // agents-air-session-management 3.4: what the agent declares, the
+    // anchors and cursors as patches, and a rewind out kept without its
+    // client request.
+
+    /// Ready in `s1` with an agent that does all of AIR's session
+    /// management; "one" answered as message `m1`, then "two" with cursor
+    /// `c2` (fork and rewind) after it, each step noted in `stored` once
+    /// it is made.
+    fn managing() -> Agent {
+        let mut agent = Agent::new();
+        agent.step(Input::Spawned);
+        agent.feed(&result(
+            1,
+            json!({"protocolVersion": 1,
+                "agentCapabilities": {"loadSession": true,
+                    "sessionCapabilities": {"resume": {}, "list": {}, "fork": {}, "close": {}}},
+                "agentInfo": {"name": "fake", "version": "1.0"},
+                "_meta": {"jetbrains": {"air": {"version": 1,
+                    "capabilities": ["sessionIndex", "sessionArchive", "sessionRename", "sessionRewind"]}}}}),
+        ));
+        agent.feed(&result(2, json!({"sessionId": "s1"})));
+        agent
+    }
+
+    fn said_as(text: &str, message: &str) -> Vec<u8> {
+        update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}, "messageId": message}))
+    }
+
+    /// One turn of `text` answered as `message`, its prompt id 3 on.
+    fn turn(agent: &mut Agent, stored: &mut Stored, text: &str, message: &str, cursor: Option<Value>) {
+        let out = stored.saw(agent.prompt(text));
+        let id = sent(&out.stdin)[0]["id"].as_u64().expect("an id");
+        if let Some(cursor) = cursor {
+            stored.saw(agent.feed(&update(cursor)));
+        }
+        stored.saw(agent.feed(&said_as(text, message)));
+        stored.saw(agent.feed(&result(id, json!({"stopReason": "end_turn"}))));
+    }
+
+    fn cursor_after(id: &str, message: &str) -> Value {
+        json!({"sessionUpdate": "cursor_update", "cursorId": id, "capabilities": {"fork": {}, "rewind": {}},
+            "anchor": {"type": "agent_message", "messageId": message, "position": "after"}})
+    }
+
+    #[test]
+    fn the_declaration_anchors_and_cursors_round_trip_as_a_base_and_with_segments() {
+        let mut agent = managing();
+        let mut stored = Stored::whole(&agent.s);
+        let (base, _) = record_at(&stored.bytes[PREFIX_LEN..]);
+        assert_eq!(base["air"], json!({"index": true, "archive": true, "rename": true, "rewind": true}));
+        assert_eq!(base["forks"], json!(true));
+        assert_eq!(base.get("anchors"), None, "none yet");
+        turn(&mut agent, &mut stored, "one", "m1", None);
+        stored.append(&agent.s);
+        turn(&mut agent, &mut stored, "two", "m2", Some(cursor_after("c2", "m1")));
+        let before = stored.bytes.len();
+        stored.append(&agent.s);
+        // A segment writes what changed: `m2` and `c2`, not `m1`.
+        let (segment, _) = record_at(&stored.bytes[before..]);
+        let anchors = &segment["anchors"];
+        assert_eq!(anchors["messages"].as_object().map(|m| m.keys().cloned().collect::<Vec<_>>()), Some(vec!["m2".to_owned()]));
+        assert!(anchors["cursors"].get("c2").is_some());
+        assert_eq!(stored.decode(agent.now), agent.s);
+        assert_eq!(agent.round_trip(), agent.s);
+        assert_eq!(agent.s.anchors.cursors.len(), 1);
+        // A clear forgets them, written as `null`s.
+        let out = stored.saw(agent.step(Input::Command(Command::Clear)));
+        let id = sent(&out.stdin)[0]["id"].as_u64().expect("an id");
+        let out = stored.saw(agent.feed(&result(id, json!({"sessionId": "s2"}))));
+        // The old session's close, which isn't kept, answered.
+        let close = sent(&out.stdin)[0]["id"].as_u64().expect("an id");
+        stored.saw(agent.feed(&result(close, json!({}))));
+        assert!(agent.s.anchors.messages.is_empty());
+        let before = stored.bytes.len();
+        stored.append(&agent.s);
+        let (segment, _) = record_at(&stored.bytes[before..]);
+        assert_eq!(segment["anchors"]["messages"]["m1"], Value::Null);
+        assert_eq!(stored.decode(agent.now), agent.s);
+    }
+
+    #[test]
+    fn a_restored_rewind_cuts_on_the_late_answer() {
+        let mut agent = managing();
+        let mut stored = Stored::whole(&agent.s);
+        turn(&mut agent, &mut stored, "one", "m1", None);
+        turn(&mut agent, &mut stored, "two", "m2", Some(cursor_after("c2", "m1")));
+        let two = agent.s.transcript.entries().find_map(|(id, e)| matches!(e, Entry::User { text, .. } if text == "two").then_some(id)).expect("two");
+        let out = stored.saw(agent.step(Input::Command(Command::Rewind { req: 9, entry: two })));
+        assert_eq!(out.reply, Some(Ok(())));
+        let id = sent(&out.stdin)[0]["id"].as_u64().expect("an id");
+        stored.append(&agent.s);
+        let (state, _) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        assert_eq!(state["rpc"]["outgoing"], json!([[id, "rewind", two.0]]));
+        // Restored, the rewind is out with no client to answer.
+        let mut restored = Agent { s: stored.decode(agent.now), now: agent.now };
+        assert_eq!(restored.s.rpc.rewinding(), Some(two));
+        let out = restored.feed(&result(id, json!({"rewound": true})));
+        assert!(out.managed.is_empty(), "no client request waits");
+        assert!(out.events.iter().any(|e| matches!(e, Event::Rewound { from } if *from == two)));
+        let texts: Vec<Entry> = entries(&restored.s);
+        assert!(!texts.iter().any(|e| matches!(e, Entry::User { text, .. } if text == "two")));
+        // A refusal after a restore is said in the log.
+        let mut restored = Agent { s: stored.decode(agent.now), now: agent.now };
+        restored.feed(&result(id, json!({"rewound": false, "reason": "busy"})));
+        assert!(entries(&restored.s).iter().any(|e| matches!(e, Entry::Notice { text, .. } if text.contains("busy"))));
+    }
+
+    #[test]
+    fn a_fork_archive_or_rename_out_isnt_kept_but_its_id_is() {
+        let mut agent = managing();
+        let out = agent.step(Input::Command(Command::Fork { req: 1, entry: None }));
+        assert_eq!(out.checkpoint, Some(reduce::Moment::BeforeRequest));
+        agent.step(Input::Command(Command::Archive { req: 2, conversation: "c9".into(), archived: true }));
+        let (state, _) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        assert_eq!(state["rpc"]["outgoing"], json!([]));
+        assert_eq!(state["rpc"]["next_id"], json!(agent.s.rpc.next_id()));
+    }
+
+    #[test]
+    fn a_state_whose_anchors_or_rewind_disagree_with_the_log_is_unreadable() {
+        let mut agent = managing();
+        let mut stored = Stored::whole(&agent.s);
+        turn(&mut agent, &mut stored, "one", "m1", None);
+        turn(&mut agent, &mut stored, "two", "m2", Some(cursor_after("c2", "m1")));
+        let (state, partial) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        let mut far = state.clone();
+        far["anchors"]["messages"]["m9"] = json!(99);
+        let mut not_user = state.clone();
+        not_user["anchors"]["cursors"]["c9"] = json!(2);
+        let mut forgot = state.clone();
+        forgot["anchors"]["cursors"]["nope"] = Value::Null;
+        for bad in [far, not_user, forgot] {
+            assert_eq!(decode(&rebuild(&bad, &partial), agent.now), Err(Unreadable::Field { name: "anchors" }));
+        }
+        let mut rewind = state.clone();
+        rewind["rpc"]["outgoing"] = json!([[3, "rewind", 2]]);
+        assert_eq!(decode(&rebuild(&rewind, &partial), agent.now), Err(Unreadable::Entry { name: "rewind", entry: EntryId(2) }));
+        let mut bare = state.clone();
+        bare["rpc"]["outgoing"] = json!([[3, "rewind"]]);
+        assert_eq!(decode(&rebuild(&bare, &partial), agent.now), Err(Unreadable::Field { name: "outgoing" }));
+        let mut air = state;
+        air["air"] = json!({"index": true});
+        assert_eq!(decode(&rebuild(&air, &partial), agent.now), Err(Unreadable::Field { name: "air" }));
+    }
+
+    #[test]
+    fn a_checkpoint_with_a_rewind_out_adopts_and_a_truncated_one_says_the_answer_was_lost() {
+        let mut agent = managing();
+        let mut stored = Stored::whole(&agent.s);
+        turn(&mut agent, &mut stored, "one", "m1", None);
+        turn(&mut agent, &mut stored, "two", "m2", Some(cursor_after("c2", "m1")));
+        let two = agent.s.transcript.entries().find_map(|(id, e)| matches!(e, Entry::User { text, .. } if text == "two").then_some(id)).expect("two");
+        agent.step(Input::Command(Command::Rewind { req: 9, entry: two }));
+        let bytes = encode(&agent.s).expect("it fits").bytes;
+        let adopted = adopt(&bytes, false, "/home/u/src", "0.3.0", PathStyle::Posix, agent.now);
+        assert_eq!(adopted.restored, Ok(()));
+        assert_eq!(adopted.session.rpc.rewinding(), Some(two));
+        assert_eq!(adopted.session.anchors, agent.s.anchors);
+        let adopted = adopt(&bytes, true, "/home/u/src", "0.3.0", PathStyle::Posix, agent.now);
+        assert_eq!(adopted.session.rpc.rewinding(), None);
+        assert!(entries(&adopted.session).iter().any(|e| matches!(e, Entry::Notice { text, .. } if text == reduce::REWIND_LOST)));
+        assert!(entries(&adopted.session).iter().any(|e| matches!(e, Entry::User { text, .. } if text == "two")), "nothing cut");
+    }
+
     // agents-plans 2.4: the plans as events, the dismissed records as a
     // field written when they change.
 
@@ -1854,7 +2073,7 @@ mod tests {
                         "params": {"requestId": format!("p{}", rng.below(100))}}))),
                     18 => {
                         req += 1;
-                        let out = agent.step(Input::Command(Command::List { req, cursor: None }));
+                        let out = agent.step(Input::Command(Command::List { req, cursor: None, archived: false }));
                         if let Some(id) = sent(&out.stdin).first().and_then(|m| m["id"].as_u64()) {
                             list_id = Some(id);
                         }

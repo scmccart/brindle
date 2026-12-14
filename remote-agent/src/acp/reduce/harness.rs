@@ -553,6 +553,58 @@ pub(super) fn methods() -> Vec<LoginMethod> {
     ]
 }
 
+/// `initialize`'s answer from an agent that does all of AIR's session
+/// management (OpenSpec change `agents-air-session-management`): it
+/// lists, forks and closes, and declares the index, archive, rename and
+/// rewind.
+pub(super) fn initialized_managing(id: u64) -> String {
+    result(
+        id,
+        json!({"protocolVersion": 1,
+               "agentCapabilities": {"loadSession": true, "sessionCapabilities":
+                   {"list": {}, "fork": {}, "close": {}, "resume": {}}},
+               "agentInfo": {"name": "fake", "version": "2.0"},
+               "_meta": {"jetbrains": {"air": {"version": 1, "capabilities":
+                   ["sessionIndex", "sessionArchive", "sessionRename", "sessionRewind"]}}}}),
+    )
+}
+
+impl Agent {
+    /// Ready in `s1` with an agent that does all of AIR's session
+    /// management, after two turns ("one" → "One", "two" → "Two") whose
+    /// second prompt got cursor `c2`, fork and rewind.
+    pub(super) fn managing() -> Self {
+        let mut agent = Self::new();
+        agent.step(Input::Spawned);
+        agent.feed(&initialized_managing(1));
+        agent.feed(&result(2, json!({"sessionId": "s1"})));
+        let id = agent.turn("one");
+        agent.feed(&update(json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "One"}, "messageId": "m1"})));
+        agent.end(id, "end_turn");
+        let id = agent.turn("two");
+        agent.feed(&update(json!({"sessionUpdate": "cursor_update", "cursorId": "c2",
+            "capabilities": {"fork": {}, "rewind": {}},
+            "anchor": {"type": "agent_message", "messageId": "m1", "position": "after"}})));
+        agent.feed(&update(json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "Two"}, "messageId": "m2"})));
+        agent.end(id, "end_turn");
+        agent
+    }
+
+    /// The user entry with text `text`.
+    pub(super) fn user_entry(&self, text: &str) -> EntryId {
+        self.s
+            .transcript
+            .entries()
+            .find_map(|(id, entry)| match entry {
+                Entry::User { text: own, .. } if own == text => Some(id),
+                _ => None,
+            })
+            .expect("a user entry")
+    }
+}
+
 pub(super) fn initialized_with_methods(id: u64, capabilities: Value) -> String {
     result(
         id,
@@ -633,6 +685,7 @@ impl Agent {
         self.cmd(Command::List {
             req,
             cursor: cursor.map(str::to_owned),
+            archived: false,
         })
     }
 }

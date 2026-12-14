@@ -26,7 +26,9 @@ use crate::acp::reduce::{
     tool_index,
 };
 use crate::acp::rpc::{Ask, Purpose, Rpc, Waiting};
-use crate::acp::reduce::UsageFacts;
+use crate::acp::limits::ANCHORS_LIMIT;
+use crate::acp::reduce::{Anchors, UsageFacts, anchor_bound, anchor_weight};
+use crate::acp::air::AgentAir;
 use crate::usage::{MAX_TEXT, Origin, RunId};
 
 use super::format::{Limited, Unreadable};
@@ -96,6 +98,22 @@ pub(super) struct Changes<'a> {
     /// The dismissed plans' records (OpenSpec change `agents-plans`),
     /// written when they are `Some`.
     pub(super) dismissed: Option<&'a BTreeMap<String, Plan>>,
+    /// The agent's message ids and the placed cursors (OpenSpec change
+    /// `agents-air-session-management`, decision 13): each set to its
+    /// entry or, `None`, forgotten; written when there is one.
+    pub(super) messages: Vec<(&'a str, Option<EntryId>)>,
+    pub(super) cursors: Vec<(&'a str, Option<EntryId>)>,
+}
+
+/// A patch of an id map as the state's object: each id to its entry, or
+/// `null` when forgotten.
+fn id_patch(patch: &[(&str, Option<EntryId>)]) -> Value {
+    Value::Object(
+        patch
+            .iter()
+            .map(|(id, entry)| ((*id).to_owned(), entry.map_or(Value::Null, |entry| entry.0.into())))
+            .collect(),
+    )
 }
 
 /// What follows the fields: the base's log or a segment's events.
@@ -209,6 +227,32 @@ pub(super) fn write_state(
     // Left out when false (`agents-clear-rename`).
     if session.closes {
         state.value("closes", &json!(true))?;
+    }
+    // What the agent declares of AIR's session management, and whether it
+    // forks (`agents-air-session-management`, decision 13): left out when
+    // nothing, so a state written before reads as an agent that does none
+    // of it.
+    if session.air != AgentAir::default() {
+        let air = &session.air;
+        state.value(
+            "air",
+            &json!({"index": air.index, "archive": air.archive, "rename": air.rename, "rewind": air.rewind}),
+        )?;
+    }
+    if session.forks {
+        state.value("forks", &json!(true))?;
+    }
+    // The agent's message ids and the placed cursors, patched as the
+    // outputs are: the base writes them all, a segment those that changed.
+    if !changes.messages.is_empty() || !changes.cursors.is_empty() {
+        let mut anchors = Map::new();
+        if !changes.messages.is_empty() {
+            anchors.insert("messages".into(), id_patch(&changes.messages));
+        }
+        if !changes.cursors.is_empty() {
+            anchors.insert("cursors".into(), id_patch(&changes.cursors));
+        }
+        state.value("anchors", &Value::Object(anchors))?;
     }
     if session.pending_clear {
         state.value("pending_clear", &json!(true))?;
@@ -625,7 +669,19 @@ fn purpose_name(purpose: &Purpose) -> Option<&'static str> {
         // The applying phase waits on it (`agents-option-defaults`
         // decision 13).
         Purpose::Starting => "starting",
-        Purpose::List { .. } | Purpose::SetOption { .. } | Purpose::SetTitle { .. } | Purpose::Close => {
+        // Kept without its client request, so a core restart still cuts
+        // on the agent's answer (`agents-air-session-management`,
+        // decision 13); written with its entry by `rpc_value`.
+        Purpose::Rewind { .. } => "rewind",
+        // A fork, archive or rename isn't kept (the same decision): its
+        // late answer is to no request.
+        Purpose::List { .. }
+        | Purpose::SetOption { .. }
+        | Purpose::SetTitle { .. }
+        | Purpose::Close
+        | Purpose::Fork { .. }
+        | Purpose::Archive { .. }
+        | Purpose::Rename { .. } => {
             return None;
         }
     })
@@ -644,7 +700,26 @@ fn rpc_value(rpc: &Rpc) -> Value {
     let outgoing: Vec<Value> = rpc
         .outgoing()
         .iter()
-        .filter_map(|(id, purpose)| Some(json!([id, purpose_name(purpose)?])))
+        .filter_map(|(id, purpose)| {
+            let name = purpose_name(purpose)?;
+            Some(match purpose {
+                Purpose::Rewind { entry, .. } => json!([id, name, entry.0]),
+                Purpose::Initialize
+                | Purpose::NewSession
+                | Purpose::Prompt
+                | Purpose::Resume
+                | Purpose::Load
+                | Purpose::Authenticate
+                | Purpose::List { .. }
+                | Purpose::SetOption { .. }
+                | Purpose::Starting
+                | Purpose::SetTitle { .. }
+                | Purpose::Close
+                | Purpose::Fork { .. }
+                | Purpose::Archive { .. }
+                | Purpose::Rename { .. } => json!([id, name]),
+            })
+        })
         .collect();
     let asked = |ask| -> Vec<Value> {
         rpc.asked(ask)
@@ -783,6 +858,31 @@ pub(super) struct Folded {
     dismissed: Option<Value>,
     /// The base's `terminal_env`, which no segment writes.
     terminal_env: Option<Value>,
+    /// The agent's message ids and the placed cursors as patched
+    /// (`agents-air-session-management`, decision 13).
+    messages: BTreeMap<String, EntryId>,
+    cursors: BTreeMap<String, EntryId>,
+}
+
+/// Applies the state's id-map patch `patch` (an object of ids to entries
+/// or `null`) to `map`; forgetting an id `map` doesn't hold is no chain
+/// this core wrote.
+fn patch_ids(map: &mut BTreeMap<String, EntryId>, patch: Option<&Value>) -> Result<(), Unreadable> {
+    let name = "anchors";
+    let Some(patch) = patch else {
+        return Ok(());
+    };
+    for (id, entry) in object(patch, name)? {
+        if entry.is_null() {
+            if map.remove(id).is_none() {
+                return Err(Unreadable::Field { name });
+            }
+        } else {
+            let entry = entry.as_u64().ok_or(Unreadable::Field { name })?;
+            map.insert(id.clone(), EntryId(entry));
+        }
+    }
+    Ok(())
 }
 
 impl Folded {
@@ -796,6 +896,8 @@ impl Folded {
             outputs: Map::new(),
             dismissed: None,
             terminal_env: state.remove("terminal_env"),
+            messages: BTreeMap::new(),
+            cursors: BTreeMap::new(),
         };
         folded.fold(state, partial, true)?;
         Ok(folded)
@@ -861,6 +963,11 @@ impl Folded {
         }
         if let Some(dismissed) = state.remove("dismissed") {
             self.dismissed = Some(dismissed);
+        }
+        if let Some(anchors) = state.remove("anchors") {
+            let anchors = object(&anchors, "anchors")?;
+            patch_ids(&mut self.messages, anchors.get("messages"))?;
+            patch_ids(&mut self.cursors, anchors.get("cursors"))?;
         }
         // Each terminal set or, `null`, closed, in order.
         if let Some(patch) = state.remove("outputs") {
@@ -936,6 +1043,48 @@ pub(super) fn restore(
         return Err(Unreadable::Field { name: "chose" });
     }
     let (lists, closes) = (flag("lists")?, flag("closes")?);
+    let forks = flag("forks")?;
+    let air = match state.get("air") {
+        None => AgentAir::default(),
+        Some(air) => {
+            let flag = |name| air.get(name).and_then(Value::as_bool);
+            match (flag("index"), flag("archive"), flag("rename"), flag("rewind")) {
+                (Some(index), Some(archive), Some(rename), Some(rewind)) => AgentAir {
+                    index,
+                    archive,
+                    rename,
+                    rewind,
+                },
+                _ => return Err(Unreadable::Field { name: "air" }),
+            }
+        }
+    };
+    let anchors = Anchors {
+        messages: folded.messages,
+        cursors: folded.cursors,
+    };
+    // Each id names an entry the log holds, a cursor a user entry's, and
+    // neither map is past its bound (`agents-air-session-management`,
+    // decision 13).
+    let bound = anchor_bound(&transcript);
+    let held = |entry: &EntryId| transcript.entry(*entry).is_some();
+    let user = |entry: &EntryId| matches!(transcript.entry(*entry), Some(Entry::User { .. }));
+    if anchors.messages.len() > bound
+        || anchors.cursors.len() > bound
+        || anchor_weight(&anchors) > ANCHORS_LIMIT
+        || !anchors.messages.values().all(held)
+        || !anchors.cursors.values().all(user)
+    {
+        return Err(Unreadable::Field { name: "anchors" });
+    }
+    // A rewind out names a user entry the log holds.
+    for purpose in rpc.outgoing().values() {
+        if let Purpose::Rewind { entry, .. } = purpose
+            && !user(entry)
+        {
+            return Err(Unreadable::Entry { name: "rewind", entry: *entry });
+        }
+    }
     let pending_clear = flag("pending_clear")?;
     let (files_source, files_home) = restore_files(state)?;
     let usage = restore_usage(state)?;
@@ -1108,6 +1257,9 @@ pub(super) fn restore(
         prompts,
         directories,
         closes,
+        air,
+        forks,
+        anchors,
         pending_clear,
         texts: BTreeMap::new(),
         images: BTreeMap::new(),
@@ -1528,17 +1680,27 @@ fn restore_rpc(parts: &Map<String, Value>) -> Result<Rpc, Unreadable> {
     let mut outgoing = BTreeMap::new();
     for value in array(parts, "outgoing")? {
         let name = "outgoing";
-        let (id, purpose) = pair(value, name)?;
-        let id = id.as_u64().ok_or(Unreadable::Field { name })?;
-        let purpose = match purpose.as_str() {
-            Some("initialize") => Purpose::Initialize,
-            Some("new_session") => Purpose::NewSession,
-            Some("prompt") => Purpose::Prompt,
-            Some("resume") => Purpose::Resume,
-            Some("load") => Purpose::Load,
-            Some("authenticate") => Purpose::Authenticate,
-            Some("starting") => Purpose::Starting,
+        // A rewind carries its entry third (`agents-air-session-management`,
+        // decision 13); every other purpose is a pair.
+        let (id, purpose, entry) = match value.as_array().map(Vec::as_slice) {
+            Some([id, purpose]) => (id, purpose, None),
+            Some([id, purpose, entry]) => (id, purpose, Some(entry)),
             Some(_) | None => return Err(Unreadable::Field { name }),
+        };
+        let id = id.as_u64().ok_or(Unreadable::Field { name })?;
+        let purpose = match (purpose.as_str(), entry) {
+            (Some("initialize"), None) => Purpose::Initialize,
+            (Some("new_session"), None) => Purpose::NewSession,
+            (Some("prompt"), None) => Purpose::Prompt,
+            (Some("resume"), None) => Purpose::Resume,
+            (Some("load"), None) => Purpose::Load,
+            (Some("authenticate"), None) => Purpose::Authenticate,
+            (Some("starting"), None) => Purpose::Starting,
+            (Some("rewind"), Some(entry)) => Purpose::Rewind {
+                req: None,
+                entry: EntryId(entry.as_u64().ok_or(Unreadable::Field { name })?),
+            },
+            (Some(_) | None, _) => return Err(Unreadable::Field { name }),
         };
         outgoing.insert(id, purpose);
     }
@@ -1959,7 +2121,7 @@ mod tests {
         assert_eq!(agent.round_trip(), agent.s);
         let (state, _) = state_of(&encode(&agent.s).expect("it fits").bytes);
         assert_eq!(state["lists"], json!(true));
-        let listed = agent.step(Input::Command(Command::List { req: 9, cursor: None }));
+        let listed = agent.step(Input::Command(Command::List { req: 9, cursor: None, archived: false }));
         assert_eq!(listed.reply, Some(Ok(())));
         let mut restored = Agent {
             s: agent.round_trip(),

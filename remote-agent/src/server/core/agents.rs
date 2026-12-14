@@ -578,6 +578,10 @@ fn marked(input: &Input<'_>, marker: Option<&[u8]>) -> bool {
             | Command::SetOption { .. }
             | Command::SetTitle { .. }
             | Command::DismissPlan { .. }
+            | Command::Rewind { .. }
+            | Command::Fork { .. }
+            | Command::Archive { .. }
+            | Command::Rename { .. }
             | Command::Retry { .. }
             | Command::Clear
             | Command::Reply { .. },
@@ -677,6 +681,7 @@ impl AgentCommand {
             command: Command::List {
                 req: list.req,
                 cursor: list.cursor,
+                archived: list.archived,
             },
         }
     }
@@ -1054,9 +1059,7 @@ impl<L: EventLoop> Core<L> {
                     session: id,
                     conversations: page.conversations,
                     next: page.next,
-                    // The index's reply lands with task 3.6
-                    // (`agents-air-session-management`).
-                    index: false,
+                    index: page.index,
                 };
                 self.send_client(client, ToClient::AgentConversations(listed));
             }
@@ -1134,6 +1137,10 @@ impl<L: EventLoop> Core<L> {
             terminals,
             read,
             usage,
+            // The core refuses rewinds, forks, archives and renames before
+            // stepping until it serves them (`agents-air-session-management`,
+            // task 4.1), so there are none to answer.
+            managed: _,
         } = output;
         // What the agent reported for the usage ledger (`agents-usage-ledger`).
         self.fold_usage(id, usage);

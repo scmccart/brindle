@@ -15,7 +15,7 @@ use brindle_transcript::EntryId;
 
 use super::dialect::Dialect;
 use super::envelope::Id;
-use super::forms::{Answer, Continued, OptionKey, PromptPart, Request};
+use super::forms::{Answer, Continued, ListStage, OptionKey, PromptPart, Request};
 
 /// The most requests an agent may have waiting on a person at once,
 /// permission requests and forms together; one past it is answered
@@ -83,6 +83,46 @@ pub enum Purpose {
     /// `agents-clear-rename`, decision 3): its answer changes nothing, so
     /// it is never checkpointed.
     Close,
+    /// A rewind to before user entry `entry`, for the client's request
+    /// `req` (OpenSpec change `agents-air-session-management`, decision 4):
+    /// the agent's answer cuts the log from `entry` on. Checkpointed
+    /// without `req` (decision 13), so a rewind out at a core restart still
+    /// cuts on its late answer, which then answers no client.
+    Rewind {
+        req: Option<RequestId>,
+        entry: EntryId,
+    },
+    /// A fork, for the client's request `req` (decision 5). Never
+    /// checkpointed, as a list isn't: its late answer is to no request.
+    Fork { req: RequestId },
+    /// An archive or unarchive of a listed conversation, for the client's
+    /// request `req` (decision 6). Never checkpointed.
+    Archive { req: RequestId },
+    /// A rename of a listed conversation, for the client's request `req`
+    /// (decision 7). Never checkpointed.
+    Rename { req: RequestId },
+}
+
+impl Purpose {
+    /// The client request a rewind, fork, archive or rename answers, if
+    /// this is one with a client waiting.
+    fn managed(&self) -> Option<RequestId> {
+        match self {
+            Self::Rewind { req, .. } => *req,
+            Self::Fork { req } | Self::Archive { req } | Self::Rename { req } => Some(*req),
+            Self::Initialize
+            | Self::NewSession
+            | Self::Prompt
+            | Self::Resume
+            | Self::Load
+            | Self::Authenticate
+            | Self::List { .. }
+            | Self::SetOption { .. }
+            | Self::Starting
+            | Self::SetTitle { .. }
+            | Self::Close => None,
+        }
+    }
 }
 
 /// The cap of [`MAX_WAITING`] is reached: answer this request as its kind
@@ -264,17 +304,134 @@ impl Rpc {
     }
 
     /// A page of the agent's conversations in `cwd` after `cursor`, for
-    /// the client's request `req`.
-    pub fn list(&mut self, req: RequestId, cwd: &str, cursor: Option<&str>) -> Vec<u8> {
+    /// the client's request `req`; of the stage `index` names when the
+    /// agent serves AIR's index (`agents-air-session-management`, decision
+    /// 8).
+    pub fn list(&mut self, req: RequestId, cwd: &str, cursor: Option<&str>, index: Option<ListStage>) -> Vec<u8> {
         let id = self.request(Purpose::List { req });
-        // The index's stage comes with task 3.6 of
-        // `agents-air-session-management`.
         self.dialect.encode(Request::List {
             id,
             cwd,
             cursor,
-            index: None,
+            index,
         })
+    }
+
+    /// Rewinds conversation `session` to its cursor `cursor`, the point of
+    /// user entry `entry`, for the client's request `req`
+    /// (`agents-air-session-management`, decision 4).
+    pub fn rewind(&mut self, req: RequestId, entry: EntryId, session: &str, cursor: &str) -> Vec<u8> {
+        let id = self.request(Purpose::Rewind { req: Some(req), entry });
+        self.dialect.encode(Request::Rewind { id, session, cursor })
+    }
+
+    /// The user entry a rewind out cuts from, if one is out.
+    pub fn rewinding(&self) -> Option<EntryId> {
+        self.outgoing.values().find_map(|purpose| match purpose {
+            Purpose::Rewind { entry, .. } => Some(*entry),
+            Purpose::Initialize
+            | Purpose::NewSession
+            | Purpose::Prompt
+            | Purpose::Resume
+            | Purpose::Load
+            | Purpose::Authenticate
+            | Purpose::List { .. }
+            | Purpose::SetOption { .. }
+            | Purpose::Starting
+            | Purpose::SetTitle { .. }
+            | Purpose::Close
+            | Purpose::Fork { .. }
+            | Purpose::Archive { .. }
+            | Purpose::Rename { .. } => None,
+        })
+    }
+
+    /// Stops awaiting the rewind out, if one is: `Some` with its client
+    /// request, when one waits.
+    pub fn forget_rewind(&mut self) -> Option<Option<RequestId>> {
+        let (id, req) = self.outgoing.iter().find_map(|(id, purpose)| match purpose {
+            Purpose::Rewind { req, .. } => Some((*id, *req)),
+            Purpose::Initialize
+            | Purpose::NewSession
+            | Purpose::Prompt
+            | Purpose::Resume
+            | Purpose::Load
+            | Purpose::Authenticate
+            | Purpose::List { .. }
+            | Purpose::SetOption { .. }
+            | Purpose::Starting
+            | Purpose::SetTitle { .. }
+            | Purpose::Close
+            | Purpose::Fork { .. }
+            | Purpose::Archive { .. }
+            | Purpose::Rename { .. } => None,
+        })?;
+        self.outgoing.remove(&id);
+        Some(req)
+    }
+
+    /// Forks conversation `session` in `cwd` at its cursor `cursor`, or
+    /// whole without one, for the client's request `req` (decision 5).
+    pub fn fork(&mut self, req: RequestId, session: &str, cwd: &str, cursor: Option<&str>) -> Vec<u8> {
+        let id = self.request(Purpose::Fork { req });
+        self.dialect.encode(Request::Fork {
+            id,
+            session,
+            cwd,
+            cursor,
+        })
+    }
+
+    /// Whether a fork is out.
+    pub fn forking(&self) -> bool {
+        self.outgoing
+            .values()
+            .any(|purpose| matches!(purpose, Purpose::Fork { .. }))
+    }
+
+    /// Archives listed conversation `session`, or unarchives it when
+    /// `archived` is false, for the client's request `req` (decision 6).
+    pub fn archive(&mut self, req: RequestId, session: &str, archived: bool) -> Vec<u8> {
+        let id = self.request(Purpose::Archive { req });
+        self.dialect.encode(Request::Archive { id, session, archived })
+    }
+
+    /// Renames listed conversation `session` to `title`, already cleaned,
+    /// for the client's request `req` (decision 7).
+    pub fn rename(&mut self, req: RequestId, session: &str, title: &str) -> Vec<u8> {
+        let id = self.request(Purpose::Rename { req });
+        self.dialect.encode(Request::Rename { id, session, title })
+    }
+
+    /// Whether an archive or a rename of a listed conversation is out.
+    pub fn managing(&self) -> bool {
+        self.outgoing
+            .values()
+            .any(|purpose| matches!(purpose, Purpose::Archive { .. } | Purpose::Rename { .. }))
+    }
+
+    /// Stops awaiting every rewind, fork, archive and rename out, giving
+    /// the client requests waiting on them, in id order.
+    pub fn forget_managed(&mut self) -> Vec<RequestId> {
+        let mut reqs = Vec::new();
+        self.outgoing.retain(|_, purpose| match purpose {
+            Purpose::Rewind { .. } | Purpose::Fork { .. } | Purpose::Archive { .. } | Purpose::Rename { .. } => {
+                reqs.extend(purpose.managed());
+                false
+            }
+            Purpose::Initialize
+            | Purpose::NewSession
+            | Purpose::Prompt
+            | Purpose::Resume
+            | Purpose::Load
+            | Purpose::Authenticate
+            | Purpose::List { .. }
+            | Purpose::SetOption { .. }
+            | Purpose::Starting
+            | Purpose::SetTitle { .. }
+            | Purpose::Close => true,
+        });
+        reqs
     }
 
     /// The client request a list awaited by the agent answers, if one is.
@@ -290,7 +447,11 @@ impl Rpc {
             | Purpose::SetOption { .. }
             | Purpose::Starting
             | Purpose::SetTitle { .. }
-            | Purpose::Close => None,
+            | Purpose::Close
+            | Purpose::Rewind { .. }
+            | Purpose::Fork { .. }
+            | Purpose::Archive { .. }
+            | Purpose::Rename { .. } => None,
         })
     }
 

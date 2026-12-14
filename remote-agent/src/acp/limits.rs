@@ -66,10 +66,11 @@
 //! the plans held and dismissed (within `PLANS_LIMIT` together, counted
 //! encoded) and [`STATE_SLACK`] for everything else. The anchors and
 //! cursors maps (`agents-air-session-management`, decision 3) hold at most
-//! one entry per log entry plus 64 each, of a [`FIELD_LIMIT`] id
-//! ([`MAX_CURSOR_ID`] for a cursor's), and are trimmed with the log; their
-//! bound and their share of [`LARGEST_CHECKPOINT`] land with their code
-//! (`acp::reduce::cursors`).
+//! one id per log entry plus 64 each (`acp::reduce::cursors::bound`), of
+//! at most [`MAX_CURSOR_ID`] bytes, and at most [`ANCHORS_LIMIT`] together
+//! (each id's bytes plus [`ANCHOR_OVERHEAD`]), so they encode to at most
+//! twice that; they are trimmed with the log, cut with a rewind and
+//! emptied by a clear.
 //! [`LARGEST_CHECKPOINT`] sums them.
 //!
 //! **Every other bound and its home**: `TEXT_CHUNK`, `ITEM_LIMIT`,
@@ -240,6 +241,19 @@ pub const MAX_TERMINAL_ID_LEN: usize = 32;
 /// punctuation.
 pub const TERMINALS_STATE: usize =
     MAX_TERMINALS * (MAX_TERMINAL_ID_LEN + 64) + MAX_TERMINAL_REQUESTS * (MAX_ID_LEN + 8) + 64;
+
+/// What one id in the anchors or cursors map counts beside its bytes
+/// (OpenSpec change `agents-air-session-management`, decision 13): its
+/// entry's number, quotes, a colon and a comma, at most.
+pub const ANCHOR_OVERHEAD: usize = 32;
+
+/// The most the anchors and cursors maps hold together: each id's bytes
+/// plus [`ANCHOR_OVERHEAD`] (chosen in implementation, beside the bound of
+/// one id per log entry plus 64 in each map, which alone would let ids of
+/// [`MAX_CURSOR_ID`] pass what a checkpoint holds). Past it a new id isn't
+/// kept. The maps encode to at most twice it, since an id escapes to at
+/// most twice its bytes.
+pub const ANCHORS_LIMIT: usize = 1024 * 1024;
 
 /// What a whole checkpoint holds beside the log, the partial line, the
 /// login methods and the open outputs: the state events, the phase with its
@@ -453,6 +467,7 @@ pub const LARGEST_CHECKPOINT: u64 = (2 * LOG_LIMIT
     + MAX_OPEN_OUTPUTS * (MAX_TERMINAL_ID + 2 * ITEM_LIMIT + 128)
     + MAX_TERMINAL_ENV
     + TERMINALS_STATE
+    + 2 * ANCHORS_LIMIT
     + STATE_SLACK) as u64;
 
 // I1: one event fits either frame with its envelope, and the largest of
@@ -1080,6 +1095,22 @@ mod tests {
             );
         }
         session.process.lines = Lines::restore(Partial::Collecting(vec![b'"'; MAX_LINE + 1]), u64::MAX);
+        // The anchors and cursors maps at their bound together
+        // (`agents-air-session-management`, decision 13): ids of quotes,
+        // escaping to twice their bytes, each naming the largest entry id.
+        let mut weight = 0;
+        let mut n = 0u64;
+        loop {
+            let id = format!("{n}{}", "\"".repeat(MAX_CURSOR_ID - 24));
+            if weight + id.len() + ANCHOR_OVERHEAD > ANCHORS_LIMIT {
+                break;
+            }
+            weight += id.len() + ANCHOR_OVERHEAD;
+            let map = if n.is_multiple_of(2) { &mut session.anchors.messages } else { &mut session.anchors.cursors };
+            map.insert(id, EntryId(u64::MAX));
+            n += 1;
+        }
+        assert!(n > 8, "{n}");
         let bytes = checkpoint::encode(&session).expect("the largest session fits").bytes;
         assert!(bytes.len() as u64 <= LARGEST_CHECKPOINT, "{}", bytes.len());
 

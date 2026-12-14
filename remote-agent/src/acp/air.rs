@@ -656,7 +656,6 @@ fn row_state(name: &str) -> Option<RowState> {
 
 /// `_session/rewind`'s answer (decision 4).
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "the reducer reads it from task 3.2"))]
 pub enum RewindAnswer {
     Rewound,
     Refused(RewindRefusal),
@@ -664,7 +663,6 @@ pub enum RewindAnswer {
 
 /// Why the agent didn't rewind, by the adapters' reasons.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "the reducer reads it from task 3.2"))]
 pub enum RewindRefusal {
     Busy,
     BackgroundWork,
@@ -678,13 +676,11 @@ pub enum RewindRefusal {
 }
 
 /// The words of an answer that is neither shape.
-#[cfg_attr(not(test), expect(dead_code, reason = "the reducer reads it from task 3.2"))]
 pub const UNREAD_REWIND: &str = "the agent's answer couldn't be read";
 
 /// `_session/rewind`'s result: `{"rewound": true}`, or `{"rewound": false,
 /// "reason": …}`. Anything else is refused, never a rewind: an unreadable
 /// answer as [`UNREAD_REWIND`], a refusal without a string reason too.
-#[cfg_attr(not(test), expect(dead_code, reason = "the reducer reads it from task 3.2"))]
 pub fn rewind_answer(value: &Value) -> RewindAnswer {
     let unread = || {
         RewindAnswer::Refused(RewindRefusal::Other {

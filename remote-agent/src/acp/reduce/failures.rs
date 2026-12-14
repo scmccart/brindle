@@ -8,7 +8,10 @@
 
 use brindle_transcript::{Entry, EntryId, Event, Failure, NoticeLevel, NoticeWeight, Transcript, clean};
 
+use brindle_remote_protocol::serde_json::Value;
+
 use crate::acp::air::AirRecord;
+use crate::acp::envelope::RpcError;
 use crate::acp::limits::FIELD_LIMIT;
 
 use super::Step;
@@ -17,6 +20,24 @@ use super::text::cut_at;
 /// The notice for a record Brindle couldn't read, and a turn's failure
 /// when its answer carried one.
 pub(super) const UNREAD_FAILURE: &str = "the agent reported a failure Brindle couldn't read";
+
+/// An agent's JSON-RPC error in its own words (OpenSpec change
+/// `agents-air-session-management`, decision 11): its `message`, then
+/// `: DETAILS` when `data.details` is non-empty text (codex-acp puts the
+/// reason there), cleaned and cut at [`FIELD_LIMIT`].
+pub(super) fn error_words(error: &RpcError) -> String {
+    let details = error
+        .data
+        .as_ref()
+        .and_then(|data| data.get("details"))
+        .and_then(Value::as_str)
+        .filter(|details| !details.trim().is_empty());
+    let words = match details {
+        Some(details) => format!("{}: {details}", error.message),
+        None => error.message.clone(),
+    };
+    cut_at(clean(&words), FIELD_LIMIT).0
+}
 
 /// `failure` with every text cleaned and cut at [`FIELD_LIMIT`].
 pub(super) fn bounded(failure: Failure) -> Failure {
@@ -100,6 +121,27 @@ mod tests {
     use super::super::harness::*;
     use super::super::*;
     use super::*;
+
+    /// OpenSpec change `agents-air-session-management`, decision 11.
+    #[test]
+    fn error_words_add_non_empty_details_cleaned_and_bounded() {
+        let error = |message: &str, data: Option<Value>| RpcError {
+            code: -1,
+            message: message.into(),
+            data,
+        };
+        assert_eq!(error_words(&error("Internal error", None)), "Internal error");
+        assert_eq!(
+            error_words(&error("Internal error", Some(json!({"details": "session x is archived"})))),
+            "Internal error: session x is archived"
+        );
+        for data in [json!({"details": " "}), json!({"details": 3}), json!("details"), json!({"reason": "archived"})] {
+            assert_eq!(error_words(&error("No", Some(data.clone()))), "No", "{data}");
+        }
+        assert_eq!(error_words(&error("a\u{7}b", None)), "a\u{fffd}b");
+        let long = error_words(&error(&"x".repeat(FIELD_LIMIT * 2), None));
+        assert!(long.len() <= FIELD_LIMIT);
+    }
 
     fn record(id: &str, revision: u64, severity: &str, title: &str) -> Value {
         json!({"jetbrains": {"air": {"version": 1, "sessionFailure": {

@@ -516,6 +516,14 @@ impl Step<'_> {
     /// requests answered only when it runs on. The ids keep counting. The
     /// turn is each caller's to decide.
     fn close_process(&mut self, why: String, closing: Closing) {
+        // A rewind, fork, archive or rename out is answered with why
+        // (`agents-air-session-management`).
+        for req in self.s.rpc.forget_managed() {
+            self.out.managed.push(super::Managed {
+                req,
+                result: Err(why.clone()),
+            });
+        }
         self.drop_list(why);
         // Its commands end with it (`agents-client-terminals` decision 5).
         self.end_terminals(match closing {
@@ -596,7 +604,7 @@ impl Step<'_> {
                     Failure::VersionRefused { supported: None } => {
                         format!("the agent supports no ACP version Brindle speaks ({newest})")
                     }
-                    Failure::AuthRequired | Failure::Other => {
+                    Failure::AuthRequired | Failure::InvalidParams | Failure::Other => {
                         format!("the agent couldn't start: {}", clean(&error.message))
                     }
                 };
@@ -649,6 +657,8 @@ impl Step<'_> {
                 self.s.prompts = initialized.prompts;
                 self.s.directories = initialized.directories;
                 self.s.closes = initialized.closes;
+                self.s.air = initialized.air;
+                self.s.forks = initialized.forks;
                 self.keep_methods(methods);
                 self.start(start, greeting);
             }
@@ -962,9 +972,12 @@ impl Step<'_> {
                 return self.login_required(error, greeting, AfterLogin::Start(start));
             }
             Err(error) => {
+                // With the error's details: codex-acp says there why an
+                // archived conversation won't load (OpenSpec change
+                // `agents-air-session-management`, decision 11).
                 let message = format!(
                     "the agent couldn't continue the conversation: {}",
-                    clean(&error.message)
+                    super::failures::error_words(error)
                 );
                 return self.continue_refused(origin, greeting, message);
             }
@@ -1032,6 +1045,9 @@ impl Step<'_> {
         };
         if other_conversation {
             self.drop_plans();
+            // The old conversation's message ids and cursors aren't this
+            // one's (`agents-air-session-management`, decision 3).
+            self.s.anchors.clear();
         }
         self.emit(Event::Conversation {
             conversation: Conversation {
@@ -1041,9 +1057,9 @@ impl Step<'_> {
                 title,
                 usage,
                 retitle: greeting.retitle,
-                // Whether the agent forks comes with `Initialized.forks`
-                // (`agents-air-session-management`, decision 2; task 3.5).
-                fork: false,
+                // `Initialized.forks` (`agents-air-session-management`,
+                // decision 5).
+                fork: self.s.forks,
                 details,
             },
         });

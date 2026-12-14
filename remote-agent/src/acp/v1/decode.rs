@@ -553,6 +553,9 @@ fn cut_to(text: &str, limit: usize) -> String {
 /// 17), and an `initialize` refused for its version (decision 4).
 const AUTH_REQUIRED: i64 = -32000;
 const UNSUPPORTED_VERSION: i64 = -32022;
+/// JSON-RPC's own: what a rewind to a cursor the agent no longer holds
+/// answers (OpenSpec change `agents-air-session-management`, decision 4).
+const INVALID_PARAMS: i64 = -32602;
 
 /// What an error answer means: `-32000` is a login demand, `-32022` a
 /// version refused, anything else another failure.
@@ -562,6 +565,7 @@ pub fn failure(error: &RpcError) -> Failure {
         UNSUPPORTED_VERSION => Failure::VersionRefused {
             supported: supported_versions(error),
         },
+        INVALID_PARAMS => Failure::InvalidParams,
         _ => Failure::Other,
     }
 }
@@ -1640,6 +1644,18 @@ pub fn set_option_result(key: &OptionKey, result: &Value) -> Result<Option<Offer
 /// defines it only behind a feature: the title the agent stored when its
 /// `title` is a string, else `None` (the sent one stands). An object or
 /// `null`, as the resume and load answers are; anything else is malformed.
+/// `session/fork`'s answer: the new conversation's `sessionId`, read by
+/// hand, since the schema crate's fork is behind `unstable_session_fork`
+/// (OpenSpec change `agents-air-session-management`, decision 5). Its
+/// modes, models and options aren't read.
+pub fn fork_result(result: &Value) -> Result<String, BadParams> {
+    result
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| BadParams::missing("sessionId"))
+}
+
 pub fn set_title_result(result: &Value) -> Result<Option<String>, BadParams> {
     match result {
         Value::Object(answer) => Ok(answer.get("title").and_then(Value::as_str).map(str::to_owned)),
@@ -2535,9 +2551,25 @@ pub(crate) mod tests {
 
     #[test]
     fn any_other_code_is_another_failure() {
-        for code in [-32002, -32603, -32601, -32001, 1, 0] {
+        for code in [-32002, -32603, -32601, -32600, -32001, 1, 0] {
             let data = Some(json!({"supported": [2]}));
             assert_eq!(failure(&rpc_error(code, data)), Failure::Other, "{code}");
+        }
+        // A rewind's unknown cursor (`agents-air-session-management`, R2).
+        let data = Some(json!({"cursorId": "before:x"}));
+        assert_eq!(failure(&rpc_error(-32602, data)), Failure::InvalidParams);
+    }
+
+    /// `session/fork`'s answer: its `sessionId`, as both adapters and
+    /// Antigravity answered it (R3), the rest unread.
+    #[test]
+    fn a_forks_answer_gives_its_session_id() {
+        assert_eq!(
+            fork_result(&json!({"sessionId": "f1", "modes": {"currentModeId": "x"}})),
+            Ok("f1".to_owned())
+        );
+        for answer in [json!({}), json!({"sessionId": 7}), json!(null), json!("f1")] {
+            assert!(fork_result(&answer).is_err(), "{answer}");
         }
     }
 

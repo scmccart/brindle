@@ -26,6 +26,10 @@ pub enum Failure {
     /// `initialize` was refused for its version (decision 4), naming the
     /// versions the agent supports when it gave a readable list.
     VersionRefused { supported: Option<Vec<u16>> },
+    /// The request's parameters were refused: for a rewind, a cursor the
+    /// agent no longer holds (OpenSpec change `agents-air-session-management`,
+    /// decision 4).
+    InvalidParams,
     /// Any other failure, shown by its message.
     Other,
 }
@@ -444,7 +448,6 @@ pub enum Update {
 /// (`agents-air-session-management`, decision 8): Brindle never asks for
 /// all of them at once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "the reducer asks for them from task 3.6"))]
 pub enum ListStage {
     Unarchived,
     Archived,
@@ -990,7 +993,6 @@ pub enum Request<'a> {
     },
     /// Rewinds conversation `session` to its cursor `cursor`
     /// (`agents-air-session-management`, decision 4).
-    #[cfg_attr(not(test), expect(dead_code, reason = "the reducer sends it from task 3.2"))]
     Rewind {
         id: u64,
         session: &'a str,
@@ -998,7 +1000,6 @@ pub enum Request<'a> {
     },
     /// Forks conversation `session` in `cwd` (its own directory) at its
     /// cursor `cursor`, or whole without one (decision 5).
-    #[cfg_attr(not(test), expect(dead_code, reason = "the reducer sends it from task 3.5"))]
     Fork {
         id: u64,
         session: &'a str,
@@ -1007,14 +1008,12 @@ pub enum Request<'a> {
     },
     /// Archives listed conversation `session`, or unarchives it when
     /// `archived` is false (decision 6).
-    #[cfg_attr(not(test), expect(dead_code, reason = "the reducer sends it from task 3.7"))]
     Archive {
         id: u64,
         session: &'a str,
         archived: bool,
     },
     /// Gives listed conversation `session` the title `title` (decision 7).
-    #[cfg_attr(not(test), expect(dead_code, reason = "the reducer sends it from task 3.7"))]
     Rename {
         id: u64,
         session: &'a str,
