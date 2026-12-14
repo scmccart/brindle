@@ -838,6 +838,107 @@ mod tests {
         assert!(event.encoded_len() <= GOAL_EVENT, "{}", event.encoded_len());
     }
 
+    /// `agents-air-background-work` task 3.6: `session` given the most
+    /// subagents, tasks, goal and plan files a checkpoint holds
+    /// ([`CHILDREN_CHECKPOINT`]): [`MAX_CHILDREN`] records and child
+    /// sessions at the longest ids, [`MAX_CHILD_LOGS`] kept logs of
+    /// [`CHILD_LOG_LIMIT`] in empty user entries at 20-digit ids, each with
+    /// its run, an open output with a full held line and plans at
+    /// [`CHILD_PLANS_LIMIT`], [`MAX_TASKS`] tasks at their bounds and all
+    /// ended, the largest goal and [`MAX_PLAN_FILES`] plan files.
+    fn largest_background(session: &mut AgentSession) {
+        use brindle_transcript::{
+            BackgroundTask, Child, ChildEnd, ChildLog, ChildState, Goal, GoalAction, GoalStatus, TaskKind,
+            TaskState, ThreadId,
+        };
+        use crate::acp::reduce::{Announced, Run, RunKind, ThreadLog, ToolBook};
+        let thread = |n: usize| ThreadId(u32::MAX - 1 - n as u32);
+        for n in 0..MAX_CHILDREN {
+            let child = Child {
+                thread: thread(n),
+                parent: Some(ThreadId(u32::MAX)),
+                name: quotes(MAX_CHILD_NAME),
+                task: quotes(MAX_CHILD_TASK),
+                call: Some(EntryId(u64::MAX)),
+                state: ChildState::Ended { end: ChildEnd::Other { name: quotes(MAX_OTHER_NAME) } },
+                log: ChildLog::Dropped,
+            };
+            session.transcript.apply(&Event::Child { child }).expect("a child");
+            let log = (n < MAX_CHILD_LOGS).then(|| {
+                let mut transcript = brindle_transcript::Transcript::new();
+                transcript
+                    .apply(&Event::Trimmed { through: EntryId(10_000_000_000_000_000_000), dropped: 1 })
+                    .expect("a trim on an empty log");
+                let mut plans = 0;
+                let mut k = 0;
+                loop {
+                    let plan = Plan {
+                        id: format!("{k:\"<width$}", width = 64),
+                        body: PlanBody::Markdown { text: quotes(1024), path: None, cut: false },
+                    };
+                    let len = Event::Plan { plan: plan.clone() }.encoded_len();
+                    if plans + len > CHILD_PLANS_LIMIT {
+                        break;
+                    }
+                    plans += len;
+                    transcript.apply(&Event::Plan { plan }).expect("a plan");
+                    k += 1;
+                }
+                while transcript.encoded_len() + 100 <= CHILD_LOG_LIMIT {
+                    let id = transcript.next_id();
+                    transcript.apply(&Event::Added { id, entry: Entry::user("") }).expect("an entry");
+                }
+                let mut book = ToolBook::default();
+                book.outputs.insert(
+                    format!("{n:0>width$}", width = MAX_TERMINAL_ID),
+                    OpenOutput {
+                        entry: EntryId(u64::MAX),
+                        item: u32::MAX,
+                        filter: plain::State { line: quotes(ITEM_LIMIT), ..plain::State::default() },
+                    },
+                );
+                ThreadLog {
+                    transcript,
+                    run: Some(Run { kind: RunKind::Relayed, entry: EntryId(u64::MAX) }),
+                    book,
+                }
+            });
+            let id = format!("{n}{}", "\"".repeat(MAX_SESSION_ID - 2));
+            session.children.sessions.insert(id, Announced { thread: thread(n), log, ended: Some(u64::MAX - 1 - n as u64) });
+        }
+        session.children.next = ThreadId(u32::MAX);
+        session.children.ends = u64::MAX;
+        for n in 0..MAX_TASKS {
+            let task = BackgroundTask {
+                id: format!("{n}{}", "\"".repeat(MAX_TASK_ID - 2)),
+                thread: Some(ThreadId(u32::MAX)),
+                name: quotes(MAX_TASK_NAME),
+                kind: TaskKind::Other { name: quotes(MAX_OTHER_NAME) },
+                description: Some(quotes(MAX_TASK_TEXT)),
+                summary: Some(quotes(MAX_TASK_TEXT)),
+                output: Some(quotes(MAX_PATH)),
+                call: Some(EntryId(u64::MAX)),
+                state: TaskState::Completed,
+                stoppable: true,
+            };
+            session.task_ends.push(task.id.clone());
+            session.transcript.apply(&Event::Task { task }).expect("a task");
+        }
+        let goal = Goal {
+            objective: quotes(MAX_GOAL_OBJECTIVE),
+            status: GoalStatus::Complete,
+            tokens: Some(u64::MAX),
+            budget: Some(u64::MAX),
+            seconds: Some(u64::MAX),
+            actions: GoalAction::ALL.to_vec(),
+        };
+        session.transcript.apply(&Event::Goal { goal: Some(goal) }).expect("a goal");
+        session.goal_updated = Some(u64::MAX);
+        for n in 0..MAX_PLAN_FILES {
+            session.plan_files.push_back((format!("{n}{}", "\"".repeat(MAX_PLAN_ID - 2)), quotes(MAX_PATH)));
+        }
+    }
+
     /// The sums design decision 4 states, pinned so a change to a bound
     /// changes the design's figures with it (the user's answer to open
     /// question 8: four logs of about 640 KiB within H1's 64 MiB).
@@ -1375,6 +1476,7 @@ mod tests {
             n += 1;
         }
         assert!(n > 8, "{n}");
+        largest_background(&mut session);
         let bytes = checkpoint::encode(&session).expect("the largest session fits").bytes;
         assert!(bytes.len() as u64 <= LARGEST_CHECKPOINT, "{}", bytes.len());
 

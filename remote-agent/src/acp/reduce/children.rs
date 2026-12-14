@@ -70,8 +70,7 @@ pub(in crate::acp) struct Children {
     /// The next end's place in the order of ends.
     pub(in crate::acp) ends: u64,
     /// Whether the main log said a subagent past [`MAX_CHILDREN`] wasn't
-    /// kept: said once a session (memory only, so a restart may say it
-    /// once more).
+    /// kept: said once a session, checkpointed with the rest.
     pub(in crate::acp) full_said: bool,
 }
 

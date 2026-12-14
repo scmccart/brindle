@@ -115,7 +115,7 @@ mod usage;
 #[cfg(test)]
 mod harness;
 
-pub(in crate::acp) use children::Children;
+pub(in crate::acp) use children::{Announced, Children, ThreadLog};
 pub(in crate::acp) use plans::keep_plan_file;
 pub use clear::{Clearing, Via};
 pub(in crate::acp) use cursors::{Anchors, bound as anchor_bound, weight as anchor_weight};
@@ -3878,25 +3878,49 @@ mod tests {
             .find(|sent| sent["method"] == "session/load")
             .and_then(|sent| sent["params"]["sessionId"].as_str().map(str::to_owned))
             .expect("a load");
-        let mut agent = Agent::new();
-        agent.s = AgentSession::continuing(conversation_s1(Continuation::Load), "0.3.0".into(), PathStyle::Posix);
-        agent.step(Input::Spawned);
-        agent.feed(&initialized(1, load_only()));
-        for line in log.split(|b| *b == b'\n') {
-            let Some(body) = line.strip_prefix(b"a>c\t") else { continue };
-            let Ok(mut message) = serde_json::from_slice::<Value>(body) else { continue };
-            if message["method"] != "session/update" {
-                continue;
+        // A continue of a fresh log (a shown replay) or of a kept one
+        // (muted).
+        let play = |kept: bool| {
+            let mut agent = Agent::new();
+            agent.s = AgentSession::continuing(conversation_s1(Continuation::Load), "0.3.0".into(), PathStyle::Posix);
+            if kept && let Phase::Spawning { start: Start::Continue { log, .. } } = &mut agent.s.phase {
+                *log = Log::Kept;
             }
-            if message["params"]["sessionId"] == root.as_str() {
-                message["params"]["sessionId"] = json!("s1");
+            agent.step(Input::Spawned);
+            agent.feed(&initialized(1, load_only()));
+            for line in log.split(|b| *b == b'\n') {
+                let Some(body) = line.strip_prefix(b"a>c\t") else { continue };
+                let Ok(mut message) = serde_json::from_slice::<Value>(body) else { continue };
+                if message["method"] != "session/update" {
+                    continue;
+                }
+                if message["params"]["sessionId"] == root.as_str() {
+                    message["params"]["sessionId"] = json!("s1");
+                }
+                agent.feed(&message.to_string());
             }
-            agent.feed(&message.to_string());
-        }
-        let id = agent.last("session/load")["id"].as_u64().expect("an id");
-        agent.feed(&result(id, json!(null)));
-        assert!(matches!(agent.s.phase(), Phase::Ready { .. }), "{:?}", agent.s.phase());
-        assert!(!agent.entries().iter().any(|entry| matches!(entry, Entry::Failure(_))));
+            let id = agent.last("session/load")["id"].as_u64().expect("an id");
+            agent.feed(&result(id, json!(null)));
+            assert!(matches!(agent.s.phase(), Phase::Ready { .. }), "{:?}", agent.s.phase());
+            assert!(!agent.entries().iter().any(|entry| matches!(entry, Entry::Failure(_))));
+            agent
+        };
+        // `agents-air-background-work` task 3.6 (B7): a shown replay
+        // rebuilds the subagent's record and log, under the made-up id
+        // Claude gives it, and a core restart keeps them.
+        let shown = play(false);
+        assert_eq!(shown.s.transcript.children().len(), 1);
+        let (session, announced) = shown.s.children.sessions.iter().next().expect("the child");
+        assert!(session.starts_with(&format!("{root}:replay-subagent:")), "{session}");
+        let log = announced.log.as_ref().expect("its log");
+        assert!(log.transcript.entries().count() > 0);
+        let bytes = crate::acp::checkpoint::encode(&shown.s).expect("it fits").bytes;
+        let restored = crate::acp::checkpoint::decode(&bytes, shown.now).expect("it reads");
+        assert_eq!(restored, shown.s);
+        // A muted replay keeps no record: the kept log has its subagents.
+        let muted = play(true);
+        assert!(muted.s.transcript.children().is_empty());
+        assert!(muted.s.children.sessions.is_empty() && muted.s.children.muted.is_empty());
     }
 
     /// `agents-air-background-work` task 3.2, over captures B3, B5, B6, B11

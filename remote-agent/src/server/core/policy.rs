@@ -2612,7 +2612,7 @@ mod tests {
         assert_eq!(known().next_seq(), 4);
         let session = crate::acp::reduce::AgentSession::new("/w".into(), "0.3.0".into(), PathStyle::Posix);
         let segment =
-            crate::acp::checkpoint::encode_segment(&session, Vec::new(), 4, &Written::default())
+            crate::acp::checkpoint::encode_segment(&session, Vec::new(), Vec::new(), 4, &Written::default())
                 .expect("it fits");
         let encoded = crate::acp::checkpoint::encode(&session).expect("it fits");
         assert_eq!(
@@ -2729,6 +2729,7 @@ mod tests {
         session: crate::acp::reduce::AgentSession,
         stored: Stored,
         unsaved: Vec<brindle_transcript::Event>,
+        threads: Vec<(brindle_transcript::ThreadId, brindle_transcript::Event)>,
         since: u64,
         written: u64,
         records: u64,
@@ -2746,6 +2747,7 @@ mod tests {
                 session,
                 stored: Stored::Unknown,
                 unsaved: Vec::new(),
+                threads: Vec::new(),
                 since: 0,
                 written: 0,
                 records: 0,
@@ -2765,6 +2767,7 @@ mod tests {
             self.since += fed;
             self.added += out.events.iter().map(|event| event.encoded_len() as u64).sum::<u64>();
             self.unsaved.extend(out.events.iter().cloned());
+            self.threads.extend(out.threads.iter().cloned());
             let at = AgentCheckpoint::Stepped(out.checkpoint);
             if agent_checkpoint_due(at, self.since) {
                 self.checkpoint(at);
@@ -2784,14 +2787,17 @@ mod tests {
 
         fn checkpoint(&mut self, at: AgentCheckpoint) {
             use crate::acp::checkpoint::{encode, encode_segment};
+            let threads = std::mem::take(&mut self.threads);
             let trimmed = self
                 .unsaved
                 .iter()
+                .chain(threads.iter().map(|(_, event)| event))
                 .any(|event| matches!(event, brindle_transcript::Event::Trimmed { .. }));
             let events_len: u64 = self
                 .unsaved
                 .iter()
                 .map(|event| event.encoded_len() as u64 + 1)
+                .chain(threads.iter().map(|(_, event)| event.encoded_len() as u64 + 14))
                 .sum();
             let gain = self.partial_gain();
             let unsaved = std::mem::take(&mut self.unsaved);
@@ -2799,7 +2805,7 @@ mod tests {
                 Stored::Known { written, .. }
                     if agent_appendable(&self.stored, at, trimmed, Adoption::Keep) =>
                 {
-                    encode_segment(&self.session, unsaved, self.stored.next_seq(), written).ok()
+                    encode_segment(&self.session, unsaved, threads, self.stored.next_seq(), written).ok()
                 }
                 Stored::Known { .. } | Stored::Unknown => None,
             };

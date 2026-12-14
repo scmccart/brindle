@@ -218,6 +218,8 @@ impl Step<'_> {
         // The clear took the goal, so the next snapshot is applied whatever
         // its time (decision 12).
         self.s.goal_updated = None;
+        // And the tasks, so their order of ends names none of them.
+        self.s.task_ends.clear();
         if let Some(notice) = clearing.notice {
             self.notice(NoticeLevel::Info, NoticeWeight::Normal, notice);
         }

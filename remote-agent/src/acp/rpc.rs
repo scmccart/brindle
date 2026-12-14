@@ -190,19 +190,19 @@ impl Rpc {
         next_id: u64,
         outgoing: BTreeMap<u64, Purpose>,
         waiting: BTreeMap<EntryId, Waiting>,
+        children: BTreeMap<(ThreadId, EntryId), Id>,
     ) -> Result<Self, BadParts> {
         if outgoing.keys().any(|id| *id >= next_id) {
             return Err(BadParts::IdNotBelowNext);
         }
-        if waiting.len() > MAX_WAITING {
+        if waiting.len() + children.len() > MAX_WAITING {
             return Err(BadParts::TooManyPending);
         }
         Ok(Self {
             next_id,
             outgoing,
             waiting,
-            // Checkpointed from `agents-air-background-work`'s task 3.6.
-            children: BTreeMap::new(),
+            children,
             dialect: Dialect::newest(),
         })
     }
@@ -654,7 +654,6 @@ impl Rpc {
     }
 
     /// The permission requests waiting in subagents' logs, with their ids.
-    #[cfg(test)]
     pub fn children_waiting(&self) -> &BTreeMap<(ThreadId, EntryId), Id> {
         &self.children
     }
@@ -897,7 +896,7 @@ mod tests {
 
     #[test]
     fn a_set_names_its_key_and_value_and_awaits_its_answer_out_of_the_checkpoint() {
-        let mut rpc = Rpc::from_parts(9, BTreeMap::new(), BTreeMap::new())
+        let mut rpc = Rpc::from_parts(9, BTreeMap::new(), BTreeMap::new(), BTreeMap::new())
             .unwrap_or_else(|e| panic!("{e:?}"));
         let choice = OptionValue::Choice {
             value: "plan".into(),
@@ -932,7 +931,7 @@ mod tests {
     #[test]
     fn a_rename_is_set_title_awaited_until_answered_or_forgotten() {
         let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap_or_default();
-        let mut rpc = Rpc::from_parts(4, BTreeMap::new(), BTreeMap::new())
+        let mut rpc = Rpc::from_parts(4, BTreeMap::new(), BTreeMap::new(), BTreeMap::new())
             .unwrap_or_else(|e| panic!("{e:?}"));
         assert!(!rpc.renaming());
         assert_eq!(
@@ -958,7 +957,7 @@ mod tests {
     #[test]
     fn a_close_is_session_close_awaited_until_answered() {
         let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap_or_default();
-        let mut rpc = Rpc::from_parts(7, BTreeMap::new(), BTreeMap::new())
+        let mut rpc = Rpc::from_parts(7, BTreeMap::new(), BTreeMap::new(), BTreeMap::new())
             .unwrap_or_else(|e| panic!("{e:?}"));
         assert_eq!(
             text(&rpc.close_session("sess-\"old\"")),
@@ -970,7 +969,7 @@ mod tests {
 
     #[test]
     fn authenticate_names_the_method_and_awaits_its_answer() {
-        let mut rpc = Rpc::from_parts(5, BTreeMap::new(), BTreeMap::new())
+        let mut rpc = Rpc::from_parts(5, BTreeMap::new(), BTreeMap::new(), BTreeMap::new())
             .unwrap_or_else(|e| panic!("{e:?}"));
         assert_eq!(
             text(&rpc.authenticate("oauth-personal")),
@@ -1022,7 +1021,7 @@ mod tests {
 
     #[test]
     fn resume_and_load_name_the_conversation_its_directory_and_no_mcp_servers() {
-        let mut rpc = Rpc::from_parts(7, BTreeMap::new(), BTreeMap::new())
+        let mut rpc = Rpc::from_parts(7, BTreeMap::new(), BTreeMap::new(), BTreeMap::new())
             .unwrap_or_else(|e| panic!("{e:?}"));
         assert_eq!(
             text(&rpc.resume("sess-1", "/home/u/src", &[], Suggestions::On)),
@@ -1054,7 +1053,7 @@ mod tests {
         };
         let session = params["sessionId"].as_str().unwrap_or_default();
         let prompt = params["prompt"][0]["text"].as_str().unwrap_or_default();
-        let mut rpc = Rpc::from_parts(4, BTreeMap::new(), BTreeMap::new())
+        let mut rpc = Rpc::from_parts(4, BTreeMap::new(), BTreeMap::new(), BTreeMap::new())
             .unwrap_or_else(|e| panic!("{e:?}"));
         assert_eq!(text(&say(&mut rpc, session, prompt)), want);
     }
@@ -1351,15 +1350,23 @@ mod tests {
         rpc.initialize("0.3.0");
         assert_eq!(rpc.hold(EntryId(1), Id::number(0), Ask::Permission), Ok(()));
         assert_eq!(rpc.hold(EntryId(2), Id::number(1), Ask::Question), Ok(()));
+        assert_eq!(rpc.hold_child(ThreadId(1), EntryId(1), Id::number(2)), Ok(()));
         let rebuilt = Rpc::from_parts(
             rpc.next_id(),
             rpc.outgoing().clone(),
             rpc.waiting().clone(),
+            rpc.children_waiting().clone(),
         );
         assert_eq!(rebuilt, Ok(rpc.clone()));
         assert_eq!(
-            Rpc::from_parts(1, rpc.outgoing().clone(), BTreeMap::new()),
+            Rpc::from_parts(1, rpc.outgoing().clone(), BTreeMap::new(), BTreeMap::new()),
             Err(BadParts::IdNotBelowNext)
+        );
+        // A subagent's waiting requests count within the same bound.
+        let children = (0..16).map(|n| ((ThreadId(1), EntryId(n + 1)), Id::number(n))).collect();
+        assert_eq!(
+            Rpc::from_parts(2, BTreeMap::new(), rpc.waiting().clone(), children),
+            Err(BadParts::TooManyPending)
         );
         let many = (0..17)
             .map(|n| {
@@ -1368,7 +1375,7 @@ mod tests {
             })
             .collect();
         assert_eq!(
-            Rpc::from_parts(2, BTreeMap::new(), many),
+            Rpc::from_parts(2, BTreeMap::new(), many, BTreeMap::new()),
             Err(BadParts::TooManyPending)
         );
     }

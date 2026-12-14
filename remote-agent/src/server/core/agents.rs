@@ -112,7 +112,7 @@ use brindle_remote_protocol::serde_json;
 use brindle_remote_protocol::{RequestId, SessionId};
 use brindle_term_core::directory::normal_dir;
 use brindle_transcript::{
-    Activity, AgentState, Continuation, Conversation, EntryId, Event, Fetched,
+    Activity, AgentState, Continuation, Conversation, EntryId, Event, Fetched, ThreadId,
 };
 
 use super::agent_files::{Reads, files_homes};
@@ -171,6 +171,10 @@ pub(super) struct Agent {
     /// The events applied since its last checkpoint, which a segment
     /// carries; none kept for an `unstorable` session.
     unsaved: Vec<Event>,
+    /// The subagents' events since its last checkpoint, by thread, which
+    /// a segment carries as `unsaved` (`agents-air-background-work`,
+    /// decision 14).
+    unsaved_threads: Vec<(ThreadId, Event)>,
     /// An `AGENT_RESTART` taken while its agent needed a login
     /// (`agents-login` decision 8): the agent is hung up, and its exit
     /// starts this restart. Any other hang-up drops it, and so does an exit
@@ -260,6 +264,7 @@ impl Agent {
     pub(super) fn forget_stored(&mut self) {
         self.stored = Stored::Unknown;
         self.unsaved.clear();
+        self.unsaved_threads.clear();
     }
 
     /// Whether its agent ended and its conversation can be continued
@@ -306,6 +311,7 @@ impl Agent {
             unstorable: false,
             stored: Stored::Unknown,
             unsaved: Vec::new(),
+            unsaved_threads: Vec::new(),
             login_restart: None,
             clear_restart: None,
             reads: Reads::default(),
@@ -1272,8 +1278,9 @@ impl<L: EventLoop> Core<L> {
             events,
             // A subagent's events go only to its watchers, and no client
             // watches one until the core takes `AGENT_WATCH`
-            // (`agents-air-background-work`, task 4.2).
-            threads: _,
+            // (`agents-air-background-work`, task 4.2); the checkpoint
+            // keeps them (task 3.6).
+            threads,
             stdin,
             reply,
             checkpoint,
@@ -1318,6 +1325,7 @@ impl<L: EventLoop> Core<L> {
             .map(|client| (client, encoded_events(&events)));
         if !agent.unstorable && delivered {
             agent.unsaved.extend(events);
+            agent.unsaved_threads.extend(threads);
         }
         let since = match &agent.acp {
             Acp::Running(acp) => acp.lines().covers().saturating_sub(agent.checkpointed),
@@ -1441,18 +1449,22 @@ impl<L: EventLoop> Core<L> {
         if agent.unstorable {
             return;
         }
+        // A subagent log's trim, as the main log's, makes the next
+        // checkpoint whole, so what is stored shrinks with it.
         let trimmed = agent
             .unsaved
             .iter()
+            .chain(agent.unsaved_threads.iter().map(|(_, event)| event))
             .any(|event| matches!(event, Event::Trimmed { .. }));
         // The events since the last checkpoint are the segment's, moved;
         // a whole checkpoint has them in its log.
         let unsaved = std::mem::take(&mut agent.unsaved);
+        let threads = std::mem::take(&mut agent.unsaved_threads);
         let segment = match &agent.stored {
             Stored::Known { written, .. }
                 if policy::agent_appendable(&agent.stored, at, trimmed, adoption) =>
             {
-                checkpoint::encode_segment(acp, unsaved, agent.stored.next_seq(), written).ok()
+                checkpoint::encode_segment(acp, unsaved, threads, agent.stored.next_seq(), written).ok()
             }
             Stored::Known { .. } | Stored::Unknown => None,
         };
@@ -1497,6 +1509,7 @@ impl<L: EventLoop> Core<L> {
                 log!("session {id}: {too_large}; failing its ACP handling");
                 agent.unstorable = true;
                 agent.unsaved = Vec::new();
+                agent.unsaved_threads = Vec::new();
                 self.agent_step(
                     id,
                     Input::Fault {
