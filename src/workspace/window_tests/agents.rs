@@ -83,7 +83,20 @@ impl Window {
         self.ws.update_in(self.cx, |ws, window, cx| {
             let profile = Workspace::settings(cx).profile_index(name).unwrap_or_else(|| panic!("no profile {name:?}"));
             let first = Some(FirstPrompt::new(first.to_string()).expect("a first prompt"));
-            let with = LaunchWith::Agent { launched_in: None, first, choose: None };
+            let with = LaunchWith::Agent { launched_in: None, first, choose: None, options: Vec::new() };
+            ws.launch(LaunchRequest { profile, with, cwd: None }, window, cx);
+        });
+        self.settle();
+    }
+
+    /// Opens a tab of the agent profile `name` as `brindle agent NAME -o
+    /// VALUE…` does, each of `options` one `-o`'s text, with no launch
+    /// directory.
+    fn launch_agent_with(&mut self, name: &str, options: &[&str]) {
+        self.ws.update_in(self.cx, |ws, window, cx| {
+            let profile = Workspace::settings(cx).profile_index(name).unwrap_or_else(|| panic!("no profile {name:?}"));
+            let options = options.iter().map(|text| crate::parse_launch_option(text).expect("a value")).collect();
+            let with = LaunchWith::Agent { launched_in: None, first: None, choose: None, options };
             ws.launch(LaunchRequest { profile, with, cwd: None }, window, cx);
         });
         self.settle();
@@ -132,7 +145,7 @@ impl Window {
     fn launch_choosing(&mut self, name: &str, choose: LaunchChoice) {
         self.ws.update_in(self.cx, |ws, window, cx| {
             let profile = Workspace::settings(cx).profile_index(name).unwrap_or_else(|| panic!("no profile {name:?}"));
-            let with = LaunchWith::Agent { launched_in: None, first: None, choose: Some(choose) };
+            let with = LaunchWith::Agent { launched_in: None, first: None, choose: Some(choose), options: Vec::new() };
             ws.launch(LaunchRequest { profile, with, cwd: None }, window, cx);
         });
         self.settle();
@@ -537,6 +550,36 @@ fn an_agent_tab_over_fake_requests_takes_its_conversation_s_title() {
 
     f.feed(0, &[ready(), titled("Hello.txt file creation")]);
     assert_eq!(f.w.active_title().as_deref(), Some("\"Hello.txt file creation\""), "the dump:\n{}", f.w.dump());
+}
+
+/// `agents-option-flags` 3.1: a launch's `-o` values are its first
+/// conversation's alone. Its start sends them and the zone shows them
+/// pending; once the agent exits, New conversation in that zone sends the
+/// profile's values alone (here none).
+#[test]
+fn a_launchs_starting_values_are_its_first_conversations_alone() {
+    use brindle_remote_protocol::client::{StartingOption, StartingValue};
+    let dir = PathBuf::from("/home/u/src");
+    let mut f = FakeAgents::making(FAKE_PROFILE, move |asked, cx| {
+        Zone::launched(asked.profile(), asked.first().cloned(), &asked.starting_options(), Some(dir.clone()), cx)
+    });
+    f.w.launch_agent_with("Fake", &["mode=plan"]);
+    let asked = f.starts.take_agents();
+    let [start @ NewAgent::Spawn { .. }] = asked.as_slice() else { panic!("one new conversation: {asked:?}") };
+    let plan = StartingOption { option: "mode".into(), value: StartingValue::Text { text: "plan".into() } };
+    assert_eq!(start.starting_options(), [plan], "the launch's value, over a profile with none");
+    let dump = f.w.dump();
+    assert!(dump.contains("--- pending-option key=\"mode\" value=\"plan\"\n"), "shown pending:\n{dump}");
+
+    let exited = Event::Agent { state: AgentState::Exited { code: Some(0), stderr: String::new() } };
+    f.feed(0, &[ready(), exited]);
+    let agent = f.zones.borrow()[0].agent.clone();
+    agent.update(f.w.cx, |agent, cx| agent.new_conversation(cx));
+    f.w.settle_agents();
+    let starts = f.zones.borrow()[0].take_starts();
+    let [crate::agent::test_support::Start::Spawn(request)] = starts.as_slice() else { panic!("one new session: {starts:?}") };
+    assert_eq!((request.conversation.as_ref(), request.options.as_slice()), (None, &[][..]), "no starting value for mode");
+    assert!(f.starts.take_agents().is_empty(), "the zone started it, not the window");
 }
 
 /// The fixture's own test, over a real core: the agent, which titles its

@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use crate::FirstPrompt;
+use crate::{FirstPrompt, LaunchOption};
 use crate::agent::model::LaunchChoice;
 use crate::agent::spawn::OpenedBy;
 use crate::config::ProfileKind;
@@ -21,9 +21,15 @@ pub enum LaunchWith {
     /// the profile's.
     Command(String, Vec<String>),
     /// `brindle agent`, run in `launched_in` (`None` when that couldn't be
-    /// read), with its first prompt, and `-c` or `-r` as `choose` (OpenSpec
-    /// change `agents-session-list` decision 8).
-    Agent { launched_in: Option<PathBuf>, first: Option<FirstPrompt>, choose: Option<LaunchChoice> },
+    /// read), with its first prompt, `-c` or `-r` as `choose` (OpenSpec
+    /// change `agents-session-list` decision 8), and `-o`'s starting values
+    /// as `options` (`agents-option-flags`; never with `choose`).
+    Agent {
+        launched_in: Option<PathBuf>,
+        first: Option<FirstPrompt>,
+        choose: Option<LaunchChoice>,
+        options: Vec<LaunchOption>,
+    },
 }
 
 /// What a launch's tab runs (design.md decision 3).
@@ -32,8 +38,10 @@ pub enum LaunchPlan {
     /// A terminal tab, running `command` or the profile's own.
     Terminal { command: Option<(String, Vec<String>)> },
     /// An agent tab, opened as `opened` says, with its first prompt, its
-    /// agent started choosing for `choose` when given.
-    Agent { opened: OpenedBy, first: Option<FirstPrompt>, choose: Option<LaunchChoice> },
+    /// agent started choosing for `choose` when given, and the launch's
+    /// starting values `options` for its first conversation alone
+    /// (`agents-option-flags` decision 7).
+    Agent { opened: OpenedBy, first: Option<FirstPrompt>, choose: Option<LaunchChoice>, options: Vec<LaunchOption> },
 }
 
 /// What a launch opens for a profile of `kind`: the profile's kind decides
@@ -47,11 +55,11 @@ pub fn launch_plan(kind: ProfileKind, with: LaunchWith) -> LaunchPlan {
             LaunchPlan::Terminal { command: Some((program, args)) }
         }
         (ProfileKind::Terminal, LaunchWith::Profile | LaunchWith::Agent { .. }) => LaunchPlan::Terminal { command: None },
-        (ProfileKind::Agent, LaunchWith::Agent { launched_in, first, choose }) => {
-            LaunchPlan::Agent { opened: OpenedBy::AgentCommand(launched_in), first, choose }
+        (ProfileKind::Agent, LaunchWith::Agent { launched_in, first, choose, options }) => {
+            LaunchPlan::Agent { opened: OpenedBy::AgentCommand(launched_in), first, choose, options }
         }
         (ProfileKind::Agent, LaunchWith::Profile | LaunchWith::Command(..)) => {
-            LaunchPlan::Agent { opened: OpenedBy::Window, first: None, choose: None }
+            LaunchPlan::Agent { opened: OpenedBy::Window, first: None, choose: None, options: Vec::new() }
         }
     }
 }
@@ -220,7 +228,10 @@ mod tests {
     fn the_profile_kind_decides_what_a_launch_runs() {
         let first = FirstPrompt::new("hi".into()).ok();
         let here = Some(PathBuf::from("/work"));
-        let agent = LaunchWith::Agent { launched_in: here.clone(), first: first.clone(), choose: Some(LaunchChoice::Last) };
+        let agent =
+            LaunchWith::Agent { launched_in: here.clone(), first: first.clone(), choose: Some(LaunchChoice::Last), options: Vec::new() };
+        let plan = crate::parse_launch_option("mode=plan").map(|option| vec![option]).expect("a value");
+        let with_options = LaunchWith::Agent { launched_in: here.clone(), first: None, choose: None, options: plan.clone() };
         let command = LaunchWith::Command("htop".into(), vec!["-d".into()]);
         let terminal = |command: Option<(&str, &[&str])>| LaunchPlan::Terminal {
             command: command.map(|(p, a)| (p.to_string(), a.iter().map(|a| a.to_string()).collect())),
@@ -230,9 +241,16 @@ mod tests {
         assert_eq!(launch_plan(ProfileKind::Terminal, agent.clone()), terminal(None));
         assert_eq!(
             launch_plan(ProfileKind::Agent, agent),
-            LaunchPlan::Agent { opened: OpenedBy::AgentCommand(here), first, choose: Some(LaunchChoice::Last) }
+            LaunchPlan::Agent { opened: OpenedBy::AgentCommand(here.clone()), first, choose: Some(LaunchChoice::Last), options: Vec::new() }
         );
-        let window = LaunchPlan::Agent { opened: OpenedBy::Window, first: None, choose: None };
+        // `-o`'s values go with the launch's plan (`agents-option-flags`
+        // decision 7), and not to a terminal.
+        assert_eq!(
+            launch_plan(ProfileKind::Agent, with_options.clone()),
+            LaunchPlan::Agent { opened: OpenedBy::AgentCommand(here), first: None, choose: None, options: plan }
+        );
+        assert_eq!(launch_plan(ProfileKind::Terminal, with_options), terminal(None));
+        let window = LaunchPlan::Agent { opened: OpenedBy::Window, first: None, choose: None, options: Vec::new() };
         assert_eq!(launch_plan(ProfileKind::Agent, LaunchWith::Profile), window);
         assert_eq!(launch_plan(ProfileKind::Agent, command), window);
     }

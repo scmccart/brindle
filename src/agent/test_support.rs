@@ -423,6 +423,28 @@ impl Zone {
         zone
     }
 
+    /// As [`Zone::linked`], its start begun with the starting values
+    /// `options`, as `Agent::spawn` begins a zone's with what it sends
+    /// (OpenSpec change `agents-option-flags`): they show pending until the
+    /// agent reports its options.
+    pub fn launched(
+        profile: &Profile,
+        first: Option<FirstPrompt>,
+        options: &[brindle_remote_protocol::client::StartingOption],
+        directory: Option<PathBuf>,
+        cx: &mut App,
+    ) -> Self {
+        let (profile, options) = (profile.clone(), options.to_vec());
+        let mut zone = Self::assembled(cx, move |feed, requests, connect, cx| {
+            let mut model = ChatModel::new(profile.name.clone(), first);
+            model.begin_start(std::time::Instant::now(), None, &options);
+            model.retail();
+            linked(model, feed, Box::new(requests), &profile, directory, connect, cx)
+        });
+        zone.sink.running();
+        zone
+    }
+
     fn build(first: Option<&str>, server: bool, cx: &mut TestAppContext) -> Self {
         let first = first.map(|text| FirstPrompt::new(text.to_string()).unwrap());
         cx.update(|cx| Self::made("Fake", first, server, cx))

@@ -253,6 +253,29 @@ fn continue_and_resume_together_are_refused() {
     assert!(said.contains("-c and -r can't be given together"), "{said}");
 }
 
+/// `agents-option-flags`: a `-o` value the launch can't use is a usage
+/// error before any window, and so is one too many with the profile's.
+#[test]
+fn starting_values_that_cant_be_used_are_refused() {
+    let cases: [(&[&str], &str); 4] = [
+        (&["agent", "Fake", "-o", "plan"], "-o takes KEY=VALUE, as -o mode=plan"),
+        (&["agent", "Fake", "-c", "-o", "model=opus"], "a continued conversation keeps its own (-c)"),
+        (&["terminal", "-o", "mode=plan"], "-o belongs to brindle agent"),
+        (&["agent", "Fake", "-o", "mode=plan", "-o", "MODE=ask"], "-o MODE was given twice"),
+    ];
+    for (args, says) in cases {
+        let ran = run(&format!("{SHELL}{FAKE}"), args);
+        let said = ran.refusal(args);
+        assert!(said.contains(says), "{args:?} said {said:?}, not {says:?}");
+    }
+    let thirty: Vec<String> = (0..31).map(|n| format!("k{n} = \"v\"")).collect();
+    let config = format!("{SHELL}{FAKE}options = {{ {} }}\n", thirty.join(", "));
+    let args = ["agent", "Fake", "-o", "a=1", "-o", "b=2"];
+    let ran = run(&config, &args);
+    let said = ran.refusal(&args);
+    assert!(said.contains("a conversation takes at most 32 starting values; Fake's options and the -o values name 33"), "{said}");
+}
+
 /// `app-icon-install` (OpenSpec change `themed-app-icon`), on Linux:
 /// `--install-desktop` writes the icon in the config theme's colours into
 /// the stand-in data directory (`BRINDLE_TEST_DESKTOP_DIR`), its background

@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use crate::LaunchOption;
 use crate::agent::transcript::Conversation;
 use crate::config::{Config, Profile, ProfileKind};
 use crate::server::Host;
@@ -146,7 +147,7 @@ pub fn agent_spawn_request(
         conversation: None,
         start: None,
         keeping: Keeping::default(),
-        options: starting_options(profile),
+        options: starting_options(profile, &[]),
         terminals: profile.terminals(),
         cwd_required: false,
         // `[agent] prompt_suggestions` is the zone's to set
@@ -155,13 +156,21 @@ pub fn agent_spawn_request(
     }
 }
 
-/// The profile's `options` as `SPAWN_AGENT` sends them: in its table's
-/// (sorted) order, the server setting the model's first.
-pub(crate) fn starting_options(profile: &Profile) -> Vec<StartingOption> {
+/// The starting values `SPAWN_AGENT` sends for a new conversation of
+/// `profile` opened by a launch with `launch`'s (`brindle agent -o`, empty
+/// otherwise), the server setting the model's first (OpenSpec change
+/// `agents-option-flags` decision 5): the profile's `options` in its
+/// table's (sorted) order, minus each whose key the launch names (ASCII
+/// case ignored), then the launch's in its own order. A later layer
+/// (`agents-option-memory`'s remembered one) goes between the two.
+pub(crate) fn starting_options(profile: &Profile, launch: &[LaunchOption]) -> Vec<StartingOption> {
+    let named = |key: &str| launch.iter().any(|option| option.option().eq_ignore_ascii_case(key));
     profile
         .options
         .iter()
+        .filter(|(option, _)| !named(option))
         .map(|(option, value)| StartingOption { option: option.clone(), value: value.starting_value() })
+        .chain(launch.iter().map(LaunchOption::starting))
         .collect()
 }
 
@@ -439,6 +448,41 @@ mod tests {
         assert!(continuing(start.clone(), &conversation(), PathStyle::Posix).options.is_empty());
         assert!(start.clone().choosing().continuing_listed("s7", "/home/u/api").options.is_empty());
         assert!(request(&agent(""), &Host::Local, None, &OpenedBy::Window).options.is_empty());
+    }
+
+    /// `agents-option-flags` 2.4: a launch's values over the profile's, by
+    /// key with ASCII case ignored, set after the profile's others.
+    #[test]
+    fn a_launchs_values_replace_the_profiles_by_key_and_come_last() {
+        use brindle_remote_protocol::client::StartingValue;
+        let profile = agent("options = { mode = \"plan\", model = \"sonnet\", fast = true }\n");
+        let launch = |args: &[&str]| -> Vec<LaunchOption> {
+            args.iter().map(|text| crate::parse_launch_option(text).expect("a value")).collect()
+        };
+        let sent = |launch: &[LaunchOption]| -> Vec<(String, StartingValue)> {
+            starting_options(&profile, launch).into_iter().map(|option| (option.option, option.value)).collect()
+        };
+        let text = |key: &str, text: &str| (key.to_string(), StartingValue::Text { text: text.into() });
+        let flag = |key: &str, on: bool| (key.to_string(), StartingValue::Flag { on });
+        assert_eq!(sent(&[]), [flag("fast", true), text("mode", "plan"), text("model", "sonnet")], "the profile's alone");
+        assert_eq!(
+            sent(&launch(&["model=opus"])),
+            [flag("fast", true), text("mode", "plan"), text("model", "opus")],
+            "the launch's replaces the profile's"
+        );
+        assert_eq!(
+            sent(&launch(&["Model=haiku"])),
+            [flag("fast", true), text("mode", "plan"), text("Model", "haiku")],
+            "ASCII case ignored, the launch's spelling kept"
+        );
+        assert_eq!(
+            sent(&launch(&["effort=high", "fast=false"])),
+            [text("mode", "plan"), text("model", "sonnet"), text("effort", "high"), flag("fast", false)],
+            "other keys both sent, the profile's first, the launch's in its order"
+        );
+        let plain = agent("");
+        assert_eq!(starting_options(&plain, &launch(&["mode=plan"])).len(), 1);
+        assert!(starting_options(&plain, &[]).is_empty());
     }
 
     /// The profile a continue runs is found by the session's profile name,

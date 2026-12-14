@@ -1553,6 +1553,9 @@ impl ZoneTreeView {
                     cwd,
                     opened: OpenedBy::Window,
                     first: None,
+                    // A split starts with the profile's values alone
+                    // (`agents-option-flags` decision 7).
+                    options: Vec::new(),
                 };
                 ZoneStart::Agent(self.starts.agent(request, cx))
             }

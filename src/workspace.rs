@@ -252,6 +252,10 @@ pub enum LaunchRefusal {
     /// subcommand's `kind`. `known` and `config_error` as for
     /// [`Self::UnknownProfile`].
     NoProfileOfKind { kind: ProfileKind, known: Vec<String>, config_error: bool },
+    /// The agent profile's `options` and the launch's `-o` values together
+    /// name `named` keys, over the protocol's bound (OpenSpec change
+    /// `agents-option-flags` decision 5).
+    TooManyOptions { profile: String, named: usize },
 }
 
 impl std::fmt::Display for LaunchRefusal {
@@ -284,6 +288,10 @@ impl std::fmt::Display for LaunchRefusal {
                     "the profiles are"
                 };
                 write!(f, "the config has no {kind} profile (add one with {add}; {whose}: {})", known.join(", "))
+            }
+            Self::TooManyOptions { profile, named } => {
+                let most = brindle_remote_protocol::client::MAX_STARTING_OPTIONS;
+                write!(f, "a conversation takes at most {most} starting values; {profile}'s options and the -o values name {named}")
             }
         }
     }
@@ -1177,7 +1185,7 @@ impl Workspace {
                 let request = NewTerminal { profile: profile.clone(), host: host.clone(), command, cwd };
                 ZoneStart::Terminal(self.starts.terminal(request, &config, cx))
             }
-            LaunchPlan::Agent { opened, first, choose: None } => {
+            LaunchPlan::Agent { opened, first, choose: None, options } => {
                 let pins = profile.cwd.as_deref().is_some_and(|dir| !dir.is_empty());
                 let cwd = match agent_start(request.cwd, &host, pins, &opened, !self.tabs.is_empty()) {
                     AgentStart::Start(cwd) => cwd,
@@ -1190,12 +1198,13 @@ impl Workspace {
                 if let Some(dir) = recorded_dir(cwd.as_ref(), directory::pinned(&profile), &opened) {
                     directory::record_dir(&host, &dir, cx);
                 }
-                let request = NewAgent::Spawn { profile: profile.clone(), host: host.clone(), cwd, opened, first };
+                let request = NewAgent::Spawn { profile: profile.clone(), host: host.clone(), cwd, opened, first, options };
                 ZoneStart::Agent(self.starts.agent(request, cx))
             }
             // `-c`, `-r`: the zone's agent starts choosing (OpenSpec change
             // `agents-session-list` decision 8).
-            LaunchPlan::Agent { opened, first, choose: Some(choose) } => {
+            // Never with `-o` (`agents-option-flags` decision 4).
+            LaunchPlan::Agent { opened, first, choose: Some(choose), options: _ } => {
                 let cwd = agent_cwd(request.cwd, &host);
                 if let Some(dir) = recorded_dir(cwd.as_ref(), directory::pinned(&profile), &opened) {
                     directory::record_dir(&host, &dir, cx);
@@ -1414,7 +1423,8 @@ impl Workspace {
             }
             TabKind::Agent => {
                 let (profile, host) = (profile.clone(), host.clone());
-                let request = NewAgent::Spawn { profile, host, cwd: Some(cwd), opened: OpenedBy::Window, first: None };
+                let request =
+                    NewAgent::Spawn { profile, host, cwd: Some(cwd), opened: OpenedBy::Window, first: None, options: Vec::new() };
                 ZoneStart::Agent(self.starts.agent(request, cx))
             }
         };

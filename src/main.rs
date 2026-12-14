@@ -80,7 +80,7 @@ USAGE:
                                  default profile)
     brindle terminal [PROFILE] [-d DIR] [-e COMMAND [ARGS]...] [OPTIONS]
                                  Open a terminal tab
-    brindle agent [PROFILE] [-d DIR] [-p PROMPT] [OPTIONS]
+    brindle agent [PROFILE] [-d DIR] [-p PROMPT] [-o KEY=VALUE]... [OPTIONS]
                                  Open an agent tab
     brindle --attach <ID> [OPTIONS]
                                  Open a tab on a detached session
@@ -107,6 +107,10 @@ AGENT:
                                  directory, else choose one or start anew
     -r, --resume                 List the directory's conversations to choose
                                  one
+    -o, --option <KEY=VALUE>     A starting value for the new conversation, over
+                                 the profile's options (repeatable; KEY as an
+                                 options key, e.g. -o mode=plan -o fast=true);
+                                 not with -c or -r
 
 OPTIONS:
         --config <FILE>          Use FILE instead of ~/.config/brindle/config.toml
@@ -661,7 +665,67 @@ pub enum PromptArg {
     Stdin,
 }
 
-/// `brindle agent [PROFILE] [-d DIR] [-p PROMPT] [-c | -r]`.
+/// The most starting values one launch takes, with its profile's: the
+/// protocol's bound (OpenSpec change `agents-option-flags` decisions 3, 5).
+pub const MAX_LAUNCH_OPTIONS: usize = brindle_remote_protocol::client::MAX_STARTING_OPTIONS;
+
+/// One `brindle agent -o KEY=VALUE` starting value (OpenSpec change
+/// `agents-option-flags` decisions 1, 2, 9): a key named as a profile's
+/// `options` key is, and its value. Only checked entries are made
+/// ([`LaunchOption::new`], [`parse_launch_option`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchOption {
+    option: String,
+    value: config::OptionSetting,
+}
+
+impl LaunchOption {
+    /// The value `value` for the key `option`, or the usage error naming
+    /// `-o`: an empty key, an empty text value, and what
+    /// [`config::check_option_entry`] refuses.
+    pub fn new(option: String, value: config::OptionSetting) -> Result<Self, String> {
+        use config::{OptionEntryProblem, OptionSetting};
+        if option.is_empty() {
+            return Err("-o: the key is empty".into());
+        }
+        if value == OptionSetting::Text(String::new()) {
+            return Err(format!("-o: {option} has no value"));
+        }
+        match config::check_option_entry(&option, &value) {
+            None => Ok(Self { option, value }),
+            Some(problem @ (OptionEntryProblem::EmptyKey | OptionEntryProblem::TooLong | OptionEntryProblem::ControlCharacter)) => {
+                Err(format!("-o has {}", problem.words()))
+            }
+        }
+    }
+
+    /// The key, as given.
+    pub fn option(&self) -> &str {
+        &self.option
+    }
+
+    /// The value.
+    pub fn value(&self) -> &config::OptionSetting {
+        &self.value
+    }
+
+    /// The value as `SPAWN_AGENT` sends it.
+    pub fn starting(&self) -> brindle_remote_protocol::client::StartingOption {
+        brindle_remote_protocol::client::StartingOption { option: self.option.clone(), value: self.value.starting_value() }
+    }
+}
+
+/// `-o`'s `text`, `KEY=VALUE` split at the first `=`: VALUE exactly `true`
+/// or `false` is an on/off value, any other a text (decisions 1, 2); or
+/// the usage error (decision 3).
+pub fn parse_launch_option(text: &str) -> Result<LaunchOption, String> {
+    let Some((key, value)) = text.split_once('=') else {
+        return Err("-o takes KEY=VALUE, as -o mode=plan".into());
+    };
+    LaunchOption::new(key.to_string(), config::OptionSetting::from_field(value))
+}
+
+/// `brindle agent [PROFILE] [-d DIR] [-p PROMPT] [-c | -r] [-o KEY=VALUE]…`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AgentLaunch {
     pub profile: Option<String>,
@@ -669,6 +733,30 @@ pub struct AgentLaunch {
     pub prompt: Option<PromptArg>,
     /// `-c` or `-r` (OpenSpec change `agents-session-list` decision 8).
     pub choose: Option<LaunchChoice>,
+    /// `-o`'s starting values, in the order given (OpenSpec change
+    /// `agents-option-flags`): no key twice, ASCII case ignored, and at
+    /// most [`MAX_LAUNCH_OPTIONS`] ([`AgentLaunch::add_option`]).
+    options: Vec<LaunchOption>,
+}
+
+impl AgentLaunch {
+    /// The launch's starting values, in the order given.
+    pub fn options(&self) -> &[LaunchOption] {
+        &self.options
+    }
+
+    /// Adds `option` after the others, or the usage error: its key given
+    /// already (ASCII case ignored), or one past [`MAX_LAUNCH_OPTIONS`].
+    pub fn add_option(&mut self, option: LaunchOption) -> Result<(), String> {
+        if self.options.iter().any(|given| given.option.eq_ignore_ascii_case(&option.option)) {
+            return Err(format!("-o {} was given twice", option.option));
+        }
+        if self.options.len() >= MAX_LAUNCH_OPTIONS {
+            return Err(format!("brindle agent takes at most {MAX_LAUNCH_OPTIONS} -o values"));
+        }
+        self.options.push(option);
+        Ok(())
+    }
 }
 
 impl AgentLaunch {
@@ -800,7 +888,12 @@ impl Args {
                     Some(here) => here.join(d),
                     None => d.clone(),
                 }),
-                with: LaunchWith::Agent { launched_in: here, first: launch.first_prompt(), choose: launch.choose },
+                with: LaunchWith::Agent {
+                    launched_in: here,
+                    first: launch.first_prompt(),
+                    choose: launch.choose,
+                    options: launch.options.clone(),
+                },
             })),
             Asked::Attach(session) => Some(Opening::Attach(*session)),
         }
@@ -849,11 +942,14 @@ impl Args {
                 request.command = launch.command.as_ref().map(Command::argv);
             }
             Asked::Agent(launch) => {
-                // A continue goes under a kind of its own, which an older
-                // Brindle refuses by name (`agents-session-list` decision 8).
-                request.kind = Some(match launch.choose {
-                    Some(_) => instance::AGENT_CHOOSE_KIND.into(),
-                    None => TabKind::Agent.word().into(),
+                // A continue, and a launch with starting values, go under a
+                // kind of their own, which an older Brindle refuses by name
+                // (`agents-session-list` decision 8, `agents-option-flags`
+                // decision 6); the parser never lets the two meet.
+                request.kind = Some(match (launch.choose, launch.options.is_empty()) {
+                    (Some(_), _) => instance::AGENT_CHOOSE_KIND.into(),
+                    (None, false) => instance::AGENT_OPTIONS_KIND.into(),
+                    (None, true) => TabKind::Agent.word().into(),
                 });
                 let prompt = match &launch.prompt {
                     Some(PromptArg::Text(prompt)) => Some(prompt.text().to_string()),
@@ -869,6 +965,7 @@ impl Args {
                     }),
                     prompt,
                     choose: launch.choose.map(instance::AgentChoose::of),
+                    options: launch.options.iter().map(instance::RequestOption::of).collect(),
                 });
             }
             Asked::Attach(session) => request.attach = Some(*session),
@@ -1024,6 +1121,14 @@ fn parse_args_from(mut it: impl Iterator<Item = String>, home: Option<&Path>) ->
                     "{arg} belongs to brindle agent: brindle agent [PROFILE] {arg} continues an earlier conversation"
                 ));
             }
+            // A starting value (OpenSpec change `agents-option-flags`
+            // decisions 1 to 4), only after `agent`.
+            "-o" | "--option" if subcommand == Some(TabKind::Agent) => {
+                agent.add_option(parse_launch_option(&value_of(it, &arg, "KEY=VALUE, as -o mode=plan")?)?)?;
+            }
+            "-o" | "--option" => {
+                return Err(format!("{arg} belongs to brindle agent: brindle agent [PROFILE] {arg} KEY=VALUE"));
+            }
             // The flat launch options, removed (decision 3): each says what
             // to type instead, with the user's own values.
             "-p" | "--profile" => {
@@ -1153,7 +1258,19 @@ fn parse_args_from(mut it: impl Iterator<Item = String>, home: Option<&Path>) ->
             ));
         }
         (Some(TabKind::Terminal), None) => Asked::Terminal(terminal),
-        (Some(TabKind::Agent), None) => Asked::Agent(agent),
+        (Some(TabKind::Agent), None) => {
+            // A continued conversation keeps its own values (decision 4).
+            if let (Some(choose), false) = (agent.choose, agent.options.is_empty()) {
+                let flag = match choose {
+                    LaunchChoice::Last => "-c",
+                    LaunchChoice::List => "-r",
+                };
+                return Err(format!(
+                    "-o sets a new conversation's starting values; a continued conversation keeps its own ({flag})"
+                ));
+            }
+            Asked::Agent(agent)
+        }
         (None, Some(session)) => Asked::Attach(session),
         (None, None) => Asked::Window,
     };
@@ -1541,15 +1658,17 @@ struct Forwarded {
 enum Refusal {
     /// Its profile can't open its tab: a usage error for the launch.
     Usage(workspace::LaunchRefusal),
-    /// It asks for something this Brindle can't open.
-    Other(String),
+    /// It asks for something this Brindle can't open, or with values the
+    /// command line refuses ([`instance::Unasked`]).
+    Unasked(instance::Unasked),
 }
 
 impl Refusal {
     fn answer(self) -> instance::Answer {
         match self {
             Self::Usage(refusal) => instance::Answer::Usage(refusal.to_string()),
-            Self::Other(why) => instance::Answer::Refused(why),
+            Self::Unasked(instance::Unasked::Refused(why)) => instance::Answer::Refused(why),
+            Self::Unasked(instance::Unasked::Usage(why)) => instance::Answer::Usage(why),
         }
     }
 }
@@ -1597,7 +1716,7 @@ fn forwarded_launch(
     config: &Config,
     config_error: bool,
 ) -> Result<Option<Launch>, Refusal> {
-    match request.asked().map_err(Refusal::Other)? {
+    match request.asked().map_err(Refusal::Unasked)? {
         instance::Forward::Raise => Ok(None),
         instance::Forward::Attach(session) => {
             Ok(Some(Launch::Attach { session, target: Box::new(listing.attach_target(session)) }))
@@ -1612,14 +1731,14 @@ fn forwarded_launch(
             Ok(Some(Launch::Request(LaunchRequest { profile, with, cwd })))
         }
         instance::Forward::Agent(launch) => {
-            let profile = workspace::profile_for(config, TabKind::Agent, launch.profile.as_deref(), config_error)
-                .map_err(Refusal::Usage)?;
+            let profile = agent_profile(config, &launch, config_error).map_err(Refusal::Usage)?;
             // `-d` was made absolute where the launch ran; without it, the
             // profile's `cwd`, else that directory.
             let with = LaunchWith::Agent {
                 launched_in: request.launch_dir.clone(),
                 first: launch.first_prompt(),
                 choose: launch.choose,
+                options: launch.options.clone(),
             };
             Ok(Some(Launch::Request(LaunchRequest { profile, with, cwd: launch.cwd })))
         }
@@ -1634,9 +1753,24 @@ fn launch_profile(asked: &Asked, config: &Config, config_error: bool) -> Result<
         Asked::Terminal(launch) => {
             workspace::profile_for(config, TabKind::Terminal, launch.profile.as_deref(), config_error)
         }
-        Asked::Agent(launch) => workspace::profile_for(config, TabKind::Agent, launch.profile.as_deref(), config_error),
+        Asked::Agent(launch) => agent_profile(config, launch, config_error),
         Asked::Window | Asked::Attach(_) => Ok(config.default_profile_index()),
     }
+}
+
+/// The profile an agent launch opens with, checked against `config`
+/// ([`workspace::profile_for`]), and refused when its `options` and the
+/// launch's `-o` values together name more than [`MAX_LAUNCH_OPTIONS`]
+/// keys (OpenSpec change `agents-option-flags` decision 5): the one check
+/// for a launch that opens its own tab and one handed to a running Brindle.
+fn agent_profile(config: &Config, launch: &AgentLaunch, config_error: bool) -> Result<usize, workspace::LaunchRefusal> {
+    let index = workspace::profile_for(config, TabKind::Agent, launch.profile.as_deref(), config_error)?;
+    let profile = &config.profiles[index];
+    let named = agent::spawn::starting_options(profile, launch.options()).len();
+    if named > MAX_LAUNCH_OPTIONS {
+        return Err(workspace::LaunchRefusal::TooManyOptions { profile: profile.name.clone(), named });
+    }
+    Ok(index)
 }
 
 /// What a launch opens ([`startup_launch`]).
@@ -2832,8 +2966,12 @@ mod tests {
     #[test]
     fn an_agent_launch_takes_a_profile_a_directory_and_a_prompt() {
         assert_eq!(agent(&["agent"]), AgentLaunch::default(), "brindle agent alone asks for a tab");
-        let expected =
-            AgentLaunch { profile: Some("Fake".into()), cwd: Some("/srv".into()), prompt: text("run the tests"), choose: None };
+        let expected = AgentLaunch {
+            profile: Some("Fake".into()),
+            cwd: Some("/srv".into()),
+            prompt: text("run the tests"),
+            ..Default::default()
+        };
         for args in [
             &["agent", "Fake", "-d", "/srv", "-p", "run the tests"][..],
             &["agent", "-p", "run the tests", "Fake", "-d", "/srv"],
@@ -2876,6 +3014,101 @@ mod tests {
         }
         let request = parse(&["agent", "Fake", "-c"]).instance_request(None, None);
         assert_eq!(request.encode(), "{\"kind\":\"agent-choose\",\"agent\":{\"profile\":\"Fake\",\"choose\":\"last\"}}\n");
+    }
+
+    /// `agents-option-flags` 2.2: one `-o` value, and each usage error of
+    /// decision 3's table that a single value can meet.
+    #[test]
+    fn parse_launch_option_splits_at_the_first_equals_sign() {
+        use crate::config::OptionSetting;
+        let taken = |text: &str| {
+            let option = parse_launch_option(text).unwrap_or_else(|why| panic!("{text:?}: {why}"));
+            (option.option().to_string(), option.value().clone())
+        };
+        let text = |text: &str| OptionSetting::Text(text.into());
+        assert_eq!(taken("mode=plan"), ("mode".into(), text("plan")));
+        assert_eq!(taken("fast=true"), ("fast".into(), OptionSetting::Flag(true)));
+        assert_eq!(taken("fast=false"), ("fast".into(), OptionSetting::Flag(false)));
+        assert_eq!(taken("fast=on"), ("fast".into(), text("on")), "on and off stay text");
+        assert_eq!(taken("fast=True"), ("fast".into(), text("True")), "only exactly true or false");
+        assert_eq!(taken("Fast mode=true"), ("Fast mode".into(), OptionSetting::Flag(true)));
+        assert_eq!(taken("model=a=b"), ("model".into(), text("a=b")), "split at the first =");
+        let long = "p".repeat(1025);
+        let refused: &[(&str, &str)] = &[
+            ("plan", "-o takes KEY=VALUE, as -o mode=plan"),
+            ("=plan", "-o: the key is empty"),
+            ("mode=", "-o: mode has no value"),
+            (&format!("mode={long}"), "-o has a key or value over 1 KiB"),
+            (&format!("{long}=plan"), "-o has a key or value over 1 KiB"),
+            ("mode=pl\u{1b}an", "-o has a key or value holding a control character"),
+            ("mo\nde=plan", "-o has a key or value holding a control character"),
+        ];
+        for (text, why) in refused {
+            assert_eq!(parse_launch_option(text).map(|_| ()), Err(why.to_string()), "{text:?}");
+        }
+        let edge = "p".repeat(1024);
+        assert!(parse_launch_option(&format!("mode={edge}")).is_ok(), "1 KiB is allowed");
+    }
+
+    /// `agents-option-flags` 2.3: `-o` under `agent`, repeatable, in any
+    /// order with PROFILE, `-d` and `-p`, and its usage errors.
+    #[test]
+    fn an_agent_launch_takes_starting_values() {
+        let given = |launch: AgentLaunch| -> Vec<String> {
+            launch.options().iter().map(|option| format!("{}={}", option.option(), option.value().field_text())).collect()
+        };
+        for args in [
+            &["agent", "Claude", "-o", "mode=plan", "--option", "fast=true", "-p", "hi"][..],
+            &["agent", "-o", "mode=plan", "-d", "/srv", "Claude", "-o", "fast=true", "-p", "hi"],
+            &["agent", "-p", "hi", "--option", "mode=plan", "-o", "fast=true", "Claude"],
+        ] {
+            let launch = agent(args);
+            assert_eq!(launch.profile.as_deref(), Some("Claude"), "{args:?}");
+            assert_eq!(given(launch), ["mode=plan", "fast=true"], "{args:?}: in the order given");
+        }
+        assert!(agent(&["agent"]).options().is_empty());
+        let refused = |args: &[&str]| match parse_args_from(args.iter().map(|a| a.to_string()), None) {
+            Err(why) => why,
+            Ok(_) => panic!("{args:?} was taken"),
+        };
+        assert_eq!(refused(&["agent", "-o", "mode=plan", "-o", "Mode=ask"]), "-o Mode was given twice");
+        assert_eq!(refused(&["agent", "-o", "plan"]), "-o takes KEY=VALUE, as -o mode=plan");
+        assert_eq!(refused(&["agent", "-o"]), "-o needs KEY=VALUE, as -o mode=plan");
+        let mut many = vec!["agent".to_string()];
+        for n in 0..32 {
+            many.extend(["-o".to_string(), format!("k{n}=v")]);
+        }
+        let taken = parse_args_from(many.iter().cloned(), None).map(|_| ());
+        assert!(taken.is_ok(), "32 values: {taken:?}");
+        many.extend(["-o".to_string(), "k32=v".to_string()]);
+        let past = parse_args_from(many.into_iter(), None).map(|_| ());
+        assert_eq!(past, Err("brindle agent takes at most 32 -o values".to_string()));
+        assert_eq!(
+            refused(&["terminal", "Work", "-o", "mode=plan"]),
+            "-o belongs to brindle agent: brindle agent [PROFILE] -o KEY=VALUE"
+        );
+        assert_eq!(
+            refused(&["--option", "mode=plan", "agent"]),
+            "--option belongs to brindle agent: brindle agent [PROFILE] --option KEY=VALUE"
+        );
+        assert_eq!(
+            refused(&["agent", "Claude", "-c", "-o", "model=opus"]),
+            "-o sets a new conversation's starting values; a continued conversation keeps its own (-c)"
+        );
+        assert_eq!(
+            refused(&["agent", "-o", "model=opus", "--resume"]),
+            "-o sets a new conversation's starting values; a continued conversation keeps its own (-r)"
+        );
+        // Handed to a running Brindle under its own kind, and without `-o`
+        // the line it always was.
+        let request = parse(&["agent", "Claude", "-o", "mode=plan"]).instance_request(None, None);
+        assert_eq!(
+            request.encode(),
+            "{\"kind\":\"agent-options\",\"agent\":{\"profile\":\"Claude\",\"options\":[\
+             {\"option\":\"mode\",\"value\":{\"kind\":\"text\",\"text\":\"plan\"}}]}}\n"
+        );
+        let plain = parse(&["agent", "Claude"]).instance_request(None, None);
+        assert_eq!(plain.encode(), "{\"kind\":\"agent\",\"agent\":{\"profile\":\"Claude\"}}\n");
     }
 
     #[test]
@@ -3025,7 +3258,12 @@ mod tests {
         for named in ["brindle terminal", "-d, --working-directory", "-e, --command", "--attach"] {
             assert!(HELP.contains(named), "{named}");
         }
-        for named in ["brindle agent [PROFILE] [-d DIR] [-p PROMPT] [OPTIONS]", "\nAGENT:\n", "-p, --prompt <PROMPT>"] {
+        for named in [
+            "brindle agent [PROFILE] [-d DIR] [-p PROMPT] [-o KEY=VALUE]... [OPTIONS]",
+            "\nAGENT:\n",
+            "-p, --prompt <PROMPT>",
+            "-o, --option <KEY=VALUE>",
+        ] {
             assert!(HELP.contains(named), "{named}");
         }
         assert!(!HELP.contains("-p, --profile"));
@@ -3144,7 +3382,7 @@ mod tests {
         let Some(Opening::Tab(tab)) = parse(&["agent"]).opening(2, here()) else { panic!("brindle agent opens a tab") };
         assert_eq!(
             (tab.profile, tab.with, tab.cwd),
-            (2, LaunchWith::Agent { launched_in: here(), first: None, choose: None }, None)
+            (2, LaunchWith::Agent { launched_in: here(), first: None, choose: None, options: Vec::new() }, None)
         );
         let Some(Opening::Tab(tab)) = parse(&["agent", "Fake", "-d", "src", "-p", "hi"]).opening(1, here()) else {
             panic!("brindle agent opens a tab")
@@ -3152,14 +3390,19 @@ mod tests {
         let first = FirstPrompt::new("hi".into()).ok();
         assert_eq!(
             (tab.profile, tab.with, tab.cwd),
-            (1, LaunchWith::Agent { launched_in: here(), first, choose: None }, Some("/work/src".into()))
+            (1, LaunchWith::Agent { launched_in: here(), first, choose: None, options: Vec::new() }, Some("/work/src".into()))
         );
         // `-c` and `-r` ask the tab to choose its conversation
         // (`agent-conversations-cli`).
         for (args, choose) in [(["agent", "-c"], LaunchChoice::Last), (["agent", "-r"], LaunchChoice::List)] {
             let Some(Opening::Tab(tab)) = parse(&args).opening(0, here()) else { panic!("{args:?} opens a tab") };
-            assert_eq!(tab.with, LaunchWith::Agent { launched_in: here(), first: None, choose: Some(choose) }, "{args:?}");
+            let with = LaunchWith::Agent { launched_in: here(), first: None, choose: Some(choose), options: Vec::new() };
+            assert_eq!(tab.with, with, "{args:?}");
         }
+        // `-o`'s values go with the tab (`agents-option-flags`).
+        let Some(Opening::Tab(tab)) = parse(&["agent", "-o", "mode=plan"]).opening(0, here()) else { panic!("a tab") };
+        let options = vec![parse_launch_option("mode=plan").unwrap()];
+        assert_eq!(tab.with, LaunchWith::Agent { launched_in: here(), first: None, choose: None, options });
         #[cfg(any(target_os = "linux", windows))]
         assert!(matches!(parse(&["--attach", "7"]).opening(0, here()), Some(Opening::Attach(7))));
     }
@@ -3539,6 +3782,44 @@ mod tests {
         assert_eq!(refusal.to_string(), "\"a\" is a terminal profile: open it with brindle terminal a");
     }
 
+    /// `agents-option-flags` 2.5: the profile's `options` and the launch's
+    /// `-o` values together name at most 32 keys, a key both name counting
+    /// once; past that the launch is refused, as an unknown profile is,
+    /// whether it opens its own tab or is handed to a running Brindle.
+    #[test]
+    fn a_launch_naming_too_many_starting_values_with_its_profiles_is_refused() {
+        let thirty: Vec<String> = (0..30).map(|n| format!("k{n} = \"v\"")).collect();
+        let toml = format!("[[profiles]]\nname = \"Claude\"\ntype = \"agent\"\ncommand = \"c\"\noptions = {{ {} }}\n", thirty.join(", "));
+        let config = Config::parse(&toml).unwrap().config;
+        let args = |extra: &[&str]| {
+            let mut args = vec!["agent", "Claude"];
+            for option in extra {
+                args.extend(["-o", option]);
+            }
+            parse(&args).asked
+        };
+        assert_eq!(launch_profile(&args(&["a=1", "b=2"]), &config, false), Ok(0), "32 keys");
+        assert_eq!(launch_profile(&args(&["K0=x", "k1=y", "a=1", "b=2"]), &config, false), Ok(0), "keys both name count once");
+        let refusal = launch_profile(&args(&["a=1", "b=2", "c=3"]), &config, false).unwrap_err();
+        assert_eq!(
+            refusal.to_string(),
+            "a conversation takes at most 32 starting values; Claude's options and the -o values name 33"
+        );
+        let request = parse(&["agent", "Claude", "-o", "a=1", "-o", "b=2", "-o", "c=3"]).instance_request(None, None);
+        let Err(refused) = forwarded_launch(&request, &Listing::Skipped, &config, false) else { panic!("refused") };
+        assert_eq!(
+            instance::Answer::line(&refused.answer()),
+            "usage: a conversation takes at most 32 starting values; Claude's options and the -o values name 33\n"
+        );
+        // Within the bound, the running Brindle opens the tab with them.
+        let request = parse(&["agent", "Claude", "-o", "mode=plan"]).instance_request(None, None);
+        let opened = forwarded_launch(&request, &Listing::Skipped, &config, false);
+        let Ok(Some(Launch::Request(LaunchRequest { with: LaunchWith::Agent { options, .. }, .. }))) = opened else {
+            panic!("an agent tab")
+        };
+        assert_eq!(options, vec![parse_launch_option("mode=plan").unwrap()]);
+    }
+
     #[test]
     fn forwarded_requests_open_tabs() {
         let config = Config::parse("default_profile = \"a\"\n[[profiles]]\nname = \"a\"\n[[profiles]]\nname = \"b\"\n").unwrap().config;
@@ -3583,7 +3864,7 @@ mod tests {
                 profile: profile.map(str::to_string),
                 cwd: cwd.map(PathBuf::from),
                 prompt: prompt.map(str::to_string),
-                choose: None,
+                ..Default::default()
             }),
             ..Default::default()
         };
@@ -3625,10 +3906,14 @@ mod tests {
         let answer = Refusal::Usage(refusal).answer();
         assert!(matches!(answer, instance::Answer::Usage(_)), "{answer:?}");
         let agent = instance::Request { kind: Some("agent".into()), ..Default::default() };
-        let Some(Refusal::Other(why)) = request(agent, false) else { panic!("an agent kind without its fields") };
+        let Some(Refusal::Unasked(instance::Unasked::Refused(why))) = request(agent, false) else {
+            panic!("an agent kind without its fields")
+        };
         assert_eq!(why, "an agent request needs its agent fields");
         let chat = instance::Request { kind: Some("chat".into()), ..Default::default() };
-        let Some(Refusal::Other(why)) = request(chat, false) else { panic!("an unknown kind is refused") };
+        let Some(Refusal::Unasked(instance::Unasked::Refused(why))) = request(chat, false) else {
+            panic!("an unknown kind is refused")
+        };
         assert!(why.contains("can't open chat tabs"), "{why}");
     }
 
@@ -3684,7 +3969,7 @@ mod tests {
                 profile: Some("Fake".into()),
                 cwd: Some(here.join("rel")),
                 prompt: Some("hi".into()),
-                choose: None,
+                ..Default::default()
             }),
             "-d is made absolute here"
         );
@@ -3732,7 +4017,7 @@ mod tests {
             Launch::Request(LaunchRequest { profile, with, cwd }) => match with {
                 LaunchWith::Profile => Opens::Tab(profile, None, cwd),
                 LaunchWith::Command(program, args) => Opens::Tab(profile, Some((program, args)), cwd),
-                LaunchWith::Agent { launched_in, first, choose: _ } => {
+                LaunchWith::Agent { launched_in, first, choose: _, options: _ } => {
                     Opens::Agent(profile, launched_in, first.map(|first| first.text().to_string()), cwd)
                 }
             },
