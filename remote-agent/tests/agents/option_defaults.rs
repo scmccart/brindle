@@ -49,7 +49,7 @@ fn starting_values_are_set_in_order_before_the_agent_is_ready_and_then_the_promp
         notices(&log),
         [
             "Mode: Plan",
-            "the profile's starting option \"speed\" isn't one the agent offers",
+            "the starting option \"speed\" isn't one the agent offers",
             "the agent didn't change Fast to on: not on this plan",
         ]
     );

@@ -204,7 +204,8 @@ impl Workspace {
                 NewAgent::Chosen { profile: profile.clone(), host: host.clone(), dir }
             }
             DirChoice::Home => {
-                NewAgent::Spawn { profile: profile.clone(), host: host.clone(), cwd: None, opened: OpenedBy::Window, first: None }
+                let (profile, host) = (profile.clone(), host.clone());
+                NewAgent::Spawn { profile, host, cwd: None, opened: OpenedBy::Window, first: None, options: Vec::new() }
             }
         };
         let agent = self.starts.agent(request, cx);

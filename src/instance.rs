@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::agent::model::LaunchChoice;
-use crate::{AgentLaunch, Command, FirstPrompt, PromptArg, TabKind, TerminalLaunch};
+use crate::config::OptionSetting;
+use crate::{AgentLaunch, Command, FirstPrompt, LaunchOption, PromptArg, TabKind, TerminalLaunch};
 
 /// What an instance answers a request of the `agent` kind without its
 /// `agent` fields.
@@ -81,11 +82,58 @@ pub struct AgentRequest {
     /// rather than open a new conversation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub choose: Option<AgentChoose>,
+    /// `-o`'s starting values, in the order given (OpenSpec change
+    /// `agents-option-flags` decision 6), sent under [`AGENT_OPTIONS_KIND`]
+    /// so an older Brindle refuses it rather than open the tab without
+    /// them. Never with `choose`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<RequestOption>,
 }
 
 /// The kind of a request that continues an earlier conversation: an agent
 /// request with its `choose` field.
 pub const AGENT_CHOOSE_KIND: &str = "agent-choose";
+
+/// The kind of a request that opens a new conversation with starting
+/// values: an agent request with its `options` field.
+pub const AGENT_OPTIONS_KIND: &str = "agent-options";
+
+/// One starting value in an agent request, in `SPAWN_AGENT`'s JSON form
+/// but this line's own type, so the line doesn't change with the client
+/// protocol.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestOption {
+    pub option: String,
+    pub value: RequestValue,
+}
+
+/// A starting value's value: a text, or on/off.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum RequestValue {
+    Text { text: String },
+    Flag { on: bool },
+}
+
+impl RequestOption {
+    pub fn of(option: &LaunchOption) -> Self {
+        let value = match option.value() {
+            OptionSetting::Text(text) => RequestValue::Text { text: text.clone() },
+            OptionSetting::Flag(on) => RequestValue::Flag { on: *on },
+        };
+        Self { option: option.option().to_string(), value }
+    }
+
+    /// The launch's value, checked again as the command line checks it
+    /// (`railway R10`), or the usage error.
+    fn launch(&self) -> Result<LaunchOption, String> {
+        let value = match &self.value {
+            RequestValue::Text { text } => OptionSetting::Text(text.clone()),
+            RequestValue::Flag { on } => OptionSetting::Flag(*on),
+        };
+        LaunchOption::new(self.option.clone(), value)
+    }
+}
 
 /// What an agent request's `choose` asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,30 +162,48 @@ impl AgentChoose {
 }
 
 /// The words a launch prints when the running Brindle refused its request
-/// with `why`: for a continue (`kind` [`AGENT_CHOOSE_KIND`]) refused by
-/// kind, that the running Brindle is older and can't continue one, with
-/// its answer; else the answer itself.
+/// with `why`: for a continue (`kind` [`AGENT_CHOOSE_KIND`]) or a launch
+/// with starting values ([`AGENT_OPTIONS_KIND`]) refused by kind, that the
+/// running Brindle is older and can't do it, with its answer; else the
+/// answer itself.
 pub fn refusal_text(kind: Option<&str>, why: &str) -> String {
     match kind {
         Some(AGENT_CHOOSE_KIND) if why.contains(&format!("can't open {AGENT_CHOOSE_KIND} tabs")) => {
             format!("the running Brindle is older and can't continue a conversation ({why})")
+        }
+        Some(AGENT_OPTIONS_KIND) if why.contains(&format!("can't open {AGENT_OPTIONS_KIND} tabs")) => {
+            format!("the running Brindle is older and can't take --option values ({why})")
         }
         Some(_) | None => why.to_string(),
     }
 }
 
 impl AgentRequest {
-    /// The launch the request carries, its prompt checked again
-    /// ([`FirstPrompt::new`]).
-    fn launch(&self) -> Result<AgentLaunch, String> {
+    /// The launch the request carries, its prompt and its starting values
+    /// checked again ([`FirstPrompt::new`], [`LaunchOption::new`] and
+    /// [`AgentLaunch::add_option`]): a bad prompt is refused, as it always
+    /// was, and a bad starting value is a usage error (OpenSpec change
+    /// `agents-option-flags` decision 6).
+    fn launch(&self) -> Result<AgentLaunch, Unasked> {
         let prompt = match &self.prompt {
             Some(text) => Some(PromptArg::Text(
-                FirstPrompt::new(text.clone()).map_err(|why| format!("the agent request's prompt: {why}"))?,
+                FirstPrompt::new(text.clone())
+                    .map_err(|why| Unasked::Refused(format!("the agent request's prompt: {why}")))?,
             )),
             None => None,
         };
         let choose = self.choose.map(AgentChoose::launch);
-        Ok(AgentLaunch { profile: self.profile.clone(), cwd: self.cwd.clone(), prompt, choose })
+        if choose.is_some() && !self.options.is_empty() {
+            return Err(Unasked::Usage("the agent request's -o values can't go with a continue".into()));
+        }
+        let mut launch = AgentLaunch { profile: self.profile.clone(), cwd: self.cwd.clone(), prompt, choose, ..Default::default() };
+        for option in &self.options {
+            option
+                .launch()
+                .and_then(|option| launch.add_option(option))
+                .map_err(|why| Unasked::Usage(format!("the agent request's {why}")))?;
+        }
+        Ok(launch)
     }
 }
 
@@ -155,10 +221,11 @@ impl Request {
     /// What the request asks for, from this version's launches and older
     /// and newer ones: `attach` wins (an older launch may send it with a
     /// profile); the `terminal` kind, or no kind with a profile, directory
-    /// or command (an older launch), is a terminal tab; the `agent` kind,
-    /// with its `agent` fields, an agent tab; no kind and none of those
-    /// only raises; any other kind is refused by name.
-    pub fn asked(&self) -> Result<Forward, String> {
+    /// or command (an older launch), is a terminal tab; the `agent` kind
+    /// (or a continue's, or a launch's with starting values), with its
+    /// `agent` fields, an agent tab; no kind and none of those only raises;
+    /// any other kind is refused by name.
+    pub fn asked(&self) -> Result<Forward, Unasked> {
         if let Some(session) = self.attach {
             return Ok(Forward::Attach(session));
         }
@@ -173,16 +240,36 @@ impl Request {
             Some(kind) if kind == TabKind::Terminal.word() => Ok(terminal()),
             // This version reads a continue as an agent request with its
             // choice.
-            Some(kind) if kind == TabKind::Agent.word() || kind == AGENT_CHOOSE_KIND => match &self.agent {
-                Some(agent) => agent.launch().map(Forward::Agent),
-                None => Err(NO_AGENT_FIELDS.into()),
-            },
-            Some(kind) => Err(format!(
+            Some(kind) if kind == TabKind::Agent.word() || kind == AGENT_CHOOSE_KIND || kind == AGENT_OPTIONS_KIND => {
+                match &self.agent {
+                    Some(agent) => agent.launch().map(Forward::Agent),
+                    None => Err(Unasked::Refused(NO_AGENT_FIELDS.into())),
+                }
+            }
+            Some(kind) => Err(Unasked::Refused(format!(
                 "this Brindle ({}) can't open {kind} tabs; quit it and launch again",
                 env!("CARGO_PKG_VERSION")
-            )),
+            ))),
             None if self.profile.is_some() || self.cwd.is_some() || self.command.is_some() => Ok(terminal()),
             None => Ok(Forward::Raise),
+        }
+    }
+}
+
+/// Why a request opens nothing ([`Request::asked`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unasked {
+    /// It asks for something this Brindle can't open: the launch exits 1.
+    Refused(String),
+    /// Its values are ones the command line refuses (a starting value):
+    /// the launch exits 2, as for any usage error.
+    Usage(String),
+}
+
+impl std::fmt::Display for Unasked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(why) | Self::Usage(why) => f.write_str(why),
         }
     }
 }
@@ -629,6 +716,7 @@ mod tests {
                 cwd: Some("/src".into()),
                 prompt: Some("hi".into()),
                 choose: Some(AgentChoose::Last),
+                options: vec![RequestOption { option: "mode".into(), value: RequestValue::Text { text: "plan".into() } }],
             }),
             attach: Some(7),
             launch_dir: Some("/home/u".into()),
@@ -679,7 +767,7 @@ mod tests {
     /// opening what they asked for.
     #[test]
     fn older_requests_keep_decoding() {
-        let asked = |line: &str| Request::decode(line).and_then(|request| request.asked());
+        let asked = |line: &str| Request::decode(line).map_err(Unasked::Refused).and_then(|request| request.asked());
         let terminal = |profile: Option<&str>, cwd: Option<&str>, command: Option<&str>| {
             Ok(Forward::Terminal(TerminalLaunch {
                 profile: profile.map(Into::into),
@@ -701,17 +789,17 @@ mod tests {
 
     #[test]
     fn a_kind_this_brindle_cant_open_is_refused_by_name() {
-        let refused = Request::decode("{\"kind\":\"chat\",\"chat\":{}}\n").and_then(|request| request.asked());
-        let why = refused.unwrap_err();
+        let refused = Request::decode("{\"kind\":\"chat\",\"chat\":{}}\n").map(|request| request.asked());
+        let Ok(Err(Unasked::Refused(why))) = refused else { panic!("{refused:?}") };
         assert!(why.contains("can't open chat tabs") && why.contains(env!("CARGO_PKG_VERSION")), "{why}");
     }
 
-    fn agent_launch(profile: Option<&str>, cwd: Option<&str>, prompt: Option<&str>) -> Result<Forward, String> {
+    fn agent_launch(profile: Option<&str>, cwd: Option<&str>, prompt: Option<&str>) -> Result<Forward, Unasked> {
         Ok(Forward::Agent(AgentLaunch {
             profile: profile.map(Into::into),
             cwd: cwd.map(Into::into),
             prompt: prompt.map(|text| PromptArg::Text(FirstPrompt::new(text.into()).unwrap())),
-            choose: None,
+            ..Default::default()
         }))
     }
 
@@ -746,6 +834,73 @@ mod tests {
         assert_eq!(refusal_text(Some(AGENT_CHOOSE_KIND), "Brindle is quitting"), "Brindle is quitting");
     }
 
+    /// `agents-option-flags` 2.6: a launch with starting values, byte for
+    /// byte, under its own kind; this version reads it as an agent request
+    /// with them, checked again; an older one's refusal of the kind is
+    /// worded for the launch.
+    #[test]
+    fn a_launch_with_starting_values_goes_under_its_own_kind() {
+        let parsed = |text: &str| crate::parse_launch_option(text).expect("a value");
+        let mut launch = AgentLaunch { profile: Some("Fake".into()), ..Default::default() };
+        launch.add_option(parsed("mode=plan")).unwrap();
+        launch.add_option(parsed("fast=true")).unwrap();
+        let request = Request {
+            kind: Some(AGENT_OPTIONS_KIND.into()),
+            agent: Some(AgentRequest {
+                profile: Some("Fake".into()),
+                options: launch.options().iter().map(RequestOption::of).collect(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let line = "{\"kind\":\"agent-options\",\"agent\":{\"profile\":\"Fake\",\"options\":[\
+                    {\"option\":\"mode\",\"value\":{\"kind\":\"text\",\"text\":\"plan\"}},\
+                    {\"option\":\"fast\",\"value\":{\"kind\":\"flag\",\"on\":true}}]}}\n";
+        assert_eq!(request.encode(), line);
+        assert_eq!(Request::decode(line), Ok(request.clone()));
+        assert_eq!(request.asked(), Ok(Forward::Agent(launch)));
+
+        // A request without them is what it always was.
+        let plain = Request {
+            kind: Some("agent".into()),
+            agent: Some(AgentRequest { profile: Some("Fake".into()), ..Default::default() }),
+            ..Default::default()
+        };
+        assert_eq!(plain.encode(), "{\"kind\":\"agent\",\"agent\":{\"profile\":\"Fake\"}}\n");
+
+        // An older Brindle refuses the kind by name.
+        let older = "this Brindle (0.40.0) can't open agent-options tabs; quit it and launch again";
+        assert_eq!(
+            refusal_text(Some(AGENT_OPTIONS_KIND), older),
+            format!("the running Brindle is older and can't take --option values ({older})")
+        );
+        assert_eq!(refusal_text(Some(AGENT_OPTIONS_KIND), "Brindle is quitting"), "Brindle is quitting");
+    }
+
+    /// `agents-option-flags` decision 6: what the command line refuses,
+    /// another program writing the socket can't pass: a usage error.
+    #[test]
+    fn a_bad_starting_value_in_a_request_is_a_usage_error() {
+        let asked = |options: &str, choose: &str| {
+            let line = format!("{{\"kind\":\"agent-options\",\"agent\":{{{choose}\"options\":[{options}]}}}}\n");
+            Request::decode(&line).expect("a request").asked()
+        };
+        let text = |key: &str, text: &str| format!("{{\"option\":\"{key}\",\"value\":{{\"kind\":\"text\",\"text\":\"{text}\"}}}}");
+        let usage = |why: &str| Err(Unasked::Usage(format!("the agent request's {why}")));
+        assert_eq!(asked(&text("", "plan"), ""), usage("-o: the key is empty"));
+        assert_eq!(asked(&text("mode", ""), ""), usage("-o: mode has no value"));
+        assert_eq!(asked(&text("mode", "pl\\u001ban"), ""), usage("-o has a key or value holding a control character"));
+        assert_eq!(asked(&text("mode", &"p".repeat(1025)), ""), usage("-o has a key or value over 1 KiB"));
+        let twice = format!("{},{}", text("mode", "plan"), text("MODE", "ask"));
+        assert_eq!(asked(&twice, ""), usage("-o MODE was given twice"));
+        let many: Vec<String> = (0..33).map(|n| text(&format!("k{n}"), "v")).collect();
+        assert_eq!(asked(&many.join(","), ""), usage("brindle agent takes at most 32 -o values"));
+        assert_eq!(
+            asked(&text("mode", "plan"), "\"choose\":\"last\","),
+            Err(Unasked::Usage("the agent request's -o values can't go with a continue".into()))
+        );
+    }
+
     /// `process R6`: an agent request's line, byte for byte, with each
     /// field and with none, and what it decodes to.
     #[test]
@@ -756,7 +911,7 @@ mod tests {
                 profile: Some("Fake".into()),
                 cwd: Some("/src".into()),
                 prompt: Some("run the tests".into()),
-                choose: None,
+                ..Default::default()
             }),
             launch_dir: Some("/home/u/src".into()),
             ..Default::default()
@@ -769,7 +924,7 @@ mod tests {
         let bare = Request { kind: Some("agent".into()), agent: Some(AgentRequest::default()), ..Default::default() };
         assert_eq!(bare.encode(), "{\"kind\":\"agent\",\"agent\":{}}\n", "brindle agent alone");
         assert_eq!(bare.asked(), agent_launch(None, None, None));
-        let asked = |line: &str| Request::decode(line).and_then(|request| request.asked());
+        let asked = |line: &str| Request::decode(line).map_err(Unasked::Refused).and_then(|request| request.asked());
         assert_eq!(asked("{\"kind\":\"agent\",\"agent\":{\"profile\":\"F\"}}\n"), agent_launch(Some("F"), None, None));
         assert_eq!(asked("{\"kind\":\"agent\",\"agent\":{\"prompt\":\"hi\"}}\n"), agent_launch(None, None, Some("hi")));
         assert_eq!(asked("{\"kind\":\"agent\",\"agent\":{\"cwd\":\"/srv\"}}\n"), agent_launch(None, Some("/srv"), None));
@@ -782,16 +937,17 @@ mod tests {
 
     #[test]
     fn an_agent_request_without_its_fields_or_with_a_bad_prompt_is_refused() {
-        let asked = |line: &str| Request::decode(line).and_then(|request| request.asked());
-        assert_eq!(asked("{\"kind\":\"agent\"}\n"), Err("an agent request needs its agent fields".into()));
+        let asked = |line: &str| Request::decode(line).map_err(Unasked::Refused).and_then(|request| request.asked());
+        let refused = |why: &str| Err(Unasked::Refused(why.into()));
+        assert_eq!(asked("{\"kind\":\"agent\"}\n"), refused("an agent request needs its agent fields"));
         assert_eq!(
             asked("{\"kind\":\"agent\",\"profile\":\"Fake\"}\n"),
-            Err("an agent request needs its agent fields".into()),
+            refused("an agent request needs its agent fields"),
             "the terminal fields don't stand in for them"
         );
         assert_eq!(
             asked("{\"kind\":\"agent\",\"agent\":{\"prompt\":\" \"}}\n"),
-            Err("the agent request's prompt: the prompt is blank".into())
+            refused("the agent request's prompt: the prompt is blank")
         );
         assert_eq!(
             asked("{\"attach\":7,\"kind\":\"agent\"}\n"),
@@ -807,7 +963,7 @@ mod tests {
     fn an_agent_requests_size_is_checked_by_fits() {
         let with_prompt = |prompt: String| Request {
             kind: Some("agent".into()),
-            agent: Some(AgentRequest { profile: Some("Fake".into()), cwd: None, prompt: Some(prompt), choose: None }),
+            agent: Some(AgentRequest { profile: Some("Fake".into()), prompt: Some(prompt), ..Default::default() }),
             launch_dir: Some("/home/u".into()),
             ..Default::default()
         };

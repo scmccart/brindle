@@ -12,6 +12,7 @@ mod agent_exit;
 mod agent_clear_rename;
 mod agent_air_sessions;
 mod agent_start;
+mod agent_options;
 mod agent_plans;
 mod agent_background;
 mod agent_settings;
@@ -205,6 +206,7 @@ fn unix() -> Vec<Case> {
         display("agent-directory-recent-gone", agent_directory::recent_gone).needs_fake_agent(),
         display("agent-type-while-starting", agent_start::type_while_starting).needs_fake_agent(),
         display("agent-start-stages", agent_start::start_stages).needs_fake_agent(),
+        display("agent-option-flags", agent_options::option_flags).needs_fake_agent(),
         display("agent-exit-idle", agent_exit::idle).needs_fake_agent(),
         display("agent-exit-split", agent_exit::split).needs_fake_agent(),
         display("agent-exit-busy", agent_exit::busy).needs_fake_agent(),

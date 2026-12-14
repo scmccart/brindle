@@ -605,17 +605,21 @@ impl Agent {
     /// Starts an agent of `profile` in a new session of `host`'s terminal
     /// server, in `cwd` (`-d`) or the profile's directory, else as
     /// `opened` says ([`spawn::directory`]), with a launch's `first`
-    /// prompt. Returns at once; a session that can't start shows why.
+    /// prompt and its starting values `launch` (`brindle agent -o`, over
+    /// the profile's: OpenSpec change `agents-option-flags` decision 7).
+    /// Returns at once; a session that can't start shows why.
+    #[allow(clippy::too_many_arguments, reason = "the profile, host and directory, and what the launch asked")]
     pub fn spawn(
         profile: &Profile,
         host: &Host,
         cwd: Option<PathBuf>,
         opened: OpenedBy,
         first: Option<FirstPrompt>,
+        launch: &[crate::LaunchOption],
         cx: &mut Context<Self>,
     ) -> Self {
         let model = ChatModel::new(profile.name.clone(), first);
-        Self::spawned(model, profile, host, cwd, opened, |request| request, cx)
+        Self::spawned(model, profile, host, cwd, opened, launch, |request| request, cx)
     }
 
     /// Starts an agent of `profile` on `host` in `dir`, which a person chose
@@ -625,7 +629,7 @@ impl Agent {
     pub fn spawn_in(profile: &Profile, host: &Host, dir: PathBuf, cx: &mut Context<Self>) -> Self {
         let model = ChatModel::new(profile.name.clone(), None);
         let text = dir.to_string_lossy().into_owned();
-        Self::spawned(model, profile, host, Some(dir), OpenedBy::Window, move |request| request.required(text), cx)
+        Self::spawned(model, profile, host, Some(dir), OpenedBy::Window, &[], move |request| request.required(text), cx)
     }
 
     /// Starts an agent of `profile` that chooses (OpenSpec change
@@ -645,7 +649,7 @@ impl Agent {
         let home = dirs::home_dir();
         let directory = spawn::directory(profile, host, cwd.clone(), &opened, home.as_deref(), LOCAL_PATH_STYLE);
         let model = ChatModel::choosing(profile.name.clone(), first, launch, Self::dir_shown(host, directory.as_deref()));
-        Self::spawned(model, profile, host, cwd, opened, AgentSpawnRequest::choosing, cx)
+        Self::spawned(model, profile, host, cwd, opened, &[], AgentSpawnRequest::choosing, cx)
     }
 
     /// Starts an agent of `profile` on `host` in `cwd` continuing the listed
@@ -663,7 +667,7 @@ impl Agent {
             let dir = dir.or_else(|| request.cwd.clone()).unwrap_or_default();
             request.continuing_listed(&id, &dir)
         };
-        let mut agent = Self::spawned(model, profile, host, cwd, OpenedBy::Window, shape, cx);
+        let mut agent = Self::spawned(model, profile, host, cwd, OpenedBy::Window, &[], shape, cx);
         agent.model.drop_pending_options();
         agent
     }
@@ -683,6 +687,7 @@ impl Agent {
         host: &Host,
         cwd: Option<PathBuf>,
         opened: OpenedBy,
+        launch: &[crate::LaunchOption],
         shape: impl FnOnce(AgentSpawnRequest) -> AgentSpawnRequest + Send + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -691,26 +696,26 @@ impl Agent {
         let (sink, feed) = Sink::new();
         let keeping = spawn::Keeping::of(host, profile, &Settings::get(cx).config.agent);
         let suggestions = written_suggestions(cx);
+        // The profile's starting values with the launch's over them, for
+        // this start alone (`agents-option-flags` decisions 5, 7).
+        let starting = spawn::starting_options(profile, launch);
         let request = {
-            let (profile, host) = (profile.clone(), host.clone());
+            let (profile, host, options) = (profile.clone(), host.clone(), starting.clone());
             // Built on the session's thread, as a terminal's spawn request
             // is: it reads Brindle's environment.
             Box::new(move || {
                 let home = dirs::home_dir();
-                shape(
-                    agent_spawn_request(
-                        &profile,
-                        &host,
-                        cwd,
-                        &opened,
-                        std::env::vars_os(),
-                        home.as_deref(),
-                        crate::session_env::LOCAL_ENV_IGNORES_CASE,
-                        LOCAL_PATH_STYLE,
-                    )
-                    .keeping(keeping)
-                    .suggesting(suggestions),
-                )
+                let request = agent_spawn_request(
+                    &profile,
+                    &host,
+                    cwd,
+                    &opened,
+                    std::env::vars_os(),
+                    home.as_deref(),
+                    crate::session_env::LOCAL_ENV_IGNORES_CASE,
+                    LOCAL_PATH_STYLE,
+                );
+                shape(AgentSpawnRequest { options, ..request }.keeping(keeping).suggesting(suggestions))
             })
         };
         let connect = server_connect(crate::server::LocalServer::get(cx).clone());
@@ -719,7 +724,7 @@ impl Agent {
         // The start's clock begins here, with the request (`agents-fast-start`,
         // decision 11); the list's first item is its connecting step.
         let endpoint = (!host.is_local()).then(|| host.name());
-        agent.model.begin_start(cx.background_executor().now(), endpoint, &spawn::starting_options(profile));
+        agent.model.begin_start(cx.background_executor().now(), endpoint, &starting);
         agent.model.retail();
         agent
     }

@@ -621,7 +621,7 @@ writes its WinGet manifest.
 ```
 brindle [--no-restore]              # the window: the restored tabs, else the default profile
 brindle terminal [PROFILE] [-d DIR] [-e COMMAND ARGS...]   # a terminal tab
-brindle agent [PROFILE] [-d DIR] [-p PROMPT] [-c | -r]     # an agent tab
+brindle agent [PROFILE] [-d DIR] [-p PROMPT] [-c | -r | -o KEY=VALUE...]   # an agent tab
 brindle --attach ID                 # a detached terminal server session
 brindle --list-actions | --list-themes | --shell-integration bash|zsh|fish|pwsh
 brindle --export-ui-tokens          # the built-in themes' UI tokens as CSS
@@ -895,13 +895,25 @@ the latest of the agent's conversations in that directory, and `-r`
 [Earlier conversations](#earlier-conversations)); they can't be given
 together, and a first prompt is sent once the chosen conversation is ready.
 A running Brindle from before them refuses such a launch, which then says so
-and exits with status 1. A terminal profile named after
+and exits with status 1. `-o KEY=VALUE` (`--option`, repeatable) gives the
+new conversation a starting value over the profile's `options` for this
+launch alone, KEY named as an `options` key is (`-o mode=plan -o
+model=opus`, `-o "Fast mode=true"`; exactly `true` or `false` is an on/off
+value): a key the profile also sets (ASCII case ignored) takes the launch's
+value, and the launch's are set after the profile's others. A later New
+conversation, a split, or another tab of the profile starts with the
+profile's values alone. A value with no `=`, an empty key or value, one
+over 1 KiB or holding a control character, a key given twice, more than 32
+values (counting the profile's), `-o` with `-c` or `-r`, and `-o` outside
+`brindle agent` are refused with status 2; a running Brindle from before
+`-o` refuses the launch, which says so and exits with status 1. A terminal
+profile named after
 `agent`, an agent profile named after `terminal`, and `agent` in a config
 with no agent profile are refused with status 2. As with `brindle terminal`,
 a launch beside a running Brindle is handed to it. From `brindle --help`:
 
 ```
-    brindle agent [PROFILE] [-d DIR] [-p PROMPT] [OPTIONS]
+    brindle agent [PROFILE] [-d DIR] [-p PROMPT] [-o KEY=VALUE]... [OPTIONS]
                                  Open an agent tab
 ```
 

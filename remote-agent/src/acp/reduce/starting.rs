@@ -21,6 +21,8 @@ use super::options::default_met;
 use super::{Moment, Step};
 
 /// Why a starting value can't be set: its text is the notice the log gets.
+/// It names no profile, since a value may come from the command line
+/// (OpenSpec change `agents-option-flags` decision 8).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Unmatched {
     /// No option has the key's category, id or name.
@@ -32,16 +34,12 @@ pub(super) enum Unmatched {
 impl fmt::Display for Unmatched {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoOption { key } => write!(
-                f,
-                "the profile's starting option \"{}\" isn't one the agent offers",
-                clean(key)
-            ),
-            Self::NoChoice { name, value } => write!(
-                f,
-                "the profile's starting value \"{}\" for {name} isn't one the agent offers",
-                clean(value)
-            ),
+            Self::NoOption { key } => {
+                write!(f, "the starting option \"{}\" isn't one the agent offers", clean(key))
+            }
+            Self::NoChoice { name, value } => {
+                write!(f, "the starting value \"{}\" for {name} isn't one the agent offers", clean(value))
+            }
         }
     }
 }
@@ -484,11 +482,11 @@ mod tests {
     fn misses_say_what_wasnt_found() {
         let missing = resolve(&claude(), &text("speed", "fast")).unwrap_err();
         assert_eq!(missing, Unmatched::NoOption { key: "speed".into() });
-        assert_eq!(missing.to_string(), "the profile's starting option \"speed\" isn't one the agent offers");
+        assert_eq!(missing.to_string(), "the starting option \"speed\" isn't one the agent offers");
         let no_choice = resolve(&claude(), &text("model", "gpt")).unwrap_err();
         assert_eq!(
             no_choice.to_string(),
-            "the profile's starting value \"gpt\" for Model isn't one the agent offers"
+            "the starting value \"gpt\" for Model isn't one the agent offers"
         );
         // An on/off value for a select of other choices, a word for a
         // toggle.
@@ -687,8 +685,8 @@ mod applying {
         assert_eq!(
             agent.notices(),
             [
-                "the profile's starting value \"gpt\" for Model isn't one the agent offers",
-                "the profile's starting option \"speed\" isn't one the agent offers",
+                "the starting value \"gpt\" for Model isn't one the agent offers",
+                "the starting option \"speed\" isn't one the agent offers",
             ]
         );
         assert_eq!(agent.last("session/set_mode")["params"]["modeId"], json!("plan"));
@@ -715,7 +713,7 @@ mod applying {
         agent.feed(&result(2, offering("s1")));
         assert_eq!(agent.last("session/set_config_option")["params"]["configId"], json!("model"));
         agent.feed(&result(3, json!({"configOptions": config("sonnet", None)})));
-        assert_eq!(agent.notices(), ["the profile's starting option \"fast\" isn't one the agent offers"]);
+        assert_eq!(agent.notices(), ["the starting option \"fast\" isn't one the agent offers"]);
         assert!(ready(&agent));
     }
 

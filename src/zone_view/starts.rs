@@ -20,7 +20,7 @@ use std::rc::Rc;
 
 use gpui::{App, AppContext as _, Entity};
 
-use crate::FirstPrompt;
+use crate::{FirstPrompt, LaunchOption};
 use crate::agent::Agent;
 use crate::agent::model::LaunchChoice;
 use crate::agent::spawn::OpenedBy;
@@ -48,8 +48,16 @@ pub enum Starts {
 /// gave them.
 #[derive(Clone, Debug)]
 pub enum NewAgent {
-    /// A new conversation, with a launch's first prompt ([`Agent::spawn`]).
-    Spawn { profile: Profile, host: Host, cwd: Option<PathBuf>, opened: OpenedBy, first: Option<FirstPrompt> },
+    /// A new conversation, with a launch's first prompt and its starting
+    /// values over the profile's ([`Agent::spawn`]).
+    Spawn {
+        profile: Profile,
+        host: Host,
+        cwd: Option<PathBuf>,
+        opened: OpenedBy,
+        first: Option<FirstPrompt>,
+        options: Vec<LaunchOption>,
+    },
     /// An agent that waits for a conversation to be chosen, then does what
     /// `launch` asked ([`Agent::spawn_choosing`]).
     Choosing {
@@ -90,8 +98,8 @@ impl Starts {
     pub fn agent(&self, request: NewAgent, cx: &mut App) -> Entity<Agent> {
         match self {
             Self::Server => match request {
-                NewAgent::Spawn { profile, host, cwd, opened, first } => {
-                    cx.new(|cx| Agent::spawn(&profile, &host, cwd, opened, first, cx))
+                NewAgent::Spawn { profile, host, cwd, opened, first, options } => {
+                    cx.new(|cx| Agent::spawn(&profile, &host, cwd, opened, first, &options, cx))
                 }
                 NewAgent::Choosing { profile, host, cwd, opened, first, launch } => {
                     cx.new(|cx| Agent::spawn_choosing(&profile, &host, cwd, opened, first, launch, cx))
@@ -137,6 +145,19 @@ impl NewAgent {
         match self {
             Self::Spawn { cwd, .. } | Self::Choosing { cwd, .. } | Self::Continuing { cwd, .. } => cwd.as_deref(),
             Self::Chosen { dir, .. } => Some(dir),
+        }
+    }
+
+    /// The starting values the start sends ([`Agent::spawn`]'s
+    /// `spawn::starting_options`): a new conversation's profile's with its
+    /// launch's over them, a chooser's and a chosen directory's the
+    /// profile's, and none for a continue.
+    pub fn starting_options(&self) -> Vec<brindle_remote_protocol::client::StartingOption> {
+        use crate::agent::spawn::starting_options;
+        match self {
+            Self::Spawn { profile, options, .. } => starting_options(profile, options),
+            Self::Choosing { profile, .. } | Self::Chosen { profile, .. } => starting_options(profile, &[]),
+            Self::Continuing { .. } => Vec::new(),
         }
     }
 
