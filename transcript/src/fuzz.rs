@@ -597,7 +597,7 @@ const CONTINUATIONS: [Continuation; 4] = [
 fn conversation(rng: &mut XorShift) -> Conversation {
     let id = text(rng);
     // From what was drawn, so the generator's stream stays as it was.
-    let fork = id.len() % 2 == 0;
+    let fork = id.len().is_multiple_of(2);
     Conversation {
         id,
         cwd: text(rng),
