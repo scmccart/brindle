@@ -4,7 +4,9 @@
 use crate::agent::commands::{
     self, ClearOffer, Completion, CompletionAction, CompletionKey, Local, OptionItem, Pick, Stage, ZoneOffers, ZoneRun,
 };
-use crate::agent::transcript::{AgentState, OptionControl, SessionOption};
+use crate::agent::transcript::{AgentState, OptionCategory, OptionControl, SessionOption};
+use crate::agent_options::RememberedValue;
+use crate::config::OptionSetting;
 use brindle_remote_protocol::client::OptionValue;
 
 use super::ChatModel;
@@ -264,6 +266,136 @@ impl ChatModel {
         self.typed(&text, cursor, false);
         Some(KeyOutcome::Text(text, cursor))
     }
+
+    /// The person asked for option `option` to be set to `value` (OpenSpec
+    /// change `agents-option-memory`, decision 2): pending until the
+    /// agent's options show it current.
+    pub fn choose_option(&mut self, option: &str, value: OptionValue) {
+        self.chosen.choose(option, value);
+    }
+
+    /// The person's choices waiting for the agent, for the tests.
+    #[cfg(test)]
+    pub(super) fn chosen(&self) -> &Chosen {
+        &self.chosen
+    }
+
+    /// What the change just folded means for the pending choices: while
+    /// the agent is ready, each its options show current is remembered;
+    /// once it stopped, they go.
+    pub(super) fn settle_chosen(&mut self) -> Vec<RememberedValue> {
+        match self.session.phase() {
+            AgentPhase::Live(AgentState::Ready { .. }) => self.chosen.confirmed(&self.options),
+            AgentPhase::Live(AgentState::Exited { .. } | AgentState::Failed { .. } | AgentState::Lost { .. })
+            | AgentPhase::NotStarted(_)
+            | AgentPhase::Lost { .. }
+            | AgentPhase::Broken { .. } => {
+                self.chosen.clear();
+                Vec::new()
+            }
+            AgentPhase::Connecting
+            | AgentPhase::Live(
+                AgentState::Starting { .. }
+                | AgentState::LoginRequired { .. }
+                | AgentState::LoggingIn { .. }
+                | AgentState::Choosing { .. },
+            ) => Vec::new(),
+        }
+    }
+
+    /// A new conversation began in the zone: no earlier choice waits.
+    pub(super) fn drop_chosen(&mut self) {
+        self.chosen.clear();
+    }
+}
+
+/// The person's option choices waiting for the agent to show them current
+/// (OpenSpec change `agents-option-memory`, decision 2): at most one per
+/// option, a later choice replacing an earlier one, so a confirmed choice
+/// can't also be pending.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Chosen {
+    /// `(option id, value sent)`, in the order chosen.
+    pending: Vec<(String, OptionValue)>,
+}
+
+impl Chosen {
+    /// Option `option` was asked to be `value`, over any earlier choice of
+    /// it.
+    pub fn choose(&mut self, option: &str, value: OptionValue) {
+        self.pending.retain(|(id, _)| id != option);
+        self.pending.push((option.to_string(), value));
+    }
+
+    /// The agent stopped, or a new conversation began.
+    pub fn clear(&mut self) {
+        self.pending.clear();
+    }
+
+    /// The choices waiting.
+    #[cfg(test)]
+    pub fn pending(&self) -> &[(String, OptionValue)] {
+        &self.pending
+    }
+
+    /// The choices `options` (the agent's, as it holds them now) show
+    /// current, as the values to remember, in the order chosen; each is no
+    /// longer pending. A choice its options show otherwise stays: the
+    /// agent may not have taken it yet, and the agent's own change never
+    /// clears it.
+    pub fn confirmed(&mut self, options: &[SessionOption]) -> Vec<RememberedValue> {
+        let mut confirmed = Vec::new();
+        self.pending.retain(|(id, value)| {
+            let Some(option) = options.iter().find(|option| option.id == *id) else { return true };
+            if !is_current(option, value) {
+                return true;
+            }
+            confirmed.extend(RememberedValue::checked(remembered_key(options, option), remembered_setting(value)));
+            false
+        });
+        confirmed
+    }
+}
+
+/// Whether `option` shows `value` current.
+fn is_current(option: &SessionOption, value: &OptionValue) -> bool {
+    match (&option.kind, value) {
+        (OptionControl::Select { current, .. }, OptionValue::Choice { value }) => current == value,
+        (OptionControl::Toggle { on }, OptionValue::Toggle { on: sent }) => on == sent,
+        (OptionControl::Select { .. }, OptionValue::Toggle { .. })
+        | (OptionControl::Toggle { .. }, OptionValue::Choice { .. }) => false,
+    }
+}
+
+/// The key a profile would write for `option`, one of `options` (OpenSpec
+/// change `agents-option-memory`, decision 5): its category's word
+/// (`mode`, `model`, `model_config`, `thought_level`) when it is the first
+/// of that category, which the server's matching finds first, else its
+/// id. So a remembered value merges with a profile's `mode = "plan"`, and
+/// reaches the same option on an agent that renamed its id.
+pub fn remembered_key(options: &[SessionOption], option: &SessionOption) -> String {
+    let word = match &option.category {
+        OptionCategory::Mode => Some("mode"),
+        OptionCategory::Model => Some("model"),
+        OptionCategory::ModelConfig => Some("model_config"),
+        OptionCategory::ThoughtLevel => Some("thought_level"),
+        OptionCategory::Other { .. } => None,
+    };
+    let first = options.iter().find(|other| other.category == option.category).is_some_and(|first| first.id == option.id);
+    match word {
+        Some(word) if first => word.to_string(),
+        Some(_) | None => option.id.clone(),
+    }
+}
+
+/// The value remembered for a set of `value` (decision 5): a select's
+/// choice value exactly, which the server matches first, and a toggle's
+/// on or off.
+pub fn remembered_setting(value: &OptionValue) -> OptionSetting {
+    match value {
+        OptionValue::Choice { value } => OptionSetting::Text(value.clone()),
+        OptionValue::Toggle { on } => OptionSetting::Flag(*on),
+    }
 }
 
 #[cfg(test)]
@@ -496,5 +628,122 @@ mod tests {
         zone.feed(&[Event::Commands { commands: vec![] }, Event::Options { options: vec![] }]);
         assert_eq!(zone.model.has_options(), (false, false));
         assert!(zone.model.option_items().is_empty());
+    }
+
+    fn option(id: &str, category: OptionCategory, kind: OptionControl) -> SessionOption {
+        SessionOption { id: id.into(), name: id.into(), description: None, category, kind, default: None, recommended: None }
+    }
+
+    fn select(id: &str, category: OptionCategory, current: &str) -> SessionOption {
+        option(id, category, OptionControl::Select { current: current.into(), choices: Vec::new() })
+    }
+
+    fn other(name: &str) -> OptionCategory {
+        OptionCategory::Other { name: name.into() }
+    }
+
+    /// `agents-option-memory` 2.2, over the captured agents' options
+    /// (`every_captured_session_holds_its_agents_options_and_commands` in
+    /// the remote agent): the first of a category by its word, the rest
+    /// and the agents' own by id.
+    #[test]
+    fn a_remembered_key_is_the_category_word_for_the_first_of_it_else_the_id() {
+        let claude = [
+            select("model", OptionCategory::Model, "opus"),
+            select("effort", OptionCategory::ThoughtLevel, "high"),
+            select("fast", other("speed"), "off"),
+            select("mode", OptionCategory::Mode, "default"),
+        ];
+        let keys: Vec<String> = claude.iter().map(|option| remembered_key(&claude, option)).collect();
+        assert_eq!(keys, ["model", "thought_level", "fast", "mode"]);
+        let codex = [
+            select("model", OptionCategory::Model, "gpt-5"),
+            select("reasoning_effort", OptionCategory::ThoughtLevel, "medium"),
+            select("mode", OptionCategory::Mode, "auto"),
+            select("collaboration_mode", other("collaboration_mode"), "off"),
+            select("context", OptionCategory::ModelConfig, "long"),
+        ];
+        let keys: Vec<String> = codex.iter().map(|option| remembered_key(&codex, option)).collect();
+        assert_eq!(keys, ["model", "thought_level", "mode", "collaboration_mode", "model_config"]);
+        let two_modes = [select("mode", OptionCategory::Mode, "a"), select("approval", OptionCategory::Mode, "b")];
+        assert_eq!(remembered_key(&two_modes, &two_modes[1]), "approval", "a second of one category: its id");
+        let allow_all = [option("allow_all", other("permissions"), OptionControl::Toggle { on: false })];
+        assert_eq!(remembered_key(&allow_all, &allow_all[0]), "allow_all");
+    }
+
+    #[test]
+    fn a_remembered_setting_is_the_choice_value_or_the_toggle() {
+        assert_eq!(remembered_setting(&OptionValue::Choice { value: "claude-opus-4".into() }), OptionSetting::Text("claude-opus-4".into()));
+        assert_eq!(remembered_setting(&OptionValue::Toggle { on: true }), OptionSetting::Flag(true));
+    }
+
+    /// The zone's options as `with_lists` sends them, the model `model`,
+    /// and fast `fast`.
+    fn options_now(zone: &Zone, model: &str, fast: bool) -> Event {
+        let mut options = zone.model.options().to_vec();
+        for option in &mut options {
+            match &mut option.kind {
+                OptionControl::Select { current, .. } if option.id == "model" => *current = model.into(),
+                OptionControl::Toggle { on } => *on = fast,
+                OptionControl::Select { .. } => {}
+            }
+        }
+        Event::Options { options }
+    }
+
+    fn remembered(key: &str, value: OptionSetting) -> RememberedValue {
+        RememberedValue { key: key.into(), value }
+    }
+
+    /// `agents-option-memory` 2.3: a choice is remembered once the
+    /// agent's options show it current, and only then.
+    #[test]
+    fn a_choice_is_remembered_when_the_agents_options_show_it() {
+        let mut zone = with_lists();
+        zone.model.choose_option("model", OptionValue::Choice { value: "sonnet".into() });
+        zone.model.choose_option("fast", OptionValue::Toggle { on: true });
+        assert!(zone.feed(&[turn(TurnState::Working)]).remembered.is_empty(), "not shown yet");
+        let absorbed = zone.feed(&[options_now(&zone, "sonnet", false)]);
+        assert_eq!(absorbed.remembered, [remembered("model", OptionSetting::Text("sonnet".into()))]);
+        assert_eq!(zone.model.chosen().pending(), [("fast".to_string(), OptionValue::Toggle { on: true })]);
+        let absorbed = zone.feed(&[options_now(&zone, "sonnet", true)]);
+        assert_eq!(absorbed.remembered, [remembered("fast", OptionSetting::Flag(true))]);
+        assert!(zone.feed(&[options_now(&zone, "sonnet", true)]).remembered.is_empty(), "remembered once");
+    }
+
+    /// The agent's own change is never remembered, and never clears a
+    /// choice; a later choice of the same option replaces the earlier.
+    #[test]
+    fn the_agents_own_change_is_not_a_choice() {
+        let mut zone = with_lists();
+        assert!(zone.feed(&[options_now(&zone, "sonnet", true)]).remembered.is_empty(), "nothing chosen");
+        zone.model.choose_option("model", OptionValue::Choice { value: "opus".into() });
+        assert!(zone.feed(&[options_now(&zone, "sonnet", true)]).remembered.is_empty(), "not taken yet");
+        assert_eq!(zone.model.chosen().pending().len(), 1, "still waiting");
+        zone.model.choose_option("model", OptionValue::Choice { value: "sonnet".into() });
+        assert_eq!(zone.model.chosen().pending(), [("model".to_string(), OptionValue::Choice { value: "sonnet".into() })]);
+        let absorbed = zone.feed(&[options_now(&zone, "opus", true)]);
+        assert!(absorbed.remembered.is_empty(), "the earlier choice was replaced");
+        let absorbed = zone.feed(&[options_now(&zone, "sonnet", true)]);
+        assert_eq!(absorbed.remembered, [remembered("model", OptionSetting::Text("sonnet".into()))]);
+    }
+
+    /// The agent stopping and a new conversation each clear a choice;
+    /// nothing is remembered while the agent isn't ready.
+    #[test]
+    fn a_stop_or_a_new_conversation_clears_a_choice() {
+        let mut zone = with_lists();
+        zone.model.choose_option("model", OptionValue::Choice { value: "sonnet".into() });
+        let exited = agent_state(AgentState::Exited { code: Some(0), stderr: String::new() });
+        zone.feed(&[exited]);
+        assert!(zone.model.chosen().pending().is_empty(), "the agent stopped");
+
+        let mut zone = with_lists();
+        zone.model.choose_option("model", OptionValue::Choice { value: "sonnet".into() });
+        zone.feed(&[agent_state(AgentState::Starting { stage: Default::default() })]);
+        assert_eq!(zone.model.chosen().pending().len(), 1, "starting keeps it");
+        assert!(zone.feed(&[options_now(&zone, "sonnet", false)]).remembered.is_empty(), "not while starting");
+        zone.model.respawning();
+        assert!(zone.model.chosen().pending().is_empty(), "a new conversation");
     }
 }
