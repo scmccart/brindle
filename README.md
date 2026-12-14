@@ -862,6 +862,31 @@ still set. The profile's values don't apply to a continued conversation: it
 keeps the values it had (see below). On a terminal
 profile `options` is ignored, and the config line says so.
 
+`remember_options = true` makes each new conversation of the profile start
+with the option values you last chose in its conversations (in the options
+palette, the selectors under the prompt input, an option command such as
+`/model opus`, or Next Agent Mode), over the profile's `options` for the
+same key; a `brindle agent -o` value wins over both. A choice counts once
+the agent shows it current: the agent's own changes, starting values, and
+changes made from another Brindle don't. The values are kept per profile on
+this machine, in `agent-options.toml` in the state directory, follow a
+rename made in the settings dialog, and never apply to a continued
+conversation. Forget Remembered Options in the command palette, in a zone
+of such a profile, goes back to the profile's `options`. A remembered mode
+is whatever you chose, a permissive one included; each new conversation's
+starting mode is a `Mode:` notice in it. The key is off by default; on a
+terminal profile it is ignored, and the config line says so.
+
+```toml
+[[profiles]]
+name = "Claude"
+type = "agent"
+command = "npx"
+args = ["-y", "@agentclientprotocol/claude-agent-acp"]
+options = { model = "sonnet" }
+remember_options = true
+```
+
 An agent may ask the terminal server to run a command for it (ACP's
 `terminal/create`). The command runs where the agent runs: this machine for
 a local profile, the remote host for an SSH profile, inside the container for
@@ -1348,7 +1373,7 @@ or two after anything changes, and again on quit, so a crash or logout loses
 at most the last couple of seconds. On Windows it is
 `%LOCALAPPDATA%\brindle\session.toml`, and an elevated Brindle keeps its own in
 `%LOCALAPPDATA%\brindle\state-elevated\`, so it runs beside an unelevated one as
-a separate Brindle with its own session. The directories agents started in are kept beside it, in `recent-dirs.toml` (version 1, per host, the newest 20 each; the file belongs to the Brindle that owns the session, and one written by a newer Brindle is left alone). If a profile or directory has gone
+a separate Brindle with its own session. The directories agents started in are kept beside it, in `recent-dirs.toml` (version 1, per host, the newest 20 each; the file belongs to the Brindle that owns the session, and one written by a newer Brindle is left alone). The option values agent profiles with `remember_options` remember are kept beside it too, in `agent-options.toml` (version 1, per profile, the newest 32 values each and the 64 profiles last written; written the same way and kept by `--no-restore`, its tables a Brindle doesn't know kept as they were, one that can't be read replaced at the next change, and one written by a newer Brindle left alone). If a profile or directory has gone
 since then, the default profile or the home directory is used. Closing the last tab forgets the
 tabs, and quitting keeps everything that is open. A state that can't be saved,
 such as one with a tab in a directory whose name isn't valid UTF-8, leaves the
