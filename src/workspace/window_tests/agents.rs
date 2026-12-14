@@ -3818,3 +3818,220 @@ fn a_refused_task_stop_says_why_on_the_notice_line() {
     let config = f.w.line("config").unwrap_or_default();
     assert!(config.contains("task t1 wasn't stopped: the task already ended"), "the notice: {config}");
 }
+
+// ---- remembered options (OpenSpec change `agents-option-memory`) ----
+
+/// The fake agent profile, remembering its options over its own model.
+const REMEMBERING: &str = "[[profiles]]\nname = \"Shell\"\n\n[[profiles]]\nname = \"Fake\"\ntype = \"agent\"\n\
+    command = \"fake-acp\"\nremember_options = true\noptions = { model = \"sonnet\" }\n";
+
+/// The agent's options: its mode and its model, each current as given.
+fn mode_and_model(mode: &str, model: &str) -> Event {
+    use crate::agent::transcript::{OptionCategory, OptionChoice, OptionControl, SessionOption};
+    let select = |id: &str, category, current: &str, values: &[&str]| SessionOption {
+        id: id.into(),
+        name: id.to_uppercase(),
+        description: None,
+        category,
+        kind: OptionControl::Select {
+            current: current.into(),
+            choices: values
+                .iter()
+                .map(|value| OptionChoice {
+                    value: (*value).into(),
+                    name: (*value).into(),
+                    description: None,
+                    group: None,
+                    efforts: None,
+                    mode: None,
+                })
+                .collect(),
+        },
+        default: None,
+        recommended: None,
+    };
+    Event::Options {
+        options: vec![
+            select("mode", OptionCategory::Mode, mode, &["default", "plan"]),
+            select("model", OptionCategory::Model, model, &["sonnet", "opus", "haiku"]),
+        ],
+    }
+}
+
+fn text_option(key: &str, text: &str) -> brindle_remote_protocol::client::StartingOption {
+    use brindle_remote_protocol::client::{StartingOption, StartingValue};
+    StartingOption { option: key.into(), value: StartingValue::Text { text: text.into() } }
+}
+
+impl FakeAgents {
+    /// The window under `toml`, each zone made as a spawn makes it, its
+    /// start's values pending.
+    fn remembering(toml: &str) -> Self {
+        Self::making(toml, |asked, cx| {
+            let dir = Some(PathBuf::from("/home/u/src"));
+            Zone::launched(asked.profile(), asked.first().cloned(), &asked.starting_options(), dir, cx)
+        })
+    }
+
+    /// The person sets option `option` of zone `n` to `value`, as the
+    /// options palette, the footer's menus and option commands do.
+    fn choose(&mut self, n: usize, option: &str, value: &str) {
+        let agent = self.zones.borrow()[n].agent.clone();
+        let value = brindle_remote_protocol::client::OptionValue::Choice { value: value.into() };
+        agent.update(self.w.cx, |agent, cx| agent.set_option(option, option.to_uppercase(), value, cx));
+        self.w.settle_agents();
+    }
+
+    /// Opens a new tab of the profile `name`, and the starting values its
+    /// one start sends.
+    fn new_tab_starts(&mut self, name: &str) -> Vec<brindle_remote_protocol::client::StartingOption> {
+        self.w.launch_profile(name);
+        let asked = self.starts.take_agents();
+        let [start @ NewAgent::Spawn { .. }] = asked.as_slice() else { panic!("one new conversation: {asked:?}") };
+        start.starting_options()
+    }
+
+    /// What the app keeps for profile `name`, and whether the store has a
+    /// write waiting.
+    fn kept(&mut self, name: &str) -> (Vec<crate::agent_options::RememberedValue>, bool) {
+        self.w.cx.update(|_, cx| {
+            gpui::BorrowAppContext::update_global(cx, |store: &mut crate::session::AgentOptionsStore, _| {
+                (store.for_profile(name).to_vec(), store.pending_write().is_some())
+            })
+        })
+    }
+}
+
+/// `agents-option-memory` 3.2, "The last model chosen": a model the person
+/// chose, once the agent shows it, starts the profile's next tab, over the
+/// profile's own; and pending remembered values show under the input. The
+/// test window holds no state lock, as a debug run beside the instance
+/// doesn't: it writes nothing.
+#[test]
+fn the_last_model_chosen_starts_the_next_tab() {
+    let mut f = FakeAgents::remembering(REMEMBERING);
+    assert_eq!(f.new_tab_starts("Fake"), [text_option("model", "sonnet")], "the profile's alone");
+    f.feed(0, &[ready(), mode_and_model("default", "sonnet")]);
+    f.choose(0, "model", "opus");
+    assert_eq!(f.calls(0), [Call::SetOption("model".into(), brindle_remote_protocol::client::OptionValue::Choice { value: "opus".into() })]);
+    assert!(f.kept("Fake").0.is_empty(), "not shown yet");
+    f.feed(0, &[mode_and_model("default", "opus")]);
+    let (kept, write) = f.kept("Fake");
+    assert_eq!(kept.iter().map(|value| value.key.as_str()).collect::<Vec<_>>(), ["model"]);
+    assert!(!write, "a debug run beside the instance never writes agent-options.toml");
+
+    assert_eq!(f.new_tab_starts("Fake"), [text_option("model", "opus")]);
+    let dump = f.w.dump();
+    assert!(dump.contains("--- pending-option key=\"model\" value=\"opus\"\n"), "shown pending:\n{dump}");
+}
+
+/// "Off by default", "The agent's own change" and "A refused change":
+/// none of them is remembered.
+#[test]
+fn only_the_persons_confirmed_choices_of_a_remembering_profile_count() {
+    let plain = REMEMBERING.replace("remember_options = true\n", "");
+    let mut f = FakeAgents::remembering(&plain);
+    f.new_tab_starts("Fake");
+    f.feed(0, &[ready(), mode_and_model("default", "sonnet")]);
+    f.choose(0, "model", "opus");
+    f.feed(0, &[mode_and_model("default", "opus")]);
+    assert!(f.kept("Fake").0.is_empty(), "off by default");
+    assert_eq!(f.new_tab_starts("Fake"), [text_option("model", "sonnet")]);
+
+    let mut f = FakeAgents::remembering(REMEMBERING);
+    f.new_tab_starts("Fake");
+    f.feed(0, &[ready(), mode_and_model("default", "sonnet"), mode_and_model("plan", "sonnet")]);
+    assert!(f.kept("Fake").0.is_empty(), "the agent's own change");
+    f.choose(0, "model", "opus");
+    let request = f.last_request(0);
+    f.reply(0, request, Err("session 1: the agent offers no such model"));
+    f.feed(0, &[mode_and_model("plan", "sonnet")]);
+    assert!(f.kept("Fake").0.is_empty(), "a refused change");
+    assert_eq!(f.new_tab_starts("Fake"), [text_option("model", "sonnet")]);
+}
+
+/// "Renamed in the settings dialog": the remembered values follow the
+/// profile's new name.
+#[test]
+fn remembered_values_follow_a_rename() {
+    let mut f = FakeAgents::remembering(REMEMBERING);
+    f.new_tab_starts("Fake");
+    f.feed(0, &[ready(), mode_and_model("default", "sonnet")]);
+    f.choose(0, "model", "opus");
+    f.feed(0, &[mode_and_model("default", "opus")]);
+    std::fs::write(f.w.config_path(), REMEMBERING.replace("name = \"Fake\"", "name = \"Fake Two\"")).unwrap();
+    f.w.cx.update(|_, cx| crate::request_config_reload(vec![("Fake".into(), "Fake Two".into())], cx));
+    f.w.settle();
+    assert!(f.kept("Fake").0.is_empty());
+    assert_eq!(f.new_tab_starts("Fake Two"), [text_option("model", "opus")]);
+}
+
+/// "Continued conversations": a stopped zone continuing a conversation
+/// sends no starting value, and its New conversation sends the remembered
+/// ones, shown pending.
+#[test]
+fn a_continue_gets_no_remembered_value_and_a_new_conversation_does() {
+    let mut f = FakeAgents::remembering(REMEMBERING);
+    f.new_tab_starts("Fake");
+    f.feed(0, &[ready(), mode_and_model("default", "sonnet")]);
+    f.choose(0, "mode", "plan");
+    f.feed(0, &[mode_and_model("plan", "sonnet")]);
+    let exited = || Event::Agent { state: AgentState::Exited { code: Some(0), stderr: String::new() } };
+    // A second tab, which starts with the remembered mode, continues a
+    // listed conversation once stopped.
+    assert_eq!(f.new_tab_starts("Fake"), [text_option("model", "sonnet"), text_option("mode", "plan")]);
+    f.feed(1, &[ready(), mode_and_model("plan", "sonnet"), exited()]);
+    let second = f.zones.borrow()[1].agent.clone();
+    second.update(f.w.cx, |agent, cx| agent.continue_listed("s7", cx));
+    f.w.settle_agents();
+    let starts = f.zones.borrow()[1].take_starts();
+    let [crate::agent::test_support::Start::Spawn(request)] = starts.as_slice() else { panic!("one new session: {starts:?}") };
+    assert!(request.conversation.is_some() && request.options.is_empty(), "a continue: {request:?}");
+
+    // The agent stopped: its options go with it, as the server's
+    // transcript drops them.
+    f.feed(0, &[exited(), Event::Options { options: Vec::new() }]);
+    let agent = f.zones.borrow()[0].agent.clone();
+    agent.update(f.w.cx, |agent, cx| agent.new_conversation(cx));
+    f.w.settle_agents();
+    let starts = f.zones.borrow()[0].take_starts();
+    let [crate::agent::test_support::Start::Spawn(request)] = starts.as_slice() else { panic!("one new session: {starts:?}") };
+    assert_eq!((request.conversation.as_ref(), request.options.as_slice()), (None, &[text_option("model", "sonnet"), text_option("mode", "plan")][..]));
+    let pending: Vec<(String, String)> = agent.read_with(f.w.cx, |agent, _| {
+        agent.model().pending_options().iter().map(|option| (option.key.clone(), option.value.clone())).collect()
+    });
+    assert_eq!(pending, [("model".to_string(), "sonnet".to_string()), ("mode".to_string(), "plan".to_string())], "shown pending");
+}
+
+/// `agents-option-memory` 3.3, "Back to the profile's values" and "Not
+/// listed for a profile that doesn't remember".
+#[test]
+fn forget_remembered_options_goes_back_to_the_profiles_values() {
+    let mut f = FakeAgents::remembering(REMEMBERING);
+    f.new_tab_starts("Fake");
+    f.feed(0, &[ready(), mode_and_model("default", "sonnet")]);
+    let listed = |f: &mut FakeAgents| {
+        f.w.action("open_command_palette");
+        let rows = f.w.palette_labels();
+        f.w.keys("escape");
+        rows.iter().any(|row| row == "Forget Remembered Options")
+    };
+    assert!(listed(&mut f), "a remembering profile's zone");
+    f.w.action("agent_forget_options");
+    assert!(f.w.line("config").unwrap_or_default().contains("Fake has no remembered options"));
+    f.choose(0, "model", "opus");
+    f.feed(0, &[mode_and_model("default", "opus")]);
+    f.calls(0);
+    f.w.action("agent_forget_options");
+    let config = f.w.line("config").unwrap_or_default();
+    assert!(config.contains("Fake's remembered options were forgotten; new conversations start with its options"), "{config}");
+    assert!(f.kept("Fake").0.is_empty());
+    assert!(f.calls(0).is_empty(), "the zone's own options are the agent's");
+    assert_eq!(f.new_tab_starts("Fake"), [text_option("model", "sonnet")]);
+
+    let plain = REMEMBERING.replace("remember_options = true\n", "");
+    let mut f = FakeAgents::remembering(&plain);
+    f.new_tab_starts("Fake");
+    f.feed(0, &[ready()]);
+    assert!(!listed(&mut f), "a profile that doesn't remember");
+}

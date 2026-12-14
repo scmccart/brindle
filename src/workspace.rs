@@ -63,7 +63,7 @@ use brindle_ui::{
 use crate::server::{Host, LocalServer};
 use crate::server::hosts::{HostState, Hosts};
 use brindle_remote_protocol::client::SessionInfo;
-use crate::session::{self, RestoredTab, RestoredZoneNode, SessionStore, SnapshotTab, WindowState};
+use crate::session::{self, AgentOptionsStore, RestoredTab, RestoredZoneNode, SessionStore, SnapshotTab, WindowState};
 use crate::settings::{FontPreview, Settings};
 use crate::settings_dialog::{self, SettingsDialog, SettingsEvent};
 use crate::terminal::process::{self, ElevationCache};
@@ -1198,7 +1198,8 @@ impl Workspace {
                 if let Some(dir) = recorded_dir(cwd.as_ref(), directory::pinned(&profile), &opened) {
                     directory::record_dir(&host, &dir, cx);
                 }
-                let request = NewAgent::Spawn { profile: profile.clone(), host: host.clone(), cwd, opened, first, options };
+                let remembered = AgentOptionsStore::starting(&profile, cx);
+                let request = NewAgent::Spawn { profile: profile.clone(), host: host.clone(), cwd, opened, first, remembered, options };
                 ZoneStart::Agent(self.starts.agent(request, cx))
             }
             // `-c`, `-r`: the zone's agent starts choosing (OpenSpec change
@@ -1209,8 +1210,8 @@ impl Workspace {
                 if let Some(dir) = recorded_dir(cwd.as_ref(), directory::pinned(&profile), &opened) {
                     directory::record_dir(&host, &dir, cx);
                 }
-                let (profile, host) = (profile.clone(), host.clone());
-                let request = NewAgent::Choosing { profile, host, cwd, opened, first, launch: Some(choose) };
+                let (remembered, profile, host) = (AgentOptionsStore::starting(&profile, cx), profile.clone(), host.clone());
+                let request = NewAgent::Choosing { profile, host, cwd, opened, first, launch: Some(choose), remembered };
                 ZoneStart::Agent(self.starts.agent(request, cx))
             }
         };
@@ -1422,9 +1423,10 @@ impl Workspace {
                 ZoneStart::Terminal(self.starts.terminal(request, config, cx))
             }
             TabKind::Agent => {
-                let (profile, host) = (profile.clone(), host.clone());
+                let (remembered, profile, host) = (AgentOptionsStore::starting(profile, cx), profile.clone(), host.clone());
+                let opened = OpenedBy::Window;
                 let request =
-                    NewAgent::Spawn { profile, host, cwd: Some(cwd), opened: OpenedBy::Window, first: None, options: Vec::new() };
+                    NewAgent::Spawn { profile, host, cwd: Some(cwd), opened, first: None, remembered, options: Vec::new() };
                 ZoneStart::Agent(self.starts.agent(request, cx))
             }
         };
@@ -1610,6 +1612,24 @@ impl Workspace {
     /// dismissed or its lifetime has passed (`notices::NOTICE_LIFETIME`).
     /// The time is the executor's clock (the system's in the app, the test
     /// executor's in a test window), read here and passed in (`fcis R3`).
+    /// The active zone's agent, when it is an agent zone.
+    fn active_agent(&self, cx: &App) -> Option<Entity<Agent>> {
+        let view = self.active_tab()?.zones.read(cx).active_content()?.agent_view()?.clone();
+        Some(view.read(cx).agent().clone())
+    }
+
+    /// `agent_forget_options` (OpenSpec change `agents-option-memory`,
+    /// decision 6): the active agent zone's profile forgets the option
+    /// values it remembers, and the notice line says so. No open zone's
+    /// options change: they are the agents'. Nothing outside an agent zone
+    /// of a remembering profile.
+    fn forget_agent_options(&mut self, _: &AgentForgetOptions, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(profile) = self.active_agent(cx).and_then(|agent| agent.read(cx).remembering_profile(cx)) else { return };
+        let forgot = cx.has_global::<AgentOptionsStore>()
+            && cx.update_global(|store: &mut AgentOptionsStore, _| store.forget(&profile.name));
+        self.show_notice(forgot_options_notice(&profile.name, forgot), cx);
+    }
+
     fn show_notice(&mut self, text: String, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
         self.notices.push(text, now);
@@ -2425,6 +2445,9 @@ impl Workspace {
             .active_tab()
             .and_then(|t| t.zones.read(cx).active_content().and_then(|c| c.agent_view().cloned()))
             .map_or((false, false), |view| view.read(cx).agent().read(cx).model().has_options());
+        // Forget Remembered Options, while the zone's profile remembers
+        // (OpenSpec change `agents-option-memory`, decision 6).
+        let agent_forget_options = self.active_agent(cx).is_some_and(|agent| agent.read(cx).remembering_profile(cx).is_some());
         let profiles = &Self::settings(cx).profiles;
         let agent_attachments = self
             .active_tab()
@@ -2457,6 +2480,7 @@ impl Workspace {
             agent_clear_goal: background.clear_goal,
             agent_options,
             agent_modes,
+            agent_forget_options,
             agent_attachments,
             agent_plans,
             agent_rewind: agent_points.rewind,
@@ -3734,6 +3758,17 @@ fn renamed<'a>(name: &str, renames: &'a [(String, String)]) -> Option<&'a str> {
     renames.iter().find(|(old, _)| old.eq_ignore_ascii_case(name)).map(|(_, new)| new.as_str())
 }
 
+/// What the notice line says once profile `profile`'s remembered option
+/// values were forgotten (`forgot`), or that it had none (OpenSpec change
+/// `agents-option-memory`, decision 6).
+fn forgot_options_notice(profile: &str, forgot: bool) -> String {
+    if forgot {
+        format!("{profile}'s remembered options were forgotten; new conversations start with its options")
+    } else {
+        format!("{profile} has no remembered options")
+    }
+}
+
 /// A tab face's background and foreground: its active zone's theme's
 /// (`theme`), the default theme's while it has none.
 fn face_colors(theme: Option<&Theme>) -> (Hsla, Hsla) {
@@ -4187,6 +4222,7 @@ impl Render for Workspace {
                     .on_action(cx.listener(Self::close_window))
                     .on_action(cx.listener(Self::attach_session))
                     .on_action(cx.listener(Self::continue_agent_conversation))
+                    .on_action(cx.listener(Self::forget_agent_options))
                     .on_action(cx.listener(Self::increase_font_size))
                     .on_action(cx.listener(Self::decrease_font_size))
                     .on_action(cx.listener(Self::reset_font_size))
@@ -5154,6 +5190,15 @@ mod tests {
         // Resized by the user.
         let inner = size(px(1188.0), px(748.0));
         assert_eq!(recorded_size(known, size(px(1200.0), px(760.0)), inner), inner);
+    }
+
+    #[test]
+    fn the_forget_notice_says_whether_there_was_anything_to_forget() {
+        assert_eq!(
+            forgot_options_notice("Claude", true),
+            "Claude's remembered options were forgotten; new conversations start with its options"
+        );
+        assert_eq!(forgot_options_notice("Claude", false), "Claude has no remembered options");
     }
 
     #[test]

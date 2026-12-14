@@ -329,6 +329,14 @@ impl ChatModel {
         }
     }
 
+    /// A new conversation in the zone's place (a stopped zone's New
+    /// conversation) asked for `options`: shown pending until the agent's
+    /// own options arrive, as a spawned zone's are (OpenSpec change
+    /// `agents-option-memory`).
+    pub fn show_pending_options(&mut self, options: &[StartingOption]) {
+        self.starting_options = options.iter().map(PendingOption::of).collect();
+    }
+
     /// A continued conversation's zone has no starting values to wait for:
     /// its options are the conversation's own.
     pub fn drop_pending_options(&mut self) {

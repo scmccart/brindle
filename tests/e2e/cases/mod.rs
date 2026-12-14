@@ -207,6 +207,7 @@ fn unix() -> Vec<Case> {
         display("agent-type-while-starting", agent_start::type_while_starting).needs_fake_agent(),
         display("agent-start-stages", agent_start::start_stages).needs_fake_agent(),
         display("agent-option-flags", agent_options::option_flags).needs_fake_agent(),
+        display("agent-option-memory", agent_options::option_memory).needs_fake_agent(),
         display("agent-exit-idle", agent_exit::idle).needs_fake_agent(),
         display("agent-exit-split", agent_exit::split).needs_fake_agent(),
         display("agent-exit-busy", agent_exit::busy).needs_fake_agent(),
