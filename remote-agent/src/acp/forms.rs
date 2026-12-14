@@ -838,11 +838,9 @@ pub struct ToolDetail {
     /// AIR's `asyncTasks.backgrounded` (OpenSpec change
     /// `agents-air-background-work`, decision 7): the call went to the
     /// background. An unread marker is false.
-    #[cfg_attr(not(test), allow(dead_code, reason = "read by the reducer from task 3.4"))]
     pub backgrounded: bool,
     /// Claude's `_meta.claudeCode.parentToolUseId` (decision 4): the call
     /// that launched the child session this call is in.
-    #[cfg_attr(not(test), allow(dead_code, reason = "read by the reducer from task 3.2"))]
     pub parent: Option<String>,
     /// ExitPlanMode's `rawInput.planFilePath` (decision 11).
     #[cfg_attr(not(test), allow(dead_code, reason = "read by the reducer from task 3.8"))]

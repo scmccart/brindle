@@ -295,11 +295,13 @@ impl Step<'_> {
             result: own_result,
             more: own_more,
             hint: own_hint,
+            backgrounded: own_backgrounded,
             ..
         }) = self.entry_in(thread, entry)
         else {
             return;
         };
+        let backgrounded = fields.backgrounded && !own_backgrounded;
         let title = title.filter(|title| title != own_title);
         let kind = kind.filter(|kind| kind != own_kind);
         let status = status.filter(|status| status != own_status);
@@ -317,6 +319,7 @@ impl Step<'_> {
             && result.is_none()
             && more.is_none()
             && hint.is_none()
+            && !backgrounded
         {
             return;
         }
@@ -332,7 +335,7 @@ impl Step<'_> {
                 result,
                 more,
                 hint,
-                backgrounded: false,
+                backgrounded,
             },
         );
     }
@@ -385,6 +388,7 @@ impl Step<'_> {
         // AIR's hint, from a `tool_call` or an update; one without keeps it
         // (`agents-air-extensions`, decision 9).
         fields.hint = detail.hint.map(bounded_hint);
+        fields.backgrounded = detail.backgrounded;
         self.change_tool_fields(thread, entry, None, None, None, fields);
         for form in detail.outputs {
             match form {
@@ -798,6 +802,9 @@ struct ToolFields {
     result: Option<Option<String>>,
     more: Option<u32>,
     hint: Option<ToolHint>,
+    /// AIR's backgrounded marker (`agents-air-background-work`, decision
+    /// 7): set once, never cleared.
+    backgrounded: bool,
 }
 
 /// `hint` with every text cleaned and cut: a field at [`FIELD_LIMIT`], a

@@ -104,6 +104,7 @@ mod restore;
 mod rewind;
 mod starting;
 mod suggestion;
+mod tasks;
 mod terminals;
 mod text;
 mod tools;
@@ -363,6 +364,9 @@ pub struct AgentSession {
     /// `agents-air-background-work`, decision 3); their records are the
     /// main transcript's.
     pub(super) children: Children,
+    /// The background tasks' ids in the order they ended, oldest first
+    /// (decision 7): the task a new one's room is made from.
+    pub(super) task_ends: Vec<String>,
     /// Whose files beside the agent the server reads (OpenSpec change
     /// `agents-usage-codex`, decision 2): from the name in each agent's
     /// `initialize` answer, read again at every start, checkpointed.
@@ -458,6 +462,7 @@ impl AgentSession {
             unplaced: BTreeSet::new(),
             unread_background: BTreeSet::new(),
             children: Children::default(),
+            task_ends: Vec::new(),
             files_source: None,
             files_home: None,
             files_omitted: BTreeMap::new(),
@@ -2064,8 +2069,9 @@ impl Step<'_> {
             Update::Unreadable { kind } => self.unreadable(kind),
             Update::SubagentSpawned(form) => self.subagent_spawned(Thread::Main, form),
             Update::SubagentState { child, end } => self.subagent_state(&child, end),
-            // Read, and applied from `agents-air-background-work`'s task 3.4.
-            Update::TaskSpawned(_) | Update::TaskProgress(_) | Update::TaskState { .. } => {}
+            Update::TaskSpawned(form) => self.task_spawned(Thread::Main, form),
+            Update::TaskProgress(form) => self.task_progress(form),
+            Update::TaskState { id, state, summary } => self.task_state(&id, state, summary),
             // Applied above.
             Update::SessionInfo(_)
             | Update::Commands { .. }
@@ -3898,6 +3904,46 @@ mod tests {
                 }
             }
             assert!(agent.s.rpc().children_waiting().is_empty(), "{name}");
+        }
+    }
+
+    /// `agents-air-background-work` task 3.4, over captures B1, B2 and
+    /// B10: each background command is a task linked to its call, the call
+    /// marked backgrounded, and the task ended as the agent said; Claude's
+    /// autonomous turn is a `turn` task that ran and ended (B1).
+    #[test]
+    fn the_background_task_captures_keep_each_task_linked_to_its_backgrounded_call() {
+        use brindle_transcript::{TaskKind, TaskState};
+        let cases: [(&str, &str, TaskState); 3] = [
+            ("claude-agent-acp-0.117.1-air-bg-bash", "bmoe92a33", TaskState::Completed),
+            ("claude-agent-acp-0.117.1-air-bg-stop", "b4mlkzt61", TaskState::Stopped),
+            ("codex-acp-2.14.0-air-bg-terminal", "exec-3a7fb2a3-ccfd-43bd-b071-944b7a28f6cf", TaskState::Stopped),
+        ];
+        for (name, id, state) in cases {
+            let (_, log) = BACKGROUND_CAPTURES
+                .iter()
+                .find(|(capture, _)| *capture == name)
+                .expect("a capture");
+            let agent = air_replay(log);
+            let task = agent
+                .s
+                .transcript
+                .tasks()
+                .iter()
+                .find(|task| task.id == id)
+                .unwrap_or_else(|| panic!("{name}: {:?} {:?}", agent.s.transcript.tasks(), agent.notices()));
+            assert_eq!((task.kind.clone(), task.state, task.stoppable), (TaskKind::Shell, state, true), "{name}");
+            let call = task.call.expect("linked");
+            assert!(
+                matches!(agent.s.transcript.entry(call), Some(Entry::Tool { backgrounded: true, .. })),
+                "{name}: the call is backgrounded"
+            );
+            if name.ends_with("bg-bash") {
+                assert!(task.output.is_some(), "{name}: B1's progress carries the output file");
+                let turn = agent.s.transcript.tasks().iter().find(|task| task.kind == TaskKind::Turn).expect("a turn");
+                assert_eq!((turn.name.as_str(), turn.state), ("Claude is working", TaskState::Completed));
+                assert_eq!(agent.s.transcript.agent_turn(), brindle_transcript::AgentTurn::Idle);
+            }
         }
     }
 

@@ -499,8 +499,11 @@ impl Step<'_> {
             Update::SubagentState { child: session, end } => self.subagent_state(&session, end),
             Update::Unreadable { kind } => self.unreadable(kind),
             Update::Plan(change) => self.child_plan(thread, change),
-            // A subagent's own tasks are kept from task 3.4 (decision 7).
-            Update::TaskSpawned(_) | Update::TaskProgress(_) | Update::TaskState { .. } => {}
+            // A subagent's tasks are the session's, naming its thread
+            // (decision 7).
+            Update::TaskSpawned(form) => self.task_spawned(child, form),
+            Update::TaskProgress(form) => self.task_progress(form),
+            Update::TaskState { id, state, summary } => self.task_state(&id, state, summary),
             Update::SessionInfo(_)
             | Update::Usage(_)
             | Update::Commands { .. }

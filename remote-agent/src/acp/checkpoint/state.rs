@@ -1292,6 +1292,7 @@ pub(super) fn restore(
         unread_background: BTreeSet::new(),
         // Checkpointed from `agents-air-background-work`'s task 3.6.
         children: crate::acp::reduce::Children::default(),
+        task_ends: Vec::new(),
         usage,
     })
 }
