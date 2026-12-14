@@ -2310,6 +2310,7 @@ mod tests {
                     session: 9,
                     conversation: None,
                     suggestions: Default::default(),
+                    kept: Vec::new(),
                 }),
                 AgentRequest::Choose,
                 Some(5),

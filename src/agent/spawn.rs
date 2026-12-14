@@ -48,7 +48,7 @@ pub fn continuing(request: AgentSpawnRequest, conversation: &Conversation, style
     let cwd = normal_dir(&conversation.cwd, style);
     AgentSpawnRequest {
         cwd: Some(cwd.clone()),
-        conversation: Some(AgentConversation { id: conversation.id.clone(), cwd }),
+        conversation: Some(AgentConversation { id: conversation.id.clone(), cwd, kept: Vec::new() }),
         options: Vec::new(),
         ..request
     }
@@ -437,7 +437,7 @@ mod tests {
         assert_eq!(start.conversation, None, "a new zone's start continues nothing");
         let continuing = continuing(start.clone(), &conversation(), PathStyle::Posix);
         assert_eq!(continuing.cwd.as_deref(), Some("/home/u/src"));
-        assert_eq!(continuing.conversation, Some(AgentConversation { id: "sess-1".into(), cwd: "/home/u/src".into() }));
+        assert_eq!(continuing.conversation, Some(AgentConversation { id: "sess-1".into(), cwd: "/home/u/src".into(), kept: Vec::new() }));
         assert_eq!((continuing.command, continuing.args, continuing.env), (start.command, start.args, start.env));
     }
 
@@ -455,7 +455,7 @@ mod tests {
         let listed = choosing.continuing_listed("s7", "/home/u/api");
         assert_eq!(listed.start, None, "a continue never also chooses");
         assert_eq!(listed.cwd.as_deref(), Some("/home/u/api"));
-        assert_eq!(listed.conversation, Some(AgentConversation { id: "s7".into(), cwd: "/home/u/api".into() }));
+        assert_eq!(listed.conversation, Some(AgentConversation { id: "s7".into(), cwd: "/home/u/api".into(), kept: Vec::new() }));
     }
 
     /// agents-option-defaults 4.2: a new start carries the profile's

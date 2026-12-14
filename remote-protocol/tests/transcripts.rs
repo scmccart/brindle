@@ -2317,7 +2317,7 @@ fn forked(req: u64, session: u32, id: &str) -> Step {
     s(client::ToClient::AgentForked(client::AgentForked {
         req,
         session,
-        conversation: client::AgentConversation { id: id.into(), cwd: "/home/u/src".into() },
+        conversation: client::AgentConversation { id: id.into(), cwd: "/home/u/src".into(), kept: Vec::new() },
     }))
 }
 
@@ -2839,6 +2839,7 @@ fn air_transcripts() -> Vec<Transcript> {
                     session: 1,
                     conversation: Some(CONVERSATION.into()),
                     suggestions: client::Suggestions::Off,
+                    kept: Vec::new(),
                 })),
                 ok(2),
                 transcript(1, vec![conversation("resume"), ready()]),
@@ -4078,7 +4079,91 @@ fn options_transcripts() -> Vec<Transcript> {
                 ok(3),
             ],
         },
+        // `agents-option-restore-fresh`, within protocol 4 before it shipped
+        // (its design decision 2).
+        Transcript {
+            name: "client-agent-kept-values",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 with kept values: a spawn continuing a conversation in a new session, bringing the model and the mode it last had, the agent's answer with neither, the model set back first and the mode next, each said, then ready; then a choosing session's choice of the conversation bringing the model, set back before ready.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4(),
+                c(client::ToCore::SpawnAgent(client::SpawnAgent {
+                    req: 1,
+                    command: "fake-acp-agent".into(),
+                    args: vec!["--script".into(), "/home/u/options.script".into()],
+                    env: BTreeMap::from([("HOME".into(), "/home/u".into())]),
+                    policy: Policy::Detach,
+                    profile: Some("Agent".into()),
+                    conversation: Some(client::AgentConversation {
+                        id: CONVERSATION.into(),
+                        cwd: "/home/u/src".into(),
+                        kept: vec![kept_choice("mode", "Mode", "plan", "Plan"), kept_choice("model", "Model", "sonnet", "Sonnet")],
+                    }),
+                    ..Default::default()
+                })),
+                s(client::ToClient::Spawned(client::Spawned {
+                    req: 1,
+                    session: 1,
+                    pid: 5000,
+                    key: KEY.into(),
+                })),
+                transcript(
+                    1,
+                    vec![conversation("resume_and_load"), fake_options("default", "opus", false)],
+                ),
+                transcript(
+                    1,
+                    vec![
+                        fake_options("default", "sonnet", false),
+                        added(1, notice("the conversation's Model was set back to Sonnet, as Brindle last had it")),
+                    ],
+                ),
+                transcript(
+                    1,
+                    vec![
+                        fake_options("plan", "sonnet", false),
+                        added(2, notice("the conversation's Mode was set back to Plan, as Brindle last had it")),
+                        ready(),
+                    ],
+                ),
+                spawn_choosing(2),
+                spawned(2, 2, 5001),
+                transcript(2, vec![choosing(None)]),
+                c(client::ToCore::AgentChoose(client::AgentChoose {
+                    req: 3,
+                    session: 2,
+                    conversation: Some(CONVERSATION.into()),
+                    suggestions: client::Suggestions::On,
+                    kept: vec![kept_choice("model", "Model", "sonnet", "Sonnet")],
+                })),
+                ok(3),
+                transcript(
+                    2,
+                    vec![conversation("resume_and_load"), fake_options("default", "opus", false)],
+                ),
+                transcript(
+                    2,
+                    vec![
+                        fake_options("default", "sonnet", false),
+                        added(1, notice("the conversation's Model was set back to Sonnet, as Brindle last had it")),
+                        ready(),
+                    ],
+                ),
+            ],
+        },
     ]
+}
+
+/// A kept value of select `id`, named `name`: the choice `value`, named
+/// `shown`.
+fn kept_choice(id: &str, name: &str, value: &str, shown: &str) -> client::KeptOption {
+    client::KeptOption {
+        id: id.into(),
+        name: name.into(),
+        value: client::OptionValue::Choice { value: value.into() },
+        shown: shown.into(),
+    }
 }
 
 /// A starting value of option `option`, the text `text`.
@@ -4127,6 +4212,7 @@ fn choose(req: u64, session: u32, conversation: Option<&str>) -> Step {
         session,
         conversation: conversation.map(str::to_owned),
         suggestions: client::Suggestions::On,
+        kept: Vec::new(),
     }))
 }
 
@@ -4941,6 +5027,7 @@ fn agent_transcripts() -> Vec<Transcript> {
                     conversation: Some(client::AgentConversation {
                         id: CONVERSATION.into(),
                         cwd: "/home/u/src".into(),
+                        kept: Vec::new(),
                     }),
                     ..Default::default()
                 })),

@@ -9,6 +9,7 @@ See proposal.md for why. Facts this design rests on, from main at 09a38877:
 - **Brindle's zone** sees the transcript: `Event::Conversation` (the conversation's id), `Event::Options` (the agent's options, the stop's empty list included), and `AgentState::Ready`. It doesn't see `kept`.
 - **The shared crates never reference each other** (`ports R1`): `kept_values` works on `brindle_transcript::SessionOption` and builds `brindle_remote_protocol`'s `OptionValue`, so it can't move into either shared crate as it is.
 - **Client protocol 4 and checkpoint format 2 are unreleased** (v0.3.0 predates the terminal server's agents), so both are amended in place: fields additive, optional, omitted when empty.
+- **Re-read at f66b142a** (task 1.1, on `agents-option-memory`'s branch): none of the above moved. `agent_options.rs` and `session.rs`'s `AgentOptionsStore` exist with `[[profiles]]` alone, so this change adds `[[conversations]]` beside it and takes nothing from `agents-option-memory`'s design. No message number is claimed: the new fields ride on `SPAWN_AGENT` and `AGENT_CHOOSE`, and the new fixture's name, `client-agent-kept-values`, was free.
 
 ## Goals / Non-Goals
 

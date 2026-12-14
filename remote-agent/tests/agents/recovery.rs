@@ -134,7 +134,7 @@ fn a_continuing_spawn_folds_the_agents_replay_into_a_new_log() {
     script.step("expect session/load").step(user_said("hi")).step(said("hello")).step("respond {}");
     let cwd = dir.path.display().to_string();
     let spawn = client::SpawnAgent {
-        conversation: Some(client::AgentConversation { id: "s1".into(), cwd: cwd.clone() }),
+        conversation: Some(client::AgentConversation { id: "s1".into(), cwd: cwd.clone(), kept: Vec::new() }),
         ..client_agent(&script.write())
     };
     let (id, _) = spawned(&mut client, &mut dir, spawn);

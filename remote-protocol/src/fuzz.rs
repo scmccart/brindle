@@ -697,6 +697,24 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
         ));
         cases.push((client::MSG_TRANSCRIPT, format!(r#"{{"session":1,"thread":{value},"events":[]}}"#)));
         cases.push((client::MSG_AGENT_PAGE, format!(r#"{{"req":1,"session":1,"thread":{value},"events":[]}}"#)));
+        // Kept values brought to a continue (`agents-option-restore-fresh`).
+        cases.push((
+            client::MSG_SPAWN_AGENT,
+            format!(r#"{{"req":1,"command":"a","conversation":{{"id":"s","cwd":"/w","kept":{value}}}}}"#),
+        ));
+        cases.push((
+            client::MSG_SPAWN_AGENT,
+            format!(
+                r#"{{"req":1,"command":"a","conversation":{{"id":"s","cwd":"/w","kept":[{{"id":{value},"name":{value},"value":{value},"shown":{value}}}]}}}}"#
+            ),
+        ));
+        cases.push((client::MSG_AGENT_CHOOSE, format!(r#"{{"req":1,"session":1,"conversation":"s","kept":{value}}}"#)));
+        cases.push((
+            client::MSG_AGENT_CHOOSE,
+            format!(
+                r#"{{"req":1,"session":1,"conversation":"s","kept":[{{"id":"m","name":"M","value":{{"kind":"choice","value":{value}}},"shown":"S"}}]}}"#
+            ),
+        ));
     }
     // A value of `suggestions` other than `on` and `off` is refused, as is
     // a reply with no action, an unknown one, or a submit without values.

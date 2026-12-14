@@ -1867,12 +1867,24 @@ impl TestClient {
     /// `AGENT_CHOOSE` (`agents-session-list`): continue `conversation`, or
     /// start a new one with `None`.
     pub fn choose(&mut self, session: SessionId, conversation: Option<&str>) -> Result<(), client::ErrorMessage> {
+        self.choose_bringing(session, conversation, Vec::new())
+    }
+
+    /// [`Self::choose`], bringing the conversation's `kept` values
+    /// (`agents-option-restore-fresh`).
+    pub fn choose_bringing(
+        &mut self,
+        session: SessionId,
+        conversation: Option<&str>,
+        kept: Vec<client::KeptOption>,
+    ) -> Result<(), client::ErrorMessage> {
         let req = self.take_req();
         self.send(client::ToCore::AgentChoose(client::AgentChoose {
             req,
             session,
             conversation: conversation.map(str::to_owned),
             suggestions: client::Suggestions::On,
+            kept,
         }));
         self.agent_reply(req)
     }

@@ -2245,7 +2245,7 @@ mod tests {
         };
         assert_eq!(next_life(&mut agent.feed), AgentEvent::Conversations { request: req, page });
         let chose = agent.session.choose(Some("s1".into()), crate::config::Suggestions::Off).unwrap();
-        let sent = client::AgentChoose { req: chose, session: AGENT, conversation: Some("s1".into()), suggestions: client::Suggestions::Off };
+        let sent = client::AgentChoose { req: chose, session: AGENT, conversation: Some("s1".into()), suggestions: client::Suggestions::Off, kept: Vec::new() };
         assert_eq!(recv(&agent.core), ToCore::AgentChoose(sent));
         let refused = AgentEvent::Reply { request: chose, outcome: Err("session 7: the agent isn't choosing".into()) };
         assert_eq!(next_life(&mut agent.feed), refused);
@@ -2349,7 +2349,7 @@ mod tests {
         assert_eq!(spawn.cwd.as_deref(), Some("/home/u/src"));
         assert_eq!(
             spawn.conversation,
-            Some(client::AgentConversation { id: "sess-1".into(), cwd: "/home/u/src".into() })
+            Some(client::AgentConversation { id: "sess-1".into(), cwd: "/home/u/src".into(), kept: Vec::new() })
         );
         assert_eq!((spawn.command.as_str(), spawn.profile.as_deref()), ("fake-agent", Some("Claude")));
         assert!(spawn.options.is_empty(), "a continue sends no starting values");

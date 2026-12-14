@@ -72,7 +72,7 @@ fn named_resume(dir: &TempDir, script: &str, name: &str) -> AgentScript {
 /// which works in `cwd`.
 fn continuing(spawn: client::SpawnAgent, id: &str, cwd: &str) -> client::SpawnAgent {
     client::SpawnAgent {
-        conversation: Some(client::AgentConversation { id: id.into(), cwd: cwd.into() }),
+        conversation: Some(client::AgentConversation { id: id.into(), cwd: cwd.into(), kept: Vec::new() }),
         ..spawn
     }
 }

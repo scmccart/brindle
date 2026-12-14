@@ -231,7 +231,7 @@ impl AgentSpawnRequest {
     pub fn continuing_listed(self, id: &str, cwd: &str) -> Self {
         Self {
             cwd: Some(cwd.to_string()),
-            conversation: Some(AgentConversation { id: id.to_string(), cwd: cwd.to_string() }),
+            conversation: Some(AgentConversation { id: id.to_string(), cwd: cwd.to_string(), kept: Vec::new() }),
             start: None,
             options: Vec::new(),
             ..self
@@ -402,7 +402,7 @@ mod tests {
         let listed = choosing.continuing_listed("s7", "/home/u/api");
         assert_eq!(listed.start, None);
         assert_eq!(listed.cwd.as_deref(), Some("/home/u/api"));
-        assert_eq!(listed.conversation, Some(AgentConversation { id: "s7".into(), cwd: "/home/u/api".into() }));
+        assert_eq!(listed.conversation, Some(AgentConversation { id: "s7".into(), cwd: "/home/u/api".into(), kept: Vec::new() }));
         assert!(listed.options.is_empty());
 
         let restart = base.clone().restart();

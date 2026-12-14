@@ -939,6 +939,10 @@ pub struct AgentChoose {
     /// As [`SpawnAgent::suggestions`] says, for the conversation chosen.
     #[serde(default, skip_serializing_if = "Suggestions::is_on")]
     pub suggestions: Suggestions,
+    /// The values the chosen conversation last had in the client, as
+    /// [`AgentConversation::kept`] says; refused without a `conversation`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<KeptOption>,
 }
 
 /// `AGENT_CONVERSATIONS` (protocol 4): the answer to an `AGENT_LIST`, in the
@@ -997,6 +1001,31 @@ pub enum RowState {
 pub struct AgentConversation {
     pub id: String,
     pub cwd: String,
+    /// The option values the conversation last had in the client, which
+    /// the server sets back once the agent answers the continue and before
+    /// it is ready (OpenSpec change `agents-option-restore-fresh`): at most
+    /// [`MAX_STARTING_OPTIONS`]. Left out, nothing is brought.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<KeptOption>,
+}
+
+/// The longest name of a [`KeptOption`]'s option or value, in bytes (as
+/// the server bounds every held option's name).
+pub const MAX_KEPT_NAME: usize = 256;
+
+/// An option's value as a conversation last had it (OpenSpec changes
+/// `agents-option-restore` and `agents-option-restore-fresh`): the option's
+/// id and name, the exact value, and that value's name (a choice's name,
+/// else `on` or `off`). Matched by id and exact value against what the
+/// continuing agent offers. The id and value are at most
+/// [`MAX_STARTING_TEXT`] bytes, the names at most [`MAX_KEPT_NAME`], with no
+/// control characters, and the id isn't empty.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeptOption {
+    pub id: String,
+    pub name: String,
+    pub value: OptionValue,
+    pub shown: String,
 }
 
 /// `AGENT_RESTART` (protocol 4): run the agent again for a session whose
@@ -2501,6 +2530,12 @@ pub(crate) mod samples {
                 conversation: Some(AgentConversation {
                     id: "sess-4f1c".into(),
                     cwd: "/home/u/src".into(),
+                    kept: vec![KeptOption {
+                        id: "model".into(),
+                        name: "Model".into(),
+                        value: OptionValue::Choice { value: "sonnet".into() },
+                        shown: "Sonnet".into(),
+                    }],
                 }),
                 start: None,
                 attachments_dir: Some("~/brindle-attachments".into()),
@@ -2621,12 +2656,19 @@ pub(crate) mod samples {
                 session: 9,
                 conversation: Some("sess-9a".into()),
                 suggestions: Suggestions::Off,
+                kept: vec![KeptOption {
+                    id: "fast".into(),
+                    name: "Fast mode".into(),
+                    value: OptionValue::Toggle { on: true },
+                    shown: "on".into(),
+                }],
             }),
             ToCore::AgentChoose(AgentChoose {
                 req: 22,
                 session: 9,
                 conversation: None,
                 suggestions: Suggestions::On,
+                kept: Vec::new(),
             }),
             ToCore::AgentSetOption(AgentSetOption {
                 req: 23,
@@ -2967,7 +3009,7 @@ pub(crate) mod samples {
             ToClient::AgentForked(AgentForked {
                 req: 39,
                 session: 9,
-                conversation: AgentConversation { id: "sess-41".into(), cwd: "/home/u/src".into() },
+                conversation: AgentConversation { id: "sess-41".into(), cwd: "/home/u/src".into(), kept: Vec::new() },
             }),
             ToClient::Attachment(AttachmentPiece {
                 req: 27,
@@ -3541,6 +3583,7 @@ mod tests {
             conversation: Some(AgentConversation {
                 id: "s1".into(),
                 cwd: "/w".into(),
+                kept: Vec::new(),
             }),
             ..Default::default()
         })
@@ -4409,7 +4452,7 @@ mod tests {
         let forked = ToClient::AgentForked(AgentForked {
             req: 4,
             session: 5,
-            conversation: AgentConversation { id: "s2".into(), cwd: "/w".into() },
+            conversation: AgentConversation { id: "s2".into(), cwd: "/w".into(), kept: Vec::new() },
         });
         let frame = forked.encode().unwrap();
         assert_eq!(
@@ -4522,6 +4565,78 @@ mod tests {
         ] {
             let frame = Frame::new(msg_type, payload.to_vec()).unwrap();
             assert_eq!(ToCore::decode(&frame).unwrap_err().kind(), io::ErrorKind::InvalidData, "{msg_type}");
+        }
+    }
+
+    /// OpenSpec change `agents-option-restore-fresh`, task 2.1: a
+    /// conversation's kept values ride on `SPAWN_AGENT`'s `conversation` and
+    /// on `AGENT_CHOOSE`, round trip, and are left out when there are none,
+    /// so a message without them encodes as before.
+    #[test]
+    fn kept_values_ride_on_a_continue_and_are_left_out_when_none() {
+        let model = KeptOption {
+            id: "model".into(),
+            name: "Model".into(),
+            value: OptionValue::Choice { value: "sonnet".into() },
+            shown: "Sonnet".into(),
+        };
+        let fast = KeptOption {
+            id: "fast".into(),
+            name: "Fast mode".into(),
+            value: OptionValue::Toggle { on: false },
+            shown: "off".into(),
+        };
+        let spawn = ToCore::SpawnAgent(SpawnAgent {
+            req: 1,
+            command: "agent".into(),
+            conversation: Some(AgentConversation {
+                id: "s1".into(),
+                cwd: "/w".into(),
+                kept: vec![model.clone(), fast.clone()],
+            }),
+            ..Default::default()
+        });
+        let frame = spawn.encode().unwrap();
+        assert_eq!(
+            frame.payload,
+            br#"{"req":1,"command":"agent","args":[],"cwd":null,"env":{},"policy":"kill","conversation":{"id":"s1","cwd":"/w","kept":[{"id":"model","name":"Model","value":{"kind":"choice","value":"sonnet"},"shown":"Sonnet"},{"id":"fast","name":"Fast mode","value":{"kind":"toggle","on":false},"shown":"off"}]}}"#
+        );
+        assert_eq!(ToCore::decode(&frame).unwrap(), spawn);
+
+        let choose = ToCore::AgentChoose(AgentChoose {
+            req: 2,
+            session: 5,
+            conversation: Some("s1".into()),
+            suggestions: Suggestions::On,
+            kept: vec![model],
+        });
+        let frame = choose.encode().unwrap();
+        assert_eq!(
+            frame.payload,
+            br#"{"req":2,"session":5,"conversation":"s1","kept":[{"id":"model","name":"Model","value":{"kind":"choice","value":"sonnet"},"shown":"Sonnet"}]}"#
+        );
+        assert_eq!(ToCore::decode(&frame).unwrap(), choose);
+
+        // Without them, as before this change.
+        let frame = ToCore::AgentChoose(AgentChoose {
+            req: 2,
+            session: 5,
+            conversation: Some("s1".into()),
+            suggestions: Suggestions::On,
+            kept: Vec::new(),
+        })
+        .encode()
+        .unwrap();
+        assert_eq!(frame.payload, br#"{"req":2,"session":5,"conversation":"s1"}"#);
+
+        // A kept value missing a field, or of an unknown kind, doesn't decode.
+        for payload in [
+            &br#"{"req":2,"session":5,"conversation":"s1","kept":[{"id":"model"}]}"#[..],
+            br#"{"req":2,"session":5,"conversation":"s1","kept":[{"id":"m","name":"M","value":{"kind":"slider"},"shown":"S"}]}"#,
+            br#"{"req":2,"session":5,"conversation":"s1","kept":{"model":"sonnet"}}"#,
+        ] {
+            let frame = Frame::new(MSG_AGENT_CHOOSE, payload.to_vec()).unwrap();
+            assert!(ToCore::decode(&frame).is_err(), "{}", String::from_utf8_lossy(payload));
         }
     }
 }

@@ -898,7 +898,7 @@ fn managed_answer(id: SessionId, managed: Managed) -> ToClient {
         Ok(Settled::Forked { id: conversation, cwd }) => ToClient::AgentForked(client::AgentForked {
             req,
             session: id,
-            conversation: client::AgentConversation { id: conversation, cwd },
+            conversation: client::AgentConversation { id: conversation, cwd, kept: Vec::new() },
         }),
         Err(message) => error(Some(req), Some(id), format!("session {id}: {message}")),
     }
@@ -1978,7 +1978,7 @@ mod tests {
             ToClient::AgentForked(client::AgentForked {
                 req: 4,
                 session: 7,
-                conversation: client::AgentConversation { id: "f1".into(), cwd: "/w".into() },
+                conversation: client::AgentConversation { id: "f1".into(), cwd: "/w".into(), kept: Vec::new() },
             })
         );
         let refused = Managed { req: 5, result: Err("stop the agent's turn first".into()) };

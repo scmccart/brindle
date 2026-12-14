@@ -578,7 +578,7 @@ fn a_respawn_starts_a_new_session_continuing_the_conversation() {
     let [Start::Spawn(request)] = starts.as_slice() else { panic!("one spawn: {starts:?}") };
     assert_eq!(
         request.conversation,
-        Some(brindle_remote_protocol::client::AgentConversation { id: "sess-1".into(), cwd: "/home/u/src".into() })
+        Some(brindle_remote_protocol::client::AgentConversation { id: "sess-1".into(), cwd: "/home/u/src".into(), kept: Vec::new() })
     );
     assert_eq!((request.cwd.as_deref(), request.command.as_str()), (Some("/home/u/src"), "fake-acp"));
     zone.agent.read_with(&cx, |agent, _| {

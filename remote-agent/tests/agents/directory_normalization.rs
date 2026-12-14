@@ -34,7 +34,7 @@ fn a_continued_conversations_directory_is_given_in_the_hosts_form() {
     script.step("expect session/load").step(said("hello")).step("respond {}");
     let normal = spelled(&dir.path);
     let spawn = client::SpawnAgent {
-        conversation: Some(client::AgentConversation { id: "s1".into(), cwd: sent_spelling(&dir.path) }),
+        conversation: Some(client::AgentConversation { id: "s1".into(), cwd: sent_spelling(&dir.path), kept: Vec::new() }),
         ..client_agent(&script.write())
     };
     let (id, _) = spawned(&mut client, &mut dir, spawn);

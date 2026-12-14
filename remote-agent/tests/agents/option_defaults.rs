@@ -74,7 +74,7 @@ fn a_continuing_spawn_sends_no_set_and_a_continue_sets_the_kept_value_back() {
     script.step("expect session/resume").step(options_answer("default", false));
     let cwd = dir.path.display().to_string();
     let spawn = client::SpawnAgent {
-        conversation: Some(client::AgentConversation { id: "s1".into(), cwd }),
+        conversation: Some(client::AgentConversation { id: "s1".into(), cwd, kept: Vec::new() }),
         options: vec![starting("mode", "plan")],
         ..client_agent(&script.write())
     };
