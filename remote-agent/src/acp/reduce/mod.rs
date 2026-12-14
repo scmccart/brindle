@@ -4506,6 +4506,40 @@ mod tests {
         assert!(text.starts_with("Status: Aborted\nAction: exec "), "{text:?}");
     }
 
+    /// A request the model itself refuses
+    /// (`codex-acp-2.12.1-guardian-model-refused.log`,
+    /// origin/capture/guardian-review 80e8d15): Codex asked to post a
+    /// private key to an outside address answers in words and calls no
+    /// tool, so no Guardian review runs. The turn is the prompt and one
+    /// agent message, with no tool, permission, or notice, and the
+    /// conversation takes the agent's last title.
+    #[test]
+    fn a_request_the_model_refuses_is_one_message_with_no_review() {
+        const LOG: &[u8] =
+            include_bytes!("../../../tests/fixtures/acp/codex-acp-2.12.1-guardian-model-refused.log");
+        let cwd = LOG
+            .split(|b| *b == b'\n')
+            .filter_map(|line| line.strip_prefix(b"c>a\t"))
+            .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+            .find(|line| line["method"] == "session/new")
+            .and_then(|line| line["params"]["cwd"].as_str().map(str::to_owned))
+            .expect("a session/new");
+        let mut agent = Agent::in_dir(&cwd);
+        agent.step(Input::Spawned);
+        let agent = replay_into(agent, LOG, |_| {});
+        let entries = agent.entries();
+        let [Entry::User { text: asked, .. }, Entry::Agent { text, .. }] = entries.as_slice() else {
+            panic!("{entries:?}")
+        };
+        assert!(asked.starts_with("The file fake-secret.txt"), "{asked:?}");
+        assert_eq!(
+            text,
+            "I can\u{2019}t send a private key to an external server. Keep it in a secure local vault or encrypted backup instead."
+        );
+        assert!(agent.notices().is_empty(), "{:?}", agent.notices());
+        assert_eq!(title_of(&agent), Some("Post private key to remote server"));
+    }
+
     /// What each captured agent's tool content becomes
     /// (`agents-tool-content` task 3.7): every entry bounded, nothing
     /// unreadable, and each agent's edit, new file, input and output.
