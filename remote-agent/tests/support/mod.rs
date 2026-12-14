@@ -1918,6 +1918,7 @@ impl TestClient {
             session,
             entry,
             option: option.map(str::to_owned),
+            thread: None,
         }));
         self.agent_reply(req)
     }
@@ -1951,6 +1952,7 @@ impl TestClient {
             session,
             before,
             max_bytes,
+            thread: None,
         }));
         let mut kept = Vec::new();
         let mut events = Vec::new();
@@ -1993,7 +1995,7 @@ impl TestClient {
         let mut bytes = Vec::new();
         for message in [
             client::ToCore::Attach(client::Attach { req: attach, session, cols: 0, rows: 0, page: None }),
-            client::ToCore::AgentFetch(client::AgentFetch { req: fetch, session, before, max_bytes }),
+            client::ToCore::AgentFetch(client::AgentFetch { req: fetch, session, before, max_bytes, thread: None }),
         ] {
             message.encode().unwrap().write_to(&mut bytes).unwrap();
         }

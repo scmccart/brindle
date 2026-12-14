@@ -56,7 +56,9 @@ forms!(to_core_form, TO_CORE_FORMS, client::ToCore, "client::ToCore::":
     AgentResend, AgentRestart, AgentLogin, AgentFetch, AgentList, AgentChoose, AgentSetOption,
     AgentReadAttachment, AgentUploadBegin, AgentUploadChunk, AgentUploadEnd, AgentFindFiles,
     AgentSetTitle, AgentDismissPlan, FindDirs, AgentRetry, AgentClear, AgentReply, Usage,
-    AgentRewind, AgentFork, AgentArchive, AgentRename);
+    AgentRewind, AgentFork, AgentArchive, AgentRename, AgentWatch, AgentStopTask, AgentGoal);
+forms!(goal_action_form, GOAL_ACTION_FORMS, client::GoalAction, "client::GoalAction::":
+    Pause, Resume, Clear);
 forms!(row_state_form, ROW_STATE_FORMS, client::RowState, "client::RowState::":
     Running, Idle, NeedsInput, Reviewing, Failed);
 forms!(reply_form, REPLY_FORMS, client::Reply, "client::Reply::": Submit, Skip);
@@ -169,6 +171,37 @@ const MANAGE_FORMS: &[&str] = &[
     "client::AgentList.archived=false",
     "client::AgentConversations.index=true",
     "client::AgentConversations.index=false",
+];
+
+/// The forms `agents-air-background-work` adds: whether a `WELCOME` takes
+/// the three requests and threads, and whether each message that may name
+/// a thread does.
+fn background_form(welcome: &client::Welcome) -> &'static str {
+    match welcome.background {
+        true => "client::Welcome.background=true",
+        false => "client::Welcome.background=false",
+    }
+}
+fn watch_form(watch: &client::AgentWatch) -> &'static str {
+    match watch.thread {
+        Some(_) => "client::AgentWatch.thread=Some",
+        None => "client::AgentWatch.thread=None",
+    }
+}
+/// `form` when a message names a thread; a main conversation's message is
+/// every earlier transcript's, so only the thread is a new form.
+fn thread_form(thread: Option<u32>, form: &'static str) -> Option<&'static str> {
+    thread.map(|_| form)
+}
+const BACKGROUND_FORMS: &[&str] = &[
+    "client::Welcome.background=true",
+    "client::Welcome.background=false",
+    "client::AgentWatch.thread=Some",
+    "client::AgentWatch.thread=None",
+    "client::AgentFetch.thread=Some",
+    "client::AgentPermission.thread=Some",
+    "client::Transcript.thread=Some",
+    "client::AgentPage.thread=Some",
 ];
 
 /// Whether a `USAGE` asks since a day or for all time.
@@ -339,6 +372,8 @@ fn expected_forms() -> Vec<&'static str> {
         USAGE_LEDGER_FORMS,
         MANAGE_FORMS,
         ROW_STATE_FORMS,
+        BACKGROUND_FORMS,
+        GOAL_ACTION_FORMS,
     ]
     .concat()
 }
@@ -441,6 +476,18 @@ impl Step {
                 if let client::ToCore::AgentList(list) = message {
                     forms.push(list_archived_form(list));
                 }
+                if let client::ToCore::AgentWatch(watch) = message {
+                    forms.push(watch_form(watch));
+                }
+                if let client::ToCore::AgentGoal(goal) = message {
+                    forms.push(goal_action_form(&goal.action));
+                }
+                if let client::ToCore::AgentFetch(fetch) = message {
+                    forms.extend(thread_form(fetch.thread, "client::AgentFetch.thread=Some"));
+                }
+                if let client::ToCore::AgentPermission(answer) = message {
+                    forms.extend(thread_form(answer.thread, "client::AgentPermission.thread=Some"));
+                }
                 forms
             }
             Self::CoreToClient(message) => {
@@ -454,6 +501,13 @@ impl Step {
                     forms.push(clear_form(welcome));
                     forms.push(usage_form(welcome));
                     forms.push(manage_form(welcome));
+                    forms.push(background_form(welcome));
+                }
+                if let client::ToClient::Transcript(transcript) = message {
+                    forms.extend(thread_form(transcript.thread, "client::Transcript.thread=Some"));
+                }
+                if let client::ToClient::AgentPage(page) = message {
+                    forms.extend(thread_form(page.thread, "client::AgentPage.thread=Some"));
                 }
                 if let client::ToClient::AgentConversations(conversations) = message {
                     forms.push(index_form(conversations));
@@ -852,6 +906,7 @@ fn welcome_2() -> Step {
         clear: false,
         usage: false,
         manage: false,
+        background: false,
     }))
 }
 
@@ -878,6 +933,7 @@ fn welcome() -> Step {
         clear: false,
         usage: false,
         manage: false,
+        background: false,
     }))
 }
 
@@ -1165,6 +1221,7 @@ fn transcripts() -> Vec<Transcript> {
                         clear: false,
                         usage: false,
                         manage: false,
+                        background: false,
                     })),
                     c(client::ToCore::SetLayout(client::SetLayout { session: 1, layout: Some(layout(0)) })),
                     c(client::ToCore::SetLayout(client::SetLayout { session: 1, layout: Some(layout(1)) })),
@@ -1808,6 +1865,7 @@ fn transcripts() -> Vec<Transcript> {
     .chain(reply_transcripts())
     .chain(usage_transcripts())
     .chain(manage_transcripts())
+    .chain(background_transcripts())
     .collect()
 }
 
@@ -1828,6 +1886,7 @@ fn welcome_4_usage() -> Step {
         clear: true,
         usage: true,
         manage: false,
+        background: false,
     }))
 }
 
@@ -1973,6 +2032,7 @@ fn usage_transcripts() -> Vec<Transcript> {
                     clear: false,
                     usage: false,
                     manage: false,
+                    background: false,
                 })),
                 usage(2, None),
                 error(Some(2), None, "USAGE needs client protocol 4"),
@@ -2116,6 +2176,7 @@ fn reply_transcripts() -> Vec<Transcript> {
                     clear: false,
                     usage: false,
                     manage: false,
+                    background: false,
                 })),
                 reply(2, 2, 1, client::Reply::Skip),
                 error(Some(2), Some(2), "AGENT_REPLY needs client protocol 4"),
@@ -2157,6 +2218,7 @@ fn clear_transcripts() -> Vec<Transcript> {
                     clear: true,
                     usage: false,
                     manage: false,
+                    background: false,
                 })),
                 c(client::ToCore::SpawnAgent(client::SpawnAgent {
                     req: 1,
@@ -2218,6 +2280,7 @@ fn clear_transcripts() -> Vec<Transcript> {
                     clear: false,
                     usage: false,
                     manage: false,
+                    background: false,
                 })),
                 clear(2, 2),
                 error(Some(2), Some(2), "AGENT_CLEAR needs client protocol 4"),
@@ -2238,6 +2301,7 @@ fn welcome_4_manage() -> Step {
         clear: true,
         usage: true,
         manage: true,
+        background: false,
     }))
 }
 
@@ -2306,6 +2370,199 @@ fn index_page(req: u64, session: u32, conversations: Vec<client::ListedConversat
 /// A user entry with a point (`agents-air-session-management`, decision 3).
 fn pointed_user(text: &str, cursor: &str, uses: &str) -> serde_json::Value {
     json!({"type": "user", "text": text, "point": {"cursor": cursor, "uses": uses}})
+}
+
+fn welcome_4_background() -> Step {
+    s(client::ToClient::Welcome(client::Welcome {
+        protocol: 4,
+        core_version: "0.6.0".into(),
+        core_build: "e4a3".into(),
+        pid: 4242,
+        holder_protocols: vec![3],
+        find_files: true,
+        find_dirs: true,
+        clear: true,
+        usage: true,
+        manage: true,
+        background: true,
+    }))
+}
+
+fn watch(req: u64, session: u32, thread: Option<u32>) -> Step {
+    c(client::ToCore::AgentWatch(client::AgentWatch { req, session, thread }))
+}
+
+fn stop_task(req: u64, session: u32, task: &str) -> Step {
+    c(client::ToCore::AgentStopTask(client::AgentStopTask { req, session, task: task.into() }))
+}
+
+fn goal(req: u64, session: u32, action: client::GoalAction) -> Step {
+    c(client::ToCore::AgentGoal(client::AgentGoal { req, session, action }))
+}
+
+/// A `TRANSCRIPT` of subagent thread `thread`'s `events`.
+fn thread_transcript(session: u32, thread: u32, events: Vec<serde_json::Value>) -> Step {
+    s(client::ToClient::Transcript(client::Transcript {
+        session,
+        thread: Some(thread),
+        events: events.into_iter().map(sorted).collect(),
+    }))
+}
+
+/// One `AGENT_PAGE` frame of subagent thread `thread`'s `events`, the last
+/// when `last` is given.
+fn thread_page(req: u64, session: u32, thread: u32, events: Vec<serde_json::Value>, last: Option<bool>) -> Step {
+    s(client::ToClient::AgentPage(client::AgentPage {
+        req,
+        session,
+        thread: Some(thread),
+        events: events.into_iter().map(sorted).collect(),
+        last: last.map(|more| client::PageEnd { more }),
+    }))
+}
+
+/// Subagent thread 1's record (`agents-air-background-work`, decision 4).
+fn child(state: serde_json::Value) -> serde_json::Value {
+    json!({"event": "child", "child": {"thread": 1, "name": "Explore", "task": "List the files here",
+        "call": 2, "state": state, "log": "kept"}})
+}
+
+/// Background task `b1`, a command (decision 7).
+fn task(state: &str) -> serde_json::Value {
+    json!({"event": "task", "task": {"id": "b1", "name": "ping", "kind": {"kind": "shell"},
+        "description": "ping localhost", "call": 3, "state": state, "stoppable": true}})
+}
+
+/// The agent's goal (decision 12), or none.
+fn goal_event(status: Option<&str>) -> serde_json::Value {
+    match status {
+        Some(status) => json!({"event": "goal", "goal": {"objective": "Make notes.txt list three fruits",
+            "status": status, "tokens": 6149, "seconds": 17, "actions": ["pause", "resume", "clear"]}}),
+        None => json!({"event": "goal"}),
+    }
+}
+
+/// Added by `agents-air-background-work`, within protocol 4 before it
+/// shipped (its design decision 14).
+fn background_transcripts() -> Vec<Transcript> {
+    vec![
+        Transcript {
+            name: "client-agent-background",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 with background work: a core that takes it says so in its WELCOME; a turn's subagent and background command reach the main transcript as child and task events beside its tool calls; AGENT_WATCH of the subagent's thread is answered by its page and then its live TRANSCRIPTs, which carry the thread; a permission request in it is answered with the thread, and fetched with it; a watch of main is answered OK, and one of an unknown thread refused; AGENT_STOP_TASK is answered OK after the task's stopped state, and refused once it has ended; AGENT_GOAL pauses, resumes and clears the goal.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4_background(),
+                c(client::ToCore::SpawnAgent(client::SpawnAgent {
+                    req: 1,
+                    command: "fake-acp-agent".into(),
+                    args: vec!["--script".into(), "/home/u/background.script".into()],
+                    cwd: Some("~/src".into()),
+                    env: BTreeMap::from([("HOME".into(), "/home/u".into())]),
+                    policy: Policy::Detach,
+                    profile: Some("Claude".into()),
+                    ..Default::default()
+                })),
+                spawned(1, 1, 5000),
+                transcript(1, vec![conversation("resume_and_load"), ready()]),
+                prompt(2, 1, "Explore and ping"),
+                ok(2),
+                transcript(
+                    1,
+                    vec![
+                        added(1, text_entry("user", "Explore and ping")),
+                        turn(json!({"turn": "working"})),
+                        added(2, json!({"type": "tool", "call": "toolu_2", "title": "Explore", "kind": "other",
+                            "status": "in_progress", "hint": {"kind": "subagent"}})),
+                        child(json!({"state": "running"})),
+                        added(3, json!({"type": "tool", "call": "toolu_3", "title": "ping localhost", "kind": "execute",
+                            "status": "completed", "backgrounded": true})),
+                        task("running"),
+                    ],
+                ),
+                watch(3, 1, Some(1)),
+                thread_page(
+                    3,
+                    1,
+                    1,
+                    vec![added(1, text_entry("relayed", "List the files here")), turn(json!({"turn": "working"}))],
+                    Some(false),
+                ),
+                thread_transcript(1, 1, vec![added(2, permission_entry(Some("toolu_9"), "Read the directory"))]),
+                transcript(1, vec![child(json!({"state": "blocked"}))]),
+                c(client::ToCore::AgentPermission(client::AgentPermission {
+                    req: 4,
+                    session: 1,
+                    entry: 2,
+                    option: Some("allow-once".into()),
+                    thread: Some(1),
+                })),
+                ok(4),
+                thread_transcript(1, 1, vec![json!({"event": "answered", "id": 2, "outcome": {"outcome": "selected", "option": "allow-once"}})]),
+                transcript(1, vec![child(json!({"state": "running"}))]),
+                c(client::ToCore::AgentFetch(client::AgentFetch {
+                    req: 5,
+                    session: 1,
+                    before: 1,
+                    max_bytes: 262_144,
+                    thread: Some(1),
+                })),
+                thread_page(5, 1, 1, Vec::new(), Some(false)),
+                watch(6, 1, None),
+                ok(6),
+                watch(7, 1, Some(7)),
+                error(Some(7), Some(1), "session 1: no subagent thread 7"),
+                stop_task(8, 1, "b1"),
+                transcript(1, vec![task("stopped")]),
+                ok(8),
+                stop_task(9, 1, "b1"),
+                error(Some(9), Some(1), "session 1: b1 had already ended"),
+                transcript(1, vec![goal_event(Some("active"))]),
+                goal(10, 1, client::GoalAction::Pause),
+                transcript(1, vec![goal_event(Some("paused"))]),
+                ok(10),
+                goal(11, 1, client::GoalAction::Resume),
+                transcript(1, vec![goal_event(Some("active"))]),
+                ok(11),
+                goal(12, 1, client::GoalAction::Clear),
+                transcript(1, vec![goal_event(None)]),
+                ok(12),
+            ],
+        },
+        Transcript {
+            name: "client-agent-background-old-client",
+            protocol: Protocol::Client3,
+            about: "A protocol 3 client sending AGENT_WATCH, AGENT_STOP_TASK or AGENT_GOAL is refused, and a protocol 3 WELCOME takes none of them.",
+            steps: vec![
+                c(client::ToCore::Hello(client::Hello {
+                    min: 1,
+                    max: 3,
+                    client_version: "0.5.0".into(),
+                    client_token: TOKEN.into(),
+                    ..Default::default()
+                })),
+                s(client::ToClient::Welcome(client::Welcome {
+                    protocol: 3,
+                    core_version: "0.6.0".into(),
+                    core_build: "e4a3".into(),
+                    pid: 4242,
+                    holder_protocols: vec![3],
+                    find_files: false,
+                    find_dirs: false,
+                    clear: false,
+                    usage: false,
+                    manage: false,
+                    background: false,
+                })),
+                watch(2, 2, Some(1)),
+                error(Some(2), Some(2), "AGENT_WATCH needs client protocol 4"),
+                stop_task(3, 2, "b1"),
+                error(Some(3), Some(2), "AGENT_STOP_TASK needs client protocol 4"),
+                goal(4, 2, client::GoalAction::Pause),
+                error(Some(4), Some(2), "AGENT_GOAL needs client protocol 4"),
+            ],
+        },
+    ]
 }
 
 /// Added by `agents-air-session-management`, within protocol 4 before it
@@ -2465,6 +2722,7 @@ fn manage_transcripts() -> Vec<Transcript> {
                     clear: false,
                     usage: false,
                     manage: false,
+                    background: false,
                 })),
                 rewind(2, 2, 3),
                 error(Some(2), Some(2), "AGENT_REWIND needs client protocol 4"),
@@ -2624,6 +2882,7 @@ fn air_transcripts() -> Vec<Transcript> {
                     clear: false,
                     usage: false,
                     manage: false,
+                    background: false,
                 })),
                 retry(2, 2, 1),
                 error(Some(2), Some(2), "AGENT_RETRY needs client protocol 4"),
@@ -2725,6 +2984,7 @@ fn plan_transcripts() -> Vec<Transcript> {
                     clear: false,
                     usage: false,
                     manage: false,
+                    background: false,
                 })),
                 dismiss_plan(2, 2, None),
                 error(Some(2), Some(2), "AGENT_DISMISS_PLAN needs client protocol 4"),
@@ -3184,6 +3444,7 @@ fn welcome_4_files() -> Step {
         clear: false,
         usage: false,
         manage: false,
+        background: false,
     }))
 }
 
@@ -3275,6 +3536,7 @@ fn file_search_transcripts() -> Vec<Transcript> {
                     clear: false,
                     usage: false,
                     manage: false,
+                    background: false,
                 })),
                 find(2, 2, "ma"),
                 error(Some(2), Some(2), "AGENT_FIND_FILES needs client protocol 4"),
@@ -3321,6 +3583,7 @@ fn welcome_4_dirs() -> Step {
         clear: false,
         usage: false,
         manage: false,
+        background: false,
     }))
 }
 
@@ -3387,6 +3650,7 @@ fn directory_transcripts() -> Vec<Transcript> {
                     clear: false,
                     usage: false,
                     manage: false,
+                    background: false,
                 })),
                 find_dirs(2, &["/home/u"], None),
                 error(Some(2), None, "FIND_DIRS needs client protocol 4"),
@@ -3529,6 +3793,7 @@ fn title_transcripts() -> Vec<Transcript> {
                     clear: false,
                     usage: false,
                     manage: false,
+                    background: false,
                 })),
                 set_title(2, 2, "Build"),
                 error(Some(2), Some(2), "AGENT_SET_TITLE needs client protocol 4"),
@@ -3749,6 +4014,7 @@ fn options_transcripts() -> Vec<Transcript> {
                     clear: false,
                     usage: false,
                     manage: false,
+                    background: false,
                 })),
                 set_option(2, 2, "mode", choice_value("plan")),
                 error(Some(2), Some(2), "AGENT_SET_OPTION needs client protocol 4"),
@@ -4008,6 +4274,7 @@ fn session_list_transcripts() -> Vec<Transcript> {
                     clear: false,
                     usage: false,
                     manage: false,
+                    background: false,
                 })),
                 list(2, 2, None),
                 error(Some(2), Some(2), "AGENT_LIST needs client protocol 4"),
@@ -4047,6 +4314,7 @@ fn sorted(value: serde_json::Value) -> serde_json::Value {
 fn transcript(session: u32, events: Vec<serde_json::Value>) -> Step {
     s(client::ToClient::Transcript(client::Transcript {
         session,
+        thread: None,
         events: events.into_iter().map(sorted).collect(),
     }))
 }
@@ -4077,6 +4345,7 @@ fn welcome_4() -> Step {
         clear: false,
         usage: false,
         manage: false,
+        background: false,
     }))
 }
 
@@ -4090,6 +4359,7 @@ fn answer(req: u64, session: u32, entry: u64, option: Option<&str>) -> Step {
         session,
         entry,
         option: option.map(Into::into),
+        thread: None,
     }))
 }
 
@@ -4191,6 +4461,7 @@ fn fetch(req: u64, session: u32, before: u64, max_bytes: u32) -> Step {
         session,
         before,
         max_bytes,
+        thread: None,
     }))
 }
 
@@ -4199,6 +4470,7 @@ fn page(req: u64, session: u32, events: Vec<serde_json::Value>, last: Option<boo
     s(client::ToClient::AgentPage(client::AgentPage {
         req,
         session,
+        thread: None,
         events: events.into_iter().map(sorted).collect(),
         last: last.map(|more| client::PageEnd { more }),
     }))
@@ -4359,6 +4631,7 @@ fn paging_transcripts() -> Vec<Transcript> {
                     clear: false,
                     usage: false,
                     manage: false,
+                    background: false,
                 })),
                 fetch(2, 2, 5, 262_144),
                 error(Some(2), Some(2), "AGENT_FETCH needs client protocol 4"),
@@ -4876,6 +5149,7 @@ fn agent_transcripts() -> Vec<Transcript> {
                     clear: false,
                     usage: false,
                     manage: false,
+                    background: false,
                 })),
                 c(client::ToCore::List(client::Request { req: 1 })),
                 s(client::ToClient::Sessions(client::Sessions {

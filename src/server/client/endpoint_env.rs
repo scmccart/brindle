@@ -84,7 +84,12 @@ pub fn start_of(message: &ToCore) -> Option<Start> {
         | ToCore::AgentRewind(_)
         | ToCore::AgentFork(_)
         | ToCore::AgentArchive(_)
-        | ToCore::AgentRename(_) => None,
+        | ToCore::AgentRename(_)
+        // A watch, a task's stop and a goal action go to the running agent
+        // (`agents-air-background-work`).
+        | ToCore::AgentWatch(_)
+        | ToCore::AgentStopTask(_)
+        | ToCore::AgentGoal(_) => None,
     }
 }
 
@@ -226,7 +231,10 @@ pub fn over_endpoint(message: &ToCore, endpoint: &EndpointEnv) -> Option<(ToCore
         | ToCore::AgentRewind(_)
         | ToCore::AgentFork(_)
         | ToCore::AgentArchive(_)
-        | ToCore::AgentRename(_) => return None,
+        | ToCore::AgentRename(_)
+        | ToCore::AgentWatch(_)
+        | ToCore::AgentStopTask(_)
+        | ToCore::AgentGoal(_) => return None,
     };
     Some((message, fallback))
 }
@@ -339,12 +347,15 @@ mod tests {
             ),
             (ToCore::AgentFindFiles(client::AgentFindFiles { req: 1, session: 1, query: "ma".into() }), None),
             (ToCore::AgentCancel(session()), None),
-            (ToCore::AgentPermission(AgentPermission { req: 1, session: 1, entry: 1, option: None }), None),
+            (ToCore::AgentPermission(AgentPermission { req: 1, session: 1, entry: 1, option: None, thread: None }), None),
             (ToCore::AgentUnqueue(AgentRequest { req: 1, session: 1 }), None),
             (ToCore::AgentResend(AgentRequest { req: 1, session: 1 }), None),
             (ToCore::AgentRestart(restart(BTreeMap::new())), Some(Start::Program)),
             (ToCore::AgentLogin(AgentLogin { req: 1, session: 1, method: "m".into() }), None),
-            (ToCore::AgentFetch(AgentFetch { req: 1, session: 1, before: 9, max_bytes: 1024 }), None),
+            (ToCore::AgentFetch(AgentFetch { req: 1, session: 1, before: 9, max_bytes: 1024, thread: None }), None),
+            (ToCore::AgentWatch(client::AgentWatch { req: 1, session: 1, thread: Some(1) }), None),
+            (ToCore::AgentStopTask(client::AgentStopTask { req: 1, session: 1, task: "b1".into() }), None),
+            (ToCore::AgentGoal(client::AgentGoal { req: 1, session: 1, action: client::GoalAction::Pause }), None),
             (ToCore::AgentRetry(client::AgentRetry { req: 1, session: 1, entry: 1 }), None),
             (ToCore::AgentClear(client::AgentClear { req: 1, session: 1, ..Default::default() }), Some(Start::Program)),
         ]

@@ -1118,7 +1118,14 @@ impl<L: EventLoop> Core<L> {
             session: id,
             before,
             max_bytes,
+            thread,
         } = fetch;
+        // A thread's entries (`agents-air-background-work`): this core
+        // keeps none yet.
+        if let Some(thread) = thread {
+            let refusal = policy::BackgroundRefusal::NoThread { session: id, thread };
+            return self.send_client(client, error(Some(req), Some(id), refusal.to_string()));
+        }
         let view = self.sessions.get(&id).map(|session| FetchView {
             kind: session.kind(),
             attached_here: session.ownership.client() == Some(client),

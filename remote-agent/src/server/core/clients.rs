@@ -11,7 +11,7 @@ use brindle_remote_protocol::client::{self, ErrorMessage, Hello, ToClient, ToCor
 use brindle_remote_protocol::{Frame, RequestId, SessionId};
 
 use super::agents::AgentCommand;
-use super::policy::{self, ClientOptions, Gated, Mark};
+use super::policy::{self, BackgroundRefusal, ClientOptions, Gated, Mark};
 use super::{Core, DEAD_CLIENT_READ_LIMIT, Source, log};
 use crate::server::conn::Conn;
 use crate::server::event_loop::{EventLoop, Interest, Token};
@@ -208,6 +208,7 @@ impl<L: EventLoop> Core<L> {
                 clear: policy::offers_clear(protocol),
                 usage: policy::offers_usage(protocol, self.usage.keeps()),
                 manage: policy::offers_manage(protocol),
+                background: policy::offers_background(protocol),
             }),
         );
         let ClientOptions {
@@ -377,6 +378,12 @@ impl<L: EventLoop> Core<L> {
             ToCore::AgentCancel(target) => {
                 self.client_agent_command(client, AgentCommand::cancel(target))
             }
+            // A thread's request (`agents-air-background-work`) names
+            // none this core keeps.
+            ToCore::AgentPermission(client::AgentPermission { req, session, thread: Some(thread), .. }) => {
+                let refusal = BackgroundRefusal::NoThread { session, thread };
+                self.send_client(client, error(Some(req), Some(session), refusal.to_string()));
+            }
             ToCore::AgentPermission(answer) => {
                 self.client_agent_command(client, AgentCommand::answer(answer))
             }
@@ -434,6 +441,25 @@ impl<L: EventLoop> Core<L> {
             }
             ToCore::AgentRename(rename) => {
                 self.client_agent_command(client, AgentCommand::rename(rename))
+            }
+            // Background work (`agents-air-background-work`), which this
+            // core doesn't offer yet (`policy::offers_background`): it
+            // keeps no threads, tasks or goal, so a watch of main has
+            // nothing to stop and the rest are refused.
+            ToCore::AgentWatch(watch) => match watch.thread {
+                None => self.send_client(client, ToClient::Ok(client::Request { req: watch.req })),
+                Some(thread) => {
+                    let refusal = BackgroundRefusal::NoThread { session: watch.session, thread };
+                    self.send_client(client, error(Some(watch.req), Some(watch.session), refusal.to_string()));
+                }
+            },
+            ToCore::AgentStopTask(stop) => {
+                let refusal = BackgroundRefusal::NoTask { session: stop.session, task: stop.task };
+                self.send_client(client, error(Some(stop.req), Some(stop.session), refusal.to_string()));
+            }
+            ToCore::AgentGoal(goal) => {
+                let refusal = BackgroundRefusal::NoGoal { session: goal.session };
+                self.send_client(client, error(Some(goal.req), Some(goal.session), refusal.to_string()));
             }
         }
     }

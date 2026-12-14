@@ -950,6 +950,12 @@ pub(super) enum AgentRequest {
     Archive,
     /// `AGENT_RENAME` (`agents-air-session-management`).
     Rename,
+    /// `AGENT_WATCH` (OpenSpec change `agents-air-background-work`).
+    Watch,
+    /// `AGENT_STOP_TASK` (`agents-air-background-work`).
+    StopTask,
+    /// `AGENT_GOAL` (`agents-air-background-work`).
+    Goal,
 }
 
 impl AgentRequest {
@@ -983,6 +989,9 @@ impl AgentRequest {
             Self::Fork => "AGENT_FORK",
             Self::Archive => "AGENT_ARCHIVE",
             Self::Rename => "AGENT_RENAME",
+            Self::Watch => "AGENT_WATCH",
+            Self::StopTask => "AGENT_STOP_TASK",
+            Self::Goal => "AGENT_GOAL",
         }
     }
 }
@@ -1110,6 +1119,13 @@ pub(super) fn agent_request(message: &ToCore) -> Option<Gated> {
         ToCore::AgentRename(rename) => {
             gated(AgentRequest::Rename, Some(rename.req), Some(rename.session))
         }
+        ToCore::AgentWatch(watch) => {
+            gated(AgentRequest::Watch, Some(watch.req), Some(watch.session))
+        }
+        ToCore::AgentStopTask(stop) => {
+            gated(AgentRequest::StopTask, Some(stop.req), Some(stop.session))
+        }
+        ToCore::AgentGoal(goal) => gated(AgentRequest::Goal, Some(goal.req), Some(goal.session)),
     }
 }
 
@@ -1142,6 +1158,39 @@ pub(super) fn offers_clear(protocol: u32) -> bool {
 /// decision 13): only on [`AGENT_PROTOCOL`] and later.
 pub(super) fn offers_manage(protocol: u32) -> bool {
     protocol >= AGENT_PROTOCOL
+}
+
+/// Whether a connection is told the core takes `AGENT_WATCH`,
+/// `AGENT_STOP_TASK`, `AGENT_GOAL` and threads (`WELCOME`'s `background`,
+/// OpenSpec change `agents-air-background-work`, decision 14): not yet, on
+/// any protocol, until the core keeps subagents' threads, tasks and the
+/// goal (that change's group 4). Until then a client sends none of them,
+/// and one that does is refused by [`background_refusal`].
+pub(super) fn offers_background(_protocol: u32) -> bool {
+    false
+}
+
+/// Why a background-work request or a `thread` is refused by a core that
+/// keeps no threads, tasks or goal yet (`agents-air-background-work`); its
+/// text is the `ERROR`'s, each true of such a core.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum BackgroundRefusal {
+    /// A watch, fetch or permission answer naming a thread.
+    NoThread { session: SessionId, thread: u32 },
+    /// A stop of a task.
+    NoTask { session: SessionId, task: String },
+    /// A goal action.
+    NoGoal { session: SessionId },
+}
+
+impl fmt::Display for BackgroundRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoThread { session, thread } => write!(f, "session {session}: no subagent thread {thread}"),
+            Self::NoTask { session, task } => write!(f, "session {session}: no background task {task}"),
+            Self::NoGoal { session } => write!(f, "session {session}: the agent has no goal"),
+        }
+    }
 }
 
 /// Whether a connection that negotiated `protocol` is told the core takes
@@ -2029,6 +2078,9 @@ mod tests {
             (AgentRequest::Fork, "AGENT_FORK needs client protocol 4"),
             (AgentRequest::Archive, "AGENT_ARCHIVE needs client protocol 4"),
             (AgentRequest::Rename, "AGENT_RENAME needs client protocol 4"),
+            (AgentRequest::Watch, "AGENT_WATCH needs client protocol 4"),
+            (AgentRequest::StopTask, "AGENT_STOP_TASK needs client protocol 4"),
+            (AgentRequest::Goal, "AGENT_GOAL needs client protocol 4"),
         ];
         for (request, text) in cases {
             for protocol in 1..AGENT_PROTOCOL {
@@ -2049,6 +2101,22 @@ mod tests {
         assert!(!offers_usage(4, false), "a core with no ledger offers none");
         assert_eq!((1..=4).map(offers_clear).collect::<Vec<_>>(), [false, false, false, true]);
         assert_eq!((1..=4).map(offers_manage).collect::<Vec<_>>(), [false, false, false, true]);
+        // Not yet on any (`agents-air-background-work`, until its group 4).
+        assert_eq!((1..=4).map(offers_background).collect::<Vec<_>>(), [false; 4]);
+    }
+
+    /// `agents-air-background-work`: a core that keeps no threads, tasks or
+    /// goal yet refuses each with what is true of it.
+    #[test]
+    fn background_work_is_refused_with_what_the_core_lacks() {
+        let cases = [
+            (BackgroundRefusal::NoThread { session: 9, thread: 2 }, "session 9: no subagent thread 2"),
+            (BackgroundRefusal::NoTask { session: 9, task: "b1".into() }, "session 9: no background task b1"),
+            (BackgroundRefusal::NoGoal { session: 9 }, "session 9: the agent has no goal"),
+        ];
+        for (refusal, text) in cases {
+            assert_eq!(refusal.to_string(), text);
+        }
     }
 
     #[test]
@@ -2161,6 +2229,24 @@ mod tests {
                 Some(9),
             ),
             (
+                ToCore::AgentWatch(client::AgentWatch { req: 5, session: 9, thread: Some(1) }),
+                AgentRequest::Watch,
+                Some(5),
+                Some(9),
+            ),
+            (
+                ToCore::AgentStopTask(client::AgentStopTask { req: 5, session: 9, task: "b1".into() }),
+                AgentRequest::StopTask,
+                Some(5),
+                Some(9),
+            ),
+            (
+                ToCore::AgentGoal(client::AgentGoal { req: 5, session: 9, action: client::GoalAction::Clear }),
+                AgentRequest::Goal,
+                Some(5),
+                Some(9),
+            ),
+            (
                 ToCore::AgentCancel(SessionRef { session: 9 }),
                 AgentRequest::Cancel,
                 None,
@@ -2172,6 +2258,7 @@ mod tests {
                     session: 9,
                     entry: 3,
                     option: None,
+                    thread: None,
                 }),
                 AgentRequest::Permission,
                 Some(5),
@@ -2205,6 +2292,7 @@ mod tests {
                     session: 9,
                     before: 1,
                     max_bytes: 0,
+                    thread: None,
                 }),
                 AgentRequest::Fetch,
                 Some(5),

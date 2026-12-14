@@ -2259,7 +2259,12 @@ impl Connection {
             ToClient::Welcome(_) | ToClient::ServerStatus(_) => {}
             // Only a protocol 4 core sends one, for an agent session: its
             // sink folds the events, and one it can't follow breaks it.
-            ToClient::Transcript(client::Transcript { session, events }) => {
+            // A subagent thread's events (`agents-air-background-work`) come
+            // only for a watch, which this client doesn't send yet.
+            ToClient::Transcript(client::Transcript { session, thread: Some(thread), .. }) => {
+                log::debug!("terminal server: a transcript for thread {thread} of session {session}, not watched here, dropped");
+            }
+            ToClient::Transcript(client::Transcript { session, thread: None, events }) => {
                 let Some(sink) = self.sink(session) else {
                     log::debug!("terminal server: a transcript for session {session}, not shown here, dropped");
                     return;
@@ -2348,7 +2353,12 @@ impl Connection {
                 let found = FoundFiles { query: found.query, paths: found.paths, partial: found.partial };
                 self.deliver(session, &sink, |sink| sink.files(req, found));
             }
-            ToClient::AgentPage(client::AgentPage { req, session, events, last }) => {
+            // As a thread's transcript: answering a watch or a thread's
+            // fetch, neither of which this client sends yet.
+            ToClient::AgentPage(client::AgentPage { session, thread: Some(thread), .. }) => {
+                log::debug!("terminal server: a page of thread {thread} of session {session}, asked for by no request here, dropped");
+            }
+            ToClient::AgentPage(client::AgentPage { req, session, thread: None, events, last }) => {
                 let waiting = {
                     let state = self.state.lock();
                     match state.requests.get(&req).map(|pending| &pending.waiting) {
@@ -2829,7 +2839,10 @@ impl Connection {
             | ToCore::AgentRewind(client::AgentRewind { req, .. })
             | ToCore::AgentFork(client::AgentFork { req, .. })
             | ToCore::AgentArchive(client::AgentArchive { req, .. })
-            | ToCore::AgentRename(client::AgentRename { req, .. }) => Some(*req),
+            | ToCore::AgentRename(client::AgentRename { req, .. })
+            | ToCore::AgentWatch(client::AgentWatch { req, .. })
+            | ToCore::AgentStopTask(client::AgentStopTask { req, .. })
+            | ToCore::AgentGoal(client::AgentGoal { req, .. }) => Some(*req),
             // No request id the link has to keep: no answer, or one the
             // management requests wait for themselves.
             ToCore::Hello(_)
@@ -3201,6 +3214,9 @@ fn session_of(message: &ToCore) -> Option<(SessionId, &'static str)> {
         | ToCore::AgentFork(_)
         | ToCore::AgentArchive(_)
         | ToCore::AgentRename(_)
+        | ToCore::AgentWatch(_)
+        | ToCore::AgentStopTask(_)
+        | ToCore::AgentGoal(_)
         | ToCore::Hello(_)
         | ToCore::Spawn(_)
         | ToCore::Attach(_)
@@ -3669,7 +3685,7 @@ impl Running {
         }
         let req = self.conn.req();
         state.requests.insert(req, Pending::queued(Waiting::Agent { req, session, sink, carry: Carry::Never }));
-        self.conn.send(ToCore::AgentFetch(client::AgentFetch { req, session, before, max_bytes }));
+        self.conn.send(ToCore::AgentFetch(client::AgentFetch { req, session, before, max_bytes, thread: None }));
         Ok(req)
     }
 
@@ -3699,7 +3715,7 @@ impl Running {
     /// cancelled with none (`AGENT_PERMISSION`).
     pub fn answer(&self, entry: u64, option: Option<String>) -> Result<RequestId, NotSent> {
         let session = self.id;
-        self.agent_request(|req| ToCore::AgentPermission(AgentPermission { req, session, entry, option }))
+        self.agent_request(|req| ToCore::AgentPermission(AgentPermission { req, session, entry, option, thread: None }))
     }
 
     /// Answers the question in entry `entry` with `reply`, its values or a
@@ -4023,6 +4039,7 @@ pub(super) mod fake {
                         clear: false,
                         usage: false,
                         manage: false,
+                        background: false,
                     };
                     far.send(ToClient::Welcome(welcome));
                     welcomed = true;
@@ -4675,12 +4692,13 @@ mod tests {
             ToCore::AgentFetch(fetch) => {
                 let frame = |n: u64, last| {
                     let events = vec![serde_json::json!({ "n": n })];
-                    ToClient::AgentPage(client::AgentPage { req: fetch.req, session: fetch.session, events, last })
+                    ToClient::AgentPage(client::AgentPage { req: fetch.req, session: fetch.session, thread: None, events, last })
                 };
                 // One for no fetch first, which nobody is told of.
                 out.send(ToClient::AgentPage(client::AgentPage {
                     req: 999,
                     session: fetch.session,
+                    thread: None,
                     events: Vec::new(),
                     last: None,
                 }));
@@ -4877,6 +4895,7 @@ mod tests {
             clear: false,
             usage: false,
             manage: false,
+            background: false,
         };
         assert_eq!(Negotiated::of(&welcome(true)), Negotiated { find_files: true, ..Negotiated::on(4) });
         assert_eq!(Negotiated::of(&welcome(false)), Negotiated::on(4));

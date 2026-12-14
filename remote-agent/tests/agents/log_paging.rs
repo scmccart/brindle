@@ -284,7 +284,7 @@ fn a_client_that_asks_without_reading_has_its_requests_left_unread_until_it_read
     // Their ids are past the support client's own.
     const FIRST: brindle_remote_protocol::RequestId = 1 << 40;
     let fetch = |req| {
-        let message = client::ToCore::AgentFetch(client::AgentFetch { req, session: id, before: u64::MAX, max_bytes: 1024 });
+        let message = client::ToCore::AgentFetch(client::AgentFetch { req, session: id, before: u64::MAX, max_bytes: 1024, thread: None });
         let mut bytes = Vec::new();
         message.encode().unwrap().write_to(&mut bytes).unwrap();
         bytes

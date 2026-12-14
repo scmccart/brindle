@@ -821,6 +821,7 @@ mod tests {
                 clear: false,
                 usage: false,
                 manage: false,
+                background: false,
             };
             ToClient::Welcome(welcome).encode().unwrap().write_to(&mut stream).unwrap();
             while let Ok(frame) = Frame::read_from(&mut stream) {
@@ -876,6 +877,7 @@ mod tests {
                 clear: false,
                 usage: false,
                 manage: false,
+                background: false,
             };
             send(&mut stream, ToClient::Welcome(welcome));
             while let Ok(frame) = Frame::read_from(&mut stream) {
@@ -1029,6 +1031,7 @@ mod tests {
                     clear: false,
                     usage: false,
                     manage: false,
+                    background: false,
                 };
                 send(stream, ToClient::Welcome(welcome));
             };
@@ -1740,11 +1743,11 @@ mod tests {
 
     fn transcript(stream: &mut Stream, events: &[Event]) {
         let events = events.iter().map(Event::to_value).collect();
-        send(stream, ToClient::Transcript(client::Transcript { session: AGENT, events }));
+        send(stream, ToClient::Transcript(client::Transcript { session: AGENT, thread: None, events }));
     }
 
     fn values(stream: &mut Stream, events: Vec<serde_json::Value>) {
-        send(stream, ToClient::Transcript(client::Transcript { session: AGENT, events }));
+        send(stream, ToClient::Transcript(client::Transcript { session: AGENT, thread: None, events }));
     }
 
     fn ok(stream: &mut Stream, req: RequestId) {
@@ -2463,7 +2466,7 @@ mod tests {
         };
         assert_eq!(shows(&mut agent.feed, "the answer", answered), [reply(answer)]);
         let sent = settled(&agent.connection, &agent.core);
-        let permission = client::AgentPermission { req: answer, session: AGENT, entry, option: Some("allow-once".into()) };
+        let permission = client::AgentPermission { req: answer, session: AGENT, entry, option: Some("allow-once".into()), thread: None };
         assert_eq!(sent.last(), Some(&ToCore::AgentPermission(permission)));
     }
 
@@ -2739,7 +2742,7 @@ mod tests {
                 assert_eq!((fetch.session, fetch.before, fetch.max_bytes), (AGENT, 3, 1024));
                 let frame = |events: Vec<Event>, last| {
                     let events = events.iter().map(Event::to_value).collect();
-                    ToClient::AgentPage(client::AgentPage { req: fetch.req, session: AGENT, events, last })
+                    ToClient::AgentPage(client::AgentPage { req: fetch.req, session: AGENT, thread: None, events, last })
                 };
                 send(stream, frame(vec![added(1, "one")], None));
                 send(stream, frame(vec![added(2, "two")], Some(client::PageEnd { more: false })));
