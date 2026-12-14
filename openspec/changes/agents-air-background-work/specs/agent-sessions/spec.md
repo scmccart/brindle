@@ -103,11 +103,30 @@ The server SHALL link a subagent to the tool call that started it, in its parent
 - **THEN** the subagent is unlinked
 
 ### Requirement: Subagent conversations are bounded
-A session SHALL hold at most 64 subagents; a later one's traffic SHALL be dropped and the main log SHALL say so once. A subagent's log SHALL be trimmed as the main log is, within 2 MiB. At most 8 subagent logs SHALL be kept: another subagent's log SHALL replace the log of the subagent that ended first, whose record SHALL then say its log is gone, and when every kept log's subagent still runs the new subagent SHALL keep its record with no log.
+A session SHALL hold at most 64 subagents; a later one's traffic SHALL be dropped and the main log SHALL say so once. At most 4 subagent logs SHALL be kept: another subagent's log SHALL replace the log of the subagent that ended first, whose record SHALL then say its log is gone, and when every kept log's subagent still runs the new subagent SHALL keep its record with no log. The kept logs SHALL survive a restart of the terminal server.
 
-#### Scenario: A ninth log
-- **WHEN** eight subagents have logs, the first of them has ended, and a ninth is announced
-- **THEN** the ninth has a log, and the first's record says its log is gone
+#### Scenario: A fifth log
+- **WHEN** four subagents have logs, the first of them has ended, and a fifth is announced
+- **THEN** the fifth has a log, and the first's record says its log is gone
+
+#### Scenario: Every kept subagent still runs
+- **WHEN** four subagents have logs and still run, and a fifth is announced
+- **THEN** the fifth has a record that says it has no log, and the four keep theirs
+
+#### Scenario: Kept across a restart
+- **WHEN** subagent `child-1` has a kept log and the terminal server restarts
+- **THEN** `child-1`'s record and its log's entries are still there
+
+### Requirement: A subagent's log is trimmed
+A subagent's log SHALL be trimmed as the main log is, within 640 KiB, its text entries holding at most 128 KiB each, streamed text past that continuing in a new entry. A log whose newest entry alone is too large for its trim SHALL be dropped, its record then saying its log is gone.
+
+#### Scenario: A long subagent conversation
+- **WHEN** subagent `child-1`'s log passes 640 KiB
+- **THEN** its oldest entries are dropped until it is within its trim mark, and its newest entry is kept
+
+#### Scenario: Long streamed text
+- **WHEN** subagent `child-1` streams 200 KiB of text in one message
+- **THEN** its log holds the text in two entries
 
 ### Requirement: A client watches one subagent conversation
 On protocol 4, when the server's welcome says it can, a client SHALL be able to watch one subagent conversation of an attached session at a time: the server SHALL answer with its newest page, then send its events, until a later watch replaces it, a watch of none ends it, or the connection ends. Its events SHALL go only to its watchers; the main log's, subagent records among them, to every attached client. A watch of a subagent not held, or whose log is gone, SHALL be refused.

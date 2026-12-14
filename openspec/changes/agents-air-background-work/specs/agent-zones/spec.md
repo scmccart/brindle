@@ -51,11 +51,18 @@ While a zone shows a subagent's conversation, the prompt input SHALL be hidden, 
 - **THEN** the request's options show in its place in the conversation, and choosing one answers it
 
 ### Requirement: A subagent's tool line
-A tool call the agent marks as a subagent's SHALL be drawn with the `bot` icon. While the subagent it started runs or waits, the line SHALL show the running state, whatever the call's own status, and say `waiting for approval` while it waits; once the subagent ends, the line SHALL show the call's own status, saying `failed` or `cancelled` when the subagent did. A press on a line linked to its subagent SHALL show the subagent's conversation; on one not linked, it SHALL open the tool call's sheet.
+A tool call a subagent is linked to, or that the agent marks as a subagent's, SHALL be drawn with the `bot` icon. While the subagent it started runs or waits, the line SHALL show the running state, whatever the call's own status, and say `waiting for approval` while it waits; once the subagent ends, the line SHALL show the call's own status, saying `failed` or `cancelled` when the subagent did.
 
 #### Scenario: A background subagent's line
 - **WHEN** the Agent call `call_1` started subagent `Explore`, its own status is completed, and `Explore` still runs
 - **THEN** `call_1`'s line shows the running state
+
+#### Scenario: A forked skill's line
+- **WHEN** the Skill call `call_2` is linked to the forked skill `tally`, which still runs
+- **THEN** `call_2`'s line has the `bot` icon and shows the running state
+
+### Requirement: A press on a subagent's line
+A press on a subagent's line linked to its subagent SHALL show the subagent's conversation; on one not linked, it SHALL open the tool call's sheet.
 
 #### Scenario: Opened from its line
 - **WHEN** the user presses `call_1`'s line, linked to `Explore`
@@ -64,6 +71,13 @@ A tool call the agent marks as a subagent's SHALL be drawn with the `bot` icon. 
 #### Scenario: Unlinked
 - **WHEN** the user presses a subagent's line that no subagent is linked to
 - **THEN** the tool call's sheet opens
+
+### Requirement: A subagent no call is linked to
+A subagent no call is linked to SHALL have no line in its parent's conversation, and SHALL be reached from the background-work menu and Next Subagent.
+
+#### Scenario: A subagent no call is linked to
+- **WHEN** subagent `Explore` runs and no call in the main conversation is linked to it
+- **THEN** the main conversation has no line for it, and the background-work menu lists it
 
 ### Requirement: The background-work menu
 While the session holds a subagent or a background task other than the agent's own turn, the breadcrumb's row SHALL end in a dropdown listing, under `Conversations`, the main conversation and each subagent in start order with its state, the shown one checked; under `Background tasks`, each task with its state and kind. Choosing a conversation SHALL show it; a task, open its sheet. Its button SHALL say what runs.
