@@ -998,6 +998,35 @@ mod tests {
         assert_eq!(zone.model.rewatch(), None);
     }
 
+    /// The dump describes what is drawn: while a subagent is shown the
+    /// prompt input isn't (decision 13), so neither is its `--- prompt`
+    /// line, while the predicted prompt's button, still drawn above the
+    /// trail, keeps its `--- suggestion` line; with main shown again both
+    /// come back.
+    #[test]
+    fn a_shown_subagents_dump_has_no_prompt_line() {
+        use super::super::harness::{DUMP_NOW, Zone, found, linux};
+        use crate::agent::transcript::Event;
+        let mut zone = Zone::ready();
+        zone.feed(&[
+            Event::Child { child: child(3, None, "Explore") },
+            Event::Suggested { text: Some("Run the tests".into()) },
+        ]);
+        let dump = |zone: &Zone| zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        let main = dump(&zone);
+        assert!(main.contains("--- prompt status=ready\n"), "{main}");
+        assert!(main.contains("--- suggestion \"Run the tests\"\n"), "{main}");
+
+        zone.model.show(Shown::Child(ThreadId(3)));
+        let shown = dump(&zone);
+        assert!(shown.contains("--- shown thread=3 name=\"Explore\"\n"), "{shown}");
+        assert!(!shown.contains("--- prompt "), "{shown}");
+        assert!(shown.contains("--- suggestion \"Run the tests\"\n"), "{shown}");
+
+        zone.model.show(Shown::Main);
+        assert!(dump(&zone).contains("--- prompt status=ready\n"));
+    }
+
     /// Task 5.1: the shown subagent whose log drops, or whose record goes,
     /// takes the zone back to main with the entity told to end the watch;
     /// a dropped log can't be chosen; a refused watch goes back too.

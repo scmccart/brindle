@@ -582,7 +582,27 @@ impl ChatModel {
             Earlier::Failed { count, why } => out.push_str(&format!(" earlier={count} fetch-error={:?}", why.as_ref())),
         }
         out.push('\n');
-        out.push_str(&self.draft_lines());
+        // The prompt input, its draft and its completion list aren't drawn
+        // while a subagent is shown (`agents-air-background-work`, decision
+        // 13), so their lines go too. The predicted prompt's button is
+        // still drawn, so its line stays.
+        if main {
+            out.push_str(&self.prompt_lines(offer));
+        }
+        // The predicted prompt, whole, while its button shows
+        // (`agents-air-extensions`, decision 8).
+        if let Some(suggestion) = self.suggestion() {
+            out.push_str(&format!("--- suggestion {suggestion:?}\n"));
+        }
+        if main && let Some(completion) = &self.completion {
+            out.push_str(&completion.lines());
+        }
+        out
+    }
+
+    /// The prompt input's lines: its draft's, then `--- prompt status=…`.
+    fn prompt_lines(&self, offer: &Offer) -> String {
+        let mut out = self.draft_lines();
         let status = self.prompt_status();
         out.push_str(&format!("--- prompt status={}", status.word()));
         if let PromptStatus::Sending { sent, total } = status {
@@ -600,14 +620,6 @@ impl ChatModel {
             out.push_str(&format!(" actions={}", words.join(",")));
         }
         out.push('\n');
-        // The predicted prompt, whole, while its button shows
-        // (`agents-air-extensions`, decision 8).
-        if let Some(suggestion) = self.suggestion() {
-            out.push_str(&format!("--- suggestion {suggestion:?}\n"));
-        }
-        if let Some(completion) = &self.completion {
-            out.push_str(&completion.lines());
-        }
         out
     }
 
