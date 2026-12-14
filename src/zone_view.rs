@@ -2771,6 +2771,7 @@ mod tests {
                 title: Some("Old".into()),
                 usage: None,
                 retitle,
+                fork: false,
                 details: Default::default(),
             },
         };

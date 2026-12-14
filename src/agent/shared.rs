@@ -238,6 +238,8 @@ impl AgentShared {
             | Event::Conversation { .. }
             | Event::Trimmed { .. }
             | Event::Cleared { .. }
+            | Event::Pointed { .. }
+            | Event::Rewound { .. }
             | Event::Commands { .. }
             | Event::Options { .. }
             | Event::Plan { .. }
@@ -269,6 +271,7 @@ impl AgentShared {
             | Event::Replied { id, .. }
             | Event::Revised { id, .. }
             | Event::Compacted { id, .. }
+            | Event::Pointed { id, .. }
                 if !held(id) => {}
             Event::Added { id, .. } => changes.added(*id),
             Event::Appended { id, .. } => changes.appended(*id, before.unwrap_or(0)),
@@ -281,6 +284,12 @@ impl AgentShared {
             // A revised failure and a compaction's new status redraw their
             // entry (`agents-air-extensions`, decisions 7 and 11).
             Event::Revised { id, .. } | Event::Compacted { id, .. } => changes.replaced(*id),
+            // A user message's point redraws it (`agents-air-session-management`,
+            // decision 3).
+            Event::Pointed { id, .. } => changes.replaced(*id),
+            // A rewind (decision 4) cuts entries the zone shows: it starts
+            // over from the transcript, as after a clear.
+            Event::Rewound { .. } => changes.reset = true,
             // The predicted prompt (decision 8).
             Event::Suggested { .. } => changes.suggestion_changed = true,
             Event::Queue { .. } => changes.slot_changed = true,

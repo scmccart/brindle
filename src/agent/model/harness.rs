@@ -140,7 +140,7 @@ pub(super) fn user(text: &str) -> Entry {
 /// A user message with attachments (OpenSpec change
 /// `agents-prompt-context`).
 pub(super) fn user_with(text: &str, attachments: Vec<crate::agent::transcript::Attachment>) -> Entry {
-    Entry::User { text: text.into(), attachments }
+    Entry::User { text: text.into(), attachments, point: None }
 }
 
 pub(super) fn agent(text: &str) -> Entry {
@@ -296,6 +296,7 @@ pub(super) fn conversation(continuation: crate::agent::transcript::Continuation)
         title: None,
         usage: None,
         retitle: false,
+        fork: false,
         details: Default::default(),
     }
 }

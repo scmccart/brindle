@@ -507,6 +507,7 @@ fn conversation(title: Option<&str>, continuation: Continuation) -> Event {
         title: title.map(str::to_string),
         usage: None,
         retitle: false,
+        fork: false,
         details: Default::default(),
     };
     Event::Conversation { conversation }
@@ -2975,7 +2976,7 @@ fn every_name_kind_is_recorded_where_the_dump_numbers_it() {
     };
     f.feed(0, &[
         ready(),
-        added(1, Entry::User { text: "hi".into(), attachments: vec![attached] }),
+        added(1, Entry::User { text: "hi".into(), attachments: vec![attached], point: None }),
         working(),
         added(2, Entry::Thought { text: "hmm".into() }),
         added(3, agent(source)),

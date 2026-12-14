@@ -363,6 +363,11 @@ fn shape(event: &Event) -> String {
         Event::Conversation { conversation } => format!("conversation {}", conversation.id),
         Event::Trimmed { dropped, .. } => format!("trimmed {dropped}"),
         Event::Cleared { through, listed } => format!("cleared {through}{}", if *listed { " listed" } else { "" }),
+        Event::Pointed { id, point } => match point {
+            Some(point) => format!("pointed {id} {} {}", point.cursor, point.uses.name()),
+            None => format!("pointed {id} none"),
+        },
+        Event::Rewound { from } => format!("rewound {from}"),
         Event::Window { from, earlier } => format!("window {from} {earlier}"),
         Event::Commands { commands } => format!(
             "commands {}",
@@ -597,6 +602,8 @@ fn kind(event: &Event) -> &'static str {
         Event::Revised { .. } => "revised",
         Event::Compacted { .. } => "compacted",
         Event::Suggested { .. } => "suggested",
+        Event::Pointed { .. } => "pointed",
+        Event::Rewound { .. } => "rewound",
     }
 }
 

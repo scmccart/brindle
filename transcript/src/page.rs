@@ -145,6 +145,8 @@ impl Transcript {
             | Event::Conversation { .. }
             | Event::Trimmed { .. }
             | Event::Cleared { .. }
+            | Event::Pointed { .. }
+            | Event::Rewound { .. }
             | Event::Commands { .. }
             | Event::Options { .. }
             | Event::Plan { .. }
@@ -354,12 +356,17 @@ impl serde::Serialize for ReplayRef<'_> {
 /// from its items, grouped by [`item_pieces`].
 fn replay_entry(id: EntryId, entry: &Entry, events: &mut Vec<Event>) {
     match entry {
-        Entry::User { text, attachments } => replay_text(
+        Entry::User {
+            text,
+            attachments,
+            point,
+        } => replay_text(
             id,
             text,
             |text| Entry::User {
                 text,
                 attachments: attachments.clone(),
+                point: point.clone(),
             },
             events,
         ),

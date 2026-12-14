@@ -463,6 +463,7 @@ impl Step<'_> {
                         title: None,
                         usage: None,
                         retitle: false,
+                        fork: false,
                         details: Box::default(),
                     },
                     log: Log::Kept,
@@ -794,6 +795,7 @@ impl Step<'_> {
                     title: None,
                     usage: None,
                     retitle: false,
+                    fork: false,
                     details: Box::default(),
                 },
                 log: Log::Fresh,
@@ -950,6 +952,7 @@ impl Step<'_> {
                         title: None,
                         usage: None,
                         retitle: false,
+                        fork: false,
                         details: Box::default(),
                     },
                     log,
@@ -1038,6 +1041,9 @@ impl Step<'_> {
                 title,
                 usage,
                 retitle: greeting.retitle,
+                // Whether the agent forks comes with `Initialized.forks`
+                // (`agents-air-session-management`, decision 2; task 3.5).
+                fork: false,
                 details,
             },
         });
@@ -1292,6 +1298,8 @@ mod tests {
             | Event::Conversation { .. }
             | Event::Trimmed { .. }
             | Event::Cleared { .. }
+            | Event::Pointed { .. }
+            | Event::Rewound { .. }
             | Event::Commands { .. }
             | Event::Options { .. }
             | Event::Plan { .. }

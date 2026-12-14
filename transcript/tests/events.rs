@@ -40,6 +40,7 @@ use brindle_transcript::{
     Choice, Field, FieldKind, Form, FormValue, OtherAnswer, QuestionOutcome, TextFormat,
 };
 use brindle_transcript::AgentTurn;
+use brindle_transcript::{Point, PointUse};
 use serde_json::{Map, Value, json};
 
 /// A JSON object's map, for a conversation's details.
@@ -71,7 +72,8 @@ macro_rules! forms {
 forms!(event_form, EVENT_FORMS, Event, "Event::":
     Added, Appended, ToolChanged, ToolItems, ToolOutput, Answered, Queue, Turn, Agent,
     Conversation, Trimmed, Window, Commands, Options, Plan, PlanAppended, PlanRemoved, Cited, Revised,
-    Compacted, Suggested, Cleared, Replied, AgentTurn);
+    Compacted, Suggested, Cleared, Replied, AgentTurn, Pointed, Rewound);
+forms!(point_use_form, POINT_USE_FORMS, PointUse, "PointUse::": Fork, Rewind, ForkAndRewind);
 forms!(agent_turn_form, AGENT_TURN_FORMS, AgentTurn, "AgentTurn::": Idle, Running, Stopping);
 forms!(field_kind_form, FIELD_KIND_FORMS, FieldKind, "FieldKind::":
     Text, Number, Integer, Boolean, Single, Multi);
@@ -181,6 +183,7 @@ fn expected_forms() -> Vec<&'static str> {
         TEXT_FORMAT_FORMS,
         FORM_VALUE_FORMS,
         QUESTION_OUTCOME_FORMS,
+        POINT_USE_FORMS,
     ]
     .concat()
 }
@@ -277,7 +280,10 @@ fn entry_forms(entry: &Entry, forms: &mut Vec<&'static str>) {
             forms.push(notice_level_form(level));
             forms.push(notice_weight_form(weight));
         }
-        Entry::User { attachments, .. } => forms.extend(attachments.iter().flat_map(attachment_forms)),
+        Entry::User { attachments, point, .. } => {
+            forms.extend(attachments.iter().flat_map(attachment_forms));
+            forms.extend(point.iter().map(|point| point_use_form(&point.uses)));
+        }
         Entry::Agent { phase, .. } => forms.extend(phase.iter().map(message_phase_form)),
         Entry::Thought { .. } | Entry::Relayed { .. } => {}
     }
@@ -302,6 +308,7 @@ fn forms(event: &Event) -> Vec<&'static str> {
         }
         Event::ToolOutput { exit, .. } => forms.extend(exit.iter().map(exit_form)),
         Event::Answered { outcome, .. } => forms.push(outcome_form(outcome)),
+        Event::Pointed { point, .. } => forms.extend(point.iter().map(|point| point_use_form(&point.uses))),
         Event::Replied { outcome, .. } => question_outcome_forms(outcome, &mut forms),
         Event::Queue { slot } => {
             forms.push(slot_form(slot));
@@ -353,6 +360,7 @@ fn forms(event: &Event) -> Vec<&'static str> {
         Event::Appended { .. }
         | Event::Trimmed { .. }
         | Event::Cleared { .. }
+        | Event::Rewound { .. }
         | Event::Window { .. }
         | Event::Commands { .. }
         | Event::PlanAppended { .. }
@@ -748,6 +756,7 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                 Entry::User {
                     text: "why does this fail?".into(),
                     attachments: attachments(),
+                    point: None,
                 },
             ),
         ),
@@ -779,6 +788,7 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                 Entry::User {
                     text: "what is wrong here?".into(),
                     attachments: images(),
+                    point: None,
                 },
             ),
         ),
@@ -1530,6 +1540,55 @@ fn fixtures() -> Vec<(&'static str, Event)> {
         // Added by `agents-clear-rename`, within protocol 4 before it
         // shipped (its design decision 2).
         ("cleared", Event::Cleared { through: id(12), listed: false }),
+        // Added by `agents-air-session-management`, within protocol 4
+        // before it shipped (its design decision 13): a user entry's point,
+        // a point changed and cleared, a rewind, and a conversation whose
+        // agent forks.
+        (
+            "added-user-point",
+            added(
+                3,
+                Entry::User {
+                    text: "Say two".into(),
+                    attachments: Vec::new(),
+                    point: Some(Point {
+                        cursor: "before:9a4c5158-d871-46ce-925f-03446949d9b0".into(),
+                        uses: PointUse::ForkAndRewind,
+                    }),
+                },
+            ),
+        ),
+        (
+            "pointed",
+            Event::Pointed {
+                id: id(3),
+                point: Some(Point {
+                    cursor: "before:01a26784-5d8f-7492-bda6-854abfda3ac9".into(),
+                    uses: PointUse::Fork,
+                }),
+            },
+        ),
+        (
+            "pointed-rewind",
+            Event::Pointed {
+                id: id(3),
+                point: Some(Point {
+                    cursor: "c2".into(),
+                    uses: PointUse::Rewind,
+                }),
+            },
+        ),
+        ("pointed-none", Event::Pointed { id: id(3), point: None }),
+        ("rewound", Event::Rewound { from: id(3) }),
+        (
+            "conversation-fork",
+            Event::Conversation {
+                conversation: Conversation {
+                    fork: true,
+                    ..conversation_of("sess-8", Continuation::ResumeAndLoad)
+                },
+            },
+        ),
         // The optional fields (decisions 4, 6 and 9).
         (
             "added-permission-description",
@@ -1953,6 +2012,7 @@ fn conversation_of(id: &str, continuation: Continuation) -> Conversation {
         title: None,
         usage: None,
         retitle: false,
+        fork: false,
         details: Default::default(),
     }
 }

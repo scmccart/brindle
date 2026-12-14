@@ -1626,6 +1626,7 @@ mod tests {
             title: None,
             usage: None,
             retitle,
+            fork: false,
             details: Box::default(),
         }
     }

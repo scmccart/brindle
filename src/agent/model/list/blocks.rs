@@ -460,9 +460,9 @@ pub(super) fn user_blocks(id: EntryId, text: &str, part: usize, from: usize) -> 
 pub(in crate::agent::model) fn blocks_of(id: EntryId, entry: &Entry, rendered: &[Part], thought_open: bool, draw: ToolDraw) -> Vec<Block> {
     let one = |body| vec![Block { entry: id, part: 0, start: 0, last: true, body, inset: Inset::None }];
     match entry {
-        Entry::User { text, attachments } if attachments.is_empty() => user_blocks(id, text, 0, 0),
+        Entry::User { text, attachments, .. } if attachments.is_empty() => user_blocks(id, text, 0, 0),
         // The bubble ends with its last attachment.
-        Entry::User { text, attachments } => {
+        Entry::User { text, attachments, .. } => {
             let mut blocks = user_blocks(id, text, 0, 0);
             let text_end = text.len();
             for block in &mut blocks {

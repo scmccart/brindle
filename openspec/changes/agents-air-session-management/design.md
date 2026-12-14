@@ -111,10 +111,12 @@ Brindle keeps a cursor only when it sits right before a user message. That is th
 pub struct Point { pub cursor: String, pub uses: PointUse }   // cursor ≤ FIELD_LIMIT, no control characters
 pub enum PointUse { Fork, Rewind, ForkAndRewind }              // a cursor allowing neither is no point
 Entry::User { text, attachments, point: Option<Point> }        // omitted when None
-Event::Pointed { entry: EntryId, point: Option<Point> }        // `{"kind":"pointed","entry":N,"point":{…}}`
+Event::Pointed { id: EntryId, point: Option<Point> }           // `{"event":"pointed","id":N,"point":{…}}`
 ```
 
 `PointUse` rules out a point that allows nothing. A capabilities update that clears both removes the point (`Pointed { point: None }`).
+
+*Chosen in implementation:* `Pointed` names its entry `id`, as every other event that changes one entry does (`appended`, `cited`, `revised`), and is tagged `event` like them. A `Pointed` for an entry that isn't a user message is a fold error (`NotAUserMessage`), one for an entry the log doesn't hold is `UnknownEntry`, and either changes nothing. A replay carries a point in its user entry's `added`, so it has no `pointed`.
 
 **Anchors.** The reducer keeps `anchors`, the ACP entity ids of the log's entries (`messageId` of user, agent and thought entries, read by hand from each chunk's raw JSON; a tool call's `call`; a compaction's `compaction`), as a bounded map from id to `EntryId`. It is trimmed with the log and checkpointed with the reducer state. It isn't in the transcript, since no client reads it. A chunk run keeps its first chunk's `messageId`; a later chunk with another id in the same run maps that id to the same entry.
 
@@ -163,6 +165,7 @@ enum RewindRefusal { Busy, BackgroundWork, BeforeCompaction, ProviderRefused, Pe
 `Other` keeps an unknown reason, at most `FIELD_LIMIT` long, so a newer adapter's reason is still shown. An answer that is neither shape reads as `Refused(Other { reason: "the agent's answer couldn't be read" })`, never as a rewind.
 
 - **`Rewound`** → `Event::Rewound { from: entry }`, then a notice entry: "Rewound the conversation. Files the removed turns changed weren't changed back." Folding `Rewound` drops `from` and every later entry, their points, and the anchors and cursors that name them. It keeps the plans (both adapters keep the task list), the conversation, its options and commands, and the usage (the agent's next `usage_update` corrects it). A page never reaches past the cut. A replay after it has no `rewound`, because the kept log is already cut.
+  - *Fold details (chosen in implementation).* The next entry takes `from`'s id, so a replay rebuilds the cut log with no mark of the cut. A `Rewound` from at or past the next id, or from before the log's first kept entry (cleared or trimmed), is a fold error that changes nothing. On a paged copy, a cut below the window moves the window to `from` with fewer entries left to fetch, and drops it when none are left. The predicted prompt is cleared too, since it predicted a turn the cut removed. On the client, `Rewound` resets the zone, as `Cleared` does, and `Pointed` redraws its entry.
 - **`Refused(r)`** → nothing is cut, and the refusal is answered on the client's request as `ERROR` with its words:
 
   | Refusal | Words |

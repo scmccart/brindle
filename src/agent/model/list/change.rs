@@ -683,7 +683,7 @@ impl ChatList {
         let (range, fresh) = match entry {
             // A grown user message's earlier parts don't change: only its
             // last and new ones are drawn again.
-            Entry::User { text, attachments } if mark == Mark::Grown && !range.is_empty() && attachments.is_empty() => {
+            Entry::User { text, attachments, .. } if mark == Mark::Grown && !range.is_empty() && attachments.is_empty() => {
                 let last = &self.blocks[range.end - 1];
                 (range.end - 1..range.end, super::blocks::user_blocks(id, text, last.part, last.start))
             }

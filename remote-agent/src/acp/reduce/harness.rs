@@ -292,6 +292,9 @@ pub(super) fn shape(events: &[Event]) -> Vec<String> {
             Event::Conversation { .. } => "conversation".into(),
             Event::Trimmed { .. } => "trimmed".into(),
             Event::Cleared { .. } => "cleared".into(),
+            Event::Pointed { point: Some(_), .. } => "pointed".into(),
+            Event::Pointed { point: None, .. } => "point cleared".into(),
+            Event::Rewound { .. } => "rewound".into(),
             Event::Window { .. } => "window".into(),
             Event::Commands { commands } => format!("commands {}", commands.len()),
             Event::Options { options } => format!("options {}", options.len()),
@@ -434,6 +437,7 @@ pub(super) fn conversation_s1(continuation: Continuation) -> Conversation {
         title: None,
         usage: None,
         retitle: false,
+        fork: false,
         details: Default::default(),
     }
 }

@@ -1217,6 +1217,8 @@ mod tests {
                 | Event::Conversation { .. }
                 | Event::Trimmed { .. }
                 | Event::Cleared { .. }
+                | Event::Pointed { .. }
+                | Event::Rewound { .. }
                 | Event::Commands { .. }
                 | Event::Options { .. }
                 | Event::Plan { .. }

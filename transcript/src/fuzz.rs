@@ -306,10 +306,14 @@ fn entry(rng: &mut XorShift) -> Entry {
             error: rng.chance(3).then(|| short_text(rng)),
             summary: text(rng),
         },
-        0 => Entry::User {
-            text: text(rng),
-            attachments: attachments(rng),
-        },
+        0 => {
+            let text = text(rng);
+            let attachments = attachments(rng);
+            // From what was drawn, so the generator's stream stays as it was
+            // (`agents-air-session-management`).
+            let point = point_of(text.len());
+            Entry::User { text, attachments, point }
+        }
         1 => {
             let text = text(rng);
             let citations = (0..rng.below(3)).map(|_| citation(rng, &text)).collect();
@@ -591,8 +595,11 @@ const CONTINUATIONS: [Continuation; 4] = [
 ];
 
 fn conversation(rng: &mut XorShift) -> Conversation {
+    let id = text(rng);
+    // From what was drawn, so the generator's stream stays as it was.
+    let fork = id.len() % 2 == 0;
     Conversation {
-        id: text(rng),
+        id,
         cwd: text(rng),
         continuation: CONTINUATIONS[rng.below(CONTINUATIONS.len())],
         title: rng.chance(2).then(|| text(rng)),
@@ -601,8 +608,24 @@ fn conversation(rng: &mut XorShift) -> Conversation {
             size: if rng.chance(8) { 0 } else { rng.below(1 << 21) as u64 },
         }),
         retitle: rng.chance(2),
+        fork,
         details: Box::new(details(rng)),
     }
+}
+
+/// A user entry's point, or none, chosen by `seed` (a length already
+/// drawn) rather than by a draw.
+fn point_of(seed: usize) -> Option<Point> {
+    let uses = match seed % 4 {
+        0 => return None,
+        1 => PointUse::Fork,
+        2 => PointUse::Rewind,
+        _ => PointUse::ForkAndRewind,
+    };
+    Some(Point {
+        cursor: format!("before:{seed}"),
+        uses,
+    })
 }
 
 /// A conversation's details, each part present or not, its raw maps with
@@ -802,7 +825,12 @@ fn suggested(rng: &mut XorShift) -> Event {
 /// Any event, with ids near the log's, valid or not.
 fn event(rng: &mut XorShift, near: u64) -> Event {
     let id = EntryId(near.saturating_sub(3) + rng.below(6) as u64);
-    match rng.below(25) {
+    match rng.below(27) {
+        25 => Event::Pointed {
+            id,
+            point: point_of(rng.below(8)),
+        },
+        26 => Event::Rewound { from: id },
         23 => Event::AgentTurn { state: agent_turn(rng) },
         22 => Event::Replied {
             id,
@@ -1070,6 +1098,12 @@ const WORDS: &[&str] = &[
     "agent",
     "trimmed",
     "cleared",
+    "pointed",
+    "rewound",
+    "point",
+    "cursor",
+    "uses",
+    "fork_and_rewind",
     "id",
     "entry",
     "text",
@@ -1588,6 +1622,104 @@ fn live_events_after_a_page_keep_the_copy_equal_to_the_servers_suffix() {
         fetch_to_start(&mut rng, &log, &mut copy);
         assert_eq!(copy, log);
     }
+}
+
+/// A rewind from one of the log's kept entries, as the server makes it
+/// (`agents-air-session-management`, decision 4), applied to it.
+fn rewind_of(rng: &mut XorShift, log: &mut Transcript) -> Option<Event> {
+    let ids: Vec<EntryId> = log.entries().map(|(id, _)| id).collect();
+    let from = *ids.get(rng.below(ids.len()))?;
+    let event = Event::Rewound { from };
+    assert_eq!(log.apply(&event), Ok(()));
+    Some(event)
+}
+
+/// A point set on or cleared from one of the log's user entries
+/// (decision 3), applied to it.
+fn pointed_of(rng: &mut XorShift, log: &mut Transcript) -> Option<Event> {
+    let users: Vec<EntryId> = log
+        .entries()
+        .filter(|(_, entry)| matches!(entry, Entry::User { .. }))
+        .map(|(id, _)| id)
+        .collect();
+    let id = *users.get(rng.below(users.len()))?;
+    let event = Event::Pointed {
+        id,
+        point: point_of(rng.below(8)),
+    };
+    assert_eq!(log.apply(&event), Ok(()));
+    Some(event)
+}
+
+/// `agents-air-session-management`, task 1.1: points and rewinds live
+/// after a page keep the copy equal to the server's suffix, a rewind
+/// below the window moving the window to the cut, and a fetch after them
+/// gives the whole log; the log rebuilds from its replay, which holds
+/// neither event.
+#[test]
+fn live_points_and_rewinds_after_a_page_keep_the_copy_equal_to_the_servers_suffix() {
+    let mut rng = XorShift::new(0x7e57_0a15);
+    let (mut rewinds, mut below, mut points) = (0usize, 0usize, 0usize);
+    for _ in 0..LOGS {
+        let mut log = random_transcript(&mut rng);
+        let budget = budgets(&mut rng, &log)[rng.below(2)];
+        let mut copy = folded(&log.page(budget));
+        for _ in 0..rng.below(12) {
+            let event = match rng.below(4) {
+                0 => rewind_of(&mut rng, &mut log),
+                1 => pointed_of(&mut rng, &mut log),
+                _ => step(&mut rng, &mut log),
+            };
+            let Some(event) = event else {
+                continue;
+            };
+            let window = copy.window();
+            assert_eq!(copy.apply(&event), Ok(()), "{event:?}");
+            match &event {
+                Event::Rewound { from } => {
+                    rewinds += 1;
+                    below += usize::from(window.is_some_and(|window| *from < window.from));
+                    assert_eq!(copy.next_id(), *from);
+                    assert_eq!(log.next_id(), *from);
+                }
+                Event::Pointed { .. } => points += 1,
+                Event::Added { .. }
+                | Event::Appended { .. }
+                | Event::Cited { .. }
+                | Event::ToolChanged { .. }
+                | Event::ToolItems { .. }
+                | Event::ToolOutput { .. }
+                | Event::Answered { .. }
+                | Event::Replied { .. }
+                | Event::Queue { .. }
+                | Event::Turn { .. }
+                | Event::AgentTurn { .. }
+                | Event::Agent { .. }
+                | Event::Conversation { .. }
+                | Event::Trimmed { .. }
+                | Event::Cleared { .. }
+                | Event::Window { .. }
+                | Event::Commands { .. }
+                | Event::Options { .. }
+                | Event::Plan { .. }
+                | Event::PlanAppended { .. }
+                | Event::PlanRemoved { .. }
+                | Event::Revised { .. }
+                | Event::Compacted { .. }
+                | Event::Suggested { .. } => {}
+            }
+            assert_eq!(copy, log.suffix(held_from(&copy)), "{event:?}");
+        }
+        let replay = log.replay();
+        assert!(
+            !replay.iter().any(|event| matches!(event, Event::Pointed { .. } | Event::Rewound { .. })),
+            "a replay carries points in its entries and needs no cut"
+        );
+        assert_eq!(folded(&replay), log);
+        fetch_to_start(&mut rng, &log, &mut copy);
+        assert_eq!(copy, log);
+    }
+    assert!(rewinds > 300 && below > 20 && points > 100, "{rewinds} {below} {points}");
 }
 
 #[test]

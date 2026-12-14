@@ -1428,6 +1428,9 @@ fn restore_start(phase: &Map<String, Value>) -> Result<Start, Unreadable> {
         title: None,
         usage: None,
         retitle: false,
+        // Whether the agent forks is the next greeting's too
+        // (`agents-air-session-management`).
+        fork: false,
         details: Box::default(),
     };
     let log = restore_log_kind(text(start, "log")?)?;
@@ -1656,6 +1659,7 @@ mod tests {
                 title: None,
                 usage: None,
                 retitle: false,
+                fork: false,
                 details: Box::default(),
             },
             log,

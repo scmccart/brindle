@@ -36,9 +36,13 @@
 //!   [`MessagePhase`] `phase` on an [`Entry::Agent`], the optional
 //!   [`SetsOption`] `sets` on a command, and [`Event::PlanAppended`];
 //!   `agents-usage-codex`, its design decision 6: the optional
-//!   `files` map in a conversation's [`SessionDetails`]; the latest,
+//!   `files` map in a conversation's [`SessionDetails`];
 //!   `agents-form-elicitation`, its design decision 7: [`Entry::Question`]
-//!   and [`Event::Replied`], and, its decision 14, [`Event::AgentTurn`]).
+//!   and [`Event::Replied`], and, its decision 14, [`Event::AgentTurn`];
+//!   the latest, `agents-air-session-management`, its design decision 13:
+//!   the optional [`Point`] `point` on an [`Entry::User`], the optional
+//!   `fork` on a [`Conversation`], and [`Event::Pointed`] and
+//!   [`Event::Rewound`]).
 //!   Once shipped, an event may only gain
 //!   optional fields, defaulted and omitted when unset;
 //!   [`Event::from_value`] ignores fields it doesn't know, and an unknown
@@ -84,6 +88,7 @@ pub use event::{
     FailureCategory, ModeKind, Severity, SkillMark, ToolHint,
     MessagePhase, SetsOption,
     Choice, Field, FieldKind, Form, FormValue, OtherAnswer, QuestionOutcome, TextFormat,
+    Point, PointUse,
 };pub use fold::{Activity, FoldError, chunks, escaped_len};
 pub use output::{Output, OutputText};
 pub use page::{Fetched, PAGE_BYTES, ReplayRef, Window};

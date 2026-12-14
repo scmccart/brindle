@@ -819,8 +819,8 @@ impl ChatModel {
 
     pub(super) fn entry_line(&self, id: EntryId, entry: &Entry) -> String {
         match entry {
-            Entry::User { text, attachments } if attachments.is_empty() => format!("user {text:?}"),
-            Entry::User { text, attachments } => format!("user attachments={} {text:?}", attachments.len()),
+            Entry::User { text, attachments, .. } if attachments.is_empty() => format!("user {text:?}"),
+            Entry::User { text, attachments, .. } => format!("user attachments={} {text:?}", attachments.len()),
             // Its phase, and for a commentary step whether its sheet shows
             // (`agents-air-codex`); an unphased message as before.
             Entry::Agent { text, phase, .. } => {

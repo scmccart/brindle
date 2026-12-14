@@ -279,11 +279,15 @@ impl MessagePhase {
 pub enum Entry {
     /// A prompt the user sent, with its attachments in the order they were
     /// added (left out when there are none, so a prompt without them
-    /// encodes as before attachments existed).
+    /// encodes as before attachments existed), and the agent's point
+    /// before it, while it has one (OpenSpec change
+    /// `agents-air-session-management`, decision 3; left out when unset).
     User {
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<Attachment>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        point: Option<Point>,
     },
     /// What the agent said, with the links it cited in it (OpenSpec
     /// change `agents-ui-reference-gaps`, decision 3), in the order they
@@ -508,12 +512,86 @@ pub enum ToolHint {
     },
 }
 
+/// A place in the conversation, right before a user message, that the
+/// agent can rewind to or fork from: the agent's session cursor placed
+/// there (OpenSpec change `agents-air-session-management`, decision 3).
+/// The producer keeps `cursor` non-empty, within its bound and free of
+/// control characters.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Point {
+    /// The agent's id for the cursor, sent back as is.
+    pub cursor: String,
+    pub uses: PointUse,
+}
+
+/// What a [`Point`] allows. A cursor that allows neither is no point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PointUse {
+    Fork,
+    Rewind,
+    ForkAndRewind,
+}
+
+impl PointUse {
+    /// The use that allows what the flags say; `None` when they allow
+    /// nothing.
+    pub fn of(fork: bool, rewind: bool) -> Option<Self> {
+        match (fork, rewind) {
+            (true, true) => Some(Self::ForkAndRewind),
+            (true, false) => Some(Self::Fork),
+            (false, true) => Some(Self::Rewind),
+            (false, false) => None,
+        }
+    }
+
+    pub fn forks(self) -> bool {
+        match self {
+            Self::Fork | Self::ForkAndRewind => true,
+            Self::Rewind => false,
+        }
+    }
+
+    pub fn rewinds(self) -> bool {
+        match self {
+            Self::Rewind | Self::ForkAndRewind => true,
+            Self::Fork => false,
+        }
+    }
+
+    /// Its name, as the encoding writes it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Fork => "fork",
+            Self::Rewind => "rewind",
+            Self::ForkAndRewind => "fork_and_rewind",
+        }
+    }
+}
+
 impl Entry {
-    /// A user entry with no attachments.
+    /// A user entry with no attachments and no point.
     pub fn user(text: impl Into<String>) -> Self {
         Self::User {
             text: text.into(),
             attachments: Vec::new(),
+            point: None,
+        }
+    }
+
+    /// A user entry's point; none for any other kind.
+    pub fn point(&self) -> Option<&Point> {
+        match self {
+            Self::User { point, .. } => point.as_ref(),
+            Self::Agent { .. }
+            | Self::Thought { .. }
+            | Self::Relayed { .. }
+            | Self::Tool { .. }
+            | Self::Permission { .. }
+            | Self::Question { .. }
+            | Self::Notice { .. }
+            | Self::Failure(_)
+            | Self::Compaction { .. } => None,
         }
     }
 
@@ -1731,6 +1809,11 @@ pub struct Conversation {
     /// 8). Left out when false.
     #[serde(default, skip_serializing_if = "is_false")]
     pub retitle: bool,
+    /// Whether the agent forks conversations (`initialize`'s
+    /// `sessionCapabilities.fork`, ACP's `session/fork`; OpenSpec change
+    /// `agents-air-session-management`, decision 2). Left out when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub fork: bool,
     /// Everything else the agent said of the session in its
     /// `session_info_update`s and `usage_update`s (OpenSpec change
     /// `agents-session-info`, decision 14). Left out when empty. Boxed, so
@@ -2185,6 +2268,23 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "is_false")]
         listed: bool,
     },
+    /// The user entry `id`'s point is now `point`, or it has none (OpenSpec
+    /// change `agents-air-session-management`, decision 3; `point` left out
+    /// when there is none). Only ever live: a replay and a page carry the
+    /// point in the entry's `Added`. The fold refuses it for an entry that
+    /// isn't a user message.
+    Pointed {
+        id: EntryId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        point: Option<Point>,
+    },
+    /// The agent rewound the conversation to before entry `from` (decision
+    /// 4): `from` and every later entry go, with their points, and the
+    /// next entry takes `from`'s id. The conversation, options, commands,
+    /// plans and usage stay; the predicted prompt goes, since it followed
+    /// what was cut. Only ever live: a replay of the cut log needs no
+    /// mark, since its next id follows its last entry.
+    Rewound { from: EntryId },
     /// Only in a page ([`Transcript::page`]), after any `Trimmed` and
     /// before the first `Added`, never live: the entries from `from` on
     /// follow, and `earlier` kept entries before `from` exist on the server
@@ -2276,6 +2376,8 @@ impl Event {
             Self::Conversation { .. } => "conversation",
             Self::Trimmed { .. } => "trimmed",
             Self::Cleared { .. } => "cleared",
+            Self::Pointed { .. } => "pointed",
+            Self::Rewound { .. } => "rewound",
             Self::Window { .. } => "window",
             Self::Commands { .. } => "commands",
             Self::Options { .. } => "options",
@@ -2426,6 +2528,7 @@ mod tests {
                 entry: Entry::User {
                     text: "what is wrong here?".into(),
                     attachments: vec![image.clone()],
+                    point: None,
                 },
             };
             let value = event.to_value();
@@ -2453,6 +2556,7 @@ mod tests {
                     kind: ImageType::Png,
                     bytes: 1,
                 }],
+                point: None,
             },
         }
         .to_value();
@@ -2543,6 +2647,7 @@ mod tests {
                 entry: Entry::User {
                     text: "why?".into(),
                     attachments: attachments.clone(),
+                    point: None,
                 },
             },
             Event::Queue {

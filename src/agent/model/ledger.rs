@@ -138,7 +138,7 @@ pub fn taken(prompt: &PromptSent, entries: &[(EntryId, Entry)], window: Option<W
     };
     let logged = entries.iter().any(|(id, entry)| {
         prompt.after.is_none_or(|after| *id > after)
-            && matches!(entry, Entry::User { text, attachments } if *text == kept && same_attachments(&prompt.attachments, attachments))
+            && matches!(entry, Entry::User { text, attachments, .. } if *text == kept && same_attachments(&prompt.attachments, attachments))
     });
     if queued || logged {
         return Taken::Yes;

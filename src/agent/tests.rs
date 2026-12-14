@@ -112,6 +112,7 @@ fn rename_goes_by_the_title_or_the_agents_command() {
         title: Some("Old".into()),
         usage: None,
         retitle: true,
+        fork: false,
         details: Default::default(),
     };
     zone.feed(&[Event::Conversation { conversation: titled.clone() }, ready()]);
@@ -476,6 +477,7 @@ fn conversation(continuation: Continuation) -> Event {
         title: None,
         usage: None,
         retitle: false,
+        fork: false,
         details: Default::default(),
     };
     Event::Conversation { conversation }

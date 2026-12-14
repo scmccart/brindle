@@ -569,7 +569,8 @@ mod tests {
             agent.entries(),
             [Entry::User {
                 text: "why?".into(),
-                attachments: vec![small, link("~/a.rs")]
+                attachments: vec![small, link("~/a.rs")],
+                point: None,
             }]
         );
     }
@@ -669,7 +670,8 @@ mod tests {
             agent.entries(),
             [Entry::User {
                 text: "what is this?".into(),
-                attachments: vec![shot.clone()]
+                attachments: vec![shot.clone()],
+                point: None,
             }]
         );
         let mut agent = embeds();

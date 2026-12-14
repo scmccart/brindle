@@ -225,6 +225,7 @@ impl Agent {
             title: None,
             usage: None,
             retitle: false,
+            fork: false,
             details: Default::default(),
         };
         Self::with(Acp::Running(Box::new(AgentSession::continuing(

@@ -171,7 +171,7 @@ impl Step<'_> {
     /// the agent is ready, no turn runs and the slot is empty.
     pub(super) fn retry(&mut self, entry: EntryId) -> Result<(), Refused> {
         let (text, attachments) = match self.s.transcript.entry(entry) {
-            Some(Entry::User { text, attachments }) => (text.clone(), attachments.clone()),
+            Some(Entry::User { text, attachments, .. }) => (text.clone(), attachments.clone()),
             Some(
                 Entry::Agent { .. }
                 | Entry::Thought { .. }

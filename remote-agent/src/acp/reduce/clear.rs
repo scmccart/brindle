@@ -230,6 +230,7 @@ impl Step<'_> {
                 title: None,
                 usage: None,
                 retitle: greeting.retitle,
+                fork: false,
                 details: Box::default(),
             },
         });

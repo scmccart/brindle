@@ -353,6 +353,7 @@ mod tests {
             title: None,
             usage: None,
             retitle: false,
+            fork: false,
             details: Default::default(),
         }
     }

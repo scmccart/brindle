@@ -1239,6 +1239,7 @@ impl Step<'_> {
             RunKind::User => Entry::User {
                 text: first,
                 attachments,
+                point: None,
             },
             RunKind::Agent => Entry::agent_in(first, phase),
             RunKind::Thought => Entry::Thought { text: first },
@@ -1889,6 +1890,8 @@ impl Step<'_> {
             | Event::Agent { .. }
             | Event::Conversation { .. }
             | Event::Cleared { .. }
+            | Event::Pointed { .. }
+            | Event::Rewound { .. }
             | Event::Commands { .. }
             | Event::Options { .. }
             | Event::Plan { .. }
@@ -1987,8 +1990,10 @@ fn oversized(event: &Event, len: usize, limit: usize) -> String {
         | Event::Answered { id, .. }
         | Event::Replied { id, .. }
         | Event::Revised { id, .. }
-        | Event::Compacted { id, .. } => Some((*id, None)),
+        | Event::Compacted { id, .. }
+        | Event::Pointed { id, .. } => Some((*id, None)),
         Event::Suggested { .. }
+        | Event::Rewound { .. }
         | Event::Queue { .. }
         | Event::Turn { .. }
         | Event::AgentTurn { .. }
