@@ -4,7 +4,7 @@
 **Coordinates with:** `agents-acp-v2`, whose open question 3 holds the user's note on subagents. ACP v2 covers subagents, background work and plan files itself, and the AIR doc says its v2 core leaves these extensions to v2.
 **Next:** nothing depends on it.
 
-**Status: designed (2026-12-11), ready to apply.** Split from the user's request to implement claude-agent-acp's AIR extensions (2026-12-06). The user's decisions on subagents (below) are binding; the rest was decided as recommended while the user was away, listed in design.md's "Open questions for the user". Gaps G25 and G26 wait for the user's answer and aren't built before it. Tasks that need real traffic wait for the capture requests (design.md, B1–B13).
+**Status: designed (2026-12-11), ready to apply.** Split from the user's request to implement claude-agent-acp's AIR extensions (2026-12-06). The user's decisions on subagents (below) are binding; the rest was decided as recommended while the user was away, listed in design.md's "Open questions for the user". The user answered them on 2026-12-13: G25 and G26 approved (the goal's line without iterations or a last reason), no Stop All Background Work, the file-change report deferred. The captures B1–B13 (2026-12-11) are committed and folded into design.md (2026-12-14); open question 7, raised by them, waits for an answer.
 **Coordinates with (unmerged):** `agents-air-session-management` (client messages 70–73, core 48, gap G24) and `agents-air-codex` (the AIR declaration constant, `/goal`'s state). This change takes client messages 74–76 and gaps G25–G26; whichever lands later renumbers.
 
 ## Why
@@ -43,7 +43,7 @@ Declaring AIR already changes two things this change owns, listed in `agents-air
 
 - **Which to take from AIR now.** Async tasks, native subagent sessions, background subagents and the goal. Not the plan file: the path every client already gets in ExitPlanMode's input fills the approved plan's file (design decision 11). The file-change report goes to a proposal-only follow-up, `agents-air-file-changes`, for its cost on every Claude turn (decision 1). ACP v2's forms map onto the same records in `agents-acp-v2` (decision 15).
 - **ACP's own subagents or AIR's draft.** Both adapters give an AIR client the draft whichever signal it sends, so Brindle reads the draft on v1; the records follow the RFD's model so v2 maps onto them (decision 2). Brindle doesn't declare `clientCapabilities.subagents`, which would send agents that aren't AIR a form it doesn't read (decision 1).
-- **Where background tasks and the goal show.** Tasks: on their own tool lines, and in the dropdown at the breadcrumb row's end, which lists conversations and tasks in two groups, each task opening a sheet with Stop (decisions 9, 10). The goal: a line in the plans area, gap G25, to approve; until then the dump and palette actions (decision 12).
+- **Where background tasks and the goal show.** Tasks: on their own tool lines, and in the dropdown at the breadcrumb row's end, which lists conversations and tasks in two groups, each task opening a sheet with Stop (decisions 9, 10). The goal: a line in the plans area, gap G25, approved; its controls are palette actions (decision 12). No Stop All Background Work (the user's answer; decision 8).
 - **Protocol.** Client protocol 4 is unreleased and amended in place: three client messages, four transcript events, optional fields (decision 14).
 
 ## Capabilities

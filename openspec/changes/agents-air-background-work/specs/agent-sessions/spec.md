@@ -19,7 +19,7 @@ Of a `session_info_update`, the keys the server reads into the log (a predicted 
 - **THEN** the log holds the predicted prompt `Run the tests`, and the conversation's kept keys are unchanged
 
 #### Scenario: The goal isn't kept twice
-- **WHEN** the agent sends `session_info_update` with `_meta.jetbrains.air` `{"version": 1, "goal": {"objective": "Ship", "status": "active", "iterations": 1}}`
+- **WHEN** the agent sends `session_info_update` with `_meta.jetbrains.air` `{"version": 1, "goal": {"objective": "Ship", "status": "active"}}`
 - **THEN** the session's goal is `Ship`, active, and the conversation's kept keys hold no `goal`
 
 #### Scenario: AIR keys merge one by one
@@ -44,11 +44,15 @@ When the new session is ready, the server SHALL cut every entry, plan, queued an
 ## ADDED Requirements
 
 ### Requirement: A subagent is a conversation of its own
-When the agent announces a subagent with `subagent_spawned` on the session's conversation or on one of its subagents, the server SHALL keep a record of it (its number, parent, name, task and state) and a log of its own, whose first entry SHALL be the subagent's prompt, or its task without one, as relayed text. Every later update and permission request carrying the subagent's session id SHALL go into its log, not the main one. An update from a session no one announced SHALL be dropped.
+When the agent announces a subagent with `subagent_spawned` on the session's conversation or on one of its subagents, the server SHALL keep a record of it (its number, parent, name, task and state) and a log of its own, whose first entry SHALL be the subagent's prompt as relayed text when the announcement carries one. Every later update and permission request carrying the subagent's session id SHALL go into its log, not the main one. An update from a session no one announced SHALL be dropped.
 
 #### Scenario: A subagent's text
 - **WHEN** the agent sends `subagent_spawned` for `child-1` named `Explore` with prompt `List the files`, then an `agent_message_chunk` `Found 3 files` on session `child-1`
 - **THEN** the session holds a subagent `Explore`, running, whose log holds the relayed text `List the files` and then the agent message `Found 3 files`, and the main log holds neither
+
+#### Scenario: No prompt
+- **WHEN** the agent sends `subagent_spawned` for `child-1` named `List files` with task `Delegated task for List files` and no prompt
+- **THEN** the session holds a subagent `List files` with that task, and its log holds no entry
 
 #### Scenario: A nested subagent
 - **WHEN** subagent `child-1` is announced, then `subagent_spawned` for `child-2` arrives on session `child-1`
@@ -88,14 +92,14 @@ A client SHALL answer a subagent's permission request by naming the subagent's c
 - **THEN** the agent receives the answer `allow` for that request
 
 ### Requirement: A subagent is linked to the call that started it
-The server SHALL link a subagent to the tool call that started it, in its parent's log, only from what the agent sent: the first of the subagent's updates naming that call as its parent tool use, or else the one pending subagent tool call of its parent whose raw input's prompt equals the subagent's prompt or task. When neither names exactly one call, the subagent SHALL stay unlinked.
+The server SHALL link a subagent to the tool call that started it, in its parent's log, only from what the agent sent: the first of the subagent's updates naming as its parent tool use a call its parent's log holds. When none does, the subagent SHALL stay unlinked, reachable from the background-work menu alone.
 
 #### Scenario: Linked by its parent tool use
-- **WHEN** the main log holds subagent tool calls `call_a` and `call_b`, and subagent `child-1`'s first tool call carries `_meta.claudeCode.parentToolUseId` `call_b`
+- **WHEN** the main log holds tool calls `call_a` and `call_b`, and subagent `child-1`'s first tool call carries `_meta.claudeCode.parentToolUseId` `call_b`
 - **THEN** `child-1` is linked to `call_b`
 
-#### Scenario: Two calls with the same prompt
-- **WHEN** two pending subagent calls carry the prompt `List the files`, and a subagent announced with that prompt sends nothing naming either
+#### Scenario: A call the log doesn't hold
+- **WHEN** subagent `child-1`'s tool calls carry `_meta.claudeCode.parentToolUseId` `toolu_9`, a call the agent never reported
 - **THEN** the subagent is unlinked
 
 ### Requirement: Subagent conversations are bounded
@@ -170,31 +174,31 @@ On protocol 4, a client SHALL be able to ask the server to stop a background tas
 - **WHEN** task `t1` runs and a client asks to stop it, and the agent answers `{"stopped": true}` and sends `async_task_state_update` `stopped`
 - **THEN** the client's request succeeds and task `t1` is stopped
 
+#### Scenario: Not stopped
+- **WHEN** task `t1` runs, a client asks to stop it, and the agent answers `{"stopped": false}`
+- **THEN** the client's request fails saying the agent didn't stop `t1`
+
 #### Scenario: Already ended
 - **WHEN** a client asks to stop task `t1`, which has completed
 - **THEN** the agent receives nothing, and the client's request fails saying `t1` had already ended
 
-### Requirement: Stopping all background work
-A cancel with no turn running SHALL send `session/cancel` for the conversation when a subagent runs or is blocked, or the agent's own turn task runs, and SHALL answer every pending permission request in the subagents' logs cancelled. With none of these and no turn, a cancel SHALL do nothing.
-
-#### Scenario: A background subagent
-- **WHEN** no turn runs, subagent `child-1` runs, and a client cancels
-- **THEN** the agent receives `session/cancel` for the conversation's session
-
-#### Scenario: Nothing running
-- **WHEN** no turn runs, no subagent runs and no task of the agent's own turn runs, and a client cancels
-- **THEN** the agent receives nothing
-
 ### Requirement: The agent's goal
-The server SHALL keep the goal the agent reports in `session_info_update._meta.jetbrains.air.goal`: its objective, its status (active, paused, blocked, limited or complete), its iterations and last reason when given, and which of pause, resume and clear the agent's `initialize` advertised for `_session/goal`. A `null` goal SHALL clear it. A goal with an unknown status or no objective SHALL change nothing. A cancelled turn SHALL NOT clear the goal.
+The server SHALL keep the goal the agent reports in `session_info_update._meta.jetbrains.air.goal`: its objective, its status (active, paused, blocked, limited or complete), the tokens it has used, its token budget and the seconds it has run when given, and which of pause, resume and clear the agent's `initialize` advertised for `_session/goal`. A `null` goal SHALL clear it. A goal with an unknown status or no objective SHALL change nothing. A cancelled turn SHALL NOT clear the goal.
 
 #### Scenario: Set and cleared
-- **WHEN** the agent reports goal `Ship` active with 2 iterations, then `goal: null`
-- **THEN** the session holds goal `Ship`, active, 2 iterations, and then no goal
+- **WHEN** the agent reports goal `Ship` active with 6149 tokens used in 17 seconds, then `goal: null`
+- **THEN** the session holds goal `Ship`, active, 6149 tokens, 17 seconds, and then no goal
 
 #### Scenario: An unknown status
 - **WHEN** the session holds goal `Ship` active and the agent reports it with status `dreaming`
 - **THEN** the session still holds goal `Ship`, active
+
+### Requirement: An older goal snapshot changes nothing
+A goal whose `updatedAt` is earlier than the kept goal's SHALL change nothing. A goal without `updatedAt` SHALL always apply.
+
+#### Scenario: An older snapshot
+- **WHEN** the session holds goal `Ship` complete with `updatedAt` 1797033889000, and the agent reports it active with `updatedAt` 1797033871000
+- **THEN** the session still holds goal `Ship`, complete
 
 ### Requirement: Pausing, resuming and clearing the goal
 On protocol 4, when the server's welcome says it can, a client SHALL be able to ask the server to pause, resume or clear the goal. The server SHALL send `_session/goal` with that action and answer as the agent does. It SHALL refuse without asking the agent when the session holds no goal or the agent didn't advertise the action.
