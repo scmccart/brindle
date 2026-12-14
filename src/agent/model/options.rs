@@ -412,7 +412,7 @@ mod tests {
         assert!(zone.model.clearing(), "the new conversation opens");
         zone.feed(&[Event::Cleared { through: EntryId(1), listed: false }, ready()]);
         assert!(!zone.model.clearing(), "the cut ends it");
-        assert!(zone.model.entries.is_empty());
+        assert!(zone.model.list.entries().is_empty());
 
         // Taken, and the agent settles with no cut (a lost answer).
         zone.model.sent(7, Sent::Clear);

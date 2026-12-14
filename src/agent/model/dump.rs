@@ -1,7 +1,6 @@
 //! The zone's dump lines (`--dump-screen-after`).
 
 use crate::agent::login::MethodOffer;
-use crate::agent::markdown;
 use crate::agent::tool;
 use crate::agent::transcript::{
     AgentState, Attachment, CompactionStatus, CompactionTrigger, Conversation, DiffLine, Entry, EntryId, Exit, FailureCategory, FileOp,
@@ -421,48 +420,6 @@ impl ChatModel {
         self.lines(None, None, offer, plan, now)
     }
 
-    /// The `--- block` line of each of entry `id`'s top-level blocks, in
-    /// order, each followed by a `--- link` line per link in it. A long
-    /// table's or list's parts are one block (OpenSpec change
-    /// `agents-markdown-long-blocks`, decision 5): the first part's kind,
-    /// the parts' texts joined, all their links.
-    fn part_lines(&self, id: EntryId, plan: &dyn Fn(&str) -> Plan) -> String {
-        let mut out = String::new();
-        let mut groups: Vec<Vec<&markdown::Part>> = Vec::new();
-        for part in self.rendered.get(&id).into_iter().flatten() {
-            match groups.last_mut() {
-                Some(group) if part.continues => group.push(part),
-                Some(_) | None => groups.push(vec![part]),
-            }
-        }
-        for (index, group) in groups.iter().enumerate() {
-            let kind = markdown::kind_word(&group[0].block);
-            let text = group.iter().map(|part| markdown::shown_text(&part.block)).collect::<Vec<_>>().join("\n");
-            out.push_str(&format!("--- block entry={id} part={index} kind={kind} {text:?}\n"));
-            for (link, text) in group.iter().flat_map(|part| markdown::block_links(&part.block)) {
-                let action = markdown::link_action(&link.target, plan(&link.target));
-                out.push_str(&format!(
-                    "--- link entry={id} part={index} target={:?} text={text:?} action={}\n",
-                    link.target.as_ref(),
-                    markdown::action_word(&action)
-                ));
-            }
-            // Its citations after its links (`agents-ui-reference-gaps`).
-            for (citation, text) in group.iter().flat_map(|part| markdown::block_citations(&part.block)) {
-                let action = markdown::link_action(&citation.target, plan(&citation.target));
-                let title = citation.title.as_ref().map(|t| format!(" title={:?}", t.as_ref())).unwrap_or_default();
-                let description =
-                    citation.description.as_ref().map(|d| format!(" description={:?}", d.as_ref())).unwrap_or_default();
-                out.push_str(&format!(
-                    "--- citation entry={id} part={index} target={:?} text={text:?}{title}{description} action={}\n",
-                    citation.target.as_ref(),
-                    markdown::action_word(&action)
-                ));
-            }
-        }
-        out
-    }
-
     fn lines(
         &self,
         zone: Option<u64>,
@@ -551,7 +508,7 @@ impl ChatModel {
         // Each step group before its first entry (OpenSpec change
         // `agents-tool-steps`, decision 9), every entry still listed.
         let mut groups = self.step_groups().peekable();
-        for (id, entry) in self.entries.iter().filter(|(_, entry)| !self.notice_hidden(entry)) {
+        for (id, entry) in self.list.entries().iter().filter(|(_, entry)| !self.notice_hidden(entry)) {
             while let Some((key, open, title)) = groups.next_if(|(key, _, _)| key <= id) {
                 out.push_str(&format!("--- steps key={key} open={open} title={:?}\n", title.as_ref()));
             }
@@ -561,7 +518,7 @@ impl ChatModel {
             {
                 out.push_str(&format!("--- failure-details entry={id} {details:?}\n"));
             }
-            out.push_str(&self.part_lines(*id, plan));
+            out.push_str(&self.list.part_lines(*id, plan));
             out.push_str(&self.attached_lines(*id, entry));
             out.push_str(&tool_lines(*id, entry));
             out.push_str(&self.question_lines(*id, entry));
@@ -594,7 +551,7 @@ impl ChatModel {
                 ));
             }
         }
-        out.push_str(&format!("--- conversation entries={}", self.entries.len()));
+        out.push_str(&format!("--- conversation entries={}", self.list.entries().len()));
         if let Some(at_end) = at_end {
             out.push_str(if at_end { " at=end" } else { " at=away" });
         }
@@ -868,7 +825,7 @@ impl ChatModel {
             // (`agents-air-codex`); an unphased message as before.
             Entry::Agent { text, phase, .. } => {
                 let phase = phase.map(|phase| format!(" phase={}", phase.name())).unwrap_or_default();
-                let step = if self.commentary_steps.contains(&id) {
+                let step = if self.list.commentary_step(id) {
                     let open = if self.sheet == (ZoneSheet::Commentary { entry: id }) { "yes" } else { "no" };
                     format!(" step=yes open={open}")
                 } else {
@@ -880,7 +837,7 @@ impl ChatModel {
             // Its whole text on one line, what it is nested under, and
             // whether the sheet shows it (`agents-ui-reference-gaps`).
             Entry::Relayed { text } => {
-                let after = super::blocks::relayed_parent(&self.entries, id).map(|m| format!(" after={m}")).unwrap_or_default();
+                let after = super::blocks::relayed_parent(self.list.entries(), id).map(|m| format!(" after={m}")).unwrap_or_default();
                 let open = if self.sheet == (ZoneSheet::Relayed { entry: id }) { "yes" } else { "no" };
                 format!("relayed{after} open={open} {:?}", super::blocks::relayed_line(text))
             }
@@ -917,7 +874,7 @@ impl ChatModel {
                     tool_kind_word(*kind),
                     tool_status_word(*status),
                     // `yes` while the zone's sheet shows it.
-                    if self.sheet == (ZoneSheet::Tool { entry: id }) { "yes" } else { self.tool_state(id, entry).word() },
+                    if self.sheet == (ZoneSheet::Tool { entry: id }) { "yes" } else { self.list.tool_state(id, entry).word() },
                     content.len()
                 )
             }
@@ -933,7 +890,7 @@ impl ChatModel {
                 };
                 // The parts of its tool call's detail shown with it, only
                 // when there are some (decision 12).
-                let shown = match self.own_block(id).map(|(_, body)| body) {
+                let shown = match self.list.own_block(id).map(|(_, body)| body) {
                     Some(BlockBody::Permission { detail, .. }) if !detail.is_empty() => format!(" detail={}", detail.len()),
                     Some(_) | None => String::new(),
                 };
@@ -1606,7 +1563,7 @@ mod tests {
             table.push_str(&format!("| {n} | {} |\n", if n == 75 { "[r](https://r.example)" } else { "x" }));
         }
         zone.feed(&[added(1, agent(&format!("Rows:\n\n{table}\nDone.")))]);
-        assert_eq!(zone.model.rendered[&EntryId(1)].len(), 5, "rendered as five parts");
+        assert_eq!(zone.model.list.rendered(EntryId(1)).unwrap().len(), 5, "rendered as five parts");
         let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         let rows: Vec<String> = (1..=120).map(|n| format!("{n} | {}", if n == 75 { "r" } else { "x" })).collect();
         let expected = format!(
@@ -1626,7 +1583,7 @@ mod tests {
         let mut zone = Zone::ready();
         let list: String = (1..=120).map(|n| format!("{n}. item {n}\n")).collect();
         zone.feed(&[added(1, agent(&list))]);
-        assert_eq!(zone.model.rendered[&EntryId(1)].len(), 3, "rendered as three parts");
+        assert_eq!(zone.model.list.rendered(EntryId(1)).unwrap().len(), 3, "rendered as three parts");
         let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         let items: Vec<String> = (1..=120).map(|n| format!("{n}. item {n}")).collect();
         let expected = format!("--- block entry=1 part=0 kind=list {:?}\n", items.join("\n"));

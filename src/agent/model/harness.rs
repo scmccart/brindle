@@ -1,7 +1,7 @@
 use super::blocks::{ToolDraw, blocks_of};
 use super::change::ChangeCopy;
 use super::*;
-use crate::agent::markdown;
+use crate::agent::markdown::{self, Part};
 use crate::agent::shared::AgentShared;
 use crate::agent::tool::RowState;
 use crate::agent::transcript::{
@@ -434,7 +434,7 @@ pub(super) fn with_lists() -> Zone {
 
 /// Entry `id`'s cached parts.
 pub(super) fn parts_of(model: &ChatModel, id: u64) -> Vec<Part> {
-    model.rendered.get(&EntryId(id)).cloned().unwrap_or_default()
+    model.list.rendered(EntryId(id)).map(<[Part]>::to_vec).unwrap_or_default()
 }
 
 /// The model's blocks are what a fresh model fed the same entries
@@ -442,20 +442,21 @@ pub(super) fn parts_of(model: &ChatModel, id: u64) -> Vec<Part> {
 /// thoughts, each rendered from its whole text.
 pub(super) fn in_step(model: &ChatModel) {
     // As drawn whole, in the step groups the model holds.
-    let expected: Vec<Block> =
-        model.entries.iter().flat_map(|(id, entry)| model.draw_entry(*id, entry, model.thought_open(*id))).collect();
-    assert_eq!(model.blocks, expected);
+    let expected = drawn_afresh(model);
+    assert_eq!(model.blocks(), expected.as_slice());
     let markdown: Vec<EntryId> = model
-        .entries
+        .list
+        .entries()
         .iter()
         .filter(|(_, entry)| matches!(entry, Entry::Agent { .. } | Entry::Thought { .. }))
         .map(|(id, _)| *id)
         .collect();
-    assert_eq!(model.rendered.keys().copied().collect::<Vec<_>>(), markdown);
-    for (id, entry) in &model.entries {
+    assert_eq!(model.list.rendered_ids(), markdown);
+    for (id, entry) in model.list.entries() {
+        let rendered = || model.list.rendered(*id).unwrap_or_default().to_vec();
         match entry {
-            Entry::Agent { text, citations, .. } => assert_eq!(model.rendered[id], markdown::render_cited(text, citations), "entry {id}"),
-            Entry::Thought { text } => assert_eq!(model.rendered[id], markdown::render_whole(text), "entry {id}"),
+            Entry::Agent { text, citations, .. } => assert_eq!(rendered(), markdown::render_cited(text, citations), "entry {id}"),
+            Entry::Thought { text } => assert_eq!(rendered(), markdown::render_whole(text), "entry {id}"),
             Entry::User { .. }
             | Entry::Relayed { .. }
             | Entry::Tool { .. }
@@ -498,13 +499,13 @@ pub(super) fn tool_entry(call: &str, status: ToolStatus, content: Vec<ToolItem>)
 /// or an answered request whose call carries its answer (OpenSpec change
 /// `agents-ui-reference-gaps`, decision 2).
 pub(super) fn hidden(model: &ChatModel, id: u64) -> bool {
-    model.entry_blocks(EntryId(id)).is_empty()
+    model.list.entry_blocks(EntryId(id)).is_empty()
 }
 
 /// Entry `id`'s own first block's body, past a step group's summary
 /// (`agents-tool-steps`).
 pub(super) fn own(model: &ChatModel, id: u64) -> &BlockBody {
-    model.blocks()[model.entry_blocks(EntryId(id))]
+    model.blocks()[model.list.entry_blocks(EntryId(id))]
         .iter()
         .map(|block| &block.body)
         .find(|body| !matches!(body, BlockBody::Steps { .. }))
@@ -514,7 +515,7 @@ pub(super) fn own(model: &ChatModel, id: u64) -> &BlockBody {
 /// The drawn state of tool entry `id`'s row, and its count of blocks.
 pub(super) fn row(model: &ChatModel, id: u64) -> (RowState, usize) {
     // Past a step group's summary (`agents-tool-steps`).
-    let blocks: Vec<&Block> = model.blocks()[model.entry_blocks(EntryId(id))]
+    let blocks: Vec<&Block> = model.blocks()[model.list.entry_blocks(EntryId(id))]
         .iter()
         .filter(|block| !matches!(block.body, BlockBody::Steps { .. }))
         .collect();
@@ -531,9 +532,14 @@ pub(super) fn in_progress(call: &str, content: Vec<ToolItem>) -> Entry {
 /// The zone's blocks are what drawing every entry afresh gives: the
 /// splices kept the list right.
 pub(super) fn assert_drawn_afresh(model: &ChatModel) {
-    let fresh: Vec<Block> =
-        model.entries.iter().flat_map(|(id, entry)| model.draw_entry(*id, entry, model.thought_open(*id))).collect();
-    assert_eq!(model.blocks(), fresh.as_slice());
+    assert_eq!(model.blocks(), drawn_afresh(model).as_slice());
+}
+
+/// Every entry of the zone drawn afresh, in the step groups it holds.
+fn drawn_afresh(model: &ChatModel) -> Vec<Block> {
+    let context = model.list_context();
+    let list = &model.list;
+    list.entries().iter().flat_map(|(id, entry)| list.draw_entry(*id, entry, list.thought_open(*id), &context)).collect()
 }
 
 // `agents-air-extensions` group 4: AIR's records in the zone.

@@ -189,8 +189,8 @@ mod tests {
         assert!(left < count);
         assert_eq!(zone.model.earlier(), if left == 0 { Earlier::None } else { Earlier::Available { count: left } });
         let first = zone.model.blocks()[0].entry;
-        assert!(zone.model.rendered.contains_key(&first) || matches!(zone.shared.transcript().entry(first), Some(Entry::User { .. })));
-        let ids: Vec<EntryId> = zone.model.entries.iter().map(|(id, _)| *id).collect();
+        assert!(zone.model.list.rendered(first).is_some() || matches!(zone.shared.transcript().entry(first), Some(Entry::User { .. })));
+        let ids: Vec<EntryId> = zone.model.list.entries().iter().map(|(id, _)| *id).collect();
         let held: Vec<EntryId> = zone.shared.transcript().entries().map(|(id, _)| id).collect();
         assert_eq!(ids, held, "the zone holds the transcript's entries, in order");
 
@@ -202,8 +202,8 @@ mod tests {
             request += 1;
         }
         assert_eq!(zone.model.earlier(), Earlier::None);
-        assert_eq!(zone.model.entries.len() as u64, 41);
-        assert_eq!(zone.model.entries[0].0, EntryId(1));
+        assert_eq!(zone.model.list.entries().len() as u64, 41);
+        assert_eq!(zone.model.list.entries()[0].0, EntryId(1));
         assert!(conversation_line(&zone.model).ends_with(" earlier=none"));
         // The thought (entry 5) has its part, drawn closed.
         assert!(!parts_of(&zone.model, 5).is_empty());
@@ -218,7 +218,7 @@ mod tests {
         let server = long_log(40);
         let mut zone = paged(&server);
         let count = zone.shared.transcript().window().unwrap().earlier;
-        let held = zone.model.entries.len();
+        let held = zone.model.list.entries().len();
         assert_eq!(conversation_line(&zone.model), format!("--- conversation entries={held} at=away earlier={count}"));
         let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
         assert!(wait.contains(&format!("--- conversation entries={held} earlier={count}\n")), "{wait}");
@@ -245,7 +245,7 @@ mod tests {
         );
         assert_eq!(
             conversation_line(&zone.model),
-            format!("--- conversation entries={} at=away earlier={count} fetch-error=\"the connection to the terminal server is down\"", zone.model.entries.len())
+            format!("--- conversation entries={} at=away earlier={count} fetch-error=\"the connection to the terminal server is down\"", zone.model.list.entries().len())
         );
         assert_eq!(zone.model.fetch_due(true, true), None, "still in view: not again");
         assert!(zone.model.fetch_due(true, false).is_some(), "back in view: again");

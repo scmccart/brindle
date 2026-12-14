@@ -2,7 +2,7 @@
 //! (OpenSpec change `agents-absorb-cost`, decisions 2–6): the entries'
 //! copies taken under `AgentShared`'s lock, sized by the zone's own copy;
 //! applying them with the lock released, marking but rendering nothing;
-//! and [`ChatModel::draw`], which renders each marked entry once and
+//! and [`ChatList::draw`], which renders each marked entry once and
 //! splices the list, at the end of the update.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,7 +17,7 @@ use crate::agent::transcript::{Entry, EntryId, Exit, ToolItem, Transcript};
 
 use super::blocks::{Block, BlockBody, ShownPart, Splice, render_entry, tail_splice};
 use super::facts::{Facts, Rows};
-use super::super::ChatModel;
+use super::{ChatList, Context};
 
 /// One changed entry's copy (decision 2): exactly one of these.
 #[derive(Debug, Clone, PartialEq)]
@@ -98,6 +98,12 @@ impl Undrawn {
     pub(in crate::agent::model) fn mark(&mut self, id: EntryId, mark: Mark) {
         let mark = self.entries.get(&id).map_or(mark, |held| held.and(mark));
         self.entries.insert(id, mark);
+    }
+
+    /// A reset marked every block to be drawn again.
+    #[cfg(test)]
+    pub(in crate::agent::model) fn whole(&self) -> bool {
+        self.all
     }
 
     fn trim(&mut self, through: EntryId) {
@@ -183,7 +189,15 @@ pub(in crate::agent::model) fn output_delta(own: &crate::agent::transcript::Outp
     text.get(at..).map(str::to_string)
 }
 
-impl ChatModel {
+/// What the list's half of an absorb did: the trim's splice, and whether
+/// the latest user message moved.
+#[derive(Debug, Default)]
+pub(in crate::agent::model) struct Absorbing {
+    pub splices: Vec<Splice>,
+    pub last_user_moved: bool,
+}
+
+impl ChatList {
     /// The entries' half of the first half (decision 2), run under
     /// `AgentShared`'s lock: copies of the entries that changed, sized by
     /// the zone's own copy, in id order.
@@ -262,7 +276,13 @@ impl ChatModel {
     /// copies as the whole list; otherwise a trim drops what it cut and
     /// each copy is applied, marking it and the rows it can move. Renders
     /// nothing; a trim's splice comes back at once.
-    pub(in crate::agent::model) fn take_entries(&mut self, changes: &Changes, entries: Vec<(EntryId, Copied)>) -> Vec<Splice> {
+    pub(in crate::agent::model) fn absorb(&mut self, changes: &Changes, entries: Vec<(EntryId, Copied)>) -> Absorbing {
+        let last_user = self.facts.last_user;
+        let splices = self.take_entries(changes, entries);
+        Absorbing { splices, last_user_moved: self.facts.last_user != last_user }
+    }
+
+    fn take_entries(&mut self, changes: &Changes, entries: Vec<(EntryId, Copied)>) -> Vec<Splice> {
         let mut splices = Vec::new();
         if changes.reset {
             self.entries.clear();
@@ -328,7 +348,6 @@ impl ChatModel {
         self.steps.retain(|id, _| *id > through);
         self.rows.retain(|(id, _), _| *id > through);
         self.fetched.retain(|(id, _), _| *id > through);
-        self.sheet_follows();
         self.undrawn.trim(through);
         let moved = self.facts.trimmed(through);
         self.undrawn.rows.extend(moved);
@@ -448,7 +467,7 @@ impl ChatModel {
     /// id order, then the thoughts' openness, the rows a change can have
     /// moved, and last the working row's splice. `Due::Settled` leaves the
     /// grown entries for the next draw (the frame gate, decision 5).
-    pub fn draw(&mut self, due: Due) -> Vec<Splice> {
+    pub(in crate::agent::model) fn draw(&mut self, due: Due, context: &Context) -> Vec<Splice> {
         let mut undrawn = std::mem::take(&mut self.undrawn);
         if due == Due::Settled && !undrawn.all {
             // A grown tool call a pending permission shows isn't left: the
@@ -488,8 +507,8 @@ impl ChatModel {
             }
             let old = self.blocks.len();
             // Every entry is drawn again, so the groups as they are now.
-            self.take_steps();
-            self.blocks = self.entries.iter().flat_map(|(id, entry)| self.draw_entry(*id, entry, false)).collect();
+            self.take_steps(context);
+            self.blocks = self.entries.iter().flat_map(|(id, entry)| self.draw_entry(*id, entry, false, context)).collect();
             splices.push(Splice { range: 0..old, count: self.blocks.len() });
         } else {
             // The step groups as they are now, so a new entry is drawn in
@@ -497,7 +516,7 @@ impl ChatModel {
             // (OpenSpec change `agents-tool-steps`).
             let new: BTreeSet<EntryId> =
                 undrawn.entries.iter().filter(|(_, mark)| **mark == Mark::New).map(|(id, _)| *id).collect();
-            splices.extend(self.refresh_steps_but(&new));
+            splices.extend(self.refresh_steps_but(&new, context));
             let mut run: Option<(usize, Vec<Block>)> = None;
             for (id, mark) in std::mem::take(&mut undrawn.entries) {
                 let Ok(index) = self.entries.binary_search_by_key(&id, |(own, _)| *own) else { continue };
@@ -505,7 +524,7 @@ impl ChatModel {
                 match mark {
                     Mark::New => {
                         let entry = &self.entries[index].1;
-                        let fresh = self.draw_entry(id, entry, self.thought_open(id));
+                        let fresh = self.draw_entry(id, entry, self.thought_open(id), context);
                         let at = self.blocks.partition_point(|block| block.entry < id);
                         if let Some((start, blocks)) = &mut run
                             && *start == at
@@ -520,17 +539,46 @@ impl ChatModel {
                     Mark::Grown | Mark::Changed => {
                         splices.extend(self.flush(run.take()));
                         let output = undrawn.outputs.get(&id).copied();
-                        splices.extend(self.redraw_changed(id, index, mark, output));
+                        splices.extend(self.redraw_changed(id, index, mark, output, context));
                     }
                 }
             }
             splices.extend(self.flush(run));
         }
-        splices.extend(self.update_thoughts(undrawn.thoughts));
-        splices.extend(self.refresh_rows(undrawn.rows));
-        splices.extend(self.refresh_failures());
-        splices.extend(self.refresh_steps());
-        splices.extend(self.working());
+        splices.extend(self.update_thoughts(undrawn.thoughts, context));
+        splices.extend(self.after_life_event(undrawn.rows, context));
+        splices
+    }
+
+    /// What a change from outside the transcript can move, after its
+    /// draw: the tool rows (`rows`), the failure alerts' actions, the
+    /// newest step group and, last, the working row's splice.
+    pub(in crate::agent::model) fn after_life_event(&mut self, rows: Rows, context: &Context) -> Vec<Splice> {
+        // A tool row's state can follow the phase and the session's life.
+        let mut splices = self.refresh_rows(rows, context);
+        // So can a failure alert's actions (`agents-air-extensions`).
+        splices.extend(self.refresh_failures(context));
+        // The newest step group follows the turn (`agents-tool-steps`).
+        splices.extend(self.refresh_steps(context));
+        splices.extend(self.working(context));
+        splices
+    }
+
+    /// A new conversation in the zone (a respawn): its entries reuse the
+    /// old one's ids (`agents-client-state-fixes`, decision 9), so the
+    /// toggles and the attachment rows go; then the rows the idle turn
+    /// finishes, the thoughts as the turn now says, the step groups and,
+    /// last, the working row's splice.
+    pub(in crate::agent::model) fn new_log(&mut self, context: &Context) -> Vec<Splice> {
+        self.toggled.clear();
+        self.steps_toggled.clear();
+        self.rows.clear();
+        self.fetched.clear();
+        self.auto_open = None;
+        let mut splices = self.refresh_rows(Rows::All, context);
+        splices.extend(self.update_thoughts(true, context));
+        splices.extend(self.refresh_steps(context));
+        splices.extend(self.working(context));
         splices
     }
 
@@ -540,15 +588,15 @@ impl ChatModel {
         self.undrawn.entries.keys().copied().collect()
     }
 
-    pub fn draw_left(&self) -> bool {
+    pub(in crate::agent::model) fn draw_left(&self) -> bool {
         !self.undrawn.entries.is_empty()
     }
 
     /// The working row's insert or removal, after the blocks' splices, at
     /// the count they left (OpenSpec change `agents-zone-focus-and-scroll`,
     /// decision 5): what changed since the list last had it.
-    pub(in crate::agent::model) fn working(&mut self) -> Option<Splice> {
-        let now = self.tail_now();
+    pub(in crate::agent::model) fn working(&mut self, context: &Context) -> Option<Splice> {
+        let now = self.tail_now(context);
         let splice = tail_splice(&self.drawn_tail, &now, self.blocks.len());
         self.drawn_tail = now;
         splice
@@ -621,7 +669,14 @@ impl ChatModel {
 
     /// Redraws drawn entry `id` after a change, from the first block that
     /// differs.
-    fn redraw_changed(&mut self, id: EntryId, index: usize, mark: Mark, output: Option<GrownOutput>) -> Vec<Splice> {
+    fn redraw_changed(
+        &mut self,
+        id: EntryId,
+        index: usize,
+        mark: Mark,
+        output: Option<GrownOutput>,
+        context: &Context,
+    ) -> Vec<Splice> {
         let range = self.entry_blocks(id);
         let open = self.thought_open(id);
         let entry = &self.entries[index].1;
@@ -635,7 +690,7 @@ impl ChatModel {
             // An agent message's items from the first that differs: a
             // changed part, or the end of its bubble moving.
             Entry::Agent { .. } => {
-                let fresh = self.draw_entry(id, entry, open);
+                let fresh = self.draw_entry(id, entry, open, context);
                 let same = self.blocks[range.clone()].iter().zip(&fresh).take_while(|(old, new)| old == new).count();
                 if same == range.len() && same == fresh.len() {
                     return Vec::new();
@@ -646,7 +701,7 @@ impl ChatModel {
             // detail, one output's parts of it redrawn when only that
             // output grew; a permission's row.
             Entry::Tool { .. } | Entry::Permission { .. } => {
-                let mut splices: Vec<Splice> = self.redraw(id).into_iter().collect();
+                let mut splices: Vec<Splice> = self.redraw(id, context).into_iter().collect();
                 // A permission with no blocks yet is new in this draw: its
                 // own insert draws it, with the call as it is now.
                 for permission in self.facts.showing(id) {
@@ -654,8 +709,8 @@ impl ChatModel {
                         continue;
                     }
                     splices.extend(match output {
-                        Some(grown) => self.redraw_permission_output(permission, id, grown),
-                        None => self.redraw(permission),
+                        Some(grown) => self.redraw_permission_output(permission, id, grown, context),
+                        None => self.redraw(permission, context),
                     });
                 }
                 return splices;
@@ -671,7 +726,7 @@ impl ChatModel {
             | Entry::Compaction { .. } => {
                 // A step group's summary before it is kept when unchanged
                 // (`agents-tool-steps`).
-                let fresh = self.draw_entry(id, entry, open);
+                let fresh = self.draw_entry(id, entry, open, context);
                 return self.splice_entry(range, fresh).into_iter().collect();
             }
         };
@@ -720,18 +775,24 @@ impl ChatModel {
 
     /// Redraws the detail permission `permission` shows of tool entry
     /// `tool` with one output's parts again.
-    fn redraw_permission_output(&mut self, permission: EntryId, tool: EntryId, grown: GrownOutput) -> Option<Splice> {
+    fn redraw_permission_output(
+        &mut self,
+        permission: EntryId,
+        tool: EntryId,
+        grown: GrownOutput,
+        context: &Context,
+    ) -> Option<Splice> {
         // Its own block, past a step group's summary (`agents-tool-steps`).
         let Some((at, BlockBody::Permission { detail, shows: Some(shows), outcome: None, .. })) = self.own_block(permission)
         else {
-            return self.redraw(permission);
+            return self.redraw(permission, context);
         };
         if *shows != tool {
-            return self.redraw(permission);
+            return self.redraw(permission, context);
         }
-        let Some(parts) = self.output_shown(tool, grown.item) else { return self.redraw(permission) };
+        let Some(parts) = self.output_shown(tool, grown.item) else { return self.redraw(permission, context) };
         let shown: Vec<&ShownPart> = detail.iter().collect();
-        let Some(span) = Self::output_span(&shown, grown) else { return self.redraw(permission) };
+        let Some(span) = Self::output_span(&shown, grown) else { return self.redraw(permission, context) };
         let mut fresh: Vec<ShownPart> = detail[..span.start].to_vec();
         fresh.extend(parts);
         fresh.extend(detail[span.end..].iter().cloned());
@@ -801,9 +862,9 @@ mod tests {
     /// what a whole draw gives, and its facts what reading them gives.
     fn in_step_whole(zone: &Zone) {
         let held: Vec<(EntryId, Entry)> = zone.shared.transcript().entries().map(|(id, e)| (id, e.clone())).collect();
-        assert_eq!(zone.model.entries, held, "the zone's copy");
-        assert_eq!(zone.model.blocks(), drawn_whole(zone).as_slice(), "the blocks");
-        assert_eq!(zone.model.facts, Facts::read(&zone.model.entries), "the facts");
+        assert_eq!(zone.model.list.entries, held, "the zone's copy");
+        assert_eq!(zone.model.list.blocks(), drawn_whole(zone).as_slice(), "the blocks");
+        assert_eq!(zone.model.list.facts, Facts::read(&zone.model.list.entries), "the facts");
         assert_drawn_afresh(&zone.model);
     }
 
@@ -852,7 +913,7 @@ mod tests {
         zone.model.absorb(copy);
 
         // A tail the zone's text doesn't end where: the entry whole.
-        if let Entry::Agent { text, .. } = &mut zone.model.entries[1].1 {
+        if let Entry::Agent { text, .. } = &mut zone.model.list.entries[1].1 {
             text.push('!');
         }
         fold(&mut zone, &[appended(2, " you")]);
@@ -902,7 +963,7 @@ mod tests {
         zone.feed(&[added(1, user("go")), turn(TurnState::Working), added(2, in_progress("call_2", vec![output_item("a\n")]))]);
         zone.feed_batch(&[&[out(2, 0, "b\n")], &[added(3, permission("May I?"))]]);
         let own: Vec<Block> =
-            blocks_of_entry(zone.model.blocks(), 3).into_iter().filter(|b| !matches!(b.body, BlockBody::Steps { .. })).collect();
+            blocks_of_entry(zone.model.list.blocks(), 3).into_iter().filter(|b| !matches!(b.body, BlockBody::Steps { .. })).collect();
         assert_eq!(own.len(), 1, "after its step group's summary");
         in_step_whole(&zone);
     }
@@ -927,14 +988,14 @@ mod tests {
             added(4, in_progress("c9", vec![output_item("1\n")])),
             added(5, permission("Run?")),
         ]);
-        let drawn = zone.model.blocks().to_vec();
+        let drawn = zone.model.list.blocks().to_vec();
         fold(&mut zone, &[appended(2, " b"), out(3, 0, "2\n"), out(4, 0, "2\n"), added(6, agent("new"))]);
         zone.absorb_undrawn();
         let before = zone.model.render_stats();
         zone.model.draw(Due::Settled);
         assert_eq!(zone.model.render_stats().renders - before.renders, 1, "the new message alone");
         let whole = drawn_whole(&zone);
-        let blocks = zone.model.blocks();
+        let blocks = zone.model.list.blocks();
         assert_eq!(blocks_of_entry(blocks, 2), blocks_of_entry(&drawn, 2), "the growing message waits");
         assert_eq!(blocks_of_entry(blocks, 4), blocks_of_entry(&drawn, 4), "the growing output waits");
         for id in [3, 5, 6] {
@@ -949,9 +1010,9 @@ mod tests {
     fn a_reset_is_drawn_as_one_splice_of_the_whole_list() {
         let mut zone = Zone::ready();
         zone.feed(&[added(1, user("hi")), added(2, agent("one\n\ntwo"))]);
-        let old = zone.model.blocks().len();
+        let old = zone.model.list.blocks().len();
         let absorbed = zone.replay(&[ready(), added(1, user("hi")), added(2, agent("one")), added(3, agent("three"))]);
-        assert_eq!(absorbed.splices, [Splice { range: 0..old, count: zone.model.blocks().len() }]);
+        assert_eq!(absorbed.splices, [Splice { range: 0..old, count: zone.model.list.blocks().len() }]);
         in_step_whole(&zone);
     }
 
@@ -959,18 +1020,19 @@ mod tests {
     fn a_prepended_page_is_drawn_as_one_insert_at_the_start() {
         let server = long_log(40);
         let mut zone = paged(&server);
-        let shown = zone.model.blocks().len();
+        let shown = zone.model.list.blocks().len();
         let fetch = zone.model.fetch_due(true, false).expect("a fetch while the row shows");
         zone.model.fetching(7);
         let before = zone.model.render_stats().renders;
         let absorbed = answer_fetch(&mut zone, &server, fetch, 7);
-        let added = zone.model.blocks().len() - shown;
+        let added = zone.model.list.blocks().len() - shown;
         assert_eq!(absorbed.splices, [Splice { range: 0..0, count: added }]);
-        let first = zone.model.entries.first().map(|(id, _)| *id).unwrap();
-        let fetched = zone.model.entries.iter().take_while(|(id, _)| *id < EntryId(first.0 + 100)).count();
+        let first = zone.model.list.entries.first().map(|(id, _)| *id).unwrap();
+        let fetched = zone.model.list.entries.iter().take_while(|(id, _)| *id < EntryId(first.0 + 100)).count();
         assert!(fetched > 0);
         let markdown = zone
             .model
+            .list
             .entries
             .iter()
             .filter(|(id, entry)| {
@@ -980,19 +1042,19 @@ mod tests {
             .count() as u64;
         assert!(zone.model.render_stats().renders - before <= markdown, "each fetched message rendered once");
         in_step(&zone.model);
-        assert_eq!(zone.model.facts, Facts::read(&zone.model.entries));
+        assert_eq!(zone.model.list.facts, Facts::read(&zone.model.list.entries));
     }
 
     #[test]
     fn a_toggle_draws_marked_entries_first() {
         let mut zone = Zone::ready();
         zone.feed(&[added(1, user("hi")), added(2, thought("a"))]);
-        let range = zone.model.entry_blocks(EntryId(2));
+        let range = zone.model.list.entry_blocks(EntryId(2));
         fold(&mut zone, &[appended(2, "b")]);
         zone.absorb_undrawn();
         let splices = zone.model.toggle_thought(EntryId(2));
         assert_eq!(splices, [Splice { range: range.clone(), count: 1 }, Splice { range: range.clone(), count: 1 }]);
-        let BlockBody::Thought { open, .. } = &zone.model.blocks()[range.start].body else { panic!() };
+        let BlockBody::Thought { open, .. } = &zone.model.list.blocks()[range.start].body else { panic!() };
         assert!(*open);
         assert_eq!(texts(&zone.model)[1], "ab");
         assert_drawn_afresh(&zone.model);
@@ -1003,11 +1065,11 @@ mod tests {
         let mut zone = Zone::ready();
         zone.feed(&[added(1, user("hi"))]);
         let absorbed = zone.feed(&[turn(TurnState::Working), added(2, agent("x")), added(3, agent("y"))]);
-        let len = zone.model.blocks().len();
+        let len = zone.model.list.blocks().len();
         assert_eq!(absorbed.splices.last(), Some(&Splice { range: len..len, count: 1 }));
         assert!(absorbed.splices[..absorbed.splices.len() - 1].iter().all(|splice| splice.range.end <= len));
         let absorbed = zone.feed(&[appended(3, "z"), turn(TurnState::Ended { stop: StopReason::EndTurn })]);
-        let len = zone.model.blocks().len();
+        let len = zone.model.list.blocks().len();
         assert_eq!(absorbed.splices.last(), Some(&Splice { range: len..len + 1, count: 0 }));
         assert_eq!(zone.model.item_count(), len);
     }
@@ -1223,7 +1285,7 @@ mod tests {
     #[test]
     fn facts_kept_on_change_equal_facts_read_again() {
         for seed in 1..=60 {
-            generated(seed * 0x9e37_79b9, 60, |zone| assert_eq!(zone.model.facts, Facts::read(&zone.model.entries)));
+            generated(seed * 0x9e37_79b9, 60, |zone| assert_eq!(zone.model.list.facts, Facts::read(&zone.model.list.entries)));
         }
     }
 
@@ -1246,7 +1308,7 @@ mod tests {
         assert_eq!(ids(&zone), [3, 4], "from the absorb, before the draw");
         assert!(zone.model.answer(EntryId(4), "allow-once") && !zone.model.answer(EntryId(2), "allow-once"));
         zone.model.draw(Due::All);
-        assert_eq!(zone.model.permission_block(EntryId(4)), Some(zone.model.entry_blocks(EntryId(4)).start));
+        assert_eq!(zone.model.permission_block(EntryId(4)), Some(zone.model.list.entry_blocks(EntryId(4)).start));
         assert_eq!(zone.model.permission_block(EntryId(2)), None);
     }
 
@@ -1259,9 +1321,9 @@ mod tests {
         assert_eq!(zone.model.render_stats().renders, before, "item 1 unchanged");
         zone.feed(&[items(2, 1, vec![text_item("c")])]);
         assert_eq!(zone.model.render_stats().renders, before + 1, "item 1 changed, rendered once");
-        assert_eq!(zone.model.texts.len(), 2);
+        assert_eq!(zone.model.list.texts.len(), 2);
         in_step_whole(&zone);
         zone.feed(&[items(2, 1, vec![output_item("x\n")])]);
-        assert_eq!(zone.model.texts.keys().copied().collect::<Vec<_>>(), [(EntryId(2), 0)], "no longer text: forgotten");
+        assert_eq!(zone.model.list.texts.keys().copied().collect::<Vec<_>>(), [(EntryId(2), 0)], "no longer text: forgotten");
     }
 }

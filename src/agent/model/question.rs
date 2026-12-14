@@ -450,7 +450,7 @@ impl ChatModel {
     /// outcome, here or from another client, or went with a trim, takes
     /// its draft with it.
     pub(super) fn follow_drafts(&mut self) {
-        let waiting = &self.facts.questions;
+        let waiting = &self.list.facts().questions;
         self.drafts.retain(|id, _| waiting.contains_key(id));
         self.previews.retain(|id, _| waiting.contains_key(id));
         self.reply_refusals.retain(|id, _| waiting.contains_key(id));
@@ -485,7 +485,7 @@ impl ChatModel {
 
     /// The waiting questions, in the conversation's order.
     pub fn waiting_questions(&self) -> Vec<EntryId> {
-        self.facts.questions.keys().copied().collect()
+        self.list.facts().questions.keys().copied().collect()
     }
 
     /// Waiting question `entry`'s form, which its card draws.
@@ -947,16 +947,16 @@ mod tests {
         let mut zone = Zone::ready();
         let tool = Entry::tool("call_1".into(), "AskUserQuestion".into(), ToolKind::Other, ToolStatus::Pending);
         zone.feed(&[added(1, user("hi")), added(2, tool)]);
-        let place = |zone: &Zone, id: u64| zone.model.place(EntryId(id), zone.model.held(EntryId(id)).unwrap());
+        let place = |zone: &Zone, id: u64| zone.model.list.place(EntryId(id), zone.model.held(EntryId(id)).unwrap());
         assert_eq!(place(&zone, 2), Place::Own);
         zone.feed(&[added(3, question(Some("call_1"), "Which size?")), added(4, question(Some("call_9"), "And?"))]);
-        assert_eq!(zone.model.facts.questions, BTreeMap::from([(EntryId(3), Some(EntryId(2))), (EntryId(4), None)]));
+        assert_eq!(zone.model.list.facts().questions, BTreeMap::from([(EntryId(3), Some(EntryId(2))), (EntryId(4), None)]));
         assert_eq!(place(&zone, 2), Place::Hidden { by: EntryId(3) });
         assert!(zone.model.blocks().iter().all(|block| block.entry != EntryId(2)), "the call's line isn't drawn");
         zone.feed(&[replied(3, QuestionOutcome::Skipped)]);
         assert_eq!(place(&zone, 2), Place::Own);
         assert!(zone.model.blocks().iter().any(|block| block.entry == EntryId(2)), "the call's line again");
-        assert_eq!(zone.model.facts, super::super::list::facts::Facts::read(&zone.model.entries), "kept as read");
+        assert_eq!(*zone.model.list.facts(), super::super::list::facts::Facts::read(zone.model.list.entries()), "kept as read");
     }
 
     /// The spec's "Answered", "Withdrawn" and "A note beside a pick": the

@@ -17,7 +17,6 @@ use crate::agent::transcript::{
 };
 use brindle_remote_protocol::client::{PromptAttachment, UploadKind};
 
-use super::list::change::Mark;
 use super::sheet::{self, Direction, ZoneSheet};
 use super::{ChatModel, RequestId};
 
@@ -763,20 +762,13 @@ impl ChatModel {
             Draft::Image { bytes, .. } => Some(bytes.clone()),
             Draft::Link { .. } | Draft::Text { .. } => None,
         });
-        let rows = self.rows.values().filter_map(|state| match state {
-            AttachedState::Image(bytes) => Some(bytes.clone()),
-            AttachedState::Closed
-            | AttachedState::Loading { .. }
-            | AttachedState::Text { .. }
-            | AttachedState::Gone(_)
-            | AttachedState::Undrawable => None,
-        });
+        let rows = self.list.row_images().cloned();
         drafts.chain(rows).collect()
     }
 
     /// The row of user entry `entry`'s attachment `index`, as it is drawn.
     pub fn row_state(&self, entry: EntryId, index: usize) -> &AttachedState {
-        self.rows.get(&(entry, index)).unwrap_or(&AttachedState::Closed)
+        self.list.row_state(entry, index)
     }
 
     /// A press on the row of user entry `entry`'s kept attachment `index`:
@@ -788,27 +780,15 @@ impl ChatModel {
         let Some((id, total)) = self.kept_id(entry, index) else {
             return RowPress::Nothing;
         };
-        self.undrawn.mark(entry, Mark::Changed);
-        self.fetched.remove(&(entry, index));
         if self.row_state(entry, index).open() {
-            self.rows.remove(&(entry, index));
+            self.list.close_row(entry, index);
             self.sheet = ZoneSheet::Closed;
             RowPress::Nothing
         } else {
-            self.close_rows();
-            self.rows.insert((entry, index), AttachedState::Loading { got: 0, total });
+            self.list.close_rows();
+            self.list.set_row(entry, index, AttachedState::Loading { got: 0, total });
             self.sheet = ZoneSheet::Attachment { entry, index };
             RowPress::Read { id, offset: 0 }
-        }
-    }
-
-    /// Closes every attachment row, dropping its bytes.
-    fn close_rows(&mut self) {
-        let open: Vec<(EntryId, usize)> = self.rows.keys().copied().collect();
-        for (entry, at) in open {
-            self.rows.remove(&(entry, at));
-            self.fetched.remove(&(entry, at));
-            self.undrawn.mark(entry, Mark::Changed);
         }
     }
 
@@ -823,6 +803,13 @@ impl ChatModel {
             | ZoneSheet::Commentary { .. }
             | ZoneSheet::Compaction { .. } => None,
         }
+    }
+
+    /// The open attachment row (gap G15), its attachment and its state.
+    pub fn open_attachment(&self) -> Option<(EntryId, usize, &Attachment, &AttachedState)> {
+        let (entry, index) = self.open_row()?;
+        let attachment = self.held(entry)?.attachments().get(index)?;
+        Some((entry, index, attachment, self.row_state(entry, index)))
     }
 
     /// The zone's sheet (OpenSpec change `agents-ui-reference-gaps`).
@@ -847,7 +834,7 @@ impl ChatModel {
             ZoneSheet::Attachment { .. } | ZoneSheet::Closed => false,
         };
         if fits {
-            self.close_rows();
+            self.list.close_rows();
             self.sheet = sheet;
         }
         fits
@@ -855,14 +842,14 @@ impl ChatModel {
 
     /// Closes the zone's sheet, whichever it is.
     pub fn close_sheet(&mut self) {
-        self.close_rows();
+        self.list.close_rows();
         self.sheet = ZoneSheet::Closed;
     }
 
     /// Previous or Next Tool Call ([`sheet::step`]): opens the call it
     /// names; `false` when there is none.
     pub fn step_tool_sheet(&mut self, direction: Direction) -> bool {
-        match sheet::step(&self.entries, self.sheet, direction) {
+        match sheet::step(self.list.entries(), self.sheet, direction) {
             Some(entry) => self.open_sheet(ZoneSheet::Tool { entry }),
             None => false,
         }
@@ -878,10 +865,7 @@ impl ChatModel {
 
     /// A read that couldn't go: its row closes again.
     pub(super) fn row_closed(&mut self, entry: EntryId, index: usize) {
-        self.fetched.remove(&(entry, index));
-        if self.rows.remove(&(entry, index)).is_some() {
-            self.undrawn.mark(entry, Mark::Changed);
-        }
+        self.list.close_row(entry, index);
         if self.sheet == (ZoneSheet::Attachment { entry, index }) {
             self.sheet = ZoneSheet::Closed;
         }
@@ -899,15 +883,10 @@ impl ChatModel {
     /// A read's refusal for the row it was sent for: gone while the row
     /// still waits for it; dropped when the row was closed meanwhile.
     pub(super) fn row_refused(&mut self, entry: EntryId, index: usize) {
-        self.fetched.remove(&(entry, index));
-        let Some(state) = self.rows.get_mut(&(entry, index)) else {
-            return;
-        };
-        if !matches!(state, AttachedState::Loading { .. }) {
-            return;
+        self.list.drop_fetched(entry, index);
+        if matches!(self.row_state(entry, index), AttachedState::Loading { .. }) {
+            self.list.set_row(entry, index, AttachedState::Gone(NO_LONGER_KEPT.into()));
         }
-        *state = AttachedState::Gone(NO_LONGER_KEPT.into());
-        self.undrawn.mark(entry, Mark::Changed);
     }
 
     /// Whether `request` is a read on its way.
@@ -940,12 +919,11 @@ impl ChatModel {
             Some(Attachment::Image { kind, .. }) => Some(*kind),
             Some(Attachment::Text { .. } | Attachment::Link { .. }) | None => None,
         };
-        let key = (entry, index);
-        if !matches!(self.rows.get(&key), Some(AttachedState::Loading { .. })) {
-            self.fetched.remove(&key);
+        if !matches!(self.row_state(entry, index), AttachedState::Loading { .. }) {
+            self.list.drop_fetched(entry, index);
             return RowPress::Nothing;
         }
-        self.undrawn.mark(entry, Mark::Changed);
+        self.list.mark_changed(entry);
         // What the row takes, bounded by the attachment's recorded size and
         // the protocol's limit, never by what an answer claims: an image
         // whole, a text's first [`TEXT_VIEW`].
@@ -953,31 +931,28 @@ impl ChatModel {
             Some(_) => (kept, kept <= IMAGE_LIMIT as u64),
             None => (kept.min(TEXT_VIEW), kept <= UPLOAD_LIMIT as u64),
         };
-        let got = self.fetched.get(&key).map_or(0, |bytes| bytes.len() as u64);
+        let got = self.list.fetched_len(entry, index);
         let past_kept = got.saturating_add(data.len() as u64) > kept;
         let short = data.is_empty() && got < cap;
         if !fits || total != kept || offset != got || past_kept || short {
             // Out of step with what is kept: the row says so, and asks no
             // further.
-            self.fetched.remove(&key);
-            self.rows.insert(key, AttachedState::Gone(UNREADABLE_ANSWER.into()));
+            self.list.set_row(entry, index, AttachedState::Gone(UNREADABLE_ANSWER.into()));
             return RowPress::Nothing;
         }
         let take = data.len().min(cap.saturating_sub(got) as usize);
-        let bytes = self.fetched.entry(key).or_default();
-        bytes.extend_from_slice(&data[..take]);
-        let got = bytes.len() as u64;
+        let got = self.list.fetch(entry, index, &data[..take]);
         if got < cap {
-            self.rows.insert(key, AttachedState::Loading { got, total: kept });
+            self.list.set_row(entry, index, AttachedState::Loading { got, total: kept });
             return RowPress::Read { id, offset: got };
         }
-        let bytes = self.fetched.remove(&key).unwrap_or_default();
+        let bytes = self.list.take_fetched(entry, index);
         let state = match image {
             Some(kind) if image_type(&bytes) == Some(kind) => AttachedState::Image(Bytes::new(bytes)),
             Some(_) => AttachedState::Undrawable,
             None => AttachedState::Text { text: text_start(&bytes), total: kept },
         };
-        self.rows.insert(key, state);
+        self.list.set_row(entry, index, state);
         RowPress::Nothing
     }
 }
@@ -1666,7 +1641,7 @@ mod tests {
         zone.model.sent(1, Sent::Read { entry, index: 0 });
         assert_eq!(zone.model.attachment_piece(1, 0, 1 << 40, &png(6)), RowPress::Nothing);
         assert_eq!(*zone.model.row_state(entry, 0), gone);
-        assert!(zone.model.fetched.is_empty(), "nothing buffered");
+        assert!(zone.model.list.nothing_fetched(), "nothing buffered");
 
         // The right total, but pieces past it: the read stops before
         // buffering past the recorded 10 bytes.
@@ -1676,7 +1651,7 @@ mod tests {
         zone.model.sent(3, Sent::Read { entry, index: 0 });
         assert_eq!(zone.model.attachment_piece(3, 8, 10, &[0; 1024]), RowPress::Nothing);
         assert_eq!(*zone.model.row_state(entry, 0), gone);
-        assert!(zone.model.fetched.is_empty(), "its buffer dropped");
+        assert!(zone.model.list.nothing_fetched(), "its buffer dropped");
 
         // An empty piece before the end: not left loading.
         zone.model.press_row(entry, 0);
@@ -1714,6 +1689,6 @@ mod tests {
         zone.model.sent(3, Sent::Read { entry, index: 1 });
         assert_eq!(zone.model.attachment_piece(3, 0, huge, &png(1024)), RowPress::Nothing);
         assert_eq!(*zone.model.row_state(entry, 1), gone);
-        assert!(zone.model.fetched.is_empty());
+        assert!(zone.model.list.nothing_fetched());
     }
 }

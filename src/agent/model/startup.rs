@@ -12,7 +12,7 @@ use brindle_remote_protocol::client::{StartingOption, StartingValue};
 use crate::agent::transcript::{AgentState, StartStage};
 
 use super::ChatModel;
-use super::phase::{AgentPhase, SessionLife};
+use super::phase::{AgentPhase, Session, SessionLife};
 use super::SessionHandle;
 
 /// One step of a start, in the order they happen.
@@ -376,22 +376,27 @@ impl ChatModel {
     /// The steps the startup block draws at `now`: only while the zone is
     /// connecting or its agent is starting.
     pub fn startup_rows(&self, now: Instant) -> Vec<StepRow> {
-        match (&self.start, self.session.phase(), self.session.life()) {
-            (Some(start), AgentPhase::Connecting | AgentPhase::Live(AgentState::Starting { .. }), SessionLife::Open) => {
-                rows(start, now)
-            }
-            _ => Vec::new(),
-        }
+        startup_rows(self.start.as_ref(), &self.session, now)
     }
 
     /// The steps for the dump: as [`Self::startup_rows`], with no seconds.
     pub(super) fn startup_steps(&self) -> Vec<StepRow> {
-        self.start.as_ref().map_or_else(Vec::new, |start| self.startup_rows(start.opened()))
+        self.list_context().startup()
     }
 
     /// The profile's starting options, until the agent's own arrive.
     pub fn pending_options(&self) -> &[PendingOption] {
         &self.starting_options
+    }
+}
+
+/// [`ChatModel::startup_rows`] of `start` while the session is `session`.
+pub(super) fn startup_rows(start: Option<&Start>, session: &Session, now: Instant) -> Vec<StepRow> {
+    match (start, session.phase(), session.life()) {
+        (Some(start), AgentPhase::Connecting | AgentPhase::Live(AgentState::Starting { .. }), SessionLife::Open) => {
+            rows(start, now)
+        }
+        _ => Vec::new(),
     }
 }
 

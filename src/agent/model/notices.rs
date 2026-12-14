@@ -6,7 +6,7 @@
 use crate::config::Transcript;
 
 use super::ChatModel;
-use super::blocks::Splice;
+use super::list::blocks::Splice;
 use crate::agent::transcript::{Entry, EntryId, NoticeLevel, NoticeWeight};
 
 /// The zone's own choice about notices its setting hides.
@@ -53,23 +53,12 @@ pub fn notice_shown(level: NoticeLevel, weight: NoticeWeight, transcript: Transc
 impl ChatModel {
     /// Whether `entry` is a notice this zone leaves undrawn.
     pub(super) fn notice_hidden(&self, entry: &Entry) -> bool {
-        match entry {
-            Entry::Notice { level, weight, .. } => !notice_shown(*level, *weight, self.transcript, self.details),
-            Entry::User { .. }
-            | Entry::Agent { .. }
-            | Entry::Thought { .. }
-            | Entry::Relayed { .. }
-            | Entry::Tool { .. }
-            | Entry::Permission { .. }
-            | Entry::Question { .. }
-            | Entry::Failure(_)
-            | Entry::Compaction { .. } => false,
-        }
+        notice_hidden(entry, self.transcript, self.details)
     }
 
     /// How many notices the zone holds and doesn't draw.
     pub fn notices_hidden(&self) -> usize {
-        self.entries.iter().filter(|(_, entry)| self.notice_hidden(entry)).count()
+        self.list.entries().iter().filter(|(_, entry)| self.notice_hidden(entry)).count()
     }
 
     /// The `[agent] transcript` setting from a config load: the notices it
@@ -97,12 +86,31 @@ impl ChatModel {
     /// now.
     fn redraw_notices(&mut self) -> Vec<Splice> {
         let ids: Vec<EntryId> = self
-            .entries
+            .list
+            .entries()
             .iter()
             .filter(|(_, entry)| matches!(entry, Entry::Notice { .. }))
             .map(|(id, _)| *id)
             .collect();
-        ids.into_iter().filter_map(|id| self.redraw(id)).collect()
+        let (list, context) = self.list_in_context();
+        ids.into_iter().filter_map(|id| list.redraw(id, &context)).collect()
+    }
+}
+
+/// Whether `entry` is a notice the zone doesn't draw, with `transcript`
+/// set and the zone's toggle at `details`.
+pub(super) fn notice_hidden(entry: &Entry, transcript: Transcript, details: Details) -> bool {
+    match entry {
+        Entry::Notice { level, weight, .. } => !notice_shown(*level, *weight, transcript, details),
+        Entry::User { .. }
+        | Entry::Agent { .. }
+        | Entry::Thought { .. }
+        | Entry::Relayed { .. }
+        | Entry::Tool { .. }
+        | Entry::Permission { .. }
+        | Entry::Question { .. }
+        | Entry::Failure(_)
+        | Entry::Compaction { .. } => false,
     }
 }
 

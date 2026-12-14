@@ -6,7 +6,6 @@ use crate::agent::shared::StatusFrom;
 use crate::agent::transcript::{Activity, AgentState, AgentTurn, Conversation, Slot, TurnState};
 
 use super::change::SessionCopy;
-use super::list::facts::Rows;
 use super::{Absorbed, AgentTurnEnd, ChatModel, Due, RequestId, StartFailure, too_old_text};
 use super::ledger::{Sent, Taken};
 use super::queue::{CHOOSING, EXITED, LOGGING_IN, NEEDS_LOGIN};
@@ -501,23 +500,17 @@ impl ChatModel {
             model.refusal = None;
             model.early = super::prompt::Early::None;
             model.uncertain = None;
-            // A new conversation reuses the old one's ids (decision 9).
-            model.toggled.clear();
-            model.steps_toggled.clear();
-            model.rows.clear();
             model.sheet = super::ZoneSheet::Closed;
-            model.fetched.clear();
             // A send in progress went with the old session's connection.
             model.sending = None;
-            model.auto_open = None;
         }
-        // The idle turn finishes the tool calls that ran, and the old
-        // conversation's thoughts, still shown, are drawn as the turn now
-        // says, as its rows are; the working row's splice comes last.
-        splices.extend(self.refresh_rows(Rows::All));
-        splices.extend(self.update_thoughts(true));
-        splices.extend(self.refresh_steps());
-        splices.extend(self.working());
+        // A new conversation reuses the old one's ids (decision 9): the
+        // list forgets its toggles and rows. The idle turn finishes the
+        // tool calls that ran, and the old conversation's thoughts, still
+        // shown, are drawn as the turn now says, as its rows are; the
+        // working row's splice comes last.
+        let (list, context) = self.list_in_context();
+        splices.extend(list.new_log(&context));
         self.finish(before, splices, StatusFrom::Unchanged)
     }
 

@@ -59,7 +59,7 @@ impl ChatModel {
     /// of what changed, sized by the zone's own copy. Reads the model and
     /// writes nothing.
     pub fn copy_changes(&self, transcript: &Transcript, changes: Changes) -> ChangeCopy {
-        let entries = self.copy_entries(transcript, &changes);
+        let entries = self.list.copy_entries(transcript, &changes);
         let session = (changes.reset || changes.turn_or_agent || changes.added_from.is_some()).then(|| SessionCopy {
             turn: transcript.turn().clone(),
             agent_turn: transcript.agent_turn(),
@@ -88,12 +88,15 @@ impl ChatModel {
         if let Some(suggestion) = suggestion {
             self.suggestion = suggestion;
         }
-        let last_user = self.facts.last_user;
         if changes.reset {
             // A fetch in flight belongs to the copy that is gone.
             self.pending.retain(|_, sent| *sent != Sent::Fetch);
         }
-        let splices = self.take_entries(&changes, entries);
+        let absorbing = self.list.absorb(&changes, entries);
+        if !changes.reset && changes.trimmed_through.is_some() {
+            // The sheet closes with its entry gone.
+            self.sheet_follows();
+        }
         if let Some(copy) = session {
             // A clear the server took ends when the agent settles again,
             // whether or not it cut (`agents-clear-rename`).
@@ -103,7 +106,7 @@ impl ChatModel {
                 self.clear = super::options::ClearProgress::None;
             }
             if self.session.apply(copy).turn {
-                self.turn_moved();
+                self.list.turn_moved();
             }
         }
         // The cut ends a clear; so does a replay, which says where the
@@ -114,8 +117,8 @@ impl ChatModel {
         if self.zone_offers() != offers {
             self.refresh_completion();
         }
-        if self.facts.last_user != last_user {
-            self.turn_moved();
+        if absorbing.last_user_moved {
+            self.list.turn_moved();
         }
         if let Some(slot) = slot {
             // "A prompt is already queued" is true only while one is: it
@@ -145,7 +148,7 @@ impl ChatModel {
         if self.activity() != activity {
             self.seen = false;
         }
-        Absorbed { replied, plans_changed, cleared: changes.cleared, ..self.finish(before, splices, changes.status_from) }
+        Absorbed { replied, plans_changed, cleared: changes.cleared, ..self.finish(before, absorbing.splices, changes.status_from) }
     }
 }
 

@@ -9,21 +9,20 @@
 //! ([`First::Draft`]) and a refused send's text put back
 //! ([`Replied::SetDraft`]); nothing from the queue slot ever reaches it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use crate::FirstPrompt;
 use crate::agent::commands::Completion;
 use crate::agent::login::AgentCommand;
-use crate::agent::markdown::Part;
 use crate::agent::shared::StatusFrom;
 use crate::agent::transcript::{AgentState, Entry, EntryId, SessionOption, SlashCommand, TurnState, Window};
 use brindle_term_core::status::State;
 
 use attention::AgentNotice;
-use list::blocks::{self, Rich};
-use list::change::Undrawn;
+use list::ChatList;
+use list::blocks;
 use choosing::Choosing;
-use list::facts::{Facts, Rows};
+use list::facts::Rows;
 #[cfg(test)]
 use crate::agent::transcript::Transcript;
 #[cfg(test)]
@@ -193,36 +192,9 @@ pub struct ChatModel {
     /// (OpenSpec change `agents-model-state-ownership`, decision 1).
     session: Session,
     queue: QueueRow,
-    /// The zone's copy of the kept entries, in id order.
-    entries: Vec<(EntryId, Entry)>,
-    /// The rendered parts of the agent messages and thoughts in `entries`
-    /// (`types R10`): refreshed when one is appended to or replaced,
-    /// rebuilt on a reset, dropped with a trimmed entry.
-    rendered: BTreeMap<EntryId, Vec<Part>>,
-    /// The renderer panicked once (logged once).
-    render_failed: bool,
-    /// How much the zone rendered, logged when it is left.
-    stats: RenderStats,
-    blocks: Vec<Block>,
-    /// Thoughts the user opened or closed.
-    toggled: BTreeMap<EntryId, bool>,
-    /// The thought drawn open on its own: the latest entry while a turn
-    /// runs.
-    auto_open: Option<EntryId>,
-    /// How each step of a grouped run is drawn (OpenSpec change
-    /// `agents-tool-steps`, decision 2), as its blocks are now.
-    steps: BTreeMap<EntryId, blocks::StepDraw>,
-    /// Each grouped run's key, whether it is open and its summary's
-    /// title, for the dump.
-    step_heads: BTreeMap<EntryId, (bool, gpui::SharedString)>,
-    /// The newest grouped run is live: its summary stands for the working
-    /// row (decision 3).
-    steps_live: bool,
-    /// The commentary messages drawn as steps (OpenSpec change
-    /// `agents-air-codex`, decision 4), as their blocks are now.
-    commentary_steps: BTreeSet<EntryId>,
-    /// Step groups the user opened or closed, by key.
-    steps_toggled: BTreeMap<EntryId, bool>,
+    /// The conversation's list, which alone writes the entries and what
+    /// is kept for them (decision 3).
+    list: ChatList,
     /// A prompt held or handed while the agent starts
     /// (`agents-fast-start`, decision 6).
     early: Early,
@@ -266,18 +238,6 @@ pub struct ChatModel {
     /// `agents-transcript-verbosity`).
     transcript: crate::config::Transcript,
     details: Details,
-    /// The rendered Markdown of tool calls' text items, by entry and item;
-    /// the source stays in the entry (OpenSpec change `agents-absorb-cost`,
-    /// decision 8).
-    texts: BTreeMap<(EntryId, usize), Rich>,
-    /// The latest user message, the pending permissions and the tool calls
-    /// still running, kept as copies are applied (decision 7).
-    facts: Facts,
-    /// What the updates since the last draw changed (decision 4).
-    undrawn: Undrawn,
-    /// What the list holds after the blocks (the working row or the startup
-    /// steps), as the last draw left it.
-    drawn_tail: Vec<TailItem>,
     /// What the zone knows of choosing (OpenSpec change
     /// `agents-session-list`).
     choosing: Choosing,
@@ -307,11 +267,6 @@ pub struct ChatModel {
     /// The send in progress (OpenSpec change `agents-prompt-images`,
     /// decision 6): its uploads go one at a time before the prompt.
     sending: Option<attach::Sending>,
-    /// The user entries' kept-attachment rows not closed, by entry and
-    /// attachment (decision 9): only an open row holds its bytes.
-    rows: BTreeMap<(EntryId, usize), AttachedState>,
-    /// The bytes of each row still loading, as its pieces arrive.
-    fetched: BTreeMap<(EntryId, usize), Vec<u8>>,
     /// The zone's one sheet (OpenSpec change `agents-ui-reference-gaps`):
     /// an attachment's open row is its `Attachment`.
     sheet: ZoneSheet,
@@ -370,18 +325,7 @@ impl ChatModel {
             profile: profile.into(),
             session: Session::new(),
             queue: QueueRow::None,
-            entries: Vec::new(),
-            rendered: BTreeMap::new(),
-            render_failed: false,
-            stats: RenderStats::default(),
-            blocks: Vec::new(),
-            toggled: BTreeMap::new(),
-            auto_open: None,
-            steps: BTreeMap::new(),
-            step_heads: BTreeMap::new(),
-            steps_live: false,
-            commentary_steps: BTreeSet::new(),
-            steps_toggled: BTreeMap::new(),
+            list: ChatList::default(),
             early: first.map_or(Early::None, Early::Launch),
             start: None,
             starting_options: Vec::new(),
@@ -399,10 +343,6 @@ impl ChatModel {
             paging: Paging::None,
             transcript: crate::config::Transcript::Normal,
             details: Details::AsSetting,
-            texts: BTreeMap::new(),
-            facts: Facts::default(),
-            undrawn: Undrawn::default(),
-            drawn_tail: Vec::new(),
             choosing: Choosing::default(),
             commands: Vec::new(),
             options: Vec::new(),
@@ -414,8 +354,6 @@ impl ChatModel {
             attached: Vec::new(),
             next_draft: 0,
             sending: None,
-            rows: BTreeMap::new(),
-            fetched: BTreeMap::new(),
             sheet: ZoneSheet::Closed,
             suggestion: None,
             suggestions: crate::config::Suggestions::On,
@@ -449,19 +387,19 @@ impl ChatModel {
 
     /// What the failure alerts' actions read of the zone now.
     pub(super) fn zone_now(&self) -> ZoneNow {
-        ZoneNow { running: self.turn_running(), ready: suggestion::agent_ready(self.session.phase()) }
+        self.list_context().zone()
     }
 
     /// The buttons failure entry `entry`'s alert shows now
     /// ([`shown_actions`]).
     pub fn failure_actions(&self, entry: EntryId) -> Vec<ShownAction> {
-        shown_actions(entry, &self.entries, self.zone_now())
+        shown_actions(entry, self.list.entries(), self.zone_now())
     }
 
     /// The failure alerts' buttons the zone's keyboard path holds now, in
     /// the conversation's order: only the newest failure offers any.
     pub fn failure_stops(&self) -> Vec<(EntryId, ShownAction)> {
-        let Some(&newest) = self.facts.failures.last() else { return Vec::new() };
+        let Some(&newest) = self.list.facts().failures.last() else { return Vec::new() };
         self.failure_actions(newest).into_iter().map(|action| (newest, action)).collect()
     }
 
@@ -510,10 +448,6 @@ impl ChatModel {
     #[cfg(test)]
     pub fn turn(&self) -> &TurnState {
         self.session.turn()
-    }
-
-    pub fn blocks(&self) -> &[Block] {
-        &self.blocks
     }
 
     pub fn queue(&self) -> &QueueRow {
@@ -585,11 +519,6 @@ impl ChatModel {
         self.session.agent_name().map_or_else(|| self.profile.clone(), str::to_string)
     }
 
-    /// How much the zone has rendered so far.
-    pub fn render_stats(&self) -> RenderStats {
-        self.stats
-    }
-
     fn before(&self) -> Before {
         Before { status: self.shown_status(), title: self.title(), queue: self.queue.clone() }
     }
@@ -624,13 +553,8 @@ impl ChatModel {
         let before = self.before();
         let mut splices = self.draw(Due::All);
         change(self);
-        // A tool row's state can follow the phase and the session's life.
-        splices.extend(self.refresh_rows(Rows::All));
-        // So can a failure alert's actions (`agents-air-extensions`).
-        splices.extend(self.refresh_failures());
-        // The newest step group follows the turn (`agents-tool-steps`).
-        splices.extend(self.refresh_steps());
-        splices.extend(self.working());
+        let (list, context) = self.list_in_context();
+        splices.extend(list.after_life_event(Rows::All, &context));
         self.finish(before, splices, StatusFrom::Unchanged)
     }
 
@@ -895,7 +819,7 @@ mod tests {
             added(3, tool),
         ]);
         assert_eq!(row(&zone.model, 3), (RowState::Closed, 1));
-        let held = zone.model.held_text();
+        let held = zone.model.list.held_text();
         assert_eq!(held.entries, 2048 + 10 * 1024 + 4096, "{held:?}");
         // The tool text is held once beside its entry, and once rendered:
         // the renders' cache and the drawn part keep no source (their types

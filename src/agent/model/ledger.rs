@@ -189,7 +189,7 @@ impl ChatModel {
     /// holds ([`taken`]).
     pub(super) fn settle_uncertain(&mut self, uncertain: Uncertain, decided: Option<Taken>) -> Replied {
         let Uncertain { sent, first } = uncertain;
-        let taken = decided.unwrap_or_else(|| taken(&sent, &self.entries, self.window, self.session.slot()));
+        let taken = decided.unwrap_or_else(|| taken(&sent, self.list.entries(), self.window, self.session.slot()));
         let draft = |text: String| if first { Replied::SetDraft(text) } else { Replied::Nothing };
         match taken {
             Taken::Yes => {
@@ -225,7 +225,7 @@ impl ChatModel {
     /// What the ledger records for the predicted prompt `text` sent from
     /// its button: no attachments, the draft's staying where they are.
     pub fn suggested_prompt(&self, text: impl Into<String>) -> Sent {
-        Sent::Suggested(PromptSent { text: text.into(), attachments: Vec::new(), after: self.entries.last().map(|(id, _)| *id) })
+        Sent::Suggested(PromptSent { text: text.into(), attachments: Vec::new(), after: self.list.entries().last().map(|(id, _)| *id) })
     }
 
     /// The predicted prompt the button sends now: the one it shows, while
@@ -249,7 +249,7 @@ impl ChatModel {
     pub fn sent_prompt(&self, text: impl Into<String>, first: bool) -> Sent {
         // A launch's first prompt has none: `-p` takes no attachments.
         let attachments = if first { Vec::new() } else { self.drafts() };
-        let sent = PromptSent { text: text.into(), attachments, after: self.entries.last().map(|(id, _)| *id) };
+        let sent = PromptSent { text: text.into(), attachments, after: self.list.entries().last().map(|(id, _)| *id) };
         if first { Sent::FirstPrompt(sent) } else { Sent::Prompt(sent) }
     }
 
