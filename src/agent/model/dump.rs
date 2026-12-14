@@ -811,7 +811,7 @@ impl ChatModel {
                 })
                 .collect(),
         };
-        if let (Some(note), Some(last)) = (&self.login_note, lines.last_mut()) {
+        if let (Some(note), Some(last)) = (self.login.note(), lines.last_mut()) {
             last.push_str(&format!(" refusal={note:?}"));
         }
         lines.into_iter().map(|line| line + "\n").collect()

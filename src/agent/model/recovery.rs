@@ -147,7 +147,7 @@ impl ChatModel {
                 | AgentState::LoginRequired { .. }
                 | AgentState::LoggingIn { .. }
                 | AgentState::Failed { .. },
-            ) => !self.choosing.started,
+            ) => !self.choosing.still_started(),
             // Nothing to bring back: the session isn't recorded, and a quit
             // ends it (OpenSpec change `agents-session-list`).
             AgentPhase::Live(AgentState::Choosing { .. }) => false,

@@ -5,7 +5,7 @@ use crate::FirstPrompt;
 use crate::agent::conversations::{Latest, Page, ZoneRun, latest_plan};
 use crate::agent::transcript::AgentState;
 
-use super::{ChatModel, RequestId, SessionHandle};
+use super::{ChatModel, RequestId, Session, SessionHandle};
 use super::ledger::{STARTING, Sent};
 use super::paging::no_earlier_text;
 use super::phase::{AgentPhase, Link, SessionLife};
@@ -123,15 +123,75 @@ impl ZoneChoice {
 pub(super) struct Choosing {
     /// The session was started to choose, and no conversation has started
     /// in it yet: session restore leaves it out, and a quit ends it.
-    pub(super) started: bool,
+    started: bool,
     /// What the launch asked for, until the agent is first choosing.
-    pub(super) launch: Option<LaunchChoice>,
+    launch: Option<LaunchChoice>,
     /// The directory as shown, for the reasons that name it.
     dir: String,
     /// The reason a list left: none to continue, or its refusal.
-    pub(super) note: Option<String>,
+    note: Option<String>,
     /// A list was refused because the agent can't list.
     unlisted: bool,
+}
+
+impl Choosing {
+    /// A session started to choose, in the directory shown as `dir`, for a
+    /// launch's `launch` choice.
+    fn started(launch: Option<LaunchChoice>, dir: String) -> Self {
+        Self { started: true, launch, dir, note: None, unlisted: false }
+    }
+
+    /// Whether the session was started to choose and no conversation has
+    /// started in it.
+    pub(super) fn still_started(&self) -> bool {
+        self.started
+    }
+
+    /// The reason a list left.
+    fn note(&self) -> Option<&str> {
+        self.note.as_deref()
+    }
+
+    pub(super) fn set_note(&mut self, note: Option<String>) {
+        self.note = note;
+    }
+
+    /// A list asked for at launch couldn't go yet: asked for again once
+    /// the session runs.
+    pub(super) fn relaunch(&mut self, launch: LaunchChoice) {
+        self.launch = Some(launch);
+    }
+
+    /// A conversation started: the session is an ordinary one now.
+    pub(super) fn conversation_started(&mut self) {
+        self.started = false;
+        self.note = None;
+    }
+
+    /// What every change does with what the launch asked for: a ready
+    /// agent ends the choosing ([`Self::conversation_started`]); the
+    /// launch's list goes once the agent is choosing on a running session,
+    /// from a change that isn't a replay's (decision 2), once.
+    pub(super) fn take_launch(&mut self, session: &Session, replayed: bool, running: bool) -> Option<OnChoosing> {
+        if matches!(session.phase(), AgentPhase::Live(AgentState::Ready { .. })) {
+            self.conversation_started();
+        }
+        match self.launch {
+            Some(launch) if choosing_now(session) && !replayed && running => {
+                self.launch = None;
+                Some(match launch {
+                    LaunchChoice::Last => OnChoosing::ListLatest,
+                    LaunchChoice::List => OnChoosing::OpenList,
+                })
+            }
+            Some(_) | None => None,
+        }
+    }
+}
+
+/// Whether the agent of `session` is choosing on an open session.
+fn choosing_now(session: &Session) -> bool {
+    matches!(session.phase(), AgentPhase::Live(AgentState::Choosing { .. })) && session.life() == SessionLife::Open
 }
 
 impl ChatModel {
@@ -145,7 +205,7 @@ impl ChatModel {
         dir: impl Into<String>,
     ) -> Self {
         let mut model = Self::new(profile, first);
-        model.choosing = Choosing { started: true, launch, dir: dir.into(), note: None, unlisted: false };
+        model.choosing = Choosing::started(launch, dir.into());
         model
     }
 
@@ -158,14 +218,13 @@ impl ChatModel {
 
     /// Whether the agent is choosing on an open session.
     pub fn is_choosing(&self) -> bool {
-        matches!(self.session.phase(), AgentPhase::Live(AgentState::Choosing { .. }))
-            && self.session.life() == SessionLife::Open
+        choosing_now(&self.session)
     }
 
     /// Whether the session was started to choose and no conversation has
     /// started in it.
     pub fn started_choosing(&self) -> bool {
-        self.choosing.started
+        self.choosing.still_started()
     }
 
     /// What a quit does to the zone's session: a session still choosing
@@ -182,7 +241,7 @@ impl ChatModel {
         match self.session.phase() {
             AgentPhase::Live(AgentState::Choosing { message: Some(message) }) => message.clone(),
             AgentPhase::Live(_) | AgentPhase::Connecting | AgentPhase::NotStarted(_) | AgentPhase::Lost { .. } | AgentPhase::Broken { .. } => {
-                self.choosing.note.clone().unwrap_or_else(|| CHOOSING.into())
+                self.choosing.note().map_or_else(|| CHOOSING.into(), str::to_string)
             }
         }
     }
@@ -233,16 +292,16 @@ impl ChatModel {
         } else if self.session.handle() == SessionHandle::Starting {
             STARTING
         } else {
-            self.choosing.note = None;
+            self.choosing.set_note(None);
             return Choose::Send;
         };
-        self.choosing.note = Some(why.into());
+        self.choosing.set_note(Some(why.into()));
         Choose::Refused
     }
 
     /// An `AGENT_CHOOSE` went out as `request`: the reason a list left goes.
     pub fn chose(&mut self, request: RequestId) {
-        self.choosing.note = None;
+        self.choosing.set_note(None);
         self.refusal = None;
         self.ledger.sent(request, Sent::Choose);
     }
@@ -262,7 +321,8 @@ impl ChatModel {
             Some(Sent::List(ListFor::Latest)) => match latest_plan(&page.conversations) {
                 Latest::Continue(id) => ListDone::Choose(id),
                 Latest::None => {
-                    self.choosing.note = Some(no_earlier_text(&self.choosing.dir));
+                    let note = no_earlier_text(&self.choosing.dir);
+                    self.choosing.set_note(Some(note));
                     ListDone::Nothing
                 }
             },
@@ -286,7 +346,7 @@ impl ChatModel {
         match purpose {
             ListFor::Palette => ListDone::Palette(Err(why)),
             ListFor::Latest => {
-                self.choosing.note = Some(why);
+                self.choosing.set_note(Some(why));
                 ListDone::Nothing
             }
         }
@@ -354,6 +414,42 @@ mod tests {
     use super::super::harness::*;
     use super::super::*;
     use super::*;
+
+    fn session_in(state: AgentState, handle: SessionHandle) -> Session {
+        let mut session = Session::new();
+        session.set_phase(AgentPhase::Live(state));
+        session.set_handle(handle);
+        session
+    }
+
+    #[test]
+    fn the_launchs_choice_is_taken_once_when_choosing_live_and_running() {
+        let mut choosing = Choosing::started(Some(LaunchChoice::List), "~/src".into());
+        let live = session_in(AgentState::Choosing { message: None }, SessionHandle::Running);
+        let starting = session_in(AgentState::Choosing { message: None }, SessionHandle::Starting);
+        assert_eq!(choosing.take_launch(&starting, false, false), None, "the session isn't running yet");
+        assert_eq!(choosing.take_launch(&live, true, true), None, "a replay's change");
+        let mut ended = live.clone();
+        ended.set_life(SessionLife::Ended);
+        assert_eq!(choosing.take_launch(&ended, false, true), None, "an ended session");
+        assert_eq!(choosing.take_launch(&live, false, true), Some(OnChoosing::OpenList));
+        assert_eq!(choosing.take_launch(&live, false, true), None, "taken once");
+        choosing.relaunch(LaunchChoice::Last);
+        assert_eq!(choosing.take_launch(&live, false, true), Some(OnChoosing::ListLatest));
+        assert!(choosing.still_started(), "still choosing");
+    }
+
+    #[test]
+    fn a_started_conversation_ends_the_choosing_note() {
+        let mut choosing = Choosing::started(None, "~/src".into());
+        choosing.set_note(Some("no earlier conversation".into()));
+        let live = session_in(AgentState::Choosing { message: None }, SessionHandle::Running);
+        assert_eq!(choosing.take_launch(&live, false, true), None);
+        assert_eq!(choosing.note(), Some("no earlier conversation"), "kept while choosing");
+        let ready = session_in(AgentState::Ready { name: None, version: None }, SessionHandle::Running);
+        assert_eq!(choosing.take_launch(&ready, false, true), None);
+        assert_eq!((choosing.still_started(), choosing.note()), (false, None));
+    }
 
     /// A zone started to choose, for a launch's `launch`, in `~/src/app`.
     fn chooser(launch: Option<LaunchChoice>) -> Zone {

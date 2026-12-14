@@ -28,6 +28,7 @@ use crate::agent::transcript::Transcript;
 #[cfg(test)]
 use list::blocks::render_entry;
 use ledger::Ledger;
+use login::Login;
 use notices::Details;
 use paging::Pages;
 use phase::Session;
@@ -215,16 +216,11 @@ pub struct ChatModel {
     /// The endpoint's note, shown below a restore's: the agent got the SSH
     /// session's environment because the login shell's wasn't read.
     endpoint_note: Option<String>,
-    /// The agent profile's command, which a terminal login runs again.
-    command: AgentCommand,
+    /// The agent profile's command, the note beside the login row and a
+    /// terminal login running beside the zone (decision 2).
+    login: Login,
     /// Where the session was started, as its host spells it, for the dump.
     directory: Option<String>,
-    /// What the zone says beside the login row: a refused `AGENT_LOGIN`,
-    /// or how a terminal login's program ended.
-    login_note: Option<String>,
-    /// A terminal login running in the zone beside: its method's id and
-    /// name.
-    terminal_login: Option<(String, String)>,
     /// The transcript's window and the entries before it.
     pages: Pages,
     /// Which notices are drawn (`[agent] transcript`), and the zone's own
@@ -328,10 +324,8 @@ impl ChatModel {
             seen: false,
             note: None,
             endpoint_note: None,
-            command: AgentCommand::default(),
+            login: Login::default(),
             directory: None,
-            login_note: None,
-            terminal_login: None,
             pages: Pages::default(),
             transcript: crate::config::Transcript::Normal,
             details: Details::AsSetting,
@@ -397,7 +391,7 @@ impl ChatModel {
 
     /// The agent profile's command, as the session was started with it.
     pub fn set_command(&mut self, command: AgentCommand) {
-        self.command = command;
+        self.login.set_command(command);
     }
 
     /// Where the session was started (OpenSpec change
@@ -568,29 +562,15 @@ impl ChatModel {
         // The note beside the login row goes with it; a terminal login
         // whose agent moved on (it exited, the session ended) is forgotten.
         if !self.needs_login() {
-            self.login_note = None;
-            self.terminal_login = None;
+            self.login.forget();
         }
         let status = self.shown_status();
         let changed = status != before.status;
         // The working row's splice comes with the draw (`ChatModel::working`,
         // OpenSpec change `agents-absorb-cost` decision 4).
-        // A conversation started: the session is an ordinary one now.
-        if matches!(self.session.phase(), AgentPhase::Live(AgentState::Ready { .. })) {
-            self.choosing.started = false;
-            self.choosing.note = None;
-        }
-        let choosing = match self.choosing.launch {
-            // A launch's list waits for the session too (decision 2).
-            Some(launch) if self.is_choosing() && !replayed && running => {
-                self.choosing.launch = None;
-                Some(match launch {
-                    LaunchChoice::Last => OnChoosing::ListLatest,
-                    LaunchChoice::List => OnChoosing::OpenList,
-                })
-            }
-            Some(_) | None => None,
-        };
+        // A conversation started: the session is an ordinary one now; a
+        // launch's list waits for the session too (decision 2).
+        let choosing = self.choosing.take_launch(&self.session, replayed, running);
         Absorbed {
             choosing,
             splices,

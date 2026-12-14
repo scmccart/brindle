@@ -524,7 +524,7 @@ impl ChatModel {
             AgentPhase::Live(AgentState::Starting { .. }) => PromptStatus::Starting,
             AgentPhase::Live(AgentState::Choosing { .. }) => disabled(DisabledWhy::Choosing),
             AgentPhase::Live(AgentState::LoggingIn { .. }) => disabled(DisabledWhy::LoggingIn),
-            AgentPhase::Live(AgentState::LoginRequired { .. }) if self.terminal_login.is_some() => {
+            AgentPhase::Live(AgentState::LoginRequired { .. }) if self.login.terminal().is_some() => {
                 disabled(DisabledWhy::LoggingIn)
             }
             AgentPhase::Live(AgentState::LoginRequired { .. }) if self.logins_usable() => {

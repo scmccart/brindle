@@ -400,7 +400,7 @@ impl ChatModel {
             },
             Sent::List(ListFor::Palette) => Replied::Listed(ListDone::Palette(Err(STARTING.into()))),
             Sent::List(ListFor::Latest) => {
-                self.choosing.launch = Some(LaunchChoice::Last);
+                self.choosing.relaunch(LaunchChoice::Last);
                 Replied::Nothing
             }
             Sent::Read { entry, index } => {
@@ -559,7 +559,7 @@ impl ChatModel {
                 Replied::Nothing
             }
             (Sent::Login, Err(why)) => {
-                self.login_note = Some(why);
+                self.login.set_note(Some(why));
                 Replied::Nothing
             }
             // From an older core, or refused for a login the agent asked
