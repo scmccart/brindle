@@ -2601,7 +2601,11 @@ enum Carried {
     Page(Vec<Value>, Option<bool>),
 }
 
-fn protocol_transcripts() -> Vec<(String, u32, Carried)> {
+/// A frame's log: its session, and its thread when it names one
+/// (`agents-air-background-work`): each thread has its own log.
+type LogKey = (u32, Option<u32>);
+
+fn protocol_transcripts() -> Vec<(String, LogKey, Carried)> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../remote-protocol/tests/fixtures");
     let mut found = Vec::new();
     let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
@@ -2622,7 +2626,10 @@ fn protocol_transcripts() -> Vec<(String, u32, Carried)> {
                 .map(|i| u8::from_str_radix(&payload[i..i + 2], 16).unwrap())
                 .collect();
             let message: Value = serde_json::from_slice(&bytes).unwrap();
-            let session = message["session"].as_u64().unwrap() as u32;
+            let session = (
+                message["session"].as_u64().unwrap() as u32,
+                message["thread"].as_u64().map(|thread| thread as u32),
+            );
             let events = message["events"].as_array().unwrap().clone();
             let carried = match kind {
                 "2a" => Carried::Live(events),
@@ -2639,8 +2646,8 @@ fn protocol_transcripts() -> Vec<(String, u32, Carried)> {
 /// (`Transcript::prepend`) at their last frame.
 #[test]
 fn the_protocols_transcript_fixtures_carry_v4_events_that_fold() {
-    let mut logs: BTreeMap<(String, u32), brindle_transcript::Transcript> = BTreeMap::new();
-    let mut pages: BTreeMap<(String, u32), Vec<Event>> = BTreeMap::new();
+    let mut logs: BTreeMap<(String, LogKey), brindle_transcript::Transcript> = BTreeMap::new();
+    let mut pages: BTreeMap<(String, LogKey), Vec<Event>> = BTreeMap::new();
     let mut events = 0usize;
     let mut prepended = 0usize;
     for (fixture, session, carried) in protocol_transcripts() {
@@ -2663,6 +2670,17 @@ fn the_protocols_transcript_fixtures_carry_v4_events_that_fold() {
                 buffered.extend(values.iter().map(decode));
                 if let Some(more) = last {
                     let page = pages.remove(&key).unwrap_or_default();
+                    // A watch's first page of a subagent thread is its
+                    // newest, as an attach's (`agents-air-background-work`,
+                    // decision 14): it starts the thread's copy.
+                    if key.1.1.is_some() && !logs.contains_key(&key) {
+                        let log = logs.entry(key).or_default();
+                        for event in &page {
+                            log.apply(event).unwrap_or_else(|e| panic!("{fixture}: {event:?}: {e}"));
+                            events += 1;
+                        }
+                        continue;
+                    }
                     logs.entry(key)
                         .or_default()
                         .prepend(&page, more)
