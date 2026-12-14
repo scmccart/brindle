@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, Write};
 use std::time::Instant;
 
@@ -18,8 +18,9 @@ use crate::acp::forms::{OptionKey, PromptSupport};
 use crate::acp::lines::{Lines, Partial};
 use crate::acp::plain::{self, Mode};
 use crate::acp::limits::{
-    MAX_TERMINAL_ENV, MAX_TERMINAL_ID_LEN, MAX_TERMINAL_REQUESTS, MAX_TERMINALS,
+    MAX_PLAN_FILES, MAX_TERMINAL_ENV, MAX_TERMINAL_ID_LEN, MAX_TERMINAL_REQUESTS, MAX_TERMINALS,
 };
+use crate::acp::reduce::keep_plan_file;
 use crate::acp::reduce::{
     AfterLogin, AgentSession, Applied, BadRun, Clearing, ContinueOrigin, Greeting, KeptValue, Log, Login, Offer, OpenOutput, Phase, Replay,
     ReplayEnd, Run, Process, RunKind, StandardSeen, Start, Store, Terminal, Terminals, ToolBook, Via, env_len,
@@ -348,6 +349,12 @@ pub(super) fn write_state(
     }
     if let Some(terminals) = terminals_value(&session.terminals) {
         state.value("terminals", &terminals)?;
+    }
+    // The plan files by call id, oldest first (`agents-air-background-
+    // work`, decision 11): within `PLAN_FILES_STATE`, so whole in every
+    // record, and left out when empty.
+    if !session.plan_files.is_empty() {
+        state.value("plan_files", &json!(session.plan_files))?;
     }
     match body {
         Body::Log(log) => serde_json::to_writer(state.key("log")?, &log),
@@ -1155,6 +1162,7 @@ pub(super) fn restore(
     };
     let kept = restore_kept(state.get("kept"), "kept")?;
     let restoring = restore_kept(state.get("restoring"), "restoring")?;
+    let plan_files = restore_plan_files(state.get("plan_files"))?;
     // Values wait to be set back only while a continue sets them back, or
     // a clear carries them (`agents-clear-rename`).
     if !restoring.is_empty()
@@ -1295,8 +1303,33 @@ pub(super) fn restore(
         // Checkpointed from `agents-air-background-work`'s task 3.6.
         children: crate::acp::reduce::Children::default(),
         task_ends: Vec::new(),
+        plan_files,
         usage,
     })
+}
+
+/// The state's `plan_files`, a list of `[call, path]` pairs oldest first;
+/// none when it is left out. Each is kept again as the reducer keeps one,
+/// so a list past [`MAX_PLAN_FILES`], a call id past
+/// [`MAX_PLAN_ID`](crate::acp::limits::MAX_PLAN_ID) or a
+/// path it wouldn't keep is unreadable.
+fn restore_plan_files(value: Option<&Value>) -> Result<VecDeque<(String, String)>, Unreadable> {
+    let bad = Unreadable::Field { name: "plan_files" };
+    let Some(value) = value else {
+        return Ok(VecDeque::new());
+    };
+    let pairs: Vec<(String, String)> = serde_json::from_value(value.clone()).map_err(|_| bad.clone())?;
+    if pairs.len() > MAX_PLAN_FILES {
+        return Err(bad);
+    }
+    let mut files = VecDeque::new();
+    for (call, path) in &pairs {
+        keep_plan_file(&mut files, call, path);
+    }
+    if files.len() != pairs.len() || files.iter().zip(&pairs).any(|(kept, sent)| kept != sent) {
+        return Err(bad);
+    }
+    Ok(files)
 }
 
 /// The usage facts as the state's `usage` object: `run`, `agent`, `title`
@@ -3318,6 +3351,29 @@ mod tests {
         assert_eq!(sent(&adopted.output.stdin)[0]["method"], "session/set_mode");
         assert!(entries(&adopted.session).iter().any(|entry| matches!(entry,
             Entry::Notice { text, .. } if text.ends_with("its answer was lost while the terminal server restarted"))));
+    }
+
+    /// `agents-air-background-work` task 3.8: the plan files round-trip,
+    /// are left out when none, and a list the reducer wouldn't keep
+    /// doesn't read.
+    #[test]
+    fn plan_files_round_trip_and_ones_the_reducer_wouldnt_keep_dont_read() {
+        let mut agent = Agent::busy();
+        let (state, _) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        assert!(state.get("plan_files").is_none());
+        agent.s.plan_files.push_back(("call_1".into(), "/plans/a.md".into()));
+        agent.s.plan_files.push_back(("call_2".into(), r"C:\plans\b.md".into()));
+        assert_eq!(agent.round_trip().plan_files, agent.s.plan_files);
+        let (state, partial) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        let too_many: Vec<Value> = (0..=MAX_PLAN_FILES).map(|n| json!([format!("c{n}"), "/p.md"])).collect();
+        for bad in [json!([["c", "relative.md"]]), json!([["c", "/a.md"], ["c", "/b.md"]]), json!(too_many), json!({})] {
+            let mut state = state.clone();
+            state["plan_files"] = bad;
+            assert_eq!(
+                decode(&rebuild(&state, &partial), agent.now),
+                Err(Unreadable::Field { name: "plan_files" })
+            );
+        }
     }
 
     #[test]

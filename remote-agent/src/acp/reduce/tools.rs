@@ -13,6 +13,7 @@ use crate::acp::limits::{FIELD_LIMIT, MAX_CHILD_OPEN_OUTPUTS, MAX_TERMINAL_ID};
 use crate::acp::{diff, patch, plain};
 
 use super::Step;
+use super::plans::keep_plan_file;
 use super::text::{bound, cut_at, path_text, raw_text, text_item};
 
 /// The most outputs a session still appends to (`agents-tool-content`
@@ -208,8 +209,11 @@ impl Step<'_> {
                 self.change_tool(thread, entry, Some(title), Some(call.kind), Some(call.status));
                 entry
             }
-            None => self.add_tool(thread, id, title, call.kind, call.status),
+            None => self.add_tool(thread, id.clone(), title, call.kind, call.status),
         };
+        if let Some(path) = &call.detail.plan_file {
+            keep_plan_file(&mut self.s.plan_files, &id, path);
+        }
         self.tool_detail(thread, entry, call.detail);
     }
 
@@ -235,13 +239,18 @@ impl Step<'_> {
                 let title = title.unwrap_or_else(|| id.clone());
                 self.add_tool(
                     thread,
-                    id,
+                    id.clone(),
                     title,
                     kind.unwrap_or(ToolKind::Other),
                     status.unwrap_or(ToolStatus::Pending),
                 )
             }
         };
+        // ExitPlanMode's plan file (`agents-air-background-work`, decision
+        // 11), kept by call id for the plan-mode plan that follows.
+        if let Some(path) = &change.detail.plan_file {
+            keep_plan_file(&mut self.s.plan_files, &id, path);
+        }
         self.tool_detail(thread, entry, change.detail);
     }
 

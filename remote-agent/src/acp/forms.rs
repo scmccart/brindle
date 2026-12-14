@@ -843,7 +843,6 @@ pub struct ToolDetail {
     /// that launched the child session this call is in.
     pub parent: Option<String>,
     /// ExitPlanMode's `rawInput.planFilePath` (decision 11).
-    #[cfg_attr(not(test), allow(dead_code, reason = "read by the reducer from task 3.8"))]
     pub plan_file: Option<String>,
 }
 

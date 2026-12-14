@@ -49,7 +49,7 @@
 //!
 //! A whole pure module (`fcis` R2, R3; `PURE_MODULES`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::time::{Duration, Instant};
 
@@ -115,6 +115,7 @@ mod usage;
 mod harness;
 
 pub(in crate::acp) use children::Children;
+pub(in crate::acp) use plans::keep_plan_file;
 pub use clear::{Clearing, Via};
 pub(in crate::acp) use cursors::{Anchors, bound as anchor_bound, weight as anchor_weight};
 #[cfg(test)]
@@ -367,6 +368,10 @@ pub struct AgentSession {
     /// The background tasks' ids in the order they ended, oldest first
     /// (decision 7): the task a new one's room is made from.
     pub(super) task_ends: Vec<String>,
+    /// The plan files ExitPlanMode named, by its tool call id, oldest
+    /// first (decision 11): a Markdown plan `plan-mode:<call>` with no
+    /// path takes its call's. At most [`MAX_PLAN_FILES`](crate::acp::limits::MAX_PLAN_FILES).
+    pub(super) plan_files: VecDeque<(String, String)>,
     /// Whose files beside the agent the server reads (OpenSpec change
     /// `agents-usage-codex`, decision 2): from the name in each agent's
     /// `initialize` answer, read again at every start, checkpointed.
@@ -463,6 +468,7 @@ impl AgentSession {
             unread_background: BTreeSet::new(),
             children: Children::default(),
             task_ends: Vec::new(),
+            plan_files: VecDeque::new(),
             files_source: None,
             files_home: None,
             files_omitted: BTreeMap::new(),
@@ -4217,6 +4223,31 @@ mod tests {
             })
             .collect();
         assert!(titles.iter().any(|title| title == "Ready to code?"), "{titles:?}");
+    }
+
+    /// `agents-air-background-work` task 3.8: the plan-mode plan, sent with
+    /// no path, takes the path its ExitPlanMode call named; the map is
+    /// checkpointed with the rest.
+    #[test]
+    fn the_plan_captures_plan_mode_plan_takes_its_calls_plan_file() {
+        let agent = air_capture("air-plan");
+        let path = r"C:\Users\USER\.claude\plans\plan-how-to-add-virtual-allen.md";
+        let plan = agent
+            .s
+            .transcript()
+            .plan("plan-mode:toolu_016s8XBrPkwTuYmJX4DU9zwC")
+            .expect("the plan-mode plan");
+        assert!(matches!(&plan.body, PlanBody::Markdown { path: Some(own), .. } if own == path), "{plan:?}");
+        assert_eq!(
+            agent.s.plan_files.iter().map(|(call, _)| call.as_str()).collect::<Vec<_>>(),
+            ["toolu_012xyskNt8T9eyNiW19Uvd7W", "toolu_016s8XBrPkwTuYmJX4DU9zwC"]
+        );
+        let restored = crate::acp::checkpoint::decode(
+            &crate::acp::checkpoint::encode(&agent.s).expect("it fits").bytes,
+            Instant::now(),
+        )
+        .expect("it reads");
+        assert_eq!(restored.plan_files, agent.s.plan_files);
     }
 
     /// Task 3.7: the `/compact` capture is one compaction entry, completed,
