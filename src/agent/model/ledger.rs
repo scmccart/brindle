@@ -2,6 +2,8 @@
 //! request that wasn't sent does, and whether a prompt lost with the link
 //! was taken.
 
+use std::collections::BTreeMap;
+
 use crate::FirstPrompt;
 use crate::agent::transcript::{AgentState, Entry, EntryId, Slot, Window};
 
@@ -9,7 +11,6 @@ use super::{ChatModel, LINK_DOWN, NotSent, ReplyError, RequestId};
 use super::attach::{Draft, SendStep, same_attachments};
 use super::choosing::{LaunchChoice, ListDone, ListFor};
 use super::options::ClearProgress;
-use super::paging::Paging;
 use super::phase::AgentPhase;
 use super::prompt::{Early, Origin, UNSENT, holds_again};
 use super::queue::without_session;
@@ -49,6 +50,68 @@ pub(super) struct Uncertain {
     sent: PromptSent,
     /// The launch's first prompt, which was never in the input.
     first: bool,
+}
+
+/// The requests on their way, by id, and a prompt whose answer was lost
+/// with the link (OpenSpec change `agents-model-state-ownership`, decision
+/// 2): each request is answered once, a reset drops the fetches, and the
+/// lost prompt is settled once.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Ledger {
+    /// The only record of a fetch in flight ([`ChatModel::earlier`]).
+    pending: BTreeMap<RequestId, Sent>,
+    /// A prompt whose answer was lost with the link, until the reconnect's
+    /// replay settles it.
+    uncertain: Option<Uncertain>,
+}
+
+impl Ledger {
+    /// A request went out as `request`.
+    pub(super) fn sent(&mut self, request: RequestId, sent: Sent) {
+        self.pending.insert(request, sent);
+    }
+
+    /// The answer to `request`: what it was, once.
+    pub(super) fn take(&mut self, request: RequestId) -> Option<Sent> {
+        self.pending.remove(&request)
+    }
+
+    /// What `request` was, while it waits.
+    pub(super) fn get(&self, request: RequestId) -> Option<&Sent> {
+        self.pending.get(&request)
+    }
+
+    /// Whether a request `kind` says is on its way.
+    pub(super) fn holds(&self, kind: impl Fn(&Sent) -> bool) -> bool {
+        self.pending.values().any(kind)
+    }
+
+    /// A reset: a fetch in flight belongs to the copy that is gone.
+    pub(super) fn forget_fetches(&mut self) {
+        self.pending.retain(|_, sent| *sent != Sent::Fetch);
+    }
+
+    /// Prompt `sent`'s answer was lost with the link (`first`: the
+    /// launch's).
+    pub(super) fn set_uncertain(&mut self, sent: PromptSent, first: bool) {
+        self.uncertain = Some(Uncertain { sent, first });
+    }
+
+    /// The prompt whose answer was lost, to settle: once.
+    pub(super) fn take_uncertain(&mut self) -> Option<Uncertain> {
+        self.uncertain.take()
+    }
+
+    /// Whether a prompt's answer was lost and isn't settled yet.
+    pub(super) fn uncertain(&self) -> bool {
+        self.uncertain.is_some()
+    }
+
+    /// A new session: nothing sent before is answered on it.
+    pub(super) fn forget(&mut self) {
+        self.pending.clear();
+        self.uncertain = None;
+    }
 }
 
 /// Whether the core took a prompt whose answer was lost ([`taken`]).
@@ -189,7 +252,7 @@ impl ChatModel {
     /// holds ([`taken`]).
     pub(super) fn settle_uncertain(&mut self, uncertain: Uncertain, decided: Option<Taken>) -> Replied {
         let Uncertain { sent, first } = uncertain;
-        let taken = decided.unwrap_or_else(|| taken(&sent, self.list.entries(), self.window, self.session.slot()));
+        let taken = decided.unwrap_or_else(|| taken(&sent, self.list.entries(), self.pages.window(), self.session.slot()));
         let draft = |text: String| if first { Replied::SetDraft(text) } else { Replied::Nothing };
         match taken {
             Taken::Yes => {
@@ -215,11 +278,10 @@ impl ChatModel {
     /// A prompt is on its way, or its answer was lost with the link and the
     /// replay hasn't said whether it arrived.
     pub(super) fn in_flight(&self) -> bool {
-        self.uncertain.is_some()
+        self.ledger.uncertain()
             || self
-                .pending
-                .values()
-                .any(|sent| matches!(sent, Sent::Prompt(_) | Sent::FirstPrompt(_) | Sent::Suggested(_) | Sent::Retry))
+                .ledger
+                .holds(|sent| matches!(sent, Sent::Prompt(_) | Sent::FirstPrompt(_) | Sent::Suggested(_) | Sent::Retry))
     }
 
     /// What the ledger records for the predicted prompt `text` sent from
@@ -240,7 +302,7 @@ impl ChatModel {
             self.clear = ClearProgress::Asked;
             self.refresh_completion();
         }
-        self.pending.insert(request, sent);
+        self.ledger.sent(request, sent);
     }
 
     /// What the ledger records for prompt `text` (the launch's `first`, or
@@ -258,9 +320,9 @@ impl ChatModel {
     /// the draft. A prompt whose answer was lost with the link waits for
     /// the reconnect's replay ([`Absorbed::replied`]).
     pub fn replied(&mut self, request: RequestId, outcome: Result<(), ReplyError>) -> Replied {
-        let Some(sent) = self.pending.remove(&request) else { return Replied::Nothing };
+        let Some(sent) = self.ledger.take(request) else { return Replied::Nothing };
         if sent == Sent::Fetch {
-            self.fetched(outcome);
+            self.pages.fetched(outcome);
             return Replied::Nothing;
         }
         self.answered(sent, outcome)
@@ -280,9 +342,7 @@ impl ChatModel {
         };
         match sent {
             Sent::Fetch => {
-                if let Some(count) = self.paging_count() {
-                    self.paging = Paging::Failed { count, why: text.into() };
-                }
+                self.pages.failed(text.into());
                 Replied::Nothing
             }
             // A set that couldn't go is said beside the input, as any
@@ -421,12 +481,12 @@ impl ChatModel {
         let outcome = match (sent, outcome) {
             (Sent::Prompt(sent), Err(ReplyError::Unanswered(_))) => {
                 self.handed_answered();
-                self.uncertain = Some(Uncertain { sent, first: false });
+                self.ledger.set_uncertain(sent, false);
                 return Replied::Nothing;
             }
             (Sent::FirstPrompt(sent), Err(ReplyError::Unanswered(_))) => {
                 self.handed_answered();
-                self.uncertain = Some(Uncertain { sent, first: true });
+                self.ledger.set_uncertain(sent, true);
                 return Replied::Nothing;
             }
             (sent, outcome) => (sent, outcome.map_err(|why| why.text().to_string())),
@@ -591,6 +651,54 @@ mod tests {
     use super::super::harness::*;
     use super::super::*;
     use super::*;
+
+    fn prompt(text: &str) -> PromptSent {
+        PromptSent { text: text.into(), attachments: Vec::new(), after: None }
+    }
+
+    #[test]
+    fn an_answer_takes_its_request_once() {
+        let mut ledger = Ledger::default();
+        ledger.sent(1, Sent::Resend);
+        assert_eq!(ledger.get(1), Some(&Sent::Resend));
+        assert_eq!(ledger.take(1), Some(Sent::Resend));
+        assert_eq!(ledger.take(1), None, "a second answer finds nothing");
+        assert_eq!(ledger.get(1), None);
+    }
+
+    #[test]
+    fn a_reset_forgets_only_the_fetches() {
+        let mut ledger = Ledger::default();
+        ledger.sent(1, Sent::Fetch);
+        ledger.sent(2, Sent::Login);
+        ledger.sent(3, Sent::Fetch);
+        ledger.forget_fetches();
+        assert_eq!(ledger.take(1), None);
+        assert_eq!(ledger.take(3), None);
+        assert_eq!(ledger.take(2), Some(Sent::Login), "the rest still wait");
+    }
+
+    #[test]
+    fn holds_finds_a_request_of_a_kind() {
+        let mut ledger = Ledger::default();
+        assert!(!ledger.holds(|sent| *sent == Sent::Choose));
+        ledger.sent(4, Sent::Choose);
+        assert!(ledger.holds(|sent| *sent == Sent::Choose));
+        assert!(!ledger.holds(|sent| *sent == Sent::Fetch));
+        ledger.forget();
+        assert!(!ledger.holds(|sent| *sent == Sent::Choose), "a new session's ledger is empty");
+    }
+
+    #[test]
+    fn an_uncertain_prompt_is_settled_once() {
+        let mut ledger = Ledger::default();
+        assert!(!ledger.uncertain());
+        ledger.set_uncertain(prompt("hi"), true);
+        assert!(ledger.uncertain());
+        assert_eq!(ledger.take_uncertain(), Some(Uncertain { sent: prompt("hi"), first: true }));
+        assert!(!ledger.uncertain());
+        assert_eq!(ledger.take_uncertain(), None, "settled once");
+    }
 
     /// A request that couldn't go because its session is gone is answered
     /// as a refusal: a prompt's draft stays, a first prompt becomes the

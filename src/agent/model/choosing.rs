@@ -218,7 +218,7 @@ impl ChatModel {
         self.is_choosing()
             && self.session.link() == Link::Up
             && self.session.handle() == SessionHandle::Running
-            && !self.pending.values().any(|sent| *sent == Sent::Choose)
+            && !self.ledger.holds(|sent| *sent == Sent::Choose)
     }
 
     /// A conversation was chosen (decision 10): send it when it can go;
@@ -228,7 +228,7 @@ impl ChatModel {
             NOT_CHOOSING
         } else if self.session.link() == Link::Reconnecting {
             CHOICE_LINK_DOWN
-        } else if self.pending.values().any(|sent| *sent == Sent::Choose) {
+        } else if self.ledger.holds(|sent| *sent == Sent::Choose) {
             CHOICE_PENDING
         } else if self.session.handle() == SessionHandle::Starting {
             STARTING
@@ -244,7 +244,7 @@ impl ChatModel {
     pub fn chose(&mut self, request: RequestId) {
         self.choosing.note = None;
         self.refusal = None;
-        self.pending.insert(request, Sent::Choose);
+        self.ledger.sent(request, Sent::Choose);
     }
 
     /// Whether a list can be asked for now: the agent is ready or choosing
@@ -257,7 +257,7 @@ impl ChatModel {
 
     /// `AGENT_CONVERSATIONS` answered the list `request` with `page`.
     pub fn listed(&mut self, request: RequestId, page: Page) -> ListDone {
-        match self.pending.remove(&request) {
+        match self.ledger.take(request) {
             Some(Sent::List(ListFor::Palette)) => ListDone::Palette(Ok(page)),
             Some(Sent::List(ListFor::Latest)) => match latest_plan(&page.conversations) {
                 Latest::Continue(id) => ListDone::Choose(id),
@@ -268,7 +268,7 @@ impl ChatModel {
             },
             Some(other) => {
                 // Not a list: kept for its own reply.
-                self.pending.insert(request, other);
+                self.ledger.sent(request, other);
                 ListDone::Nothing
             }
             None => ListDone::Nothing,

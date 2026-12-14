@@ -15,7 +15,7 @@ use crate::FirstPrompt;
 use crate::agent::commands::Completion;
 use crate::agent::login::AgentCommand;
 use crate::agent::shared::StatusFrom;
-use crate::agent::transcript::{AgentState, Entry, EntryId, SessionOption, SlashCommand, TurnState, Window};
+use crate::agent::transcript::{AgentState, Entry, EntryId, SessionOption, SlashCommand, TurnState};
 use brindle_term_core::status::State;
 
 use attention::AgentNotice;
@@ -27,14 +27,14 @@ use list::facts::Rows;
 use crate::agent::transcript::Transcript;
 #[cfg(test)]
 use list::blocks::render_entry;
-use ledger::Uncertain;
+use ledger::Ledger;
 use notices::Details;
-use paging::Paging;
+use paging::Pages;
 use phase::Session;
 // The tests name these through `super::*`, as they did while the model
 // held the session's facts itself.
 #[cfg(test)]
-use crate::agent::transcript::{Activity, AgentTurn, Conversation, Slot};
+use crate::agent::transcript::{Activity, AgentTurn, Conversation, Slot, Window};
 #[cfg(test)]
 use phase::SessionLife;
 use prompt::Early;
@@ -204,12 +204,9 @@ pub struct ChatModel {
     /// The profile's starting options, shown pending until the agent's own
     /// options arrive (decision 9).
     starting_options: Vec<PendingOption>,
-    /// The requests on their way, by id: the only record of a fetch in
-    /// flight ([`Self::earlier`]).
-    pending: BTreeMap<RequestId, Sent>,
-    /// A prompt whose answer was lost with the link, until the reconnect's
-    /// replay settles it.
-    uncertain: Option<Uncertain>,
+    /// The requests on their way and a prompt whose answer was lost with
+    /// the link (decision 2).
+    ledger: Ledger,
     refusal: Option<String>,
     /// The user typed after a `done` or `error` arrived.
     seen: bool,
@@ -228,11 +225,8 @@ pub struct ChatModel {
     /// A terminal login running in the zone beside: its method's id and
     /// name.
     terminal_login: Option<(String, String)>,
-    /// The transcript's window: the zone holds the entries from its
-    /// `from` on.
-    window: Option<Window>,
-    /// The entries before the window, as last read from it.
-    paging: Paging,
+    /// The transcript's window and the entries before it.
+    pages: Pages,
     /// Which notices are drawn (`[agent] transcript`), and the zone's own
     /// choice about the ones that setting hides (OpenSpec change
     /// `agents-transcript-verbosity`).
@@ -329,8 +323,7 @@ impl ChatModel {
             early: first.map_or(Early::None, Early::Launch),
             start: None,
             starting_options: Vec::new(),
-            pending: BTreeMap::new(),
-            uncertain: None,
+            ledger: Ledger::default(),
             refusal: None,
             seen: false,
             note: None,
@@ -339,8 +332,7 @@ impl ChatModel {
             directory: None,
             login_note: None,
             terminal_login: None,
-            window: None,
-            paging: Paging::None,
+            pages: Pages::default(),
             transcript: crate::config::Transcript::Normal,
             details: Details::AsSetting,
             choosing: Choosing::default(),

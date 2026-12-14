@@ -439,7 +439,7 @@ impl ChatModel {
     /// Nothing will replay the session now: a prompt whose answer was lost
     /// with the link can't be told taken or not.
     fn nothing_will_replay(&mut self, absorbed: Absorbed) -> Absorbed {
-        let replied = self.uncertain.take().map(|uncertain| self.settle_uncertain(uncertain, Some(Taken::CantTell)));
+        let replied = self.ledger.take_uncertain().map(|uncertain| self.settle_uncertain(uncertain, Some(Taken::CantTell)));
         Absorbed { replied, ..absorbed }
     }
 
@@ -473,7 +473,7 @@ impl ChatModel {
                 return Absorbed::default();
             }
         };
-        self.pending.insert(request, Sent::Restart { was });
+        self.ledger.sent(request, Sent::Restart { was });
         self.life_event(|model| {
             model.refusal = None;
             model.session.set_phase(AgentPhase::Live(AgentState::starting()));
@@ -496,10 +496,9 @@ impl ChatModel {
         {
             let model = &mut *self;
             model.session.start_over();
-            model.pending.clear();
+            model.ledger.forget();
             model.refusal = None;
             model.early = super::prompt::Early::None;
-            model.uncertain = None;
             model.sheet = super::ZoneSheet::Closed;
             // A send in progress went with the old session's connection.
             model.sending = None;

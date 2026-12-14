@@ -11,7 +11,6 @@ use crate::agent::transcript::{
     Window,
 };
 
-use super::ledger::Sent;
 use super::list::change::Copied;
 use super::{Absorbed, ChatModel};
 
@@ -90,7 +89,7 @@ impl ChatModel {
         }
         if changes.reset {
             // A fetch in flight belongs to the copy that is gone.
-            self.pending.retain(|_, sent| *sent != Sent::Fetch);
+            self.ledger.forget_fetches();
         }
         let absorbing = self.list.absorb(&changes, entries);
         if !changes.reset && changes.trimmed_through.is_some() {
@@ -135,11 +134,11 @@ impl ChatModel {
         }
         // The plan block's parts are built here, outside the lock.
         let plans_changed = plans.is_some_and(|plans| self.take_plans(&plans));
-        self.follow_window(window, changes.reset, changes.prepended.is_some());
+        self.pages.follow(window, changes.reset, changes.prepended.is_some());
         // The reconnect's replay says whether a prompt whose answer was
         // lost with the link was taken (decision 5).
         let replied =
-            if changes.reset { self.uncertain.take().map(|uncertain| self.settle_uncertain(uncertain, None)) } else { None };
+            if changes.reset { self.ledger.take_uncertain().map(|uncertain| self.settle_uncertain(uncertain, None)) } else { None };
         // Each waiting question has a draft, and an answered one none
         // (`agents-form-elicitation`, decision 9).
         self.follow_drafts();

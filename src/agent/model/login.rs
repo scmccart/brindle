@@ -196,7 +196,7 @@ impl ChatModel {
         let Some(choice) = methods.into_iter().find(|choice| choice.id.as_ref() == id) else {
             return LoginChoice::Nothing;
         };
-        let asked = self.pending.values().any(|sent| *sent == Sent::Login);
+        let asked = self.ledger.holds(|sent| *sent == Sent::Login);
         if asked || !self.can_send() {
             return LoginChoice::Nothing;
         }

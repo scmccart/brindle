@@ -703,7 +703,7 @@ impl ChatModel {
         if let Some(sending) = &mut self.sending {
             sending.current = Some(request);
         }
-        self.pending.insert(request, super::Sent::Upload);
+        self.ledger.sent(request, super::Sent::Upload);
     }
 
     /// The connection took `sent` bytes of upload `request`'s pieces.
@@ -746,7 +746,7 @@ impl ChatModel {
         let sending = self.sending.take()?;
         self.handed_answered();
         if let Some(current) = sending.current {
-            self.pending.remove(&current);
+            self.ledger.take(current);
         }
         sending.current
     }
@@ -897,7 +897,7 @@ impl ChatModel {
     /// The row read `request` is on its way for: its user entry and
     /// attachment index, which the next piece's read is recorded under.
     pub fn read_row(&self, request: RequestId) -> Option<(EntryId, usize)> {
-        match self.pending.get(&request) {
+        match self.ledger.get(request) {
             Some(super::Sent::Read { entry, index }) => Some((*entry, *index)),
             Some(_) | None => None,
         }
@@ -909,7 +909,7 @@ impl ChatModel {
     /// [`TEXT_VIEW`]); the next piece is asked for until then. An answer
     /// for a row closed meanwhile, or out of place, is dropped.
     pub fn attachment_piece(&mut self, request: RequestId, offset: u64, total: u64, data: &[u8]) -> RowPress {
-        let Some(super::Sent::Read { entry, index }) = self.pending.remove(&request) else {
+        let Some(super::Sent::Read { entry, index }) = self.ledger.take(request) else {
             return RowPress::Nothing;
         };
         let Some((id, kept)) = self.kept_id(entry, index) else {
