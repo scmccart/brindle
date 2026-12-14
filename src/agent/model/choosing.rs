@@ -147,6 +147,21 @@ impl Choosing {
         self.started
     }
 
+    /// The directory as shown, for the reasons that name it.
+    fn dir(&self) -> &str {
+        &self.dir
+    }
+
+    /// Whether a list was refused because the agent can't list.
+    fn unlisted(&self) -> bool {
+        self.unlisted
+    }
+
+    /// The agent said it can't list: the list buttons go.
+    fn mark_unlisted(&mut self) {
+        self.unlisted = true;
+    }
+
     /// The reason a list left.
     fn note(&self) -> Option<&str> {
         self.note.as_deref()
@@ -254,17 +269,17 @@ impl ChatModel {
     pub fn zone_choices(&self, offer: &Offer) -> Vec<ZoneChoice> {
         let list = |unlisted: bool| if unlisted { vec![ZoneChoice::New] } else { vec![ZoneChoice::Conversations, ZoneChoice::New] };
         if self.is_choosing() {
-            return list(self.choosing.unlisted);
+            return list(self.choosing.unlisted());
         }
         match offer {
-            Offer::Restart | Offer::Respawn { .. } => [vec![ZoneChoice::Continue], list(self.choosing.unlisted)].concat(),
+            Offer::Restart | Offer::Respawn { .. } => [vec![ZoneChoice::Continue], list(self.choosing.unlisted())].concat(),
             // An agent that never started keeps its own reason, alone.
             Offer::None(NoOffer::NoConversation) if matches!(self.session.phase(), AgentPhase::NotStarted(_)) => Vec::new(),
-            Offer::None(NoOffer::NoConversation | NoOffer::NotOffered) => list(self.choosing.unlisted),
+            Offer::None(NoOffer::NoConversation | NoOffer::NotOffered) => list(self.choosing.unlisted()),
             Offer::None(NoOffer::ProfileGone { .. }) => Vec::new(),
             // A choosing session that ended is stopped too.
             Offer::None(NoOffer::NotEnded) if matches!(self.session.phase(), AgentPhase::Live(AgentState::Choosing { .. })) => {
-                list(self.choosing.unlisted)
+                list(self.choosing.unlisted())
             }
             Offer::None(NoOffer::NotEnded) => Vec::new(),
         }
@@ -321,7 +336,7 @@ impl ChatModel {
             Some(Sent::List(ListFor::Latest)) => match latest_plan(&page.conversations) {
                 Latest::Continue(id) => ListDone::Choose(id),
                 Latest::None => {
-                    let note = no_earlier_text(&self.choosing.dir);
+                    let note = no_earlier_text(self.choosing.dir());
                     self.choosing.set_note(Some(note));
                     ListDone::Nothing
                 }
@@ -341,7 +356,7 @@ impl ChatModel {
     pub(super) fn list_refused(&mut self, purpose: ListFor, why: String) -> ListDone {
         let why = without_session(&why).to_owned();
         if why == brindle_remote_protocol::client::LIST_NOT_OFFERED {
-            self.choosing.unlisted = true;
+            self.choosing.mark_unlisted();
         }
         match purpose {
             ListFor::Palette => ListDone::Palette(Err(why)),

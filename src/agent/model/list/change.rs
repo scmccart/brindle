@@ -72,14 +72,14 @@ pub enum Due {
 /// one item: its drawn blocks show that item with a dropped-start mark
 /// before its lines when `had_omitted`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::agent::model) struct GrownOutput {
+pub(super) struct GrownOutput {
     item: usize,
     had_omitted: bool,
 }
 
 /// What the zone hasn't drawn yet (`absorb` marks, `draw` clears).
 #[derive(Debug, Clone, Default)]
-pub(in crate::agent::model) struct Undrawn {
+pub(super) struct Undrawn {
     /// A reset: every block is drawn again, as one splice of the whole
     /// list.
     all: bool,
@@ -180,7 +180,7 @@ fn texts_due(
 /// at `(omitted₀, len₀)` and the transcript's at `(omitted₁, len₁)`, the
 /// last `d = (omitted₁ + len₁) − (omitted₀ + len₀)` bytes of the
 /// transcript's text, when none of them was dropped; else `None`.
-pub(in crate::agent::model) fn output_delta(own: &crate::agent::transcript::Output, now: &crate::agent::transcript::Output) -> Option<String> {
+pub(super) fn output_delta(own: &crate::agent::transcript::Output, now: &crate::agent::transcript::Output) -> Option<String> {
     let (text, own_text) = (now.text.as_str(), own.text.as_str());
     let total = now.omitted.checked_add(text.len() as u64)?;
     let held = own.omitted.checked_add(own_text.len() as u64)?;
@@ -582,13 +582,13 @@ impl ChatList {
         splices
     }
 
-    /// Whether a settled draw left entries for the next whole one.
     /// The entries a settled draw left for the next whole one.
-    pub(in crate::agent::model) fn left_undrawn(&self) -> Vec<EntryId> {
+    pub(super) fn left_undrawn(&self) -> Vec<EntryId> {
         self.undrawn.entries.keys().copied().collect()
     }
 
-    pub(in crate::agent::model) fn draw_left(&self) -> bool {
+    /// Whether a settled draw left entries for the next whole one.
+    pub(super) fn draw_left(&self) -> bool {
         !self.undrawn.entries.is_empty()
     }
 

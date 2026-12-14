@@ -94,6 +94,20 @@ pub(super) struct Context<'a> {
     pub details: Details,
 }
 
+impl<'a> Context<'a> {
+    /// What the list reads of the zone: its session, its profile's name,
+    /// its start, and its notice settings.
+    pub(super) fn of(
+        session: &'a Session,
+        profile: &'a str,
+        start: Option<&'a Start>,
+        transcript: Transcript,
+        details: Details,
+    ) -> Self {
+        Self { session, profile, start, transcript, details }
+    }
+}
+
 impl Context<'_> {
     /// Whether `entry` is a notice the zone doesn't draw.
     pub fn hides(&self, entry: &Entry) -> bool {
@@ -284,24 +298,12 @@ impl ChatList {
 impl ChatModel {
     /// What the list reads of the zone now.
     pub(super) fn list_context(&self) -> Context<'_> {
-        Context {
-            session: &self.session,
-            profile: &self.profile,
-            start: self.start.as_ref(),
-            transcript: self.transcript,
-            details: self.details,
-        }
+        Context::of(&self.session, &self.profile, self.start.as_ref(), self.transcript, self.details)
     }
 
     /// The list, to change, with what it reads of the zone.
     pub(super) fn list_in_context(&mut self) -> (&mut ChatList, Context<'_>) {
-        let context = Context {
-            session: &self.session,
-            profile: &self.profile,
-            start: self.start.as_ref(),
-            transcript: self.transcript,
-            details: self.details,
-        };
+        let context = Context::of(&self.session, &self.profile, self.start.as_ref(), self.transcript, self.details);
         (&mut self.list, context)
     }
 

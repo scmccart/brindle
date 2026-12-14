@@ -266,7 +266,7 @@ pub fn line_summary(answer: Option<&SharedString>, summary: Option<&SharedString
 /// What an answered permission request's call line says first: the chosen
 /// option's name (its id when the request lists none by it), or
 /// `Cancelled`; `None` for a request not answered.
-pub(in crate::agent::model) fn answer_words(entry: &Entry) -> Option<SharedString> {
+pub(super) fn answer_words(entry: &Entry) -> Option<SharedString> {
     let Entry::Permission { options, outcome: Some(outcome), .. } = entry else { return None };
     Some(match outcome {
         PermissionOutcome::Selected { option } => match options.iter().find(|own| own.id == *option) {
@@ -325,7 +325,7 @@ pub enum Inset {
 /// How a step of a grouped run is drawn: the group's summary when it is
 /// the group's first drawn step, whether the group is open, and its inset.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(in crate::agent::model) struct StepDraw {
+pub(super) struct StepDraw {
     summary: Option<BlockBody>,
     open: bool,
     inset: Inset,
@@ -368,7 +368,7 @@ pub enum TailItem {
 /// and nothing is spliced when only the words of a row changed.
 /// `ChatModel::finish` puts it after the blocks' splices, which all fall
 /// within the blocks (`agents-zone-focus-and-scroll`, decision 5).
-pub(in crate::agent::model) fn tail_splice(before: &[TailItem], after: &[TailItem], len: usize) -> Option<Splice> {
+pub(super) fn tail_splice(before: &[TailItem], after: &[TailItem], len: usize) -> Option<Splice> {
     let same = before.iter().zip(after).take_while(|(old, new)| old == new).count();
     (same < before.len() || same < after.len())
         .then(|| Splice { range: len + same..len + before.len(), count: after.len() - same })
@@ -436,7 +436,7 @@ pub(in crate::agent::model) fn buttons(options: &[PermissionOption]) -> Vec<Perm
 
 /// The blocks of user message `id`, from its part `part` starting at byte
 /// `from` of its text (0 and 0 for the whole message).
-pub(in crate::agent::model) fn user_blocks(id: EntryId, text: &str, part: usize, from: usize) -> Vec<Block> {
+pub(super) fn user_blocks(id: EntryId, text: &str, part: usize, from: usize) -> Vec<Block> {
     let ranges = parts(text, from);
     let count = ranges.len();
     ranges
@@ -593,13 +593,13 @@ impl ChatList {
     /// The conversation list's items: the blocks, then the working row
     /// while it shows (OpenSpec change `agents-zone-focus-and-scroll`,
     /// decision 5).
-    pub(in crate::agent::model) fn item_count(&self, context: &Context) -> usize {
+    pub(super) fn item_count(&self, context: &Context) -> usize {
         self.blocks.len() + self.tail_now(context).len()
     }
 
     /// The items after the blocks as they should be now: the working row,
     /// or the startup block's steps.
-    pub(in crate::agent::model) fn tail_now(&self, context: &Context) -> Vec<TailItem> {
+    pub(super) fn tail_now(&self, context: &Context) -> Vec<TailItem> {
         // A live step group's summary stands for the working row (OpenSpec
         // change `agents-tool-steps`, decision 3).
         if context.working(self.facts.asks()).is_some() {
@@ -620,7 +620,7 @@ impl ChatList {
 
     /// Replaces the blocks in `range` (one entry's) with `fresh`, splicing
     /// only those that differ.
-    pub(in crate::agent::model) fn splice_entry(&mut self, range: Range<usize>, fresh: Vec<Block>) -> Option<Splice> {
+    pub(super) fn splice_entry(&mut self, range: Range<usize>, fresh: Vec<Block>) -> Option<Splice> {
         let old = &self.blocks[range.clone()];
         let head = old.iter().zip(&fresh).take_while(|(old, new)| old == new).count();
         if head == old.len() && head == fresh.len() {
@@ -760,7 +760,7 @@ impl ChatList {
     /// and each permission among them whose shown tool entry changed (a
     /// turn's end, a user message, a permission answered or added). A change names the rows it can move (OpenSpec
     /// change `agents-absorb-cost`, decision 7); the rest can't have.
-    pub(in crate::agent::model) fn refresh_rows(&mut self, rows: Rows, context: &Context) -> Vec<Splice> {
+    pub(super) fn refresh_rows(&mut self, rows: Rows, context: &Context) -> Vec<Splice> {
         let ids: Vec<EntryId> = match rows {
             Rows::All => self.entries.iter().map(|(id, _)| *id).collect(),
             Rows::Only(ids) => ids.into_iter().collect(),
@@ -814,7 +814,7 @@ impl ChatList {
     /// shows now (OpenSpec change `agents-air-extensions`, decision 7): a
     /// turn starting or ending, the agent's state, or a newer failure moves
     /// them.
-    pub(in crate::agent::model) fn refresh_failures(&mut self, context: &Context) -> Vec<Splice> {
+    pub(super) fn refresh_failures(&mut self, context: &Context) -> Vec<Splice> {
         let zone = context.zone();
         let stale: Vec<EntryId> = self
             .facts
@@ -850,7 +850,7 @@ impl ChatList {
     }
 
     /// What content item `item` of tool entry `entry` copies.
-    pub(in crate::agent::model) fn tool_copy_text(&self, entry: EntryId, item: usize) -> Option<String> {
+    pub(super) fn tool_copy_text(&self, entry: EntryId, item: usize) -> Option<String> {
         match self.held(entry)? {
             Entry::Tool { content, .. } => content.get(item).map(tool::copy_text),
             Entry::User { .. }
@@ -868,7 +868,7 @@ impl ChatList {
     /// Tool entry `entry`'s sheet (OpenSpec change `agents-ui-reference-gaps`,
     /// decision 5): its title, in the code family for a command, the
     /// summary (else the kind's word) and its whole detail as drawn.
-    pub(in crate::agent::model) fn tool_sheet(&self, entry: EntryId) -> Option<ToolSheet> {
+    pub(super) fn tool_sheet(&self, entry: EntryId) -> Option<ToolSheet> {
         let held = self.held(entry)?;
         let Entry::Tool { title, kind, .. } = held else { return None };
         let description = tool::review(held)
@@ -886,7 +886,7 @@ impl ChatList {
 
     /// Commentary `entry`'s whole text, for its sheet (OpenSpec change
     /// `agents-air-codex`, decision 4).
-    pub(in crate::agent::model) fn commentary_text(&self, entry: EntryId) -> Option<&str> {
+    pub(super) fn commentary_text(&self, entry: EntryId) -> Option<&str> {
         match self.held(entry)? {
             Entry::Agent { text, phase: Some(MessagePhase::Commentary), .. } => Some(text),
             Entry::Agent { .. }
@@ -903,7 +903,7 @@ impl ChatList {
     }
 
     /// Relayed entry `entry`'s whole text, for its sheet (G18).
-    pub(in crate::agent::model) fn relayed_text(&self, entry: EntryId) -> Option<&str> {
+    pub(super) fn relayed_text(&self, entry: EntryId) -> Option<&str> {
         match self.held(entry)? {
             Entry::Relayed { text } => Some(text),
             Entry::User { .. }
@@ -920,7 +920,7 @@ impl ChatList {
 
     /// Keeps entry `id`'s rendered parts (`None`: it has none), logging the
     /// renderer's first panic.
-    pub(in crate::agent::model) fn keep_render(&mut self, id: EntryId, render: Option<(Vec<Part>, bool)>) {
+    pub(super) fn keep_render(&mut self, id: EntryId, render: Option<(Vec<Part>, bool)>) {
         match render {
             Some((parts, panicked)) => {
                 if panicked && !self.render_failed {
@@ -1049,7 +1049,7 @@ impl ChatList {
     }
 
     /// Takes the groups as they are now, for a draw of every entry.
-    pub(in crate::agent::model) fn take_steps(&mut self, context: &Context) {
+    pub(super) fn take_steps(&mut self, context: &Context) {
         let now = self.step_draws(context);
         self.steps = now.draws;
         self.step_heads = now.heads;
@@ -1060,13 +1060,13 @@ impl ChatList {
     /// Redraws each step whose group's drawing changed: a run grown, cut or
     /// over, opened or closed (OpenSpec change `agents-tool-steps`,
     /// decision 2).
-    pub(in crate::agent::model) fn refresh_steps(&mut self, context: &Context) -> Vec<Splice> {
+    pub(super) fn refresh_steps(&mut self, context: &Context) -> Vec<Splice> {
         self.refresh_steps_but(&BTreeSet::new(), context)
     }
 
     /// As [`Self::refresh_steps`], leaving `undrawn` (entries not drawn
     /// yet, which are drawn as the groups now say) alone.
-    pub(in crate::agent::model) fn refresh_steps_but(&mut self, undrawn: &BTreeSet<EntryId>, context: &Context) -> Vec<Splice> {
+    pub(super) fn refresh_steps_but(&mut self, undrawn: &BTreeSet<EntryId>, context: &Context) -> Vec<Splice> {
         let mut now = self.step_draws(context);
         // An entry a settled draw left waits for the next whole one, drawn
         // as it was: its group's change is found then.
@@ -1111,7 +1111,7 @@ impl ChatList {
     }
 
     /// A step group's summary pressed: opens or closes group `key`.
-    pub(in crate::agent::model) fn toggle_step_group(&mut self, key: EntryId, context: &Context) -> Vec<Splice> {
+    pub(super) fn toggle_step_group(&mut self, key: EntryId, context: &Context) -> Vec<Splice> {
         let mut splices = self.draw(Due::All, context);
         if let Some((open, _)) = self.step_heads.get(&key) {
             self.steps_toggled.insert(key, !open);
@@ -1151,7 +1151,7 @@ impl ChatList {
     }
 
     /// Redraws the thoughts whose openness changed (`all`: every one).
-    pub(in crate::agent::model) fn update_thoughts(&mut self, all: bool, context: &Context) -> Vec<Splice> {
+    pub(super) fn update_thoughts(&mut self, all: bool, context: &Context) -> Vec<Splice> {
         let before = self.auto_open;
         self.auto_open = self.wanted_auto_open(context);
         let ids: Vec<EntryId> = if all {
@@ -1186,7 +1186,7 @@ impl ChatList {
 
     /// `toggle_agent_thoughts`: opens every thought when one is closed,
     /// else closes them all.
-    pub(in crate::agent::model) fn toggle_thoughts(&mut self, context: &Context) -> Vec<Splice> {
+    pub(super) fn toggle_thoughts(&mut self, context: &Context) -> Vec<Splice> {
         let mut splices = self.draw(Due::All, context);
         let ids: Vec<EntryId> =
             self.entries.iter().filter(|(_, e)| matches!(e, Entry::Thought { .. })).map(|(id, _)| *id).collect();
@@ -1202,7 +1202,7 @@ impl ChatList {
     /// `None` when `entry` is no pending request (OpenSpec change
     /// `agents-zone-focus-and-scroll` decision 4), read from the pending
     /// set (`agents-absorb-cost` decision 7).
-    pub(in crate::agent::model) fn permission_block(&self, entry: EntryId) -> Option<usize> {
+    pub(super) fn permission_block(&self, entry: EntryId) -> Option<usize> {
         if !self.facts.pending.contains_key(&entry) {
             return None;
         }
@@ -1228,7 +1228,7 @@ impl ChatList {
     /// The block waiting question `entry`'s card is drawn in, or `None`
     /// when `entry` is no waiting question or its card isn't drawn
     /// (OpenSpec change `agents-form-elicitation`, decision 10).
-    pub(in crate::agent::model) fn question_block(&self, entry: EntryId) -> Option<usize> {
+    pub(super) fn question_block(&self, entry: EntryId) -> Option<usize> {
         if !self.facts.questions.contains_key(&entry) {
             return None;
         }
@@ -1254,7 +1254,7 @@ impl ChatList {
     /// `copy_last_agent_message`: the latest agent message's text.
     /// Its citations are written in as Markdown links (OpenSpec change
     /// `agents-ui-reference-gaps`, decision 3); relayed text is skipped.
-    pub(in crate::agent::model) fn last_agent_message(&self) -> Option<String> {
+    pub(super) fn last_agent_message(&self) -> Option<String> {
         self.entries.iter().rev().find_map(|(_, entry)| match entry {
             Entry::Agent { text, citations, .. } => Some(markdown::cited_copy(text, citations)),
             Entry::User { .. }
@@ -1271,7 +1271,7 @@ impl ChatList {
 
     /// `copy_last_code_block`: the last code block's text, at any depth,
     /// of the latest agent message that has one (thoughts don't count).
-    pub(in crate::agent::model) fn last_code_block(&self) -> Option<String> {
+    pub(super) fn last_code_block(&self) -> Option<String> {
         self.entries.iter().rev().filter(|(_, entry)| matches!(entry, Entry::Agent { .. })).find_map(|(id, _)| {
             let parts = self.rendered.get(id)?;
             parts.iter().rev().find_map(|part| markdown::last_code(&part.block)).map(Code::copy_text)
@@ -1281,7 +1281,7 @@ impl ChatList {
     /// Entry `id`'s rendered parts' places in the dump's numbering
     /// ([`markdown::part_places`]), one per part; none for an entry with
     /// no rendered parts.
-    pub(in crate::agent::model) fn part_places(&self, id: EntryId) -> Vec<markdown::PartPlace> {
+    pub(super) fn part_places(&self, id: EntryId) -> Vec<markdown::PartPlace> {
         self.rendered.get(&id).map_or_else(Vec::new, |parts| markdown::part_places(parts))
     }
 

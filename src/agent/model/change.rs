@@ -44,13 +44,42 @@ pub struct ChangeCopy {
 /// The session's values an absorb copies.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionCopy {
-    pub(super) turn: TurnState,
+    turn: TurnState,
     /// The agent's own turn (OpenSpec change `agents-form-elicitation`,
     /// decision 14).
-    pub(super) agent_turn: AgentTurn,
-    pub(super) activity: Activity,
-    pub(super) agent: AgentState,
-    pub(super) conversation: Option<Conversation>,
+    agent_turn: AgentTurn,
+    activity: Activity,
+    agent: AgentState,
+    conversation: Option<Conversation>,
+}
+
+/// A [`SessionCopy`]'s values, in its fields' order, for
+/// [`super::Session::apply`].
+pub(super) type SessionParts = (TurnState, AgentTurn, Activity, AgentState, Option<Conversation>);
+
+impl SessionCopy {
+    /// A copy of these values, as a test builds one.
+    #[cfg(test)]
+    pub(super) fn new(
+        turn: TurnState,
+        agent_turn: AgentTurn,
+        activity: Activity,
+        agent: AgentState,
+        conversation: Option<Conversation>,
+    ) -> Self {
+        Self { turn, agent_turn, activity, agent, conversation }
+    }
+
+    /// The agent's state the copy carries.
+    pub(super) fn agent(&self) -> &AgentState {
+        &self.agent
+    }
+
+    /// The copy's values, taken apart.
+    pub(super) fn into_parts(self) -> SessionParts {
+        let Self { turn, agent_turn, activity, agent, conversation } = self;
+        (turn, agent_turn, activity, agent, conversation)
+    }
 }
 
 impl ChatModel {
@@ -100,7 +129,7 @@ impl ChatModel {
             // A clear the server took ends when the agent settles again,
             // whether or not it cut (`agents-clear-rename`).
             if self.clear == super::options::ClearProgress::Accepted
-                && super::options::settles_clear(self.session.phase(), &copy.agent)
+                && super::options::settles_clear(self.session.phase(), copy.agent())
             {
                 self.clear = super::options::ClearProgress::None;
             }

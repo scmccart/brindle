@@ -162,7 +162,7 @@ impl Session {
     /// `Ready` that gives one; and the conversation, kept when the copy has
     /// none.
     pub(super) fn apply(&mut self, copy: SessionCopy) -> Moved {
-        let SessionCopy { turn, agent_turn, activity, agent, conversation } = copy;
+        let (turn, agent_turn, activity, agent, conversation) = copy.into_parts();
         let moved = Moved { turn: turn != self.turn };
         if moved.turn {
             // A turn of Brindle's moved on: the agent's own turn's end no
@@ -565,7 +565,7 @@ mod tests {
     use super::*;
 
     fn copy(turn: TurnState, agent_turn: AgentTurn, agent: AgentState, conversation: Option<Conversation>) -> SessionCopy {
-        SessionCopy { turn, agent_turn, activity: Activity::Idle, agent, conversation }
+        SessionCopy::new(turn, agent_turn, Activity::Idle, agent, conversation)
     }
 
     fn ready_named(name: Option<&str>) -> AgentState {
