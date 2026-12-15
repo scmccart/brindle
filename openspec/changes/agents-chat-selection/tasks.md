@@ -42,8 +42,8 @@ Each task keeps its component's `//! Follows:` line, adds `TestAppContext` tests
 
 ## 5. Integration
 
-- [ ] 5.1 Run an architecture review of the whole diff against `docs/architecture/` (design, fcis, ports, testing); verify no unanswered finding.
-- [ ] 5.2 Run `cargo test --workspace`, `cargo clippy --locked --workspace --all-targets -- -D warnings` and the e2e suite's agent cases headless; verify each passes.
+- [x] 5.1 Run an architecture review of the whole diff against `docs/architecture/` (design, fcis, ports, testing); verify no unanswered finding.
+- [x] 5.2 Run `cargo test --workspace`, `cargo clippy --locked --workspace --all-targets -- -D warnings` and the e2e suite's agent cases headless; verify each passes.
 - [ ] 5.3 Hand the Windows run (the copy keys, a drag, `agent-select-copy`) to the brindle-windows session; verify its report is recorded in the PR body, labelled as that session's (`testing R11`).
 
 ## Workflow follow-up

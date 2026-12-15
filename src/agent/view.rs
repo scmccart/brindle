@@ -863,7 +863,7 @@ pub struct AgentView {
     /// The zone's one link tooltip (OpenSpec change `agents-chat-selection`,
     /// decision 3), as the citation card: the link the pointer is over or
     /// last left, the tooltip's state and its timer.
-    link_tip: Option<CitedAt<LinkKey>>,
+    link_tip: Option<CitedAt<(Which, LinkKey)>>,
     link_tip_state: HoverCardState,
     link_tip_timer: Option<gpui::Task<()>>,
     /// The conversation's texts as the last frame drew them, which a drag
@@ -2277,7 +2277,10 @@ impl AgentView {
     /// block's links (`None`): the zone's one link tooltip follows, as the
     /// citation card does (OpenSpec change `agents-chat-selection`,
     /// decision 3).
-    fn hover_link(&mut self, at: (EntryId, usize), key: Option<LinkKey>, now: Instant, cx: &mut Context<Self>) {
+    /// The list it is in is part of the link's key, so a subagent's
+    /// conversation's links show their tooltips too.
+    fn hover_link(&mut self, which: Which, at: (EntryId, usize), key: Option<LinkKey>, now: Instant, cx: &mut Context<Self>) {
+        let key = key.map(|key| (which, key));
         let (link, state) = citation_hover(self.link_tip, self.link_tip_state, at, key, now);
         self.link_tip = link;
         self.set_link_tip(state, cx);
@@ -2299,9 +2302,11 @@ impl AgentView {
         });
     }
 
-    /// Block `at`'s open link tooltip, if its link's.
-    fn open_link_tip(&self, at: (EntryId, usize)) -> Option<LinkKey> {
-        self.link_tip.filter(|link| self.link_tip_state.open && (link.entry, link.part) == at).map(|link| link.key)
+    /// List `which`'s block `at`'s open link tooltip, if its link's.
+    fn open_link_tip(&self, which: Which, at: (EntryId, usize)) -> Option<LinkKey> {
+        self.link_tip
+            .filter(|link| self.link_tip_state.open && (link.entry, link.part) == at && link.key.0 == which)
+            .map(|link| link.key.1)
     }
 
     // The conversation's selection (OpenSpec change `agents-chat-selection`).
@@ -2812,7 +2817,7 @@ fn render_block(view: &WeakEntity<AgentView>, which: Which, ix: usize, a11y_acti
         which,
         frame: this.selection_frame.clone(),
         slices: this.agent.read(cx).model().selection_of(which).slices(&block),
-        link_tip: this.open_link_tip((block.entry, block.part)).filter(|_| which == Which::Main),
+        link_tip: this.open_link_tip(which, (block.entry, block.part)),
         names: brindle_ui::hit_targets_enabled(cx),
     };
     let body = card.unwrap_or_else(|| block_element(
@@ -2888,13 +2893,13 @@ impl Selecting {
         (entry, part): (EntryId, usize),
         (group, base): (usize, usize),
     ) -> Response {
-        let hover = view.clone();
+        let (hover, which) = (view.clone(), self.which);
         let response = response
             .selectable(&self.frame, self.key(entry, part))
             .selected(self.slices.iter().cloned())
             .on_select_press(self.on_press(view, entry, part))
             .on_link_hover(move |key, _, cx| {
-                hover.update(cx, |view, cx| view.hover_link((entry, part), key, Instant::now(), cx)).ok();
+                hover.update(cx, |view, cx| view.hover_link(which, (entry, part), key, Instant::now(), cx)).ok();
             })
             .open_link_tooltip(self.link_tip);
         if self.names {
