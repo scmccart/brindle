@@ -9,16 +9,14 @@
 use std::fmt;
 
 use brindle_remote_protocol::client::{OptionValue, StartingOption, StartingValue};
-use brindle_remote_protocol::serde_json::Value;
 use brindle_transcript::{
     AgentState, NoticeLevel, NoticeWeight, StartStage, OptionCategory, OptionChoice, OptionControl, SessionOption, clean,
 };
 
-use crate::acp::envelope::RpcError;
 
 use super::lifecycle::{Applied, Greeting, Phase};
 use super::options::default_met;
-use super::{Moment, Step};
+use super::{Answer, Moment, Step};
 
 /// Why a starting value can't be set: its text is the notice the log gets.
 /// It names no profile, since a value may come from the command line
@@ -236,7 +234,7 @@ impl Step<'_> {
     /// The agent's answer to the value out: read as a client's set's is (a
     /// kept value set back is said, `agents-option-restore` decision 8),
     /// then the next is set.
-    pub(super) fn applying_answered(&mut self, result: Result<Value, &RpcError>) {
+    pub(super) fn applying_answered(&mut self, result: Answer<'_>) {
         let Some((session, greeting, option, value, applied)) = self.applying() else {
             return;
         };
@@ -695,6 +693,28 @@ mod applying {
         assert_eq!(agent.notices().last().map(String::as_str), Some("the agent didn't change Mode to Plan: not now"));
         assert!(ready(&agent));
         assert_eq!(agent.sent_methods(), ["initialize", "session/new", "session/set_mode"]);
+    }
+
+    /// `agents-bounds-no-silent-loss` task 2.1: a starting value's answer
+    /// too long or unreadable is a notice, and the next is set.
+    #[test]
+    fn a_starting_value_answer_too_long_or_unreadable_is_a_notice_and_the_next_goes() {
+        let mut agent = creating(vec![text("mode", "plan"), text("model", "sonnet")]);
+        agent.feed(&result(2, offering("s1")));
+        assert_eq!(agent.last("session/set_config_option")["params"]["value"], json!("sonnet"));
+        agent.small_lines();
+        agent.feed(&long_answer(3));
+        assert_eq!(
+            agent.notices().last().cloned(),
+            Some(format!("the agent didn't change Model to Sonnet: its answer {}", long_cause(3)))
+        );
+        assert_eq!(agent.last("session/set_mode")["params"]["modeId"], json!("plan"));
+        agent.feed(&bad_answer(4));
+        assert_eq!(
+            agent.notices().last().map(String::as_str),
+            Some("the agent didn't change Mode to Plan: its answer isn't one Brindle can read")
+        );
+        assert!(ready(&agent));
     }
 
     #[test]

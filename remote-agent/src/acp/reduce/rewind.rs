@@ -14,7 +14,6 @@
 //! reducer.
 
 use brindle_remote_protocol::RequestId;
-use brindle_remote_protocol::serde_json::Value;
 use brindle_transcript::{Entry, EntryId, Event, NoticeLevel, NoticeWeight, Slot, clean};
 
 use crate::acp::air::{RewindAnswer, RewindRefusal, rewind_answer};
@@ -24,7 +23,7 @@ use crate::acp::forms::Failure;
 use super::failures::error_words;
 use super::lifecycle::Phase;
 use super::login::{AfterLogin, Login};
-use super::{Managed, Moment, Refused, Settled, Step};
+use super::{Answer, Managed, Moment, Refused, Settled, Step};
 
 /// The notice after the cut.
 pub const REWOUND: &str = "Rewound the conversation. Files the removed turns changed weren't changed back.";
@@ -33,6 +32,11 @@ pub const REWOUND: &str = "Rewound the conversation. Files the removed turns cha
 /// restarted: Brindle can't tell whether the agent rewound.
 pub const REWIND_LOST: &str =
     "the rewind's answer was lost while the terminal server restarted; the agent may have rewound the conversation";
+
+/// The notice when a rewind's answer arrived and couldn't be read
+/// (OpenSpec change `agents-bounds-no-silent-loss`, decision 3): Brindle
+/// can't tell whether the agent rewound.
+pub const REWIND_UNREAD: &str = "the rewind's answer couldn't be read (over the 8 MiB limit, or not a JSON-RPC answer); the agent may have rewound the conversation";
 
 /// A refusal's words (decision 4's table).
 pub fn refusal_words(refusal: &RewindRefusal) -> String {
@@ -92,9 +96,12 @@ impl Step<'_> {
     /// The agent's answer to the rewind to before `entry`, for the
     /// client's request `req` when one waits: the cut and its notice, or a
     /// refusal in words; then a prompt that waited goes out.
-    pub(super) fn rewound(&mut self, req: Option<RequestId>, entry: EntryId, result: Result<Value, &RpcError>) {
+    pub(super) fn rewound(&mut self, req: Option<RequestId>, entry: EntryId, result: Answer<'_>) {
         let result = match result {
-            Ok(value) => match rewind_answer(&value) {
+            // Its answer may have cut the agent's conversation: the log
+            // stays and says so, as for one lost with the tail.
+            Answer::Unread(_) => return self.rewind_unknown(req, REWIND_UNREAD),
+            Answer::Result(value) => match rewind_answer(&value) {
                 RewindAnswer::Rewound => {
                     self.cut(entry);
                     Ok(Settled::Done)
@@ -109,7 +116,7 @@ impl Step<'_> {
                     Err(words)
                 }
             },
-            Err(error) => match self.s.rpc.dialect().failure(error) {
+            Answer::Error(error) => match self.s.rpc.dialect().failure(error) {
                 Failure::AuthRequired => {
                     self.rewind_needs_login(error);
                     Err(Refused::LoginRequired.to_string())
@@ -180,11 +187,18 @@ impl Step<'_> {
         let Some(req) = self.s.rpc.forget_rewind() else {
             return;
         };
-        self.notice(NoticeLevel::Warning, NoticeWeight::Normal, REWIND_LOST.to_owned());
+        self.rewind_unknown(req, REWIND_LOST);
+    }
+
+    /// A rewind whose outcome Brindle can't tell, for the client's request
+    /// `req` when one waits: the log stays, `words` say why, the client
+    /// gets them as its error, and a prompt that waited goes out.
+    fn rewind_unknown(&mut self, req: Option<RequestId>, words: &str) {
+        self.notice(NoticeLevel::Warning, NoticeWeight::Normal, words.to_owned());
         if let Some(req) = req {
             self.out.managed.push(Managed {
                 req,
-                result: Err(REWIND_LOST.to_owned()),
+                result: Err(words.to_owned()),
             });
         }
         self.mark(Moment::Rewound);
@@ -368,5 +382,25 @@ mod tests {
         assert_eq!(agent.entries()[..before.len()], before[..]);
         // The prompt that waited went out.
         assert_eq!(agent.last("session/prompt")["params"]["prompt"][0]["text"], "again");
+    }
+
+    /// `agents-bounds-no-silent-loss` task 2.2 and the scenario "A rewind's
+    /// answer too long".
+    #[test]
+    fn a_rewinds_answer_too_long_or_unreadable_keeps_the_log_and_says_so() {
+        for answer in [long_answer, bad_answer] {
+            let mut agent = Agent::managing();
+            agent.small_lines();
+            let id = rewinding(&mut agent);
+            agent.prompt("again");
+            let before = agent.entries();
+            let out = agent.feed(&answer(id));
+            assert_eq!(out.managed, [Managed { req: 7, result: Err(REWIND_UNREAD.to_owned()) }]);
+            assert_eq!(agent.entries()[..before.len()], before[..], "the log keeps its entries");
+            assert_eq!(agent.notices().last().map(String::as_str), Some(REWIND_UNREAD));
+            assert_eq!(agent.notices().len(), 1, "no drop notice");
+            assert_eq!(agent.s.rpc().rewinding(), None);
+            assert_eq!(agent.last("session/prompt")["params"]["prompt"][0]["text"], "again");
+        }
     }
 }

@@ -1,20 +1,19 @@
 use std::collections::BTreeMap;
 
 use brindle_remote_protocol::client::OptionValue;
-use brindle_remote_protocol::serde_json::{self, Value};
+use brindle_remote_protocol::serde_json;
 use brindle_transcript::{
     ChoiceEfforts, Event, MAX_CHOICES, MAX_COMMANDS, MAX_OPTIONS, NoticeLevel, NoticeWeight, OptionCategory,
     OptionChoice, OptionControl, OptionDefault, SessionOption, SkillMark, SlashCommand, TEXT_CHUNK, clean,
 };
 
-use crate::acp::envelope::RpcError;
 use crate::acp::forms::{Offered, OfferedOption, OptionKey};
 use crate::acp::limits::FIELD_LIMIT;
 
 use super::lifecycle::{Applied, Phase};
 use super::restore::kept_values;
 use super::text::{cut_at, path_text};
-use super::{Moment, Refused, Step};
+use super::{Answer, Moment, Refused, Step};
 
 /// The longest option id or choice value kept (`agents-commands` flag 6):
 /// a set names it, so a longer one leaves its item out rather than be cut.
@@ -549,13 +548,13 @@ impl Step<'_> {
     /// The answer to a set of option `id` to `value`: the agent's list, or
     /// for an empty answer by design the value set; the agent's error, or
     /// an answer Brindle can't read, is a notice and changes nothing.
-    pub(super) fn option_set(&mut self, id: &str, value: &OptionValue, result: Result<Value, &RpcError>) {
+    pub(super) fn option_set(&mut self, id: &str, value: &OptionValue, result: Answer<'_>) {
         // The options went with the agent that was asked.
         let Some(key) = self.s.keys.get(id).cloned() else {
             return;
         };
         let why = match result {
-            Ok(result) => match self.s.rpc.dialect().set_option_result(&key, &result) {
+            Answer::Result(result) => match self.s.rpc.dialect().set_option_result(&key, &result) {
                 Ok(Some(offered)) => {
                     let merged = self.s.rpc.dialect().merge_options(&self.held_options(), offered);
                     return self.offer_options(merged, self.comparing());
@@ -563,7 +562,8 @@ impl Step<'_> {
                 Ok(None) => return self.set_value(id, value),
                 Err(_) => "its answer isn't one Brindle can read".to_owned(),
             },
-            Err(error) => clean(&error.message),
+            Answer::Error(error) => clean(&error.message),
+            Answer::Unread(unread) => format!("its answer {}", unread.cause()),
         };
         self.not_changed(id, value, &why);
     }
@@ -1030,6 +1030,29 @@ mod tests {
             agent.notices().last().map(String::as_str),
             Some("the agent didn't change Fast to on: its answer isn't one Brindle can read")
         );
+    }
+
+    /// `agents-bounds-no-silent-loss` task 2.1.
+    #[test]
+    fn a_set_answer_too_long_or_unreadable_is_a_notice_saying_so() {
+        let mut agent = Agent::with_options("default");
+        agent.small_lines();
+        let before = agent.s.transcript.options().to_vec();
+        agent.set("model", choice("sonnet"));
+        let id = agent.last("session/set_config_option")["id"].as_u64().expect("an id");
+        agent.feed(&long_answer(id));
+        assert_eq!(
+            agent.notices(),
+            [format!("the agent didn't change Model to Sonnet: its answer {}", long_cause(id))]
+        );
+        agent.set("fast", OptionValue::Toggle { on: true });
+        let id = agent.last("session/set_config_option")["id"].as_u64().expect("an id");
+        agent.feed(&bad_answer(id));
+        assert_eq!(
+            agent.notices().last().map(String::as_str),
+            Some("the agent didn't change Fast to on: its answer isn't one Brindle can read")
+        );
+        assert_eq!(agent.s.transcript.options(), before.as_slice());
     }
 
     #[test]

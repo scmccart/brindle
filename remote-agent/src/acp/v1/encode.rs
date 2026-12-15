@@ -807,6 +807,13 @@ mod tests {
             text(encode(Request::Error { id: Some(&id), refusal: Refusal::InvalidParams })),
             "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32602,\"message\":\"Invalid params\"}}\n"
         );
+        // `agents-bounds-no-silent-loss` task 1.5: a terminal request over
+        // `MAX_LINE`.
+        assert_eq!(
+            text(encode(Request::Error { id: Some(&id), refusal: Refusal::TooLarge })),
+            "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32600,\
+             \"message\":\"the request was over the 8 MiB limit\"}}\n"
+        );
     }
 
     /// `agents-air-background-work` task 2.4: a stop and each goal action,

@@ -976,13 +976,17 @@ pub enum Refusal {
     FormOnly,
     /// `-32602`: an elicitation whose params don't read.
     InvalidParams,
+    /// `-32600`: a terminal request in a line over `MAX_LINE`, which was
+    /// dropped unread (OpenSpec change `agents-bounds-no-silent-loss`,
+    /// decision 2).
+    TooLarge,
 }
 
 impl Refusal {
     pub fn code(self) -> i64 {
         match self {
             Self::MethodNotFound => -32601,
-            Self::InvalidRequest => -32600,
+            Self::InvalidRequest | Self::TooLarge => -32600,
             Self::FormOnly | Self::InvalidParams => -32602,
         }
     }
@@ -993,6 +997,7 @@ impl Refusal {
             Self::InvalidRequest => "Invalid Request",
             Self::FormOnly => "Brindle offers form elicitation only",
             Self::InvalidParams => "Invalid params",
+            Self::TooLarge => "the request was over the 8 MiB limit",
         }
     }
 }

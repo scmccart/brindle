@@ -1,22 +1,20 @@
-use brindle_remote_protocol::serde_json::Value;
 use brindle_transcript::{
     AgentTurn, Attachment, Entry, EntryId, Event, Failure as FailureRecord, HoldReason, MAX_ATTACHMENTS, NoticeLevel,
     NoticeWeight, QuestionOutcome, Severity, Slot, StopReason, TurnState, clean,
 };
 
 use crate::acp::air::AirRecord;
-use crate::acp::envelope::RpcError;
 use crate::acp::forms::{Activity, Answered, Failure, Request};
 use crate::acp::limits::MAX_PROMPT;
 
 use super::lifecycle::{Ending, Phase};
 use super::text::bound;
-use super::{Moment, Refused, Step, attach, failures, queues_early};
+use super::{Answer, Moment, Refused, Step, attach, failures, queues_early};
 
 impl Step<'_> {
-    pub(super) fn prompted(&mut self, result: Result<Value, &RpcError>) {
+    pub(super) fn prompted(&mut self, result: Answer<'_>) {
         match result {
-            Ok(result) => match self.s.rpc.dialect().prompt_result(&result) {
+            Answer::Result(result) => match self.s.rpc.dialect().prompt_result(&result) {
                 Ok(Answered { stop, failure, usage }) => {
                     // The turn's usage for the ledger (`agents-usage-ledger`,
                     // decision 6), before anything the turn's end sends.
@@ -42,10 +40,14 @@ impl Step<'_> {
                     "the agent's answer to the prompt isn't one Brindle can read".to_owned(),
                 )),
             },
-            Err(error) if self.s.rpc.dialect().failure(error) == Failure::AuthRequired => {
+            Answer::Error(error) if self.s.rpc.dialect().failure(error) == Failure::AuthRequired => {
                 self.prompt_needs_login(error)
             }
-            Err(error) => self.end_turn(Ending::Failed(bound(clean(&error.message)))),
+            Answer::Error(error) => self.end_turn(Ending::Failed(bound(clean(&error.message)))),
+            Answer::Unread(unread) => self.end_turn(Ending::Failed(format!(
+                "the agent's answer to the prompt {}",
+                unread.cause()
+            ))),
         }
     }
 
@@ -592,6 +594,47 @@ mod tests {
         assert_eq!(shape(&out.events), ["queue held", "turn cancelling"]);
         assert_eq!(*agent.slot(), held("two", HoldReason::Cancelled));
         assert_eq!(agent.sent_methods().last(), Some(&"session/cancel"));
+    }
+
+    /// `agents-bounds-no-silent-loss` task 2.1, the scenarios "A prompt's
+    /// answer too long" and "An answer that doesn't read".
+    #[test]
+    fn a_prompt_answer_too_long_fails_the_turn_saying_so_and_holds_a_waiting_prompt() {
+        let mut agent = Agent::ready();
+        agent.small_lines();
+        let id = agent.turn("one");
+        agent.prompt("two");
+        let out = agent.feed(&long_answer(id));
+        assert_eq!(shape(&out.events), ["queue held", "turn failed"]);
+        assert_eq!(*agent.slot(), held("two", HoldReason::Failed));
+        assert_eq!(
+            *agent.turn_state(),
+            TurnState::Failed {
+                message: format!("the agent's answer to the prompt {}", long_cause(id))
+            }
+        );
+        assert!(agent.notices().is_empty(), "no drop notice: {:?}", agent.notices());
+    }
+
+    #[test]
+    fn a_prompt_answered_with_both_result_and_error_fails_the_turn() {
+        let mut agent = Agent::ready();
+        let id = agent.turn("one");
+        let out = agent.feed(&bad_answer(id));
+        assert_eq!(shape(&out.events), ["turn failed"]);
+        assert_eq!(
+            *agent.turn_state(),
+            TurnState::Failed {
+                message: "the agent's answer to the prompt isn't one Brindle can read".into()
+            }
+        );
+        assert!(agent.notices().is_empty(), "not a bad line: {:?}", agent.notices());
+        assert!(agent.s.process.bad.is_none());
+        // An id Brindle never sent only adds to the bad-line count
+        // (`agents-bounds-no-silent-loss` task 2.4).
+        let out = agent.feed(&bad_answer(999));
+        assert!(out.events.is_empty());
+        assert_eq!(agent.s.process.bad.map(|bad| bad.lines), Some(1));
     }
 
     #[test]

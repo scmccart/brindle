@@ -1,17 +1,15 @@
 use brindle_remote_protocol::RequestId;
 use brindle_remote_protocol::client::ListedConversation;
-use brindle_remote_protocol::serde_json::Value;
 use brindle_term_core::directory::same_dir;
 use brindle_term_core::shell_integration::PathStyle;
 use brindle_transcript::clean;
 
-use crate::acp::envelope::RpcError;
 use crate::acp::forms::{Failure, ListStage, Listing};
 
 use super::lifecycle::{Phase, Start};
 use super::login::AfterLogin;
 use super::text::session_title;
-use super::{Moment, Refused, Step};
+use super::{Answer, Moment, Refused, Step};
 
 /// The most conversations a list's answer gives (`agents-session-list`
 /// decision 2); the rest are dropped, the agent's cursor kept.
@@ -115,9 +113,9 @@ impl Step<'_> {
     /// The agent's answer to the list for `req`: the session's directory's
     /// conversations, bounded; or its error, a login it needs included,
     /// which a choosing or ready agent then waits for as for any request.
-    pub(super) fn listed(&mut self, req: RequestId, result: Result<Value, &RpcError>) {
+    pub(super) fn listed(&mut self, req: RequestId, result: Answer<'_>) {
         let result = match result {
-            Ok(value) => match self.s.rpc.dialect().list_result(&value) {
+            Answer::Result(value) => match self.s.rpc.dialect().list_result(&value) {
                 Ok(listing) => Ok(Page {
                     index: self.s.air.index,
                     ..page(listing, &self.s.cwd, self.s.style)
@@ -127,17 +125,18 @@ impl Step<'_> {
             // A choosing agent waits for the login, then chooses again
             // (decision 1); a ready one keeps its conversation, and its
             // next prompt finds the login needed as any prompt would.
-            Err(error) if self.s.rpc.dialect().failure(error) == Failure::AuthRequired => {
+            Answer::Error(error) if self.s.rpc.dialect().failure(error) == Failure::AuthRequired => {
                 if let Phase::Choosing { greeting } = &self.s.phase {
                     let greeting = greeting.clone();
                     self.login_required(error, greeting, AfterLogin::Start(Start::Choose));
                 }
                 Err(Refused::LoginRequired.to_string())
             }
-            Err(error) => Err(format!(
+            Answer::Error(error) => Err(format!(
                 "the agent couldn't list its conversations: {}",
                 clean(&error.message)
             )),
+            Answer::Unread(unread) => Err(format!("the agent's answer to the list {}", unread.cause())),
         };
         self.out.listed = Some(ListAnswer { req, result });
     }
@@ -457,6 +456,26 @@ mod tests {
         let id = agent.last("session/list")["id"].as_u64().unwrap();
         let out = agent.feed(&result(id, json!({"sessions": "none"})));
         assert!(matches!(out.listed, Some(ListAnswer { req: 10, result: Err(_) })));
+    }
+
+    /// `agents-bounds-no-silent-loss` task 2.1 and the scenario "A list's
+    /// answer too long".
+    #[test]
+    fn a_list_answer_too_long_or_unreadable_is_an_error_saying_so() {
+        let mut agent = Agent::choosing_offering(listing_offered());
+        agent.small_lines();
+        agent.list(9, None);
+        let id = agent.last("session/list")["id"].as_u64().unwrap();
+        let out = agent.feed(&long_answer(id));
+        let said = format!("the agent's answer to the list {}", long_cause(id));
+        assert_eq!(out.listed, Some(ListAnswer { req: 9, result: Err(said) }));
+        agent.list(10, None);
+        let id = agent.last("session/list")["id"].as_u64().unwrap();
+        let out = agent.feed(&bad_answer(id));
+        let said = "the agent's answer to the list isn't one Brindle can read".to_owned();
+        assert_eq!(out.listed, Some(ListAnswer { req: 10, result: Err(said) }));
+        assert!(matches!(agent.s.phase(), Phase::Choosing { .. }));
+        assert!(agent.notices().is_empty(), "{:?}", agent.notices());
     }
 
     #[test]

@@ -6,7 +6,6 @@ use brindle_transcript::{
 };
 
 use crate::acp::dialect::{self, Dialect, Unsupported};
-use crate::acp::envelope::RpcError;
 use crate::acp::forms::{Continued, Failure, Offered};
 use crate::acp::limits::MAX_SESSION_ID;
 use crate::agent_files::Source;
@@ -18,7 +17,7 @@ use super::login::{AfterLogin, Login};
 use super::options::Compare;
 use super::restore::{KeptValue, brought_refusal};
 use super::text::{agent_name, bound};
-use super::{Moment, Process, Refused, Step, muted_notice};
+use super::{Answer, Moment, Process, Refused, Step, muted_notice};
 
 /// Where the agent's ACP conversation is: what the transcript's
 /// [`AgentState`] can't say (which start request is out, the ACP session
@@ -578,7 +577,7 @@ impl Step<'_> {
         self.mark(Moment::Stopped);
     }
 
-    pub(super) fn initialized(&mut self, result: Result<Value, &RpcError>) {
+    pub(super) fn initialized(&mut self, result: Answer<'_>) {
         let Phase::Initializing { start } = &self.s.phase else {
             return;
         };
@@ -587,7 +586,10 @@ impl Step<'_> {
         // one the session speaks.
         let newest = Dialect::newest().version();
         match result {
-            Ok(result) => match dialect::spoken(&result).map(Dialect::from_version) {
+            Answer::Unread(unread) => {
+                self.refuse(format!("the agent couldn't start: its answer to initialize {}", unread.cause()));
+            }
+            Answer::Result(result) => match dialect::spoken(&result).map(Dialect::from_version) {
                 None => self.refuse(
                     "the agent's answer to initialize isn't one Brindle can read".to_owned(),
                 ),
@@ -596,7 +598,7 @@ impl Step<'_> {
                 )),
                 Some(Ok(dialect)) => self.speaking(dialect, start, result),
             },
-            Err(error) => {
+            Answer::Error(error) => {
                 let message = match Dialect::newest().failure(error) {
                     Failure::VersionRefused {
                         supported: Some(versions),
@@ -837,13 +839,18 @@ impl Step<'_> {
         Ok(())
     }
 
-    pub(super) fn created(&mut self, result: Result<Value, &RpcError>) {
+    pub(super) fn created(&mut self, result: Answer<'_>) {
         let Phase::Creating { greeting, clearing } = &self.s.phase else {
             return;
         };
         let (greeting, clearing) = (greeting.clone(), clearing.clone());
         match result {
-            Ok(result) => match self.s.rpc.dialect().new_session_result(result) {
+            Answer::Unread(unread) => self.not_created(
+                clearing,
+                greeting,
+                format!("the agent couldn't start a session: its answer to session/new {}", unread.cause()),
+            ),
+            Answer::Result(result) => match self.s.rpc.dialect().new_session_result(result) {
                 // Every later request sends the id back, and the
                 // conversation names it: one past `MAX_SESSION_ID` can't be
                 // cut, so the start fails (`agents-event-bounds` decision 3).
@@ -876,11 +883,11 @@ impl Step<'_> {
                     "the agent's answer to session/new isn't one Brindle can read".to_owned(),
                 ),
             },
-            Err(error) if self.s.rpc.dialect().failure(error) == Failure::AuthRequired => {
+            Answer::Error(error) if self.s.rpc.dialect().failure(error) == Failure::AuthRequired => {
                 let start = clearing.map_or(Start::New, Start::Clear);
                 self.login_required(error, greeting, AfterLogin::Start(start));
             }
-            Err(error) => self.not_created(
+            Answer::Error(error) => self.not_created(
                 clearing,
                 greeting,
                 format!("the agent couldn't start a session: {}", clean(&error.message)),
@@ -923,7 +930,7 @@ impl Step<'_> {
     /// `agents-session-recovery`): the conversation continues in the same
     /// ACP session, with the notice its way calls for; `-32000` needs a
     /// login; any other error, or an answer Brindle can't read, fails it.
-    pub(super) fn continued(&mut self, result: Result<Value, &RpcError>) {
+    pub(super) fn continued(&mut self, result: Answer<'_>) {
         let (greeting, conversation, log, origin, notice, how) = match &self.s.phase {
             Phase::Resuming {
                 greeting,
@@ -968,10 +975,18 @@ impl Step<'_> {
         };
         let (greeting, conversation) = (greeting.clone(), conversation.clone());
         let offered = match result {
-            Ok(result) => self.s.rpc.dialect().continued_result(how, result).ok(),
+            Answer::Result(result) => self.s.rpc.dialect().continued_result(how, result).ok(),
+            Answer::Unread(unread) => {
+                let method = self.s.rpc.dialect().continue_method(how);
+                let message = format!(
+                    "the agent couldn't continue the conversation: its answer to {method} {}",
+                    unread.cause()
+                );
+                return self.continue_refused(origin, greeting, message);
+            }
             // After a login the same continue is sent again (the session's
             // directory is the conversation's).
-            Err(error) if self.s.rpc.dialect().failure(error) == Failure::AuthRequired => {
+            Answer::Error(error) if self.s.rpc.dialect().failure(error) == Failure::AuthRequired => {
                 let start = Start::Continue {
                     conversation: Conversation {
                         id: conversation,
@@ -991,7 +1006,7 @@ impl Step<'_> {
                 };
                 return self.login_required(error, greeting, AfterLogin::Start(start));
             }
-            Err(error) => {
+            Answer::Error(error) => {
                 // With the error's details: codex-acp says there why an
                 // archived conversation won't load (OpenSpec change
                 // `agents-air-session-management`, decision 11).
@@ -1287,6 +1302,54 @@ mod tests {
             }
         );
         assert!(out.hang_up);
+    }
+
+    /// `agents-bounds-no-silent-loss` task 2.1: a start's answers too long
+    /// or unreadable refuse the start, saying so.
+    #[test]
+    fn an_initialize_or_new_session_answer_too_long_or_unreadable_refuses_the_start() {
+        let mut agent = Agent::new();
+        agent.step(Input::Spawned);
+        agent.small_lines();
+        let out = agent.feed(&long_answer(1));
+        assert!(out.hang_up);
+        assert_eq!(
+            *agent.agent_state(),
+            AgentState::Failed {
+                message: format!("the agent couldn't start: its answer to initialize {}", long_cause(1))
+            }
+        );
+        let mut agent = Agent::new();
+        agent.step(Input::Spawned);
+        agent.feed(&result(1, json!({"protocolVersion": 1})));
+        let out = agent.feed(&bad_answer(2));
+        assert!(out.hang_up);
+        assert_eq!(
+            *agent.agent_state(),
+            AgentState::Failed {
+                message: "the agent couldn't start a session: its answer to session/new isn't one Brindle can read"
+                    .into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_continue_answer_too_long_fails_naming_the_request() {
+        let mut agent = Agent::ended();
+        let id = agent.restart();
+        agent.small_lines();
+        agent.feed(&initialized(id, both()));
+        let out = agent.feed(&long_answer(id + 1));
+        assert!(out.hang_up);
+        assert_eq!(
+            *agent.agent_state(),
+            AgentState::Failed {
+                message: format!(
+                    "the agent couldn't continue the conversation: its answer to session/resume {}",
+                    long_cause(id + 1)
+                )
+            }
+        );
     }
 
     #[test]

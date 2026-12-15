@@ -7,16 +7,14 @@
 //! answered once the agent has. Pure, as the rest of the reducer.
 
 use brindle_remote_protocol::RequestId;
-use brindle_remote_protocol::serde_json::Value;
 use brindle_transcript::{Event, Goal, GoalAction, clean};
 
 use crate::acp::air::{AirRecord, GoalSnapshot};
-use crate::acp::envelope::RpcError;
 use crate::acp::limits::MAX_GOAL_OBJECTIVE;
 
 use super::failures::error_words;
 use super::text::cut_at;
-use super::{Managed, Moment, Refused, Settled, Step};
+use super::{Answer, Managed, Moment, Refused, Settled, Step};
 
 impl Step<'_> {
     /// A goal snapshot from the conversation's own session: `null` clears
@@ -80,16 +78,21 @@ impl Step<'_> {
     /// The agent's answer to a goal `action` for `req`: an object or
     /// `null` is done, the new goal coming in the agent's own snapshot;
     /// another answer, or an error in the agent's words, refuses it.
-    pub(super) fn goal_answered(&mut self, req: RequestId, action: GoalAction, result: Result<Value, &RpcError>) {
+    pub(super) fn goal_answered(&mut self, req: RequestId, action: GoalAction, result: Answer<'_>) {
         let result = match result {
-            Ok(result) => match self.s.rpc.dialect().goal_result(&result) {
+            Answer::Result(result) => match self.s.rpc.dialect().goal_result(&result) {
                 Ok(()) => Ok(Settled::Done),
                 Err(_) => Err(format!(
                     "the agent's answer to the goal {} isn't one Brindle can read",
                     action.name()
                 )),
             },
-            Err(error) => Err(error_words(error)),
+            Answer::Error(error) => Err(error_words(error)),
+            Answer::Unread(unread) => Err(format!(
+                "the agent's answer to the goal {} {}",
+                action.name(),
+                unread.cause()
+            )),
         };
         self.out.managed.push(Managed { req, result });
     }
@@ -228,5 +231,23 @@ mod tests {
         agent.cmd(Command::Goal { req: 6, action: GoalAction::Resume });
         let out = agent.exit();
         assert_eq!(out.managed.iter().map(|m| m.req).collect::<Vec<_>>(), [6]);
+    }
+
+    /// `agents-bounds-no-silent-loss` task 2.1.
+    #[test]
+    fn a_goal_answer_too_long_or_unreadable_is_an_error_saying_so() {
+        let mut agent = offering(&["pause", "resume", "clear"]);
+        agent.feed(&snapshot(codex("active", 10)));
+        agent.small_lines();
+        agent.cmd(Command::Goal { req: 3, action: GoalAction::Pause });
+        let id = agent.last("_session/goal")["id"].as_u64().unwrap();
+        let out = agent.feed(&long_answer(id));
+        let said = format!("the agent's answer to the goal pause {}", long_cause(id));
+        assert_eq!(out.managed, [Managed { req: 3, result: Err(said) }]);
+        agent.cmd(Command::Goal { req: 4, action: GoalAction::Clear });
+        let id = agent.last("_session/goal")["id"].as_u64().unwrap();
+        let out = agent.feed(&bad_answer(id));
+        let said = "the agent's answer to the goal clear isn't one Brindle can read".to_owned();
+        assert_eq!(out.managed, [Managed { req: 4, result: Err(said) }]);
     }
 }

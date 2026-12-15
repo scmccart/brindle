@@ -1,4 +1,3 @@
-use brindle_remote_protocol::serde_json::Value;
 use brindle_transcript::{
     AgentState, HoldReason, LoginKind, LoginMethod, NoticeLevel, NoticeWeight, TurnState, clean,
 };
@@ -9,7 +8,7 @@ use crate::acp::rpc::Purpose;
 
 use super::lifecycle::{Ending, Greeting, Phase, Start};
 use super::text::bound;
-use super::{Moment, Refused, Step};
+use super::{Answer, Moment, Refused, Step};
 
 /// An agent waiting for a login (`agents-login` decision 4): what its
 /// `initialize` said, for the later ready state and conversation, the
@@ -77,21 +76,30 @@ impl Step<'_> {
 
     /// `authenticate`'s answer (`agents-login` decision 4): a result, of
     /// whatever shape, is a login, and the session goes on (`Starting`
-    /// first); an error needs a login again, with its message.
-    pub(super) fn authenticated(&mut self, result: Result<Value, &RpcError>) {
+    /// first); an error needs a login again, with its message, and so does
+    /// an answer that couldn't be read, saying why (`agents-bounds-no-silent-loss`,
+    /// decision 3), as one lost with the tail does.
+    pub(super) fn authenticated(&mut self, result: Answer<'_>) {
         let Phase::LoggingIn { login, .. } = &self.s.phase else {
             return;
         };
         let login = login.clone();
         match result {
-            Ok(_) => {
+            Answer::Unread(unread) => {
+                self.needs_login(Login {
+                    message: format!("the login's answer {}", unread.cause()),
+                    ..login
+                });
+                self.mark(Moment::Login);
+            }
+            Answer::Result(_) => {
                 self.mark(Moment::Login);
                 match login.then {
                     AfterLogin::Start(start) => self.start(start, login.greeting),
                     AfterLogin::Ready { session } => self.become_ready(session, login.greeting),
                 }
             }
-            Err(error) => {
+            Answer::Error(error) => {
                 self.needs_login(Login {
                     message: bound(clean(&error.message)),
                     ..login
@@ -527,6 +535,21 @@ mod tests {
             agent.s.phase(),
             Phase::LoginRequired(Login { then: AfterLogin::Start(Start::New), .. })
         ));
+    }
+
+    /// `agents-bounds-no-silent-loss` task 2.1: a login's answer too long
+    /// or unreadable needs a login again, saying why, as one lost does.
+    #[test]
+    fn a_login_answer_too_long_or_unreadable_needs_one_again_saying_so() {
+        let mut agent = Agent::needing_login();
+        agent.small_lines();
+        agent.login("oauth-personal");
+        let out = agent.feed(&long_answer(3));
+        assert_eq!(*agent.agent_state(), login_required(&format!("the login's answer {}", long_cause(3))));
+        assert_eq!(out.checkpoint, Some(Moment::Login));
+        agent.login("api-key");
+        agent.feed(&bad_answer(4));
+        assert_eq!(*agent.agent_state(), login_required("the login's answer isn't one Brindle can read"));
     }
 
     #[test]

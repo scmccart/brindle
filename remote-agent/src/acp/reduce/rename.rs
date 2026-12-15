@@ -10,13 +10,12 @@ use brindle_remote_protocol::RequestId;
 use brindle_remote_protocol::serde_json::Value;
 use brindle_transcript::{Conversation, Event, NoticeLevel, NoticeWeight, clean};
 
-use crate::acp::envelope::RpcError;
 
 use super::failures::error_words;
 use super::lifecycle::Phase;
 use super::list::MAX_LISTED_ID;
 use super::text::session_title;
-use super::{Managed, Moment, Refused, Settled, Step};
+use super::{Answer, Managed, Moment, Refused, Settled, Step};
 
 /// The words when the agent won't rename an archived conversation
 /// (codex-acp's `-32600` with `data.reason` `archived`, capture R4).
@@ -105,10 +104,11 @@ impl Step<'_> {
 
     /// The agent's answer to an archive or unarchive for `req`: any result
     /// is done; an error is refused in the agent's words.
-    pub(super) fn archive_answered(&mut self, req: RequestId, result: Result<Value, &RpcError>) {
+    pub(super) fn archive_answered(&mut self, req: RequestId, result: Answer<'_>) {
         let result = match result {
-            Ok(_) => Ok(Settled::Done),
-            Err(error) => Err(error_words(error)),
+            Answer::Result(_) => Ok(Settled::Done),
+            Answer::Error(error) => Err(error_words(error)),
+            Answer::Unread(unread) => Err(format!("the agent's answer to the archive {}", unread.cause())),
         };
         self.out.managed.push(Managed { req, result });
     }
@@ -116,10 +116,11 @@ impl Step<'_> {
     /// The agent's answer to a rename for `req`: any result is done; an
     /// archived conversation's refusal is said so, and any other error in
     /// the agent's words.
-    pub(super) fn rename_answered(&mut self, req: RequestId, result: Result<Value, &RpcError>) {
+    pub(super) fn rename_answered(&mut self, req: RequestId, result: Answer<'_>) {
         let result = match result {
-            Ok(_) => Ok(Settled::Done),
-            Err(error) => {
+            Answer::Result(_) => Ok(Settled::Done),
+            Answer::Unread(unread) => Err(format!("the agent's answer to the rename {}", unread.cause())),
+            Answer::Error(error) => {
                 let archived = error
                     .data
                     .as_ref()
@@ -165,13 +166,14 @@ impl Step<'_> {
     /// the one sent, names the conversation when it differs; the agent's
     /// error, or an answer Brindle can't read, is a warning notice and
     /// changes nothing.
-    pub(super) fn title_set(&mut self, sent: &str, result: Result<Value, &RpcError>) {
+    pub(super) fn title_set(&mut self, sent: &str, result: Answer<'_>) {
         let why = match result {
-            Ok(result) => match self.s.rpc.dialect().set_title_result(&result) {
+            Answer::Result(result) => match self.s.rpc.dialect().set_title_result(&result) {
                 Ok(stored) => return self.name_conversation(stored.as_deref().unwrap_or(sent)),
                 Err(_) => "its answer isn't one Brindle can read".to_owned(),
             },
-            Err(error) => clean(&error.message),
+            Answer::Error(error) => clean(&error.message),
+            Answer::Unread(unread) => format!("its answer {}", unread.cause()),
         };
         self.notice(
             NoticeLevel::Warning, NoticeWeight::Normal,
@@ -503,6 +505,47 @@ mod tests {
         assert_eq!(title_of(&agent), Some("Agent's"));
         // After an answer, another rename may go.
         assert_eq!(rename(&mut agent, "Third").reply, Some(Ok(())));
+    }
+
+    /// `agents-bounds-no-silent-loss` task 2.1: a title's answer too long
+    /// or unreadable is a warning saying so.
+    #[test]
+    fn a_title_answer_too_long_or_unreadable_is_a_warning_saying_so() {
+        let mut agent = Agent::ready_offering(titles());
+        agent.small_lines();
+        rename(&mut agent, "Release");
+        let id = agent.last("session/set_title")["id"].as_u64().expect("an id");
+        agent.feed(&long_answer(id));
+        assert_eq!(
+            agent.notices().last().cloned(),
+            Some(format!("the agent didn't rename the conversation to Release: its answer {}", long_cause(id)))
+        );
+        rename(&mut agent, "Again");
+        let id = agent.last("session/set_title")["id"].as_u64().expect("an id");
+        agent.feed(&bad_answer(id));
+        assert_eq!(
+            agent.notices().last().map(String::as_str),
+            Some("the agent didn't rename the conversation to Again: its answer isn't one Brindle can read")
+        );
+        assert_eq!(agent.notices().len(), 2);
+        assert_eq!(rename(&mut agent, "Third").reply, Some(Ok(())));
+    }
+
+    #[test]
+    fn an_archive_or_rename_answer_too_long_or_unreadable_is_an_error_saying_so() {
+        let mut agent = Agent::managing();
+        agent.small_lines();
+        agent.cmd(Command::Archive { req: 4, conversation: "c9".into(), archived: true });
+        let id = agent.last("_session/archive")["id"].as_u64().unwrap();
+        let out = agent.feed(&long_answer(id));
+        let said = format!("the agent's answer to the archive {}", long_cause(id));
+        assert_eq!(out.managed, [Managed { req: 4, result: Err(said) }]);
+        agent.cmd(Command::Rename { req: 6, conversation: "c9".into(), title: "x".into() });
+        let id = agent.last("_session/rename")["id"].as_u64().unwrap();
+        let out = agent.feed(&bad_answer(id));
+        let said = "the agent's answer to the rename isn't one Brindle can read".to_owned();
+        assert_eq!(out.managed, [Managed { req: 6, result: Err(said) }]);
+        assert!(agent.notices().is_empty(), "{:?}", agent.notices());
     }
 
     #[test]

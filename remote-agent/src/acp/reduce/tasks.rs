@@ -9,17 +9,15 @@
 //! drives the agent's turn. Pure, as the rest of the reducer.
 
 use brindle_remote_protocol::RequestId;
-use brindle_remote_protocol::serde_json::Value;
 use brindle_transcript::{
     BackgroundTask, Event, MAX_PATH, NoticeLevel, NoticeWeight, TaskKind, TaskState, Thread, clean,
 };
 
-use crate::acp::envelope::RpcError;
 use crate::acp::forms::{Activity, ProgressForm, StopAnswer, TaskForm};
 use crate::acp::limits::{MAX_OTHER_NAME, MAX_TASK_ID, MAX_TASK_NAME, MAX_TASK_TEXT, MAX_TASKS};
 
 use super::failures::error_words;
-use super::{Managed, Moment, Refused, Settled, Step};
+use super::{Answer, Managed, Moment, Refused, Settled, Step};
 use super::text::{bound, cut_at};
 
 /// A task's text as kept: cleaned and cut at `limit` bytes at a character
@@ -183,15 +181,16 @@ impl Step<'_> {
     /// true}` is done; `{stopped: false}`, an answer Brindle can't read and
     /// an error say the agent didn't stop it, the error in the agent's
     /// words (B2). The task's state comes from the agent's own update.
-    pub(super) fn task_stopped(&mut self, req: RequestId, name: &str, result: Result<Value, &RpcError>) {
+    pub(super) fn task_stopped(&mut self, req: RequestId, name: &str, result: Answer<'_>) {
         let didnt = format!("the agent didn't stop \"{name}\"");
         let result = match result {
-            Ok(result) => match self.s.rpc.dialect().stop_task_result(&result) {
+            Answer::Result(result) => match self.s.rpc.dialect().stop_task_result(&result) {
                 Ok(StopAnswer::Stopped) => Ok(Settled::Done),
                 Ok(StopAnswer::NotStopped) => Err(didnt),
                 Err(_) => Err(format!("{didnt}: its answer isn't one Brindle can read")),
             },
-            Err(error) => Err(format!("{didnt}: {}", error_words(error))),
+            Answer::Error(error) => Err(format!("{didnt}: {}", error_words(error))),
+            Answer::Unread(unread) => Err(format!("{didnt}: its answer {}", unread.cause())),
         };
         self.out.managed.push(Managed { req, result });
     }
@@ -406,6 +405,18 @@ mod tests {
             let out = agent.feed(&answer.to_string());
             assert_eq!(out.managed, [Managed { req: 9, result: Err(words) }]);
         }
+        // `agents-bounds-no-silent-loss` task 2.1: an answer too long, or
+        // with a body that doesn't read.
+        agent.small_lines();
+        agent.cmd(stop("b1"));
+        let id = agent.last("_session/async_task/stop")["id"].as_u64().unwrap();
+        let out = agent.feed(&long_answer(id));
+        assert_eq!(out.managed, [Managed { req: 9, result: Err(format!("{didnt}: its answer {}", long_cause(id))) }]);
+        agent.cmd(stop("b1"));
+        let id = agent.last("_session/async_task/stop")["id"].as_u64().unwrap();
+        let out = agent.feed(&bad_answer(id));
+        let said = format!("{didnt}: its answer isn't one Brindle can read");
+        assert_eq!(out.managed, [Managed { req: 9, result: Err(said) }]);
     }
 
     #[test]
