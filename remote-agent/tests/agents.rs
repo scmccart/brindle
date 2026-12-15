@@ -40,6 +40,8 @@ mod agent_turn;
 mod air_extensions;
 #[path = "agents/background_work.rs"]
 mod background_work;
+#[path = "agents/bounds.rs"]
+mod bounds;
 #[path = "agents/checkpoint_deltas.rs"]
 mod checkpoint_deltas;
 #[path = "agents/clear_rename.rs"]

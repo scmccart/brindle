@@ -1667,9 +1667,10 @@ impl<L: EventLoop> Core<L> {
                 agent.checkpointed = covers;
                 // Only a line longer than a checkpoint's spacing, or a
                 // moment met while one arrives, is held: rare enough to say.
-                let held = match acp.lines().partial() {
-                    Partial::Collecting(line) => line.len(),
-                    Partial::TooLong { .. } | Partial::Resyncing { .. } => 0,
+                let (held, over) = match acp.lines().partial() {
+                    Partial::Collecting(line) => (line.len(), None),
+                    Partial::TooLong { len, .. } => (0, Some(*len)),
+                    Partial::Resyncing { .. } => (0, None),
                 };
                 let stored = std::mem::replace(&mut agent.stored, Stored::Unknown);
                 let (bytes, form) = match to_store {
@@ -1685,6 +1686,11 @@ impl<L: EventLoop> Core<L> {
                 };
                 if held > 0 {
                     log!("session {id}: checkpointed with {held} bytes of a line still arriving");
+                }
+                // An over-long line's scan is checkpointed in its place
+                // (`agents-bounds-no-silent-loss`, decision 9).
+                if let Some(len) = over {
+                    log!("session {id}: checkpointed past {len} bytes of an over-long line still arriving");
                 }
                 // Queued from slices of the one buffer it was encoded into.
                 self.send_holder_sliced(holder, h1::checkpoint_frames(id, &bytes, since, form));
