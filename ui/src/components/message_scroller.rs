@@ -580,6 +580,12 @@ impl MessageScroller {
         self.drawn.borrow().items.iter().find(|(i, _)| *i == list_ix).map(|(_, b)| *b)
     }
 
+    /// Where the last frame drew the view (window coordinates), if it drew
+    /// one: an owner's drag held past its edge scrolls from it.
+    pub fn viewport(&self) -> Option<Bounds<Pixels>> {
+        self.drawn.borrow().viewport
+    }
+
     /// Scrolls to the end and follows it.
     pub fn scroll_to_end(&mut self, cx: &mut Context<Self>) {
         self.state.scroll_to(ListOffset { item_ix: self.state.item_count(), offset_in_item: px(0.) });

@@ -101,8 +101,10 @@ rule, not a convenience.
     range's quad per drawn row, a row it goes past to its end, a tail past
     a line break), `nearest` (where a point lands among drawn texts: the
     text holding it, one it is beside, the upper one's end in a gap, the
-    first above them all, the last's end below them all) and `edge_speed`
-    (how fast a drag past a scroller's edge scrolls).
+    first above them all, the last's end below them all), `edge_speed`
+    (how fast a drag past a scroller's edge scrolls) and `edge_scroll` (a
+    step of it, stopped once the end it goes toward is in view; one each
+    `EDGE_STEP`).
   - `selectable`: `SelectableText`, one text drawn with the range its
     owner names as selected (`.selected(range)`), in Zed's paint order:
     the runs' backgrounds, then the selection's quads in the foreground at
@@ -114,8 +116,10 @@ rule, not a convenience.
     citations) while the modifiers are held; it keeps no selection and
     writes no clipboard. `SelectionFrame<K>` is the owner's record of the
     texts drawn in its last frame (cleared as it renders, filled as each
-    text paints: key, bounds clipped to the content mask, layout), whose
-    `hit(point, keep)` gives the text and offset a drag is over.
+    text paints: key, bounds clipped to the content mask and whole,
+    layout), whose `hit(point, keep)` gives the text and offset a drag is
+    over, and `shows_start(key)` and `shows_end(key)` whether a text's
+    start and end were drawn in view.
 - **Components** (`components/`), in two kinds:
   - stateless `RenderOnce` builders, controlled by their owner: `Button`
     (variants default, destructive, outline, secondary, ghost, link; sizes
@@ -411,7 +415,8 @@ rule, not a convenience.
     (`scroll_to_end`). `scroll_page(PageDirection)` is the owner's page keys'
     way in (`page_scroll`, pure), and a page down that reaches the end
     follows it (`Follow::after_draw`). `scroll_by(delta)` is a drag's held
-    past the view's edge, and `hold_follow(bool)` keeps the view in place
+    past the view's edge (from `viewport()`, where the last frame drew the
+    view), and `hold_follow(bool)` keeps the view in place
     while a drag is held, even at the end, showing no scroll button; let
     go at the end, it follows again (`agents-chat-selection`). A top row (an agent zone's "Earlier
     messages") is the owner's to render (`with_top_row(render_top)`) and to

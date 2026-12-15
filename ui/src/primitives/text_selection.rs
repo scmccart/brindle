@@ -200,6 +200,17 @@ pub fn edge_speed(pointer_y: Pixels, top: Pixels, bottom: Pixels) -> Option<Pixe
     }
 }
 
+/// How often a held drag's edge scroll steps: about a frame.
+pub const EDGE_STEP: std::time::Duration = std::time::Duration::from_millis(16);
+
+/// One step of a held drag's edge scroll ([`edge_speed`]), stopped where
+/// nothing more can be selected: going up once `start_shown` (the start of
+/// what the drag can reach is in view), going down once `end_shown`.
+/// `None` stops the scroll.
+pub fn edge_scroll(pointer_y: Pixels, top: Pixels, bottom: Pixels, start_shown: bool, end_shown: bool) -> Option<Pixels> {
+    edge_speed(pointer_y, top, bottom).filter(|step| if *step < px(0.) { !start_shown } else { !end_shown })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -362,5 +373,16 @@ mod tests {
         assert!(edge_speed(px(600.), top, bottom) > edge_speed(px(532.), top, bottom));
         assert_eq!(edge_speed(px(5000.), top, bottom), Some(EDGE_MAX_STEP));
         assert_eq!(edge_speed(px(-5000.), top, bottom), Some(-EDGE_MAX_STEP));
+    }
+
+    #[test]
+    fn edge_scroll_stops_once_the_reachable_end_is_shown() {
+        let (top, bottom) = (px(100.), px(500.));
+        assert_eq!(edge_scroll(px(600.), top, bottom, false, false), Some(px(27.)));
+        assert_eq!(edge_scroll(px(600.), top, bottom, true, false), Some(px(27.)), "the start shown: down goes on");
+        assert_eq!(edge_scroll(px(600.), top, bottom, false, true), None, "the end shown: down stops");
+        assert_eq!(edge_scroll(px(0.), top, bottom, false, true), Some(px(-27.)), "the end shown: up goes on");
+        assert_eq!(edge_scroll(px(0.), top, bottom, true, false), None, "the start shown: up stops");
+        assert_eq!(edge_scroll(px(300.), top, bottom, false, false), None, "between the bands");
     }
 }

@@ -23,8 +23,9 @@
 //! press rule focuses the prompt).
 //!
 //! While it paints it records itself in its owner's [`SelectionFrame`] (its
-//! key, its bounds clipped to the content mask and its layout), so the owner
-//! can hit-test a drag across every text drawn in the last frame, and, while
+//! key, its bounds clipped to the content mask and whole, and its layout), so
+//! the owner can hit-test a drag across every text drawn in the last frame
+//! and tell whether a text's start or end is in view, and, while
 //! hit targets are recorded, under its owner's name for it.
 
 use std::cell::{Cell, RefCell};
@@ -59,12 +60,14 @@ pub const SELECTION_OPACITY: f32 = 0.28;
 type OnPress = Rc<dyn Fn(&TextPress, &mut Window, &mut App) + 'static>;
 type OnRange = Rc<dyn Fn(usize, Modifiers, &mut Window, &mut App) + 'static>;
 type OnHover = Rc<dyn Fn(Option<usize>, &mut Window, &mut App) + 'static>;
-type Record = Rc<dyn Fn(Bounds<Pixels>, &TextLayout) + 'static>;
+type Record = Rc<dyn Fn(Bounds<Pixels>, Bounds<Pixels>, &TextLayout) + 'static>;
 
-/// One text drawn in a frame, as [`SelectionFrame`] keeps it.
+/// One text drawn in a frame, as [`SelectionFrame`] keeps it: its bounds
+/// clipped to the content mask, and whole.
 struct FrameText<K> {
     key: K,
     bounds: Bounds<Pixels>,
+    whole: Bounds<Pixels>,
     layout: TextLayout,
 }
 
@@ -98,8 +101,24 @@ impl<K: Clone + PartialEq + 'static> SelectionFrame<K> {
         self.0.borrow_mut().clear();
     }
 
-    fn record(&self, key: K, bounds: Bounds<Pixels>, layout: &TextLayout) {
-        self.0.borrow_mut().push(FrameText { key, bounds, layout: layout.clone() });
+    fn record(&self, key: K, bounds: Bounds<Pixels>, whole: Bounds<Pixels>, layout: &TextLayout) {
+        self.0.borrow_mut().push(FrameText { key, bounds, whole, layout: layout.clone() });
+    }
+
+    /// Whether the last frame drew the start of the text under `key` in
+    /// view (its top not cut off by the content mask).
+    pub fn shows_start(&self, key: &K) -> bool {
+        self.0.borrow().iter().any(|text| {
+            text.key == *key && text.bounds.size.height > px(0.) && text.bounds.top() <= text.whole.top()
+        })
+    }
+
+    /// Whether the last frame drew the end of the text under `key` in view
+    /// (its bottom not cut off by the content mask).
+    pub fn shows_end(&self, key: &K) -> bool {
+        self.0.borrow().iter().any(|text| {
+            text.key == *key && text.bounds.size.height > px(0.) && text.bounds.bottom() >= text.whole.bottom()
+        })
     }
 
     /// Each text drawn in the last frame, in the order drawn, with its
@@ -230,7 +249,7 @@ impl SelectableText {
     /// Records the text in `frame` under `key` each time it paints.
     pub fn frame<K: Clone + PartialEq + 'static>(mut self, frame: &SelectionFrame<K>, key: K) -> Self {
         let frame = frame.clone();
-        self.record = Some(Rc::new(move |bounds, layout| frame.record(key.clone(), bounds, layout)));
+        self.record = Some(Rc::new(move |bounds, whole, layout| frame.record(key.clone(), bounds, whole, layout)));
         self
     }
 
@@ -516,7 +535,7 @@ impl SelectableText {
     fn record_targets(&self, layout: &TextLayout, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         if let Some(record) = &self.record {
             let mask = window.content_mask().bounds;
-            record(bounds.intersect(&mask), layout);
+            record(bounds.intersect(&mask), bounds, layout);
         }
         if !hit_targets_enabled(cx) {
             return;
@@ -553,12 +572,13 @@ mod tests {
 
     /// Two texts, 200 pixels wide: the first selected over `selected`,
     /// recorded in the host's frame unless `hide_second` leaves the second
-    /// undrawn.
+    /// undrawn, in a box that clips them at `clip` pixels high when set.
     struct Host {
         first: SharedString,
         selected: Option<Range<usize>>,
         runs: Option<Vec<TextRun>>,
         hide_second: bool,
+        clip: Option<Pixels>,
         frame: SelectionFrame<usize>,
         presses: Presses,
         layout: Rc<RefCell<Option<TextLayout>>>,
@@ -582,14 +602,18 @@ mod tests {
                     .frame(&self.frame, 1)
                     .on_press(move |press, _, _| presses.borrow_mut().push(*press))
             });
-            div()
+            let texts = div()
                 .w(px(200.))
                 .flex()
                 .flex_col()
+                .flex_none()
                 .gap(px(10.))
                 .child(div().debug_selector(|| "first".into()).child(first))
-                .children(second.map(|second| div().debug_selector(|| "second".into()).child(second)))
-                .into_any_element()
+                .children(second.map(|second| div().debug_selector(|| "second".into()).child(second)));
+            match self.clip {
+                Some(height) => div().h(height).overflow_hidden().child(texts).into_any_element(),
+                None => texts.into_any_element(),
+            }
         }
     }
 
@@ -600,6 +624,7 @@ mod tests {
             selected,
             runs,
             hide_second: false,
+            clip: None,
             frame: SelectionFrame::new(),
             presses: Rc::default(),
             layout: Rc::default(),
@@ -710,5 +735,25 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(frame.texts().iter().map(|(key, _)| *key).collect::<Vec<_>>(), [0]);
         assert_eq!(frame.len_of(&1), None);
+    }
+
+    /// The frame tells whether a text's start and end are in view: a text
+    /// cut off by its clip shows its start and not its end, one drawn
+    /// whole both, and one not drawn neither.
+    #[test]
+    fn a_frame_tells_whether_a_texts_ends_are_in_view() {
+        let (host, cx) = open("Run cargo", None, None);
+        let frame = host.read_with(cx, |host, _| host.frame.clone());
+        assert!(frame.shows_start(&0) && frame.shows_end(&0) && frame.shows_start(&1) && frame.shows_end(&1));
+        let second = cx.debug_bounds("second").expect("drawn");
+        let first = cx.debug_bounds("first").expect("drawn");
+        host.update(cx, |host, cx| {
+            host.clip = Some(second.top() - first.top() + px(4.));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(frame.shows_start(&0) && frame.shows_end(&0), "the first whole");
+        assert!(frame.shows_start(&1) && !frame.shows_end(&1), "the second cut off");
+        assert!(!frame.shows_start(&2) && !frame.shows_end(&2), "no such text");
     }
 }
