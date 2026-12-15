@@ -16,30 +16,40 @@ While text in an agent zone's conversation is selected, the `Copy` action SHALL 
 - **THEN** the clipboard still holds `before`
 
 ### Requirement: Selecting text in the conversation
-In an agent zone, the text of user messages, of agent messages (paragraphs, headings, list items, quotes, table cells and code blocks) and of open thoughts SHALL be selectable with the pointer: a press and drag selects from the press to the pointer, across texts, parts, messages and thoughts in reading order. The selection SHALL be drawn under the text it covers, row by row, in the zone's colours. Tool call lines, permissions, notices, failures, markers and the plan SHALL NOT be selectable.
+In an agent zone, the text of user messages, of agent messages (paragraphs, headings, list items, quotes, table cells and code blocks) and of open thoughts SHALL be selectable with the pointer: a press and drag selects from the press to the pointer, across the texts and parts of the message or thought the press was in, in reading order. The selection SHALL be drawn under the text it covers, row by row, in the zone's colours.
 
 #### Scenario: Drag over part of a paragraph
 - **WHEN** an agent message reads `Run cargo test first` and the user presses before `cargo`, drags to after `test` and releases
 - **THEN** `cargo test` is drawn selected, and `Copy` puts `cargo test` on the clipboard
 
-#### Scenario: Across two messages
-- **WHEN** the user message `hello` is followed by the agent message `Hi there`, and the user drags from before `hello` to after `Hi`
-- **THEN** `Copy` puts `hello`, a blank line, and `Hi` on the clipboard
+#### Scenario: Across a message's parts
+- **WHEN** an agent message is the paragraph `First` followed by the paragraph `Second`, and the user drags from before `First` to after `Second`
+- **THEN** `Copy` puts `First`, a blank line, and `Second` on the clipboard
 
-#### Scenario: A closed thought
-- **WHEN** a thought is closed and the user drags across it from the message above to the message below
-- **THEN** `Copy` gives the two messages' text and nothing of the thought
+### Requirement: Conversation items that aren't selectable
+Tool call lines, permissions, notices, failures, markers and the plan SHALL NOT be selectable: a press on one SHALL start no selection.
+
+#### Scenario: A press on a tool line
+- **WHEN** text is selected in an agent message and the user presses on a tool call line's title
+- **THEN** no new selection starts, and nothing is selected in the conversation
+
+### Requirement: A selection stays within one message
+A conversation selection SHALL NOT extend past the message or open thought it started in: a drag over another message, or past it, SHALL end the selection at the nearest end of the message the press was in.
+
+#### Scenario: A drag stops at the message's end
+- **WHEN** the user message `hello` is followed by the agent message `Hi there`, and the user drags from before `hello` to after `Hi`
+- **THEN** `hello` is selected and nothing of `Hi there`, and `Copy` puts `hello` on the clipboard
 
 ### Requirement: Selection gestures in the conversation
-A double-click SHALL select the word under the pointer, and a triple-click the line under it (the text between hard line breaks); a drag after either SHALL extend by words or lines. A shift-press SHALL extend a selection to the pointer. A press in the zone that starts no selection SHALL clear it. A plain press on a link SHALL start a selection; a ctrl-click on a link SHALL act on it as before.
+A double-click SHALL select the word under the pointer, and a drag after it SHALL extend by words. A third click in quick succession SHALL act as a double-click, selecting no more than the word. A shift-press SHALL extend a selection to the pointer, within the selection's message. A press in the zone that starts no selection SHALL clear it. A plain press on a link SHALL start a selection; a ctrl-click on a link SHALL act on it as before.
 
 #### Scenario: Double-click a word
 - **WHEN** the user double-clicks `cargo` in the agent message `Run cargo test first`
 - **THEN** `cargo` is selected
 
-#### Scenario: Triple-click a code line
-- **WHEN** an agent message holds a code block of the lines `let a = 1;` and `let b = 2;`, and the user triple-clicks `b`
-- **THEN** `let b = 2;` is selected and nothing of the first line
+#### Scenario: A third click keeps the word
+- **WHEN** the user clicks three times in quick succession on `cargo` in the agent message `Run cargo test first`
+- **THEN** `cargo` is selected and nothing else of the paragraph
 
 #### Scenario: Shift extends
 - **WHEN** the user has selected `cargo` in `Run cargo test first` and shift-presses after `test`
@@ -65,36 +75,36 @@ Keyboard focus SHALL stay in the prompt input through a press, a drag and a rele
 - **THEN** nothing is selected in the prompt input, and ctrl-c copies the message's selected text
 
 ### Requirement: What a copy of a conversation selection gives
-A copy of a conversation selection SHALL give the text as shown: the selected part of each text; a tab between a table row's cells and a line break between its rows; a line break between list items, each item covered from its start preceded by its marker as shown (`•`, its number and `.`, or `[ ]` and `[x]` for a task); a code block's text as it is; and a blank line between other blocks and between messages. Items that aren't selectable SHALL add nothing.
+A copy of a conversation selection SHALL give the text as shown: the selected part of each text; a tab between a table row's cells and a line break between its rows; a line break between list items, each item covered from its start preceded by its marker as shown (`•`, its number and `.`, or `[ ]` and `[x]` for a task); a code block's text as it is; and a blank line between other blocks.
 
 #### Scenario: A list keeps its markers
 - **WHEN** an agent message is a bulleted list of `one` and `two`, and the user drags from before `one` to after `two`
 - **THEN** `Copy` puts `• one`, a line break, and `• two` on the clipboard
 
-#### Scenario: A tool line in between copies nothing
-- **WHEN** the agent message `First` is followed by a tool call line `Read file` and the agent message `Second`, and the user drags from before `First` to after `Second`
-- **THEN** `Copy` puts `First`, a blank line, and `Second` on the clipboard, without `Read file`
+#### Scenario: A paragraph and a code block
+- **WHEN** an agent message is the paragraph `Run:` followed by a code block of the line `cargo test`, and the user drags from before `Run:` to the end of the code
+- **THEN** `Copy` puts `Run:`, a blank line, and `cargo test` on the clipboard
 
 #### Scenario: A table row
 - **WHEN** an agent message's table has the row `a | b` and the user drags from before `a` to after `b`
 - **THEN** `Copy` puts `a`, a tab, and `b` on the clipboard
 
 ### Requirement: A selection while the conversation changes
-A conversation selection SHALL be kept by the messages it covers, not by their place on screen: it SHALL survive scrolling, text scrolled out of view SHALL still be copied, and text appended to a message SHALL leave it where it is. When a selected message's text is replaced by shorter text, the selection SHALL end at its new end.
+A conversation selection SHALL be kept by the message it covers, not by its place on screen: it SHALL survive scrolling, text scrolled out of view SHALL still be copied, and text appended to the message SHALL leave it where it is. When the selected message's text is replaced by shorter text, the selection SHALL end at its new end.
 
 #### Scenario: A streaming reply keeps the selection
 - **WHEN** the user has selected `Hello` in an agent message that is still streaming, and ` world` is appended to it
 - **THEN** `Hello` is still selected
 
 #### Scenario: Scrolled out of view
-- **WHEN** the user selects from the first message to the tenth, scrolls so the first is out of view, and runs `Copy`
-- **THEN** the clipboard holds the text from the first message to the tenth
+- **WHEN** an agent message of ten paragraphs is longer than the view, the user selects from its first paragraph to its tenth, scrolls so the first is out of view, and runs `Copy`
+- **THEN** the clipboard holds the text from the first paragraph to the tenth
 
 ### Requirement: A selection whose message leaves
-When a message a conversation selection starts or ends in leaves the conversation (trimmed from the log, a replay's reset, a rewind, a clear), the selection SHALL be cleared. Showing another conversation (a subagent's, or the main one again) SHALL clear it too.
+When the message a conversation selection is in leaves the conversation (trimmed from the log, a replay's reset, a rewind, a clear), the selection SHALL be cleared. Showing a different conversation (a subagent's, or the main one again) SHALL clear it too.
 
 #### Scenario: A trimmed message
-- **WHEN** a selection starts in entry 3 and the log is trimmed through entry 3
+- **WHEN** a selection is in entry 3 and the log is trimmed through entry 3
 - **THEN** nothing is selected in the conversation
 
 #### Scenario: Showing a subagent's conversation
@@ -102,23 +112,23 @@ When a message a conversation selection starts or ends in leaves the conversatio
 - **THEN** nothing is selected
 
 ### Requirement: Dragging a selection past the conversation's edge
-While a selection drag is held with the pointer above or below the conversation, the conversation SHALL scroll toward the pointer, faster the farther the pointer is, and the selection SHALL extend to the text that comes into view. While a selection drag is held the conversation SHALL NOT follow its end as messages arrive; after the release it SHALL follow as before.
+While a selection drag is held with the pointer above or below the conversation, the conversation SHALL scroll toward the pointer, faster the farther the pointer is, for as long as the pointer stays there, and the selection SHALL extend to the text of its message that comes into view; it SHALL stop scrolling once that message's end (or start) is in view. While a selection drag is held the conversation SHALL NOT follow its end as messages arrive; after the release it SHALL follow as before.
 
 #### Scenario: Drag below the end of the view
-- **WHEN** a conversation is longer than its view and scrolled to its top, and the user presses in the first message and holds the pointer below the conversation
-- **THEN** the conversation scrolls down while the pointer is held there, and the selection grows to the text in view
+- **WHEN** an agent message is longer than the conversation's view and scrolled to its top, and the user presses in its first paragraph and holds the pointer still below the conversation
+- **THEN** the conversation scrolls down while the pointer is held there, and the selection grows to the message's text in view
 
 #### Scenario: A reply arriving during a drag
 - **WHEN** the conversation follows its end, the user is dragging a selection in the last message, and a new message arrives
 - **THEN** the text under the pointer doesn't move until the release
 
-### Requirement: Finishing a selection in the conversation copies it to the primary selection
-Finishing a non-empty selection in the conversation (the release of a drag, a double-click or a triple-click) SHALL copy it to the primary selection, and to the clipboard as well when `copy_on_select` is enabled, as finishing a terminal selection does. The setting in effect when the selection finishes SHALL decide.
+### Requirement: A conversation selection writes no clipboard by itself
+Finishing a selection in the conversation (the release of a drag, or a double-click) SHALL NOT write the primary selection or the clipboard, whatever `copy_on_select` is set to; only the copy keys and the `Copy` action SHALL copy a conversation selection.
 
-#### Scenario: Middle-click into another tab
-- **WHEN** `copy_on_select` is off, the user selects `cargo test` in an agent message, and middle-clicks in a terminal tab of the same window
-- **THEN** `cargo test` is pasted into the terminal, and the clipboard is unchanged
+#### Scenario: Copy on select doesn't apply
+- **WHEN** `copy_on_select` is on, the clipboard holds `before`, and the user double-clicks `cargo` in an agent message
+- **THEN** the clipboard still holds `before`
 
-#### Scenario: Copy on select
-- **WHEN** `copy_on_select` is on and the user double-clicks `cargo` in an agent message
-- **THEN** the clipboard holds `cargo`
+#### Scenario: No primary selection
+- **WHEN** on Linux the primary selection holds `before`, the user selects `cargo test` in an agent message, and middle-clicks in a terminal tab of the same window
+- **THEN** `before` is pasted into the terminal, not `cargo test`
