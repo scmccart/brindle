@@ -1884,6 +1884,7 @@ impl Step<'_> {
         let lost = "output was lost while the terminal server restarted";
         if self.s.rpc.forget(Purpose::Prompt) {
             self.hold_waiting(HoldReason::OutputLost);
+            self.cancel_lost_turn();
             self.s.process.run = None;
             self.turn(TurnState::Failed {
                 message: lost.to_owned(),
@@ -1968,6 +1969,25 @@ impl Step<'_> {
             };
             self.refuse(message);
         }
+    }
+
+    /// A turn whose prompt the lost output forgot (OpenSpec change
+    /// `agents-bounds-no-silent-loss`, decision 4): `session/cancel` for
+    /// the conversation, and every request waiting on a person, in the main
+    /// log and the subagents', answered as [`Step::cancel`] answers them
+    /// after its cancel, since the agent may wait on something it asked in
+    /// the lost bytes.
+    fn cancel_lost_turn(&mut self) {
+        let Phase::Ready { session } = &self.s.phase else {
+            return;
+        };
+        let session = session.clone();
+        self.out.stdin.extend(self.s.rpc.dialect().encode(Request::Cancel { session: &session }));
+        for cancelled in self.s.rpc.cancel_waiting() {
+            self.out.stdin.extend(cancelled.answer);
+            let _moment = self.record_cancelled(cancelled.entry, cancelled.ask, brindle_transcript::QuestionOutcome::Cancelled);
+        }
+        self.cancel_children_waiting(true);
     }
 
     fn tick(&mut self) {

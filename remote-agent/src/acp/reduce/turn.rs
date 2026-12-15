@@ -729,6 +729,38 @@ mod tests {
         assert_eq!(*agent.slot(), held("two", HoldReason::AgentStopped));
     }
 
+    /// `agents-bounds-no-silent-loss` task 3.4 (decision 4): the agent may
+    /// wait on something it asked in the lost bytes, so the failed turn is
+    /// cancelled and what waits on a person answered as a Stop answers it.
+    #[test]
+    fn lost_output_cancels_the_turn_it_failed_and_answers_what_waits() {
+        let mut agent = Agent::ready();
+        agent.turn("one");
+        let entry = agent.ask(json!(7), &ALLOW_REJECT);
+        let out = agent.step(Input::OutputLost);
+        let sent: Vec<Value> = String::from_utf8_lossy(&out.stdin)
+            .lines()
+            .map(|line| brindle_remote_protocol::serde_json::from_str(line).expect("a JSON line"))
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "s1"}}),
+                json!({"jsonrpc": "2.0", "id": 7, "result": {"outcome": {"outcome": "cancelled"}}}),
+            ]
+        );
+        assert!(matches!(
+            agent.s.transcript.entry(entry),
+            Some(Entry::Permission { outcome: Some(PermissionOutcome::Cancelled), .. })
+        ));
+        assert!(agent.s.rpc().waiting().is_empty());
+        assert!(matches!(agent.turn_state(), TurnState::Failed { .. }));
+        // With no prompt out, nothing is cancelled.
+        let mut agent = Agent::ready();
+        let out = agent.step(Input::OutputLost);
+        assert!(out.stdin.is_empty());
+    }
+
     #[test]
     fn lost_output_fails_the_turn_and_holds_a_waiting_prompt() {
         let mut agent = Agent::ready();
