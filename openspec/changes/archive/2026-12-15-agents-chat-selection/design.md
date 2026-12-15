@@ -240,6 +240,8 @@ Asked in the order they block, and all answered by the user on 2026-12-14. The d
 
 ## Chosen in implementation
 
+- **After a drag (the user's decision, 2026-12-15):** when a drag ends, the conversation stays where it is, even if messages arrived during the drag; it follows its end again only once the person scrolls back to it, and the scroll-to-bottom button shows meanwhile. This is `hold_follow`'s behaviour as built; the spec's "follow as before" now says so.
+
 Small choices the decisions above left open, made while implementing groups 1 to 3:
 
 - The app reuses `brindle_ui::Granularity` rather than an enum of its own: `model/selection.rs` re-exports it.

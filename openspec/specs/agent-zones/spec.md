@@ -3758,7 +3758,7 @@ When the message a conversation selection is in leaves the conversation (trimmed
 - **THEN** nothing is selected
 
 ### Requirement: Dragging a selection past the conversation's edge
-While a selection drag is held with the pointer above or below the conversation, the conversation SHALL scroll toward the pointer, faster the farther the pointer is, for as long as the pointer stays there, and the selection SHALL extend to the text of its message that comes into view; it SHALL stop scrolling once that message's end (or start) is in view. While a selection drag is held the conversation SHALL NOT follow its end as messages arrive; after the release it SHALL follow as before.
+While a selection drag is held with the pointer above or below the conversation, the conversation SHALL scroll toward the pointer, faster the farther the pointer is, for as long as the pointer stays there, and the selection SHALL extend to the text of its message that comes into view; it SHALL stop scrolling once that message's end (or start) is in view. While a selection drag is held the conversation SHALL NOT follow its end as messages arrive; after the release it SHALL stay where it is, following its end again only once the person scrolls back to it.
 
 #### Scenario: Drag below the end of the view
 - **WHEN** an agent message is longer than the conversation's view and scrolled to its top, and the user presses in its first paragraph and holds the pointer still below the conversation
