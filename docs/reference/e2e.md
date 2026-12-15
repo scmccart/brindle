@@ -147,6 +147,7 @@ The cases that press by name (OpenSpec change `debug-pointer-hook`, design decis
 what a press on each element does is a view or `Workspace` test.
 `pointer-element` (`cases/pointer.rs`): `@tab:0` with two tabs, the pointer modality a press sets with no `--modality`, a hover that changes nothing, the `--- hit` lines, the profile menu's item by two presses and by one press dragged and released, a right-click on a tab opening its menu, a cell's double-click selecting a word, and an unpainted `@confirm:cancel` missing as `absent`.
 `agent-pointer-copy`: a code block's and a message's copy buttons, pasted back through the system clipboard Brindle owns (no `xclip`).
+`agent-select-copy` (OpenSpec change `agents-chat-selection`): a paragraph selected by `--press @text:2.0.0` and `--release`, and a word by `--double-click`, each checked through `--- agent-selection` and then copied by `--action copy` and pasted back into the prompt.
 `agent-pointer-links`: links opened by a ctrl-press through a recording `BRINDLE_LINK_OPENER`, none by a plain press, and the `mailto:` link's confirmation closed by Cancel, the backdrop and enter,
 then opened.
 `agent-pointer-turn`: two agent zones' permission requests answered and their turns stopped by name (`@1/stop`, `@stop`).

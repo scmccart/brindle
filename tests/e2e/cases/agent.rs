@@ -1678,6 +1678,46 @@ pub fn pointer_copy(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
+/// `agent-select-copy`'s answer: one paragraph, part 0 of entry 2, its
+/// first word long enough for a press near its start to land in it.
+const SELECTABLE: &str = "Selecting copies only what you chose.";
+
+/// Selecting in a conversation and copying it (OpenSpec change
+/// `agents-chat-selection`, task 3.6), through the system clipboard Brindle
+/// owns: after a reply of one paragraph, `--press @text:2.0.0` at its left
+/// edge and `--release` at its right select it all (`--- agent-selection
+/// from=2.0.0:0 to=2.0.0:LEN`, no longer dragging), and Copy then a paste
+/// puts it in the prompt; a `--double-click` near its start selects its
+/// first word, which Copy and a paste put there. Focus stays on the prompt
+/// throughout. (Partial drags, shift presses, the copy keys and the
+/// one-selection rule are `agent::view`'s tests'.)
+pub fn select_copy(ctx: &Ctx) -> Result<Outcome> {
+    let profile = answering(ctx, "select", SELECTABLE)?;
+    let answered = |label| Run::new(ctx, label).config(&profile).agent("Fake").first_prompt("hi").wait_for(ENDED);
+    let whole = format!("from=2.0.0:0 to=2.0.0:{}", SELECTABLE.len());
+    // A run's label, its selecting steps, the selection's ends, and its text.
+    type Selects<'a> = (&'static str, fn(Run) -> Run, &'a str, &'static str);
+    let runs: [Selects; 2] = [
+        ("drag", |run| run.press_element("text:2.0.0+0,0.5").release_element("text:2.0.0+1,0.5"), &whole, SELECTABLE),
+        ("word", |run| run.double_click_element("text:2.0.0+0.02,0.5"), "from=2.0.0:0 to=2.0.0:9", "Selecting"),
+    ];
+    for (label, select, ends, want) in runs {
+        let out = select(answered(label))
+            .action("copy")
+            .action("text_input_paste")
+            .dump_when(&format!("--- input text=\"{want}\""))
+            .dump_at(6.0)
+            .run()?;
+        waited(&out)?;
+        let selection = out.dump.agent_selection();
+        ensure!(selection == Some((ends, want.to_string())), "{label}: the selection {selection:?}; agent {:?}", out.dump.agent);
+        let input = out.dump.input.as_ref().map(|input| input.text.as_str());
+        ensure!(input == Some(want), "{label}: the prompt after Copy and a paste: {input:?}");
+        ensure!(out.dump.focus_stop.as_deref() == Some("prompt"), "{label}: focus {:?} {:?}", out.dump.focus, out.dump.focus_stop);
+    }
+    Ok(Outcome::Pass)
+}
+
 /// The link targets an opener program recorded, one line each, once it has
 /// recorded `count` (each open runs it on Brindle's opener thread, which may
 /// finish after Brindle's dump).
