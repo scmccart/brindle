@@ -1744,7 +1744,7 @@ impl Step<'_> {
             }
             match piece {
                 Piece::Line(line) => self.line(&line),
-                Piece::TooLong { len } => {
+                Piece::TooLong { len, head: _ } => {
                     self.flush_bad();
                     self.notice(
                         NoticeLevel::Warning, NoticeWeight::Normal,

@@ -8,6 +8,13 @@
 //! `covers` reports.
 //!
 //! A line is bytes: [`super::wire::decode`] replaces invalid UTF-8.
+//!
+//! A line dropped for its length keeps a [`Scan`] of its top level (OpenSpec
+//! change `agents-bounds-no-silent-loss`, decision 1): the bytes collected
+//! when it passes the bound are scanned once, and every later byte as it is
+//! dropped, so its end says the request or answer it was ([`Head`]).
+
+use super::scan::{Head, Scan};
 
 /// The longest line kept, without its line end: 8 MiB.
 pub const MAX_LINE: usize = 8 * 1024 * 1024;
@@ -18,8 +25,8 @@ pub enum Piece {
     /// A whole line, without its `\n` or `\r\n`.
     Line(Vec<u8>),
     /// A line longer than [`MAX_LINE`], dropped; `len` is its length
-    /// without the `\n`.
-    TooLong { len: u64 },
+    /// without the `\n`, and `head` what its top level was.
+    TooLong { len: u64, head: Head },
     /// The bytes dropped after a cut front, up to and without the first
     /// `\n`, the partial line held before the cut included.
     Lost { len: u64 },
@@ -31,8 +38,9 @@ pub enum Partial {
     /// Bytes of a line not yet ended; at most [`MAX_LINE`] + 1 (room for a
     /// `\r` before the `\n`).
     Collecting(Vec<u8>),
-    /// A line already past the bound, dropped as it comes; `len` bytes so far.
-    TooLong { len: u64 },
+    /// A line already past the bound, dropped as it comes; `len` bytes so
+    /// far, every one of them fed to `scan`.
+    TooLong { len: u64, scan: Scan },
     /// The front was cut: dropping up to the next newline; `len` bytes so far.
     Resyncing { len: u64 },
 }
@@ -59,15 +67,23 @@ impl Lines {
 
     /// As a checkpoint left it: `partial` and the bytes fed so far. A
     /// collected partial line already past the bound becomes
-    /// [`Partial::TooLong`].
+    /// [`Partial::TooLong`], its bytes scanned.
     pub fn restore(partial: Partial, covers: u64) -> Self {
         Self::bounded(partial, covers, MAX_LINE)
+    }
+
+    /// A `Lines` whose line bound is `limit` rather than [`MAX_LINE`], so
+    /// tests can drop small lines.
+    #[cfg(test)]
+    pub fn with_limit(limit: usize) -> Self {
+        Self::bounded(Partial::Collecting(Vec::new()), 0, limit)
     }
 
     fn bounded(partial: Partial, covers: u64, limit: usize) -> Self {
         let partial = match partial {
             Partial::Collecting(bytes) if bytes.len() > limit + 1 => Partial::TooLong {
                 len: len(bytes.len()),
+                scan: Scan::of(&bytes),
             },
             kept @ (Partial::Collecting(_)
             | Partial::TooLong { .. }
@@ -96,7 +112,7 @@ impl Lines {
     pub fn cut_front(&mut self) {
         let held = match &self.partial {
             Partial::Collecting(bytes) => len(bytes.len()),
-            Partial::TooLong { len } | Partial::Resyncing { len } => *len,
+            Partial::TooLong { len, .. } | Partial::Resyncing { len } => *len,
         };
         self.partial = Partial::Resyncing { len: held };
     }
@@ -126,14 +142,21 @@ impl Lines {
         match &mut self.partial {
             Partial::Collecting(line) => {
                 if line.len() + head.len() > self.limit + 1 {
+                    let mut scan = Scan::of(line);
+                    scan.feed(head);
                     self.partial = Partial::TooLong {
                         len: len(line.len() + head.len()),
+                        scan,
                     };
                 } else {
                     line.extend_from_slice(head);
                 }
             }
-            Partial::TooLong { len: dropped } | Partial::Resyncing { len: dropped } => {
+            Partial::TooLong { len: dropped, scan } => {
+                *dropped = dropped.saturating_add(len(head.len()));
+                scan.feed(head);
+            }
+            Partial::Resyncing { len: dropped } => {
                 *dropped = dropped.saturating_add(len(head.len()));
             }
         }
@@ -148,12 +171,18 @@ impl Lines {
                     line.pop();
                 }
                 if line.len() > self.limit {
-                    Piece::TooLong { len: len(whole) }
+                    Piece::TooLong {
+                        len: len(whole),
+                        head: Scan::of(&line).finish(),
+                    }
                 } else {
                     Piece::Line(line)
                 }
             }
-            Partial::TooLong { len } => Piece::TooLong { len },
+            Partial::TooLong { len, scan } => Piece::TooLong {
+                len,
+                head: scan.finish(),
+            },
             Partial::Resyncing { len } => Piece::Lost { len },
         }
     }
@@ -237,7 +266,8 @@ mod tests {
             lines.feed(b"\nnext\n"),
             [
                 Piece::TooLong {
-                    len: len(MAX_LINE + 1)
+                    len: len(MAX_LINE + 1),
+                    head: Head::Unknown,
                 },
                 line("next"),
             ]
@@ -251,8 +281,81 @@ mod tests {
             assert_eq!(lines.feed(&vec![b'x'; MAX_LINE / 2 + 1]), []);
         }
         let dropped = len(3 * (MAX_LINE / 2 + 1));
-        assert_eq!(lines.partial(), &Partial::TooLong { len: dropped });
-        assert_eq!(lines.feed(b"\n"), [Piece::TooLong { len: dropped }]);
+        assert!(matches!(lines.partial(), Partial::TooLong { len, scan } if *len == dropped && scan.parts().gave_up));
+        assert_eq!(
+            lines.feed(b"\n"),
+            [Piece::TooLong {
+                len: dropped,
+                head: Head::Unknown
+            }]
+        );
+    }
+
+    /// A permission request whose params pass a bound of 64, id first or
+    /// last.
+    const LONG_REQUESTS: [&[u8]; 2] = [
+        br#"{"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":{"t":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}}"#,
+        br#"{"jsonrpc":"2.0","method":"session/request_permission","params":{"t":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"},"id":7}"#,
+    ];
+
+    fn permission_head() -> Head {
+        Head::Request {
+            id: super::super::envelope::Id::number(7),
+            method: "session/request_permission".into(),
+        }
+    }
+
+    #[test]
+    fn a_too_long_request_line_gives_its_head_at_its_newline() {
+        for request in LONG_REQUESTS {
+            let mut lines = Lines::with_limit(64);
+            assert_eq!(lines.feed(request), []);
+            assert!(matches!(lines.partial(), Partial::TooLong { .. }));
+            assert_eq!(
+                lines.feed(b"\r\nnext\n"),
+                [
+                    Piece::TooLong {
+                        len: len(request.len() + 1),
+                        head: permission_head(),
+                    },
+                    line("next"),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn a_too_long_request_split_anywhere_gives_the_same_head() {
+        for request in LONG_REQUESTS {
+            for cut in 0..=request.len() {
+                let mut lines = Lines::with_limit(64);
+                let mut pieces = lines.feed(&request[..cut]);
+                pieces.extend(lines.feed(&request[cut..]));
+                pieces.extend(lines.feed(b"\n"));
+                assert_eq!(
+                    pieces,
+                    [Piece::TooLong {
+                        len: len(request.len()),
+                        head: permission_head(),
+                    }],
+                    "cut at {cut}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_cut_front_in_a_too_long_line_loses_it_as_before() {
+        let request = LONG_REQUESTS[1];
+        let mut lines = Lines::with_limit(64);
+        assert_eq!(lines.feed(&request[..100]), []);
+        lines.cut_front();
+        assert_eq!(
+            lines.feed(&[&request[100..], b"\n"].concat()),
+            [Piece::Lost {
+                len: len(request.len())
+            }]
+        );
     }
 
     #[test]
@@ -290,20 +393,26 @@ mod tests {
         let mut lines = Lines::restore(Partial::Collecting(b"ab".to_vec()), 40);
         assert_eq!(lines.feed(b"c\n"), [line("abc")]);
         assert_eq!(lines.covers(), 42);
-        let mut lines = Lines::restore(Partial::TooLong { len: 9 }, 0);
-        assert_eq!(lines.feed(b"x\n"), [Piece::TooLong { len: 10 }]);
+        let scan = super::super::scan::Scan::of(br#"{"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":"#);
+        let mut lines = Lines::restore(Partial::TooLong { len: 9, scan }, 0);
+        assert_eq!(
+            lines.feed(b"{}}\n"),
+            [Piece::TooLong {
+                len: 12,
+                head: permission_head()
+            }]
+        );
     }
 
     #[test]
-    fn a_restored_partial_line_past_the_bound_is_dropped() {
+    fn a_restored_partial_line_past_the_bound_is_dropped_and_scanned() {
         let partial = Partial::Collecting(vec![b'x'; MAX_LINE + 2]);
         let lines = Lines::restore(partial, 0);
-        assert_eq!(
-            lines.partial(),
-            &Partial::TooLong {
-                len: len(MAX_LINE + 2)
-            }
-        );
+        assert!(matches!(lines.partial(), Partial::TooLong { len: held, scan } if *held == len(MAX_LINE + 2) && scan.parts().gave_up));
+        let mut bytes = br#"{"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":""#.to_vec();
+        bytes.resize(bytes.len() + MAX_LINE, b'x');
+        let mut lines = Lines::restore(Partial::Collecting(bytes), 0);
+        assert!(matches!(lines.feed(b"\"}\n").as_slice(), [Piece::TooLong { head, .. }] if *head == permission_head()));
     }
 
     /// A fixed-seed xorshift, so the fuzz run is the same every time.
@@ -330,6 +439,7 @@ mod tests {
                 if content.len() > limit {
                     Piece::TooLong {
                         len: len(part.len()),
+                        head: super::super::scan::Scan::of(part).finish(),
                     }
                 } else {
                     Piece::Line(content.to_vec())
@@ -342,7 +452,7 @@ mod tests {
     #[test]
     fn any_chunking_of_a_stream_gives_the_same_lines() {
         let mut rng = XorShift(0x2545_f491_4f6c_dd1d);
-        let alphabet = b"ab\r\n\n{\xc3\xa9";
+        let alphabet = b"ab\r\n\n{\xc3\xa9\"}:";
         for _ in 0..2_000 {
             let limit = 1 + rng.below(12);
             let stream: Vec<u8> = (0..rng.below(80))
@@ -366,7 +476,7 @@ mod tests {
             assert_eq!(lines.covers(), len(stream.len()));
             match lines.partial() {
                 Partial::Collecting(partial) => assert_eq!(partial, &held),
-                Partial::TooLong { len: dropped } => {
+                Partial::TooLong { len: dropped, .. } => {
                     assert!(held.len() > limit + 1);
                     assert_eq!(*dropped, len(held.len()));
                 }

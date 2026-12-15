@@ -18,7 +18,7 @@ pub const MAX_ID_LEN: usize = 1024;
 
 /// A JSON-RPC request id: a number or a string, at most [`MAX_ID_LEN`]
 /// bytes encoded, kept as sent so an answer echoes it verbatim.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Id(Value);
 
 impl Id {

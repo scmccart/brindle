@@ -39,7 +39,10 @@
 //! or character included; left out when there are none), the count of a
 //! bad-line run not yet written as a notice, the [`Lines`] state (which
 //! partial it is and `covers`, every stdout byte fed, the partial line's
-//! included), the login methods the agent advertised (`methods`, left out
+//! included; a line already past `MAX_LINE` writes its length and its
+//! `scan`, the bounded state that finds its top-level `id` and `method`,
+//! its captures as hex: OpenSpec change `agents-bounds-no-silent-loss`,
+//! decision 9), the login methods the agent advertised (`methods`, left out
 //! when there are none), `lists` (left out when false), and
 //! each held option's key by its id (`option_keys`) and the mode values
 //! last in effect (`modes`), each left out when empty; the commands and
@@ -1684,7 +1687,8 @@ mod tests {
         assert_eq!((lines.get("from"), &bytes[..]), (None, &b"{\"a"[..]));
         // Cut, then resyncing: no bytes, and the next line is whole.
         let covers = agent.s.process.lines.covers();
-        agent.s.process.lines = Lines::restore(Partial::TooLong { len: 9 << 20 }, covers + (9 << 20));
+        let scan = crate::acp::scan::Scan::new();
+        agent.s.process.lines = Lines::restore(Partial::TooLong { len: 9 << 20, scan }, covers + (9 << 20));
         let (lines, bytes) = append_lines(&mut agent, &mut stored, b"");
         assert_eq!((&lines["partial"], lines.get("from"), bytes.len()), (&json!("too_long"), None, 0));
         let covers = agent.s.process.lines.covers();
