@@ -2327,4 +2327,161 @@ mod tests {
         }
         kinds
     }
+
+    /// The line bound of [`every_request_is_answered_once_over_over_long_and_bad_lines`].
+    const LINE_BOUND: usize = 4 * 1024;
+
+    /// A line of `value` with `pad` bytes of quotes in its params (or
+    /// result), its `id` moved last when `id_last`.
+    fn padded(mut value: Value, pad: usize, id_last: bool) -> Vec<u8> {
+        let body = if value.get("result").is_some() { "result" } else { "params" };
+        value[body]["pad"] = json!("\"".repeat(pad));
+        let id = value.as_object_mut().and_then(|object| object.remove("id"));
+        let mut text = value.to_string();
+        if let Some(id) = id {
+            text.pop();
+            let field = format!(r#""id":{id}"#);
+            text = if id_last {
+                format!("{text},{field}}}")
+            } else {
+                format!("{{{field},{}}}", &text[1..])
+            };
+        }
+        let mut line = text.into_bytes();
+        line.push(b'\n');
+        line
+    }
+
+    /// `agents-bounds-no-silent-loss` task 2.5: over-long and bad-shaped
+    /// lines among requests and answers, with lines bounded at
+    /// [`LINE_BOUND`]: both invariants after every step, every request the
+    /// generator wrote answered exactly once, and every prompt settled.
+    #[test]
+    fn every_request_is_answered_once_over_over_long_and_bad_lines() {
+        let now = Instant::now();
+        let mut s = AgentSession::new("/w".into(), "0.3.0".into(), PathStyle::Posix);
+        assert!(s.offer_terminals(Some(&BTreeMap::from([("HOME".to_owned(), "/h".to_owned())]))));
+        step(&mut s, Input::Spawned, now);
+        step(
+            &mut s,
+            Input::Stdout(&line(json!({"jsonrpc": "2.0", "id": 1,
+                "result": {"protocolVersion": 1, "agentInfo": {"name": "fake", "version": "1.0"}}}))),
+            now,
+        );
+        step(&mut s, Input::Stdout(&line(json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "s1"}}))), now);
+        s.process.lines = Lines::with_limit(LINE_BOUND);
+        let mut rng = XorShift(0xb0d5_2025, false);
+        let mut prompt: Option<u64> = None;
+        let mut asked: Vec<String> = Vec::new();
+        let mut answers = BTreeMap::<String, usize>::new();
+        let (mut long, mut bad) = (0, 0);
+        let count = |stdin: &[u8], answers: &mut BTreeMap<String, usize>, prompt: &mut Option<u64>| {
+            for sent in stdin.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+                let sent: Value = brindle_remote_protocol::serde_json::from_slice(sent).expect("a JSON line");
+                if sent["method"] == "session/prompt" {
+                    *prompt = sent["id"].as_u64();
+                }
+                if sent.get("method").is_none()
+                    && let Some(id) = sent["id"].as_str()
+                {
+                    *answers.entry(id.to_owned()).or_default() += 1;
+                }
+            }
+        };
+        for at in 0..300 {
+            let pad = if rng.below(3) == 0 { LINE_BOUND + rng.below(LINE_BOUND) } else { rng.below(LINE_BOUND / 2) };
+            let id_last = rng.below(2) == 0;
+            let id = format!("r{at}");
+            let request = |method: &str, params: Value| {
+                json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+            };
+            let bytes = match rng.below(9) {
+                0 => {
+                    asked.push(id.clone());
+                    let options = json!([{"optionId": "a", "name": "Allow", "kind": "allow_once"}]);
+                    padded(request("session/request_permission", json!({"sessionId": "s1",
+                        "toolCall": {"toolCallId": "c1", "title": "Write"}, "options": options})), pad, id_last)
+                }
+                1 => {
+                    asked.push(id.clone());
+                    padded(request("elicitation/create", json!({"sessionId": "s1", "mode": "url",
+                        "message": "m", "url": "https://x", "elicitationId": "e"})), pad, id_last)
+                }
+                2 => {
+                    asked.push(id.clone());
+                    padded(request("terminal/output", json!({"sessionId": "s1", "terminalId": "brindle-9"})), pad, id_last)
+                }
+                3 => {
+                    asked.push(id.clone());
+                    padded(request("fs/read_text_file", json!({"sessionId": "s1", "path": "/x"})), pad, id_last)
+                }
+                4 => match prompt.take() {
+                    Some(id) => match rng.below(3) {
+                        0 => padded(json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": "end_turn"}}), pad, id_last),
+                        1 => line(json!({"jsonrpc": "2.0", "id": id, "result": {}, "error": {"code": 1, "message": "m"}})),
+                        _ => line(json!({"jsonrpc": "2.0", "id": id, "error": {"message": "no code"}})),
+                    },
+                    None => line(json!({"jsonrpc": "2.0", "id": 999_999, "result": {}, "error": {}})),
+                },
+                5 | 6 => padded(json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1",
+                    "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hi"}}}}), pad, false),
+                _ => Vec::new(),
+            };
+            let out = if bytes.is_empty() {
+                // A waiting permission answered, a held prompt let go, or
+                // a prompt sent, so turns keep coming.
+                let waiting = s.transcript().entries().find_map(|(entry, held)| match held {
+                    Entry::Permission { options, outcome: None, .. } => {
+                        Some((entry, options.first().map(|option| option.id.clone())))
+                    }
+                    Entry::User { .. }
+                    | Entry::Agent { .. }
+                    | Entry::Thought { .. } | Entry::Relayed { .. }
+                    | Entry::Tool { .. }
+                    | Entry::Permission { .. }
+                    | Entry::Question { .. }
+                    | Entry::Notice { .. }
+                    | Entry::Failure(_)
+                    | Entry::Compaction { .. } => None,
+                });
+                let command = match (waiting, s.transcript().slot()) {
+                    (Some((entry, option)), _) => Command::Answer { entry, option },
+                    (None, Slot::Held { .. }) => Command::Unqueue,
+                    (None, Slot::Empty | Slot::Waiting { .. }) => Command::prompt(format!("p{at}")),
+                };
+                step(&mut s, Input::Command(command), now)
+            } else {
+                if bytes.len() > LINE_BOUND + 1 {
+                    long += 1;
+                } else if bytes.windows(8).any(|w| w == b"\"error\":") {
+                    bad += 1;
+                }
+                step(&mut s, Input::Stdout(&bytes), now)
+            };
+            count(&out.stdin, &mut answers, &mut prompt);
+            all_fit(&format!("step {at}"), &out.events);
+            assert!(s.rpc().waiting().len() <= super::super::rpc::MAX_WAITING, "step {at}");
+            assert!(s.transcript().encoded_len() <= LOG_LIMIT, "step {at}");
+            assert!(!matches!(s.transcript().agent(), AgentState::Failed { .. }), "step {at}");
+            // Every answer to the prompt settles it, read or not.
+            assert_eq!(s.rpc().awaited(super::super::rpc::Purpose::Prompt), prompt, "step {at}");
+            if at % 50 == 49 {
+                assert!(checkpoint::encode(&s).is_ok(), "step {at}");
+            }
+        }
+        // The permissions still waiting are answered.
+        loop {
+            let waiting = s.transcript().entries().find_map(|(entry, held)| {
+                matches!(held, Entry::Permission { outcome: None, .. }).then_some(entry)
+            });
+            let Some(entry) = waiting else { break };
+            let out = step(&mut s, Input::Command(Command::Answer { entry, option: Some("a".into()) }), now);
+            count(&out.stdin, &mut answers, &mut prompt);
+        }
+        assert!(long > 20 && bad > 5, "{long} over-long, {bad} bad lines");
+        for id in &asked {
+            assert_eq!(answers.get(id), Some(&1), "request {id}: {answers:?}");
+        }
+        assert_eq!(answers.len(), asked.len(), "nothing answered that wasn't asked");
+    }
 }
