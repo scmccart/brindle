@@ -29,7 +29,7 @@ Docs only until applied. Never run `cargo fmt` (the repository isn't rustfmt-for
 ## 6. End to end and docs
 
 - [x] 6.1 Add the e2e case `agent-option-restore-fresh` (`tests/e2e/cases/agent_options.rs` and the case list): with `BRINDLE_STATE_DIR` and `BRINDLE_REMOTE_DIR` set, the user sets the model in the options palette and steps the mode, Brindle quits and the terminal server is stopped, then `brindle agent Fake -c` continues the conversation whose agent answers with its defaults: the sets reach the agent model first, the dump's option lines show both values, and the notice says the model was set back as Brindle last had it. Verify with `systemd-run --user --scope --quiet scripts/with-xvfb env BRINDLE_E2E=1 cargo test --test e2e -- agent-option-restore-fresh`.
-- [ ] 6.2 Update `docs/code-map.md` (the restore in `server/`, the zone's record, `agent_options.rs`'s second table) and README.md's sentence on continued conversations' options. Verify by reading the changed entries.
+- [x] 6.2 Update `docs/code-map.md` (the restore in `server/`, the zone's record, `agent_options.rs`'s second table) and README.md's sentence on continued conversations' options. Verify by reading the changed entries.
 - [ ] 6.3 Run the full checks. Verify with `cargo test --workspace` and `cargo clippy --locked --workspace --all-targets -- -D warnings`.
 
 ## Workflow follow-up

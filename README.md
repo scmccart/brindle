@@ -1242,7 +1242,13 @@ conversation starts the agent again, the terminal server sets back each
 value the conversation had and the agent's answer lost, model first, before
 the zone shows the agent ready, with a notice for each. One the agent no
 longer offers is a warning notice instead. A conversation continued into a
-new session (`-c`, `-r`, one chosen from the list) starts with the agent's
+new session (`-c`, `-r`, one chosen from the list, or a tab whose session
+was lost, after a reboot or a stopped terminal server) gets back the values
+it last had in this Brindle the same way, each notice saying it was set
+back as Brindle last had it. Brindle keeps each conversation's values, per
+host, in `agent-options.toml` in the state directory, whatever the
+profile's `remember_options`; a conversation Brindle never showed, such as
+one started from the agent's own command line, starts with the agent's
 values.
 
 Not yet: syntax highlighting, logging in from the zone (`agents-login`), going on after an agent exits (`agents-session-recovery`),
@@ -1373,7 +1379,7 @@ or two after anything changes, and again on quit, so a crash or logout loses
 at most the last couple of seconds. On Windows it is
 `%LOCALAPPDATA%\brindle\session.toml`, and an elevated Brindle keeps its own in
 `%LOCALAPPDATA%\brindle\state-elevated\`, so it runs beside an unelevated one as
-a separate Brindle with its own session. The directories agents started in are kept beside it, in `recent-dirs.toml` (version 1, per host, the newest 20 each; the file belongs to the Brindle that owns the session, and one written by a newer Brindle is left alone). The option values agent profiles with `remember_options` remember are kept beside it too, in `agent-options.toml` (version 1, per profile, the newest 32 values each and the 64 profiles last written; written the same way and kept by `--no-restore`, its tables a Brindle doesn't know kept as they were, one that can't be read replaced at the next change, and one written by a newer Brindle left alone). If a profile or directory has gone
+a separate Brindle with its own session. The directories agents started in are kept beside it, in `recent-dirs.toml` (version 1, per host, the newest 20 each; the file belongs to the Brindle that owns the session, and one written by a newer Brindle is left alone). The option values agent profiles with `remember_options` remember are kept beside it too, in `agent-options.toml` (version 1, per profile, the newest 32 values each and the 64 profiles last written; written the same way and kept by `--no-restore`, its tables a Brindle doesn't know kept as they were, one that can't be read replaced at the next change, and one written by a newer Brindle left alone), with the values each conversation last had while its agent was ready (per host and conversation, the 128 last changed), which a continue into a new session brings. If a profile or directory has gone
 since then, the default profile or the home directory is used. Closing the last tab forgets the
 tabs, and quitting keeps everything that is open. A state that can't be saved,
 such as one with a tab in a directory whose name isn't valid UTF-8, leaves the
