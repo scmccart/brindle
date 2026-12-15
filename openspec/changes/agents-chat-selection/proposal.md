@@ -1,9 +1,9 @@
 # Proposal
 
 **Depends on:** `agents-markdown` (the `Response` and `CodeBlock` that would draw selectable text, and the message parts with their source ranges), implemented and archived. Best taken after `agents-markdown-layout-fixes` (one bubble per message, with the same width for every part) and `agents-zone-theme-scope` (the selection's colour from the zone's tokens).
-**Next:** nothing depends on it.
+**Next:** `agents-chat-selection-across-messages` (step 3, a proposal only) builds on its model.
 
-**Status: proposal stage.** This change has no design, specs or tasks yet. The user deferred it on 2026-11-25 as too complex for now; the copy buttons stay. It is taken further when the user asks for it. (`.openspec.yaml` sets `skip_specs` only so that the proposal validates on its own. The design stage removes it and writes the specs.)
+**Status: designed and answered (2026-12-14), ready to implement.** The user deferred it on 2026-11-25 as too complex for now and moved it to the top of the queue on 2026-12-14. design.md, the delta specs and tasks.md are written, and the user answered design.md's eight open questions on 2026-12-14: steps 1 and 2 only (within one text and within one message, never across messages, as Zed's), with step 3 split out to `agents-chat-selection-across-messages`; the shown text, no Copy as Markdown; no triple-click; focus kept in the prompt; no primary selection and no copy on select; G31 approved. Estimate: about 2–2.5 weeks (step 1's 3–5 days and step 2's 1–1.5 weeks, below), down from 3–5 weeks for all three steps. The investigation below read gpui 0.2.2; design.md's Context reads gpui 0.3.0 and Zed's `markdown` crate again, and corrects one finding (`with_highlights` can't be combined with a response's runs).
 
 ## Why
 
@@ -11,7 +11,8 @@ In the manual checks of 2026-11-25 the user wanted to select text anywhere in an
 
 ## What Changes
 
-- Text in the conversation can be selected with the pointer and copied, starting with one block of text and, in later steps, across a message's blocks and across messages.
+- Text in the conversation can be selected with the pointer and copied: within one block of text (step 1) and across one message's or open thought's blocks (step 2). A selection never crosses into another message; that is step 3, the follow-up `agents-chat-selection-across-messages`.
+- The copy keys (`ctrl-c` when the prompt has no selection, `ctrl-shift-c`, `ctrl-insert`) and the `Copy` action copy it; selecting alone writes neither the clipboard nor the primary selection.
 - The copy buttons and the copy actions stay as they are.
 
 ## What the investigation found (2026-11-25)
@@ -27,8 +28,9 @@ From `~/.cache/claude-tasks/brindle/manual-findings/investigation.md`, question 
   2. **Across the blocks of one message**, about **1–1.5 weeks more**. This is one selection model per `Response`, its anchor and head each a block path and a byte offset, with each text leaf told which slice to highlight. Hit testing walks the leaves' recorded bounds. Copying joins the covered blocks' shown text, or better, maps back to the Markdown source range that each top-level `Part { range }` already carries. Code blocks and table cells need leaves of their own.
   3. **Across messages, thoughts and tool rows in the scroller**, about **1.5–2 weeks more**. The selection lives in `AgentView` and `ChatModel` as pairs of entry id, part, leaf and offset: a stable identity, not a list index (`types R3`). `gpui::list` lays out only the items in view, so a drag must keep working while the list scrolls at its edges, and items scrolled out of view still count as selected by identity. Every item draws its slice from the model, and copying builds the text from the entries' source, not from what was painted. Streamed appends and a trimmed log (`trimmed_through`) must keep or clip the selection. Extending it from the keyboard (shift and the arrows) is optional.
   - **In all, selecting any text across the conversation is about 3–5 weeks.** The pragmatic first step is step 1, beside the existing "copy message" and "copy last code block", which covers most needs in under a week.
+  - *Since answered (2026-12-14):* this change takes steps 1 and 2, about 2–2.5 weeks; step 3 is `agents-chat-selection-across-messages`. design.md corrects two details above: the selection is drawn by a `SelectableText` element between the runs' backgrounds and the glyphs, not with `with_highlights`, and there is no triple-click.
 
-## Open questions, to answer before a design
+## Open questions, asked before the design (answered in design.md)
 
 1. **How far the first change goes:** step 1 alone, steps 1 and 2, or all three; and whether thoughts, tool titles, permission titles, notices and alerts are selectable or only messages.
 2. **What a copy gives:** the text as shown (list markers, table cells joined by tabs, a code block's text), or the Markdown source of the covered range. For step 1 they differ only in inline markup.
@@ -56,10 +58,10 @@ From `~/.cache/claude-tasks/brindle/manual-findings/investigation.md`, question 
 ### Modified Capabilities
 - `agent-zones`: "Copying from the conversation", and a new requirement for selecting text in the conversation.
 - `ui-components`: a new requirement for selectable text in a response and a message.
-- `command-line`: the dump's line for a selection and the debug hook that makes one (question 9).
+- `command-line`: the dump's line for a selection and the `text:N.P.K` names the pointer steps press on (question 9).
 
 ## Impact
 
 - `brindle-ui` (`ui/`): a `SelectableText` element and its pure selection model; `Response`, `Message` and `Reasoning` drawing through it; the gallery.
-- `src/agent/`: the view's copy action and its key, the model's selection for steps 2 and 3, and the dump's line.
-- `src/main.rs` and the e2e harness: the debug hook for a press in an agent zone.
+- `src/agent/`: the view's copy action and its keys, the model's selection for steps 1 and 2, edge scrolling, and the dump's line.
+- `src/pointer_hook.rs` and the e2e harness: the `text:N.P.K` names the existing pointer steps press on.
