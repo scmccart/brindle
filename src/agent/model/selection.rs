@@ -30,25 +30,13 @@ pub struct ChatPoint {
 }
 
 impl ChatPoint {
-    /// Whether `other` is in the same text.
-    fn same_text(&self, other: &ChatPoint) -> bool {
-        (self.entry, self.part, self.text) == (other.entry, other.part, other.text)
-    }
-
     fn at(self, offset: usize) -> ChatPoint {
         ChatPoint { offset, ..self }
     }
 }
 
-/// How far a drag reaches from its anchor (decision 1): its text (step 1),
-/// or its entry (step 2).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Reach {
-    Text,
-    Entry,
-}
-
-/// The conversation's selection.
+/// The conversation's selection. A drag reaches across the texts of the
+/// entry it started in, never past it (decision 1, steps 1 and 2).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum ChatSelection {
     #[default]
@@ -57,7 +45,7 @@ pub enum ChatSelection {
     /// shown, `by` how the head snaps, and `word` the text the press took
     /// (the point twice for a single press, a double click's word), which
     /// the anchor keeps whichever way the head goes.
-    Dragging { anchor: ChatPoint, head: ChatPoint, by: Granularity, reach: Reach, word: (ChatPoint, ChatPoint) },
+    Dragging { anchor: ChatPoint, head: ChatPoint, by: Granularity, word: (ChatPoint, ChatPoint) },
     /// Released, and never empty.
     Made { anchor: ChatPoint, head: ChatPoint },
 }
@@ -138,21 +126,17 @@ fn entry_ends(blocks: &[Block], entry: EntryId) -> Option<(ChatPoint, ChatPoint)
     Some((first, ChatPoint { entry, part, text, offset: len }))
 }
 
-/// `at` held within `reach` of `anchor`: in its text, a point before it at
-/// the text's start and one after at its end; in its entry, a point before
-/// it at the entry's first text's start and one after at its last text's
+/// `at` held within `anchor`'s entry: a point in an earlier entry at the
+/// entry's first text's start, one in a later entry at its last text's
 /// end.
-fn clamp(at: ChatPoint, anchor: &ChatPoint, reach: Reach, blocks: &[Block]) -> ChatPoint {
-    match reach {
-        Reach::Text if at.same_text(anchor) => at,
-        Reach::Text if at < *anchor => anchor.at(0),
-        Reach::Text => anchor.at(text_of(blocks, anchor).map_or(anchor.offset, |text| text.len())),
-        Reach::Entry if at.entry == anchor.entry => at,
-        Reach::Entry => match entry_ends(blocks, anchor.entry) {
-            Some((first, _)) if at < *anchor => first,
-            Some((_, last)) => last,
-            None => *anchor,
-        },
+fn clamp(at: ChatPoint, anchor: &ChatPoint, blocks: &[Block]) -> ChatPoint {
+    if at.entry == anchor.entry {
+        return at;
+    }
+    match entry_ends(blocks, anchor.entry) {
+        Some((first, _)) if at < *anchor => first,
+        Some((_, last)) => last,
+        None => *anchor,
     }
 }
 
@@ -170,15 +154,14 @@ impl ChatSelection {
     /// (decision 10): with shift and a selection, its head moves to the
     /// point, the anchor kept; else a drag starts at the point, or on the
     /// word under it for a double click (a count above two acting as two).
-    /// The drag reaches as `reach` says.
-    pub fn press(&mut self, at: ChatPoint, clicks: usize, shift: bool, reach: Reach, blocks: &[Block]) {
+    pub fn press(&mut self, at: ChatPoint, clicks: usize, shift: bool, blocks: &[Block]) {
         let at = match text_of(blocks, &at) {
             Some(text) => at.at(floor_char(&text, at.offset)),
             None => at,
         };
         if shift && let Some(anchor) = self.anchor() {
-            let head = clamp(at, &anchor, reach, blocks);
-            *self = ChatSelection::Dragging { anchor, head, by: Granularity::Char, reach, word: (anchor, anchor) };
+            let head = clamp(at, &anchor, blocks);
+            *self = ChatSelection::Dragging { anchor, head, by: Granularity::Char, word: (anchor, anchor) };
             return;
         }
         let by = Granularity::from_clicks(clicks);
@@ -189,16 +172,16 @@ impl ChatSelection {
             }
             (Granularity::Word | Granularity::Char, _) => (at, at),
         };
-        *self = ChatSelection::Dragging { anchor: word.0, head: word.1, by, reach, word };
+        *self = ChatSelection::Dragging { anchor: word.0, head: word.1, by, word };
     }
 
     /// The pointer moved to `at` while a drag is held: the head follows,
-    /// snapped by the drag's granularity and held within its reach, the
-    /// anchor at the pressed word's far side. Whether anything changed (a
-    /// move that doesn't redraws nothing).
+    /// snapped by the drag's granularity and held within the anchor's
+    /// entry, the anchor at the pressed word's far side. Whether anything
+    /// changed (a move that doesn't redraws nothing).
     pub fn drag_to(&mut self, at: ChatPoint, blocks: &[Block]) -> bool {
-        let ChatSelection::Dragging { anchor, head, by, reach, word } = self else { return false };
-        let at = clamp(at, &word.0, *reach, blocks);
+        let ChatSelection::Dragging { anchor, head, by, word } = self else { return false };
+        let at = clamp(at, &word.0, blocks);
         let (new_anchor, new_head) = if at >= word.0 {
             (word.0, snapped(at, *by, true, blocks).max(word.1))
         } else {
@@ -237,15 +220,11 @@ impl ChatSelection {
     }
 
     /// While a drag is held, the first and last points it can reach (its
-    /// anchor's text's ends, or its entry's first text's start and last
-    /// text's end): the edge scroll stops once the one it goes toward is
-    /// in view (decision 9).
+    /// entry's first text's start and last text's end): the edge scroll
+    /// stops once the one it goes toward is in view (decision 9).
     pub fn reach_ends(&self, blocks: &[Block]) -> Option<(ChatPoint, ChatPoint)> {
-        let ChatSelection::Dragging { reach, word, .. } = self else { return None };
-        match reach {
-            Reach::Text => text_of(blocks, &word.0).map(|text| (word.0.at(0), word.0.at(text.len()))),
-            Reach::Entry => entry_ends(blocks, word.0.entry),
-        }
+        let ChatSelection::Dragging { word, .. } = self else { return None };
+        entry_ends(blocks, word.0.entry)
     }
 
     /// Whether the selection covers anything (a drag that hasn't moved
@@ -420,7 +399,7 @@ mod tests {
     fn a_press_and_drag_selects_by_characters_and_the_release_makes_it() {
         let blocks = conversation();
         let mut selection = ChatSelection::None;
-        selection.press(point(2, 0, 0, 4), 1, false, Reach::Text, &blocks);
+        selection.press(point(2, 0, 0, 4), 1, false, &blocks);
         assert!(selection.dragging() && selection.is_empty());
         assert!(selection.drag_to(point(2, 0, 0, 9), &blocks));
         assert!(!selection.drag_to(point(2, 0, 0, 9), &blocks), "a move that changes nothing");
@@ -428,7 +407,7 @@ mod tests {
         assert!(selection.release());
         assert_eq!(made(&selection), Some((point(2, 0, 0, 4), point(2, 0, 0, 9))));
         // A drag back past the anchor.
-        selection.press(point(2, 0, 0, 9), 1, false, Reach::Text, &blocks);
+        selection.press(point(2, 0, 0, 9), 1, false, &blocks);
         selection.drag_to(point(2, 0, 0, 4), &blocks);
         selection.release();
         assert_eq!(selection.ends(), Some((point(2, 0, 0, 4), point(2, 0, 0, 9))));
@@ -439,7 +418,7 @@ mod tests {
     fn a_press_released_where_it_went_down_leaves_nothing() {
         let blocks = conversation();
         let mut selection = ChatSelection::Made { anchor: point(1, 0, 0, 0), head: point(1, 0, 0, 5) };
-        selection.press(point(2, 0, 0, 3), 1, false, Reach::Text, &blocks);
+        selection.press(point(2, 0, 0, 3), 1, false, &blocks);
         assert!(selection.release());
         assert_eq!(selection, ChatSelection::None);
         assert_eq!(selection.copy_text(&blocks), None);
@@ -450,7 +429,7 @@ mod tests {
     fn a_double_click_takes_the_word_and_a_drag_extends_by_words() {
         let blocks = conversation();
         let mut selection = ChatSelection::None;
-        selection.press(point(2, 0, 0, 6), 2, false, Reach::Text, &blocks);
+        selection.press(point(2, 0, 0, 6), 2, false, &blocks);
         assert_eq!(selection.copy_text(&blocks).as_deref(), Some("quick"));
         selection.drag_to(point(2, 0, 0, 12), &blocks);
         assert_eq!(selection.copy_text(&blocks).as_deref(), Some("quick brown"), "to the end of the word under the head");
@@ -464,8 +443,8 @@ mod tests {
     fn a_third_click_acts_as_a_double() {
         let blocks = conversation();
         let (mut two, mut three) = (ChatSelection::None, ChatSelection::None);
-        two.press(point(2, 0, 0, 11), 2, false, Reach::Text, &blocks);
-        three.press(point(2, 0, 0, 11), 3, false, Reach::Text, &blocks);
+        two.press(point(2, 0, 0, 11), 2, false, &blocks);
+        three.press(point(2, 0, 0, 11), 3, false, &blocks);
         assert_eq!(two, three);
         assert_eq!(three.copy_text(&blocks).as_deref(), Some("brown"));
     }
@@ -474,34 +453,21 @@ mod tests {
     fn a_shift_press_moves_the_head_and_keeps_the_anchor() {
         let blocks = conversation();
         let mut selection = ChatSelection::Made { anchor: point(2, 0, 0, 4), head: point(2, 0, 0, 9) };
-        selection.press(point(2, 0, 0, 15), 1, true, Reach::Text, &blocks);
+        selection.press(point(2, 0, 0, 15), 1, true, &blocks);
         selection.release();
         assert_eq!(made(&selection), Some((point(2, 0, 0, 4), point(2, 0, 0, 15))));
         assert_eq!(selection.copy_text(&blocks).as_deref(), Some("quick brown"));
         // With nothing selected, a shift press is a press.
         let mut none = ChatSelection::None;
-        none.press(point(2, 0, 0, 4), 1, true, Reach::Text, &blocks);
+        none.press(point(2, 0, 0, 4), 1, true, &blocks);
         assert_eq!(none.anchor(), Some(point(2, 0, 0, 4)));
     }
 
     #[test]
-    fn a_reach_of_text_clamps_the_head_to_the_anchors_text() {
+    fn a_drag_never_leaves_the_anchors_entry() {
         let blocks = conversation();
         let mut selection = ChatSelection::None;
-        selection.press(point(2, 0, 0, 4), 1, false, Reach::Text, &blocks);
-        selection.drag_to(point(2, 1, 1, 3), &blocks);
-        assert_eq!(selection.ends(), Some((point(2, 0, 0, 4), point(2, 0, 0, 20))), "after it: its end");
-        selection.drag_to(point(1, 0, 0, 3), &blocks);
-        assert_eq!(selection.ends(), Some((point(2, 0, 0, 0), point(2, 0, 0, 4))), "before it: its start");
-        selection.drag_to(point(3, 0, 0, 0), &blocks);
-        assert_eq!(selection.copy_text(&blocks).as_deref(), Some("quick brown fox."));
-    }
-
-    #[test]
-    fn a_reach_of_entry_never_leaves_the_anchors_entry() {
-        let blocks = conversation();
-        let mut selection = ChatSelection::None;
-        selection.press(point(2, 0, 0, 16), 1, false, Reach::Entry, &blocks);
+        selection.press(point(2, 0, 0, 16), 1, false, &blocks);
         selection.drag_to(point(2, 1, 0, 5), &blocks);
         assert_eq!(selection.copy_text(&blocks).as_deref(), Some("fox.\n\n• first"), "into the next part");
         selection.drag_to(point(3, 0, 0, 2), &blocks);
@@ -575,7 +541,7 @@ mod tests {
         // A drag in progress too.
         let blocks = conversation();
         let mut dragging = ChatSelection::None;
-        dragging.press(point(1, 0, 0, 1), 1, false, Reach::Text, &blocks);
+        dragging.press(point(1, 0, 0, 1), 1, false, &blocks);
         assert!(dragging.follow(&blocks[1..]));
         assert_eq!(dragging, ChatSelection::None);
     }
@@ -584,7 +550,7 @@ mod tests {
     fn a_drag_in_progress_follows_and_keeps_going() {
         let mut blocks = conversation();
         let mut selection = ChatSelection::None;
-        selection.press(point(2, 0, 0, 4), 1, false, Reach::Text, &blocks);
+        selection.press(point(2, 0, 0, 4), 1, false, &blocks);
         selection.drag_to(point(2, 0, 0, 9), &blocks);
         blocks.push(agent(2, 3, paragraph("More."), false));
         assert!(!selection.follow(&blocks));
@@ -613,7 +579,7 @@ mod tests {
     /// release reaching the entry (step 2).
     fn dragged(blocks: &[Block], from: ChatPoint, to: ChatPoint) -> ChatSelection {
         let mut selection = ChatSelection::None;
-        selection.press(from, 1, false, Reach::Entry, blocks);
+        selection.press(from, 1, false, blocks);
         selection.drag_to(to, blocks);
         selection.release();
         selection
@@ -678,13 +644,13 @@ mod tests {
     /// Decision 9: the ends a held drag can reach, which its edge scroll
     /// stops at; none once released.
     #[test]
-    fn the_reach_ends_are_the_anchors_text_or_entry() {
+    fn the_reach_ends_are_the_anchors_entrys() {
         let blocks = conversation();
         let mut selection = ChatSelection::None;
-        selection.press(point(2, 1, 0, 2), 1, false, Reach::Entry, &blocks);
+        selection.press(point(2, 1, 0, 2), 1, false, &blocks);
         assert_eq!(selection.reach_ends(&blocks), Some((point(2, 0, 0, 0), point(2, 2, 0, "cargo build".len()))));
-        selection.press(point(2, 1, 0, 2), 1, false, Reach::Text, &blocks);
-        assert_eq!(selection.reach_ends(&blocks), Some((point(2, 1, 0, 0), point(2, 1, 0, "first item".len()))));
+        selection.press(point(1, 0, 0, 2), 1, false, &blocks);
+        assert_eq!(selection.reach_ends(&blocks), Some((point(1, 0, 0, 0), point(1, 0, 0, "hello there".len()))));
         selection.drag_to(point(2, 1, 0, 5), &blocks);
         selection.release();
         assert_eq!(selection.reach_ends(&blocks), None);
@@ -694,7 +660,7 @@ mod tests {
     fn an_offset_off_a_char_boundary_is_floored() {
         let blocks = vec![user(1, 0, "caf\u{e9} au lait")];
         let mut selection = ChatSelection::None;
-        selection.press(point(1, 0, 0, 4), 1, false, Reach::Text, &blocks);
+        selection.press(point(1, 0, 0, 4), 1, false, &blocks);
         assert_eq!(selection.anchor(), Some(point(1, 0, 0, 3)));
         selection.drag_to(point(1, 0, 0, 5), &blocks);
         assert_eq!(selection.copy_text(&blocks).as_deref(), Some("\u{e9}"));

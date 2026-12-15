@@ -93,8 +93,7 @@ rule, not a convenience.
     repainting each frame, so a `cached` view would lose its children's.
     See "Test instrumentation" for the components' namers.
   - `text_selection` (pure, OpenSpec change `agents-chat-selection`):
-    selecting drawn text. `TextPoint` (a text's index and a byte offset,
-    ordered as read), `Granularity::{Char, Word}` (`from_clicks`: a click
+    selecting drawn text. `Granularity::{Char, Word}` (`from_clicks`: a click
     count above two acts as two) and its `snap`, `word_bounds` (the word,
     or run of other characters, at an offset; `TextInput`'s and
     `TextArea`'s double click use it too), `floor_char`, `row_quads` (a

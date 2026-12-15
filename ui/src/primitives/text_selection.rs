@@ -12,14 +12,6 @@ use std::ops::Range;
 
 use gpui::{Bounds, Pixels, Point, point, px};
 
-/// A place in a run of texts: the text's index in reading order and a byte
-/// offset in it. Points order as the texts are read.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct TextPoint {
-    pub text: usize,
-    pub offset: usize,
-}
-
 /// What a press selects by: characters, or words after a double click.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Granularity {
@@ -85,14 +77,6 @@ pub fn word_bounds(text: &str, offset: usize) -> Range<usize> {
         .map_or(offset, |(ix, _)| ix);
     let end = offset + text[offset..].char_indices().find(|(_, c)| is_word_char(*c) != kind).map_or(text.len() - offset, |(ix, _)| ix);
     start..end
-}
-
-/// The two ends of a selection in order, whichever was the anchor.
-pub fn ordered(a: TextPoint, b: TextPoint) -> (TextPoint, TextPoint) {
-    match a.cmp(&b) {
-        Ordering::Greater => (b, a),
-        Ordering::Less | Ordering::Equal => (a, b),
-    }
 }
 
 /// One drawn row of a text: its byte range (a wrapped row's end is where
@@ -214,17 +198,6 @@ pub fn edge_scroll(pointer_y: Pixels, top: Pixels, bottom: Pixels, start_shown: 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn points_order_by_text_then_offset() {
-        let a = TextPoint { text: 0, offset: 9 };
-        let b = TextPoint { text: 1, offset: 0 };
-        let c = TextPoint { text: 1, offset: 3 };
-        assert!(a < b && b < c);
-        assert_eq!(ordered(c, a), (a, c));
-        assert_eq!(ordered(a, c), (a, c));
-        assert_eq!(ordered(b, b), (b, b));
-    }
 
     #[test]
     fn a_click_count_above_two_acts_as_two() {

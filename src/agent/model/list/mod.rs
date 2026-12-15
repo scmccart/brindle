@@ -20,7 +20,7 @@ use super::failure::ZoneNow;
 use super::notices::{Details, notice_hidden};
 use super::phase::Session;
 use super::startup::{Start, StepRow, startup_rows};
-use super::selection::{ChatPoint, ChatSelection, Reach};
+use super::selection::{ChatPoint, ChatSelection};
 use super::{Block, ChatModel, RenderStats, Splice, TailItem, ToolSheet, Which, suggestion};
 use blocks::{Rich, StepDraw};
 use change::{Due, Mark, Undrawn};
@@ -86,10 +86,6 @@ pub(super) struct ChatList {
     /// reset and a new log drop it.
     selection: ChatSelection,
 }
-
-/// How far a drag reaches (OpenSpec change `agents-chat-selection`,
-/// decision 1): across the texts of its message or open thought, step 2.
-const SELECTION_REACH: Reach = Reach::Entry;
 
 /// What the list reads of the rest of the zone as it draws: the session's
 /// facts, the start's steps and which notices are drawn. The chat model
@@ -197,7 +193,7 @@ impl ChatList {
 
     /// A press on a text at `at` ([`ChatSelection::press`]).
     fn select_press(&mut self, at: ChatPoint, clicks: usize, shift: bool) {
-        self.selection.press(at, clicks, shift, SELECTION_REACH, &self.blocks);
+        self.selection.press(at, clicks, shift, &self.blocks);
     }
 
     /// The drag moved to `at`: whether the selection changed.

@@ -29,7 +29,7 @@ pub use overlay::{
     enter_animation_id, initial_focus, restore_focus, wrap_in_deferred,
 };
 pub use selectable::{SELECTION_OPACITY, SelectableText, SelectionFrame, TextPress};
-pub use text_selection::{Granularity, Hit, TextPoint};
+pub use text_selection::{Granularity, Hit};
 pub use theme_scope::ThemeScope;
 pub use placement::{
     Align, Anchored, EDGE_MARGIN, Placement, SIDE_OFFSET, Side, anchor_trigger, available_height, place, place_within,
