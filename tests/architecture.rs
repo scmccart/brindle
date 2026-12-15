@@ -4233,13 +4233,12 @@ fn a_component_without_its_counterpart_is_found() {
 /// The components whose controls are all composed `brindle-ui` controls
 /// (a `Button`, a `TextArea`, a `DropdownMenu`), which set their own
 /// semantics, so the file calls `.on_click(` on them and sets none itself
-/// (`design R9`); and the one whose presses are text ranges, not
-/// elements, which have no node to name.
-const SEMANTICS_COMPOSED: [(&str, &str); 4] = [
+/// (`design R9`). A response's links are a `SelectableText`'s ranges
+/// (`agents-chat-selection`), which call no `.on_click(` there.
+const SEMANTICS_COMPOSED: [(&str, &str); 3] = [
     ("code_block.rs", "its copy and show-all controls are Buttons"),
     ("prompt_input.rs", "its controls are a TextArea, Buttons and DropdownMenus"),
     ("suggestion.rs", "its suggestions are Buttons"),
-    ("response.rs", "its links are an InteractiveText's ranges, no elements: follow-up agent-response-semantics"),
 ];
 
 /// What makes a component interactive (`design R9`): an activation, a

@@ -154,6 +154,9 @@ pub struct TextArea {
     selecting: bool,
     /// What assistive technology calls the area ([`TextArea::set_name`]).
     name: Option<SharedString>,
+    /// A copy key with nothing selected goes on to the contexts around
+    /// the area ([`TextArea::copy_passes_when_empty`]).
+    copy_passes_when_empty: bool,
 }
 
 /// A multi-line input's node: named by its owner, its value the text, the
@@ -189,7 +192,27 @@ impl TextArea {
             painted: None,
             selecting: false,
             name: None,
+            copy_passes_when_empty: false,
         }
+    }
+
+    /// Passes a copy key on to the contexts around the area when nothing is
+    /// selected, so an outer binding of the same key acts (an agent zone's
+    /// `Copy` of its conversation's selection, OpenSpec change
+    /// `agents-chat-selection`); without it a copy key with nothing
+    /// selected does nothing and goes no further.
+    pub fn copy_passes_when_empty(mut self) -> Self {
+        self.copy_passes_when_empty = true;
+        self
+    }
+
+    /// Clears the selection, the cursor kept where it is.
+    pub fn collapse_selection(&mut self, cx: &mut Context<Self>) {
+        if self.state.selection().is_empty() {
+            return;
+        }
+        self.state.move_to(self.state.cursor(), false);
+        cx.notify();
     }
 
     pub fn with_placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
@@ -492,6 +515,8 @@ impl TextArea {
         let text = self.state.selected_text();
         if !text.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+        } else if self.copy_passes_when_empty {
+            cx.propagate();
         }
     }
     fn cut(&mut self, _: &TextInputCut, _: &mut Window, cx: &mut Context<Self>) {
@@ -992,6 +1017,81 @@ mod tests {
 
     fn owned(host: &Entity<Host>, cx: &mut VisualTestContext) -> Vec<&'static str> {
         host.read_with(cx, |host, _| host.owned.clone())
+    }
+
+    actions!(text_area_copy_test, [OwnerCopy]);
+
+    /// An owner binding ctrl-c itself around `field`, counting its copies.
+    struct CopyHost {
+        field: gpui::AnyView,
+        copies: usize,
+    }
+
+    impl Render for CopyHost {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .key_context("CopyOwner")
+                .on_action(cx.listener(|host, _: &OwnerCopy, _, _| host.copies += 1))
+                .w(px(200.))
+                .child(self.field.clone())
+        }
+    }
+
+    /// A focused `field` holding `word` in an owner binding ctrl-c; selected
+    /// whole when `select`.
+    fn copy_host<V: Render + Focusable>(
+        make: impl FnOnce(&mut Context<V>) -> V + 'static,
+        select: impl FnOnce(&mut V, &mut Context<V>) + 'static,
+    ) -> (Entity<CopyHost>, &'static mut VisualTestContext) {
+        let mut app = test_support::app();
+        app.update(|cx| cx.bind_keys([KeyBinding::new("ctrl-c", OwnerCopy, Some("CopyOwner"))]));
+        let (host, cx) = app.add_window_view(move |_, cx| {
+            let field = cx.new(|cx| {
+                let mut field = make(cx);
+                select(&mut field, cx);
+                field
+            });
+            CopyHost { field: field.into(), copies: 0 }
+        });
+        let field = host.read_with(cx, |host, _| host.field.clone());
+        let field = field.downcast::<V>().expect("the field");
+        cx.update(|window, cx| window.focus(&field.focus_handle(cx), cx));
+        cx.run_until_parked();
+        let cx: &'static mut VisualTestContext = Box::leak(Box::new(cx.clone()));
+        (host, cx)
+    }
+
+    /// The spec's "Passed on when empty" and "Kept when something is
+    /// selected" (OpenSpec change `agents-chat-selection`): with the option,
+    /// ctrl-c with nothing selected reaches the owner's binding, and with a
+    /// selection copies it and goes no further; without it, ctrl-c with
+    /// nothing selected goes nowhere.
+    #[test]
+    fn a_copy_key_passes_on_only_with_the_option_and_nothing_selected() {
+        let copies = |host: &Entity<CopyHost>, cx: &mut VisualTestContext| host.read_with(cx, |host, _| host.copies);
+        let (host, cx) = copy_host(|cx| TextArea::new("word", cx).copy_passes_when_empty(), |_, _| {});
+        cx.simulate_keystrokes("ctrl-c");
+        assert_eq!(copies(&host, cx), 1, "passed on to the owner");
+        let (host, cx) = copy_host(|cx| TextArea::new("word", cx).copy_passes_when_empty(), |area, cx| area.select_all(cx));
+        cx.simulate_keystrokes("ctrl-c");
+        assert_eq!(copies(&host, cx), 0, "kept: something is selected");
+        assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("word"));
+        let (host, cx) = copy_host(|cx| TextArea::new("word", cx), |_, _| {});
+        cx.simulate_keystrokes("ctrl-c");
+        assert_eq!(copies(&host, cx), 0, "without the option, kept");
+        // The find bar's and the palettes' single-line input: unchanged.
+        let (host, cx) = copy_host(|cx| crate::text_input::TextInput::new("word", cx), |_, _| {});
+        cx.simulate_keystrokes("ctrl-c");
+        assert_eq!(copies(&host, cx), 0, "a text input keeps its copy key");
+    }
+
+    /// An owner clears the selection, the cursor kept.
+    #[test]
+    fn collapsing_the_selection_keeps_the_cursor() {
+        let (_, area, cx) = area("one two");
+        cx.update(|_, cx| area.update(cx, |area, cx| area.select(4..7, cx)));
+        cx.update(|_, cx| area.update(cx, |area, cx| area.collapse_selection(cx)));
+        assert_eq!(area.read_with(cx, |area, _| (area.selection(), area.cursor())), (7..7, 7));
     }
 
     /// The spec's "Multi-line paste".

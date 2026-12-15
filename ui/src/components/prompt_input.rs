@@ -383,6 +383,9 @@ pub enum PromptInputEvent {
     RemoveAttachment(SharedString),
     /// The add button's menu item with this key was chosen.
     Add(SharedString),
+    /// The text area's selection became non-empty (the owner clears a
+    /// selection of its own, OpenSpec change `agents-chat-selection`).
+    Selected,
 }
 
 /// What the submit button asks for.
@@ -464,6 +467,10 @@ pub struct PromptInput {
     resend_handle: FocusHandle,
     discard_handle: FocusHandle,
     _changed: Subscription,
+    /// Watches the text area's selection for `Selected`.
+    _selection: Subscription,
+    /// The text area had a selection when last looked at.
+    selected: bool,
     _added: Subscription,
     footer_menus: Vec<FooterMenu>,
     /// How the owner names the parts as hit targets.
@@ -488,9 +495,17 @@ impl Focusable for PromptInput {
 impl PromptInput {
     pub fn new(cx: &mut Context<Self>) -> Self {
         // Named `Prompt` unless the owner names it ([`PromptInput::set_name`]).
-        let area = cx.new(|cx| TextArea::new("", cx).with_name(PROMPT_NAME));
+        // A copy key with nothing selected goes on to the owner's context.
+        let area = cx.new(|cx| TextArea::new("", cx).with_name(PROMPT_NAME).copy_passes_when_empty());
         // The button follows the text's blankness.
         let changed = cx.subscribe(&area, |_, _, _: &TextAreaEvent, cx| cx.notify());
+        let selection = cx.observe(&area, |this: &mut Self, area, cx| {
+            let selected = !area.read(cx).selection().is_empty();
+            if selected && !this.selected {
+                cx.emit(PromptInputEvent::Selected);
+            }
+            this.selected = selected;
+        });
         // An outline `icon-sm` round button, no stop (G9): the menu is for a
         // pointer, the owner's actions do the same from the keyboard.
         let add_menu = cx.new(|_| {
@@ -533,6 +548,8 @@ impl PromptInput {
             resend_handle: cx.focus_handle(),
             discard_handle: cx.focus_handle(),
             _changed: changed,
+            _selection: selection,
+            selected: false,
             _added: added,
             footer_menus: Vec::new(),
             hit_targets: None,
@@ -580,6 +597,12 @@ impl PromptInput {
             area.select(cursor..cursor, cx);
         });
         cx.notify();
+    }
+
+    /// Clears the text area's selection, its cursor kept (a selection
+    /// started elsewhere in the owner).
+    pub fn collapse_selection(&mut self, cx: &mut Context<Self>) {
+        self.area.update(cx, |area, cx| area.collapse_selection(cx));
     }
 
     /// What assistive technology calls the text area.
@@ -2262,6 +2285,30 @@ mod tests {
         let (_, cx) = app.add_window_view(move |_, _| Recorded { input: held });
         cx.run_until_parked();
         (input, events, cx)
+    }
+
+    /// OpenSpec change `agents-chat-selection`: a selection made in the text
+    /// area tells the owner once, as it becomes non-empty; the owner's
+    /// collapse clears it, the cursor kept, and tells nothing.
+    #[test]
+    fn a_selection_in_the_text_area_tells_the_owner_once() {
+        let (input, events, cx) = recorded(false);
+        let selected = |events: &Events| events.borrow().iter().filter(|event| matches!(event, PromptInputEvent::Selected)).count();
+        cx.update(|_, cx| input.update(cx, |input, cx| input.set_text("draft", cx)));
+        cx.run_until_parked();
+        assert_eq!(selected(&events), 0);
+        let area = input.read_with(cx, |input, _| input.area().clone());
+        cx.update(|_, cx| area.update(cx, |area, cx| area.select(0..3, cx)));
+        cx.run_until_parked();
+        cx.update(|_, cx| area.update(cx, |area, cx| area.select(0..5, cx)));
+        cx.run_until_parked();
+        assert_eq!(selected(&events), 1, "once, as it became non-empty");
+        cx.update(|_, cx| input.update(cx, |input, cx| input.collapse_selection(cx)));
+        cx.run_until_parked();
+        assert_eq!(area.read_with(cx, |area, _| (area.selection(), area.cursor())), (5..5, 5));
+        cx.update(|_, cx| area.update(cx, |area, cx| area.select(1..2, cx)));
+        cx.run_until_parked();
+        assert_eq!(selected(&events), 2, "again after a collapse");
     }
 
     fn records(cx: &mut VisualTestContext) -> Vec<crate::primitives::hit_targets::HitRecord> {

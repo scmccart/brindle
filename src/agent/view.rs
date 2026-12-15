@@ -1691,6 +1691,8 @@ impl AgentView {
                     None => {}
                 });
             }
+            // The conversation's selection is task group 3's; nothing yet.
+            PromptInputEvent::Selected => {}
         }
     }
 

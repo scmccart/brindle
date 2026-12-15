@@ -610,6 +610,13 @@ pub struct Gallery {
     /// What the responses and the code block told the gallery, in order:
     /// `link:TARGET:ctrl|plain` and `copy:TEXT`.
     response_log: Vec<String>,
+    /// The demo response's selection within one text (OpenSpec change
+    /// `agents-chat-selection`): the text, the anchor and head offsets, and
+    /// whether a drag holds it.
+    response_selection: Option<(usize, usize, usize)>,
+    response_dragging: bool,
+    /// The demo response's texts as last drawn, for the drag's hit tests.
+    response_frame: brindle_ui::SelectionFrame<usize>,
     scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -1074,6 +1081,8 @@ impl Gallery {
                     PromptInputEvent::Footer(key) => format!("footer:{key}"),
                     PromptInputEvent::RemoveAttachment(key) => format!("remove-attachment:{key}"),
                     PromptInputEvent::Add(key) => format!("add:{key}"),
+                    // The demo has no selection of its own to clear.
+                    PromptInputEvent::Selected => return,
                 };
                 this.prompt_log.push(entry);
                 cx.notify();
@@ -1127,6 +1136,9 @@ impl Gallery {
             motion_step: 0,
             response: demo_response(),
             response_log: Vec::new(),
+            response_selection: None,
+            response_dragging: false,
+            response_frame: brindle_ui::SelectionFrame::new(),
             scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
         }
@@ -2607,6 +2619,11 @@ impl Gallery {
         };
         let weak = cx.weak_entity();
         let (on_link, on_copy, on_block_copy) = (log(&weak), log(&weak), log(&weak));
+        // Selectable within one text, as an agent zone's first step: a press
+        // anchors, a double click takes the word, a drag moves the head.
+        self.response_frame.clear();
+        let selected = self.response_selection.map(|(text, anchor, head)| (text, anchor.min(head)..anchor.max(head)));
+        let pressed = weak.clone();
         let response = Response::new("demo-response", self.response.iter().cloned())
             .code_font(self.code_font.clone())
             .link_modifiers(gpui::Modifiers::control())
@@ -2614,7 +2631,47 @@ impl Gallery {
                 let held = if modifiers.control { "ctrl" } else { "plain" };
                 on_link(format!("link:{}:{held}", link.target), cx);
             })
-            .on_copy_code(move |text, _, cx| on_copy(format!("copy:{text}"), cx));
+            .on_copy_code(move |text, _, cx| on_copy(format!("copy:{text}"), cx))
+            .selectable(&self.response_frame, |n| n)
+            .selected(selected)
+            .on_select_press(move |press, _, cx| {
+                pressed
+                    .update(cx, |gallery, cx| {
+                        let leaves = brindle_ui::text_leaves(gallery.response.iter().map(|block| block.as_ref()));
+                        let text = leaves.get(press.text).map(|leaf| leaf.text.to_string()).unwrap_or_default();
+                        let (anchor, head) = match brindle_ui::Granularity::from_clicks(press.clicks) {
+                            brindle_ui::Granularity::Char => (press.offset, press.offset),
+                            brindle_ui::Granularity::Word => {
+                                let word = brindle_ui::primitives::text_selection::word_bounds(&text, press.offset);
+                                (word.start, word.end)
+                            }
+                        };
+                        gallery.response_selection = Some((press.text, anchor, head));
+                        gallery.response_dragging = true;
+                        cx.notify();
+                    })
+                    .ok();
+            });
+        let (moved, released) = (weak.clone(), weak.clone());
+        let response = div()
+            .on_mouse_move(move |event: &gpui::MouseMoveEvent, _, cx| {
+                moved
+                    .update(cx, |gallery, cx| {
+                        let Some((text, anchor, head)) = gallery.response_selection.filter(|_| gallery.response_dragging) else {
+                            return;
+                        };
+                        let hit = gallery.response_frame.hit(event.position, |key| *key == text);
+                        if let Some((_, offset)) = hit.filter(|(_, offset)| *offset != head) {
+                            gallery.response_selection = Some((text, anchor, offset));
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+            })
+            .on_mouse_up(gpui::MouseButton::Left, move |_, _, cx| {
+                released.update(cx, |gallery, _| gallery.response_dragging = false).ok();
+            })
+            .child(response);
         let block = CodeBlock::new(
             "demo-code-block",
             Code::new(Some("sh".into()), "cargo run -p brindle-ui --example gallery\n".into()),
@@ -4075,6 +4132,8 @@ mod check {
         c.run_check("message-scroller-page-up-reaches-the-top-row", check).await;
         let check = response_paints(&mut c).await;
         c.run_check("response-and-code-block-paint-every-block-kind", check).await;
+        let check = response_selects(&mut c).await;
+        c.run_check("response-texts-record-for-selection-and-a-drag-selects", check).await;
         let check = code_block_copy_press(&mut c).await;
         c.run_check("code-block-copy-press-reports-the-text-and-keeps-focus", check).await;
         let check = table_pieces_join(&mut c).await;
@@ -6996,6 +7055,41 @@ mod check {
             "the response ({response:?}) isn't much taller than one code block ({block:?})"
         );
         ensure!(block.size.width <= px(320.), "the code block ({block:?}) outgrew its 320px column");
+        Ok(())
+    }
+
+    /// OpenSpec change `agents-chat-selection`: the demo response records
+    /// every text it draws for its owner's hit tests, a point over a text
+    /// lands in it, and a drag over the first paragraph (where the platform
+    /// lets the checks post a pointer) selects within it.
+    async fn response_selects(c: &mut Checker) -> Check {
+        // Taller than the window: scrolled until its top shows, which is
+        // as far as a reveal goes.
+        let _ = c.reveal("response").await;
+        c.with(|gallery, _, cx| {
+            gallery.response_selection = Some((1, 0, 3));
+            cx.notify();
+        })?;
+        c.tick().await;
+        let texts = c.with(|gallery, _, _| gallery.response_frame.texts())?;
+        let leaves = c.with(|gallery, _, _| brindle_ui::text_leaves(gallery.response.iter().map(|block| block.as_ref())).len())?;
+        ensure!(!texts.is_empty() && texts.len() <= leaves, "{} texts recorded of {leaves}", texts.len());
+        let Some((_, first)) = texts.iter().find(|(key, _)| *key == 1).copied() else { fail!("the first paragraph wasn't drawn") };
+        let hit = c.with(move |gallery, _, _| gallery.response_frame.hit(first.center(), |_| true))?;
+        ensure!(hit.map(|(key, _)| key) == Some(1), "a point over the first paragraph landed at {hit:?}");
+        c.with(|gallery, _, cx| {
+            gallery.response_selection = None;
+            cx.notify();
+        })?;
+        c.tick().await;
+        let from = point(first.left() + px(1.), first.top() + px(4.));
+        let to = point(first.left() + px(60.), first.top() + px(4.));
+        c.drag(from, to).await?;
+        let selection = c.with(|gallery, _, _| gallery.response_selection)?;
+        ensure!(
+            matches!(selection, Some((1, 0, head)) if head > 0),
+            "a drag over the first paragraph selected {selection:?}"
+        );
         Ok(())
     }
 

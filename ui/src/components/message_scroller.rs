@@ -15,7 +15,10 @@
 //! keeps its position, so the items in view stay where they are as items
 //! are added below, and a scroll button (lucide `arrow-down`) shows; it
 //! scrolls to the end and follows again. [`MessageScroller::scroll_page`]
-//! is the owner's page keys' way in. The button takes no focus: its
+//! is the owner's page keys' way in, [`MessageScroller::scroll_by`] a
+//! drag's held past the view's edge, and [`MessageScroller::hold_follow`]
+//! keeps the view in place while a drag is held, even at the end (OpenSpec
+//! change `agents-chat-selection`). The button takes no focus: its
 //! keyboard path is the owner's (a "scroll to bottom" action calling
 //! [`MessageScroller::scroll_to_end`]).
 //!
@@ -297,6 +300,9 @@ pub struct MessageScroller {
     end_target: Option<SharedString>,
     /// What assistive technology calls the log ([`MessageScroller::set_name`]).
     name: Option<SharedString>,
+    /// Held from following its end by its owner, during a drag
+    /// ([`MessageScroller::hold_follow`]).
+    held: bool,
 }
 
 /// The scroller's node: a log, named by its owner (`Conversation`), its
@@ -320,6 +326,8 @@ impl MessageScroller {
             let follow = Follow::after_scroll(event.is_scrolled);
             scroller
                 .update(cx, |this, cx| {
+                    // Held, the view keeps its place even at the end.
+                    let follow = if this.held { Follow::Away } else { follow };
                     if this.follow != follow {
                         this.follow = follow;
                         cx.notify();
@@ -343,6 +351,7 @@ impl MessageScroller {
             revealing: None,
             end_target: None,
             name: None,
+            held: false,
         }
     }
 
@@ -617,6 +626,62 @@ impl MessageScroller {
         }
     }
 
+    /// The view's top as a position, from what the last frame showed: a
+    /// list at its end keeps none of its own to scroll from.
+    fn pin_top(&mut self) -> bool {
+        let top = {
+            let drawn = self.drawn.borrow();
+            let Some(viewport) = drawn.viewport else { return false };
+            drawn
+                .items
+                .iter()
+                .find(|(_, b)| b.bottom() > viewport.top())
+                .map(|(ix, b)| ListOffset { item_ix: *ix, offset_in_item: viewport.top() - b.top() })
+        };
+        if let Some(top) = top {
+            self.state.scroll_to(top);
+        }
+        true
+    }
+
+    /// Scrolls by `delta` (down is positive) from what the last frame
+    /// showed, by the owner (a drag held past the view's edge, OpenSpec
+    /// change `agents-chat-selection`): away from the end, the scroll button
+    /// showing, until a frame shows the end again (`Follow::after_draw`),
+    /// unless the owner holds the follow.
+    pub fn scroll_by(&mut self, delta: Pixels, cx: &mut Context<Self>) {
+        if !self.pin_top() {
+            return;
+        }
+        self.state.scroll_by(delta);
+        self.follow = Follow::Away;
+        self.anchor = None;
+        self.revealing = None;
+        cx.notify();
+    }
+
+    /// Holds the scroller from following its end while `hold` (a drag in
+    /// progress): the view keeps its place as items are added or grow at
+    /// the end, kept by the module's rules as when scrolled away, and the
+    /// scroll button doesn't show for it. Let go, it follows its end again
+    /// once a frame shows the end.
+    pub fn hold_follow(&mut self, hold: bool, cx: &mut Context<Self>) {
+        if self.held == hold {
+            return;
+        }
+        self.held = hold;
+        if hold && self.follow == Follow::AtEnd && self.pin_top() {
+            self.follow = Follow::Away;
+            self.anchor = None;
+        }
+        cx.notify();
+    }
+
+    /// Whether the owner holds the scroller from following its end.
+    pub fn follow_held(&self) -> bool {
+        self.held
+    }
+
     /// Scrolls the least distance that shows the owner's item `ix` whole,
     /// or its top when it is taller than the view, from what the last frame
     /// showed ([`reveal_plan`]); an item drawn whole in view stays put.
@@ -729,6 +794,7 @@ impl Render for MessageScroller {
         let on_items_view = self.on_items_view.clone();
         let on_width = self.on_width.clone();
         let revealing = self.revealing;
+        let held = self.held;
         // The bar from the last layout's offsets (OpenSpec change
         // `agents-ui-reference-gaps`, decision 9), in a gutter kept always.
         // A list at its end (bottom-aligned, no scroll top of its own) gives
@@ -794,7 +860,7 @@ impl Render for MessageScroller {
                                 cx.defer(move |cx| on_view(top_in_view, cx));
                             }
                         }
-                        if follow.after_draw(last_bottom, f32::from(bounds.bottom())) != follow {
+                        if !held && follow.after_draw(last_bottom, f32::from(bounds.bottom())) != follow {
                             after_draw.update(cx, |this, cx| this.scroll_to_end(cx)).ok();
                         } else if let Some(ix) = revealing {
                             let finish = after_draw.clone();
@@ -816,7 +882,7 @@ impl Render for MessageScroller {
                 .left_0()
                 .size_full(),
             )
-            .children((self.follow == Follow::Away).then(|| {
+            .children((self.follow == Follow::Away && !self.held).then(|| {
                 div().absolute().bottom_4().left_0().right_0().flex().justify_center().child(
                     Button::icon_only("message-scroller-end", Icon::ArrowDown, "Scroll to bottom")
                         .variant(ButtonVariant::Outline)
@@ -1028,6 +1094,64 @@ mod tests {
         cx.simulate_mouse_up(down, MouseButton::Left, Modifiers::none());
         cx.run_until_parked();
         assert_eq!(scroller.read_with(cx, |s, _| s.follow()), Follow::AtEnd);
+    }
+
+    /// The spec's "Scrolled by the owner" (OpenSpec change
+    /// `agents-chat-selection`): at its top, a scroll by 40 pixels moves
+    /// the items 40 pixels up and shows the scroll button.
+    #[test]
+    fn a_scroll_by_the_owner_moves_the_items_and_shows_the_button() {
+        let heights = Rc::new(RefCell::new(vec![50.; 20]));
+        let (scroller, cx) = host(heights);
+        cx.update(|_, cx| scroller.update(cx, |s, cx| s.reset_at_start(20, cx)));
+        redraw(&scroller, cx);
+        let before = item_bounds(&scroller, 2, cx).expect("item 2 at the top");
+        cx.update(|_, cx| scroller.update(cx, |s, cx| s.scroll_by(px(40.), cx)));
+        redraw(&scroller, cx);
+        let after = item_bounds(&scroller, 2, cx).expect("still in view");
+        assert_eq!(after.top(), before.top() - px(40.));
+        // Away and not held: the scroll button shows.
+        assert_eq!(scroller.read_with(cx, |s, _| (s.follow(), s.follow_held())), (Follow::Away, false));
+        let button = point(px(200.), px(300. - 16. - 14.));
+        cx.simulate_click(button, Modifiers::none());
+        redraw(&scroller, cx);
+        assert_eq!(scroller.read_with(cx, |s, _| s.follow()), Follow::AtEnd, "the button took it to the end");
+        cx.update(|_, cx| scroller.update(cx, |s, cx| s.reset_at_start(20, cx)));
+        redraw(&scroller, cx);
+        // Scrolled down past its end, it follows again.
+        cx.update(|_, cx| scroller.update(cx, |s, cx| s.scroll_by(px(5000.), cx)));
+        redraw(&scroller, cx);
+        assert_eq!(scroller.read_with(cx, |s, _| s.follow()), Follow::AtEnd);
+    }
+
+    /// The spec's "Held from following": at its end and held, an item added
+    /// at the end moves nothing in view, and no scroll button shows; let
+    /// go at its end, it follows its end again.
+    #[test]
+    fn a_held_scroller_keeps_its_items_in_view_until_let_go() {
+        let heights = Rc::new(RefCell::new(vec![50.; 20]));
+        let (scroller, cx) = host(heights.clone());
+        redraw(&scroller, cx);
+        cx.update(|_, cx| scroller.update(cx, |s, cx| s.hold_follow(true, cx)));
+        redraw(&scroller, cx);
+        let before = item_bounds(&scroller, 19, cx).expect("the end in view");
+        assert_eq!(f32::from(before.bottom()), 300.);
+        heights.borrow_mut().push(80.);
+        cx.update(|_, cx| scroller.update(cx, |s, cx| s.splice(20..20, 1, cx)));
+        redraw(&scroller, cx);
+        assert_eq!(item_bounds(&scroller, 19, cx), Some(before), "held: the items in view stay");
+        assert!(scroller.read_with(cx, |s, _| s.follow_held()));
+        // Scrolled to the end while held: still held, no follow.
+        cx.update(|_, cx| scroller.update(cx, |s, cx| s.scroll_by(px(80.), cx)));
+        redraw(&scroller, cx);
+        assert_eq!(scroller.read_with(cx, |s, _| s.follow()), Follow::Away);
+        cx.update(|_, cx| scroller.update(cx, |s, cx| s.hold_follow(false, cx)));
+        redraw(&scroller, cx);
+        assert_eq!(scroller.read_with(cx, |s, _| s.follow()), Follow::AtEnd, "let go at its end: following");
+        heights.borrow_mut().push(50.);
+        cx.update(|_, cx| scroller.update(cx, |s, cx| s.splice(21..21, 1, cx)));
+        redraw(&scroller, cx);
+        assert_eq!(item_bounds(&scroller, 21, cx).map(|b| f32::from(b.bottom())), Some(300.));
     }
 
     /// The spec's "Scrolled away": scrolled up, an item added at the end

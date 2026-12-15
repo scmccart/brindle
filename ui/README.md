@@ -92,6 +92,30 @@ rule, not a convenience.
     `clear_hit_targets` as its root renders. Records rely on every view
     repainting each frame, so a `cached` view would lose its children's.
     See "Test instrumentation" for the components' namers.
+  - `text_selection` (pure, OpenSpec change `agents-chat-selection`):
+    selecting drawn text. `TextPoint` (a text's index and a byte offset,
+    ordered as read), `Granularity::{Char, Word}` (`from_clicks`: a click
+    count above two acts as two) and its `snap`, `word_bounds` (the word,
+    or run of other characters, at an offset; `TextInput`'s and
+    `TextArea`'s double click use it too), `floor_char`, `row_quads` (a
+    range's quad per drawn row, a row it goes past to its end, a tail past
+    a line break), `nearest` (where a point lands among drawn texts: the
+    text holding it, one it is beside, the upper one's end in a gap, the
+    first above them all, the last's end below them all) and `edge_speed`
+    (how fast a drag past a scroller's edge scrolls).
+  - `selectable`: `SelectableText`, one text drawn with the range its
+    owner names as selected (`.selected(range)`), in Zed's paint order:
+    the runs' backgrounds, then the selection's quads in the foreground at
+    28% (`SELECTION_OPACITY`, G31), then the glyphs, so a selection covers
+    inline code's surface and sits under its glyphs. It shows the I-beam
+    while the owner takes presses (`.on_press(|TextPress { text, offset,
+    clicks, shift }, …|)`), and the pointing hand over a pressable range
+    (`.pressable(ranges, modifiers, on_range)`, a response's links and
+    citations) while the modifiers are held; it keeps no selection and
+    writes no clipboard. `SelectionFrame<K>` is the owner's record of the
+    texts drawn in its last frame (cleared as it renders, filled as each
+    text paints: key, bounds clipped to the content mask, layout), whose
+    `hit(point, keep)` gives the text and offset a drag is over.
 - **Components** (`components/`), in two kinds:
   - stateless `RenderOnce` builders, controlled by their owner: `Button`
     (variants default, destructive, outline, secondary, ghost, link; sizes
@@ -353,7 +377,11 @@ rule, not a convenience.
   and down at its last, so an owner's keys reach them. The IME window sits
   at the cursor on its wrapped row. `set_read_only(true)` keeps the text,
   takes no edits and draws no caret. `TextAreaEvent::Changed` follows every
-  edit the person makes (`set_text` sends none). **`Textarea`**
+  edit the person makes (`set_text` sends none). `copy_passes_when_empty()`
+  passes a copy key with nothing selected on to the contexts around it
+  (the prompt input sets it, so an agent zone's `Copy` copies the
+  conversation's selection), and `collapse_selection` clears the
+  selection, keeping the cursor. **`Textarea`**
   (`components/textarea.rs`) is `Input`'s frame around one: the input
   border, the ring while focused, the destructive colour when invalid, at
   least 4rem tall, and a press in its padding focuses the area with the
@@ -382,7 +410,10 @@ rule, not a convenience.
     `arrow-down` button shows, which scrolls to the end and follows again
     (`scroll_to_end`). `scroll_page(PageDirection)` is the owner's page keys'
     way in (`page_scroll`, pure), and a page down that reaches the end
-    follows it (`Follow::after_draw`). A top row (an agent zone's "Earlier
+    follows it (`Follow::after_draw`). `scroll_by(delta)` is a drag's held
+    past the view's edge, and `hold_follow(bool)` keeps the view in place
+    while a drag is held, even at the end, showing no scroll button; let
+    go at the end, it follows again (`agents-chat-selection`). A top row (an agent zone's "Earlier
     messages") is the owner's to render (`with_top_row(render_top)`) and to
     show (`show_top_row(bool)`, `refresh_top_row()` after it changes): it is
     the list's first item, which the owner's indices don't count, so a page
@@ -462,7 +493,10 @@ rule, not a convenience.
     `arrow-up` (disabled while the text is blank), `Submitted` a turning
     `loader-circle` (disabled), `Streaming` a `square` that asks to stop,
     `Disabled` the arrow disabled and the text read-only. It emits
-    `PromptInputEvent::{Submit(text), Stop, RemoveQueued, ResendQueued, Action, Add, Footer, FooterChoice}`
+    `PromptInputEvent::{Submit(text), Stop, RemoveQueued, ResendQueued, Action, Add, Footer, FooterChoice}`,
+    and `Selected` as its text area's selection becomes non-empty (an
+    owner with a selection of its own clears it; `collapse_selection`
+    goes the other way)
     (an owner that shows the reason and its actions elsewhere, a chat's
     empty state, hides the reason line with `set_actions_shown(false)` and
     draws the actions with `action_handle`, keeping their stops)
@@ -649,11 +683,29 @@ rule, not a convenience.
     table its owner lays out as several blocks, one under another: the
     head and the frame's top only in the first, the bottom only in the
     last, and a line under every row but the table's last, so the pieces
-    read as one grid. Links: a press and release on the same
-    link calls `.on_link(|link, modifiers, …|)` with the modifiers held at
-    the release; the pointing hand shows over a link only while the
-    owner's `.link_modifiers(Modifiers)` are held (`holds_modifiers`), and
-    a link with a `tooltip` shows it on hover (`tooltip_at`). Citations
+    read as one grid. Every paragraph, heading, table cell and code
+    block's code is a `SelectableText` (OpenSpec change
+    `agents-chat-selection`), numbered in the walk `text_leaves(blocks)`
+    gives (each text's index, shown string and place); `leaf_copy_text`
+    is what a copy of ranges of them gives (tabs between a row's cells,
+    line breaks between rows and list items, an item's marker when its
+    text is covered from its start, blank lines between other blocks, code
+    as it is). A selectable response (`.selectable(&frame, key)`) records
+    each text in its owner's `SelectionFrame`, draws the ranges the owner
+    names (`.selected([(text, range)])`) and reports a press that no link
+    took (`.on_select_press(|TextPress, …|)`); it keeps no selection of its
+    own and never writes the clipboard. Links: a press and release on the
+    same link calls `.on_link(|link, modifiers, …|)` with the modifiers
+    held at the release; while the response takes select presses, a link
+    takes a press only with the owner's `.link_modifiers(Modifiers)` held
+    (a plain press on one selects), otherwise with any; the pointing hand
+    shows over a link only while those modifiers are held
+    (`holds_modifiers`). A link with a `tooltip` reports the pointer
+    coming and going (`.on_link_hover(Option<LinkKey>)`) and its owner,
+    holding a `HoverCardState` as for a citation's card, names the open
+    one (`.open_link_tooltip`): the `Tooltip` is drawn above the link's
+    start; with no such owner (gpui keeps its tooltip helpers to its own
+    elements) a link shows no tooltip. Citations
     (Inline Citation, `Inline::cite`, `InlineCitation`): a run on
     `secondary` in `secondary_foreground`; a press calls `.on_citation`,
     the pointer over a citation or its card calls
@@ -688,6 +740,9 @@ rule, not a convenience.
     never writes the clipboard. `.joined(above, below)` draws one run of
     a longer text the owner lays out as several blocks: joined above, no
     header; a joined edge has no border, rounding or padding.
+    `.code_text(SelectableText)` draws a block of code as a selectable
+    text (a response does): the code alone is text, never the header, a
+    line number or a sign (Code Block's `select-none`).
   - `Sheet` (`components/sheet.rs`, shadcn's Sheet, side `right`): drawn
     by its owner as the last child of the `relative` area it covers (an
     agent zone, not the window): an overlay (`bg-black/10`) and a panel
@@ -1356,6 +1411,17 @@ forces it), an *approved gap* (naming the change and gap id), or a
   its modifiers and the owner decides (Brindle opens on ctrl-click, as in
   its terminals); the pointing hand shows only while the owner's modifiers
   are held.
+- **Selectable text is drawn by Brindle** (a browser selects a message's
+  text and a code block's code natively; OpenSpec change
+  `agents-chat-selection`): gpui has no native text selection, and
+  `StyledText::with_highlights` can't be combined with the runs a response
+  sets, so `SelectableText` paints the selection itself between the runs'
+  backgrounds and the glyphs, and the owner holds it. The pointer is set
+  per hitbox (the I-beam over a text the owner selects in).
+- **A link's tooltip goes through the owner** (`agents-chat-selection`):
+  gpui 0.3.0 keeps its tooltip helpers to its own elements, so a
+  selectable text can't show one itself; the response reports the hovered
+  link and draws the tooltip its owner names open, as a citation's card.
 
 *Approved gaps* (OpenSpec change `agents-ui-ai-elements` unless named):
 
@@ -1419,6 +1485,10 @@ forces it), an *approved gap* (naming the change and gap id), or a
   section compares nine figures across hosts, profiles and models, which
   rows of `Item`s read poorly; `table::Table` follows shadcn's Table, with
   the constraints listed above.
+- **G31, the selection's colour** (`agents-chat-selection`, approved by the
+  user 2026-12-14): the foreground at 28% under the text, as `TextArea`
+  draws, from the scoped tokens. Vega styles no selection on body text (the
+  browser's default highlight shows, which no token names).
 - **G24, a Context Menu on a Command item**
   (`agents-air-session-management`, approved by the user 2026-12-13):
   shadcn's Command items have one action, and the reference shows no menu
@@ -1487,6 +1557,8 @@ string; without one nothing is recorded, and with recording off (no
   `Citation`, each `{ block, index }`, the response's top-level block and
   the K-th of its kind in it from 0 in document order, nested ones
   included. A link or citation is recorded as its first character's box.
+- `Response::text_targets(|text| …)`: each text by its index in the walk
+  (`text_leaves`), recorded over its bounds.
 - `TabList::hit_targets(|TabPart| …)`: `Face(ix)` and `Close(ix)` by the
   trigger's place; a close button only while it shows.
 - `Menu::set_hit_targets(|ix| …)` and `DropdownMenu::set_hit_targets`:
@@ -1777,8 +1849,11 @@ two alerts, and a response
 in an agent's bubble with every block kind (headings, every inline style,
 links with and without tooltips, nested numbered and bulleted lists, task
 marks, a quote, a labelled and an unlabelled code block, a rule, a table
-with each alignment and a short row, an image's text) beside a code block
-on its own, and under it a table drawn in three pieces; and a
+with each alignment and a short row, an image's text), selectable within
+one text (a drag, or a double click for a word, as an agent zone's first
+step: `response-texts-record-for-selection-and-a-drag-selects` checks its
+texts are recorded and, on Windows, that a drag selects), beside a code
+block on its own, and under it a table drawn in three pieces; and a
 `table::Table` (G30) with a header, a body row holding an outline badge,
 a short row, a footer and a caption.
 
